@@ -207,6 +207,8 @@ struct ConnectedClient {
     /// flags) and the cursor shape — set when a suspended client is about to
     /// resume, since its own teardown undid them.
     needs_terminal_setup: bool,
+    /// SuspendClient was sent; withhold output until this client says Resumed.
+    suspended: bool,
     /// If set, this client is waiting for a --wait completion signal
     wait_id: Option<u64>,
     /// Control-socket bytes not yet ending in a newline.
@@ -482,11 +484,9 @@ impl EditorServer {
                 continue;
             }
 
-            // Check if the client should suspend itself (SIGTSTP). The server
-            // keeps running — only the client drops back to the shell. On
-            // resume, the client sends a Resize to nudge a full redraw; we
-            // pre-mark `needs_full_render` so the next rendered frame after
-            // resume re-emits setup sequences and a complete paint.
+            // Only this client's explicit Resumed message may re-arm its
+            // terminal. Other clients and queued Resize messages can cause
+            // renders before it has processed SuspendClient.
             let suspend_requested = self
                 .editor
                 .as_mut()
@@ -502,17 +502,11 @@ impl EditorServer {
                         // Best-effort: client may already be disconnected
                         #[allow(clippy::let_underscore_must_use)]
                         let _ = self.clients[idx].conn.write_control(&suspend_msg);
-                        // Mark so the next render re-emits setup sequences and a
-                        // full paint once the client resumes and reconnects its
-                        // terminal. The client's own teardown popped the kitty
-                        // keyboard flags and left the alternate screen, so the
-                        // setup it needs back is the same one a new connection
-                        // gets.
-                        self.clients[idx].needs_full_render = true;
-                        self.clients[idx].needs_terminal_setup = true;
+                        self.clients[idx].suspended = true;
+                        self.clients[idx].needs_terminal_setup = false;
                         // Its teardown handed the terminal its bidi back:
                         // nothing of the setup holds on resume. The setup
-                        // this client is now owed carries `bidi.enter()`
+                        // sent once it says Resumed carries `bidi.enter()`
                         // itself, so no separate switch is queued for it.
                         self.clients[idx].bidi_applied.reordering =
                             crate::config::BidiReordering::Terminal;
@@ -989,6 +983,7 @@ impl EditorServer {
             lost_frame: false,
             // The setup sequences were just written above.
             needs_terminal_setup: false,
+            suspended: false,
             wait_id: None,
             gpm_pointer: false,
             cell_px: None,
@@ -1147,6 +1142,18 @@ impl EditorServer {
             match msg {
                 ClientControl::Hello(_) => {
                     tracing::warn!("Unexpected Hello from client");
+                }
+                ClientControl::Resumed => {
+                    if let Some(client) = self.clients.get_mut(idx) {
+                        // Ignore duplicates: another setup would push kitty
+                        // flags twice for just one suspend teardown.
+                        if client.suspended {
+                            client.suspended = false;
+                            client.needs_terminal_setup = true;
+                            client.needs_full_render = true;
+                            resize_occurred = true; // force a fresh full paint
+                        }
+                    }
                 }
                 ClientControl::Resize { cols, rows } => {
                     if let Some(client) = self.clients.get_mut(idx) {
@@ -1536,7 +1543,10 @@ impl EditorServer {
         };
 
         // Check if any client needs a full render (e.g., newly connected)
-        let any_needs_full = self.clients.iter().any(|c| c.needs_full_render);
+        let any_needs_full = self
+            .clients
+            .iter()
+            .any(|c| !c.suspended && c.needs_full_render);
         if any_needs_full {
             tracing::info!(
                 "Full render requested for {} client(s)",
@@ -1577,6 +1587,9 @@ impl EditorServer {
                 .or_else(|| needs_full.then(|| editor.current_window_title()).flatten())
         };
         for client in &mut self.clients {
+            if client.suspended {
+                continue;
+            }
             if let Some(title) = title_for(client.needs_full_render) {
                 let msg = serde_json::to_string(&ServerControl::SetTitle {
                     title: title.to_string(),
@@ -1605,7 +1618,7 @@ impl EditorServer {
 
         // Broadcast to all clients via non-blocking writer threads (skip waiting clients)
         for client in &mut self.clients {
-            if client.wait_id.is_some() {
+            if client.wait_id.is_some() || client.suspended {
                 continue;
             }
             // Its terminal's bidi handling, if the setting changed or the
