@@ -4878,7 +4878,15 @@ impl Window {
             return;
         };
         let ns = self.search_namespace.clone();
-        let (_, visible) = self.visible_search_range();
+        let (_, mut visible) = self.visible_search_range();
+        // A search scoped to a selection acts only on the matches inside it, so
+        // only those light up, and above the selection, whose background would
+        // hide them otherwise.
+        let scoped = self.pending_search_range.is_some();
+        if let Some(scope) = self.pending_search_range.as_ref() {
+            visible = visible.start.max(scope.start)..visible.end.min(scope.end);
+            visible.end = visible.end.max(visible.start);
+        }
 
         let state = self.active_state_mut();
         state.overlays.clear_namespace(&ns, &mut state.marker_list);
@@ -4887,13 +4895,18 @@ impl Window {
             .find_regex_matches(&search_query, visible, usize::MAX)
             .unwrap_or_default();
         for (pos, len) in found {
-            let overlay = crate::view::overlay::Overlay::search_match(
+            let mut overlay = crate::view::overlay::Overlay::search_match(
                 &mut state.marker_list,
                 pos..pos + len,
                 ns.clone(),
                 search_fg,
                 search_bg,
             );
+            // Only with a background of its own: one without, drawn above,
+            // would let the selection color cover the current match too.
+            if scoped && search_bg != ratatui::style::Color::Reset {
+                overlay = overlay.with_above_selection();
+            }
             state.overlays.add(overlay);
         }
     }
