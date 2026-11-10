@@ -75,7 +75,7 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6.1.0
         with:
           persist-credentials: false
 
@@ -86,7 +86,7 @@ jobs:
 
       - name: Restore test binaries
         id: bins
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v4.3.0
         with:
           path: |
             repro-bin
@@ -95,7 +95,7 @@ jobs:
 
       - name: Cache Cargo build
         if: steps.bins.outputs.cache-hit != 'true'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        uses: Swatinem/rust-cache@v2.9.2
         with:
           prefix-key: win-repro
 
@@ -121,7 +121,7 @@ jobs:
 
       - name: Save test binaries
         if: steps.bins.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v4.3.0
         with:
           path: |
             repro-bin

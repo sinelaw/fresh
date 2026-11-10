@@ -68,7 +68,7 @@ jobs:
       # Secrets cannot be tested in a step's `if:`; this can.
       WINDOWS_SIGNING: ${{ secrets.AZURE_TS_ENDPOINT != '' && 'true' || 'false' }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6.1.0
         with:
           persist-credentials: false
           submodules: recursive
@@ -122,7 +122,7 @@ jobs:
       # is signed once it is built.
       - name: Sign binaries (Windows)
         if: runner.os == 'Windows' && env.WINDOWS_SIGNING == 'true'
-        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        uses: azure/artifact-signing-action@v2.0.0
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -184,7 +184,7 @@ jobs:
 
       - name: Sign installer (Windows)
         if: runner.os == 'Windows' && env.WINDOWS_SIGNING == 'true'
-        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        uses: azure/artifact-signing-action@v2.0.0
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -335,7 +335,7 @@ jobs:
       # ── Upload artifacts ─────────────────────────────────────────────
       - name: Upload GUI artifacts (Windows)
         if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v6.0.0
         with:
           name: artifacts-gui-${{ matrix.target }}
           path: |
@@ -349,7 +349,7 @@ jobs:
       # fat binary and builds the only macOS packages users download.
       - name: Upload raw macOS binary (for universal lipo)
         if: runner.os == 'macOS'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v6.0.0
         with:
           name: macos-binary-${{ matrix.target }}
           path: target/${{ matrix.target }}/release/fresh
@@ -357,7 +357,7 @@ jobs:
 
       - name: Upload GUI artifacts (Linux)
         if: contains(matrix.target, 'linux')
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v6.0.0
         with:
           name: artifacts-gui-${{ matrix.target }}
           path: |
@@ -383,18 +383,18 @@ jobs:
       MACOS_SIGNING: ${{ secrets.APPLE_CERT_P12_BASE64 != '' && 'true' || 'false' }}
       MACOS_NOTARIZING: ${{ secrets.APPLE_CERT_P12_BASE64 != '' && secrets.APPLE_API_KEY_P8_BASE64 != '' && 'true' || 'false' }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6.1.0
         with:
           persist-credentials: false
           submodules: recursive
 
       - name: Download x86_64 binary
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v6.0.0
         with:
           name: macos-binary-x86_64-apple-darwin
           path: artifacts/x86_64
       - name: Download aarch64 binary
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v6.0.0
         with:
           name: macos-binary-aarch64-apple-darwin
           path: artifacts/aarch64
@@ -579,7 +579,7 @@ jobs:
           cat "$DMG.sha256"
 
       - name: Upload macOS packages
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v6.0.0
         with:
           name: artifacts-gui-macos-universal
           path: |
