@@ -17,7 +17,8 @@ import { type MachineOption, loadRepositories, machineKeyLabel, machineOptionKey
 import { allSessions, getSession } from "./sessions.ts";
 import { isHostKeyFailure } from "./ssh.ts";
 import { type AgentSession, type Repository } from "./types.ts";
-import { expandHome, homeDir, slugify, tildePath } from "./util.ts";
+import { slugify } from "../lib/path_slug.ts";
+import { expandHome, homeDir, tildePath } from "./util.ts";
 
 const editor = getEditor();
 
