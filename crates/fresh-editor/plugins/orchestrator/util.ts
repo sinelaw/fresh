@@ -36,12 +36,6 @@ export function hostCursor(n: number): Utf8Offset {
   return n as Utf8Offset;
 }
 
-export function slugify(p: string): string {
-  // Drop any leading separator so the slug isn't anchored to the
-  // filesystem root; replace remaining separators with underscores.
-  return p.replace(/^[\\\/]+/, "").replace(/[\\\/]+/g, "_");
-}
-
 // An id is a path segment, so it has to be one that cannot escape the
 // directory or collide with the temp files `writeMachineFile` makes.
 // `newMachineId` only ever produces `m-<base36>-<base36>`; this is the guard

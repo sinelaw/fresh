@@ -6,7 +6,7 @@
 import { raw } from "../lib/widgets.ts";
 import { resolveCanonicalRepoRoot } from "./git.ts";
 import { type AgentSession, type ArchiveManifest, type ArchivedSession } from "./types.ts";
-import { slugify } from "./util.ts";
+import { slugify } from "../lib/path_slug.ts";
 
 const editor = getEditor();
 

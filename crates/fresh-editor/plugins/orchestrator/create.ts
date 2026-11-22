@@ -19,7 +19,8 @@ import { type Sessions, allSessions, dropSession, forgetDiscoveredId, getSession
 import { lastNonEmptyLine, spawnCollect } from "./shell.ts";
 import { isHostKeyFailure, isLocalDir } from "./ssh.ts";
 import { type AgentSession, type CreateSpec, type DockView, type FormView, type RemoteFacet } from "./types.ts";
-import { normRoot, slugify } from "./util.ts";
+import { slugify } from "../lib/path_slug.ts";
+import { normRoot } from "./util.ts";
 
 const editor = getEditor();
 
