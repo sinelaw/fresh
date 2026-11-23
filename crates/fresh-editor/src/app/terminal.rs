@@ -2997,16 +2997,23 @@ impl Window {
         let pane = state.pane_colors();
         let rgb = |(r, g, b): (u8, u8, u8)| Color::Rgb(r, g, b);
         let terminal_bg = Style::default().bg(rgb(pane.background));
-        render::render_terminal_content(
-            &content,
-            cursor_pos,
-            cursor_visible,
-            content_rect,
-            buf,
-            Style::default().fg(rgb(pane.foreground)),
-            terminal_bg,
-            link_highlight,
-        );
+        {
+            // The theme's own terminal palette colors (`ui.terminal_ansi_N`),
+            // applied to the cells' palette numbers as they are drawn. Read
+            // for this call only: the image pass below must not wait on it.
+            let theme = self.resources.theme.read().unwrap();
+            render::render_terminal_content(
+                &content,
+                cursor_pos,
+                cursor_visible,
+                content_rect,
+                buf,
+                Style::default().fg(rgb(pane.foreground)),
+                terminal_bg,
+                |color| theme.terminal_color(color),
+                link_highlight,
+            );
+        }
         // Images last, and with the terminal unlocked: decoding one can take
         // a while, and the PTY reader must not wait for it.
         let draws = state.image_draws();
@@ -3180,7 +3187,7 @@ pub mod render {
     use crate::services::terminal::TerminalCell;
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
-    use ratatui::style::{Modifier, Style};
+    use ratatui::style::{Color, Modifier, Style};
 
     /// Render terminal content to a ratatui buffer
     #[allow(clippy::too_many_arguments)]
@@ -3192,6 +3199,7 @@ pub mod render {
         buf: &mut Buffer,
         default_fg: Style,
         default_bg: Style,
+        recolor: impl Fn(Color) -> Color,
         link_highlight: Option<(u16, std::ops::Range<usize>)>,
     ) {
         // Fill the rendered area with the theme's terminal bg first so any
@@ -3254,11 +3262,11 @@ pub mod render {
                 // its own takes the theme's default — with that key's text
                 // attributes, which belong to the default, not to the cell.
                 let mut style = match cell.fg {
-                    Some(color) => Style::default().fg(color),
+                    Some(color) => Style::default().fg(recolor(color)),
                     None => default_fg,
                 };
                 style = match cell.bg {
-                    Some(color) => style.bg(color),
+                    Some(color) => style.bg(recolor(color)),
                     None => style.patch(default_bg),
                 };
 
@@ -3322,7 +3330,6 @@ pub mod render {
     mod tests {
         use super::*;
         use crate::services::terminal::TerminalCell;
-        use ratatui::style::Color;
 
         #[test]
         fn cells_past_pty_grid_get_theme_bg() {
@@ -3346,6 +3353,7 @@ pub mod render {
                 &mut buf,
                 Style::default().fg(default_fg),
                 Style::default().bg(default_bg),
+                |color| color,
                 None,
             );
 
@@ -3384,6 +3392,7 @@ pub mod render {
                 &mut buf,
                 Style::default().fg(Color::White),
                 Style::default().bg(Color::Black),
+                |color| color,
                 Some((0, 2..5)), // underline columns 2,3,4
             );
 
