@@ -48,6 +48,7 @@ use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Config as TermConfig, Term, TermMode};
 use alacritty_terminal::vte::ansi::Processor;
 use fresh_editor_core::model::host_path::AsHostPath;
+use ratatui::style::Color;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -867,18 +868,6 @@ impl TerminalState {
         }
     }
 
-    /// The RGB a cell's color is drawn in; `None` for the pane's own
-    /// foreground and background, which the pane is painted in.
-    fn rgb_of(&self, color: &alacritty_terminal::vte::ansi::Color) -> Option<(u8, u8, u8)> {
-        use alacritty_terminal::vte::ansi::Color;
-        match color {
-            Color::Spec(rgb) => Some((rgb.r, rgb.g, rgb.b)),
-            Color::Named(named) if (*named as usize) < 256 => Some(self.color(*named as usize)),
-            Color::Named(_) => None,
-            Color::Indexed(idx) => Some(self.color(*idx as usize)),
-        }
-    }
-
     /// The pane's colors changed: a program that asked to be told
     /// (`CSI ? 2031 h`) is, among its answers (drain them with
     /// [`Self::drain_pty_write_queue`]).
@@ -1266,8 +1255,7 @@ impl TerminalState {
 
     /// Get a line of content for rendering
     ///
-    /// Returns cells as (char, foreground_color, background_color, flags) tuples.
-    /// Colors are ANSI color indices (0-255) or None for default.
+    /// Colors are palette indices (0-255), RGB, or None for the pane default.
     /// Accounts for scroll offset (display_offset) when accessing lines.
     pub fn get_line(&self, row: u16) -> Vec<TerminalCell> {
         use alacritty_terminal::index::{Column, Line};
@@ -1295,15 +1283,14 @@ impl TerminalState {
             if graphics::is_image_cell(c) {
                 // A piece of an image, drawn over the cell by the frame.
                 cells.push(TerminalCell {
-                    bg: self.rgb_of(&cell.bg),
+                    bg: to_editor_color(&cell.bg),
                     ..TerminalCell::default()
                 });
                 continue;
             }
 
-            // Convert colors
-            let fg = self.rgb_of(&cell.fg);
-            let bg = self.rgb_of(&cell.bg);
+            let fg = to_editor_color(&cell.fg);
+            let bg = to_editor_color(&cell.bg);
 
             // Check flags
             let flags = cell.flags;
@@ -1779,8 +1766,9 @@ impl TerminalState {
 
     /// Append all cells of one grid row to `out`, threading the SGR state so a
     /// joined logical line carries continuous colors across wrapped rows and
-    /// only resets once at the end. Color codes are emitted as truecolor; the
-    /// buffer renderer interprets these (see `src/primitives/ansi.rs`).
+    /// only resets once at the end. Palette colors are written as palette
+    /// numbers and RGB as truecolor, so the buffer renderer (see
+    /// `src/primitives/ansi.rs`) reads back the colors the live screen drew.
     fn append_row_cells(&self, line: Line, sgr: &mut SgrState, out: &mut String) {
         use alacritty_terminal::term::cell::Flags;
 
@@ -1800,8 +1788,8 @@ impl TerminalState {
             {
                 continue;
             }
-            let fg = self.rgb_of(&cell.fg);
-            let bg = self.rgb_of(&cell.bg);
+            let fg = to_editor_color(&cell.fg);
+            let bg = to_editor_color(&cell.bg);
             let flags = cell.flags;
             let bold = flags.contains(Flags::BOLD);
             let dim = flags.contains(Flags::DIM);
@@ -1843,11 +1831,11 @@ impl TerminalState {
                     if underline {
                         codes.push("4".to_string());
                     }
-                    if let Some((r, g, b)) = fg {
-                        codes.push(format!("38;2;{};{};{}", r, g, b));
+                    if let Some(code) = fg.and_then(|c| sgr_color(38, c)) {
+                        codes.push(code);
                     }
-                    if let Some((r, g, b)) = bg {
-                        codes.push(format!("48;2;{};{};{}", r, g, b));
+                    if let Some(code) = bg.and_then(|c| sgr_color(48, c)) {
+                        codes.push(code);
                     }
                 } else {
                     if bold_changed && bold {
@@ -1863,18 +1851,16 @@ impl TerminalState {
                         codes.push("4".to_string());
                     }
                     if fg_changed {
-                        if let Some((r, g, b)) = fg {
-                            codes.push(format!("38;2;{};{};{}", r, g, b));
-                        } else {
-                            codes.push("39".to_string());
-                        }
+                        codes.push(
+                            fg.and_then(|c| sgr_color(38, c))
+                                .unwrap_or_else(|| "39".to_string()),
+                        );
                     }
                     if bg_changed {
-                        if let Some((r, g, b)) = bg {
-                            codes.push(format!("48;2;{};{};{}", r, g, b));
-                        } else {
-                            codes.push("49".to_string());
-                        }
+                        codes.push(
+                            bg.and_then(|c| sgr_color(48, c))
+                                .unwrap_or_else(|| "49".to_string()),
+                        );
                     }
                 }
 
@@ -1993,10 +1979,10 @@ pub struct TerminalCell {
     /// Zero-width characters riding on it: combining marks such as Hebrew
     /// vowel points (niqqud) and Arabic harakat. Empty for most cells.
     pub marks: String,
-    /// Foreground color as RGB
-    pub fg: Option<(u8, u8, u8)>,
-    /// Background color as RGB
-    pub bg: Option<(u8, u8, u8)>,
+    /// Foreground color; None is the pane's default
+    pub fg: Option<Color>,
+    /// Background color; None is the pane's default
+    pub bg: Option<Color>,
     /// Bold flag
     pub bold: bool,
     /// Dim (faint) flag — SGR 2
@@ -2029,8 +2015,8 @@ impl Default for TerminalCell {
 /// joined line carries continuous styling across wrapped rows and resets once.
 #[derive(Default)]
 struct SgrState {
-    fg: Option<(u8, u8, u8)>,
-    bg: Option<(u8, u8, u8)>,
+    fg: Option<Color>,
+    bg: Option<Color>,
     bold: bool,
     dim: bool,
     italic: bool,
@@ -2063,6 +2049,36 @@ fn standard_color(idx: u8) -> (u8, u8, u8) {
     } else {
         let gray = (idx - 232) * 10 + 8;
         (gray as u8, gray as u8, gray as u8)
+    }
+}
+
+/// The editor color for an emulator color. Palette colors (named 0-15 and
+/// indexed 0-255) stay palette numbers, so the host terminal draws them with
+/// its own palette, as tmux does; the GUI and web front ends resolve them
+/// with their own tables. Only truecolor is RGB. The emulator's default
+/// colors are None, the pane's default.
+fn to_editor_color(color: &alacritty_terminal::vte::ansi::Color) -> Option<Color> {
+    use alacritty_terminal::vte::ansi::Color as Ansi;
+
+    match *color {
+        Ansi::Spec(rgb) => Some(Color::Rgb(rgb.r, rgb.g, rgb.b)),
+        Ansi::Indexed(idx) => Some(Color::Indexed(idx)),
+        // Black..=BrightWhite are 0-15; the rest (Foreground, Background,
+        // Cursor, the dim variants) are not palette entries.
+        Ansi::Named(named) => {
+            let idx = named as usize;
+            (idx < 16).then_some(Color::Indexed(idx as u8))
+        }
+    }
+}
+
+/// The SGR parameters selecting `color` as foreground (`base` 38) or
+/// background (48); None for a color the terminal never produces.
+fn sgr_color(base: u8, color: Color) -> Option<String> {
+    match color {
+        Color::Indexed(n) => Some(format!("{base};5;{n}")),
+        Color::Rgb(r, g, b) => Some(format!("{base};2;{r};{g};{b}")),
+        _ => None,
     }
 }
 
