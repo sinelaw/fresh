@@ -6,19 +6,24 @@
 import { raw } from "../lib/widgets.ts";
 import { resolveCanonicalRepoRoot } from "./git.ts";
 import { type AgentSession, type ArchiveManifest, type ArchivedSession } from "./types.ts";
-import { legacyProjectStateDirs, projectStateDir } from "../lib/path_slug.ts";
+import { legacyProjectStateDir, projectStateDir } from "../lib/path_slug.ts";
 
 const editor = getEditor();
 
-function archiveManifestPath(repoRoot: string): string {
-  return editor.pathJoin(projectStateDir(editor, repoRoot), "archived.json");
-}
-
-/// A manifest and the file it was read from — which is the file a change to
-/// it has to go back to, so the two travel together.
-export interface LoadedManifest {
-  path: string;
-  manifest: ArchiveManifest;
+/// Where this project's manifest lives: under the storage key, or under the
+/// name a release before it used when that is where the file already is.
+///
+/// Nothing is migrated to the new name, because nothing has to be. A worktree
+/// is found through git, which records it in the repository by absolute path,
+/// and every path inside an entry is absolute as well, so the manifest is the
+/// only thing that has to be found again — and both reading and writing
+/// resolve here, so a project still under the old name is read *and* written
+/// in place rather than left with two files.
+async function archiveManifestPath(repoRoot: string): Promise<string> {
+  const path = editor.pathJoin(projectStateDir(editor, repoRoot), "archived.json");
+  if (await editor.fileExists(editor.localPath(path))) return path;
+  const legacy = editor.pathJoin(legacyProjectStateDir(editor, repoRoot), "archived.json");
+  return (await editor.fileExists(editor.localPath(legacy))) ? legacy : path;
 }
 
 /// The manifest stored at `path`, or null when there is no readable one
@@ -41,44 +46,21 @@ export async function readArchiveManifestAt(path: string): Promise<ArchiveManife
   return null;
 }
 
-/// A project's archive manifest, and the file to write it back to.
-///
-/// Falls back to the state directories a release before the storage key used
-/// (`legacyProjectStateDirs`). Nothing migrates those: a worktree is found
-/// through git, which records it in the repository by absolute path, and
-/// every path inside a manifest entry is absolute too, so the manifest is
-/// the only thing that has to be found again — and it is read, and written,
-/// where it already is.
-///
-/// **Writing back to where it was found is the point.** The entry a caller
-/// drops has to leave the file that holds it. Writing to the storage key's
-/// path instead would leave the old file still saying the workspace is
-/// archived, so `scanArchiveManifests` — which walks every directory and
-/// cares nothing for the key — would keep listing a workspace that is back
-/// on disk, and a second unarchive of it would fail on a worktree that had
-/// already moved.
-///
-/// With no manifest anywhere, the current path comes back, so a project's
-/// first archive lands under the storage key.
-export async function loadArchiveManifest(repoRoot: string): Promise<LoadedManifest> {
-  const path = archiveManifestPath(repoRoot);
-  const manifest = await readArchiveManifestAt(path);
-  if (manifest) return { path, manifest };
-  for (const dir of legacyProjectStateDirs(editor, repoRoot)) {
-    const legacy = editor.pathJoin(dir, "archived.json");
-    if (legacy === path) continue;
-    const found = await readArchiveManifestAt(legacy);
-    if (found) return { path: legacy, manifest: found };
-  }
-  return { path, manifest: { version: 1, sessions: [] } };
+export async function loadArchiveManifest(repoRoot: string): Promise<ArchiveManifest> {
+  return (await readArchiveManifestAt(await archiveManifestPath(repoRoot))) ?? { version: 1, sessions: [] };
 }
 
-/// Write a manifest to the file it came from (`LoadedManifest.path`), never
-/// to a path rebuilt from the repo root — see `loadArchiveManifest`.
-export async function saveArchiveManifest(at: string, m: ArchiveManifest): Promise<boolean> {
-  const dir = editor.pathDirname(at);
+/// Write a manifest to `path` — the counterpart of `readArchiveManifestAt`,
+/// for the one caller that has to write back to a file it was handed rather
+/// than one resolved from a repo root (`unarchiveOne`).
+export async function writeArchiveManifestAt(path: string, m: ArchiveManifest): Promise<boolean> {
+  const dir = editor.pathDirname(path);
   if (!(await editor.createDir(editor.localPath(dir)))) return false;
-  return await editor.replaceFile(editor.localPath(at), JSON.stringify(m, null, 2));
+  return await editor.replaceFile(editor.localPath(path), JSON.stringify(m, null, 2));
+}
+
+export async function saveArchiveManifest(repoRoot: string, m: ArchiveManifest): Promise<boolean> {
+  return await writeArchiveManifestAt(await archiveManifestPath(repoRoot), m);
 }
 
 /// Every archive manifest on this machine, paired with the entries it holds.
@@ -88,9 +70,9 @@ export async function saveArchiveManifest(at: string, m: ArchiveManifest): Promi
 /// entries carry `repo_root`; for older ones the repo is recovered from the
 /// archived worktree itself (`archivedRepoRoot`) at the point it is needed,
 /// which is the one place that needs it.
-export async function scanArchiveManifests(): Promise<{ slug: string; path: string; manifest: ArchiveManifest }[]> {
+export async function scanArchiveManifests(): Promise<{ path: string; manifest: ArchiveManifest }[]> {
   const base = editor.pathJoin(editor.getDataDir(), "orchestrator");
-  const out: { slug: string; path: string; manifest: ArchiveManifest }[] = [];
+  const out: { path: string; manifest: ArchiveManifest }[] = [];
   let entries: DirEntry[];
   try {
     entries = await editor.readDir(editor.localPath(base));
@@ -110,7 +92,7 @@ export async function scanArchiveManifests(): Promise<{ slug: string; path: stri
     // The path travels with the entries: whoever acts on one has to write
     // the change back to the file it came out of, which for a project still
     // under a legacy name is not the one its repo root now points at.
-    if (manifest) out.push({ slug: e.name, path, manifest });
+    if (manifest) out.push({ path, manifest });
   }
   return out;
 }
