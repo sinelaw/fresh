@@ -6,23 +6,27 @@
 import { raw } from "../lib/widgets.ts";
 import { resolveCanonicalRepoRoot } from "./git.ts";
 import { type AgentSession, type ArchiveManifest, type ArchivedSession } from "./types.ts";
-import { slugify } from "../lib/path_slug.ts";
+import { legacyProjectStateDirs, projectStateDir } from "../lib/path_slug.ts";
 
 const editor = getEditor();
 
 function archiveManifestPath(repoRoot: string): string {
-  return editor.pathJoin(
-    editor.getDataDir(),
-    "orchestrator",
-    slugify(repoRoot),
-    "archived.json",
-  );
+  return editor.pathJoin(projectStateDir(editor, repoRoot), "archived.json");
 }
 
-export async function loadArchiveManifest(repoRoot: string): Promise<ArchiveManifest> {
-  const path = archiveManifestPath(repoRoot);
+/// A manifest and the file it was read from — which is the file a change to
+/// it has to go back to, so the two travel together.
+export interface LoadedManifest {
+  path: string;
+  manifest: ArchiveManifest;
+}
+
+/// The manifest stored at `path`, or null when there is no readable one
+/// there. A corrupt file reads as absent: bad data hides its own repo's
+/// archive rather than bricking the dialog or the whole listing.
+export async function readArchiveManifestAt(path: string): Promise<ArchiveManifest | null> {
   const raw = await editor.readFileAsync(editor.localPath(path));
-  if (!raw) return { version: 1, sessions: [] };
+  if (!raw) return null;
   try {
     const parsed = JSON.parse(raw);
     if (
@@ -32,17 +36,49 @@ export async function loadArchiveManifest(repoRoot: string): Promise<ArchiveMani
       return parsed as ArchiveManifest;
     }
   } catch (_) {
-    // Fall through to fresh manifest — bad data shouldn't
-    // brick the dialog.
+    // Fall through — treated as "no manifest here".
   }
-  return { version: 1, sessions: [] };
+  return null;
 }
 
-export async function saveArchiveManifest(repoRoot: string, m: ArchiveManifest): Promise<boolean> {
+/// A project's archive manifest, and the file to write it back to.
+///
+/// Falls back to the state directories a release before the storage key used
+/// (`legacyProjectStateDirs`). Nothing migrates those: a worktree is found
+/// through git, which records it in the repository by absolute path, and
+/// every path inside a manifest entry is absolute too, so the manifest is
+/// the only thing that has to be found again — and it is read, and written,
+/// where it already is.
+///
+/// **Writing back to where it was found is the point.** The entry a caller
+/// drops has to leave the file that holds it. Writing to the storage key's
+/// path instead would leave the old file still saying the workspace is
+/// archived, so `scanArchiveManifests` — which walks every directory and
+/// cares nothing for the key — would keep listing a workspace that is back
+/// on disk, and a second unarchive of it would fail on a worktree that had
+/// already moved.
+///
+/// With no manifest anywhere, the current path comes back, so a project's
+/// first archive lands under the storage key.
+export async function loadArchiveManifest(repoRoot: string): Promise<LoadedManifest> {
   const path = archiveManifestPath(repoRoot);
-  const dir = editor.pathDirname(path);
+  const manifest = await readArchiveManifestAt(path);
+  if (manifest) return { path, manifest };
+  for (const dir of legacyProjectStateDirs(editor, repoRoot)) {
+    const legacy = editor.pathJoin(dir, "archived.json");
+    if (legacy === path) continue;
+    const found = await readArchiveManifestAt(legacy);
+    if (found) return { path: legacy, manifest: found };
+  }
+  return { path, manifest: { version: 1, sessions: [] } };
+}
+
+/// Write a manifest to the file it came from (`LoadedManifest.path`), never
+/// to a path rebuilt from the repo root — see `loadArchiveManifest`.
+export async function saveArchiveManifest(at: string, m: ArchiveManifest): Promise<boolean> {
+  const dir = editor.pathDirname(at);
   if (!(await editor.createDirAsync(editor.localPath(dir)))) return false;
-  return await editor.replaceFileAsync(editor.localPath(path), JSON.stringify(m, null, 2));
+  return await editor.replaceFileAsync(editor.localPath(at), JSON.stringify(m, null, 2));
 }
 
 /// Every archive manifest on this machine, paired with the entries it holds.
@@ -52,9 +88,9 @@ export async function saveArchiveManifest(repoRoot: string, m: ArchiveManifest):
 /// entries carry `repo_root`; for older ones the repo is recovered from the
 /// archived worktree itself (`archivedRepoRoot`) at the point it is needed,
 /// which is the one place that needs it.
-export async function scanArchiveManifests(): Promise<{ slug: string; manifest: ArchiveManifest }[]> {
+export async function scanArchiveManifests(): Promise<{ slug: string; path: string; manifest: ArchiveManifest }[]> {
   const base = editor.pathJoin(editor.getDataDir(), "orchestrator");
-  const out: { slug: string; manifest: ArchiveManifest }[] = [];
+  const out: { slug: string; path: string; manifest: ArchiveManifest }[] = [];
   let entries: DirEntry[];
   try {
     entries = await editor.readDirAsync(editor.localPath(base));
@@ -70,17 +106,11 @@ export async function scanArchiveManifests(): Promise<{ slug: string; manifest: 
     // graveyard), not a per-repo state directory.
     if (!e.is_dir || e.name.startsWith(".")) continue;
     const path = editor.pathJoin(base, e.name, "archived.json");
-    const raw = await editor.readFileAsync(editor.localPath(path));
-    if (!raw) continue;
-    try {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === "object" && Array.isArray(parsed.sessions)) {
-        out.push({ slug: e.name, manifest: parsed as ArchiveManifest });
-      }
-    } catch (_) {
-      // A corrupt manifest hides its own repo's archive rather than
-      // failing the whole listing — same tolerance as `loadArchiveManifest`.
-    }
+    const manifest = await readArchiveManifestAt(path);
+    // The path travels with the entries: whoever acts on one has to write
+    // the change back to the file it came out of, which for a project still
+    // under a legacy name is not the one its repo root now points at.
+    if (manifest) out.push({ slug: e.name, path, manifest });
   }
   return out;
 }
@@ -125,12 +155,7 @@ export async function archivedRepoRoot(e: ArchivedSession): Promise<string | nul
 // is already there — `git worktree move` refuses that — so an occupied name
 // takes the next free `-2`, `-3`, … instead of failing the archive.
 export async function archivedPathFor(repoRoot: string, s: AgentSession): Promise<string> {
-  const graveyard = editor.pathJoin(
-    editor.getDataDir(),
-    "orchestrator",
-    slugify(repoRoot),
-    ".archived",
-  );
+  const graveyard = editor.pathJoin(projectStateDir(editor, repoRoot), ".archived");
   // `s.hostLabel` is NOT a fallback here: it is a display string too (the
   // reconcile sites write it from the window's own label, and the rename path
   // overwrites it), so falling back to it would put the very characters this

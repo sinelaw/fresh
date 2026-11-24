@@ -17,7 +17,7 @@ import { type MachineOption, loadRepositories, machineKeyLabel, machineOptionKey
 import { allSessions, getSession } from "./sessions.ts";
 import { isHostKeyFailure } from "./ssh.ts";
 import { type AgentSession, type Repository } from "./types.ts";
-import { slugify } from "../lib/path_slug.ts";
+import { projectStateDir } from "../lib/path_slug.ts";
 import { expandHome, homeDir, tildePath } from "./util.ts";
 
 const editor = getEditor();
@@ -331,7 +331,7 @@ export function worktreeFields(wf: WorkspaceForm, f: NewSessionForm): WidgetSpec
 // the project path the user can see in the field above.
 export function localWorktreePath(f: NewSessionForm, name: string): string {
   const project = expandHome(f.projectPath.value.trim() || f.defaultProjectPath);
-  return editor.pathJoin(editor.getDataDir(), "orchestrator", slugify(project), name);
+  return editor.pathJoin(projectStateDir(editor, project), name);
 }
 
 // The worktree group for a remote workspace. Same three controls the local

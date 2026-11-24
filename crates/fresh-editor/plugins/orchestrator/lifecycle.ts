@@ -5,7 +5,7 @@
 
 import { type WidgetSpec, button, col, endRow, label, spacer, toggle } from "../lib/widgets.ts";
 import { FRESH_CLI_ALLOW_SCRIPT } from "./agents.ts";
-import { archivedPathFor, archivedRepoRoot, loadArchiveManifest, saveArchiveManifest } from "./archive.ts";
+import { archivedPathFor, archivedRepoRoot, loadArchiveManifest, readArchiveManifestAt, saveArchiveManifest } from "./archive.ts";
 import { type DockStore, sessionShortName } from "./dock_store.ts";
 import { resolveCanonicalRepoRoot, worktreeRepoRoot } from "./git.ts";
 import { looksLikeOurRemoteWorktree, remoteWorktreeReachable, removeRemoteWorktree } from "./machines.ts";
@@ -300,7 +300,7 @@ export function stopOne(lc: Lifecycle, id: WindowId): boolean {
 ///
 /// Does NOT trigger sync — the caller batches that, matching the other
 /// lifecycle cores.
-export async function unarchiveOne(e: ArchivedSession): Promise<LifecycleResult> {
+export async function unarchiveOne(e: ArchivedSession, foundAt: string): Promise<LifecycleResult> {
   const repoRoot = await archivedRepoRoot(e);
   if (!repoRoot) return { ok: false, err: editor.t("err.not_git_repo") };
 
@@ -337,9 +337,12 @@ export async function unarchiveOne(e: ArchivedSession): Promise<LifecycleResult>
     }
   }
 
-  const manifest = await loadArchiveManifest(repoRoot);
+  // `foundAt`, not a path rebuilt from `repoRoot`: the entry has to leave
+  // the file the caller read it out of, which is the only file that will
+  // stop listing it.
+  const manifest = (await readArchiveManifestAt(foundAt)) ?? { version: 1, sessions: [] };
   manifest.sessions = manifest.sessions.filter((x) => x.root !== e.root);
-  await saveArchiveManifest(repoRoot, manifest);
+  await saveArchiveManifest(foundAt, manifest);
   // Nothing re-adds the row to the model here: the worktree is back on disk,
   // so the discovered-worktree scan picks it up as an unopened row the next
   // time it runs (and `focusWorkspace` / Enter opens it). Forcing a window
@@ -497,7 +500,7 @@ export async function archiveOneNow(lc: Lifecycle, dock: DockView, id: WindowId)
         repoRoot,
       };
     }
-    const manifest = await loadArchiveManifest(repoRoot);
+    const { path: manifestPath, manifest } = await loadArchiveManifest(repoRoot);
     manifest.sessions.push({
       label: s.label,
       root: archivedRoot,
@@ -506,7 +509,7 @@ export async function archiveOneNow(lc: Lifecycle, dock: DockView, id: WindowId)
       archived_at: new Date().toISOString(),
       repo_root: repoRoot,
     });
-    await saveArchiveManifest(repoRoot, manifest);
+    await saveArchiveManifest(manifestPath, manifest);
     // A discovered row has no window_closed hook to drop it — remove it
     // from the model directly.
     if (s.discovered) {
@@ -526,7 +529,7 @@ export async function archiveOneNow(lc: Lifecycle, dock: DockView, id: WindowId)
   // future Unarchive reopen a window there — then drops the live record.
   // The window was already closed above.
   const repoRoot = (await resolveCanonicalRepoRoot(s.root)) ?? s.root;
-  const manifest = await loadArchiveManifest(repoRoot);
+  const { path: manifestPath, manifest } = await loadArchiveManifest(repoRoot);
   manifest.sessions.push({
     label: s.label,
     root: s.root,
@@ -535,7 +538,7 @@ export async function archiveOneNow(lc: Lifecycle, dock: DockView, id: WindowId)
     archived_at: new Date().toISOString(),
     repo_root: repoRoot,
   });
-  await saveArchiveManifest(repoRoot, manifest);
+  await saveArchiveManifest(manifestPath, manifest);
   dropSession(lc.sessions, id);
   // In-place archive leaves the directory on disk, so its persisted
   // workspace must be forgotten too — otherwise discovery re-adds it as a
@@ -640,14 +643,14 @@ export async function deleteOneNow(lc: Lifecycle, dock: DockView, id: WindowId, 
     // already archived (delete-from-archived drops dormant sessions). It is
     // matched by folder, never by label: labels are display text, and two
     // workspaces can share one.
-    const manifest = await loadArchiveManifest(rr);
+    const { path: manifestPath, manifest } = await loadArchiveManifest(rr);
     const before = manifest.sessions.length;
     const gone = normRoot(s.root);
     manifest.sessions = manifest.sessions.filter(
       (e) => normRoot(e.root) !== gone && normRoot(e.original_root) !== gone,
     );
     if (manifest.sessions.length !== before) {
-      await saveArchiveManifest(rr, manifest);
+      await saveArchiveManifest(manifestPath, manifest);
     }
   }
 
