@@ -19,7 +19,7 @@ import { type Sessions, allSessions, dropSession, forgetDiscoveredId, getSession
 import { lastNonEmptyLine, spawnCollect } from "./shell.ts";
 import { isHostKeyFailure, isLocalDir } from "./ssh.ts";
 import { type AgentSession, type CreateSpec, type DockView, type FormView, type RemoteFacet } from "./types.ts";
-import { slugify } from "../lib/path_slug.ts";
+import { projectStateDir } from "../lib/path_slug.ts";
 import { normRoot } from "./util.ts";
 
 const editor = getEditor();
@@ -410,7 +410,7 @@ export async function discardCreatedWorktree(repoRoot: string, root: string): Pr
 export async function freeWorktreeName(projectPath: string, name: string): Promise<string> {
   const repoRoot = (await resolveCanonicalRepoRoot(projectPath)) ?? projectPath;
   const taken = async (n: string): Promise<boolean> => {
-    const root = editor.pathJoin(editor.getDataDir(), "orchestrator", slugify(repoRoot), n);
+    const root = editor.pathJoin(projectStateDir(editor, repoRoot), n);
     if (await editor.fileExists(editor.localPath(root))) return true;
     const ref = await spawnCollect(
       "git",
@@ -470,7 +470,7 @@ export async function runLocalCreate(cr: Creator, id: WindowId): Promise<void> {
   relabelPending(cr, id, sessionName);
 
   const root = createWorktree
-    ? editor.pathJoin(editor.getDataDir(), "orchestrator", slugify(repoRoot), sessionName)
+    ? editor.pathJoin(projectStateDir(editor, repoRoot), sessionName)
     : projectPath;
 
   // Recovery idempotency: a worktree left on disk by an interrupted run is

@@ -1312,21 +1312,23 @@ async function apiUnarchiveWorkspace(target: string): Promise<boolean> {
   // Match on the archived path first (unique), then the display name, which
   // is what a human reads off the listing. A name shared by two archived
   // workspaces resolves to the newest, matching the listing's own order.
-  let match: ArchivedSession | null = null;
-  for (const { manifest } of await scanArchiveManifests()) {
+  // The manifest's own path travels with the match: the entry has to be
+  // cleared from the file it was read out of (see `loadArchiveManifest`).
+  let match: { entry: ArchivedSession; at: string } | null = null;
+  for (const { path, manifest } of await scanArchiveManifests()) {
     for (const e of manifest.sessions) {
       if (e.root === want) {
-        match = e;
+        match = { entry: e, at: path };
         break;
       }
-      if (e.label === want && (!match || e.archived_at > match.archived_at)) {
-        match = e;
+      if (e.label === want && (!match || e.archived_at > match.entry.archived_at)) {
+        match = { entry: e, at: path };
       }
     }
-    if (match && match.root === want) break;
+    if (match && match.entry.root === want) break;
   }
   if (!match) return false;
-  const res = await unarchiveOne(match);
+  const res = await unarchiveOne(match.entry, match.at);
   if (!res.ok) throw new Error(res.err || "unarchive failed");
   void refreshDiscoveredWorktrees(ctx.sync);
   // The manifest changed, so push it the same way the archive path does.
