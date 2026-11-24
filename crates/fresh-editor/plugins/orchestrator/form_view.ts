@@ -17,7 +17,7 @@ import { type MachineOption, loadRepositories, machineKeyLabel, machineOptionKey
 import { allSessions, getSession } from "./sessions.ts";
 import { isHostKeyFailure } from "./ssh.ts";
 import { type AgentSession, type Repository } from "./types.ts";
-import { projectStateDir } from "../lib/path_slug.ts";
+import { projectStateDir, safeNameComponent } from "../lib/path_slug.ts";
 import { expandHome, homeDir, tildePath } from "./util.ts";
 
 const editor = getEditor();
@@ -227,8 +227,11 @@ export function localBodyFields(wf: WorkspaceForm): WidgetSpec[] {
 
 // What the workspace will be called: the typed name, or the auto-generated
 // default the Workspace Name field is showing as its placeholder.
+/// The name the launch will use, which is also the worktree's directory and
+/// the branch cut for it — so a typed name is reduced to what both can hold
+/// *here*, where the form previews it, rather than quietly somewhere later.
 export function plannedWorkspaceName(wf: WorkspaceForm, f: NewSessionForm): string {
-  return f.name.value.trim() || formDefaultSessionName(wf, f);
+  return safeNameComponent(f.name.value.trim()) || formDefaultSessionName(wf, f);
 }
 
 // The auto-name an empty Workspace field launches with. The folder probe names
