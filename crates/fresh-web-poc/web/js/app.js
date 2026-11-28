@@ -49,7 +49,7 @@ const KEYS_KEY = "fresh-poc:keys";
 export function loadSettings() {
   /** const k: Settings | Null */
   const k = read(SETTINGS_KEY);
-  return k === null ? DEFAULT_SETTINGS : { ...DEFAULT_SETTINGS, ...k, flags: flagsFrom(k.flags) };
+  return k === null ? DEFAULT_SETTINGS : { ...DEFAULT_SETTINGS, ...k, flags: flagsFrom(k.flags ?? {}) };
 }
 // The flags kept, each one not kept at its default.
 /** function flagsFrom(kept: Dict<Boolean>) => Dict<Boolean> */
@@ -1726,6 +1726,7 @@ export class App {
   rebind() {
     this.bindings = bindingsOf(keymapOf(this.settings.keymap, this.keys, this.userKeys));
     this.showKeys();
+    this.menubar.render();
   }
   // What the top bar says of the keys: its hint, and the tooltips of the
   // workspace's name and the skin button.

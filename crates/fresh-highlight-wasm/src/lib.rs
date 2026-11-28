@@ -330,7 +330,7 @@ pub unsafe extern "C" fn hl_open_declared(doc: u32, text_ptr: *const u8, text_le
 /// [`REGION_UNKNOWN_LANGUAGE`], [`REGION_OVERLAPS`] or [`REGION_EMPTY`]
 /// (the last two dropped). A region past the text's end, or a malformed
 /// list, is an error, and the regions stay as they were. Every line is
-/// highlighted anew; [`hl_replace`] clears the regions.
+/// highlighted anew; [`hl_close`] drops them with the document.
 ///
 /// # Safety
 /// `ptr` points to `len` readable bytes.

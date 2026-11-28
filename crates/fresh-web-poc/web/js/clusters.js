@@ -73,9 +73,14 @@ export function clustersIn(text, from, to) {
 
 // Characters of words: letters (with their marks), digits and `_`.
 const WORD = /[\p{L}\p{N}\p{M}_]/u;
-// Whether the code point at UTF-16 index `i` of `text` is one of a word.
+// Whether the code point at (or, from its second half, holding) UTF-16
+// index `i` of `text` is one of a word.
 /** function wordCharAt(text: String, i: Number) => Boolean */
-export function wordCharAt(text, i) { return i >= 0 && i < text.length && WORD.test(String.fromCodePoint(text.codePointAt(i) ?? 0)); }
+export function wordCharAt(text, i) {
+  if (i < 0 || i >= text.length) return false;
+  const at = i > 0 && isLow(text.charCodeAt(i)) && isHigh(text.charCodeAt(i - 1)) ? i - 1 : i;
+  return WORD.test(String.fromCodePoint(text.codePointAt(at) ?? 0));
+}
 
 // Columns between tab stops.
 export const TAB = 4;

@@ -239,11 +239,14 @@ export function activate(app) {
 
   // The identifier characters that end `s`.
   const wordEnd = (s) => s.slice(s.search(/[\w$]*$/));
-  // The word around the cursor, as a rename starts from (empty: none).
+  // The identifier characters that start `s`.
+  const wordStart = (s) => s.slice(0, s.search(/[^\w$]|$/));
+  // The identifier around the cursor, as a rename starts from (empty:
+  // none). An identifier, not a word: `$el` is one.
   /** const currentWord: (ViewHandle) => String */
   const currentWord = (v) => {
-    const w = fresh.wordAt(app, v.buffer, v.cursor());
-    return (w === null ? null : v.buffer.text(w.start, w.end)) ?? "";
+    const p = v.cursor();
+    return wordEnd(v.buffer.text(Math.max(0, p - 100), p) || "") + wordStart(v.buffer.text(p, p + 100) || "");
   };
 
   const rename = async () => {

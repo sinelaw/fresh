@@ -24,7 +24,9 @@ import { $ } from "./dom.js";
 import { listOf, found } from "./maybe.js";
 import { read, write } from "./store.js";
 
-const KEY = "fresh-poc:skin";
+// The storage key of the skin chosen last (it names its shape: a JSON
+// string; what is kept in another shape is left alone).
+const KEY = "fresh-poc:skin2";
 
 // The skin chosen last in this browser.
 /** function savedSkin() => String | Null */

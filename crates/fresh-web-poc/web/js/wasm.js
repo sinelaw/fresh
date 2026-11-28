@@ -8,8 +8,6 @@
 // code (0: ok) or a pointer to its answer (0: failed), and `hl_error` then
 // says why. Answers live in the module's memory until its next call.
 
-import { byteLen } from "./utf8.js";
-
 const dec = new TextDecoder();
 const enc = new TextEncoder();
 
@@ -60,10 +58,7 @@ export class Wasm {
   }
   // A [len u32][utf8] string at `ptr`.
   /** method str(ptr: Number) => String */
-  str(ptr) {
-    const n = this.u32(ptr);
-    return dec.decode(this.bytesAt(ptr + 4, n));
-  }
+  str(ptr) { return dec.decode(this.framed(ptr)); }
   // What the last failed call says.
   /** method failed() => Error */
   failed() { return new Error(this.str(this.x.hl_error() >>> 0)); }
@@ -102,11 +97,9 @@ export class Wasm {
   // `f(ptr, len)` with `text`'s UTF-8 written into the module's memory.
   /** method withText<T>(text: String, f: (Number, Number) => T) => T */
   withText(text, f) {
-    const n = byteLen(text);
-    return this.withSpace(n, (p) => {
-      enc.encodeInto(text, this.bytesAt(p, n));
-      return f(p, n);
-    });
+    // UTF-16 to UTF-8 is at most three bytes a unit.
+    const cap = 3 * text.length;
+    return this.withSpace(cap, (p) => f(p, enc.encodeInto(text, this.bytesAt(p, cap)).written));
   }
   // `f(ptr)` with `n` bytes of the module's memory to fill.
   /** method withSpace<T>(n: Number, f: (Number) => T) => T */
