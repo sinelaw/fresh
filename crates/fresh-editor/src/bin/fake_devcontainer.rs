@@ -734,9 +734,13 @@ fn run_replacing(mut cmd: Command) -> Result<ExitCode, String> {
     #[cfg(not(unix))]
     {
         let status = cmd.status().map_err(|e| format!("fake-docker exec: {e}"))?;
-        Ok(ExitCode::from(
-            status.code().map(|c| c.clamp(0, 255) as u8).unwrap_or(1),
-        ))
+        // A code that does not fit (Windows' NTSTATUS crash codes are
+        // negative as i32) is a failure, never 0.
+        Ok(match status.code() {
+            Some(0) => ExitCode::SUCCESS,
+            Some(code) => ExitCode::from(u8::try_from(code).ok().filter(|c| *c != 0).unwrap_or(1)),
+            None => ExitCode::from(1),
+        })
     }
 }
 

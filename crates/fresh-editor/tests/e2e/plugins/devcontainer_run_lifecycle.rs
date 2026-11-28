@@ -18,8 +18,11 @@
 //! the palette can run here. The container hooks are covered with the fake
 //! CLI in `devcontainer_spec_conformance`.
 //!
-//! The command, `echo ran> lifecycle-ran.txt`, means the same in `sh` and
-//! `cmd.exe`, and its relative path is what checks the directory.
+//! The command, `echo "ran ok"> lifecycle-ran.txt`, works in `sh` and
+//! `cmd.exe` alike, and its relative path is what checks the directory.
+//! Its quotes check that the command reaches `cmd.exe` as written: passed
+//! as an ordinary argument, `"` arrived as `\"` (cmd writes the quotes
+//! into the file, `sh` drops them; neither writes a backslash).
 //!
 //! Without a fix the marker never appears and `wait_until` hangs until
 //! nextest's external timeout fires (intentional — CONTRIBUTING forbids
@@ -45,7 +48,7 @@ fn run_lifecycle_runs_initialize_command_in_the_workspace() {
     let dc_json = serde_json::json!({
         "name": "fake",
         "image": "ubuntu:22.04",
-        "initializeCommand": "echo ran> lifecycle-ran.txt",
+        "initializeCommand": "echo \"ran ok\"> lifecycle-ran.txt",
     });
     fs::write(dc.join("devcontainer.json"), dc_json.to_string()).unwrap();
     let plugins_dir = workspace.join("plugins");
@@ -108,4 +111,13 @@ fn run_lifecycle_runs_initialize_command_in_the_workspace() {
         .unwrap();
 
     harness.wait_until(|_| marker.is_file()).unwrap();
+    // The file can exist before the shell has written it.
+    harness
+        .wait_until(|_| fs::read_to_string(&marker).is_ok_and(|text| text.contains("ran ok")))
+        .unwrap();
+    let written = fs::read_to_string(&marker).unwrap();
+    assert!(
+        !written.contains('\\'),
+        "the command must reach the shell as written; it wrote {written:?}"
+    );
 }

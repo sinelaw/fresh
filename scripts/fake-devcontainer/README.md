@@ -10,6 +10,14 @@ and `docker`. It is the same on every platform, Windows included.
 The e2e tests get it through `HarnessOptions::with_fake_devcontainer()`.
 The program's own documentation lists its state files and knobs.
 
+The suites that use it are compiled only with that feature, which is not
+a default one (a default feature would install the fake with Fresh). CI
+turns it on; to run them locally:
+
+```bash
+cargo test -p fresh-editor --features test-fakes --test all_tests devcontainer
+```
+
 ## Manual use
 
 ```bash

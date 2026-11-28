@@ -9,14 +9,14 @@
 //! `mkdir -p` for the folder (a `cmd.exe` builtin there, so the spawn
 //! failed with "program not found"), and `sh -c '... 2> log'` for `up`.
 //!
-//! The in-tree fake CLI that `devcontainer_attach_e2e` uses is a bash
-//! script, so those tests are Unix-only and never saw this. This test
-//! runs on every OS: it puts a few-line fake `devcontainer` on `$PATH`
-//! (a `.cmd` on Windows, which is the npm shim's name the plugin probes
-//! for there), one that answers `--version` and fails `up` with a
-//! message on stderr. By the time the "attach failed" popup shows, the
-//! `initializeCommand` must have run in the workspace, the build-log
-//! folder must exist, and the log must hold the CLI's error.
+//! This test runs on every OS with a few-line fake `devcontainer` on
+//! `$PATH` that answers `--version` and fails `up` with a message on
+//! stderr. On Windows it is a `.cmd`, as npm installs the real CLI, which
+//! the shared Rust fake (`devcontainer_attach_e2e`) is not: the host spawn
+//! has to find it by the name `devcontainer` and run it through `cmd.exe`.
+//! By the time the "attach failed" popup shows, the `initializeCommand`
+//! must have run in the workspace, the build-log folder must exist, and
+//! the log must hold the CLI's error.
 
 #![cfg(feature = "plugins")]
 
@@ -56,25 +56,6 @@ fn write_fake_devcontainer(bin: &Path) {
          exit /b 1\r\n",
     )
     .unwrap();
-}
-
-/// Tick until `cond` holds, or panic with the screen after ~10s.
-fn bounded_wait<F>(harness: &mut EditorTestHarness, what: &str, mut cond: F)
-where
-    F: FnMut(&EditorTestHarness) -> bool,
-{
-    for _ in 0..200 {
-        harness.tick_and_render().unwrap();
-        if cond(harness) {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        harness.advance_time(std::time::Duration::from_millis(50));
-    }
-    panic!(
-        "timed out waiting for {what}.\nScreen:\n{}",
-        harness.screen_to_string()
-    );
 }
 
 #[test]
@@ -117,15 +98,19 @@ fn attach_runs_host_steps_and_logs_cli_errors_on_every_os() {
     )
     .unwrap();
 
-    bounded_wait(&mut harness, "devcontainer plugin commands", |h| {
-        let reg = h.editor().command_registry().read().unwrap();
-        reg.get_all().iter().any(|c| c.name == "%cmd.run_lifecycle")
-    });
+    harness
+        .wait_until(|h| {
+            let reg = h.editor().command_registry().read().unwrap();
+            reg.get_all().iter().any(|c| c.name == "%cmd.run_lifecycle")
+        })
+        .unwrap();
     harness.editor().fire_plugins_loaded_hook();
-    bounded_wait(&mut harness, "the Reopen in Container popup", |h| {
-        let s = h.screen_to_string();
-        s.contains("Dev Container Detected") && s.contains("Reopen in Container")
-    });
+    harness
+        .wait_until(|h| {
+            let s = h.screen_to_string();
+            s.contains("Dev Container Detected") && s.contains("Reopen in Container")
+        })
+        .unwrap();
     harness
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
@@ -133,9 +118,9 @@ fn attach_runs_host_steps_and_logs_cli_errors_on_every_os() {
     // The fake fails `up`, so the attach ends in the failed-attach
     // popup either way. On Windows it used to end there earlier,
     // before the log folder was made and before `up` ran.
-    bounded_wait(&mut harness, "the attach-failed popup", |h| {
-        h.screen_to_string().contains("Dev Container Attach Failed")
-    });
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Dev Container Attach Failed"))
+        .unwrap();
 
     assert!(
         workspace.join("init-ran.txt").is_file(),

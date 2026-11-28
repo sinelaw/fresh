@@ -848,7 +848,9 @@ function shellForPlatform(platform: string): Shell {
 
 /// `cmd` run through `shell`. On Windows this is `cmd.exe /d /s /c`, which
 /// is how the dev-container CLI runs a string command there (Node's
-/// `shell: true`); everywhere else `sh -c`.
+/// `shell: true`); the host spawn hands cmd a final `/c <command>` as its
+/// raw command line, so quotes in it arrive as written. Everywhere else
+/// `sh -c`.
 function shellInvocation(shell: Shell, cmd: string): Invocation {
   return shell === "cmd"
     ? { program: "cmd", args: ["/d", "/s", "/c", cmd] }
@@ -1874,22 +1876,15 @@ async function runInitializeCommand(
 }
 
 /// The dev-container CLI to run on `host`, or null when there is none.
-/// Probes by running `<candidate> --version` through the same spawn the
+/// Probes by running `devcontainer --version` through the same spawn the
 /// attach uses, instead of asking `which`: Windows has no `which`, so that
 /// probe said "CLI Not Found" there however the CLI was installed (#2201),
-/// and even on Unix it answers the wrong question.
-///
-/// On Windows a spawn resolves `devcontainer` to `devcontainer.exe` (Bun's
-/// shim) but never to `devcontainer.cmd` (npm's), which has to be named.
+/// and even on Unix it answers the wrong question. On Windows the host
+/// spawn finds npm's `devcontainer.cmd` and Bun's `devcontainer.exe` by
+/// that one name, as a shell would.
 async function resolveDevcontainerBin(host: Host): Promise<string | null> {
-  const candidates = host.shell === "cmd" ? ["devcontainer", "devcontainer.cmd"] : ["devcontainer"];
-  for (const bin of candidates) {
-    const probe = await host.run({ program: bin, args: ["--version"] });
-    if (probe.exit_code === 0) {
-      return bin;
-    }
-  }
-  return null;
+  const probe = await host.run({ program: "devcontainer", args: ["--version"] });
+  return probe.exit_code === 0 ? "devcontainer" : null;
 }
 
 /// An attach in progress, for one window. At most one per window
@@ -2352,9 +2347,12 @@ async function devcontainer_cancel_attach(): Promise<void> {
     return;
   }
   // Flag first, so the attach sees it when the killed `up` returns and
-  // does not paint FailedAttach over Local.
+  // does not paint FailedAttach over Local. The window is free again at
+  // once rather than when `up` returns: on Windows, killing npm's
+  // `devcontainer.cmd` stops `cmd.exe` but not the Node process under it,
+  // and `up` settles only when that exits.
   session.cancelled = true;
-  if (session.pending !== null) attaches.delete(session.window.id);
+  attaches.delete(session.window.id);
   editor.setRemoteIndicatorState({ kind: "local" });
   editor.setStatus(editor.t("status.attach_cancelled"));
   if (session.up !== null) void session.up.kill();
@@ -2628,7 +2626,12 @@ editor.on("action_popup_result", (data) => {
   }
 });
 editor.on("authority_changed", () => {
-  registerCommands();
+  // A window switch fires this before `active_window_changed`, so the
+  // config may still be the previous window's: load this one's first.
+  followActiveWindowFolder();
+  // A folder without a usable config keeps what `setUpForCwd` gave it:
+  // nothing, or the recovery commands for a broken config.
+  if (config) registerCommands();
   const window = activeWindowRef();
   // Attaching does not restart the editor, so this is where an attach's
   // outcome is learned.
@@ -2973,15 +2976,18 @@ function devcontainer_maybe_show_attach_prompt(): void {
 /// typed elsewhere while the background editor is up, an Orchestrator
 /// session) gets that folder's config, commands and attach offer, just
 /// as a first launch there would (#3779).
-function devcontainer_on_active_window_changed(): void {
+function followActiveWindowFolder(): void {
   const cwd = editor.getCwd();
-  if (cwd !== detectedCwd) {
-    detectedCwd = cwd;
-    config = null;
-    configPath = null;
-    unregisterConfigCommands();
-    if (setUpForCwd()) devcontainer_maybe_show_attach_prompt();
-  }
+  if (cwd === detectedCwd) return;
+  detectedCwd = cwd;
+  config = null;
+  configPath = null;
+  unregisterConfigCommands();
+  if (setUpForCwd()) devcontainer_maybe_show_attach_prompt();
+}
+
+function devcontainer_on_active_window_changed(): void {
+  followActiveWindowFolder();
   // What came due for this window while it was in the background: its
   // status, indicator and popups, then an attach that finished meanwhile.
   const windowId = editor.activeWindow();

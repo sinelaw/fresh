@@ -132,13 +132,30 @@ fn dev_container_command_names(harness: &EditorTestHarness) -> Vec<String> {
 // Critical: commands disappear after a Rebuild with broken JSON
 // ---------------------------------------------------------------------------
 
-/// Whether a build log (`build-<timestamp>.log`) is on screen. By file
-/// name, not by its folder: how much of the path shows, and with which
-/// separator, differs by platform.
+/// Whether a build log (`.fresh-cache/devcontainer-logs/build-<ts>.log`)
+/// is open in a buffer and shown. Checked on the buffer's path by its
+/// components rather than on screen text, whose separator and how much of
+/// the path shows differ by platform.
 #[cfg(feature = "test-fakes")]
 fn build_log_on_screen(harness: &EditorTestHarness) -> bool {
-    let screen = harness.screen_to_string();
-    screen.contains("build-") && screen.contains(".log")
+    let handle = harness
+        .editor()
+        .plugin_manager()
+        .state_snapshot_handle()
+        .expect("plugin manager must have a state snapshot in plugins-feature builds");
+    let open = handle.read().unwrap().buffers.values().any(|b| {
+        b.path.as_deref().is_some_and(|p| {
+            let in_log_dir = p
+                .parent()
+                .and_then(|d| d.file_name())
+                .is_some_and(|n| n == "devcontainer-logs");
+            let named = p
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("build-"));
+            in_log_dir && named
+        })
+    });
+    open && harness.screen_to_string().contains("build-")
 }
 
 /// Drive the attach popup, accept it, and pump until the container

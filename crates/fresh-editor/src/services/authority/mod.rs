@@ -1303,7 +1303,10 @@ pub async fn connect_ssh_authority(
     ))
 }
 
-/// The platform an authority's machine runs, as a plugin sees it.
+/// The platform an authority's machine runs, as a plugin sees it: the OS
+/// its commands run on. That is all it describes. A container authority
+/// keeps this computer's filesystem (the workspace is bind-mounted), so
+/// its `home` and file access are the host's while its commands are Linux.
 ///
 /// Decided by where commands run (`command_wrap`), not by `session_spec`:
 /// that files a container under `Local` (only its plugin can reconnect it),

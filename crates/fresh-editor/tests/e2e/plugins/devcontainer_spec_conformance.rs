@@ -1104,10 +1104,12 @@ fn wait_for_default_blocks_up_at_update_content_command() {
     let probe_temp = tempfile::tempdir().unwrap();
     let order = probe_temp.path().join("order.log");
 
-    // Pre-waitFor hooks are instant. Post-waitFor hooks sleep
-    // long enough that the test reliably observes the gap (the
-    // harness needs ~hundreds of ms to attach + take the staged
-    // authority + run the assertion before the bg sleeps end).
+    // Pre-waitFor hooks are instant. The first post-waitFor hook sleeps
+    // long enough that the test reliably observes the gap (the harness
+    // needs ~hundreds of ms to attach + take the staged authority + run
+    // the assertion before it ends). The background hooks run one after
+    // another, as the real CLI's do, so the later ones need no sleep of
+    // their own to stay out of the immediate read.
     let dc_json = format!(
         r#"{{
   "name": "b1a-default-waitfor",
@@ -1117,8 +1119,8 @@ fn wait_for_default_blocks_up_at_update_content_command() {
   "onCreateCommand":     "echo onCreate >> {p}",
   "updateContentCommand":"echo updateContent >> {p}",
   "postCreateCommand":   "sleep 1 && echo postCreate >> {p}",
-  "postStartCommand":    "sleep 1.2 && echo postStart >> {p}",
-  "postAttachCommand":   "sleep 1.4 && echo postAttach >> {p}"
+  "postStartCommand":    "echo postStart >> {p}",
+  "postAttachCommand":   "echo postAttach >> {p}"
 }}
 "#,
         p = shell_path(&order),
@@ -1155,9 +1157,9 @@ fn wait_for_default_blocks_up_at_update_content_command() {
          Got: {immediate:?}"
     );
 
-    // Now wait for all bg hooks to drain. `postAttach` is the
-    // slowest at sleep 1.4s; give a generous deadline.
-    let final_done_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    // Now wait for all bg hooks to drain: about 1s of sleep in all, with
+    // a generous deadline for slow runners.
+    let final_done_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while std::time::Instant::now() < final_done_deadline {
         let lines = read_order_log(&order);
         if lines.len() >= 6 {
@@ -1204,7 +1206,7 @@ fn wait_for_explicit_value_changes_the_cutoff() {
   "initializeCommand":   "echo init >> {p}",
   "onCreateCommand":     "echo onCreate >> {p}",
   "updateContentCommand":"sleep 1 && echo updateContent >> {p}",
-  "postCreateCommand":   "sleep 1.2 && echo postCreate >> {p}"
+  "postCreateCommand":   "echo postCreate >> {p}"
 }}
 "#,
         p = shell_path(&order),
@@ -1234,7 +1236,7 @@ fn wait_for_explicit_value_changes_the_cutoff() {
          later must NOT have run when `up` returned. Got: {immediate:?}"
     );
 
-    let final_done_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let final_done_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while std::time::Instant::now() < final_done_deadline {
         let lines = read_order_log(&order);
         if lines.len() >= 4 {

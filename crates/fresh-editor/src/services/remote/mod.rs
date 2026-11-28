@@ -35,15 +35,15 @@ pub use protocol::{
     decode_base64, encode_base64, ls_params, read_params, stat_params, sudo_write_params,
     write_params, AgentRequest, AgentResponse,
 };
-/// How every local spawn names its program (`PATH` order and `.cmd` shims on
-/// Windows). Crate-internal.
-pub(crate) use spawner::resolve_program;
 pub use spawner::{
     build_kube_agent_terminal_args, build_kube_terminal_args, build_ssh_agent_terminal_args,
     build_ssh_terminal_args, ssh_remote_env_launcher, LocalLongRunningSpawner, LocalProcessSpawner,
     LongRunningSpawner, ProcessSpawner, RawSpawnResult, RemoteLongRunningSpawner,
     RemoteProcessSpawner, SpawnError, SpawnResult, StdioChild, SSH_EXEC_LOGIN_SHELL,
 };
+/// How every local spawn names its program (`PATH` order and `.cmd` shims on
+/// Windows). Crate-internal.
+pub(crate) use spawner::{host_command, resolve_program};
 /// Shared `kubectl exec` argv builder, used by the agent transport, the
 /// terminal wrapper, and the long-running (LSP) spawner. Crate-internal.
 pub(crate) use transport::kubectl_exec_argv;
