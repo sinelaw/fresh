@@ -24,7 +24,7 @@
 
 import { shiftPos } from "./ot.js";
 import { found } from "./maybe.js";
-import { Markers, LEFT, RIGHT } from "./markers.js";
+import { markersIn, LEFT, RIGHT } from "./markers.js";
 
 // A range (`o`'s start and end) moved through `op` by the rule ranges here
 // follow, for positions not yet in a marker list (diagnostics carried from
@@ -35,7 +35,7 @@ export function shiftRange(o, op) {
 }
 
 // Whether a decoration placed at `p` starts in [start, end).
-/** function startsIn(p: Placed, start: Number, end: Number) => Boolean */
+/** function startsIn(p: PlacedMarker, start: Number, end: Number) => Boolean */
 function startsIn(p, start, end) { return p.start >= start && p.start < end; }
 
 // No decorations yet, typed: each kind's items by marker id. An item keeps
@@ -64,7 +64,7 @@ function noNamespaces() { return new Map(); }
 export class Decor {
   // Decorations whose markers live in module `wasm` (wasm.js).
   constructor(wasm) {
-    this.markers = new Markers(wasm);
+    this.markers = markersIn(wasm);
     this.overlays = noOverlays();
     this.conceals = noConceals();
     this.reveals = noReveals();

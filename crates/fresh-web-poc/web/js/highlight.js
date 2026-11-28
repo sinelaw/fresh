@@ -97,7 +97,7 @@ export function color(spec) {
   if (typeof spec !== "string") return `rgb(${spec[0]},${spec[1]},${spec[2]})`;
   const t = THEME[spec];
   if (t) return t;
-  if (spec.startsWith("#") || spec.startsWith("var(")) return spec;
+  if (/^(#|rgb|var\()/.test(spec)) return spec;
   if (spec.startsWith("Indexed:")) return ansi(Number(spec.slice(8)));
   const n = NAMED[spec.toLowerCase()];
   if (n) return n;

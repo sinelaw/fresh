@@ -14,6 +14,7 @@ import { clustersOf, clustersAround, unitsOf, widthOf, widthFrom, wordCharAt, TA
 import { crBefore } from "./layout.js";
 import { foldRange as docFoldRange } from "./doc.js";
 import { CLOSE, partnerOf, openerBefore } from "./brackets.js";
+import { LineSyntax } from "./hl.js";
 
 const PAIRS = new Map([["(", ")"], ["[", "]"], ["{", "}"], ['"', '"'], ["'", "'"], ["`", "`"]]);
 const INDENT = "    ";
@@ -232,7 +233,7 @@ function cursorsKey(cs) { return cs.map((c) => `${c.anchor}:${c.pos}`).join(); }
 
 // Where a position is as a block's corner: {line, col}.
 function cornerAt(b, p) {
-  const L = b.text;
+  const L = b.held;
   const li = L.indexOf(p);
   return { line: li, col: colOf(L.lines[li], L.idxOf(li, p)) };
 }
@@ -332,6 +333,7 @@ function wordEdge(b, p, dir) {
 // The word at byte `p` of buffer `b` ({start, end}; none: not in or next
 // to a word), looked for at most `max` UTF-16 units either side (a word
 // reaching further: none).
+/** function wordAt(b: Buffer, p: Number, max: Number) => Range | Null */
 export function wordAt(b, p, max) {
   for (const ln of linesAt(b, p)) {
     const L = b.held;
@@ -413,8 +415,7 @@ export function bracketPair(syn, b, p) {
     const k = L.idxOf(li, p);
     for (const [at, i] of [[p, k], [p - 1, k - 1]]) {
       if (i < 0) continue;
-      const match = partnerOf((n) => syn.brackets(n), L, li, i);
-      if (match !== null) return { at, match };
+      for (const match of listOf(partnerOf((n) => syn.brackets(n), L, li, i))) return { at, match };
     }
   }
   return null;
@@ -639,7 +640,10 @@ export class Editing {
         const end = this.editor.lspOffset(b, x.end.line, x.end.character);
         return start != null && end != null ? [{ start, end }] : [];
       }));
-    } catch { return NO_RANGES; }
+    } catch {
+      // The server could not answer: the text's structure stands in.
+      return NO_RANGES;
+    }
   }
 
   // Expand each cursor's selection to the next range that holds it: the
@@ -648,7 +652,7 @@ export class Editing {
   async expandSelection(pane) {
     const v = pane.view;
     const b = v.buf;
-    if (!b.text) return;
+    if (b.text === null) return;
     const before = v.cursors.map((c) => ({ pos: c.pos, anchor: c.anchor }));
     const lsp = await this.lspSelectionRanges(v);
     if (!pane.shown.includes(v)) return;
@@ -683,15 +687,15 @@ export class Editing {
     this.replace(pane, (c) => {
       if (sel(c)) return KEEP;
       const ln = lineAt(b, c.pos);
+      const text = ln.text;
       const i = b.held.idxOf(ln.i, c.pos);
-      const chars = [...ln.text];
-      // The character index of the caret.
-      const ci = [...ln.text.slice(0, i)].length;
-      const at = ci >= chars.length ? ci - 1 : ci;
-      if (at < 1 || chars.length < 2) return KEEP;
-      const start = ln.start + byteLen(chars.slice(0, at - 1).join(""));
-      const text = chars[at] + chars[at - 1];
-      return put(start, start + byteLen(text), text);
+      // The characters (clusters) either side of the caret: at a line's
+      // end, the last two.
+      const mid = onCluster(text, i, -1) === text.length ? clustersAround(text, text.length).prev : onCluster(text, i, -1);
+      const around = clustersAround(text, mid);
+      if (around.prev === mid || around.next === mid) return KEEP;
+      const swapped = text.slice(mid, around.next) + text.slice(around.prev, mid);
+      return put(b.held.posAt(ln.i, around.prev), b.held.posAt(ln.i, around.next), swapped);
     });
   }
 

@@ -24,7 +24,7 @@
 // line is drawn whole (its lines read as one).
 
 import { byteLen, byteToIdx } from "./utf8.js";
-import { applies, cursorIn } from "./layout.js";
+import { applies, revealed } from "./layout.js";
 import { EMPTY, synAt, cssFor, styleKey, drawnOf, asMarkup, cssOf } from "./paint.js";
 import { within, escapeHtml } from "./dom.js";
 import { poolOf, take, sameDrawn } from "./pool.js";
@@ -98,7 +98,7 @@ function noInlines() { return new Map(); }
 // The fold hiding line `li` (of `folds`, keeping lines up to `keeps`
 // each) and the last line it keeps (none: the line shows).
 /** function hiddenBy(folds: Range[], keeps: Number[], li: Number) => Hidden[] */
-function hiddenBy(folds, keeps, li) {
+export function hiddenBy(folds, keeps, li) {
   const i = folds.findIndex((f, k) => li > keeps[k] && li <= f.end);
   return i < 0 ? [] : [{ fold: folds[i], keep: keeps[i] }];
 }
@@ -314,7 +314,7 @@ function context(v) {
     const act = [], rev = [];
     for (const c of d.concealsIn(ls, le + 1)) {
       if (c.end <= c.start || !applies(c, v.mode)) continue;
-      if (listOf(c.reveal).some((r) => cursorIn(cursors, r))) rev.push(c);
+      if (revealed(c, cursors)) rev.push(c);
       else act.push(c);
     }
     act.sort((a, b) => (a.start !== b.start ? a.start - b.start : b.end - a.end));

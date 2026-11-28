@@ -18,20 +18,28 @@
 // key.
 /** type Highlight = {s: Number, e: Number, k: String, bold: Boolean, italic: Boolean} */
 
-// A style as drawn: CSS colours ("" for none) and attributes. `mono` is
+// A style as drawn: CSS colours (null for none) and attributes. `mono` is
 // inline code in a document; `markup` revealed Markdown source, drawn dim;
-// `wavy` a diagnostic's underline colour ("" for none).
+// `wavy` a diagnostic's underline colour.
 /** type Drawn = {
- *   fg: String,
- *   bg: String,
+ *   fg: String | Null,
+ *   bg: String | Null,
  *   bold: Boolean,
  *   italic: Boolean,
  *   underline: Boolean,
  *   strike: Boolean,
  *   mono: Boolean,
  *   markup: Boolean,
- *   wavy: String,
+ *   wavy: String | Null,
  * } */
+
+// A marker where it is now (markers.js): its id and its range in bytes.
+/** type PlacedMarker = {id: Number, start: Number, end: Number} */
+
+// A drawn cell of a row (layout.js): its text (one cluster, or a tab),
+// the byte it stands for (none: text that is not the buffer's), its style
+// and columns.
+/** type Cell = {ch: String, src: Number | Null, style: Drawn, w: Number} */
 
 // A syntax span of a line: UTF-16 [s, e) and its finished style.
 /** type Span = {s: Number, e: Number, style: Drawn} */

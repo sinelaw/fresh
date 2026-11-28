@@ -24,12 +24,12 @@
 // conceals covering its newlines join onto it.
 
 import { listOf } from "./maybe.js";
-import { EMPTY, restyler, drawnOf } from "./paint.js";
+import { EMPTY, restyler, drawnOf, plainStyle } from "./paint.js";
 import { clustersIn, unitsOf, bytesOf, widthOf, widthFrom, textWidth, TAB } from "./clusters.js";
 
 // A folded line's marker; a shown tab or space.
-const FOLD_MARK = drawnOf({ fg: "editor.line_number_fg", bg: null, bold: false, italic: false, underline: false, strike: false, mono: false, extendToLineEnd: false });
-const WHITESPACE = restyler({ fg: "editor.whitespace_indicator_fg", bg: null, bold: false, italic: false, underline: false, strike: false, mono: false, extendToLineEnd: false });
+const FOLD_MARK = drawnOf(plainStyle("editor.line_number_fg", null));
+const WHITESPACE = restyler(plainStyle("editor.whitespace_indicator_fg", null));
 
 // UTF-16 units of a line read for clusters at a time.
 const SLICE_UNITS = 4096;
@@ -39,7 +39,6 @@ export const cursorIn = (cursors, r) => cursors.some((c) => c >= r.start && c < 
 
 // A row's cell: its cluster, the byte it shows (none: text that is not the
 // buffer's), its style and its width in columns.
-/** type Cell = {ch: String, src: Number | Null, style: Drawn, w: Number} */
 // A row: of source text ("text": its block's first line, whether it
 // continues a wrapped line, the byte where its line ends when it does
 // (none: it wraps, a conceal runs on, or it is cut short), the background
@@ -69,7 +68,7 @@ function textRow(lineIdx, cont, start, col0) { return { kind: "text", cells: [],
 function virtualRow() { return { kind: "virtual", cells: [], col0: 0, col: 0, lineIdx: null, cont: false, eol: null, fill: null, edge: [], start: null, end: null }; }
 // Whether a conceal is revealed (a cursor is in its `reveal` range).
 /** function revealed(c: Conceal, cursors: Number[]) => Boolean */
-function revealed(c, cursors) { const rv = c.reveal; return rv !== null && cursorIn(cursors, rv); }
+export function revealed(c, cursors) { const rv = c.reveal; return rv !== null && cursorIn(cursors, rv); }
 
 // Decorations by position, typed.
 /** function noConceals() => Map<Number, Conceal> */
