@@ -228,6 +228,8 @@ export function activate(app) {
 
   // ---------------------------------------------------------------- log and diffs
 
+  // A diff in a tab. Its language is the diff grammar's, which colours each
+  // file's hunks in that file's language (from its `diff --git` header).
   const showDiff = (name, text) => fresh.createVirtual(app, {
     name, entries: [{ text, props: {}, style: null }],
     mode: null, readOnly: true, language: "diff", keep: false, place: "tab", lineNumbers: false,
@@ -271,7 +273,7 @@ export function activate(app) {
     const text = unifiedDiff(base.lines, fresh.textLines(L), `a/${file}`, `b/${file}`);
     if (text === null) { fresh.message(app, "Too many changes to diff here"); return; }
     if (!text) { fresh.message(app, "No changes against HEAD"); return; }
-    showDiff(`diff ${b.name()}`, text);
+    showDiff(`diff ${b.name()}`, `diff --git a/${file} b/${file}\n${text}`);
   };
 
   fresh.registerKeyed(app, "git.log", "C-S-g", { title: "Git: Log", hidden: false, run: () => log([]) });
