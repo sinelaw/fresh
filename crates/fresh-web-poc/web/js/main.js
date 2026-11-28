@@ -38,9 +38,17 @@ function cannotStart(why) {
 }
 
 async function main() {
-  /** let wasm: Wasm */
-  let wasm;
-  try { wasm = await loadWasm(); } catch (e) { cannotStart(`its WebAssembly module did not load (${failure(e)}).`); return; }
+  // The module, or why it did not load (a list of at most one).
+  /** const loaded: Wasm[] */
+  const loaded = await loadWasm().then(
+    (w) => [w],
+    (e) => {
+      cannotStart(`its WebAssembly module did not load (${failure(e)}).`);
+      return [];
+    },
+  );
+  if (loaded.length === 0) return;
+  const wasm = loaded[0];
   useClusters(wasm);
   // The workspace this page views: `?ws=<id>`, or the server's first. None
   // when it was closed (or none is open): the page is then the
