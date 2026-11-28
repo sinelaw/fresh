@@ -28,6 +28,7 @@ pub mod hostile_plugin;
 // editor's command channel and don't shell out.
 #[cfg(unix)]
 pub mod devcontainer_attach_e2e;
+pub mod devcontainer_build_log_dir;
 pub mod devcontainer_failed_attach_popup;
 #[cfg(unix)]
 pub mod devcontainer_lsp_definition;
