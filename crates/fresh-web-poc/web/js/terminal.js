@@ -194,6 +194,11 @@ export class Terminals {
 
   // A new terminal: the shell, or `command` in it (an agent session;
   // `resume` takes it up again later), named `name` (null: its own).
+  /** method create(
+   *   name: String | Null,
+   *   command: String | Null,
+   *   resume: String | Null,
+   * ) => Promise<Number> */
   async create(name, command, resume) {
     const id = (await rpc("term.open", { cols: 100, rows: 24, name, command, resume })).term;
     await this.add(id);

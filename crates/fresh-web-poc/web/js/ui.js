@@ -156,7 +156,9 @@ export class UIKit {
 
   // A PanelOptions (types/fresh.d.js): place "bottom" | "sidebar" | "left"
   // (a column before the sidebar) | "right" | "bar" | "dialog".
-  panel({ id, title, place, onClose }) {
+  /** method panel(o: PanelOptions) => Panel */
+  panel(o) {
+    const { id, title, place, onClose } = o;
     const had = this.panels.get(id);
     if (had !== undefined) { had.show(); return had; }
     const p = new Panel(this, id, title, place, onClose);
@@ -267,6 +269,7 @@ class Panel {
     this.id = id;
     this.title = title;
     this.place = place;
+    /** this.onClose: (() => Undefined) | Null */
     this.onClose = onClose;
     // Per-key control state: a list's selection and scroll, how the arrow
     // keys move it, and a tree's expanded nodes.
@@ -336,7 +339,7 @@ class Panel {
     if (this.place === "left" && !this.kit.left.children.length) this.kit.left.classList.add("hidden");
     if (this.place === "right" && !this.kit.right.children.length) this.kit.right.classList.add("hidden");
     if (this.place === "bar" && !this.kit.bar.children.length) this.kit.bar.classList.add("hidden");
-    this.onClose?.();
+    for (const f of listOf(this.onClose)) f();
     this.kit.editor.focus();
     this.kit.editor.redraw();
   }

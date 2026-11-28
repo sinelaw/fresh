@@ -108,15 +108,22 @@ async function main() {
   };
   // The palette: where the active view is (to put it back after a
   // preview), go to a line, and the commands, buffers and files it lists.
+  // Open `path` in a tab at `line` (null: where its view is) and `column`.
+  /** const openInTab: (String, Number | Null, Number) => Undefined */
+  const openInTab = (path, line, column) => {
+    /** const at: OpenOptions */
+    const at = { line, column, place: "tab", preview: null, focus: true };
+    app.openFile(path, at);
+  };
   const paletteEditor /*: PaletteEditor */ = {
     here: () => app.here(),
     goto: (line) => { app.gotoLine(line, 0, false); },
     commands: () => [...app.commands].filter(([, c]) => !c.hidden).map(([id, c]) => ({ title: c.title, keys: app.keyFor(id), source: c.source, run: () => { app.run(id, undefined); } })),
-    buffers: () => [...app.buffers.values()].map((b) => ({ name: b.name, path: filePath(b.origin), modified: b.modified, stored: b.doc !== null, show: () => { app.showBuffer(b, "tab", { preview: null, focus: true }); } })),
+    buffers: () => [...app.buffers.values()].map((b) => ({ name: b.name, path: filePath(b.origin), modified: b.modified, stored: b.doc !== null, show: () => { app.showInTab(b); } })),
     root: () => app.root,
     recent: () => app.recentFiles(),
-    open: (path) => { app.openFile(path, { line: null, column: 1, place: "tab", preview: null, focus: true }); },
-    openAt: (path, line, column) => { app.openFile(path, { line, column, place: "tab", preview: null, focus: true }); },
+    open: (path) => { openInTab(path, null, 1); },
+    openAt: (path, line, column) => { openInTab(path, line, column); },
     focus: () => { app.focusPane(app.activePane); },
   };
   // The panel kit: give the keyboard back, and redraw the panes when the
@@ -179,7 +186,7 @@ async function main() {
     closed: () => { app.workspace = none(); },
     say: (text) => { app.setStatus(text); },
     focus: () => { app.focusPane(app.activePane); },
-    pick: (o) => { app.prompt.open(o); },
+    pick: (o) => { app.prompt.openActions(o); },
     ask: (o) => app.prompt.ask(o),
     confirm: (title, yes) => app.confirm(title, yes),
     bindKey: (key, id) => { app.bindKey(key, id); },

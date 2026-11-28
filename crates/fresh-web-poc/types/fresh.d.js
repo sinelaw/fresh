@@ -853,6 +853,19 @@
  *   error: String | Null,
  * } */
 
+// The workspace a page views, as `hello` answers with it: its terminals,
+// whether it is trusted, and the languages whose servers it has (none
+// until it is trusted).
+/** type WorkspaceHello = {
+ *   id: Number,
+ *   name: String,
+ *   root: String,
+ *   host: HostSpec,
+ *   trusted: Boolean,
+ *   terminals: TermInfo[],
+ *   lsp: String[],
+ * } */
+
 // A command's argument: what the palette passes after a prefix, a
 // plugin's own (a theme's key); none for most.
 /** type CommandArg = String | Undefined */

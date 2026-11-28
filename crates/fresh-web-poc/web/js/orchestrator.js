@@ -509,9 +509,14 @@ export class Orchestrator {
   }
 
   // Whether the dock is on screen.
-  dockOpen() { const p = this.editor.shown("orchestrator"); return p !== null && p.open; }
+  dockOpen() {
+    /** const p: Panel | Null */
+    const p = this.editor.shown("orchestrator");
+    return p !== null && p.open;
+  }
 
   toggleDock() {
+    /** const p: Panel | Null */
     const p = this.editor.shown("orchestrator");
     if (p !== null && p.open) p.close();
     else this.openDock().focus("dock");
@@ -519,9 +524,11 @@ export class Orchestrator {
 
   // Alt+O: the keyboard to the dock (opening it), and back to the editor.
   focusDock() {
+    /** const p: Panel | Null */
     const p = this.editor.shown("orchestrator");
     const open = p !== null && p.open;
-    if (p !== null && open && p.el.contains(document.activeElement)) { this.editor.focus(); return; }
+    const active = document.activeElement;
+    if (p !== null && open && active !== null && p.el.contains(active)) { this.editor.focus(); return; }
     (p !== null && open ? p : this.openDock()).focus("dock");
   }
 
@@ -596,6 +603,7 @@ export class Orchestrator {
   }
 
   renderDock() {
+    /** const panel: Panel | Null */
     const panel = this.editor.shown("orchestrator");
     if (panel === null || !panel.open) return;
     const others = this.needing();
@@ -709,6 +717,7 @@ export class Orchestrator {
   // ----------------------------------------------------------- acting
 
   async rename(w) {
+    /** const name: String | Null */
     const name = await this.editor.ask({ title: "Workspace name", value: displayName(w), hint: "Empty: named after its agent's terminal, or its folder", select: true });
     if (name !== null) await changeWorkspace((t) => { this.editor.say(t); }, { workspace: w.id, name });
   }
@@ -747,6 +756,7 @@ export class Orchestrator {
   }
 
   async renameFolder(path) {
+    /** const name: String | Null */
     const name = await this.editor.ask({ title: `Rename folder ${path}`, value: baseName(path), hint: "", select: true });
     if (!name || !name.trim()) return;
     const to = folderParent(path) ? `${folderParent(path)}/${name.trim()}` : name.trim();
@@ -807,8 +817,10 @@ export class Orchestrator {
   // for its task (and a custom agent's command).
   async runAgent(choice) {
     const agent = listOf(agentById(choice));
+    /** const custom: String | Null */
     const custom = choice === "custom" ? await this.editor.ask({ title: "Command", value: this.prefs.custom, hint: "Runs in a terminal in the workspace's root, in your login shell", select: true }) : "";
     if (custom === null) return;
+    /** const prompt: String | Null */
     const prompt = agent.length > 0 ? await this.editor.ask({ title: `${agent[0].label}: the task (optional)`, value: "", hint: "", select: true }) : "";
     if (prompt === null) return;
     for (const command of listOf(commandFor(choice, this.prefs.auto, prompt, custom))) {

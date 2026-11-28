@@ -447,6 +447,7 @@ export class App {
     this.session = c.session;
     // The workspace this page views (null: none is open, the page is the
     // orchestrator's dock alone), and the URL's parameters.
+    /** this.workspace: WorkspaceHello | Null */
     this.workspace = c.workspace;
     // The page's query (`?ws=…&open=…`).
     /** this.params: {get: (String) => String | Null} */
@@ -838,6 +839,7 @@ export class App {
   }
   // A terminal running `command` (an agent; `resume` takes it up again
   // later), in a tab of the active split.
+  /** method runInTerminal(command: String, resume: String | Null) => Promise<Undefined> */
   async runInTerminal(command, resume) {
     this.showTerminal(await this.terminals.create(null, command, resume), this.activePane);
   }
@@ -962,10 +964,19 @@ export class App {
     }
     this.updateStatus();
   }
+  // Show a buffer in a tab of the active pane, and focus it.
+  /** method showInTab(b: Buffer) => View[] */
+  showInTab(b) { return this.showBuffer(b, "tab", { preview: null, focus: true }); }
   // Show a buffer: in the active pane ("tab"), a new split below ("split")
   // or to the right ("right").
   // `preview` and `focus` as for `openFile`; preview tabs are a setting.
-  showBuffer(b, place, { preview, focus }) {
+  /** method showBuffer(
+   *   b: Buffer,
+   *   place: String,
+   *   o: {preview: Boolean | Null, focus: Boolean},
+   * ) => View[] */
+  showBuffer(b, place, o) {
+    const { preview, focus } = o;
     if (place === "split" || place === "right") {
       // A split beside this one that shows it already, else a new one.
       const existing = panesOf(this.layoutTree).filter((p) => p !== this.activePane && p.shown.some((v) => v.buf === b));
@@ -1176,7 +1187,7 @@ export class App {
   // named Untitled-N, until it is saved as one.
   async newUntitled() {
     const b = await this.adoptDoc(await rpc("doc.new", {}));
-    this.showBuffer(b, "tab", { preview: null, focus: true });
+    this.showInTab(b);
     return b;
   }
   // The buffer of an opened document ({doc, path, ...} from the server).
@@ -1447,7 +1458,7 @@ export class App {
     // passed over.
     if (!this.buffers.has(e.buf.id) || here.some((v) => v.buf === e.buf && v.primary.pos === e.pos)) { await this.historyStep(dir); return; }
     for (const v of here) to.push({ buf: v.buf, pos: v.primary.pos });
-    for (const nv of this.showBuffer(e.buf, "tab", { preview: null, focus: true })) await this.moveTo(nv, Math.min(e.pos, e.buf.len), { center: true, extend: false, history: false });
+    for (const nv of this.showInTab(e.buf)) await this.moveTo(nv, Math.min(e.pos, e.buf.len), { center: true, extend: false, history: false });
   }
 
   // ------------------------------------------------------------- server events
