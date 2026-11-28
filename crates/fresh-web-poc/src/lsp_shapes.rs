@@ -12,7 +12,7 @@
 //! columns); files are paths (a location outside the file system is
 //! dropped).
 
-use crate::lsp;
+use fresh_core::file_uri::file_uri_to_path;
 use serde_json::{json, Value};
 
 /// `r`, the server's answer to `method`, in its one shape.
@@ -87,7 +87,11 @@ fn range(v: &Value) -> Value {
 
 /// A `file://` URI as a path.
 fn path(uri: &Value) -> Option<String> {
-    Some(lsp::path_of(uri.as_str()?)?.to_string_lossy().into_owned())
+    Some(
+        file_uri_to_path(uri.as_str()?)?
+            .to_string_lossy()
+            .into_owned(),
+    )
 }
 
 /// A `Location` or a `LocationLink` as `{path, range}`.

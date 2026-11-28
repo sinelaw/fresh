@@ -29,6 +29,12 @@ pub type Fs = Arc<dyn FileSystem + Send + Sync>;
 /// Folders never walked: version control internals and build output.
 const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", ".hg", ".svn"];
 
+/// Where the server keeps what it keeps on a host, under its home folder
+/// `home`.
+pub fn data_dir(home: &Path) -> PathBuf {
+    home.join(".local/share/fresh-poc")
+}
+
 pub struct Workspace {
     pub root: PathBuf,
     pub authority: Arc<dyn Authority>,
@@ -326,7 +332,7 @@ impl Workspace {
             .home_dir()
             .map(PathBuf::from)
             .unwrap_or_else(|_| self.root.clone());
-        let d = base.join(".local/share/fresh-poc/recovery");
+        let d = data_dir(&base).join("recovery");
         let _ = fs.create_dir_all(host(&d).as_host_path());
         d
     }

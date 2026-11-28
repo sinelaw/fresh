@@ -191,7 +191,7 @@ impl Store {
         let home = PathBuf::from(fs.home_dir()?);
         Ok(Store {
             fs,
-            path: home.join(format!(".local/share/fresh-poc/orchestrator-{port}.json")),
+            path: workspace::data_dir(&home).join(format!("orchestrator-{port}.json")),
         })
     }
 
@@ -448,12 +448,6 @@ impl Orchestrator {
         Ok(self.all_machines())
     }
 
-    fn remove_machine(&self, name: &str) -> Vec<Machine> {
-        self.machines.lock().unwrap().retain(|m| m.name != name);
-        self.save();
-        self.all_machines()
-    }
-
     /// The folders in `path` on `host` (`~` and a path under it start at
     /// the home folder there), for choosing a workspace's root.
     fn browse(&self, host: &HostSpec, path: &str) -> Result<Value> {
@@ -578,12 +572,7 @@ impl Orchestrator {
         let authority = authority::connect(&o.host, self.slow)
             .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
         let fs = authority.fs();
-        let given = match o.root.strip_prefix("~") {
-            Some(rest) if rest.is_empty() || rest.starts_with('/') => {
-                PathBuf::from(fs.home_dir()?).join(rest.trim_start_matches('/'))
-            }
-            _ => PathBuf::from(o.root),
-        };
+        let given = under_home(&PathBuf::from(fs.home_dir()?), o.root);
         let mut root: PathBuf = fs
             .canonicalize(workspace::host(&given).as_host_path())
             .map(PathBuf::from)
@@ -903,17 +892,11 @@ impl Orchestrator {
                 .filter(|c| !c.trim().is_empty())
         };
         Ok(match op {
-            "workspace.list" => json!({ "workspaces": self.list(), "folders": self.folders() }),
-            "machine.list" => json!({ "machines": self.all_machines() }),
             "machine.add" => {
                 self.known(client)?;
                 let machine: Machine = serde_json::from_value(m.clone())
                     .map_err(|e| err(Code::BadRequest, format!("machine: {e}")))?;
                 json!({ "machines": self.add_machine(machine)? })
-            }
-            "machine.remove" => {
-                self.known(client)?;
-                json!({ "machines": self.remove_machine(s(m, "name")?) })
             }
             "machine.git" => {
                 self.known(client)?;
@@ -1070,8 +1053,8 @@ fn make_worktree(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "repo".into());
-    let dir = PathBuf::from(fs.home_dir()?)
-        .join(".local/share/fresh-poc/worktrees")
+    let dir = workspace::data_dir(&PathBuf::from(fs.home_dir()?))
+        .join("worktrees")
         .join(&repo_name);
     let exists = |p: &Path| fs.exists(workspace::host(p).as_host_path());
     let branch = match plan.branch {

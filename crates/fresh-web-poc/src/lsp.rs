@@ -12,10 +12,10 @@
 use crate::authority::{Authority, HostProc};
 use crate::workspace::Workspace;
 use anyhow::{anyhow, Result};
+use fresh_core::file_uri::path_to_file_uri;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -44,37 +44,6 @@ pub fn command_for(language: &str) -> Option<Vec<String>> {
         _ => return None,
     };
     Some(cmd.iter().map(|s| s.to_string()).collect())
-}
-
-pub fn uri_of(path: &Path) -> String {
-    let mut s = String::from("file://");
-    for b in path.to_string_lossy().bytes() {
-        if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) {
-            s.push(b as char);
-        } else {
-            s.push_str(&format!("%{b:02X}"));
-        }
-    }
-    s
-}
-
-pub fn path_of(uri: &str) -> Option<PathBuf> {
-    let rest = uri.strip_prefix("file://")?;
-    let bytes = rest.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(v) = u8::from_str_radix(&rest[i + 1..i + 3], 16) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    Some(PathBuf::from(String::from_utf8_lossy(&out).into_owned()))
 }
 
 pub struct Server {
@@ -190,7 +159,7 @@ impl Server {
         });
 
         // The writer: initialize first, then everything queued, in order.
-        let root_uri = uri_of(&ws.root);
+        let root_uri = path_to_file_uri(&ws.root);
         let pending_w = pending;
         std::thread::spawn(move || {
             let (tx, init_rx) = channel();
@@ -203,7 +172,7 @@ impl Server {
                     // closes.
                     "processId": null,
                     "rootUri": root_uri,
-                    "workspaceFolders": [{"uri": root_uri, "name": "workspace"}],
+                    "workspaceFolders": root_uri.as_ref().map(|uri| json!([{"uri": uri, "name": "workspace"}])),
                     "capabilities": {
                         "textDocument": {
                             "synchronization": {"didSave": true},

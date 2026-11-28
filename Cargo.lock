@@ -1759,6 +1759,7 @@ dependencies = [
  "anyhow",
  "axum",
  "base64",
+ "fresh-core",
  "fresh-editor",
  "fresh-editor-core",
  "futures-util",

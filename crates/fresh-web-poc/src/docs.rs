@@ -16,16 +16,20 @@ use crate::languages::{self, Language};
 use crate::ot::{transform_seqs, Prim};
 use crate::workspace::{host, signature, Fs};
 use anyhow::Result;
+use fresh_core::file_uri::{file_uri_to_path, path_to_file_uri};
+use fresh_editor_core::config::LARGE_FILE_THRESHOLD_BYTES;
 pub use fresh_editor_core::model::buffer::Buffer;
 pub use fresh_editor_core::model::buffer::{BufferConfig, Encoding, LineEnding};
-
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 /// Files at or above this size load lazily, with no line index: the
 /// editor's own default.
-pub const LARGE_FILE_THRESHOLD: usize = 10 * 1024 * 1024;
+pub const LARGE_FILE_THRESHOLD: usize = LARGE_FILE_THRESHOLD_BYTES as usize;
+
+/// The line endings a document can have, in the order offered.
+pub const LINE_ENDINGS: [LineEnding; 3] = [LineEnding::LF, LineEnding::CRLF, LineEnding::CR];
 
 /// How much of the log is kept for transforming late edits. A client based
 /// further back than this must reload the document.
@@ -119,9 +123,7 @@ pub struct Docs {
 
 /// A line ending by the name `doc.info` gives it.
 pub fn line_ending_named(name: &str) -> Option<LineEnding> {
-    [LineEnding::LF, LineEnding::CRLF, LineEnding::CR]
-        .into_iter()
-        .find(|l| l.display_name() == name)
+    LINE_ENDINGS.into_iter().find(|l| l.display_name() == name)
 }
 
 /// An encoding by the name `doc.info` gives it.
@@ -187,12 +189,9 @@ fn count_newlines(b: &[u8]) -> usize {
     b.iter().filter(|&&c| c == b'\n').count()
 }
 
-/// Largest `n <= b.len()` such that `b[..n]` ends on a UTF-8 boundary.
-fn utf8_floor(b: &[u8]) -> usize {
-    match std::str::from_utf8(b) {
-        Ok(_) => b.len(),
-        Err(e) => e.valid_up_to(),
-    }
+/// Whether `b` continues a UTF-8 character rather than starting one.
+fn is_utf8_continuation(b: u8) -> bool {
+    b & 0xC0 == 0x80
 }
 
 impl Doc {
@@ -213,11 +212,12 @@ impl Doc {
     }
 
     /// The document's URI for a language server: its file's, or an
-    /// `untitled:` one.
-    pub fn uri(&self) -> String {
+    /// `untitled:` one. None for a file whose path cannot be a `file://`
+    /// URI (a relative one).
+    pub fn uri(&self) -> Option<String> {
         match &self.origin {
-            Origin::File(p) => crate::lsp::uri_of(p),
-            Origin::Untitled(n) => format!("untitled:Untitled-{n}"),
+            Origin::File(p) => path_to_file_uri(p),
+            Origin::Untitled(n) => Some(format!("untitled:Untitled-{n}")),
         }
     }
 
@@ -258,131 +258,8 @@ impl Doc {
         self.buffer.get_text_range_mut(start, len)
     }
 
-    /// Start of the line holding `pos`. Looks back at most [`READ_CAP`]; a
-    /// line longer than that is entered mid-way, on a character boundary.
-    pub fn line_start(&mut self, pos: usize) -> Result<usize> {
-        let pos = pos.min(self.len());
-        let mut end = pos;
-        while end > 0 && pos - end < READ_CAP {
-            let s = end.saturating_sub(CHUNK);
-            let bytes = self.read(s, end - s)?;
-            if let Some(i) = bytes.iter().rposition(|&c| c == b'\n') {
-                return Ok(s + i + 1);
-            }
-            end = s;
-        }
-        if end == 0 {
-            return Ok(0);
-        }
-        // A very long line: start inside it, at a character boundary.
-        let probe = self.read(end, 4)?;
-        let skip = probe.iter().take_while(|&&c| (c & 0xC0) == 0x80).count();
-        Ok(end + skip)
-    }
-
     fn first_line(&self, start: usize) -> Option<usize> {
         self.indexed().then(|| self.buffer.get_line_number(start))
-    }
-
-    /// `count` lines starting at the line holding `from`.
-    pub fn lines_forward(&mut self, from: usize, count: usize) -> Result<Value> {
-        let start = self.line_start(from)?;
-        let mut out: Vec<u8> = Vec::new();
-        let mut found = 0;
-        let mut pos = start;
-        let len = self.len();
-        while pos < len && found < count && out.len() < READ_CAP {
-            let chunk = self.read(pos, CHUNK)?;
-            if chunk.is_empty() {
-                break;
-            }
-            let mut take = chunk.len();
-            for (i, &c) in chunk.iter().enumerate() {
-                if c == b'\n' {
-                    found += 1;
-                    if found == count {
-                        take = i + 1;
-                        break;
-                    }
-                }
-            }
-            out.extend_from_slice(&chunk[..take]);
-            pos += take;
-        }
-        if out.len() > READ_CAP {
-            out.truncate(READ_CAP);
-        }
-        // Cut on a character boundary if the cap or a chunk ended mid-way.
-        if pos < len {
-            let keep = utf8_floor(&out);
-            out.truncate(keep);
-        }
-        let end = start + out.len();
-        Ok(json!({
-            "start": start,
-            "end": end,
-            "text": String::from_utf8_lossy(&out),
-            "first_line": self.first_line(start),
-            "bof": start == 0,
-            "eof": end >= len,
-            "len": len,
-            "version": self.version,
-        }))
-    }
-
-    /// The `count` lines that end at `before` (a line start, or the end).
-    pub fn lines_backward(&mut self, before: usize, count: usize) -> Result<Value> {
-        let before = before.min(self.len());
-        let mut start = before;
-        let mut found = 0;
-        // The first newline found looking back is the one ending the line
-        // before `before`; it does not start a line of the result.
-        let mut skip_first = before > 0;
-        while start > 0 && before - start < READ_CAP {
-            let s = start.saturating_sub(CHUNK);
-            let bytes = self.read(s, start - s)?;
-            let mut cut = None;
-            for i in (0..bytes.len()).rev() {
-                if bytes[i] == b'\n' {
-                    if skip_first && s + i + 1 == before {
-                        skip_first = false;
-                        continue;
-                    }
-                    found += 1;
-                    if found == count {
-                        cut = Some(s + i + 1);
-                        break;
-                    }
-                }
-            }
-            skip_first = false;
-            match cut {
-                Some(c) => {
-                    start = c;
-                    break;
-                }
-                None => start = s,
-            }
-        }
-        let start = if start > 0 && before - start >= READ_CAP {
-            // A very long line: start inside it, on a character boundary.
-            let s = before - READ_CAP;
-            let probe = self.read(s, 4)?;
-            s + probe.iter().take_while(|&&c| (c & 0xC0) == 0x80).count()
-        } else {
-            start
-        };
-        let bytes = self.read(start, before - start)?;
-        Ok(json!({
-            "start": start,
-            "end": before,
-            "text": String::from_utf8_lossy(&bytes),
-            "first_line": self.first_line(start),
-            "bof": start == 0,
-            "eof": before >= self.len(),
-            "len": self.len(),
-            "version": self.version,
-        }))
     }
 
     /// A window around `around`: `before` lines before the line holding it
@@ -453,7 +330,7 @@ impl Doc {
             return Ok(start);
         }
         let mut cut = floor.next_multiple_of(4096).min(pos);
-        while cut < pos && self.read(cut, 1)?[0] & 0xC0 == 0x80 {
+        while cut < pos && is_utf8_continuation(self.read(cut, 1)?[0]) {
             cut += 1;
         }
         Ok(cut)
@@ -493,7 +370,7 @@ impl Doc {
         }
         let grid = limit - limit % 4096;
         let mut cut = if grid > pos { grid } else { limit };
-        while cut > pos && self.read(cut, 1)?[0] & 0xC0 == 0x80 {
+        while cut > pos && is_utf8_continuation(self.read(cut, 1)?[0]) {
             cut -= 1;
         }
         Ok(cut)
@@ -922,9 +799,13 @@ impl Docs {
     /// The document a language server names by `uri`: a file's by its
     /// path, an untitled one by its `untitled:` URI.
     pub fn by_uri(&self, uri: &str) -> Option<u64> {
-        match crate::lsp::path_of(uri) {
+        match file_uri_to_path(uri) {
             Some(path) => self.by_path(&path),
-            None => self.docs.values().find(|d| d.uri() == uri).map(|d| d.id),
+            None => self
+                .docs
+                .values()
+                .find(|d| d.uri().as_deref() == Some(uri))
+                .map(|d| d.id),
         }
     }
 
@@ -955,23 +836,6 @@ mod tests {
             )
             .unwrap();
         (dir, docs, id)
-    }
-
-    #[test]
-    fn reads_lines_forward_and_backward() {
-        let text: String = (0..100).map(|i| format!("line {i}\n")).collect();
-        let (_d, mut docs, id) = doc_with(&text);
-        let d = docs.get(id).unwrap();
-        let w = d
-            .lines_forward(text.find("line 10\n").unwrap() + 3, 3)
-            .unwrap();
-        assert_eq!(w["text"], "line 10\nline 11\nline 12\n");
-        assert_eq!(w["first_line"], 10);
-        let start = w["start"].as_u64().unwrap() as usize;
-        let b = d.lines_backward(start, 2).unwrap();
-        assert_eq!(b["text"], "line 8\nline 9\n");
-        let b = d.lines_backward(d.len(), 1).unwrap();
-        assert_eq!(b["text"], "line 99\n");
     }
 
     #[test]
@@ -1161,7 +1025,7 @@ mod tests {
         let (_d, mut docs, id) = doc_with("x\n");
         let fs: Fs = std::sync::Arc::new(fresh_editor_core::model::filesystem::StdFileSystem);
         let u = docs.create(1, fs);
-        let file_uri = docs.get(id).unwrap().uri();
+        let file_uri = docs.get(id).unwrap().uri().unwrap();
         assert!(file_uri.starts_with("file://"));
         assert_eq!(docs.by_uri(&file_uri), Some(id));
         assert_eq!(docs.by_uri("untitled:Untitled-1"), Some(u));
@@ -1195,7 +1059,7 @@ mod tests {
         assert!(d.buffer.is_large_file());
         assert_eq!(d.buffer.line_count(), None);
         let mid = d.len() / 2;
-        let w = d.lines_forward(mid, 5).unwrap();
+        let w = d.window(mid, 0, 5, usize::MAX).unwrap();
         let t = w["text"].as_str().unwrap();
         assert_eq!(t.lines().count(), 5);
         assert!(t.starts_with(line));
@@ -1211,7 +1075,7 @@ mod tests {
             false,
         )
         .unwrap();
-        let w = d.lines_forward(s, 1).unwrap();
+        let w = d.window(s, 0, 1, usize::MAX).unwrap();
         assert!(w["text"].as_str().unwrap().starts_with("EDITED a fairly"));
         // Search finds the last line from the start.
         let last = format!("{line}{}\n", n - 1);
