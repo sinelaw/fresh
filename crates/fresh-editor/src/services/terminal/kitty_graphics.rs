@@ -1,40 +1,39 @@
 //! Kitty graphics protocol for the embedded terminal.
 //!
 //! The emulator we embed (`alacritty_terminal` / `vte`) parses APC strings
-//! (`ESC _ … ESC \`) and throws them away, so a program running in a Fresh
-//! terminal that draws pictures with the kitty graphics protocol
+//! (`ESC _ … ESC \`) and throws them away, so a program in a Fresh terminal
+//! that draws pictures with the kitty graphics protocol
 //! (`ESC _ G <control> ; <payload> ESC \`) gets nothing: no image and no
-//! reply to its support query, so it rightly concludes there is no support.
+//! reply to its support query.
 //!
-//! # How images get to the screen
+//! This module is the terminal's side of the protocol. The editor's side —
+//! putting the pictures on the screen Fresh itself runs in — is
+//! `app::terminal_images`.
 //!
-//! Passing the escape codes straight to the outer terminal does not work: an
-//! image there is anchored to the *outer* terminal's cursor and cells, while
-//! the terminal pane is just a rectangle of cells Fresh repaints. The image
-//! would not scroll with the pane's text, would not be clipped to the pane,
-//! would cover popups and other splits, and the program's cursor would not
-//! move past it.
+//! # How a placement stays put
 //!
-//! Instead every placement becomes **Unicode placeholders** — the protocol's
-//! own answer for multiplexers (it is how tmux supports it):
+//! [`InterceptScanner`] takes graphics commands out of the PTY stream before
+//! the emulator sees it, in order with everything else, and
+//! [`KittyGraphics`] runs them: it keeps the program's images and their
+//! placements, answers queries, and moves the cursor past a placed image as
+//! the protocol says.
 //!
-//! 1. The image data is sent on to the outer terminal under an id Fresh
-//!    allocates ([`GraphicsHost`]), with a *virtual* placement (`U=1`) of the
-//!    size the program asked for.
-//! 2. Fresh writes the placement into the pane's grid as `U+10EEEE` cells,
-//!    each carrying its row and column as combining diacritics, the image in
-//!    its foreground color and the placement in its underline color, then
-//!    moves the cursor past it as the protocol says.
-//! 3. When the pane is drawn, each placeholder cell's ids are translated to
-//!    the outer terminal's ([`KittyGraphics::resolve`]) and the outer terminal
-//!    draws that piece of the image in that cell.
+//! A placement covers a rectangle of cells, and the program's output then
+//! scrolls it, inserts and deletes lines around it, sets scroll regions,
+//! switches screens and resizes the window — all of which the emulator does
+//! to its grid and none of which it reports. So the placement is anchored
+//! *in* the grid: every cell it covers gets a marker (see [`marker_chars`]),
+//! a run of private-use code points appended to the cell's zero-width
+//! characters. The emulator carries a cell's zero-width characters wherever
+//! it moves the cell, so finding the markers on screen when a frame is drawn
+//! ([`KittyGraphics::draws`]) finds the placement exactly where the text
+//! around it went. Any surviving marker locates the whole placement, so text
+//! written over part of an image leaves it standing, as in kitty; clearing all
+//! of its cells removes it, as clearing the screen does in kitty.
 //!
-//! Because the image now lives in text cells, everything the grid does —
-//! scrolling, clipping to the pane, being covered by a popup, being
-//! overwritten, the alternate screen — applies to it with no further work.
-//!
-//! The outer terminal must support Unicode placeholders (kitty ≥ 0.28,
-//! Ghostty); see [`host_supports_kitty_graphics`].
+//! Programs that write Unicode placeholders themselves (`U=1`, the protocol's
+//! mode for multiplexers) need no markers: the placeholder cells name their
+//! image and their piece of it.
 //!
 //! # Related queries
 //!
@@ -44,9 +43,9 @@
 //! first to its embedder and does not know the second.
 
 use base64::Engine as _;
-use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// The Unicode placeholder character for kitty graphics.
 pub const PLACEHOLDER: char = '\u{10EEEE}';
@@ -54,34 +53,31 @@ pub const PLACEHOLDER: char = '\u{10EEEE}';
 /// Row/column diacritics, from kitty's `rowcolumn-diacritics.txt`: the
 /// diacritic at index `n` on a placeholder cell means row (or column) `n`.
 const DIACRITICS: [u32; 297] = [
-    0x0305, 0x030D, 0x030E, 0x0310, 0x0312, 0x033D, 0x033E, 0x033F, 0x0346, 0x034A, 0x034B,
-    0x034C, 0x0350, 0x0351, 0x0352, 0x0357, 0x035B, 0x0363, 0x0364, 0x0365, 0x0366, 0x0367,
-    0x0368, 0x0369, 0x036A, 0x036B, 0x036C, 0x036D, 0x036E, 0x036F, 0x0483, 0x0484, 0x0485,
-    0x0486, 0x0487, 0x0592, 0x0593, 0x0594, 0x0595, 0x0597, 0x0598, 0x0599, 0x059C, 0x059D,
-    0x059E, 0x059F, 0x05A0, 0x05A1, 0x05A8, 0x05A9, 0x05AB, 0x05AC, 0x05AF, 0x05C4, 0x0610,
-    0x0611, 0x0612, 0x0613, 0x0614, 0x0615, 0x0616, 0x0617, 0x0657, 0x0658, 0x0659, 0x065A,
-    0x065B, 0x065D, 0x065E, 0x06D6, 0x06D7, 0x06D8, 0x06D9, 0x06DA, 0x06DB, 0x06DC, 0x06DF,
-    0x06E0, 0x06E1, 0x06E2, 0x06E4, 0x06E7, 0x06E8, 0x06EB, 0x06EC, 0x0730, 0x0732, 0x0733,
-    0x0735, 0x0736, 0x073A, 0x073D, 0x073F, 0x0740, 0x0741, 0x0743, 0x0745, 0x0747, 0x0749,
-    0x074A, 0x07EB, 0x07EC, 0x07ED, 0x07EE, 0x07EF, 0x07F0, 0x07F1, 0x07F3, 0x0816, 0x0817,
-    0x0818, 0x0819, 0x081B, 0x081C, 0x081D, 0x081E, 0x081F, 0x0820, 0x0821, 0x0822, 0x0823,
-    0x0825, 0x0826, 0x0827, 0x0829, 0x082A, 0x082B, 0x082C, 0x082D, 0x0951, 0x0953, 0x0954,
-    0x0F82, 0x0F83, 0x0F86, 0x0F87, 0x135D, 0x135E, 0x135F, 0x17DD, 0x193A, 0x1A17, 0x1A75,
-    0x1A76, 0x1A77, 0x1A78, 0x1A79, 0x1A7A, 0x1A7B, 0x1A7C, 0x1B6B, 0x1B6D, 0x1B6E, 0x1B6F,
-    0x1B70, 0x1B71, 0x1B72, 0x1B73, 0x1CD0, 0x1CD1, 0x1CD2, 0x1CDA, 0x1CDB, 0x1CE0, 0x1DC0,
-    0x1DC1, 0x1DC3, 0x1DC4, 0x1DC5, 0x1DC6, 0x1DC7, 0x1DC8, 0x1DC9, 0x1DCB, 0x1DCC, 0x1DD1,
-    0x1DD2, 0x1DD3, 0x1DD4, 0x1DD5, 0x1DD6, 0x1DD7, 0x1DD8, 0x1DD9, 0x1DDA, 0x1DDB, 0x1DDC,
-    0x1DDD, 0x1DDE, 0x1DDF, 0x1DE0, 0x1DE1, 0x1DE2, 0x1DE3, 0x1DE4, 0x1DE5, 0x1DE6, 0x1DFE,
-    0x20D0, 0x20D1, 0x20D4, 0x20D5, 0x20D6, 0x20D7, 0x20DB, 0x20DC, 0x20E1, 0x20E7, 0x20E9,
-    0x20F0, 0x2CEF, 0x2CF0, 0x2CF1, 0x2DE0, 0x2DE1, 0x2DE2, 0x2DE3, 0x2DE4, 0x2DE5, 0x2DE6,
-    0x2DE7, 0x2DE8, 0x2DE9, 0x2DEA, 0x2DEB, 0x2DEC, 0x2DED, 0x2DEE, 0x2DEF, 0x2DF0, 0x2DF1,
-    0x2DF2, 0x2DF3, 0x2DF4, 0x2DF5, 0x2DF6, 0x2DF7, 0x2DF8, 0x2DF9, 0x2DFA, 0x2DFB, 0x2DFC,
-    0x2DFD, 0x2DFE, 0x2DFF, 0xA66F, 0xA67C, 0xA67D, 0xA6F0, 0xA6F1, 0xA8E0, 0xA8E1, 0xA8E2,
-    0xA8E3, 0xA8E4, 0xA8E5, 0xA8E6, 0xA8E7, 0xA8E8, 0xA8E9, 0xA8EA, 0xA8EB, 0xA8EC, 0xA8ED,
-    0xA8EE, 0xA8EF, 0xA8F0, 0xA8F1, 0xAAB0, 0xAAB2, 0xAAB3, 0xAAB7, 0xAAB8, 0xAABE, 0xAABF,
-    0xAAC1, 0xFE20, 0xFE21, 0xFE22, 0xFE23, 0xFE24, 0xFE25, 0xFE26, 0x10A0F, 0x10A38,
-    0x1D185, 0x1D186, 0x1D187, 0x1D188, 0x1D189, 0x1D1AA, 0x1D1AB, 0x1D1AC, 0x1D1AD, 0x1D242,
-    0x1D243, 0x1D244,
+    0x0305, 0x030D, 0x030E, 0x0310, 0x0312, 0x033D, 0x033E, 0x033F, 0x0346, 0x034A, 0x034B, 0x034C,
+    0x0350, 0x0351, 0x0352, 0x0357, 0x035B, 0x0363, 0x0364, 0x0365, 0x0366, 0x0367, 0x0368, 0x0369,
+    0x036A, 0x036B, 0x036C, 0x036D, 0x036E, 0x036F, 0x0483, 0x0484, 0x0485, 0x0486, 0x0487, 0x0592,
+    0x0593, 0x0594, 0x0595, 0x0597, 0x0598, 0x0599, 0x059C, 0x059D, 0x059E, 0x059F, 0x05A0, 0x05A1,
+    0x05A8, 0x05A9, 0x05AB, 0x05AC, 0x05AF, 0x05C4, 0x0610, 0x0611, 0x0612, 0x0613, 0x0614, 0x0615,
+    0x0616, 0x0617, 0x0657, 0x0658, 0x0659, 0x065A, 0x065B, 0x065D, 0x065E, 0x06D6, 0x06D7, 0x06D8,
+    0x06D9, 0x06DA, 0x06DB, 0x06DC, 0x06DF, 0x06E0, 0x06E1, 0x06E2, 0x06E4, 0x06E7, 0x06E8, 0x06EB,
+    0x06EC, 0x0730, 0x0732, 0x0733, 0x0735, 0x0736, 0x073A, 0x073D, 0x073F, 0x0740, 0x0741, 0x0743,
+    0x0745, 0x0747, 0x0749, 0x074A, 0x07EB, 0x07EC, 0x07ED, 0x07EE, 0x07EF, 0x07F0, 0x07F1, 0x07F3,
+    0x0816, 0x0817, 0x0818, 0x0819, 0x081B, 0x081C, 0x081D, 0x081E, 0x081F, 0x0820, 0x0821, 0x0822,
+    0x0823, 0x0825, 0x0826, 0x0827, 0x0829, 0x082A, 0x082B, 0x082C, 0x082D, 0x0951, 0x0953, 0x0954,
+    0x0F82, 0x0F83, 0x0F86, 0x0F87, 0x135D, 0x135E, 0x135F, 0x17DD, 0x193A, 0x1A17, 0x1A75, 0x1A76,
+    0x1A77, 0x1A78, 0x1A79, 0x1A7A, 0x1A7B, 0x1A7C, 0x1B6B, 0x1B6D, 0x1B6E, 0x1B6F, 0x1B70, 0x1B71,
+    0x1B72, 0x1B73, 0x1CD0, 0x1CD1, 0x1CD2, 0x1CDA, 0x1CDB, 0x1CE0, 0x1DC0, 0x1DC1, 0x1DC3, 0x1DC4,
+    0x1DC5, 0x1DC6, 0x1DC7, 0x1DC8, 0x1DC9, 0x1DCB, 0x1DCC, 0x1DD1, 0x1DD2, 0x1DD3, 0x1DD4, 0x1DD5,
+    0x1DD6, 0x1DD7, 0x1DD8, 0x1DD9, 0x1DDA, 0x1DDB, 0x1DDC, 0x1DDD, 0x1DDE, 0x1DDF, 0x1DE0, 0x1DE1,
+    0x1DE2, 0x1DE3, 0x1DE4, 0x1DE5, 0x1DE6, 0x1DFE, 0x20D0, 0x20D1, 0x20D4, 0x20D5, 0x20D6, 0x20D7,
+    0x20DB, 0x20DC, 0x20E1, 0x20E7, 0x20E9, 0x20F0, 0x2CEF, 0x2CF0, 0x2CF1, 0x2DE0, 0x2DE1, 0x2DE2,
+    0x2DE3, 0x2DE4, 0x2DE5, 0x2DE6, 0x2DE7, 0x2DE8, 0x2DE9, 0x2DEA, 0x2DEB, 0x2DEC, 0x2DED, 0x2DEE,
+    0x2DEF, 0x2DF0, 0x2DF1, 0x2DF2, 0x2DF3, 0x2DF4, 0x2DF5, 0x2DF6, 0x2DF7, 0x2DF8, 0x2DF9, 0x2DFA,
+    0x2DFB, 0x2DFC, 0x2DFD, 0x2DFE, 0x2DFF, 0xA66F, 0xA67C, 0xA67D, 0xA6F0, 0xA6F1, 0xA8E0, 0xA8E1,
+    0xA8E2, 0xA8E3, 0xA8E4, 0xA8E5, 0xA8E6, 0xA8E7, 0xA8E8, 0xA8E9, 0xA8EA, 0xA8EB, 0xA8EC, 0xA8ED,
+    0xA8EE, 0xA8EF, 0xA8F0, 0xA8F1, 0xAAB0, 0xAAB2, 0xAAB3, 0xAAB7, 0xAAB8, 0xAABE, 0xAABF, 0xAAC1,
+    0xFE20, 0xFE21, 0xFE22, 0xFE23, 0xFE24, 0xFE25, 0xFE26, 0x10A0F, 0x10A38, 0x1D185, 0x1D186,
+    0x1D187, 0x1D188, 0x1D189, 0x1D1AA, 0x1D1AB, 0x1D1AC, 0x1D1AD, 0x1D242, 0x1D243, 0x1D244,
 ];
 
 /// The diacritic that encodes `index` (a row, a column, or an id's top byte).
@@ -94,11 +90,6 @@ pub fn diacritic_index(c: char) -> Option<usize> {
     DIACRITICS.binary_search(&(c as u32)).ok()
 }
 
-/// A 24-bit id as the RGB color that encodes it on a placeholder cell.
-pub fn id_to_rgb(id: u32) -> (u8, u8, u8) {
-    ((id >> 16) as u8, (id >> 8) as u8, id as u8)
-}
-
 /// Largest base64 payload one transmission may accumulate (chunks included).
 /// Generous enough for a raw 4K RGBA frame (~44 MiB encoded).
 const MAX_TRANSMISSION_BYTES: usize = 128 << 20;
@@ -107,152 +98,172 @@ const MAX_TRANSMISSION_BYTES: usize = 128 << 20;
 const MAX_APC_BYTES: usize = 1 << 20;
 /// Largest file a `t=f` / `t=t` transmission may name.
 const MAX_FILE_BYTES: u64 = 256 << 20;
-/// Image data kept for re-sending to a newly attached client (session mode).
-const MAX_RETAINED_BYTES: usize = 256 << 20;
-/// The tallest placement written into the grid, in rows.
-const MAX_PLACEMENT_ROWS: u32 = 1000;
+/// Image data one terminal keeps. Past it, images nothing shows are dropped
+/// first, oldest first (kitty's own default quota is 320 MB).
+const MAX_STORED_BYTES: usize = 320 << 20;
+/// The tallest or widest placement, in cells.
+const MAX_PLACEMENT_CELLS: u32 = 1000;
 /// Cell size assumed when the outer terminal did not report one.
-const FALLBACK_CELL_PX: (u16, u16) = (8, 16);
+pub const FALLBACK_CELL_PX: (u16, u16) = (10, 20);
 
 // ---------------------------------------------------------------------------
-// Outer terminal capability
+// The outer terminal
 // ---------------------------------------------------------------------------
 
-/// Whether the terminal Fresh itself runs in draws kitty graphics with
-/// Unicode placeholders, judged from its environment (`get` reads a variable).
-///
-/// `FRESH_KITTY_GRAPHICS=1` / `0` overrides the guess. Otherwise: kitty
-/// (`TERM=xterm-kitty` or `KITTY_WINDOW_ID`) and Ghostty (`TERM_PROGRAM=ghostty`
-/// or `TERM=xterm-ghostty`), and not inside tmux or screen — those sit between
-/// Fresh and the terminal that would draw, and need setting up first (see
-/// [`host_wants_tmux_passthrough`]).
-pub fn host_supports_kitty_graphics(get: impl Fn(&str) -> Option<String>) -> bool {
-    if let Some(v) = get("FRESH_KITTY_GRAPHICS") {
-        match v.trim() {
-            "1" | "true" | "yes" | "on" => return true,
-            "0" | "false" | "no" | "off" => return false,
-            _ => {}
+/// How pictures from terminal programs reach the screen Fresh runs in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum GraphicsBackend {
+    /// Graphics commands are ignored and unanswered, so programs fall back
+    /// to text.
+    Off = 0,
+    /// Drawn into the cells with `▀` and two colors — coarse, but it works
+    /// in any terminal and in Fresh's GUI and web frontends.
+    HalfBlocks = 1,
+    /// Sent to the outer terminal as sixel images.
+    Sixel = 2,
+    /// Sent to the outer terminal as kitty graphics placements.
+    Kitty = 3,
+}
+
+impl GraphicsBackend {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::Off,
+            2 => Self::Sixel,
+            3 => Self::Kitty,
+            _ => Self::HalfBlocks,
         }
     }
-    if get("TMUX").is_some_and(|v| !v.is_empty()) || get("STY").is_some_and(|v| !v.is_empty()) {
-        return false;
+
+    /// A backend by name (`off`, `half_blocks`, `sixel`, `kitty`); `None` for
+    /// `auto` or anything unknown.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "off" | "none" | "0" | "false" => Some(Self::Off),
+            "half_blocks" | "halfblocks" | "blocks" => Some(Self::HalfBlocks),
+            "sixel" => Some(Self::Sixel),
+            "kitty" | "1" | "true" => Some(Self::Kitty),
+            _ => None,
+        }
     }
-    let term = get("TERM").unwrap_or_default();
-    let term_program = get("TERM_PROGRAM").unwrap_or_default();
-    term == "xterm-kitty"
-        || get("KITTY_WINDOW_ID").is_some_and(|v| !v.is_empty())
-        || term == "xterm-ghostty"
-        || term_program.eq_ignore_ascii_case("ghostty")
+
+    /// The best backend for the terminal Fresh runs in, judged from its
+    /// environment (`get` reads a variable). `FRESH_TERMINAL_GRAPHICS`
+    /// overrides the guess.
+    ///
+    /// Kitty graphics for kitty, Ghostty and WezTerm; sixel for terminals
+    /// known to draw it (foot, Windows Terminal, iTerm2, Konsole, mlterm,
+    /// contour); half blocks otherwise — including inside tmux or screen,
+    /// which sit between Fresh and whatever would draw and would misplace
+    /// both kinds of image.
+    pub fn detect(get: impl Fn(&str) -> Option<String>) -> Self {
+        let var = |name: &str| get(name).filter(|v| !v.is_empty());
+        if let Some(choice) = var("FRESH_TERMINAL_GRAPHICS").and_then(|v| Self::parse(&v)) {
+            return choice;
+        }
+        if var("TMUX").is_some() || var("STY").is_some() {
+            return Self::HalfBlocks;
+        }
+        let term = var("TERM").unwrap_or_default();
+        let program = var("TERM_PROGRAM").unwrap_or_default().to_ascii_lowercase();
+        if term == "xterm-kitty"
+            || var("KITTY_WINDOW_ID").is_some()
+            || term == "xterm-ghostty"
+            || program == "ghostty"
+            || program == "wezterm"
+        {
+            return Self::Kitty;
+        }
+        if term.starts_with("foot")
+            || term.starts_with("mlterm")
+            || term.starts_with("contour")
+            || var("WT_SESSION").is_some()
+            || var("KONSOLE_VERSION").is_some()
+            || program == "iterm.app"
+        {
+            return Self::Sixel;
+        }
+        Self::HalfBlocks
+    }
 }
 
-/// Whether graphics sent to the outer terminal must be wrapped for tmux's
-/// passthrough (`ESC P tmux; … ESC \`): Fresh runs inside tmux and graphics
-/// were turned on explicitly. tmux needs `set -g allow-passthrough on`.
-pub fn host_wants_tmux_passthrough(get: impl Fn(&str) -> Option<String>) -> bool {
-    get("TMUX").is_some_and(|v| !v.is_empty())
-}
-
-/// The environment variables [`host_supports_kitty_graphics`] and
-/// [`host_wants_tmux_passthrough`] read, for a session client to forward.
+/// The environment variables [`GraphicsBackend::detect`] reads, for a
+/// session client to forward to the daemon.
 pub const HOST_ENV_VARS: &[&str] = &[
-    "FRESH_KITTY_GRAPHICS",
+    "FRESH_TERMINAL_GRAPHICS",
+    "TERM",
+    "TERM_PROGRAM",
     "TMUX",
     "STY",
-    "TERM_PROGRAM",
     "KITTY_WINDOW_ID",
+    "WT_SESSION",
+    "KONSOLE_VERSION",
 ];
 
-// ---------------------------------------------------------------------------
-// GraphicsHost: the outer terminal, shared by every embedded terminal
-// ---------------------------------------------------------------------------
-
-/// The outer terminal as the embedded terminals see it: whether it can draw
-/// kitty graphics, its cell size in pixels, the image ids allocated on it,
-/// and the graphics commands waiting to be written to it.
-///
-/// One per editor, cloned (it is an `Arc`) into every terminal. The PTY
-/// reader threads queue commands; the frame loop drains them with
-/// [`Self::take_pending`] and writes them *before* the frame, so an image
-/// reaches the outer terminal no later than the placeholders that show it.
+/// The outer terminal as the embedded terminals see it: how pictures reach
+/// it and its cell size in pixels. One per editor, cloned (it is an `Arc`)
+/// into every terminal; the PTY reader threads read it, the UI thread sets it.
 #[derive(Clone, Default)]
 pub struct GraphicsHost {
     inner: Arc<HostInner>,
 }
 
-#[derive(Default)]
 struct HostInner {
-    enabled: AtomicBool,
-    tmux: AtomicBool,
-    retain: AtomicBool,
+    backend: AtomicU8,
     /// Cell size in pixels, `width << 16 | height`; 0 when unknown.
     cell_px: AtomicU32,
-    next_id: AtomicU32,
-    queue: Mutex<HostQueue>,
 }
 
-#[derive(Default)]
-struct HostQueue {
-    pending: Vec<u8>,
-    /// Images alive on the outer terminal, by host id, with the commands
-    /// that recreate them (when retained for replay).
-    live: BTreeMap<u32, LiveImage>,
-    retained_bytes: usize,
-}
-
-#[derive(Default)]
-struct LiveImage {
-    transmit: Vec<u8>,
-    placements: BTreeMap<u32, Vec<u8>>,
-}
-
-impl LiveImage {
-    fn bytes(&self) -> usize {
-        self.transmit.len() + self.placements.values().map(Vec::len).sum::<usize>()
+impl Default for HostInner {
+    fn default() -> Self {
+        Self {
+            backend: AtomicU8::new(GraphicsBackend::HalfBlocks as u8),
+            cell_px: AtomicU32::new(0),
+        }
     }
 }
 
 impl std::fmt::Debug for GraphicsHost {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GraphicsHost")
-            .field("enabled", &self.is_enabled())
+            .field("backend", &self.backend())
             .field("cell_size", &self.cell_size())
             .finish()
     }
 }
 
 impl GraphicsHost {
-    /// A host that cannot draw graphics until [`Self::set_enabled`].
+    /// A host drawing with half blocks, which works anywhere, until told
+    /// otherwise.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Whether the outer terminal draws kitty graphics. While it does not,
-    /// graphics commands are ignored (unanswered), as before this support.
-    pub fn is_enabled(&self) -> bool {
-        self.inner.enabled.load(Ordering::Relaxed)
+    pub fn backend(&self) -> GraphicsBackend {
+        GraphicsBackend::from_u8(self.inner.backend.load(Ordering::Relaxed))
     }
 
-    pub fn set_enabled(&self, enabled: bool) {
-        self.inner.enabled.store(enabled, Ordering::Relaxed);
+    pub fn set_backend(&self, backend: GraphicsBackend) {
+        self.inner.backend.store(backend as u8, Ordering::Relaxed);
     }
 
-    /// Wrap commands for tmux passthrough ([`host_wants_tmux_passthrough`]).
-    pub fn set_tmux_passthrough(&self, tmux: bool) {
-        self.inner.tmux.store(tmux, Ordering::Relaxed);
+    /// Whether programs may show images at all.
+    pub fn accepts_images(&self) -> bool {
+        self.backend() != GraphicsBackend::Off
     }
 
-    /// Keep image data so [`Self::replay`] can re-send it to a terminal that
-    /// attaches later (session mode). Off by default: an in-process editor
-    /// has one terminal for its whole life.
-    pub fn set_retain_for_replay(&self, retain: bool) {
-        self.inner.retain.store(retain, Ordering::Relaxed);
-    }
-
-    /// The outer terminal's cell size in pixels, if known.
+    /// The outer terminal's cell size in pixels, if it reported one.
     pub fn cell_size(&self) -> Option<(u16, u16)> {
         let v = self.inner.cell_px.load(Ordering::Relaxed);
         let (w, h) = ((v >> 16) as u16, v as u16);
         (w > 0 && h > 0).then_some((w, h))
+    }
+
+    /// The cell size to lay images out with: the reported one, or a typical
+    /// one when the terminal didn't say.
+    pub fn layout_cell_size(&self) -> (u16, u16) {
+        self.cell_size().unwrap_or(FALLBACK_CELL_PX)
     }
 
     /// Record the outer terminal's cell size in pixels (0 = unknown).
@@ -265,159 +276,262 @@ impl GraphicsHost {
         self.inner.cell_px.store(v, Ordering::Relaxed);
     }
 
-    /// Record the cell size from a whole window's size in cells and pixels.
+    /// Record the cell size from a whole window's size in cells and pixels;
+    /// a size with no pixels (the terminal didn't report them) is ignored.
     pub fn set_cell_size_from_window(&self, cols: u16, rows: u16, px_w: u16, px_h: u16) {
         if cols == 0 || rows == 0 || px_w == 0 || px_h == 0 {
             return;
         }
         self.set_cell_size(px_w / cols, px_h / rows);
     }
+}
 
-    /// A fresh image id on the outer terminal. Ids stay within 24 bits so
-    /// they fit a placeholder's true-color foreground.
-    fn alloc_image_id(&self) -> u32 {
-        loop {
-            let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed) & 0x00FF_FFFF;
-            if id != 0 {
-                return id;
-            }
-        }
-    }
+// ---------------------------------------------------------------------------
+// Images and what a frame draws of them
+// ---------------------------------------------------------------------------
 
-    fn wrap(&self, cmd: &[u8]) -> Vec<u8> {
-        if !self.inner.tmux.load(Ordering::Relaxed) {
-            return cmd.to_vec();
-        }
-        let mut out = Vec::with_capacity(cmd.len() + 16);
-        out.extend_from_slice(b"\x1bPtmux;");
-        for &b in cmd {
-            if b == 0x1b {
-                out.push(0x1b);
-            }
-            out.push(b);
-        }
-        out.extend_from_slice(b"\x1b\\");
-        out
-    }
+static NEXT_IMAGE_KEY: AtomicU64 = AtomicU64::new(1);
 
-    fn with_queue<R>(&self, f: impl FnOnce(&mut HostQueue) -> R) -> R {
-        let mut q = self.inner.queue.lock().unwrap_or_else(|e| e.into_inner());
-        f(&mut q)
-    }
+/// One image a program transmitted, as it sent it.
+pub struct ImageData {
+    key: u64,
+    /// 24 (RGB), 32 (RGBA) or 100 (PNG).
+    pub format: u32,
+    /// The bytes are zlib-compressed (`o=z`).
+    pub compressed: bool,
+    /// Size in pixels.
+    pub width: u32,
+    pub height: u32,
+    /// The data, base64-decoded but otherwise as sent.
+    pub bytes: Vec<u8>,
+    decoded: OnceLock<Option<Arc<Rgba>>>,
+    /// Scaled renditions, for backends that draw the pixels themselves.
+    pub(crate) renditions: Mutex<Vec<(RenditionKey, Arc<Vec<u8>>)>>,
+}
 
-    fn transmit(&self, host_id: u32, cmd: Vec<u8>) {
-        let wrapped = self.wrap(&cmd);
-        let retain = self.inner.retain.load(Ordering::Relaxed);
-        self.with_queue(|q| {
-            q.pending.extend_from_slice(&wrapped);
-            let image = LiveImage {
-                transmit: if retain { cmd } else { Vec::new() },
-                placements: BTreeMap::new(),
-            };
-            q.retained_bytes += image.bytes();
-            if let Some(old) = q.live.insert(host_id, image) {
-                q.retained_bytes -= old.bytes();
-            }
-            // Over budget: forget the oldest images' data. They stay listed
-            // so they are still deleted; a later client just won't get them.
-            if q.retained_bytes > MAX_RETAINED_BYTES {
-                let mut excess = q.retained_bytes - MAX_RETAINED_BYTES;
-                for image in q.live.values_mut() {
-                    if excess == 0 {
-                        break;
-                    }
-                    let freed = image.transmit.len().min(excess);
-                    if !image.transmit.is_empty() {
-                        excess -= freed;
-                        q.retained_bytes -= image.transmit.len();
-                        image.transmit = Vec::new();
-                    }
-                }
-            }
-        });
-    }
+/// What a scaled rendition was made for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct RenditionKey {
+    pub kind: u8,
+    pub grid: (u16, u16),
+    pub src: [u32; 4],
+    pub part: [u16; 4],
+    pub cell: (u16, u16),
+}
 
-    fn place(&self, host_id: u32, host_p: u32, cmd: Vec<u8>) {
-        let wrapped = self.wrap(&cmd);
-        let retain = self.inner.retain.load(Ordering::Relaxed);
-        self.with_queue(|q| {
-            q.pending.extend_from_slice(&wrapped);
-            if let Some(image) = q.live.get_mut(&host_id) {
-                let cmd = if retain { cmd } else { Vec::new() };
-                q.retained_bytes += cmd.len();
-                if let Some(old) = image.placements.insert(host_p, cmd) {
-                    q.retained_bytes -= old.len();
-                }
-            }
-        });
-    }
+/// Decoded pixels, 4 bytes (RGBA) each.
+pub struct Rgba {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
 
-    fn delete_placement(&self, host_id: u32, host_p: u32) {
-        let cmd = self.wrap(format!("\x1b_Ga=d,d=i,i={host_id},p={host_p},q=2\x1b\\").as_bytes());
-        self.with_queue(|q| {
-            q.pending.extend_from_slice(&cmd);
-            if let Some(image) = q.live.get_mut(&host_id) {
-                if let Some(old) = image.placements.remove(&host_p) {
-                    q.retained_bytes -= old.len();
-                }
-            }
-        });
-    }
-
-    fn delete_image(&self, host_id: u32) {
-        let cmd = self.wrap(format!("\x1b_Ga=d,d=I,i={host_id},q=2\x1b\\").as_bytes());
-        self.with_queue(|q| {
-            q.pending.extend_from_slice(&cmd);
-            if let Some(old) = q.live.remove(&host_id) {
-                q.retained_bytes -= old.bytes();
-            }
-        });
-    }
-
-    /// Take the graphics commands queued for the outer terminal. Write them
-    /// before drawing the frame.
-    pub fn take_pending(&self) -> Vec<u8> {
-        self.with_queue(|q| std::mem::take(&mut q.pending))
-    }
-
-    /// Every live image and placement, for an outer terminal that has none of
-    /// them yet (a client attaching to a session). Only what was retained
-    /// ([`Self::set_retain_for_replay`]).
-    pub fn replay(&self) -> Vec<u8> {
-        self.with_queue(|q| {
-            let mut out = Vec::new();
-            for image in q.live.values() {
-                if image.transmit.is_empty() {
-                    continue;
-                }
-                out.extend(self.wrap(&image.transmit));
-                for placement in image.placements.values() {
-                    out.extend(self.wrap(placement));
-                }
-            }
-            out
-        })
-    }
-
-    /// Commands deleting every image this editor put on the outer terminal,
-    /// for when it exits. Clears the bookkeeping.
-    pub fn delete_all(&self) -> Vec<u8> {
-        let ids: Vec<u32> = self.with_queue(|q| {
-            q.pending.clear();
-            q.retained_bytes = 0;
-            std::mem::take(&mut q.live).into_keys().collect()
-        });
-        let mut out = Vec::new();
-        for id in ids {
-            out.extend(self.wrap(format!("\x1b_Ga=d,d=I,i={id},q=2\x1b\\").as_bytes()));
-        }
-        out
+impl std::fmt::Debug for ImageData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImageData")
+            .field("key", &self.key)
+            .field("format", &self.format)
+            .field("size", &(self.width, self.height))
+            .field("bytes", &self.bytes.len())
+            .finish()
     }
 }
 
-/// One graphics command addressed to the outer terminal: control data plus a
+impl ImageData {
+    pub(crate) fn new(
+        format: u32,
+        compressed: bool,
+        width: u32,
+        height: u32,
+        bytes: Vec<u8>,
+    ) -> Self {
+        Self {
+            key: NEXT_IMAGE_KEY.fetch_add(1, Ordering::Relaxed),
+            format,
+            compressed,
+            width,
+            height,
+            bytes,
+            decoded: OnceLock::new(),
+            renditions: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Unique across the process: the identity an outer terminal knows this
+    /// image by.
+    pub fn key(&self) -> u64 {
+        self.key
+    }
+
+    /// The pixels, decoded once on first use; `None` if they don't decode.
+    pub fn decoded(&self) -> Option<Arc<Rgba>> {
+        self.decoded
+            .get_or_init(|| super::image_render::decode(self).map(Arc::new))
+            .clone()
+    }
+}
+
+/// A piece of a placement for a frame to draw: which part of the placement's
+/// cell grid, at which cell of the terminal's screen.
+#[derive(Debug, Clone)]
+pub struct ImageDraw {
+    pub image: Arc<ImageData>,
+    /// Identifies the placement within its terminal, stable across frames.
+    pub placement: u32,
+    /// The placement's size in cells.
+    pub grid: (u16, u16),
+    /// The source rectangle of the image it shows, in pixels.
+    pub src: [u32; 4],
+    /// The part of the grid shown: first column, first row, columns, rows.
+    pub part: [u16; 4],
+    /// The screen cell (column, row) of the part's top-left; may lie off
+    /// screen before [`Self::clip`].
+    pub at: (i32, i32),
+    /// Stacking: negative draws under text.
+    pub z: i32,
+    /// Pixel offset of the image within its first cell.
+    pub offset: (u32, u32),
+}
+
+impl ImageDraw {
+    /// The part that falls within a `cols` × `rows` screen, if any.
+    pub fn clip(&self, cols: u16, rows: u16) -> Option<ImageDraw> {
+        let [c0, r0, w, h] = self.part.map(i32::from);
+        let (x, y) = self.at;
+        let left = (-x).max(0);
+        let top = (-y).max(0);
+        let right = (x + w).min(i32::from(cols)) - x;
+        let bottom = (y + h).min(i32::from(rows)) - y;
+        if right <= left || bottom <= top {
+            return None;
+        }
+        let mut out = self.clone();
+        out.part = [
+            (c0 + left) as u16,
+            (r0 + top) as u16,
+            (right - left) as u16,
+            (bottom - top) as u16,
+        ];
+        out.at = (x + left, y + top);
+        Some(out)
+    }
+
+    /// Whether this is the whole placement.
+    pub fn is_whole(&self) -> bool {
+        self.part == [0, 0, self.grid.0, self.grid.1]
+    }
+
+    /// The source rectangle (pixels) the part shows, with the image fitted
+    /// into the placement's cells keeping its aspect ratio, from the top
+    /// left. `None` when the part shows only the space beside the image.
+    pub fn part_source(&self, cell: (u16, u16)) -> Option<[u32; 4]> {
+        let [sx, sy, sw, sh] = self.src;
+        if sw == 0 || sh == 0 {
+            return None;
+        }
+        let (cw, ch) = (f64::from(cell.0), f64::from(cell.1));
+        let scale = (f64::from(self.grid.0) * cw / f64::from(sw))
+            .min(f64::from(self.grid.1) * ch / f64::from(sh));
+        let [c0, r0, w, h] = self.part.map(f64::from);
+        let x0 = (c0 * cw / scale).floor().min(f64::from(sw));
+        let y0 = (r0 * ch / scale).floor().min(f64::from(sh));
+        let x1 = ((c0 + w) * cw / scale).ceil().min(f64::from(sw));
+        let y1 = ((r0 + h) * ch / scale).ceil().min(f64::from(sh));
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        Some([
+            sx + x0 as u32,
+            sy + y0 as u32,
+            (x1 - x0) as u32,
+            (y1 - y0) as u32,
+        ])
+    }
+}
+
+/// The source rectangle a command names, defaulting to the whole image.
+fn source_rect(cmd: &Command, image: &ImageData) -> [u32; 4] {
+    let x = cmd.x.min(image.width);
+    let y = cmd.y.min(image.height);
+    let w = if cmd.w == 0 {
+        image.width - x
+    } else {
+        cmd.w.min(image.width - x)
+    };
+    let h = if cmd.h == 0 {
+        image.height - y
+    } else {
+        cmd.h.min(image.height - y)
+    };
+    [x, y, w, h]
+}
+
+// ---------------------------------------------------------------------------
+// Markers: where a placement is in the grid
+// ---------------------------------------------------------------------------
+
+/// Starts a placement marker among a cell's zero-width characters.
+pub(crate) const MARK: char = '\u{FFFFD}';
+/// Marker fields are 16-bit values offset into plane 16's private use area.
+const MARK_BASE: u32 = 0x10_0000;
+
+fn mark_value(v: u32) -> char {
+    char::from_u32(MARK_BASE + (v & 0xFFFF)).unwrap_or(MARK)
+}
+
+/// The zero-width characters marking a cell as column `dx`, row `dy` of
+/// placement `placement`.
+pub(crate) fn marker_chars(placement: u32, dx: u16, dy: u16) -> [char; 5] {
+    [
+        MARK,
+        mark_value(placement >> 16),
+        mark_value(placement),
+        mark_value(u32::from(dx)),
+        mark_value(u32::from(dy)),
+    ]
+}
+
+/// The (placement, column, row) a cell's zero-width characters mark it as.
+pub(crate) fn parse_marker(zerowidth: &[char]) -> Option<(u32, u16, u16)> {
+    let at = zerowidth.iter().position(|&c| c == MARK)?;
+    let v: Vec<u32> = zerowidth
+        .get(at + 1..at + 5)?
+        .iter()
+        .map(|&c| (c as u32).wrapping_sub(MARK_BASE))
+        .collect();
+    if v.iter().any(|&x| x > 0xFFFF) {
+        return None;
+    }
+    Some(((v[0] << 16) | v[1], v[2] as u16, v[3] as u16))
+}
+
+/// A cell's zero-width characters without any marker: what is text.
+pub(crate) fn without_marker(zerowidth: &[char]) -> &[char] {
+    match zerowidth.iter().position(|&c| c == MARK) {
+        Some(at) => &zerowidth[..at],
+        None => zerowidth,
+    }
+}
+
+/// A placeholder cell's image and placement ids (from its colors) and its
+/// row, column and id-top-byte diacritics, as written; see
+/// [`KittyGraphics::draws`] for how missing ones are inferred.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PlaceholderCell {
+    pub col: u16,
+    pub row: u16,
+    pub image: u32,
+    pub placement: u32,
+    pub marks: [Option<u16>; 3],
+}
+
+// ---------------------------------------------------------------------------
+// Encoding for the outer terminal
+// ---------------------------------------------------------------------------
+
+/// One graphics command for an outer kitty terminal: control data plus a
 /// base64 payload, split into chunks of at most 4096 bytes.
-fn host_command(control: &str, payload: &[u8]) -> Vec<u8> {
+pub fn kitty_command(control: &str, payload: &[u8]) -> Vec<u8> {
     const CHUNK: usize = 4096;
     let mut out = Vec::with_capacity(payload.len() + 64);
     if payload.len() <= CHUNK {
@@ -447,6 +561,28 @@ fn host_command(control: &str, payload: &[u8]) -> Vec<u8> {
         out.extend_from_slice(b"\x1b\\");
     }
     out
+}
+
+/// The commands that put `image` on an outer kitty terminal as image `id`.
+pub fn kitty_transmit(image: &ImageData, id: u32) -> Vec<u8> {
+    let mut control = format!("a=t,q=2,i={id},t=d,f={}", image.format);
+    if image.format != 100 {
+        control.push_str(&format!(",s={},v={}", image.width, image.height));
+    }
+    let inflated;
+    let bytes = if image.compressed && image.format == 100 {
+        // A compressed PNG needs its inflated size (`S`) up front; inflating
+        // it here is simpler than computing that.
+        inflated = super::image_render::inflate(&image.bytes).unwrap_or_default();
+        &inflated
+    } else {
+        if image.compressed {
+            control.push_str(",o=z");
+        }
+        &image.bytes
+    };
+    let payload = base64::engine::general_purpose::STANDARD.encode(bytes);
+    kitty_command(&control, payload.as_bytes())
 }
 
 // ---------------------------------------------------------------------------
@@ -653,6 +789,12 @@ pub(crate) struct Command {
     no_cursor_move: bool,
     unicode: bool,
     z: i32,
+    x_offset: u32,
+    y_offset: u32,
+    parent_image: u32,
+    parent_p: u32,
+    h_offset: i32,
+    v_offset: i32,
     delete: Option<u8>,
     feature: Option<u8>,
 }
@@ -676,6 +818,7 @@ impl Command {
                 .ok()
                 .and_then(|s| s.parse::<i64>().ok());
             let unum = num.and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+            let signed = num.and_then(|n| i32::try_from(n).ok()).unwrap_or(0);
             match key {
                 b'a' => cmd.action = letter,
                 b't' => cmd.medium = letter,
@@ -698,7 +841,13 @@ impl Command {
                 b'r' => cmd.r = unum,
                 b'C' => cmd.no_cursor_move = unum == 1,
                 b'U' => cmd.unicode = unum == 1,
-                b'z' => cmd.z = num.and_then(|n| i32::try_from(n).ok()).unwrap_or(0),
+                b'z' => cmd.z = signed,
+                b'X' => cmd.x_offset = unum,
+                b'Y' => cmd.y_offset = unum,
+                b'P' => cmd.parent_image = unum,
+                b'Q' => cmd.parent_p = unum,
+                b'H' => cmd.h_offset = signed,
+                b'V' => cmd.v_offset = signed,
                 b'd' => cmd.delete = letter,
                 b'e' => cmd.feature = letter,
                 _ => {}
@@ -720,20 +869,17 @@ impl Command {
 pub(crate) trait GridView {
     /// Cursor (column, row) on screen.
     fn cursor(&self) -> (u16, u16);
-    /// Screen size (columns, rows).
-    fn size(&self) -> (u16, u16);
-    /// The (image, placement) keys of the placeholder cells on screen for
-    /// which `at(column, row)` holds.
-    fn placeholder_keys(&self, at: &dyn Fn(u16, u16) -> bool) -> Vec<(u32, u32)>;
+    /// Whether the alternate screen is showing.
+    fn alt_screen(&self) -> bool;
+    /// The placements marked on a screen cell for which `at(column, row)`
+    /// holds.
+    fn placements_where(&self, at: &dyn Fn(u16, u16) -> bool) -> HashSet<u32>;
 }
 
-/// Placeholders to write into the grid at the cursor.
+/// A placement to anchor in the grid at the cursor: mark its cells and move
+/// the cursor past it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Draw {
-    /// The image id the cells carry (foreground color, plus a third
-    /// diacritic for the top byte).
-    pub image: u32,
-    /// The placement id the cells carry (underline color), never 0.
+pub(crate) struct Place {
     pub placement: u32,
     pub cols: u16,
     pub rows: u16,
@@ -745,27 +891,47 @@ pub(crate) struct Draw {
 pub(crate) struct Outcome {
     /// Reply to write back to the program.
     pub reply: Option<String>,
-    pub draw: Option<Draw>,
+    pub place: Option<Place>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Drawn where its markers are in the grid; made on the alternate screen
+    /// or not.
+    Anchored { alt_screen: bool },
+    /// `U=1`: drawn wherever the program writes its placeholder cells.
+    Virtual,
+    /// `P`/`Q`: drawn `h` columns and `v` rows from another placement.
+    Relative {
+        parent_image: u32,
+        parent_p: u32,
+        h: i32,
+        v: i32,
+    },
 }
 
 #[derive(Debug)]
-struct Image {
-    host_id: u32,
-    width: u32,
-    height: u32,
+struct Placement {
+    image: Arc<ImageData>,
+    /// The program's id for the image.
+    image_id: u32,
+    /// The program's id for the placement; 0 when it gave none.
+    program_p: u32,
+    cols: u16,
+    rows: u16,
+    src: [u32; 4],
+    offset: (u32, u32),
+    z: i32,
+    kind: Kind,
 }
 
-/// Where a placeholder cell's (image, placement) key points on the outer
-/// terminal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Target {
-    image: u32,
-    placement: u32,
-    host_image: u32,
-    host_placement: u32,
-    z: i32,
-    /// Created by the program with `U=1`: only deletions by id remove it.
-    virtual_: bool,
+#[derive(Debug)]
+struct Stored {
+    data: Arc<ImageData>,
+    /// Transmission order, for evicting the oldest.
+    seq: u64,
+    /// Fresh assigned the id (the program gave none, or only a number).
+    assigned: bool,
 }
 
 #[derive(Debug)]
@@ -775,39 +941,28 @@ struct Pending {
     too_big: bool,
 }
 
-/// One terminal's kitty graphics: the program's images, its placements, and
-/// how the placeholder cells in the grid map to the outer terminal.
+/// One terminal's kitty graphics: the program's images and placements.
 #[derive(Debug, Default)]
 pub(crate) struct KittyGraphics {
     host: GraphicsHost,
     /// The program's images, by the id it knows them by.
-    images: HashMap<u32, Image>,
+    images: HashMap<u32, Stored>,
     /// Image number (`I`) → the newest image id carrying it.
     numbers: HashMap<u32, u32>,
-    /// Placeholder cell key (image, placement) → outer terminal.
-    targets: HashMap<(u32, u32), Target>,
+    /// Live placements, by the id their markers carry.
+    placements: HashMap<u32, Placement>,
     /// A chunked transmission in progress.
     pending: Option<Pending>,
-    /// Ids for images the program gave no id (or only a number).
     next_assigned_id: u32,
-    /// Placement ids for the placeholders Fresh writes.
     next_placement: u32,
+    next_seq: u64,
+    stored_bytes: usize,
 }
 
-/// Placement ids Fresh writes into the grid count down from the top of the
-/// 24 bits an underline color carries, away from the small ids programs use.
-const SYNTHETIC_PLACEMENT_TOP: u32 = 0x00FF_FFFF;
-const SYNTHETIC_PLACEMENT_FLOOR: u32 = 0x00F0_0000;
 /// Ids for images transmitted without one start here.
 const ASSIGNED_ID_BASE: u32 = 0x7F00_0000;
-
-impl Drop for KittyGraphics {
-    fn drop(&mut self) {
-        for image in self.images.values() {
-            self.host.delete_image(image.host_id);
-        }
-    }
-}
+/// How deep relative placements may nest.
+const MAX_RELATIVE_DEPTH: usize = 8;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -820,33 +975,21 @@ impl KittyGraphics {
         &self.host
     }
 
-    /// The outer terminal's (image, placement) for a placeholder cell keyed
-    /// (`image`, `placement`), if it shows anything. A cell without a
-    /// placement id takes any placement of its image.
-    pub(crate) fn resolve(&self, image: u32, placement: u32) -> Option<(u32, u32)> {
-        let target = self.targets.get(&(image, placement)).or_else(|| {
-            (placement == 0)
-                .then(|| self.targets.values().find(|t| t.image == image))
-                .flatten()
-        })?;
-        Some((target.host_image, target.host_placement))
-    }
-
-    /// Whether any placement is live (the grid may hold placeholders).
+    /// Whether anything could be on screen.
     pub(crate) fn has_placements(&self) -> bool {
-        !self.targets.is_empty()
+        !self.placements.is_empty()
     }
 
     /// Handle one command (what followed `ESC _ G`).
     pub(crate) fn handle(&mut self, raw: &[u8], grid: &dyn GridView) -> Outcome {
-        if !self.host.is_enabled() {
-            // No graphics on the outer terminal: stay silent, so a program's
-            // support query goes unanswered and it falls back to text.
+        if !self.host.accepts_images() {
+            // Stay silent, so a program's support query goes unanswered and
+            // it falls back to text.
             return Outcome::default();
         }
         let (cmd, payload) = Command::parse(raw);
 
-        // A continuation chunk carries no action (or `a=f` for frames).
+        // A continuation chunk carries no action.
         if let Some(pending) = self.pending.as_mut() {
             if cmd.action.is_none() {
                 if pending.data.len() + payload.len() > MAX_TRANSMISSION_BYTES {
@@ -858,12 +1001,14 @@ impl KittyGraphics {
                 if cmd.more {
                     return Outcome::default();
                 }
-                let Pending {
-                    cmd: first,
+                let Some(Pending {
+                    cmd: mut first,
                     data,
                     too_big,
-                } = self.pending.take().expect("pending checked above");
-                let mut first = first;
+                }) = self.pending.take()
+                else {
+                    return Outcome::default();
+                };
                 // The last chunk's `q` decides the reply's suppression.
                 if cmd.q != 0 {
                     first.q = cmd.q;
@@ -884,19 +1029,21 @@ impl KittyGraphics {
             b't' | b'T' | b'q' => {
                 if cmd.more {
                     if cmd.action == Some(b'q') {
-                        // Queries are answered at once; chunked ones are not
-                        // worth supporting.
                         return reply(&cmd, Err("EINVAL:chunked query".into()));
                     }
+                    let too_big = payload.len() > MAX_TRANSMISSION_BYTES;
                     self.pending = Some(Pending {
                         cmd,
-                        data: payload.to_vec(),
-                        too_big: payload.len() > MAX_TRANSMISSION_BYTES,
+                        data: if too_big {
+                            Vec::new()
+                        } else {
+                            payload.to_vec()
+                        },
+                        too_big,
                     });
                     return Outcome::default();
                 }
-                let data = payload.to_vec();
-                self.complete(cmd, data, grid)
+                self.complete(cmd, payload.to_vec(), grid)
             }
             b'p' => {
                 let result = self.put(&cmd, grid);
@@ -917,58 +1064,36 @@ impl KittyGraphics {
             if let Some(feature) = cmd.feature {
                 return feature_reply(&cmd, feature);
             }
-            let result = load(&cmd, &data).map(|_| ());
-            return reply(&cmd, result);
+            return reply(&cmd, load(&cmd, &data).map(|_| ()));
         }
-        let loaded = match load(&cmd, &data) {
-            Ok(loaded) => loaded,
+        let image = match load(&cmd, &data) {
+            Ok(image) => Arc::new(image),
             Err(e) => return reply(&cmd, Err(e)),
         };
 
         // The id the program will know this image by.
-        let id = if cmd.i != 0 {
-            cmd.i
-        } else {
-            let id = self.assign_id();
-            if cmd.number != 0 {
-                self.numbers.insert(cmd.number, id);
-                cmd.i = id; // reported back with the number
-            }
-            id
-        };
+        let assigned = cmd.i == 0;
+        let id = if assigned { self.assign_id() } else { cmd.i };
+        if cmd.number != 0 {
+            self.numbers.insert(cmd.number, id);
+            cmd.i = id; // reported back with the number
+        }
         // Same id again replaces the image, and its placements go with it.
-        if let Some(old) = self.images.remove(&id) {
-            self.drop_targets(|t| t.image == id, false);
-            self.host.delete_image(old.host_id);
-        }
-
-        let host_id = self.host.alloc_image_id();
-        let mut control = format!("a=t,q=2,i={host_id},t=d,f={}", cmd.format());
-        if cmd.s != 0 {
-            control.push_str(&format!(",s={}", cmd.s));
-        }
-        if cmd.v != 0 {
-            control.push_str(&format!(",v={}", cmd.v));
-        }
-        if cmd.compression == Some(b'z') {
-            control.push_str(",o=z");
-            if cmd.size != 0 && cmd.medium.unwrap_or(b'd') == b'd' {
-                control.push_str(&format!(",S={}", cmd.size));
-            }
-        }
-        self.host
-            .transmit(host_id, host_command(&control, &loaded.base64));
+        self.remove_image(id);
+        self.make_room(image.bytes.len());
+        self.stored_bytes += image.bytes.len();
+        let seq = self.next_seq;
+        self.next_seq += 1;
         self.images.insert(
             id,
-            Image {
-                host_id,
-                width: loaded.width,
-                height: loaded.height,
+            Stored {
+                data: image,
+                seq,
+                assigned: assigned && cmd.number == 0,
             },
         );
 
         if cmd.action == Some(b'T') {
-            cmd.i = if cmd.i == 0 { id } else { cmd.i };
             let result = self.put_image(id, &cmd, grid);
             return reply_with(&cmd, result);
         }
@@ -985,8 +1110,95 @@ impl KittyGraphics {
         }
     }
 
+    /// Keep the stored data under [`MAX_STORED_BYTES`] with `incoming` more:
+    /// drop images nothing shows, oldest first, then the oldest shown ones.
+    fn make_room(&mut self, incoming: usize) {
+        while self.stored_bytes + incoming > MAX_STORED_BYTES && !self.images.is_empty() {
+            let placed: HashSet<u32> = self.placements.values().map(|p| p.image_id).collect();
+            let victim = self
+                .images
+                .iter()
+                .filter(|(id, _)| !placed.contains(id))
+                .min_by_key(|(_, s)| s.seq)
+                .or_else(|| self.images.iter().min_by_key(|(_, s)| s.seq))
+                .map(|(id, _)| *id);
+            match victim {
+                Some(id) => self.remove_image(id),
+                None => break,
+            }
+        }
+    }
+
+    /// Forget image `id` and every placement of it.
+    fn remove_image(&mut self, id: u32) {
+        if let Some(stored) = self.images.remove(&id) {
+            self.stored_bytes -= stored.data.bytes.len();
+            self.numbers.retain(|_, v| *v != id);
+        }
+        self.remove_placements(|p| p.image_id == id);
+    }
+
+    /// Remove the placements `which` selects, and the relative placements
+    /// hanging off them.
+    fn remove_placements(&mut self, which: impl Fn(&Placement) -> bool) -> HashSet<u32> {
+        let mut gone_images = HashSet::new();
+        self.placements.retain(|_, p| {
+            let keep = !which(p);
+            if !keep {
+                gone_images.insert(p.image_id);
+            }
+            keep
+        });
+        // Orphaned relative placements go with their parents.
+        loop {
+            let parents: HashSet<(u32, u32)> = self
+                .placements
+                .values()
+                .map(|p| (p.image_id, p.program_p))
+                .collect();
+            let before = self.placements.len();
+            self.placements.retain(|_, p| match p.kind {
+                Kind::Relative {
+                    parent_image,
+                    parent_p,
+                    ..
+                } => {
+                    let found = if parent_p == 0 {
+                        parents.iter().any(|(i, _)| *i == parent_image)
+                    } else {
+                        parents.contains(&(parent_image, parent_p))
+                    };
+                    if !found {
+                        gone_images.insert(p.image_id);
+                    }
+                    found
+                }
+                _ => true,
+            });
+            if self.placements.len() == before {
+                break;
+            }
+        }
+        gone_images
+    }
+
+    /// Free images among `ids` that nothing shows any more; with `all`, every
+    /// such image, else only those the program can't name (it gave no id).
+    fn free_unplaced(&mut self, ids: &HashSet<u32>, all: bool) {
+        let placed: HashSet<u32> = self.placements.values().map(|p| p.image_id).collect();
+        let doomed: Vec<u32> = ids
+            .iter()
+            .copied()
+            .filter(|id| !placed.contains(id))
+            .filter(|id| all || self.images.get(id).is_some_and(|s| s.assigned))
+            .collect();
+        for id in doomed {
+            self.remove_image(id);
+        }
+    }
+
     /// `a=p`: show an image transmitted earlier.
-    fn put(&mut self, cmd: &Command, grid: &dyn GridView) -> Result<Option<Draw>> {
+    fn put(&mut self, cmd: &Command, grid: &dyn GridView) -> Result<Option<Place>> {
         let id = if cmd.i != 0 {
             cmd.i
         } else if cmd.number != 0 {
@@ -1000,82 +1212,81 @@ impl KittyGraphics {
         self.put_image(id, cmd, grid)
     }
 
-    fn put_image(&mut self, id: u32, cmd: &Command, grid: &dyn GridView) -> Result<Option<Draw>> {
+    fn put_image(&mut self, id: u32, cmd: &Command, grid: &dyn GridView) -> Result<Option<Place>> {
         let image = self
             .images
             .get(&id)
+            .map(|s| s.data.clone())
             .ok_or_else(|| "ENOENT:no such image".to_string())?;
-        let host_image = image.host_id;
+        let src = source_rect(cmd, &image);
+        let (cols, rows) = self.footprint(src, cmd);
 
-        if cmd.unicode {
-            // The program writes the placeholders itself; its cells carry its
-            // own ids, which `resolve` maps.
-            let host_placement = self.alloc_placement();
-            let mut control = format!("a=p,U=1,q=2,i={host_image},p={host_placement}");
-            push_nonzero(&mut control, &[('c', cmd.c), ('r', cmd.r)]);
-            push_source_rect(&mut control, cmd, None);
-            self.replace_target(Target {
-                image: id,
-                placement: cmd.p,
-                host_image,
-                host_placement,
-                z: cmd.z,
-                virtual_: true,
+        let kind = if cmd.parent_image != 0 {
+            if cmd.unicode {
+                return Err("EINVAL:a virtual placement cannot be relative".into());
+            }
+            let parent_exists = self.placements.values().any(|p| {
+                p.image_id == cmd.parent_image && (cmd.parent_p == 0 || p.program_p == cmd.parent_p)
             });
-            self.host
-                .place(host_image, host_placement, host_command(&control, &[]));
-            return Ok(None);
-        }
+            if !parent_exists {
+                return Err("ENOPARENT:no such parent placement".into());
+            }
+            Kind::Relative {
+                parent_image: cmd.parent_image,
+                parent_p: cmd.parent_p,
+                h: cmd.h_offset,
+                v: cmd.v_offset,
+            }
+        } else if cmd.unicode {
+            Kind::Virtual
+        } else {
+            Kind::Anchored {
+                alt_screen: grid.alt_screen(),
+            }
+        };
 
-        let (cols, rows, src_w) = self.footprint(image, cmd, grid);
-        let placement = self.alloc_placement();
-        let mut control = format!("a=p,U=1,q=2,i={host_image},p={placement},c={cols},r={rows}");
-        push_source_rect(&mut control, cmd, src_w);
         if cmd.p != 0 {
-            // A program placement id names one placement: showing it again
-            // moves it, so the cells written for the old one go blank.
-            self.drop_targets(|t| t.image == id && t.placement == cmd.p && !t.virtual_, false);
+            // A program's placement id names one placement: placing it again
+            // moves it.
+            self.remove_placements(|p| p.image_id == id && p.program_p == cmd.p);
         }
-        self.targets.insert(
-            (id, placement),
-            Target {
-                image: id,
-                placement: cmd.p,
-                host_image,
-                host_placement: placement,
+        let pid = self.alloc_placement();
+        self.placements.insert(
+            pid,
+            Placement {
+                image,
+                image_id: id,
+                program_p: cmd.p,
+                cols,
+                rows,
+                src,
+                offset: (cmd.x_offset, cmd.y_offset),
                 z: cmd.z,
-                virtual_: false,
+                kind,
             },
         );
-        self.host
-            .place(host_image, placement, host_command(&control, &[]));
-        Ok(Some(Draw {
-            image: id,
-            placement,
-            cols,
-            rows,
-            move_cursor: !cmd.no_cursor_move,
-        }))
+        Ok(match kind {
+            Kind::Anchored { .. } => Some(Place {
+                placement: pid,
+                cols,
+                rows,
+                move_cursor: !cmd.no_cursor_move,
+            }),
+            _ => None,
+        })
     }
 
-    /// The cells a placement covers, clipped to the screen: (columns, rows,
-    /// source width when clipping cut the image's right side off).
-    fn footprint(&self, image: &Image, cmd: &Command, grid: &dyn GridView) -> (u16, u16, Option<u32>) {
-        let (cw, ch) = self.host.cell_size().unwrap_or(FALLBACK_CELL_PX);
+    /// The cells a placement covers: as given, or from the source size and
+    /// the cell size, one side following the other's aspect ratio.
+    fn footprint(&self, src: [u32; 4], cmd: &Command) -> (u16, u16) {
+        let (cw, ch) = self.host.layout_cell_size();
         let (cw, ch) = (f64::from(cw), f64::from(ch));
-        let src_w = if cmd.w != 0 {
-            cmd.w
-        } else {
-            image.width.saturating_sub(cmd.x)
-        };
-        let src_h = if cmd.h != 0 {
-            cmd.h
-        } else {
-            image.height.saturating_sub(cmd.y)
-        };
-        let (w, h) = (f64::from(src_w.max(1)), f64::from(src_h.max(1)));
+        let (w, h) = (f64::from(src[2].max(1)), f64::from(src[3].max(1)));
         let (cols, rows) = match (cmd.c, cmd.r) {
-            (0, 0) => ((w / cw).ceil(), (h / ch).ceil()),
+            (0, 0) => (
+                ((w + f64::from(cmd.x_offset)) / cw).ceil(),
+                ((h + f64::from(cmd.y_offset)) / ch).ceil(),
+            ),
             (c, 0) => {
                 let c = f64::from(c);
                 (c, (c * cw * h / w / ch).ceil())
@@ -1086,95 +1297,23 @@ impl KittyGraphics {
             }
             (c, r) => (f64::from(c), f64::from(r)),
         };
-        let cols = (cols as u32).max(1);
-        let mut rows = (rows as u32).clamp(1, MAX_PLACEMENT_ROWS);
-
-        let (screen_cols, screen_rows) = grid.size();
-        let (cur_col, cur_row) = grid.cursor();
-        let room = u32::from(screen_cols.saturating_sub(cur_col)).max(1);
-        if cmd.no_cursor_move {
-            // The cursor stays put, so the placeholders must not scroll the
-            // screen under it: clip at the bottom.
-            rows = rows.min(u32::from(screen_rows.saturating_sub(cur_row)).max(1));
-        }
-        if cols > room {
-            // Too wide for the rest of the row: show its left part, as kitty
-            // does, by cutting the source rectangle down to what fits.
-            let cut = (f64::from(src_w) * f64::from(room) / f64::from(cols)).round() as u32;
-            return (room as u16, rows as u16, Some(cut.max(1)));
-        }
-        (cols as u16, rows as u16, None)
+        let clamp = |v: f64| (v as u32).clamp(1, MAX_PLACEMENT_CELLS) as u16;
+        (clamp(cols), clamp(rows))
     }
 
     fn alloc_placement(&mut self) -> u32 {
-        let span = SYNTHETIC_PLACEMENT_TOP - SYNTHETIC_PLACEMENT_FLOOR;
         loop {
-            let p = SYNTHETIC_PLACEMENT_TOP - (self.next_placement % span);
             self.next_placement = self.next_placement.wrapping_add(1);
-            if !self.targets.values().any(|t| t.host_placement == p) {
+            let p = self.next_placement;
+            if p != 0 && !self.placements.contains_key(&p) {
                 return p;
             }
         }
     }
 
-    fn replace_target(&mut self, target: Target) {
-        if let Some(old) = self.targets.insert((target.image, target.placement), target) {
-            self.host.delete_placement(old.host_image, old.host_placement);
-        }
-    }
-
-    /// Remove the placements `which` selects, on the outer terminal too; with
-    /// `free`, also the images left with no placement.
-    fn drop_targets(&mut self, which: impl Fn(&Target) -> bool, free: bool) {
-        let doomed: Vec<(u32, u32)> = self
-            .targets
-            .iter()
-            .filter(|(_, t)| which(t))
-            .map(|(k, _)| *k)
-            .collect();
-        let mut touched = Vec::new();
-        for key in doomed {
-            if let Some(t) = self.targets.remove(&key) {
-                self.host.delete_placement(t.host_image, t.host_placement);
-                touched.push(t.image);
-            }
-        }
-        if free {
-            for id in touched {
-                self.free_if_unplaced(id);
-            }
-        }
-    }
-
-    fn free_if_unplaced(&mut self, id: u32) {
-        if self.targets.values().any(|t| t.image == id) {
-            return;
-        }
-        if let Some(image) = self.images.remove(&id) {
-            self.host.delete_image(image.host_id);
-            self.numbers.retain(|_, v| *v != id);
-        }
-    }
-
-    fn delete_image_by_id(&mut self, id: u32, p: u32, free: bool) {
-        if p != 0 {
-            self.drop_targets(|t| t.image == id && t.placement == p, false);
-            // A placement Fresh drew is keyed by its own id; the program's
-            // id for it is `placement`.
-            if free {
-                self.free_if_unplaced(id);
-            }
-            return;
-        }
-        self.drop_targets(|t| t.image == id, false);
-        if free {
-            self.free_if_unplaced(id);
-        }
-    }
-
-    /// `a=d`: lower case removes placements, upper case also frees images
-    /// left unplaced. Positional deletions look at the placeholder cells on
-    /// screen and never touch the program's own virtual placements.
+    /// `a=d`: lower case removes placements, upper case also frees the
+    /// images left unshown. Positional deletions go by the markers on screen
+    /// and, as the protocol says, never touch virtual placements.
     fn delete(&mut self, cmd: &Command, grid: &dyn GridView) {
         let which = cmd.delete.unwrap_or(b'a');
         let free = which.is_ascii_uppercase();
@@ -1182,94 +1321,309 @@ impl KittyGraphics {
             cmd.x.saturating_sub(1).min(u32::from(u16::MAX)) as u16,
             cmd.y.saturating_sub(1).min(u32::from(u16::MAX)) as u16,
         );
-        let on_screen = |at: &dyn Fn(u16, u16) -> bool| -> Vec<(u32, u32)> { grid.placeholder_keys(at) };
-        let keys = match which.to_ascii_lowercase() {
-            b'i' => {
-                self.delete_image_by_id(cmd.i, cmd.p, free);
-                return;
+        let by_ids = |this: &mut Self, ids: Vec<u32>, p: u32| {
+            let ids: HashSet<u32> = ids.into_iter().collect();
+            let gone = this.remove_placements(|pl| {
+                ids.contains(&pl.image_id) && (p == 0 || pl.program_p == p)
+            });
+            if free {
+                // Upper case frees the data even of an image the program
+                // named: it asked for the image to go.
+                this.free_unplaced(&gone.union(&ids).copied().collect(), true);
+            } else {
+                this.free_unplaced(&gone, false);
             }
+        };
+        let marked = match which.to_ascii_lowercase() {
+            b'i' => return by_ids(self, vec![cmd.i], cmd.p),
             b'n' => {
                 if let Some(&id) = self.numbers.get(&cmd.number) {
-                    self.delete_image_by_id(id, cmd.p, free);
+                    by_ids(self, vec![id], cmd.p);
                 }
                 return;
             }
             b'r' => {
                 let (lo, hi) = (cmd.x, cmd.y);
-                let ids: Vec<u32> = self
+                let ids = self
                     .images
                     .keys()
                     .copied()
                     .filter(|id| (lo..=hi).contains(id))
                     .collect();
-                for id in ids {
-                    self.delete_image_by_id(id, 0, free);
-                }
-                return;
+                return by_ids(self, ids, 0);
             }
             b'z' => {
                 let z = cmd.z;
-                let ids: Vec<u32> = self.targets.values().map(|t| t.image).collect();
-                self.drop_targets(|t| !t.virtual_ && t.z == z, false);
-                if free {
-                    for id in ids {
-                        self.free_if_unplaced(id);
-                    }
-                }
+                let gone = self.remove_placements(|p| p.kind != Kind::Virtual && p.z == z);
+                self.free_unplaced(&gone, free);
                 return;
             }
-            b'a' => on_screen(&|_, _| true),
+            b'a' => grid.placements_where(&|_, _| true),
             b'c' => {
                 let (cx, cy) = grid.cursor();
-                on_screen(&move |c, r| c == cx && r == cy)
+                grid.placements_where(&move |c, r| c == cx && r == cy)
             }
-            b'p' => on_screen(&move |c, r| c == x && r == y),
+            b'p' => grid.placements_where(&move |c, r| c == x && r == y),
             b'q' => {
                 let z = cmd.z;
-                let keys = on_screen(&move |c, r| c == x && r == y);
-                keys.into_iter()
-                    .filter(|k| self.targets.get(k).is_some_and(|t| t.z == z))
+                grid.placements_where(&move |c, r| c == x && r == y)
+                    .into_iter()
+                    .filter(|pid| self.placements.get(pid).is_some_and(|p| p.z == z))
                     .collect()
             }
-            b'x' => on_screen(&move |c, _| c == x),
-            b'y' => on_screen(&move |_, r| r == y),
+            b'x' => grid.placements_where(&move |c, _| c == x),
+            b'y' => grid.placements_where(&move |_, r| r == y),
             // Animation frames (`f`) and anything unknown.
             _ => return,
         };
-        let keys: std::collections::HashSet<(u32, u32)> = keys.into_iter().collect();
-        self.drop_targets(
-            |t| !t.virtual_ && keys.contains(&(t.image, t.host_placement)),
-            free,
-        );
+        let all_visible = which.eq_ignore_ascii_case(&b'a');
+        let mut gone = HashSet::new();
+        let pids: Vec<u32> = self.placements.keys().copied().collect();
+        for pid in pids {
+            let Some(p) = self.placements.get(&pid) else {
+                continue;
+            };
+            let hit = match p.kind {
+                Kind::Anchored { .. } => marked.contains(&pid),
+                // Shown wherever their parent is; "everything visible" means
+                // them too, a cell position doesn't.
+                Kind::Relative { .. } => all_visible,
+                Kind::Virtual => false,
+            };
+            if hit {
+                if let Some(p) = self.placements.remove(&pid) {
+                    gone.insert(p.image_id);
+                }
+            }
+        }
+        // Relative placements whose parent just went go too.
+        gone.extend(self.remove_placements(|_| false));
+        self.free_unplaced(&gone, free);
     }
-}
 
-fn push_nonzero(control: &mut String, pairs: &[(char, u32)]) {
-    for &(k, v) in pairs {
-        if v != 0 {
-            control.push_str(&format!(",{k}={v}"));
+    /// The program left the alternate screen: what it placed there is gone,
+    /// as in kitty, which keeps each screen's images apart.
+    pub(crate) fn forget_alt_screen(&mut self) {
+        let gone = self.remove_placements(|p| p.kind == Kind::Anchored { alt_screen: true });
+        self.free_unplaced(&gone, false);
+    }
+
+    /// Keep only the anchored placements whose markers are among `alive` (a
+    /// scan of the whole grid found them); the rest scrolled out of the
+    /// scrollback or were cleared.
+    pub(crate) fn retain_anchored(&mut self, alive: &HashSet<u32>, alt_screen: bool) {
+        let dead: Vec<u32> = self
+            .placements
+            .iter()
+            .filter(|(pid, p)| {
+                matches!(p.kind, Kind::Anchored { alt_screen: a } if a == alt_screen)
+                    && !alive.contains(pid)
+            })
+            .map(|(pid, _)| *pid)
+            .collect();
+        if dead.is_empty() {
+            return;
+        }
+        let mut gone = HashSet::new();
+        for pid in dead {
+            if let Some(p) = self.placements.remove(&pid) {
+                gone.insert(p.image_id);
+            }
+        }
+        gone.extend(self.remove_placements(|_| false));
+        self.free_unplaced(&gone, false);
+    }
+
+    /// What to draw this frame: each anchored placement at the screen
+    /// position its markers put it (`origins`: placement → top-left cell),
+    /// the relative ones next to their parents, and the program's own
+    /// placeholder cells (`placeholders`, in reading order) as pieces of
+    /// their virtual placements. Sorted by z, bottom first.
+    pub(crate) fn draws(
+        &self,
+        origins: &HashMap<u32, (i32, i32)>,
+        placeholders: &[PlaceholderCell],
+    ) -> Vec<ImageDraw> {
+        let mut draws = Vec::new();
+        // Where each placement's top-left is, for relative placements.
+        let mut at: HashMap<u32, (i32, i32)> = HashMap::new();
+        for (&pid, &origin) in origins {
+            let Some(p) = self.placements.get(&pid) else {
+                continue;
+            };
+            if !matches!(p.kind, Kind::Anchored { .. }) {
+                continue;
+            }
+            at.insert(pid, origin);
+            draws.push(self.draw_of(pid, p, origin));
+        }
+
+        for piece in self.placeholder_pieces(placeholders) {
+            at.entry(piece.placement)
+                .and_modify(|o| *o = (o.0.min(piece.origin.0), o.1.min(piece.origin.1)))
+                .or_insert(piece.origin);
+            draws.push(piece.draw);
+        }
+
+        // Relative placements, a generation at a time.
+        for _ in 0..MAX_RELATIVE_DEPTH {
+            let mut added = false;
+            for (&pid, p) in &self.placements {
+                let Kind::Relative {
+                    parent_image,
+                    parent_p,
+                    h,
+                    v,
+                } = p.kind
+                else {
+                    continue;
+                };
+                if at.contains_key(&pid) {
+                    continue;
+                }
+                let parent = self.placements.iter().find(|(id, q)| {
+                    **id != pid
+                        && q.image_id == parent_image
+                        && (parent_p == 0 || q.program_p == parent_p)
+                        && at.contains_key(id)
+                });
+                if let Some((parent_pid, _)) = parent {
+                    let (px, py) = at[parent_pid];
+                    let origin = (px + h, py + v);
+                    at.insert(pid, origin);
+                    draws.push(self.draw_of(pid, p, origin));
+                    added = true;
+                }
+            }
+            if !added {
+                break;
+            }
+        }
+        draws.sort_by_key(|d| d.z);
+        draws
+    }
+
+    fn draw_of(&self, pid: u32, p: &Placement, origin: (i32, i32)) -> ImageDraw {
+        ImageDraw {
+            image: p.image.clone(),
+            placement: pid,
+            grid: (p.cols, p.rows),
+            src: p.src,
+            part: [0, 0, p.cols, p.rows],
+            at: origin,
+            z: p.z,
+            offset: p.offset,
         }
     }
+
+    /// The program's placeholder cells as rectangles of their virtual
+    /// placements, with the diacritics it left out inferred from the cell to
+    /// the left as the protocol says.
+    fn placeholder_pieces(&self, cells: &[PlaceholderCell]) -> Vec<PlaceholderPiece> {
+        // (screen row, screen col, placement id, grid row, grid col)
+        let mut resolved: Vec<(u16, u16, u32, u16, u16)> = Vec::new();
+        let mut prev: Option<(PlaceholderCell, u16, u16, u16)> = None; // cell, row, col, msb
+        for cell in cells {
+            let left = prev.filter(|(l, ..)| {
+                l.row == cell.row
+                    && l.col + 1 == cell.col
+                    && l.image == cell.image
+                    && l.placement == cell.placement
+            });
+            let (row, col, msb) = match (cell.marks, left) {
+                ([None, None, None], Some((_, lr, lc, lm))) => (lr, lc + 1, lm),
+                ([Some(r), None, None], Some((_, lr, lc, lm))) if lr == r => (r, lc + 1, lm),
+                ([Some(r), Some(c), None], Some((_, lr, lc, lm))) if lr == r && lc + 1 == c => {
+                    (r, c, lm)
+                }
+                ([r, c, m], _) => (r.unwrap_or(0), c.unwrap_or(0), m.unwrap_or(0)),
+            };
+            prev = Some((*cell, row, col, msb));
+            let image_id = cell.image | (u32::from(msb) << 24);
+            let found = self.placements.iter().find(|(_, p)| {
+                p.kind == Kind::Virtual
+                    && p.image_id == image_id
+                    && (cell.placement == 0 || p.program_p == cell.placement)
+            });
+            if let Some((&pid, p)) = found {
+                if row < p.rows && col < p.cols {
+                    resolved.push((cell.row, cell.col, pid, row, col));
+                }
+            }
+        }
+
+        // Horizontal runs: consecutive screen columns showing consecutive
+        // grid columns of one placement's row.
+        let mut runs: Vec<(u16, u16, u32, u16, u16, u16)> = Vec::new(); // srow, scol, pid, grow, gcol, len
+        for (srow, scol, pid, grow, gcol) in resolved {
+            if let Some(last) = runs.last_mut() {
+                if last.0 == srow
+                    && last.1 + last.5 == scol
+                    && last.2 == pid
+                    && last.3 == grow
+                    && last.4 + last.5 == gcol
+                {
+                    last.5 += 1;
+                    continue;
+                }
+            }
+            runs.push((srow, scol, pid, grow, gcol, 1));
+        }
+        // Stack runs that continue each other downwards into rectangles.
+        let mut rects: Vec<(u16, u16, u32, u16, u16, u16, u16)> = Vec::new(); // + height
+        for run in runs {
+            let (srow, scol, pid, grow, gcol, len) = run;
+            if let Some(rect) = rects.iter_mut().find(|r| {
+                r.0 + r.6 == srow
+                    && r.1 == scol
+                    && r.2 == pid
+                    && r.3 + r.6 == grow
+                    && r.4 == gcol
+                    && r.5 == len
+            }) {
+                rect.6 += 1;
+            } else {
+                rects.push((srow, scol, pid, grow, gcol, len, 1));
+            }
+        }
+        rects
+            .into_iter()
+            .filter_map(|(srow, scol, pid, grow, gcol, len, height)| {
+                let p = self.placements.get(&pid)?;
+                let mut draw = self.draw_of(pid, p, (i32::from(scol), i32::from(srow)));
+                draw.part = [gcol, grow, len, height];
+                Some(PlaceholderPiece {
+                    placement: pid,
+                    origin: (
+                        i32::from(scol) - i32::from(gcol),
+                        i32::from(srow) - i32::from(grow),
+                    ),
+                    draw,
+                })
+            })
+            .collect()
+    }
 }
 
-fn push_source_rect(control: &mut String, cmd: &Command, clipped_w: Option<u32>) {
-    let w = clipped_w.unwrap_or(cmd.w);
-    push_nonzero(control, &[('x', cmd.x), ('y', cmd.y), ('w', w), ('h', cmd.h)]);
+/// A rectangle of placeholder cells and where its placement's top-left is.
+struct PlaceholderPiece {
+    placement: u32,
+    origin: (i32, i32),
+    draw: ImageDraw,
 }
 
-/// The reply to a command, honoring `q` and sent only when it carried an id.
 fn reply(cmd: &Command, result: Result<()>) -> Outcome {
     Outcome {
         reply: reply_text(cmd, &result),
-        draw: None,
+        place: None,
     }
 }
 
-fn reply_with(cmd: &Command, result: Result<Option<Draw>>) -> Outcome {
+fn reply_with(cmd: &Command, result: Result<Option<Place>>) -> Outcome {
     match result {
-        Ok(draw) => Outcome {
+        Ok(place) => Outcome {
             reply: reply_text(cmd, &Ok(())),
-            draw,
+            place,
         },
         Err(e) => reply(cmd, Err(e)),
     }
@@ -1322,21 +1676,27 @@ fn feature_reply(cmd: &Command, feature: u8) -> Outcome {
     }
     Outcome {
         reply: Some(format!("\x1b_G{keys};OK\x1b\\")),
-        draw: None,
+        place: None,
     }
 }
 
 /// An image's data, ready to send on: base64, plus its size in pixels when
 /// known.
-struct Loaded {
-    base64: Vec<u8>,
-    width: u32,
-    height: u32,
+
+/// The pixel size in a PNG's header.
+fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.get(..8)? != b"\x89PNG\r\n\x1a\n" || bytes.get(12..16)? != b"IHDR" {
+        return None;
+    }
+    let width = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
+    let height = u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?);
+    Some((width, height))
 }
 
-/// Turn a transmission's payload into direct data for the outer terminal.
-/// Files are read here (the outer terminal may be on another machine).
-fn load(cmd: &Command, payload: &[u8]) -> Result<Loaded> {
+/// Turn a transmission's payload into an image. Files are read here: the
+/// outer terminal may be on another machine, and the data is needed anyway
+/// to draw it any other way.
+fn load(cmd: &Command, payload: &[u8]) -> Result<ImageData> {
     let format = cmd.format();
     if !matches!(format, 24 | 32 | 100) {
         return Err("EINVAL:unsupported format".into());
@@ -1344,53 +1704,46 @@ fn load(cmd: &Command, payload: &[u8]) -> Result<Loaded> {
     if cmd.compression.is_some_and(|o| o != b'z') {
         return Err("EINVAL:unsupported compression".into());
     }
-    let base64 = match cmd.medium.unwrap_or(b'd') {
-        b'd' => payload
-            .iter()
-            .copied()
-            .filter(|b| !b.is_ascii_whitespace())
-            .collect::<Vec<u8>>(),
-        b'f' | b't' => {
-            let bytes = read_image_file(cmd, payload).ok_or("EBADF:Failed to read image file")?;
+    let bytes = match cmd.medium.unwrap_or(b'd') {
+        b'd' => {
+            let clean: Vec<u8> = payload
+                .iter()
+                .copied()
+                .filter(|b| !b.is_ascii_whitespace())
+                .collect();
             base64::engine::general_purpose::STANDARD
-                .encode(bytes)
-                .into_bytes()
+                .decode(&clean)
+                .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(&clean))
+                .map_err(|_| "EINVAL:bad base64 data".to_string())?
         }
+        b'f' | b't' => read_image_file(cmd, payload).ok_or("EBADF:Failed to read image file")?,
         _ => return Err("EBADF:Failed to read image file".into()),
     };
-    if base64.is_empty() {
+    if bytes.is_empty() {
         return Err("ENODATA:no image data".into());
     }
+    let compressed = cmd.compression == Some(b'z');
     let (width, height) = if format == 100 {
-        if cmd.compression.is_some() {
-            (cmd.s, cmd.v)
+        let size = if compressed {
+            super::image_render::inflate(&bytes).and_then(|png| png_size(&png))
         } else {
-            png_size(&base64).ok_or("EINVAL:not a PNG image")?
-        }
+            png_size(&bytes)
+        };
+        size.ok_or("EINVAL:not a PNG image")?
     } else {
         if cmd.s == 0 || cmd.v == 0 {
             return Err("EINVAL:missing image size".into());
         }
+        let need = cmd.s as usize * cmd.v as usize * if format == 24 { 3 } else { 4 };
+        if !compressed && bytes.len() < need {
+            return Err("ENODATA:insufficient image data".into());
+        }
         (cmd.s, cmd.v)
     };
-    Ok(Loaded {
-        base64,
-        width,
-        height,
-    })
-}
-
-/// The pixel size in a PNG's header, from the start of its base64.
-fn png_size(base64: &[u8]) -> Option<(u32, u32)> {
-    // 24 bytes of header = 32 base64 characters.
-    let head = base64.get(..32)?;
-    let bytes = base64::engine::general_purpose::STANDARD.decode(head).ok()?;
-    if bytes.get(..8)? != b"\x89PNG\r\n\x1a\n" || bytes.get(12..16)? != b"IHDR" {
-        return None;
+    if width == 0 || height == 0 {
+        return Err("EINVAL:empty image".into());
     }
-    let width = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
-    let height = u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?);
-    Some((width, height))
+    Ok(ImageData::new(format, compressed, width, height, bytes))
 }
 
 /// Read the file a `t=f` / `t=t` transmission names, with the protocol's
@@ -1420,7 +1773,9 @@ fn read_image_file(cmd: &Command, payload: &[u8]) -> Option<Vec<u8>> {
     }
     let mut bytes = Vec::new();
     if cmd.size != 0 {
-        file.take(u64::from(cmd.size)).read_to_end(&mut bytes).ok()?;
+        file.take(u64::from(cmd.size))
+            .read_to_end(&mut bytes)
+            .ok()?;
     } else {
         file.read_to_end(&mut bytes).ok()?;
     }
@@ -1450,75 +1805,41 @@ fn is_deletable_temp_file(path: &std::path::Path) -> bool {
     })
 }
 
-/// The placeholder text for `draw`, starting at the cursor in column `x0`:
-/// rows of `U+10EEEE` + row diacritic + column diacritic (+ the image id's
-/// top byte), each row after the first starting back at `x0` one line down.
-pub(crate) fn placeholder_text(draw: &Draw, x0: u16) -> String {
-    let (r, g, b) = id_to_rgb(draw.image);
-    let (ur, ug, ub) = id_to_rgb(draw.placement);
-    let mut s = format!("\x1b[38;2;{r};{g};{b};58;2;{ur};{ug};{ub}m");
-    let top = (draw.image >> 24) as usize;
-    let top = (top != 0).then(|| diacritic(top)).flatten();
-    for row in 0..draw.rows {
-        if row > 0 {
-            // CR clears a pending wrap; IND moves down, scrolling if needed.
-            s.push_str("\r\x1bD");
-            if x0 > 0 {
-                s.push_str(&format!("\x1b[{}G", x0 + 1));
-            }
-        }
-        let row_mark = diacritic(row as usize);
-        for col in 0..draw.cols {
-            s.push(PLACEHOLDER);
-            if let (Some(rm), Some(cm)) = (row_mark, diacritic(col as usize)) {
-                s.push(rm);
-                s.push(cm);
-                if let Some(t) = top {
-                    s.push(t);
-                }
-            }
-        }
-    }
-    s
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[derive(Default)]
     struct Screen {
         cursor: (u16, u16),
-        size: (u16, u16),
-        cells: Vec<(u16, u16, (u32, u32))>,
+        alt: bool,
+        /// (column, row, placement)
+        marks: Vec<(u16, u16, u32)>,
     }
 
     impl GridView for Screen {
         fn cursor(&self) -> (u16, u16) {
             self.cursor
         }
-        fn size(&self) -> (u16, u16) {
-            self.size
+        fn alt_screen(&self) -> bool {
+            self.alt
         }
-        fn placeholder_keys(&self, at: &dyn Fn(u16, u16) -> bool) -> Vec<(u32, u32)> {
-            self.cells
+        fn placements_where(&self, at: &dyn Fn(u16, u16) -> bool) -> HashSet<u32> {
+            self.marks
                 .iter()
                 .filter(|(c, r, _)| at(*c, *r))
-                .map(|(_, _, k)| *k)
+                .map(|(_, _, p)| *p)
                 .collect()
         }
     }
 
     fn screen() -> Screen {
-        Screen {
-            cursor: (0, 0),
-            size: (80, 24),
-            cells: Vec::new(),
-        }
+        Screen::default()
     }
 
-    fn enabled() -> KittyGraphics {
+    fn graphics() -> KittyGraphics {
         let host = GraphicsHost::new();
-        host.set_enabled(true);
+        host.set_backend(GraphicsBackend::Kitty);
         host.set_cell_size(10, 20);
         let mut k = KittyGraphics::default();
         k.set_host(host);
@@ -1537,13 +1858,18 @@ mod tests {
         v
     }
 
+    fn show(k: &mut KittyGraphics, id: u32, w: u32, h: u32, extra: &str) -> Place {
+        let cmd = format!("a=T,f=100,i={id}{extra};{}", b64(&png(w, h)));
+        k.handle(cmd.as_bytes(), &screen())
+            .place
+            .expect("a placement to anchor")
+    }
+
     #[test]
     fn diacritics_are_sorted_combining_marks() {
         assert!(DIACRITICS.windows(2).all(|w| w[0] < w[1]));
         assert_eq!(diacritic(0), Some('\u{0305}'));
         assert_eq!(diacritic_index('\u{030D}'), Some(1));
-        // Each attaches to the placeholder as one grapheme of width 1, which
-        // is what the emulator and the frame renderer both rely on.
         use unicode_segmentation::UnicodeSegmentation;
         use unicode_width::UnicodeWidthStr;
         for &cp in &DIACRITICS {
@@ -1557,16 +1883,15 @@ mod tests {
     fn scanner_extracts_graphics_and_passes_the_rest_in_order() {
         let mut s = InterceptScanner::default();
         let data = b"ab\x1b_Ga=q,i=1;AAAA\x1b\\\x1b[c\x1b[16tz";
-        let pieces = s.feed(data);
         assert_eq!(
-            pieces,
+            s.feed(data),
             vec![
                 Piece::Pass(0..2),
                 Piece::Graphics(b"a=q,i=1;AAAA".to_vec()),
                 Piece::Held(b"\x1b[".to_vec()),
-                Piece::Pass(22..23),
+                Piece::Pass(21..22),
                 Piece::WindowOp(16),
-                Piece::Pass(28..29),
+                Piece::Pass(27..28),
             ]
         );
     }
@@ -1612,42 +1937,37 @@ mod tests {
     }
 
     #[test]
-    fn query_is_answered_only_when_the_host_draws_graphics() {
-        let mut k = KittyGraphics::default();
+    fn query_is_answered_unless_graphics_are_off() {
         let q = b"i=31,s=1,v=1,a=q,t=d,f=24;AAAA";
-        assert_eq!(k.handle(q, &screen()), Outcome::default());
-        let mut k = enabled();
+        let mut k = graphics();
         assert_eq!(
             k.handle(q, &screen()).reply.as_deref(),
             Some("\x1b_Gi=31;OK\x1b\\")
         );
-        // Nothing is stored or sent for a query.
-        assert!(k.images.is_empty());
-        assert!(k.host().take_pending().is_empty());
+        assert!(k.images.is_empty(), "a query stores nothing");
+        k.host().set_backend(GraphicsBackend::Off);
+        assert_eq!(k.handle(q, &screen()), Outcome::default());
     }
 
     #[test]
-    fn transmit_and_display_writes_placeholders_and_sends_the_image() {
-        let mut k = enabled();
+    fn transmit_and_display_anchors_a_placement_of_the_right_size() {
+        let mut k = graphics();
         let cmd = format!("a=T,f=100,i=5;{}", b64(&png(25, 50)));
         let out = k.handle(cmd.as_bytes(), &screen());
         assert_eq!(out.reply.as_deref(), Some("\x1b_Gi=5;OK\x1b\\"));
-        let draw = out.draw.expect("a placement to draw");
+        let place = out.place.unwrap();
         // 25x50 px over 10x20 px cells → 3 columns, 3 rows.
-        assert_eq!((draw.cols, draw.rows, draw.image), (3, 3, 5));
-        assert!(draw.move_cursor);
-        let host = String::from_utf8(k.host().take_pending()).unwrap();
-        assert!(host.starts_with("\x1b_Ga=t,q=2,i=1,t=d,f=100;"), "{host}");
-        assert!(host.contains(&format!(
-            "\x1b_Ga=p,U=1,q=2,i=1,p={},c=3,r=3\x1b\\",
-            draw.placement
-        )));
-        assert_eq!(k.resolve(5, draw.placement), Some((1, draw.placement)));
+        assert_eq!((place.cols, place.rows, place.move_cursor), (3, 3, true));
+        let draws = k.draws(&HashMap::from([(place.placement, (4, 2))]), &[]);
+        assert_eq!(draws.len(), 1);
+        assert_eq!(draws[0].at, (4, 2));
+        assert_eq!(draws[0].src, [0, 0, 25, 50]);
+        assert_eq!(draws[0].image.width, 25);
     }
 
     #[test]
     fn chunked_transmission_completes_on_the_last_chunk() {
-        let mut k = enabled();
+        let mut k = graphics();
         let data = b64(&png(10, 20));
         let (a, b) = data.split_at(8);
         assert_eq!(
@@ -1656,191 +1976,277 @@ mod tests {
         );
         let out = k.handle(format!("m=0;{b}").as_bytes(), &screen());
         assert_eq!(out.reply.as_deref(), Some("\x1b_Gi=9;OK\x1b\\"));
-        assert_eq!(k.images[&9].width, 10);
-        // Then shown with a put, at a size of the program's choosing.
-        let out = k.handle(b"a=p,i=9,c=4,r=2,C=1", &screen());
-        let draw = out.draw.unwrap();
-        assert_eq!((draw.cols, draw.rows, draw.move_cursor), (4, 2, false));
+        let place = k.handle(b"a=p,i=9,c=4,r=2,C=1", &screen()).place.unwrap();
+        assert_eq!((place.cols, place.rows, place.move_cursor), (4, 2, false));
     }
 
     #[test]
     fn one_given_dimension_keeps_the_aspect_ratio() {
-        let mut k = enabled();
-        // 100x100 px, 10x20 px cells: 10 columns tall is 5 rows.
-        let cmd = format!("a=T,f=100,i=1,c=10;{}", b64(&png(100, 100)));
-        let draw = k.handle(cmd.as_bytes(), &screen()).draw.unwrap();
-        assert_eq!((draw.cols, draw.rows), (10, 5));
+        let mut k = graphics();
+        // 100x100 px, 10x20 px cells: 10 columns wide is 5 rows tall.
+        let place = show(&mut k, 1, 100, 100, ",c=10");
+        assert_eq!((place.cols, place.rows), (10, 5));
     }
 
     #[test]
-    fn a_wide_image_is_cut_at_the_right_edge() {
-        let mut k = enabled();
-        let mut grid = screen();
-        grid.cursor = (70, 0);
-        let cmd = format!("a=T,f=100,i=1,q=2;{}", b64(&png(200, 20)));
-        let draw = k.handle(cmd.as_bytes(), &grid).draw.unwrap();
-        assert_eq!((draw.cols, draw.rows), (10, 1));
-        let host = String::from_utf8(k.host().take_pending()).unwrap();
-        assert!(host.contains(",c=10,r=1,w=100\x1b\\"), "{host}");
+    fn raw_pixels_need_their_size_and_enough_data() {
+        let mut k = graphics();
+        let ok = format!("a=t,f=24,s=2,v=1,i=1;{}", b64(&[0; 6]));
+        assert_eq!(
+            k.handle(ok.as_bytes(), &screen()).reply.as_deref(),
+            Some("\x1b_Gi=1;OK\x1b\\")
+        );
+        let short = format!("a=t,f=32,s=2,v=2,i=2;{}", b64(&[0; 6]));
+        assert!(k
+            .handle(short.as_bytes(), &screen())
+            .reply
+            .unwrap()
+            .contains("ENODATA"));
     }
 
     #[test]
     fn replies_follow_q_and_need_an_id() {
-        let mut k = enabled();
+        let mut k = graphics();
         let img = b64(&png(1, 1));
-        assert_eq!(k.handle(format!("a=t,f=100,q=1,i=3;{img}").as_bytes(), &screen()).reply, None);
-        assert_eq!(k.handle(format!("a=t,f=100;{img}").as_bytes(), &screen()).reply, None);
+        assert_eq!(
+            k.handle(format!("a=t,f=100,q=1,i=3;{img}").as_bytes(), &screen())
+                .reply,
+            None
+        );
+        assert_eq!(
+            k.handle(format!("a=t,f=100;{img}").as_bytes(), &screen())
+                .reply,
+            None
+        );
         assert_eq!(
             k.handle(b"a=p,i=404", &screen()).reply.as_deref(),
             Some("\x1b_Gi=404;ENOENT:no such image\x1b\\")
         );
         assert_eq!(k.handle(b"a=p,i=404,q=2", &screen()).reply, None);
-        // An image number gets an id assigned and reported with it.
         let reply = k
             .handle(format!("a=t,f=100,I=13;{img}").as_bytes(), &screen())
             .reply
             .unwrap();
-        assert!(reply.starts_with("\x1b_Gi=") && reply.ends_with(",I=13;OK\x1b\\"), "{reply}");
+        assert!(
+            reply.starts_with("\x1b_Gi=") && reply.ends_with(",I=13;OK\x1b\\"),
+            "{reply}"
+        );
+        assert!(k.handle(b"a=p,I=13", &screen()).place.is_some());
     }
 
     #[test]
-    fn deleting_blanks_the_cells_and_frees_the_host_image() {
-        let mut k = enabled();
-        let cmd = format!("a=T,f=100,i=5;{}", b64(&png(10, 20)));
-        let draw = k.handle(cmd.as_bytes(), &screen()).draw.unwrap();
-        k.host().take_pending();
+    fn delete_by_id_lower_case_keeps_the_data() {
+        let mut k = graphics();
+        let place = show(&mut k, 5, 10, 20, "");
+        k.handle(b"a=d,d=i,i=5", &screen());
+        assert!(!k.placements.contains_key(&place.placement));
+        assert!(k.images.contains_key(&5));
         k.handle(b"a=d,d=I,i=5", &screen());
-        assert_eq!(k.resolve(5, draw.placement), None);
         assert!(k.images.is_empty());
-        let host = String::from_utf8(k.host().take_pending()).unwrap();
-        assert!(host.contains("a=d,d=i,i=1,p="), "{host}");
-        assert!(host.contains("a=d,d=I,i=1,q=2"), "{host}");
     }
 
     #[test]
-    fn positional_delete_uses_the_cells_on_screen() {
-        let mut k = enabled();
-        let img = b64(&png(10, 20));
-        let a = k.handle(format!("a=T,f=100,i=1;{img}").as_bytes(), &screen()).draw.unwrap();
-        let b = k.handle(format!("a=T,f=100,i=2;{img}").as_bytes(), &screen()).draw.unwrap();
+    fn positional_delete_goes_by_the_markers_on_screen() {
+        let mut k = graphics();
+        let a = show(&mut k, 1, 10, 20, "");
+        let b = show(&mut k, 2, 10, 20, "");
         let mut grid = screen();
-        grid.cells = vec![(0, 0, (1, a.placement)), (5, 3, (2, b.placement))];
+        grid.marks = vec![(0, 0, a.placement), (5, 3, b.placement)];
         k.handle(b"a=d,d=p,x=6,y=4", &grid);
-        assert!(k.resolve(1, a.placement).is_some());
-        assert_eq!(k.resolve(2, b.placement), None);
-        // Lower case keeps the data for another put.
-        assert!(k.images.contains_key(&2));
+        assert!(k.placements.contains_key(&a.placement));
+        assert!(!k.placements.contains_key(&b.placement));
         k.handle(b"a=d", &grid);
-        assert_eq!(k.resolve(1, a.placement), None);
+        assert!(k.placements.is_empty());
+        // Lower case: the data stays for another put.
+        assert_eq!(k.images.len(), 2);
     }
 
     #[test]
-    fn program_written_placeholders_resolve_through_virtual_placements() {
-        let mut k = enabled();
-        let img = b64(&png(10, 20));
-        k.handle(format!("a=t,f=100,i=42;{img}").as_bytes(), &screen());
-        assert_eq!(k.handle(b"a=p,U=1,i=42,c=2,r=1", &screen()).draw, None);
-        let (host_image, _) = k.resolve(42, 0).expect("virtual placement");
-        assert_eq!(host_image, k.images[&42].host_id);
-        // `a=d` (visible placements) leaves virtual placements alone.
-        k.handle(b"a=d", &screen());
-        assert!(k.resolve(42, 0).is_some());
+    fn anonymous_images_go_with_their_last_placement() {
+        let mut k = graphics();
+        let cmd = format!("a=T,f=100;{}", b64(&png(10, 20)));
+        let place = k.handle(cmd.as_bytes(), &screen()).place.unwrap();
+        assert_eq!(k.images.len(), 1);
+        k.retain_anchored(&HashSet::new(), false);
+        assert!(!k.placements.contains_key(&place.placement));
+        assert!(k.images.is_empty());
+    }
+
+    #[test]
+    fn leaving_the_alternate_screen_drops_its_placements() {
+        let mut k = graphics();
+        let main = show(&mut k, 1, 10, 20, "");
+        let mut alt = screen();
+        alt.alt = true;
+        let cmd = format!("a=T,f=100,i=2;{}", b64(&png(10, 20)));
+        let on_alt = k.handle(cmd.as_bytes(), &alt).place.unwrap();
+        k.forget_alt_screen();
+        assert!(k.placements.contains_key(&main.placement));
+        assert!(!k.placements.contains_key(&on_alt.placement));
+    }
+
+    #[test]
+    fn a_program_placement_id_moves_rather_than_duplicates() {
+        let mut k = graphics();
+        let first = show(&mut k, 1, 10, 20, ",p=7");
+        let second = k.handle(b"a=p,i=1,p=7", &screen()).place.unwrap();
+        assert!(!k.placements.contains_key(&first.placement));
+        assert!(k.placements.contains_key(&second.placement));
     }
 
     #[test]
     fn retransmitting_an_id_replaces_the_image() {
-        let mut k = enabled();
-        let img = b64(&png(10, 20));
-        let first = k.handle(format!("a=T,f=100,i=1;{img}").as_bytes(), &screen()).draw.unwrap();
-        k.handle(format!("a=t,f=100,i=1;{img}").as_bytes(), &screen());
-        assert_eq!(k.resolve(1, first.placement), None);
+        let mut k = graphics();
+        let first = show(&mut k, 1, 10, 20, "");
+        k.handle(
+            format!("a=t,f=100,i=1;{}", b64(&png(30, 20))).as_bytes(),
+            &screen(),
+        );
+        assert!(!k.placements.contains_key(&first.placement));
+        assert_eq!(k.images[&1].data.width, 30);
     }
 
     #[test]
-    fn dropping_a_terminal_deletes_its_images_on_the_host() {
-        let host = {
-            let mut k = enabled();
-            k.handle(format!("a=t,f=100,i=1;{}", b64(&png(1, 1))).as_bytes(), &screen());
-            k.host().take_pending();
-            k.host().clone()
+    fn relative_placements_follow_their_parent() {
+        let mut k = graphics();
+        let parent = show(&mut k, 1, 10, 20, ",p=1");
+        k.handle(
+            format!("a=t,f=100,i=2;{}", b64(&png(10, 20))).as_bytes(),
+            &screen(),
+        );
+        let out = k.handle(b"a=p,i=2,P=1,Q=1,H=3,V=-1", &screen());
+        assert_eq!(out.place, None, "a relative placement is not anchored");
+        let draws = k.draws(&HashMap::from([(parent.placement, (10, 5))]), &[]);
+        let child = draws
+            .iter()
+            .find(|d| d.image.width == 10 && d.at != (10, 5))
+            .unwrap();
+        assert_eq!(child.at, (13, 4));
+        assert!(k
+            .handle(b"a=p,i=2,P=9,Q=9", &screen())
+            .reply
+            .unwrap()
+            .contains("ENOPARENT"));
+        // Deleting the parent takes the child along.
+        k.handle(b"a=d,d=i,i=1", &screen());
+        assert!(k.placements.is_empty());
+    }
+
+    #[test]
+    fn program_placeholders_become_pieces_of_their_virtual_placement() {
+        let mut k = graphics();
+        k.handle(
+            format!("a=t,f=100,i=42;{}", b64(&png(30, 40))).as_bytes(),
+            &screen(),
+        );
+        assert_eq!(k.handle(b"a=p,U=1,i=42,c=3,r=2", &screen()).place, None);
+        let cell = |col, row, marks: [Option<u16>; 3]| PlaceholderCell {
+            col,
+            row,
+            image: 42,
+            placement: 0,
+            marks,
         };
+        // Row 0 written in full; row 1 with only its row diacritic on the
+        // first cell and nothing after (inferred from the left).
+        let cells = [
+            cell(5, 1, [Some(0), Some(0), None]),
+            cell(6, 1, [Some(0), Some(1), None]),
+            cell(7, 1, [Some(0), Some(2), None]),
+            cell(5, 2, [Some(1), None, None]),
+            cell(6, 2, [None, None, None]),
+            cell(7, 2, [None, None, None]),
+        ];
+        let draws = k.draws(&HashMap::new(), &cells);
+        assert_eq!(draws.len(), 1, "{draws:?}");
+        assert_eq!(draws[0].part, [0, 0, 3, 2]);
+        assert_eq!(draws[0].at, (5, 1));
+        // `a=d` leaves virtual placements alone.
+        k.handle(b"a=d", &screen());
+        assert_eq!(k.draws(&HashMap::new(), &cells).len(), 1);
+    }
+
+    #[test]
+    fn markers_round_trip_after_text_marks() {
+        let mut zw = vec!['\u{0301}'];
+        zw.extend(marker_chars(0x0012_3456, 7, 300));
+        assert_eq!(parse_marker(&zw), Some((0x0012_3456, 7, 300)));
+        assert_eq!(without_marker(&zw), ['\u{0301}']);
+        assert_eq!(parse_marker(&['\u{0301}']), None);
+    }
+
+    #[test]
+    fn clipping_and_source_of_a_part() {
+        let image = Arc::new(ImageData::new(100, false, 100, 40, Vec::new()));
+        let draw = ImageDraw {
+            image,
+            placement: 1,
+            grid: (10, 2),
+            src: [0, 0, 100, 40],
+            part: [0, 0, 10, 2],
+            at: (-3, 5),
+            z: 0,
+            offset: (0, 0),
+        };
+        let clipped = draw.clip(5, 6).unwrap();
+        assert_eq!(clipped.part, [3, 0, 5, 1]);
+        assert_eq!(clipped.at, (0, 5));
+        // 10x20 cells, the image fills 10x2 cells exactly (100x40 px).
+        assert_eq!(clipped.part_source((10, 20)), Some([30, 0, 50, 20]));
+        assert!(draw.clip(5, 5).is_none());
+        assert!(draw.is_whole());
+    }
+
+    #[test]
+    fn backend_detection() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        use GraphicsBackend::*;
         assert_eq!(
-            String::from_utf8(host.take_pending()).unwrap(),
-            "\x1b_Ga=d,d=I,i=1,q=2\x1b\\"
+            GraphicsBackend::detect(env(&[("TERM", "xterm-kitty")])),
+            Kitty
+        );
+        assert_eq!(
+            GraphicsBackend::detect(env(&[("TERM_PROGRAM", "ghostty")])),
+            Kitty
+        );
+        assert_eq!(
+            GraphicsBackend::detect(env(&[("TERM_PROGRAM", "WezTerm")])),
+            Kitty
+        );
+        assert_eq!(GraphicsBackend::detect(env(&[("TERM", "foot")])), Sixel);
+        assert_eq!(GraphicsBackend::detect(env(&[("WT_SESSION", "x")])), Sixel);
+        assert_eq!(
+            GraphicsBackend::detect(env(&[("TERM", "xterm-256color")])),
+            HalfBlocks
+        );
+        assert_eq!(
+            GraphicsBackend::detect(env(&[("TERM", "xterm-kitty"), ("TMUX", "/tmp/t,1,0")])),
+            HalfBlocks
+        );
+        assert_eq!(
+            GraphicsBackend::detect(env(&[
+                ("TERM", "xterm-kitty"),
+                ("FRESH_TERMINAL_GRAPHICS", "off")
+            ])),
+            Off
         );
     }
 
     #[test]
-    fn host_command_chunks_large_payloads() {
+    fn kitty_command_chunks_large_payloads() {
         let payload = vec![b'A'; 9000];
-        let out = String::from_utf8(host_command("a=t,i=1", &payload)).unwrap();
+        let out = String::from_utf8(kitty_command("a=t,i=1", &payload)).unwrap();
         let chunks: Vec<&str> = out.split("\x1b\\").filter(|c| !c.is_empty()).collect();
         assert_eq!(chunks.len(), 3);
         assert!(chunks[0].starts_with("\x1b_Ga=t,i=1,m=1;"));
         assert!(chunks[1].starts_with("\x1b_Gm=1,q=2;"));
         assert!(chunks[2].starts_with("\x1b_Gm=0,q=2;"));
-    }
-
-    #[test]
-    fn tmux_passthrough_doubles_escapes() {
-        let host = GraphicsHost::new();
-        host.set_tmux_passthrough(true);
-        assert_eq!(host.wrap(b"\x1b_Gx\x1b\\"), b"\x1bPtmux;\x1b\x1b_Gx\x1b\x1b\\\x1b\\");
-    }
-
-    #[test]
-    fn replay_resends_retained_images() {
-        let mut k = enabled();
-        k.host().set_retain_for_replay(true);
-        let cmd = format!("a=T,f=100,i=5;{}", b64(&png(10, 20)));
-        k.handle(cmd.as_bytes(), &screen());
-        let sent = k.host().take_pending();
-        assert_eq!(k.host().replay(), sent);
-    }
-
-    #[test]
-    fn host_detection() {
-        let env = |pairs: &'static [(&'static str, &'static str)]| {
-            move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
-        };
-        assert!(host_supports_kitty_graphics(env(&[("TERM", "xterm-kitty")])));
-        assert!(host_supports_kitty_graphics(env(&[("TERM_PROGRAM", "ghostty")])));
-        assert!(!host_supports_kitty_graphics(env(&[("TERM", "xterm-256color")])));
-        assert!(!host_supports_kitty_graphics(env(&[
-            ("TERM", "xterm-kitty"),
-            ("TMUX", "/tmp/tmux-0/default,1,0")
-        ])));
-        assert!(host_supports_kitty_graphics(env(&[
-            ("TMUX", "/tmp/tmux-0/default,1,0"),
-            ("FRESH_KITTY_GRAPHICS", "1")
-        ])));
-        assert!(!host_supports_kitty_graphics(env(&[
-            ("TERM", "xterm-kitty"),
-            ("FRESH_KITTY_GRAPHICS", "0")
-        ])));
-    }
-
-    #[test]
-    fn placeholder_text_encodes_rows_columns_and_ids() {
-        let draw = Draw {
-            image: 0x0100_0002,
-            placement: 7,
-            cols: 2,
-            rows: 2,
-            move_cursor: true,
-        };
-        let s = placeholder_text(&draw, 3);
-        let d = |i| diacritic(i).unwrap();
-        let cell = |r, c| [PLACEHOLDER, d(r), d(c), d(1)].iter().collect::<String>();
-        assert_eq!(
-            s,
-            format!(
-                "\x1b[38;2;0;0;2;58;2;0;0;7m{}{}\r\x1bD\x1b[4G{}{}",
-                cell(0, 0),
-                cell(0, 1),
-                cell(1, 0),
-                cell(1, 1)
-            )
-        );
     }
 }
