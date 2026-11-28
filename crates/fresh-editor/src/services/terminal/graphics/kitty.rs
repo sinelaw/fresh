@@ -254,6 +254,11 @@ impl KittyGraphics {
     /// A transmission (or query) whose data has fully arrived.
     fn complete(&mut self, mut cmd: Command, data: Vec<u8>, grid: &dyn GridView) -> Outcome {
         if cmd.action == Some(b'q') {
+            if !self.host.advertises_images() {
+                // Unanswered, the program takes it there is no image support
+                // and draws with text.
+                return Outcome::default();
+            }
             if let Some(feature) = cmd.feature {
                 return feature_reply(&cmd, feature);
             }
@@ -995,6 +1000,49 @@ mod tests {
         assert!(k.images.is_empty(), "a query stores nothing");
         k.host().set_backend(GraphicsBackend::Off);
         assert_eq!(k.handle(q, &screen()), Outcome::default());
+    }
+
+    #[test]
+    fn kitty_graphics_turned_off_ignores_every_command() {
+        let mut k = graphics();
+        k.host().set_enabled(false);
+        let cmd = format!("a=T,f=100,i=5;{}", b64(&png(10, 20)));
+        assert_eq!(k.handle(cmd.as_bytes(), &screen()), Outcome::default());
+        assert!(k.images.is_empty());
+        assert_eq!(
+            k.handle(b"i=31,s=1,v=1,a=q,t=d,f=24;AAAA", &screen()),
+            Outcome::default()
+        );
+    }
+
+    #[test]
+    fn support_is_advertised_as_configured() {
+        use super::super::host::ImageAdvertising;
+        let q = b"i=31,s=1,v=1,a=q,t=d,f=24;AAAA";
+        let answered = |backend, advertising| {
+            let mut k = graphics();
+            k.host().set_backend(backend);
+            k.host().set_advertising(advertising);
+            k.handle(q, &screen()).reply.is_some()
+        };
+        use GraphicsBackend::*;
+        use ImageAdvertising::*;
+        assert!(answered(Kitty, Auto));
+        assert!(answered(Sixel, Auto));
+        assert!(
+            !answered(HalfBlocks, Auto),
+            "half blocks: programs keep their text"
+        );
+        assert!(answered(HalfBlocks, Always));
+        assert!(!answered(Kitty, Never));
+
+        // Not advertising doesn't refuse images sent without asking.
+        let mut k = graphics();
+        k.host().set_advertising(Never);
+        let cmd = format!("a=T,f=100,i=5;{}", b64(&png(10, 20)));
+        let out = k.handle(cmd.as_bytes(), &screen());
+        assert_eq!(out.reply.as_deref(), Some("\x1b_Gi=5;OK\x1b\\"));
+        assert!(out.place.is_some());
     }
 
     #[test]

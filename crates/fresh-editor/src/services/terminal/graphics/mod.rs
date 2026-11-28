@@ -40,7 +40,7 @@ pub mod placeholder;
 pub mod render;
 pub mod scanner;
 
-pub use host::{GraphicsBackend, GraphicsHost, PaintedImage, HOST_ENV_VARS};
+pub use host::{GraphicsBackend, GraphicsHost, ImageAdvertising, PaintedImage, HOST_ENV_VARS};
 pub use image::ImageDraw;
 
 use alacritty_terminal::event::EventListener;

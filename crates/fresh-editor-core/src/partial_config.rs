@@ -576,6 +576,8 @@ pub struct PartialTerminalConfig {
     pub resume_agents: Option<bool>,
     pub mouse_drag_selects: Option<bool>,
     pub mouse_forwarding: Option<crate::config::TerminalMouseForwarding>,
+    pub kitty_graphics: Option<bool>,
+    pub advertise_image_support: Option<crate::config::TerminalImageAdvertising>,
     pub graphics: Option<crate::config::TerminalGraphics>,
     pub close_on_exit: Option<bool>,
     pub pass_ctrl_v_without_text: Option<bool>,
@@ -592,6 +594,9 @@ impl Merge for PartialTerminalConfig {
         self.mouse_drag_selects
             .merge_from(&other.mouse_drag_selects);
         self.mouse_forwarding.merge_from(&other.mouse_forwarding);
+        self.kitty_graphics.merge_from(&other.kitty_graphics);
+        self.advertise_image_support
+            .merge_from(&other.advertise_image_support);
         self.graphics.merge_from(&other.graphics);
         self.close_on_exit.merge_from(&other.close_on_exit);
         self.pass_ctrl_v_without_text
@@ -1159,6 +1164,8 @@ impl From<&TerminalConfig> for PartialTerminalConfig {
             resume_agents: Some(cfg.resume_agents),
             mouse_drag_selects: Some(cfg.mouse_drag_selects),
             mouse_forwarding: Some(cfg.mouse_forwarding),
+            kitty_graphics: Some(cfg.kitty_graphics),
+            advertise_image_support: Some(cfg.advertise_image_support),
             graphics: Some(cfg.graphics),
             close_on_exit: Some(cfg.close_on_exit),
             pass_ctrl_v_without_text: Some(cfg.pass_ctrl_v_without_text),
@@ -1181,6 +1188,10 @@ impl PartialTerminalConfig {
                 .mouse_drag_selects
                 .unwrap_or(defaults.mouse_drag_selects),
             mouse_forwarding: self.mouse_forwarding.unwrap_or(defaults.mouse_forwarding),
+            kitty_graphics: self.kitty_graphics.unwrap_or(defaults.kitty_graphics),
+            advertise_image_support: self
+                .advertise_image_support
+                .unwrap_or(defaults.advertise_image_support),
             graphics: self.graphics.unwrap_or(defaults.graphics),
             close_on_exit: self.close_on_exit.unwrap_or(defaults.close_on_exit),
             pass_ctrl_v_without_text: self

@@ -114,9 +114,13 @@ How they reach your screen depends on the terminal Fresh runs in (**Settings →
 | `kitty` | the outer terminal's own kitty graphics | kitty, Ghostty, WezTerm |
 | `sixel` | sixel images | foot, Windows Terminal, iTerm2, Konsole, mlterm, contour |
 | `half_blocks` | colored `▀` characters, two pixels per cell | everything else, inside tmux/screen/Zellij, the GUI and the browser |
-| `off` | nothing — programs are told there is no image support and fall back to text | |
 
-The environment variable `FRESH_TERMINAL_GRAPHICS` (same values) overrides the automatic choice, for when you run Fresh in a terminal it doesn't recognize.
+The environment variable `FRESH_TERMINAL_GRAPHICS` (same values, or `off`) overrides the automatic choice, for when you run Fresh in a terminal it doesn't recognize.
+
+Two more settings sit beside it:
+
+*   **Kitty Graphics** (`terminal.kitty_graphics`, default on): turn it off and programs' image commands are ignored and unanswered, so they fall back to text.
+*   **Advertise Image Support** (`terminal.advertise_image_support`): whether a program that asks if the terminal can show images is told it can. `auto` (default) says yes only when images are drawn as real images (kitty graphics or sixel). Where Fresh could only draw half blocks, programs keep their own text rendering, which is usually as good. `always` and `never` do what they say. Images a program sends without asking are shown either way.
 
 Programs size images in pixels, so the terminal reports its size in pixels (`TIOCGWINSZ`, `CSI 14 t`, `CSI 16 t`) using the cell size your terminal reports. When it reports none, neither does Fresh, and images are laid out assuming 10×20 pixel cells.
 

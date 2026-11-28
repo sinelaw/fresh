@@ -3,7 +3,7 @@
 //! ([`GraphicsHost`]).
 
 use super::image::ImageDraw;
-use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Cell size assumed when the outer terminal did not report one.
@@ -23,6 +23,28 @@ pub enum GraphicsBackend {
     Sixel = 2,
     /// Sent to the outer terminal as kitty graphics placements.
     Kitty = 3,
+}
+
+/// Whether a program asking if the terminal can show images (a kitty
+/// graphics query) is told it can.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ImageAdvertising {
+    /// When images are drawn as real images: kitty graphics or sixel, not
+    /// half blocks, where a program's own text rendering does as well.
+    Auto = 0,
+    Always = 1,
+    Never = 2,
+}
+
+impl ImageAdvertising {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Always,
+            2 => Self::Never,
+            _ => Self::Auto,
+        }
+    }
 }
 
 impl GraphicsBackend {
@@ -113,6 +135,10 @@ struct HostInner {
     backend: AtomicU8,
     /// What the environment suggested, for when the user didn't choose.
     detected: AtomicU8,
+    /// Whether programs may use the kitty graphics protocol at all.
+    enabled: AtomicBool,
+    /// An [`ImageAdvertising`].
+    advertising: AtomicU8,
     /// Cell size in pixels, `width << 16 | height`; 0 when unknown.
     cell_px: AtomicU32,
     /// What the panes painted this frame for the outer terminal to draw.
@@ -129,6 +155,10 @@ impl Default for HostInner {
         Self {
             backend: AtomicU8::new(GraphicsBackend::HalfBlocks as u8),
             detected: AtomicU8::new(GraphicsBackend::HalfBlocks as u8),
+            enabled: AtomicBool::new(true),
+            // Until the editor applies `terminal.advertise_image_support`: a
+            // host on its own answers what it is asked.
+            advertising: AtomicU8::new(ImageAdvertising::Always as u8),
             cell_px: AtomicU32::new(0),
             painted: Mutex::new(Vec::new()),
             kitty_ids: Mutex::new(std::collections::HashMap::new()),
@@ -184,9 +214,39 @@ impl GraphicsHost {
         self.set_backend(choice.unwrap_or(detected));
     }
 
-    /// Whether programs may show images at all.
+    /// Let programs use the kitty graphics protocol, or not
+    /// (`terminal.kitty_graphics`).
+    pub fn set_enabled(&self, enabled: bool) {
+        self.inner.enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    /// When programs asking for image support are told the terminal has it
+    /// (`terminal.advertise_image_support`).
+    pub fn set_advertising(&self, advertising: ImageAdvertising) {
+        self.inner
+            .advertising
+            .store(advertising as u8, Ordering::Relaxed);
+    }
+
+    /// Whether programs may show images at all. When they may not, their
+    /// commands are ignored and unanswered, so they fall back to text.
     pub fn accepts_images(&self) -> bool {
-        self.backend() != GraphicsBackend::Off
+        self.inner.enabled.load(Ordering::Relaxed) && self.backend() != GraphicsBackend::Off
+    }
+
+    /// Whether a program asking if images are supported is told they are.
+    /// Unanswered, it uses its own text rendering; images it sends without
+    /// asking are still shown.
+    pub fn advertises_images(&self) -> bool {
+        self.accepts_images()
+            && match ImageAdvertising::from_u8(self.inner.advertising.load(Ordering::Relaxed)) {
+                ImageAdvertising::Always => true,
+                ImageAdvertising::Never => false,
+                ImageAdvertising::Auto => matches!(
+                    self.backend(),
+                    GraphicsBackend::Kitty | GraphicsBackend::Sixel
+                ),
+            }
     }
 
     /// The outer terminal's cell size in pixels, if it reported one.

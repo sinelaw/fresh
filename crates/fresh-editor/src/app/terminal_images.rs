@@ -50,7 +50,7 @@ pub(crate) fn paint_pane_images(
     default_bg: Option<Color>,
 ) {
     let backend = host.backend();
-    if backend == GraphicsBackend::Off || draws.is_empty() {
+    if !host.accepts_images() || draws.is_empty() {
         return;
     }
     let cell = host.layout_cell_size();
@@ -670,19 +670,28 @@ impl crate::app::Editor {
         self.apply_terminal_graphics_setting();
     }
 
-    /// Apply `terminal.graphics` over what was detected. Run every frame,
-    /// so a changed setting takes effect at once.
+    /// Apply the `terminal` image settings (`graphics` over what was
+    /// detected, `kitty_graphics`, `advertise_image_support`). Run every
+    /// frame, so a changed setting takes effect at once.
     pub(crate) fn apply_terminal_graphics_setting(&self) {
         use crate::config::TerminalGraphics as T;
-        use crate::services::terminal::GraphicsBackend as B;
-        let choice = match self.config.terminal.graphics {
+        use crate::config::TerminalImageAdvertising as A;
+        use crate::services::terminal::{GraphicsBackend as B, ImageAdvertising};
+        let terminal = &self.config.terminal;
+        let choice = match terminal.graphics {
             T::Auto => None,
             T::Kitty => Some(B::Kitty),
             T::Sixel => Some(B::Sixel),
             T::HalfBlocks => Some(B::HalfBlocks),
-            T::Off => Some(B::Off),
         };
         self.graphics_host.choose_backend(choice);
+        self.graphics_host.set_enabled(terminal.kitty_graphics);
+        self.graphics_host
+            .set_advertising(match terminal.advertise_image_support {
+                A::Auto => ImageAdvertising::Auto,
+                A::Always => ImageAdvertising::Always,
+                A::Never => ImageAdvertising::Never,
+            });
     }
 
     /// The image output of the frames drawn since the last call: write it to
