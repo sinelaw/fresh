@@ -14,7 +14,7 @@
 import { rpc, attempt, failure } from "./rpc.js";
 import { some, none, listOf } from "./maybe.js";
 import { transformSeqs, insOp, delOp } from "./ot.js";
-import { byteLen } from "./utf8.js";
+import { byteLen, charBytes, charUnits, pairAt } from "./utf8.js";
 import { baseName } from "./paths.js";
 import { Decor } from "./decor.js";
 
@@ -104,21 +104,11 @@ function offsetsOf(s) {
   let b = 0, next = OFFSET_STEP;
   for (let i = 0; i < s.length;) {
     if (i >= next) { idx.push(i); bytes.push(b); next = i + OFFSET_STEP; }
-    const c = s.charCodeAt(i);
-    if (c < 0x80) { b += 1; i += 1; }
-    else if (c < 0x800) { b += 2; i += 1; }
-    else if (pairStarts(s, i)) { b += 4; i += 2; }
-    else { b += 3; i += 1; }
+    const w = charBytes(s, i);
+    b += w;
+    i += charUnits(w);
   }
   return { idx, bytes };
-}
-// Whether `s` has a surrogate pair at `i`.
-/** function pairStarts(s: String, i: Number) => Boolean */
-function pairStarts(s, i) {
-  const c = s.charCodeAt(i);
-  if (c < 0xd800 || c >= 0xdc00 || i + 1 >= s.length) return false;
-  const d = s.charCodeAt(i + 1);
-  return d >= 0xdc00 && d < 0xe000;
 }
 // The last checkpoint at or before `x` in sorted `xs`.
 /** function floorIn(xs: Number[], x: Number) => Number */
@@ -232,11 +222,9 @@ export class Lines {
     let at = 0, b = 0;
     for (const o of this.checkpoints(i)) { const k = floorIn(o.idx, idx); at = o.idx[k]; b = o.bytes[k]; }
     while (at < idx) {
-      const c = s.charCodeAt(at);
-      if (c < 0x80) { b += 1; at += 1; }
-      else if (c < 0x800) { b += 2; at += 1; }
-      else if (pairStarts(s, at)) { b += 4; at += 2; }
-      else { b += 3; at += 1; }
+      const w = charBytes(s, at);
+      b += w;
+      at += charUnits(w);
     }
     if (at !== idx) throw new Error(`index ${idx} of line ${i} is inside a character`);
     return b;
@@ -249,11 +237,9 @@ export class Lines {
     let at = 0, n = 0;
     for (const o of this.checkpoints(i)) { const k = floorIn(o.bytes, b); at = o.idx[k]; n = o.bytes[k]; }
     while (n < b) {
-      const c = s.charCodeAt(at);
-      if (c < 0x80) { n += 1; at += 1; }
-      else if (c < 0x800) { n += 2; at += 1; }
-      else if (pairStarts(s, at)) { n += 4; at += 2; }
-      else { n += 3; at += 1; }
+      const w = charBytes(s, at);
+      n += w;
+      at += charUnits(w);
     }
     if (n !== b) throw new Error(`byte ${b} of line ${i} is inside a character`);
     return at;
@@ -261,19 +247,19 @@ export class Lines {
   // The UTF-16 index of the last code point boundary at or before byte
   // offset `b` of line `i` (where a cut by bytes, such as the coloured
   // part's end, falls inside a character).
+  /** method idxBefore(i: Number, b: Number) => Number */
   idxBefore(i, b) {
     const s = this.lines[i];
     const to = Math.max(0, Math.min(b, this.lens[i]));
     if (this.lens[i] === s.length) return to;
     let at = 0, n = 0;
     for (const o of this.checkpoints(i)) { const k = floorIn(o.bytes, to); at = o.idx[k]; n = o.bytes[k]; }
-    for (;;) {
-      const c = s.charCodeAt(at);
-      const w = c < 0x80 ? 1 : c < 0x800 ? 2 : pairStarts(s, at) ? 4 : 3;
-      if (at >= s.length || n + w > to) return at;
+    while (at < s.length && n + charBytes(s, at) <= to) {
+      const w = charBytes(s, at);
       n += w;
-      at += w === 4 ? 2 : 1;
+      at += charUnits(w);
     }
+    return at;
   }
   // The UTF-16 index `idx` of line `i` from outside (a language server's
   // column, a column typed): clamped to the line, and back to a code point
@@ -281,7 +267,7 @@ export class Lines {
   idxFrom(i, idx) {
     const s = this.lines[i];
     const at = Math.max(0, Math.min(idx, s.length));
-    return at > 0 && at < s.length && pairStarts(s, at - 1) ? at - 1 : at;
+    return at > 0 && at < s.length && pairAt(s, at - 1) ? at - 1 : at;
   }
   // The document byte of UTF-16 index `idx` of line `i`, and back.
   posAt(i, idx) { return this.starts[i] + this.byteAt(i, idx); }
@@ -319,17 +305,11 @@ export class Lines {
   }
 }
 
-// A buffer: its text (all of it, or a window of it), decorations, views,
-// undo and listeners, whatever its kind. What differs by kind is its
-// source (a Source, types/fresh.d.js): a server document's replica, a
-// plugin's entries, or a terminal. Make one with `fileBuffer`,
-// `virtualBuffer` or `terminalBuffer`.
 // The newlines a deletion took: in its text when it was held, else as
 // the server counted them (`counted`).
 /** function linesGone(gone: String | Null, counted: Number) => Number */
 function linesGone(gone, counted) { return gone === null ? counted : nl(gone); }
 
-// An op as the server takes it (no more).
 // What an op does: whether it inserts, the range it covers in the text
 // before it, the bytes it adds (negative: removes) and the lines
 // (`deleted`: a deletion's newlines, counted elsewhere).
@@ -447,8 +427,6 @@ function movedBy(n, d) { return n === null ? null : n + d; }
  *   | {kind: "held", version: Number, held: Lines | Null} */
 
 // The held text as a list of at most one.
-/** function heldList<A>(L: A | Null) => A[] */
-function heldList(L) { return L === null ? [] : [L]; }
 
 // A buffer of no file and no untitled document (a plugin's, a terminal).
 /** const OTHER: Origin */
@@ -483,6 +461,11 @@ function noFoldRanges() { return []; }
 /** function noFollowers() => Set<(Op) => Undefined> */
 function noFollowers() { return new Set(); }
 
+// A buffer: its text (all of it, or a window of it), decorations, views,
+// undo and listeners, whatever its kind. What differs by kind is its
+// source (a Source, types/fresh.d.js): a server document's replica, a
+// plugin's entries, or a terminal. Make one with `fileBuffer`,
+// `virtualBuffer` or `terminalBuffer`.
 export class Buffer {
   // `source`: where its text comes from (a Source); `wasm`: the module its
   // decorations' marker list lives in (wasm.js).
@@ -546,7 +529,7 @@ export class Buffer {
   // The server document's id; null for a virtual buffer.
   get doc() { return docOf(this.source); }
   // The held text covers the whole document.
-  get full() { return heldList(this.text).some((L) => L.bof && L.eof); }
+  get full() { return listOf(this.text).some((L) => L.bof && L.eof); }
 
   // The server's word on the document's file (after an open, a save, a
   // Save As, a rename or a delete): its path (none while untitled), name,
@@ -582,7 +565,7 @@ export class Buffer {
   applyText(op, deleted) {
     const r = reachOf(op, deleted);
     let gone = NO_TEXT;
-    for (const L of heldList(this.text)) {
+    for (const L of listOf(this.text)) {
       const at = r.pos - L.start;
       const s = spliceHeld(L, op, deleted, this.len);
       if (s.kind === "lost") this.setHeld(none()); // straddles the edge: fetch again
@@ -602,7 +585,7 @@ export class Buffer {
   // The held text, where the caller knows it is held (a view drawn, a
   // cursor moved in it): it throws when it is not.
   get held() {
-    for (const L of heldList(this.text)) return L;
+    for (const L of listOf(this.text)) return L;
     throw new Error(`${this.name}: its text is not held`);
   }
   // The document's line index is built (`lines` long): the window is
@@ -618,7 +601,7 @@ export class Buffer {
     this.followers.add(shift);
     return () => { this.followers.delete(shift); };
   }
-  textRange(s, e) { return heldList(this.text).map((L) => L.text(s, Math.min(e, this.len))).at(0) ?? NO_TEXT; }
+  textRange(s, e) { return listOf(this.text).map((L) => L.text(s, Math.min(e, this.len))).at(0) ?? NO_TEXT; }
   // Text for a plugin's getBufferText: local when held, else the source's.
   async textAsync(s, e) {
     const t = this.textRange(s, e);
@@ -727,7 +710,7 @@ export class Buffer {
   // of ours not yet in it, it waits for them to be confirmed, then replays
   // what was applied here since the version it was read at.
   fetchWindow(f, pos, after) {
-    for (const L of heldList(this.text)) {
+    for (const L of listOf(this.text)) {
       const i = L.indexOf(pos);
       const ahead = L.eof || L.count - i > after || L.heldEnd() - pos > WINDOW_MARGIN;
       const behind = L.bof || i > 50 || pos - L.start > WINDOW_MARGIN;

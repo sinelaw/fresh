@@ -7,7 +7,7 @@ import { setClass, escapeHtml } from "./dom.js";
 import { layoutOf, measuring, layoutKey, rowsFrom, blockRows, blockOf, ignoreMark, applies, cursorIn, columnIn, byteAtColumn, rowEndOf } from "./layout.js";
 import { RowIndex, rowStart, settledTop, rowsDown, rowsUp, columnStart, columnOf, fractionOf, topAtFraction } from "./rows.js";
 import { byteLen } from "./utf8.js";
-import { clustersAround } from "./clusters.js";
+import { clustersAround, widthFrom, wordCharAt, TAB } from "./clusters.js";
 import { shiftPos } from "./ot.js";
 import { ENSURE_AFTER, terminalOf, filePath } from "./buffer.js";
 import { color, THEME } from "./highlight.js";
@@ -516,7 +516,7 @@ export class Pane {
         const from = Math.max(0, i0 - 1), part = text.slice(from, Math.min(text.length, i1 + word.length + 1));
         for (let k = part.indexOf(word, i0 - from); k >= 0 && from + k < i1; k = part.indexOf(word, k + word.length)) {
           const at = from + k;
-          if ((at === 0 || !/\w/.test(text.charAt(at - 1))) && !/\w/.test(text.charAt(at + word.length))) {
+          if (!wordCharAt(text, at - 1) && !wordCharAt(text, at + word.length)) {
             const st0 = L.posAt(li, at);
             out.push({ s: st0, e: st0 + byteLen(word), f: OCCURRENCE });
           }
@@ -541,7 +541,7 @@ export class Pane {
       mode: v.mode,
       wrap: v.opts.wrap,
       width,
-      tab: 4,
+      tab: TAB,
       cursors: v.cursors.map((c) => c.pos),
       folds: v.folds,
       whitespace: s.flags.show_whitespace === true,
@@ -732,9 +732,7 @@ export class Pane {
         const lead = /^[ \t]*/.exec(L.lines[li]);
         const m = lead ? lead[0] : "";
         if (m.length === L.lines[li].length) return -1;
-        let w = 0;
-        for (const ch of m) w = ch === "\t" ? w + 4 - (w % 4) : w + 1;
-        return w;
+        return widthFrom(m, 0, TAB);
       };
       let next = -1;
       const ind = rows.map(() => 0);
@@ -746,7 +744,7 @@ export class Pane {
         if (w >= 0) next = w;
       }
       rows.forEach((row, r) => {
-        for (let c = 0; c < ind[r]; c += 4) guides += `<div class="guide" style="left:${c * cw}px;top:${r * lh}px;height:${lh}px"></div>`;
+        for (let c = 0; c < ind[r]; c += TAB) guides += `<div class="guide" style="left:${c * cw}px;top:${r * lh}px;height:${lh}px"></div>`;
       });
     }
     if (this.drawn.rulers !== guides) { this.rulersEl.innerHTML = guides; this.drawn.rulers = guides; }

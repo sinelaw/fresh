@@ -117,8 +117,6 @@ function plainAt(exact) { return { kind: "plain", exact }; }
 
 // ---------------------------------------------------------------- the module
 
-const enc = new TextEncoder();
-
 // A line of `hl_take`'s answer.
 /** type TakenLine = {line: Number, exact: Boolean, roles: LineRoles, runs: Run[]} */
 
@@ -132,10 +130,10 @@ class Engine {
   init(packdump) { this.w.withBytes(packdump, (p, n) => this.w.check(this.x.hl_init(p, n))); }
   categories() { return JSON.parse(this.w.str(this.x.hl_categories() >>> 0)); }
   open(doc, syntax, text) {
-    this.w.withBytes(enc.encode(syntax), (sp, sn) => this.w.withBytes(enc.encode(text), (tp, tn) => this.w.check(this.x.hl_open(doc, sp, sn, tp, tn))));
+    this.w.withText(syntax, (sp, sn) => this.w.withText(text, (tp, tn) => this.w.check(this.x.hl_open(doc, sp, sn, tp, tn))));
   }
   // Open `doc` plain, coloured only in the regions declared over it.
-  openDeclared(doc, text) { this.w.withBytes(enc.encode(text), (p, n) => this.w.check(this.x.hl_open_declared(doc, p, n))); }
+  openDeclared(doc, text) { this.w.withText(text, (p, n) => this.w.check(this.x.hl_open_declared(doc, p, n))); }
   // Declare `doc`'s regions: what became of each, in order.
   /** method regions(doc: Number, regions: SyntaxRegion[]) => RegionStatus[] */
   regions(doc, regions) {
@@ -143,25 +141,23 @@ class Engine {
     return [...words].map(regionStatus);
   }
   close(doc) { this.w.check(this.x.hl_close(doc)); }
-  edit(doc, at, removed, text) { this.w.withBytes(enc.encode(text), (p, n) => this.w.check(this.x.hl_edit(doc, at, removed, p, n))); }
+  edit(doc, at, removed, text) { this.w.withText(text, (p, n) => this.w.check(this.x.hl_edit(doc, at, removed, p, n))); }
   want(doc, from, to) { this.w.check(this.x.hl_want(doc, from, to)); }
   // Parse up to `budget` bytes: whether work remains. A grammar that failed
   // closes its document (take then fails for it).
   work(budget) { return this.x.hl_work(budget) === 1; }
   // The lines whose runs or roles changed since the last take.
   take(doc) {
-    const ptr = this.x.hl_take(doc) >>> 0;
-    if (ptr === 0) throw this.w.failed();
-    const w = (k) => this.w.u32(ptr + 4 * k);
+    const w = this.w.words(this.x.hl_take(doc));
     /** const out: TakenLine[] */
     const out = [];
-    let i = 2;
-    for (let k = 0; k < w(1); k++) {
-      const line = w(i), flags = w(i + 1), n = w(i + 2);
+    let i = 1;
+    for (let k = 0; k < w[0]; k++) {
+      const line = w[i], flags = w[i + 1], n = w[i + 2];
       i += 3;
       /** const runs: Run[] */
       const runs = [];
-      for (let r = 0; r < n; r++, i += 4) runs.push({ s: w(i), e: w(i) + w(i + 1), c: w(i + 2), b: backgroundOf(w(i + 3)) });
+      for (let r = 0; r < n; r++, i += 4) runs.push({ s: w[i], e: w[i] + w[i + 1], c: w[i + 2], b: backgroundOf(w[i + 3]) });
       out.push({ line, exact: (flags & LINE_EXACT) !== 0, roles: rolesOfFlags(flags), runs });
     }
     return out;

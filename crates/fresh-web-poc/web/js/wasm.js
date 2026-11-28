@@ -8,6 +8,8 @@
 // code (0: ok) or a pointer to its answer (0: failed), and `hl_error` then
 // says why. Answers live in the module's memory until its next call.
 
+import { byteLen } from "./utf8.js";
+
 const dec = new TextDecoder();
 const enc = new TextEncoder();
 
@@ -40,6 +42,7 @@ const enc = new TextEncoder();
  * } */
 export class Wasm {
   // `module`: the compiled module `exports` are an instance's of.
+  /** method constructor(exports: WasmExports, module: WasmModule) => Undefined */
   constructor(exports, module) {
     /** this.x: WasmExports */
     this.x = exports;
@@ -47,8 +50,10 @@ export class Wasm {
     this.module = module;
   }
   // `n` bytes of the module's memory from `ptr`.
+  /** method bytesAt(ptr: Number, n: Number) => Uint8Array */
   bytesAt(ptr, n) { return new Uint8Array(this.x.memory.buffer).subarray(ptr, ptr + n); }
   // The little-endian u32 at byte `ptr` of the module's memory.
+  /** method u32(ptr: Number) => Number */
   u32(ptr) {
     const b = this.bytesAt(ptr, 4);
     return (b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24)) >>> 0;
@@ -60,32 +65,55 @@ export class Wasm {
     return dec.decode(this.bytesAt(ptr + 4, n));
   }
   // What the last failed call says.
+  /** method failed() => Error */
   failed() { return new Error(this.str(this.x.hl_error() >>> 0)); }
   // A call's code: throws what failed.
+  /** method check(code: Number) => Undefined */
   check(code) { if (code !== 0) throw this.failed(); }
   // A call's [n u32][n words] answer at `ptr` (0: it failed, thrown), as
   // its words.
   /** method words(ptr: Number) => Uint32Array */
   words(ptr) {
-    const at = ptr >>> 0;
-    if (at === 0) throw this.failed();
-    const n = this.u32(at);
+    const at = this.answer(ptr);
     // The answer buffer is u32-aligned in the module's memory.
-    return new Uint32Array(this.x.memory.buffer, at + 4, n).slice();
+    return new Uint32Array(this.x.memory.buffer, at + 4, this.u32(at)).slice();
   }
   // A [len u32][bytes] answer at `ptr` (0: it failed, thrown), copied out.
   /** method framed(ptr: Number) => Uint8Array */
   framed(ptr) {
-    const at = ptr >>> 0;
-    if (at === 0) throw this.failed();
+    const at = this.answer(ptr);
     return this.bytesAt(at + 4, this.u32(at)).slice();
   }
+  // An answer's address (0: the call failed, thrown).
+  /** method answer(ptr: Number) => Number */
+  answer(ptr) {
+    const at = ptr >>> 0;
+    if (at === 0) throw this.failed();
+    return at;
+  }
   // `f(ptr, len)` with `bytes` copied into the module's memory.
+  /** method withBytes<T>(bytes: Uint8Array, f: (Number, Number) => T) => T */
   withBytes(bytes, f) {
-    const p = this.x.hl_alloc(bytes.length) >>> 0;
+    return this.withSpace(bytes.length, (p) => {
+      this.bytesAt(p, bytes.length).set(bytes);
+      return f(p, bytes.length);
+    });
+  }
+  // `f(ptr, len)` with `text`'s UTF-8 written into the module's memory.
+  /** method withText<T>(text: String, f: (Number, Number) => T) => T */
+  withText(text, f) {
+    const n = byteLen(text);
+    return this.withSpace(n, (p) => {
+      enc.encodeInto(text, this.bytesAt(p, n));
+      return f(p, n);
+    });
+  }
+  // `f(ptr)` with `n` bytes of the module's memory to fill.
+  /** method withSpace<T>(n: Number, f: (Number) => T) => T */
+  withSpace(n, f) {
+    const p = this.x.hl_alloc(n) >>> 0;
     if (p === 0) throw this.failed();
-    this.bytesAt(p, bytes.length).set(bytes);
-    try { return f(p, bytes.length); } finally { this.x.hl_free(p, bytes.length); }
+    try { return f(p); } finally { this.x.hl_free(p, n); }
   }
 }
 

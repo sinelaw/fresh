@@ -19,10 +19,10 @@
 // their row numbers moved (a line with no break opportunities never
 // realigns, so its rows after the edit are found again in the background).
 
-import { blockRows, blockOf, blockLast, nextShown, prevShown, ignoreMark } from "./layout.js";
+import { blockRows, blockOf, blockLast, nextShown, prevShown, ignoreMark, columnIn } from "./layout.js";
 import { byteLen } from "./utf8.js";
 import { found } from "./maybe.js";
-import { clustersAround } from "./clusters.js";
+import { clustersAround, TAB } from "./clusters.js";
 
 // A line this long, in bytes, is indexed.
 export const LONG_LINE = 16 * 1024;
@@ -139,9 +139,9 @@ export class RowIndex {
   reach(x, e, li, at) {
     if (e.done || e.upto.at >= at) return;
     if (this.wrap) this.walk(x, e, li, e.upto, () => !e.done && e.upto.at < at);
-    // A cluster takes at most four columns a byte (a tab), so a walk to
+    // A cluster takes at most TAB columns a byte (a tab), so a walk to
     // that column has passed `at`.
-    else this.reachColumn(x, e, li, e.upto.ord + 4 * (at - e.upto.at) + 1);
+    else this.reachColumn(x, e, li, e.upto.ord + TAB * (at - e.upto.at) + 1);
   }
   // Without wrapping: index line `li` (`e`) up to column `col`.
   /** method reachColumn(x: Layout, e: LineRows, li: Number, col: Number) => Undefined */
@@ -385,16 +385,10 @@ export function columnOf(x, idx, p) {
     const m = markBefore(e.marks, p - ls);
     from = { at: ls + m.at, col: m.ord };
   }
-  // A cluster takes at most four columns a byte (a tab): a row cut there
+  // A cluster takes at most TAB columns a byte (a tab): a row cut there
   // has passed `p`.
-  for (const r of blockRows(x, li, from.at, from.col, from.col + 4 * (p - from.at) + 1, ignoreMark)) {
-    if (r.kind !== "text") continue;
-    let col = r.col0;
-    for (const c of r.cells) {
-      if (c.src !== null && c.src >= p) return col;
-      col += c.w;
-    }
-    return col;
+  for (const r of blockRows(x, li, from.at, from.col, from.col + TAB * (p - from.at) + 1, ignoreMark)) {
+    if (r.kind === "text") return columnIn(r, p);
   }
   return 0;
 }

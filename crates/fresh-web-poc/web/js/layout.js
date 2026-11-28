@@ -25,7 +25,7 @@
 
 import { listOf } from "./maybe.js";
 import { EMPTY, restyler, drawnOf } from "./paint.js";
-import { clustersIn, unitsOf, bytesOf, widthOf, widthFrom, textWidth } from "./clusters.js";
+import { clustersIn, unitsOf, bytesOf, widthOf, widthFrom, textWidth, TAB } from "./clusters.js";
 
 // A folded line's marker; a shown tab or space.
 const FOLD_MARK = drawnOf({ fg: "editor.line_number_fg", bg: null, bold: false, italic: false, underline: false, strike: false, mono: false, extendToLineEnd: false });
@@ -359,7 +359,7 @@ function putCells(r, text, src, style) {
   for (let k = 0; k < c.n; k++) {
     const u = unitsOf(c, k);
     const ch = text.slice(i, i + u);
-    const w = ch === "\t" ? 4 - (r.col % 4) : widthOf(c, k);
+    const w = ch === "\t" ? TAB - (r.col % TAB) : widthOf(c, k);
     r.cells.push({ ch, src, style, w });
     r.col += w;
     i += u;
@@ -369,7 +369,7 @@ function putCells(r, text, src, style) {
 /** function finishRow(r: Row, width: Number) => Undefined */
 function finishRow(r, width) {
   for (const { text: v } of r.edge) {
-    const pad = width - r.col - widthFrom(v.text, r.col, 4);
+    const pad = width - r.col - widthFrom(v.text, r.col, TAB);
     if (pad > 0) putCells(r, " ".repeat(pad), null, EMPTY);
     putCells(r, v.text, null, drawnOf(v.style));
   }

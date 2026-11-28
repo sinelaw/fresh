@@ -507,7 +507,7 @@ pub extern "C" fn hl_work(budget_bytes: u32) -> u32 {
 }
 
 /// The lines of document `doc` whose runs or roles changed since the last
-/// take, as words: `[total_words, n_lines]`, then per line `[line, flags,
+/// take, as `[n u32]` then `n` words: `n_lines`, then per line `[line, flags,
 /// n_runs]` and `n_runs` × `[start, len, category_index, background]`,
 /// where `background` is `1 << 31 | category_index` of the category the run
 /// sits on, or 0 for none. Null on error (see [`hl_error`]).
@@ -592,7 +592,7 @@ fn encode(lines: &[LineRuns], out: &mut Vec<u32>) {
             ]
         }));
     }
-    out[0] = word(out.len());
+    out[0] = word(out.len() - 1);
 }
 
 /// The last error: `[len u32][utf8]` (empty before any).

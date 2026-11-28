@@ -10,8 +10,7 @@
 // text at a time, never a whole long line on the keystroke.
 
 import { listOf } from "./maybe.js";
-
-const enc = new TextEncoder();
+import { isHigh, isLow } from "./utf8.js";
 
 // The module clusters are measured by (main.js sets it once, before
 // anything is drawn): a list of at most one.
@@ -43,14 +42,7 @@ const PRINTABLE = /^[\x20-\x7e]*$/;
 export function clustersOf(text) {
   if (PRINTABLE.test(text)) return asciiClusters(text.length);
   const w = moduleOf();
-  // UTF-16 to UTF-8 is at most three bytes a unit.
-  const cap = text.length * 3;
-  const p = w.x.hl_alloc(cap) >>> 0;
-  if (p === 0 && cap > 0) throw w.failed();
-  try {
-    const r = enc.encodeInto(text, w.bytesAt(p, cap));
-    return measuredClusters(w.words(w.x.uc_clusters(p, r.written)));
-  } finally { w.x.hl_free(p, cap); }
+  return measuredClusters(w.withText(text, (p, n) => w.words(w.x.uc_clusters(p, n))));
 }
 // Cluster `k`'s UTF-16 units, UTF-8 bytes and columns.
 /** function unitsOf(c: Clusters, k: Number) => Number */
@@ -75,13 +67,20 @@ export function clustersIn(text, from, to) {
     if (c.n > 1) return c.ascii ? asciiClusters(c.n - 1) : measuredClusters(c.words.subarray(0, c.words.length - 3));
   }
 }
-/** function isHigh(u: Number) => Boolean */
-function isHigh(u) { return u >= 0xd800 && u < 0xdc00; }
+
+// Characters of words: letters (with their marks), digits and `_`.
+const WORD = /[\p{L}\p{N}\p{M}_]/u;
+// Whether the code point at UTF-16 index `i` of `text` is one of a word.
+/** function wordCharAt(text: String, i: Number) => Boolean */
+export function wordCharAt(text, i) { return i >= 0 && i < text.length && WORD.test(String.fromCodePoint(text.codePointAt(i) ?? 0)); }
+
+// Columns between tab stops.
+export const TAB = 4;
 
 // The columns `text` takes, laid out from column 0 (a tab to the next stop
 // of `tab`).
 /** function textWidth(text: String) => Number */
-export function textWidth(text) { return widthFrom(text, 0, 4); }
+export function textWidth(text) { return widthFrom(text, 0, TAB); }
 /** function widthFrom(text: String, col: Number, tab: Number) => Number */
 export function widthFrom(text, col, tab) {
   const c = clustersOf(text);
@@ -121,8 +120,6 @@ export function clustersAround(text, i) {
   }
   return { prev, next: at, on: at === i };
 }
-/** function isLow(u: Number) => Boolean */
-function isLow(u) { return u >= 0xdc00 && u < 0xe000; }
 // Whether a regional indicator (a flag's half) ends just before index `i`.
 /** function isRegional(text: String, i: Number) => Boolean */
 function isRegional(text, i) {
