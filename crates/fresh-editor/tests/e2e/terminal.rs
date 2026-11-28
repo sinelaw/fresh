@@ -6007,9 +6007,16 @@ fn test_checkpoint_leaves_a_lazily_read_scrollback_view_intact() {
 }
 
 /// A program that shows a picture with the kitty graphics protocol: a 2×2 px
-/// red RGB image over 4×2 cells, then a marker line after it.
+/// red RGB image over 4×2 cells, then a marker line (`IMG_42`) after it.
 const KITTY_IMAGE_CMD: &[u8] =
-    b"printf '\\033_Ga=T,f=24,s=2,v=2,c=4,r=2,q=2;/wAA/wAA/wAA/wAA\\033\\\\'; echo; echo IMG_DONE\n";
+    b"printf '\\033_Ga=T,f=24,s=2,v=2,c=4,r=2,q=2;/wAA/wAA/wAA/wAA\\033\\\\'; echo; echo IMG_$((40+2))\n";
+
+/// The program printed its marker line, so the image (printed before it) is
+/// on screen. The marker is computed by the shell, so the typed command line
+/// doesn't contain it.
+fn image_done(harness: &EditorTestHarness) -> bool {
+    harness.screen_to_string().contains("IMG_42")
+}
 
 /// The cells that show the image as half blocks: `▀` in red over red.
 fn red_half_block_cells(harness: &EditorTestHarness) -> usize {
@@ -6037,7 +6044,7 @@ fn kitty_graphics_image_is_drawn_as_half_blocks() {
         .active_window_mut()
         .send_terminal_input(KITTY_IMAGE_CMD);
     harness
-        .wait_until(|h| h.screen_to_string().contains("IMG_DONE") && red_half_block_cells(h) == 8)
+        .wait_until(|h| image_done(h) && red_half_block_cells(h) == 8)
         .unwrap();
 }
 
@@ -6055,9 +6062,7 @@ fn kitty_graphics_image_is_forwarded_to_an_outer_kitty_terminal() {
         .editor_mut()
         .active_window_mut()
         .send_terminal_input(KITTY_IMAGE_CMD);
-    harness
-        .wait_until(|h| h.screen_to_string().contains("IMG_DONE"))
-        .unwrap();
+    harness.wait_until(image_done).unwrap();
     // Every frame's image output since the start (nothing took it).
     let sent = harness.editor_mut().take_graphics_output();
     let sent = String::from_utf8_lossy(&sent);
