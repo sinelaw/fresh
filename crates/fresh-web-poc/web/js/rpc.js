@@ -30,6 +30,9 @@ class RpcError {
 // What to say of a failure: a refusal's own words, an error's message,
 // or the value thrown.
 export function failure(e) { return String(e); }
+// Say why, with `f`, if `p` fails (what it resolves to is not wanted).
+/** function onFailure<T>(p: Promise<T>, f: (String) => Undefined) => Undefined */
+export function onFailure(p, f) { p.then((_x) => undefined).catch((e) => { f(failure(e)); }); }
 
 // Operations that change documents or files. A client's are sent one at a
 // time, each once the one before it is answered, so the server applies them

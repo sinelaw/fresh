@@ -8,7 +8,7 @@ import { listOf, found, some, none } from "./maybe.js";
 import { insOp, delOp } from "./ot.js";
 import { byteLen, isLow } from "./utf8.js";
 import { plural } from "./words.js";
-import { sel, cursorAt, selecting } from "./view.js";
+import { View, sel, cursorAt, selecting } from "./view.js";
 import { rpc } from "./rpc.js";
 import { clustersOf, clustersAround, unitsOf, widthOf, widthFrom, wordCharAt, TAB } from "./clusters.js";
 import { crBefore } from "./layout.js";
@@ -538,11 +538,26 @@ function occurrences(L, needle) {
   return out;
 }
 
+// What editing asks of the editor (main.js): say something in the status
+// bar, apply an edit (`typing`: "start", "continue" or "none"), tell it a
+// cursor moved (from `old`), the auto-close setting, whether a language
+// server serves a buffer, a buffer's syntax, and positions as a language
+// server counts them.
+/** type EditingEditor = {
+ *   say: (String) => Undefined,
+ *   edit: (Buffer, Op[], String) => Undefined,
+ *   moved: (View, Number) => Undefined,
+ *   autoClose: () => Boolean,
+ *   lspAvailable: (Buffer) => Boolean,
+ *   syntaxOf: (Buffer) => LineSyntax,
+ *   lspPosition: (Buffer, Number) => LspPos | Null,
+ *   lspOffset: (Buffer, Number, Number) => Number | Null,
+ * } */
+
 export class Editing {
-  // `editor` (main.js): say something in the status bar, apply an edit
-  // (as typed, or not), tell it a cursor moved, the auto-close setting, and
-  // a buffer's language server positions.
+  /** method constructor(editor: EditingEditor) => Undefined */
   constructor(editor) {
+    /** this.editor: EditingEditor */
     this.editor = editor;
     // The view and carets a run of typing left (the next keystroke there
     // continues it, for undo): a list of at most one.

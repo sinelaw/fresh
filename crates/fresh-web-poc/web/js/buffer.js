@@ -17,6 +17,7 @@ import { transformSeqs, insOp, delOp } from "./ot.js";
 import { byteLen, charBytes, charUnits, pairAt } from "./utf8.js";
 import { baseName } from "./paths.js";
 import { Decor } from "./decor.js";
+import { Wasm } from "./wasm.js";
 
 // A window: this many lines before and after the line asked for, and of
 // a huge file at most WINDOW_BYTES on either side (a huge line is held as
@@ -952,6 +953,13 @@ export function terminalBuffer(term, name, wasm) {
 // A buffer local to this client, of a plugin's `entries` (Entry[]), held
 // whole and nowhere else: `mode` is the plugin mode whose keys apply in it
 // (or null).
+/** function virtualBuffer(
+ *   name: String,
+ *   entries: Entry[],
+ *   mode: String | Null,
+ *   readOnly: Boolean,
+ *   wasm: Wasm,
+ * ) => Buffer */
 export function virtualBuffer(name, entries, mode, readOnly, wasm) {
   const b = new Buffer(virtualSource([]), wasm);
   b.name = name;

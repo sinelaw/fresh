@@ -30,7 +30,7 @@ import { THEME, themed } from "./highlight.js";
 import { coloured } from "./paint.js";
 import { bracketsIn } from "./brackets.js";
 import { Lines, errorNews, filePath } from "./buffer.js";
-import { failure } from "./rpc.js";
+import { failure, onFailure } from "./rpc.js";
 
 // The categories brackets inside do not count.
 const LITERAL = ["syntax.string", "syntax.comment"];
@@ -218,6 +218,17 @@ function failedAnswer(ticket, why) { return { kind: "failed", ticket, why }; }
 // grammar its language or extension matches), or in the regions its plugin
 // declared (as the page has moved them through edits since).
 /** type DocHost = {kind: "grammar"} | {kind: "declared", regions: SyntaxRegion[]} */
+// A buffer the engine colours: its colours, the version of its text the
+// engine has, whether the engine has it open, what colours it, and the
+// unfollow of its text changes.
+/** type HlDoc = {
+ *   buf: Buffer,
+ *   colours: Colours,
+ *   applied: Number,
+ *   open: Boolean,
+ *   host: DocHost,
+ *   unfollow: () => Undefined,
+ * } */
 /** const BY_GRAMMAR: DocHost */
 const BY_GRAMMAR = { kind: "grammar" };
 /** function declaredHost(regions: SyntaxRegion[]) => DocHost */
@@ -555,7 +566,9 @@ export class Highlighting {
     /** this.tickets: Map<Number, (FromEngine) => Undefined> */
     this.tickets = new Map();
     this.nextTicket = 1;
-    this.docs = new Map(); // buffer id → {buf, colours, applied, open, host, unfollow}
+    // The buffers it colours, by buffer id.
+    /** this.docs: Map<Number, HlDoc> */
+    this.docs = new Map();
     // Who waits for a range to be exact: {doc, from, to, resolve}.
     this.waiting = [];
     this.scheduled = false;
@@ -593,7 +606,7 @@ export class Highlighting {
     this.restart(d);
     for (const regions of regionsOf(d.host)) {
       if (!d.open || regions.length === 0) continue;
-      this.sendRegions(d, regions).catch((e) => { this.log(`${d.buf.name}: its syntax regions were not declared again (${failure(e)})`); });
+      onFailure(this.sendRegions(d, regions), (why) => { this.log(`${d.buf.name}: its syntax regions were not declared again (${why})`); });
     }
   }
   // Open `d`'s buffer afresh in the engine, without its regions.
@@ -657,7 +670,7 @@ export class Highlighting {
     else this.restart(d);
     return this.sendRegions(d, declared);
   }
-  /** method sendRegions(d: {buf: Buffer}, regions: SyntaxRegion[]) => Promise<RegionStatus[]> */
+  /** method sendRegions(d: HlDoc, regions: SyntaxRegion[]) => Promise<RegionStatus[]> */
   sendRegions(d, regions) {
     return new Promise((resolve, reject) => {
       const ticket = this.ticket((a) => {
@@ -739,7 +752,7 @@ export class Highlighting {
         if (lines.length === 0) continue;
         d.colours.apply(d.applied, lines);
         this.onColours(d.buf);
-      } catch (e) { this.refused(d, e); }
+      } catch (e) { this.refused(d, failure(e)); }
     }
     this.answer();
     const answers = this.answers;
@@ -768,15 +781,16 @@ export class Highlighting {
       else if (m.kind === "edit") { this.engine.edit(m.doc, m.at, m.removed, m.text); for (const x of found(d)) x.applied = m.version; }
       else if (m.kind === "close") { this.engine.close(m.doc); for (const x of found(d)) x.applied = m.version; }
       else this.engine.want(m.doc, m.from, m.to);
-    } catch (e) { for (const x of found(d)) this.refused(x, e); }
+    } catch (e) { for (const x of found(d)) this.refused(x, failure(e)); }
   }
   // The engine refused `d`'s buffer (an unknown syntax, an edit it cannot
   // place, a grammar that failed): it shows plain text from now on, and
   // says why.
-  refused(d, e) {
+  /** method refused(d: HlDoc, why: String) => Undefined */
+  refused(d, why) {
     d.open = false;
     this.detach(d.buf);
-    d.buf.emit(errorNews(`${d.buf.name}: no syntax colours (${failure(e)})`));
+    d.buf.emit(errorNews(`${d.buf.name}: no syntax colours (${why})`));
     this.onColours(d.buf);
   }
 }

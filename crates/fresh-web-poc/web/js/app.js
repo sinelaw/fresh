@@ -4,7 +4,7 @@
 // own (explorer, search, git, language-server panels, markdown, tours,
 // keybindings, themes) are plugins in `web/plugins/`.
 
-import { rpc, attempt, clientId, connectEvents, failure } from "./rpc.js";
+import { rpc, attempt, clientId, connectEvents, failure, onFailure } from "./rpc.js";
 import { shiftRange } from "./decor.js";
 import { byteLen, codePoints } from "./utf8.js";
 import { shownFrom, baseName } from "./paths.js";
@@ -123,11 +123,13 @@ function savedSplit(dir, ratio, a, b) { return { kind: "split", dir, ratio, a, b
 // A language server's (line, character) as a byte offset in held lines
 // `L`, and back: byte `pos` on held line `i`. None where the lines are not
 // held, or their place in the file is not known yet.
+/** function offsetIn(L: Lines, line: Number, character: Number) => Number | Null */
 function offsetIn(L, line, character) {
   const first = L.firstLine;
   const i = first === null ? -1 : line - first;
   return i < 0 || i >= L.lines.length ? none() : some(L.posAt(i, L.idxFrom(i, character)));
 }
+/** function positionIn(L: Lines, i: Number, pos: Number) => LspPos | Null */
 function positionIn(L, i, pos) {
   const first = L.firstLine;
   return i < 0 || first === null ? none() : some({ line: first + i, character: L.idxOf(i, pos) });
@@ -342,12 +344,14 @@ export async function scrollToFraction(pane, f) {
 }
 
 // A language server's (line, UTF-16 column) as a byte offset in a held buffer.
+/** function lspOffset(b: Buffer, line: Number, character: Number) => Number | Null */
 export function lspOffset(b, line, character) {
   const L = b.text;
   return L === null ? null : offsetIn(L, line, character);
 }
 
 // Byte `pos` as a language server's (line, UTF-16 column), when held.
+/** function lspPosition(b: Buffer, pos: Number) => LspPos | Null */
 export function lspPosition(b, pos) {
   const L = b.text;
   return L === null ? null : positionIn(L, L.indexOf(pos), pos);
@@ -493,7 +497,7 @@ export class App {
       this.renderAll();
       return hl;
     }));
-    this.highlighting.catch((e) => { this.report(`syntax highlighting: ${failure(e)}`); });
+    onFailure(this.highlighting, (why) => { this.report(`syntax highlighting: ${why}`); });
     if (!ws) return;
     // The plugins ([{name, activate}], see plugins/index.js), in order; one
     // that throws is reported and the rest still load.
@@ -1203,6 +1207,7 @@ export class App {
   }
 
   // A virtual buffer (`o`: VirtualOptions, types/fresh.d.js).
+  /** method createVirtual(o: VirtualOptions) => Buffer */
   createVirtual(o) {
     const b = virtualBuffer(o.name, o.entries, o.mode, o.readOnly, this.wasm);
     b.language = o.language;
@@ -1215,8 +1220,8 @@ export class App {
     b.keep = o.keep;
     this.buffers.set(b.id, b);
     this.watchBuffer(b);
-    if (o.place) {
-      for (const v of this.showBuffer(b, o.place, { preview: null, focus: true })) if (!o.lineNumbers) v.opts.lineNumbers = false;
+    for (const place of listOf(o.place)) {
+      for (const v of this.showBuffer(b, place, { preview: null, focus: true })) if (!o.lineNumbers) v.opts.lineNumbers = false;
     }
     return b;
   }

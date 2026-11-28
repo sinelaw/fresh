@@ -168,7 +168,10 @@ function viewOptions(lineNumbers) { return { composeWidth: null, wrap: false, li
 // One buffer as shown in one pane.
 export class View {
   constructor(pane, buf) {
+    // The pane it is shown in, and its buffer.
+    /** this.pane: Pane */
     this.pane = pane;
+    /** this.buf: Buffer */
     this.buf = buf;
     // The scroll position: the byte where the top row starts (any byte of
     // a line: a row of a wrapped line starts inside it), and (in a compose
@@ -191,9 +194,11 @@ export class View {
     this.preview = false; // the split's preview tab: the next preview replaces it
     // The selections Expand Selection grew from (Shrink goes back), while
     // the cursors are as it left them (`key`): none at first.
+    /** this.expansions: {stack: {pos: Number, anchor: Number | Null}[][], key: String} */
     this.expansions = { stack: [], key: "" };
     // The rectangle the cursors are (Alt+Shift+arrows grow it), while they
     // are as it left them: a list of at most one.
+    /** this.block: {anchor: {line: Number, col: Number}, head: {line: Number, col: Number}, key: String}[] */
     this.block = [];
   }
   get primary() { return this.cursors[0]; }
@@ -207,6 +212,7 @@ export class View {
   // The primary cursor alone (the others dropped).
   keepPrimary() { this.cursors = [this.primary]; }
   // A preview tab made a tab of its own: whether it was a preview.
+  /** method keepOpen() => Boolean */
   keepOpen() {
     const was = this.preview;
     this.preview = false;
@@ -455,6 +461,7 @@ export class Pane {
 
   // ---------------------------------------------------------------- render
 
+  /** method layoutOpts(v: View, width: Number) => LayoutOptions */
   layoutOpts(v, width) {
     const buf = v.buf;
     const L = buf.held;
@@ -675,7 +682,8 @@ export class Pane {
     const dline = new Map();
     const drawnLines = rows.flatMap((r) => (r.kind === "text" ? listOf(r.lineIdx) : []));
     /** const drawnSpan: Range[] */
-    const drawnSpan = drawnLines.length === 0 ? [] : [{ start: L.starts[Math.min(...drawnLines)], end: L.lineEnd(Math.max(...drawnLines)) + 1 }];
+    // (Rows run down the screen, so their lines ascend.)
+    const drawnSpan = drawnLines.length === 0 ? [] : [{ start: L.starts[drawnLines[0]], end: L.lineEnd(drawnLines[drawnLines.length - 1]) + 1 }];
     for (const r of drawnSpan) {
       for (const m of buf.decor.guttersIn(r.start, r.end)) { const i = L.indexOf(m.start); if (i >= 0) marks.set(i, m); }
       for (const d of buf.decor.diagsIn(r.start, r.end)) {
@@ -734,7 +742,7 @@ export class Pane {
       for (let r = rows.length - 1; r >= 0; r--) {
         const row = rows[r];
         if (row.kind !== "text") { ind[r] = next < 0 ? 0 : next; continue; }
-        const w = indentOf(row.lineIdx);
+        const w = listOf(row.lineIdx).map(indentOf).at(0) ?? -1;
         ind[r] = w < 0 ? Math.max(0, next) : w;
         if (w >= 0) next = w;
       }
@@ -936,6 +944,7 @@ export class Pane {
 
   // The text row of view `v` (layout `x`) starting at byte `top` (without
   // wrapping: its line's row, drawn from near column `col`).
+  /** method textRowAt(v: View, x: Layout, top: Number, col: Number) => Row */
   textRowAt(v, x, top, col) {
     const L = x.L;
     const li = blockOf(x, L.indexOf(top));
