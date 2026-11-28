@@ -194,7 +194,7 @@ export class View {
     this.preview = false; // the split's preview tab: the next preview replaces it
     // The selections Expand Selection grew from (Shrink goes back), while
     // the cursors are as it left them (`key`): none at first.
-    /** this.expansions: {stack: {pos: Number, anchor: Number | Null}[][], key: String} */
+    /** this.expansions: {stack: Cursor[][], key: String} */
     this.expansions = { stack: [], key: "" };
     // The rectangle the cursors are (Alt+Shift+arrows grow it), while they
     // are as it left them: a list of at most one.
@@ -905,9 +905,10 @@ export class Pane {
       for (const h of this.foldHiding(v, L.indexOf(p))) p = dir < 0 || h.fold.end + 1 >= L.count ? L.lineEnd(h.keep) : L.starts[h.fold.end + 1];
     }
     for (let guard = 0; guard < 64; guard++) {
-      const c = v.buf.decor.concealsIn(p, p + 1).find((c) => c.start < p && p < c.end && applies(c, v.mode) && !revealed(c, [p]));
-      if (!c) return p;
-      p = dir < 0 ? c.start : c.end;
+      const at = p;
+      const hit = found(v.buf.decor.concealsIn(at, at + 1).find((c) => c.start < at && at < c.end && applies(c, v.mode) && !revealed(c, [at])));
+      if (hit.length === 0) return p;
+      p = dir < 0 ? hit[0].start : hit[0].end;
     }
     return p;
   }

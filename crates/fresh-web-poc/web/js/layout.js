@@ -417,7 +417,8 @@ export function ignoreMark(_col, _b) {}
 export function columnIn(r, p) {
   let col = r.col0;
   for (const c of r.cells) {
-    if (c.src !== null && c.src >= p) return col;
+    const src = c.src;
+    if (src !== null && src >= p) return col;
     col += c.w;
   }
   return col;

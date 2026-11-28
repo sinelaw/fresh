@@ -610,13 +610,15 @@ export class Highlighting {
     }
   }
   // Open `d`'s buffer afresh in the engine, without its regions.
+  /** method restart(d: HlDoc) => Undefined */
   restart(d) {
     const b = d.buf;
     d.colours.reset(b.textGen, b.text);
     this.close(d);
+    const host = d.host;
     for (const L of listOf(b.text)) {
       const text = L.lines.join("\n");
-      if (d.host.kind === "declared") {
+      if (host.kind === "declared") {
         this.post(declaredMsg(b.id, b.textGen, text));
         d.open = true;
       } else {

@@ -24,6 +24,7 @@ import { bufferHandle } from "./host.js";
 import { action, actionOf, SEPARATOR } from "./menu.js";
 import { cmd as menuRow, SEP } from "./menubar.js";
 import { Highlighting, LineSyntax, loadHighlighting } from "./hl.js";
+import { Session } from "./session.js";
 import { Grammars } from "./grammars.js";
 import { read, write } from "./store.js";
 
@@ -134,6 +135,10 @@ function positionIn(L, i, pos) {
   const first = L.firstLine;
   return i < 0 || first === null ? none() : some({ line: first + i, character: L.idxOf(i, pos) });
 }
+
+// A line of the log as a virtual buffer's entry.
+/** function logEntry(line: String) => Entry */
+function logEntry(line) { return { text: line + "\n", props: {}, style: null }; }
 
 // A process's exit: its code and output.
 // (`code`: none when a signal ended it, or it was stopped.)
@@ -437,10 +442,13 @@ export class App {
     /** this.bindings: Bindings */
     this.bindings = bindingsOf(keymapOf(settings.keymap, this.keys, this.userKeys));
     // What this browser remembers of the workspace (session.js).
+    /** this.session: Session */
     this.session = c.session;
     // The workspace this page views (null: none is open, the page is the
     // orchestrator's dock alone), and the URL's parameters.
     this.workspace = c.workspace;
+    // The page's query (`?ws=…&open=…`).
+    /** this.params: {get: (String) => String | Null} */
     this.params = c.params;
     const ws = listOf(c.workspace);
     this.root = ws.map((w) => w.root).at(0) ?? "";
@@ -569,6 +577,7 @@ export class App {
     if (s === null) return;
     if (s.sidebar) $("#sidebar").classList.remove("hidden"); else $("#sidebar").classList.add("hidden");
     const specs = [];
+    /** const build: (SavedNode) => Layout<Pane> */
     const build = (n) => {
       if (n.kind === "pane") { const pane = new Pane(this.paneEditor); pane.listen(); specs.push({ pane, tabs: n.tabs, active: n.active }); return leaf(pane); }
       return fork(n.dir === "v" ? "v" : "h", clamp(n.ratio || 0.5, 0.05, 0.95), build(n.a), build(n.b));
@@ -594,6 +603,7 @@ export class App {
 
   // A remembered tab's buffer (a list of at most one: none when it cannot
   // be opened any more).
+  /** method loadTab(t: SavedTab) => Promise<Buffer[]> */
   async loadTab(t) {
     const ref = t.ref;
     try {
@@ -1590,6 +1600,7 @@ export class App {
 
   // A language server answers for `b`: one is installed for its language
   // and not stopped (`lsp.stop`).
+  /** method lspAvailable(b: Buffer) => Boolean */
   lspAvailable(b) {
     const lang = b.language;
     return b.doc !== null && lang !== null && !b.large && this.lspLanguages.has(lang) && serverUp(this.lspStatus[lang]);
@@ -1926,7 +1937,7 @@ export class App {
       await rpc("workspace.trust", {});
     });
     cmd("help.log", "Show Log", () => this.createVirtual({
-      name: "*Log*", entries: this.log.map((l) => ({ text: l + "\n", props: {}, style: null })),
+      name: "*Log*", entries: this.log.map(logEntry),
       mode: null, readOnly: true, language: null, keep: false, place: "tab", lineNumbers: true,
     }));
 
@@ -2096,11 +2107,12 @@ export class App {
   // The views of buffer `b`, in every split.
   viewsOf(b) { return panesOf(this.layoutTree).flatMap((p) => p.views.filter((v) => v.buf === b)); }
 
+  /** method afterUndo(v: View, ops: Op[]) => Undefined */
   afterUndo(v, ops) {
-    const last = ops.at(-1);
-    if (last === undefined) return;
-    v.keepPrimary();
-    this.editing.place(v.pane, last.t === "ins" ? last.pos + byteLen(last.text) : last.pos, false);
+    for (const last of found(ops.at(-1))) {
+      v.keepPrimary();
+      this.editing.place(v.pane, last.t === "ins" ? last.pos + byteLen(last.text) : last.pos, false);
+    }
   }
 
   saveSettings() {

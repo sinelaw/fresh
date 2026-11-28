@@ -28,6 +28,7 @@ export class Session {
 
   // Start remembering for the workspace `root` on `host`; reads what was
   // remembered last time.
+  /** method open(host: String, root: String) => Undefined */
   open(host, root) {
     const key = `${PREFIX}${host}:${root}`;
     this.keys = [key];

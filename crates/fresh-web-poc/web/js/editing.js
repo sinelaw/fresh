@@ -228,7 +228,7 @@ export function shrinkSelection(pane) {
 
 // What identifies a set of cursors (a selection grown, a block selection
 // made, is continued only while they are unchanged).
-/** function cursorsKey(cs: {anchor: Number | Null, pos: Number}[]) => String */
+/** function cursorsKey(cs: Cursor[]) => String */
 function cursorsKey(cs) { return cs.map((c) => `${c.anchor}:${c.pos}`).join(); }
 
 // Where a position is as a block's corner: {line, col}.
@@ -668,7 +668,8 @@ export class Editing {
     const v = pane.view;
     const b = v.buf;
     if (b.text === null) return;
-    const before = v.cursors.map((c) => ({ pos: c.pos, anchor: c.anchor }));
+    /** const before: Cursor[] */
+    const before = v.cursors.map((c) => ({ pos: c.pos, anchor: c.anchor, goalX: c.goalX }));
     const lsp = await this.lspSelectionRanges(v);
     if (!pane.shown.includes(v)) return;
     let grew = false;

@@ -53,6 +53,9 @@ async function main() {
   // when it was closed (or none is open): the page is then the
   // orchestrator's dock alone.
   const params = new URLSearchParams(location.search);
+  // A query parameter of the page (none: not given).
+  /** const queryParam: (String) => String | Null */
+  const queryParam = (name) => params.get(name);
   const asked = params.get("ws");
   const hello = await rpc("hello", { workspace: asked === null ? null : Number(asked) });
   session.client = hello.client;
@@ -194,7 +197,7 @@ async function main() {
     userKeys: loadUserKeys(),
     session: new Session(),
     workspace: ws,
-    params,
+    params: { get: queryParam },
     orchestrator: new Orchestrator(orchestratorEditor, hello.workspaces, hello.folders, hello.machines),
     skins: new Skins(skinsEditor, ws === null ? null : ws.id),
     editing: new Editing(editingEditor),
