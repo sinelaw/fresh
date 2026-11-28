@@ -2037,6 +2037,8 @@
   "settings.field.terminal.resume_agents_desc": "Ao restaurar sessões de agentes do orquestrador, retoma a conversa anterior (ex.: `claude --resume`) em vez de começar do zero. Padrão: true",
   "settings.field.terminal.resume_programs": "Retomar programas",
   "settings.field.terminal.resume_programs_desc": "Ao restaurar um espaço de trabalho, trazer cada terminal de volta executando o programa que rodava nele, se ele informou como ser retomado (protocolo OSC 7577 Program Resume, p. ex. um editor que reabre sua sessão). O shell volta quando o programa termina. Padrão: true",
+  "settings.field.terminal.resume_programs_as_root": "Retomar programas como root",
+  "settings.field.terminal.resume_programs_as_root_desc": "Retomar também os programas dos terminais (veja resume_programs) quando o Fresh roda como root. Desativado por padrão: uma restauração iniciaria como root o que um programa pediu. Padrão: false",
   "settings.field.terminal.shell": "Shell",
   "settings.field.terminal.shell_desc": "Shell do terminal. Não definido (padrão), usa `$SHELL` ou o padrão do sistema. Não altera `$SHELL` para outros recursos e não se aplica a terminais remotos ou de contêiner.",
   "settings.field.terminal.shell.args": "Argumentos",

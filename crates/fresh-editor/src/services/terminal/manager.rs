@@ -282,8 +282,20 @@ impl TerminalHandle {
 
     /// The command a program in this terminal reported for resuming it (OSC
     /// 7577), when one is still running there.
-    pub fn program_resume_command(&self) -> Option<crate::services::program_resume::ResumeRecord> {
-        self.state.lock().ok()?.program_resume_command()
+    pub fn program_resume_command(
+        &self,
+        now: std::time::Instant,
+    ) -> Option<crate::services::program_resume::ResumeRecord> {
+        self.state.lock().ok()?.program_resume_command(now)
+    }
+
+    /// Notice exited owners as of `now`; whether this terminal's resume
+    /// records changed since the last call.
+    pub fn poll_program_resume(&self, now: std::time::Instant) -> bool {
+        self.state
+            .lock()
+            .map(|mut s| s.poll_program_resume(now))
+            .unwrap_or(false)
     }
 
     /// Make `command` the resume record of this terminal's child, which was
@@ -463,12 +475,18 @@ impl TerminalManager {
 
         // Program Resume (OSC 7577): a local PTY gets a token of its own, so
         // the programs in it can report how to resume them. Never through a
-        // wrapper that leaves this machine (docker/ssh): the token is a
-        // secret that must stay here. Not on Windows, where the protocol's
-        // pids can't be checked against the pane (Rex leaves it off there
-        // too).
-        let program_resume_token =
-            (cwd_is_local && cfg!(not(windows))).then(crate::services::program_resume::new_token);
+        // wrapper that leaves this machine (docker/ssh), nor a shell setting
+        // that does (`terminal.shell` = ssh, distrobox, sudo, …): the token
+        // is a secret that must stay here, with this user. Not on Windows,
+        // where the protocol's pids can't be checked against the pane (Rex
+        // leaves it off there too).
+        let program_resume_token = (cwd_is_local
+            && cfg!(not(windows))
+            && !crate::services::program_resume::crosses_boundary(
+                &terminal_wrapper.command,
+                &terminal_wrapper.args,
+            ))
+        .then(crate::services::program_resume::new_token);
         let mut extra_env = extra_env;
         if let Some(token) = &program_resume_token {
             extra_env.insert(

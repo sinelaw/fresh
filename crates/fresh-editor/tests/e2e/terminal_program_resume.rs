@@ -26,20 +26,20 @@ use portable_pty::{native_pty_system, PtySize};
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
-/// Whether these tests can say anything here: they need a PTY, and an
-/// editor not running as root — as root it resumes nothing on purpose (the
-/// spec asks for an explicit opt-in), so every outcome would be "a shell".
+/// Whether these tests can run here: they need a PTY. Root is fine — the
+/// harness opts in with `terminal.resume_programs_as_root`, so a CI that runs
+/// as root runs them rather than skipping.
 fn can_run() -> bool {
     if !pty_available() {
         eprintln!("Skipping terminal-program-resume test: PTY not available");
         return false;
     }
-    // SAFETY: `geteuid` has no preconditions and cannot fail.
-    if unsafe { libc::geteuid() } == 0 {
-        eprintln!("Skipping terminal-program-resume test: running as root");
-        return false;
-    }
     true
+}
+
+fn running_as_root() -> bool {
+    // SAFETY: `geteuid` has no preconditions and cannot fail.
+    unsafe { libc::geteuid() == 0 }
 }
 
 fn pty_available() -> bool {
@@ -104,8 +104,9 @@ impl Fixture {
         .unwrap();
 
         // A program that reports `<$2> resumed.sh` in `elsewhere`, signed
-        // with `$1`, then stays running — a record whose owner has exited is
-        // dropped, so it has to be alive when the workspace is saved.
+        // with `$1`, then runs until it reads a line — a record whose owner
+        // has exited is dropped (after a short grace), so it has to be alive
+        // when the workspace is saved.
         std::fs::write(
             root.join("report.sh"),
             format!(
@@ -114,7 +115,7 @@ impl Fixture {
                  mac=$(printf '%s:%s' \"$body\" \"$1\" | sha256sum | cut -c1-64)\n\
                  printf '\\033]7577;%s:mac=%s\\033\\\\' \"$body\" \"$mac\"\n\
                  echo REPORTED-$((40+2))\n\
-                 exec sleep 600\n",
+                 read line\n",
                 resumed = root.join("resumed.sh").display(),
                 cwd = elsewhere.display(),
             ),
@@ -131,9 +132,14 @@ impl Fixture {
     }
 
     fn harness(&self, resume_programs: bool) -> EditorTestHarness {
+        self.harness_with(resume_programs, true)
+    }
+
+    fn harness_with(&self, resume_programs: bool, as_root: bool) -> EditorTestHarness {
         let mut config = Config::default();
         config.editor.hot_exit = true;
         config.terminal.resume_programs = resume_programs;
+        config.terminal.resume_programs_as_root = as_root;
         config.terminal.shell = Some(TerminalShellConfig {
             command: "/bin/sh".to_string(),
             args: vec![self.root.join("shell.sh").display().to_string()],
@@ -154,6 +160,13 @@ impl Fixture {
     /// (a shell expression) reporting `program` to run `resumed.sh`, and quit
     /// while it is still running.
     fn report_and_quit(&self, token: &str, program: &str) {
+        let mut harness = self.report(token, program);
+        harness.shutdown(true).unwrap();
+    }
+
+    /// Session 1 up to the report: the reporting program is running in the
+    /// terminal, and the editor is handed back still open.
+    fn report(&self, token: &str, program: &str) -> EditorTestHarness {
         let mut harness = self.harness(true);
         harness.startup(true, &[]).unwrap();
         harness.editor_mut().open_terminal();
@@ -166,8 +179,17 @@ impl Fixture {
                 self.root.join("report.sh").display()
             ),
         );
+        // The report precedes this line in the program's output, so the
+        // terminal has taken it by the time the line shows.
         harness.wait_for_screen_contains("REPORTED-42").unwrap();
-        harness.shutdown(true).unwrap();
+        harness
+    }
+
+    /// The editor's periodic check of its terminals' resume records, run
+    /// once (it runs at most once a second of editor time).
+    fn poll_records(harness: &mut EditorTestHarness) {
+        harness.advance_time(std::time::Duration::from_millis(1100));
+        harness.tick_and_render().unwrap();
     }
 }
 
@@ -307,4 +329,94 @@ fn a_program_that_cannot_start_leaves_the_shell() {
     harness.wait_for_screen_contains("SHELL-START-2").unwrap();
     run_in_terminal(&mut harness, "echo BACK$((1+2))");
     harness.wait_for_screen_contains("BACK3").unwrap();
+}
+
+/// A killed editor has no chance to save at quit — logout, a reboot, a
+/// crash. The record is saved when it is reported, so the program still
+/// comes back.
+#[test]
+fn a_reported_program_survives_the_editor_being_killed() {
+    if !can_run() {
+        return;
+    }
+    let fx = Fixture::new();
+    {
+        let mut harness = fx.report("\"$OSC7577_TOKEN\"", "/bin/sh");
+        Fixture::poll_records(&mut harness);
+        // Dropped without `shutdown`: nothing is saved on the way out.
+    }
+
+    let mut harness = fx.harness(true);
+    harness.startup(true, &[]).unwrap();
+    harness.render().unwrap();
+    let resumed = resumed_marker(&fx.elsewhere, 1);
+    let screen = wait_for_restore(&mut harness, &resumed);
+    assert!(
+        screen.contains(&resumed),
+        "a record saved as it was reported should survive a kill.\nScreen:\n{screen}"
+    );
+}
+
+/// A program the user quit well before the editor did is not brought back:
+/// the grace for an owner's exit is a second or two, not forever.
+#[test]
+fn a_program_quit_before_the_editor_is_not_resumed() {
+    if !can_run() {
+        return;
+    }
+    let fx = Fixture::new();
+    {
+        let mut harness = fx.report("\"$OSC7577_TOKEN\"", "/bin/sh");
+        // End the reporting program, and see its shell take over.
+        harness
+            .send_key(KeyCode::Enter, KeyModifiers::NONE)
+            .unwrap();
+        run_in_terminal(&mut harness, "echo GONE$((1+1))");
+        harness.wait_for_screen_contains("GONE2").unwrap();
+        // The exit is noticed, then the grace runs out.
+        Fixture::poll_records(&mut harness);
+        harness.advance_time(std::time::Duration::from_secs(3));
+        Fixture::poll_records(&mut harness);
+        harness.shutdown(true).unwrap();
+    }
+
+    let mut harness = fx.harness(true);
+    harness.startup(true, &[]).unwrap();
+    harness.render().unwrap();
+    let resumed = resumed_marker(&fx.elsewhere, 1);
+    let screen = wait_for_restore(&mut harness, &resumed);
+    assert!(
+        !screen.contains(&resumed),
+        "a program quit long before the editor must not come back.\nScreen:\n{screen}"
+    );
+}
+
+/// As root the editor resumes only with `terminal.resume_programs_as_root`
+/// on (a restore would run, as root, whatever a program asked for); as
+/// anyone else that setting doesn't matter. Asserted for whichever user the
+/// test runs as.
+#[test]
+fn resuming_as_root_needs_the_opt_in() {
+    if !can_run() {
+        return;
+    }
+    let fx = Fixture::new();
+    fx.report_and_quit("\"$OSC7577_TOKEN\"", "/bin/sh");
+
+    let mut harness = fx.harness_with(true, false);
+    harness.startup(true, &[]).unwrap();
+    harness.render().unwrap();
+    let resumed = resumed_marker(&fx.elsewhere, 1);
+    let screen = wait_for_restore(&mut harness, &resumed);
+    if running_as_root() {
+        assert!(
+            !screen.contains(&resumed),
+            "as root, without the opt-in, the shell comes back.\nScreen:\n{screen}"
+        );
+    } else {
+        assert!(
+            screen.contains(&resumed),
+            "not root: the opt-in plays no part.\nScreen:\n{screen}"
+        );
+    }
 }

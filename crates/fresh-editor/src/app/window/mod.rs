@@ -1272,6 +1272,10 @@ pub struct Window {
     /// than left dead (see `handle_terminal_exited`).
     pub program_resumed_terminals: std::collections::HashSet<crate::services::terminal::TerminalId>,
 
+    /// When this window's terminals were last checked for changed resume
+    /// records (`Editor::check_program_resume_records`).
+    pub program_resume_polled_at: Option<std::time::Instant>,
+
     /// Terminals whose child was handed a `FRESH_CMD_TOKEN` capability token
     /// (`allowScript`), mapped to the token that terminal's *current*
     /// incarnation carries.
@@ -2767,6 +2771,7 @@ impl Window {
             terminal_resume_commands: std::collections::HashMap::new(),
             terminal_resume_requires: std::collections::HashMap::new(),
             program_resumed_terminals: std::collections::HashSet::new(),
+            program_resume_polled_at: None,
             terminal_script_tokens: std::collections::HashMap::new(),
             exited_terminals: HashMap::new(),
             plugin_dev_workspaces: HashMap::new(),

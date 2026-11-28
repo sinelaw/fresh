@@ -2030,6 +2030,8 @@
   "settings.field.terminal.resume_agents_desc": "Khi khôi phục phiên agent của Orchestrator, tiếp tục cuộc hội thoại trước đó (ví dụ `claude --resume`) thay vì bắt đầu mới. Mặc định: true",
   "settings.field.terminal.resume_programs": "Tiếp tục chương trình",
   "settings.field.terminal.resume_programs_desc": "Khi khôi phục không gian làm việc, đưa mỗi terminal trở lại với chương trình đang chạy trong đó, nếu chương trình đã cho biết cách tiếp tục (giao thức OSC 7577 Program Resume, ví dụ trình soạn thảo mở lại phiên của nó). Shell sẽ trở lại khi chương trình kết thúc. Mặc định: true",
+  "settings.field.terminal.resume_programs_as_root": "Tiếp tục chương trình khi là root",
+  "settings.field.terminal.resume_programs_as_root_desc": "Vẫn tiếp tục chương trình của terminal (xem resume_programs) khi Fresh chạy với quyền root. Mặc định tắt: việc khôi phục sẽ chạy với quyền root bất cứ thứ gì chương trình yêu cầu. Mặc định: false",
   "settings.field.terminal.shell": "Shell",
   "settings.field.terminal.shell_desc": "Shell cho terminal. Không đặt (mặc định) thì dùng `$SHELL` hoặc shell mặc định của hệ thống. Không thay đổi `$SHELL` cho các tính năng khác và không áp dụng cho terminal từ xa hoặc trong container.",
   "settings.field.terminal.shell.args": "Đối số",

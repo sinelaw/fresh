@@ -2030,6 +2030,8 @@
   "settings.field.terminal.resume_agents_desc": "恢复编排器的代理会话时，继续之前的对话（例如 `claude --resume`），而不是重新开始。默认：true",
   "settings.field.terminal.resume_programs": "恢复程序",
   "settings.field.terminal.resume_programs_desc": "恢复工作区时，如果终端中运行的程序报告了恢复方式（OSC 7577 Program Resume 协议，例如重新打开会话的编辑器），则让该终端重新运行该程序。程序退出后回到 shell。默认值：true",
+  "settings.field.terminal.resume_programs_as_root": "以 root 身份也恢复程序",
+  "settings.field.terminal.resume_programs_as_root_desc": "当 Fresh 以 root 身份运行时，也恢复终端中的程序（见 resume_programs）。默认关闭：恢复会以 root 身份启动程序所请求的内容。默认值：false",
   "settings.field.terminal.shell": "Shell",
   "settings.field.terminal.shell_desc": "终端使用的 Shell。未设置（默认）时使用 `$SHELL` 或系统默认 Shell。不会更改其他功能使用的 `$SHELL`，也不适用于远程或容器终端。",
   "settings.field.terminal.shell.args": "参数",

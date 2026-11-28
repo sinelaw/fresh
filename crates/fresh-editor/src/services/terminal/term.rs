@@ -559,6 +559,9 @@ pub struct TerminalState {
     /// Scanner for OSC 7577 reports in the raw stream; the emulator drops
     /// the sequence.
     program_resume_scanner: crate::services::program_resume::ReportScanner,
+    /// Wall clock for the reports' time window (see
+    /// [`Self::set_program_resume_clock`]).
+    program_resume_clock: fn() -> u64,
 }
 
 /// What `append_visible_screen` re-attached ahead of the first visible
@@ -693,6 +696,7 @@ impl TerminalState {
             colors,
             program_resume: None,
             program_resume_scanner: Default::default(),
+            program_resume_clock: crate::services::program_resume::unix_now,
         }
     }
 
@@ -755,12 +759,31 @@ impl TerminalState {
     }
 
     /// The command a program running in this terminal reported for resuming
-    /// it (OSC 7577), if one is still running. See
+    /// it (OSC 7577), if one is still running (or exited within the grace
+    /// before `now`). See
     /// [`crate::services::program_resume::ResumeTracker::current`].
     pub fn program_resume_command(
         &mut self,
+        now: std::time::Instant,
     ) -> Option<crate::services::program_resume::ResumeRecord> {
-        self.program_resume.as_mut()?.current()
+        self.program_resume.as_mut()?.current(now)
+    }
+
+    /// Notice exited owners as of `now`, and say whether this terminal's
+    /// resume records changed since the last call — the editor's cue to save
+    /// them (see `Editor::check_program_resume_records`).
+    pub fn poll_program_resume(&mut self, now: std::time::Instant) -> bool {
+        let Some(tracker) = self.program_resume.as_mut() else {
+            return false;
+        };
+        tracker.observe_exits(now);
+        tracker.take_changed()
+    }
+
+    /// The seconds-since-epoch clock reports are checked against (their
+    /// 60-second window). The system clock unless a test sets another.
+    pub fn set_program_resume_clock(&mut self, clock: fn() -> u64) {
+        self.program_resume_clock = clock;
     }
 
     /// The terminal's current working directory as last reported by the shell
@@ -829,7 +852,7 @@ impl TerminalState {
             let mut reports = Vec::new();
             self.program_resume_scanner.feed(data, &mut reports);
             if !reports.is_empty() {
-                let now = crate::services::program_resume::unix_now();
+                let now = (self.program_resume_clock)();
                 for report in &reports {
                     tracker.handle_payload(report, now);
                 }

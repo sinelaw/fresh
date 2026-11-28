@@ -2321,6 +2321,12 @@ pub struct TerminalConfig {
     #[serde(default = "default_true")]
     pub resume_programs: bool,
 
+    /// Also resume terminals' programs (see `resume_programs`) when Fresh
+    /// runs as root. Off by default: a restore would start, as root, whatever
+    /// a program asked for. Default: false
+    #[serde(default)]
+    pub resume_programs_as_root: bool,
+
     /// Dragging in a terminal selects text for Ctrl+C, switching to scrollback
     /// (Ctrl+Space returns). A click only focuses. Default: true
     #[serde(default = "default_true")]
@@ -2475,6 +2481,7 @@ impl Default for TerminalConfig {
             skip_app_execution_alias: true,
             resume_agents: true,
             resume_programs: true,
+            resume_programs_as_root: false,
             mouse_drag_selects: true,
             mouse_forwarding: TerminalMouseForwarding::default(),
             kitty_graphics: true,

@@ -228,6 +228,8 @@ pub struct ProgramReporter {
     pid: u32,
     last_time: u64,
     current: Option<ResumeCommand>,
+    /// Seconds since the epoch: the system clock unless a test gives another.
+    clock: fn() -> u64,
 }
 
 impl ProgramReporter {
@@ -250,18 +252,24 @@ impl ProgramReporter {
     /// A reporter for `pid`, signing with `token` (which
     /// [`Self::take_from_env`] reads from the terminal).
     pub fn new(token: String, pid: u32) -> Self {
+        Self::with_clock(token, pid, unix_now)
+    }
+
+    /// As [`Self::new`], with `clock` in place of the system clock.
+    pub fn with_clock(token: String, pid: u32, clock: fn() -> u64) -> Self {
         Self {
             token,
             pid,
             last_time: 0,
             current: None,
+            clock,
         }
     }
 
     /// A `time` newer than any sent before: the clock, or one past the last
     /// report when two land in the same second.
     fn next_time(&mut self) -> u64 {
-        let time = unix_now().max(self.last_time + 1);
+        let time = (self.clock)().max(self.last_time + 1);
         self.last_time = time;
         time
     }
@@ -389,6 +397,97 @@ pub fn write_to_terminal(seq: Option<String>) {
 // ============================================================================
 // Terminal side
 // ============================================================================
+
+/// Programs that run what follows them somewhere the token must not go:
+/// another machine, a container or VM, another user, or a sandbox. The spec
+/// keeps the token on this machine, and has a program that "restricts" its
+/// children (another user, a chroot, a sandbox) remove it.
+const BOUNDARY_COMMANDS: &[&str] = &[
+    // Other machines.
+    "ssh",
+    "autossh",
+    "mosh",
+    "mosh-client",
+    "et",
+    "telnet",
+    "rsh",
+    "gcloud",
+    "az",
+    "aws",
+    // Containers and VMs.
+    "docker",
+    "podman",
+    "nerdctl",
+    "kubectl",
+    "oc",
+    "lxc",
+    "lxc-attach",
+    "lxc-execute",
+    "incus",
+    "distrobox",
+    "distrobox-enter",
+    "toolbox",
+    "machinectl",
+    "systemd-nspawn",
+    "multipass",
+    "vagrant",
+    "limactl",
+    "lima",
+    "orb",
+    "orbctl",
+    "wsl",
+    // Other users.
+    "sudo",
+    "su",
+    "doas",
+    "runuser",
+    "pkexec",
+    "sg",
+    "run0",
+    // Sandboxes and namespaces.
+    "chroot",
+    "schroot",
+    "bwrap",
+    "firejail",
+    "nsenter",
+    "unshare",
+    "flatpak-spawn",
+];
+
+/// Programs that run the command after their own options, on this machine,
+/// as this user: looked through to find what really runs.
+const TRANSPARENT_LAUNCHERS: &[&str] = &["env", "nice", "nohup", "setsid", "stdbuf", "exec"];
+
+/// Whether a terminal started as `command args…` would carry its token across
+/// one of those boundaries, so that it must not be given one. Recognised by
+/// the program's name, also behind `env`, `nice` and the like; a shell
+/// running `ssh` from its startup files can't be seen from here, and there
+/// `ssh` itself keeps the variable to this machine unless configured to send
+/// it.
+pub fn crosses_boundary(command: &str, args: &[String]) -> bool {
+    // Either separator, whatever this host uses: the shell setting may name
+    // a Windows program (`wsl.exe`) while this build reads it, or the
+    // reverse.
+    let name = |s: &str| -> String {
+        let base = s
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(s)
+            .to_ascii_lowercase();
+        base.strip_suffix(".exe").map(str::to_owned).unwrap_or(base)
+    };
+    let program = name(command);
+    if TRANSPARENT_LAUNCHERS.contains(&program.as_str()) {
+        // What the launcher runs comes after its own options, some of which
+        // take values (`nice -n 5`): rather than parse each launcher, any
+        // later argument naming a boundary program counts — erring towards
+        // keeping the token back.
+        return args
+            .iter()
+            .any(|a| BOUNDARY_COMMANDS.contains(&name(a).as_str()));
+    }
+    BOUNDARY_COMMANDS.contains(&program.as_str())
+}
 
 /// Why a report was dropped without effect. Kept for logging and tests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -630,7 +729,8 @@ impl ReportScanner {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Owner {
     pid: u32,
-    /// Start time (clock ticks since boot) where the platform reports one.
+    /// Start time where the platform reports one (clock ticks since boot on
+    /// Linux, microseconds since the epoch on macOS).
     start: Option<u64>,
 }
 
@@ -640,10 +740,23 @@ struct Record {
     record: ResumeRecord,
     /// Acceptance order, newest highest.
     seq: u64,
+    /// When the owner was first seen gone. The record is kept for
+    /// [`EXIT_GRACE`] after that: at logout or shutdown a program can exit
+    /// just before its terminal does, and the spec has the terminal treat
+    /// that as still running.
+    exited_at: Option<std::time::Instant>,
 }
+
+/// How long a record outlives its owner — the spec's "a second or two". Any
+/// longer would bring back a program the user quit just before the terminal
+/// ended.
+pub const EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// One terminal pane's OSC 7577 state: its token and the records its programs
 /// have reported.
+///
+/// Time comes in from the caller (`now`), never from a clock of its own, so
+/// the editor drives it from its time source and tests drive it by hand.
 #[derive(Debug)]
 pub struct ResumeTracker {
     token: String,
@@ -653,6 +766,10 @@ pub struct ResumeTracker {
     records: Vec<Record>,
     last_time: HashMap<u32, u64>,
     next_seq: u64,
+    /// Whether the records changed since [`Self::take_changed`] last asked —
+    /// what tells the editor to save them now rather than at quit, since a
+    /// terminal that is killed has no chance to.
+    changed: bool,
 }
 
 impl ResumeTracker {
@@ -663,6 +780,7 @@ impl ResumeTracker {
             records: Vec::new(),
             last_time: HashMap::new(),
             next_seq: 0,
+            changed: false,
         }
     }
 
@@ -671,9 +789,10 @@ impl ResumeTracker {
         self.session_leader = pid;
     }
 
-    /// Apply one report payload from the pane's output.
-    pub fn handle_payload(&mut self, payload: &str, now: u64) {
-        let checked = match check_report(payload, &self.token, now) {
+    /// Apply one report payload from the pane's output. `unix_time` is the
+    /// receiver's clock, in seconds, for the time window.
+    pub fn handle_payload(&mut self, payload: &str, unix_time: u64) {
+        let checked = match check_report(payload, &self.token, unix_time) {
             Ok(checked) => checked,
             Err(why) => {
                 tracing::debug!("OSC 7577 report ignored: {why:?}");
@@ -702,7 +821,9 @@ impl ResumeTracker {
             return;
         };
         self.last_time.insert(checked.pid, checked.time);
+        let before = self.records.len();
         self.records.retain(|r| r.owner.pid != checked.pid);
+        self.changed |= self.records.len() != before;
         match checked.verdict {
             Verdict::Resume(command) => {
                 tracing::debug!("OSC 7577: pid {} reported {:?}", checked.pid, command.argv);
@@ -712,12 +833,7 @@ impl ResumeTracker {
                 } else {
                     None
                 };
-                self.next_seq += 1;
-                self.records.push(Record {
-                    owner,
-                    record: ResumeRecord { command, owner_cwd },
-                    seq: self.next_seq,
-                });
+                self.push(owner, ResumeRecord { command, owner_cwd });
             }
             Verdict::Clear => {
                 tracing::debug!("OSC 7577: pid {} cleared its record", checked.pid);
@@ -731,7 +847,18 @@ impl ResumeTracker {
         }
     }
 
-    /// Make `command` the record of `pid`, as if it had reported it: what a
+    fn push(&mut self, owner: Owner, record: ResumeRecord) {
+        self.next_seq += 1;
+        self.records.push(Record {
+            owner,
+            record,
+            seq: self.next_seq,
+            exited_at: None,
+        });
+        self.changed = true;
+    }
+
+    /// Make `record` the record of `pid`, as if it had reported it: what a
     /// terminal does for a program it just resumed, which the spec has own
     /// the record it was resumed from until it reports for itself (or exits).
     pub fn adopt(&mut self, pid: u32, record: ResumeRecord) {
@@ -739,29 +866,53 @@ impl ResumeTracker {
             return;
         };
         self.records.retain(|r| r.owner.pid != pid);
-        self.next_seq += 1;
-        self.records.push(Record {
-            owner,
-            record,
-            seq: self.next_seq,
+        self.push(owner, record);
+    }
+
+    /// Notice owners that have exited: stamp each the first time it is seen
+    /// gone, and drop the ones gone for longer than [`EXIT_GRACE`]. Called
+    /// about once a second, so an exit is stamped within a second of when it
+    /// happened.
+    pub fn observe_exits(&mut self, now: std::time::Instant) {
+        for r in &mut self.records {
+            if r.exited_at.is_none() && !proc_info::is_alive(r.owner) {
+                r.exited_at = Some(now);
+                self.changed = true;
+            }
+        }
+        let before = self.records.len();
+        self.records.retain(|r| {
+            r.exited_at
+                .is_none_or(|t| now.saturating_duration_since(t) <= EXIT_GRACE)
         });
+        self.changed |= self.records.len() != before;
+    }
+
+    /// Whether the records changed since the last call — accepted, replaced,
+    /// cleared, rejected, or an owner seen exiting — clearing the flag.
+    pub fn take_changed(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
     }
 
     /// The command to resume this pane with, if any of its programs reported
-    /// one and is still running.
+    /// one and is still running — or exited within [`EXIT_GRACE`] of `now`.
     ///
-    /// Records of exited owners are dropped first. Of those left, an
-    /// ancestor's record wins over a descendant's (the outermost program is
-    /// the one the pane was running; a child it started reports for itself
-    /// only), and among unrelated ones the newest.
-    pub fn current(&mut self) -> Option<ResumeRecord> {
-        self.records.retain(|r| proc_info::is_alive(r.owner));
-        let pids: Vec<u32> = self.records.iter().map(|r| r.owner.pid).collect();
+    /// Of the records left, an ancestor's wins over a descendant's (the
+    /// outermost program is the one the pane was running; a child it started
+    /// reports for itself only), and among unrelated ones the newest.
+    pub fn current(&mut self, now: std::time::Instant) -> Option<ResumeRecord> {
+        self.observe_exits(now);
+        let live: Vec<u32> = self
+            .records
+            .iter()
+            .filter(|r| r.exited_at.is_none())
+            .map(|r| r.owner.pid)
+            .collect();
         let record = self
             .records
             .iter()
             .filter(|r| {
-                !pids.iter().any(|&other| {
+                !live.iter().any(|&other| {
                     other != r.owner.pid && proc_info::descends_from(r.owner.pid, other)
                 })
             })
@@ -770,23 +921,24 @@ impl ResumeTracker {
     }
 }
 
-/// The little of the process table the terminal side needs. Linux reads
-/// `/proc`; other Unixes can only tell whether a pid is alive; Windows (where
-/// the protocol's pids are rarely meaningful) trusts the report.
+/// The little of the process table the terminal side needs: a process's
+/// parent, session and start time, and its working directory. Linux reads
+/// `/proc`; macOS asks `proc_pidinfo`; other Unixes can only tell whether a
+/// pid is alive. Windows never hands out a token, so never gets here.
 mod proc_info {
     use super::Owner;
     use std::path::PathBuf;
 
-    /// Whether a process with this pid exists (and may be signalled by us).
-    #[cfg(all(unix, not(target_os = "linux")))]
-    fn process_exists(pid: u32) -> bool {
-        // SAFETY: signal 0 only checks; it delivers nothing.
-        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    /// What the checks need to know about one live process.
+    #[derive(Debug, Clone, Copy)]
+    struct Info {
+        ppid: u32,
+        session: Option<u32>,
+        start: Option<u64>,
     }
 
-    /// `(ppid, session, starttime)` from `/proc/<pid>/stat`.
     #[cfg(target_os = "linux")]
-    fn stat(pid: u32) -> Option<(u32, u32, u64)> {
+    fn info(pid: u32) -> Option<Info> {
         // Bytes, not a string: the command name in it need not be UTF-8.
         let bytes = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
         let text = String::from_utf8_lossy(&bytes);
@@ -794,79 +946,93 @@ mod proc_info {
         // or parentheses; every field after the last `)` is plain.
         let rest = &text[text.rfind(')')? + 1..];
         let fields: Vec<&str> = rest.split_whitespace().collect();
-        // rest[0] is field 3 (state): ppid is field 4, session field 6,
+        // fields[0] is field 3 (state): ppid is field 4, session field 6,
         // starttime field 22.
-        let ppid = fields.get(1)?.parse().ok()?;
-        let session = fields.get(3)?.parse().ok()?;
-        let start = fields.get(19)?.parse().ok()?;
-        Some((ppid, session, start))
+        Some(Info {
+            ppid: fields.get(1)?.parse().ok()?,
+            session: fields.get(3)?.parse().ok(),
+            start: fields.get(19)?.parse().ok(),
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn info(pid: u32) -> Option<Info> {
+        let pid = libc::pid_t::try_from(pid).ok()?;
+        // SAFETY: `proc_bsdinfo` is plain old data, and `proc_pidinfo` writes
+        // at most the size it is given into it.
+        let mut bsd: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        let got = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                std::ptr::addr_of_mut!(bsd).cast(),
+                size,
+            )
+        };
+        if got != size {
+            return None;
+        }
+        // SAFETY: `getsid` has no memory preconditions; -1 is a failure.
+        let session = unsafe { libc::getsid(pid) };
+        Some(Info {
+            ppid: bsd.pbi_ppid,
+            session: u32::try_from(session).ok(),
+            start: Some(bsd.pbi_start_tvsec * 1_000_000 + bsd.pbi_start_tvusec),
+        })
+    }
+
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+    fn info(pid: u32) -> Option<Info> {
+        // SAFETY: signal 0 only checks; it delivers nothing.
+        let alive = unsafe { libc::kill(pid as libc::pid_t, 0) == 0 };
+        alive.then_some(Info {
+            ppid: 0,
+            session: None,
+            start: None,
+        })
+    }
+
+    #[cfg(not(unix))]
+    fn info(_pid: u32) -> Option<Info> {
+        None
     }
 
     /// `pid`'s identity, when it is a live process in `leader`'s session (or
     /// merely live, where the session can't be read or isn't known).
     pub fn owner_in_session(pid: u32, leader: Option<u32>) -> Option<Owner> {
-        #[cfg(target_os = "linux")]
-        {
-            let (_, session, start) = stat(pid)?;
-            if leader.is_some_and(|l| l != session) {
+        let info = info(pid)?;
+        if let (Some(leader), Some(session)) = (leader, info.session) {
+            if leader != session {
                 return None;
             }
-            Some(Owner {
-                pid,
-                start: Some(start),
-            })
         }
-        #[cfg(all(unix, not(target_os = "linux")))]
-        {
-            let _ = leader;
-            let alive = process_exists(pid);
-            alive.then_some(Owner { pid, start: None })
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = leader;
-            Some(Owner { pid, start: None })
-        }
+        Some(Owner {
+            pid,
+            start: info.start,
+        })
     }
 
     /// Whether the process `owner` names is still the one that reported.
     pub fn is_alive(owner: Owner) -> bool {
-        #[cfg(target_os = "linux")]
-        {
-            stat(owner.pid).is_some_and(|(_, _, start)| Some(start) == owner.start)
-        }
-        #[cfg(all(unix, not(target_os = "linux")))]
-        {
-            process_exists(owner.pid)
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = owner;
-            true
-        }
+        info(owner.pid).is_some_and(|i| owner.start.is_none() || i.start == owner.start)
     }
 
-    /// Whether `pid` is a (strict) descendant of `ancestor`.
+    /// Whether `pid` is a (strict) descendant of `ancestor`. Always `false`
+    /// where parents can't be read.
     pub fn descends_from(pid: u32, ancestor: u32) -> bool {
-        #[cfg(target_os = "linux")]
-        {
-            let mut current = pid;
-            // Bounded: a cycle can't happen in a real process table, but a
-            // racing read must not spin forever.
-            for _ in 0..128 {
-                match stat(current) {
-                    Some((ppid, _, _)) if ppid == ancestor => return true,
-                    Some((ppid, _, _)) if ppid > 1 => current = ppid,
-                    _ => return false,
-                }
+        let mut current = pid;
+        // Bounded: a cycle can't happen in a real process table, but a
+        // racing read must not spin forever.
+        for _ in 0..128 {
+            match info(current) {
+                Some(i) if i.ppid == ancestor => return true,
+                Some(i) if i.ppid > 1 => current = i.ppid,
+                _ => return false,
             }
-            false
         }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = (pid, ancestor);
-            false
-        }
+        false
     }
 
     /// `pid`'s working directory, where the platform exposes it.
@@ -875,7 +1041,32 @@ mod proc_info {
         {
             std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let pid = libc::pid_t::try_from(pid).ok()?;
+            // SAFETY: as in `info`: plain data, written within its size.
+            let mut vnode: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+            let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+            let got = unsafe {
+                libc::proc_pidinfo(
+                    pid,
+                    libc::PROC_PIDVNODEPATHINFO,
+                    0,
+                    std::ptr::addr_of_mut!(vnode).cast(),
+                    size,
+                )
+            };
+            if got != size {
+                return None;
+            }
+            // SAFETY: `vip_path` is a NUL-terminated C string the kernel
+            // filled in; it lies entirely within `vnode`.
+            let path = unsafe { std::ffi::CStr::from_ptr(vnode.pvi_cdir.vip_path.as_ptr().cast()) };
+            let path = PathBuf::from(std::ffi::OsStr::from_bytes(path.to_bytes()));
+            path.is_absolute().then_some(path)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = pid;
             None
@@ -886,6 +1077,7 @@ mod proc_info {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     /// The token the spec's examples are signed with.
     const SPEC_TOKEN: &str = "dummy-token-replace-me";
@@ -1098,6 +1290,26 @@ mod tests {
     }
 
     #[test]
+    fn boundary_crossing_shells_are_recognised() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(!crosses_boundary("/bin/bash", &args(&["-l"])));
+        assert!(!crosses_boundary("fish", &[]));
+        assert!(!crosses_boundary("/usr/bin/env", &args(&["FOO=1", "zsh"])));
+        assert!(crosses_boundary("/usr/bin/ssh", &args(&["host"])));
+        assert!(crosses_boundary("distrobox", &args(&["enter", "box"])));
+        assert!(crosses_boundary("sudo", &args(&["-i"])));
+        assert!(crosses_boundary(
+            "/usr/bin/env",
+            &args(&["-i", "X=1", "toolbox", "enter"])
+        ));
+        assert!(crosses_boundary(
+            "nice",
+            &args(&["-n", "5", "env", "ssh", "h"])
+        ));
+        assert!(crosses_boundary("C:\\Windows\\System32\\wsl.exe", &[]));
+    }
+
+    #[test]
     fn token_shape() {
         assert!(is_valid_token(&new_token()));
         assert_eq!(new_token().len(), 64);
@@ -1119,31 +1331,31 @@ mod tests {
         };
         let vim = cmd(&["vim"], Some("/tmp"));
         tracker.handle_payload(&report(&vim, now), now);
-        assert_eq!(tracker.current(), Some(record(&vim)));
+        assert_eq!(tracker.current(Instant::now()), Some(record(&vim)));
 
         // A report earlier than the last accepted one is ignored; one in the
         // same second (the spec's own example does that) or later replaces.
         let htop = cmd(&["htop"], Some("/"));
         tracker.handle_payload(&report(&htop, now - 1), now);
-        assert_eq!(tracker.current(), Some(record(&vim)));
+        assert_eq!(tracker.current(Instant::now()), Some(record(&vim)));
         tracker.handle_payload(&report(&htop, now), now);
-        assert_eq!(tracker.current(), Some(record(&htop)));
+        assert_eq!(tracker.current(Instant::now()), Some(record(&htop)));
         let top = cmd(&["top"], Some("/"));
         tracker.handle_payload(&report(&top, now + 1), now);
-        assert_eq!(tracker.current(), Some(record(&top)));
+        assert_eq!(tracker.current(Instant::now()), Some(record(&top)));
 
         // A well-signed report that breaks a rule drops the owner's record.
         let body = format!("pid={pid}:time={}:argv=!!", now + 2);
         tracker.handle_payload(&signed(&body), now);
-        assert_eq!(tracker.current(), None);
+        assert_eq!(tracker.current(Instant::now()), None);
 
         let vim = cmd(&["vim"], None);
         tracker.handle_payload(&report(&vim, now + 3), now);
         // No cwd key: the owner's own working directory, kept apart from it.
-        assert_eq!(tracker.current(), Some(record(&vim)));
+        assert_eq!(tracker.current(Instant::now()), Some(record(&vim)));
         let clear = encode_sequence(pid, now + 4, Report::Clear, SPEC_TOKEN).unwrap();
         tracker.handle_payload(payload(&clear), now);
-        assert_eq!(tracker.current(), None);
+        assert_eq!(tracker.current(Instant::now()), None);
     }
 
     #[test]
@@ -1153,12 +1365,53 @@ mod tests {
         let mut tracker = ResumeTracker::new(SPEC_TOKEN.to_string());
         let resumed = record(&cmd(&["vim", "-S", "/tmp/s.vim"], Some("/tmp")));
         tracker.adopt(pid, resumed.clone());
-        assert_eq!(tracker.current(), Some(resumed));
+        assert_eq!(tracker.current(Instant::now()), Some(resumed));
         // Its own report supersedes the adopted record.
         let own = cmd(&["vim"], Some("/"));
         let seq = encode_sequence(pid, now, Report::Resume(&own), SPEC_TOKEN).unwrap();
         tracker.handle_payload(payload(&seq), now);
-        assert_eq!(tracker.current(), Some(record(&own)));
+        assert_eq!(tracker.current(Instant::now()), Some(record(&own)));
+    }
+
+    /// A child process that reports and exits: its record is kept for the
+    /// grace after the exit is first seen (logout kills programs a moment
+    /// before their terminal), and gone after it. Every step raises the
+    /// change flag the editor saves on.
+    #[cfg(unix)]
+    #[test]
+    fn tracker_keeps_an_exited_owner_for_the_grace_only() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("600")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let unix = unix_now();
+        let mut tracker = ResumeTracker::new(SPEC_TOKEN.to_string());
+        let vim = cmd(&["vim"], Some("/tmp"));
+        let seq = encode_sequence(pid, unix, Report::Resume(&vim), SPEC_TOKEN).unwrap();
+        tracker.handle_payload(payload(&seq), unix);
+        assert!(tracker.take_changed(), "an accepted report is a change");
+        assert!(!tracker.take_changed());
+
+        let t0 = Instant::now();
+        tracker.observe_exits(t0);
+        assert!(!tracker.take_changed(), "nothing happened");
+
+        child.kill().unwrap();
+        child.wait().unwrap();
+        tracker.observe_exits(t0);
+        assert!(tracker.take_changed(), "an owner seen exiting is a change");
+        let expected = ResumeRecord {
+            command: vim,
+            owner_cwd: None,
+        };
+        assert_eq!(tracker.current(t0 + EXIT_GRACE), Some(expected));
+        assert!(!tracker.take_changed());
+        assert_eq!(
+            tracker.current(t0 + EXIT_GRACE + std::time::Duration::from_millis(1)),
+            None
+        );
+        assert!(tracker.take_changed(), "the record expiring is a change");
     }
 
     #[cfg(target_os = "linux")]
@@ -1172,6 +1425,6 @@ mod tests {
         let seq =
             encode_sequence(pid, now, Report::Resume(&cmd(&["vim"], None)), SPEC_TOKEN).unwrap();
         tracker.handle_payload(payload(&seq), now);
-        assert_eq!(tracker.current(), None);
+        assert_eq!(tracker.current(Instant::now()), None);
     }
 }

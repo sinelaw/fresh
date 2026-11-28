@@ -2030,6 +2030,8 @@
   "settings.field.terminal.resume_agents_desc": "Orchestrator のエージェントセッションを復元するとき、新しく開始せずに前回の会話を再開します（例: `claude --resume`）。既定: true",
   "settings.field.terminal.resume_programs": "プログラムを再開",
   "settings.field.terminal.resume_programs_desc": "ワークスペースの復元時に、各ターミナルで実行中だったプログラムが再開方法を通知していれば（OSC 7577 Program Resume プロトコル。例: セッションを開き直すエディタ）、そのプログラムを実行した状態で復元します。プログラムが終了するとシェルに戻ります。既定値: true",
+  "settings.field.terminal.resume_programs_as_root": "root でもプログラムを再開",
+  "settings.field.terminal.resume_programs_as_root_desc": "Fresh が root で実行されている場合も、ターミナルのプログラムを再開します（resume_programs を参照）。既定ではオフ: 復元時に、プログラムが要求したものを root で起動することになるためです。既定値: false",
   "settings.field.terminal.shell": "シェル",
   "settings.field.terminal.shell_desc": "ターミナルで使うシェル。未設定（既定）の場合は `$SHELL` またはシステムの既定を使用します。他の機能に対する `$SHELL` は変更せず、リモートやコンテナのターミナルには適用されません。",
   "settings.field.terminal.shell.args": "引数",

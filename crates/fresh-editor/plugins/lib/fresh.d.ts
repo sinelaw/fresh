@@ -5608,6 +5608,14 @@ interface TerminalConfig {
 		*/
 		resume_programs?: boolean;
 		/**
+		* Also resume terminals' programs (see `resume_programs`) when Fresh
+		* runs as root. Off by default: a restore would start, as root, whatever
+		* a program asked for. Default: false
+		*
+		* Default: `false`
+		*/
+		resume_programs_as_root?: boolean;
+		/**
 		* Dragging in a terminal selects text for Ctrl+C, switching to scrollback
 		* (Ctrl+Space returns). A click only focuses. Default: true
 		*

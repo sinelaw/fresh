@@ -575,6 +575,7 @@ pub struct PartialTerminalConfig {
     pub skip_app_execution_alias: Option<bool>,
     pub resume_agents: Option<bool>,
     pub resume_programs: Option<bool>,
+    pub resume_programs_as_root: Option<bool>,
     pub mouse_drag_selects: Option<bool>,
     pub mouse_forwarding: Option<crate::config::TerminalMouseForwarding>,
     pub kitty_graphics: Option<bool>,
@@ -593,6 +594,8 @@ impl Merge for PartialTerminalConfig {
             .merge_from(&other.skip_app_execution_alias);
         self.resume_agents.merge_from(&other.resume_agents);
         self.resume_programs.merge_from(&other.resume_programs);
+        self.resume_programs_as_root
+            .merge_from(&other.resume_programs_as_root);
         self.mouse_drag_selects
             .merge_from(&other.mouse_drag_selects);
         self.mouse_forwarding.merge_from(&other.mouse_forwarding);
@@ -1165,6 +1168,7 @@ impl From<&TerminalConfig> for PartialTerminalConfig {
             skip_app_execution_alias: Some(cfg.skip_app_execution_alias),
             resume_agents: Some(cfg.resume_agents),
             resume_programs: Some(cfg.resume_programs),
+            resume_programs_as_root: Some(cfg.resume_programs_as_root),
             mouse_drag_selects: Some(cfg.mouse_drag_selects),
             mouse_forwarding: Some(cfg.mouse_forwarding),
             kitty_graphics: Some(cfg.kitty_graphics),
@@ -1188,6 +1192,9 @@ impl PartialTerminalConfig {
                 .unwrap_or(defaults.skip_app_execution_alias),
             resume_agents: self.resume_agents.unwrap_or(defaults.resume_agents),
             resume_programs: self.resume_programs.unwrap_or(defaults.resume_programs),
+            resume_programs_as_root: self
+                .resume_programs_as_root
+                .unwrap_or(defaults.resume_programs_as_root),
             mouse_drag_selects: self
                 .mouse_drag_selects
                 .unwrap_or(defaults.mouse_drag_selects),

@@ -2051,6 +2051,8 @@
   "settings.field.terminal.resume_agents_desc": "Під час відновлення сеансів агентів оркестратора продовжувати попередню розмову (наприклад, `claude --resume`), а не починати з чистого аркуша. Типово: true",
   "settings.field.terminal.resume_programs": "Відновлювати програми",
   "settings.field.terminal.resume_programs_desc": "Під час відновлення робочого простору повертати кожен термінал із програмою, що в ньому працювала, якщо вона повідомила, як її відновити (протокол OSC 7577 Program Resume, наприклад редактор, що знову відкриває свій сеанс). Коли програма завершиться, повернеться оболонка. Типово: true",
+  "settings.field.terminal.resume_programs_as_root": "Відновлювати програми від root",
+  "settings.field.terminal.resume_programs_as_root_desc": "Відновлювати програми терміналів (див. resume_programs) і тоді, коли Fresh запущено від root. Типово вимкнено: відновлення запустило б від root те, що попросила програма. Типово: false",
   "settings.field.terminal.shell": "Оболонка",
   "settings.field.terminal.shell_desc": "Оболонка для термінала. Якщо не задано (типово), використовується `$SHELL` або типова системна оболонка. Не змінює `$SHELL` для інших функцій і не застосовується до віддалених терміналів і терміналів у контейнерах.",
   "settings.field.terminal.shell.args": "Аргументи",

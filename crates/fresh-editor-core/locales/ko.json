@@ -2030,6 +2030,8 @@
   "settings.field.terminal.resume_agents_desc": "오케스트레이터 에이전트 세션을 복원할 때 새로 시작하지 않고 이전 대화를 이어 갑니다(예: `claude --resume`). 기본값: true",
   "settings.field.terminal.resume_programs": "프로그램 재개",
   "settings.field.terminal.resume_programs_desc": "작업 공간을 복원할 때, 각 터미널에서 실행 중이던 프로그램이 재개 방법을 알렸다면(OSC 7577 Program Resume 프로토콜, 예: 세션을 다시 여는 편집기) 그 프로그램을 실행한 상태로 복원합니다. 프로그램이 종료되면 셸로 돌아옵니다. 기본값: true",
+  "settings.field.terminal.resume_programs_as_root": "root에서도 프로그램 재개",
+  "settings.field.terminal.resume_programs_as_root_desc": "Fresh가 root로 실행 중일 때도 터미널의 프로그램을 재개합니다(resume_programs 참고). 기본값은 꺼짐: 복원 시 프로그램이 요청한 것을 root로 실행하게 되기 때문입니다. 기본값: false",
   "settings.field.terminal.shell": "셸",
   "settings.field.terminal.shell_desc": "터미널에서 사용할 셸입니다. 설정하지 않으면(기본값) `$SHELL` 또는 시스템 기본 셸을 사용합니다. 다른 기능의 `$SHELL`은 바꾸지 않으며, 원격 또는 컨테이너 터미널에는 적용되지 않습니다.",
   "settings.field.terminal.shell.args": "인수",

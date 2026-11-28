@@ -13,7 +13,7 @@
 #![cfg(target_os = "linux")]
 
 use crate::common::pty::{pty_available, spawn_on_pty, ChildStdin, PtyChild};
-use fresh::services::program_resume::{check_report, unix_now, ResumeCommand, Verdict};
+use fresh::services::program_resume::{check_report, ResumeCommand, Verdict};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -66,7 +66,15 @@ fn reports(output: &[u8]) -> Vec<(u32, Verdict)> {
         .skip(1)
         .filter_map(|rest| rest.split_once("\x1b\\").map(|(payload, _)| payload))
         .map(|payload| {
-            let checked = check_report(payload, TOKEN, unix_now())
+            // Checked at the report's own time: whether fresh's clock agrees
+            // with the window is the terminal's question, not what these
+            // tests are about, and the wall clock moves while they run.
+            let time = payload
+                .split(':')
+                .find_map(|pair| pair.strip_prefix("time="))
+                .and_then(|t| t.parse().ok())
+                .unwrap_or_else(|| panic!("a report without a time: {payload}"));
+            let checked = check_report(payload, TOKEN, time)
                 .unwrap_or_else(|why| panic!("fresh sent a report a terminal ignores ({why:?}): {payload}"));
             (checked.pid, checked.verdict)
         })

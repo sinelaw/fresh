@@ -14,13 +14,22 @@
 //! be.
 
 use fresh::services::program_resume::{
-    check_report, encode_body, encode_sequence, new_token, unix_now, Ignored, ProgramReporter,
+    check_report, encode_body, encode_sequence, new_token, Ignored, ProgramReporter,
     Report, ResumeCommand, ResumeRecord, ResumeTracker, Verdict, MIN_ACCEPTED_SEQUENCE_BYTES,
     TIME_WINDOW_SECS,
 };
 use fresh::services::terminal::TerminalState;
 use proptest::prelude::*;
 use std::path::PathBuf;
+use std::time::Instant;
+
+/// The clock every check here runs on: fixed, so no result depends on when
+/// the test runs or how long it takes.
+const NOW: u64 = 1_800_000_000;
+
+fn fixed_clock() -> u64 {
+    NOW
+}
 
 // ---------------------------------------------------------------------------
 // Generators
@@ -129,7 +138,7 @@ proptest! {
         index in any::<prop::sample::Index>(),
         replacement in 0x20u8..0x7f,
     ) {
-        let now = unix_now();
+        let now = NOW;
         let Some(seq) = encode_sequence(pid, now, Report::Resume(&cmd), &token) else {
             return Ok(());
         };
@@ -159,7 +168,7 @@ proptest! {
         pid in 1u32..,
         token in token(),
     ) {
-        let mut reporter = ProgramReporter::new(token.clone(), pid);
+        let mut reporter = ProgramReporter::with_clock(token.clone(), pid, fixed_clock);
         let mut model: Option<ResumeCommand> = None;
         let mut last_time = 0u64;
         for op in ops {
@@ -192,7 +201,7 @@ proptest! {
             match (sent, expected) {
                 (None, None) => {}
                 (Some(seq), Some(expected)) => {
-                    let checked = check_report(payload(&seq), &token, unix_now()).unwrap();
+                    let checked = check_report(payload(&seq), &token, NOW).unwrap();
                     prop_assert_eq!(checked.pid, pid);
                     prop_assert!(checked.time > last_time, "times must strictly increase");
                     last_time = checked.time;
@@ -264,7 +273,7 @@ proptest! {
         let pid = std::process::id();
         let token = new_token();
         let forger = new_token();
-        let base = unix_now();
+        let base = NOW;
         let mut time = base;
         let mut next_time = || { time += 1; time };
 
@@ -312,6 +321,7 @@ proptest! {
         prop_assume!(time - base < TIME_WINDOW_SECS);
 
         let mut state = TerminalState::with_scrollback(80, 24, 100);
+        state.set_program_resume_clock(fixed_clock);
         state.enable_program_resume(ResumeTracker::new(token));
         let mut rest = stream.as_slice();
         let mut cuts = cuts.into_iter().cycle();
@@ -331,6 +341,6 @@ proptest! {
             owner_cwd: if command.cwd.is_none() { owner_cwd } else { None },
             command,
         });
-        prop_assert_eq!(state.program_resume_command(), model);
+        prop_assert_eq!(state.program_resume_command(Instant::now()), model);
     }
 }

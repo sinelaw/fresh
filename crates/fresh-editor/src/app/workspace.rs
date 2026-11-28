@@ -31,6 +31,10 @@ use crate::state::EditorState;
 
 use crate::model::event::{BufferId, LeafId, SplitDirection, SplitId};
 use crate::services::terminal::TerminalId;
+
+/// How often terminals' OSC 7577 resume records are checked for changes and
+/// exited owners (see `Editor::check_program_resume_records`).
+const PROGRAM_RESUME_POLL: std::time::Duration = std::time::Duration::from_secs(1);
 use crate::state::ViewMode;
 use crate::view::split::{SplitNode, SplitViewState};
 use crate::workspace::{
@@ -843,6 +847,40 @@ impl Editor {
     /// while its on-disk file is authoritative) or one without a split layout
     /// yet. Best-effort — a failed write is logged and swallowed so a checkpoint
     /// never disrupts the interactive action that triggered it.
+    /// Save each window whose terminals' resume records (OSC 7577) changed:
+    /// a program reported, replaced or cleared its command, or one exited.
+    /// The spec has a terminal save each record when it happens — a
+    /// terminal that is killed (logout, reboot, a crash) has no chance to
+    /// save at quit. Runs at most once per [`PROGRAM_RESUME_POLL`], which
+    /// also bounds how often a program that reports on every keystroke can
+    /// cause a write, and is when exited owners are noticed.
+    pub(crate) fn check_program_resume_records(&mut self) {
+        let now = self.time_source().now();
+        let mut changed = Vec::new();
+        for (&id, window) in self.windows.iter_mut() {
+            if window
+                .program_resume_polled_at
+                .is_some_and(|at| now.saturating_duration_since(at) < PROGRAM_RESUME_POLL)
+            {
+                continue;
+            }
+            window.program_resume_polled_at = Some(now);
+            let mut any = false;
+            for terminal_id in window.terminal_manager.terminal_ids() {
+                if let Some(handle) = window.terminal_manager.get(terminal_id) {
+                    // Poll every terminal: each one's flag is cleared as read.
+                    any |= handle.poll_program_resume(now);
+                }
+            }
+            if any {
+                changed.push(id);
+            }
+        }
+        for id in changed {
+            self.checkpoint_window_workspace(id);
+        }
+    }
+
     pub(crate) fn checkpoint_window_workspace(&mut self, id: fresh_core::WindowId) {
         let savable = self
             .windows
@@ -1162,15 +1200,18 @@ impl crate::app::window::Window {
             other => other.cloned(),
         };
         // A resumed program starts where it reported (checked to exist by
-        // `program_resume_to_run`), else where it was when it reported, else
-        // where the shell would.
+        // `program_resume_to_run`), else where it was when it reported (read
+        // from the OS then), else where a new terminal starts: the
+        // workspace root. Never the terminal's own saved directory, which
+        // can come from OSC 7 — a directory any output can claim, which the
+        // spec keeps out of a resume unless the user opts in.
         let cwd = match program_resume {
             Some(r) => r
                 .command
                 .cwd
                 .clone()
                 .or_else(|| r.owner_cwd.clone().filter(|dir| dir.is_dir()))
-                .or_else(|| default_cwd.clone()),
+                .or_else(|| Some(self.root.clone())),
             None => default_cwd.clone(),
         };
         let spawned = self.spawn_restored_terminal(
@@ -1305,8 +1346,13 @@ impl crate::app::window::Window {
         }
         #[cfg(unix)]
         // SAFETY: `geteuid` has no preconditions and cannot fail.
-        if unsafe { libc::geteuid() } == 0 {
-            tracing::info!("Not resuming a terminal's program: running as root");
+        if unsafe { libc::geteuid() } == 0
+            && !self.resources.config.terminal.resume_programs_as_root
+        {
+            tracing::info!(
+                "Not resuming a terminal's program: running as root \
+                 (terminal.resume_programs_as_root is off)"
+            );
             return None;
         }
         if resume.cwd.as_ref().is_some_and(|dir| !dir.is_dir()) {
@@ -3044,7 +3090,8 @@ impl crate::app::window::Window {
                     // process — there is nothing to carry.
                     auto_title: None,
                     script_access: self.terminal_has_script_access(terminal_id),
-                    program_resume: handle.and_then(|h| h.program_resume_command()),
+                    program_resume: handle
+                        .and_then(|h| h.program_resume_command(self.resources.time_source.now())),
                 });
             }
         }
