@@ -107,7 +107,7 @@ function whereOf(r) {
 const MARKS = new Map([["failed", "!"], ["pending", "…"], ...TERM_MARKS]);
 // A state's mark (a state this client does not know reads as unknown).
 /** function markOf(state: String) => String */
-export function markOf(state) { return MARKS.get(state) ?? "?"; }
+function markOf(state) { return MARKS.get(state) ?? "?"; }
 // The order a workspace's terminals decide its state in.
 const RANK = ["waiting", "done", "working", "idle", "unknown", "exited"];
 // A remote host's mark beside the state.
@@ -115,7 +115,7 @@ const HOST_MARK = new Map([["ssh", "⇅"], ["container", "⬢"], ["agent", "⧉"
 
 // A workspace's state: failed, else what its terminals say.
 /** function stateOf(w: WorkspaceEntry) => String */
-export function stateOf(w) {
+function stateOf(w) {
   if (w.error !== null) return "failed";
   const terms = listOf(w.status).flatMap((s) => s.terminals).map((t) => t.state);
   let best = terms.length > 0 ? "exited" : "idle";
@@ -133,7 +133,7 @@ function branchOf(w) { return listOf(w.status).flatMap((s) => listOf(s.branch)).
 
 // Its name: the user's, else its agent's terminal title, else its folder's.
 /** function displayName(w: WorkspaceEntry) => String */
-export function displayName(w) {
+function displayName(w) {
   const agent = listOf(w.status).flatMap((s) => s.terminals).filter((t) => t.agent && t.title !== "").map((t) => t.title);
   return listOf(w.label).filter((l) => l !== "").at(0) ?? agent.at(0) ?? w.name;
 }

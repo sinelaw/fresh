@@ -758,7 +758,7 @@ function inline(t) {
 // A list being read: its tag ("ul", "ol") and its items so far.
 /** type MdList = {tag: String, items: String[]} */
 /** function markdownHtml(text: String) => String */
-export function markdownHtml(text) {
+function markdownHtml(text) {
   /** const out: String[] */
   const out = [];
   const lines = text.replace(/\r\n?/g, "\n").split("\n");

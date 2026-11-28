@@ -38,7 +38,7 @@ const DEFAULT_FLAGS = {
   show_indent_guides: true, preview_tabs: true, inlay_hints: true, highlight_brackets: true, rainbow_brackets: true, scroll_sync: false,
 };
 /** const DEFAULT_SETTINGS: Settings */
-export const DEFAULT_SETTINGS = { flags: DEFAULT_FLAGS, auto_save_seconds: 30, rulers: [], page_width: 80, keymap: "default", theme: "dark", zoom: 1 };
+const DEFAULT_SETTINGS = { flags: DEFAULT_FLAGS, auto_save_seconds: 30, rulers: [], page_width: 80, keymap: "default", theme: "dark", zoom: 1 };
 // The settings' and the user's key bindings' storage keys (each names its
 // shape: what is kept in another shape is left alone).
 const SETTINGS_KEY = "fresh-poc:settings2";
@@ -354,7 +354,7 @@ export function lspPosition(b, pos) {
 }
 
 /** function keyName(e: DomEvent<El>) => String */
-export function keyName(e) {
+function keyName(e) {
   let k = found(KEY_NAMES.get(e.key)).at(0) ?? e.key;
   // A digit is named by its key, shifted or not (Shift+1 is "S-1", not "!").
   if (/^Digit\d$/.test(e.code)) k = e.code.slice(5);
@@ -372,7 +372,7 @@ export function popup(text, at) {
   h.classList.remove("hidden");
 }
 
-export function hidePopup() { $("#popup").classList.add("hidden"); }
+function hidePopup() { $("#popup").classList.add("hidden"); }
 
 // A key as menus show it ("C-S-p": Ctrl+Shift+P): a list of at most one
 // (none for what is not a key's name).
