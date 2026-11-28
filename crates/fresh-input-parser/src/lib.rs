@@ -303,6 +303,10 @@ pub struct InputParser {
     /// The characters of successive win32-input-mode reports, which may split
     /// one character into a surrogate pair.
     win32_text: Utf16Joiner,
+    /// The input that win32-input-mode reports with no virtual key carry, one
+    /// character per report, parsed as the byte stream it is. See
+    /// [`InputParser::dispatch_win32_input`]. Created on first use.
+    carried: Option<Box<InputParser>>,
 }
 
 impl Default for InputParser {
@@ -318,6 +322,7 @@ impl InputParser {
             buffer: Vec::with_capacity(32),
             paste: Vec::new(),
             win32_text: Utf16Joiner::default(),
+            carried: None,
         }
     }
 
@@ -355,7 +360,23 @@ impl InputParser {
     /// press. As soon as any payload byte follows, this returns `false` and
     /// the sequence is committed: it can then only complete or resync, never
     /// surface as keystrokes.
+    ///
+    /// The same holds for the input win32-input-mode reports carry (see
+    /// [`InputParser::dispatch_win32_input`]): a carried `ESC` is pending
+    /// until the next report completes. While that report is still arriving
+    /// (this parser is inside it), nothing is pending: the report decides.
     pub fn escape_pending(&self) -> bool {
+        self.own_escape_pending()
+            || (matches!(self.state, State::Ground)
+                && self
+                    .carried
+                    .as_ref()
+                    .is_some_and(|carried| carried.escape_pending()))
+    }
+
+    /// [`escape_pending`](InputParser::escape_pending) for the bytes this
+    /// parser holds itself, leaving out carried input.
+    fn own_escape_pending(&self) -> bool {
         match self.state {
             State::Escape => true,
             // `ESC [` alone: params live in `buffer` (cleared on entry), so an
@@ -381,6 +402,18 @@ impl InputParser {
     /// character keeps waiting, since its bytes must never surface as literal
     /// keystrokes.
     pub fn flush(&mut self) -> Vec<Event> {
+        // Partway through a report, the carried input waits for it: the
+        // report either continues the carried sequence or, as a real key,
+        // resolves it.
+        if !matches!(self.state, State::Ground) && !self.own_escape_pending() {
+            return Vec::new();
+        }
+        // What reports carried came before anything this parser holds.
+        let mut events = self
+            .carried
+            .as_mut()
+            .map(|carried| carried.flush())
+            .unwrap_or_default();
         let key = match self.state {
             State::Escape => KeyEvent::new(KeyCode::Esc, KeyModifiers::empty()),
             State::Csi if self.buffer.is_empty() => {
@@ -390,10 +423,11 @@ impl InputParser {
                 saw_esc: false,
                 pending_alt: Some(introducer),
             } => KeyEvent::new(byte_to_keycode(introducer), KeyModifiers::ALT),
-            _ => return Vec::new(),
+            _ => return events,
         };
         self.state = State::Ground;
-        vec![Event::key(key)]
+        events.push(Event::key(key));
+        events
     }
 
     /// Process a single byte, appending any completed events to `out`.
@@ -1002,19 +1036,74 @@ impl InputParser {
     /// Hankaku/Zenkaku toggle) are dropped. What remains is spelled the way the
     /// same chord arrives over the kitty protocol, so a keymap cannot tell which
     /// encoding the terminal spoke.
+    ///
+    /// A report with no virtual key (`Vk` 0) is not a key press: it carries one
+    /// character of input that came from somewhere other than a key. IME text
+    /// arrives that way, and so, on some terminals and console hosts (Tabby
+    /// among them), does every escape sequence the terminal sends: a mouse
+    /// report, an arrow key or a paste marker comes as one report per
+    /// character, `ESC` first. Read as key presses, that `ESC` was the Escape
+    /// key and the rest typed text, so every click and arrow closed a dialog
+    /// and left `[<0;26;56M` or `[C` in the buffer. The characters go back
+    /// through a parser of their own instead, which puts the sequence back
+    /// together. A real Escape key has its own virtual key (`VK_ESCAPE`) and is
+    /// not affected.
     fn dispatch_win32_input(&mut self, params: &[u8], out: &mut Vec<Event>) {
         let Some(key) = Win32Key::parse(params) else {
             tracing::trace!("InputParser: malformed win32-input-mode report, dropping");
             return;
         };
+        // Inside a carried paste, a real key's report is part of the pasted
+        // text: a line break comes as an Enter report, as in a paste whose
+        // markers arrive raw. The paste decodes it, key-up and all.
+        if key.vk != 0 {
+            if let Some(carried) = self.carried.as_mut() {
+                if matches!(carried.state, State::Paste) {
+                    let mut report = Vec::with_capacity(params.len() + 3);
+                    report.extend_from_slice(b"\x1b[");
+                    report.extend_from_slice(params);
+                    report.push(b'_');
+                    out.extend(carried.parse(&report));
+                    return;
+                }
+            }
+        }
         if !key.down {
             return;
+        }
+        if key.vk == 0 {
+            self.feed_carried(&key, out);
+            return;
+        }
+        // A real key: whatever the carried characters left undecided (a lone
+        // `ESC`, say) came before it.
+        if let Some(carried) = self.carried.as_mut() {
+            out.extend(carried.flush());
         }
         let Some((event, layout_char)) = self.win32_key_event(&key) else {
             return;
         };
         for _ in 0..key.repeat.clamp(1, win32_input::MAX_REPEAT) {
             out.push(Event::Key(KeyPress::with_layout_char(event, layout_char)));
+        }
+    }
+
+    /// Feed the character a no-virtual-key report carries to the parser of
+    /// carried input (see [`Self::dispatch_win32_input`]).
+    fn feed_carried(&mut self, key: &Win32Key, out: &mut Vec<Event>) {
+        if key.unicode == 0 {
+            return;
+        }
+        let Some(ch) = self.win32_text.push(key.unicode) else {
+            return;
+        };
+        let mut buf = [0u8; 4];
+        let bytes = ch.encode_utf8(&mut buf).as_bytes();
+        let carried = self
+            .carried
+            .get_or_insert_with(|| Box::new(InputParser::new()));
+        for _ in 0..key.repeat.clamp(1, win32_input::MAX_REPEAT) {
+            out.extend(carried.parse(bytes));
         }
     }
 

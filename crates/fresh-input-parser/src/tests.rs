@@ -2315,3 +2315,172 @@ fn win32_malformed_reports_are_dropped() {
         assert!(parse_all(bytes).is_empty(), "{bytes:?}");
     }
 }
+
+// ---- win32-input-mode reports that carry an escape sequence ----
+//
+// Some terminals and console hosts (Tabby's, for one) deliver every escape
+// sequence as win32-input-mode reports with no virtual key, one character per
+// report, `ESC` first, each a key-down followed by a key-up. Read as key
+// presses, that `ESC` was the Escape key and the rest typed text: a click left
+// `[<0;26;56M` in the buffer and an arrow `[C`.
+
+/// `text` the way such a terminal reports it: each character as a Vk-0
+/// key-down and key-up.
+fn carried(text: &str) -> Vec<u8> {
+    let mut out = String::new();
+    for unit in text.encode_utf16() {
+        out.push_str(&format!("\x1b[0;0;{unit};1;0;1_\x1b[0;0;{unit};0;0;1_"));
+    }
+    out.into_bytes()
+}
+
+#[test]
+fn win32_carried_arrow_key_is_the_arrow() {
+    assert_eq!(
+        keys(&parse_all(&carried("\x1b[C"))),
+        vec![(KeyCode::Right, KeyModifiers::empty())]
+    );
+}
+
+#[test]
+fn win32_carried_sequence_survives_any_read_boundary() {
+    let bytes = carried("\x1b[D");
+    for split in 0..=bytes.len() {
+        let mut p = InputParser::new();
+        let mut ev = p.parse(&bytes[..split]);
+        ev.extend(p.parse(&bytes[split..]));
+        ev.extend(p.flush());
+        assert_eq!(
+            keys(&ev),
+            vec![(KeyCode::Left, KeyModifiers::empty())],
+            "split at {split}"
+        );
+    }
+}
+
+#[test]
+fn win32_carried_mouse_report_is_a_click() {
+    let ev = parse_all(&carried("\x1b[<0;26;56M\x1b[<0;26;56m"));
+    assert_eq!(ev.len(), 2, "a click, not Escape and typed text: {ev:?}");
+    match (&ev[0], &ev[1]) {
+        (Event::Mouse(down), Event::Mouse(up)) => {
+            assert!(matches!(down.kind, MouseEventKind::Down(MouseButton::Left)));
+            assert!(matches!(up.kind, MouseEventKind::Up(MouseButton::Left)));
+            assert_eq!((down.column, down.row), (25, 55));
+            assert_eq!((up.column, up.row), (25, 55));
+        }
+        other => panic!("expected a press and a release, got {other:?}"),
+    }
+}
+
+/// A reader resolves a pending `ESC` once the input goes idle. A pause in
+/// the middle of a report must not do that to a carried `ESC`: the report
+/// is already arriving and it decides. (Right after a report's own leading
+/// `ESC` or `ESC [`, the report is as ambiguous as a raw `ESC`, and there
+/// the grace window is what keeps it whole.)
+#[test]
+fn win32_carried_sequence_survives_an_idle_flush_inside_a_report() {
+    let bytes = carried("\x1b[D");
+    for split in 1..bytes.len() {
+        if !matches!(bytes[split - 1], b'0'..=b'9' | b';') {
+            continue;
+        }
+        let mut p = InputParser::new();
+        let mut ev = p.parse(&bytes[..split]);
+        assert!(!p.escape_pending(), "split at {split}: nothing to resolve");
+        ev.extend(p.flush());
+        ev.extend(p.parse(&bytes[split..]));
+        ev.extend(p.flush());
+        assert_eq!(
+            keys(&ev),
+            vec![(KeyCode::Left, KeyModifiers::empty())],
+            "split at {split}"
+        );
+    }
+}
+
+/// A line break in a paste is an Enter key report, while the paste's text
+/// and markers are carried: the Enter is part of the paste, in its place.
+#[test]
+fn win32_real_enter_inside_a_carried_paste_is_pasted() {
+    let mut bytes = carried("\x1b[200~a");
+    bytes.extend_from_slice(b"\x1b[13;28;13;1;0;1_\x1b[13;28;13;0;0;1_");
+    bytes.extend(carried("b\x1b[201~"));
+    let ev = parse_all(&bytes);
+    assert_eq!(ev.len(), 1, "{ev:?}");
+    assert!(matches!(&ev[0], Event::Paste(t) if t == "a\rb"), "{ev:?}");
+}
+
+/// Carried input reads as a byte stream from a legacy terminal does: `ESC`
+/// and a character with no pause between them are Alt and that character.
+#[test]
+fn win32_carried_escape_then_character_is_an_alt_chord() {
+    assert_eq!(
+        keys(&parse_all(&carried("\x1bj"))),
+        vec![(KeyCode::Char('j'), KeyModifiers::ALT)]
+    );
+}
+
+/// The same goes for DEL, which a legacy terminal sends for Backspace.
+#[test]
+fn win32_carried_delete_character_is_backspace() {
+    assert_eq!(
+        keys(&parse_all(&carried("\x7f"))),
+        vec![(KeyCode::Backspace, KeyModifiers::empty())]
+    );
+}
+
+#[test]
+fn win32_carried_bracketed_paste_is_a_paste() {
+    let ev = parse_all(&carried("\x1b[200~hello\x1b[201~"));
+    assert_eq!(ev.len(), 1, "{ev:?}");
+    assert!(matches!(&ev[0], Event::Paste(t) if t == "hello"), "{ev:?}");
+}
+
+#[test]
+fn win32_escape_key_report_is_still_escape() {
+    // A real Escape key has its own virtual key (VK_ESCAPE, 0x1B).
+    assert_eq!(
+        keys(&parse_all(b"\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_")),
+        vec![(KeyCode::Esc, KeyModifiers::empty())]
+    );
+}
+
+#[test]
+fn win32_carried_lone_escape_waits_then_resolves_as_escape() {
+    let mut p = InputParser::new();
+    assert!(p.parse(&carried("\x1b")).is_empty());
+    assert!(
+        p.escape_pending(),
+        "a carried ESC is as ambiguous as a raw one"
+    );
+    assert_eq!(
+        keys(&p.flush()),
+        vec![(KeyCode::Esc, KeyModifiers::empty())]
+    );
+    assert!(!p.escape_pending());
+}
+
+#[test]
+fn win32_real_key_after_a_carried_escape_keeps_the_order() {
+    let mut bytes = carried("\x1b");
+    bytes.extend_from_slice(b"\x1b[65;30;97;1;0;1_");
+    assert_eq!(
+        keys(&parse_all(&bytes)),
+        vec![
+            (KeyCode::Esc, KeyModifiers::empty()),
+            (KeyCode::Char('a'), KeyModifiers::empty()),
+        ]
+    );
+}
+
+#[test]
+fn win32_carried_text_is_still_text() {
+    assert_eq!(
+        keys(&parse_all(&carried("a😀"))),
+        vec![
+            (KeyCode::Char('a'), KeyModifiers::empty()),
+            (KeyCode::Char('😀'), KeyModifiers::empty()),
+        ]
+    );
+}

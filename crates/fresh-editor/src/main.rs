@@ -7142,7 +7142,7 @@ fn run_event_loop(
     key_translator: &KeyTranslator,
     terminal_modes: &mut TerminalModes,
 ) -> AnyhowResult<()> {
-    use fresh::server::input_parser::InputParser;
+    use fresh::server::input_parser::ClientInputParser;
     use fresh_winterm::{VtInputEvent, VtInputReader};
 
     let old_console_mode = fresh_winterm::enable_vt_input()?;
@@ -7165,7 +7165,9 @@ fn run_event_loop(
     // from VT mouse sequences under high event rates (1003 all-motion).
     let reader = VtInputReader::spawn();
 
-    let mut input_parser = InputParser::new();
+    // A lone `ESC` stays buffered until the input goes idle for a grace
+    // window; then it is the Escape key. `parse(b"")` does not resolve it.
+    let mut input_parser = ClientInputParser::new();
     let mut event_buffer: std::collections::VecDeque<InputEvent> =
         std::collections::VecDeque::new();
 
@@ -7181,11 +7183,19 @@ fn run_event_loop(
                 return Ok(Some(event));
             }
 
+            // Wake in time to resolve a buffered `ESC`.
+            let wait = match input_parser.escape_deadline() {
+                Some(deadline) => {
+                    timeout.min(deadline.saturating_duration_since(std::time::Instant::now()))
+                }
+                None => timeout,
+            };
+
             // Drain all available events from the reader thread
             let mut got_any = false;
             loop {
                 let event = if !got_any {
-                    reader.poll(timeout)
+                    reader.poll(wait)
                 } else {
                     // Subsequent: non-blocking drain of anything queued
                     reader.try_recv()
@@ -7217,13 +7227,9 @@ fn run_event_loop(
                 }
             }
 
-            if !got_any {
-                // Timed out — flush standalone ESC if any (MS Edit pattern)
-                let flushed = input_parser.parse(b"");
-                for ev in flushed {
-                    event_buffer.push_back(ev);
-                }
-            }
+            // A buffered `ESC` with nothing after it for the grace window is
+            // the Escape key.
+            event_buffer.extend(input_parser.flush_idle(std::time::Instant::now()));
 
             Ok(event_buffer.pop_front())
         },
