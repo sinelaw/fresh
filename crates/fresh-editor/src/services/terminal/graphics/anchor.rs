@@ -140,6 +140,53 @@ fn mark_cell(cell: &mut Cell, placement: u32, dx: u16, dy: u16) {
     cell.set_hyperlink(link);
 }
 
+/// Take the markers out of every cell from column `from` on, scrollback
+/// included, before the grid narrows to `from` columns. A marker makes a
+/// blank cell count as content, and the emulator's reflow keeps the content
+/// past the new width by wrapping it onto a new line: an image's blank
+/// right-hand cells would push the text below it down. The placement is
+/// still found by the markers left in the columns that remain.
+pub(super) fn unmark_from<L: EventListener>(term: &mut Term<L>, from: usize) {
+    let columns = term.columns();
+    if from >= columns {
+        return;
+    }
+    let history = term.grid().history_size() as i32;
+    let screen_lines = term.screen_lines() as i32;
+    let grid = term.grid_mut();
+    for line in -history..screen_lines {
+        let row = &mut grid[Line(line)];
+        for col in from..columns {
+            let cell = &mut row[Column(col)];
+            if cell.zerowidth().and_then(parse_marker).is_some() {
+                unmark_cell(cell);
+            }
+        }
+    }
+}
+
+/// Remove a cell's marker, keeping the rest of its zero-width characters,
+/// its underline color and its hyperlink; with none of them, the cell is
+/// left with no extra storage, which is what makes a blank cell empty.
+fn unmark_cell(cell: &mut Cell) {
+    let text: Vec<char> = cell
+        .zerowidth()
+        .map(|z| without_marker(z).to_vec())
+        .unwrap_or_default();
+    let underline = cell.underline_color();
+    let link = cell.hyperlink();
+    cell.extra = None;
+    for c in text {
+        cell.push_zerowidth(c);
+    }
+    if underline.is_some() {
+        cell.set_underline_color(underline);
+    }
+    if link.is_some() {
+        cell.set_hyperlink(link);
+    }
+}
+
 /// The placements marked anywhere in the grid, scrollback included.
 pub(super) fn marked_anywhere<L: EventListener>(term: &Term<L>) -> HashSet<u32> {
     let grid = term.grid();
@@ -228,21 +275,20 @@ impl<L: EventListener> GridView for GridAt<'_, L> {
         self.0.mode().contains(TermMode::ALT_SCREEN)
     }
 
-    fn placements_where(&self, at: &dyn Fn(u16, u16) -> bool) -> HashSet<u32> {
+    fn origins(&self) -> HashMap<u32, (i32, i32)> {
         let grid = self.0.grid();
-        let mut found = HashSet::new();
+        let mut origins = HashMap::new();
         for row in 0..self.0.screen_lines() {
             let cells = &grid[Line(row as i32)];
             for col in 0..self.0.columns() {
-                if at(col as u16, row as u16) {
-                    if let Some((pid, _, _)) = cells[Column(col)].zerowidth().and_then(parse_marker)
-                    {
-                        found.insert(pid);
-                    }
+                if let Some((pid, dx, dy)) = cells[Column(col)].zerowidth().and_then(parse_marker) {
+                    origins
+                        .entry(pid)
+                        .or_insert((col as i32 - i32::from(dx), row as i32 - i32::from(dy)));
                 }
             }
         }
-        found
+        origins
     }
 }
 

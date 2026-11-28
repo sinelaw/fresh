@@ -202,6 +202,11 @@ struct ConnectedClient {
     input_parser: ClientInputParser,
     /// Whether this client needs a full screen render on next frame
     needs_full_render: bool,
+    /// A frame to this client was dropped (its output buffer was full): it
+    /// is owed a full render, asked for once a frame gets through again, so
+    /// a client that stays behind doesn't make every frame a full one for
+    /// everybody.
+    lost_frame: bool,
     /// If set, this client is waiting for a --wait completion signal
     wait_id: Option<u64>,
     /// Control-socket bytes not yet ending in a newline.
@@ -1078,6 +1083,7 @@ impl EditorServer {
             id: client_id,
             input_parser: ClientInputParser::new(),
             needs_full_render: true,
+            lost_frame: false,
             wait_id: None,
             gpm_pointer: false,
             cell_px: None,
@@ -1678,11 +1684,18 @@ impl EditorServer {
 
             // Clear full render flag after sending
             client.needs_full_render = false;
-            if !frame.is_empty() && !client.data_writer.try_write(&frame) {
+            if frame.is_empty() {
+                continue;
+            }
+            if client.data_writer.try_write(&frame) {
+                // Through again after a lost frame, whose cells and images
+                // it never got: the next frame repaints everything.
+                if std::mem::take(&mut client.lost_frame) {
+                    client.needs_full_render = true;
+                }
+            } else {
                 tracing::warn!("Client {} output buffer full, dropping frame", client.id);
-                // The frame is lost, images sent in it included: the next
-                // one repaints everything and sends them again.
-                client.needs_full_render = true;
+                client.lost_frame = true;
             }
         }
 

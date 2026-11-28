@@ -7311,8 +7311,8 @@ fn safe_event_read() -> std::io::Result<Option<InputEvent>> {
 }
 
 /// Keep the outer terminal's cell size in pixels current, for laying out
-/// terminal programs' images. One `ioctl`; terminals that don't report pixels
-/// leave it unknown.
+/// terminal programs' images. Opens the tty for an `ioctl`, so not every
+/// frame; terminals that don't report pixels leave it unknown.
 fn update_graphics_cell_size(editor: &Editor) {
     if let Ok(size) = crossterm::terminal::window_size() {
         editor.graphics_host().set_cell_size_from_window(
@@ -7349,6 +7349,8 @@ where
     // screensaver after the configured idle period. Read from the editor's
     // injected time source so tests can drive idle time deterministically.
     let mut last_input_time = editor.time_source().now();
+    // When the outer terminal's cell size was last read, and at what size.
+    let mut cell_size_read: Option<(Instant, ratatui::layout::Size)> = None;
 
     loop {
         // Apply any nested-forward requests (file/dir opens from a `fresh`
@@ -7457,7 +7459,15 @@ where
             {
                 let _span = tracing::info_span!("terminal_draw").entered();
                 use crossterm::ExecutableCommand;
-                update_graphics_cell_size(editor);
+                // The cell size changes with the font, which resizes the
+                // window in cells: read it again then, or once a second.
+                let size = terminal.size()?;
+                if cell_size_read
+                    .is_none_or(|(at, read)| read != size || at.elapsed() >= Duration::from_secs(1))
+                {
+                    update_graphics_cell_size(editor);
+                    cell_size_read = Some((Instant::now(), size));
+                }
                 stdout().execute(crossterm::terminal::BeginSynchronizedUpdate)?;
                 terminal.draw(|frame| editor.render(frame))?;
                 // Terminal programs' images go over the cells just drawn.

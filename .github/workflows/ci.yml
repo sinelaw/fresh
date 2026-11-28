@@ -404,6 +404,9 @@ jobs:
   kitty-golden:
     name: kitty golden
     runs-on: ubuntu-24.04
+    # A build and 13 scenes take about 15 minutes; a stuck kitty or X
+    # server must not hold the run for the default six hours.
+    timeout-minutes: 40
     env:
       KITTY_VERSION: 0.51.1
       KITTY_SHA256: d309be978f017dbdcccae175d281092fefe7c8bc64478fa620581604ab0b53c0

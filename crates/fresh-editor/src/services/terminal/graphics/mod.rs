@@ -192,6 +192,15 @@ impl TerminalGraphics {
         }
     }
 
+    /// The grid is about to narrow to `cols` columns: unmark the cells past
+    /// that (see [`anchor::unmark_from`]), so the reflow drops them like any
+    /// other blank cells.
+    pub fn narrowing<L: EventListener>(&self, term: &mut Term<L>, cols: usize) {
+        if self.kitty.has_placements() {
+            anchor::unmark_from(term, cols);
+        }
+    }
+
     /// The scrollback was cleared (or the terminal reset): drop placements
     /// whose cells went with it.
     pub fn history_cleared<L: EventListener>(&mut self, term: &Term<L>) {
@@ -319,6 +328,33 @@ mod tests {
         assert_eq!(positions(&t), vec![((0, 0), [0, 0, 3, 3])]);
         t.process_output(b"\x1b[2J");
         assert!(positions(&t).is_empty());
+    }
+
+    #[test]
+    fn deleting_by_row_finds_an_image_whose_cells_were_written_over() {
+        let mut t = terminal();
+        show(&mut t, ",C=1");
+        // Text over rows 0 and 1 of the image (3 rows): only row 2 is marked.
+        t.process_output(b"\x1b[1;1HXYZ\x1b[2;1HXYZ");
+        assert_eq!(positions(&t).len(), 1);
+        // Row 1 holds no marker, but the image is there.
+        t.process_output(b"\x1b_Ga=d,d=y,y=2\x1b\\");
+        assert!(positions(&t).is_empty());
+    }
+
+    #[test]
+    fn narrowing_the_terminal_does_not_wrap_an_images_blank_cells() {
+        let mut t = terminal();
+        // An image over columns 12-14 of rows 0-2, text on row 4.
+        t.process_output(b"\x1b[1;13H");
+        show(&mut t, ",C=1");
+        t.process_output(b"\x1b[5;1Hhello");
+        t.resize(13, 10);
+        // Blank cells past the new width are dropped, not wrapped onto new
+        // lines that would push the text down.
+        assert_eq!(t.screen_lines()[4].trim_end(), "hello");
+        // The image is still found by the cells it keeps.
+        assert_eq!(positions(&t), vec![((12, 0), [0, 0, 3, 3])]);
     }
 
     #[test]

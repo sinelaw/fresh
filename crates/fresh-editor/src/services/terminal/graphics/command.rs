@@ -167,7 +167,89 @@ fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
 /// Turn a transmission's payload into an image. Files are read here: the
 /// outer terminal may be on another machine, and the data is needed anyway
 /// to draw it any other way.
+/// A transmission's data as its chunks arrive. Sent directly (`t=d`), it is
+/// base64 decoded chunk by chunk as kitty does, so a client that encodes
+/// each chunk on its own (padding in mid-stream) is understood, and only the
+/// decoded bytes are kept. Otherwise it is a path or name, kept as sent.
+#[derive(Debug, Default)]
+pub(super) struct Payload {
+    direct: bool,
+    bytes: Vec<u8>,
+    /// Base64 characters short of a whole group, for the next chunk.
+    carry: Vec<u8>,
+    bad: bool,
+}
+
+impl Payload {
+    pub(super) fn new(cmd: &Command) -> Self {
+        Self {
+            direct: cmd.medium.unwrap_or(b'd') == b'd',
+            ..Self::default()
+        }
+    }
+
+    /// The data of a command sent in one piece.
+    pub(super) fn whole(cmd: &Command, chunk: &[u8]) -> Self {
+        let mut payload = Self::new(cmd);
+        payload.push(chunk);
+        payload
+    }
+
+    pub(super) fn push(&mut self, chunk: &[u8]) {
+        if !self.direct {
+            self.bytes.extend_from_slice(chunk);
+            return;
+        }
+        if self.bad {
+            return;
+        }
+        let mut text = std::mem::take(&mut self.carry);
+        text.extend(chunk.iter().copied().filter(|b| !b.is_ascii_whitespace()));
+        let whole = text.len() / 4 * 4;
+        self.carry = text.split_off(whole);
+        if base64::engine::general_purpose::STANDARD
+            .decode_vec(&text, &mut self.bytes)
+            .is_err()
+        {
+            self.bad = true;
+        }
+    }
+
+    /// How much is held: what a transmission's size limit counts.
+    pub(super) fn len(&self) -> usize {
+        self.bytes.len() + self.carry.len()
+    }
+
+    /// The decoded data of a direct transmission.
+    fn decoded(mut self) -> Result<Vec<u8>> {
+        if !self.carry.is_empty() && !self.bad {
+            // The end of unpadded data.
+            if base64::engine::general_purpose::STANDARD_NO_PAD
+                .decode_vec(&self.carry, &mut self.bytes)
+                .is_err()
+            {
+                self.bad = true;
+            }
+        }
+        if self.bad {
+            return Err("EINVAL:bad base64 data".into());
+        }
+        Ok(self.bytes)
+    }
+}
+
+/// [`load_payload`] for a command sent in one piece.
+#[cfg(test)]
 pub(super) fn load(cmd: &Command, payload: &[u8], local_media: bool) -> Result<ImageData> {
+    load_payload(cmd, Payload::whole(cmd, payload), local_media)
+}
+
+/// The image a transmission (or query) carries.
+pub(super) fn load_payload(
+    cmd: &Command,
+    payload: Payload,
+    local_media: bool,
+) -> Result<ImageData> {
     let format = cmd.format();
     if !matches!(format, 24 | 32 | 100) {
         return Err("EINVAL:unsupported format".into());
@@ -182,19 +264,11 @@ pub(super) fn load(cmd: &Command, payload: &[u8], local_media: bool) -> Result<I
         return Err("EBADF:Failed to read image file".into());
     }
     let bytes = match medium {
-        b'd' => {
-            let clean: Vec<u8> = payload
-                .iter()
-                .copied()
-                .filter(|b| !b.is_ascii_whitespace())
-                .collect();
-            base64::engine::general_purpose::STANDARD
-                .decode(&clean)
-                .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(&clean))
-                .map_err(|_| "EINVAL:bad base64 data".to_string())?
+        b'd' => payload.decoded()?,
+        b'f' | b't' => {
+            read_image_file(cmd, &payload.bytes).ok_or("EBADF:Failed to read image file")?
         }
-        b'f' | b't' => read_image_file(cmd, payload).ok_or("EBADF:Failed to read image file")?,
-        b's' => read_shared_memory(cmd, payload).ok_or("EBADF:Failed to read image file")?,
+        b's' => read_shared_memory(cmd, &payload.bytes).ok_or("EBADF:Failed to read image file")?,
         _ => return Err("EBADF:Failed to read image file".into()),
     };
     if bytes.is_empty() {
@@ -240,24 +314,39 @@ pub(super) fn load(cmd: &Command, payload: &[u8], local_media: bool) -> Result<I
 }
 
 /// Read up to `cmd.size` bytes (all, when 0) from `cmd.offset` of an open
-/// regular file of at most [`MAX_FILE_BYTES`].
+/// regular file, at most [`MAX_FILE_BYTES`] of them: a small part of a large
+/// file is fine, as in kitty.
 fn read_slice(file: &mut std::fs::File, cmd: &Command) -> Option<Vec<u8>> {
     use std::io::{Read, Seek, SeekFrom};
     let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+    if !meta.is_file() {
+        return None;
+    }
+    let available = meta.len().saturating_sub(u64::from(cmd.offset));
+    let limit = if cmd.size != 0 {
+        u64::from(cmd.size).min(available)
+    } else {
+        available
+    };
+    if limit > MAX_FILE_BYTES {
         return None;
     }
     if cmd.offset != 0 {
         file.seek(SeekFrom::Start(u64::from(cmd.offset))).ok()?;
     }
     let mut bytes = Vec::new();
-    let limit = if cmd.size != 0 {
-        u64::from(cmd.size)
-    } else {
-        MAX_FILE_BYTES
-    };
     file.take(limit).read_to_end(&mut bytes).ok()?;
     Some(bytes)
+}
+
+/// Whether a transmission may read the file at `real` (a canonical path):
+/// not under `/proc`, `/sys` or `/dev`, except `/dev/shm`, where programs put
+/// the temporary files they hand over (`t=t`).
+fn readable_path(real: &std::path::Path) -> bool {
+    !["/proc", "/sys", "/dev"]
+        .iter()
+        .any(|p| real.starts_with(p))
+        || real.starts_with("/dev/shm")
 }
 
 /// Read the file a `t=f` / `t=t` transmission names, with the protocol's
@@ -274,13 +363,7 @@ fn read_image_file(cmd: &Command, payload: &[u8]) -> Option<Vec<u8>> {
         .ok()?;
     let path = std::path::PathBuf::from(String::from_utf8(decoded).ok()?);
     let real = std::fs::canonicalize(&path).ok()?;
-    // Sensitive places are refused, but not /dev/shm, where programs put
-    // the temporary files they hand over (`t=t`).
-    if ["/proc", "/sys", "/dev"]
-        .iter()
-        .any(|p| real.starts_with(p))
-        && !real.starts_with("/dev/shm")
-    {
+    if !readable_path(&real) {
         return None;
     }
     let mut options = std::fs::OpenOptions::new();
@@ -291,6 +374,16 @@ fn read_image_file(cmd: &Command, payload: &[u8]) -> Option<Vec<u8>> {
         options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
     }
     let mut file = options.open(&real).ok()?;
+    // A directory on the way swapped for a symlink after the check above
+    // would land the open somewhere else: check where it did land.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let opened = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()?;
+        if !readable_path(&opened) {
+            return None;
+        }
+    }
     let bytes = read_slice(&mut file, cmd)?;
     if cmd.medium == Some(b't') && is_deletable_temp_file(&real) {
         #[allow(clippy::let_underscore_must_use)]
@@ -303,10 +396,10 @@ fn read_image_file(cmd: &Command, payload: &[u8]) -> Option<Vec<u8>> {
 /// unlink it, as the protocol says the terminal does. The name is passed to
 /// `shm_open` as given; the object is opened without blocking (a FIFO in
 /// `/dev/shm` must not stall the terminal), checked to be a regular object,
-/// and read through `mmap`, which every platform with `shm_open` supports.
+/// and read ([`read_object`]).
 #[cfg(unix)]
 fn read_shared_memory(cmd: &Command, payload: &[u8]) -> Option<Vec<u8>> {
-    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::fd::FromRawFd;
     let name = base64::engine::general_purpose::STANDARD
         .decode(payload)
         .ok()?;
@@ -325,7 +418,7 @@ fn read_shared_memory(cmd: &Command, payload: &[u8]) -> Option<Vec<u8>> {
     unsafe { libc::shm_unlink(name.as_ptr()) };
     let meta = file.metadata().ok()?;
     let len = meta.len();
-    if !meta.is_file() || len == 0 || len > MAX_FILE_BYTES {
+    if !meta.is_file() || len == 0 {
         return None;
     }
     let offset = u64::from(cmd.offset).min(len);
@@ -334,6 +427,31 @@ fn read_shared_memory(cmd: &Command, payload: &[u8]) -> Option<Vec<u8>> {
     } else {
         len
     };
+    // What is read is limited, not the object: a part of a large one is fine.
+    if end - offset > MAX_FILE_BYTES {
+        return None;
+    }
+    read_object(&file, offset, end, len)
+}
+
+/// Bytes `offset..end` of a shared memory object `len` bytes long. Read with
+/// `pread`: a mapping would fault (`SIGBUS`, taking the editor down) if the
+/// program shrank the object while it was being copied, and a short read
+/// is just an error.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn read_object(file: &std::fs::File, offset: u64, end: u64, _len: u64) -> Option<Vec<u8>> {
+    use std::os::unix::fs::FileExt;
+    let mut bytes = vec![0; (end - offset) as usize];
+    file.read_exact_at(&mut bytes, offset).ok()?;
+    Some(bytes)
+}
+
+/// The same on macOS, whose shared memory objects can't be `read`, only
+/// mapped. They can't be resized once sized either, so the mapping can't
+/// fault.
+#[cfg(target_os = "macos")]
+fn read_object(file: &std::fs::File, offset: u64, end: u64, len: u64) -> Option<Vec<u8>> {
+    use std::os::fd::AsRawFd;
     // SAFETY: a read-only shared mapping of `len` bytes of an object of at
     // least that size; it is copied out and unmapped before returning.
     unsafe {
@@ -430,6 +548,37 @@ mod tests {
         let raw = format!("a=t,t=f,f=24,s=1,v=1;{payload}");
         let (cmd, payload) = Command::parse(raw.as_bytes());
         assert!(load(&cmd, payload, true).is_err());
+    }
+
+    #[test]
+    fn a_small_part_of_a_large_file_can_be_read() {
+        use std::io::{Seek, SeekFrom, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("frames.raw");
+        let mut file = std::fs::File::create(&path).unwrap();
+        // Larger than the read limit (sparse, so cheap), three bytes at 1000.
+        file.set_len(MAX_FILE_BYTES + 1).unwrap();
+        file.seek(SeekFrom::Start(1000)).unwrap();
+        file.write_all(&[7, 8, 9]).unwrap();
+        drop(file);
+        let name = base64::engine::general_purpose::STANDARD.encode(path.to_str().unwrap());
+        let raw = format!("a=t,t=f,f=24,s=1,v=1,O=1000,S=3;{name}");
+        let (cmd, payload) = Command::parse(raw.as_bytes());
+        assert_eq!(load(&cmd, payload, true).unwrap().bytes, [7, 8, 9]);
+        // All of it is still too much.
+        let raw = format!("a=t,t=f,f=24,s=1,v=1;{name}");
+        let (cmd, payload) = Command::parse(raw.as_bytes());
+        assert!(load(&cmd, payload, true).is_err());
+    }
+
+    #[test]
+    fn system_places_are_not_read() {
+        use std::path::Path;
+        assert!(!readable_path(Path::new("/proc/self/environ")));
+        assert!(!readable_path(Path::new("/sys/kernel/x")));
+        assert!(!readable_path(Path::new("/dev/sda")));
+        assert!(readable_path(Path::new("/dev/shm/tty-graphics-protocol-1")));
+        assert!(readable_path(Path::new("/tmp/picture.png")));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! One terminal's kitty graphics: the program's images and placements, and
 //! the protocol's replies.
 
-use super::command::{load, Command, Result};
+use super::command::{load_payload, Command, Payload, Result};
 use super::host::GraphicsHost;
 use super::image::{Fit, ImageData, ImageDraw};
 use super::placeholder::PlaceholderCell;
@@ -40,9 +40,9 @@ pub(crate) trait GridView {
     fn cursor(&self) -> (u16, u16);
     /// Whether the alternate screen is showing.
     fn alt_screen(&self) -> bool;
-    /// The placements marked on a screen cell for which `at(column, row)`
-    /// holds.
-    fn placements_where(&self, at: &dyn Fn(u16, u16) -> bool) -> HashSet<u32>;
+    /// The top-left cell of each placement marked on the screen (not
+    /// scrolled back), found from any of its cells still marked.
+    fn origins(&self) -> HashMap<u32, (i32, i32)>;
 }
 
 /// A placement to anchor in the grid at the cursor: mark its cells and move
@@ -107,7 +107,7 @@ struct Stored {
 #[derive(Debug)]
 struct Pending {
     cmd: Command,
-    data: Vec<u8>,
+    data: Payload,
     too_big: bool,
 }
 
@@ -172,9 +172,9 @@ impl KittyGraphics {
             if cmd.action.is_none() {
                 if pending.data.len() + payload.len() > MAX_TRANSMISSION_BYTES {
                     pending.too_big = true;
-                    pending.data = Vec::new();
+                    pending.data = Payload::default();
                 } else if !pending.too_big {
-                    pending.data.extend_from_slice(payload);
+                    pending.data.push(payload);
                 }
                 if cmd.more {
                     return Outcome::default();
@@ -210,18 +210,16 @@ impl KittyGraphics {
                         return reply(&cmd, Err("EINVAL:chunked query".into()));
                     }
                     let too_big = payload.len() > MAX_TRANSMISSION_BYTES;
-                    self.pending = Some(Pending {
-                        cmd,
-                        data: if too_big {
-                            Vec::new()
-                        } else {
-                            payload.to_vec()
-                        },
-                        too_big,
-                    });
+                    let data = if too_big {
+                        Payload::default()
+                    } else {
+                        Payload::whole(&cmd, payload)
+                    };
+                    self.pending = Some(Pending { cmd, data, too_big });
                     return Outcome::default();
                 }
-                self.complete(cmd, payload.to_vec(), grid)
+                let data = Payload::whole(&cmd, payload);
+                self.complete(cmd, data, grid)
             }
             b'p' => {
                 let result = self.put(&cmd, grid);
@@ -242,8 +240,24 @@ impl KittyGraphics {
         if !self.host.accepts_images() {
             return None;
         }
-        self.pending = None;
         let (cmd, _) = Command::parse(head);
+        if cmd.action.is_none() {
+            if let Some(pending) = self.pending.as_mut() {
+                // A chunk of the upload in progress: the upload fails, and is
+                // answered (for the image it is of) when its last chunk is in.
+                pending.too_big = true;
+                pending.data = Payload::default();
+                if cmd.more {
+                    return None;
+                }
+                let mut first = self.pending.take()?.cmd;
+                if cmd.q != 0 {
+                    first.q = cmd.q;
+                }
+                return reply(&first, Err("EFBIG:image data too large".into())).reply;
+            }
+        }
+        self.pending = None;
         reply(
             &cmd,
             Err("EFBIG:command too large; send it in chunks".into()),
@@ -252,7 +266,7 @@ impl KittyGraphics {
     }
 
     /// A transmission (or query) whose data has fully arrived.
-    fn complete(&mut self, mut cmd: Command, data: Vec<u8>, grid: &dyn GridView) -> Outcome {
+    fn complete(&mut self, mut cmd: Command, data: Payload, grid: &dyn GridView) -> Outcome {
         if cmd.action == Some(b'q') {
             if !self.host.advertises_images() {
                 // Unanswered, the program takes it there is no image support
@@ -262,9 +276,9 @@ impl KittyGraphics {
             if let Some(feature) = cmd.feature {
                 return feature_reply(&cmd, feature);
             }
-            return reply(&cmd, load(&cmd, &data, !self.remote).map(|_| ()));
+            return reply(&cmd, load_payload(&cmd, data, !self.remote).map(|_| ()));
         }
-        let image = match load(&cmd, &data, !self.remote) {
+        let image = match load_payload(&cmd, data, !self.remote) {
             Ok(image) => Arc::new(image),
             Err(e) => return reply(&cmd, Err(e)),
         };
@@ -278,8 +292,8 @@ impl KittyGraphics {
         }
         // Same id again replaces the image, and its placements go with it.
         self.remove_image(id);
-        self.make_room(image.bytes.len());
-        self.stored_bytes += image.bytes.len();
+        self.make_room(image.footprint());
+        self.stored_bytes += image.footprint();
         let seq = self.next_seq;
         self.next_seq += 1;
         self.images.insert(
@@ -308,7 +322,8 @@ impl KittyGraphics {
         }
     }
 
-    /// Keep the stored data under [`MAX_STORED_BYTES`] with `incoming` more:
+    /// Keep the stored images' footprint (data and the pixels it decodes to)
+    /// under [`MAX_STORED_BYTES`] with `incoming` more:
     /// drop images nothing shows, oldest first, then the oldest shown ones.
     fn make_room(&mut self, incoming: usize) {
         while self.stored_bytes + incoming > MAX_STORED_BYTES && !self.images.is_empty() {
@@ -330,7 +345,7 @@ impl KittyGraphics {
     /// Forget image `id` and every placement of it.
     fn remove_image(&mut self, id: u32) {
         if let Some(stored) = self.images.remove(&id) {
-            self.stored_bytes -= stored.data.bytes.len();
+            self.stored_bytes -= stored.data.footprint();
             self.numbers.retain(|_, v| *v != id);
         }
         self.remove_placements(|p| p.image_id == id);
@@ -599,21 +614,34 @@ impl KittyGraphics {
                 self.free_unplaced(&gone, free);
                 return;
             }
-            b'a' => grid.placements_where(&|_, _| true),
-            b'c' => {
+            b'a' | b'c' | b'p' | b'q' | b'x' | b'y' => {
+                // Where each placement is on screen, relative ones included:
+                // kitty deletes those whose rectangle holds the cell, column
+                // or row, even where its cells were written over.
                 let (cx, cy) = grid.cursor();
-                grid.placements_where(&move |c, r| c == cx && r == cy)
-            }
-            b'p' => grid.placements_where(&move |c, r| c == x && r == y),
-            b'q' => {
+                let (cx, cy) = (i32::from(cx), i32::from(cy));
+                let (x, y) = (i32::from(x), i32::from(y));
                 let z = cmd.z;
-                grid.placements_where(&move |c, r| c == x && r == y)
+                let key = which.to_ascii_lowercase();
+                self.draws(&grid.origins(), &[])
                     .into_iter()
-                    .filter(|pid| self.placements.get(pid).is_some_and(|p| p.z == z))
-                    .collect()
+                    .filter(|d| !d.placeholder)
+                    .filter(|d| {
+                        let (left, top) = d.at;
+                        let cols = left..left + i32::from(d.grid.0);
+                        let rows = top..top + i32::from(d.grid.1);
+                        match key {
+                            b'a' => true,
+                            b'c' => cols.contains(&cx) && rows.contains(&cy),
+                            b'p' => cols.contains(&x) && rows.contains(&y),
+                            b'q' => cols.contains(&x) && rows.contains(&y) && d.z == z,
+                            b'x' => cols.contains(&x),
+                            _ => rows.contains(&y),
+                        }
+                    })
+                    .map(|d| d.placement)
+                    .collect::<HashSet<u32>>()
             }
-            b'x' => grid.placements_where(&move |c, _| c == x),
-            b'y' => grid.placements_where(&move |_, r| r == y),
             // Animation frames (`f`) and anything unknown.
             _ => return,
         };
@@ -626,9 +654,8 @@ impl KittyGraphics {
             };
             let hit = match p.kind {
                 Kind::Anchored { .. } => marked.contains(&pid),
-                // Shown wherever their parent is; "everything visible" means
-                // them too, a cell position doesn't.
-                Kind::Relative { .. } => all_visible,
+                // "Everything visible" takes them wherever their parent is.
+                Kind::Relative { .. } => all_visible || marked.contains(&pid),
                 Kind::Virtual => false,
             };
             if hit {
@@ -948,11 +975,11 @@ mod tests {
         fn alt_screen(&self) -> bool {
             self.alt
         }
-        fn placements_where(&self, at: &dyn Fn(u16, u16) -> bool) -> HashSet<u32> {
+        /// `marks` are placements' top-left cells.
+        fn origins(&self) -> HashMap<u32, (i32, i32)> {
             self.marks
                 .iter()
-                .filter(|(c, r, _)| at(*c, *r))
-                .map(|(_, _, p)| *p)
+                .map(|&(c, r, p)| (p, (i32::from(c), i32::from(r))))
                 .collect()
         }
     }
@@ -1000,6 +1027,44 @@ mod tests {
         assert!(k.images.is_empty(), "a query stores nothing");
         k.host().set_backend(GraphicsBackend::Off);
         assert_eq!(k.handle(q, &screen()), Outcome::default());
+    }
+
+    #[test]
+    fn chunks_are_decoded_one_by_one() {
+        // Each chunk encoded on its own, padding and all.
+        let mut k = graphics();
+        assert_eq!(
+            k.handle(b"a=t,f=24,s=2,v=1,i=9,m=1;AQIDBA==", &screen()),
+            Outcome::default()
+        );
+        let out = k.handle(b"m=0;BQY=", &screen());
+        assert_eq!(out.reply.as_deref(), Some("\x1b_Gi=9;OK\x1b\\"));
+        assert_eq!(k.images[&9].data.bytes, [1, 2, 3, 4, 5, 6]);
+        // One encoding split anywhere.
+        let mut k = graphics();
+        k.handle(b"a=t,f=24,s=2,v=1,i=9,m=1;AQI", &screen());
+        k.handle(b"m=1;DBA", &screen());
+        let out = k.handle(b"m=0;UG", &screen());
+        assert_eq!(out.reply.as_deref(), Some("\x1b_Gi=9;OK\x1b\\"));
+        assert_eq!(k.images[&9].data.bytes, [1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn an_oversized_chunk_fails_the_upload_it_belongs_to() {
+        let mut k = graphics();
+        k.handle(b"a=T,f=24,s=2,v=1,i=5,m=1;AQID", &screen());
+        // A continuation chunk too long to keep: the upload fails, and its
+        // image is told so once the last chunk is in.
+        assert_eq!(k.too_large(b"m=1;AAAA"), None);
+        assert_eq!(k.handle(b"m=1;AAAA", &screen()), Outcome::default());
+        let out = k.handle(b"m=0;AAAA", &screen());
+        assert_eq!(
+            out.reply.as_deref(),
+            Some("\x1b_Gi=5;EFBIG:image data too large\x1b\\")
+        );
+        assert!(k.images.is_empty());
+        // Later chunks don't start a transfer of their own.
+        assert!(k.pending.is_none());
     }
 
     #[test]

@@ -67,6 +67,23 @@ impl ImageData {
         self.key
     }
 
+    /// The memory the image can take: its data and, once drawn, its
+    /// decoded pixels (kept for as long as the image is). What a terminal's
+    /// image quota counts, so a small PNG of a huge image is charged for
+    /// what it decodes to.
+    pub fn footprint(&self) -> usize {
+        let pixels = u64::from(self.width) * u64::from(self.height);
+        // An image too large to decode never is.
+        let pixels = if pixels > super::render::MAX_DECODED_PIXELS {
+            0
+        } else {
+            pixels * 4
+        };
+        self.bytes
+            .len()
+            .saturating_add(usize::try_from(pixels).unwrap_or(usize::MAX))
+    }
+
     /// The pixels, decoded once on first use; `None` if they don't decode.
     pub fn decoded(&self) -> Option<Arc<Rgba>> {
         self.decoded
@@ -224,6 +241,16 @@ impl Fit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_image_is_charged_for_the_pixels_it_decodes_to() {
+        // A small PNG of a large image costs what it decodes to.
+        let png = ImageData::new(100, 4096, 4096, vec![0; 100]);
+        assert_eq!(png.footprint(), 100 + 4096 * 4096 * 4);
+        // One too large to ever decode costs only its data.
+        let huge = ImageData::new(100, 100_000, 100_000, vec![0; 100]);
+        assert_eq!(huge.footprint(), 100);
+    }
 
     #[test]
     fn clipping_and_source_of_a_part() {

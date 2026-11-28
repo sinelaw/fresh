@@ -734,6 +734,7 @@ impl Editor {
             terminal_colors: parts.terminal_colors,
             terminal_images: crate::app::terminal_images::ImageCompositor::default(),
             graphics_output: Vec::new(),
+            outer_terminal_graphics: false,
             config: parts.config,
             config_snapshot_anchor: parts.config_snapshot_anchor,
             config_cached_json: parts.config_cached_json,

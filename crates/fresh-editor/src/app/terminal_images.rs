@@ -297,10 +297,13 @@ impl ImageCompositor {
     /// After the panes and layers are painted, before the frame's colors are
     /// converted: find what of each painted image is still uncovered.
     pub(crate) fn collect(&mut self, buf: &Buffer, host: &GraphicsHost) {
+        // Placeholder cells handed to an outer kitty as such; under sixel a
+        // placeholder image is a piece like any other.
+        let kitty = host.backend() == GraphicsBackend::Kitty;
         let (virtuals, painted): (Vec<PaintedImage>, Vec<PaintedImage>) = host
             .take_painted()
             .into_iter()
-            .partition(|p| p.draw.placeholder);
+            .partition(|p| kitty && p.draw.placeholder);
         self.virtuals = virtuals.into_iter().map(|p| p.draw).collect();
         self.pieces = visible_pieces(buf, painted);
     }
@@ -660,9 +663,11 @@ impl crate::app::Editor {
         &self.graphics_host
     }
 
-    /// Choose how terminal programs' images are drawn for the outer terminal
-    /// whose environment `get_env` reads.
-    pub fn configure_terminal_graphics(&self, get_env: impl Fn(&str) -> Option<String>) {
+    /// Frames go to an outer terminal whose environment `get_env` reads:
+    /// choose how terminal programs' images are drawn on it. A frontend that
+    /// never calls this (the GUI, the web UI) draws them as half blocks.
+    pub fn configure_terminal_graphics(&mut self, get_env: impl Fn(&str) -> Option<String>) {
+        self.outer_terminal_graphics = true;
         let detected = crate::services::terminal::GraphicsBackend::detect(get_env);
         if self.graphics_host.set_detected_backend(detected) {
             tracing::info!("Terminal graphics detected: {detected:?}");
@@ -679,6 +684,8 @@ impl crate::app::Editor {
         use crate::services::terminal::{GraphicsBackend as B, ImageAdvertising};
         let terminal = &self.config.terminal;
         let choice = match terminal.graphics {
+            // Nothing would send images anywhere: draw them in the cells.
+            _ if !self.outer_terminal_graphics => Some(B::HalfBlocks),
             T::Auto => None,
             T::Kitty => Some(B::Kitty),
             T::Sixel => Some(B::Sixel),
@@ -746,6 +753,7 @@ mod tests {
         let host = GraphicsHost::new();
         host.set_backend(backend);
         host.set_cell_size(10, 20);
+        host.number_kitty_images_from(1);
         host
     }
 
@@ -853,6 +861,26 @@ mod tests {
         let out = String::from_utf8_lossy(&comp.finish_frame(&buf, &host)).into_owned();
         assert!(out.contains("\x1b[2;3H\x1b[0m "), "{out}");
         assert!(!out.contains("\x1bP"), "{out}");
+    }
+
+    #[test]
+    fn a_placeholder_image_is_drawn_as_sixel_too() {
+        let host = host(GraphicsBackend::Sixel);
+        let mut comp = ImageCompositor::default();
+        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 6));
+        let mut piece = draw(image(40, 40), (0, 0), (4, 2));
+        piece.placeholder = true;
+        paint_pane_images(
+            &mut buf,
+            Rect::new(2, 1, 10, 4),
+            vec![piece],
+            &host,
+            true,
+            None,
+        );
+        comp.collect(&buf, &host);
+        let out = String::from_utf8_lossy(&comp.finish_frame(&buf, &host)).into_owned();
+        assert!(out.contains("\x1b[2;3H\x1bP0;1;0q"), "{out}");
     }
 
     #[test]

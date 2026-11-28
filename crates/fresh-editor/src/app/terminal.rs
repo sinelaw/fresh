@@ -2524,15 +2524,23 @@ impl Window {
     /// buffer becoming a terminal), and the program must be told the size it
     /// is shown at. A terminal already that size is left alone.
     pub(crate) fn fit_terminals_to_panes(&mut self) {
-        let fits: Vec<(BufferId, u16, u16)> = self
-            .visible_panes()
-            .into_iter()
-            .filter(|(_, buffer, _)| self.terminal_buffers.contains_key(buffer))
-            .filter_map(|(leaf, buffer, _)| {
-                let grid = self.pane_rects.grid(leaf)?;
-                (grid.width > 0 && grid.height > 0).then_some((buffer, grid.width, grid.height))
-            })
-            .collect();
+        // One size per terminal: one shown in two panes of different sizes
+        // takes the last one's, as `resize_visible_terminals` does, rather
+        // than being resized back and forth every frame.
+        let mut fits: Vec<(BufferId, u16, u16)> = Vec::new();
+        for (leaf, buffer, _) in self.visible_panes() {
+            if !self.terminal_buffers.contains_key(&buffer) {
+                continue;
+            }
+            let Some(grid) = self.pane_rects.grid(leaf) else {
+                continue;
+            };
+            if grid.width == 0 || grid.height == 0 {
+                continue;
+            }
+            fits.retain(|(b, ..)| *b != buffer);
+            fits.push((buffer, grid.width, grid.height));
+        }
         for (buffer, cols, rows) in fits {
             self.resize_terminal(buffer, cols, rows);
         }

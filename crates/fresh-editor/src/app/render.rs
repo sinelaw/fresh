@@ -1304,6 +1304,14 @@ impl Editor {
         // whose ink resolved to literal colours files nothing — defect
         // `Paint::Lit` in `docs/internal/retained-mode-ui.md` "Smaller residue".
 
+        // What of the terminals' images the frame left uncovered, judged on
+        // the colors the panes painted, once every layer that can cover them
+        // is on (popups, menus, the dock) — but before the keyboard-capture
+        // dimming below, which restyles every cell outside the focused
+        // terminal and would read as covering every other pane's images.
+        self.terminal_images
+            .collect(frame.buffer_mut(), &self.graphics_host);
+
         // Keyboard-capture dimming reads already-painted cells, so it runs
         // after the main draw. (The GPM pointer goes on after the color
         // conversion, at the end of the frame.)
@@ -1332,11 +1340,6 @@ impl Editor {
         self.active_window_mut()
             .animations
             .apply_all(frame.buffer_mut());
-
-        // What of the terminals' images the frame left uncovered, judged on
-        // the colors the panes painted (before the conversion below).
-        self.terminal_images
-            .collect(frame.buffer_mut(), &self.graphics_host);
 
         // Keep the post-apply paint so the next frame's effects can push
         // it out of view. Cloned because ratatui resets the current

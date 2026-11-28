@@ -877,6 +877,9 @@ impl TerminalState {
     pub fn resize(&mut self, cols: u16, rows: u16) {
         if cols != self.cols || rows != self.rows {
             let cols_changed = cols != self.cols;
+            if cols < self.cols {
+                self.graphics.narrowing(&mut self.term, usize::from(cols));
+            }
             self.cols = cols;
             self.rows = rows;
             let size = TermSize::new(cols as usize, rows as usize);

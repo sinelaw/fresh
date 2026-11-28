@@ -6090,12 +6090,22 @@ fn kitty_graphics_image_is_forwarded_to_an_outer_kitty_terminal() {
     // Every frame's image output since the start (nothing took it).
     let sent = harness.editor_mut().take_graphics_output();
     let sent = String::from_utf8_lossy(&sent);
+    // The id the outer kitty knows the image by starts at a random point.
+    let id: String = sent
+        .split("\x1b_Ga=t,q=2,i=")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no transmission in {sent}"))
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
     assert!(
-        sent.contains("\x1b_Ga=t,q=2,i=1,t=d,f=24,s=2,v=2;/wAA/wAA/wAA/wAA\x1b\\"),
+        sent.contains(&format!(
+            "\x1b_Ga=t,q=2,i={id},t=d,f=24,s=2,v=2;/wAA/wAA/wAA/wAA\x1b\\"
+        )),
         "{sent}"
     );
     assert!(
-        sent.contains("a=p,q=2,C=1,i=1,c=4,r=2,x=0,y=0,w=2,h=2"),
+        sent.contains(&format!("a=p,q=2,C=1,i={id},c=4,r=2,x=0,y=0,w=2,h=2")),
         "{sent}"
     );
     assert_eq!(red_half_block_cells(&harness), 0);

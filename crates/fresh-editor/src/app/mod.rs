@@ -661,6 +661,11 @@ pub struct Editor {
     /// The last frame's image output for the outer terminal, to write after
     /// the frame's cells (`take_graphics_output`).
     pub(crate) graphics_output: Vec<u8>,
+    /// Whether frames are drawn on an outer terminal that can be sent
+    /// images (the terminal UI, daemon mode), which
+    /// `configure_terminal_graphics` says. Otherwise (the GUI, the web UI)
+    /// terminal images are always drawn into the cells, as half blocks.
+    pub(crate) outer_terminal_graphics: bool,
 
     /// Configuration.
     ///

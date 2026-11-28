@@ -123,6 +123,14 @@ pub const HOST_ENV_VARS: &[&str] = &[
     "KONSOLE_VERSION",
 ];
 
+/// A number that differs from one process to the next.
+fn random_u32() -> u32 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u32(std::process::id());
+    hasher.finish() as u32
+}
+
 /// The outer terminal as the embedded terminals see it: how pictures reach
 /// it and its cell size in pixels. One per editor, cloned (it is an `Arc`)
 /// into every terminal; the PTY reader threads read it, the UI thread sets it.
@@ -162,7 +170,10 @@ impl Default for HostInner {
             cell_px: AtomicU32::new(0),
             painted: Mutex::new(Vec::new()),
             kitty_ids: Mutex::new(std::collections::HashMap::new()),
-            next_kitty_id: AtomicU32::new(0),
+            // Ids start at a random point: the outer kitty's image ids are
+            // shared with whatever else runs in it (a program that showed an
+            // image before Fresh started), as its docs warn clients.
+            next_kitty_id: AtomicU32::new(random_u32() % 0x00FF_FFFF),
         }
     }
 }
@@ -285,6 +296,14 @@ impl GraphicsHost {
                 break id;
             }
         })
+    }
+
+    /// Number the images on an outer kitty from `first` on, rather than from
+    /// a random point: for output that is the same every run.
+    pub fn number_kitty_images_from(&self, first: u32) {
+        self.inner
+            .next_kitty_id
+            .store(first.saturating_sub(1), Ordering::Relaxed);
     }
 
     /// Forget image `key`'s kitty id (the image is gone).
