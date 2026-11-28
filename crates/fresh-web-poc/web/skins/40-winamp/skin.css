@@ -201,7 +201,6 @@
 .skin-winamp .ui-joined > .ui-field-button { box-shadow: inset 0 1px 0 var(--wa-dk), inset -1px -1px 0 var(--wa-lt); }
 .skin-winamp .ui-field-button:hover { text-shadow: var(--wa-glow); }
 .skin-winamp .ui-toggle.on { color: var(--wa-green); border-color: var(--wa-green-dim); background: rgba(78, 240, 127, .12); }
-.skin-winamp .ui-badge { background: var(--wa-sunken); color: var(--wa-green); box-shadow: var(--wa-in); }
 
 /* The editor's scrollbar: a groove cut into the metal, a ridged slider. */
 .skin-winamp .scrollbar { width: 12px; background: repeating-linear-gradient(90deg, #241610 0 1px, #140c07 1px 2px);

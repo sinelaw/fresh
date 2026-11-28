@@ -14,10 +14,6 @@
 // CSS colour, a colour name, "Indexed:N", or [r, g, b].
 /** type Color = String | Number[] */
 
-// A syntax span of a line (highlight.js), in UTF-16 indices; `k` is a theme
-// key.
-/** type Highlight = {s: Number, e: Number, k: String, bold: Boolean, italic: Boolean} */
-
 // A style as drawn: CSS colours ("" for none) and attributes. `mono` is
 // inline code in a document; `markup` revealed Markdown source, drawn dim;
 // `wavy` a diagnostic's underline colour ("" for none).
@@ -479,20 +475,6 @@
 // and its panes redrawn (the dock took or gave room).
 /** type UIKitEditor = {focus: () => Undefined, redraw: () => Undefined} */
 
-// A button in a panel's head: its icon, tooltip and what it does.
-/** type PanelAction = {icon: String, title: String, run: () => Undefined} */
-// A panel (`fresh.ui.panel`): `render` shows a tree of elements in it;
-// `focus` gives the keyboard to the control keyed `key`, `focusFirst` to
-// its first control; `open` while it is on screen.
-/** type UIPanel = {
- *   render: (UINode) => Undefined,
- *   focus: (String) => Undefined,
- *   focusFirst: () => Undefined,
- *   actions: (PanelAction[]) => Undefined,
- *   close: () => Undefined,
- *   show: () => Undefined,
- *   open: Boolean,
- * } */
 
 // ---------------------------------------------------------------- buffers
 
@@ -742,7 +724,6 @@
  *   scale: Number | Null,
  *   furniture: String | Null,
  *   theme: String | Null,
- *   keys: String,
  *   source: String,
  * } */
 

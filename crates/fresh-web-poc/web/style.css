@@ -158,7 +158,6 @@ body {
 .backdrop { position: fixed; inset: 0; background: var(--shadow); z-index: 20; }
 .ui-row { display: flex; gap: 6px; align-items: center; min-width: 0; }
 .ui-col { display: flex; flex-direction: column; gap: 4px; min-height: 0; flex: 1; }
-.ui-box { min-height: 0; }
 .ui-text.dim { color: var(--muted); }
 .ui-text.mono { font-family: var(--mono); font-size: var(--ui-font-sm); }
 .ui-text.bold { font-weight: 600; }
@@ -174,7 +173,6 @@ body {
 .ui-check { display: flex; gap: 4px; align-items: center; }
 .ui-check.disabled { color: var(--muted); }
 .ui-select { background: var(--control-bg); color: var(--control-fg); border: 0; padding: 2px 4px; }
-.ui-badge { display: inline-block; padding: 0 6px; border-radius: 8px; background: var(--control-bg); color: var(--control-fg); font-size: var(--ui-font-xs); }
 .ui-spacer { flex: 1; }
 .ui-list { position: relative; flex: 1; min-height: 60px; overflow: auto; outline: none; }
 .ui-list-inner { position: relative; }
@@ -198,11 +196,6 @@ body {
 .ui-list:focus .ui-list-row.sticky.sel { background: linear-gradient(var(--sel-bg), var(--sel-bg)) var(--panel); }
 .ui-list-row.sticky.last { box-shadow: 0 1px 0 var(--border), 0 3px 4px -2px var(--shadow); }
 .ui-tree-row { gap: 0; }
-.ui-table { border-collapse: collapse; width: 100%; font: var(--ui-font-sm) var(--mono); }
-.ui-table th { text-align: left; color: var(--muted); font-weight: normal; padding: 3px 6px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--panel); }
-.ui-table td { padding: 2px 6px; border-bottom: 1px solid var(--border); }
-.ui-table tr:hover td { background: var(--hover-bg); }
-.ui-scroll { overflow: auto; flex: 1; min-height: 0; }
 .ui-markdown { overflow: auto; flex: 1; line-height: 1.5; overflow-wrap: break-word; }
 .ui-markdown > * { margin: 0 0 .6em; }
 .ui-markdown h1, .ui-markdown h2, .ui-markdown h3, .ui-markdown h4, .ui-markdown h5, .ui-markdown h6 { font-size: 1.05em; font-weight: 600; }
@@ -316,7 +309,6 @@ body {
 .orch-form { gap: 6px; padding: 4px 2px; overflow: auto; }
 /* Its rows keep their height: a long form scrolls instead. */
 .orch-form > *, .orch-add-machine > *, .orch-browse > * { flex-shrink: 0; }
-.orch-section { color: var(--muted); font-size: var(--ui-font-xs); letter-spacing: .08em; margin-top: 4px; }
 .orch-field { align-items: center; }
 /* New Workspace: the prompt, the options under it, Launch with its ▾. */
 .orch-prompt-form > .ui-textarea { min-height: 7em; }
@@ -347,7 +339,6 @@ body .orch-combo > .ui-input { border-right: 0; }
 body .ui-joined > .ui-field-button { border-left: 0; }
 .ui-joined:focus-within > .ui-field-button { border-color: var(--accent); }
 .orch-label { width: 90px; flex-shrink: 0; color: var(--muted); }
-.orch-note { font-size: var(--ui-font-xs); padding-left: 96px; }
 .orch-import .orch-import-list { min-height: 260px; }
 /* New Workspace: a machine being declared, and the folder browser. */
 .orch-add-machine { gap: 6px; padding: 6px 0 6px 10px; border-left: 2px solid var(--accent); }
@@ -361,4 +352,4 @@ body .ui-joined > .ui-field-button { border-left: 0; }
 .wb-column .ui-list { min-height: 280px; }
 .orch-agent-name { color: var(--accent); flex-shrink: 0; width: 6ch; }
 /* On the focused selection, the selection's own colours. */
-.ui-list:focus .ui-list-row.sel .orch-row :is(.ui-text, .ui-badge) { color: inherit; }
+.ui-list:focus .ui-list-row.sel .orch-row .ui-text { color: inherit; }

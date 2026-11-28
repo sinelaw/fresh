@@ -20,7 +20,7 @@ import { $, setClass } from "./dom.js";
 
 import { asCommand, asArgCommand } from "./commands.js";
 import { listOf, found, some, none } from "./maybe.js";
-import { bufferHandle, viewHandle } from "./host.js";
+import { bufferHandle } from "./host.js";
 import { action, actionOf, SEPARATOR } from "./menu.js";
 import { cmd as menuRow, SEP } from "./menubar.js";
 import { Highlighting, LineSyntax } from "./hl.js";
@@ -925,7 +925,6 @@ export class App {
         else if (r.others) this.setStatus(`${b.name} is open in ${plural(r.others, "other window")}; its unsaved changes stay there`);
       }).catch((e) => { this.report(failure(e)); });
     }
-    this.bufferEvent("buffer.closed", b, [], false);
   }
   async closeBuffer(b) {
     for (const p of panesOf(this.layoutTree)) for (const v of [...p.views]) if (v.buf === b && !(await this.closeTab(p, v))) return false;
@@ -1176,7 +1175,6 @@ export class App {
     this.docs.set(info.doc, b);
     this.watchBuffer(b);
     await b.ensure(0, ENSURE_AFTER);
-    this.bufferEvent("buffer.opened", b, [], false);
     return b;
   }
 
@@ -1260,9 +1258,8 @@ export class App {
   async useTheme(key) { if (this.commands.has("theme.use")) await this.run("theme.use", key); }
 
   // Buffer `b`'s event to the plugins (`ops`: what changed, `local`: made
-  // here), and a view's.
+  // here).
   bufferEvent(event, b, ops, local) { this.host.emitBuffer(event, bufferHandle(this, b), { ops, local }); }
-  viewEvent(event, v) { this.host.emitView(event, viewHandle(this, v)); }
 
   afterEdit(b, op, local) {
     // Editing a preview tab's file keeps it.
@@ -1357,8 +1354,8 @@ export class App {
     }
   }
 
-  cursorMoved(v, old) {
-    this.viewEvent("cursor.moved", v);
+  // A view's cursor moved: the popup goes, the status bar follows.
+  cursorMoved(_v, _old) {
     hidePopup();
     this.updateStatus();
   }
@@ -1481,7 +1478,6 @@ export class App {
       b.setInfo(ev.info);
       this.renderAll();
       this.updateStatus();
-      this.bufferEvent("buffer.renamed", b, [], false);
       return;
     }
     if (ev.ev === "doc.info") {
@@ -1517,7 +1513,6 @@ export class App {
       b.setInfo(ev.info);
       this.renderAll();
       this.setStatus(`${b.name} was deleted; its text is kept unsaved (save to write it again)`);
-      this.bufferEvent("buffer.deleted", b, [], false);
       return;
     }
     if (ev.ev === "lsp.diagnostics") {

@@ -5,11 +5,10 @@
 // client's own features (search, git, the language-server panels,
 // markdown compose, the explorer…) are written against this API.
 //
-// Events come on four channels: `on` (no payload: "app.ready", "escape",
-// "workspace.trusted"), `onBuffer` ("buffer.opened", "buffer.closed",
-// "buffer.changed" with its ops, "buffer.saved", "buffer.activated",
-// "buffer.info", "buffer.renamed", "buffer.deleted",
-// "diagnostics.changed"), `onView` ("cursor.moved", "view.resized") and
+// Events come on three channels: `on` (no payload: "app.ready", "escape",
+// "workspace.trusted"), `onBuffer` ("buffer.changed" with its ops —
+// `onBufferChanged` —, "buffer.saved", "buffer.activated", "buffer.info",
+// "diagnostics.changed", and "buffer.colours" — `onColours`) and
 // `onLspStatus`.
 
 import { rpc, failure } from "./rpc.js";
@@ -156,7 +155,6 @@ export const on = (app, event, f) => app.host.on(event, () => { f(); });
 export const onBuffer = (app, event, f) => app.host.onBuffer(event, (b, _change) => { f(b); });
 // "buffer.changed" with what changed: its ops, and whether it was typed here.
 export const onBufferChanged = (app, f) => app.host.onBuffer("buffer.changed", (b, change) => { f(b, change); });
-export const onView = (app, event, f) => app.host.onView(event, (v) => { f(v); });
 export const onLspStatus = (app, f) => app.host.onStatus((status) => { f(status); });
 
 // ---------------------------------------------------------------- buffers and views
