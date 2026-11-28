@@ -64,6 +64,9 @@ const THEME_KEYS = {
   "git.deleted": v("git-deleted"),
 };
 export const THEME = Object.freeze(THEME_KEYS);
+// The colour theme key `key` resolves to (none: the theme has none).
+/** function themed(key: String) => String | Null */
+export function themed(key) { return THEME[key] ?? null; }
 // Colour names (as themes and plugins write them) in the terminal's
 // palette, so a named colour looks the same in the editor and the terminal.
 /** const NAMED: Dict<String> */

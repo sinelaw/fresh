@@ -10,7 +10,7 @@ import { byteLen } from "./utf8.js";
 import { clustersAround, widthFrom, wordCharAt, isPrintable, TAB } from "./clusters.js";
 import { shiftPos } from "./ot.js";
 import { ENSURE_AFTER, terminalOf, filePath } from "./buffer.js";
-import { color, THEME } from "./highlight.js";
+import { color, themed } from "./highlight.js";
 import { OPEN, balanceOf } from "./brackets.js";
 import { EMPTY, synAt, cssFor, styleKey, restyler, withWavy, plainStyle } from "./paint.js";
 import { DocView, hiding, hiddenBy } from "./doc.js";
@@ -518,7 +518,7 @@ export class Pane {
         }
       }
       if (brackets) for (const x of [brackets.at, brackets.match]) if (x >= ls && x < le) out.push({ s: x, e: x + 1, f: BRACKET });
-      for (const g of buf.decor.diagsIn(ls, le)) { const wavy = THEME[diagKey(g.severity)] ?? null; out.push({ s: g.start, e: Math.max(g.end, g.start + 1), f: (st) => withWavy(st, wavy) }); }
+      for (const g of buf.decor.diagsIn(ls, le)) { const wavy = themed(diagKey(g.severity)); out.push({ s: g.start, e: Math.max(g.end, g.start + 1), f: (st) => withWavy(st, wavy) }); }
       for (const x of sels) if (x.start < le && x.end > ls) out.push({ s: x.start, e: x.end, f: SELECTED });
       out.push(...above);
       stretches.set(key, out);
@@ -543,8 +543,7 @@ export class Pane {
       // The background an overlay at `b` carries to the row's end, else
       // the syntax's row fill there (a diff's added or removed line).
       extendAt: (b) => {
-        const o = buf.decor.overlaysIn(b, b + 1).find((x) => x.style.extendToLineEnd && x.style.bg !== null);
-        if (o !== undefined) return color(o.style.bg);
+        for (const o of found(buf.decor.overlaysIn(b, b + 1).find((x) => x.style.extendToLineEnd && x.style.bg !== null))) return color(o.style.bg);
         const li = L.indexOf(b);
         return li < 0 ? null : synFor(li).map((x) => x.style.bg).find((bg) => bg !== null) ?? null;
       },
@@ -708,9 +707,9 @@ export class Pane {
         const sev = dline.get(li);
         const mark = folded.has(li) ? "▸" : sev !== undefined ? (sev === 1 ? "●" : "▲") : m !== undefined ? m.glyph : " ";
         /** const mcol: String | Null */
-        const mcol = sev !== undefined ? THEME[diagKey(sev)] ?? null : m !== undefined ? color(m.color) : null;
+        const mcol = sev !== undefined ? themed(diagKey(sev)) : m !== undefined ? color(m.color) : null;
         const num = g.nums ? listOf(L.firstLine).map((f) => String(f + li + 1).padStart(g.digits) + " ").at(0) ?? "" : "";
-        const title = m !== undefined && sev === undefined && m.title ? ` title="${escapeHtml(m.title)}"` : "";
+        const title = m !== undefined && sev === undefined && m.title !== "" ? ` title="${escapeHtml(m.title)}"` : "";
         ghtml = `<div class="row${current ? " current" : ""}" data-line="${li}"${title}>${num}<span class="mark"${mcol !== null ? ` style="color:${mcol}"` : ""}>${escapeHtml(mark)}</span></div>`;
       }
       gutEls.push(take(gutPool, ghtml));
@@ -846,7 +845,7 @@ export class Pane {
     const marks = d.marksIn(0, b.len + 1);
     for (const m of marks.gutters) put(0, m.start, 1, color(m.color));
     for (const o of marks.overlays) { const bg = o.style.bg; if (bg !== null) put(1, o.start, 1, color(bg)); }
-    for (const g of marks.diags) put(2, g.start, g.severity, THEME[diagKey(g.severity)] ?? null);
+    for (const g of marks.diags) put(2, g.start, g.severity, themed(diagKey(g.severity)));
     const els = [];
     lanes.forEach((m, lane) => {
       m.forEach((mark, y) => {

@@ -26,10 +26,10 @@ import { listOf, found } from "./maybe.js";
 import { baseName } from "./paths.js";
 import { byteLen } from "./utf8.js";
 import { Wasm, encodeFields, wordField, textField, withBytes, withText } from "./wasm.js";
-import { THEME } from "./highlight.js";
+import { THEME, themed } from "./highlight.js";
 import { coloured } from "./paint.js";
 import { bracketsIn } from "./brackets.js";
-import { errorNews, filePath } from "./buffer.js";
+import { Lines, errorNews, filePath } from "./buffer.js";
 import { failure } from "./rpc.js";
 
 // The categories brackets inside do not count.
@@ -242,7 +242,9 @@ function linesChange(version, line, removed, added) { return { kind: "lines", ve
 // The colours the page has for one buffer's held lines.
 export class Colours {
   constructor(categories) {
-    this.keys = categories; // theme key by category index
+    // The theme key of each category, by its index.
+    /** this.keys: String[] */
+    this.keys = categories;
     /** this.lines: LineColours[] */
     this.lines = [];
     /** this.lens: Number[] */
@@ -256,6 +258,7 @@ export class Colours {
   }
 
   // The held text replaced (none: not held): nothing is known of it yet.
+  /** method reset(version: Number, L: Lines | Null) => Undefined */
   reset(version, L) {
     this.lines = L === null ? [] : L.lens.map(() => UNKNOWN);
     this.lens = L === null ? [] : [...L.lens];
@@ -266,6 +269,10 @@ export class Colours {
 
   // An edit to the held text (`L`, as it is after it): carry the colours
   // through it.
+  /** method edit(
+   *   c: {kind: "edit", version: Number, at: Number, removed: Number, text: String},
+   *   L: Lines,
+   * ) => Undefined */
   edit(c, L) {
     const line = L.indexOf(L.start + c.at);
     const col = c.at - (L.starts[line] - L.start);
@@ -301,6 +308,7 @@ export class Colours {
   // The engine's answer for `lines` at `version`: each line moved through
   // the changes made since (dropped when one of them touched it: the
   // engine answers it again).
+  /** method apply(version: Number, lines: TakenLine[]) => Undefined */
   apply(version, lines) {
     const after = this.pending.filter((p) => p.version > version);
     this.pending = after;
@@ -423,10 +431,10 @@ function styleOf(key, under) {
   if (hit !== undefined) return hit;
   const fill = (k) => k.startsWith("editor.");
   /** const fg: String | Null */
-  const fg = fill(key) ? null : THEME[key] ?? null;
+  const fg = fill(key) ? null : themed(key);
   /** const bgKey: String[] */
   const bgKey = [...listOf(under), key].filter(fill);
-  const st = coloured(fg, bgKey.map((k) => THEME[k] ?? null).at(0) ?? null);
+  const st = coloured(fg, bgKey.map(themed).at(0) ?? null);
   styles.set(id, st);
   return st;
 }
@@ -434,20 +442,28 @@ function styleOf(key, under) {
 // What the editor's features read of a buffer's syntax, over its held
 // lines `L`: its colours (a list of at most one), or plain text without.
 export class LineSyntax {
-  constructor(colours, L) { this.colours = colours; this.L = L; }
+  constructor(colours, L) {
+    /** this.colours: Colours[] */
+    this.colours = colours;
+    /** this.L: Lines */
+    this.L = L;
+  }
   // Bumped whenever what it answers may change.
   get gen() { return this.colours.map((c) => c.gen).at(0) ?? 0; }
   // Line `li`'s spans: its colours' own (not a copy: a layout asks for
   // them at every cell).
+  /** method spans(li: Number) => Span[] */
   spans(li) {
     for (const c of this.colours) return c.spans(li, this.L);
     return [];
   }
+  /** method brackets(li: Number) => Bracket[] */
   brackets(li) {
     for (const c of this.colours) return c.brackets(li, this.L);
     return bracketsIn(this.L.lines[li], [], colouredUnits(this.L, li));
   }
   // Line `li`'s UTF-16 ranges coloured as one of `keys`.
+  /** method ranges(li: Number, keys: String[]) => {s: Number, e: Number}[] */
   ranges(li, keys) { return this.colours.flatMap((c) => c.rangesOf(li, this.L, keys)); }
   // The roles of held lines [from, to): what is known now (unknown for
   // every line of a buffer with no colours).
@@ -457,6 +473,7 @@ export class LineSyntax {
     return this.L.lines.slice(from, to).map(() => UNKNOWN_ROLES);
   }
   // The category at byte `p`.
+  /** method categoryAt(p: Number) => CategoryAt */
   categoryAt(p) {
     const li = this.L.indexOf(p);
     for (const c of this.colours) if (li >= 0) return c.categoryAt(li, p - this.L.starts[li]);

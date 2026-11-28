@@ -51,7 +51,11 @@ export class Grammars {
   // Add (or replace) the grammar for `language`, for files with
   // `extensions`: resolves once buffers are coloured with it, rejects with
   // why it did not build.
-  /** method register(language: String, source: String, extensions: String[]) => Promise<Undefined> */
+  /** method register(
+   *   language: String,
+   *   source: String,
+   *   extensions: String[],
+   * ) => Promise<Undefined> */
   register(language, source, extensions) {
     const g = grammar(language, source, extensions);
     const run = this.turn.then(async () => {

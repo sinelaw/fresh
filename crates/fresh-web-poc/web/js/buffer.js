@@ -509,6 +509,7 @@ export class Buffer {
   emit(news) { for (const f of this.listeners) f(news); }
   // Follow every change to its held text, in order: `fn(change)`. Returns
   // the unfollow.
+  /** method followText(fn: (TextChange) => Undefined) => () => Undefined */
   followText(fn) {
     this.textFollowers.add(fn);
     return () => { this.textFollowers.delete(fn); };

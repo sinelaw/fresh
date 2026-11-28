@@ -32,6 +32,29 @@
 // A marker where it is now (markers.js): its id and its range in bytes.
 /** type PlacedMarker = {id: Number, start: Number, end: Number} */
 
+// A bracket on a line (brackets.js): its UTF-16 index and character.
+/** type Bracket = {k: Number, c: String} */
+
+// What a view's layout is made with (view.js `layoutOpts`; layout.js,
+// doc.js): the view's mode, wrapping and width, tab stop, carets (bytes),
+// folds (line ranges) and whitespace setting, a line's syntax spans, the
+// decorated style at a byte, and the background an overlay or the syntax
+// carries to a row's end at a byte (none: no fill).
+/** type LayoutOptions = {
+ *   syntax: (Number) => Span[],
+ *   mode: String,
+ *   wrap: Boolean,
+ *   width: Number,
+ *   tab: Number,
+ *   cursors: Number[],
+ *   folds: Range[],
+ *   whitespace: Boolean,
+ *   extendAt: (Number) => String | Null,
+ *   decoStyle: (Number, Number, Number, Drawn) => Drawn,
+ *   styleAt: (Number, Number, Number) => Drawn,
+ *   styleAtByte: (Number) => Drawn,
+ * } */
+
 // A drawn cell of a row (layout.js): its text (one cluster, or a tab),
 // the byte it stands for (none: text that is not the buffer's), its style
 // and columns.

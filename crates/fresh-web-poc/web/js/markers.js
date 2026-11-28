@@ -55,8 +55,10 @@ export class Markers {
   span(start, end, startGravity, endGravity) {
     return this.wasm.words(this.wasm.x.mk_span(this.list, start, end, startGravity, endGravity))[0];
   }
+  /** method delete(id: Number) => Undefined */
   delete(id) { this.wasm.check(this.wasm.x.mk_delete(this.list, id)); }
   // Move every marker through primitive `op` (ot.js).
+  /** method shift(op: Op) => Undefined */
   shift(op) {
     if (op.t === "ins") this.wasm.check(this.wasm.x.mk_edit(this.list, op.pos, 0, byteLen(op.text)));
     else this.wasm.check(this.wasm.x.mk_edit(this.list, op.pos, op.len, 0));

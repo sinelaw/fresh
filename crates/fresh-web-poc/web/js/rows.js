@@ -23,6 +23,7 @@ import { blockRows, blockOf, blockLast, nextShown, prevShown, ignoreMark, column
 import { byteLen } from "./utf8.js";
 import { found } from "./maybe.js";
 import { clustersAround, TAB } from "./clusters.js";
+import { Lines } from "./buffer.js";
 
 // A line this long, in bytes, is indexed.
 export const LONG_LINE = 16 * 1024;
@@ -83,6 +84,7 @@ export class RowIndex {
   }
   // The held text changed (a buffer's TextChange): the lines an edit
   // touched keep what is still true of them.
+  /** method change(c: TextChange) => Undefined */
   change(c) {
     if (c.kind === "held") { this.lines = new Map(); return; }
     const n = byteLen(c.text), at = c.at, gone = c.removed;
@@ -117,7 +119,13 @@ export class RowIndex {
   // Walk line `li`'s rows (an indexed one, `e`) from checkpoint `from`:
   // `visit(row, ord)` for each, until it answers false or the line ends.
   // What the walk passes beyond `upto` goes into the index.
-  /** method walk(x: Layout, e: LineRows, li: Number, from: Mark, visit: (Row, Number) => Boolean) => Undefined */
+  /** method walk(
+   *   x: Layout,
+   *   e: LineRows,
+   *   li: Number,
+   *   from: Mark,
+   *   visit: (Row, Number) => Boolean,
+   * ) => Undefined */
   walk(x, e, li, from, visit) {
     const ls = x.L.starts[li];
     let ord = from.ord;

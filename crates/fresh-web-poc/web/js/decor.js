@@ -122,7 +122,11 @@ export class Decor {
 
   // The gutter marks, the overlays the scrollbar marks (`mark`) and the
   // diagnostics in [start, end), found in one lookup.
-  /** method marksIn(start: Number, end: Number) => {gutters: GutterMark[], overlays: Overlay[], diags: Diagnostic[]} */
+  /** method marksIn(start: Number, end: Number) => {
+   *   gutters: GutterMark[],
+   *   overlays: Overlay[],
+   *   diags: Diagnostic[],
+   * } */
   marksIn(start, end) {
     /** const out: {gutters: GutterMark[], overlays: Overlay[], diags: Diagnostic[]} */
     const out = { gutters: [], overlays: [], diags: [] };
@@ -152,7 +156,7 @@ export class Decor {
   }
   // Namespace `ns`'s items' markers, in the order they were added.
   /** method idsOf(ns: String) => Number[] */
-  idsOf(ns) { return [...(this.namespaces.get(ns) ?? [])]; }
+  idsOf(ns) { return found(this.namespaces.get(ns)).flatMap((s) => [...s]); }
 
   // The severity of each diagnostic.
   /** method severities() => Number[] */
@@ -171,6 +175,7 @@ export class Decor {
   range(start, end) { return this.markers.span(start, Math.max(start, end), RIGHT, LEFT); }
 
   addOverlay(o) { const id = this.range(o.start, o.end); this.overlays.set(id, o); this.joined(o.ns, id); }
+  /** method addConceal(c: Conceal) => Undefined */
   addConceal(c) {
     this.layoutGen++;
     const id = this.range(c.start, c.end);
@@ -185,6 +190,7 @@ export class Decor {
   addGutter(g) { const id = this.markers.point(g.start, LEFT); this.gutters.set(id, g); this.joined(g.ns, id); }
 
   // The language server's diagnostics, replacing the last.
+  /** method setDiagnostics(items: Diagnostic[]) => Undefined */
   setDiagnostics(items) {
     for (const id of this.diags.keys()) this.markers.delete(id);
     this.diags = noDiagnostics();

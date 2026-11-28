@@ -106,7 +106,7 @@ export function measuring(x) {
 /** function layoutKey(x: Layout, gen: Number) => String */
 export function layoutKey(x, gen) {
   const o = x.o;
-  return `${o.mode}:${o.wrap ? o.width : "-"}:${o.tab}:${gen}`;
+  return `${o.mode}:${o.wrap ? String(o.width) : "-"}:${o.tab}:${gen}`;
 }
 
 // Line `li`'s active decorations, gathered when a layout first reaches it.
