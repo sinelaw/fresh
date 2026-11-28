@@ -1588,8 +1588,7 @@ impl Editor {
                 .iter()
                 .find(|(_, tb)| tb.terminal_id == terminal_id)
                 .map(|(&id, _)| id);
-            // A shell pane restore brought back running its program (OSC
-            // 7577): with the program gone it is that shell again.
+            // A shell pane restored running its OSC 7577 program.
             let back_to_shell = window.program_resumed_terminals.remove(&terminal_id);
             Self::teardown_exited_terminal(window, terminal_id, exit_code);
             match buffer_id {

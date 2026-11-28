@@ -205,11 +205,8 @@ pub fn relay_loop(
     }
 }
 
-/// Why the daemon's sockets closed: it said `Quit` (the editor quit, or this
-/// client was detached), or it just went away (crashed, killed). The `Quit`
-/// line is written before the connection closes, so whatever control bytes
-/// are still unread — including a line already buffered in `ctrl_buf` — are
-/// read to look for it.
+/// The daemon writes `Quit` before closing, so unread control bytes (and
+/// `ctrl_buf`) are searched for it.
 fn server_ended(conn: &mut ClientConnection, ctrl_buf: &mut Vec<u8>) -> ClientExitReason {
     let mut chunk = [0u8; 4096];
     while let Ok(n @ 1..) = conn.control.try_read(&mut chunk) {
@@ -270,7 +267,6 @@ fn suspend_client(stdout: &mut io::Stdout, conn: &mut ClientConnection) -> io::R
         return Err(io::Error::other(format!("enable_raw_mode failed: {}", e)));
     }
     crate::services::stderr_redirect::redirect_to_log();
-    // Back in the foreground: say again how to resume this client (OSC 7577).
     crate::services::program_resume::refresh_resume();
 
     // Echo our current size back so the server is guaranteed to tick a

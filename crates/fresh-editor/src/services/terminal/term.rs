@@ -551,16 +551,9 @@ pub struct TerminalState {
     /// The pane's colors, shared with the event listener that answers color
     /// queries.
     colors: Arc<Mutex<TerminalColors>>,
-    /// OSC 7577 (Program Resume): the pane's token and the resume commands
-    /// its programs reported, when the terminal offered the protocol (a
-    /// local PTY — see `TerminalManager::build_terminal`). `None` otherwise,
-    /// and then reports are not even scanned for.
+    /// OSC 7577 state; `None` when this terminal got no token.
     program_resume: Option<crate::services::program_resume::ResumeTracker>,
-    /// Scanner for OSC 7577 reports in the raw stream; the emulator drops
-    /// the sequence.
     program_resume_scanner: crate::services::program_resume::ReportScanner,
-    /// Wall clock for the reports' time window (see
-    /// [`Self::set_program_resume_clock`]).
     program_resume_clock: fn() -> u64,
 }
 
@@ -736,8 +729,6 @@ impl TerminalState {
         }
     }
 
-    /// Accept OSC 7577 resume reports signed with `tracker`'s token from now
-    /// on.
     pub fn enable_program_resume(
         &mut self,
         tracker: crate::services::program_resume::ResumeTracker,
@@ -745,9 +736,6 @@ impl TerminalState {
         self.program_resume = Some(tracker);
     }
 
-    /// Hand `command` to `pid`, the program this terminal was just started
-    /// with to resume it (see
-    /// [`crate::services::program_resume::ResumeTracker::adopt`]).
     pub fn adopt_program_resume(
         &mut self,
         pid: u32,
@@ -758,10 +746,6 @@ impl TerminalState {
         }
     }
 
-    /// The command a program running in this terminal reported for resuming
-    /// it (OSC 7577), if one is still running (or exited within the grace
-    /// before `now`). See
-    /// [`crate::services::program_resume::ResumeTracker::current`].
     pub fn program_resume_command(
         &mut self,
         now: std::time::Instant,
@@ -769,9 +753,7 @@ impl TerminalState {
         self.program_resume.as_mut()?.current(now)
     }
 
-    /// Notice exited owners as of `now`, and say whether this terminal's
-    /// resume records changed since the last call — the editor's cue to save
-    /// them (see `Editor::check_program_resume_records`).
+    /// Whether the OSC 7577 records changed since the last call.
     pub fn poll_program_resume(&mut self, now: std::time::Instant) -> bool {
         let Some(tracker) = self.program_resume.as_mut() else {
             return false;
@@ -780,8 +762,7 @@ impl TerminalState {
         tracker.take_changed()
     }
 
-    /// The seconds-since-epoch clock reports are checked against (their
-    /// 60-second window). The system clock unless a test sets another.
+    /// For tests.
     pub fn set_program_resume_clock(&mut self, clock: fn() -> u64) {
         self.program_resume_clock = clock;
     }
@@ -847,7 +828,6 @@ impl TerminalState {
         // stream — the emulator discards them too.
         self.osc_activity.feed(data);
 
-        // And OSC 7577 resume reports, where this terminal offers them.
         if let Some(tracker) = self.program_resume.as_mut() {
             let mut reports = Vec::new();
             self.program_resume_scanner.feed(data, &mut reports);

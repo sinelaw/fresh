@@ -37,9 +37,7 @@ pub struct PtyChild {
     master: File,
     child: Child,
     parser: vt100::Parser,
-    /// Every byte read from the child so far, for what the parsed screen
-    /// drops — escape sequences addressed to the terminal rather than drawn,
-    /// like a program's OSC reports.
+    /// Everything read so far, including what the screen drops (OSC reports).
     raw: Vec<u8>,
 }
 
@@ -314,9 +312,7 @@ impl PtyChild {
         ))
     }
 
-    /// Read from the pty until `predicate` holds for everything the child
-    /// has written so far, raw — for output that never reaches the screen.
-    /// Bounded and reported like [`wait_for_screen`](Self::wait_for_screen).
+    /// [`wait_for_screen`](Self::wait_for_screen) over the raw output.
     pub fn wait_for_output<F>(&mut self, predicate: F) -> Result<(), String>
     where
         F: Fn(&[u8]) -> bool,
@@ -341,7 +337,6 @@ impl PtyChild {
         ))
     }
 
-    /// Everything the child has written so far, raw.
     pub fn output(&self) -> &[u8] {
         &self.raw
     }

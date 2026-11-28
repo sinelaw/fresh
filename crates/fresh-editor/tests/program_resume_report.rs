@@ -1,15 +1,6 @@
-//! Fresh as an OSC 7577 ("Program Resume") program: run in a terminal that
-//! offers the protocol (it sets `OSC7577_TOKEN`), fresh tells the terminal the
-//! command that brings this launch back after the terminal restarts, signed
-//! with that token, and withdraws it (`clear`) when the user quits.
-//!
-//! Driven through the real binary on a pty, reading the raw bytes it writes:
-//! a report is an escape sequence addressed to the terminal, so it never
-//! shows on the screen. Each report is checked with the same verifier fresh's
-//! own terminals use, so a MAC, time or encoding mistake fails here.
-//!
-//! Linux-gated like the other binary-driving tests: `XDG_*` isolation of the
-//! config, state and socket trees works there.
+//! Fresh as an OSC 7577 program: the real binary on a pty, with the reports
+//! it writes read raw and checked by the verifier Fresh's own terminals use.
+//! Linux-only, for `XDG_*` isolation.
 #![cfg(target_os = "linux")]
 
 use crate::common::pty::{pty_available, spawn_on_pty, ChildStdin, PtyChild};
@@ -17,7 +8,6 @@ use fresh::services::program_resume::{check_report, ResumeCommand, Verdict};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The token "the terminal" (this test) hands fresh.
 const TOKEN: &str = "test-token-0123456789abcdef";
 
 const CTRL_Q: &[u8] = &[0x11];
@@ -25,7 +15,6 @@ const CTRL_Q: &[u8] = &[0x11];
 /// The menu bar, i.e. "the editor has drawn".
 const MENU_BAR: &str = "Help";
 
-/// `fresh` confined to `home`, in `home/project`, with the protocol on.
 fn isolated_fresh(home: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fresh"));
     cmd.current_dir(home.join("project"))
@@ -59,16 +48,13 @@ fn setup(home: &Path) -> PathBuf {
     project.canonicalize().unwrap()
 }
 
-/// Every OSC 7577 report in `output`, verified against [`TOKEN`], in order.
 fn reports(output: &[u8]) -> Vec<(u32, Verdict)> {
     let text = String::from_utf8_lossy(output);
     text.split("\x1b]7577;")
         .skip(1)
         .filter_map(|rest| rest.split_once("\x1b\\").map(|(payload, _)| payload))
         .map(|payload| {
-            // Checked at the report's own time: whether fresh's clock agrees
-            // with the window is the terminal's question, not what these
-            // tests are about, and the wall clock moves while they run.
+            // At the report's own time, so the wall clock doesn't matter.
             let time = payload
                 .split(':')
                 .find_map(|pair| pair.strip_prefix("time="))
@@ -102,9 +88,6 @@ fn resume(argv: &[&str], cwd: &Path) -> Verdict {
     })
 }
 
-/// A workspace launch reports `fresh --restore` in its directory — forced,
-/// so it reopens the workspace whatever `restore_previous_session` says —
-/// carrying the flags that shaped it, and a deliberate quit clears it.
 #[test]
 fn a_workspace_launch_reports_restore_and_clears_on_quit() {
     if !pty_available() {
@@ -138,7 +121,6 @@ fn a_workspace_launch_reports_restore_and_clears_on_quit() {
     );
 }
 
-/// `fresh FILE` reports the same file, by absolute path.
 #[test]
 fn a_file_launch_reports_its_files() {
     if !pty_available() {
@@ -158,8 +140,6 @@ fn a_file_launch_reports_its_files() {
     client.kill();
 }
 
-/// `--wait` is an `$EDITOR` launch: it belongs to the program waiting on it,
-/// so it reports nothing to resume on its own.
 #[test]
 fn a_wait_launch_reports_nothing() {
     if !pty_available() {
@@ -183,9 +163,6 @@ fn a_wait_launch_reports_nothing() {
     );
 }
 
-/// The terminal's token stays with fresh: a shell in one of fresh's own
-/// terminals gets a token of its own (fresh is its terminal), never the one
-/// fresh was handed.
 #[test]
 fn fresh_terminals_get_their_own_token() {
     if !pty_available() {
@@ -206,8 +183,6 @@ fn fresh_terminals_get_their_own_token() {
     client
         .wait_for_screen(|s| s.contains("Terminal 0 opened"))
         .expect("a terminal should open");
-    // The pty buffers the line until the shell reads it. `case` prints a
-    // verdict rather than the token, which the screen may be too narrow for;
     // `$((…))` keeps each verdict off the echoed command line.
     client
         .send(
@@ -231,8 +206,6 @@ fn fresh_terminals_get_their_own_token() {
     );
 }
 
-/// A daemon client reports `fresh -a NAME`: after the terminal restarts that
-/// rejoins the daemon (or starts it again, restoring its workspace).
 #[test]
 fn a_daemon_client_reports_reattaching() {
     if !pty_available() {
@@ -259,9 +232,7 @@ fn a_daemon_client_reports_reattaching() {
     assert_eq!(sent[0].1, resume(&[&binary(), "-a", session], &project));
 }
 
-/// A daemon that dies without saying `Quit` — crashed, or killed at logout —
-/// is not the user ending fresh: its client keeps the report (no `clear`), so
-/// the terminal can still bring it back.
+/// A crashed or killed daemon is not the user quitting.
 #[test]
 fn a_daemon_client_keeps_its_report_when_the_daemon_dies() {
     if !pty_available() {
@@ -295,8 +266,6 @@ fn a_daemon_client_keeps_its_report_when_the_daemon_dies() {
     );
 }
 
-/// `editor.resume_in_terminal` off: fresh tells the terminal nothing, even
-/// though the terminal offers the protocol.
 #[test]
 fn resume_in_terminal_off_reports_nothing() {
     if !pty_available() {

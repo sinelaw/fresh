@@ -32,8 +32,6 @@ use crate::state::EditorState;
 use crate::model::event::{BufferId, LeafId, SplitDirection, SplitId};
 use crate::services::terminal::TerminalId;
 
-/// How often terminals' OSC 7577 resume records are checked for changes and
-/// exited owners (see `Editor::check_program_resume_records`).
 const PROGRAM_RESUME_POLL: std::time::Duration = std::time::Duration::from_secs(1);
 use crate::state::ViewMode;
 use crate::view::split::{SplitNode, SplitViewState};
@@ -847,13 +845,9 @@ impl Editor {
     /// while its on-disk file is authoritative) or one without a split layout
     /// yet. Best-effort — a failed write is logged and swallowed so a checkpoint
     /// never disrupts the interactive action that triggered it.
-    /// Save each window whose terminals' resume records (OSC 7577) changed:
-    /// a program reported, replaced or cleared its command, or one exited.
-    /// The spec has a terminal save each record when it happens — a
-    /// terminal that is killed (logout, reboot, a crash) has no chance to
-    /// save at quit. Runs at most once per [`PROGRAM_RESUME_POLL`], which
-    /// also bounds how often a program that reports on every keystroke can
-    /// cause a write, and is when exited owners are noticed.
+    /// Saves windows whose terminals' OSC 7577 records changed, as the spec
+    /// asks: a killed editor never saves at quit. The poll interval also
+    /// limits writes from a program that reports on every keystroke.
     pub(crate) fn check_program_resume_records(&mut self) {
         let now = self.time_source().now();
         let mut changed = Vec::new();
@@ -868,7 +862,7 @@ impl Editor {
             let mut any = false;
             for terminal_id in window.terminal_manager.terminal_ids() {
                 if let Some(handle) = window.terminal_manager.get(terminal_id) {
-                    // Poll every terminal: each one's flag is cleared as read.
+                    // No short-circuit: polling clears each terminal's flag.
                     any |= handle.poll_program_resume(now);
                 }
             }
@@ -1168,12 +1162,9 @@ impl crate::app::window::Window {
                     && self.resources.config.terminal.resume_agents
                     && !nothing_to_resume
             });
-        // A program the terminal was running reported how to resume it (OSC
-        // 7577): it knows its own state better than the launch command does,
-        // so it comes before that. Not for a terminal with an agent-resume
-        // spec: its launcher decides how that one comes back, and
-        // `terminal.resume_agents` off must not be bypassed by the agent's
-        // own report.
+        // An OSC 7577 report beats the launch command, but not an
+        // agent-resume spec: `resume_agents` off must not be bypassed by the
+        // agent's own report.
         let mut program_resume = if terminal.agent_resume.is_none() {
             self.program_resume_to_run(terminal)
         } else {
@@ -1199,12 +1190,8 @@ impl crate::app::window::Window {
             Some(dir) if !dir.is_dir() => Some(self.root.clone()),
             other => other.cloned(),
         };
-        // A resumed program starts where it reported (checked to exist by
-        // `program_resume_to_run`), else where it was when it reported (read
-        // from the OS then), else where a new terminal starts: the
-        // workspace root. Never the terminal's own saved directory, which
-        // can come from OSC 7 — a directory any output can claim, which the
-        // spec keeps out of a resume unless the user opts in.
+        // Never the terminal's saved directory: it can come from OSC 7,
+        // which the spec keeps out of a resume without an opt-in.
         let cwd = match program_resume {
             Some(r) => r
                 .command
@@ -1224,10 +1211,8 @@ impl crate::app::window::Window {
         );
         let terminal_id = match spawned {
             Ok(id) => id,
-            // The resumed program couldn't start (not installed any more, or
-            // not on the PATH fresh runs it with): the terminal is the one it
-            // would have been without the report, rather than lost from the
-            // workspace. Not a retry of the program — the spec rules that out.
+            // E.g. uninstalled, or only on a PATH the shell's rc files set:
+            // keep the terminal rather than lose it. Not a retry (spec).
             Err(e) if program_resume.is_some() => {
                 tracing::warn!(
                     "Terminal {}: could not resume {:?} ({}); starting it as before",
@@ -1276,21 +1261,13 @@ impl crate::app::window::Window {
             self.terminal_backing_files.remove(&predicted_id);
         }
 
-        // A shell pane brought back running the program it had: once that
-        // program quits, the pane goes back to being the shell it was (see
-        // `handle_terminal_exited`), as if the program had been started from
-        // its prompt. A pane launched with its own command keeps the usual
-        // exit behaviour.
-        // The record now belongs to the process just started, as the spec
-        // has it: kept (and saved again) while that program runs, even if it
-        // never reports for itself.
+        // The spec hands the record to the process just started.
         if let (Some(resume), Some(handle)) =
             (program_resume, self.terminal_manager.get(terminal_id))
         {
             handle.adopt_program_resume(resume.clone());
         }
-        // A plain shell has no launch command, or the empty plain-shell marker
-        // a plugin-opened one carries.
+        // Only a plain shell gets its shell back (see `handle_terminal_exited`).
         if program_resume.is_some() && launch_argv.is_none() {
             tracing::info!(
                 "Terminal {} resumed its program via OSC 7577: {:?}",
@@ -1328,13 +1305,9 @@ impl crate::app::window::Window {
         Some(buffer_id)
     }
 
-    /// The OSC 7577 resume command saved for `terminal`, when it should run:
-    /// `terminal.resume_programs` is on, the editor isn't running as root
-    /// (the spec asks for an explicit opt-in there), the directory it runs
-    /// in still exists (the spec's rule: don't resume elsewhere), and the
-    /// workspace runs commands on this machine — the report came from a
-    /// local PTY, and its program means nothing inside a container or on a
-    /// remote host.
+    /// Root needs an explicit opt-in and a vanished reported `cwd` cancels the
+    /// resume (both spec rules). The report came from a local PTY, so it
+    /// means nothing in a container or remote backend.
     fn program_resume_to_run<'t>(
         &self,
         terminal: &'t SerializedTerminalWorkspace,
@@ -1391,7 +1364,6 @@ impl crate::app::window::Window {
         };
         let wrapper = self.apply_remote_terminal_env(wrapper);
         let env_delta = self.terminal_env_delta(&wrapper);
-        // OSC 7577 tokens follow `terminal.resume_programs` as it is now.
         self.terminal_manager
             .set_program_resume(self.resources.config.terminal.resume_programs);
         self.terminal_manager.spawn(
@@ -3153,7 +3125,6 @@ impl crate::app::window::Window {
                 // from (#3074).
                 auto_title: exited.auto_title.clone(),
                 script_access: exited.script_access,
-                // Its process is gone, and with it whatever it reported.
                 program_resume: None,
             });
         }

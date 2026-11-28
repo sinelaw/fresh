@@ -27,10 +27,9 @@ mod relay_unix;
 /// Reason the client exited
 #[derive(Debug)]
 pub enum ClientExitReason {
-    /// Server closed the connection normally: it said `Quit` (the editor
-    /// quit, or the user detached this client)
+    /// The server said `Quit`: the editor quit, or this client detached
     ServerQuit,
-    /// Server went away without saying so (crashed, or was killed)
+    /// The server vanished without a `Quit` (crashed, or was killed)
     ServerGone,
     /// User requested detach
     Detached,

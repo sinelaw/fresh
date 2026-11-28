@@ -280,8 +280,6 @@ impl TerminalHandle {
         self.cwd.clone()
     }
 
-    /// The command a program in this terminal reported for resuming it (OSC
-    /// 7577), when one is still running there.
     pub fn program_resume_command(
         &self,
         now: std::time::Instant,
@@ -289,8 +287,7 @@ impl TerminalHandle {
         self.state.lock().ok()?.program_resume_command(now)
     }
 
-    /// Notice exited owners as of `now`; whether this terminal's resume
-    /// records changed since the last call.
+    /// Whether the OSC 7577 records changed since the last call.
     pub fn poll_program_resume(&self, now: std::time::Instant) -> bool {
         self.state
             .lock()
@@ -298,8 +295,6 @@ impl TerminalHandle {
             .unwrap_or(false)
     }
 
-    /// Make `command` the resume record of this terminal's child, which was
-    /// started to resume it, until the child reports for itself or exits.
     pub fn adopt_program_resume(&self, record: crate::services::program_resume::ResumeRecord) {
         if let (Some(pid), Ok(mut state)) = (self.pid, self.state.lock()) {
             state.adopt_program_resume(pid, record);
@@ -360,10 +355,7 @@ pub struct TerminalManager {
     graphics: GraphicsHost,
     /// The colors panes are drawn in, for programs that ask; editor-wide.
     colors: TerminalColors,
-    /// Whether terminals spawned from now on take part in OSC 7577 Program
-    /// Resume (`terminal.resume_programs`): get a token, and have their
-    /// programs' reports recorded. The owning window sets it from its config
-    /// before each spawn.
+    /// `terminal.resume_programs`, set by the window before each spawn.
     program_resume: bool,
 }
 
@@ -390,8 +382,6 @@ impl TerminalManager {
         }
     }
 
-    /// Set whether terminals spawned from now on take part in OSC 7577
-    /// Program Resume (see the field).
     pub fn set_program_resume(&mut self, enabled: bool) {
         self.program_resume = enabled;
     }
@@ -485,13 +475,8 @@ impl TerminalManager {
         let pty_pair = open_pty(cols, rows, px_width, px_height)?;
         let cwd_is_local = !terminal_wrapper.manages_cwd;
 
-        // Program Resume (OSC 7577): a local PTY gets a token of its own, so
-        // the programs in it can report how to resume them. Never through a
-        // wrapper that leaves this machine (docker/ssh), nor a shell setting
-        // that does (`terminal.shell` = ssh, distrobox, sudo, …): the token
-        // is a secret that must stay here, with this user. Not on Windows,
-        // where the protocol's pids can't be checked against the pane (Rex
-        // leaves it off there too).
+        // OSC 7577: the token must stay on this machine, with this user.
+        // Not on Windows, where pids can't be checked against the pane.
         let program_resume_token = (self.program_resume
             && cwd_is_local
             && cfg!(not(windows))
@@ -533,9 +518,7 @@ impl TerminalManager {
         terminal_state.set_remote_program(!cwd_is_local);
         if let Some(token) = program_resume_token {
             let mut tracker = crate::services::program_resume::ResumeTracker::new(token);
-            // The child is the session leader of its PTY (portable-pty runs
-            // it under `setsid`); reports from outside that session aren't
-            // this terminal's.
+            // portable-pty runs the child under `setsid`.
             tracker.set_session_leader(child_pid);
             terminal_state.enable_program_resume(tracker);
         }

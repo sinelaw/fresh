@@ -6161,12 +6161,8 @@ fn run_attach(
     #[cfg(windows)]
     let _ = fresh_winterm::restore_console_mode(original_console_mode);
 
-    // The daemon ended this client — the editor quit, or the user detached
-    // (which the daemon answers with `Quit` too): withdraw the resume report.
-    // `Detached` is *not* that: it is stdin reaching EOF, i.e. this terminal
-    // going away, which is exactly when the report must survive. A daemon
-    // that vanished without a word (`ServerGone`: crashed, or killed at
-    // logout) and errors keep it as well.
+    // Clear only when the user ended it. `Detached` is stdin EOF, i.e. the
+    // terminal going away, which is when the report must survive.
     if matches!(
         result,
         Ok(client::ClientExitReason::ServerQuit | client::ClientExitReason::VersionMismatch { .. })
@@ -6206,9 +6202,7 @@ fn run_attach(
     Ok(())
 }
 
-/// The flags that shape a launch and must survive a resume: the config file
-/// (made absolute — the resume may run elsewhere), the locale, and the
-/// plugin / init switches.
+/// The flags that must survive a resume.
 fn resume_flags(
     config: Option<&Path>,
     locale: Option<&str>,
@@ -6239,18 +6233,9 @@ fn resume_flags(
     Some(flags)
 }
 
-/// The command that brings a direct (in-terminal) launch back after the
-/// terminal restarts, for OSC 7577:
-///
-///   * a workspace launch: `fresh --restore` in the workspace's directory,
-///     which reopens it as it was saved — forced, so the resume works even
-///     with `restore_previous_session` off;
-///   * a file launch: the same files (made absolute), the same way;
-///   * `--diff`: the same two files.
-///
-/// `None` for what can't be reproduced: input read from stdin, a remote
-/// (SSH) launch — which would prompt, and the protocol keeps its token on
-/// this machine — and `--no-restore`, which keeps nothing to resume.
+/// OSC 7577 resume command for a direct launch. `--restore` so it works even
+/// with `restore_previous_session` off. `None` for stdin, SSH (would prompt)
+/// and `--no-restore`.
 fn direct_resume_command(
     args: &Args,
     file_launch: bool,
@@ -6301,10 +6286,8 @@ fn direct_resume_command(
     })
 }
 
-/// `editor.resume_in_terminal` for a daemon client, which builds no editor
-/// of its own: read from `--config` when given, else the layered config for
-/// `working_dir`. A config that can't be read means the default (on); the
-/// launch reports its problems elsewhere.
+/// A daemon client builds no editor, so it reads the config itself. An
+/// unreadable config means the default (on).
 fn resume_in_terminal_enabled(config_path: Option<&Path>, working_dir: &Path) -> bool {
     let config = match config_path {
         Some(path) => config::Config::load_from_file(path).ok(),
@@ -6315,11 +6298,8 @@ fn resume_in_terminal_enabled(config_path: Option<&Path>, working_dir: &Path) ->
     config.is_none_or(|c| c.editor.resume_in_terminal)
 }
 
-/// The command that re-attaches this terminal after it restarts, for OSC
-/// 7577: a bare `fresh` for the shared (auto-attach) daemon, else `fresh -a
-/// [NAME]`. If the daemon outlived the terminal this rejoins the very same
-/// editor; if not, it starts one, which restores the workspace. `None` for a
-/// remote (SSH) daemon, which the resume would have to reconnect to.
+/// OSC 7577 resume command for a daemon client: rejoins the daemon if it
+/// outlived the terminal, else starts one. `None` for an SSH daemon.
 fn attach_resume_command(
     session_name: Option<&str>,
     orchestrator_mode: bool,
@@ -6852,10 +6832,8 @@ fn real_main() -> AnyhowResult<()> {
     #[cfg(all(not(windows), feature = "gui"))]
     let console_available = true;
 
-    // Program Resume (OSC 7577): take the terminal's token out of the
-    // environment before anything can inherit it — the daemon, LSP servers,
-    // embedded shells (each of which gets a token of its own) — and keep it
-    // for reporting how to resume this launch. First, while no thread exists.
+    // OSC 7577: take the token out of the environment before any thread or
+    // child exists.
     fresh::services::program_resume::init_from_env();
 
     // Enable backtraces for error reporting if not already set.
@@ -6927,9 +6905,8 @@ fn real_main() -> AnyhowResult<()> {
         }
     }
 
-    // `--wait` is how `$EDITOR` / `core.editor` launches say so; such an
-    // editor belongs to the program waiting on it, so it is not reported for
-    // resuming on its own (see `direct_resume_command`).
+    // A `--wait` editor belongs to the program waiting on it (git), so it
+    // isn't reported for resuming.
     let launched_with_wait = cli.wait;
 
     // Convert to legacy Args format for compatibility
@@ -7167,9 +7144,7 @@ fn real_main() -> AnyhowResult<()> {
             editor.set_diff_launch(left.clone(), right.clone());
         }
 
-        // Tell the terminal how to bring this launch back if it restarts
-        // (OSC 7577; a no-op in a terminal that doesn't offer it). Decided
-        // before first-run setup consumes the stdin stream.
+        // Before first-run setup consumes the stdin stream.
         let resume_command = if config.editor.resume_in_terminal
             && is_interactive_launch(&args)
             && !launched_with_wait
@@ -7254,9 +7229,8 @@ fn real_main() -> AnyhowResult<()> {
     // Restore terminal state
     terminal_modes.undo();
 
-    // The loop ends cleanly only when the user quit: withdraw the resume
-    // report, so the terminal doesn't bring back an editor that was closed
-    // on purpose. An error exit (a lost terminal) keeps it.
+    // A clean exit is a user quit; an error exit (lost terminal) keeps the
+    // report.
     if result.is_ok() {
         fresh::services::program_resume::clear_resume();
     }
@@ -7314,8 +7288,7 @@ fn handle_suspend_request(
         let keyboard_config = KeyboardConfig::from_editor_config(&editor.config().editor);
         terminal_modes::suspend_and_resume(terminal_modes, Some(&keyboard_config))
             .context("Failed to suspend process")?;
-        // Back in the foreground: the terminal may have taken a report from
-        // whatever ran meanwhile, so say again how to resume this editor.
+        // Something else may have reported while we were suspended.
         fresh::services::program_resume::refresh_resume();
         editor.request_full_redraw();
         editor.set_status_message(fresh_i18n::t!("status.resumed_after_suspend").to_string());

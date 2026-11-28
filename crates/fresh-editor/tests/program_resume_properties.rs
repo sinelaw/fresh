@@ -1,17 +1,6 @@
-//! Property tests for both sides of OSC 7577 ("Program Resume").
-//!
-//! **Program side** (fresh reporting to the terminal it runs in): whatever
-//! command fresh reports, a conforming terminal reads back exactly that
-//! command, from exactly that pid, at exactly that time; any change to the
-//! bytes on the wire, or a different token, gets the report ignored; and a
-//! reporter's stream of reports, refreshes and clears always verifies, with
-//! strictly increasing times, saying what a model of it says.
-//!
-//! **Terminal side** (fresh hosting programs in its terminals): a random
-//! stream of valid, forged, replayed, clearing and malformed reports, mixed
-//! with ordinary output and cut into arbitrary PTY reads, leaves the
-//! terminal's resume record where a model of the spec's rules says it should
-//! be.
+//! Property tests for both sides of OSC 7577: the program side round-trips
+//! and can't be tampered with, and the terminal side's record matches a model
+//! of the spec's rules for any mix of reports, output and read boundaries.
 
 use fresh::services::program_resume::{
     check_report, encode_body, encode_sequence, new_token, Ignored, ProgramReporter,
@@ -23,8 +12,7 @@ use proptest::prelude::*;
 use std::path::PathBuf;
 use std::time::Instant;
 
-/// The clock every check here runs on: fixed, so no result depends on when
-/// the test runs or how long it takes.
+/// A fixed clock, so nothing depends on when the test runs.
 const NOW: u64 = 1_800_000_000;
 
 fn fixed_clock() -> u64 {
@@ -35,12 +23,10 @@ fn fixed_clock() -> u64 {
 // Generators
 // ---------------------------------------------------------------------------
 
-/// A token of the shape a terminal hands out.
 fn token() -> impl Strategy<Value = String> {
     "[A-Za-z0-9_-]{22,64}"
 }
 
-/// A program: a bare name or an absolute path.
 fn program() -> impl Strategy<Value = String> {
     prop_oneof![
         "[a-z][a-z0-9_.+]{0,12}",
@@ -48,8 +34,7 @@ fn program() -> impl Strategy<Value = String> {
     ]
 }
 
-/// Any argument text the protocol can carry: no control characters, but
-/// otherwise anything (spaces, quotes, `:`/`=`/`,`, non-ASCII).
+/// Anything but control characters.
 fn argument() -> impl Strategy<Value = String> {
     "\\PC{0,16}"
 }
@@ -66,7 +51,6 @@ fn command() -> impl Strategy<Value = ResumeCommand> {
         })
 }
 
-/// The payload of a sequence: what a terminal's scanner hands its verifier.
 fn payload(seq: &str) -> &str {
     seq.strip_prefix("\x1b]7577;")
         .and_then(|s| s.strip_suffix("\x1b\\"))
@@ -77,11 +61,10 @@ fn payload(seq: &str) -> &str {
 // Program side
 // ---------------------------------------------------------------------------
 
-/// What the program side is asked to do, for the reporter model.
 #[derive(Debug, Clone)]
 enum ProgramOp {
     Report(ResumeCommand),
-    /// A command the protocol can't carry (relative program path).
+    /// A relative program path.
     ReportInexpressible,
     Refresh,
     Clear,
@@ -99,8 +82,7 @@ fn program_op() -> impl Strategy<Value = ProgramOp> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
-    /// Round trip: a command fresh can report is read back unchanged, and
-    /// one it can't is one that would not fit in what every terminal takes.
+    /// Anything not read back unchanged must have been too long to send.
     #[test]
     fn program_reports_round_trip(
         cmd in command(),
@@ -126,9 +108,6 @@ proptest! {
         }
     }
 
-    /// Integrity: changing any one byte of a report, or checking it with
-    /// another pane's token, gets it ignored — never read as some other
-    /// command.
     #[test]
     fn program_reports_cannot_be_altered_or_replayed_elsewhere(
         cmd in command(),
@@ -157,11 +136,8 @@ proptest! {
         );
     }
 
-    /// The reporter against a model: every sequence it emits verifies, times
-    /// strictly increase (so a terminal never drops one as a replay), a
-    /// refresh repeats the last command, and an inexpressible command or a
-    /// quit withdraws it — and only it: with nothing reported, nothing is
-    /// sent.
+    /// Times strictly increase, and `clear` is sent only to withdraw a
+    /// standing report.
     #[test]
     fn program_reporter_matches_its_model(
         ops in prop::collection::vec(program_op(), 1..24),
@@ -219,25 +195,16 @@ proptest! {
 // Terminal side
 // ---------------------------------------------------------------------------
 
-/// One thing that appears in a terminal's output.
 #[derive(Debug, Clone)]
 enum TerminalOp {
-    /// A correctly signed report of this command, newer than any before.
     Report(ResumeCommand),
-    /// The same, signed with some other token.
     Forged(ResumeCommand),
-    /// An earlier report sent again (the program's own bytes, replayed).
     Replay(prop::sample::Index),
-    /// A correctly signed `clear`.
     Clear,
-    /// A correctly signed report whose content breaks a rule (a relative
-    /// program path), which drops the owner's record.
+    /// Signed, but with a relative program path: drops the owner's record.
     Malformed,
-    /// Ordinary output: anything without ESC or BEL.
     Noise(Vec<u8>),
-    /// An introducer that never gets its terminator — a program killed
-    /// mid-write, or a `cat` of half a log. It must not swallow a report
-    /// that follows.
+    /// An unterminated introducer; must not swallow the next report.
     Stray,
 }
 
@@ -260,10 +227,6 @@ fn terminal_op() -> impl Strategy<Value = TerminalOp> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(128))]
 
-    /// The terminal against a model of the spec's rules: only reports signed
-    /// with the pane's token and not older than the owner's last count; `clear`
-    /// and a rejected report both drop the record; and none of it depends on
-    /// how the output was cut into reads or what surrounds it.
     #[test]
     fn terminal_record_matches_its_model(
         ops in prop::collection::vec(terminal_op(), 1..30),
@@ -330,8 +293,6 @@ proptest! {
             state.process_output(&rest[..n]);
             rest = &rest[n..];
         }
-        // A record without a `cwd` keeps its owner's own working directory,
-        // where the platform exposes it, apart from the command.
         let owner_cwd = if cfg!(target_os = "linux") {
             std::env::current_dir().ok()
         } else {

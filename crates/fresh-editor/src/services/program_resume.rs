@@ -1,33 +1,16 @@
-//! Program Resume (OSC 7577): both sides of the protocol.
+//! Program Resume (OSC 7577), both sides: Fresh reporting itself to the
+//! terminal it runs in ([`ProgramReporter`]), and Fresh's terminals taking
+//! reports from their programs ([`ResumeTracker`]).
 //!
-//! The protocol (draft revision 0.5,
-//! <https://www.superlogical.com/rex/docs/build/program-resume>) lets a program
-//! running in a terminal tell that terminal how to start it again — `nvim -S
-//! session.vim`, `fresh --restore` — so that after the terminal restarts it
-//! can bring each pane back running what it ran, not as a bare shell.
+//! Spec (draft rev 0.5): <https://www.superlogical.com/rex/docs/build/program-resume>
 //!
 //! ```text
-//! ESC ] 7577 ; pid=<pid>:time=<unix secs>:argv=<b64>,<b64>…[:cwd=<b64>]:mac=<hex> ST
-//! ESC ] 7577 ; pid=<pid>:time=<unix secs>:clear=1:mac=<hex> ST
+//! ESC ] 7577 ; pid=<pid>:time=<secs>:argv=<b64>,…[:cwd=<b64>]:mac=<hex> ST
+//! ESC ] 7577 ; pid=<pid>:time=<secs>:clear=1:mac=<hex> ST
 //! ```
 //!
-//! A terminal that implements it puts a random per-pane secret in
-//! `OSC7577_TOKEN`; a report is only believed when its `mac` is
-//! `sha256(<body up to ":mac="> ":" <token>)`, so output that merely *prints*
-//! the sequence (a `cat` of a log, a remote host) cannot plant a command.
-//!
-//! Fresh plays both parts:
-//!
-//!   * **Program** ([`ProgramReporter`]): fresh itself, run in a terminal that
-//!     sets the token, reports the command that reopens its workspace and
-//!     clears it when the user quits.
-//!   * **Terminal** ([`ResumeTracker`]): fresh's embedded terminals hand each
-//!     local shell its own token, verify the reports its programs send, and
-//!     the workspace persists the current one so a restored terminal re-runs
-//!     it (see `Window::restore_terminal`).
-//!
-//! Everything protocol-shaped — encoding, the strict parse, the MAC — lives
-//! here so both parts agree on it by construction.
+//! `mac` is `sha256(<body> ":" <token>)` with the pane's `OSC7577_TOKEN`, so
+//! output that merely prints the sequence can't plant a command.
 
 use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, STANDARD};
 use base64::engine::DecodePaddingMode;
@@ -39,38 +22,30 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// The environment variable a terminal sets to advertise support and carry the
-/// per-pane secret.
 pub const TOKEN_ENV: &str = "OSC7577_TOKEN";
 
-/// Reports whose `time` is further than this from the receiver's clock are
-/// ignored (the spec's recommended window).
+/// The spec's recommended window around the receiver's clock.
 pub const TIME_WINDOW_SECS: u64 = 60;
 
-/// The longest sequence a program may send and expect every terminal to take
-/// (the spec's minimum), counted over the whole escape sequence. The program
-/// side never sends more.
+/// What every terminal must accept, over the whole sequence (spec). The
+/// program side never sends more.
 pub const MIN_ACCEPTED_SEQUENCE_BYTES: usize = 2048;
 
-/// The longest report *payload* the terminal side buffers. Larger than the
-/// spec's minimum, which is all a terminal owes; anything past it is abandoned
-/// so a stray introducer without a terminator can't grow without bound.
+/// Bounds the buffer for an unterminated sequence; above the spec's minimum.
 const MAX_PAYLOAD_BYTES: usize = 8192;
 
-/// The most argv elements the terminal side takes (the spec's minimum is 64).
+/// The spec's minimum is 64.
 const MAX_ARGV: usize = 256;
 
-/// The keys this implementation understands, which a report may list in
-/// `need`.
+/// Keys a report may list in `need`.
 const IMPLEMENTED_KEYS: &[&str] = &["pid", "time", "mac", "argv", "cwd", "clear", "need"];
 
-/// Standard alphabet, padding optional on decode, as the spec allows.
+/// Padding is optional on decode (spec).
 const B64_DECODE: GeneralPurpose = GeneralPurpose::new(
     &base64::alphabet::STANDARD,
     GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
 );
 
-/// Seconds since the Unix epoch, now.
 pub fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -78,8 +53,7 @@ pub fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
-/// Whether `token` has the shape the spec gives a token: 22–64 characters of
-/// `[A-Za-z0-9_-]`.
+/// 22–64 characters of `[A-Za-z0-9_-]` (spec).
 pub fn is_valid_token(token: &str) -> bool {
     (22..=64).contains(&token.len())
         && token
@@ -87,8 +61,7 @@ pub fn is_valid_token(token: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// A new random token for one terminal pane: 64 hex characters (two v4 UUIDs,
-/// 244 random bits from the OS CSPRNG).
+/// 64 hex characters: two v4 UUIDs, 244 bits from the OS CSPRNG.
 pub fn new_token() -> String {
     format!(
         "{}{}",
@@ -97,7 +70,6 @@ pub fn new_token() -> String {
     )
 }
 
-/// The report MAC: lowercase hex SHA-256 of `body ":" token`.
 pub fn compute_mac(body: &str, token: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(body.as_bytes());
@@ -111,8 +83,7 @@ pub fn compute_mac(body: &str, token: &str) -> String {
     out
 }
 
-/// Equality that takes the same time wherever the inputs differ, so the MAC
-/// check does not leak how much of a forged MAC was right.
+/// Constant time, so the MAC check doesn't leak how much of a forgery matched.
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -120,24 +91,17 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// A command to resume a program with: what a terminal records from a report,
-/// and what a workspace persists for a terminal pane.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResumeCommand {
-    /// Program first (a bare name, resolved on `PATH` when it runs, or an
-    /// absolute path), then its arguments, each passed unchanged as one
-    /// argument — never joined into shell source.
+    /// Passed as an argument list, never joined into shell source.
     pub argv: Vec<String>,
-    /// The directory to run it in, when the report named one (or, on the
-    /// terminal side, the owner's own working directory at save time).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<PathBuf>,
 }
 
 impl ResumeCommand {
-    /// Whether `argv[0]` is a program the spec allows: a bare name that does
-    /// not look like an option, or an absolute path. A relative path would
-    /// depend on a directory nobody can promise at resume time.
+    /// A bare name or an absolute path (spec): a relative one depends on a
+    /// directory nobody can promise at resume time.
     fn program_is_valid(argv: &[String]) -> bool {
         let Some(program) = argv.first() else {
             return false;
@@ -149,12 +113,9 @@ impl ResumeCommand {
     }
 }
 
-/// What a terminal keeps for a pane: the reported command, plus — when the
-/// report named no `cwd` — the owner's own working directory, read from the
-/// OS when the report was accepted (the spec's second source). The two are
-/// kept apart because they fail differently: a reported `cwd` that no longer
-/// exists means "don't resume", an owner's one only "start in the default
-/// directory instead".
+/// `owner_cwd` (the owner's directory when the report was accepted) is kept
+/// apart from a reported `cwd`: a vanished reported `cwd` cancels the resume,
+/// a vanished `owner_cwd` doesn't.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResumeRecord {
     #[serde(flatten)]
@@ -167,18 +128,13 @@ pub struct ResumeRecord {
 // Program side
 // ============================================================================
 
-/// What a program asks of its terminal.
 #[derive(Debug, Clone, Copy)]
 pub enum Report<'a> {
-    /// Run this to resume me.
     Resume(&'a ResumeCommand),
-    /// Forget me: I was quit on purpose.
     Clear,
 }
 
-/// The body of a report (everything before `:mac=`), or `None` when the
-/// command can't be expressed in the protocol: an element that isn't valid
-/// text for it, a relative program path, a relative `cwd`.
+/// Everything before `:mac=`; `None` when the protocol can't express it.
 pub fn encode_body(pid: u32, time: u64, report: Report<'_>) -> Option<String> {
     let mut body = format!("pid={pid}:time={time}");
     match report {
@@ -206,8 +162,7 @@ pub fn encode_body(pid: u32, time: u64, report: Report<'_>) -> Option<String> {
     Some(body)
 }
 
-/// The whole escape sequence for `report`, signed with `token`, or `None` when
-/// it can't be expressed or would be longer than every terminal must accept.
+/// `None` when it can't be expressed or exceeds [`MIN_ACCEPTED_SEQUENCE_BYTES`].
 pub fn encode_sequence(pid: u32, time: u64, report: Report<'_>, token: &str) -> Option<String> {
     let body = encode_body(pid, time, report)?;
     let mac = compute_mac(&body, token);
@@ -215,31 +170,20 @@ pub fn encode_sequence(pid: u32, time: u64, report: Report<'_>, token: &str) -> 
     (seq.len() <= MIN_ACCEPTED_SEQUENCE_BYTES).then_some(seq)
 }
 
-/// Fresh's own reporting, as a program running in a terminal that implements
-/// OSC 7577.
-///
-/// Holds the token (taken out of the environment at startup so nothing fresh
-/// starts — the daemon, LSP servers, embedded shells — inherits it), the
-/// command last reported, and the last `time` used, since a terminal ignores
-/// a report that is not newer than the previous one from the same pid.
+/// Fresh as a program, reporting to the terminal it runs in.
 #[derive(Debug)]
 pub struct ProgramReporter {
     token: String,
     pid: u32,
     last_time: u64,
     current: Option<ResumeCommand>,
-    /// Seconds since the epoch: the system clock unless a test gives another.
     clock: fn() -> u64,
 }
 
 impl ProgramReporter {
-    /// Take `OSC7577_TOKEN` out of this process's environment, and return a
-    /// reporter when it held a well-formed token.
-    ///
-    /// The variable is removed whatever it held: the spec has a program that
-    /// reports unset it for the children it starts, and fresh starts many.
-    /// Call this before any thread is spawned — environment writes race with
-    /// concurrent reads on some platforms.
+    /// Always removes `OSC7577_TOKEN`, so no child (daemon, LSP server,
+    /// embedded shell) inherits it, as the spec asks. Call before any thread
+    /// exists: environment writes race with reads.
     pub fn take_from_env() -> Option<Self> {
         let token = std::env::var(TOKEN_ENV).ok();
         if std::env::var_os(TOKEN_ENV).is_some() {
@@ -249,13 +193,11 @@ impl ProgramReporter {
         Some(Self::new(token, std::process::id()))
     }
 
-    /// A reporter for `pid`, signing with `token` (which
-    /// [`Self::take_from_env`] reads from the terminal).
     pub fn new(token: String, pid: u32) -> Self {
         Self::with_clock(token, pid, unix_now)
     }
 
-    /// As [`Self::new`], with `clock` in place of the system clock.
+    /// For tests.
     pub fn with_clock(token: String, pid: u32, clock: fn() -> u64) -> Self {
         Self {
             token,
@@ -266,18 +208,15 @@ impl ProgramReporter {
         }
     }
 
-    /// A `time` newer than any sent before: the clock, or one past the last
-    /// report when two land in the same second.
+    /// Strictly increasing, so a stricter terminal never drops one as a
+    /// replay.
     fn next_time(&mut self) -> u64 {
         let time = (self.clock)().max(self.last_time + 1);
         self.last_time = time;
         time
     }
 
-    /// The sequence reporting `cmd`, remembering it so [`Self::refresh`] can
-    /// send it again. When `cmd` can't be expressed this withdraws the
-    /// command reported before, if any, so the terminal doesn't keep
-    /// resuming it.
+    /// If `cmd` can't be expressed, withdraws the previous report instead.
     pub fn report(&mut self, cmd: ResumeCommand) -> Option<String> {
         let time = self.next_time();
         match encode_sequence(self.pid, time, Report::Resume(&cmd), &self.token) {
@@ -292,18 +231,14 @@ impl ProgramReporter {
         }
     }
 
-    /// The last reported command again, for when the program has the
-    /// terminal back (after `fg`). `None` when nothing was reported.
+    /// For when Fresh has the terminal back (after `fg`).
     pub fn refresh(&mut self) -> Option<String> {
         let cmd = self.current.clone()?;
         self.report(cmd)
     }
 
-    /// The sequence that withdraws the report, for a deliberate quit —
-    /// `None` when nothing is reported. A `clear` removes the record of the
-    /// pid it names, and in a terminal that keeps only the latest report a
-    /// stray one would also drop what the program that started us (git
-    /// running `$EDITOR`) reported.
+    /// `None` when nothing is reported: in a last-write-wins terminal a
+    /// stray `clear` would drop our parent's record (git running `$EDITOR`).
     pub fn clear(&mut self) -> Option<String> {
         self.current.take()?;
         let time = self.next_time();
@@ -311,15 +246,10 @@ impl ProgramReporter {
     }
 }
 
-/// This process's reporter, when it runs in a terminal that implements the
-/// protocol. Set once by [`init_from_env`], early in `main`; every other
-/// entry point is a no-op until then, and stays one in a terminal without
-/// the protocol.
+/// `None` outside a terminal that offers the protocol.
 static PROGRAM: std::sync::Mutex<Option<ProgramReporter>> = std::sync::Mutex::new(None);
 
-/// Take `OSC7577_TOKEN` out of the environment (always) and keep a reporter
-/// for this process when it held a token. Call first thing in `main`, before
-/// any thread or child process exists.
+/// Call first thing in `main`, before any thread or child exists.
 pub fn init_from_env() {
     let reporter = ProgramReporter::take_from_env();
     if let Ok(mut slot) = PROGRAM.lock() {
@@ -335,31 +265,23 @@ fn with_program(f: impl FnOnce(&mut ProgramReporter) -> Option<String>) {
     write_to_terminal(seq);
 }
 
-/// Report `cmd` as the command that resumes this process.
 pub fn report_resume(cmd: ResumeCommand) {
     with_program(|p| p.report(cmd));
 }
 
-/// Report the last command again: the process has the terminal back.
 pub fn refresh_resume() {
     with_program(ProgramReporter::refresh);
 }
 
-/// Withdraw the report: the user quit on purpose.
 pub fn clear_resume() {
     with_program(ProgramReporter::clear);
 }
 
-/// The program to put first in fresh's own resume command.
-///
-/// The name it was started by when that was a bare name found on `PATH`, so
-/// the command keeps working after an upgrade replaces the binary; otherwise
-/// the absolute path of the binary (the AppImage itself rather than its
-/// temporary mount).
+/// A bare argv[0] stays bare (still valid after an upgrade replaces the
+/// binary); otherwise the AppImage, not its temporary mount, or the binary's
+/// absolute path.
 pub fn own_program() -> Option<String> {
-    // Only when this binary is the AppImage's own: the variables are
-    // inherited, so a fresh started from inside some other AppImage sees
-    // that one's.
+    // The variables are inherited: trust them only inside that AppImage.
     if let (Some(appimage), Some(appdir), Ok(exe)) = (
         std::env::var_os("APPIMAGE"),
         std::env::var_os("APPDIR"),
@@ -378,8 +300,7 @@ pub fn own_program() -> Option<String> {
     exe.to_str().map(str::to_owned)
 }
 
-/// Write a report sequence to the terminal on stdout. Best-effort: the
-/// report is a convenience and must never disrupt editing.
+/// Best-effort: a failure is only logged.
 pub fn write_to_terminal(seq: Option<String>) {
     use std::io::IsTerminal;
     let Some(seq) = seq else {
@@ -398,10 +319,8 @@ pub fn write_to_terminal(seq: Option<String>) {
 // Terminal side
 // ============================================================================
 
-/// Programs that run what follows them somewhere the token must not go:
-/// another machine, a container or VM, another user, or a sandbox. The spec
-/// keeps the token on this machine, and has a program that "restricts" its
-/// children (another user, a chroot, a sandbox) remove it.
+/// Programs that take what they run to another machine, container, user or
+/// sandbox, where the spec says the token must not go.
 const BOUNDARY_COMMANDS: &[&str] = &[
     // Other machines.
     "ssh",
@@ -454,20 +373,14 @@ const BOUNDARY_COMMANDS: &[&str] = &[
     "flatpak-spawn",
 ];
 
-/// Programs that run the command after their own options, on this machine,
-/// as this user: looked through to find what really runs.
+/// Run their argument here, as this user.
 const TRANSPARENT_LAUNCHERS: &[&str] = &["env", "nice", "nohup", "setsid", "stdbuf", "exec"];
 
-/// Whether a terminal started as `command args…` would carry its token across
-/// one of those boundaries, so that it must not be given one. Recognised by
-/// the program's name, also behind `env`, `nice` and the like; a shell
-/// running `ssh` from its startup files can't be seen from here, and there
-/// `ssh` itself keeps the variable to this machine unless configured to send
-/// it.
+/// Whether a terminal started as `command args…` must not get a token. An
+/// `ssh` in the shell's startup files can't be seen here, but ssh doesn't
+/// forward the variable unless configured to.
 pub fn crosses_boundary(command: &str, args: &[String]) -> bool {
-    // Either separator, whatever this host uses: the shell setting may name
-    // a Windows program (`wsl.exe`) while this build reads it, or the
-    // reverse.
+    // Either separator: the setting may name a Windows program.
     let name = |s: &str| -> String {
         let base = s
             .rsplit(['/', '\\'])
@@ -478,10 +391,8 @@ pub fn crosses_boundary(command: &str, args: &[String]) -> bool {
     };
     let program = name(command);
     if TRANSPARENT_LAUNCHERS.contains(&program.as_str()) {
-        // What the launcher runs comes after its own options, some of which
-        // take values (`nice -n 5`): rather than parse each launcher, any
-        // later argument naming a boundary program counts — erring towards
-        // keeping the token back.
+        // Options may take values (`nice -n 5`), so any later boundary name
+        // counts rather than parsing each launcher.
         return args
             .iter()
             .any(|a| BOUNDARY_COMMANDS.contains(&name(a).as_str()));
@@ -489,27 +400,22 @@ pub fn crosses_boundary(command: &str, args: &[String]) -> bool {
     BOUNDARY_COMMANDS.contains(&program.as_str())
 }
 
-/// Why a report was dropped without effect. Kept for logging and tests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ignored {
     /// The `?` body the spec reserves.
     Reserved,
-    /// No `mac`, or not the last key, or not 64 lowercase hex digits.
+    /// Missing, not the last key, or not 64 lowercase hex digits.
     MissingMac,
-    /// The MAC does not match this pane's token.
     BadMac,
-    /// `pid` or `time` missing or unreadable, so neither the time check nor a
-    /// rejection could be applied.
+    /// No readable `pid` or `time`.
     NoOwner,
-    /// `time` outside the window around the receiver's clock.
+    /// Outside the time window.
     Stale,
-    /// `time` not newer than the last report accepted from the same pid.
+    /// Earlier than the last accepted report from the same pid.
     Replayed,
 }
 
-/// What a well-signed, in-window report asks for: a record to keep, a record
-/// to drop, or — when its content broke a rule — the rejection, which also
-/// drops every record of its owner.
+/// A rejection also drops the owner's records.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     Resume(ResumeCommand),
@@ -517,7 +423,7 @@ pub enum Verdict {
     Rejected(&'static str),
 }
 
-/// A report that passed the MAC and window checks.
+/// A report that passed the MAC and time window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checked {
     pub pid: u32,
@@ -525,13 +431,8 @@ pub struct Checked {
     pub verdict: Verdict,
 }
 
-/// Check one report payload (the text between `ESC ] 7577 ;` and its
-/// terminator) against `token`, at `now`.
-///
-/// The order is the spec's: a report that fails the MAC or the time window is
-/// ignored outright; only then is the content parsed, and a content error
-/// becomes [`Verdict::Rejected`] (which removes the owner's records) rather
-/// than silence. The replay check needs per-pid state and is
+/// The spec's order: MAC and time window first (failures are ignored), then
+/// the strict parse (failures are [`Verdict::Rejected`]). The replay check is
 /// [`ResumeTracker`]'s.
 pub fn check_report(payload: &str, token: &str, now: u64) -> Result<Checked, Ignored> {
     if payload == "?" {
@@ -545,9 +446,7 @@ pub fn check_report(payload: &str, token: &str, now: u64) -> Result<Checked, Ign
         return Err(Ignored::BadMac);
     }
 
-    // The owner and the time, read before the strict parse: a report whose
-    // content is wrong is still *rejected* (its owner's records dropped), and
-    // that needs both.
+    // Read before the strict parse: a rejection still needs the owner.
     let field = |key: &str| {
         body.split(':')
             .find_map(|pair| pair.strip_prefix(key)?.strip_prefix('='))
@@ -573,7 +472,6 @@ pub fn check_report(payload: &str, token: &str, now: u64) -> Result<Checked, Ign
     Ok(Checked { pid, time, verdict })
 }
 
-/// The strict parse of a report body (MAC already stripped).
 fn parse_body(body: &str) -> Result<Verdict, &'static str> {
     let mut fields: HashMap<&str, &str> = HashMap::new();
     for pair in body.split(':') {
@@ -586,8 +484,7 @@ fn parse_body(body: &str) -> Result<Verdict, &'static str> {
         }) {
             return Err("malformed value");
         }
-        // `mac` is the last key, already split off: another one in the
-        // body is a repeat.
+        // `mac` was split off as the last key; another one is a repeat.
         if key == "mac" || fields.insert(key, value).is_some() {
             return Err("repeated key");
         }
@@ -638,7 +535,6 @@ fn parse_body(body: &str) -> Result<Verdict, &'static str> {
     }
 }
 
-/// One base64 element: valid UTF-8 with no control characters.
 fn decode_text(b64: &str) -> Result<String, &'static str> {
     let bytes = B64_DECODE.decode(b64).map_err(|_| "bad base64")?;
     let text = String::from_utf8(bytes).map_err(|_| "invalid UTF-8")?;
@@ -648,10 +544,8 @@ fn decode_text(b64: &str) -> Result<String, &'static str> {
     Ok(text)
 }
 
-/// Incremental scanner for `ESC ] 7577 ; <payload> ST` in a raw PTY byte
-/// stream. The embedded emulator drops OSCs it doesn't know, and sequences
-/// can straddle reads, so — like the OSC 7 scanner — this is a resumable
-/// state machine fed every byte that flows to the emulator.
+/// Finds OSC 7577 payloads in raw PTY output, across reads. The embedded
+/// emulator drops OSCs it doesn't know, so they're sniffed here.
 #[derive(Debug, Default)]
 pub struct ReportScanner {
     intro_match: usize,
@@ -663,7 +557,7 @@ pub struct ReportScanner {
 const REPORT_INTRO: &[u8] = b"\x1b]7577;";
 
 impl ReportScanner {
-    /// Feed one chunk; returns each payload that completes in it.
+    /// Collects each payload that completes in this chunk.
     pub fn feed(&mut self, data: &[u8], out: &mut Vec<String>) {
         for &byte in data {
             if self.collecting {
@@ -673,10 +567,7 @@ impl ReportScanner {
                         self.finish(out);
                         continue;
                     }
-                    // Any other byte after ESC abandons this sequence — and
-                    // that ESC may be the start of the next one (a real
-                    // report after a stray, unterminated introducer), so it
-                    // is matched as an introducer below.
+                    // Abandon this sequence, but the ESC may start the next.
                     self.reset();
                     self.intro_match = 1;
                 } else if byte == 0x07 {
@@ -686,7 +577,7 @@ impl ReportScanner {
                     self.saw_esc = true;
                     continue;
                 } else if self.buf.len() >= MAX_PAYLOAD_BYTES {
-                    // Oversized: not received whole, so ignored.
+                    // Not received whole, so ignored.
                     self.reset();
                     continue;
                 } else {
@@ -723,14 +614,11 @@ impl ReportScanner {
     }
 }
 
-/// A process's identity at the time a record was accepted, so a record is
-/// dropped when its owner exits — and not inherited by an unrelated process
-/// that later reuses the pid.
+/// The start time catches pid reuse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Owner {
     pid: u32,
-    /// Start time where the platform reports one (clock ticks since boot on
-    /// Linux, microseconds since the epoch on macOS).
+    /// Ticks since boot on Linux, µs since the epoch on macOS.
     start: Option<u64>,
 }
 
@@ -738,37 +626,28 @@ struct Owner {
 struct Record {
     owner: Owner,
     record: ResumeRecord,
-    /// Acceptance order, newest highest.
     seq: u64,
-    /// When the owner was first seen gone. The record is kept for
-    /// [`EXIT_GRACE`] after that: at logout or shutdown a program can exit
-    /// just before its terminal does, and the spec has the terminal treat
-    /// that as still running.
+    /// When the owner was first seen gone; see [`EXIT_GRACE`].
     exited_at: Option<std::time::Instant>,
 }
 
-/// How long a record outlives its owner — the spec's "a second or two". Any
-/// longer would bring back a program the user quit just before the terminal
-/// ended.
+/// How long a record outlives its owner: at logout a program can exit just
+/// before its terminal, which the spec treats as still running ("a second or
+/// two"; longer would bring back programs the user quit).
 pub const EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// One terminal pane's OSC 7577 state: its token and the records its programs
-/// have reported.
-///
-/// Time comes in from the caller (`now`), never from a clock of its own, so
-/// the editor drives it from its time source and tests drive it by hand.
+/// One pane's token and records. Time comes from the caller, so the editor's
+/// time source (and tests) drive it.
 #[derive(Debug)]
 pub struct ResumeTracker {
     token: String,
-    /// The pane's session leader (the shell the PTY was opened for). A report
-    /// from a process outside its session is not this pane's, and is ignored.
+    /// Reports from outside this session aren't this pane's.
     session_leader: Option<u32>,
     records: Vec<Record>,
     last_time: HashMap<u32, u64>,
     next_seq: u64,
-    /// Whether the records changed since [`Self::take_changed`] last asked —
-    /// what tells the editor to save them now rather than at quit, since a
-    /// terminal that is killed has no chance to.
+    /// The editor saves on a change rather than at quit, which a killed
+    /// editor never reaches.
     changed: bool,
 }
 
@@ -784,13 +663,11 @@ impl ResumeTracker {
         }
     }
 
-    /// Bind the tracker to the pane's shell, once its pid is known.
     pub fn set_session_leader(&mut self, pid: Option<u32>) {
         self.session_leader = pid;
     }
 
-    /// Apply one report payload from the pane's output. `unix_time` is the
-    /// receiver's clock, in seconds, for the time window.
+    /// `unix_time` is the receiver's clock, for the time window.
     pub fn handle_payload(&mut self, payload: &str, unix_time: u64) {
         let checked = match check_report(payload, &self.token, unix_time) {
             Ok(checked) => checked,
@@ -799,9 +676,8 @@ impl ResumeTracker {
                 return;
             }
         };
-        // Earlier than the last accepted report from this pid: a report sent
-        // before it, arriving late. The same second is fine — the spec's own
-        // example reports and clears within one.
+        // The same second is fine: the spec's example reports and clears
+        // within one.
         if self
             .last_time
             .get(&checked.pid)
@@ -810,9 +686,8 @@ impl ResumeTracker {
             tracing::debug!("OSC 7577 report ignored: {:?}", Ignored::Replayed);
             return;
         }
-        // The pid is not a credential (the token is), but a report naming a
-        // process that isn't running in this pane would make a record nothing
-        // ever clears.
+        // The pid isn't a credential, but a record for a process outside
+        // this pane would never be cleared.
         let Some(owner) = proc_info::owner_in_session(checked.pid, self.session_leader) else {
             tracing::debug!(
                 "OSC 7577 report ignored: pid {} is not a live process in this pane",
@@ -827,7 +702,7 @@ impl ResumeTracker {
         match checked.verdict {
             Verdict::Resume(command) => {
                 tracing::debug!("OSC 7577: pid {} reported {:?}", checked.pid, command.argv);
-                // No `cwd` key: the owner's directory, read now, at acceptance.
+                // No `cwd` key: read the owner's directory now, at acceptance.
                 let owner_cwd = if command.cwd.is_none() {
                     proc_info::cwd(checked.pid)
                 } else {
@@ -858,9 +733,7 @@ impl ResumeTracker {
         self.changed = true;
     }
 
-    /// Make `record` the record of `pid`, as if it had reported it: what a
-    /// terminal does for a program it just resumed, which the spec has own
-    /// the record it was resumed from until it reports for itself (or exits).
+    /// The spec gives a resumed program the record it was resumed from.
     pub fn adopt(&mut self, pid: u32, record: ResumeRecord) {
         let Some(owner) = proc_info::owner_in_session(pid, None) else {
             return;
@@ -869,10 +742,7 @@ impl ResumeTracker {
         self.push(owner, record);
     }
 
-    /// Notice owners that have exited: stamp each the first time it is seen
-    /// gone, and drop the ones gone for longer than [`EXIT_GRACE`]. Called
-    /// about once a second, so an exit is stamped within a second of when it
-    /// happened.
+    /// Called about once a second, so an exit is stamped within a second.
     pub fn observe_exits(&mut self, now: std::time::Instant) {
         for r in &mut self.records {
             if r.exited_at.is_none() && !proc_info::is_alive(r.owner) {
@@ -888,18 +758,13 @@ impl ResumeTracker {
         self.changed |= self.records.len() != before;
     }
 
-    /// Whether the records changed since the last call — accepted, replaced,
-    /// cleared, rejected, or an owner seen exiting — clearing the flag.
+    /// Clears the flag.
     pub fn take_changed(&mut self) -> bool {
         std::mem::take(&mut self.changed)
     }
 
-    /// The command to resume this pane with, if any of its programs reported
-    /// one and is still running — or exited within [`EXIT_GRACE`] of `now`.
-    ///
-    /// Of the records left, an ancestor's wins over a descendant's (the
-    /// outermost program is the one the pane was running; a child it started
-    /// reports for itself only), and among unrelated ones the newest.
+    /// An ancestor's record beats its descendant's (a child reports only for
+    /// itself), then the newest.
     pub fn current(&mut self, now: std::time::Instant) -> Option<ResumeRecord> {
         self.observe_exits(now);
         let live: Vec<u32> = self
@@ -921,15 +786,12 @@ impl ResumeTracker {
     }
 }
 
-/// The little of the process table the terminal side needs: a process's
-/// parent, session and start time, and its working directory. Linux reads
-/// `/proc`; macOS asks `proc_pidinfo`; other Unixes can only tell whether a
-/// pid is alive. Windows never hands out a token, so never gets here.
+/// `/proc` on Linux, `proc_pidinfo` on macOS; other Unixes only know a pid is
+/// alive. Windows never gets a token.
 mod proc_info {
     use super::Owner;
     use std::path::PathBuf;
 
-    /// What the checks need to know about one live process.
     #[derive(Debug, Clone, Copy)]
     struct Info {
         ppid: u32,
@@ -939,11 +801,10 @@ mod proc_info {
 
     #[cfg(target_os = "linux")]
     fn info(pid: u32) -> Option<Info> {
-        // Bytes, not a string: the command name in it need not be UTF-8.
+        // Bytes: the command name need not be UTF-8.
         let bytes = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
         let text = String::from_utf8_lossy(&bytes);
-        // The command name is in parentheses and may itself contain spaces
-        // or parentheses; every field after the last `)` is plain.
+        // The name, in parentheses, may contain spaces or parentheses.
         let rest = &text[text.rfind(')')? + 1..];
         let fields: Vec<&str> = rest.split_whitespace().collect();
         // fields[0] is field 3 (state): ppid is field 4, session field 6,
@@ -999,8 +860,7 @@ mod proc_info {
         None
     }
 
-    /// `pid`'s identity, when it is a live process in `leader`'s session (or
-    /// merely live, where the session can't be read or isn't known).
+    /// Live, and in `leader`'s session where that is known.
     pub fn owner_in_session(pid: u32, leader: Option<u32>) -> Option<Owner> {
         let info = info(pid)?;
         if let (Some(leader), Some(session)) = (leader, info.session) {
@@ -1014,17 +874,15 @@ mod proc_info {
         })
     }
 
-    /// Whether the process `owner` names is still the one that reported.
+    /// The same process (pid and start time) as when the record was made.
     pub fn is_alive(owner: Owner) -> bool {
         info(owner.pid).is_some_and(|i| owner.start.is_none() || i.start == owner.start)
     }
 
-    /// Whether `pid` is a (strict) descendant of `ancestor`. Always `false`
-    /// where parents can't be read.
+    /// `false` where parents can't be read.
     pub fn descends_from(pid: u32, ancestor: u32) -> bool {
         let mut current = pid;
-        // Bounded: a cycle can't happen in a real process table, but a
-        // racing read must not spin forever.
+        // Bounded in case racing reads form a loop.
         for _ in 0..128 {
             match info(current) {
                 Some(i) if i.ppid == ancestor => return true,
@@ -1035,7 +893,6 @@ mod proc_info {
         false
     }
 
-    /// `pid`'s working directory, where the platform exposes it.
     pub fn cwd(pid: u32) -> Option<PathBuf> {
         #[cfg(target_os = "linux")]
         {

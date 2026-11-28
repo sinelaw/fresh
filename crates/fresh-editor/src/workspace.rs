@@ -867,12 +867,8 @@ pub struct SerializedTerminalWorkspace {
     /// read back as `false`, i.e. no grant, the safe direction.
     #[serde(default, skip_serializing_if = "is_false")]
     pub script_access: bool,
-    /// The command a program running in this terminal reported for resuming
-    /// it (OSC 7577, "Program Resume") — `nvim -S <session>`, `lazygit` —
-    /// still running at save time. Restore runs it in place of a bare shell
-    /// (behind `terminal.resume_programs`), and the shell comes back once it
-    /// quits. Absent when nothing in the terminal reported, and in
-    /// workspaces written before this field existed.
+    /// What a program in this terminal reported for resuming it (OSC 7577,
+    /// e.g. `nvim -S <session>`). Restore runs it instead of the shell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program_resume: Option<crate::services::program_resume::ResumeRecord>,
 }
@@ -1665,18 +1661,15 @@ impl Workspace {
         // Write atomically: temp file + rename
         let temp_path = path.with_extension("json.tmp");
 
-        // Write to temp file — readable by this user only: it can hold
-        // terminals' resume commands (OSC 7577), whose arguments may carry
-        // secrets, and the spec requires other users can't read or change
-        // saved records.
+        // Owner-only: OSC 7577 records may carry secrets, and the spec
+        // requires that other users can't read or change them.
         {
             let mut options = std::fs::OpenOptions::new();
             options.write(true).create(true).truncate(true);
             #[cfg(unix)]
             std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
             let mut file = options.open(&temp_path)?;
-            // `mode` applies only when the file is created; a temp file left
-            // by an earlier version keeps its old mode otherwise.
+            // `mode` only applies on create; fix a leftover temp file too.
             #[cfg(unix)]
             std::fs::set_permissions(
                 &temp_path,
@@ -2346,9 +2339,6 @@ mod tests {
         assert!(workspace_ids_for_root(&root).contains(&id));
     }
 
-    /// A saved workspace can hold terminals' resume commands (OSC 7577),
-    /// whose arguments may carry secrets: the spec requires that other users
-    /// can't read or change saved records, so the file is this user's only.
     #[cfg(unix)]
     #[test]
     fn a_saved_workspace_is_readable_by_its_owner_only() {

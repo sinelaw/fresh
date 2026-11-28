@@ -1,21 +1,10 @@
-//! Fresh as an OSC 7577 ("Program Resume") terminal: a program running in
-//! one of its terminals reports how to resume it, and when the workspace is
-//! restored that terminal comes back running the program instead of a bare
-//! shell — in the directory it reported — and returns to the shell once the
-//! program quits.
+//! Fresh as an OSC 7577 terminal: a program in one of its terminals reports
+//! how to resume it, and a restored workspace runs it in place of the shell.
 //!
-//! The "program" is a shell script that does what the protocol asks of a real
-//! one (`nvim`, `lazygit`): it signs `pid=…:time=…:argv=…:cwd=…` with the
-//! `OSC7577_TOKEN` its terminal handed it, writes the sequence, and keeps
-//! running. A report signed with any other token must be ignored, so a program
-//! that merely *prints* such a sequence (a `cat` of a log, a remote host) can
-//! never plant a command.
-//!
-//! The terminal's shell is a wrapper that counts its starts on screen
-//! (`SHELL-START-<n>`), so a restored terminal that came back as a shell, and
-//! the shell returning after the resumed program, are both visible. Linux-only
-//! and skipped without a PTY, like the other terminal-restore tests; the
-//! scripts need `base64` and `sha256sum` (coreutils).
+//! The "program" is a shell script that signs its report with the terminal's
+//! `OSC7577_TOKEN`. The terminal's shell is a wrapper that prints
+//! `SHELL-START-<n>`, so a shell coming back is visible. Linux-only; needs a
+//! PTY, `base64` and `sha256sum`.
 #![cfg(target_os = "linux")]
 
 use crate::common::harness::{EditorTestHarness, HarnessOptions};
@@ -26,9 +15,7 @@ use portable_pty::{native_pty_system, PtySize};
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
-/// Whether these tests can run here: they need a PTY. Root is fine — the
-/// harness opts in with `terminal.resume_programs_as_root`, so a CI that runs
-/// as root runs them rather than skipping.
+/// Root is fine: the harness sets `terminal.resume_programs_as_root`.
 fn can_run() -> bool {
     if !pty_available() {
         eprintln!("Skipping terminal-program-resume test: PTY not available");
@@ -53,13 +40,11 @@ fn pty_available() -> bool {
         .is_ok()
 }
 
-/// The test's directories and scripts.
 struct Fixture {
     _temp: TempDir,
     root: PathBuf,
     project: PathBuf,
-    /// Where the reported program asks to run — not the project, so the
-    /// restored terminal's directory proves the report's `cwd` was used.
+    /// Not the project, so the restored directory proves `cwd` was used.
     elsewhere: PathBuf,
     dir_context: DirectoryContext,
 }
@@ -74,7 +59,6 @@ impl Fixture {
         std::fs::create_dir(&elsewhere).unwrap();
         let dir_context = DirectoryContext::for_testing(&root);
 
-        // The terminal's shell: count the start, show it, become `/bin/sh`.
         std::fs::write(
             root.join("shell.sh"),
             format!(
@@ -88,8 +72,6 @@ impl Fixture {
         )
         .unwrap();
 
-        // The program a restore should bring back, numbering its runs like
-        // the shell does: `RESUMED-AT:<dir>:RUN-<n>`.
         std::fs::write(
             root.join("resumed.sh"),
             format!(
@@ -103,10 +85,8 @@ impl Fixture {
         )
         .unwrap();
 
-        // A program that reports `<$2> resumed.sh` in `elsewhere`, signed
-        // with `$1`, then runs until it reads a line — a record whose owner
-        // has exited is dropped (after a short grace), so it has to be alive
-        // when the workspace is saved.
+        // Reports `<$2> resumed.sh` in `elsewhere`, signed with `$1`, then
+        // stays alive (a record dies with its owner) until it reads a line.
         std::fs::write(
             root.join("report.sh"),
             format!(
@@ -156,16 +136,11 @@ impl Fixture {
         .unwrap()
     }
 
-    /// Session 1: open a terminal, run the reporting program with `token`
-    /// (a shell expression) reporting `program` to run `resumed.sh`, and quit
-    /// while it is still running.
     fn report_and_quit(&self, token: &str, program: &str) {
         let mut harness = self.report(token, program);
         harness.shutdown(true).unwrap();
     }
 
-    /// Session 1 up to the report: the reporting program is running in the
-    /// terminal, and the editor is handed back still open.
     fn report(&self, token: &str, program: &str) -> EditorTestHarness {
         let mut harness = self.harness(true);
         harness.startup(true, &[]).unwrap();
@@ -179,14 +154,12 @@ impl Fixture {
                 self.root.join("report.sh").display()
             ),
         );
-        // The report precedes this line in the program's output, so the
-        // terminal has taken it by the time the line shows.
+        // The report precedes this line in the output.
         harness.wait_for_screen_contains("REPORTED-42").unwrap();
         harness
     }
 
-    /// The editor's periodic check of its terminals' resume records, run
-    /// once (it runs at most once a second of editor time).
+    /// Runs the editor's once-a-second record check.
     fn poll_records(harness: &mut EditorTestHarness) {
         harness.advance_time(std::time::Duration::from_millis(1100));
         harness.tick_and_render().unwrap();
@@ -200,13 +173,11 @@ fn run_in_terminal(harness: &mut EditorTestHarness, line: &str) {
         .unwrap();
 }
 
-/// What the resumed program prints on its `run`-th start.
 fn resumed_marker(dir: &Path, run: u32) -> String {
     format!("RESUMED-AT:{}:RUN-{run}", dir.display())
 }
 
-/// Wait for whichever of the two restore outcomes shows first: the resumed
-/// program, or a fresh shell in its place.
+/// Whichever shows first: the resumed program or a new shell.
 fn wait_for_restore(harness: &mut EditorTestHarness, resumed: &str) -> String {
     harness
         .wait_until(|h| {
@@ -222,8 +193,6 @@ fn wait_for_restore(harness: &mut EditorTestHarness, resumed: &str) -> String {
     harness.screen_to_string()
 }
 
-/// The protocol's purpose, end to end: the reported program comes back, in
-/// its directory, and when it quits the terminal is its shell again.
 #[test]
 fn a_reported_program_is_resumed_and_the_shell_returns_after_it() {
     if !can_run() {
@@ -245,9 +214,7 @@ fn a_reported_program_is_resumed_and_the_shell_returns_after_it() {
              (in {}), not a bare shell.\nScreen:\n{screen}",
             fx.elsewhere.display()
         );
-        // Quit the editor while the resumed program still runs. It never
-        // reports for itself, but the record it was resumed from is now its
-        // own, so the next restore brings it back again.
+        // The resumed program never reports, but it owns the record now.
         harness.shutdown(true).unwrap();
     }
 
@@ -271,8 +238,6 @@ fn a_reported_program_is_resumed_and_the_shell_returns_after_it() {
     harness.wait_for_screen_contains("BACK3").unwrap();
 }
 
-/// A report signed with anything but the terminal's own token is ignored, so
-/// the terminal comes back as the shell it was.
 #[test]
 fn a_report_with_the_wrong_token_is_ignored() {
     if !can_run() {
@@ -292,7 +257,6 @@ fn a_report_with_the_wrong_token_is_ignored() {
     );
 }
 
-/// `terminal.resume_programs` off: the report is kept but not acted on.
 #[test]
 fn resume_programs_off_restores_the_shell() {
     if !can_run() {
@@ -312,9 +276,7 @@ fn resume_programs_off_restores_the_shell() {
     );
 }
 
-/// A reported program that can't be started any more (uninstalled, or only
-/// on a `PATH` the shell's startup files set) leaves the terminal as the
-/// shell it was — not missing from the restored workspace.
+/// E.g. uninstalled: the terminal must come back as the shell, not vanish.
 #[test]
 fn a_program_that_cannot_start_leaves_the_shell() {
     if !can_run() {
@@ -331,9 +293,7 @@ fn a_program_that_cannot_start_leaves_the_shell() {
     harness.wait_for_screen_contains("BACK3").unwrap();
 }
 
-/// A killed editor has no chance to save at quit — logout, a reboot, a
-/// crash. The record is saved when it is reported, so the program still
-/// comes back.
+/// Records are saved when reported, not only at quit.
 #[test]
 fn a_reported_program_survives_the_editor_being_killed() {
     if !can_run() {
@@ -343,7 +303,7 @@ fn a_reported_program_survives_the_editor_being_killed() {
     {
         let mut harness = fx.report("\"$OSC7577_TOKEN\"", "/bin/sh");
         Fixture::poll_records(&mut harness);
-        // Dropped without `shutdown`: nothing is saved on the way out.
+        // Dropped without `shutdown`: nothing is saved at exit.
     }
 
     let mut harness = fx.harness(true);
@@ -357,8 +317,7 @@ fn a_reported_program_survives_the_editor_being_killed() {
     );
 }
 
-/// A program the user quit well before the editor did is not brought back:
-/// the grace for an owner's exit is a second or two, not forever.
+/// The exit grace is a couple of seconds, not forever.
 #[test]
 fn a_program_quit_before_the_editor_is_not_resumed() {
     if !can_run() {
@@ -367,7 +326,6 @@ fn a_program_quit_before_the_editor_is_not_resumed() {
     let fx = Fixture::new();
     {
         let mut harness = fx.report("\"$OSC7577_TOKEN\"", "/bin/sh");
-        // End the reporting program, and see its shell take over.
         harness
             .send_key(KeyCode::Enter, KeyModifiers::NONE)
             .unwrap();
@@ -391,10 +349,7 @@ fn a_program_quit_before_the_editor_is_not_resumed() {
     );
 }
 
-/// As root the editor resumes only with `terminal.resume_programs_as_root`
-/// on (a restore would run, as root, whatever a program asked for); as
-/// anyone else that setting doesn't matter. Asserted for whichever user the
-/// test runs as.
+/// Asserted for whichever user runs the test.
 #[test]
 fn resuming_as_root_needs_the_opt_in() {
     if !can_run() {
@@ -421,8 +376,6 @@ fn resuming_as_root_needs_the_opt_in() {
     }
 }
 
-/// `terminal.resume_programs` off: terminals take no part at all — no token
-/// is handed out, so no program can report.
 #[test]
 fn resume_programs_off_gives_terminals_no_token() {
     if !can_run() {

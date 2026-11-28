@@ -248,7 +248,6 @@ pub fn editor_tick(
         needs_render = true;
     }
 
-    // Save terminals' changed resume records (OSC 7577) now, not at quit.
     editor.check_program_resume_records();
 
     if let Err(e) = editor.auto_recovery_save_dirty_buffers() {
