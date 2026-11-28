@@ -5,6 +5,8 @@
 //! An outer kitty terminal gets the program's original data and does all of
 //! this itself; see `app::terminal_images`.
 
+#[cfg(test)]
+use super::image::Fit as Sizing;
 use super::image::{ImageData, ImageDraw, RenditionKey, Rgba};
 use std::sync::Arc;
 
@@ -95,11 +97,12 @@ fn decode_png(bytes: &[u8]) -> Option<Rgba> {
 }
 
 /// Maps device pixels of a placement (relative to its top-left cell) to the
-/// image: the source rectangle fitted into the placement's cells keeping
-/// its aspect ratio, from the top left — as [`ImageDraw::part_source`].
+/// image, sized as kitty sizes it ([`ImageDraw::scale`]) — the same mapping
+/// as [`ImageDraw::part_source`].
 struct Fit {
     src: [u32; 4],
-    scale: f64,
+    scale: (f64, f64),
+    offset: (f64, f64),
 }
 
 impl Fit {
@@ -108,11 +111,11 @@ impl Fit {
         if sw == 0 || sh == 0 {
             return None;
         }
-        let scale = (f64::from(draw.grid.0) * f64::from(cell.0) / f64::from(sw))
-            .min(f64::from(draw.grid.1) * f64::from(cell.1) / f64::from(sh));
-        (scale > 0.0).then_some(Self {
+        let scale = draw.scale(cell);
+        (scale.0 > 0.0 && scale.1 > 0.0).then_some(Self {
             src: draw.src,
             scale,
+            offset: (f64::from(draw.offset.0), f64::from(draw.offset.1)),
         })
     }
 
@@ -120,9 +123,10 @@ impl Fit {
     /// alpha-weighted; transparent where it falls beside the image.
     fn sample(&self, img: &Rgba, x0: f64, y0: f64, x1: f64, y1: f64) -> [u8; 4] {
         let [sx, sy, sw, sh] = self.src;
-        let to_src = |d: f64| d / self.scale;
-        let (ax, ay) = (to_src(x0), to_src(y0));
-        let (bx, by) = (to_src(x1).min(f64::from(sw)), to_src(y1).min(f64::from(sh)));
+        let to_x = |d: f64| (d - self.offset.0) / self.scale.0;
+        let to_y = |d: f64| (d - self.offset.1) / self.scale.1;
+        let (ax, ay) = (to_x(x0).max(0.0), to_y(y0).max(0.0));
+        let (bx, by) = (to_x(x1).min(f64::from(sw)), to_y(y1).min(f64::from(sh)));
         if ax >= f64::from(sw) || ay >= f64::from(sh) || bx <= ax || by <= ay {
             return [0, 0, 0, 0];
         }
@@ -155,7 +159,8 @@ impl Fit {
             y += step_y;
         }
         // Covered fraction of the box (the part beside the image is clear).
-        let covered = ((bx - ax) * (by - ay) / ((to_src(x1) - ax) * (to_src(y1) - ay))).min(1.0);
+        let covered =
+            ((bx - ax) * (by - ay) / ((to_x(x1) - to_x(x0)) * (to_y(y1) - to_y(y0)))).min(1.0);
         if a == 0 || count == 0 {
             return [0, 0, 0, 0];
         }
@@ -349,6 +354,7 @@ mod tests {
             at: (0, 0),
             z: 0,
             offset: (0, 0),
+            fit: Sizing::Stretch,
         }
     }
 
@@ -398,9 +404,10 @@ mod tests {
 
     #[test]
     fn half_blocks_are_clear_beside_the_image() {
-        // A square image in a 3x1 placement of 10x20 cells (30x20 px)
-        // fills the first two cells.
-        let draw = whole(solid(20, 20, [0, 255, 0, 255]), 3, 1);
+        // A 20x20 px image at its own size in a 3x1 placement of 10x20
+        // cells (30x20 px) fills the first two cells.
+        let mut draw = whole(solid(20, 20, [0, 255, 0, 255]), 3, 1);
+        draw.fit = Sizing::Natural;
         let cells = half_blocks(&draw, (10, 20)).unwrap();
         assert_eq!(cells[3], 255, "first cell opaque");
         assert_eq!(cells[11], 255, "second cell opaque");

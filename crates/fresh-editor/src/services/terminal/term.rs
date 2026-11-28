@@ -924,9 +924,9 @@ impl TerminalState {
 
     /// Check if cursor is visible
     pub fn cursor_visible(&self) -> bool {
-        // alacritty_terminal doesn't expose cursor visibility directly
-        // We'll assume it's always visible for now
-        true
+        // DECTCEM (`CSI ? 25 l` / `h`): full-screen programs hide the cursor
+        // while they draw, and some for good.
+        self.term.mode().contains(TermMode::SHOW_CURSOR)
     }
 
     /// Snapshot of the cursor row's text content as a plain string.
@@ -2907,6 +2907,16 @@ mod tests {
 #[cfg(test)]
 mod color_query_tests {
     use super::*;
+
+    #[test]
+    fn a_program_can_hide_the_cursor() {
+        let mut t = TerminalState::new(20, 5);
+        assert!(t.cursor_visible());
+        t.process_output(b"\x1b[?25l");
+        assert!(!t.cursor_visible());
+        t.process_output(b"\x1b[?25h");
+        assert!(t.cursor_visible());
+    }
     use crate::services::terminal::PaneColors;
 
     #[test]

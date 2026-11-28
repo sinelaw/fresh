@@ -3,7 +3,7 @@
 
 use super::command::{load, Command, Result};
 use super::host::GraphicsHost;
-use super::image::{ImageData, ImageDraw};
+use super::image::{Fit, ImageData, ImageDraw};
 use super::placeholder::PlaceholderCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -91,6 +91,7 @@ struct Placement {
     src: [u32; 4],
     offset: (u32, u32),
     z: i32,
+    fit: Fit,
     kind: Kind,
 }
 
@@ -429,6 +430,7 @@ impl KittyGraphics {
                 src,
                 offset: (cmd.x_offset, cmd.y_offset),
                 z: cmd.z,
+                fit: Fit::of(cmd.c, cmd.r),
                 kind,
             },
         );
@@ -456,11 +458,11 @@ impl KittyGraphics {
             ),
             (c, 0) => {
                 let c = f64::from(c);
-                (c, (c * cw * h / w / ch).ceil())
+                (c, ((c * cw * h / w + f64::from(cmd.y_offset)) / ch).ceil())
             }
             (0, r) => {
                 let r = f64::from(r);
-                ((r * ch * w / h / cw).ceil(), r)
+                (((r * ch * w / h + f64::from(cmd.x_offset)) / cw).ceil(), r)
             }
             (c, r) => (f64::from(c), f64::from(r)),
         };
@@ -680,6 +682,7 @@ impl KittyGraphics {
             at: origin,
             z: p.z,
             offset: p.offset,
+            fit: p.fit,
         }
     }
 

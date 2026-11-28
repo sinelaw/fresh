@@ -104,6 +104,8 @@ pub struct ImageDraw {
     pub z: i32,
     /// Pixel offset of the image within its first cell.
     pub offset: (u32, u32),
+    /// How the image is sized to the placement's cells.
+    pub fit: Fit,
 }
 
 impl ImageDraw {
@@ -134,22 +136,36 @@ impl ImageDraw {
         self.part == [0, 0, self.grid.0, self.grid.1]
     }
 
-    /// The source rectangle (pixels) the part shows, with the image fitted
-    /// into the placement's cells keeping its aspect ratio, from the top
-    /// left. `None` when the part shows only the space beside the image.
+    /// Screen pixels per source pixel, across and down, for `cell`-sized
+    /// cells — as kitty sizes a placement.
+    pub fn scale(&self, cell: (u16, u16)) -> (f64, f64) {
+        let (w, h) = (f64::from(self.src[2].max(1)), f64::from(self.src[3].max(1)));
+        let across = f64::from(self.grid.0) * f64::from(cell.0) / w;
+        let down = f64::from(self.grid.1) * f64::from(cell.1) / h;
+        match self.fit {
+            Fit::Natural => (1.0, 1.0),
+            Fit::Width => (across, across),
+            Fit::Height => (down, down),
+            Fit::Stretch => (across, down),
+        }
+    }
+
+    /// The source rectangle (pixels) the part shows. `None` when the part
+    /// shows only the space beside the image.
     pub fn part_source(&self, cell: (u16, u16)) -> Option<[u32; 4]> {
         let [sx, sy, sw, sh] = self.src;
         if sw == 0 || sh == 0 {
             return None;
         }
+        let (kx, ky) = self.scale(cell);
         let (cw, ch) = (f64::from(cell.0), f64::from(cell.1));
-        let scale = (f64::from(self.grid.0) * cw / f64::from(sw))
-            .min(f64::from(self.grid.1) * ch / f64::from(sh));
+        let (ox, oy) = (f64::from(self.offset.0), f64::from(self.offset.1));
         let [c0, r0, w, h] = self.part.map(f64::from);
-        let x0 = (c0 * cw / scale).floor().min(f64::from(sw));
-        let y0 = (r0 * ch / scale).floor().min(f64::from(sh));
-        let x1 = ((c0 + w) * cw / scale).ceil().min(f64::from(sw));
-        let y1 = ((r0 + h) * ch / scale).ceil().min(f64::from(sh));
+        let (sw, sh) = (f64::from(sw), f64::from(sh));
+        let x0 = ((c0 * cw - ox) / kx).floor().clamp(0.0, sw);
+        let y0 = ((r0 * ch - oy) / ky).floor().clamp(0.0, sh);
+        let x1 = (((c0 + w) * cw - ox) / kx).ceil().clamp(0.0, sw);
+        let y1 = (((r0 + h) * ch - oy) / ky).ceil().clamp(0.0, sh);
         if x1 <= x0 || y1 <= y0 {
             return None;
         }
@@ -159,6 +175,31 @@ impl ImageDraw {
             (x1 - x0) as u32,
             (y1 - y0) as u32,
         ])
+    }
+}
+
+/// How a placement's image is sized to its cells, as the program asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fit {
+    /// No size given: drawn at its own pixel size.
+    Natural,
+    /// Columns given: scaled to that width, the height following.
+    Width,
+    /// Rows given: scaled to that height, the width following.
+    Height,
+    /// Both given: stretched to fill them.
+    Stretch,
+}
+
+impl Fit {
+    /// The fit for a placement given `columns` and `rows` (0 = not given).
+    pub fn of(columns: u32, rows: u32) -> Self {
+        match (columns, rows) {
+            (0, 0) => Self::Natural,
+            (_, 0) => Self::Width,
+            (0, _) => Self::Height,
+            _ => Self::Stretch,
+        }
     }
 }
 
@@ -178,6 +219,7 @@ mod tests {
             at: (-3, 5),
             z: 0,
             offset: (0, 0),
+            fit: Fit::Stretch,
         };
         let clipped = draw.clip(5, 6).unwrap();
         assert_eq!(clipped.part, [3, 0, 5, 1]);

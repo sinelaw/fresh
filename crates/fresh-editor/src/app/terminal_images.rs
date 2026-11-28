@@ -26,7 +26,7 @@
 //! none of this: they are cells, and layers paint over them like any other.
 
 use crate::services::terminal::graphics::command::{kitty_command, kitty_transmit};
-use crate::services::terminal::graphics::image::ImageData;
+use crate::services::terminal::graphics::image::{Fit, ImageData};
 use crate::services::terminal::graphics::render as image_render;
 use crate::services::terminal::{GraphicsBackend, GraphicsHost, ImageDraw, PaintedImage};
 use ratatui::buffer::{Buffer, Cell};
@@ -316,18 +316,27 @@ impl ImageCompositor {
     ) {
         let mut shown = HashMap::new();
         for (key, draw) in pieces {
-            let (c, r, src, offset) = if draw.is_whole() {
+            // The size as the program gave it, so the outer kitty sizes the
+            // image as it would have (its own size, one side following the
+            // other's aspect, or stretched); a piece names its own cells
+            // the same way, with the source cut to what it shows.
+            let (cols, rows, src, offset) = if draw.is_whole() {
                 (draw.grid.0, draw.grid.1, draw.src, draw.offset)
             } else {
                 let Some(src) = draw.part_source(cell) else {
                     continue;
                 };
-                let offset = if draw.part[0] == 0 && draw.part[1] == 0 {
-                    draw.offset
-                } else {
-                    (0, 0)
-                };
+                let offset = (
+                    if draw.part[0] == 0 { draw.offset.0 } else { 0 },
+                    if draw.part[1] == 0 { draw.offset.1 } else { 0 },
+                );
                 (draw.part[2], draw.part[3], src, offset)
+            };
+            let size = match draw.fit {
+                Fit::Natural => String::new(),
+                Fit::Width => format!(",c={cols}"),
+                Fit::Height => format!(",r={rows}"),
+                Fit::Stretch => format!(",c={cols},r={rows}"),
             };
             let image_id = match self.kitty_images.get(&draw.image.key()) {
                 Some(image) => image.id,
@@ -351,7 +360,7 @@ impl ImageCompositor {
                 }
             }
             let mut control = format!(
-                "a=p,q=2,C=1,i={image_id},c={c},r={r},x={},y={},w={},h={}",
+                "a=p,q=2,C=1,i={image_id}{size},x={},y={},w={},h={}",
                 src[0], src[1], src[2], src[3]
             );
             if offset.0 != 0 {
@@ -604,6 +613,7 @@ mod tests {
             at,
             z: 0,
             offset: (0, 0),
+            fit: Fit::Stretch,
         }
     }
 
