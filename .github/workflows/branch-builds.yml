@@ -1,0 +1,145 @@
+# Test builds of a branch: the terminal `fresh` and the GUI for every
+# platform, uploaded as workflow artifacts for people to try before a
+# release. Nothing here tags, publishes or touches a release.
+#
+# Two ways to start it:
+#   - Add the `build-binaries` label to a pull request. It builds then, and
+#     again on every push to the PR while the label is on. (A pull_request
+#     run uses the workflow file from the PR itself, so this works for a PR
+#     that adds or changes this file.)
+#   - Actions → "Branch Builds" → "Run workflow" on any branch (once this
+#     file is on the default branch; GitHub only offers manual runs then).
+#
+# Download from the run's "Artifacts" section (needs a GitHub login):
+#   fresh-<target>           the terminal editor: fresh.exe on Windows, a
+#                            .tar.gz holding `fresh` elsewhere (a tarball
+#                            keeps the executable bit, an artifact zip
+#                            would not)
+#   artifacts-gui-<target>   the GUI builds, from gui-builds.yml
+
+name: Branch Builds
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    types: [labeled, opened, synchronize, reopened]
+  workflow_dispatch:
+    inputs:
+      label:
+        description: 'Version label for the GUI packages (e.g. 0.0.0-mybranch)'
+        required: true
+        type: string
+
+# One build per PR (or branch) at a time; a newer push replaces an older run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Whether to build, and the version label the GUI packages carry.
+  plan:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      contains(github.event.pull_request.labels.*.name, 'build-binaries')
+    runs-on: ubuntu-latest
+    outputs:
+      label: ${{ steps.label.outputs.label }}
+    steps:
+      - id: label
+        env:
+          PR: ${{ github.event.pull_request.number }}
+          INPUT: ${{ inputs.label }}
+        run: |
+          if [ -n "$PR" ]; then
+            echo "label=0.0.0-pr${PR}" >> "$GITHUB_OUTPUT"
+          else
+            echo "label=${INPUT}" >> "$GITHUB_OUTPUT"
+          fi
+
+  terminal:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04
+            cross: true
+          - target: x86_64-apple-darwin
+            os: macos-15
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-pc-windows-msvc
+            os: windows-2022
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
+        with:
+          targets: ${{ matrix.target }}
+
+      # rust-toolchain.toml overrides the targets parameter above.
+      - name: Add target
+        run: rustup target add ${{ matrix.target }}
+
+      - name: Install cross-compilation tools (Linux ARM)
+        if: matrix.cross
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+
+      # The same build as release.yml's, so what people try is what ships.
+      - name: Build
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          CROSS: ${{ matrix.cross }}
+          # See release.yml: keeps the runner's liblzma out of the binary.
+          LZMA_API_STATIC: 1
+        run: |
+          if [ "$CROSS" = "true" ]; then
+            export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+          fi
+          if [[ "$TARGET" == *-pc-windows-msvc ]]; then
+            export RUSTFLAGS="-C target-feature=+crt-static"
+          fi
+          cargo build --release --features web --target "$TARGET"
+
+      - name: Package (Unix)
+        if: runner.os != 'Windows'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: tar -czf "fresh-${TARGET}.tar.gz" -C "target/${TARGET}/release" fresh
+
+      - name: Upload (Unix)
+        if: runner.os != 'Windows'
+        uses: actions/upload-artifact@v6
+        with:
+          name: fresh-${{ matrix.target }}
+          path: fresh-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
+      - name: Upload (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v6
+        with:
+          name: fresh-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/fresh.exe
+          if-no-files-found: error
+
+  gui:
+    needs: plan
+    uses: ./.github/workflows/gui-builds.yml
+    with:
+      version: ${{ needs.plan.outputs.label }}
