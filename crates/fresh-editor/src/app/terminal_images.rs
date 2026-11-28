@@ -787,7 +787,7 @@ mod tests {
         let img = image(4, 4);
         let first = frame(&host, &mut comp, &img, |_| {});
         assert!(
-            first.starts_with("\x1b7\x1b_Ga=t,q=2,i=1,t=d,f=32,s=4,v=4;"),
+            first.starts_with("\x1b7\x1b_Ga=t,q=2,i=1,t=d,f=32,s=4,v=4,o=z;"),
             "{first}"
         );
         assert!(

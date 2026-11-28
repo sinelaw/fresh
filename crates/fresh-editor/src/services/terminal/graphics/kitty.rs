@@ -2,7 +2,7 @@
 //! the protocol's replies.
 
 use super::command::{load_payload, Command, Payload, Result};
-use super::host::GraphicsHost;
+use super::host::{GraphicsBackend, GraphicsHost};
 use super::image::{Fit, ImageData, ImageDraw};
 use super::placeholder::PlaceholderCell;
 use std::collections::{HashMap, HashSet};
@@ -282,6 +282,9 @@ impl KittyGraphics {
             Ok(image) => Arc::new(image),
             Err(e) => return reply(&cmd, Err(e)),
         };
+        if self.host.backend() == GraphicsBackend::Kitty {
+            compress_ahead(&image);
+        }
 
         // The id the program will know this image by.
         let assigned = cmd.i == 0;
@@ -883,6 +886,29 @@ struct PlaceholderPiece {
     draw: ImageDraw,
 }
 
+/// Raw images at least this large are compressed ahead of time.
+const COMPRESS_AHEAD_BYTES: usize = 1 << 20;
+
+/// Compress a large raw image for the outer kitty now, on a thread of its
+/// own, rather than in the frame that first shows it: a document viewer
+/// sends its pages up front, and compressing one takes about 10 ms. The
+/// thread holds only its own reference to the image; whichever of it and
+/// the frame asks first makes the copy, and the other gets the same one
+/// ([`ImageData::compressed`]). Smaller images take well under a
+/// millisecond, so they are left to the frame.
+fn compress_ahead(image: &Arc<ImageData>) {
+    if image.format == 100 || image.bytes.len() < COMPRESS_AHEAD_BYTES {
+        return;
+    }
+    let image = Arc::clone(image);
+    #[allow(clippy::let_underscore_must_use)]
+    let _ = std::thread::Builder::new()
+        .name("kitty-compress".into())
+        .spawn(move || {
+            image.compressed();
+        });
+}
+
 fn reply(cmd: &Command, result: Result<()>) -> Outcome {
     Outcome {
         reply: reply_text(cmd, &result),
@@ -956,7 +982,7 @@ fn feature_reply(cmd: &Command, feature: u8) -> Outcome {
 
 #[cfg(test)]
 mod tests {
-    use super::super::host::GraphicsBackend;
+
     use super::*;
     use base64::Engine as _;
 

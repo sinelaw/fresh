@@ -1138,6 +1138,8 @@ impl ReaderLoop {
             let _ = bridge
                 .sender()
                 .send(crate::services::async_bridge::AsyncMessage::TerminalOutput { terminal });
+            // After the send: the loop that wakes reads the channel next.
+            bridge.wake();
         }
     }
 }

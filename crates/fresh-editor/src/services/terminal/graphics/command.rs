@@ -145,12 +145,24 @@ pub fn kitty_command(control: &str, payload: &[u8]) -> Vec<u8> {
 }
 
 /// The commands that put `image` on an outer kitty terminal as image `id`.
+///
+/// Raw pixels go compressed (`o=z`) when that is smaller
+/// ([`ImageData::compressed`]): a page of a document viewer is 8 MB of RGBA,
+/// 11 MB as base64, and writing that to the terminal held up the frame for
+/// tens of milliseconds.
 pub fn kitty_transmit(image: &ImageData, id: u32) -> Vec<u8> {
     let mut control = format!("a=t,q=2,i={id},t=d,f={}", image.format);
     if image.format != 100 {
         control.push_str(&format!(",s={},v={}", image.width, image.height));
     }
-    let payload = base64::engine::general_purpose::STANDARD.encode(&image.bytes);
+    let data = match image.compressed() {
+        Some(z) => {
+            control.push_str(",o=z");
+            z
+        }
+        None => &image.bytes,
+    };
+    let payload = base64::engine::general_purpose::STANDARD.encode(data);
     kitty_command(&control, payload.as_bytes())
 }
 

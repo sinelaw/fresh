@@ -6098,12 +6098,19 @@ fn kitty_graphics_image_is_forwarded_to_an_outer_kitty_terminal() {
         .chars()
         .take_while(char::is_ascii_digit)
         .collect();
-    assert!(
-        sent.contains(&format!(
-            "\x1b_Ga=t,q=2,i={id},t=d,f=24,s=2,v=2;/wAA/wAA/wAA/wAA\x1b\\"
-        )),
-        "{sent}"
-    );
+    // The transmission: the image's size and format, and its pixels, which
+    // go zlib-compressed (`o=z`) when that is smaller.
+    let head = format!("\x1b_Ga=t,q=2,i={id},t=d,f=24,s=2,v=2");
+    let rest = &sent[sent.find(&head).unwrap_or_else(|| panic!("{sent}")) + head.len()..];
+    let (keys, rest) = rest.split_once(';').unwrap();
+    let payload = &rest[..rest.find('\x1b').unwrap()];
+    let data = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, payload).unwrap();
+    let pixels = match keys {
+        ",o=z" => miniz_oxide::inflate::decompress_to_vec_zlib(&data).unwrap(),
+        "" => data,
+        other => panic!("unexpected keys {other:?} in {sent}"),
+    };
+    assert_eq!(pixels, [255, 0, 0].repeat(4), "four red pixels");
     assert!(
         sent.contains(&format!("a=p,q=2,C=1,i={id},c=4,r=2,x=0,y=0,w=2,h=2")),
         "{sent}"
