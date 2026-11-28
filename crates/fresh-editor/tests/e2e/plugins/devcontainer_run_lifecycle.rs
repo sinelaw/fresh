@@ -38,7 +38,14 @@ use std::path::Path;
 /// Build a workspace whose `devcontainer.json` declares an
 /// `initializeCommand` that touches `sentinel`. Returns the workspace
 /// `TempDir` (kept alive by the caller) and its path.
+#[cfg(unix)]
 fn set_up_workspace(sentinel: &Path) -> (tempfile::TempDir, std::path::PathBuf) {
+    set_up_workspace_with_command(&format!("touch {}", sentinel.display()))
+}
+
+/// Build a workspace whose `devcontainer.json` has `initializeCommand`
+/// set to `command` (a string, so it runs through a shell).
+fn set_up_workspace_with_command(command: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     fresh::i18n::set_locale("en");
 
     let temp = tempfile::tempdir().unwrap();
@@ -48,15 +55,12 @@ fn set_up_workspace(sentinel: &Path) -> (tempfile::TempDir, std::path::PathBuf) 
 
     let dc = workspace.join(".devcontainer");
     fs::create_dir_all(&dc).unwrap();
-    let dc_json = format!(
-        r#"{{
-            "name": "fake",
-            "image": "ubuntu:22.04",
-            "initializeCommand": "touch {}"
-        }}"#,
-        sentinel.display()
-    );
-    fs::write(dc.join("devcontainer.json"), dc_json).unwrap();
+    let dc_json = serde_json::json!({
+        "name": "fake",
+        "image": "ubuntu:22.04",
+        "initializeCommand": command,
+    });
+    fs::write(dc.join("devcontainer.json"), dc_json.to_string()).unwrap();
 
     let plugins_dir = workspace.join("plugins");
     fs::create_dir_all(&plugins_dir).unwrap();
@@ -80,6 +84,37 @@ fn wait_for_run_lifecycle_command(harness: &mut EditorTestHarness) {
                 .iter()
                 .any(|c| c.name == want_key && c.get_localized_name() == want_localized)
         })
+        .unwrap();
+}
+
+/// Open `Dev Container: Run Lifecycle Command` from the palette and
+/// confirm `initializeCommand`, the only entry the workspaces here define.
+fn run_initialize_command_from_palette(harness: &mut EditorTestHarness) {
+    wait_for_run_lifecycle_command(harness);
+
+    // First palette: pick `Dev Container: Run Lifecycle Command`.
+    harness
+        .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
+        .unwrap();
+    harness.wait_for_prompt().unwrap();
+    harness.type_text("Dev Container: Run Lifecycle").unwrap();
+    harness
+        .wait_until(|h| {
+            h.screen_to_string()
+                .contains("Dev Container: Run Lifecycle Command")
+        })
+        .unwrap();
+    harness
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .unwrap();
+
+    // Second prompt: lifecycle picker. `initializeCommand` is the
+    // only defined entry, so it's the default selection.
+    harness
+        .wait_until(|h| h.screen_to_string().contains("initializeCommand"))
+        .unwrap();
+    harness
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
 }
 
@@ -120,35 +155,28 @@ fn run_lifecycle_executes_initialize_command() {
         plugin_names
     );
 
-    wait_for_run_lifecycle_command(&mut harness);
-
-    // First palette: pick `Dev Container: Run Lifecycle Command`.
-    harness
-        .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
-        .unwrap();
-    harness.wait_for_prompt().unwrap();
-    harness.type_text("Dev Container: Run Lifecycle").unwrap();
-    harness
-        .wait_until(|h| {
-            h.screen_to_string()
-                .contains("Dev Container: Run Lifecycle Command")
-        })
-        .unwrap();
-    harness
-        .send_key(KeyCode::Enter, KeyModifiers::NONE)
-        .unwrap();
-
-    // Second prompt: lifecycle picker. `initializeCommand` is the
-    // only defined entry, so it's the default selection.
-    harness
-        .wait_until(|h| h.screen_to_string().contains("initializeCommand"))
-        .unwrap();
-    harness
-        .send_key(KeyCode::Enter, KeyModifiers::NONE)
-        .unwrap();
+    run_initialize_command_from_palette(&mut harness);
 
     // The handler should now spawn `sh -c "touch <sentinel>"`. With
     // the bug, the handler returns early on the wrong field name and
     // the sentinel never appears.
     harness.wait_until(|_| sentinel.exists()).unwrap();
+}
+
+/// A local (not attached) run of a string lifecycle command uses the
+/// host's shell and runs in the workspace, on every OS (#3876). It used
+/// to be `sh -c` everywhere, and Windows has no `sh`; under `cmd.exe` the
+/// working directory also has to lose the verbatim `\\?\` prefix, or
+/// `cmd.exe` falls back to `C:\Windows`. `echo ran> file` means the same
+/// in `sh` and `cmd.exe`, and the relative path checks the directory.
+#[test]
+fn run_lifecycle_string_command_runs_locally_on_every_os() {
+    let (_workspace_temp, workspace) = set_up_workspace_with_command("echo ran> lifecycle-ran.txt");
+    let marker = workspace.join("lifecycle-ran.txt");
+    let mut harness = EditorTestHarness::with_working_dir(160, 40, workspace).unwrap();
+    harness.tick_and_render().unwrap();
+
+    run_initialize_command_from_palette(&mut harness);
+
+    harness.wait_until(|_| marker.is_file()).unwrap();
 }

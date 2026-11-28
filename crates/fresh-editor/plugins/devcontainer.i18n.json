@@ -102,7 +102,11 @@
     "status.ports_panel_opened": "Панелът с портове на Dev Контейнер е отворен",
     "status.ports_panel_refreshed": "Панелът с портове на Dev Контейнер е опреснен",
     "popup.attach_action_dismiss_once": "Игнориране (еднократно)",
-    "popup.attach_action_dismiss_always": "Игнориране (винаги за тази папка)"
+    "popup.attach_action_dismiss_always": "Игнориране (винаги за тази папка)",
+    "status.rebuild_missing_workspace_folder": "липсва remoteWorkspaceFolder",
+    "status.lifecycle_requires_container": "Тази команда от жизнения цикъл се изпълнява в dev контейнера: първо се свържете с него",
+    "status.container_workspace_unknown": "Работната папка на dev контейнера не е записана: изградете контейнера наново",
+    "status.attach_in_progress": "В този прозорец вече тече свързване с dev контейнер"
   },
   "cs": {
     "cmd.show_info": "Dev Container: Zobrazit info",
@@ -207,7 +211,11 @@
     "status.ports_panel_opened": "Panel přesměrovaných portů otevřen",
     "status.ports_panel_refreshed": "Panel přesměrovaných portů obnoven",
     "popup.attach_action_dismiss_once": "Ignorovat (tentokrat)",
-    "popup.attach_action_dismiss_always": "Ignorovat (vzdy v teto slozce)"
+    "popup.attach_action_dismiss_always": "Ignorovat (vzdy v teto slozce)",
+    "status.rebuild_missing_workspace_folder": "chybí remoteWorkspaceFolder",
+    "status.lifecycle_requires_container": "Tento příkaz životního cyklu běží v dev kontejneru: nejprve se k němu připojte",
+    "status.container_workspace_unknown": "Pracovní složka dev kontejneru nebyla zaznamenána: sestavte kontejner znovu",
+    "status.attach_in_progress": "V tomto okně už probíhá připojování k dev kontejneru"
   },
   "de": {
     "cmd.show_info": "Dev Container: Info anzeigen",
@@ -312,7 +320,11 @@
     "status.ports_panel_opened": "Panel fuer weitergeleitete Ports geoeffnet",
     "status.ports_panel_refreshed": "Panel fuer weitergeleitete Ports aktualisiert",
     "popup.attach_action_dismiss_once": "Ignorieren (einmalig)",
-    "popup.attach_action_dismiss_always": "Ignorieren (immer in diesem Ordner)"
+    "popup.attach_action_dismiss_always": "Ignorieren (immer in diesem Ordner)",
+    "status.rebuild_missing_workspace_folder": "remoteWorkspaceFolder fehlt",
+    "status.lifecycle_requires_container": "Dieser Lifecycle-Befehl läuft im Dev-Container: zuerst verbinden",
+    "status.container_workspace_unknown": "Der Arbeitsordner des Dev-Containers wurde nicht erfasst: Container neu erstellen",
+    "status.attach_in_progress": "In diesem Fenster läuft bereits eine Dev-Container-Verbindung"
   },
   "en": {
     "cmd.show_info": "Dev Container: Show Info",
@@ -417,7 +429,11 @@
     "status.ports_panel_opened": "Dev Container Ports panel opened",
     "status.ports_panel_refreshed": "Dev Container Ports panel refreshed",
     "popup.attach_action_dismiss_once": "Ignore (once)",
-    "popup.attach_action_dismiss_always": "Ignore (always in this folder)"
+    "popup.attach_action_dismiss_always": "Ignore (always in this folder)",
+    "status.rebuild_missing_workspace_folder": "missing remoteWorkspaceFolder",
+    "status.lifecycle_requires_container": "This lifecycle command runs in the dev container: attach to it first",
+    "status.container_workspace_unknown": "The dev container's workspace folder was not recorded: rebuild the container",
+    "status.attach_in_progress": "A dev container attach is already running in this window"
   },
   "es": {
     "cmd.show_info": "Dev Container: Mostrar Info",
@@ -522,7 +538,11 @@
     "status.ports_panel_opened": "Panel de puertos reenviados abierto",
     "status.ports_panel_refreshed": "Panel de puertos reenviados actualizado",
     "popup.attach_action_dismiss_once": "Ignorar (una vez)",
-    "popup.attach_action_dismiss_always": "Ignorar (siempre en esta carpeta)"
+    "popup.attach_action_dismiss_always": "Ignorar (siempre en esta carpeta)",
+    "status.rebuild_missing_workspace_folder": "falta remoteWorkspaceFolder",
+    "status.lifecycle_requires_container": "Este comando del ciclo de vida se ejecuta en el dev container: conéctate primero",
+    "status.container_workspace_unknown": "No se registró la carpeta de trabajo del dev container: reconstruye el contenedor",
+    "status.attach_in_progress": "Ya hay una conexión a un dev container en curso en esta ventana"
   },
   "fr": {
     "cmd.show_info": "Dev Container: Afficher les infos",
@@ -627,7 +647,11 @@
     "status.ports_panel_opened": "Panneau des ports redirigés ouvert",
     "status.ports_panel_refreshed": "Panneau des ports redirigés actualisé",
     "popup.attach_action_dismiss_once": "Ignorer (une fois)",
-    "popup.attach_action_dismiss_always": "Ignorer (toujours dans ce dossier)"
+    "popup.attach_action_dismiss_always": "Ignorer (toujours dans ce dossier)",
+    "status.rebuild_missing_workspace_folder": "remoteWorkspaceFolder manquant",
+    "status.lifecycle_requires_container": "Cette commande de cycle de vie s'exécute dans le dev container : attachez-vous d'abord",
+    "status.container_workspace_unknown": "Le dossier de travail du dev container n'a pas été enregistré : reconstruisez le conteneur",
+    "status.attach_in_progress": "Un attachement à un dev container est déjà en cours dans cette fenêtre"
   },
   "it": {
     "cmd.show_info": "Dev Container: Mostra info",
@@ -732,7 +756,11 @@
     "status.ports_panel_opened": "Pannello porte inoltrate aperto",
     "status.ports_panel_refreshed": "Pannello porte inoltrate aggiornato",
     "popup.attach_action_dismiss_once": "Ignora (una volta)",
-    "popup.attach_action_dismiss_always": "Ignora (sempre in questa cartella)"
+    "popup.attach_action_dismiss_always": "Ignora (sempre in questa cartella)",
+    "status.rebuild_missing_workspace_folder": "remoteWorkspaceFolder mancante",
+    "status.lifecycle_requires_container": "Questo comando del ciclo di vita viene eseguito nel dev container: collegati prima",
+    "status.container_workspace_unknown": "La cartella di lavoro del dev container non è stata registrata: ricostruisci il container",
+    "status.attach_in_progress": "In questa finestra è già in corso un collegamento a un dev container"
   },
   "ja": {
     "cmd.show_info": "Dev Container: 情報を表示",
@@ -837,7 +865,11 @@
     "status.ports_panel_opened": "転送ポートパネルを開きました",
     "status.ports_panel_refreshed": "転送ポートパネルを更新しました",
     "popup.attach_action_dismiss_once": "無視 (今回のみ)",
-    "popup.attach_action_dismiss_always": "無視 (このフォルダで常に)"
+    "popup.attach_action_dismiss_always": "無視 (このフォルダで常に)",
+    "status.rebuild_missing_workspace_folder": "remoteWorkspaceFolder がありません",
+    "status.lifecycle_requires_container": "このライフサイクルコマンドは Dev Container 内で実行されます。先にアタッチしてください",
+    "status.container_workspace_unknown": "Dev Container のワークスペースフォルダが記録されていません。コンテナを再ビルドしてください",
+    "status.attach_in_progress": "このウィンドウでは Dev Container へのアタッチが既に実行中です"
   },
   "ko": {
     "cmd.show_info": "Dev Container: 정보 표시",
@@ -942,7 +974,11 @@
     "status.ports_panel_opened": "포워딩 포트 패널을 열었습니다",
     "status.ports_panel_refreshed": "포워딩 포트 패널을 갱신했습니다",
     "popup.attach_action_dismiss_once": "무시 (이번만)",
-    "popup.attach_action_dismiss_always": "무시 (이 폴더에서 항상)"
+    "popup.attach_action_dismiss_always": "무시 (이 폴더에서 항상)",
+    "status.rebuild_missing_workspace_folder": "remoteWorkspaceFolder 누락",
+    "status.lifecycle_requires_container": "이 수명 주기 명령은 Dev Container 안에서 실행됩니다. 먼저 연결하세요",
+    "status.container_workspace_unknown": "Dev Container의 작업 폴더가 기록되지 않았습니다. 컨테이너를 다시 빌드하세요",
+    "status.attach_in_progress": "이 창에서 이미 Dev Container 연결이 진행 중입니다"
   },
   "pt-BR": {
     "cmd.show_info": "Dev Container: Mostrar informacoes",
@@ -1047,7 +1083,11 @@
     "status.ports_panel_opened": "Painel de portas encaminhadas aberto",
     "status.ports_panel_refreshed": "Painel de portas encaminhadas atualizado",
     "popup.attach_action_dismiss_once": "Ignorar (uma vez)",
-    "popup.attach_action_dismiss_always": "Ignorar (sempre nesta pasta)"
+    "popup.attach_action_dismiss_always": "Ignorar (sempre nesta pasta)",
+    "status.rebuild_missing_workspace_folder": "remoteWorkspaceFolder ausente",
+    "status.lifecycle_requires_container": "Este comando do ciclo de vida é executado no dev container: conecte-se primeiro",
+    "status.container_workspace_unknown": "A pasta de trabalho do dev container não foi registrada: reconstrua o contêiner",
+    "status.attach_in_progress": "Já há uma conexão a um dev container em andamento nesta janela"
   },
   "ru": {
     "cmd.show_info": "Dev Container: Показать информацию",
@@ -1152,7 +1192,11 @@
     "status.ports_panel_opened": "Панель перенаправленных портов открыта",
     "status.ports_panel_refreshed": "Панель перенаправленных портов обновлена",
     "popup.attach_action_dismiss_once": "Игнорировать (один раз)",
-    "popup.attach_action_dismiss_always": "Игнорировать (всегда в этой папке)"
+    "popup.attach_action_dismiss_always": "Игнорировать (всегда в этой папке)",
+    "status.rebuild_missing_workspace_folder": "отсутствует remoteWorkspaceFolder",
+    "status.lifecycle_requires_container": "Эта команда жизненного цикла выполняется в dev-контейнере: сначала подключитесь к нему",
+    "status.container_workspace_unknown": "Рабочая папка dev-контейнера не записана: пересоберите контейнер",
+    "status.attach_in_progress": "В этом окне уже выполняется подключение к dev-контейнеру"
   },
   "th": {
     "cmd.show_info": "Dev Container: แสดงข้อมูล",
@@ -1257,7 +1301,11 @@
     "status.ports_panel_opened": "เปิดแผงพอร์ตที่ส่งต่อแล้ว",
     "status.ports_panel_refreshed": "รีเฟรชแผงพอร์ตที่ส่งต่อแล้ว",
     "popup.attach_action_dismiss_once": "ละเว้น (ครั้งนี้)",
-    "popup.attach_action_dismiss_always": "ละเว้น (เสมอในโฟลเดอร์นี้)"
+    "popup.attach_action_dismiss_always": "ละเว้น (เสมอในโฟลเดอร์นี้)",
+    "status.rebuild_missing_workspace_folder": "ไม่มี remoteWorkspaceFolder",
+    "status.lifecycle_requires_container": "คำสั่งวงจรชีวิตนี้ทำงานใน dev container: ให้เชื่อมต่อก่อน",
+    "status.container_workspace_unknown": "ไม่ได้บันทึกโฟลเดอร์งานของ dev container: ให้สร้างคอนเทนเนอร์ใหม่",
+    "status.attach_in_progress": "มีการเชื่อมต่อ dev container กำลังทำงานอยู่ในหน้าต่างนี้แล้ว"
   },
   "uk": {
     "cmd.show_info": "Dev Container: Показати інформацію",
@@ -1362,7 +1410,11 @@
     "status.ports_panel_opened": "Панель перенаправлених портів відкрито",
     "status.ports_panel_refreshed": "Панель перенаправлених портів оновлено",
     "popup.attach_action_dismiss_once": "Ігнорувати (один раз)",
-    "popup.attach_action_dismiss_always": "Ігнорувати (завжди в цій папці)"
+    "popup.attach_action_dismiss_always": "Ігнорувати (завжди в цій папці)",
+    "status.rebuild_missing_workspace_folder": "відсутній remoteWorkspaceFolder",
+    "status.lifecycle_requires_container": "Ця команда життєвого циклу виконується в dev-контейнері: спершу під'єднайтеся до нього",
+    "status.container_workspace_unknown": "Робочу теку dev-контейнера не записано: перезберіть контейнер",
+    "status.attach_in_progress": "У цьому вікні вже триває під'єднання до dev-контейнера"
   },
   "vi": {
     "cmd.show_info": "Dev Container: Hiển thị thông tin",
@@ -1467,7 +1519,11 @@
     "status.ports_panel_opened": "Đã mở bảng cổng chuyển tiếp",
     "status.ports_panel_refreshed": "Đã làm mới bảng cổng chuyển tiếp",
     "popup.attach_action_dismiss_once": "Bỏ qua (một lần)",
-    "popup.attach_action_dismiss_always": "Bỏ qua (luôn trong thư mục này)"
+    "popup.attach_action_dismiss_always": "Bỏ qua (luôn trong thư mục này)",
+    "status.rebuild_missing_workspace_folder": "thiếu remoteWorkspaceFolder",
+    "status.lifecycle_requires_container": "Lệnh vòng đời này chạy trong dev container: hãy kết nối trước",
+    "status.container_workspace_unknown": "Thư mục làm việc của dev container chưa được ghi lại: hãy dựng lại container",
+    "status.attach_in_progress": "Một lần kết nối dev container đang chạy trong cửa sổ này"
   },
   "zh-CN": {
     "cmd.show_info": "Dev Container: 显示信息",
@@ -1572,6 +1628,10 @@
     "status.ports_panel_opened": "已打开转发端口面板",
     "status.ports_panel_refreshed": "已刷新转发端口面板",
     "popup.attach_action_dismiss_once": "忽略 (本次)",
-    "popup.attach_action_dismiss_always": "忽略 (始终在此文件夹)"
+    "popup.attach_action_dismiss_always": "忽略 (始终在此文件夹)",
+    "status.rebuild_missing_workspace_folder": "缺少 remoteWorkspaceFolder",
+    "status.lifecycle_requires_container": "此生命周期命令在开发容器中运行：请先连接",
+    "status.container_workspace_unknown": "未记录开发容器的工作区文件夹：请重新构建容器",
+    "status.attach_in_progress": "此窗口中已有一个开发容器连接正在进行"
   }
 }
