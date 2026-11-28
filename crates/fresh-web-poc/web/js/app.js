@@ -23,7 +23,7 @@ import { listOf, found, some, none } from "./maybe.js";
 import { bufferHandle } from "./host.js";
 import { action, actionOf, SEPARATOR } from "./menu.js";
 import { cmd as menuRow, SEP } from "./menubar.js";
-import { Highlighting, LineSyntax } from "./hl.js";
+import { Highlighting, LineSyntax, loadHighlighting } from "./hl.js";
 import { Grammars } from "./grammars.js";
 import { read, write } from "./store.js";
 
@@ -487,7 +487,7 @@ export class App {
     this.relayout();
     new ResizeObserver(() => { this.renderAll(); }).observe($("#editor-area"));
     setInterval(() => { this.autoSave(); }, 1000);
-    this.engineLoad.settle(Highlighting.load(this.wasm, (b) => { this.coloursChanged(b); }, (text) => { this.note(text); }).then((hl) => {
+    this.engineLoad.settle(loadHighlighting(this.wasm, (b) => { this.coloursChanged(b); }, (text) => { this.note(text); }).then((hl) => {
       this.hl = [hl];
       for (const b of this.buffers.values()) if (terminalOf(b.source).length === 0) hl.attach(b);
       this.renderAll();

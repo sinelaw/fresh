@@ -24,6 +24,7 @@
 // conceals covering its newlines join onto it.
 
 import { listOf } from "./maybe.js";
+import { Lines } from "./buffer.js";
 import { EMPTY, restyler, drawnOf, plainStyle } from "./paint.js";
 import { clustersIn, unitsOf, bytesOf, widthOf, widthFrom, textWidth, TAB } from "./clusters.js";
 

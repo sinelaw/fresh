@@ -11,7 +11,7 @@
 
 import { listOf } from "./maybe.js";
 import { isHigh, isLow } from "./utf8.js";
-import { Wasm } from "./wasm.js";
+import { Wasm, withText } from "./wasm.js";
 
 // The module clusters are measured by (main.js sets it once, before
 // anything is drawn): a list of at most one.
@@ -45,7 +45,7 @@ export function isPrintable(text) { return PRINTABLE.test(text); }
 export function clustersOf(text) {
   if (isPrintable(text)) return asciiClusters(text.length);
   const w = moduleOf();
-  return measuredClusters(w.withText(text, (p, n) => w.words(w.x.uc_clusters(p, n))));
+  return measuredClusters(withText(w, text, (p, n) => w.words(w.x.uc_clusters(p, n))));
 }
 // Cluster `k`'s UTF-16 units, UTF-8 bytes and columns.
 /** function unitsOf(c: Clusters, k: Number) => Number */

@@ -9,7 +9,7 @@
 // then `build`s, answered in order by `built` (the set, transferred) or
 // `failed` (why: every grammar that did not parse, by name).
 
-import { instantiate, encodeFields, wordField, textField } from "./wasm.js";
+import { instantiate, encodeFields, wordField, textField, withBytes } from "./wasm.js";
 
 // Its answers (FromGrammarWorker, types/fresh.d.js).
 /** function builtMsg(id: Number, packdump: Uint8Array) => FromGrammarWorker */
@@ -30,7 +30,7 @@ function sourcesOf(grammars) {
 
 /** function build(wasm: Wasm, packdump: Uint8Array, grammars: GrammarSource[]) => Uint8Array */
 function build(wasm, packdump, grammars) {
-  return wasm.withBytes(packdump, (pp, pn) => wasm.withBytes(sourcesOf(grammars), (sp, sn) => wasm.framed(wasm.x.hl_build(pp, pn, sp, sn))));
+  return withBytes(wasm, packdump, (pp, pn) => withBytes(wasm, sourcesOf(grammars), (sp, sn) => wasm.framed(wasm.x.hl_build(pp, pn, sp, sn))));
 }
 
 // The worker's own scope, named once with the messages it takes and gives.

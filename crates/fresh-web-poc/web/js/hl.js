@@ -25,7 +25,7 @@
 import { listOf, found } from "./maybe.js";
 import { baseName } from "./paths.js";
 import { byteLen } from "./utf8.js";
-import { encodeFields, wordField, textField } from "./wasm.js";
+import { Wasm, encodeFields, wordField, textField, withBytes, withText } from "./wasm.js";
 import { THEME } from "./highlight.js";
 import { coloured } from "./paint.js";
 import { bracketsIn } from "./brackets.js";
@@ -130,21 +130,21 @@ class Engine {
     this.w = wasm;
     this.x = wasm.x;
   }
-  init(packdump) { this.w.withBytes(packdump, (p, n) => this.w.check(this.x.hl_init(p, n))); }
+  init(packdump) { withBytes(this.w, packdump, (p, n) => this.w.check(this.x.hl_init(p, n))); }
   categories() { return JSON.parse(this.w.str(this.x.hl_categories() >>> 0)); }
   open(doc, syntax, text) {
-    this.w.withText(syntax, (sp, sn) => this.w.withText(text, (tp, tn) => this.w.check(this.x.hl_open(doc, sp, sn, tp, tn))));
+    withText(this.w, syntax, (sp, sn) => withText(this.w, text, (tp, tn) => this.w.check(this.x.hl_open(doc, sp, sn, tp, tn))));
   }
   // Open `doc` plain, coloured only in the regions declared over it.
-  openDeclared(doc, text) { this.w.withText(text, (p, n) => this.w.check(this.x.hl_open_declared(doc, p, n))); }
+  openDeclared(doc, text) { withText(this.w, text, (p, n) => this.w.check(this.x.hl_open_declared(doc, p, n))); }
   // Declare `doc`'s regions: what became of each, in order.
   /** method regions(doc: Number, regions: SyntaxRegion[]) => RegionStatus[] */
   regions(doc, regions) {
-    const words = this.w.withBytes(encodeFields(regionFields(regions)), (p, n) => this.w.words(this.x.hl_regions(doc, p, n)));
+    const words = withBytes(this.w, encodeFields(regionFields(regions)), (p, n) => this.w.words(this.x.hl_regions(doc, p, n)));
     return [...words].map(regionStatus);
   }
   close(doc) { this.w.check(this.x.hl_close(doc)); }
-  edit(doc, at, removed, text) { this.w.withText(text, (p, n) => this.w.check(this.x.hl_edit(doc, at, removed, p, n))); }
+  edit(doc, at, removed, text) { withText(this.w, text, (p, n) => this.w.check(this.x.hl_edit(doc, at, removed, p, n))); }
   want(doc, from, to) { this.w.check(this.x.hl_want(doc, from, to)); }
   // Parse up to `budget` bytes: whether work remains. A grammar that failed
   // closes its document (take then fails for it).
@@ -548,19 +548,6 @@ export class Highlighting {
   }
   tick() { this.channel.port2.postMessage(null); }
 
-  // Start the engine in module `wasm` (wasm.js) with the grammars the
-  // server serves.
-  static async load(wasm, onColours, log) {
-    const r = await fetch("/hl/syntaxes.packdump");
-    if (!r.ok) throw new Error(`highlighting: the server did not serve the grammars (${r.status})`);
-    const packdump = new Uint8Array(await r.arrayBuffer());
-    const engine = new Engine(wasm);
-    engine.init(packdump);
-    const h = new Highlighting(engine, packdump, onColours, log);
-    h.channel.port1.onmessage = (_e) => { h.slice(); };
-    return h;
-  }
-
   // Colour buffer `b` (its `syntax`, none: plain text) from now on. Returns
   // its colours.
   attach(b) {
@@ -775,4 +762,22 @@ export class Highlighting {
     d.buf.emit(errorNews(`${d.buf.name}: no syntax colours (${failure(e)})`));
     this.onColours(d.buf);
   }
+}
+
+// Start the engine in module `wasm` (wasm.js) with the grammars the server
+// serves.
+/** function loadHighlighting(
+ *   wasm: Wasm,
+ *   onColours: (Buffer) => Undefined,
+ *   log: (String) => Undefined,
+ * ) => Promise<Highlighting> */
+export async function loadHighlighting(wasm, onColours, log) {
+  const r = await fetch("/hl/syntaxes.packdump");
+  if (!r.ok) throw new Error(`highlighting: the server did not serve the grammars (${r.status})`);
+  const packdump = new Uint8Array(await r.arrayBuffer());
+  const engine = new Engine(wasm);
+  engine.init(packdump);
+  const h = new Highlighting(engine, packdump, onColours, log);
+  h.channel.port1.onmessage = (_e) => { h.slice(); };
+  return h;
 }

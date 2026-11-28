@@ -86,28 +86,29 @@ export class Wasm {
     if (at === 0) throw this.failed();
     return at;
   }
-  // `f(ptr, len)` with `bytes` copied into the module's memory.
-  /** method withBytes<T>(bytes: Uint8Array, f: (Number, Number) => T) => T */
-  withBytes(bytes, f) {
-    return this.withSpace(bytes.length, (p) => {
-      this.bytesAt(p, bytes.length).set(bytes);
-      return f(p, bytes.length);
-    });
-  }
-  // `f(ptr, len)` with `text`'s UTF-8 written into the module's memory.
-  /** method withText<T>(text: String, f: (Number, Number) => T) => T */
-  withText(text, f) {
-    // UTF-16 to UTF-8 is at most three bytes a unit.
-    const cap = 3 * text.length;
-    return this.withSpace(cap, (p) => f(p, enc.encodeInto(text, this.bytesAt(p, cap)).written));
-  }
-  // `f(ptr)` with `n` bytes of the module's memory to fill.
-  /** method withSpace<T>(n: Number, f: (Number) => T) => T */
-  withSpace(n, f) {
-    const p = this.x.hl_alloc(n) >>> 0;
-    if (p === 0) throw this.failed();
-    try { return f(p); } finally { this.x.hl_free(p, n); }
-  }
+}
+
+// `f(ptr)` with `n` bytes of module `w`'s memory to fill.
+/** function withSpace<T>(w: Wasm, n: Number, f: (Number) => T) => T */
+function withSpace(w, n, f) {
+  const p = w.x.hl_alloc(n) >>> 0;
+  if (p === 0) throw w.failed();
+  try { return f(p); } finally { w.x.hl_free(p, n); }
+}
+// `f(ptr, len)` with `bytes` copied into module `w`'s memory.
+/** function withBytes<T>(w: Wasm, bytes: Uint8Array, f: (Number, Number) => T) => T */
+export function withBytes(w, bytes, f) {
+  return withSpace(w, bytes.length, (p) => {
+    w.bytesAt(p, bytes.length).set(bytes);
+    return f(p, bytes.length);
+  });
+}
+// `f(ptr, len)` with `text`'s UTF-8 written into module `w`'s memory.
+/** function withText<T>(w: Wasm, text: String, f: (Number, Number) => T) => T */
+export function withText(w, text, f) {
+  // UTF-16 to UTF-8 is at most three bytes a unit.
+  const cap = 3 * text.length;
+  return withSpace(w, cap, (p) => f(p, enc.encodeInto(text, w.bytesAt(p, cap)).written));
 }
 
 // A list argument's parts (`hl_regions`, `hl_build`): a u32 word, or a
