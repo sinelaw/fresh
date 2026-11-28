@@ -102,17 +102,14 @@ impl ImageData {
     /// already, and for data compressing does not make smaller; send the
     /// data as it is then.
     ///
-    /// Derived from `bytes`, which never change, so it can't go stale. Level
-    /// 1: on the pages a document viewer sends (8 MB of RGBA), 14-16x
-    /// smaller in about 10 ms, where higher levels take 3-6x longer for
-    /// 20-30% less.
+    /// Derived from `bytes`, which never change, so it can't go stale.
     pub fn compressed(&self) -> Option<&[u8]> {
         self.compressed
             .get_or_init(|| {
                 if self.format == 100 {
                     return None;
                 }
-                let z = miniz_oxide::deflate::compress_to_vec_zlib(&self.bytes, 1);
+                let z = super::zlib::compress(&self.bytes);
                 (z.len() < self.bytes.len()).then_some(z)
             })
             .as_deref()
@@ -299,7 +296,7 @@ mod tests {
         let z = flat.compressed().expect("flat pixels compress");
         assert!(z.len() < flat.bytes.len());
         assert_eq!(
-            miniz_oxide::inflate::decompress_to_vec_zlib(z).unwrap(),
+            super::super::zlib::decompress(z, flat.bytes.len()).unwrap(),
             flat.bytes
         );
         // Made once: the same bytes every time.

@@ -39,6 +39,7 @@ pub mod kitty;
 pub mod placeholder;
 pub mod render;
 pub mod scanner;
+pub mod zlib;
 
 pub use host::{GraphicsBackend, GraphicsHost, ImageAdvertising, PaintedImage, HOST_ENV_VARS};
 pub use image::ImageDraw;

@@ -6106,7 +6106,12 @@ fn kitty_graphics_image_is_forwarded_to_an_outer_kitty_terminal() {
     let payload = &rest[..rest.find('\x1b').unwrap()];
     let data = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, payload).unwrap();
     let pixels = match keys {
-        ",o=z" => miniz_oxide::inflate::decompress_to_vec_zlib(&data).unwrap(),
+        ",o=z" => {
+            let mut out = Vec::new();
+            std::io::Read::read_to_end(&mut flate2::read::ZlibDecoder::new(&data[..]), &mut out)
+                .unwrap();
+            out
+        }
         "" => data,
         other => panic!("unexpected keys {other:?} in {sent}"),
     };

@@ -305,8 +305,7 @@ pub(super) fn load_payload(
     // again downstream, and never past what the image can need.
     let bytes = if cmd.compression == Some(b'z') {
         let limit = need.unwrap_or(MAX_IMAGE_BYTES as usize);
-        miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&bytes, limit)
-            .map_err(|_| "EINVAL:bad or oversized compressed data".to_string())?
+        super::zlib::decompress(&bytes, limit).ok_or("EINVAL:bad or oversized compressed data")?
     } else {
         bytes
     };
@@ -596,7 +595,7 @@ mod tests {
     #[test]
     fn compressed_data_cannot_inflate_past_the_image() {
         // 1x1 RGB needs 3 bytes; this inflates to a megabyte.
-        let bomb = miniz_oxide::deflate::compress_to_vec_zlib(&vec![0; 1 << 20], 9);
+        let bomb = super::super::zlib::compress(&vec![0; 1 << 20]);
         let payload = base64::engine::general_purpose::STANDARD.encode(bomb);
         let raw = format!("a=t,f=24,s=1,v=1,o=z;{payload}");
         let (cmd, payload) = Command::parse(raw.as_bytes());

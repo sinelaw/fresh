@@ -140,7 +140,7 @@ runtime = [
     "dep:vte",  # see the vte entry below: keeps build/test feature resolution identical
     "dep:portable-pty",
     "dep:png",
-    "dep:miniz_oxide",
+    "dep:flate2",
     "dep:trash",
     "dep:open",
 
@@ -309,7 +309,7 @@ portable-pty = { version = "0.9", optional = true }
 # protocol, for outer terminals that can't draw them from the original data
 # (sixel, half-block cells). Both are already in the dependency graph.
 png = { version = "0.18", optional = true }
-miniz_oxide = { version = "0.8", optional = true }
+flate2 = { version = "1", optional = true }
 
 # Session persistence / client-server IPC
 interprocess = { version = "2.2", features = ["tokio"] }
