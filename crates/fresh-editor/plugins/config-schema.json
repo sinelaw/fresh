@@ -220,6 +220,7 @@
         "resume_agents": true,
         "mouse_drag_selects": true,
         "mouse_forwarding": "requested",
+        "graphics": "auto",
         "close_on_exit": false,
         "pass_ctrl_v_without_text": true
       }
@@ -1449,6 +1450,11 @@
           "$ref": "#/$defs/TerminalMouseForwarding",
           "default": "requested"
         },
+        "graphics": {
+          "description": "How images that programs show with the kitty graphics protocol are\ndrawn. `auto` (default) picks by terminal: kitty graphics in kitty,\nGhostty and WezTerm, sixel in foot, Windows Terminal, iTerm2 and\nKonsole, half blocks elsewhere. `off`: programs get no image support.",
+          "$ref": "#/$defs/TerminalGraphics",
+          "default": "auto"
+        },
         "close_on_exit": {
           "description": "Close a shell's tab (and its pane, if it was the only tab) when the\nshell exits (`exit`, Ctrl+D) instead of keeping it as read-only\nscrollback. Terminals running a command (agents, plugins) are kept.",
           "type": "boolean",
@@ -1494,6 +1500,36 @@
           "description": "Old behavior: all events to any full-screen program.",
           "type": "string",
           "const": "alt_screen"
+        }
+      ]
+    },
+    "TerminalGraphics": {
+      "description": "How terminal programs' images are drawn.",
+      "oneOf": [
+        {
+          "description": "Pick by terminal.",
+          "type": "string",
+          "const": "auto"
+        },
+        {
+          "description": "Kitty graphics protocol placements.",
+          "type": "string",
+          "const": "kitty"
+        },
+        {
+          "description": "Sixel images.",
+          "type": "string",
+          "const": "sixel"
+        },
+        {
+          "description": "Colored half-block characters; works anywhere.",
+          "type": "string",
+          "const": "half_blocks"
+        },
+        {
+          "description": "No image support.",
+          "type": "string",
+          "const": "off"
         }
       ]
     },

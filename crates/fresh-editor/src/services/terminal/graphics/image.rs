@@ -1,0 +1,192 @@
+//! Images programs transmitted, and the pieces of them a frame draws.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+static NEXT_IMAGE_KEY: AtomicU64 = AtomicU64::new(1);
+
+/// One image a program transmitted, as it sent it.
+pub struct ImageData {
+    key: u64,
+    /// 24 (RGB), 32 (RGBA) or 100 (PNG).
+    pub format: u32,
+    /// The bytes are zlib-compressed (`o=z`).
+    pub compressed: bool,
+    /// Size in pixels.
+    pub width: u32,
+    pub height: u32,
+    /// The data, base64-decoded but otherwise as sent.
+    pub bytes: Vec<u8>,
+    decoded: OnceLock<Option<Arc<Rgba>>>,
+    /// Scaled renditions, for backends that draw the pixels themselves.
+    pub(crate) renditions: Mutex<Vec<(RenditionKey, Arc<Vec<u8>>)>>,
+}
+
+/// What a scaled rendition was made for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct RenditionKey {
+    pub kind: u8,
+    pub grid: (u16, u16),
+    pub src: [u32; 4],
+    pub part: [u16; 4],
+    pub cell: (u16, u16),
+}
+
+/// Decoded pixels, 4 bytes (RGBA) each.
+pub struct Rgba {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+impl std::fmt::Debug for ImageData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImageData")
+            .field("key", &self.key)
+            .field("format", &self.format)
+            .field("size", &(self.width, self.height))
+            .field("bytes", &self.bytes.len())
+            .finish()
+    }
+}
+
+impl ImageData {
+    pub(crate) fn new(
+        format: u32,
+        compressed: bool,
+        width: u32,
+        height: u32,
+        bytes: Vec<u8>,
+    ) -> Self {
+        Self {
+            key: NEXT_IMAGE_KEY.fetch_add(1, Ordering::Relaxed),
+            format,
+            compressed,
+            width,
+            height,
+            bytes,
+            decoded: OnceLock::new(),
+            renditions: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Unique across the process: the identity an outer terminal knows this
+    /// image by.
+    pub fn key(&self) -> u64 {
+        self.key
+    }
+
+    /// The pixels, decoded once on first use; `None` if they don't decode.
+    pub fn decoded(&self) -> Option<Arc<Rgba>> {
+        self.decoded
+            .get_or_init(|| super::render::decode(self).map(Arc::new))
+            .clone()
+    }
+}
+
+/// A piece of a placement for a frame to draw: which part of the placement's
+/// cell grid, at which cell of the terminal's screen.
+#[derive(Debug, Clone)]
+pub struct ImageDraw {
+    pub image: Arc<ImageData>,
+    /// Identifies the placement within its terminal, stable across frames.
+    pub placement: u32,
+    /// The placement's size in cells.
+    pub grid: (u16, u16),
+    /// The source rectangle of the image it shows, in pixels.
+    pub src: [u32; 4],
+    /// The part of the grid shown: first column, first row, columns, rows.
+    pub part: [u16; 4],
+    /// The screen cell (column, row) of the part's top-left; may lie off
+    /// screen before [`Self::clip`].
+    pub at: (i32, i32),
+    /// Stacking: negative draws under text.
+    pub z: i32,
+    /// Pixel offset of the image within its first cell.
+    pub offset: (u32, u32),
+}
+
+impl ImageDraw {
+    /// The part that falls within a `cols` × `rows` screen, if any.
+    pub fn clip(&self, cols: u16, rows: u16) -> Option<ImageDraw> {
+        let [c0, r0, w, h] = self.part.map(i32::from);
+        let (x, y) = self.at;
+        let left = (-x).max(0);
+        let top = (-y).max(0);
+        let right = (x + w).min(i32::from(cols)) - x;
+        let bottom = (y + h).min(i32::from(rows)) - y;
+        if right <= left || bottom <= top {
+            return None;
+        }
+        let mut out = self.clone();
+        out.part = [
+            (c0 + left) as u16,
+            (r0 + top) as u16,
+            (right - left) as u16,
+            (bottom - top) as u16,
+        ];
+        out.at = (x + left, y + top);
+        Some(out)
+    }
+
+    /// Whether this is the whole placement.
+    pub fn is_whole(&self) -> bool {
+        self.part == [0, 0, self.grid.0, self.grid.1]
+    }
+
+    /// The source rectangle (pixels) the part shows, with the image fitted
+    /// into the placement's cells keeping its aspect ratio, from the top
+    /// left. `None` when the part shows only the space beside the image.
+    pub fn part_source(&self, cell: (u16, u16)) -> Option<[u32; 4]> {
+        let [sx, sy, sw, sh] = self.src;
+        if sw == 0 || sh == 0 {
+            return None;
+        }
+        let (cw, ch) = (f64::from(cell.0), f64::from(cell.1));
+        let scale = (f64::from(self.grid.0) * cw / f64::from(sw))
+            .min(f64::from(self.grid.1) * ch / f64::from(sh));
+        let [c0, r0, w, h] = self.part.map(f64::from);
+        let x0 = (c0 * cw / scale).floor().min(f64::from(sw));
+        let y0 = (r0 * ch / scale).floor().min(f64::from(sh));
+        let x1 = ((c0 + w) * cw / scale).ceil().min(f64::from(sw));
+        let y1 = ((r0 + h) * ch / scale).ceil().min(f64::from(sh));
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        Some([
+            sx + x0 as u32,
+            sy + y0 as u32,
+            (x1 - x0) as u32,
+            (y1 - y0) as u32,
+        ])
+    }
+}
+
+/// The source rectangle a command names, defaulting to the whole image.
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipping_and_source_of_a_part() {
+        let image = Arc::new(ImageData::new(100, false, 100, 40, Vec::new()));
+        let draw = ImageDraw {
+            image,
+            placement: 1,
+            grid: (10, 2),
+            src: [0, 0, 100, 40],
+            part: [0, 0, 10, 2],
+            at: (-3, 5),
+            z: 0,
+            offset: (0, 0),
+        };
+        let clipped = draw.clip(5, 6).unwrap();
+        assert_eq!(clipped.part, [3, 0, 5, 1]);
+        assert_eq!(clipped.at, (0, 5));
+        // 10x20 cells, the image fills 10x2 cells exactly (100x40 px).
+        assert_eq!(clipped.part_source((10, 20)), Some([30, 0, 50, 20]));
+        assert!(draw.clip(5, 5).is_none());
+        assert!(draw.is_whole());
+    }
+}

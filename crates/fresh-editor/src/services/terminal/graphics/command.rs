@@ -1,0 +1,303 @@
+//! Kitty graphics commands: parsing the program's control data, loading the
+//! image it transmits, and encoding commands for an outer kitty terminal.
+
+use super::image::ImageData;
+use base64::Engine as _;
+
+/// Largest file a `t=f` / `t=t` transmission may name.
+const MAX_FILE_BYTES: u64 = 256 << 20;
+
+pub(super) type Result<T> = std::result::Result<T, String>;
+
+/// A parsed graphics command's control data. Numbers default to 0 and
+/// letters to their protocol defaults.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Command {
+    /// `a`; `None` when absent (a continuation chunk).
+    pub(super) action: Option<u8>,
+    pub(super) medium: Option<u8>,
+    pub(super) format: Option<u32>,
+    pub(super) compression: Option<u8>,
+    pub(super) s: u32,
+    pub(super) v: u32,
+    pub(super) size: u32,
+    pub(super) offset: u32,
+    pub(super) i: u32,
+    pub(super) number: u32,
+    pub(super) p: u32,
+    pub(super) q: u32,
+    pub(super) more: bool,
+    pub(super) x: u32,
+    pub(super) y: u32,
+    pub(super) w: u32,
+    pub(super) h: u32,
+    pub(super) c: u32,
+    pub(super) r: u32,
+    pub(super) no_cursor_move: bool,
+    pub(super) unicode: bool,
+    pub(super) z: i32,
+    pub(super) x_offset: u32,
+    pub(super) y_offset: u32,
+    pub(super) parent_image: u32,
+    pub(super) parent_p: u32,
+    pub(super) h_offset: i32,
+    pub(super) v_offset: i32,
+    pub(super) delete: Option<u8>,
+    pub(super) feature: Option<u8>,
+}
+
+impl Command {
+    /// Parse `<control>[;<payload>]`, returning the command and the payload.
+    pub(crate) fn parse(raw: &[u8]) -> (Self, &[u8]) {
+        let (control, payload) = match raw.iter().position(|&b| b == b';') {
+            Some(k) => (&raw[..k], &raw[k + 1..]),
+            None => (raw, &raw[raw.len()..]),
+        };
+        let mut cmd = Self::default();
+        for pair in control.split(|&b| b == b',') {
+            let Some(eq) = pair.iter().position(|&b| b == b'=') else {
+                continue;
+            };
+            let (key, value) = (&pair[..eq], &pair[eq + 1..]);
+            let [key] = key else { continue };
+            let letter = value.first().copied().filter(|_| value.len() == 1);
+            let num = std::str::from_utf8(value)
+                .ok()
+                .and_then(|s| s.parse::<i64>().ok());
+            let unum = num.and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+            let signed = num.and_then(|n| i32::try_from(n).ok()).unwrap_or(0);
+            match key {
+                b'a' => cmd.action = letter,
+                b't' => cmd.medium = letter,
+                b'f' => cmd.format = num.and_then(|n| u32::try_from(n).ok()),
+                b'o' => cmd.compression = letter,
+                b's' => cmd.s = unum,
+                b'v' => cmd.v = unum,
+                b'S' => cmd.size = unum,
+                b'O' => cmd.offset = unum,
+                b'i' => cmd.i = unum,
+                b'I' => cmd.number = unum,
+                b'p' => cmd.p = unum,
+                b'q' => cmd.q = unum,
+                b'm' => cmd.more = unum == 1,
+                b'x' => cmd.x = unum,
+                b'y' => cmd.y = unum,
+                b'w' => cmd.w = unum,
+                b'h' => cmd.h = unum,
+                b'c' => cmd.c = unum,
+                b'r' => cmd.r = unum,
+                b'C' => cmd.no_cursor_move = unum == 1,
+                b'U' => cmd.unicode = unum == 1,
+                b'z' => cmd.z = signed,
+                b'X' => cmd.x_offset = unum,
+                b'Y' => cmd.y_offset = unum,
+                b'P' => cmd.parent_image = unum,
+                b'Q' => cmd.parent_p = unum,
+                b'H' => cmd.h_offset = signed,
+                b'V' => cmd.v_offset = signed,
+                b'd' => cmd.delete = letter,
+                b'e' => cmd.feature = letter,
+                _ => {}
+            }
+        }
+        (cmd, payload)
+    }
+
+    pub(super) fn format(&self) -> u32 {
+        self.format.unwrap_or(32)
+    }
+}
+
+/// One graphics command for an outer kitty terminal: control data plus a
+/// base64 payload, split into chunks of at most 4096 bytes.
+pub fn kitty_command(control: &str, payload: &[u8]) -> Vec<u8> {
+    const CHUNK: usize = 4096;
+    let mut out = Vec::with_capacity(payload.len() + 64);
+    if payload.len() <= CHUNK {
+        out.extend_from_slice(b"\x1b_G");
+        out.extend_from_slice(control.as_bytes());
+        if !payload.is_empty() {
+            out.push(b';');
+            out.extend_from_slice(payload);
+        }
+        out.extend_from_slice(b"\x1b\\");
+        return out;
+    }
+    let mut chunks = payload.chunks(CHUNK).peekable();
+    let mut first = true;
+    while let Some(chunk) = chunks.next() {
+        let more = u8::from(chunks.peek().is_some());
+        out.extend_from_slice(b"\x1b_G");
+        if first {
+            out.extend_from_slice(control.as_bytes());
+            out.extend_from_slice(format!(",m={more}").as_bytes());
+            first = false;
+        } else {
+            out.extend_from_slice(format!("m={more},q=2").as_bytes());
+        }
+        out.push(b';');
+        out.extend_from_slice(chunk);
+        out.extend_from_slice(b"\x1b\\");
+    }
+    out
+}
+
+/// The commands that put `image` on an outer kitty terminal as image `id`.
+pub fn kitty_transmit(image: &ImageData, id: u32) -> Vec<u8> {
+    let mut control = format!("a=t,q=2,i={id},t=d,f={}", image.format);
+    if image.format != 100 {
+        control.push_str(&format!(",s={},v={}", image.width, image.height));
+    }
+    let inflated;
+    let bytes = if image.compressed && image.format == 100 {
+        // A compressed PNG needs its inflated size (`S`) up front; inflating
+        // it here is simpler than computing that.
+        inflated = super::render::inflate(&image.bytes).unwrap_or_default();
+        &inflated
+    } else {
+        if image.compressed {
+            control.push_str(",o=z");
+        }
+        &image.bytes
+    };
+    let payload = base64::engine::general_purpose::STANDARD.encode(bytes);
+    kitty_command(&control, payload.as_bytes())
+}
+
+/// The pixel size in a PNG's header.
+fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.get(..8)? != b"\x89PNG\r\n\x1a\n" || bytes.get(12..16)? != b"IHDR" {
+        return None;
+    }
+    let width = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
+    let height = u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?);
+    Some((width, height))
+}
+
+/// Turn a transmission's payload into an image. Files are read here: the
+/// outer terminal may be on another machine, and the data is needed anyway
+/// to draw it any other way.
+pub(super) fn load(cmd: &Command, payload: &[u8]) -> Result<ImageData> {
+    let format = cmd.format();
+    if !matches!(format, 24 | 32 | 100) {
+        return Err("EINVAL:unsupported format".into());
+    }
+    if cmd.compression.is_some_and(|o| o != b'z') {
+        return Err("EINVAL:unsupported compression".into());
+    }
+    let bytes = match cmd.medium.unwrap_or(b'd') {
+        b'd' => {
+            let clean: Vec<u8> = payload
+                .iter()
+                .copied()
+                .filter(|b| !b.is_ascii_whitespace())
+                .collect();
+            base64::engine::general_purpose::STANDARD
+                .decode(&clean)
+                .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(&clean))
+                .map_err(|_| "EINVAL:bad base64 data".to_string())?
+        }
+        b'f' | b't' => read_image_file(cmd, payload).ok_or("EBADF:Failed to read image file")?,
+        _ => return Err("EBADF:Failed to read image file".into()),
+    };
+    if bytes.is_empty() {
+        return Err("ENODATA:no image data".into());
+    }
+    let compressed = cmd.compression == Some(b'z');
+    let (width, height) = if format == 100 {
+        let size = if compressed {
+            super::render::inflate(&bytes).and_then(|png| png_size(&png))
+        } else {
+            png_size(&bytes)
+        };
+        size.ok_or("EINVAL:not a PNG image")?
+    } else {
+        if cmd.s == 0 || cmd.v == 0 {
+            return Err("EINVAL:missing image size".into());
+        }
+        let need = cmd.s as usize * cmd.v as usize * if format == 24 { 3 } else { 4 };
+        if !compressed && bytes.len() < need {
+            return Err("ENODATA:insufficient image data".into());
+        }
+        (cmd.s, cmd.v)
+    };
+    if width == 0 || height == 0 {
+        return Err("EINVAL:empty image".into());
+    }
+    Ok(ImageData::new(format, compressed, width, height, bytes))
+}
+
+/// Read the file a `t=f` / `t=t` transmission names, with the protocol's
+/// safety rules: a regular file, not under `/proc`, `/sys` or `/dev`; a
+/// temporary file is deleted afterwards only from a temp directory and when
+/// its path contains `tty-graphics-protocol`.
+fn read_image_file(cmd: &Command, payload: &[u8]) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(payload)
+        .ok()?;
+    let path = std::path::PathBuf::from(String::from_utf8(decoded).ok()?);
+    let real = std::fs::canonicalize(&path).ok()?;
+    if ["/proc", "/sys", "/dev"]
+        .iter()
+        .any(|p| real.starts_with(p))
+    {
+        return None;
+    }
+    let meta = std::fs::metadata(&real).ok()?;
+    if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+        return None;
+    }
+    let mut file = std::fs::File::open(&real).ok()?;
+    if cmd.offset != 0 {
+        file.seek(SeekFrom::Start(u64::from(cmd.offset))).ok()?;
+    }
+    let mut bytes = Vec::new();
+    if cmd.size != 0 {
+        file.take(u64::from(cmd.size))
+            .read_to_end(&mut bytes)
+            .ok()?;
+    } else {
+        file.read_to_end(&mut bytes).ok()?;
+    }
+    if cmd.medium == Some(b't') && is_deletable_temp_file(&real) {
+        #[allow(clippy::let_underscore_must_use)]
+        let _ = std::fs::remove_file(&real);
+    }
+    Some(bytes)
+}
+
+fn is_deletable_temp_file(path: &std::path::Path) -> bool {
+    if !path.to_string_lossy().contains("tty-graphics-protocol") {
+        return false;
+    }
+    let mut dirs = vec![
+        std::path::PathBuf::from("/tmp"),
+        std::path::PathBuf::from("/dev/shm"),
+        std::env::temp_dir(),
+    ];
+    if let Some(t) = std::env::var_os("TMPDIR") {
+        dirs.push(t.into());
+    }
+    dirs.iter().any(|d| {
+        std::fs::canonicalize(d)
+            .map(|d| path.starts_with(d))
+            .unwrap_or(false)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kitty_command_chunks_large_payloads() {
+        let payload = vec![b'A'; 9000];
+        let out = String::from_utf8(kitty_command("a=t,i=1", &payload)).unwrap();
+        let chunks: Vec<&str> = out.split("\x1b\\").filter(|c| !c.is_empty()).collect();
+        assert_eq!(chunks.len(), 3);
+        assert!(chunks[0].starts_with("\x1b_Ga=t,i=1,m=1;"));
+        assert!(chunks[1].starts_with("\x1b_Gm=1,q=2;"));
+        assert!(chunks[2].starts_with("\x1b_Gm=0,q=2;"));
+    }
+}

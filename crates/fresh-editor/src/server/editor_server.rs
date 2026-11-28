@@ -209,6 +209,9 @@ struct ConnectedClient {
     /// The client forwards a Linux console mouse from GPM
     /// (`ClientControl::GpmPointer`), so the editor draws the pointer.
     gpm_pointer: bool,
+    /// The terminal's cell size in pixels, once it said
+    /// (`ClientControl::CellSize`).
+    cell_px: Option<(u16, u16)>,
     /// Per-workspace capability token presented in this client's `Hello`
     /// (from `$FRESH_CMD_TOKEN`). Authorizes `RunScript` against the token's
     /// grant; `None` for clients that carry no token.
@@ -1077,6 +1080,7 @@ impl EditorServer {
             needs_full_render: true,
             wait_id: None,
             gpm_pointer: false,
+            cell_px: None,
             control_buf: Vec::new(),
             cmd_token: hello.cmd_token,
         })
@@ -1239,6 +1243,12 @@ impl EditorServer {
                         // it while a one-shot `fresh FILE` client does not.
                         claimed_by = Some(client.id);
                         resize_occurred = true;
+                    }
+                }
+                ClientControl::CellSize { width, height } => {
+                    if let Some(client) = self.clients.get_mut(idx) {
+                        client.cell_px = Some((width, height));
+                        resize_occurred = true; // images re-laid out
                     }
                 }
                 ClientControl::GpmPointer => {
@@ -1567,6 +1577,9 @@ impl EditorServer {
         let linux_console = self
             .sizing_client()
             .is_some_and(|c| c.term() == Some("linux"));
+        // How the terminal in use shows terminal programs' images, from its
+        // environment and cell size, as an in-process editor judges its own.
+        let graphics = self.sizing_client().map(|c| (c.env.clone(), c.cell_px));
         let Some(ref mut editor) = self.editor else {
             return Ok(false);
         };
@@ -1574,6 +1587,11 @@ impl EditorServer {
         editor.set_linux_console(linux_console);
         if let Some(colors) = colors {
             editor.set_color_capability(colors);
+        }
+        if let Some((env, cell_px)) = graphics {
+            editor.configure_terminal_graphics(|name| env.get(name).cloned().flatten());
+            let (w, h) = cell_px.unwrap_or((0, 0));
+            editor.graphics_host().set_cell_size(w, h);
         }
 
         let Some(ref mut terminal) = self.terminal else {
@@ -1592,6 +1610,9 @@ impl EditorServer {
             // Best-effort terminal clear for full redraw
             #[allow(clippy::let_underscore_must_use)]
             let _ = terminal.clear();
+            // A terminal just attached has none of the images yet (and a
+            // clear removes them from the others): send them all again.
+            editor.reset_terminal_images();
         }
 
         // Take any pending escape sequences (e.g., cursor style changes)
@@ -1630,8 +1651,9 @@ impl EditorServer {
             }
         }
 
-        // Get the captured output
-        let output = terminal.backend_mut().take_buffer();
+        // Get the captured output, the terminals' images after the cells
+        let mut output = terminal.backend_mut().take_buffer();
+        output.extend(editor.take_graphics_output());
 
         if output.is_empty() && pending_sequences.is_empty() {
             return Ok(true);

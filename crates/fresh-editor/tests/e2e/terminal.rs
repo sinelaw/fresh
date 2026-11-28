@@ -6005,3 +6005,69 @@ fn test_checkpoint_leaves_a_lazily_read_scrollback_view_intact() {
     let len = buffer.len();
     assert_eq!(buffer.get_text_range_mut(0, len).unwrap(), shown);
 }
+
+/// A program that shows a picture with the kitty graphics protocol: a 2×2 px
+/// red RGB image over 4×2 cells, then a marker line after it.
+const KITTY_IMAGE_CMD: &[u8] =
+    b"printf '\\033_Ga=T,f=24,s=2,v=2,c=4,r=2,q=2;/wAA/wAA/wAA/wAA\\033\\\\'; echo; echo IMG_DONE\n";
+
+/// The cells that show the image as half blocks: `▀` in red over red.
+fn red_half_block_cells(harness: &EditorTestHarness) -> usize {
+    let buf = harness.buffer();
+    buf.content
+        .iter()
+        .filter(|c| {
+            c.symbol() == "▀"
+                && c.fg == ratatui::style::Color::Rgb(255, 0, 0)
+                && c.bg == ratatui::style::Color::Rgb(255, 0, 0)
+        })
+        .count()
+}
+
+/// Kitty graphics from a program in the terminal reach the screen — here
+/// as half blocks, which is what a terminal without image support (and the
+/// test backend) gets.
+#[test]
+#[cfg_attr(target_os = "windows", ignore)] // Uses a Unix shell's printf
+fn kitty_graphics_image_is_drawn_as_half_blocks() {
+    let mut harness = harness_or_return!(80, 24);
+    harness.editor_mut().open_terminal();
+    harness
+        .editor_mut()
+        .active_window_mut()
+        .send_terminal_input(KITTY_IMAGE_CMD);
+    harness
+        .wait_until(|h| h.screen_to_string().contains("IMG_DONE") && red_half_block_cells(h) == 8)
+        .unwrap();
+}
+
+/// With an outer kitty terminal the image goes out as kitty graphics after
+/// the frame — sent once, then placed — and not into the cells.
+#[test]
+#[cfg_attr(target_os = "windows", ignore)] // Uses a Unix shell's printf
+fn kitty_graphics_image_is_forwarded_to_an_outer_kitty_terminal() {
+    let mut harness = harness_or_return!(80, 24);
+    harness
+        .editor_mut()
+        .configure_terminal_graphics(|name| (name == "TERM").then(|| "xterm-kitty".to_string()));
+    harness.editor_mut().open_terminal();
+    harness
+        .editor_mut()
+        .active_window_mut()
+        .send_terminal_input(KITTY_IMAGE_CMD);
+    harness
+        .wait_until(|h| h.screen_to_string().contains("IMG_DONE"))
+        .unwrap();
+    // Every frame's image output since the start (nothing took it).
+    let sent = harness.editor_mut().take_graphics_output();
+    let sent = String::from_utf8_lossy(&sent);
+    assert!(
+        sent.contains("\x1b_Ga=t,q=2,i=1,t=d,f=24,s=2,v=2;/wAA/wAA/wAA/wAA\x1b\\"),
+        "{sent}"
+    );
+    assert!(
+        sent.contains("a=p,q=2,C=1,i=1,c=4,r=2,x=0,y=0,w=2,h=2"),
+        "{sent}"
+    );
+    assert_eq!(red_half_block_cells(&harness), 0);
+}

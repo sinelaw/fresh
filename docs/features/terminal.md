@@ -103,6 +103,25 @@ By default the integrated terminal runs `$SHELL` (or the platform default if `$S
 
 The override applies to host-shell terminals; wrappers that re-parent the shell keep their own spawn contract and ignore `terminal.shell`. This includes `docker exec` when attached to a devcontainer and the `ssh -t` wrapper used when [editing a remote over SSH](./ssh.md) — in those cases the terminal opens the shell *inside the container / on the remote host*, rooted at the workspace.
 
+## Images
+
+Programs in the terminal can show pictures with the [kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/) — `kitten icat`, `yazi` previews, `timg`, `chafa -f kitty`, `viu`, Neovim image plugins and anything else that asks the terminal whether it supports it. Images scroll with the text around them, stay inside their pane, and are hidden under popups and menus.
+
+How they reach your screen depends on the terminal Fresh runs in (**Settings → Terminal → Graphics**, `terminal.graphics`):
+
+| `terminal.graphics` | Drawn as | Picked by `auto` for |
+|---|---|---|
+| `kitty` | the outer terminal's own kitty graphics | kitty, Ghostty, WezTerm |
+| `sixel` | sixel images | foot, Windows Terminal, iTerm2, Konsole, mlterm, contour |
+| `half_blocks` | colored `▀` characters, two pixels per cell | everything else, inside tmux/screen, the GUI and the browser |
+| `off` | nothing — programs are told there is no image support and fall back to text | |
+
+The environment variable `FRESH_TERMINAL_GRAPHICS` (same values) overrides the automatic choice, for when you run Fresh in a terminal it doesn't recognize.
+
+Programs size images in pixels, so the terminal reports its size in pixels (`TIOCGWINSZ`, `CSI 14 t`, `CSI 16 t`) using the cell size your terminal reports; when it reports none, a 10×20 cell is assumed.
+
+Limitations: animation (`a=f`, `a=a`, `a=c`) and shared-memory transfers (`t=s`) are not supported; images are not shown in the read-only scrollback view or restored with a session; text written over every cell of an image removes it (writing over part of it doesn't, as in kitty).
+
 ## Tips and Quirks
 
 *   **Workspace Persistence:** Terminal scrollback and tab names are preserved across editor restarts, but running processes are terminated. A restored terminal starts in the directory its shell was last in.

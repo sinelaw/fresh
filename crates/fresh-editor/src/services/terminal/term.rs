@@ -37,10 +37,7 @@
 //! `backing_file_history_end` tracks the byte offset where scrollback ends in the
 //! backing file, used for truncation when re-entering terminal mode.
 
-use super::kitty_graphics::{
-    self, GraphicsHost, GridView, ImageDraw, InterceptScanner, KittyGraphics, Piece,
-    PlaceholderCell, PLACEHOLDER,
-};
+use super::graphics::{self, GraphicsHost, ImageDraw, TerminalGraphics};
 use crate::model::filesystem::FileSystem;
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Scroll;
@@ -69,9 +66,6 @@ const SCROLLBACK_LINES: usize = 200_000;
 /// The PTY reader flushes after every read and reads at most 4 KiB, so at most
 /// 4096 rows can scroll between flushes; 8192 is 2x that.
 const SCROLLBACK_DRAIN_MARGIN: usize = 8192;
-
-/// Placements made between scans for ones that left the grid, at least.
-const GC_MIN_PLACEMENTS: usize = 64;
 
 /// Event listener that captures PtyWrite events for sending back to the PTY.
 ///
@@ -521,15 +515,10 @@ pub struct TerminalState {
     /// lifecycle, OSC 9;4 progress) — the emulator drops these, so we sniff
     /// them from the raw stream too. Drives the workspace working/idle dot.
     osc_activity: OscActivityScanner,
-    /// Splits kitty graphics commands and pixel-size queries out of the raw
-    /// stream — the emulator drops the first and doesn't know the second.
-    intercept: InterceptScanner,
-    /// This terminal's kitty graphics: its images and their placements.
-    kitty: KittyGraphics,
-    /// Placements made since the last [`Self::collect_placements`], and how
-    /// many may be made before the next.
-    placements_since_gc: usize,
-    gc_threshold: usize,
+    /// Images programs draw with the kitty graphics protocol: the commands
+    /// taken out of the PTY output before the emulator sees it, and where the
+    /// images are in the grid.
+    graphics: TerminalGraphics,
 }
 
 /// What `append_visible_screen` re-attached ahead of the first visible
@@ -659,17 +648,14 @@ impl TerminalState {
             cwd: None,
             osc7: Osc7Scanner::default(),
             osc_activity: OscActivityScanner::default(),
-            intercept: InterceptScanner::default(),
-            kitty: KittyGraphics::default(),
-            placements_since_gc: 0,
-            gc_threshold: GC_MIN_PLACEMENTS,
+            graphics: TerminalGraphics::default(),
         }
     }
 
     /// Connect this terminal to the outer terminal's graphics, so programs
-    /// in it can show kitty graphics there (see [`super::kitty_graphics`]).
+    /// in it can show kitty graphics there (see [`super::graphics`]).
     pub fn set_graphics_host(&mut self, host: GraphicsHost) {
-        self.kitty.set_host(host);
+        self.graphics.set_host(host);
     }
 
     /// The terminal's current working directory as last reported by the shell
@@ -729,14 +715,15 @@ impl TerminalState {
         // stream — the emulator discards them too.
         self.osc_activity.feed(data);
 
-        for piece in self.intercept.feed(data) {
-            match piece {
-                Piece::Pass(range) => self.parser.advance(&mut self.term, &data[range]),
-                Piece::Held(bytes) => self.parser.advance(&mut self.term, &bytes),
-                Piece::Graphics(command) => self.handle_graphics(&command),
-                Piece::WindowOp(op) => self.answer_window_op(op),
-            }
-        }
+        // Graphics commands are run in order with the rest of the output,
+        // their replies queued among the emulator's own.
+        let replies = &self.pty_write_queue;
+        self.graphics
+            .feed(data, &mut self.term, &mut self.parser, &mut |reply| {
+                if let Ok(mut queue) = replies.lock() {
+                    queue.push(reply);
+                }
+            });
         // The parser may have emitted OSC title events (0/1/2) into the
         // listener's pending slot during `advance`. Apply the latest so
         // the stored title reflects what the program requested.
@@ -749,7 +736,7 @@ impl TerminalState {
         let alt_after = self.term.mode().contains(TermMode::ALT_SCREEN);
         if alt_before && !alt_after {
             // What a program placed on the alternate screen left with it.
-            self.kitty.forget_alt_screen();
+            self.graphics.left_alt_screen();
         }
         if alt_before && !alt_after && self.pending_reflow_resync {
             // Returned from the alternate screen after a width resize happened
@@ -771,9 +758,7 @@ impl TerminalState {
             if history_after < history_before {
                 self.synced_history_lines = 0;
                 self.synced_logical_lines = 0;
-                if self.kitty.has_placements() {
-                    self.collect_placements();
-                }
+                self.graphics.history_cleared(&self.term);
             }
             // History reached the grid's hard cap, so the emulator started
             // evicting its own oldest rows — the origin `synced_history_lines`
@@ -789,157 +774,15 @@ impl TerminalState {
         self.dirty = true;
     }
 
-    /// Queue a reply to the program, after any the emulator queued before it.
-    fn queue_reply(&self, reply: String) {
-        if let Ok(mut queue) = self.pty_write_queue.lock() {
-            queue.push(reply);
-        }
-    }
-
-    /// Run one kitty graphics command: reply, and anchor a new placement in
-    /// the grid — mark the cells it covers and move the cursor past it.
-    fn handle_graphics(&mut self, command: &[u8]) {
-        use alacritty_terminal::grid::Dimensions;
-        let outcome = self.kitty.handle(command, &GridAt(&self.term));
-        if let Some(reply) = outcome.reply {
-            self.queue_reply(reply);
-        }
-        let Some(place) = outcome.place else {
-            return;
-        };
-        let start = self.term.grid().cursor.point;
-        let x0 = start.column.0;
-        let rows = i32::from(place.rows);
-        let screen_cols = self.term.columns();
-        let top = if place.move_cursor {
-            // Down by the image's rows (scrolling as needed) and right by its
-            // columns, which leaves the cursor on its last row just past it.
-            if rows > 1 {
-                let down = "\x1bD".repeat(rows as usize - 1);
-                self.parser.advance(&mut self.term, down.as_bytes());
-            }
-            let cursor = &mut self.term.grid_mut().cursor;
-            let col = x0 + usize::from(place.cols);
-            if col >= screen_cols {
-                cursor.point.column = Column(screen_cols - 1);
-                cursor.input_needs_wrap = true;
-            } else {
-                cursor.point.column = Column(col);
-                cursor.input_needs_wrap = false;
-            }
-            cursor.point.line.0 - (rows - 1)
-        } else {
-            start.line.0
-        };
-
-        let history = self.term.grid().history_size() as i32;
-        let screen_lines = self.term.screen_lines() as i32;
-        let grid = self.term.grid_mut();
-        for dy in 0..rows {
-            let line = top + dy;
-            if line < -history || line >= screen_lines {
-                continue;
-            }
-            for dx in 0..usize::from(place.cols) {
-                let col = x0 + dx;
-                if col >= screen_cols {
-                    break;
-                }
-                mark_cell(
-                    &mut grid[Line(line)][Column(col)],
-                    place.placement,
-                    dx as u16,
-                    dy as u16,
-                );
-            }
-        }
-        self.placements_since_gc += 1;
-        if self.placements_since_gc > self.gc_threshold {
-            self.collect_placements();
-        }
-    }
-
-    /// Drop the placements whose markers are nowhere in the grid any more
-    /// (scrolled out of the scrollback, cleared, overwritten). A scan of the
-    /// whole grid, so run only now and then: when enough placements were made
-    /// since the last one, and when the scrollback is cleared.
-    fn collect_placements(&mut self) {
-        use alacritty_terminal::grid::Dimensions;
-        let grid = self.term.grid();
-        let history = grid.history_size() as i32;
-        let lines = self.term.screen_lines() as i32;
-        let cols = self.term.columns();
-        let mut alive = std::collections::HashSet::new();
-        for line in -history..lines {
-            let row = &grid[Line(line)];
-            for col in 0..cols {
-                if let Some((pid, _, _)) = row[Column(col)]
-                    .zerowidth()
-                    .and_then(kitty_graphics::parse_marker)
-                {
-                    alive.insert(pid);
-                }
-            }
-        }
-        let alt = self.term.mode().contains(TermMode::ALT_SCREEN);
-        self.kitty.retain_anchored(&alive, alt);
-        self.placements_since_gc = 0;
-        self.gc_threshold = (alive.len() * 2).max(GC_MIN_PLACEMENTS);
-    }
-
     /// The images to draw over the screen as it is shown now (scrolled back
-    /// or not): each placement where its markers are, and the program's own
-    /// placeholder cells. Positions are screen cells and may lie partly off
-    /// screen.
+    /// or not). Positions are screen cells and may lie partly off screen.
     pub fn image_draws(&self) -> Vec<ImageDraw> {
-        if !self.kitty.has_placements() {
-            return Vec::new();
-        }
-        let grid = self.term.grid();
-        let offset = grid.display_offset() as i32;
-        let mut origins = std::collections::HashMap::new();
-        let mut placeholders = Vec::new();
-        for row in 0..self.rows {
-            let cells = &grid[Line(i32::from(row) - offset)];
-            for col in 0..self.cols {
-                let cell = &cells[Column(usize::from(col))];
-                if let Some((pid, dx, dy)) = cell.zerowidth().and_then(kitty_graphics::parse_marker)
-                {
-                    origins.entry(pid).or_insert((
-                        i32::from(col) - i32::from(dx),
-                        i32::from(row) - i32::from(dy),
-                    ));
-                }
-                if let Some(p) = placeholder_cell(cell, col, row) {
-                    placeholders.push(p);
-                }
-            }
-        }
-        self.kitty.draws(&origins, &placeholders)
+        self.graphics.draws(&self.term)
     }
 
     /// The outer terminal's graphics, as this terminal was told of them.
     pub fn graphics_host(&self) -> &GraphicsHost {
-        self.kitty.host()
-    }
-
-    /// Answer `CSI 14 t` (text area in pixels) or `CSI 16 t` (cell size in
-    /// pixels) from the outer terminal's cell size. Unanswered while that is
-    /// unknown, as before.
-    fn answer_window_op(&self, op: u8) {
-        let Some((cw, ch)) = self.kitty.host().cell_size() else {
-            return;
-        };
-        let reply = if op == 14 {
-            format!(
-                "\x1b[4;{};{}t",
-                u32::from(self.rows) * u32::from(ch),
-                u32::from(self.cols) * u32::from(cw)
-            )
-        } else {
-            format!("\x1b[6;{ch};{cw}t")
-        };
-        self.queue_reply(reply);
+        self.graphics.host()
     }
 
     /// Resize the terminal.
@@ -1105,7 +948,7 @@ impl TerminalState {
             let cell = &row_data[Column(col)];
             let c = cell.c;
 
-            if c == PLACEHOLDER {
+            if graphics::is_image_cell(c) {
                 // A piece of an image, drawn over the cell by the frame.
                 cells.push(TerminalCell {
                     bg: color_to_rgb(&cell.bg),
@@ -1135,11 +978,6 @@ impl TerminalState {
                 italic,
                 underline,
                 inverse,
-                zerowidth: cell
-                    .zerowidth()
-                    .map(|z| kitty_graphics::without_marker(z).to_vec())
-                    .unwrap_or_default(),
-                underline_color: cell.underline_color().as_ref().and_then(color_to_rgb),
             });
         }
 
@@ -1163,7 +1001,7 @@ impl TerminalState {
                     .flags
                     .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
                 {
-                    line.push(plain_char(cell.c));
+                    line.push(graphics::plain_char(cell.c));
                 }
             }
             if !self.row_wraps(Line(row)) || row + 1 == rows {
@@ -1672,7 +1510,7 @@ impl TerminalState {
                 sgr.underline = underline;
             }
 
-            out.push(plain_char(cell.c));
+            out.push(graphics::plain_char(cell.c));
         }
     }
 
@@ -1779,10 +1617,6 @@ pub struct TerminalCell {
     pub underline: bool,
     /// Inverse video flag
     pub inverse: bool,
-    /// Combining characters drawn on top of `c`.
-    pub zerowidth: Vec<char>,
-    /// Underline color (SGR 58) as RGB.
-    pub underline_color: Option<(u8, u8, u8)>,
 }
 
 impl Default for TerminalCell {
@@ -1796,113 +1630,7 @@ impl Default for TerminalCell {
             italic: false,
             underline: false,
             inverse: false,
-            zerowidth: Vec::new(),
-            underline_color: None,
         }
-    }
-}
-
-/// A cell's character as plain text: a kitty graphics placeholder is a
-/// picture, not text, so the scrollback file and searches see a blank.
-fn plain_char(c: char) -> char {
-    if c == PLACEHOLDER {
-        ' '
-    } else {
-        c
-    }
-}
-
-/// Write the marker of column `dx`, row `dy` of placement `placement` into
-/// a cell's zero-width characters, replacing any marker it had.
-fn mark_cell(cell: &mut alacritty_terminal::term::cell::Cell, placement: u32, dx: u16, dy: u16) {
-    let text: Vec<char> = cell
-        .zerowidth()
-        .map(|z| kitty_graphics::without_marker(z).to_vec())
-        .unwrap_or_default();
-    let underline = cell.underline_color();
-    let link = cell.hyperlink();
-    cell.extra = None;
-    for c in text
-        .into_iter()
-        .chain(kitty_graphics::marker_chars(placement, dx, dy))
-    {
-        cell.push_zerowidth(c);
-    }
-    cell.set_underline_color(underline);
-    cell.set_hyperlink(link);
-}
-
-/// A program-written kitty graphics placeholder cell (`U+10EEEE`): its image
-/// id from its foreground color (true color, or a 256-color index), its
-/// placement id from its underline color, and its diacritics.
-fn placeholder_cell(
-    cell: &alacritty_terminal::term::cell::Cell,
-    col: u16,
-    row: u16,
-) -> Option<PlaceholderCell> {
-    use alacritty_terminal::vte::ansi::Color;
-    fn id(color: &Color) -> Option<u32> {
-        match color {
-            Color::Spec(rgb) => {
-                Some((u32::from(rgb.r) << 16) | (u32::from(rgb.g) << 8) | u32::from(rgb.b))
-            }
-            Color::Indexed(i) => Some(u32::from(*i)),
-            Color::Named(_) => None,
-        }
-    }
-    if cell.c != PLACEHOLDER {
-        return None;
-    }
-    let image = id(&cell.fg)?;
-    let placement = cell.underline_color().as_ref().and_then(id).unwrap_or(0);
-    let marks_in = cell
-        .zerowidth()
-        .map(kitty_graphics::without_marker)
-        .unwrap_or(&[]);
-    let mut marks = [None; 3];
-    for (slot, &m) in marks.iter_mut().zip(marks_in) {
-        *slot = kitty_graphics::diacritic_index(m).map(|i| i as u16);
-    }
-    Some(PlaceholderCell {
-        col,
-        row,
-        image,
-        placement,
-        marks,
-    })
-}
-
-/// The emulator's screen as [`KittyGraphics`] needs to see it.
-struct GridAt<'a>(&'a Term<PtyWriteListener>);
-
-impl GridView for GridAt<'_> {
-    fn cursor(&self) -> (u16, u16) {
-        let point = self.0.grid().cursor.point;
-        (point.column.0 as u16, point.line.0.max(0) as u16)
-    }
-
-    fn alt_screen(&self) -> bool {
-        self.0.mode().contains(TermMode::ALT_SCREEN)
-    }
-
-    fn placements_where(&self, at: &dyn Fn(u16, u16) -> bool) -> std::collections::HashSet<u32> {
-        use alacritty_terminal::grid::Dimensions;
-        let grid = self.0.grid();
-        let mut found = std::collections::HashSet::new();
-        for row in 0..self.0.screen_lines() {
-            let cells = &grid[Line(row as i32)];
-            for col in 0..self.0.columns() {
-                if at(col as u16, row as u16) {
-                    if let Some((pid, _, _)) = cells[Column(col)]
-                        .zerowidth()
-                        .and_then(kitty_graphics::parse_marker)
-                    {
-                        found.insert(pid);
-                    }
-                }
-            }
-        }
-        found
     }
 }
 
@@ -3131,144 +2859,5 @@ mod tests {
                 prop_assert_eq!(printed_lines(&file), printed);
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod graphics_tests {
-    use super::*;
-    use crate::services::terminal::kitty_graphics::GraphicsBackend;
-    use base64::Engine as _;
-
-    /// A 20×10 terminal whose outer terminal draws kitty graphics with
-    /// 10×20 px cells.
-    fn terminal() -> TerminalState {
-        let mut t = TerminalState::new(20, 10);
-        let host = GraphicsHost::new();
-        host.set_backend(GraphicsBackend::Kitty);
-        host.set_cell_size(10, 20);
-        t.set_graphics_host(host);
-        t
-    }
-
-    fn png(width: u32, height: u32) -> String {
-        let mut v = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
-        v.extend_from_slice(&width.to_be_bytes());
-        v.extend_from_slice(&height.to_be_bytes());
-        v.extend_from_slice(b"\x08\x06\0\0\0");
-        base64::engine::general_purpose::STANDARD.encode(v)
-    }
-
-    /// Show a 25×50 px image (3×3 cells) at the cursor.
-    fn show(t: &mut TerminalState, extra: &str) {
-        t.process_output(format!("\x1b_Ga=T,f=100,q=2{extra};{}\x1b\\", png(25, 50)).as_bytes());
-    }
-
-    fn positions(t: &TerminalState) -> Vec<((i32, i32), [u16; 4])> {
-        t.image_draws().iter().map(|d| (d.at, d.part)).collect()
-    }
-
-    #[test]
-    fn a_placement_moves_the_cursor_past_it() {
-        let mut t = terminal();
-        t.process_output(b"ab");
-        show(&mut t, "");
-        assert_eq!(positions(&t), vec![((2, 0), [0, 0, 3, 3])]);
-        assert_eq!(t.cursor_position(), (5, 2));
-        // C=1 leaves it where it was.
-        t.process_output(b"\x1b[6;1H");
-        show(&mut t, ",C=1");
-        assert_eq!(t.cursor_position(), (0, 5));
-    }
-
-    #[test]
-    fn an_image_scrolls_with_the_text() {
-        let mut t = terminal();
-        t.process_output(b"ab");
-        show(&mut t, "");
-        // Cursor on row 2; eight more lines scroll the screen by one.
-        t.process_output(b"\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n");
-        assert_eq!(positions(&t), vec![((2, -1), [0, 0, 3, 3])]);
-        // Scrolled off entirely: nothing to draw.
-        t.process_output(b"\r\n\r\n\r\n");
-        assert!(positions(&t).is_empty());
-    }
-
-    #[test]
-    fn inserted_lines_push_an_image_down() {
-        let mut t = terminal();
-        t.process_output(b"\x1b[4;1H");
-        show(&mut t, ",C=1");
-        t.process_output(b"\x1b[1;1H\x1b[2L");
-        assert_eq!(positions(&t), vec![((0, 5), [0, 0, 3, 3])]);
-    }
-
-    #[test]
-    fn text_over_part_of_an_image_leaves_it_but_clearing_removes_it() {
-        let mut t = terminal();
-        show(&mut t, "");
-        t.process_output(b"\x1b[1;1HXYZ");
-        assert_eq!(positions(&t), vec![((0, 0), [0, 0, 3, 3])]);
-        t.process_output(b"\x1b[2J");
-        assert!(positions(&t).is_empty());
-    }
-
-    #[test]
-    fn leaving_the_alternate_screen_takes_its_images() {
-        let mut t = terminal();
-        t.process_output(b"\x1b[?1049h");
-        show(&mut t, "");
-        assert_eq!(positions(&t).len(), 1);
-        t.process_output(b"\x1b[?1049l");
-        assert!(positions(&t).is_empty());
-        assert!(!t.kitty.has_placements());
-    }
-
-    #[test]
-    fn the_support_query_is_answered_before_device_attributes() {
-        let mut t = terminal();
-        t.process_output(b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c");
-        assert_eq!(
-            t.drain_pty_write_queue(),
-            vec!["\x1b_Gi=31;OK\x1b\\".to_string(), "\x1b[?6c".to_string()]
-        );
-    }
-
-    #[test]
-    fn pixel_size_queries_are_answered_from_the_cell_size() {
-        let mut t = terminal();
-        t.process_output(b"\x1b[16t\x1b[14t");
-        assert_eq!(
-            t.drain_pty_write_queue(),
-            vec!["\x1b[6;20;10t".to_string(), "\x1b[4;200;200t".to_string()]
-        );
-    }
-
-    #[test]
-    fn markers_stay_out_of_the_text() {
-        let mut t = terminal();
-        show(&mut t, "");
-        assert!(t.get_line(0).iter().all(|c| c.zerowidth.is_empty()));
-        assert!(!t
-            .screen_lines()
-            .concat()
-            .chars()
-            .any(|c| c as u32 >= 0xF0000));
-        let mut out = Vec::new();
-        t.append_visible_screen(&mut out).unwrap();
-        assert!(!String::from_utf8_lossy(&out)
-            .chars()
-            .any(|c| c as u32 >= 0xF0000));
-    }
-
-    #[test]
-    fn graphics_are_ignored_when_off() {
-        let mut t = TerminalState::new(20, 10);
-        let host = GraphicsHost::new();
-        host.set_backend(GraphicsBackend::Off);
-        t.set_graphics_host(host);
-        t.process_output(b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\x");
-        assert!(t.drain_pty_write_queue().is_empty());
-        assert_eq!(t.get_line(0)[0].c, 'x');
     }
 }

@@ -1,0 +1,278 @@
+//! The outer terminal: how pictures reach it ([`GraphicsBackend`]), chosen
+//! from its environment, and what the embedded terminals share about it
+//! ([`GraphicsHost`]).
+
+use super::image::ImageDraw;
+use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// Cell size assumed when the outer terminal did not report one.
+pub const FALLBACK_CELL_PX: (u16, u16) = (10, 20);
+
+/// How pictures from terminal programs reach the screen Fresh runs in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum GraphicsBackend {
+    /// Graphics commands are ignored and unanswered, so programs fall back
+    /// to text.
+    Off = 0,
+    /// Drawn into the cells with `▀` and two colors — coarse, but it works
+    /// in any terminal and in Fresh's GUI and web frontends.
+    HalfBlocks = 1,
+    /// Sent to the outer terminal as sixel images.
+    Sixel = 2,
+    /// Sent to the outer terminal as kitty graphics placements.
+    Kitty = 3,
+}
+
+impl GraphicsBackend {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::Off,
+            2 => Self::Sixel,
+            3 => Self::Kitty,
+            _ => Self::HalfBlocks,
+        }
+    }
+
+    /// A backend by name (`off`, `half_blocks`, `sixel`, `kitty`); `None` for
+    /// `auto` or anything unknown.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "off" | "none" | "0" | "false" => Some(Self::Off),
+            "half_blocks" | "halfblocks" | "blocks" => Some(Self::HalfBlocks),
+            "sixel" => Some(Self::Sixel),
+            "kitty" | "1" | "true" => Some(Self::Kitty),
+            _ => None,
+        }
+    }
+
+    /// The best backend for the terminal Fresh runs in, judged from its
+    /// environment (`get` reads a variable). `FRESH_TERMINAL_GRAPHICS`
+    /// overrides the guess.
+    ///
+    /// Kitty graphics for kitty, Ghostty and WezTerm; sixel for terminals
+    /// known to draw it (foot, Windows Terminal, iTerm2, Konsole, mlterm,
+    /// contour); half blocks otherwise — including inside tmux or screen,
+    /// which sit between Fresh and whatever would draw and would misplace
+    /// both kinds of image.
+    pub fn detect(get: impl Fn(&str) -> Option<String>) -> Self {
+        let var = |name: &str| get(name).filter(|v| !v.is_empty());
+        if let Some(choice) = var("FRESH_TERMINAL_GRAPHICS").and_then(|v| Self::parse(&v)) {
+            return choice;
+        }
+        if var("TMUX").is_some() || var("STY").is_some() {
+            return Self::HalfBlocks;
+        }
+        let term = var("TERM").unwrap_or_default();
+        let program = var("TERM_PROGRAM").unwrap_or_default().to_ascii_lowercase();
+        if term == "xterm-kitty"
+            || var("KITTY_WINDOW_ID").is_some()
+            || term == "xterm-ghostty"
+            || program == "ghostty"
+            || program == "wezterm"
+        {
+            return Self::Kitty;
+        }
+        if term.starts_with("foot")
+            || term.starts_with("mlterm")
+            || term.starts_with("contour")
+            || var("WT_SESSION").is_some()
+            || var("KONSOLE_VERSION").is_some()
+            || program == "iterm.app"
+        {
+            return Self::Sixel;
+        }
+        Self::HalfBlocks
+    }
+}
+
+/// The environment variables [`GraphicsBackend::detect`] reads, for a
+/// session client to forward to the daemon.
+pub const HOST_ENV_VARS: &[&str] = &[
+    "FRESH_TERMINAL_GRAPHICS",
+    "TERM",
+    "TERM_PROGRAM",
+    "TMUX",
+    "STY",
+    "KITTY_WINDOW_ID",
+    "WT_SESSION",
+    "KONSOLE_VERSION",
+];
+
+/// The outer terminal as the embedded terminals see it: how pictures reach
+/// it and its cell size in pixels. One per editor, cloned (it is an `Arc`)
+/// into every terminal; the PTY reader threads read it, the UI thread sets it.
+#[derive(Clone, Default)]
+pub struct GraphicsHost {
+    inner: Arc<HostInner>,
+}
+
+struct HostInner {
+    backend: AtomicU8,
+    /// What the environment suggested, for when the user didn't choose.
+    detected: AtomicU8,
+    /// Cell size in pixels, `width << 16 | height`; 0 when unknown.
+    cell_px: AtomicU32,
+    /// What the panes painted this frame for the outer terminal to draw.
+    painted: Mutex<Vec<PaintedImage>>,
+}
+
+impl Default for HostInner {
+    fn default() -> Self {
+        Self {
+            backend: AtomicU8::new(GraphicsBackend::HalfBlocks as u8),
+            detected: AtomicU8::new(GraphicsBackend::HalfBlocks as u8),
+            cell_px: AtomicU32::new(0),
+            painted: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+/// A piece of an image a pane painted this frame, for the outer terminal to
+/// draw over the frame's cells.
+#[derive(Debug, Clone)]
+pub struct PaintedImage {
+    /// With `at` in frame cells, clipped to the pane.
+    pub draw: ImageDraw,
+    /// A signature of each cell it covers (row by row) as the pane left it,
+    /// so the frame can tell which of them something later painted over.
+    pub snapshot: Vec<u64>,
+}
+
+impl std::fmt::Debug for GraphicsHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GraphicsHost")
+            .field("backend", &self.backend())
+            .field("cell_size", &self.cell_size())
+            .finish()
+    }
+}
+
+impl GraphicsHost {
+    /// A host drawing with half blocks, which works anywhere, until told
+    /// otherwise.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn backend(&self) -> GraphicsBackend {
+        GraphicsBackend::from_u8(self.inner.backend.load(Ordering::Relaxed))
+    }
+
+    pub fn set_backend(&self, backend: GraphicsBackend) {
+        self.inner.backend.store(backend as u8, Ordering::Relaxed);
+    }
+
+    /// Record what the outer terminal's environment suggests
+    /// ([`GraphicsBackend::detect`]); returns whether it changed.
+    pub fn set_detected_backend(&self, backend: GraphicsBackend) -> bool {
+        self.inner.detected.swap(backend as u8, Ordering::Relaxed) != backend as u8
+    }
+
+    /// Use the user's choice, or what was detected when there is none.
+    pub fn choose_backend(&self, choice: Option<GraphicsBackend>) {
+        let detected = GraphicsBackend::from_u8(self.inner.detected.load(Ordering::Relaxed));
+        self.set_backend(choice.unwrap_or(detected));
+    }
+
+    /// Whether programs may show images at all.
+    pub fn accepts_images(&self) -> bool {
+        self.backend() != GraphicsBackend::Off
+    }
+
+    /// The outer terminal's cell size in pixels, if it reported one.
+    pub fn cell_size(&self) -> Option<(u16, u16)> {
+        let v = self.inner.cell_px.load(Ordering::Relaxed);
+        let (w, h) = ((v >> 16) as u16, v as u16);
+        (w > 0 && h > 0).then_some((w, h))
+    }
+
+    /// The cell size to lay images out with: the reported one, or a typical
+    /// one when the terminal didn't say.
+    pub fn layout_cell_size(&self) -> (u16, u16) {
+        self.cell_size().unwrap_or(FALLBACK_CELL_PX)
+    }
+
+    /// Record the outer terminal's cell size in pixels (0 = unknown).
+    pub fn set_cell_size(&self, width: u16, height: u16) {
+        let v = if width == 0 || height == 0 {
+            0
+        } else {
+            (u32::from(width) << 16) | u32::from(height)
+        };
+        self.inner.cell_px.store(v, Ordering::Relaxed);
+    }
+
+    /// Note an image piece a pane painted this frame.
+    pub fn record_painted(&self, painted: PaintedImage) {
+        if let Ok(mut list) = self.inner.painted.lock() {
+            list.push(painted);
+        }
+    }
+
+    /// The image pieces the panes painted this frame.
+    pub fn take_painted(&self) -> Vec<PaintedImage> {
+        self.inner
+            .painted
+            .lock()
+            .map(|mut list| std::mem::take(&mut *list))
+            .unwrap_or_default()
+    }
+
+    /// Record the cell size from a whole window's size in cells and pixels;
+    /// a size with no pixels (the terminal didn't report them) is ignored.
+    pub fn set_cell_size_from_window(&self, cols: u16, rows: u16, px_w: u16, px_h: u16) {
+        if cols == 0 || rows == 0 || px_w == 0 || px_h == 0 {
+            return;
+        }
+        self.set_cell_size(px_w / cols, px_h / rows);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backend_detection() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        use GraphicsBackend::*;
+        assert_eq!(
+            GraphicsBackend::detect(env(&[("TERM", "xterm-kitty")])),
+            Kitty
+        );
+        assert_eq!(
+            GraphicsBackend::detect(env(&[("TERM_PROGRAM", "ghostty")])),
+            Kitty
+        );
+        assert_eq!(
+            GraphicsBackend::detect(env(&[("TERM_PROGRAM", "WezTerm")])),
+            Kitty
+        );
+        assert_eq!(GraphicsBackend::detect(env(&[("TERM", "foot")])), Sixel);
+        assert_eq!(GraphicsBackend::detect(env(&[("WT_SESSION", "x")])), Sixel);
+        assert_eq!(
+            GraphicsBackend::detect(env(&[("TERM", "xterm-256color")])),
+            HalfBlocks
+        );
+        assert_eq!(
+            GraphicsBackend::detect(env(&[("TERM", "xterm-kitty"), ("TMUX", "/tmp/t,1,0")])),
+            HalfBlocks
+        );
+        assert_eq!(
+            GraphicsBackend::detect(env(&[
+                ("TERM", "xterm-kitty"),
+                ("FRESH_TERMINAL_GRAPHICS", "off")
+            ])),
+            Off
+        );
+    }
+}

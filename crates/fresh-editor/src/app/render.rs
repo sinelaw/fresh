@@ -647,6 +647,8 @@ impl Editor {
     pub fn render(&mut self, frame: &mut Frame) {
         let _span = tracing::info_span!("render").entered();
         let size = frame.area();
+        // `terminal.graphics` may have changed since the last frame.
+        self.apply_terminal_graphics_setting();
 
         {
             let _s = tracing::info_span!("pre_layout_drain").entered();

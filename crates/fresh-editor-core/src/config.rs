@@ -2325,6 +2325,13 @@ pub struct TerminalConfig {
     #[serde(default)]
     pub mouse_forwarding: TerminalMouseForwarding,
 
+    /// How images that programs show with the kitty graphics protocol are
+    /// drawn. `auto` (default) picks by terminal: kitty graphics in kitty,
+    /// Ghostty and WezTerm, sixel in foot, Windows Terminal, iTerm2 and
+    /// Konsole, half blocks elsewhere. `off`: programs get no image support.
+    #[serde(default)]
+    pub graphics: TerminalGraphics,
+
     /// Close a shell's tab (and its pane, if it was the only tab) when the
     /// shell exits (`exit`, Ctrl+D) instead of keeping it as read-only
     /// scrollback. Terminals running a command (agents, plugins) are kept.
@@ -2350,6 +2357,23 @@ pub enum TerminalMouseForwarding {
     AltScreen,
 }
 
+/// How terminal programs' images are drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalGraphics {
+    /// Pick by terminal.
+    #[default]
+    Auto,
+    /// Kitty graphics protocol placements.
+    Kitty,
+    /// Sixel images.
+    Sixel,
+    /// Colored half-block characters; works anywhere.
+    HalfBlocks,
+    /// No image support.
+    Off,
+}
+
 impl Default for TerminalConfig {
     fn default() -> Self {
         Self {
@@ -2359,6 +2383,7 @@ impl Default for TerminalConfig {
             resume_agents: true,
             mouse_drag_selects: true,
             mouse_forwarding: TerminalMouseForwarding::default(),
+            graphics: TerminalGraphics::default(),
             close_on_exit: false,
             pass_ctrl_v_without_text: true,
         }

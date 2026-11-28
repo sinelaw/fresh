@@ -1,7 +1,7 @@
 //! Pictures from terminal programs, on the screen Fresh itself runs in.
 //!
 //! A terminal pane knows where its program's images are (see
-//! `services::terminal::kitty_graphics`); this puts them on screen, by the
+//! `services::terminal::graphics`); this puts them on screen, by the
 //! best means the outer terminal has ([`GraphicsBackend`]):
 //!
 //! - **Kitty graphics** — the outer terminal is sent each image once and a
@@ -25,10 +25,10 @@
 //! into the rectangles that weren't ([`visible_pieces`]). Half blocks need
 //! none of this: they are cells, and layers paint over them like any other.
 
-use crate::services::terminal::kitty_graphics::{kitty_command, kitty_transmit, ImageData};
-use crate::services::terminal::{
-    image_render, GraphicsBackend, GraphicsHost, ImageDraw, PaintedImage,
-};
+use crate::services::terminal::graphics::command::{kitty_command, kitty_transmit};
+use crate::services::terminal::graphics::image::ImageData;
+use crate::services::terminal::graphics::render as image_render;
+use crate::services::terminal::{GraphicsBackend, GraphicsHost, ImageDraw, PaintedImage};
 use ratatui::buffer::{Buffer, Cell};
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier};
@@ -528,6 +528,60 @@ fn write_cell(out: &mut Vec<u8>, cell: &Cell) {
     out.extend_from_slice(cell.symbol().as_bytes());
 }
 
+/// The editor's side of terminal images: choosing how they are drawn, and
+/// handing the frame's image output to whatever writes to the terminal.
+impl crate::app::Editor {
+    /// The outer terminal's graphics as the terminals see it: set how their
+    /// programs' images are drawn and the cell size in pixels here.
+    pub fn graphics_host(&self) -> &crate::services::terminal::GraphicsHost {
+        &self.graphics_host
+    }
+
+    /// Choose how terminal programs' images are drawn for the outer terminal
+    /// whose environment `get_env` reads.
+    pub fn configure_terminal_graphics(&self, get_env: impl Fn(&str) -> Option<String>) {
+        let detected = crate::services::terminal::GraphicsBackend::detect(get_env);
+        if self.graphics_host.set_detected_backend(detected) {
+            tracing::info!("Terminal graphics detected: {detected:?}");
+        }
+        self.apply_terminal_graphics_setting();
+    }
+
+    /// Apply `terminal.graphics` over what was detected. Run every frame,
+    /// so a changed setting takes effect at once.
+    pub(crate) fn apply_terminal_graphics_setting(&self) {
+        use crate::config::TerminalGraphics as T;
+        use crate::services::terminal::GraphicsBackend as B;
+        let choice = match self.config.terminal.graphics {
+            T::Auto => None,
+            T::Kitty => Some(B::Kitty),
+            T::Sixel => Some(B::Sixel),
+            T::HalfBlocks => Some(B::HalfBlocks),
+            T::Off => Some(B::Off),
+        };
+        self.graphics_host.choose_backend(choice);
+    }
+
+    /// The image output of the frames drawn since the last call: write it to
+    /// the outer terminal right after the frame's cells.
+    pub fn take_graphics_output(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.graphics_output)
+    }
+
+    /// The outer terminal was cleared (a full redraw, a newly attached
+    /// client): the next frame sends every image again.
+    pub fn reset_terminal_images(&mut self) {
+        self.terminal_images.reset();
+    }
+
+    /// Delete what the terminals' programs put on the outer terminal, for
+    /// when Fresh lets go of it.
+    pub fn terminal_images_teardown(&mut self) -> Vec<u8> {
+        self.graphics_output.clear();
+        self.terminal_images.teardown()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -537,9 +591,7 @@ mod tests {
         let bytes: Vec<u8> = std::iter::repeat_n([200, 200, 200, 255], (w * h) as usize)
             .flatten()
             .collect();
-        Arc::new(crate::services::terminal::kitty_graphics::ImageData::new(
-            32, false, w, h, bytes,
-        ))
+        Arc::new(ImageData::new(32, false, w, h, bytes))
     }
 
     fn draw(image: Arc<ImageData>, at: (i32, i32), grid: (u16, u16)) -> ImageDraw {

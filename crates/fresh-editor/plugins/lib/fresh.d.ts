@@ -5614,6 +5614,15 @@ interface TerminalConfig {
 		*/
 		mouse_forwarding?: TerminalMouseForwarding;
 		/**
+		* How images that programs show with the kitty graphics protocol are
+		* drawn. `auto` (default) picks by terminal: kitty graphics in kitty,
+		* Ghostty and WezTerm, sixel in foot, Windows Terminal, iTerm2 and
+		* Konsole, half blocks elsewhere. `off`: programs get no image support.
+		*
+		* Default: `"auto"`
+		*/
+		graphics?: TerminalGraphics;
+		/**
 		* Close a shell's tab (and its pane, if it was the only tab) when the
 		* shell exits (`exit`, Ctrl+D) instead of keeping it as read-only
 		* scrollback. Terminals running a command (agents, plugins) are kept.
@@ -5631,6 +5640,10 @@ interface TerminalConfig {
 		*/
 		pass_ctrl_v_without_text?: boolean;
 	}
+	/**
+	* How terminal programs' images are drawn.
+	*/
+type TerminalGraphics = "auto" | "kitty" | "sixel" | "half_blocks" | "off";
 	/**
 	* When programs in the terminal get mouse events.
 	*/

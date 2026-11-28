@@ -5,7 +5,7 @@
 //! An outer kitty terminal gets the program's original data and does all of
 //! this itself; see `app::terminal_images`.
 
-use super::kitty_graphics::{ImageData, ImageDraw, RenditionKey, Rgba};
+use super::image::{ImageData, ImageDraw, RenditionKey, Rgba};
 use std::sync::Arc;
 
 /// Largest image (in pixels) decoded; bigger ones are not drawn.

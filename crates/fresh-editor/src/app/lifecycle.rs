@@ -98,39 +98,6 @@ impl Editor {
         std::mem::take(&mut self.pending_escape_sequences)
     }
 
-    /// The outer terminal's graphics as the terminals see it: set how their
-    /// programs' images are drawn and the cell size in pixels here.
-    pub fn graphics_host(&self) -> &crate::services::terminal::GraphicsHost {
-        &self.graphics_host
-    }
-
-    /// Choose how terminal programs' images are drawn for the outer terminal
-    /// whose environment `get_env` reads.
-    pub fn configure_terminal_graphics(&self, get_env: impl Fn(&str) -> Option<String>) {
-        let backend = crate::services::terminal::GraphicsBackend::detect(get_env);
-        tracing::info!("Terminal graphics: {backend:?}");
-        self.graphics_host.set_backend(backend);
-    }
-
-    /// The image output of the frames drawn since the last call: write it to
-    /// the outer terminal right after the frame's cells.
-    pub fn take_graphics_output(&mut self) -> Vec<u8> {
-        std::mem::take(&mut self.graphics_output)
-    }
-
-    /// The outer terminal was cleared (a full redraw, a newly attached
-    /// client): the next frame sends every image again.
-    pub fn reset_terminal_images(&mut self) {
-        self.terminal_images.reset();
-    }
-
-    /// Delete what the terminals' programs put on the outer terminal, for
-    /// when Fresh lets go of it.
-    pub fn terminal_images_teardown(&mut self) -> Vec<u8> {
-        self.graphics_output.clear();
-        self.terminal_images.teardown()
-    }
-
     pub fn take_pending_window_title(&mut self) -> Option<String> {
         self.pending_window_title.take()
     }

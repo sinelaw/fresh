@@ -576,6 +576,7 @@ pub struct PartialTerminalConfig {
     pub resume_agents: Option<bool>,
     pub mouse_drag_selects: Option<bool>,
     pub mouse_forwarding: Option<crate::config::TerminalMouseForwarding>,
+    pub graphics: Option<crate::config::TerminalGraphics>,
     pub close_on_exit: Option<bool>,
     pub pass_ctrl_v_without_text: Option<bool>,
 }
@@ -591,6 +592,7 @@ impl Merge for PartialTerminalConfig {
         self.mouse_drag_selects
             .merge_from(&other.mouse_drag_selects);
         self.mouse_forwarding.merge_from(&other.mouse_forwarding);
+        self.graphics.merge_from(&other.graphics);
         self.close_on_exit.merge_from(&other.close_on_exit);
         self.pass_ctrl_v_without_text
             .merge_from(&other.pass_ctrl_v_without_text);
@@ -1157,6 +1159,7 @@ impl From<&TerminalConfig> for PartialTerminalConfig {
             resume_agents: Some(cfg.resume_agents),
             mouse_drag_selects: Some(cfg.mouse_drag_selects),
             mouse_forwarding: Some(cfg.mouse_forwarding),
+            graphics: Some(cfg.graphics),
             close_on_exit: Some(cfg.close_on_exit),
             pass_ctrl_v_without_text: Some(cfg.pass_ctrl_v_without_text),
         }
@@ -1178,6 +1181,7 @@ impl PartialTerminalConfig {
                 .mouse_drag_selects
                 .unwrap_or(defaults.mouse_drag_selects),
             mouse_forwarding: self.mouse_forwarding.unwrap_or(defaults.mouse_forwarding),
+            graphics: self.graphics.unwrap_or(defaults.graphics),
             close_on_exit: self.close_on_exit.unwrap_or(defaults.close_on_exit),
             pass_ctrl_v_without_text: self
                 .pass_ctrl_v_without_text
