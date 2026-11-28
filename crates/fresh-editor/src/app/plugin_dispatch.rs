@@ -4048,7 +4048,6 @@ impl Editor {
         // Indicator popup during `devcontainer up`).
         if let (Some(runtime), Some(bridge)) = (&self.tokio_runtime, &self.async_bridge) {
             use tokio::io::{AsyncReadExt, BufReader};
-            use tokio::process::Command as TokioCommand;
 
             let effective_cwd = cwd.or_else(|| {
                 std::env::current_dir()
@@ -4084,8 +4083,11 @@ impl Editor {
 
             runtime.spawn(async move {
                 use crate::services::process_hidden::HideWindow;
-                let mut cmd = TokioCommand::new(&command);
-                cmd.args(&args);
+                // Resolved as the local spawner resolves (`PATH` order and
+                // `.cmd` shims on Windows), not by `CreateProcess`'s own
+                // search, which puts `System32` ahead of `PATH`; and a
+                // `cmd /c <command>` passed as cmd.exe reads it.
+                let mut cmd = crate::services::remote::host_command(&command, &args);
                 // As for `run` (`LocalProcessSpawner`): nothing writes to it,
                 // and one reading the editor's stdin could wait forever.
                 cmd.stdin(std::process::Stdio::null());
@@ -4181,7 +4183,6 @@ impl Editor {
         // Spawn background process with streaming output via tokio
         if let (Some(runtime), Some(bridge)) = (&self.tokio_runtime, &self.async_bridge) {
             use tokio::io::{AsyncBufReadExt, BufReader};
-            use tokio::process::Command as TokioCommand;
 
             let effective_cwd = cwd.unwrap_or_else(|| {
                 std::env::current_dir()
@@ -4205,8 +4206,7 @@ impl Editor {
             #[allow(clippy::let_underscore_must_use)]
             runtime.spawn(async move {
                 use crate::services::process_hidden::HideWindow;
-                let mut child = match TokioCommand::new(&command)
-                    .args(&args)
+                let mut child = match crate::services::remote::host_command(&command, &args)
                     .current_dir(&effective_cwd)
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::piped())

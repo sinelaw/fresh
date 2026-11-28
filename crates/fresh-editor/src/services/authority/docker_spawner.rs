@@ -16,7 +16,8 @@ use tokio::process::Command;
 
 use crate::services::process_hidden::HideWindow;
 use crate::services::remote::{
-    LongRunningSpawner, ProcessSpawner, RawSpawnResult, SpawnError, SpawnResult, StdioChild,
+    resolve_program, LongRunningSpawner, ProcessSpawner, RawSpawnResult, SpawnError, SpawnResult,
+    StdioChild,
 };
 use crate::services::workspace_trust::{gate, WorkspaceTrust};
 
@@ -138,7 +139,7 @@ impl ProcessSpawner for DockerExecSpawner {
         let cwd_path = cwd.as_deref().map(Path::new);
         let docker_args = self.build_exec_args(&command, &args, cwd_path, false, &[]);
 
-        let output = Command::new("docker")
+        let output = Command::new(resolve_program("docker").as_ref())
             .args(&docker_args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -253,7 +254,7 @@ impl LongRunningSpawner for DockerLongRunningSpawner {
         // one pass.
         let docker_args = self.inner.build_exec_args(command, args, cwd, true, &env);
 
-        let child = Command::new("docker")
+        let child = Command::new(resolve_program("docker").as_ref())
             .args(&docker_args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -282,7 +283,7 @@ impl LongRunningSpawner for DockerLongRunningSpawner {
         let sh_args = vec!["-c".to_string(), probe];
         let docker_args = self.inner.build_exec_args("sh", &sh_args, None, false, &[]);
 
-        match Command::new("docker")
+        match Command::new(resolve_program("docker").as_ref())
             .args(&docker_args)
             .stdout(Stdio::null())
             .stderr(Stdio::null())

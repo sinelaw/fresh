@@ -1303,17 +1303,26 @@ pub async fn connect_ssh_authority(
     ))
 }
 
-/// The platform an authority's machine runs, as a plugin sees it.
+/// The platform an authority's machine runs, as a plugin sees it: the OS
+/// its commands run on. That is all it describes. A container authority
+/// keeps this computer's filesystem (the workspace is bind-mounted), so
+/// its `home` and file access are the host's while its commands are Linux.
+///
+/// Decided by where commands run (`command_wrap`), not by `session_spec`:
+/// that files a container under `Local` (only its plugin can reconnect it),
+/// so a container on a Windows host used to report "windows" and plugins
+/// ran Windows commands in a Linux container.
 pub fn platform_label(authority: &Authority) -> &'static str {
-    match authority.session_spec() {
-        SessionAuthoritySpec::Local => match std::env::consts::OS {
+    match authority.command_wrap {
+        CommandWrap::Direct => match std::env::consts::OS {
             "macos" => "macos",
             "windows" => "windows",
             "linux" => "linux",
             _ => "other",
         },
-        // Everything reached over a transport is unix-shaped.
-        _ => "linux",
+        // A container (`docker exec`), an SSH host or a pod: all
+        // unix-shaped, whatever this computer is.
+        CommandWrap::Prefix(_) | CommandWrap::Ssh { .. } | CommandWrap::Kube { .. } => "linux",
     }
 }
 
@@ -1475,6 +1484,32 @@ mod tests {
         assert_eq!(auth.terminal_wrapper.command, "docker");
         assert!(auth.terminal_wrapper.manages_cwd);
         assert_eq!(auth.display_label, "Container:abc123");
+    }
+
+    /// A container is Linux whatever the host is: plugins pick the shell
+    /// for a command from this, and a container on a Windows host used to
+    /// report "windows" (#3876).
+    #[test]
+    fn container_authority_reports_linux_on_every_host() {
+        let json = serde_json::json!({
+            "filesystem": { "kind": "local" },
+            "spawner": {
+                "kind": "docker-exec",
+                "container_id": "abc123",
+                "user": null,
+                "workspace": "/workspaces/proj"
+            },
+            "terminal_wrapper": { "kind": "host-shell" }
+        });
+        let payload: AuthorityPayload =
+            serde_json::from_value(json).expect("json matches payload schema");
+        let auth = Authority::from_plugin_payload(
+            payload,
+            Arc::new(WorkspaceTrust::permissive()),
+            Arc::new(crate::services::env_provider::EnvProvider::inactive()),
+        )
+        .expect("docker payload is valid");
+        assert_eq!(platform_label(&auth), "linux");
     }
 
     #[test]
