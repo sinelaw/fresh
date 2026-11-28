@@ -49,8 +49,7 @@ impl std::error::Error for BuildError {}
 /// it, dumped in the same format. Every grammar must parse: those that do
 /// not are the error, by name.
 pub fn build_syntax_set(packdump: &[u8], grammars: &[Grammar]) -> Result<Vec<u8>, BuildError> {
-    let defaults: SyntaxSet =
-        syntect::dumps::from_uncompressed_data(packdump).map_err(BuildError::Packdump)?;
+    let defaults = load_syntax_set(packdump)?;
     let (parsed, failed) = grammars.iter().fold(
         (Vec::new(), Vec::new()),
         |(mut parsed, mut failed), grammar| {
@@ -67,6 +66,12 @@ pub fn build_syntax_set(packdump: &[u8], grammars: &[Grammar]) -> Result<Vec<u8>
     let mut builder = defaults.into_builder();
     parsed.into_iter().for_each(|syntax| builder.add(syntax));
     dump_syntax_set(&builder.build()).map_err(BuildError::Dump)
+}
+
+/// The syntax set of an uncompressed packdump, as
+/// `syntect::dumps::from_uncompressed_data` loads it.
+pub fn load_syntax_set(packdump: &[u8]) -> Result<SyntaxSet, BuildError> {
+    syntect::dumps::from_uncompressed_data(packdump).map_err(BuildError::Packdump)
 }
 
 /// `syntaxes` as an uncompressed packdump: in memory, what

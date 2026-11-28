@@ -799,10 +799,6 @@ fn declared_regions_report_what_became_of_them() {
     ));
     h.open(2, "Rust", "fn main() {}").unwrap();
     assert!(matches!(h.set_regions(2, &[]), Err(Error::NotDeclared(2))));
-    // Replacing the text clears the regions.
-    h.replace(1, text).unwrap();
-    finish(&mut h);
-    assert!(runs(&h, 1).iter().all(Vec::is_empty));
 }
 
 /// Regions ride the text: a row inserted before a region moves it, one

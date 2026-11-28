@@ -180,7 +180,7 @@ Operations:
 
 - `hello`, `workspace.trust`, `workspace.seen` (the user has seen what
   needed attention)
-- `workspace.list` (`{workspaces, folders}`), `workspace.open` (`{root, host, trusted, agent, worktree, name, folder}`; `host`
+- `workspace.open` (`{root, host, trusted, agent, worktree, name, folder}`; `host`
   is `{kind: "local"}`, `{kind: "ssh", target, identity, options}` (an
   identity file and more `ssh` arguments, both optional), `{kind: "container", id}`
   or `{kind: "agent"}`; `~` is the home folder on that host; a folder
@@ -204,11 +204,10 @@ Operations:
   the user declared, kept with the registry, then each `Host` alias in
   `~/.ssh/config` on the server's machine (not a pattern; `Include`s
   followed), which needs no declaring and is reached by its alias.
-  `machine.list` (`{machines}`, each `{name, host, ssh_config}`; `hello`
-  answers them too), `machine.add` (`{name, host}`: the host is reached
-  first, so one that cannot be is refused; without a name it is called by
-  its host; a name already declared is redeclared), `machine.remove`
-  (`{name}`), and
+  `hello` answers them (`machines`, each `{name, host, ssh_config}`),
+  `machine.add` (`{name, host}`: the host is reached first, so one that
+  cannot be is refused; without a name it is called by its host; a name
+  already declared is redeclared; answers `{machines}`), and
   `machine.browse` (`{host, path}`: the folders in `path` on that host,
   through its authority, for choosing a workspace's folder; `""`, `~` and
   `~/…` start at the home folder there; answers `{path, parent, home,
@@ -220,7 +219,7 @@ Operations:
   `search.project`
 - `doc.new` (an untitled document), `doc.open` (`{path}`, or `{untitled:
   N}` to join an untitled document the server keeps), `doc.close`
-  (`discard` to give up unsaved edits; answers `{dropped, others}`), `doc.info`, `doc.lines`, `doc.lines_before`,
+  (`discard` to give up unsaved edits; answers `{dropped, others}`), `doc.info`,
   `doc.window` (`{around, before, after, bytes}`: lines around a byte, at
   most `bytes` on either side; a window of a huge line starts or ends inside
   it, on a character boundary, and says so with `head_cut` / `tail_cut`),
@@ -239,11 +238,10 @@ Operations:
   it up again when the server restarts), `term.input`, `term.resize`,
   `term.attach` (the replay, and `{name, command, agent, title, state}`),
   `term.close`
-- `proc.run`, `proc.kill`
+- `proc.run`
 - `lsp.call` (any request about a document: `{doc, method, params,
   pos}`; or about the workspace, such as `workspace/symbol`: `{language,
-  method, params}`, to that language's running server), `lsp.hover`,
-  `lsp.definition`, `lsp.completion`, `lsp.status` (`{language:
+  method, params}`, to that language's running server), `lsp.status` (`{language:
   running}`), `lsp.restart` (`{language}`: the server starts again and is
   handed the language's open documents), `lsp.stop` (`{language}`: it
   stays stopped — no file starts it — until restarted; its documents'

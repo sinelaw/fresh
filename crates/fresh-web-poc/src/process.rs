@@ -132,12 +132,6 @@ impl Procs {
         Ok(id)
     }
 
-    /// Kill process `id` and its process group on the host. Returns whether
-    /// it was running.
-    pub fn kill(&self, id: u64) -> bool {
-        stop(&self.running, id)
-    }
-
     /// A client disconnected: nobody is left to report its processes to,
     /// so they are killed (and reaped by their waiting threads), in the
     /// background, since a stop may take a round trip to the host.

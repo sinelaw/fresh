@@ -23,6 +23,7 @@ use crate::orchestrator::{now_ms, Meta, Record};
 use crate::workspace::{self, Workspace};
 use crate::{lsp, lsp_shapes, ot, process, terminal};
 use anyhow::Result;
+use fresh_core::file_uri::path_to_file_uri;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -464,25 +465,9 @@ impl Session {
             "doc.formats" => json!({
                 "languages": languages::catalog(),
                 "encodings": docs::Encoding::all().iter().map(|e| json!({"name": e.display_name(), "description": e.description()})).collect::<Vec<_>>(),
-                "line_endings": ["LF", "CRLF", "CR"],
+                "line_endings": docs::LINE_ENDINGS.map(|l| l.display_name()),
             }),
             "doc.set" => self.set_format(m)?,
-            "doc.lines" => {
-                let count = m.get("count").and_then(Value::as_u64).unwrap_or(200) as usize;
-                self.docs
-                    .lock()
-                    .unwrap()
-                    .get(u(m, "doc")?)?
-                    .lines_forward(u(m, "from")? as usize, count)?
-            }
-            "doc.lines_before" => {
-                let count = m.get("count").and_then(Value::as_u64).unwrap_or(200) as usize;
-                self.docs
-                    .lock()
-                    .unwrap()
-                    .get(u(m, "doc")?)?
-                    .lines_backward(u(m, "before")? as usize, count)?
-            }
             "doc.window" => {
                 // Lines before and after `around` in one read, so both halves
                 // are of one version, at most `bytes` on either side.
@@ -529,10 +514,10 @@ impl Session {
                 let force = m.get("force").and_then(Value::as_bool).unwrap_or(false);
                 d.save(&ws.recovery_dir(), force)?;
                 let info = d.info();
-                if let Some(server) = d.language_id().and_then(|l| self.lsp.running(l)) {
+                if let Some((server, uri)) = self.lsp_of(d) {
                     server.notify(
                         "textDocument/didSave",
-                        json!({"textDocument": {"uri": d.uri()}}),
+                        json!({"textDocument": {"uri": uri}}),
                     );
                 }
                 let ev = json!({"ev": "doc.saved", "doc": d.id, "info": info});
@@ -587,9 +572,7 @@ impl Session {
                 let cwd = m.get("cwd").and_then(Value::as_str);
                 json!({ "proc": self.procs.run(self.room.clone(), ws, client, s(m, "program")?, &args, cwd)? })
             }
-            "proc.kill" => json!({ "killed": self.procs.kill(u(m, "proc")?) }),
 
-            "lsp.hover" | "lsp.definition" | "lsp.completion" => self.lsp_request(op, m)?,
             "lsp.call" => self.lsp_call(m)?,
             "lsp.status" => self.lsp.status(),
             "lsp.restart" => self.lsp_restart(s(m, "language")?)?,
@@ -641,10 +624,10 @@ impl Session {
     /// server; returns the primitives as applied, for [`Self::broadcast_ops`].
     fn sequence(&self, d: &mut docs::Doc, base: u64, prims: Vec<ot::Prim>) -> Result<Vec<Value>> {
         let server = (!d.buffer.is_large_file())
-            .then(|| d.language_id().and_then(|l| self.lsp.running(l)))
+            .then(|| self.lsp_of(d))
             .flatten();
         let applied = d.edit(base, prims, server.is_some())?;
-        if let Some(server) = server {
+        if let Some((server, uri)) = server {
             let changes: Vec<Value> = applied
                 .iter()
                 .filter_map(|a| a.lsp.as_ref())
@@ -654,7 +637,7 @@ impl Session {
                 .collect();
             server.notify(
                 "textDocument/didChange",
-                json!({"textDocument": {"uri": d.uri(), "version": d.version}, "contentChanges": changes}),
+                json!({"textDocument": {"uri": uri, "version": d.version}, "contentChanges": changes}),
             );
         }
         Ok(applied
@@ -948,10 +931,11 @@ impl Session {
         let trusted = self.trusted();
         for moved in docs.renamed(from, to) {
             let d = docs.get(moved.id)?;
-            if let Some(server) = moved.language.as_deref().and_then(|l| self.lsp.running(l)) {
+            let server = moved.language.as_deref().and_then(|l| self.lsp.running(l));
+            if let Some((server, uri)) = server.zip(path_to_file_uri(&moved.path)) {
                 server.notify(
                     "textDocument/didClose",
-                    json!({"textDocument": {"uri": lsp::uri_of(&moved.path)}}),
+                    json!({"textDocument": {"uri": uri}}),
                 );
             }
             if trusted {
@@ -1005,7 +989,7 @@ impl Session {
         if d.buffer.is_large_file() {
             return Ok(());
         }
-        let Some(lang) = d.language_id().map(String::from) else {
+        let (Some(lang), Some(uri)) = (d.language_id().map(String::from), d.uri()) else {
             return Ok(());
         };
         if let Some(server) = self.lsp.server(&lang) {
@@ -1013,7 +997,7 @@ impl Session {
             server.notify(
                 "textDocument/didOpen",
                 json!({"textDocument": {
-                    "uri": d.uri(), "languageId": lang,
+                    "uri": uri, "languageId": lang,
                     "version": d.version, "text": text,
                 }}),
             );
@@ -1022,12 +1006,19 @@ impl Session {
     }
 
     fn lsp_close(&self, d: &docs::Doc) {
-        if let Some(server) = d.language_id().and_then(|l| self.lsp.running(l)) {
+        if let Some((server, uri)) = self.lsp_of(d) {
             server.notify(
                 "textDocument/didClose",
-                json!({"textDocument": {"uri": d.uri()}}),
+                json!({"textDocument": {"uri": uri}}),
             );
         }
+    }
+
+    /// The running language server of `d`'s language and the URI it knows
+    /// `d` by.
+    fn lsp_of(&self, d: &docs::Doc) -> Option<(Arc<lsp::Server>, String)> {
+        let server = d.language_id().and_then(|l| self.lsp.running(l))?;
+        Some((server, d.uri()?))
     }
 
     /// Start `language`'s server again (`lsp.restart`): the running one is
@@ -1117,16 +1108,13 @@ impl Session {
         let server = {
             let mut docs = self.docs.lock().unwrap();
             let d = docs.get(u(m, "doc")?)?;
-            let server = d
-                .language_id()
-                .and_then(|l| self.lsp.running(l))
-                .ok_or_else(|| {
-                    err(
-                        Code::NoLanguageServer,
-                        "no language server for this document",
-                    )
-                })?;
-            params["textDocument"] = json!({"uri": d.uri()});
+            let (server, uri) = self.lsp_of(d).ok_or_else(|| {
+                err(
+                    Code::NoLanguageServer,
+                    "no language server for this document",
+                )
+            })?;
+            params["textDocument"] = json!({"uri": uri});
             if let Some(p) = m.get("pos").and_then(Value::as_u64) {
                 let (l, c) = d.buffer.position_to_lsp_position(p as usize);
                 params["position"] = json!({"line": l, "character": c});
@@ -1135,88 +1123,6 @@ impl Session {
         };
         let r = server.request(&method, params, Duration::from_secs(20))?;
         Ok(lsp_shapes::plain(&method, r))
-    }
-
-    fn lsp_request(&self, op: &str, m: &Value) -> Result<Value> {
-        let (server, uri, line, character) = {
-            let mut docs = self.docs.lock().unwrap();
-            let d = docs.get(u(m, "doc")?)?;
-            let server = d
-                .language_id()
-                .and_then(|l| self.lsp.running(l))
-                .ok_or_else(|| {
-                    err(
-                        Code::NoLanguageServer,
-                        "no language server for this document",
-                    )
-                })?;
-            let (l, c) = d.buffer.position_to_lsp_position(u(m, "pos")? as usize);
-            (server, d.uri(), l, c)
-        };
-        let params = json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": character}});
-        let method = match op {
-            "lsp.hover" => "textDocument/hover",
-            "lsp.definition" => "textDocument/definition",
-            _ => "textDocument/completion",
-        };
-        let r = server.request(method, params, Duration::from_secs(15))?;
-        Ok(match op {
-            "lsp.hover" => {
-                let c = &r["contents"];
-                let text = if let Some(s) = c.as_str() {
-                    s.to_string()
-                } else if let Some(v) = c.get("value").and_then(Value::as_str) {
-                    v.to_string()
-                } else if let Some(a) = c.as_array() {
-                    a.iter()
-                        .map(|x| x.as_str().or(x["value"].as_str()).unwrap_or("").to_string())
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                } else {
-                    String::new()
-                };
-                json!({ "text": text })
-            }
-            "lsp.definition" => {
-                let list = match &r {
-                    Value::Array(a) => a.clone(),
-                    Value::Null => vec![],
-                    other => vec![other.clone()],
-                };
-                let locs: Vec<Value> = list
-                    .iter()
-                    .filter_map(|l| {
-                        let uri = l["uri"].as_str().or(l["targetUri"].as_str())?;
-                        let range = if l["range"].is_object() { &l["range"] } else { &l["targetSelectionRange"] };
-                        Some(json!({
-                            "path": lsp::path_of(uri)?.to_string_lossy(),
-                            "line": range["start"]["line"], "character": range["start"]["character"],
-                        }))
-                    })
-                    .collect();
-                json!({ "locations": locs })
-            }
-            _ => {
-                let items = r.get("items").cloned().unwrap_or(r.clone());
-                let items: Vec<Value> = items
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .take(100)
-                    .map(|i| {
-                        let insert = i["textEdit"]["newText"]
-                            .as_str()
-                            .or(i["insertText"].as_str())
-                            .or(i["label"].as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        json!({"label": i["label"], "detail": i["detail"], "insert": insert})
-                    })
-                    .collect();
-                json!({ "items": items })
-            }
-        })
     }
 
     /// The workspace is closed, or the server is exiting: stop every
@@ -1453,14 +1359,12 @@ mod tests {
         let run = json!({"program": "sh", "args": ["-c", "echo ran"]});
         for (op, m) in [
             ("proc.run", run.clone()),
-            ("proc.kill", json!({"proc": 1})),
             ("term.open", json!({})),
             ("lsp.status", json!({})),
             (
                 "lsp.call",
                 json!({"doc": 1, "method": "textDocument/hover"}),
             ),
-            ("lsp.hover", json!({"doc": 1, "pos": 0})),
         ] {
             let e = orch.dispatch(c, op, &m).unwrap_err();
             assert_eq!(code_of(&e), Code::Untrusted, "{op}: {e}");
@@ -1907,12 +1811,12 @@ mod tests {
         let mut g = docs.lock().unwrap();
         let d = g.get(id).unwrap();
         assert_eq!(d.buffer.line_count(), Some(n + 3));
-        let w = d.lines_forward(14 * 100 + 3, 1).unwrap();
+        let w = d.window(14 * 100 + 3, 0, 1, usize::MAX).unwrap();
         assert_eq!(
             (w["first_line"].clone(), w["text"].clone()),
             (json!(100), json!("line 00000100\n"))
         );
-        let w = d.lines_forward(14 * 700_000 + 4, 1).unwrap();
+        let w = d.window(14 * 700_000 + 4, 0, 1, usize::MAX).unwrap();
         assert_eq!(
             (w["first_line"].clone(), w["text"].clone()),
             (json!(700_002), json!("line 00700000\n"))

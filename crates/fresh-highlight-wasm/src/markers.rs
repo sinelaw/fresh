@@ -8,6 +8,7 @@
 //! position inside it to where it starts, whatever the gravity, and an end
 //! never precedes its start. Every position is a byte offset.
 
+use crate::word;
 use fresh_markers::marker::{MarkerId, MarkerList};
 
 /// A marker where it is now.
@@ -24,23 +25,16 @@ pub struct Markers {
     list: MarkerList,
 }
 
-fn offset(n: usize) -> Result<u32, String> {
-    u32::try_from(n).map_err(|_| format!("position {n} is past 4 GiB"))
-}
-
-fn id_of(id: MarkerId) -> Result<u32, String> {
-    u32::try_from(id.0).map_err(|_| "this list has made 2^32 markers".to_string())
-}
-
 impl Markers {
     /// A point at `pos`.
     pub fn point(&mut self, pos: u32, right: bool) -> Result<u32, String> {
         let pos = pos as usize;
-        id_of(if right {
+        let id = if right {
             self.list.create(pos)
         } else {
             self.list.create_left_gravity(pos)
-        })
+        };
+        word(id.0)
     }
 
     /// A span over `start..end`.
@@ -54,10 +48,10 @@ impl Markers {
         if end < start {
             return Err(format!("span {start}..{end} ends before it starts"));
         }
-        id_of(
-            self.list
-                .create_range(start as usize, end as usize, start_right, end_right),
-        )
+        let id = self
+            .list
+            .create_range(start as usize, end as usize, start_right, end_right);
+        word(id.0)
     }
 
     pub fn delete(&mut self, id: u32) -> Result<(), String> {
@@ -82,8 +76,8 @@ impl Markers {
             .ok_or_else(|| format!("no marker {id}"))?;
         Ok(Placed {
             id,
-            start: offset(start)?,
-            end: offset(end)?,
+            start: word(start)?,
+            end: word(end)?,
         })
     }
 
@@ -104,9 +98,9 @@ impl Markers {
             .into_iter()
             .map(|(id, s, e)| {
                 Ok(Placed {
-                    id: id_of(id)?,
-                    start: offset(s)?,
-                    end: offset(e)?,
+                    id: word(id.0)?,
+                    start: word(s)?,
+                    end: word(e)?,
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
