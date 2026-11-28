@@ -2361,10 +2361,72 @@ fn win32_carried_sequence_survives_any_read_boundary() {
 #[test]
 fn win32_carried_mouse_report_is_a_click() {
     let ev = parse_all(&carried("\x1b[<0;26;56M\x1b[<0;26;56m"));
-    assert_eq!(ev.len(), 2, "{ev:?}");
-    assert!(
-        ev.iter().all(|e| matches!(e, Event::Mouse(_))),
-        "a click, not Escape and typed text: {ev:?}"
+    assert_eq!(ev.len(), 2, "a click, not Escape and typed text: {ev:?}");
+    match (&ev[0], &ev[1]) {
+        (Event::Mouse(down), Event::Mouse(up)) => {
+            assert!(matches!(down.kind, MouseEventKind::Down(MouseButton::Left)));
+            assert!(matches!(up.kind, MouseEventKind::Up(MouseButton::Left)));
+            assert_eq!((down.column, down.row), (25, 55));
+            assert_eq!((up.column, up.row), (25, 55));
+        }
+        other => panic!("expected a press and a release, got {other:?}"),
+    }
+}
+
+/// A reader resolves a pending `ESC` once the input goes idle. A pause in
+/// the middle of a report must not do that to a carried `ESC`: the report
+/// is already arriving and it decides. (Right after a report's own leading
+/// `ESC` or `ESC [`, the report is as ambiguous as a raw `ESC`, and there
+/// the grace window is what keeps it whole.)
+#[test]
+fn win32_carried_sequence_survives_an_idle_flush_inside_a_report() {
+    let bytes = carried("\x1b[D");
+    for split in 1..bytes.len() {
+        if !matches!(bytes[split - 1], b'0'..=b'9' | b';') {
+            continue;
+        }
+        let mut p = InputParser::new();
+        let mut ev = p.parse(&bytes[..split]);
+        assert!(!p.escape_pending(), "split at {split}: nothing to resolve");
+        ev.extend(p.flush());
+        ev.extend(p.parse(&bytes[split..]));
+        ev.extend(p.flush());
+        assert_eq!(
+            keys(&ev),
+            vec![(KeyCode::Left, KeyModifiers::empty())],
+            "split at {split}"
+        );
+    }
+}
+
+/// A line break in a paste is an Enter key report, while the paste's text
+/// and markers are carried: the Enter is part of the paste, in its place.
+#[test]
+fn win32_real_enter_inside_a_carried_paste_is_pasted() {
+    let mut bytes = carried("\x1b[200~a");
+    bytes.extend_from_slice(b"\x1b[13;28;13;1;0;1_\x1b[13;28;13;0;0;1_");
+    bytes.extend(carried("b\x1b[201~"));
+    let ev = parse_all(&bytes);
+    assert_eq!(ev.len(), 1, "{ev:?}");
+    assert!(matches!(&ev[0], Event::Paste(t) if t == "a\rb"), "{ev:?}");
+}
+
+/// Carried input reads as a byte stream from a legacy terminal does: `ESC`
+/// and a character with no pause between them are Alt and that character.
+#[test]
+fn win32_carried_escape_then_character_is_an_alt_chord() {
+    assert_eq!(
+        keys(&parse_all(&carried("\x1bj"))),
+        vec![(KeyCode::Char('j'), KeyModifiers::ALT)]
+    );
+}
+
+/// The same goes for DEL, which a legacy terminal sends for Backspace.
+#[test]
+fn win32_carried_delete_character_is_backspace() {
+    assert_eq!(
+        keys(&parse_all(&carried("\x7f"))),
+        vec![(KeyCode::Backspace, KeyModifiers::empty())]
     );
 }
 

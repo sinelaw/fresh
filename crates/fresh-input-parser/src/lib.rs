@@ -360,14 +360,23 @@ impl InputParser {
     /// press. As soon as any payload byte follows, this returns `false` and
     /// the sequence is committed: it can then only complete or resync, never
     /// surface as keystrokes.
+    ///
+    /// The same holds for the input win32-input-mode reports carry (see
+    /// [`InputParser::dispatch_win32_input`]): a carried `ESC` is pending
+    /// until the next report completes. While that report is still arriving
+    /// (this parser is inside it), nothing is pending: the report decides.
     pub fn escape_pending(&self) -> bool {
-        if self
-            .carried
-            .as_ref()
-            .is_some_and(|carried| carried.escape_pending())
-        {
-            return true;
-        }
+        self.own_escape_pending()
+            || (matches!(self.state, State::Ground)
+                && self
+                    .carried
+                    .as_ref()
+                    .is_some_and(|carried| carried.escape_pending()))
+    }
+
+    /// [`escape_pending`](InputParser::escape_pending) for the bytes this
+    /// parser holds itself, leaving out carried input.
+    fn own_escape_pending(&self) -> bool {
         match self.state {
             State::Escape => true,
             // `ESC [` alone: params live in `buffer` (cleared on entry), so an
@@ -393,6 +402,12 @@ impl InputParser {
     /// character keeps waiting, since its bytes must never surface as literal
     /// keystrokes.
     pub fn flush(&mut self) -> Vec<Event> {
+        // Partway through a report, the carried input waits for it: the
+        // report either continues the carried sequence or, as a real key,
+        // resolves it.
+        if !matches!(self.state, State::Ground) && !self.own_escape_pending() {
+            return Vec::new();
+        }
         // What reports carried came before anything this parser holds.
         let mut events = self
             .carried
@@ -1038,6 +1053,21 @@ impl InputParser {
             tracing::trace!("InputParser: malformed win32-input-mode report, dropping");
             return;
         };
+        // Inside a carried paste, a real key's report is part of the pasted
+        // text: a line break comes as an Enter report, as in a paste whose
+        // markers arrive raw. The paste decodes it, key-up and all.
+        if key.vk != 0 {
+            if let Some(carried) = self.carried.as_mut() {
+                if matches!(carried.state, State::Paste) {
+                    let mut report = Vec::with_capacity(params.len() + 3);
+                    report.extend_from_slice(b"\x1b[");
+                    report.extend_from_slice(params);
+                    report.push(b'_');
+                    out.extend(carried.parse(&report));
+                    return;
+                }
+            }
+        }
         if !key.down {
             return;
         }

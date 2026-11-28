@@ -291,7 +291,7 @@ impl VtInputReader {
             }
 
             let mut vt_bytes = Vec::new();
-            let mut structured_events: Vec<VtInputEvent> = Vec::new();
+            let mut events: Vec<VtInputEvent> = Vec::new();
 
             for i in 0..count as usize {
                 let rec = unsafe { records[i].assume_init_ref() };
@@ -328,45 +328,35 @@ impl VtInputReader {
                         }
                     }
                     WINDOW_BUFFER_SIZE_EVENT => {
-                        if !vt_bytes.is_empty() {
-                            structured_events.push(VtInputEvent::VtBytes(
-                                corrupt_input.strip(std::mem::take(&mut vt_bytes)),
-                            ));
-                        }
-                        structured_events.push(VtInputEvent::Resize);
+                        push_bytes(
+                            &mut events,
+                            &mut corrupt_input,
+                            std::mem::take(&mut vt_bytes),
+                        );
+                        events.push(VtInputEvent::Resize);
                     }
                     FOCUS_EVENT => {
-                        if !vt_bytes.is_empty() {
-                            structured_events.push(VtInputEvent::VtBytes(
-                                corrupt_input.strip(std::mem::take(&mut vt_bytes)),
-                            ));
-                        }
+                        push_bytes(
+                            &mut events,
+                            &mut corrupt_input,
+                            std::mem::take(&mut vt_bytes),
+                        );
                         let focus_event = unsafe { rec.Event.FocusEvent };
                         if focus_event.bSetFocus != 0 {
-                            structured_events.push(VtInputEvent::FocusGained);
+                            events.push(VtInputEvent::FocusGained);
                         } else {
-                            structured_events.push(VtInputEvent::FocusLost);
+                            events.push(VtInputEvent::FocusLost);
                         }
                     }
                     _ => {}
                 }
             }
 
-            // Strip corrupt mouse sequences before sending
-            if !vt_bytes.is_empty() {
-                tracing::trace!(
-                    "console input bytes: {:?}",
-                    String::from_utf8_lossy(&vt_bytes)
-                );
-                vt_bytes = corrupt_input.strip(vt_bytes);
-            }
+            push_bytes(&mut events, &mut corrupt_input, vt_bytes);
 
-            if !vt_bytes.is_empty() {
-                if tx.send(VtInputEvent::VtBytes(vt_bytes)).is_err() {
-                    return;
-                }
-            }
-            for event in structured_events {
+            // In the order the console gave them: bytes typed before a resize
+            // or focus change come before it.
+            for event in events {
                 if tx.send(event).is_err() {
                     return;
                 }
@@ -374,6 +364,20 @@ impl VtInputReader {
 
             unsafe { windows_sys::Win32::System::Threading::SetEvent(event_handle) };
         }
+    }
+}
+
+/// Queue the bytes the key records of one stretch of a console read typed,
+/// with corrupt mouse sequences stripped. Opt in with
+/// `RUST_LOG=fresh_winterm=trace` to log them as the console gave them.
+fn push_bytes(events: &mut Vec<VtInputEvent>, filter: &mut CorruptInputFilter, bytes: Vec<u8>) {
+    if bytes.is_empty() {
+        return;
+    }
+    tracing::trace!("console input bytes: {:?}", String::from_utf8_lossy(&bytes));
+    let bytes = filter.strip(bytes);
+    if !bytes.is_empty() {
+        events.push(VtInputEvent::VtBytes(bytes));
     }
 }
 
