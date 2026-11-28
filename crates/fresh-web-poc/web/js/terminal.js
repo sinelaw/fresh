@@ -162,6 +162,7 @@ export class Terminals {
 
   // Terminals the server already runs (from another client, or before a
   // reload) are attached as they are.
+  /** method adopt(terms: TermInfo[]) => Promise<Undefined> */
   async adopt(terms) {
     for (const t of terms) await this.add(t.id);
   }
@@ -243,7 +244,8 @@ export class Terminals {
     for (const t of this.terms.values()) { Object.assign(t.xt.options, f); t.refit(); }
   }
 
-  onEvent(ev /*: TermEvent */) {
+  /** method onEvent(ev: TermEvent) => Undefined */
+  onEvent(ev) {
     const ed /*: TerminalsEditor */ = this.editor;
     if (ev.ev === "term.data") {
       const t = found(this.terms.get(ev.term));

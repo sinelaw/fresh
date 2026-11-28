@@ -11,8 +11,8 @@ import { shownFrom, baseName } from "./paths.js";
 import { plural } from "./words.js";
 import { hostText } from "./hosts.js";
 import { fileBuffer, virtualBuffer, terminalBuffer, terminalOf, ENSURE_AFTER, synced, whenSynced, opsSince, filePath, untitledNumber } from "./buffer.js";
-import { Pane, copyTab, cursorAt, selecting, sel } from "./view.js";
-import { put, KEEP, heldTexts, lineAt, addCursorVertical, shrinkSelection, unfoldAll, selectLine, foldAll, blockSelect, toggleFold } from "./editing.js";
+import { Pane, View, copyTab, cursorAt, selecting, sel } from "./view.js";
+import { Editing, put, KEEP, heldTexts, lineAt, addCursorVertical, shrinkSelection, unfoldAll, selectLine, foldAll, blockSelect, toggleFold } from "./editing.js";
 import { THEME } from "./highlight.js";
 import { sash, clamp } from "./sash.js";
 
@@ -25,6 +25,7 @@ import { action, actionOf, SEPARATOR } from "./menu.js";
 import { cmd as menuRow, SEP } from "./menubar.js";
 import { Highlighting, LineSyntax, loadHighlighting } from "./hl.js";
 import { Session } from "./session.js";
+import { Terminals } from "./terminal.js";
 import { Grammars } from "./grammars.js";
 import { read, write } from "./store.js";
 
@@ -458,9 +459,11 @@ export class App {
     this.lspStatus = noStatus(); // each language's server, as `lsp.status` events say
     this.orchestrator = c.orchestrator;
     this.skins = c.skins;
+    /** this.editing: Editing */
     this.editing = c.editing;
     this.ui = c.ui;
     this.prompt = c.prompt;
+    /** this.terminals: Terminals */
     this.terminals = c.terminals;
     this.host = c.host;
     this.macros = c.macros;
@@ -826,12 +829,12 @@ export class App {
     const showing = panesOf(this.layoutTree).filter((x) => x.shown.some((v) => terminalOf(v.buf.source).length > 0)).at(-1);
     if (showing !== undefined) { this.focusPane(showing); return; }
     const hidden = this.terminals.ids().filter((id) => this.terminalViews(id).length === 0);
-    let id = hidden.at(0);
-    if (id === undefined) {
-      try { id = await this.terminals.create(null, null, null); } catch (e) { this.setStatus(`No terminal: ${failure(e)}`); return; }
+    let ids = hidden;
+    if (ids.length === 0) {
+      try { ids = [await this.terminals.create(null, null, null)]; } catch (e) { this.setStatus(`No terminal: ${failure(e)}`); return; }
     }
-    this.showTerminal(id, this.terminalPane());
-    for (const other of hidden.slice(1)) this.terminalPane().show(this.terminalBuffer(other), false);
+    for (const id of ids.slice(0, 1)) this.showTerminal(id, this.terminalPane());
+    for (const other of ids.slice(1)) this.terminalPane().show(this.terminalBuffer(other), false);
   }
   // A terminal running `command` (an agent; `resume` takes it up again
   // later), in a tab of the active split.
@@ -1193,6 +1196,7 @@ export class App {
   // in a tab of its own (`preview` false) keeps a preview tab showing it.
   // Files open in the order they were asked for (a click's preview, then
   // the double-click's keep).
+  /** method openFile(path: String, at: OpenOptions) => Promise<View[]> */
   async openFile(path, at) {
     const { line, column, place, preview, focus } = at;
     const turn = this.opening;
@@ -1764,6 +1768,7 @@ export class App {
   // Run command `id`, with its one optional argument (a theme name for
   // `theme.use`, …). Resolves when it is done; a failure is reported. A
   // macro being recorded takes it (not the commands it runs itself).
+  /** method run(id: String, arg: CommandArg) => Promise<Undefined> */
   run(id, arg) {
     const c = this.commands.get(id);
     if (c === undefined) { this.setStatus(`No command “${id}”`); return Promise.resolve(undefined); }

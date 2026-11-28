@@ -8,7 +8,7 @@ import { listOf, found, some, none } from "./maybe.js";
 import { insOp, delOp } from "./ot.js";
 import { byteLen, isLow } from "./utf8.js";
 import { plural } from "./words.js";
-import { View, sel, cursorAt, selecting } from "./view.js";
+import { View, Pane, sel, cursorAt, selecting } from "./view.js";
 import { rpc } from "./rpc.js";
 import { clustersOf, clustersAround, unitsOf, widthOf, widthFrom, wordCharAt, TAB } from "./clusters.js";
 import { crBefore } from "./layout.js";
@@ -561,6 +561,7 @@ export class Editing {
     this.editor = editor;
     // The view and carets a run of typing left (the next keystroke there
     // continues it, for undo): a list of at most one.
+    /** this.typed: {v: View, carets: String}[] */
     this.typed = [];
   }
 
@@ -603,6 +604,7 @@ export class Editing {
   }
 
   // Move every cursor with `fn(cursor) -> position`.
+  /** method move(pane: Pane, fn: (Cursor) => Number, extend: Boolean) => Undefined */
   move(pane, fn, extend) {
     const v = pane.view;
     const old = v.primary.pos;
@@ -621,6 +623,7 @@ export class Editing {
   }
 
   // Put the primary cursor at `p` (one cursor), extending its selection.
+  /** method place(pane: Pane, p: Number, extend: Boolean) => Undefined */
   place(pane, p, extend) {
     const v = pane.view;
     const c = v.primary;
@@ -640,6 +643,7 @@ export class Editing {
   // A language server's selection ranges for each cursor ([[{start,
   // end}], ...] innermost first), or null when there is none or it has no
   // answer.
+  /** method lspSelectionRanges(v: View) => Promise<Range[][] | Null> */
   async lspSelectionRanges(v) {
     const b = v.buf;
     if (!this.editor.lspAvailable(b)) return NO_RANGES;
@@ -664,6 +668,7 @@ export class Editing {
   // Expand each cursor's selection to the next range that holds it: the
   // language server's selection ranges where it gives them, else the text's
   // structure (`structureAround`). Shrink goes back the way it came.
+  /** method expandSelection(pane: Pane) => Promise<Undefined> */
   async expandSelection(pane) {
     const v = pane.view;
     const b = v.buf;
@@ -731,6 +736,7 @@ export class Editing {
 
   // ---------------------------------------------------------------- motion
 
+  /** method left(pane: Pane, extend: Boolean, word: Boolean) => Undefined */
   left(pane, extend, word) {
     const b = pane.view.buf;
     this.move(pane, (c) => {
@@ -738,6 +744,7 @@ export class Editing {
       return word ? wordEdge(b, c.pos, -1) : c.pos - lenOf(charBefore(b, c.pos));
     }, extend);
   }
+  /** method right(pane: Pane, extend: Boolean, word: Boolean) => Undefined */
   right(pane, extend, word) {
     const b = pane.view.buf;
     this.move(pane, (c) => {
@@ -875,6 +882,7 @@ export class Editing {
     });
   }
 
+  /** method backspace(pane: Pane, word: Boolean) => Undefined */
   backspace(pane, word) {
     const b = pane.view.buf;
     this.replace(pane, (c) => {
@@ -895,6 +903,7 @@ export class Editing {
     });
   }
 
+  /** method del(pane: Pane, word: Boolean) => Undefined */
   del(pane, word) {
     const b = pane.view.buf;
     this.replace(pane, (c) => {
@@ -957,6 +966,7 @@ export class Editing {
 
   // Each cursor's selection (or the word at it) through `f`, still
   // selected afterwards.
+  /** method transform(pane: Pane, f: (String) => String) => Undefined */
   transform(pane, f) {
     const b = pane.view.buf;
     for (const held of this.held(b, pane.view.cursors, (c) => sel(c) ?? wordAt(b, c.pos, Infinity))) {
@@ -984,6 +994,7 @@ export class Editing {
   }
 
   // Remove the spaces and tabs at the end of every line (a file held whole).
+  /** method trimTrailing(pane: Pane) => Undefined */
   trimTrailing(pane) {
     const b = pane.view.buf;
     const L = b.held;
@@ -999,6 +1010,7 @@ export class Editing {
     pane.scheduleRender();
   }
 
+  /** method moveLines(pane: Pane, dir: Number) => Undefined */
   moveLines(pane, dir) {
     const v = pane.view;
     const b = v.buf;
@@ -1027,6 +1039,7 @@ export class Editing {
 
   // Comment the lines the cursors are on with the language's line comment,
   // or uncomment them when they all are.
+  /** method toggleComment(pane: Pane) => Undefined */
   toggleComment(pane) {
     const b0 = pane.view.buf;
     for (const prefix of listOf(b0.comment)) { this.toggleLineComment(pane, prefix); return; }
@@ -1068,6 +1081,7 @@ export class Editing {
   }
 
   // A cursor added selecting the next `needle` after `lastSel`.
+  /** method selectNext(pane: Pane, needle: String, lastSel: Range) => Undefined */
   selectNext(pane, needle, lastSel) {
     const v = pane.view;
     const all = occurrences(v.buf.held, needle);
@@ -1091,6 +1105,7 @@ export class Editing {
   }
 
   // Every `needle` selected, the one at `from` first.
+  /** method selectAll(pane: Pane, needle: String, from: Number) => Undefined */
   selectAll(pane, needle, from) {
     const v = pane.view;
     const n = byteLen(needle);

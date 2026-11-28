@@ -131,6 +131,7 @@ class Engine {
     this.x = wasm.x;
   }
   init(packdump) { withBytes(this.w, packdump, (p, n) => this.w.check(this.x.hl_init(p, n))); }
+  /** method categories() => String[] */
   categories() { return JSON.parse(this.w.str(this.x.hl_categories() >>> 0)); }
   open(doc, syntax, text) {
     withText(this.w, syntax, (sp, sn) => withText(this.w, text, (tp, tn) => this.w.check(this.x.hl_open(doc, sp, sn, tp, tn))));
@@ -492,8 +493,12 @@ export class LineSyntax {
   }
 }
 
-// The runs of bytes [start, end) of buffer `b` in byte offsets, with their
-// theme keys, and the version they are for.
+// The runs of bytes [start, end) of a buffer in byte offsets, with their
+// theme keys, and the buffer version they are for.
+/** type SyntaxRuns = {version: Number, runs: {start: Number, end: Number, key: String}[]} */
+
+// The runs of bytes [start, end) of buffer `b`.
+/** function runsIn(b: Buffer, colours: Colours, start: Number, end: Number) => SyntaxRuns */
 function runsIn(b, colours, start, end) {
   const L = b.held;
   const out = [];
@@ -548,14 +553,18 @@ function extensionOf(path) {
 // buffer's colours changed; `log(text)` notes what the engine did not take.
 export class Highlighting {
   constructor(engine, packdump, onColours, log) {
+    /** this.engine: Engine */
     this.engine = engine;
     this.keys = engine.categories();
     // The server's grammar set: plugin grammars are built onto it.
+    /** this.packdump: Uint8Array */
     this.packdump = packdump;
     // The plugins' grammars in the set the engine has, in order (grammars.js).
     /** this.grammars: Grammar[] */
     this.grammars = [];
+    /** this.onColours: (Buffer) => Undefined */
     this.onColours = onColours;
+    /** this.log: (String) => Undefined */
     this.log = log;
     /** this.queue: ToEngine[] */
     this.queue = [];
@@ -569,7 +578,8 @@ export class Highlighting {
     // The buffers it colours, by buffer id.
     /** this.docs: Map<Number, HlDoc> */
     this.docs = new Map();
-    // Who waits for a range to be exact: {doc, from, to, resolve}.
+    // Who waits for lines [from, to) of buffer `doc` to be exact.
+    /** this.waiting: {doc: Number, from: Number, to: Number, resolve: () => Undefined}[] */
     this.waiting = [];
     this.scheduled = false;
     // Slices run as separate tasks, so input and drawing go between them.
@@ -599,6 +609,7 @@ export class Highlighting {
     return colours;
   }
   // Buffer `b`'s syntax changed: parse it again.
+  /** method resyntax(b: Buffer) => Undefined */
   resyntax(b) { for (const d of found(this.docs.get(b.id))) this.reopen(d); }
   // Start `d`'s buffer afresh: its held text, in its grammar (plain text
   // without one) or in the regions declared over it.
@@ -649,6 +660,7 @@ export class Highlighting {
       this.close(d);
     }
   }
+  /** method colours(b: Buffer) => Colours[] */
   colours(b) { return found(this.docs.get(b.id)).map((d) => d.colours); }
   // Lines [from, to) of `b` are about to be drawn.
   want(b, from, to) { for (const d of found(this.docs.get(b.id))) if (d.open) this.post(wantMsg(b.id, from, to)); }
@@ -714,6 +726,7 @@ export class Highlighting {
   // The colours of bytes [start, end) of `b`'s held text once they are
   // exact for its text as it is then: {version, runs: [{start, end, key}]}
   // in byte offsets. Rejects when `b` is not coloured or not held there.
+  /** method exactly(b: Buffer, start: Number, end: Number) => Promise<SyntaxRuns> */
   exactly(b, start, end) {
     const d = this.docs.get(b.id);
     if (d === undefined || !d.open) return Promise.reject(new Error(`${b.name} has no syntax colours`));
@@ -726,6 +739,7 @@ export class Highlighting {
     });
   }
   // Answer whoever waits on a range that is now exact.
+  /** method answer() => Undefined */
   answer() {
     const still = [];
     for (const w of this.waiting) {

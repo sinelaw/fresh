@@ -14,6 +14,7 @@ import { color, themed } from "./highlight.js";
 import { OPEN, balanceOf } from "./brackets.js";
 import { EMPTY, synAt, cssFor, styleKey, restyler, withWavy, plainStyle } from "./paint.js";
 import { DocView, hiding, hiddenBy } from "./doc.js";
+import { LineSyntax } from "./hl.js";
 import { poolOf, take, sameDrawn } from "./pool.js";
 
 
@@ -255,11 +256,42 @@ export function copyTab(v, to, index) {
   to.views.splice(Math.min(index, to.views.length), 0, nv);
 }
 
+// What a pane asks of the editor it is in (main.js): focus, the settings
+// and cell size, the editing a click or drag does, and the tab, menu, hover
+// and scroll events it passes on.
+/** type PaneEditor = {
+ *   isActive: (Pane) => Boolean,
+ *   focus: (Pane) => Undefined,
+ *   drive: (Pane) => Undefined,
+ *   settings: () => Settings,
+ *   metrics: () => {cw: Number, lh: Number},
+ *   shown: (Pane, View) => Undefined,
+ *   dropIfUnshown: (Buffer) => Undefined,
+ *   updateStatus: () => Undefined,
+ *   syncScroll: (Pane, View) => Undefined,
+ *   scrollTo: (Pane, Number) => Undefined,
+ *   hover: (Pane, Number | Null, Number, Number) => Undefined,
+ *   editorMenu: (Pane, Point) => Undefined,
+ *   tabMenu: (Pane, View, Point) => Undefined,
+ *   tabPress: (DomEvent<El>, Pane, View) => Undefined,
+ *   closeTab: (Pane, View) => Undefined,
+ *   run: (String) => Undefined,
+ *   place: (Pane, Number, Boolean) => Undefined,
+ *   selectWord: (Pane) => Undefined,
+ *   selectLine: (Pane) => Undefined,
+ *   setBlock: (Pane, Corner, Corner) => Undefined,
+ *   toggleFold: (Pane, Number) => Undefined,
+ *   mountTerminal: (Number, El) => Undefined,
+ *   wordAt: (Buffer, Number) => Range | Null,
+ *   bracketPair: (Buffer, Number) => {at: Number, match: Number} | Null,
+ *   syntaxOf: (Buffer) => LineSyntax,
+ *   wantColours: (Buffer, Number, Number) => Undefined,
+ * } */
+
 export class Pane {
-  // `editor` (main.js): what a pane asks of the editor it is in — focus,
-  // the settings and cell size, the editing a click or drag does, and the
-  // tab, menu, hover and scroll events it passes on.
+  /** method constructor(editor: PaneEditor) => Undefined */
   constructor(editor) {
+    /** this.editor: PaneEditor */
     this.editor = editor;
     this.id = nextPaneId++;
     this.views = []; // tabs
@@ -1146,6 +1178,7 @@ export class Pane {
   // The screen line and column at client point (x, y), for a block's
   // corner: {line, col} (the column may be past the line's end); none
   // off the text.
+  /** method cornerFromPoint(v: View, x: Number, y: Number) => Corner[] */
   cornerFromPoint(v, x, y) {
     const L = v.buf.text;
     const p = this.posFromPoint(x, y);

@@ -21,6 +21,14 @@ import { some, none, found, listOf } from "./maybe.js";
  *   run: (() => Undefined) | Null,
  * ) => PaletteItem */
 function paletteItem(label, detail, run) { return { label, detail, run, preview: null }; }
+// A row that runs `preview` as it is selected.
+/** function previewingItem(
+ *   label: String,
+ *   detail: String | Null,
+ *   run: () => Undefined,
+ *   preview: () => Undefined,
+ * ) => PaletteItem */
+function previewingItem(label, detail, run, preview) { return { label, detail, run, preview }; }
 
 // What the prompt shows and does: its label, first text and hint; where
 // its rows come from as the text changes (none: it asks for text); and
@@ -210,7 +218,7 @@ export class Palette {
   // Pick from a list (`o`: a PickOptions, types/fresh.d.js). Enter with
   // nothing left to pick is a cancel.
   open(o) {
-    const rows = o.items.map((it) => ({ label: it.label, detail: it.detail, run: () => { o.onAccept(it); }, preview: () => { o.onChange(it); } }));
+    const rows = o.items.map((it) => previewingItem(it.label, it.detail, () => { o.onAccept(it); }, () => { o.onChange(it); }));
     this.show(promptSpec(o.title, o.value, "", async (q) => matching(rows, q), (_q) => {},
       (it) => { previewed(it); },
       (it, _q) => { if (!ran(it)) o.onCancel(); },
