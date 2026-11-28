@@ -1318,6 +1318,11 @@ impl Editor {
             .animations
             .apply_all(frame.buffer_mut());
 
+        // What of the terminals' images the frame left uncovered, judged on
+        // the colors the panes painted (before the conversion below).
+        self.terminal_images
+            .collect(frame.buffer_mut(), &self.graphics_host);
+
         // Keep the post-apply paint so the next frame's effects can push
         // it out of view. Cloned because ratatui resets the current
         // buffer before the next draw.
@@ -1334,6 +1339,13 @@ impl Editor {
 
         // The GPM pointer, over the colors the terminal will actually show.
         self.render_gpm_pointer(frame);
+
+        // The images for the outer terminal, written after the frame's
+        // cells (`take_graphics_output`).
+        let images = self
+            .terminal_images
+            .finish_frame(frame.buffer_mut(), &self.graphics_host);
+        self.graphics_output.extend(images);
 
         // **What this frame's settle decided reaches the editor with this
         // frame**, not with the next input. The settle moves the tree's focus

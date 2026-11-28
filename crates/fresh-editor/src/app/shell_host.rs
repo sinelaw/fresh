@@ -446,7 +446,7 @@ impl<'a> BodyPainter<'a> {
             if let Some(win) = self.editor.windows.get(&window) {
                 // The block cursor is the frame's, and the active window's:
                 // an embed is not the input target.
-                win.paint_terminal_grid(buf, leaf, buffer_id, rect, active);
+                win.paint_terminal_grid(buf, leaf, buffer_id, rect, active, true);
             }
         } else if active {
             // The fade is the frame's affordance for scrolling; an embed

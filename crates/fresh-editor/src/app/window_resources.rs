@@ -151,6 +151,10 @@ pub struct WindowResources {
     /// two windows (see [`crate::services::terminal::TerminalIdAllocator`]).
     pub terminal_id_alloc: crate::services::terminal::TerminalIdAllocator,
 
+    /// The outer terminal's graphics, shared by every window's terminals:
+    /// how their programs' images are drawn and the cell size in pixels.
+    pub graphics_host: crate::services::terminal::GraphicsHost,
+
     // NOTE: a window's `Authority` is **not** here — it lives directly on
     // `Window` (owned, non-shared). Keeping it out of these `Clone`-fanned
     // resources is what stops one session's backend/trust/env from leaking

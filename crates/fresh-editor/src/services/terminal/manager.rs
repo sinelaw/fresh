@@ -18,6 +18,7 @@
 //! to append any new scrollback lines to the backing file. This ensures scrollback is
 //! written incrementally as lines scroll off screen, avoiding O(n) work on mode switches.
 
+use super::kitty_graphics::GraphicsHost;
 use super::term::TerminalState;
 use crate::services::async_bridge::AsyncBridge;
 use crate::services::authority::TerminalWrapper;
@@ -57,7 +58,13 @@ enum TerminalCommand {
     /// Write data to PTY
     Write(Vec<u8>),
     /// Resize the PTY
-    Resize { cols: u16, rows: u16 },
+    Resize {
+        cols: u16,
+        rows: u16,
+        /// The text area in pixels (0 when unknown), for `TIOCGWINSZ`.
+        px_width: u16,
+        px_height: u16,
+    },
     /// Shutdown the terminal
     Shutdown,
     /// The child has exited: drop the PTY master so the reader sees EOF.
@@ -124,6 +131,18 @@ pub struct TerminalHandle {
     /// The identity tag shared with this terminal's reader/wait threads,
     /// rewritten when the handle moves to another window's manager.
     wt_id: SharedWtId,
+    /// The outer terminal's graphics: its cell size gives the PTY's size in
+    /// pixels.
+    graphics: GraphicsHost,
+}
+
+/// A text area's size in pixels from the outer terminal's cell size, 0×0
+/// when it is unknown.
+fn pixel_size(graphics: &GraphicsHost, cols: u16, rows: u16) -> (u16, u16) {
+    graphics
+        .cell_size()
+        .map(|(cw, ch)| (cols.saturating_mul(cw), rows.saturating_mul(ch)))
+        .unwrap_or((0, 0))
 }
 
 impl TerminalHandle {
@@ -139,9 +158,15 @@ impl TerminalHandle {
         if cols != self.cols || rows != self.rows {
             self.cols = cols;
             self.rows = rows;
+            let (px_width, px_height) = pixel_size(&self.graphics, cols, rows);
             // Receiver may be dropped if terminal exited; nothing to do in that case.
             #[allow(clippy::let_underscore_must_use)]
-            let _ = self.command_tx.send(TerminalCommand::Resize { cols, rows });
+            let _ = self.command_tx.send(TerminalCommand::Resize {
+                cols,
+                rows,
+                px_width,
+                px_height,
+            });
             // Also resize the terminal state
             if let Ok(mut state) = self.state.lock() {
                 state.resize(cols, rows);
@@ -298,6 +323,8 @@ pub struct TerminalManager {
     ids: TerminalIdAllocator,
     /// Async bridge for sending notifications to main loop
     async_bridge: Option<AsyncBridge>,
+    /// The outer terminal's graphics, shared editor-wide.
+    graphics: GraphicsHost,
 }
 
 impl TerminalManager {
@@ -306,12 +333,17 @@ impl TerminalManager {
     /// wrong window: every terminal this manager spawns is tagged with
     /// it. `ids` is the editor-wide allocator shared by every window's
     /// manager, so ids never collide across windows.
-    pub fn new(window_id: fresh_core::WindowId, ids: TerminalIdAllocator) -> Self {
+    pub fn new(
+        window_id: fresh_core::WindowId,
+        ids: TerminalIdAllocator,
+        graphics: GraphicsHost,
+    ) -> Self {
         Self {
             window_id,
             terminals: HashMap::new(),
             ids,
             async_bridge: None,
+            graphics,
         }
     }
 
@@ -400,7 +432,8 @@ impl TerminalManager {
         env_delta: crate::services::env_provider::EnvDelta,
         extra_env: HashMap<String, String>,
     ) -> Result<TerminalHandle, String> {
-        let pty_pair = open_pty(cols, rows)?;
+        let (px_width, px_height) = pixel_size(&self.graphics, cols, rows);
+        let pty_pair = open_pty(cols, rows, px_width, px_height)?;
         let cwd_is_local = !terminal_wrapper.manages_cwd;
 
         // The active authority's terminal wrapper drives the shell command
@@ -422,7 +455,9 @@ impl TerminalManager {
         let child_pid = child.process_id();
         let child_killer = child.clone_killer();
 
-        let state = Arc::new(Mutex::new(TerminalState::new(cols, rows)));
+        let mut terminal_state = TerminalState::new(cols, rows);
+        terminal_state.set_graphics_host(self.graphics.clone());
+        let state = Arc::new(Mutex::new(terminal_state));
 
         // A *continuing* terminal (workspace restore, respawn after exit) picks
         // up the transcript already in its backing file: seed the history end
@@ -538,6 +573,7 @@ impl TerminalManager {
             pid: child_pid,
             master_fd,
             wt_id,
+            graphics: self.graphics.clone(),
         })
     }
 
@@ -603,13 +639,18 @@ impl TerminalManager {
 
 /// Open a native PTY of the given size, mapping the platform error into a
 /// human-readable string (with a ConPTY hint on Windows).
-fn open_pty(cols: u16, rows: u16) -> Result<portable_pty::PtyPair, String> {
+fn open_pty(
+    cols: u16,
+    rows: u16,
+    pixel_width: u16,
+    pixel_height: u16,
+) -> Result<portable_pty::PtyPair, String> {
     native_pty_system()
         .openpty(PtySize {
             rows,
             cols,
-            pixel_width: 0,
-            pixel_height: 0,
+            pixel_width,
+            pixel_height,
         })
         .map_err(|e| {
             #[cfg(windows)]
@@ -852,12 +893,17 @@ fn spawn_writer_thread(
                     #[allow(clippy::let_underscore_must_use)]
                     let _ = master.flush();
                 }
-                Ok(TerminalCommand::Resize { cols, rows }) => {
+                Ok(TerminalCommand::Resize {
+                    cols,
+                    rows,
+                    px_width,
+                    px_height,
+                }) => {
                     if let Err(e) = pty_master.resize(PtySize {
                         rows,
                         cols,
-                        pixel_width: 0,
-                        pixel_height: 0,
+                        pixel_width: px_width,
+                        pixel_height: px_height,
                     }) {
                         tracing::warn!("Failed to resize PTY: {}", e);
                     }
@@ -1369,8 +1415,8 @@ mod tests {
         use fresh_core::{WindowId, WindowTerminalId};
 
         let ids = TerminalIdAllocator::new();
-        let win_a = TerminalManager::new(WindowId(1), ids.clone());
-        let win_b = TerminalManager::new(WindowId(2), ids.clone());
+        let win_a = TerminalManager::new(WindowId(1), ids.clone(), GraphicsHost::new());
+        let win_b = TerminalManager::new(WindowId(2), ids.clone(), GraphicsHost::new());
 
         // Both managers peek the same shared counter...
         assert_eq!(win_a.next_terminal_id(), win_b.next_terminal_id());
@@ -1385,7 +1431,8 @@ mod tests {
         }
 
         // A separate editor (its own allocator) numbers independently.
-        let other_editor = TerminalManager::new(WindowId(1), TerminalIdAllocator::new());
+        let other_editor =
+            TerminalManager::new(WindowId(1), TerminalIdAllocator::new(), GraphicsHost::new());
         assert_eq!(other_editor.next_terminal_id(), TerminalId(0));
 
         assert_eq!(win_a.window_id(), WindowId(1));

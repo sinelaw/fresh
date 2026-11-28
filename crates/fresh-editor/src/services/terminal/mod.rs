@@ -85,7 +85,7 @@ pub mod term;
 #[cfg(windows)]
 pub mod windows_shell;
 
-pub use kitty_graphics::{GraphicsBackend, GraphicsHost, ImageDraw};
+pub use kitty_graphics::{GraphicsBackend, GraphicsHost, ImageDraw, PaintedImage};
 pub use manager::{detect_shell, BackingMode, TerminalId, TerminalIdAllocator, TerminalManager};
 pub use term::{BackingFile, BackingFileAt, PrependedHead, TerminalCell, TerminalState};
 #[cfg(windows)]

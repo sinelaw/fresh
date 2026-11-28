@@ -2615,6 +2615,7 @@ impl Window {
             terminal_manager: crate::services::terminal::TerminalManager::new(
                 id,
                 resources.terminal_id_alloc.clone(),
+                resources.graphics_host.clone(),
             ),
             terminal_buffers: HashMap::new(),
             terminal_backing_files: HashMap::new(),

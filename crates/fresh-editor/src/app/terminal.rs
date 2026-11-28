@@ -2815,6 +2815,10 @@ impl Window {
     /// live split) — painted into the cells only when `cursor_visible_if_active`.
     /// A web view draws it as its own caret instead, so it has one cursor,
     /// where the terminal's is.
+    ///
+    /// The program's images go over the grid: recorded for the outer
+    /// terminal to draw when `images_to_screen` (the frame) and it can, else
+    /// painted into the cells (see `terminal_images`).
     pub fn paint_terminal_grid(
         &self,
         buf: &mut ratatui::buffer::Buffer,
@@ -2822,6 +2826,7 @@ impl Window {
         buffer_id: BufferId,
         content_rect: ratatui::layout::Rect,
         cursor_visible_if_active: bool,
+        images_to_screen: bool,
     ) -> Option<(u16, u16)> {
         let terminal_id = self.get_terminal_id(buffer_id)?;
         let handle = self.terminal_manager.get(terminal_id)?;
@@ -2844,6 +2849,7 @@ impl Window {
         let theme = self.resources.theme.read().unwrap();
         use crate::view::theme::ThemeStyle;
         use ratatui::style::Style;
+        let terminal_bg = Style::default().theme_bg(&theme, "ui.terminal_bg");
         render::render_terminal_content(
             &content,
             cursor_pos,
@@ -2851,8 +2857,16 @@ impl Window {
             content_rect,
             buf,
             Style::default().theme_fg(&theme, "ui.terminal_fg"),
-            Style::default().theme_bg(&theme, "ui.terminal_bg"),
+            terminal_bg,
             link_highlight,
+        );
+        crate::app::terminal_images::paint_pane_images(
+            buf,
+            content_rect,
+            state.image_draws(),
+            state.graphics_host(),
+            images_to_screen,
+            terminal_bg.bg,
         );
         let inside = cursor_pos.0 < content_rect.width && cursor_pos.1 < content_rect.height;
         (cursor_shown && inside).then_some(cursor_pos)

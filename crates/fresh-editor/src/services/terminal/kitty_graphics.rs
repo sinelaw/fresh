@@ -213,6 +213,8 @@ struct HostInner {
     backend: AtomicU8,
     /// Cell size in pixels, `width << 16 | height`; 0 when unknown.
     cell_px: AtomicU32,
+    /// What the panes painted this frame for the outer terminal to draw.
+    painted: Mutex<Vec<PaintedImage>>,
 }
 
 impl Default for HostInner {
@@ -220,8 +222,20 @@ impl Default for HostInner {
         Self {
             backend: AtomicU8::new(GraphicsBackend::HalfBlocks as u8),
             cell_px: AtomicU32::new(0),
+            painted: Mutex::new(Vec::new()),
         }
     }
+}
+
+/// A piece of an image a pane painted this frame, for the outer terminal to
+/// draw over the frame's cells.
+#[derive(Debug, Clone)]
+pub struct PaintedImage {
+    /// With `at` in frame cells, clipped to the pane.
+    pub draw: ImageDraw,
+    /// A signature of each cell it covers (row by row) as the pane left it,
+    /// so the frame can tell which of them something later painted over.
+    pub snapshot: Vec<u64>,
 }
 
 impl std::fmt::Debug for GraphicsHost {
@@ -274,6 +288,22 @@ impl GraphicsHost {
             (u32::from(width) << 16) | u32::from(height)
         };
         self.inner.cell_px.store(v, Ordering::Relaxed);
+    }
+
+    /// Note an image piece a pane painted this frame.
+    pub fn record_painted(&self, painted: PaintedImage) {
+        if let Ok(mut list) = self.inner.painted.lock() {
+            list.push(painted);
+        }
+    }
+
+    /// The image pieces the panes painted this frame.
+    pub fn take_painted(&self) -> Vec<PaintedImage> {
+        self.inner
+            .painted
+            .lock()
+            .map(|mut list| std::mem::take(&mut *list))
+            .unwrap_or_default()
     }
 
     /// Record the cell size from a whole window's size in cells and pixels;

@@ -6924,6 +6924,11 @@ fn real_main() -> AnyhowResult<()> {
         .context("Failed to create editor instance")?;
         tracing::info!("Editor instance created");
 
+        // How terminal programs' images reach this terminal, and its cell
+        // size in pixels (kept current every frame, see the event loop).
+        editor.configure_terminal_graphics(|name| std::env::var(name).ok());
+        update_graphics_cell_size(&editor);
+
         // The quit-time save below already honors `workspace_enabled`; this
         // extends it to the mid-session checkpoints (window switches,
         // session-identity finalization) that wrote regardless (#2735).
@@ -7305,6 +7310,20 @@ fn safe_event_read() -> std::io::Result<Option<InputEvent>> {
     }
 }
 
+/// Keep the outer terminal's cell size in pixels current, for laying out
+/// terminal programs' images. One `ioctl`; terminals that don't report pixels
+/// leave it unknown.
+fn update_graphics_cell_size(editor: &Editor) {
+    if let Ok(size) = crossterm::terminal::window_size() {
+        editor.graphics_host().set_cell_size_from_window(
+            size.columns,
+            size.rows,
+            size.width,
+            size.height,
+        );
+    }
+}
+
 fn run_event_loop_common<F>(
     editor: &mut Editor,
     terminal: &mut Terminal<ratatui::backend::CrosstermBackend<io::Stdout>>,
@@ -7342,11 +7361,17 @@ where
         // Run shared per-tick housekeeping (async messages, timers, auto-save, etc.)
         {
             let _span = tracing::info_span!("editor_tick").entered();
+            let mut cleared = false;
             if fresh::app::editor_tick(editor, || {
                 terminal.clear()?;
+                cleared = true;
                 Ok(())
             })? {
                 needs_render = true;
+            }
+            if cleared {
+                // The clear took the images on screen with it.
+                editor.reset_terminal_images();
             }
         }
 
@@ -7356,6 +7381,14 @@ where
             // Each failure is logged inside; none blocks quit.
             if let Err(e) = editor.persist_on_exit(workspace_enabled) {
                 tracing::debug!("Quit-time persistence incomplete: {e}");
+            }
+            // Take the terminals' images off the screen with us.
+            let images = editor.terminal_images_teardown();
+            if !images.is_empty() {
+                use std::io::Write;
+                let mut out = stdout();
+                #[allow(clippy::let_underscore_must_use)]
+                let _ = out.write_all(&images).and_then(|()| out.flush());
             }
             break;
         }
@@ -7424,8 +7457,17 @@ where
             {
                 let _span = tracing::info_span!("terminal_draw").entered();
                 use crossterm::ExecutableCommand;
+                update_graphics_cell_size(editor);
                 stdout().execute(crossterm::terminal::BeginSynchronizedUpdate)?;
                 terminal.draw(|frame| editor.render(frame))?;
+                // Terminal programs' images go over the cells just drawn.
+                let images = editor.take_graphics_output();
+                if !images.is_empty() {
+                    use std::io::Write;
+                    let mut out = stdout();
+                    out.write_all(&images)?;
+                    out.flush()?;
+                }
                 if let Some(caret) = editor.hidden_caret() {
                     terminal.set_cursor_position(caret)?;
                 }

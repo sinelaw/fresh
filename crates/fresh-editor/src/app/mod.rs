@@ -106,6 +106,7 @@ mod split_actions;
 mod stdin_stream;
 mod tab_drag;
 mod terminal;
+pub(crate) mod terminal_images;
 pub(crate) mod tree_move_preview;
 pub use terminal::PluginTerminalSpec;
 mod terminal_input;
@@ -636,6 +637,18 @@ pub struct Editor {
     /// `TerminalManager` via `WindowResources` so ids are unique across
     /// windows.
     pub(crate) terminal_id_alloc: crate::services::terminal::TerminalIdAllocator,
+
+    /// The outer terminal's graphics, shared with every terminal: how their
+    /// programs' images reach the screen, and its cell size in pixels.
+    pub(crate) graphics_host: crate::services::terminal::GraphicsHost,
+
+    /// What of terminal programs' images is on the outer terminal, so each
+    /// frame sends only the changes (see `terminal_images`).
+    pub(crate) terminal_images: crate::app::terminal_images::ImageCompositor,
+
+    /// The last frame's image output for the outer terminal, to write after
+    /// the frame's cells (`take_graphics_output`).
+    pub(crate) graphics_output: Vec<u8>,
 
     /// Configuration.
     ///

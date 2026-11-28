@@ -481,6 +481,7 @@ pub(super) struct EditorParts {
     pub(super) keybindings: Arc<RwLock<KeybindingResolver>>,
     pub(super) buffer_id_alloc: crate::app::window_resources::BufferIdAllocator,
     pub(super) terminal_id_alloc: crate::services::terminal::TerminalIdAllocator,
+    pub(super) graphics_host: crate::services::terminal::GraphicsHost,
     pub(super) next_buffer_id: usize,
 
     // Terminal
@@ -728,6 +729,9 @@ impl Editor {
             next_buffer_id: parts.next_buffer_id,
             buffer_id_alloc: parts.buffer_id_alloc,
             terminal_id_alloc: parts.terminal_id_alloc,
+            graphics_host: parts.graphics_host,
+            terminal_images: crate::app::terminal_images::ImageCompositor::default(),
+            graphics_output: Vec::new(),
             config: parts.config,
             config_snapshot_anchor: parts.config_snapshot_anchor,
             config_cached_json: parts.config_cached_json,
@@ -1530,6 +1534,8 @@ impl Editor {
         // window's `TerminalManager`, so a bare `TerminalId` can't name a
         // terminal in two windows at once.
         let terminal_id_alloc = crate::services::terminal::TerminalIdAllocator::new();
+        // Likewise one view of the outer terminal's graphics.
+        let graphics_host = crate::services::terminal::GraphicsHost::new();
 
         // The local-host filesystem handle, shared with the base window's
         // `WindowResources` and the editor. Same `Arc` the orchestrator
@@ -1576,6 +1582,7 @@ impl Editor {
             local_filesystem: Arc::clone(&local_filesystem),
             buffer_id_alloc: buffer_id_alloc.clone(),
             terminal_id_alloc: terminal_id_alloc.clone(),
+            graphics_host: graphics_host.clone(),
             time_source: Arc::clone(&time_source),
             dir_context: dir_context.clone(),
             tokio_runtime: tokio_runtime.clone(),
@@ -1741,6 +1748,7 @@ impl Editor {
             keybindings,
             buffer_id_alloc: buffer_id_alloc.clone(),
             terminal_id_alloc: terminal_id_alloc.clone(),
+            graphics_host,
             next_buffer_id: 2,
             terminal_width: width,
             terminal_height: height,

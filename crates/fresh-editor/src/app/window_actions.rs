@@ -60,6 +60,7 @@ impl crate::app::Editor {
             local_filesystem: std::sync::Arc::clone(&self.local_filesystem),
             buffer_id_alloc: self.buffer_id_alloc.clone(),
             terminal_id_alloc: self.terminal_id_alloc.clone(),
+            graphics_host: self.graphics_host.clone(),
             time_source: std::sync::Arc::clone(&self.time_source),
             dir_context: self.dir_context.clone(),
             tokio_runtime: self.tokio_runtime.clone(),
