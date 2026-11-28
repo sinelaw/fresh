@@ -420,3 +420,29 @@ fn resuming_as_root_needs_the_opt_in() {
         );
     }
 }
+
+/// `terminal.resume_programs` off: terminals take no part at all — no token
+/// is handed out, so no program can report.
+#[test]
+fn resume_programs_off_gives_terminals_no_token() {
+    if !can_run() {
+        return;
+    }
+    let fx = Fixture::new();
+    let mut harness = fx.harness(false);
+    harness.startup(true, &[]).unwrap();
+    harness.editor_mut().open_terminal();
+    harness.render().unwrap();
+    harness.wait_for_screen_contains("SHELL-START-1").unwrap();
+    run_in_terminal(
+        &mut harness,
+        "[ -n \"$OSC7577_TOKEN\" ] && echo HAS$((1+1)) || echo NONE$((1+1))",
+    );
+    harness
+        .wait_until(|h| {
+            let s = h.screen_to_string();
+            s.contains("HAS2") || s.contains("NONE2")
+        })
+        .unwrap();
+    harness.assert_screen_contains("NONE2");
+}

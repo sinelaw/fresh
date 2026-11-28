@@ -377,6 +377,7 @@ pub mod settings_context_keybindings;
 pub mod settings_fallback_category;
 pub mod settings_lsp_entry_dialog_bugs;
 pub mod settings_paste;
+pub mod settings_program_resume;
 pub mod settings_quicklsp_entry_bug;
 pub mod settings_ruler_keyboard_nav;
 pub mod settings_save_error_popup;

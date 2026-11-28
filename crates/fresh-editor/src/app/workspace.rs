@@ -1391,6 +1391,9 @@ impl crate::app::window::Window {
         };
         let wrapper = self.apply_remote_terminal_env(wrapper);
         let env_delta = self.terminal_env_delta(&wrapper);
+        // OSC 7577 tokens follow `terminal.resume_programs` as it is now.
+        self.terminal_manager
+            .set_program_resume(self.resources.config.terminal.resume_programs);
         self.terminal_manager.spawn(
             terminal.cols,
             terminal.rows,

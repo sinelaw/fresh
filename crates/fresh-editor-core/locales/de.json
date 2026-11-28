@@ -1766,6 +1766,8 @@
   "settings.field.editor.show_vertical_scrollbar_desc": "In jedem Bereich eine vertikale Scrollleiste anzeigen. Kann jederzeit umgeschaltet werden. Standard: true",
   "settings.field.editor.skip_session_restore_when_files_passed": "Keine Sitzung bei Dateiangabe",
   "settings.field.editor.skip_session_restore_when_files_passed_desc": "Beim Start mit Dateien (z. B. `fresh main.rs`) nur diese Dateien statt der letzten Sitzung öffnen. Ungespeicherte Änderungen werden trotzdem wiederhergestellt. Standard: true",
+  "settings.field.editor.resume_in_terminal": "Im Terminal fortsetzen",
+  "settings.field.editor.resume_in_terminal_desc": "In einem Terminal, das die Programme seiner Tabs nach einem Neustart wieder öffnen kann (Protokoll OSC 7577 Program Resume), mitteilen, wie Fresh zurückkommt: derselbe Arbeitsbereich, dieselben Dateien oder derselbe Daemon. In anderen Terminals ohne Wirkung. Standard: true",
   "settings.field.editor.smooth_scroll": "Sanftes Scrollen",
   "settings.field.editor.smooth_scroll_desc": "Bei einer Mausrad-Raste Zeile für Zeile scrollen statt zu springen. Langsame Terminals springen stattdessen. Erfordert, dass `animations` aktiviert ist.",
   "settings.field.editor.snapshot_interval": "Snapshot-Intervall",

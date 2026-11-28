@@ -1780,6 +1780,8 @@
   "settings.field.editor.show_vertical_scrollbar_desc": "Показывать вертикальную полосу прокрутки в каждой панели. Можно переключить в любой момент. По умолчанию: true",
   "settings.field.editor.skip_session_restore_when_files_passed": "Без сеанса при запуске с файлами",
   "settings.field.editor.skip_session_restore_when_files_passed_desc": "При запуске с файлами (например, `fresh main.rs`) открывать только эти файлы вместо прошлого сеанса. Несохранённые изменения всё равно восстанавливаются. По умолчанию: true",
+  "settings.field.editor.resume_in_terminal": "Возобновление в терминале",
+  "settings.field.editor.resume_in_terminal_desc": "В терминале, который умеет заново открывать программы своих вкладок после перезапуска (протокол OSC 7577 Program Resume), сообщать, как вернуть Fresh: то же рабочее пространство, файлы или демон. В других терминалах ни на что не влияет. По умолчанию: true",
   "settings.field.editor.smooth_scroll": "Плавная прокрутка",
   "settings.field.editor.smooth_scroll_desc": "Прокручивать одно деление колеса построчно, а не скачком. На медленных терминалах используется прокрутка скачком. Требуется включённый `animations`.",
   "settings.field.editor.snapshot_interval": "Интервал снимков",

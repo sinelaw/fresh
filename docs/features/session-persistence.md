@@ -260,7 +260,7 @@ done
 
 Some terminals can reopen their tabs after they restart — an update, a crash, a reboot — and bring back the *program* each tab was running, not just a shell in the right directory. They do it with the [Program Resume protocol](https://www.superlogical.com/rex/docs/build/program-resume) (OSC 7577): the terminal hands each tab a secret in `OSC7577_TOKEN`, and a program running there tells the terminal, signed with that secret, the command that resumes it.
 
-Fresh speaks it on its own when the terminal offers it; there is nothing to set up. The command it reports depends on how it was started:
+Fresh speaks it on its own when the terminal offers it; there is nothing to set up. To turn it off, use **Settings → Editor → Startup → Resume In Terminal** (`editor.resume_in_terminal`, default on). The command it reports depends on how it was started:
 
 | Launch | Reported command | Brings back |
 |---|---|---|

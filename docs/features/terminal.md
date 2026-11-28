@@ -64,7 +64,7 @@ Fresh's terminals implement the [Program Resume protocol](https://www.superlogic
 *   A terminal with an Orchestrator agent-resume spec comes back the way its launcher configured (`terminal.resume_agents`), whatever the agent itself reported.
 *   The program runs directly, never through shell source. It starts with the terminal's environment, not your shell's startup files.
 
-Turn it off with `terminal.resume_programs` (default on). Reports are still recorded; restored terminals come back as shells.
+Turn it off with **Settings → Terminal → Resume Programs** (`terminal.resume_programs`, default on): terminals then get no token, so nothing is recorded or resumed, and restored terminals come back as shells.
 
 Fresh is also a resumable program itself, in any terminal that offers the protocol; see [Daemon Mode](./session-persistence.md#terminals-that-restore-running-programs-osc-7577).
 

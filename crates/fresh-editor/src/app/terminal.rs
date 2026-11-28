@@ -486,6 +486,9 @@ impl Window {
             let env_delta = self.terminal_env_delta(&wrapper);
             (wrapper, env_delta)
         };
+        // OSC 7577 tokens follow `terminal.resume_programs` as it is now.
+        self.terminal_manager
+            .set_program_resume(self.resources.config.terminal.resume_programs);
         match self.terminal_manager.spawn(
             cols,
             rows,
@@ -1278,6 +1281,9 @@ impl Window {
             HashMap::new()
         };
 
+        // OSC 7577 tokens follow `terminal.resume_programs` as it is now.
+        self.terminal_manager
+            .set_program_resume(self.resources.config.terminal.resume_programs);
         let new_id = match self.terminal_manager.spawn(
             spec.cols,
             spec.rows,

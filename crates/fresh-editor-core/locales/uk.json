@@ -1780,6 +1780,8 @@
   "settings.field.editor.show_vertical_scrollbar_desc": "Показувати вертикальну смугу прокрутки в кожній панелі. Можна перемкнути будь-коли. Типово: true",
   "settings.field.editor.skip_session_restore_when_files_passed": "Без сеансу, якщо задано файли",
   "settings.field.editor.skip_session_restore_when_files_passed_desc": "Якщо редактор запущено з файлами (наприклад, `fresh main.rs`), відкривати лише ці файли замість останнього сеансу. Незбережені зміни все одно відновлюються. Типово: true",
+  "settings.field.editor.resume_in_terminal": "Відновлення в терміналі",
+  "settings.field.editor.resume_in_terminal_desc": "У терміналі, що вміє знову відкривати програми своїх вкладок після перезапуску (протокол OSC 7577 Program Resume), повідомляти, як повернути Fresh: той самий робочий простір, файли чи демон. В інших терміналах не діє. Типово: true",
   "settings.field.editor.smooth_scroll": "Плавна прокрутка",
   "settings.field.editor.smooth_scroll_desc": "Прокручувати крок коліщатка плавно, по одному рядку, а не стрибком. На повільних терміналах прокрутка відбувається стрибком. Потрібно ввімкнути `animations`.",
   "settings.field.editor.snapshot_interval": "Інтервал знімків",

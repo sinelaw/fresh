@@ -1759,6 +1759,8 @@
   "settings.field.editor.show_vertical_scrollbar_desc": "在每个窗格中显示垂直滚动条。可随时切换。默认：true",
   "settings.field.editor.skip_session_restore_when_files_passed": "指定文件时跳过会话恢复",
   "settings.field.editor.skip_session_restore_when_files_passed_desc": "启动时如果指定了文件（例如 `fresh main.rs`），则只打开这些文件，而不恢复上次会话。未保存的更改仍会恢复。默认：true",
+  "settings.field.editor.resume_in_terminal": "在终端中恢复",
+  "settings.field.editor.resume_in_terminal_desc": "在能于重启后重新打开标签页中程序的终端里（OSC 7577 Program Resume 协议），告诉它如何恢复 Fresh：相同的工作区、文件或守护进程。在其他终端中无效。默认值：true",
   "settings.field.editor.smooth_scroll": "平滑滚动",
   "settings.field.editor.smooth_scroll_desc": "滚轮每滚动一格时逐行滚动，而不是直接跳转。在较慢的终端上会退回为跳转。需要开启 `animations`。",
   "settings.field.editor.snapshot_interval": "快照间隔",

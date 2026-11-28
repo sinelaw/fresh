@@ -4825,6 +4825,15 @@ interface EditorConfig {
 		*/
 		skip_session_restore_when_files_passed?: boolean;
 		/**
+		* In a terminal that can reopen its tabs' programs after it restarts
+		* (the OSC 7577 Program Resume protocol), tell it how to bring Fresh
+		* back: the same workspace, files or daemon. Has no effect in other
+		* terminals. Default: true
+		*
+		* Default: `true`
+		*/
+		resume_in_terminal?: boolean;
+		/**
 		* Files whose cursor, scroll and folds are never remembered, because other tools
 		* rewrite them. Plain names match exactly; `*`/`?` globs match the full path if they
 		* include folders, else the file name. Default: `["**\/.git/**"]` (e.g. `COMMIT_EDITMSG`)
@@ -5599,10 +5608,11 @@ interface TerminalConfig {
 		*/
 		resume_agents?: boolean;
 		/**
-		* When restoring a workspace, bring each terminal back running the
-		* program it was running, if that program said how to resume it (the
-		* OSC 7577 Program Resume protocol, e.g. an editor reopening its
-		* session). The shell returns when the program quits. Default: true
+		* Let programs in terminals say how to resume them (the OSC 7577
+		* Program Resume protocol, e.g. an editor reopening its session), and
+		* when restoring a workspace bring each terminal back running its
+		* program. The shell returns when the program quits. Off: terminals
+		* get no token and nothing is recorded or resumed. Default: true
 		*
 		* Default: `true`
 		*/

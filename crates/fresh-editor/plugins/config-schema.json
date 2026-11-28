@@ -151,6 +151,7 @@
         "confirm_quit": false,
         "restore_previous_session": true,
         "skip_session_restore_when_files_passed": true,
+        "resume_in_terminal": true,
         "ephemeral_file_patterns": [
           "**/.git/**"
         ],
@@ -959,6 +960,12 @@
           "default": true,
           "x-section": "Startup"
         },
+        "resume_in_terminal": {
+          "description": "In a terminal that can reopen its tabs' programs after it restarts\n(the OSC 7577 Program Resume protocol), tell it how to bring Fresh\nback: the same workspace, files or daemon. Has no effect in other\nterminals. Default: true",
+          "type": "boolean",
+          "default": true,
+          "x-section": "Startup"
+        },
         "ephemeral_file_patterns": {
           "description": "Files whose cursor, scroll and folds are never remembered, because other tools\nrewrite them. Plain names match exactly; `*`/`?` globs match the full path if they\ninclude folders, else the file name. Default: `[\"**/.git/**\"]` (e.g. `COMMIT_EDITMSG`)",
           "type": "array",
@@ -1445,7 +1452,7 @@
           "default": true
         },
         "resume_programs": {
-          "description": "When restoring a workspace, bring each terminal back running the\nprogram it was running, if that program said how to resume it (the\nOSC 7577 Program Resume protocol, e.g. an editor reopening its\nsession). The shell returns when the program quits. Default: true",
+          "description": "Let programs in terminals say how to resume them (the OSC 7577\nProgram Resume protocol, e.g. an editor reopening its session), and\nwhen restoring a workspace bring each terminal back running its\nprogram. The shell returns when the program quits. Off: terminals\nget no token and nothing is recorded or resumed. Default: true",
           "type": "boolean",
           "default": true
         },

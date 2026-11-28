@@ -1759,6 +1759,8 @@
   "settings.field.editor.show_vertical_scrollbar_desc": "แสดงแถบเลื่อนแนวตั้งในแต่ละบานหน้าต่าง สลับได้ทุกเมื่อ ค่าเริ่มต้น: true",
   "settings.field.editor.skip_session_restore_when_files_passed": "ไม่กู้คืนเซสชันเมื่อระบุไฟล์",
   "settings.field.editor.skip_session_restore_when_files_passed_desc": "เมื่อเริ่มโปรแกรมโดยระบุไฟล์ (เช่น `fresh main.rs`) จะเปิดเฉพาะไฟล์เหล่านั้นแทนเซสชันล่าสุด การเปลี่ยนแปลงที่ยังไม่บันทึกยังคงถูกกู้คืน ค่าเริ่มต้น: true",
+  "settings.field.editor.resume_in_terminal": "กลับมาทำงานต่อในเทอร์มินัล",
+  "settings.field.editor.resume_in_terminal_desc": "ในเทอร์มินัลที่เปิดโปรแกรมในแท็บของตนอีกครั้งได้หลังรีสตาร์ต (โปรโตคอล OSC 7577 Program Resume) ให้แจ้งวิธีนำ Fresh กลับมา: พื้นที่ทำงาน ไฟล์ หรือดีมอนเดิม ไม่มีผลในเทอร์มินัลอื่น ค่าเริ่มต้น: true",
   "settings.field.editor.smooth_scroll": "เลื่อนแบบนุ่มนวล",
   "settings.field.editor.smooth_scroll_desc": "เลื่อนทีละบรรทัดเมื่อหมุนล้อเมาส์หนึ่งขั้นแทนการกระโดด เทอร์มินัลที่ช้าจะกลับไปใช้การกระโดด ต้องเปิด `animations`",
   "settings.field.editor.snapshot_interval": "รอบสแนปช็อต",

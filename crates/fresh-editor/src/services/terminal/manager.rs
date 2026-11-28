@@ -360,6 +360,11 @@ pub struct TerminalManager {
     graphics: GraphicsHost,
     /// The colors panes are drawn in, for programs that ask; editor-wide.
     colors: TerminalColors,
+    /// Whether terminals spawned from now on take part in OSC 7577 Program
+    /// Resume (`terminal.resume_programs`): get a token, and have their
+    /// programs' reports recorded. The owning window sets it from its config
+    /// before each spawn.
+    program_resume: bool,
 }
 
 impl TerminalManager {
@@ -381,7 +386,14 @@ impl TerminalManager {
             async_bridge: None,
             graphics,
             colors,
+            program_resume: true,
         }
+    }
+
+    /// Set whether terminals spawned from now on take part in OSC 7577
+    /// Program Resume (see the field).
+    pub fn set_program_resume(&mut self, enabled: bool) {
+        self.program_resume = enabled;
     }
 
     /// The window that owns this manager.
@@ -480,7 +492,8 @@ impl TerminalManager {
         // is a secret that must stay here, with this user. Not on Windows,
         // where the protocol's pids can't be checked against the pane (Rex
         // leaves it off there too).
-        let program_resume_token = (cwd_is_local
+        let program_resume_token = (self.program_resume
+            && cwd_is_local
             && cfg!(not(windows))
             && !crate::services::program_resume::crosses_boundary(
                 &terminal_wrapper.command,

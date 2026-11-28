@@ -294,3 +294,33 @@ fn a_daemon_client_keeps_its_report_when_the_daemon_dies() {
         "a client whose daemon died must not withdraw its report: {sent:?}"
     );
 }
+
+/// `editor.resume_in_terminal` off: fresh tells the terminal nothing, even
+/// though the terminal offers the protocol.
+#[test]
+fn resume_in_terminal_off_reports_nothing() {
+    if !pty_available() {
+        eprintln!("Skipping: no PTY available in this environment");
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    setup(home.path());
+    std::fs::write(
+        home.path().join("config").join("fresh").join("config.json"),
+        "{\n  \"check_for_updates\": false,\n  \"editor\": { \"resume_in_terminal\": false }\n}\n",
+    )
+    .unwrap();
+    let mut cmd = isolated_fresh(home.path());
+    cmd.args(["--no-init", "--no-upgrade-check"]);
+    let mut client = spawn_on_pty(cmd, ChildStdin::Terminal, 120, 30).expect("spawn fresh");
+    client
+        .wait_for_screen(|s| s.contains(MENU_BAR))
+        .expect("the editor should draw");
+    client.send(CTRL_Q).unwrap();
+    client.drain_and_wait().unwrap();
+    assert!(
+        reports(client.output()).is_empty(),
+        "with resume_in_terminal off fresh must not report: {:?}",
+        reports(client.output())
+    );
+}

@@ -6129,14 +6129,16 @@ fn run_attach(
     // `emergency_cleanup` below puts stderr back.
     fresh::services::stderr_redirect::redirect_to_log();
 
-    if let Some(cmd) = attach_resume_command(
+    let resume_command = attach_resume_command(
         session_name,
         orchestrator_mode,
         &ssh_url,
         locale,
         config,
         &working_dir,
-    ) {
+    )
+    .filter(|_| resume_in_terminal_enabled(config, &working_dir));
+    if let Some(cmd) = resume_command {
         fresh::services::program_resume::report_resume(cmd);
     }
 
@@ -6297,6 +6299,20 @@ fn direct_resume_command(
         argv,
         cwd: Some(cwd),
     })
+}
+
+/// `editor.resume_in_terminal` for a daemon client, which builds no editor
+/// of its own: read from `--config` when given, else the layered config for
+/// `working_dir`. A config that can't be read means the default (on); the
+/// launch reports its problems elsewhere.
+fn resume_in_terminal_enabled(config_path: Option<&Path>, working_dir: &Path) -> bool {
+    let config = match config_path {
+        Some(path) => config::Config::load_from_file(path).ok(),
+        None => fresh::config_io::DirectoryContext::from_system()
+            .ok()
+            .map(|dir_context| config::Config::load_with_layers(&dir_context, working_dir)),
+    };
+    config.is_none_or(|c| c.editor.resume_in_terminal)
 }
 
 /// The command that re-attaches this terminal after it restarts, for OSC
@@ -7154,7 +7170,10 @@ fn real_main() -> AnyhowResult<()> {
         // Tell the terminal how to bring this launch back if it restarts
         // (OSC 7577; a no-op in a terminal that doesn't offer it). Decided
         // before first-run setup consumes the stdin stream.
-        let resume_command = if is_interactive_launch(&args) && !launched_with_wait {
+        let resume_command = if config.editor.resume_in_terminal
+            && is_interactive_launch(&args)
+            && !launched_with_wait
+        {
             direct_resume_command(
                 &args,
                 file_launch,
