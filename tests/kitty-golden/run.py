@@ -70,17 +70,24 @@ def shoot(command, home, workdir, done, out, env_extra=None):
     env = dict(os.environ)
     env.update(
         HOME=str(home),
+        # Fresh reads its config from $XDG_CONFIG_HOME when that is set (CI
+        # runners set it), so every XDG directory goes under the home too.
+        XDG_CONFIG_HOME=str(home / ".config"),
+        XDG_DATA_HOME=str(home / ".local" / "share"),
+        XDG_STATE_HOME=str(home / ".local" / "state"),
+        XDG_CACHE_HOME=str(home / ".cache"),
         LIBGL_ALWAYS_SOFTWARE="1",
         KITTY_DISABLE_WAYLAND="1",
         SHELL="/bin/sh",
     )
     env.update(env_extra or {})
+    log = open(out.with_suffix(".log"), "wb")
     kitty = subprocess.Popen(
         [KITTY, "--config", str(KITTY_CONF), *command],
         cwd=workdir,
         env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stdout=log,
+        stderr=subprocess.STDOUT,
         start_new_session=True,
     )
     try:
@@ -107,12 +114,20 @@ def shoot(command, home, workdir, done, out, env_extra=None):
                 still = 0
                 shutil.copy(out, previous)
         previous.unlink()
+    except Exception:
+        # What the screen showed when it went wrong, for the uploaded report.
+        try:
+            screenshot(out.with_suffix(".error.png"))
+        except subprocess.CalledProcessError:
+            pass
+        raise
     finally:
         try:
             os.killpg(kitty.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
         kitty.wait()
+        log.close()
 
 
 def fresh_home(home, command):
@@ -162,12 +177,21 @@ def run_scene(scene, fresh, out_dir):
         native_home = tmp / "native-home"
         native_home.mkdir()
         done = tmp / "native.done"
-        shoot(scene_command(scene, done), native_home, work, done, out / "native.png")
+        try:
+            shoot(scene_command(scene, done), native_home, work, done, out / "native.png")
+        except RuntimeError as e:
+            raise RuntimeError(f"kitty alone: {e}") from e
 
         home = tmp / "fresh-home"
         done = tmp / "fresh.done"
         fresh_home(home, scene_command(scene, done))
-        shoot([str(fresh), "--no-session"], home, work, done, out / "fresh.png")
+        try:
+            shoot([str(fresh), "--no-session"], home, work, done, out / "fresh.png")
+        except RuntimeError as e:
+            raise RuntimeError(f"in Fresh: {e}") from e
+        # Fresh's own log, for a scene that went wrong.
+        for log in (home / ".local" / "state" / "fresh").glob("**/*.log"):
+            shutil.copy(log, out / f"fresh-{log.name}")
 
     differing = compare(out / "native.png", out / "fresh.png", out / "diff.png")
     if differing == 0:

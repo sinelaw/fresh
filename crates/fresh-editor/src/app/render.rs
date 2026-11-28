@@ -829,7 +829,7 @@ impl Editor {
         self.active_window_mut().set_pane_rects(pane_rects.clone());
         // Live terminals are told the size of the cells they are about to be
         // painted into.
-        self.active_window_mut().fit_live_terminals_to_panes();
+        self.active_window_mut().fit_terminals_to_panes();
         // The shell's BACKGROUND band: everything the tree owns that is not a
         // `Layer`, painted *before* every legacy painter so they land on top
         // of it — the mirror of the overlay band at the end of this method.

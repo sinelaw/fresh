@@ -265,12 +265,12 @@ fn enter_on_another_workspaces_terminal_line_shows_that_terminal() {
         .create_window_at(api.clone(), "api".to_string());
     harness.editor_mut().set_active_window(api_id);
     harness.editor_mut().open_terminal();
-    // `\x5a` is `Z`: the marker is only ever on screen as output, never as
+    // `\132` (octal) is `Z`: the marker is only ever on screen as output, never as
     // the typed command
     harness
         .editor_mut()
         .active_window_mut()
-        .send_terminal_input(b"printf '\\x5aEBRA_XWS\\n'\n");
+        .send_terminal_input(b"printf '\\132EBRA_XWS\\n'\n");
     harness
         .wait_until(|h| h.screen_to_string().contains("ZEBRA_XWS"))
         .unwrap();

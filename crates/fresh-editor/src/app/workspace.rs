@@ -99,14 +99,17 @@ fn load_window_workspace(
     }
 }
 
-/// Where a dead terminal's last screen begins in its restored transcript: the
-/// first of its last `rows` lines. The backing file ends with the screen the
-/// exit captured, a line per row (rows a long line wrapped across share one),
-/// so this is where the exit path pinned its viewport, or just above it.
-fn last_screen_start(buffer: &mut crate::model::buffer::Buffer, rows: usize) -> usize {
+/// Where a dead terminal's last screen is in its restored transcript: the
+/// first of its last `rows` lines, and the end of the last one. The backing
+/// file ends with the screen the exit captured, a line per row (rows a long
+/// line wrapped across share one), so the first is where the exit path pinned
+/// its viewport, or just above it. The second is where the cursor goes: on
+/// the screen's last row, not the empty line after its final newline, which
+/// a screen as tall as the pane has no room for.
+fn last_screen(buffer: &mut crate::model::buffer::Buffer, rows: usize) -> (usize, usize) {
     let len = buffer.len();
     if len == 0 || rows == 0 {
-        return 0;
+        return (0, len);
     }
     // A final newline leaves an empty line after the last row; step over it.
     let ends_with_newline = buffer
@@ -119,7 +122,8 @@ fn last_screen_start(buffer: &mut crate::model::buffer::Buffer, rows: usize) -> 
             break;
         }
     }
-    iter.current_position()
+    let end = if ends_with_newline { len - 1 } else { len };
+    (iter.current_position(), end)
 }
 
 /// Resolve a saved fold's header_line against the current buffer, using
@@ -1625,8 +1629,7 @@ impl crate::app::window::Window {
             .filter_map(|&buffer_id| {
                 let rows = self.exited_terminals.get(&buffer_id)?.rows as usize;
                 let state = self.buffers.get_mut(&buffer_id)?;
-                let top = last_screen_start(&mut state.buffer, rows);
-                Some((buffer_id, (top, state.buffer.len())))
+                Some((buffer_id, last_screen(&mut state.buffer, rows)))
             })
             .collect();
 

@@ -89,10 +89,11 @@ fn left_pane_text(screen: &str) -> String {
 }
 
 /// Shell command emitting one line of `X` * 100 followed by the marker
-/// `ZEND`. The `Z` is written as `\x5a` so the marker never appears
+/// `ZEND`. The `Z` is written as `\132` (octal, which `printf` takes in
+/// every POSIX shell, unlike `\x5a`) so the marker never appears
 /// literally in the echoed command line — finding "ZEND" on screen can only
 /// mean the *output* row's tail was actually rendered.
-const WIDE_LINE_CMD: &[u8] = b"printf 'X%.0s' $(seq 1 100); printf '\\x5aEND\\n'\n";
+const WIDE_LINE_CMD: &[u8] = b"printf 'X%.0s' $(seq 1 100); printf '\\132END\\n'\n";
 
 /// Regression: with the keyboard focused on an *active terminal* buffer
 /// (terminal mode owns the keyboard), opening the tab bar's "+" popup must
@@ -4947,9 +4948,32 @@ fn test_terminal_mode_hides_scrollbar_and_reclaims_width() {
     // The live PTY was sized to the wider, scrollbar-free content area: one
     // column wider than the scrollback view reserves for its scrollbar.
     assert_eq!(
-        live_pty_cols, scrollback_content_width,
+        live_pty_cols,
+        scrollback_content_width + scrollback_scrollbar_width,
         "live PTY width should span the scrollbar column the scrollback view reserves"
     );
+    assert_eq!(
+        live_pty_cols, live_content_width,
+        "the live PTY is exactly as wide as the cells it is painted into"
+    );
+
+    // Scroll-back shows its scrollbar over the same grid: the PTY is not
+    // resized (that would reflow the history being read).
+    let scrollback_pty_cols = {
+        let terminal_id = harness
+            .editor()
+            .active_window()
+            .get_terminal_id(terminal_buffer)
+            .unwrap();
+        harness
+            .editor()
+            .terminal_manager()
+            .get(terminal_id)
+            .unwrap()
+            .size()
+            .0
+    };
+    assert_eq!(scrollback_pty_cols, live_pty_cols);
 }
 
 /// Terminal buffers always line-wrap in *grid* mode (fresh#2649): scroll-back
