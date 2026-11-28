@@ -1,20 +1,22 @@
-//! The dev-container attach makes its build-log folder on every OS,
+//! The host side of the dev-container attach works on every OS,
 //! Windows included (#3876).
 //!
-//! The attach flow writes `devcontainer up`'s progress to
-//! `<workspace>/.fresh-cache/devcontainer-logs/build-<ts>.log`, and it
-//! makes that folder before it runs `up`. It used to do that by
-//! spawning `mkdir -p`. On Windows `mkdir` is a `cmd.exe` builtin, not
-//! a program, so the spawn failed with "program not found" and the
-//! attach stopped before `devcontainer up` ever ran.
+//! Before `devcontainer up` the plugin runs the config's
+//! `initializeCommand` on the host and makes
+//! `<workspace>/.fresh-cache/devcontainer-logs/` for the build log; then
+//! it runs `up` with its stderr going to that log. On Windows all three
+//! steps leaned on POSIX tools: `sh -c` for the command string,
+//! `mkdir -p` for the folder (a `cmd.exe` builtin there, so the spawn
+//! failed with "program not found"), and `sh -c '... 2> log'` for `up`.
 //!
 //! The in-tree fake CLI that `devcontainer_attach_e2e` uses is a bash
 //! script, so those tests are Unix-only and never saw this. This test
 //! runs on every OS: it puts a few-line fake `devcontainer` on `$PATH`
 //! (a `.cmd` on Windows, which is the npm shim's name the plugin probes
-//! for there), one that answers `--version` and fails `up`. Whatever
-//! happens to `up` after that, the build-log folder must exist by the
-//! time the "attach failed" popup shows.
+//! for there), one that answers `--version` and fails `up` with a
+//! message on stderr. By the time the "attach failed" popup shows, the
+//! `initializeCommand` must have run in the workspace, the build-log
+//! folder must exist, and the log must hold the CLI's error.
 
 #![cfg(feature = "plugins")]
 
@@ -76,7 +78,7 @@ where
 }
 
 #[test]
-fn attach_creates_build_log_dir_on_every_os() {
+fn attach_runs_host_steps_and_logs_cli_errors_on_every_os() {
     fresh::i18n::set_locale("en");
 
     let temp = tempfile::tempdir().unwrap();
@@ -90,7 +92,12 @@ fn attach_creates_build_log_dir_on_every_os() {
     fs::create_dir_all(&bin).unwrap();
     fs::write(
         workspace.join(".devcontainer").join("devcontainer.json"),
-        r#"{ "name": "build-log-dir", "image": "mcr.microsoft.com/devcontainers/base:ubuntu" }"#,
+        // `echo init> init-ran.txt` means the same in `sh` and `cmd.exe`.
+        r#"{
+            "name": "host-attach",
+            "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+            "initializeCommand": "echo init> init-ran.txt"
+        }"#,
     )
     .unwrap();
     let plugins_dir = workspace.join("plugins");
@@ -124,11 +131,17 @@ fn attach_creates_build_log_dir_on_every_os() {
         .unwrap();
 
     // The fake fails `up`, so the attach ends in the failed-attach
-    // popup either way. Before the fix it ended there earlier on
-    // Windows, without ever making the folder.
+    // popup either way. On Windows it used to end there earlier,
+    // before the log folder was made and before `up` ran.
     bounded_wait(&mut harness, "the attach-failed popup", |h| {
         h.screen_to_string().contains("Dev Container Attach Failed")
     });
+
+    assert!(
+        workspace.join("init-ran.txt").is_file(),
+        "the string-form initializeCommand must run in the workspace.\nScreen:\n{}",
+        harness.screen_to_string()
+    );
 
     let log_dir = workspace.join(".fresh-cache").join("devcontainer-logs");
     assert!(
@@ -141,5 +154,15 @@ fn attach_creates_build_log_dir_on_every_os() {
         fs::read_to_string(workspace.join(".fresh-cache").join(".gitignore")).ok(),
         Some("*\n".to_string()),
         "the cache folder must ignore itself in git"
+    );
+
+    let logs: Vec<String> = fs::read_dir(&log_dir)
+        .unwrap()
+        .map(|e| fs::read_to_string(e.unwrap().path()).unwrap_or_default())
+        .collect();
+    assert!(
+        logs.iter()
+            .any(|l| l.contains("error: fake devcontainer does not build")),
+        "the build log must hold the CLI's stderr; logs: {logs:?}"
     );
 }

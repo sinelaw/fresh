@@ -1122,8 +1122,7 @@ async function devcontainer_show_ports(): Promise<void> {
   if (authorityLabel.startsWith(prefix)) {
     const containerId = authorityLabel.slice(prefix.length);
     if (containerId.length > 0) {
-      const which = await editor.spawnHostProcess("which", ["docker"]);
-      if (which.exit_code === 0) {
+      if (await hostHasDocker()) {
         const res = await editor.spawnHostProcess(
           "docker",
           ["port", containerId],
@@ -1214,8 +1213,7 @@ async function gatherForwardedPortRows(): Promise<PortRow[]> {
   if (authorityLabel.startsWith(prefix)) {
     const containerId = authorityLabel.slice(prefix.length);
     if (containerId.length > 0) {
-      const which = await editor.spawnHostProcess("which", ["docker"]);
-      if (which.exit_code === 0) {
+      if (await hostHasDocker()) {
         const res = await editor.spawnHostProcess(
           "docker",
           ["port", containerId],
@@ -1652,7 +1650,7 @@ async function runInitializeCommand(): Promise<boolean> {
   }
 
   editor.setStatus(editor.t("status.running", { name: "initializeCommand" }));
-  const cwd = editor.getCwd();
+  const cwd = hostPathForTools(editor.getCwd());
 
   async function runOne(bin: string, args: string[]): Promise<number> {
     const res = await editor.spawnHostProcess(bin, args, cwd);
@@ -1661,7 +1659,7 @@ async function runInitializeCommand(): Promise<boolean> {
 
   let exitCode: number;
   if (typeof cmd === "string") {
-    exitCode = await runOne("sh", ["-c", cmd]);
+    exitCode = await runOne(...hostShellCommand(cmd));
   } else if (Array.isArray(cmd)) {
     const [bin, ...rest] = cmd;
     exitCode = await runOne(bin, rest);
@@ -1676,8 +1674,7 @@ async function runInitializeCommand(): Promise<boolean> {
       if (Array.isArray(subcmd)) {
         [bin, ...args] = subcmd;
       } else {
-        bin = "sh";
-        args = ["-c", subcmd as string];
+        [bin, args] = hostShellCommand(subcmd as string);
       }
       editor.setStatus(
         editor.t("status.running_sub", { name: "initializeCommand", label }),
@@ -1707,6 +1704,48 @@ async function runInitializeCommand(): Promise<boolean> {
     return false;
   }
   return true;
+}
+
+/// Whether the editor runs on Windows. `PATHEXT` is set in every Windows
+/// environment and nowhere else (the same test `deno_lsp.ts` uses).
+/// `getEnv` reads the editor's own environment, so this is the host's
+/// OS even while a container authority is active.
+function hostIsWindows(): boolean {
+  return !!editor.getEnv("PATHEXT");
+}
+
+/// A host path as an external program should see it. On Windows the
+/// editor's cwd is a verbatim path (`\\?\C:\proj`, or
+/// `\\?\UNC\server\share\proj`), which `cmd.exe` cannot use as a
+/// working directory (and `devcontainer.cmd` runs under `cmd.exe`) and
+/// which differs from the `C:\proj` that the dev-container CLI and
+/// Docker record for a workspace. Strip the prefix; other paths pass
+/// through unchanged.
+function hostPathForTools(path: string): string {
+  if (path.startsWith("\\\\?\\UNC\\")) {
+    return "\\\\" + path.slice("\\\\?\\UNC\\".length);
+  }
+  if (/^\\\\\?\\[A-Za-z]:\\/.test(path)) {
+    return path.slice("\\\\?\\".length);
+  }
+  return path;
+}
+
+/// Run a shell command string the way the dev-container CLI does on
+/// this host: `sh -c` on Unix, `cmd.exe /d /s /c` on Windows (the CLI
+/// runs string-form `initializeCommand` with Node's `shell: true`,
+/// which is `cmd.exe` there). Returns `[bin, args]` for spawning.
+function hostShellCommand(cmd: string): [string, string[]] {
+  return hostIsWindows() ? ["cmd", ["/d", "/s", "/c", cmd]] : ["sh", ["-c", cmd]];
+}
+
+/// Whether a `docker` CLI can be spawned on the host. Asks `docker
+/// --version` directly rather than `which docker`: native Windows has
+/// no `which`, so that probe reported docker missing there whether or
+/// not it was installed (same reasoning as `resolveDevcontainerBin`).
+async function hostHasDocker(): Promise<boolean> {
+  const probe = await editor.spawnHostProcess("docker", ["--version"]);
+  return probe.exit_code === 0;
 }
 
 /// Resolve a spawnable devcontainer CLI command name, or null when
@@ -1798,25 +1837,38 @@ async function runDevcontainerUp(extraArgs: string[]): Promise<void> {
   // continues either way.
   openBuildLogInSplit(logPath);
 
-  // `sh -c 'exec "$BIN" "$@" 2> "$LOG"' sh <log> <bin> <args...>` —
-  // positional-arg form so the log path, resolved CLI, and cwd never
-  // get string-interpolated into the script body. $1 is the log path,
-  // $2 the CLI resolved by the probe above (kept consistent so the
-  // binary we checked is the binary we run); `shift 2` drops both and
-  // `$@` is the devcontainer invocation.
-  const shellScript = 'LOG="$1"; BIN="$2"; shift 2; exec "$BIN" "$@" 2> "$LOG"';
-  const args = [
-    "-c",
-    shellScript,
-    "sh",
-    logPath,
-    devcontainerBin,
-    "up",
-    "--workspace-folder",
-    cwd,
-    ...extraArgs,
-  ];
-  const handle = editor.spawnHostProcess("sh", args);
+  // The CLI is handed the workspace without Windows' verbatim `\\?\`
+  // prefix, so it records (and later finds) the container under the
+  // same `C:\...` path VS Code would, and Docker gets a bind source it
+  // understands.
+  const toolCwd = hostPathForTools(cwd);
+  const upArgs = ["up", "--workspace-folder", toolCwd, ...extraArgs];
+  let handle: ProcessHandle<SpawnResult>;
+  const windows = hostIsWindows();
+  if (windows) {
+    // No `sh` to redirect stderr with on Windows (#3876), so run the CLI
+    // directly and copy its stderr into the log when it exits. The log
+    // shows progress all at once at the end rather than streaming.
+    // Creating it empty now gives the split opened above a file to show.
+    editor.writeFile(editor.authorityPath(logPath), "");
+    handle = editor.spawnHostProcess(devcontainerBin, upArgs, toolCwd);
+  } else {
+    // `sh -c 'exec "$BIN" "$@" 2> "$LOG"' sh <log> <bin> <args...>` —
+    // positional-arg form so the log path, resolved CLI, and cwd never
+    // get string-interpolated into the script body. $1 is the log path,
+    // $2 the CLI resolved by the probe above (kept consistent so the
+    // binary we checked is the binary we run); `shift 2` drops both and
+    // `$@` is the devcontainer invocation.
+    const shellScript = 'LOG="$1"; BIN="$2"; shift 2; exec "$BIN" "$@" 2> "$LOG"';
+    handle = editor.spawnHostProcess("sh", [
+      "-c",
+      shellScript,
+      "sh",
+      logPath,
+      devcontainerBin,
+      ...upArgs,
+    ]);
+  }
   attachInFlight = handle;
   attachCancelled = false;
   let result: SpawnResult;
@@ -1832,6 +1884,10 @@ async function runDevcontainerUp(extraArgs: string[]): Promise<void> {
   if (attachCancelled) {
     attachCancelled = false;
     return;
+  }
+
+  if (windows) {
+    editor.replaceFile(editor.authorityPath(logPath), result.stderr);
   }
 
   if (result.exit_code !== 0) {
@@ -1913,12 +1969,15 @@ async function prepareBuildLogFile(cwd: string): Promise<string | null> {
     editor.debug(`devcontainer: creating ${logDir} failed`);
     return null;
   }
-  const cacheIgnore = editor.pathJoin(cacheDir, ".gitignore");
-  if (editor.readFile(editor.authorityPath(cacheIgnore)) === null) {
-    // writeFile failure is non-fatal — worst case the user sees
-    // `.fresh-cache/` in `git status` once.
-    editor.writeFile(editor.authorityPath(cacheIgnore), "*\n");
-  }
+  // `writeFile` only creates, so this leaves an existing `.gitignore`
+  // alone. (This used to be guarded by `readFile(...) === null`, but a
+  // missing file reads back as `undefined`, so it never wrote at all.)
+  // A failure is non-fatal: worst case the user sees `.fresh-cache/`
+  // in `git status`.
+  editor.writeFile(
+    editor.authorityPath(editor.pathJoin(cacheDir, ".gitignore")),
+    "*\n",
+  );
   // `toISOString()` → "2026-04-21T12:34:56.789Z"; strip the ms+Z
   // and swap separators that are awkward in filenames on some
   // platforms.
@@ -2062,6 +2121,20 @@ function openBuildLogInSplit(path: string): void {
   openFileInPanelSlot(path);
 }
 
+/// A path reduced to a form two spellings of the same Windows path
+/// agree on: `/` separators, no verbatim `//?/` prefix, lower case.
+/// `pathJoin` gives `//?/C:/proj/...` while a buffer's path may be
+/// `\\?\C:\proj\...` or `C:\proj\...`; a plain `startsWith`
+/// between those never matched on Windows. Other hosts' paths are
+/// returned unchanged.
+function pathCompareKey(path: string): string {
+  if (!hostIsWindows()) return path;
+  let p = path.replace(/\\/g, "/");
+  if (p.startsWith("//?/UNC/")) p = "//" + p.slice("//?/UNC/".length);
+  else if (p.startsWith("//?/")) p = p.slice("//?/".length);
+  return p.toLowerCase();
+}
+
 /// Close every open build-log buffer for this workspace before the new
 /// attach mints its own log. Without this, a session-restored buffer
 /// (whose contents are stale from the previous run) sits next to the
@@ -2074,10 +2147,12 @@ function openBuildLogInSplit(path: string): void {
 /// there themselves — at which point closing them on attach is also
 /// the right call.
 function closeStaleBuildLogBuffers(cwd: string): void {
-  const prefix = editor.pathJoin(cwd, ".fresh-cache", "devcontainer-logs");
+  const prefix = pathCompareKey(
+    editor.pathJoin(cwd, ".fresh-cache", "devcontainer-logs"),
+  );
   const buffers = editor.listBuffers();
   for (const b of buffers) {
-    if (b.path && b.path.startsWith(prefix)) {
+    if (b.path && pathCompareKey(b.path).startsWith(prefix)) {
       editor.closeBuffer(b.id);
     }
   }
@@ -2165,8 +2240,7 @@ async function stopContainerIfShutdownActionRequires(): Promise<void> {
   const containerId = label.slice(prefix.length);
   if (containerId.length === 0) return;
 
-  const which = await editor.spawnHostProcess("which", ["docker"]);
-  if (which.exit_code !== 0) {
+  if (!(await hostHasDocker())) {
     editor.debug(`devcontainer: docker not on PATH; skipping shutdownAction=stopContainer`);
     return;
   }
@@ -2213,7 +2287,8 @@ async function devcontainer_show_build_logs(): Promise<void> {
     editor.setStatus(editor.t("status.no_build_log"));
     return;
   }
-  if (editor.readFile(editor.authorityPath(path)) === null) {
+  // `== null`: a missing file reads back as `undefined`, not `null`.
+  if (editor.readFile(editor.authorityPath(path)) == null) {
     editor.setStatus(editor.t("status.build_log_missing"));
     return;
   }
@@ -2245,8 +2320,7 @@ async function devcontainer_show_logs(): Promise<void> {
     return;
   }
 
-  const which = await editor.spawnHostProcess("which", ["docker"]);
-  if (which.exit_code !== 0) {
+  if (!(await hostHasDocker())) {
     editor.setStatus(editor.t("status.logs_docker_missing"));
     return;
   }
@@ -2314,7 +2388,8 @@ function devcontainer_scaffold_config(): void {
     return;
   }
 
-  const workspaceName = cwd.split("/").filter(Boolean).pop() ?? "workspace";
+  // Split on both separators: a Windows cwd uses `\` (#3876).
+  const workspaceName = cwd.split(/[\\/]/).filter(Boolean).pop() ?? "workspace";
   const template =
     JSON.stringify(
       {
