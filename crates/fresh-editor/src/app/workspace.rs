@@ -100,12 +100,13 @@ fn load_window_workspace(
 }
 
 /// Where a dead terminal's last screen is in its restored transcript: the
-/// first of its last `rows` lines, and the end of the last one. The backing
+/// first of its last `rows` lines, and where its output ends. The backing
 /// file ends with the screen the exit captured, a line per row (rows a long
 /// line wrapped across share one), so the first is where the exit path pinned
-/// its viewport, or just above it. The second is where the cursor goes: on
-/// the screen's last row, not the empty line after its final newline, which
-/// a screen as tall as the pane has no room for.
+/// its viewport, or just above it. The second is where the cursor goes: after
+/// the screen's last text, not on the blank rows below it, so a pane shorter
+/// than the screen still shows how the output ended, and one as tall shows
+/// the whole screen.
 fn last_screen(buffer: &mut crate::model::buffer::Buffer, rows: usize) -> (usize, usize) {
     let len = buffer.len();
     if len == 0 || rows == 0 {
@@ -122,8 +123,18 @@ fn last_screen(buffer: &mut crate::model::buffer::Buffer, rows: usize) -> (usize
             break;
         }
     }
-    let end = if ends_with_newline { len - 1 } else { len };
-    (iter.current_position(), end)
+    let top = iter.current_position();
+    // One screen of text, read once.
+    let end = buffer
+        .get_text_range_mut(top, len - top)
+        .ok()
+        .and_then(|screen| {
+            screen
+                .iter()
+                .rposition(|b| !matches!(b, b'\n' | b'\r' | b' '))
+        })
+        .map_or(top, |last| top + last + 1);
+    (top, end)
 }
 
 /// Resolve a saved fold's header_line against the current buffer, using
@@ -3682,4 +3693,28 @@ fn get_expanded_dirs(
     }
 
     expanded
+}
+
+#[cfg(test)]
+mod last_screen_tests {
+    use super::last_screen;
+    use crate::model::buffer::Buffer;
+
+    #[test]
+    fn a_dead_terminal_opens_on_its_last_screen_with_the_cursor_after_its_output() {
+        // History, then a four-row screen: two rows of output, two blank.
+        let text = "old 1\nold 2\nAGENT\nRUNNING\n\n\n";
+        let mut buffer = Buffer::from_str_test(text);
+        let (top, end) = last_screen(&mut buffer, 4);
+        assert_eq!(&text[top..], "AGENT\nRUNNING\n\n\n");
+        assert_eq!(&text[top..end], "AGENT\nRUNNING");
+    }
+
+    #[test]
+    fn a_blank_last_screen_puts_the_cursor_at_its_top() {
+        let text = "old\n\n\n";
+        let mut buffer = Buffer::from_str_test(text);
+        let (top, end) = last_screen(&mut buffer, 2);
+        assert_eq!((top, end), (4, 4));
+    }
 }
