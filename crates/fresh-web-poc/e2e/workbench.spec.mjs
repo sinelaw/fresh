@@ -64,11 +64,9 @@ test("the File Explorer menu check is off while only Markdown Contents shows", a
   await expect(ed.menuItem(menu, "File Explorer")).toHaveAttribute("aria-checked", "false");
 });
 
-// Known bug: "File Explorer", unchecked while only the Contents panel
-// shows, runs View: Toggle Sidebar (plugins/explorer.js, explorer.toggle):
-// it hides the sidebar, Contents and all, instead of showing the explorer.
-// Marked as failing so the suite passes until it is fixed, and says so then.
-test.fail("File Explorer shows the explorer when its check is off", async ({ page }) => {
+// "File Explorer", unchecked while only the Contents panel shows, brings
+// the explorer back (it once toggled the whole sidebar, Contents and all).
+test("File Explorer shows the explorer when its check is off", async ({ page }) => {
   const ed = new Editor(page, server());
   await ed.open("notes.md");
   const panel = (title) => page.locator("#sidebar .panel", { has: page.locator(".panel-head .t", { hasText: new RegExp(`^${title}$`) }) });
