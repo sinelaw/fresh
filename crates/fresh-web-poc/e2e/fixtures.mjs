@@ -134,7 +134,7 @@ export class Editor {
     this.server = server;
     /** The console's error lines since the page opened. */
     this.consoleErrors = [];
-    page.on("console", (m) => { if (m.type() === "error") this.consoleErrors.push(m.text()); });
+    page.on("console", (m) => { if (m.type() === "error") this.consoleErrors.push(`${m.text()} (${m.location().url})`); });
   }
 
   // The page never fires `load` (its event stream stays open).

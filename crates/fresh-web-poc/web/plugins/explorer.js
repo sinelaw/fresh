@@ -107,7 +107,7 @@ export function activate(app) {
     p.actions([
       { icon: "+", title: "New File…", run: () => ops.newFile(dirOf(root, current())) },
       { icon: "⊞", title: "New Folder…", run: () => ops.newFolder(dirOf(root, current())) },
-      { icon: "⟳", title: "Refresh", run: refresh },
+      { icon: "⟳", title: "Refresh", run: () => refresh() },
       { icon: "⊟", title: "Collapse All", run: () => fresh.run(app, "explorer.collapseAll") },
     ]);
     return p;
