@@ -13,6 +13,7 @@
 // `onLspStatus`.
 
 import { rpc, failure } from "./rpc.js";
+import { wordAt as wordAtIn } from "./editing.js";
 import { whenSynced, filePath } from "./buffer.js";
 import { byteLen as byteLenOf } from "./utf8.js";
 import { lspOffset as lspOffsetIn, lspPosition as lspPositionIn } from "./app.js";
@@ -22,6 +23,7 @@ import { asCommand, asArgCommand } from "./commands.js";
 export { insOp, delOp } from "./ot.js";
 export { byteLen } from "./utf8.js";
 export { baseName, parentOf, under, shownFrom } from "./paths.js";
+export { plural } from "./words.js";
 
 // The held line holding byte `pos` of held lines `L`: its index (a list
 // of at most one: none when `pos` is not held).
@@ -65,6 +67,11 @@ export function heldIndex(L, line) {
 export { listOf, found } from "./maybe.js";
 export { textWidth } from "./clusters.js";
 
+// A whole buffer's held lines (HeldLines) as the file's lines: without the
+// empty one after a final newline.
+/** function textLines(L: HeldLines) => String[] */
+export function textLines(L) { return L.lines[L.lines.length - 1] === "" ? L.lines.slice(0, -1) : L.lines; }
+
 // The application's buffer a handle is of (none once it is closed).
 const held = (app, buffer) => app.buffers.get(buffer.id);
 // The server document of the buffer a handle names (none: it is gone, or
@@ -89,8 +96,15 @@ export { read as recall, write as remember } from "./store.js";
 
 // `spec`: {title, hidden, run}; a hidden command is left out of the
 // palette. The command's source is the first part of its id ("git.log").
+// A command's failure (a promise it returns that rejects, or what it
+// throws) is reported by `run`.
 export const register = (app, id, spec) => {
   app.commands.set(id, { title: spec.title, run: asCommand(spec.run), source: id.split(".")[0], hidden: spec.hidden });
+};
+// The same, bound to `key` ("C-S-g").
+export const registerKeyed = (app, id, key, spec) => {
+  register(app, id, spec);
+  app.bindKey(key, id);
 };
 // A command whose action takes its argument (`runWith`'s).
 export const registerWith = (app, id, spec) => {
@@ -159,6 +173,9 @@ export const load = async (app, path) => bufferHandle(app, await app.loadFile(pa
 export const createVirtual = (app, o) => bufferHandle(app, app.createVirtual(o));
 export const show = (app, buffer, place) => { const b = held(app, buffer); if (b !== undefined) app.showBuffer(b, place, { preview: null, focus: true }); };
 export const closeBuffer = async (app, buffer) => { const b = held(app, buffer); if (b !== undefined) await app.closeBuffer(b); };
+// The word (letters, digits, `_`, by grapheme) at byte `pos` of a held
+// buffer: its bytes (none: not in or next to a word, or not held).
+export const wordAt = (app, buffer, pos) => { const b = held(app, buffer); return b === undefined ? null : wordAtIn(b, pos, Infinity); };
 export const activeView = (app) => { const v = app.view(); return v ? viewHandle(app, v) : null; };
 export const views = (app) => app.panes().flatMap((p) => p.views).map((v) => viewHandle(app, v));
 // Scroll two buffers' views together through a line mapping: aToB(line of

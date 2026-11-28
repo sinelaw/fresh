@@ -17,7 +17,7 @@
 // clients and undo all see the change.
 
 import * as fresh from "../js/api.js";
-import { byteLen, listOf, insOp, delOp } from "../js/api.js";
+import { listOf, insOp, delOp } from "../js/api.js";
 import * as ui from "../js/ui.js";
 
 // The searched range, the matches and the current match.
@@ -27,23 +27,6 @@ const SCOPE = { fg: null, bg: "search.scope_bg", bold: false, italic: false, und
 const MATCH = { fg: "search.match_fg", bg: "search.match_bg", bold: false, italic: false, underline: false, strike: false, mono: false, extendToLineEnd: false };
 /** const CURRENT: Style */
 const CURRENT = { fg: "search.current_fg", bg: "search.current_bg", bold: true, italic: false, underline: false, strike: false, mono: false, extendToLineEnd: false };
-
-// The word (letters, digits, _) at byte `pos` of the held lines `L`, if
-// there is one.
-/** function wordIn(L: HeldLines, pos: Number) => Range | Null */
-function wordIn(L, pos) {
-  for (const i of fresh.heldLineAt(L, pos)) {
-    const line = L.lines[i];
-    let col = 0, bytes = 0;
-    while (col < line.length && bytes < pos - L.starts[i]) { bytes += byteLen(line[col]); col++; }
-    let s = col, e = col;
-    while (s > 0 && /[\p{L}\p{N}_]/u.test(line[s - 1])) s--;
-    while (e < line.length && /[\p{L}\p{N}_]/u.test(line[e])) e++;
-    if (s === e) return null;
-    return { start: L.starts[i] + byteLen(line.slice(0, s)), end: L.starts[i] + byteLen(line.slice(0, e)) };
-  }
-  return null;
-}
 
 // A match: its bytes, and its text (null until held, for a match the
 // server found in a huge file).
@@ -309,7 +292,7 @@ export function activate(app) {
     b.edit(ops);
     update();
     const more = n >= MATCH_LIMIT ? " (the first ones found: Replace All again for more)" : "";
-    fresh.message(app, `Replaced ${n} occurrence${n === 1 ? "" : "s"}${more}`);
+    fresh.message(app, `Replaced ${fresh.plural(n, "occurrence")}${more}`);
   };
 
   // The match case / whole word / regex toggles; `after` runs on a change.
@@ -434,8 +417,7 @@ export function activate(app) {
     const at = matches[current];
     const onMatch = sel != null && at != null && sel.start === at.pos && sel.end === at.pos + at.len && b.text(sel.start, sel.end) === at.text;
     if (!onMatch) {
-      const L = b.lines();
-      const word = sel !== null ? sel : L === null ? null : wordIn(L, v.cursor());
+      const word = sel ?? fresh.wordAt(app, b, v.cursor());
       const t = word === null ? null : b.text(word.start, word.end);
       if (word === null || t === null || t.includes("\n")) { fresh.message(app, "Select the text to find first"); return; }
       query = opts.regex ? t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") : t;
@@ -489,7 +471,7 @@ export function activate(app) {
       pq.error = "";
     } catch (e) {
       pq.results = [];
-      pq.error = String(e).replace(/^search.project: /, "");
+      pq.error = fresh.errorText(e);
     }
     pq.busy = false;
     renderPanel();

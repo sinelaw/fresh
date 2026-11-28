@@ -7,7 +7,8 @@
 import { rpc, attempt, clientId, connectEvents, failure } from "./rpc.js";
 import { shiftRange } from "./decor.js";
 import { byteLen, codePoints } from "./utf8.js";
-import { shownFrom } from "./paths.js";
+import { shownFrom, baseName } from "./paths.js";
+import { plural } from "./words.js";
 import { hostText } from "./hosts.js";
 import { fileBuffer, virtualBuffer, terminalBuffer, terminalOf, ENSURE_AFTER, synced, whenSynced, opsSince, filePath, untitledNumber } from "./buffer.js";
 import { Pane, copyTab, cursorAt, selecting, sel } from "./view.js";
@@ -921,7 +922,7 @@ export class App {
       rpc("doc.close", { doc, discard }).then((r) => {
         if (!discard) return;
         if (r.dropped) this.setStatus(`Discarded the changes to ${b.name}`);
-        else if (r.others) this.setStatus(`${b.name} is open in ${r.others} other window${r.others === 1 ? "" : "s"}; its unsaved changes stay there`);
+        else if (r.others) this.setStatus(`${b.name} is open in ${plural(r.others, "other window")}; its unsaved changes stay there`);
       }).catch((e) => { this.report(failure(e)); });
     }
     this.bufferEvent("buffer.closed", b, [], false);
@@ -1886,7 +1887,7 @@ export class App {
       this.prompt.open({
         title: "Open Recent",
         value: "",
-        items: list.map((p) => ({ label: rel(p), detail: p.split("/").pop() ?? "", value: p })),
+        items: list.map((p) => ({ label: rel(p), detail: baseName(p), value: p })),
         onAccept: (it) => { this.openFile(it.value, { line: null, column: 1, place: "tab", preview: null, focus: true }); },
         onChange: (_it) => {},
         onCancel: () => {},
