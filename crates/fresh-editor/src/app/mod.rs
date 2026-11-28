@@ -666,6 +666,9 @@ pub struct Editor {
     /// `configure_terminal_graphics` says. Otherwise (the GUI, the web UI)
     /// terminal images are always drawn into the cells, as half blocks.
     pub(crate) outer_terminal_graphics: bool,
+    /// The window the last frame drew (see the terminal fitting in
+    /// `Editor::render`).
+    pub(crate) last_framed_window: Option<fresh_core::WindowId>,
 
     /// Configuration.
     ///

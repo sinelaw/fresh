@@ -2519,15 +2519,22 @@ impl Window {
 
     /// Size each terminal on screen to the grid the layout just gave its
     /// pane (its content slot and scrollbar column — the cells the live grid
-    /// is painted into). Run by every frame after it lays the panes out: a
-    /// pane's chrome can change without a resize event (a tab bar toggled, a
-    /// buffer becoming a terminal), and the program must be told the size it
-    /// is shown at. A terminal already that size is left alone.
+    /// is painted into), when that grid is new. Run by every frame after it
+    /// lays the panes out: a pane's chrome can change without a resize event
+    /// (a tab bar toggled, a buffer becoming a terminal), and the program
+    /// must be told the size it is shown at.
+    ///
+    /// Only when the frame's own grid for that pane and terminal changed
+    /// since the frame last sized it (`frame_fitted_terminals`), as a resize
+    /// event would: a terminal follows the view last used, and another view
+    /// of it (a web client's, at its own size) must not be overruled every
+    /// frame by this one. The record is what this frame asked for, compared
+    /// only with what it asks for next, so it cannot disagree with anything.
     pub(crate) fn fit_terminals_to_panes(&mut self) {
         // One size per terminal: one shown in two panes of different sizes
         // takes the last one's, as `resize_visible_terminals` does, rather
         // than being resized back and forth every frame.
-        let mut fits: Vec<(BufferId, u16, u16)> = Vec::new();
+        let mut fits: Vec<(crate::model::event::LeafId, BufferId, (u16, u16))> = Vec::new();
         for (leaf, buffer, _) in self.visible_panes() {
             if !self.terminal_buffers.contains_key(&buffer) {
                 continue;
@@ -2538,11 +2545,17 @@ impl Window {
             if grid.width == 0 || grid.height == 0 {
                 continue;
             }
-            fits.retain(|(b, ..)| *b != buffer);
-            fits.push((buffer, grid.width, grid.height));
+            fits.retain(|(_, b, _)| *b != buffer);
+            fits.push((leaf, buffer, (grid.width, grid.height)));
         }
-        for (buffer, cols, rows) in fits {
-            self.resize_terminal(buffer, cols, rows);
+        // What the frame no longer shows, it no longer remembers: a pane that
+        // shows the terminal again is sized again.
+        self.frame_fitted_terminals
+            .retain(|(leaf, buffer), _| fits.iter().any(|(l, b, _)| l == leaf && b == buffer));
+        for (leaf, buffer, size) in fits {
+            if self.frame_fitted_terminals.insert((leaf, buffer), size) != Some(size) {
+                self.resize_terminal(buffer, size.0, size.1);
+            }
         }
     }
 

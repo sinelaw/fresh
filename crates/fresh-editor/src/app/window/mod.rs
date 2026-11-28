@@ -872,6 +872,12 @@ pub struct Window {
     /// window that exists has been laid out at least once.
     pub(crate) pane_rects: crate::view::shell::geometry::PaneRects,
 
+    /// The size the frame last gave each pane's terminal, by (pane,
+    /// terminal buffer): see `Window::fit_terminals_to_panes`. Only ever
+    /// compared with the frame's own next layout, never with the PTY.
+    pub(crate) frame_fitted_terminals:
+        std::collections::HashMap<(crate::model::event::LeafId, BufferId), (u16, u16)>,
+
     /// Editor-global resources shared by `Arc` clone (config, theme
     /// registry, keybindings, command registry, filesystem authority,
     /// the buffer-id allocator, …). See [`WindowResources`] for the
@@ -2672,6 +2678,7 @@ impl Window {
             terminal_height: 24,
             dock_cols: 0,
             pane_rects: Default::default(),
+            frame_fitted_terminals: Default::default(),
             preview: None,
             terminal_link_hover: None,
             seen_byte_ranges: HashMap::new(),

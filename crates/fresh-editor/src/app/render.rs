@@ -827,8 +827,14 @@ impl Editor {
         // Retained for the callers that ask between frames where a pane is —
         // the same rects this frame paints with. See `Window::pane_rects`.
         self.active_window_mut().set_pane_rects(pane_rects.clone());
-        // Live terminals are told the size of the cells they are about to be
-        // painted into.
+        // Terminals are told the size of the cells they are about to be
+        // painted into. A window the frame did not draw last time may have had
+        // its terminals sized elsewhere (another window's preview of it): the
+        // frame forgets what it asked of them before and sizes them afresh.
+        let window = self.active_window;
+        if self.last_framed_window.replace(window) != Some(window) {
+            self.active_window_mut().frame_fitted_terminals.clear();
+        }
         self.active_window_mut().fit_terminals_to_panes();
         // The shell's BACKGROUND band: everything the tree owns that is not a
         // `Layer`, painted *before* every legacy painter so they land on top
