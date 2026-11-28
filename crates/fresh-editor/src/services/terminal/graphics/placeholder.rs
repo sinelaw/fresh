@@ -44,7 +44,9 @@ pub fn diacritic_index(c: char) -> Option<usize> {
     DIACRITICS.binary_search(&(c as u32)).ok()
 }
 
-/// [`KittyGraphics::draws`] for how missing ones are inferred.
+/// A placeholder cell's image and placement ids (from its colors) and its
+/// row, column and id-top-byte diacritics, as written; see
+/// [`super::kitty::KittyGraphics::draws`] for how missing ones are inferred.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PlaceholderCell {
     pub col: u16,

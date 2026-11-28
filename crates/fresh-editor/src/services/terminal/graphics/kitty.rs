@@ -17,6 +17,7 @@ const MAX_STORED_BYTES: usize = 320 << 20;
 /// The tallest or widest placement, in cells.
 const MAX_PLACEMENT_CELLS: u32 = 1000;
 
+/// The source rectangle a command names, defaulting to the whole image.
 fn source_rect(cmd: &Command, image: &ImageData) -> [u32; 4] {
     let x = cmd.x.min(image.width);
     let y = cmd.y.min(image.height);
@@ -845,9 +846,6 @@ fn feature_reply(cmd: &Command, feature: u8) -> Outcome {
         place: None,
     }
 }
-
-/// An image's data, ready to send on: base64, plus its size in pixels when
-/// known.
 
 #[cfg(test)]
 mod tests {

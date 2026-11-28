@@ -656,9 +656,9 @@ mod tests {
         assert_eq!(frame(&host, &mut comp, &img, |_| {}), "");
         // Dropped by its terminal: the placement and the image go.
         drop(img);
-        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 6));
+        let buf = Buffer::empty(Rect::new(0, 0, 20, 6));
         comp.collect(&buf, &host);
-        let last = String::from_utf8_lossy(&comp.finish_frame(&mut buf, &host)).into_owned();
+        let last = String::from_utf8_lossy(&comp.finish_frame(&buf, &host)).into_owned();
         assert!(last.contains("a=d,d=i,i=1,p=2,q=2"), "{last}");
         assert!(last.contains("a=d,d=I,i=1,q=2"), "{last}");
     }
@@ -712,9 +712,9 @@ mod tests {
         assert!(first.contains("\x1b[2;3H\x1bP0;1;0q"), "{first}");
         assert_eq!(frame(&host, &mut comp, &img, |_| {}), "");
         // Gone: its cells are written back.
-        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 6));
+        let buf = Buffer::empty(Rect::new(0, 0, 20, 6));
         comp.collect(&buf, &host);
-        let out = String::from_utf8_lossy(&comp.finish_frame(&mut buf, &host)).into_owned();
+        let out = String::from_utf8_lossy(&comp.finish_frame(&buf, &host)).into_owned();
         assert!(out.contains("\x1b[2;3H\x1b[0m "), "{out}");
         assert!(!out.contains("\x1bP"), "{out}");
     }

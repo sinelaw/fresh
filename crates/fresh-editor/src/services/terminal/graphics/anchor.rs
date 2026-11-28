@@ -4,10 +4,10 @@
 //! scrolls it, inserts and deletes lines around it, sets scroll regions,
 //! switches screens and resizes the window — all of which the emulator does
 //! to its grid and none of which it reports. So the placement is anchored
-//! *in* the grid: every cell it covers gets a marker ([`marker_chars`]), a
+//! *in* the grid: every cell it covers gets a marker (`marker_chars`), a
 //! run of private-use code points appended to the cell's zero-width
 //! characters. The emulator carries a cell's zero-width characters wherever
-//! it moves the cell, so the markers on screen ([`scan_screen`]) find the
+//! it moves the cell, so the markers on screen (`scan_screen`) find the
 //! placement exactly where the text around it went. Any surviving marker
 //! locates the whole placement, so text over part of an image leaves it
 //! standing, as in kitty; clearing all of its cells removes it, as clearing
@@ -71,9 +71,6 @@ pub(crate) fn without_marker(zerowidth: &[char]) -> &[char] {
         None => zerowidth,
     }
 }
-
-/// A placeholder cell's image and placement ids (from its colors) and its
-/// row, column and id-top-byte diacritics, as written; see
 
 /// Put `place` in the grid at the cursor: move the cursor past it as the
 /// protocol says (unless it says not to) and mark the cells it covers.

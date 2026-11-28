@@ -162,8 +162,6 @@ impl ImageDraw {
     }
 }
 
-/// The source rectangle a command names, defaulting to the whole image.
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -17,7 +17,7 @@
 //! - [`command`] — parses a command, loads the image it transmits, and
 //!   encodes commands for an outer kitty terminal.
 //! - [`kitty`] — the protocol's state: images, placements, deletions,
-//!   replies. Knows nothing of the emulator ([`kitty::GridView`]).
+//!   replies. Knows nothing of the emulator (`kitty::GridView`).
 //! - [`anchor`] — where placements are in the emulator's grid: markers in
 //!   the cells, moving the cursor past an image. The only part that knows
 //!   the emulator.
