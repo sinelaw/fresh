@@ -1,7 +1,9 @@
 // What this browser remembers of a workspace between visits: the chrome's
 // sizes, which parts were open, the open files and how the splits held
-// them. Kept in localStorage under the workspace's host and root, so two
+// them. Kept in the browser (store.js) under the workspace's host and root, so two
 // workspaces (or one served from two hosts) keep their own.
+
+import { read, write } from "./store.js";
 
 // The shape it is kept in names the key: data kept in another shape is
 // left alone (not read).
@@ -12,13 +14,9 @@ function emptySession() { return { layout: null, recent: [], sizes: {} }; }
 // What was kept under `key`, or nothing kept.
 /** function readSession(key: String) => SessionData */
 function readSession(key) {
-  try {
-    const text = localStorage.getItem(key);
-    if (text === null) return emptySession();
-    /** const kept: SessionData */
-    const kept = JSON.parse(text);
-    return kept;
-  } catch { return emptySession(); }
+  /** const kept: SessionData | Null */
+  const kept = read(key);
+  return kept ?? emptySession();
 }
 
 export class Session {
@@ -52,8 +50,6 @@ export class Session {
 
   flush() {
     clearTimeout(this.timer);
-    for (const key of this.keys) {
-      try { localStorage.setItem(key, JSON.stringify(this.data)); } catch {}
-    }
+    for (const key of this.keys) write(key, this.data);
   }
 }

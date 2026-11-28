@@ -41,6 +41,7 @@ import { $ } from "./dom.js";
 import { listOf, found, some, none } from "./maybe.js";
 import { asCommand } from "./commands.js";
 import { action, actionOf, SEPARATOR } from "./menu.js";
+import { read, write, readTab, writeTab } from "./store.js";
 
 // What a dock row is: a group (pinned, a day), a folder, a workspace, or
 // one being made (by its key among those being made).
@@ -58,6 +59,14 @@ function folderData(path) { return { kind: "folder", path }; }
 function wsData(w) { return { kind: "ws", w }; }
 /** function pendingData(key: Number) => DockRow */
 function pendingData(key) { return { kind: "pending", key }; }
+// A row's workspace, the key of a row being made, a folder row's path
+// (each a list of at most one: none for another row).
+/** function workspaceOf(d: DockRow) => WorkspaceEntry[] */
+function workspaceOf(d) { return d.kind === "ws" ? [d.w] : []; }
+/** function pendingOf(d: DockRow) => Number[] */
+function pendingOf(d) { return d.kind === "pending" ? [d.key] : []; }
+/** function folderOf(d: DockRow) => String[] */
+function folderOf(d) { return d.kind === "folder" ? [d.path] : []; }
 
 // The start of today and of this week (Monday), in ms.
 /** function dayStarts() => {day: Number, week: Number} */
@@ -71,9 +80,7 @@ const STORE = "fresh-poc:orchestrator";
 const JUMPED = "fresh-poc:orchestrator:jumped-from";
 // The workspace jumped from last (`jump`), if this page remembers one.
 /** function jumpedFrom() => Number | Null */
-function jumpedFrom() {
-  try { const s = sessionStorage.getItem(JUMPED); return s === null ? null : Number(s); } catch { return null; }
-}
+function jumpedFrom() { return readTab(JUMPED); }
 // What a New Workspace folder is, as the machine's git says: being asked
 // about, not there, a folder outside git, in a git work tree (its top), or
 // not known (the machine could not be asked: why).
@@ -310,7 +317,7 @@ export class Orchestrator {
   // Commands, keys, and seeing attention when this page is looked at
   // (once, after `new`).
   listen() {
-    try { Object.assign(this.prefs, JSON.parse(localStorage.getItem(STORE) || "{}") || {}); } catch {}
+    for (const kept of listOf(read(STORE))) Object.assign(this.prefs, kept);
     this.editor.bindKey("M-o", "orchestrator.focus");
     this.editor.bindKey("C-M-o", "orchestrator.switch");
     // From an agent's terminal too.
@@ -350,7 +357,7 @@ export class Orchestrator {
   has(id) { return this.list.some((w) => w.id === id); }
 
   savePrefs() {
-    try { localStorage.setItem(STORE, JSON.stringify(this.prefs)); } catch {}
+    write(STORE, this.prefs);
   }
 
   // ----------------------------------------------------------- events
@@ -403,8 +410,9 @@ export class Orchestrator {
     if (!pageLooked()) return;
     for (const s of workspaceIn(this.list, this.current).flatMap((w) => listOf(w.status))) {
       const done = s.terminals.some((t) => t.state === "done");
-      if (!s.attention && !done) return;
-      if (s.attention) this.editor.say(s.attention);
+      const attention = listOf(s.attention);
+      if (attention.length === 0 && !done) return;
+      for (const why of attention) this.editor.say(why);
       rpc("workspace.seen", {}).catch((_e) => {});
     }
   }
@@ -438,7 +446,7 @@ export class Orchestrator {
 
   jump() {
     for (const w of this.needing().slice(0, 1)) {
-      try { sessionStorage.setItem(JUMPED, String(this.current)); } catch {}
+      writeTab(JUMPED, this.current);
       this.switchTo(w.id);
       return;
     }
@@ -448,7 +456,7 @@ export class Orchestrator {
   jumpBack() {
     const id = jumpedFrom();
     if (id === null || !this.has(id) || id === this.current) { this.editor.say("No workspace to jump back to"); return; }
-    try { sessionStorage.setItem(JUMPED, String(this.current)); } catch {}
+    writeTab(JUMPED, this.current);
     this.switchTo(id);
   }
 
@@ -616,41 +624,46 @@ export class Orchestrator {
           if (e.key === "/") { e.preventDefault(); panel.focus("q"); return; }
           for (const d of sel) {
             if (e.key === "F2" || e.key === "ContextMenu") { e.preventDefault(); this.editor.menu(this.rowMenu(d), belowSelected(e.currentTarget)); }
-            else if (d.kind === "ws" && e.key === "Delete") { e.preventDefault(); this.close(d.w, false); }
+            else if (e.key === "Delete") for (const w of workspaceOf(d)) { e.preventDefault(); this.close(w, false); }
           }
         },
       }),
     ]));
   }
 
+  // A dock row activated: a workspace switches to it (or retries opening
+  // it), a failed one being made is launched again.
   activate(d) {
-    if (d.kind === "ws") { const w = d.w; if (w.error !== null) this.retry(w); else this.switchTo(w.id); return; }
-    if (d.kind !== "pending") return;
-    const key = d.key;
-    const p = this.pending.find((x) => x.key === key);
-    if (p !== undefined && p.error !== "") this.launch(p, true);
+    for (const w of workspaceOf(d)) { if (w.error !== null) this.retry(w); else this.switchTo(w.id); }
+    for (const key of pendingOf(d)) {
+      const p = this.pending.find((x) => x.key === key);
+      if (p !== undefined && p.error !== "") this.launch(p, true);
+    }
   }
 
   // A dock row's menu.
   rowMenu(d) {
-    if (d.kind === "pending") {
-      const key = d.key;
-      const p = this.pending.find((x) => x.key === key);
-      if (p === undefined) return [];
-      return p.error !== ""
-        ? [action("Retry", null, () => this.launch(p, true)), action("Dismiss", null, () => this.dropPending(p))]
-        : [actionOf("Creating…", null, null, true, () => {})];
-    }
-    if (d.kind === "folder") {
-      const path = d.path;
+    for (const key of pendingOf(d)) return this.pendingMenu(key);
+    for (const path of folderOf(d)) {
       return [
         action("New Subfolder…", null, () => this.newFolder(path)),
         action("Rename…", null, () => this.renameFolder(path)),
         action("Delete Folder", null, () => this.deleteFolder(path)),
       ];
     }
-    if (d.kind !== "ws") return [action("New Folder…", null, () => this.newFolder(""))];
-    const w = d.w;
+    for (const w of workspaceOf(d)) return this.wsMenu(w);
+    return [action("New Folder…", null, () => this.newFolder(""))];
+  }
+  // The menu of a workspace being made (by its key).
+  pendingMenu(key) {
+    const p = this.pending.find((x) => x.key === key);
+    if (p === undefined) return [];
+    return p.error !== ""
+      ? [action("Retry", null, () => this.launch(p, true)), action("Dismiss", null, () => this.dropPending(p))]
+      : [actionOf("Creating…", null, null, true, () => {})];
+  }
+  // A workspace's row's menu.
+  wsMenu(w) {
     if (w.error !== null) {
       return [action("Retry", null, () => this.retry(w)), action("Rename…", null, () => this.rename(w)), action("Move to Folder…", null, () => this.move(w)), SEPARATOR, action("Dismiss", null, () => this.dismiss(w))];
     }

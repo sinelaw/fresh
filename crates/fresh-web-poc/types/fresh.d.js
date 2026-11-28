@@ -895,7 +895,7 @@
  *   title: (String) => String | Null,
  *   keyLabel: (String) => String[],
  *   run: (String) => Undefined,
- *   isOn: ("setting" | "state" | "read", String) => Boolean,
+ *   isOn: ("setting" | "state", String) => Boolean,
  *   focus: () => Undefined,
  * } */
 // What terminals ask of the editor (terminal.js): to take a key pressed

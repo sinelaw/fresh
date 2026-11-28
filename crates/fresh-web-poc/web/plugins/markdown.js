@@ -339,6 +339,7 @@ export function activate(app) {
   fresh.onColours(app, (_b) => { later("toc", 300, renderContents); });
 
   fresh.register(app, "markdown.toggleCompose", { title: "Markdown: Toggle Compose", hidden: false, run: toggle });
+  fresh.setMenuCheck(app, "markdown.toggleCompose", () => { const v = fresh.activeView(app); return v !== null && v.mode() === "compose"; });
   fresh.register(app, "markdown.composeWidth", { title: "Markdown: Set Compose Width…", hidden: false, run: setWidth });
   fresh.register(app, "markdown.dual", { title: "Markdown: Source and Compose Side by Side", hidden: false, run: dual });
   fresh.register(app, "markdown.contents", { title: "Markdown: Contents", hidden: false, run: showContents });

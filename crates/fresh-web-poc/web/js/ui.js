@@ -340,6 +340,8 @@ class Panel {
   }
 
   get open() { return this.kit.panels.get(this.id) === this; }
+  // Open, and in no hidden part of the page (a hidden sidebar).
+  get visible() { return this.open && this.el.closest(".hidden") === null; }
 
   // Buttons in the panel's head, before its close: [{icon, title, run}].
   actions(list) {

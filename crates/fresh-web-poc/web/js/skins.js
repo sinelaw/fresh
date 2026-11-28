@@ -16,20 +16,19 @@
 //   - when the skin is picked (not on every load), its editor theme becomes
 //     the editor's theme, through the theme picker's own command.
 //
-// The choice is per browser (localStorage); `?skin=<id>` overrides it, to
+// The choice is per browser (store.js); `?skin=<id>` overrides it, to
 // recover from a skin that hides the way back.
 
 import { rpc, attempt, failure } from "./rpc.js";
 import { $ } from "./dom.js";
 import { listOf, found } from "./maybe.js";
+import { read, write } from "./store.js";
 
 const KEY = "fresh-poc:skin";
 
 // The skin chosen last in this browser.
 /** function savedSkin() => String | Null */
-function savedSkin() {
-  try { return localStorage.getItem(KEY); } catch { return null; }
-}
+function savedSkin() { return read(KEY); }
 // What furniture may be built from: decoration, nothing interactive.
 const TAGS = new Set(["div", "span", "i", "b", "em", "strong", "small", "p"]);
 // The live values furniture can show, and how often they are refreshed.
@@ -250,7 +249,7 @@ export class Skins {
   // Put a skin on and remember it; its editor theme comes with it.
   async choose(id) {
     if (this.byId(id) === null) return;
-    try { localStorage.setItem(KEY, id); } catch {}
+    write(KEY, id);
     await this.apply(id);
     const sk = this.resolve(id);
     for (const theme of listOf(sk.theme)) await this.editor.useTheme(theme);

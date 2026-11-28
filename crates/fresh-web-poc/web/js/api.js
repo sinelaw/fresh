@@ -80,6 +80,10 @@ export const trusted = (app) => app.trusted;
 export const settings = (app) => app.settings;
 // Remember a change a plugin made to the settings (in the browser) and redraw.
 export const saveSettings = (app) => app.saveSettings();
+// A plugin's own values this browser remembers, by key (store.js):
+// `recall(key)` is what was remembered (null: nothing), `remember(key,
+// value)` keeps it.
+export { read as recall, write as remember } from "./store.js";
 
 // ---------------------------------------------------------------- commands and keys
 
@@ -97,18 +101,20 @@ export const run = (app, id) => app.run(id, undefined);
 export const runWith = (app, id, arg) => app.run(id, arg);
 export const commands = (app) => [...app.commands].map(([id, c]) => ({ id, title: c.title, source: c.source, hidden: c.hidden }));
 export const bindKey = (app, key, command) => app.bindKey(key, command);
+// The keys bound to a command (none for most), in the keymap's order.
 export const keyFor = (app, command) => app.keyFor(command);
-// The first key for a command as people write it ("Ctrl+Shift+K").
+// The first key for a command as people write it ("Ctrl+Shift+K"): a list
+// of at most one.
 export const keyLabel = (app, command) => app.keyLabel(command);
 // The effective keymap: a Map of key -> command.
-export const keymap = (app) => app.keymap();
+export const keymap = (app) => new Map(app.keymap());
+// The same the other way: a Map of command -> its keys (the browser's
+// clipboard keys among them, unless the keymap takes them).
+export const keysByCommand = (app) => new Map(app.keysByCommand());
 // The user's own bindings (saved in the browser), over the defaults.
 export const userKeys = (app) => new Map(Object.entries(app.userKeys));
-export const setUserKey = (app, key, command) => {
-  const others = Object.entries(app.userKeys).filter(([k]) => k !== key);
-  app.userKeys = Object.fromEntries(command ? [...others, [key, command]] : others);
-  app.saveKeys();
-};
+// Bind a key for the user (null: unbind it).
+export const setUserKey = (app, key, command) => { app.setUserKey(key, command); };
 // The next key pressed, as the keymap names it.
 export const captureKey = (app) => app.captureKey();
 // Keys for a buffer kind: defineMode(app, "welcome", [{ key: "Enter",
@@ -120,6 +126,10 @@ export const addMenuItem = (app, menu, row) => app.menubar.add(menu, row);
 export { cmd as menuCommand, SEP as MENU_BAR_SEPARATOR } from "./menubar.js";
 // A toggle row at the end of a menu bar menu, checked while `read()` is true.
 export const addMenuToggle = (app, menu, command, label, read) => app.menubar.addToggle(menu, command, label, read);
+// The menu bar's rows of a plugin's toggle command (the built-in menus
+// list some: "explorer.toggle", "markdown.toggleCompose") are checked
+// while `read()` is true.
+export const setMenuCheck = (app, command, read) => app.menubar.setCheck(command, read);
 // A context menu's items (fresh.menu): an action, one with its keys, check
 // and state given, or a separator.
 export { action as menuAction, actionOf as menuActionOf, SEPARATOR as MENU_SEPARATOR } from "./menu.js";
