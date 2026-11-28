@@ -37,6 +37,7 @@
 //! `backing_file_history_end` tracks the byte offset where scrollback ends in the
 //! backing file, used for truncation when re-entering terminal mode.
 
+use super::colors::TerminalColors;
 use super::graphics::{self, GraphicsHost, ImageDraw, TerminalGraphics};
 use crate::model::filesystem::FileSystem;
 use alacritty_terminal::event::{Event, EventListener};
@@ -86,6 +87,9 @@ struct PtyWriteListener {
     /// the terminal manager after each read and forwarded to the editor's
     /// clipboard, so a copy made inside the terminal reaches the host.
     pending_clipboard: Arc<Mutex<Vec<String>>>,
+    /// The pane's colors, for answering color queries (OSC 4/10/11/12).
+    /// Shared with the editor, which can swap in its own.
+    colors: Arc<Mutex<TerminalColors>>,
 }
 
 impl PtyWriteListener {
@@ -94,6 +98,20 @@ impl PtyWriteListener {
             write_queue: Arc::new(Mutex::new(Vec::new())),
             pending_title: Arc::new(Mutex::new(None)),
             pending_clipboard: Arc::new(Mutex::new(Vec::new())),
+            colors: Arc::new(Mutex::new(TerminalColors::new())),
+        }
+    }
+
+    /// The color a query for `index` names: the 256-color palette the pane
+    /// is drawn with, or the pane's foreground (also the cursor) and
+    /// background.
+    fn queried_color(&self, index: usize) -> Option<(u8, u8, u8)> {
+        use alacritty_terminal::vte::ansi::{Color, NamedColor};
+        let pane = self.colors.lock().ok()?.get();
+        match index {
+            0..=255 => color_to_rgb(&Color::Indexed(index as u8)),
+            i if i == NamedColor::Background as usize => Some(pane.background),
+            _ => Some(pane.foreground),
         }
     }
 }
@@ -128,6 +146,17 @@ impl EventListener for PtyWriteListener {
             Event::ClipboardStore(_, text) => {
                 if let Ok(mut queue) = self.pending_clipboard.lock() {
                     queue.push(text);
+                }
+            }
+            // A program asked a color (OSC 4/10/11/12 with `?`): answer with
+            // the color the pane is drawn in. Queued with the other replies,
+            // in order.
+            Event::ColorRequest(index, format) => {
+                if let Some((r, g, b)) = self.queried_color(index) {
+                    let answer = format(alacritty_terminal::vte::ansi::Rgb { r, g, b });
+                    if let Ok(mut queue) = self.write_queue.lock() {
+                        queue.push(answer);
+                    }
                 }
             }
             // Other events (ClipboardLoad, etc.) are ignored for now.
@@ -519,6 +548,9 @@ pub struct TerminalState {
     /// taken out of the PTY output before the emulator sees it, and where the
     /// images are in the grid.
     graphics: TerminalGraphics,
+    /// The pane's colors, shared with the event listener that answers color
+    /// queries.
+    colors: Arc<Mutex<TerminalColors>>,
 }
 
 /// What `append_visible_screen` re-attached ahead of the first visible
@@ -626,6 +658,7 @@ impl TerminalState {
         let pty_write_queue = listener.write_queue.clone();
         let pending_title = listener.pending_title.clone();
         let pending_clipboard = listener.pending_clipboard.clone();
+        let colors = listener.colors.clone();
         let term = Term::new(config, &size, listener);
 
         Self {
@@ -649,6 +682,7 @@ impl TerminalState {
             osc7: Osc7Scanner::default(),
             osc_activity: OscActivityScanner::default(),
             graphics: TerminalGraphics::default(),
+            colors,
         }
     }
 
@@ -656,6 +690,14 @@ impl TerminalState {
     /// in it can show kitty graphics there (see [`super::graphics`]).
     pub fn set_graphics_host(&mut self, host: GraphicsHost) {
         self.graphics.set_host(host);
+    }
+
+    /// Answer programs' color queries with these colors (see
+    /// [`super::colors`]).
+    pub fn set_colors(&mut self, colors: TerminalColors) {
+        if let Ok(mut c) = self.colors.lock() {
+            *c = colors;
+        }
     }
 
     /// The terminal's current working directory as last reported by the shell
@@ -2859,5 +2901,39 @@ mod tests {
                 prop_assert_eq!(printed_lines(&file), printed);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod color_query_tests {
+    use super::*;
+    use crate::services::terminal::PaneColors;
+
+    #[test]
+    fn color_queries_get_the_pane_colors_in_order() {
+        let mut t = TerminalState::new(20, 5);
+        let colors = TerminalColors::new();
+        colors.set(PaneColors {
+            foreground: (0x11, 0x22, 0x33),
+            background: (0xfe, 0xfd, 0xfc),
+        });
+        t.set_colors(colors.clone());
+        t.process_output(b"\x1b]11;?\x1b\\\x1b]10;?\x07\x1b]4;1;?\x07\x1b[c");
+        assert_eq!(
+            t.drain_pty_write_queue(),
+            vec![
+                "\x1b]11;rgb:fefe/fdfd/fcfc\x1b\\".to_string(),
+                "\x1b]10;rgb:1111/2222/3333\x07".to_string(),
+                "\x1b]4;1;rgb:cdcd/3131/3131\x07".to_string(),
+                "\x1b[?62;22c".to_string(),
+            ]
+        );
+        // A theme change is seen by the next question.
+        colors.set(PaneColors::default());
+        t.process_output(b"\x1b]11;?\x07");
+        assert_eq!(
+            t.drain_pty_write_queue(),
+            vec!["\x1b]11;rgb:0000/0000/0000\x07".to_string()]
+        );
     }
 }

@@ -649,6 +649,16 @@ impl Editor {
         let size = frame.area();
         // `terminal.graphics` may have changed since the last frame.
         self.apply_terminal_graphics_setting();
+        // Terminal programs that ask the pane's colors get the theme's.
+        {
+            let theme = self.theme.read().unwrap();
+            self.terminal_colors.set_from_theme(
+                theme.terminal_fg,
+                theme.terminal_bg,
+                theme.editor_fg,
+                theme.editor_bg,
+            );
+        }
 
         {
             let _s = tracing::info_span!("pre_layout_drain").entered();

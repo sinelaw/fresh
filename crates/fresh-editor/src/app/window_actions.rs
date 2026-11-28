@@ -61,6 +61,7 @@ impl crate::app::Editor {
             buffer_id_alloc: self.buffer_id_alloc.clone(),
             terminal_id_alloc: self.terminal_id_alloc.clone(),
             graphics_host: self.graphics_host.clone(),
+            terminal_colors: self.terminal_colors.clone(),
             time_source: std::sync::Arc::clone(&self.time_source),
             dir_context: self.dir_context.clone(),
             tokio_runtime: self.tokio_runtime.clone(),

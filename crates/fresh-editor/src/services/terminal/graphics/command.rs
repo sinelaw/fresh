@@ -198,6 +198,7 @@ pub(super) fn load(cmd: &Command, payload: &[u8]) -> Result<ImageData> {
                 .map_err(|_| "EINVAL:bad base64 data".to_string())?
         }
         b'f' | b't' => read_image_file(cmd, payload).ok_or("EBADF:Failed to read image file")?,
+        b's' => read_shared_memory(cmd, payload).ok_or("EBADF:Failed to read image file")?,
         _ => return Err("EBADF:Failed to read image file".into()),
     };
     if bytes.is_empty() {
@@ -270,6 +271,51 @@ fn read_image_file(cmd: &Command, payload: &[u8]) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+/// Read the POSIX shared memory object a `t=s` transmission names, and
+/// unlink it, as the protocol says the terminal does. The name is passed to
+/// `shm_open` as given.
+#[cfg(unix)]
+fn read_shared_memory(cmd: &Command, payload: &[u8]) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    use std::os::fd::FromRawFd;
+    let name = base64::engine::general_purpose::STANDARD
+        .decode(payload)
+        .ok()?;
+    let name = std::ffi::CString::new(name).ok()?;
+    // SAFETY: `name` is a valid NUL-terminated string; the result is
+    // checked before use.
+    let fd = unsafe { libc::shm_open(name.as_ptr(), libc::O_RDONLY, 0) };
+    if fd < 0 {
+        return None;
+    }
+    // SAFETY: `fd` was just opened and nothing else owns it; the `File`
+    // closes it.
+    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+    // The open descriptor keeps the object readable after its name goes.
+    // SAFETY: as for `shm_open`.
+    unsafe { libc::shm_unlink(name.as_ptr()) };
+    if file.metadata().ok()?.len() > MAX_FILE_BYTES {
+        return None;
+    }
+    if cmd.offset != 0 {
+        file.seek(SeekFrom::Start(u64::from(cmd.offset))).ok()?;
+    }
+    let mut bytes = Vec::new();
+    if cmd.size != 0 {
+        file.take(u64::from(cmd.size))
+            .read_to_end(&mut bytes)
+            .ok()?;
+    } else {
+        file.read_to_end(&mut bytes).ok()?;
+    }
+    Some(bytes)
+}
+
+#[cfg(not(unix))]
+fn read_shared_memory(_cmd: &Command, _payload: &[u8]) -> Option<Vec<u8>> {
+    None
+}
+
 fn is_deletable_temp_file(path: &std::path::Path) -> bool {
     if !path.to_string_lossy().contains("tty-graphics-protocol") {
         return false;
@@ -302,5 +348,30 @@ mod tests {
         assert!(chunks[0].starts_with("\x1b_Ga=t,i=1,m=1;"));
         assert!(chunks[1].starts_with("\x1b_Gm=1,q=2;"));
         assert!(chunks[2].starts_with("\x1b_Gm=0,q=2;"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shared_memory_is_read_and_unlinked() {
+        use std::io::Write;
+        use std::os::fd::FromRawFd;
+        let name = format!("/fresh-test-shm-{}", std::process::id());
+        let c_name = std::ffi::CString::new(name.clone()).unwrap();
+        // SAFETY: valid name; the descriptor is checked and then owned by
+        // the `File`.
+        let fd = unsafe { libc::shm_open(c_name.as_ptr(), libc::O_CREAT | libc::O_RDWR, 0o600) };
+        assert!(fd >= 0);
+        let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+        file.write_all(&[1, 2, 3, 4, 5, 6, 7, 8, 9]).unwrap();
+        drop(file);
+
+        let payload = base64::engine::general_purpose::STANDARD.encode(&name);
+        let control = "a=t,t=s,f=24,s=1,v=1,O=3,S=3;";
+        let raw = format!("{control}{payload}");
+        let (cmd, payload) = Command::parse(raw.as_bytes());
+        let image = load(&cmd, payload).expect("shared memory loads");
+        assert_eq!(image.bytes, [4, 5, 6]);
+        // Unlinked: a second read finds nothing.
+        assert!(load(&cmd, payload).is_err());
     }
 }

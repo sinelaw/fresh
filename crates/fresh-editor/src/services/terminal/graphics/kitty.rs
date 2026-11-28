@@ -832,7 +832,10 @@ fn feature_reply(cmd: &Command, feature: u8) -> Outcome {
     if cmd.no_cursor_move {
         keys.push_str(",C=1");
     }
-    if let Some(t) = cmd.medium.filter(|t| matches!(t, b'd' | b'f' | b't')) {
+    if let Some(t) = cmd
+        .medium
+        .filter(|t| matches!(t, b'd' | b'f' | b't' | b's'))
+    {
         keys.push_str(&format!(",t={}", t as char));
     }
     if cmd.compression == Some(b'z') {

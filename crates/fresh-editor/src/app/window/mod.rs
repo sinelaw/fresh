@@ -2616,6 +2616,7 @@ impl Window {
                 id,
                 resources.terminal_id_alloc.clone(),
                 resources.graphics_host.clone(),
+                resources.terminal_colors.clone(),
             ),
             terminal_buffers: HashMap::new(),
             terminal_backing_files: HashMap::new(),

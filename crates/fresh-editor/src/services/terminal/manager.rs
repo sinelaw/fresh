@@ -18,6 +18,7 @@
 //! to append any new scrollback lines to the backing file. This ensures scrollback is
 //! written incrementally as lines scroll off screen, avoiding O(n) work on mode switches.
 
+use super::colors::TerminalColors;
 use super::graphics::GraphicsHost;
 use super::term::TerminalState;
 use crate::services::async_bridge::AsyncBridge;
@@ -325,6 +326,8 @@ pub struct TerminalManager {
     async_bridge: Option<AsyncBridge>,
     /// The outer terminal's graphics, shared editor-wide.
     graphics: GraphicsHost,
+    /// The colors panes are drawn in, for programs that ask; editor-wide.
+    colors: TerminalColors,
 }
 
 impl TerminalManager {
@@ -337,6 +340,7 @@ impl TerminalManager {
         window_id: fresh_core::WindowId,
         ids: TerminalIdAllocator,
         graphics: GraphicsHost,
+        colors: TerminalColors,
     ) -> Self {
         Self {
             window_id,
@@ -344,6 +348,7 @@ impl TerminalManager {
             ids,
             async_bridge: None,
             graphics,
+            colors,
         }
     }
 
@@ -457,6 +462,7 @@ impl TerminalManager {
 
         let mut terminal_state = TerminalState::new(cols, rows);
         terminal_state.set_graphics_host(self.graphics.clone());
+        terminal_state.set_colors(self.colors.clone());
         let state = Arc::new(Mutex::new(terminal_state));
 
         // A *continuing* terminal (workspace restore, respawn after exit) picks
@@ -1415,8 +1421,18 @@ mod tests {
         use fresh_core::{WindowId, WindowTerminalId};
 
         let ids = TerminalIdAllocator::new();
-        let win_a = TerminalManager::new(WindowId(1), ids.clone(), GraphicsHost::new());
-        let win_b = TerminalManager::new(WindowId(2), ids.clone(), GraphicsHost::new());
+        let win_a = TerminalManager::new(
+            WindowId(1),
+            ids.clone(),
+            GraphicsHost::new(),
+            TerminalColors::new(),
+        );
+        let win_b = TerminalManager::new(
+            WindowId(2),
+            ids.clone(),
+            GraphicsHost::new(),
+            TerminalColors::new(),
+        );
 
         // Both managers peek the same shared counter...
         assert_eq!(win_a.next_terminal_id(), win_b.next_terminal_id());
@@ -1431,8 +1447,12 @@ mod tests {
         }
 
         // A separate editor (its own allocator) numbers independently.
-        let other_editor =
-            TerminalManager::new(WindowId(1), TerminalIdAllocator::new(), GraphicsHost::new());
+        let other_editor = TerminalManager::new(
+            WindowId(1),
+            TerminalIdAllocator::new(),
+            GraphicsHost::new(),
+            TerminalColors::new(),
+        );
         assert_eq!(other_editor.next_terminal_id(), TerminalId(0));
 
         assert_eq!(win_a.window_id(), WindowId(1));

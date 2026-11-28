@@ -155,6 +155,10 @@ pub struct WindowResources {
     /// how their programs' images are drawn and the cell size in pixels.
     pub graphics_host: crate::services::terminal::GraphicsHost,
 
+    /// The colors terminal panes are drawn in, for programs that ask;
+    /// kept current from the theme by the frame.
+    pub terminal_colors: crate::services::terminal::TerminalColors,
+
     // NOTE: a window's `Authority` is **not** here — it lives directly on
     // `Window` (owned, non-shared). Keeping it out of these `Clone`-fanned
     // resources is what stops one session's backend/trust/env from leaking

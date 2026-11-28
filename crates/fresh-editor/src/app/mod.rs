@@ -642,6 +642,10 @@ pub struct Editor {
     /// programs' images reach the screen, and its cell size in pixels.
     pub(crate) graphics_host: crate::services::terminal::GraphicsHost,
 
+    /// The colors terminal panes are drawn in, for their programs' color
+    /// queries; refreshed from the theme every frame.
+    pub(crate) terminal_colors: crate::services::terminal::TerminalColors,
+
     /// What of terminal programs' images is on the outer terminal, so each
     /// frame sends only the changes (see `terminal_images`).
     pub(crate) terminal_images: crate::app::terminal_images::ImageCompositor,

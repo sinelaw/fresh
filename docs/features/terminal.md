@@ -120,7 +120,9 @@ The environment variable `FRESH_TERMINAL_GRAPHICS` (same values) overrides the a
 
 Programs size images in pixels, so the terminal reports its size in pixels (`TIOCGWINSZ`, `CSI 14 t`, `CSI 16 t`) using the cell size your terminal reports; when it reports none, a 10×20 cell is assumed.
 
-Limitations: animation (`a=f`, `a=a`, `a=c`) and shared-memory transfers (`t=s`) are not supported; images are not shown in the read-only scrollback view or restored with a session; text written over every cell of an image removes it (writing over part of it doesn't, as in kitty).
+Limitations: animation (`a=f`, `a=a`, `a=c`) is not supported; images are not shown in the read-only scrollback view or restored with a session; text written over every cell of an image removes it (writing over part of it doesn't, as in kitty).
+
+Programs that ask the terminal for its colors (`OSC 10`/`11`/`4` with `?`, how many pick a light or dark look) get the colors the pane is drawn in: the theme's terminal foreground and background.
 
 ## Tips and Quirks
 
