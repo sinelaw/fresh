@@ -450,19 +450,17 @@ impl ImageCompositor {
         if same {
             return;
         }
-        let covers = |s: &SixelShown, x: u16, y: u16| {
-            x >= s.at.0 && x < s.at.0 + s.size.0 && y >= s.at.1 && y < s.at.1 + s.size.1
-        };
         // Pixels stay until their cell is written, and the frame only writes
-        // cells that changed: rewrite the ones an image left.
+        // cells that changed: rewrite every cell the old images covered. Even
+        // the ones a new image covers again — sixel draws whole bands of six
+        // pixel rows, so a new image can leave the bottom of its last row
+        // undrawn, and an old image would show through there.
         for old in &self.sixel_shown {
             for y in old.at.1..old.at.1 + old.size.1 {
                 for x in old.at.0..old.at.0 + old.size.0 {
-                    if !now.iter().any(|n| covers(n, x, y)) {
-                        if let Some(c) = buf.cell(Position::new(x, y)) {
-                            cursor_to(out, (x, y));
-                            write_cell(out, c);
-                        }
+                    if let Some(c) = buf.cell(Position::new(x, y)) {
+                        cursor_to(out, (x, y));
+                        write_cell(out, c);
                     }
                 }
             }
