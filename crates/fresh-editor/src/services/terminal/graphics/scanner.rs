@@ -17,6 +17,8 @@ pub(crate) enum Piece {
     Graphics(Vec<u8>),
     /// `CSI 14 t` (text area size in pixels) or `CSI 16 t` (cell size).
     WindowOp(u8),
+    /// `CSI c` / `CSI 0 c`: primary device attributes.
+    DeviceAttributes,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -152,6 +154,12 @@ impl InterceptScanner {
                         self.held.push(b);
                         i += 1;
                         start = i;
+                    } else if b == b'c' && (self.held[2..].is_empty() || self.held[2..] == *b"0") {
+                        self.held.clear();
+                        out.push(Piece::DeviceAttributes);
+                        self.state = ScanState::Ground;
+                        i += 1;
+                        start = i;
                     } else if b == b't' && (self.held[2..] == *b"14" || self.held[2..] == *b"16") {
                         let op = if self.held[2..] == *b"14" { 14 } else { 16 };
                         self.held.clear();
@@ -187,8 +195,7 @@ mod tests {
             vec![
                 Piece::Pass(0..2),
                 Piece::Graphics(b"a=q,i=1;AAAA".to_vec()),
-                Piece::Held(b"\x1b[".to_vec()),
-                Piece::Pass(21..22),
+                Piece::DeviceAttributes,
                 Piece::WindowOp(16),
                 Piece::Pass(27..28),
             ]

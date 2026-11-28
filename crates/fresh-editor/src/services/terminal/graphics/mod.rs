@@ -46,8 +46,12 @@ pub use image::ImageDraw;
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::term::Term;
-use alacritty_terminal::vte::ansi::Processor;
+use alacritty_terminal::vte::ansi::{Processor, Timeout};
 use scanner::{InterceptScanner, Piece};
+
+/// The answer to a primary device attributes query (`CSI c`): a VT220
+/// (62) with ANSI color (22).
+const DEVICE_ATTRIBUTES: &str = "\x1b[?62;22c";
 
 /// Placements made between scans for ones that left the grid, at least.
 const GC_MIN_PLACEMENTS: usize = 64;
@@ -97,6 +101,17 @@ impl TerminalGraphics {
         reply: &mut dyn FnMut(String),
     ) {
         for piece in self.scanner.feed(data) {
+            if !matches!(piece, Piece::Pass(_) | Piece::Held(_)) {
+                // Inside a synchronized update (`CSI ? 2026 h`) the parser
+                // holds the output back to apply it all at once. What we
+                // take out of the stream must happen after what came before
+                // it — the clear and cursor move ahead of an image, say — so
+                // apply what is held first. (kitty runs graphics commands as
+                // it parses them too; synchronizing only holds back drawing.)
+                if parser.sync_timeout().pending_timeout() {
+                    parser.stop_sync(term);
+                }
+            }
             match piece {
                 Piece::Pass(range) => parser.advance(term, &data[range]),
                 Piece::Held(bytes) => parser.advance(term, &bytes),
@@ -106,6 +121,11 @@ impl TerminalGraphics {
                         reply(answer);
                     }
                 }
+                // alacritty answers `ESC[?6c` (a VT102), which the kitty
+                // tools' parser rejects — `kitten icat` and friends then wait
+                // for an answer until they time out. A VT220 with color, as
+                // most terminals answer, is what they detect support by.
+                Piece::DeviceAttributes => reply(DEVICE_ATTRIBUTES.to_string()),
             }
         }
     }
@@ -297,8 +317,24 @@ mod tests {
         t.process_output(b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c");
         assert_eq!(
             t.drain_pty_write_queue(),
-            vec!["\x1b_Gi=31;OK\x1b\\".to_string(), "\x1b[?6c".to_string()]
+            vec![
+                "\x1b_Gi=31;OK\x1b\\".to_string(),
+                "\x1b[?62;22c".to_string()
+            ]
         );
+    }
+
+    #[test]
+    fn an_image_inside_a_synchronized_update_lands_after_what_preceded_it() {
+        // `mdd` draws a frame as: begin sync, clear, home, image, end sync.
+        // The parser holds the synchronized bytes back; the image must still
+        // be placed after the clear, or the clear erases it.
+        let mut t = terminal();
+        t.process_output(b"some text\r\nmore");
+        t.process_output(b"\x1b[?2026h\x1b[H\x1b[J\x1b[3;5H");
+        show(&mut t, ",C=1");
+        t.process_output(b"\x1b[?2026l");
+        assert_eq!(positions(&t), vec![((4, 2), [0, 0, 3, 3])]);
     }
 
     #[test]

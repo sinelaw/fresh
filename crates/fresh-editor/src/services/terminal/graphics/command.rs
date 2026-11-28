@@ -238,9 +238,12 @@ fn read_image_file(cmd: &Command, payload: &[u8]) -> Option<Vec<u8>> {
         .ok()?;
     let path = std::path::PathBuf::from(String::from_utf8(decoded).ok()?);
     let real = std::fs::canonicalize(&path).ok()?;
+    // Sensitive places are refused, but not /dev/shm, where programs put
+    // the temporary files they hand over (`t=t`).
     if ["/proc", "/sys", "/dev"]
         .iter()
         .any(|p| real.starts_with(p))
+        && !real.starts_with("/dev/shm")
     {
         return None;
     }
