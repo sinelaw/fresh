@@ -141,9 +141,7 @@ function positionIn(L, i, pos) {
 /** function logEntry(line: String) => Entry */
 function logEntry(line) { return { text: line + "\n", props: {}, style: null }; }
 
-// A process's exit: its code and output.
-// (`code`: none when a signal ended it, or it was stopped.)
-/** type ProcResult = {code: Number | Null, stdout: String, stderr: String} */
+// A process's exit (types/fresh.d.js ProcResult).
 /** function procResult(code: Number | Null, stdout: String, stderr: String) => ProcResult */
 function procResult(code, stdout, stderr) { return { code, stdout, stderr }; }
 // A part's item in the status bar.
@@ -407,8 +405,8 @@ export class App {
     // between tabs, and the command palette's keys a shell does not use.
     this.terminalKeys = new Set(["C-`", "C-Tab", "C-S-Tab", "C-PageDown", "C-PageUp", "F1", "C-S-p"]);
     this.statusItems = noFacts();
-    // Processes run (`runProcess`): the callers waiting for their exit,
-    // and exits that came before the request was answered.
+    // Processes started (`startProcess`): the results waiting for their
+    // exit, and exits that came before the request was answered.
     this.waiting = noWaiting();
     this.exited = noExits();
     this.watches = new Map();
@@ -1599,13 +1597,32 @@ export class App {
     if (ev.ev === "orchestrator.folders") { this.orchestrator.foldersChanged(ev.folders); return; }
   }
 
-  // A process on the workspace's host; resolves with {code, stdout, stderr}.
-  async runProcess(program /*: String */, args /*: String[] */, opts /*: {cwd: String} */) {
+  // A process started on the workspace's host: its handle, to wait for its
+  // result or kill it (types/fresh.d.js ProcessHandle).
+  /** method startProcess(
+   *   program: String,
+   *   args: String[],
+   *   opts: {cwd: String},
+   * ) => Promise<ProcessHandle> */
+  async startProcess(program, args, opts) {
     const { proc } = await rpc("proc.run", { program, args, cwd: opts.cwd });
+    return { id: proc, result: this.exitOf(proc), kill: async () => (await rpc("proc.kill", { proc })).killed };
+  }
+  // Process `proc`'s result: the one that came before its start was
+  // answered, else the one to come.
+  /** method exitOf(proc: Number) => Promise<ProcResult> */
+  exitOf(proc) {
     const early = this.exited.get(proc);
-    if (early !== undefined) { this.exited.delete(proc); return early; }
+    if (early !== undefined) { this.exited.delete(proc); return Promise.resolve(early); }
     return new Promise((resolve) => { this.waiting.set(proc, resolve); });
   }
+  // A process on the workspace's host, run to its end: its result.
+  /** method runProcess(
+   *   program: String,
+   *   args: String[],
+   *   opts: {cwd: String},
+   * ) => Promise<ProcResult> */
+  async runProcess(program, args, opts) { return (await this.startProcess(program, args, opts)).result; }
 
   async watch(path, f) {
     const { watch } = await rpc("fs.watch", { path });

@@ -219,7 +219,12 @@ export const hoverProvider = (app, f) => app.hoverProvide((b, p) => f(bufferHand
 
 // ---------------------------------------------------------------- the workspace's host
 
+// A process run to its end (`opts`: {cwd}): its {code, stdout, stderr}.
 export const runProcess = (app, program, args, opts) => app.runProcess(program, args, opts);
+// A process started: a handle with its `id`, its `result` once it exits,
+// and `kill()` (whether it was still running), as the terminal editor's
+// process handles have.
+export const startProcess = (app, program, args, opts) => app.startProcess(program, args, opts);
 export const watch = (app, path, f) => app.watch(path, f);
 export const read = async (_app, path) => (await rpc("fs.read", { path })).text;
 export const write = (_app, path, text) => rpc("fs.write", { path, text });

@@ -600,6 +600,15 @@
 // whether it was made here.
 /** type BufferChange = {ops: Op[], local: Boolean} */
 
+// A process's exit (`proc.exit`): its code (none when a signal ended it,
+// or it was killed) and output.
+/** type ProcResult = {code: Number | Null, stdout: String, stderr: String} */
+// A process started on the workspace's host (`startProcess`): its id, its
+// result once it exits, and `kill`, which stops it and its process group
+// there: whether it was still running (its result then comes, without a
+// code).
+/** type ProcessHandle = {id: Number, result: Promise<ProcResult>, kill: () => Promise<Boolean>} */
+
 // ---------------------------------------------------------------- protocol
 
 // A document as the server describes it (`doc.open`, `doc.saved`).

@@ -448,6 +448,14 @@ impl Orchestrator {
         Ok(self.all_machines())
     }
 
+    /// Forget declared machine `name` (a host of `~/.ssh/config` stays,
+    /// undeclared); every machine to choose from after.
+    fn remove_machine(&self, name: &str) -> Vec<Machine> {
+        self.machines.lock().unwrap().retain(|m| m.name != name);
+        self.save();
+        self.all_machines()
+    }
+
     /// The folders in `path` on `host` (`~` and a path under it start at
     /// the home folder there), for choosing a workspace's root.
     fn browse(&self, host: &HostSpec, path: &str) -> Result<Value> {
@@ -895,11 +903,19 @@ impl Orchestrator {
                 .filter(|c| !c.trim().is_empty())
         };
         Ok(match op {
+            "machine.list" => {
+                self.known(client)?;
+                json!({ "machines": self.all_machines() })
+            }
             "machine.add" => {
                 self.known(client)?;
                 let machine: Machine = serde_json::from_value(m.clone())
                     .map_err(|e| err(Code::BadRequest, format!("machine: {e}")))?;
                 json!({ "machines": self.add_machine(machine)? })
+            }
+            "machine.remove" => {
+                self.known(client)?;
+                json!({ "machines": self.remove_machine(s(m, "name")?) })
             }
             "machine.git" => {
                 self.known(client)?;
@@ -1430,6 +1446,53 @@ mod tests {
             fs: Arc::new(fresh_editor_core::model::filesystem::StdFileSystem),
             path: dir.join("orchestrator.json"),
         })
+    }
+
+    #[test]
+    fn declared_machines_are_listed_and_removed() {
+        let (state, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let ssh = |target: &str| json!({"kind": "ssh", "target": target});
+        std::fs::write(
+            state.path().join("orchestrator.json"),
+            json!({"machines": [
+                {"name": "build", "host": ssh("build.invalid")},
+                {"name": "gpu", "host": ssh("gpu.invalid")},
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        // The declared ones (the server's own ~/.ssh/config hosts follow).
+        let declared = |r: Value| -> Vec<String> {
+            r["machines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["ssh_config"] == false)
+                .map(|m| m["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        {
+            let orch = Orchestrator::new(false, store(state.path()));
+            orch.restore().unwrap();
+            let (c, _rx) = client(&orch, open(&orch, root.path(), true).id);
+            let list = orch.dispatch(c, "machine.list", &json!({})).unwrap();
+            assert_eq!(declared(list), ["build", "gpu"]);
+            let left = orch
+                .dispatch(c, "machine.remove", &json!({"name": "build"}))
+                .unwrap();
+            assert_eq!(declared(left), ["gpu"]);
+            // One not declared: nothing changes.
+            let left = orch
+                .dispatch(c, "machine.remove", &json!({"name": "nope"}))
+                .unwrap();
+            assert_eq!(declared(left), ["gpu"]);
+            orch.shutdown();
+        }
+        let orch = Orchestrator::new(false, store(state.path()));
+        orch.restore().unwrap();
+        let names: Vec<String> = orch.machines().into_iter().map(|m| m.name).collect();
+        assert_eq!(names, ["gpu"], "the removal was kept");
+        orch.shutdown();
     }
 
     #[test]

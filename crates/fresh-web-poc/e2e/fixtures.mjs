@@ -51,11 +51,12 @@ function freePort() {
 
 /**
  * Start fresh-poc on a new project holding PROJECT and `files` (name ->
- * content), with a HOME of its own (the server keeps its registry there).
- * The project is a git repository with everything committed, so the git
- * plugin has nothing to say about it.
+ * content), with a HOME of its own (the server keeps its registry there;
+ * `registry`, when given, is the one it finds kept: `{machines}` declares
+ * machines). The project is a git repository with everything committed, so
+ * the git plugin has nothing to say about it.
  */
-export async function startServer(files = {}) {
+export async function startServer(files = {}, registry = null) {
   const bin = binary();
   if (!existsSync(bin)) throw new Error(`${bin} not found: run \`cargo build -p fresh-web-poc\` (or set FRESH_POC)`);
   const root = mkdtempSync(join(tmpdir(), "fresh-poc-e2e-"));
@@ -83,6 +84,11 @@ export async function startServer(files = {}) {
   git("commit", "-q", "-m", "fixture");
 
   const port = await freePort();
+  if (registry !== null) {
+    const kept = join(home, ".local/share/fresh-poc");
+    mkdirSync(kept, { recursive: true });
+    writeFileSync(join(kept, `orchestrator-${port}.json`), JSON.stringify(registry));
+  }
   const proc = spawn(bin, ["--port", String(port), project], { env, stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
   await new Promise((ok, fail) => {
@@ -113,11 +119,12 @@ export async function startServer(files = {}) {
   };
 }
 
-/** One server for the tests of the spec file that calls this. */
-export function useServer(files = {}) {
+/** One server for the tests of the spec file that calls this (`files` and
+ * `registry` as `startServer` takes them). */
+export function useServer(files = {}, registry = null) {
   /** @type {{server: Awaited<ReturnType<typeof startServer>> | null}} */
   const held = { server: null };
-  test.beforeAll(async () => { held.server = await startServer(files); });
+  test.beforeAll(async () => { held.server = await startServer(files, registry); });
   test.afterAll(async () => { await held.server?.stop(); held.server = null; });
   return () => {
     if (held.server === null) throw new Error("no server");

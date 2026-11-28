@@ -192,6 +192,19 @@ function hostsIn(machines, choice) {
   const name = choice.name;
   return machines.filter((x) => x.name === name).map((m) => m.host);
 }
+// The choice once the machines changed: a declared one no longer there
+// is this machine.
+/** function stillThere(machines: Machine[], c: MachineChoice) => MachineChoice */
+function stillThere(machines, c) { return c.kind === "declared" ? chosenOf(machines, [c.name]) : c; }
+// The declared machine a choice names, to remove (a list of at most one:
+// none for this machine, one being added, or a host of ~/.ssh/config,
+// which is not declared).
+/** function removableIn(machines: Machine[], c: MachineChoice) => String[] */
+function removableIn(machines, c) {
+  if (c.kind !== "declared") return [];
+  const name = c.name;
+  return machines.some((m) => m.name === name && !m.ssh_config) ? [name] : [];
+}
 // The machine choices: this machine, the declared ones, the hosts in
 // ~/.ssh/config (they need no declaring) and (`withAdd`) "Add…", which
 // declares another; `chosen` the one chosen.
@@ -1144,6 +1157,29 @@ export class Orchestrator {
       add.busy = false;
       render();
     };
+    // The machines changed (as `machine.list` or `.remove` answered): a
+    // choice of one no longer there is this machine.
+    /** const machinesAre: (Machine[]) => Undefined */
+    const machinesAre = (machines) => {
+      this.machines = machines;
+      const was = f.machine;
+      f.machine = stillThere(machines, was);
+      add.back = stillThere(machines, add.back);
+      render();
+      if (!sameMachine(was, f.machine)) checkGit();
+    };
+    // The machines as the server has them now: another client may have
+    // declared one, or removed one, since this one was told.
+    const reread = async () => {
+      try { machinesAre((await rpc("machine.list", {})).machines); } catch (e) { f.error = failure(e); render(); }
+    };
+    // Forget declared machine `name`, once the user confirms (workspaces
+    // open on it stay open).
+    const removeMachine = async (name) => {
+      if (!(await this.editor.confirm(`Remove machine ${name}? Workspaces open on it stay open.`, "Remove Machine"))) { panel.focus("machine"); return; }
+      try { machinesAre((await rpc("machine.remove", { name })).machines); } catch (e) { f.error = failure(e); render(); }
+      panel.focus("machine");
+    };
     // Load the folders in `path` on the chosen machine; with `asBase`, the
     // browser starts there.
     const load = async (path, asBase) => {
@@ -1279,6 +1315,7 @@ export class Orchestrator {
         ui.row({ ...ui.BOX, class: "orch-opts" }, [
           labelled("Agent", agentSelect(f.agent, (v) => { f.agent = v; render(); })),
           labelled("Machine", this.machineSelect("machine", f.machine, true, machineChanged)),
+          ...removableIn(this.machines, f.machine).map((name) => ui.button({ ...ui.BUTTON, title: `Remove ${name} from the machines`, onClick: () => { removeMachine(name); } }, "Remove…")),
           ...(adding ? [] : [ui.checkbox({
             ...ui.CHECKBOX,
             key: "worktree",
@@ -1313,6 +1350,7 @@ export class Orchestrator {
     };
     render();
     checkGit();
+    reread();
     panel.focus(f.machine.kind === "adding" ? "add-target" : "prompt");
   }
 }

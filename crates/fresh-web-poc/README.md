@@ -204,10 +204,13 @@ Operations:
   the user declared, kept with the registry, then each `Host` alias in
   `~/.ssh/config` on the server's machine (not a pattern; `Include`s
   followed), which needs no declaring and is reached by its alias.
-  `hello` answers them (`machines`, each `{name, host, ssh_config}`),
-  `machine.add` (`{name, host}`: the host is reached first, so one that
-  cannot be is refused; without a name it is called by its host; a name
-  already declared is redeclared; answers `{machines}`), and
+  `hello` answers them, and so does `machine.list` (`{machines}`, each
+  `{name, host, ssh_config}`; New Workspace asks again as it opens, since
+  another client may have changed them), `machine.add` (`{name, host}`:
+  the host is reached first, so one that cannot be is refused; without a
+  name it is called by its host; a name already declared is redeclared;
+  answers `{machines}`), `machine.remove` (`{name}`: a declared machine
+  is forgotten; workspaces open on it stay open; answers `{machines}`), and
   `machine.browse` (`{host, path}`: the folders in `path` on that host,
   through its authority, for choosing a workspace's folder; `""`, `~` and
   `~/…` start at the home folder there; answers `{path, parent, home,
@@ -238,7 +241,10 @@ Operations:
   it up again when the server restarts), `term.input`, `term.resize`,
   `term.attach` (the replay, and `{name, command, agent, title, state}`),
   `term.close`
-- `proc.run`
+- `proc.run` (`{program, args, cwd}`: answers `{proc}`; `proc.exit`
+  says how it ended), `proc.kill` (`{proc}`: the process and its process
+  group are stopped on the host; answers `{killed}`, whether it was
+  running)
 - `lsp.call` (any request about a document: `{doc, method, params,
   pos}`; or about the workspace, such as `workspace/symbol`: `{language,
   method, params}`, to that language's running server), `lsp.status` (`{language:

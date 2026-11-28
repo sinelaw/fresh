@@ -572,6 +572,7 @@ impl Session {
                 let cwd = m.get("cwd").and_then(Value::as_str);
                 json!({ "proc": self.procs.run(self.room.clone(), ws, client, s(m, "program")?, &args, cwd)? })
             }
+            "proc.kill" => json!({ "killed": self.procs.kill(u(m, "proc")?) }),
 
             "lsp.call" => self.lsp_call(m)?,
             "lsp.status" => self.lsp.status(),
@@ -1316,9 +1317,7 @@ mod tests {
     /// A client of the first workspace with its event stream open, as after
     /// `GET /events`.
     pub fn client(orch: &Orchestrator) -> (u64, tokio::sync::mpsc::UnboundedReceiver<String>) {
-        let id = orch.dispatch(0, "hello", &json!({})).unwrap()["client"]
-            .as_u64()
-            .unwrap();
+        let id = orch.hello(&json!({}))["client"].as_u64().unwrap();
         (id, orch.hub.take_stream(id).unwrap())
     }
 
@@ -1347,7 +1346,7 @@ mod tests {
         let (dir, orch, s) = app(false);
         std::fs::write(dir.path().join("a.py"), "x = 1\n").unwrap();
         let (c, mut rx) = client(&orch);
-        let hello = orch.dispatch(0, "hello", &json!({})).unwrap();
+        let hello = orch.hello(&json!({}));
         assert_eq!(hello["workspace"]["trusted"], false);
         assert_eq!(
             hello["workspace"]["lsp"],
@@ -1359,6 +1358,7 @@ mod tests {
         let run = json!({"program": "sh", "args": ["-c", "echo ran"]});
         for (op, m) in [
             ("proc.run", run.clone()),
+            ("proc.kill", json!({"proc": 1})),
             ("term.open", json!({})),
             ("lsp.status", json!({})),
             (
@@ -1384,6 +1384,30 @@ mod tests {
             (exit["proc"].clone(), exit["stdout"].clone()),
             (p, json!("ran\n"))
         );
+    }
+
+    #[test]
+    fn a_process_can_be_killed() {
+        let (_dir, orch, _s) = app(true);
+        let (c, mut rx) = client(&orch);
+        let p = orch
+            .dispatch(c, "proc.run", &json!({"program": "sleep", "args": ["30"]}))
+            .unwrap()["proc"]
+            .clone();
+        let kill = |p: &Value| {
+            orch.dispatch(c, "proc.kill", &json!({ "proc": p }))
+                .unwrap()
+        };
+        assert_eq!(kill(&p), json!({"killed": true}));
+        // It ends with no code: a signal ended it.
+        let exit = event(&mut rx, "proc.exit", Duration::from_secs(10)).unwrap();
+        assert_eq!(
+            (exit["proc"].clone(), exit["code"].clone()),
+            (p.clone(), Value::Null)
+        );
+        // Killed again, or one never started: it was not running.
+        assert_eq!(kill(&p), json!({"killed": false}));
+        assert_eq!(kill(&json!(999)), json!({"killed": false}));
     }
 
     #[test]
@@ -1497,9 +1521,9 @@ mod tests {
         let status = orch
             .dispatch(c, "lsp.stop", &json!({"language": "python"}))
             .unwrap();
-        assert_eq!(status["python"], false);
+        assert_eq!(status["python"], json!({"kind": "stopped"}));
         let ev = event(&mut rx, "lsp.status", Duration::from_secs(1)).unwrap();
-        assert_eq!(ev["status"]["python"], false);
+        assert_eq!(ev["status"]["python"], json!({"kind": "stopped"}));
         // Stopped: no file of the language starts it, and requests about
         // the workspace find none.
         assert!(s.lsp.server("python").is_none());
