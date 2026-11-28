@@ -33,7 +33,9 @@
 
 #![cfg(feature = "plugins")]
 
-use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness, HarnessOptions};
+use crate::common::harness::{
+    copy_plugin, copy_plugin_lib, shell_path, EditorTestHarness, HarnessOptions,
+};
 use crossterm::event::{KeyCode, KeyModifiers};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -94,7 +96,7 @@ fn set_up_probe_workspace(
 {container_env_block}{remote_env_block}  "postCreateCommand": "{{ echo PWD=$PWD; echo REQUESTED_CWD=$FAKE_DC_REQUESTED_CWD; echo CE_TEST=${{CE_TEST-unset}}; echo RE_TEST=${{RE_TEST-unset}}; }} >> {probe} 2>&1"
 }}
 "#,
-        probe = probe.display(),
+        probe = shell_path(&probe),
     );
     fs::write(dc.join("devcontainer.json"), dc_json).unwrap();
 

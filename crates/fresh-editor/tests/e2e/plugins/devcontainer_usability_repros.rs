@@ -52,7 +52,7 @@
 
 #![cfg(feature = "plugins")]
 
-#[cfg(unix)]
+#[cfg(feature = "test-fakes")]
 use crate::common::harness::HarnessOptions;
 use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness};
 use crossterm::event::{KeyCode, KeyModifiers};
@@ -135,7 +135,7 @@ fn dev_container_command_names(harness: &EditorTestHarness) -> Vec<String> {
 /// Drive the attach popup, accept it, and pump until the container
 /// authority lands. Mirror of `devcontainer_attach_e2e::wait_for_container_authority`
 /// inlined here to keep this file self-contained.
-#[cfg(unix)]
+#[cfg(feature = "test-fakes")]
 fn attach_via_fake(harness: &mut EditorTestHarness) {
     harness
         .wait_until(|h| {
@@ -192,7 +192,7 @@ fn attach_via_fake(harness: &mut EditorTestHarness) {
 ///
 /// Kept `#[ignore]`: there is nothing left to reproduce, and the test is
 /// timing-dependent (200 ticks against real sleeps).
-#[cfg(unix)]
+#[cfg(feature = "test-fakes")]
 #[test]
 #[ignore = "the restart that caused this is gone, so there is nothing left to reproduce; the test is also timing-dependent"]
 fn dev_container_commands_persist_after_rebuild_with_broken_config() {
@@ -343,7 +343,7 @@ fn palette_popup_renders_when_layout_has_many_splits() {
 /// We assert via the command registry rather than the rendered palette
 /// because the registry is the source of truth — the palette is just
 /// a renderer over it.
-#[cfg(unix)]
+#[cfg(feature = "test-fakes")]
 #[test]
 fn palette_attach_command_hidden_when_already_attached() {
     let (_temp, workspace) = set_up_workspace();
@@ -532,7 +532,7 @@ fn broken_devcontainer_json_keeps_recovery_commands_registered() {
 /// What this fix does NOT cover: actually publishing ports that
 /// docker hasn't already mapped. That requires a host-side
 /// userspace forwarder, much larger work — separate effort.
-#[cfg(unix)]
+#[cfg(feature = "test-fakes")]
 #[test]
 fn auto_forward_notify_fires_for_configured_port() {
     fresh::i18n::set_locale("en");
@@ -604,7 +604,7 @@ fn auto_forward_notify_fires_for_configured_port() {
 /// bug as observed was a real-tmux/PTY teardown artifact and
 /// not present in the harness flow. If it fails, we'll see the
 /// concrete teardown path and can fix it.
-#[cfg(unix)]
+#[cfg(feature = "test-fakes")]
 #[test]
 fn rebuild_does_not_kill_open_terminal_buffer() {
     let (_temp, workspace) = set_up_workspace();
@@ -667,7 +667,7 @@ fn rebuild_does_not_kill_open_terminal_buffer() {
 /// log #2 with a different timestamp). Assert the split count
 /// after rebuild equals the split count after attach — i.e. the
 /// new log reused the existing split rather than stacking.
-#[cfg(unix)]
+#[cfg(feature = "test-fakes")]
 #[test]
 fn rebuild_reuses_build_log_split_instead_of_stacking() {
     let (_temp, workspace) = set_up_workspace();
@@ -740,7 +740,7 @@ fn rebuild_reuses_build_log_split_instead_of_stacking() {
 /// Regression guard: invoke `Show Container Info` then
 /// `Show Container Logs` one after the other, assert the split
 /// count stays put.
-#[cfg(unix)]
+#[cfg(feature = "test-fakes")]
 #[test]
 fn show_panels_reuse_single_split_instead_of_stacking() {
     let (_temp, workspace) = set_up_workspace();
@@ -825,7 +825,7 @@ fn show_panels_reuse_single_split_instead_of_stacking() {
 ///
 /// Regression guard: invoke `Show Container Info`, then
 /// `Show Container Logs`, and assert both buffers exist after.
-#[cfg(unix)]
+#[cfg(feature = "test-fakes")]
 #[test]
 fn show_panels_keep_per_command_buffers_alive_across_commands() {
     let (_temp, workspace) = set_up_workspace();
@@ -908,7 +908,7 @@ fn show_panels_keep_per_command_buffers_alive_across_commands() {
 /// output, lifecycle command stdout) would soft-wrap at the panel
 /// width and become unreadable. Pin: panel buffers come up with
 /// line wrap disabled.
-#[cfg(unix)]
+#[cfg(feature = "test-fakes")]
 #[test]
 fn show_container_logs_buffer_has_line_wrap_disabled() {
     let (_temp, workspace) = set_up_workspace();
@@ -989,7 +989,7 @@ fn show_container_logs_buffer_has_line_wrap_disabled() {
 /// into the shared panel slot. This test pins that the
 /// captured stdout actually lands in a buffer the user can
 /// read.
-#[cfg(unix)]
+#[cfg(feature = "test-fakes")]
 #[test]
 fn lifecycle_command_output_lands_in_panel() {
     fresh::i18n::set_locale("en");

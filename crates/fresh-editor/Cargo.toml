@@ -39,6 +39,13 @@ name = "event_debug"
 path = "src/bin/event_debug.rs"
 required-features = ["dev-bins", "runtime"]
 
+# The fake `devcontainer` / `docker` CLI the dev-container tests put on
+# `PATH`, on every platform. Test-only: never installed.
+[[bin]]
+name = "fake-devcontainer"
+path = "src/bin/fake_devcontainer.rs"
+required-features = ["test-fakes"]
+
 [[bin]]
 name = "measure_startup"
 path = "src/bin/measure_startup.rs"
@@ -101,6 +108,9 @@ precompiled-plugins = ["embed-plugins", "dep:fresh-parser-js"]
 # Feature for optional development binaries (generate_schema, event_debug)
 # Includes ratatui for theme type definitions needed by schema generation
 dev-bins = ["dep:ratatui", "dep:vt100"]
+# Builds the test-only fakes (`fake-devcontainer`) the e2e tests run. No
+# dependencies of its own, so any test configuration can turn it on.
+test-fakes = []
 # Builds the `fresh-console-shim` bin (fresh-gui.com). Windows only; pass it
 # alongside `gui` when building the Windows GUI release.
 windows-console-shim = []

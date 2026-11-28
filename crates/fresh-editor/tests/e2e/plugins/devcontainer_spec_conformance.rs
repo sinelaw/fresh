@@ -31,7 +31,9 @@
 
 #![cfg(feature = "plugins")]
 
-use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness, HarnessOptions};
+use crate::common::harness::{
+    copy_plugin, copy_plugin_lib, shell_path, EditorTestHarness, HarnessOptions,
+};
 use crossterm::event::{KeyCode, KeyModifiers};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -258,10 +260,10 @@ fn lifecycle_object_form_must_run_in_parallel() {
     let barrier = |own_start: &Path, sib1: &Path, sib2: &Path, own_done: &Path| -> String {
         format!(
             r#"sh -c 'touch {own_start} && for i in $(seq 1 30); do if [ -f {sib1} ] && [ -f {sib2} ]; then touch {own_done}; exit 0; fi; sleep 0.1; done; exit 1'"#,
-            own_start = own_start.display(),
-            sib1 = sib1.display(),
-            sib2 = sib2.display(),
-            own_done = own_done.display(),
+            own_start = shell_path(&own_start),
+            sib1 = shell_path(&sib1),
+            sib2 = shell_path(&sib2),
+            own_done = shell_path(&own_done),
         )
     };
 
@@ -347,7 +349,7 @@ fn lifecycle_array_form_executes_verbatim() {
   "postCreateCommand": ["sh", "-c", "touch {}"]
 }}
 "#,
-        probe.display(),
+        shell_path(&probe),
     );
     let (_w_temp, workspace) = workspace_with_devcontainer(&dc_json);
 
@@ -387,7 +389,7 @@ fn no_user_means_no_dash_u_flag() {
   "postCreateCommand": "echo USER_FLAG=${{FAKE_DC_USER-NONE}} > {}"
 }}
 "#,
-        probe.display(),
+        shell_path(&probe),
     );
     let (_w_temp, workspace) = workspace_with_devcontainer(&dc_json);
 
@@ -436,7 +438,7 @@ fn remote_user_defaults_to_container_user() {
   "postCreateCommand": "echo USER=$FAKE_DC_USER >> {}"
 }}
 "#,
-        probe.display(),
+        shell_path(&probe),
     );
     let (_w_temp, workspace) = workspace_with_devcontainer(&dc_json);
 
@@ -588,7 +590,7 @@ fn lifecycle_object_form_must_run_all_entries_even_on_failure() {
   }}
 }}
 "#,
-        b = b_sentinel.display(),
+        b = shell_path(&b_sentinel),
     );
     let (_w_temp, workspace) = workspace_with_devcontainer(&dc_json);
 
@@ -697,7 +699,7 @@ fn lifecycle_hooks_fire_in_spec_order_during_up() {
   "postAttachCommand":   "echo postAttach >> {p}"
 }}
 "#,
-        p = order.display(),
+        p = shell_path(&order),
     );
     let (_w_temp, workspace) = workspace_with_devcontainer(&dc_json);
 
@@ -1008,8 +1010,8 @@ fn user_env_probe_must_apply_captured_env_to_lifecycle_commands() {
   "postCreateCommand": "echo PROBED=${{PROBED_VAR-unset}} >> {p}"
 }}
 "#,
-        rc = rc_path.display(),
-        p = probed.display(),
+        rc = shell_path(&rc_path),
+        p = shell_path(&probed),
     );
     let (_w_temp, workspace) = workspace_with_devcontainer(&dc_json);
 
@@ -1119,7 +1121,7 @@ fn wait_for_default_blocks_up_at_update_content_command() {
   "postAttachCommand":   "sleep 1.4 && echo postAttach >> {p}"
 }}
 "#,
-        p = order.display(),
+        p = shell_path(&order),
     );
     let (_w_temp, workspace) = workspace_with_devcontainer(&dc_json);
 
@@ -1205,7 +1207,7 @@ fn wait_for_explicit_value_changes_the_cutoff() {
   "postCreateCommand":   "sleep 1.2 && echo postCreate >> {p}"
 }}
 "#,
-        p = order.display(),
+        p = shell_path(&order),
     );
     let (_w_temp, workspace) = workspace_with_devcontainer(&dc_json);
 

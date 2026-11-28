@@ -300,7 +300,7 @@ jobs:
       - name: Editor plugin tests (Debian package features)
         env:
           FRESH_REQUIRE_PRECOMPILED_PLUGINS: "1"
-        run: cargo test --locked -p fresh-editor --no-default-features --features runtime,plugins,embed-plugins,precompiled-plugins --test all_tests plugin
+        run: cargo test --locked -p fresh-editor --no-default-features --features runtime,plugins,embed-plugins,precompiled-plugins,test-fakes --test all_tests plugin
       # Every bundled plugin has build-time JavaScript, so the package runs
       # them without esbuild.
       - name: Bundled plugins are precompiled

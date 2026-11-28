@@ -1,5 +1,5 @@
 //! End-to-end coverage for the dev-container *attach* flow against
-//! the in-tree fake CLI ([`scripts/fake-devcontainer/`]).
+//! the fake CLI (`src/bin/fake_devcontainer.rs`), on every platform.
 //!
 //! Drives Flow A from `docs/internal/FAKE_DEVCONTAINER_TEST_PLAN.md`:
 //! launch the editor in a workspace with a `.devcontainer/devcontainer.json`,
@@ -8,7 +8,7 @@
 //!
 //! No Docker daemon, no Node, no `@devcontainers/cli` install — the
 //! harness's [`with_fake_devcontainer`] helper points the editor at
-//! the bash shims that ship in-tree and an isolated state directory.
+//! the fake and an isolated state directory.
 //!
 //! Asserts go through the editor's public state surface
 //! (`Authority::display_label`, on-disk state files, plugin global
@@ -257,7 +257,6 @@ fn drop_workspace_temp(_workspace: &Path) {}
 ///      runtime so the harness doesn't need an LSP wired up).
 ///   4. Assertion #2: that exec carries `PATH=...` we set up — the
 ///      whole point of the env-plumbing fix.
-#[cfg(unix)]
 #[test]
 fn user_env_probe_capture_propagates_path_into_subsequent_execs() {
     use crossterm::event::KeyCode;
@@ -759,9 +758,9 @@ fn attach_missing_container_id_surfaces_failed_attach_popup() {
 /// actually care about — "can the CLI be spawned?" — by running it
 /// directly.
 ///
-/// Modeled here (the suite is unix-only) by shadowing `which` with a
-/// shim that denies knowledge of `devcontainer` while the fake CLI
-/// stays on PATH: attach must still succeed.
+/// On Windows that is simply the host: there is no `which`. On Unix it is
+/// modeled by shadowing `which` with a shim that denies knowledge of
+/// `devcontainer` while the fake CLI stays on PATH. Attach must succeed.
 #[test]
 fn attach_succeeds_when_which_cannot_locate_cli() {
     let (_workspace_temp, workspace) = set_up_workspace();
@@ -779,23 +778,25 @@ fn attach_succeeds_when_which_cannot_locate_cli() {
     // FAKE_DC_* env knobs above). The shim fails only for
     // `devcontainer` and delegates everything else, so the rest of the
     // attach flow (sh, mkdir, docker) is unaffected.
-    let shim_temp = tempfile::tempdir().unwrap();
-    let shim = shim_temp.path().join("which");
-    fs::write(
-        &shim,
-        "#!/bin/sh\n\
-         for a in \"$@\"; do [ \"$a\" = devcontainer ] && exit 1; done\n\
-         [ -x /usr/bin/which ] && exec /usr/bin/which \"$@\"\n\
-         exit 127\n",
-    )
-    .unwrap();
-    {
+    #[cfg(unix)]
+    let _shim_temp = {
+        let shim_temp = tempfile::tempdir().unwrap();
+        let shim = shim_temp.path().join("which");
+        fs::write(
+            &shim,
+            "#!/bin/sh\n\
+             for a in \"$@\"; do [ \"$a\" = devcontainer ] && exit 1; done\n\
+             [ -x /usr/bin/which ] && exec /usr/bin/which \"$@\"\n\
+             exit 127\n",
+        )
+        .unwrap();
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    harness
-        .fake_devcontainer_env()
-        .prepend_dir(shim_temp.path());
+        harness
+            .fake_devcontainer_env()
+            .prepend_dir(shim_temp.path());
+        shim_temp
+    };
     harness.tick_and_render().unwrap();
 
     accept_attach(&mut harness);
