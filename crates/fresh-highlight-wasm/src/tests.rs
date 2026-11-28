@@ -1,6 +1,12 @@
 //! The `hl_*` calls through their C ABI, as the web client makes them.
 
 use super::*;
+use syntect::parsing::SyntaxSet;
+
+/// A test's length as a word.
+fn word(n: usize) -> u32 {
+    super::word(n).unwrap()
+}
 
 const TINY: &str = "\
 %YAML 1.2

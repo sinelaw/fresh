@@ -20,7 +20,7 @@ mod highlighter;
 pub mod structure;
 mod wash;
 
-pub use build::{build_syntax_set, dump_syntax_set, BuildError, Grammar};
+pub use build::{build_syntax_set, dump_syntax_set, load_syntax_set, BuildError, Grammar};
 pub use category::{scope_to_category, Category};
 pub use declared::{DeclaredRegion, RegionStatus};
 pub use highlighter::{Error, Highlighter, LineRuns, Run};

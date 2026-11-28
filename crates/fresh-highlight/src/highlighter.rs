@@ -312,23 +312,6 @@ impl Highlighter {
         Ok(statuses)
     }
 
-    /// Replace document `doc`'s whole text. Its syntax and wanted range
-    /// stay; the regions declared over it, which were ranges of the text
-    /// replaced, do not.
-    pub fn replace(&mut self, doc: u32, text: &str) -> Result<(), Error> {
-        check_size(doc, text.len())?;
-        let d = self.document(doc)?;
-        let host = match d.host {
-            Host::Grammar => Host::Grammar,
-            Host::Declared(_) => Host::Declared(Vec::new()),
-        };
-        *d = Document {
-            wanted: d.wanted.clone(),
-            ..Document::new(d.syntax, host, text)
-        };
-        Ok(())
-    }
-
     pub fn close(&mut self, doc: u32) -> Result<(), Error> {
         self.documents
             .remove(&doc)

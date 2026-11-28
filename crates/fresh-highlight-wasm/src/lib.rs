@@ -24,15 +24,14 @@ mod markers;
 
 use encoding::Reader;
 use fresh_highlight::{
-    Category, DeclaredRegion, Grammar, Highlighter, LineRuns, RegionRole, RegionStatus, Roles,
-    TableLine, TableRole,
+    load_syntax_set, Category, DeclaredRegion, Grammar, Highlighter, LineRuns, RegionRole,
+    RegionStatus, Roles, TableLine, TableRole,
 };
 use markers::{Markers, Placed};
 use std::alloc::{alloc, dealloc, Layout};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ptr::{self, NonNull};
-use syntect::parsing::SyntaxSet;
 
 /// The call succeeded.
 pub const OK: u32 = 0;
@@ -109,7 +108,8 @@ impl Default for Module {
     fn default() -> Self {
         Module {
             highlighter: None,
-            error: framed(&[]),
+            // No message yet: a frame of length 0.
+            error: 0u32.to_le_bytes().to_vec(),
             taken: Vec::new(),
             categories: Vec::new(),
             built: Vec::new(),
@@ -144,10 +144,10 @@ impl Module {
     /// An answer's words as the answer buffer, or the failure: the buffer's
     /// address, null on failure.
     fn answer(&mut self, words: Result<Vec<u32>, String>) -> *const u32 {
-        match words {
-            Ok(words) => {
+        match words.and_then(|words| Ok((word(words.len())?, words))) {
+            Ok((len, words)) => {
                 self.answer.clear();
-                self.answer.push(word(words.len()));
+                self.answer.push(len);
                 self.answer.extend(words);
                 self.answer.as_ptr()
             }
@@ -159,7 +159,10 @@ impl Module {
     }
 
     fn fail(&mut self, message: &str) {
-        self.error = framed(message.as_bytes());
+        // A message too long to frame is reported by why it could not be.
+        self.error = framed(message.as_bytes())
+            .or_else(|too_long| framed(too_long.as_bytes()))
+            .expect("the reason a message is too long frames");
     }
 
     /// A call's result as its return code.
@@ -174,18 +177,23 @@ impl Module {
     }
 }
 
-/// A count or offset as a word. Everything counted lives in wasm32 memory.
-fn word(n: usize) -> u32 {
-    u32::try_from(n).expect("counts fit the wasm32 address space")
+/// A count, offset or id as a word, the unit the C ABI answers in; one
+/// that does not fit is an error.
+fn word<N>(n: N) -> Result<u32, String>
+where
+    N: TryInto<u32> + Copy + std::fmt::Display,
+{
+    n.try_into()
+        .map_err(|_| format!("{n} does not fit in 32 bits"))
 }
 
 /// `bytes` behind their length: `[len u32][bytes]`.
-fn framed(bytes: &[u8]) -> Vec<u8> {
-    word(bytes.len())
+fn framed(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    Ok(word(bytes.len())?
         .to_le_bytes()
         .into_iter()
         .chain(bytes.iter().copied())
-        .collect()
+        .collect())
 }
 
 /// # Safety
@@ -257,9 +265,9 @@ pub unsafe extern "C" fn hl_init(ptr: *const u8, len: u32) -> u32 {
     // SAFETY: the caller's contract.
     let packdump = unsafe { bytes(ptr, len) };
     with(|m| {
-        let loaded = syntect::dumps::from_uncompressed_data::<SyntaxSet>(packdump)
+        let loaded = load_syntax_set(packdump)
             .map(|syntaxes| m.highlighter = Some(Highlighter::new(syntaxes)))
-            .map_err(|e| format!("cannot load the syntax set: {e}"));
+            .map_err(|e| e.to_string());
         m.code(loaded)
     })
 }
@@ -405,11 +413,14 @@ pub unsafe extern "C" fn hl_build(
                 })
             })?;
             reader.finish()?;
-            fresh_highlight::build_syntax_set(packdump, &grammars).map_err(|e| e.to_string())
+            framed(
+                &fresh_highlight::build_syntax_set(packdump, &grammars)
+                    .map_err(|e| e.to_string())?,
+            )
         })();
         match built {
             Ok(set) => {
-                m.built = framed(&set);
+                m.built = set;
                 m.built.as_ptr()
             }
             Err(message) => {
@@ -417,25 +428,6 @@ pub unsafe extern "C" fn hl_build(
                 ptr::null()
             }
         }
-    })
-}
-
-/// Replace document `doc`'s whole text. A document opened for declared
-/// regions loses them: they were ranges of the text replaced.
-///
-/// # Safety
-/// `text_ptr` points to `text_len` readable bytes.
-#[no_mangle]
-pub unsafe extern "C" fn hl_replace(doc: u32, text_ptr: *const u8, text_len: u32) -> u32 {
-    with(|m| {
-        let replaced = (|| {
-            // SAFETY: the caller's contract.
-            let text = unsafe { text(text_ptr, text_len)? };
-            m.highlighter()?
-                .replace(doc, text)
-                .map_err(|e| e.to_string())
-        })();
-        m.code(replaced)
     })
 }
 
@@ -522,10 +514,10 @@ pub extern "C" fn hl_work(budget_bytes: u32) -> u32 {
 #[no_mangle]
 pub extern "C" fn hl_take(doc: u32) -> *const u32 {
     with(|m| {
-        let taken = (|| m.highlighter()?.take(doc).map_err(|e| e.to_string()))();
+        let taken = (|| encode(&m.highlighter()?.take(doc).map_err(|e| e.to_string())?))();
         match taken {
-            Ok(lines) => {
-                encode(&lines, &mut m.taken);
+            Ok(words) => {
+                m.taken = words;
                 m.taken.as_ptr()
             }
             Err(message) => {
@@ -578,11 +570,10 @@ fn table_flags(table: TableLine) -> u32 {
     role | first_row | last
 }
 
-fn encode(lines: &[LineRuns], out: &mut Vec<u32>) {
-    out.clear();
-    out.extend([0, word(lines.len())]);
+fn encode(lines: &[LineRuns]) -> Result<Vec<u32>, String> {
+    let mut out = vec![0, word(lines.len())?];
     for line in lines {
-        out.extend([line.line, flags(line), word(line.runs.len())]);
+        out.extend([line.line, flags(line), word(line.runs.len())?]);
         out.extend(line.runs.iter().flat_map(|run| {
             [
                 run.start,
@@ -592,7 +583,8 @@ fn encode(lines: &[LineRuns], out: &mut Vec<u32>) {
             ]
         }));
     }
-    out[0] = word(out.len());
+    out[0] = word(out.len())?;
+    Ok(out)
 }
 
 /// The last error: `[len u32][utf8]` (empty before any).
@@ -612,7 +604,13 @@ pub extern "C" fn hl_categories() -> *const u8 {
                 .iter()
                 .map(|c| format!("\"{}\"", c.theme_key()))
                 .collect();
-            m.categories = framed(format!("[{}]", keys.join(",")).as_bytes());
+            match framed(format!("[{}]", keys.join(",")).as_bytes()) {
+                Ok(categories) => m.categories = categories,
+                Err(message) => {
+                    m.fail(&message);
+                    return ptr::null();
+                }
+            }
         }
         m.categories.as_ptr()
     })
@@ -752,11 +750,12 @@ pub extern "C" fn mk_query(list: u32, start: u32, end: u32) -> *const u32 {
 pub unsafe extern "C" fn uc_clusters(ptr: *const u8, len: u32) -> *const u32 {
     with(|m| {
         // SAFETY: the caller's contract.
-        let measured = unsafe { text(ptr, len) }.map(|t| {
+        let measured = unsafe { text(ptr, len) }.and_then(|t| {
             clusters::clusters(t)
                 .into_iter()
-                .flat_map(|c| [word(c.bytes), word(c.units), word(c.width)])
-                .collect()
+                .map(|c| Ok([word(c.bytes)?, word(c.units)?, word(c.width)?]))
+                .collect::<Result<Vec<_>, String>>()
+                .map(|words| words.concat())
         });
         m.answer(measured)
     })
