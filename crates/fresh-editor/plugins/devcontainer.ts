@@ -1892,20 +1892,28 @@ async function runDevcontainerUp(extraArgs: string[]): Promise<void> {
 
 // Lay out `.fresh-cache/devcontainer-logs/<timestamp>.log` under the
 // workspace. Returns the log path on success, null on failure
-// (mkdir denied, etc.). The directory carries its own
+// (permission denied, etc.). The directory carries its own
 // `.gitignore = *` so the cache never leaks into a commit without
 // the user touching their top-level `.gitignore`.
+//
+// Two things here are about Windows (#3876):
+//   - The directory is made with `editor.createDir`, not by spawning
+//     `mkdir -p`. On Windows `mkdir` is a `cmd.exe` builtin rather than
+//     a program, so spawning it fails with "program not found" and the
+//     attach never starts.
+//   - Paths are built with `editor.pathJoin`, not `${cwd}/...`. The cwd
+//     can be a verbatim `\\?\C:\...` path, and Windows takes a `/`
+//     inside a verbatim path literally rather than as a separator.
+//     `pathJoin` also matches how `closeStaleBuildLogBuffers` builds
+//     the same prefix.
 async function prepareBuildLogFile(cwd: string): Promise<string | null> {
-  const cacheDir = `${cwd}/.fresh-cache`;
-  const logDir = `${cacheDir}/devcontainer-logs`;
-  const mkRes = await editor.spawnHostProcess("mkdir", ["-p", logDir]);
-  if (mkRes.exit_code !== 0) {
-    editor.debug(
-      `devcontainer: mkdir -p ${logDir} failed: ${mkRes.stderr.trim()}`,
-    );
+  const cacheDir = editor.pathJoin(cwd, ".fresh-cache");
+  const logDir = editor.pathJoin(cacheDir, "devcontainer-logs");
+  if (!editor.createDir(editor.authorityPath(logDir))) {
+    editor.debug(`devcontainer: creating ${logDir} failed`);
     return null;
   }
-  const cacheIgnore = `${cacheDir}/.gitignore`;
+  const cacheIgnore = editor.pathJoin(cacheDir, ".gitignore");
   if (editor.readFile(editor.authorityPath(cacheIgnore)) === null) {
     // writeFile failure is non-fatal — worst case the user sees
     // `.fresh-cache/` in `git status` once.
@@ -1919,7 +1927,7 @@ async function prepareBuildLogFile(cwd: string): Promise<string | null> {
     .replace(/\.\d+Z$/, "")
     .replace(/:/g, "-")
     .replace("T", "_");
-  return `${logDir}/build-${ts}.log`;
+  return editor.pathJoin(logDir, `build-${ts}.log`);
 }
 
 function lastBuildLogKey(): string {
