@@ -180,6 +180,30 @@ fn container_command(argv: &[String]) -> Result<Command, String> {
     Ok(cmd)
 }
 
+/// Keep this process's stdout and stderr out of the processes it starts
+/// from here on. On Windows a child inherits every inheritable handle, not
+/// just its own three: a background hook given null output still held
+/// `up`'s output pipes, so whoever read `up` (the editor) waited for the
+/// hook to finish before it saw `up` end. Unix closes them on exec already.
+#[cfg(windows)]
+fn keep_own_output_from_children() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+    for handle in [io::stdout().as_raw_handle(), io::stderr().as_raw_handle()] {
+        if !handle.is_null() {
+            // SAFETY: a handle this process owns for its whole life; only
+            // its inherit flag changes. A failure leaves it inheritable,
+            // which costs only the wait described above.
+            unsafe {
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn keep_own_output_from_children() {}
+
 fn shell_command(script: &str) -> Result<Command, String> {
     container_command(&["sh".to_string(), "-c".to_string(), script.to_string()])
 }
@@ -448,12 +472,14 @@ fn cmd_up(args: &[String]) -> Result<ExitCode, String> {
 
     // The hooks the CLI runs in the container, in spec order, string form
     // only (as the bash fake did). Up to and including `waitFor` (default
-    // `updateContentCommand`) they block `up`; the rest run in the
-    // background so `up` returns first.
+    // `updateContentCommand`) they block `up`. The rest run after `up`
+    // returns, still one after another in spec order, each only if the one
+    // before succeeded: one background shell runs them all.
     if let Some(config) = config.as_ref() {
         let wait_for = config_string(Some(config), "waitFor")
             .unwrap_or_else(|| "updateContentCommand".to_string());
         let mut blocking = true;
+        let mut deferred: Vec<String> = Vec::new();
         for hook in [
             "onCreateCommand",
             "updateContentCommand",
@@ -462,12 +488,11 @@ fn cmd_up(args: &[String]) -> Result<ExitCode, String> {
             "postAttachCommand",
         ] {
             if let Some(script) = config_string(Some(config), hook) {
-                let mut cmd = shell_command(&script)?;
-                cmd.current_dir(&workspace_path)
-                    .envs(container_env.iter().cloned());
                 if blocking {
                     progress.emit(&format!("[+] Running {hook}"));
-                    let status = cmd
+                    let status = shell_command(&script)?
+                        .current_dir(&workspace_path)
+                        .envs(container_env.iter().cloned())
                         .stdin(Stdio::null())
                         .stdout(io::stderr())
                         .status()
@@ -479,18 +504,24 @@ fn cmd_up(args: &[String]) -> Result<ExitCode, String> {
                     }
                 } else {
                     progress.emit(&format!("[+] Backgrounding {hook} (waitFor={wait_for})"));
-                    // Not waited for: it outlives `up`, as the real CLI's does.
-                    let _ = cmd
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .spawn();
+                    deferred.push(format!("( {script}\n)"));
                 }
                 progress.pause();
             }
             if hook == wait_for {
                 blocking = false;
             }
+        }
+        if !deferred.is_empty() {
+            // Not waited for: it outlives `up`, as the real CLI's does.
+            keep_own_output_from_children();
+            let _ = shell_command(&deferred.join(" && "))?
+                .current_dir(&workspace_path)
+                .envs(container_env.iter().cloned())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
         }
     }
 

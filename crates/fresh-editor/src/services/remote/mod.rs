@@ -35,6 +35,9 @@ pub use protocol::{
     decode_base64, encode_base64, ls_params, read_params, stat_params, sudo_write_params,
     write_params, AgentRequest, AgentResponse,
 };
+/// How every local spawn names its program (`PATH` order and `.cmd` shims on
+/// Windows). Crate-internal.
+pub(crate) use spawner::resolve_program;
 pub use spawner::{
     build_kube_agent_terminal_args, build_kube_terminal_args, build_ssh_agent_terminal_args,
     build_ssh_terminal_args, ssh_remote_env_launcher, LocalLongRunningSpawner, LocalProcessSpawner,

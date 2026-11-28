@@ -67,10 +67,15 @@ use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
 /// to the original string so the spawn still surfaces a meaningful error
 /// rather than masking a genuine typo.
 ///
+/// It also makes `PATH` order hold: given a bare name, `CreateProcess`
+/// searches the application's directory and `System32` before `PATH`, so a
+/// `docker.exe` in `System32` won over the one the user (or a test) put
+/// first on `PATH`.
+///
 /// On other platforms it is a pass-through: a plain `PATH` lookup already
 /// does the right thing and pre-resolving would differ only cosmetically.
 #[cfg(windows)]
-fn resolve_program(command: &str) -> Cow<'_, str> {
+pub(crate) fn resolve_program(command: &str) -> Cow<'_, str> {
     match which::which(command) {
         Ok(path) => Cow::Owned(path.to_string_lossy().into_owned()),
         Err(_) => Cow::Borrowed(command),
@@ -79,7 +84,7 @@ fn resolve_program(command: &str) -> Cow<'_, str> {
 
 /// Non-Windows pass-through — see the Windows variant for rationale.
 #[cfg(not(windows))]
-fn resolve_program(command: &str) -> Cow<'_, str> {
+pub(crate) fn resolve_program(command: &str) -> Cow<'_, str> {
     Cow::Borrowed(command)
 }
 

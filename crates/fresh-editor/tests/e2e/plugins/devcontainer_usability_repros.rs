@@ -132,6 +132,15 @@ fn dev_container_command_names(harness: &EditorTestHarness) -> Vec<String> {
 // Critical: commands disappear after a Rebuild with broken JSON
 // ---------------------------------------------------------------------------
 
+/// Whether a build log (`build-<timestamp>.log`) is on screen. By file
+/// name, not by its folder: how much of the path shows, and with which
+/// separator, differs by platform.
+#[cfg(feature = "test-fakes")]
+fn build_log_on_screen(harness: &EditorTestHarness) -> bool {
+    let screen = harness.screen_to_string();
+    screen.contains("build-") && screen.contains(".log")
+}
+
 /// Drive the attach popup, accept it, and pump until the container
 /// authority lands. Mirror of `devcontainer_attach_e2e::wait_for_container_authority`
 /// inlined here to keep this file self-contained.
@@ -685,9 +694,7 @@ fn rebuild_reuses_build_log_split_instead_of_stacking() {
     attach_via_fake(&mut harness);
     // Wait for the build log to actually land in a split (the
     // log spawn is async).
-    harness
-        .wait_until(|h| h.screen_to_string().contains("devcontainer-logs/build-"))
-        .unwrap();
+    harness.wait_until(build_log_on_screen).unwrap();
     let splits_after_attach = harness.editor().active_window().get_split_count();
 
     // 2. Trigger Rebuild via the palette — produces a new
@@ -757,9 +764,7 @@ fn show_panels_reuse_single_split_instead_of_stacking() {
     attach_via_fake(&mut harness);
     // Wait for the build log to land in the panel slot so we
     // measure the count *with* the panel split in play.
-    harness
-        .wait_until(|h| h.screen_to_string().contains("devcontainer-logs/build-"))
-        .unwrap();
+    harness.wait_until(build_log_on_screen).unwrap();
     let baseline = harness.editor().active_window().get_split_count();
 
     // Show Container Info — should reuse the panel slot.
@@ -842,9 +847,7 @@ fn show_panels_keep_per_command_buffers_alive_across_commands() {
 
     // Wait for the build log to settle so we don't race the panel
     // split's first occupant.
-    harness
-        .wait_until(|h| h.screen_to_string().contains("devcontainer-logs/build-"))
-        .unwrap();
+    harness.wait_until(build_log_on_screen).unwrap();
 
     // Show Container Info first.
     harness
@@ -922,9 +925,7 @@ fn show_container_logs_buffer_has_line_wrap_disabled() {
     .unwrap();
     harness.tick_and_render().unwrap();
     attach_via_fake(&mut harness);
-    harness
-        .wait_until(|h| h.screen_to_string().contains("devcontainer-logs/build-"))
-        .unwrap();
+    harness.wait_until(build_log_on_screen).unwrap();
 
     harness
         .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
