@@ -2,13 +2,15 @@
 //! what programs send, deflating what goes to an outer kitty.
 //!
 //! Through `flate2`, which every Debian suite packages at a version Fresh
-//! accepts (its backend is the same pure-Rust miniz_oxide).
+//! accepts. Its backend is whichever the build enables: zlib-rs in Fresh's
+//! own builds (another dependency turns it on), miniz_oxide otherwise; both
+//! produce standard zlib, at slightly different sizes.
 
 use std::io::{Read, Write};
 
-/// `data` deflated at the fastest level: on the pages a document viewer
-/// sends (8 MB of RGBA), 14-16x smaller in about 10 ms, where higher levels
-/// take 3-6x longer for 20-30% less.
+/// `data` deflated at the fastest level. On the pages a document viewer
+/// sends (8 MB of RGBA), measured with zlib-rs: 12.5-14x smaller in 6-10 ms,
+/// where level 6 takes 2-3.5x longer for a third less.
 pub(super) fn compress(data: &[u8]) -> Vec<u8> {
     let mut encoder = flate2::write::ZlibEncoder::new(
         Vec::with_capacity(data.len() / 8),
@@ -38,7 +40,9 @@ mod tests {
     fn round_trip_and_limit() {
         let data = vec![7u8; 10_000];
         let z = compress(&data);
-        assert!(z.len() < 100);
+        // The exact size depends on the backend (69 bytes with miniz_oxide,
+        // 107 with zlib-rs): only "much smaller" is the point.
+        assert!(z.len() * 10 < data.len(), "{} bytes", z.len());
         assert_eq!(decompress(&z, 10_000).as_deref(), Some(&data[..]));
         assert_eq!(decompress(&z, 9_999), None, "past the limit");
         assert_eq!(decompress(b"not zlib", 100), None);
