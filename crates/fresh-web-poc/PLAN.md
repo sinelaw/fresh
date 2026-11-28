@@ -153,7 +153,7 @@ Status: **present** (was there), **fixed** (added by this audit), **missing**
 
 | Area | Feature | Status |
 |---|---|---|
-| Chrome | Menu bar: File, Edit, View, Selection, Go, LSP, Explorer, Help, from the command registry (keys shown, toggles checked, submenus); F10 and Alt+F / E / V / S / G / X / H, arrows, letters, Escape; plugins add rows (`fresh.menus.add`); one menu component for the menu bar and every context menu; styled by Winamp (engraved rail, olive plate) and Bridge (coloured segments in the top bar) | fixed |
+| Chrome | Menu bar: File, Edit, View, Selection, Go, LSP, Explorer, Help, from the command registry (keys shown, toggles checked, submenus); F10 and Alt+F / E / V / S / G / X / H, arrows, letters, Escape; plugins add rows (`fresh.addMenuItem`); one menu component for the menu bar and every context menu; styled by Winamp (engraved rail, olive plate) and Bridge (coloured segments in the top bar) | fixed |
 | Chrome | Status bar items open their action: position → Go to Line, line ending → Set Line Ending, encoding → reopen / save with, language → Set Language (the language server follows), diagnostics → panel, LSP → server status, git branch → log, theme → Select Theme, read-only, cursors, compose; tooltips name the action and its key | fixed |
 | Chrome | Skin picker button and Ctrl+Alt+T | present |
 | Chrome | Theme picker | present |
@@ -162,7 +162,7 @@ Status: **present** (was there), **fixed** (added by this audit), **missing**
 | Layout | Drag to resize: sidebar width, bottom dock and terminal height, right dock width (remembered per workspace; double-click: default) | fixed |
 | Layout | Split right / down, close, next / previous split | present |
 | Layout | Maximize split (toggle; the others hidden, not closed; focus moves it) | fixed |
-| Layout | Scroll sync: View ▸ Scroll Sync (Toggle Scroll Sync) makes the splits showing the same buffer follow the one scrolled (the focused split, or the one the pointer scrolled since), as the editor's same-buffer sync; a comparison's two sides always scroll together, line for line past the differences (`fresh.views.linkScroll`, as the editor's scroll-sync groups) | fixed |
+| Layout | Scroll sync: View ▸ Scroll Sync (Toggle Scroll Sync) makes the splits showing the same buffer follow the one scrolled (the focused split, or the one the pointer scrolled since), as the editor's same-buffer sync; a comparison's two sides always scroll together, line for line past the differences (`fresh.linkScroll`, as the editor's scroll-sync groups) | fixed |
 | Layout | Session restore per workspace (in the browser): the splits and ratios, each split's file tabs with cursor and scroll, the active tab, sizes, sidebar and terminal | fixed |
 | Tabs | Close with ×, middle-click | present |
 | Tabs | Context menu: Close, Close Others, Close to the Right, Close Saved, Close All, Split Right / Down, Copy Path / Relative Path, Reveal in Explorer | fixed |
@@ -190,7 +190,7 @@ Status: **present** (was there), **fixed** (added by this audit), **missing**
 | Files | Set line ending (LF / CRLF / CR), reopen or save with an encoding, set language, revert | fixed (server `doc.set`, `doc.reload` with `encoding`) |
 | Files | New untitled buffer (Ctrl+N, File ▸ New File): `Untitled-N`, a server document bound to no file (`doc.new`); Save asks for a name (`doc.save_as`, which Save As uses too: the document moves to the new file); closing one with text asks Save / Discard / Cancel; restored on reload while the server keeps its unsaved text | fixed |
 | Palette | Commands, files, buffers, go to line; `path:line:col` | present |
-| Palette | Go to symbol in the file: the palette's `@` (Ctrl+Shift+O), previewed as selected, Escape goes back; plugins provide prefixes (`fresh.palette.provide`) | fixed |
+| Palette | Go to symbol in the file: the palette's `@` (Ctrl+Shift+O), previewed as selected, Escape goes back; plugins provide prefixes (`fresh.paletteMode`) | fixed |
 | Palette | Go to symbol in the workspace: the palette's `%` (the editor has no such mode, and its `#` is buffers), Go ▸ / LSP ▸ Go to Symbol in Workspace…; `workspace/symbol` asked of every running server (`lsp.call` with a `language`) | fixed |
 | Navigation | Back / forward, go to definition / references, matching bracket, paragraphs | present |
 | Navigation | Next / previous problem (F8 / Shift+F8), its message in the status bar | fixed |

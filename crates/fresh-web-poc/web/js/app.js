@@ -296,8 +296,6 @@ function spot(remember, restore) { return { remember, restore }; }
 
 // A tab's key, to find it again (a list of at most one).
 function tabKeys(b) { return tabRef(b).map(refKey); }
-// A list's first string (none: it is empty).
-/** function firstOf(xs: String[]) => String | Null */
 // What a copy takes from view `v` (a list of at most one: none when a
 // selection reaches past the held text): its selections in document
 // order, joined by newlines as paste hands them out, or with nothing
@@ -306,7 +304,8 @@ function copyText(v) {
   if (v.selections().length === 0) return [lineAt(v.buf, v.primary.pos).text + "\n"];
   return heldTexts(v.buf, v.cursors, sel).map((held) => [...held.values()].sort((x, y) => x.start - y.start).map((h) => h.text).join("\n"));
 }
-
+// A list's first string (none: it is empty).
+/** function firstOf(xs: String[]) => String | Null */
 function firstOf(xs) { return xs.length > 0 ? some(xs[0]) : none(); }
 
 // What a tab shows, to restore it: a file, an untitled document or a
@@ -557,9 +556,6 @@ export class App {
     if (this.restoring) return;
     this.session.setLayout(this.layoutSnapshot());
   }
-  // What a tab shows, as the remembered layout names it: a file by its
-  // path, an untitled document by its number, a terminal by its id (a
-  // list of at most one: a plugin's buffer is not remembered).
   // Put the remembered layout back: the splits, then each split's
   // documents (one that cannot be opened any more is left out — an
   // untitled one is there only while the server keeps it for its unsaved
@@ -1749,10 +1745,8 @@ export class App {
   }
 
   // Run command `id`, with its one optional argument (a theme name for
-  // `theme.use`, …).
-  // `id`, with its one optional argument (a theme name for `theme.use`, …).
-  // Resolves when it is done. A macro being recorded takes it (not the
-  // commands it runs itself).
+  // `theme.use`, …). Resolves when it is done; a failure is reported. A
+  // macro being recorded takes it (not the commands it runs itself).
   run(id, arg) {
     const c = this.commands.get(id);
     if (c === undefined) { this.setStatus(`No command “${id}”`); return Promise.resolve(undefined); }

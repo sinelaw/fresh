@@ -501,20 +501,20 @@ export class Orchestrator {
   }
 
   // Whether the dock is on screen.
-  dockOpen() { const p = this.editor.shown("orchestrator"); return p !== undefined && p.open; }
+  dockOpen() { const p = this.editor.shown("orchestrator"); return p !== null && p.open; }
 
   toggleDock() {
     const p = this.editor.shown("orchestrator");
-    if (p !== undefined && p.open) p.close();
+    if (p !== null && p.open) p.close();
     else this.openDock().focus("dock");
   }
 
   // Alt+O: the keyboard to the dock (opening it), and back to the editor.
   focusDock() {
     const p = this.editor.shown("orchestrator");
-    const open = p !== undefined && p.open;
-    if (p !== undefined && open && p.el.contains(document.activeElement)) { this.editor.focus(); return; }
-    (p !== undefined && open ? p : this.openDock()).focus("dock");
+    const open = p !== null && p.open;
+    if (p !== null && open && p.el.contains(document.activeElement)) { this.editor.focus(); return; }
+    (p !== null && open ? p : this.openDock()).focus("dock");
   }
 
   setGroup(g) {
@@ -589,7 +589,7 @@ export class Orchestrator {
 
   renderDock() {
     const panel = this.editor.shown("orchestrator");
-    if (panel === undefined || !panel.open) return;
+    if (panel === null || !panel.open) return;
     const others = this.needing();
     const waiting = others.filter((w) => stateOf(w) === "waiting").length, done = others.length - waiting;
     const total = this.list.length, shown = this.list.filter((w) => this.matches(w)).length;

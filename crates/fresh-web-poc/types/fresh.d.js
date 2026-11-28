@@ -229,7 +229,7 @@
 
 // ---------------------------------------------------------------- navigation
 
-// Where a file opens (`fresh.buffers.open`): at `line` (1-based; null: where
+// Where a file opens (`fresh.open`): at `line` (1-based; null: where
 // its view is) and `column` (UTF-16, 1-based), in `place` ("tab", "split"
 // or "right"), as the split's preview tab (`preview` true), in a tab of its
 // own (false) or as it is shown already (null); `focus: false` leaves the
@@ -281,7 +281,7 @@
 
 // ---------------------------------------------------------------- panels
 
-// A panel (`fresh.ui.panel`) in `place`: "bottom" (the dock), "sidebar",
+// A panel (`fresh.panel`) in `place`: "bottom" (the dock), "sidebar",
 // "left" (a column before the sidebar), "right", "bar" (above the editor)
 // or "dialog"; `onClose` runs when it is closed.
 /** type PanelOptions = {
@@ -482,8 +482,8 @@
 // back with `propsAt`), `style` overlays it.
 /** type Entry = {text: String, props: Dict<String>, style: Style | Null} */
 
-// A virtual buffer (`fresh.buffers.createVirtual`): `mode` names the keys
-// that apply in it (`fresh.modes.define`), `keep` keeps it while no view
+// A virtual buffer (`fresh.createVirtual`): `mode` names the keys
+// that apply in it (`fresh.defineMode`), `keep` keeps it while no view
 // shows it, `place` shows it ("tab", "split" or "right"; null: not shown).
 /** type VirtualOptions = {
  *   name: String,
@@ -517,7 +517,8 @@
  *   overlays: () => Range[],
  * } */
 
-// A buffer: `path()` is "" while untitled; `whole()`: its whole text is
+// A buffer: `path()` is its file's path (a list of at most one: none
+// while untitled, or for a plugin's buffer); `whole()`: its whole text is
 // held (an ordinary file, or a virtual buffer); `text(start, end)` is null
 // where the text is not held; `lines()` the held lines; `propsAt(pos)` a
 // virtual buffer's entries' props there; `setFoldRanges` the foldable
@@ -834,9 +835,9 @@
  * } */
 // A command as the plugin API lists it.
 /** type CommandInfo = {id: String, title: String, source: String, hidden: Boolean} */
-// The palette's rows for commands (`key`: its keys, "" for none) and open
-// buffers (`stored`: the server keeps it; `path` "" for none).
-// (`keys`: the keys bound to it, none for most.)
+// The palette's rows for commands (`keys`: the keys bound to it, none for
+// most) and open buffers (`stored`: the server keeps it; `path`: its
+// file's, a list of at most one: none while untitled).
 /** type PaletteCommand = {title: String, keys: String[], source: String, run: () => Undefined} */
 /** type PaletteBuffer = {
  *   name: String,

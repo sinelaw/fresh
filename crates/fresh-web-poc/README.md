@@ -381,7 +381,7 @@ in the binary by the core crate): `theme.list` names them and `theme.get`
 returns one fully resolved by the editor's loader. `web/plugins/themes.js`
 maps a theme's keys onto every variable (`themeVars`), so each theme styles
 the whole UI; `Select Theme…` previews live and the choice is remembered in
-the browser. A plugin sets them with `fresh.ui.theme({"--bg": ...})`; a
+the browser. A plugin sets them with `fresh.setTheme(app, {"--bg": ...})`; a
 skin overrides them in its stylesheet (see Skins).
 
 | Variable | What it colours |
@@ -560,10 +560,11 @@ diagnostics, colours, syntax spans, and the plugin API's records).
 
 `ot.js`, `rpc.js`'s functions, `diff.js` and `highlight.js`
 are typed. The client keeps to what inty takes by design: no class
-inheritance (a `Buffer` holds its kind's source), no rest parameters (`h`
-takes its children as one array), no setters or dynamic import, and a
-constructor only sets fields (whatever needs `this`, such as event
-listeners, is set up by a `listen()` its creator calls).
+inheritance (a `Buffer` holds its kind's source), no rest parameters
+(`ui.row` and `ui.col` take their children as one array), no setters or
+dynamic import, and a constructor only sets fields (whatever needs
+`this`, such as event listeners, is set up by a `listen()` its creator
+calls).
 
 inty's records are closed: a key left out of an object literal is not in
 its type, so an option bag whose callers each pass some of its keys does
@@ -584,9 +585,10 @@ not check. So a record lists every field, at every place one is made:
   type, not the record's. Write the record out, or use a function that
   does (`restyler`, `withWavy` in `paint.js`).
 - An option record has no default (`opts = {}`): every caller passes one
-  (`{ center: false }`). A helper's trailing argument is passed too, as its
-  "none" value where it has one (`reg(id, title, run, "")`: no key) —
-  inty counts one left out as an arity error.
+  (`{ center: false }`). A function's trailing argument is passed too
+  (`null` where it may have none) — inty counts one left out as an arity
+  error; a function with a different arity has a name of its own
+  (`register`, `registerKeyed`).
 - A class's fields are all set in its constructor, at their defaults.
 
 The records so far: decorations (`Style`, `OverlayOptions`,
@@ -594,13 +596,12 @@ The records so far: decorations (`Style`, `OverlayOptions`,
 `GutterOptions`), a drawn style (`Drawn`, in `paint.js`), navigation
 (`OpenOptions`, `CursorOptions`), panels (`PanelOptions`) and virtual
 buffers (`Entry`, `VirtualOptions`). Command specs are `{title, hidden,
-run}`. What does not check yet: the UI kit's `h()` trees (a node's props
-differ by its type, and a tree's children are one array), a language
-server request's params (a record per method through one function), menu
-item lists (`null` separators among items whose `run`s return different
-types), pick items whose `value` may be `null`, and what inty's own limits
-leave (a value narrowed from `null` or `undefined`, a key known only at
-run time, DOM declarations it lacks).
+run}`; panel UI trees (`UINode`) and menu items (`MenuItem`) are unions
+of a record per kind. What does not check yet: a language server
+request's params (a record per method through one function), pick items
+whose `value` may be `null`, and what inty's own limits leave (a value
+narrowed from `null` or `undefined`, a key known only at run time, DOM
+declarations it lacks).
 
 ## Limits
 
