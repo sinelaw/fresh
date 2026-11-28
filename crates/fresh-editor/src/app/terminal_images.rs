@@ -418,9 +418,10 @@ impl ImageCompositor {
         let mut now = Vec::new();
         for (key, draw) in pieces {
             let mut draw = draw.clone();
-            // Never on the last row: a terminal may scroll after an image
-            // that reaches it.
-            let room = bottom.saturating_sub(1).saturating_sub(draw.at.1 as u16);
+            // Keep off the last row: a terminal may scroll after an image
+            // that reaches it, and the last sixel band can reach a row past
+            // the image.
+            let room = bottom.saturating_sub(2).saturating_sub(draw.at.1 as u16);
             draw.part[3] = draw.part[3].min(room);
             if draw.part[3] == 0 {
                 continue;

@@ -219,8 +219,9 @@ pub fn half_blocks(draw: &ImageDraw, cell: (u16, u16)) -> Option<Arc<Vec<u8>>> {
     })
 }
 
-/// The part as a sixel image, `cell`-sized cells, cut down to whole sixel
-/// bands so it never reaches into the row below.
+/// The part as a sixel image of `cell`-sized cells. Sixel is drawn in bands
+/// of six pixel rows, so the last band may reach into the row below; the
+/// rows past the part are left transparent, so nothing is drawn there.
 pub fn sixel(draw: &ImageDraw, cell: (u16, u16)) -> Option<Arc<Vec<u8>>> {
     cached(&draw.image, key(2, draw, cell), || {
         let img = draw.image.decoded()?;
@@ -228,14 +229,15 @@ pub fn sixel(draw: &ImageDraw, cell: (u16, u16)) -> Option<Arc<Vec<u8>>> {
         let [c0, r0, cols, rows] = draw.part.map(u32::from);
         let (cw, ch) = (u32::from(cell.0), u32::from(cell.1));
         let width = cols * cw;
-        let height = (rows * ch) / 6 * 6;
+        let full = rows * ch;
+        let height = full.div_ceil(6) * 6;
         if width == 0 || height == 0 {
             return None;
         }
         let (ox, oy) = (f64::from(c0 * cw), f64::from(r0 * ch));
         // Palette index per pixel, `None` for transparent.
         let mut index = vec![None; width as usize * height as usize];
-        for y in 0..height {
+        for y in 0..full {
             for x in 0..width {
                 let (fx, fy) = (ox + f64::from(x), oy + f64::from(y));
                 let p = fit.sample(&img, fx, fy, fx + 1.0, fy + 1.0);
@@ -406,16 +408,17 @@ mod tests {
     }
 
     #[test]
-    fn sixel_is_whole_bands_with_the_used_colors() {
+    fn sixel_covers_every_pixel_row_in_whole_bands() {
         let draw = whole(solid(10, 20, [255, 255, 255, 255]), 1, 1);
         let six = sixel(&draw, (10, 20)).unwrap();
         let text = String::from_utf8_lossy(&six);
         assert!(
-            text.starts_with("\x1bP0;1;0q\"1;1;10;18#251;2;100;100;100"),
+            text.starts_with("\x1bP0;1;0q\"1;1;10;24#251;2;100;100;100"),
             "{text}"
         );
-        // 3 bands of 6 rows, each a run of 10 full columns.
+        // 20 rows: 3 full bands of 6, then one of 2 (the rest transparent).
         assert_eq!(text.matches("#251!10~-").count(), 3, "{text}");
+        assert!(text.contains("#251!10B-"), "{text}");
         assert!(text.ends_with("\x1b\\"));
     }
 
