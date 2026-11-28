@@ -1,0 +1,227 @@
+// What the specs share: a fresh-poc server on a throwaway project (one per
+// spec file), a page that fails its test on an uncaught error, and the
+// steps a user takes (open a file, run a command from the palette) with
+// what they see (the lines on screen, the status bar, the carets).
+//
+// The server binary is $FRESH_POC, else fresh-poc under $CARGO_TARGET_DIR
+// (default: the workspace's target/) in the debug profile: build it first
+// with `cargo build -p fresh-web-poc`.
+
+import { test as base, expect } from "@playwright/test";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import net from "node:net";
+
+const WORKSPACE = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+
+/** The fresh-poc binary the suite runs. */
+export function binary() {
+  if (process.env.FRESH_POC) return process.env.FRESH_POC;
+  const target = process.env.CARGO_TARGET_DIR ? resolve(WORKSPACE, process.env.CARGO_TARGET_DIR) : join(WORKSPACE, "target");
+  return join(target, "debug", "fresh-poc");
+}
+
+/** The project every server starts on: ASCII, multi-byte UTF-8, emoji
+ * (a skin-tone modifier, a ZWJ family), CJK, Rust and Markdown. A spec adds
+ * its own files; each test that edits uses a file of its own, since the
+ * server keeps a document's unsaved edits for the next client. */
+export const PROJECT = {
+  "main.rs": 'fn main() {\n    let x = 1;\n    println!("{}", x);\n}\n',
+  "notes.md": "# Title\n\nSome *text*.\n\n## Second\n\nMore.\n",
+  "ascii.txt": "hello world\nfoo bar foo baz foo\n",
+  "utf8.txt": "café naïve über\nx中y\n",
+  "emoji.txt": "a👍🏽\n👨‍👩‍👧x中y\n",
+};
+
+/** A free TCP port on loopback. */
+function freePort() {
+  return new Promise((ok, fail) => {
+    const s = net.createServer();
+    s.unref();
+    s.on("error", fail);
+    s.listen(0, "127.0.0.1", () => {
+      const { port } = /** @type {net.AddressInfo} */ (s.address());
+      s.close(() => ok(port));
+    });
+  });
+}
+
+/**
+ * Start fresh-poc on a new project holding PROJECT and `files` (name ->
+ * content), with a HOME of its own (the server keeps its registry there).
+ * The project is a git repository with everything committed, so the git
+ * plugin has nothing to say about it.
+ */
+export async function startServer(files = {}) {
+  const bin = binary();
+  if (!existsSync(bin)) throw new Error(`${bin} not found: run \`cargo build -p fresh-web-poc\` (or set FRESH_POC)`);
+  const root = mkdtempSync(join(tmpdir(), "fresh-poc-e2e-"));
+  const project = join(root, "project");
+  const home = join(root, "home");
+  mkdirSync(project);
+  mkdirSync(home);
+  for (const [name, text] of Object.entries({ ...PROJECT, ...files })) {
+    mkdirSync(dirname(join(project, name)), { recursive: true });
+    writeFileSync(join(project, name), text);
+  }
+  const env = {
+    ...process.env,
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, ".config"),
+    XDG_DATA_HOME: join(home, ".local/share"),
+    XDG_STATE_HOME: join(home, ".local/state"),
+    XDG_CACHE_HOME: join(home, ".cache"),
+    GIT_CONFIG_NOSYSTEM: "1",
+  };
+  delete env.FRESH_POC_WEB;
+  const git = (...args) => spawnSync("git", ["-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: project, env, stdio: "ignore" });
+  git("init", "-q");
+  git("add", "-A");
+  git("commit", "-q", "-m", "fixture");
+
+  const port = await freePort();
+  const proc = spawn(bin, ["--port", String(port), project], { env, stdio: ["ignore", "pipe", "pipe"] });
+  let output = "";
+  await new Promise((ok, fail) => {
+    const timer = setTimeout(() => fail(new Error(`fresh-poc did not start within 30s:\n${output}`)), 30_000);
+    const seen = (chunk) => {
+      output += chunk;
+      if (output.includes(`127.0.0.1:${port}/`)) { clearTimeout(timer); ok(undefined); }
+    };
+    proc.stdout.on("data", seen);
+    proc.stderr.on("data", (c) => { output += c; });
+    proc.on("exit", (code) => { clearTimeout(timer); fail(new Error(`fresh-poc exited (${code}) before serving:\n${output}`)); });
+  });
+  return {
+    url: `http://127.0.0.1:${port}/`,
+    project,
+    /** A project file's text on disk. */
+    read: (name) => readFileSync(join(project, name), "utf8"),
+    log: () => output,
+    async stop() {
+      if (proc.exitCode === null) {
+        const exited = new Promise((ok) => proc.once("exit", ok));
+        proc.kill("SIGTERM");
+        await Promise.race([exited, new Promise((ok) => setTimeout(ok, 5_000))]);
+        if (proc.exitCode === null) proc.kill("SIGKILL");
+      }
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
+}
+
+/** One server for the tests of the spec file that calls this. */
+export function useServer(files = {}) {
+  /** @type {{server: Awaited<ReturnType<typeof startServer>> | null}} */
+  const held = { server: null };
+  test.beforeAll(async () => { held.server = await startServer(files); });
+  test.afterAll(async () => { await held.server?.stop(); held.server = null; });
+  return () => {
+    if (held.server === null) throw new Error("no server");
+    return held.server;
+  };
+}
+
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** What a user does to the editor, and what they see of it. */
+export class Editor {
+  constructor(page, server) {
+    this.page = page;
+    this.server = server;
+    /** The console's error lines since the page opened. */
+    this.consoleErrors = [];
+    page.on("console", (m) => { if (m.type() === "error") this.consoleErrors.push(m.text()); });
+  }
+
+  // The page never fires `load` (its event stream stays open).
+  async goto(query = "") {
+    await this.page.goto(this.server.url + query, { waitUntil: "domcontentloaded" });
+    await this.ready();
+  }
+  // Started: a tab is showing and the editor has the keyboard.
+  async ready() {
+    await expect(this.page.locator(".pane.active .tab").first()).toBeVisible();
+    await expect(this.page.locator("#input")).toBeFocused();
+  }
+  async reload() {
+    await this.page.reload({ waitUntil: "domcontentloaded" });
+    await this.ready();
+  }
+  /** Open project file `name` (through the page's `?open=`), in front, with the keyboard. */
+  async open(name) {
+    await this.goto(`?open=${encodeURIComponent(name)}`);
+    await expect(this.activeTab).toHaveText(new RegExp(`^(● )?${escapeRe(name.split("/").pop())}×$`));
+    // Its text is on screen (every fixture file has some): keys pressed
+    // before would find nothing to move over.
+    await expect.poll(async () => (await this.lines()).join("")).not.toBe("");
+  }
+
+  get activeTab() { return this.page.locator(".pane.active .tab.active"); }
+  get rows() { return this.page.locator(".pane.active .surface .text .row"); }
+  get carets() { return this.page.locator(".pane.active .caret"); }
+  get status() { return this.page.locator("#status-left"); }
+  get facts() { return this.page.locator("#status-right"); }
+  get hint() { return this.page.locator("#topbar .hint"); }
+  get prompt() { return this.page.locator("#prompt"); }
+  /** The menu bar's title `label`. */
+  menuTitle(label) { return this.page.locator("#menubar .mtop", { hasText: new RegExp(`^${escapeRe(label)}$`) }); }
+
+  /** The lines on screen, as text (an empty line's placeholder dropped). */
+  async lines() {
+    return (await this.rows.allInnerTexts()).map((s) => s.replace(/\u200b/g, ""));
+  }
+  /** Wait until the screen's lines start with `expected`. */
+  async expectLines(expected) {
+    await expect.poll(async () => (await this.lines()).slice(0, expected.length)).toEqual(expected);
+  }
+  /** Wait until line `i` (0-based) on screen reads `text`. */
+  async expectLine(i, text) {
+    await expect.poll(async () => (await this.lines())[i]).toBe(text);
+  }
+
+  async press(...keys) {
+    for (const k of keys) await this.page.keyboard.press(k);
+  }
+  async type(text) { await this.page.keyboard.type(text); }
+
+  /** Run command `title` from the command palette (F1: the palette's key in every keymap). */
+  async command(title) {
+    await this.page.keyboard.press("F1");
+    const input = this.prompt.locator("input");
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue(">");
+    await this.page.keyboard.type(title);
+    await expect(this.prompt.locator(".list .item.sel .t")).toHaveText(title);
+    await this.page.keyboard.press("Enter");
+    await expect(this.prompt).toBeHidden();
+  }
+
+  /** Open menu `label` from the menu bar; the open menu's element. */
+  async openMenu(label) {
+    await this.menuTitle(label).click();
+    const menu = this.page.locator(".ctxmenu.of-bar");
+    await expect(menu).toBeVisible();
+    return menu;
+  }
+  /** Row `label` of an open menu. */
+  menuItem(menu, label) {
+    return menu.locator(".menu-item", { has: this.page.locator(".label", { hasText: new RegExp(`^${escapeRe(label)}$`) }) });
+  }
+}
+
+/** `page` fails its test on any uncaught error in it; `editor` drives it
+ * against the spec file's server (`useServer`). */
+export const test = base.extend({
+  page: async ({ page }, use) => {
+    const errors = [];
+    page.on("pageerror", (e) => { errors.push(`${e.name}: ${e.message}\n${e.stack ?? ""}`); });
+    await use(page);
+    expect(errors, "uncaught errors in the page").toEqual([]);
+  },
+});
+
+export { expect };
