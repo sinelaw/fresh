@@ -11,6 +11,17 @@ use std::path::PathBuf;
 const TELEMETRY_URL: &str = "https://t.getfresh.dev";
 const STAMP_FILE_NAME: &str = "telemetry_stamp";
 
+/// Set to any non-empty value other than `0` to stop telemetry from being
+/// sent. The repository's `.cargo/config.toml` sets it for every process
+/// cargo runs, so test runs (and the `fresh` binaries they spawn into empty
+/// temp data dirs, each of which would otherwise mint a new ID) never report.
+pub const NO_TELEMETRY_ENV: &str = "FRESH_NO_TELEMETRY";
+
+/// Whether telemetry is suppressed for this process.
+fn telemetry_disabled() -> bool {
+    cfg!(test) || std::env::var(NO_TELEMETRY_ENV).is_ok_and(|v| !v.is_empty() && v != "0")
+}
+
 #[derive(Serialize, Default)]
 struct Event {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -140,6 +151,10 @@ pub fn track_open(unique_id: &str) {
 }
 
 fn send(event: Event) {
+    if telemetry_disabled() {
+        tracing::debug!("Telemetry disabled ({}), not sending", NO_TELEMETRY_ENV);
+        return;
+    }
     // Serialize to JSON string to own the data for the worker thread.
     let Ok(body) = serde_json::to_string(&event) else {
         return;

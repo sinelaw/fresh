@@ -1,0 +1,5 @@
+[env]
+# Keep tests, CI and dev builds out of usage telemetry. Test runs spawn the
+# `fresh` binary into empty temp data dirs, and each one would otherwise send
+# an open event under a brand-new installation ID. Child processes inherit it.
+FRESH_NO_TELEMETRY = "1"

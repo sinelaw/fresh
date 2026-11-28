@@ -32,3 +32,13 @@ In `~/.config/fresh/config.json`:
 }
 ```
 :::
+
+## Disabling Only Telemetry
+
+To keep upgrade checks but stop telemetry, set the `FRESH_NO_TELEMETRY` environment variable to any value other than `0`:
+
+```bash
+export FRESH_NO_TELEMETRY=1
+```
+
+This is handy in CI, containers and other short-lived environments, where each run starts with an empty data directory and would otherwise report as a new installation.
