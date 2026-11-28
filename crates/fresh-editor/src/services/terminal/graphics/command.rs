@@ -4,8 +4,10 @@
 use super::image::ImageData;
 use base64::Engine as _;
 
-/// Largest file a `t=f` / `t=t` transmission may name.
-const MAX_FILE_BYTES: u64 = 256 << 20;
+/// Largest file (or shared memory object) a transmission may name.
+const MAX_FILE_BYTES: u64 = 64 << 20;
+/// Largest image, in bytes of pixels or of PNG once inflated.
+const MAX_IMAGE_BYTES: u64 = 64 << 20;
 
 pub(super) type Result<T> = std::result::Result<T, String>;
 
@@ -148,19 +150,7 @@ pub fn kitty_transmit(image: &ImageData, id: u32) -> Vec<u8> {
     if image.format != 100 {
         control.push_str(&format!(",s={},v={}", image.width, image.height));
     }
-    let inflated;
-    let bytes = if image.compressed && image.format == 100 {
-        // A compressed PNG needs its inflated size (`S`) up front; inflating
-        // it here is simpler than computing that.
-        inflated = super::render::inflate(&image.bytes).unwrap_or_default();
-        &inflated
-    } else {
-        if image.compressed {
-            control.push_str(",o=z");
-        }
-        &image.bytes
-    };
-    let payload = base64::engine::general_purpose::STANDARD.encode(bytes);
+    let payload = base64::engine::general_purpose::STANDARD.encode(&image.bytes);
     kitty_command(&control, payload.as_bytes())
 }
 
@@ -177,7 +167,7 @@ fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
 /// Turn a transmission's payload into an image. Files are read here: the
 /// outer terminal may be on another machine, and the data is needed anyway
 /// to draw it any other way.
-pub(super) fn load(cmd: &Command, payload: &[u8]) -> Result<ImageData> {
+pub(super) fn load(cmd: &Command, payload: &[u8], local_media: bool) -> Result<ImageData> {
     let format = cmd.format();
     if !matches!(format, 24 | 32 | 100) {
         return Err("EINVAL:unsupported format".into());
@@ -185,7 +175,13 @@ pub(super) fn load(cmd: &Command, payload: &[u8]) -> Result<ImageData> {
     if cmd.compression.is_some_and(|o| o != b'z') {
         return Err("EINVAL:unsupported compression".into());
     }
-    let bytes = match cmd.medium.unwrap_or(b'd') {
+    let medium = cmd.medium.unwrap_or(b'd');
+    if medium != b'd' && !local_media {
+        // The program runs elsewhere (over SSH, in a container): the paths
+        // and shared memory it names are not this machine's.
+        return Err("EBADF:Failed to read image file".into());
+    }
+    let bytes = match medium {
         b'd' => {
             let clean: Vec<u8> = payload
                 .iter()
@@ -204,36 +200,75 @@ pub(super) fn load(cmd: &Command, payload: &[u8]) -> Result<ImageData> {
     if bytes.is_empty() {
         return Err("ENODATA:no image data".into());
     }
-    let compressed = cmd.compression == Some(b'z');
-    let (width, height) = if format == 100 {
-        let size = if compressed {
-            super::render::inflate(&bytes).and_then(|png| png_size(&png))
-        } else {
-            png_size(&bytes)
-        };
-        size.ok_or("EINVAL:not a PNG image")?
+    // The size the data must inflate to (raw pixels), or at most (PNG).
+    let need = if format == 100 {
+        None
     } else {
         if cmd.s == 0 || cmd.v == 0 {
             return Err("EINVAL:missing image size".into());
         }
-        let need = cmd.s as usize * cmd.v as usize * if format == 24 { 3 } else { 4 };
-        if !compressed && bytes.len() < need {
-            return Err("ENODATA:insufficient image data".into());
+        let bpp = if format == 24 { 3 } else { 4 };
+        let need = u64::from(cmd.s)
+            .checked_mul(u64::from(cmd.v))
+            .and_then(|n| n.checked_mul(bpp))
+            .filter(|&n| n <= MAX_IMAGE_BYTES)
+            .ok_or("EFBIG:image too large")?;
+        Some(need as usize)
+    };
+    // Compressed data is inflated once, here, within the limit — never
+    // again downstream, and never past what the image can need.
+    let bytes = if cmd.compression == Some(b'z') {
+        let limit = need.unwrap_or(MAX_IMAGE_BYTES as usize);
+        miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&bytes, limit)
+            .map_err(|_| "EINVAL:bad or oversized compressed data".to_string())?
+    } else {
+        bytes
+    };
+    let (width, height) = match need {
+        None => png_size(&bytes).ok_or("EINVAL:not a PNG image")?,
+        Some(need) => {
+            if bytes.len() < need {
+                return Err("ENODATA:insufficient image data".into());
+            }
+            (cmd.s, cmd.v)
         }
-        (cmd.s, cmd.v)
     };
     if width == 0 || height == 0 {
         return Err("EINVAL:empty image".into());
     }
-    Ok(ImageData::new(format, compressed, width, height, bytes))
+    Ok(ImageData::new(format, width, height, bytes))
+}
+
+/// Read up to `cmd.size` bytes (all, when 0) from `cmd.offset` of an open
+/// regular file of at most [`MAX_FILE_BYTES`].
+fn read_slice(file: &mut std::fs::File, cmd: &Command) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+        return None;
+    }
+    if cmd.offset != 0 {
+        file.seek(SeekFrom::Start(u64::from(cmd.offset))).ok()?;
+    }
+    let mut bytes = Vec::new();
+    let limit = if cmd.size != 0 {
+        u64::from(cmd.size)
+    } else {
+        MAX_FILE_BYTES
+    };
+    file.take(limit).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
 }
 
 /// Read the file a `t=f` / `t=t` transmission names, with the protocol's
 /// safety rules: a regular file, not under `/proc`, `/sys` or `/dev`; a
 /// temporary file is deleted afterwards only from a temp directory and when
 /// its path contains `tty-graphics-protocol`.
+///
+/// The file is opened without blocking and without following a symlink, and
+/// checked on the open descriptor: a FIFO swapped in after the path was
+/// checked must not stall the terminal (the read happens with it locked).
 fn read_image_file(cmd: &Command, payload: &[u8]) -> Option<Vec<u8>> {
-    use std::io::{Read, Seek, SeekFrom};
     let decoded = base64::engine::general_purpose::STANDARD
         .decode(payload)
         .ok()?;
@@ -248,22 +283,15 @@ fn read_image_file(cmd: &Command, payload: &[u8]) -> Option<Vec<u8>> {
     {
         return None;
     }
-    let meta = std::fs::metadata(&real).ok()?;
-    if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
-        return None;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
     }
-    let mut file = std::fs::File::open(&real).ok()?;
-    if cmd.offset != 0 {
-        file.seek(SeekFrom::Start(u64::from(cmd.offset))).ok()?;
-    }
-    let mut bytes = Vec::new();
-    if cmd.size != 0 {
-        file.take(u64::from(cmd.size))
-            .read_to_end(&mut bytes)
-            .ok()?;
-    } else {
-        file.read_to_end(&mut bytes).ok()?;
-    }
+    let mut file = options.open(&real).ok()?;
+    let bytes = read_slice(&mut file, cmd)?;
     if cmd.medium == Some(b't') && is_deletable_temp_file(&real) {
         #[allow(clippy::let_underscore_must_use)]
         let _ = std::fs::remove_file(&real);
@@ -273,42 +301,58 @@ fn read_image_file(cmd: &Command, payload: &[u8]) -> Option<Vec<u8>> {
 
 /// Read the POSIX shared memory object a `t=s` transmission names, and
 /// unlink it, as the protocol says the terminal does. The name is passed to
-/// `shm_open` as given.
+/// `shm_open` as given; the object is opened without blocking (a FIFO in
+/// `/dev/shm` must not stall the terminal), checked to be a regular object,
+/// and read through `mmap`, which every platform with `shm_open` supports.
 #[cfg(unix)]
 fn read_shared_memory(cmd: &Command, payload: &[u8]) -> Option<Vec<u8>> {
-    use std::io::{Read, Seek, SeekFrom};
-    use std::os::fd::FromRawFd;
+    use std::os::fd::{AsRawFd, FromRawFd};
     let name = base64::engine::general_purpose::STANDARD
         .decode(payload)
         .ok()?;
     let name = std::ffi::CString::new(name).ok()?;
     // SAFETY: `name` is a valid NUL-terminated string; the result is
     // checked before use.
-    let fd = unsafe { libc::shm_open(name.as_ptr(), libc::O_RDONLY, 0) };
+    let fd = unsafe { libc::shm_open(name.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK, 0) };
     if fd < 0 {
         return None;
     }
     // SAFETY: `fd` was just opened and nothing else owns it; the `File`
     // closes it.
-    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+    let file = unsafe { std::fs::File::from_raw_fd(fd) };
     // The open descriptor keeps the object readable after its name goes.
     // SAFETY: as for `shm_open`.
     unsafe { libc::shm_unlink(name.as_ptr()) };
-    if file.metadata().ok()?.len() > MAX_FILE_BYTES {
+    let meta = file.metadata().ok()?;
+    let len = meta.len();
+    if !meta.is_file() || len == 0 || len > MAX_FILE_BYTES {
         return None;
     }
-    if cmd.offset != 0 {
-        file.seek(SeekFrom::Start(u64::from(cmd.offset))).ok()?;
-    }
-    let mut bytes = Vec::new();
-    if cmd.size != 0 {
-        file.take(u64::from(cmd.size))
-            .read_to_end(&mut bytes)
-            .ok()?;
+    let offset = u64::from(cmd.offset).min(len);
+    let end = if cmd.size != 0 {
+        (offset + u64::from(cmd.size)).min(len)
     } else {
-        file.read_to_end(&mut bytes).ok()?;
+        len
+    };
+    // SAFETY: a read-only shared mapping of `len` bytes of an object of at
+    // least that size; it is copied out and unmapped before returning.
+    unsafe {
+        let map = libc::mmap(
+            std::ptr::null_mut(),
+            len as usize,
+            libc::PROT_READ,
+            libc::MAP_SHARED,
+            file.as_raw_fd(),
+            0,
+        );
+        if map == libc::MAP_FAILED {
+            return None;
+        }
+        let all = std::slice::from_raw_parts(map as *const u8, len as usize);
+        let bytes = all[offset as usize..end as usize].to_vec();
+        libc::munmap(map, len as usize);
+        Some(bytes)
     }
-    Some(bytes)
 }
 
 #[cfg(not(unix))]
@@ -369,9 +413,32 @@ mod tests {
         let control = "a=t,t=s,f=24,s=1,v=1,O=3,S=3;";
         let raw = format!("{control}{payload}");
         let (cmd, payload) = Command::parse(raw.as_bytes());
-        let image = load(&cmd, payload).expect("shared memory loads");
+        let image = load(&cmd, payload, true).expect("shared memory loads");
         assert_eq!(image.bytes, [4, 5, 6]);
         // Unlinked: a second read finds nothing.
-        assert!(load(&cmd, payload).is_err());
+        assert!(load(&cmd, payload, true).is_err());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_named_as_a_file_does_not_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("pipe");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        // SAFETY: a valid path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let payload = base64::engine::general_purpose::STANDARD.encode(fifo.to_str().unwrap());
+        let raw = format!("a=t,t=f,f=24,s=1,v=1;{payload}");
+        let (cmd, payload) = Command::parse(raw.as_bytes());
+        assert!(load(&cmd, payload, true).is_err());
+    }
+
+    #[test]
+    fn compressed_data_cannot_inflate_past_the_image() {
+        // 1x1 RGB needs 3 bytes; this inflates to a megabyte.
+        let bomb = miniz_oxide::deflate::compress_to_vec_zlib(&vec![0; 1 << 20], 9);
+        let payload = base64::engine::general_purpose::STANDARD.encode(bomb);
+        let raw = format!("a=t,f=24,s=1,v=1,o=z;{payload}");
+        let (cmd, payload) = Command::parse(raw.as_bytes());
+        assert!(load(&cmd, payload, true).is_err());
     }
 }

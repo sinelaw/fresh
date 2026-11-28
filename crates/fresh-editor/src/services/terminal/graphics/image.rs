@@ -10,12 +10,10 @@ pub struct ImageData {
     key: u64,
     /// 24 (RGB), 32 (RGBA) or 100 (PNG).
     pub format: u32,
-    /// The bytes are zlib-compressed (`o=z`).
-    pub compressed: bool,
     /// Size in pixels.
     pub width: u32,
     pub height: u32,
-    /// The data, base64-decoded but otherwise as sent.
+    /// The data, base64-decoded (and inflated, if it was compressed).
     pub bytes: Vec<u8>,
     decoded: OnceLock<Option<Arc<Rgba>>>,
     /// Scaled renditions, for backends that draw the pixels themselves.
@@ -51,17 +49,10 @@ impl std::fmt::Debug for ImageData {
 }
 
 impl ImageData {
-    pub(crate) fn new(
-        format: u32,
-        compressed: bool,
-        width: u32,
-        height: u32,
-        bytes: Vec<u8>,
-    ) -> Self {
+    pub(crate) fn new(format: u32, width: u32, height: u32, bytes: Vec<u8>) -> Self {
         Self {
             key: NEXT_IMAGE_KEY.fetch_add(1, Ordering::Relaxed),
             format,
-            compressed,
             width,
             height,
             bytes,
@@ -114,12 +105,13 @@ pub struct ImageDraw {
 impl ImageDraw {
     /// The part that falls within a `cols` × `rows` screen, if any.
     pub fn clip(&self, cols: u16, rows: u16) -> Option<ImageDraw> {
-        let [c0, r0, w, h] = self.part.map(i32::from);
-        let (x, y) = self.at;
+        // In i64: `at` comes from a program's offsets and may be anywhere.
+        let [c0, r0, w, h] = self.part.map(i64::from);
+        let (x, y) = (i64::from(self.at.0), i64::from(self.at.1));
         let left = (-x).max(0);
         let top = (-y).max(0);
-        let right = (x + w).min(i32::from(cols)) - x;
-        let bottom = (y + h).min(i32::from(rows)) - y;
+        let right = (x + w).min(i64::from(cols)) - x;
+        let bottom = (y + h).min(i64::from(rows)) - y;
         if right <= left || bottom <= top {
             return None;
         }
@@ -130,7 +122,7 @@ impl ImageDraw {
             (right - left) as u16,
             (bottom - top) as u16,
         ];
-        out.at = (x + left, y + top);
+        out.at = ((x + left) as i32, (y + top) as i32);
         Some(out)
     }
 
@@ -235,7 +227,7 @@ mod tests {
 
     #[test]
     fn clipping_and_source_of_a_part() {
-        let image = Arc::new(ImageData::new(100, false, 100, 40, Vec::new()));
+        let image = Arc::new(ImageData::new(100, 100, 40, Vec::new()));
         let draw = ImageDraw {
             image,
             placement: 1,

@@ -10,28 +10,18 @@ use super::image::Fit as Sizing;
 use super::image::{ImageData, ImageDraw, RenditionKey, Rgba};
 use std::sync::Arc;
 
-/// Largest image (in pixels) decoded; bigger ones are not drawn.
-const MAX_DECODED_PIXELS: u64 = 64 << 20;
+/// Largest image (in pixels) decoded; bigger ones are not drawn. 16 M
+/// pixels is 64 MiB of RGBA, held while the image lives.
+const MAX_DECODED_PIXELS: u64 = 16 << 20;
 /// Renditions kept per image.
 const MAX_RENDITIONS: usize = 6;
-
-/// zlib-inflate (`o=z` data).
-pub fn inflate(bytes: &[u8]) -> Option<Vec<u8>> {
-    miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(bytes, 512 << 20).ok()
-}
 
 /// An image's pixels as RGBA.
 pub fn decode(image: &ImageData) -> Option<Rgba> {
     if u64::from(image.width) * u64::from(image.height) > MAX_DECODED_PIXELS {
         return None;
     }
-    let inflated;
-    let bytes: &[u8] = if image.compressed {
-        inflated = inflate(&image.bytes)?;
-        &inflated
-    } else {
-        &image.bytes
-    };
+    let bytes: &[u8] = &image.bytes;
     let (w, h) = (image.width, image.height);
     let n = w as usize * h as usize;
     let pixels = match image.format {
@@ -340,7 +330,7 @@ mod tests {
         let bytes: Vec<u8> = std::iter::repeat_n(rgba, (w * h) as usize)
             .flatten()
             .collect();
-        Arc::new(ImageData::new(32, false, w, h, bytes))
+        Arc::new(ImageData::new(32, w, h, bytes))
     }
 
     fn whole(image: Arc<ImageData>, cols: u16, rows: u16) -> ImageDraw {
@@ -360,11 +350,10 @@ mod tests {
     }
 
     #[test]
-    fn decodes_raw_and_compressed_pixels() {
-        let rgb = ImageData::new(24, false, 2, 1, vec![1, 2, 3, 4, 5, 6]);
+    fn decodes_raw_pixels() {
+        let rgb = ImageData::new(24, 2, 1, vec![1, 2, 3, 4, 5, 6]);
         assert_eq!(decode(&rgb).unwrap().pixels, [1, 2, 3, 255, 4, 5, 6, 255]);
-        let packed = miniz_oxide::deflate::compress_to_vec_zlib(&[9, 8, 7, 6], 6);
-        let rgba = ImageData::new(32, true, 1, 1, packed);
+        let rgba = ImageData::new(32, 1, 1, vec![9, 8, 7, 6]);
         assert_eq!(decode(&rgba).unwrap().pixels, [9, 8, 7, 6]);
     }
 
@@ -379,7 +368,7 @@ mod tests {
             w.write_image_data(&[255, 0, 0, 0, 255, 0, 0, 0, 255, 9, 9, 9])
                 .unwrap();
         }
-        let image = ImageData::new(100, false, 2, 2, png_bytes);
+        let image = ImageData::new(100, 2, 2, png_bytes);
         let rgba = decode(&image).unwrap();
         assert_eq!((rgba.width, rgba.height), (2, 2));
         assert_eq!(&rgba.pixels[..8], &[255, 0, 0, 255, 0, 255, 0, 255]);
@@ -398,7 +387,7 @@ mod tests {
                 });
             }
         }
-        let image = Arc::new(ImageData::new(32, false, 10, 20, bytes));
+        let image = Arc::new(ImageData::new(32, 10, 20, bytes));
         let cells = half_blocks(&whole(image, 1, 1), (10, 20)).unwrap();
         assert_eq!(&cells[..], &[255, 0, 0, 255, 0, 0, 255, 255]);
     }

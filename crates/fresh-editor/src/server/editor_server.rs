@@ -1676,11 +1676,14 @@ impl EditorServer {
                 output.clone()
             };
 
-            if !frame.is_empty() && !client.data_writer.try_write(&frame) {
-                tracing::warn!("Client {} output buffer full, dropping frame", client.id);
-            }
             // Clear full render flag after sending
             client.needs_full_render = false;
+            if !frame.is_empty() && !client.data_writer.try_write(&frame) {
+                tracing::warn!("Client {} output buffer full, dropping frame", client.id);
+                // The frame is lost, images sent in it included: the next
+                // one repaints everything and sends them again.
+                client.needs_full_render = true;
+            }
         }
 
         Ok(true)

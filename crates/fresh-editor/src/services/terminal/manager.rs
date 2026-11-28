@@ -135,6 +135,8 @@ pub struct TerminalHandle {
     /// The outer terminal's graphics: its cell size gives the PTY's size in
     /// pixels.
     graphics: GraphicsHost,
+    /// The size in pixels the PTY was last given.
+    pixels: (u16, u16),
 }
 
 /// A text area's size in pixels from the outer terminal's cell size, 0×0
@@ -156,10 +158,14 @@ impl TerminalHandle {
 
     /// Resize the terminal
     pub fn resize(&mut self, cols: u16, rows: u16) {
-        if cols != self.cols || rows != self.rows {
+        // The pixel size changes on its own when the outer terminal's cell
+        // size does (a font change, a client with another font attaching).
+        let pixels = pixel_size(&self.graphics, cols, rows);
+        if cols != self.cols || rows != self.rows || pixels != self.pixels {
             self.cols = cols;
             self.rows = rows;
-            let (px_width, px_height) = pixel_size(&self.graphics, cols, rows);
+            self.pixels = pixels;
+            let (px_width, px_height) = pixels;
             // Receiver may be dropped if terminal exited; nothing to do in that case.
             #[allow(clippy::let_underscore_must_use)]
             let _ = self.command_tx.send(TerminalCommand::Resize {
@@ -463,6 +469,7 @@ impl TerminalManager {
         let mut terminal_state = TerminalState::new(cols, rows);
         terminal_state.set_graphics_host(self.graphics.clone());
         terminal_state.set_colors(self.colors.clone());
+        terminal_state.set_remote_program(!cwd_is_local);
         let state = Arc::new(Mutex::new(terminal_state));
 
         // A *continuing* terminal (workspace restore, respawn after exit) picks
@@ -580,6 +587,7 @@ impl TerminalManager {
             master_fd,
             wt_id,
             graphics: self.graphics.clone(),
+            pixels: (px_width, px_height),
         })
     }
 

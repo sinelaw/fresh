@@ -2477,6 +2477,20 @@ impl Window {
         )
     }
 
+    /// End the synchronized updates of this window's terminals that timed
+    /// out. Whether any did (their screens changed).
+    pub(crate) fn expire_terminal_syncs(&self) -> bool {
+        let mut expired = false;
+        for id in self.terminal_manager.terminal_ids() {
+            if let Some(handle) = self.terminal_manager.get(id) {
+                if let Ok(mut state) = handle.state.lock() {
+                    expired |= state.expire_sync();
+                }
+            }
+        }
+        expired
+    }
+
     /// Size each live terminal on screen to the content slot the layout
     /// just gave its pane — the cells it is painted into. Run by every frame
     /// after it lays the panes out: a pane's chrome can change without a
@@ -2898,11 +2912,16 @@ impl Window {
             terminal_bg,
             link_highlight,
         );
+        // Images last, and with the terminal unlocked: decoding one can take
+        // a while, and the PTY reader must not wait for it.
+        let draws = state.image_draws();
+        let host = state.graphics_host().clone();
+        drop(state);
         crate::app::terminal_images::paint_pane_images(
             buf,
             content_rect,
-            state.image_draws(),
-            state.graphics_host(),
+            draws,
+            &host,
             images_to_screen,
             terminal_bg.bg,
         );

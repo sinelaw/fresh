@@ -127,10 +127,15 @@ pub(crate) struct KittyGraphics {
     next_placement: u32,
     next_seq: u64,
     stored_bytes: usize,
+    /// The program runs on another machine (SSH, a container): file and
+    /// shared-memory transfers name things that aren't this machine's.
+    remote: bool,
 }
 
 /// Ids for images transmitted without one start here.
 const ASSIGNED_ID_BASE: u32 = 0x7F00_0000;
+/// Placements one terminal keeps; past it the oldest go.
+const MAX_PLACEMENTS: usize = 4096;
 /// How deep relative placements may nest.
 const MAX_RELATIVE_DEPTH: usize = 8;
 
@@ -141,6 +146,11 @@ impl KittyGraphics {
 
     pub(crate) fn host(&self) -> &GraphicsHost {
         &self.host
+    }
+
+    /// Whether the program runs on another machine; see the field.
+    pub(crate) fn set_remote(&mut self, remote: bool) {
+        self.remote = remote;
     }
 
     /// Whether anything could be on screen.
@@ -226,15 +236,30 @@ impl KittyGraphics {
         }
     }
 
+    /// A command too long to keep (`head` is its start): it aborts any
+    /// upload in progress and is answered `EFBIG`.
+    pub(crate) fn too_large(&mut self, head: &[u8]) -> Option<String> {
+        if !self.host.accepts_images() {
+            return None;
+        }
+        self.pending = None;
+        let (cmd, _) = Command::parse(head);
+        reply(
+            &cmd,
+            Err("EFBIG:command too large; send it in chunks".into()),
+        )
+        .reply
+    }
+
     /// A transmission (or query) whose data has fully arrived.
     fn complete(&mut self, mut cmd: Command, data: Vec<u8>, grid: &dyn GridView) -> Outcome {
         if cmd.action == Some(b'q') {
             if let Some(feature) = cmd.feature {
                 return feature_reply(&cmd, feature);
             }
-            return reply(&cmd, load(&cmd, &data).map(|_| ()));
+            return reply(&cmd, load(&cmd, &data, !self.remote).map(|_| ()));
         }
-        let image = match load(&cmd, &data) {
+        let image = match load(&cmd, &data, !self.remote) {
             Ok(image) => Arc::new(image),
             Err(e) => return reply(&cmd, Err(e)),
         };
@@ -393,12 +418,7 @@ impl KittyGraphics {
             if cmd.unicode {
                 return Err("EINVAL:a virtual placement cannot be relative".into());
             }
-            let parent_exists = self.placements.values().any(|p| {
-                p.image_id == cmd.parent_image && (cmd.parent_p == 0 || p.program_p == cmd.parent_p)
-            });
-            if !parent_exists {
-                return Err("ENOPARENT:no such parent placement".into());
-            }
+            self.check_parent_chain(id, cmd)?;
             Kind::Relative {
                 parent_image: cmd.parent_image,
                 parent_p: cmd.parent_p,
@@ -417,6 +437,16 @@ impl KittyGraphics {
             // A program's placement id names one placement: placing it again
             // moves it.
             self.remove_placements(|p| p.image_id == id && p.program_p == cmd.p);
+        }
+        if self.placements.len() >= MAX_PLACEMENTS {
+            // The oldest go first (placement ids count up).
+            if let Some(&oldest) = self.placements.keys().min() {
+                if let Some(old) = self.placements.remove(&oldest) {
+                    let mut gone: HashSet<u32> = [old.image_id].into();
+                    gone.extend(self.remove_placements(|_| false));
+                    self.free_unplaced(&gone, false);
+                }
+            }
         }
         let pid = self.alloc_placement();
         self.placements.insert(
@@ -447,6 +477,39 @@ impl KittyGraphics {
             }),
             _ => None,
         })
+    }
+
+    /// A relative placement's parent must exist, must not lead back to the
+    /// placement itself, and the chain must not nest past
+    /// [`MAX_RELATIVE_DEPTH`].
+    fn check_parent_chain(&self, id: u32, cmd: &Command) -> Result<()> {
+        let find = |image: u32, p: u32| {
+            self.placements
+                .values()
+                .find(|q| q.image_id == image && (p == 0 || q.program_p == p))
+        };
+        let (mut image, mut p) = (cmd.parent_image, cmd.parent_p);
+        for depth in 0..=MAX_RELATIVE_DEPTH {
+            if image == id && (p == 0 || p == cmd.p) {
+                return Err("ECYCLE:the placement would be its own ancestor".into());
+            }
+            let Some(parent) = find(image, p) else {
+                if depth == 0 {
+                    return Err("ENOPARENT:no such parent placement".into());
+                }
+                // An ancestor that is gone: the chain ends there.
+                return Ok(());
+            };
+            match parent.kind {
+                Kind::Relative {
+                    parent_image,
+                    parent_p,
+                    ..
+                } => (image, p) = (parent_image, parent_p),
+                _ => return Ok(()),
+            }
+        }
+        Err("ETOODEEP:relative placements nest too deep".into())
     }
 
     /// The cells a placement covers: as given, or from the source size and
@@ -662,7 +725,7 @@ impl KittyGraphics {
                 });
                 if let Some((parent_pid, _)) = parent {
                     let (px, py) = at[parent_pid];
-                    let origin = (px + h, py + v);
+                    let origin = (px.saturating_add(h), py.saturating_add(v));
                     at.insert(pid, origin);
                     draws.push(self.draw_of(pid, p, origin));
                     added = true;
@@ -1149,5 +1212,45 @@ mod tests {
         // `a=d` leaves virtual placements alone.
         k.handle(b"a=d", &screen());
         assert_eq!(k.draws(&HashMap::new(), &cells).len(), 1);
+    }
+    #[test]
+    fn a_placement_cannot_be_its_own_ancestor() {
+        let mut k = graphics();
+        show(&mut k, 1, 10, 20, ",p=1");
+        let reply = k.handle(b"a=p,i=1,p=1,P=1,Q=1", &screen()).reply.unwrap();
+        assert!(reply.contains("ECYCLE"), "{reply}");
+    }
+
+    #[test]
+    fn a_remote_program_cannot_name_local_files() {
+        let mut k = graphics();
+        k.set_remote(true);
+        let path = b64(b"/etc/hostname");
+        let reply = k
+            .handle(format!("a=t,t=f,f=100,i=1;{path}").as_bytes(), &screen())
+            .reply
+            .unwrap();
+        assert!(reply.contains("EBADF"), "{reply}");
+    }
+
+    #[test]
+    fn hostile_sizes_are_refused_not_overflowed() {
+        let mut k = graphics();
+        let reply = k
+            .handle(b"a=t,f=32,s=2147483648,v=2147483648,i=5;AAAA", &screen())
+            .reply
+            .unwrap();
+        assert!(reply.contains("EFBIG"), "{reply}");
+        // A huge relative offset is drawn far away, not overflowed.
+        let parent = show(&mut k, 1, 10, 20, ",p=1");
+        k.handle(
+            format!("a=t,f=100,i=2;{}", b64(&png(10, 20))).as_bytes(),
+            &screen(),
+        );
+        k.handle(b"a=p,i=2,P=1,Q=1,H=2147483647,V=2147483647", &screen());
+        let draws = k.draws(&HashMap::from([(parent.placement, (5, 5))]), &[]);
+        assert!(draws
+            .iter()
+            .all(|d| d.clip(80, 24).is_none() || d.image.width == 10));
     }
 }

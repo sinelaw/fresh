@@ -174,6 +174,14 @@ pub fn editor_tick(
     // Repair any LSP document whose change stream was broken while its server
     // was not draining commands, so diagnostics recover without needing the
     // user to type again (#3038).
+    // A terminal program that began a synchronized update and went quiet
+    // (or died) before ending it: show what it held back once the update
+    // times out, as kitty does.
+    for window in editor.windows.values() {
+        if window.expire_terminal_syncs() {
+            needs_render = true;
+        }
+    }
     for window in editor.windows.values_mut() {
         if window.resync_desynced_lsp_documents() {
             needs_render = true;

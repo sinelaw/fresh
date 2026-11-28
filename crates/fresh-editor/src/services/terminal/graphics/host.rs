@@ -53,15 +53,15 @@ impl GraphicsBackend {
     ///
     /// Kitty graphics for kitty, Ghostty and WezTerm; sixel for terminals
     /// known to draw it (foot, Windows Terminal, iTerm2, Konsole, mlterm,
-    /// contour); half blocks otherwise — including inside tmux or screen,
-    /// which sit between Fresh and whatever would draw and would misplace
-    /// both kinds of image.
+    /// contour); half blocks otherwise — including inside tmux, screen or
+    /// Zellij, which sit between Fresh and whatever would draw and would
+    /// misplace both kinds of image.
     pub fn detect(get: impl Fn(&str) -> Option<String>) -> Self {
         let var = |name: &str| get(name).filter(|v| !v.is_empty());
         if let Some(choice) = var("FRESH_TERMINAL_GRAPHICS").and_then(|v| Self::parse(&v)) {
             return choice;
         }
-        if var("TMUX").is_some() || var("STY").is_some() {
+        if var("TMUX").is_some() || var("STY").is_some() || var("ZELLIJ").is_some() {
             return Self::HalfBlocks;
         }
         let term = var("TERM").unwrap_or_default();
@@ -95,6 +95,7 @@ pub const HOST_ENV_VARS: &[&str] = &[
     "TERM_PROGRAM",
     "TMUX",
     "STY",
+    "ZELLIJ",
     "KITTY_WINDOW_ID",
     "WT_SESSION",
     "KONSOLE_VERSION",

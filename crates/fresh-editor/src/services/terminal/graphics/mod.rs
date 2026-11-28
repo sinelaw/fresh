@@ -53,6 +53,9 @@ use scanner::{InterceptScanner, Piece};
 /// (62) with ANSI color (22).
 const DEVICE_ATTRIBUTES: &str = "\x1b[?62;22c";
 
+/// Begin synchronized update: what resumes one a piece interrupted.
+const SYNC_BEGIN: &[u8] = b"\x1b[?2026h";
+
 /// Placements made between scans for ones that left the grid, at least.
 const GC_MIN_PLACEMENTS: usize = 64;
 
@@ -89,6 +92,11 @@ impl TerminalGraphics {
         self.kitty.host()
     }
 
+    /// The program runs on another machine; see [`kitty::KittyGraphics`].
+    pub fn set_remote(&mut self, remote: bool) {
+        self.kitty.set_remote(remote);
+    }
+
     /// Feed PTY output: everything but graphics commands and pixel-size
     /// queries goes through `parser` into `term`; those are handled here, in
     /// order, with replies passed to `reply` at once (so they keep their
@@ -101,16 +109,18 @@ impl TerminalGraphics {
         reply: &mut dyn FnMut(String),
     ) {
         for piece in self.scanner.feed(data) {
-            if !matches!(piece, Piece::Pass(_) | Piece::Held(_)) {
-                // Inside a synchronized update (`CSI ? 2026 h`) the parser
-                // holds the output back to apply it all at once. What we
-                // take out of the stream must happen after what came before
-                // it — the clear and cursor move ahead of an image, say — so
-                // apply what is held first. (kitty runs graphics commands as
-                // it parses them too; synchronizing only holds back drawing.)
-                if parser.sync_timeout().pending_timeout() {
-                    parser.stop_sync(term);
-                }
+            // Inside a synchronized update (`CSI ? 2026 h`) the parser holds
+            // the output back to apply it all at once. What we take out of
+            // the stream must happen after what came before it — the clear
+            // and cursor move ahead of an image, a query the emulator answers
+            // ahead of ours — so apply what is held, handle the piece, and
+            // resume the update so the rest of the frame is still held.
+            // (kitty runs graphics commands as it parses them too;
+            // synchronizing only holds back drawing.)
+            let resume_sync = !matches!(piece, Piece::Pass(_) | Piece::Held(_))
+                && parser.sync_timeout().pending_timeout();
+            if resume_sync {
+                parser.stop_sync(term);
             }
             match piece {
                 Piece::Pass(range) => parser.advance(term, &data[range]),
@@ -126,6 +136,14 @@ impl TerminalGraphics {
                 // for an answer until they time out. A VT220 with color, as
                 // most terminals answer, is what they detect support by.
                 Piece::DeviceAttributes => reply(DEVICE_ATTRIBUTES.to_string()),
+                Piece::GraphicsTooLarge(head) => {
+                    if let Some(answer) = self.kitty.too_large(&head) {
+                        reply(answer);
+                    }
+                }
+            }
+            if resume_sync {
+                parser.advance(term, SYNC_BEGIN);
             }
         }
     }
@@ -169,7 +187,9 @@ impl TerminalGraphics {
     /// The program left the alternate screen: what it placed there went with
     /// it.
     pub fn left_alt_screen(&mut self) {
-        self.kitty.forget_alt_screen();
+        if self.kitty.has_placements() {
+            self.kitty.forget_alt_screen();
+        }
     }
 
     /// The scrollback was cleared (or the terminal reset): drop placements
@@ -333,7 +353,11 @@ mod tests {
         t.process_output(b"some text\r\nmore");
         t.process_output(b"\x1b[?2026h\x1b[H\x1b[J\x1b[3;5H");
         show(&mut t, ",C=1");
+        // The rest of the frame is still held back until the update ends.
+        t.process_output(b"\x1b[6;1Hframe text");
+        assert!(!t.screen_lines().concat().contains("frame text"));
         t.process_output(b"\x1b[?2026l");
+        assert!(t.screen_lines().concat().contains("frame text"));
         assert_eq!(positions(&t), vec![((4, 2), [0, 0, 3, 3])]);
     }
 
@@ -372,5 +396,27 @@ mod tests {
         t.process_output(b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\x");
         assert!(t.drain_pty_write_queue().is_empty());
         assert_eq!(t.get_line(0)[0].c, 'x');
+    }
+    #[test]
+    fn an_alternate_screen_visit_within_one_read_leaves_nothing() {
+        let mut t = terminal();
+        let mut data = b"\x1b[?1049h".to_vec();
+        data.extend(format!("\x1b_Ga=T,f=100,q=2;{}\x1b\\", png(25, 50)).bytes());
+        data.extend(b"\x1b[?1049l");
+        t.process_output(&data);
+        assert!(positions(&t).is_empty());
+        // Nor does it come back with the next visit.
+        t.process_output(b"\x1b[?1049h");
+        assert!(positions(&t).is_empty());
+    }
+
+    #[test]
+    fn a_synchronized_update_that_never_ends_times_out() {
+        let mut t = terminal();
+        t.process_output(b"\x1b[?2026hheld");
+        assert!(!t.screen_lines().concat().contains("held"));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(t.expire_sync());
+        assert!(t.screen_lines().concat().contains("held"));
     }
 }

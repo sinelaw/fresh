@@ -19,7 +19,13 @@ pub(crate) enum Piece {
     WindowOp(u8),
     /// `CSI c` / `CSI 0 c`: primary device attributes.
     DeviceAttributes,
+    /// A graphics command too long to keep: its first bytes (the control
+    /// data, for the reply).
+    GraphicsTooLarge(Vec<u8>),
 }
+
+/// Bytes of an overlong command kept for its control data.
+const OVERFLOW_HEAD: usize = 512;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum ScanState {
@@ -112,18 +118,32 @@ impl InterceptScanner {
                 }
                 ScanState::Apc => {
                     let rest = &data[i..];
-                    let end = rest.iter().position(|&b| b == 0x1b);
+                    // ESC ends the string (as `ESC \`, or by starting another
+                    // sequence); CAN and SUB cancel it, as they do in the
+                    // emulator.
+                    let end = rest.iter().position(|&b| matches!(b, 0x1b | 0x18 | 0x1a));
                     let body = &rest[..end.unwrap_or(rest.len())];
                     if self.payload.len() + body.len() > MAX_APC_BYTES {
+                        if !self.overflow {
+                            let room = OVERFLOW_HEAD.saturating_sub(self.payload.len());
+                            self.payload
+                                .extend_from_slice(&body[..room.min(body.len())]);
+                            self.payload.truncate(OVERFLOW_HEAD);
+                        }
                         self.overflow = true;
-                        self.payload.clear();
                     } else if !self.overflow {
                         self.payload.extend_from_slice(body);
                     }
                     match end {
-                        Some(k) => {
+                        Some(k) if rest[k] == 0x1b => {
                             i += k + 1;
                             self.state = ScanState::ApcEsc;
+                        }
+                        Some(k) => {
+                            self.payload.clear();
+                            self.overflow = false;
+                            self.state = ScanState::Ground;
+                            i += k + 1;
                         }
                         None => i = data.len(),
                     }
@@ -132,7 +152,9 @@ impl InterceptScanner {
                 ScanState::ApcEsc => {
                     if b == b'\\' {
                         let payload = std::mem::take(&mut self.payload);
-                        if !std::mem::take(&mut self.overflow) {
+                        if std::mem::take(&mut self.overflow) {
+                            out.push(Piece::GraphicsTooLarge(payload));
+                        } else {
                             out.push(Piece::Graphics(payload));
                         }
                         self.state = ScanState::Ground;
@@ -240,5 +262,34 @@ mod tests {
             }
         }
         assert_eq!(passed, data);
+    }
+
+    #[test]
+    fn can_and_sub_cancel_a_graphics_command() {
+        let data = b"\x1b_Gi=1,a=q;AA\x18hello\x1b_Gi=2;BB\x1aworld";
+        let mut s = InterceptScanner::default();
+        let mut passed = Vec::new();
+        for piece in s.feed(data) {
+            match piece {
+                Piece::Pass(r) => passed.extend_from_slice(&data[r]),
+                Piece::Held(b) => passed.extend_from_slice(&b),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert_eq!(passed, b"helloworld");
+    }
+
+    #[test]
+    fn an_overlong_command_keeps_its_control_data() {
+        let mut data = b"\x1b_Ga=t,i=9;".to_vec();
+        data.extend(std::iter::repeat_n(b'A', MAX_APC_BYTES + 10));
+        data.extend_from_slice(b"\x1b\\x");
+        let mut s = InterceptScanner::default();
+        let pieces = s.feed(&data);
+        match &pieces[0] {
+            Piece::GraphicsTooLarge(head) => assert!(head.starts_with(b"a=t,i=9;")),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert_eq!(pieces.len(), 2);
     }
 }

@@ -566,11 +566,20 @@ impl ImageCompositor {
         // undrawn, and an old image would show through there.
         for old in &self.sixel_shown {
             for y in old.at.1..old.at.1 + old.size.1 {
-                for x in old.at.0..old.at.0 + old.size.0 {
-                    if let Some(c) = buf.cell(Position::new(x, y)) {
-                        cursor_to(out, (x, y));
-                        write_cell(out, c);
-                    }
+                // Start at a wide character the image's left edge cuts, and
+                // skip the cells wide characters cover: writing one there
+                // would erase the character's right half.
+                let mut x = old.at.0;
+                if x > 0 && cell_width(buf, x - 1, y) == 2 {
+                    x -= 1;
+                }
+                while x < old.at.0 + old.size.0 {
+                    let Some(c) = buf.cell(Position::new(x, y)) else {
+                        break;
+                    };
+                    cursor_to(out, (x, y));
+                    write_cell(out, c);
+                    x += cell_width(buf, x, y).max(1);
                 }
             }
         }
@@ -580,6 +589,13 @@ impl ImageCompositor {
         }
         self.sixel_shown = now;
     }
+}
+
+/// How many columns the frame's cell at (`x`, `y`) takes.
+fn cell_width(buf: &Buffer, x: u16, y: u16) -> u16 {
+    use unicode_width::UnicodeWidthStr;
+    buf.cell(Position::new(x, y))
+        .map_or(1, |c| c.symbol().width() as u16)
 }
 
 fn cursor_to(out: &mut Vec<u8>, (x, y): (u16, u16)) {
@@ -698,7 +714,7 @@ mod tests {
         let bytes: Vec<u8> = std::iter::repeat_n([200, 200, 200, 255], (w * h) as usize)
             .flatten()
             .collect();
-        Arc::new(ImageData::new(32, false, w, h, bytes))
+        Arc::new(ImageData::new(32, w, h, bytes))
     }
 
     fn draw(image: Arc<ImageData>, at: (i32, i32), grid: (u16, u16)) -> ImageDraw {
@@ -839,5 +855,19 @@ mod tests {
         comp.area = Some(Rect::new(0, 0, 1, 1));
         let again = frame(&host, &mut comp, &img, |_| {});
         assert!(again.contains("a=t,"), "{again}");
+    }
+    #[test]
+    fn sixel_cleanup_leaves_wide_characters_whole() {
+        let host = host(GraphicsBackend::Sixel);
+        let mut comp = ImageCompositor::default();
+        let img = image(40, 40);
+        frame(&host, &mut comp, &img, |_| {});
+        // The image is gone and a wide character sits where it was.
+        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 6));
+        buf.set_string(2, 1, "中", ratatui::style::Style::default());
+        comp.collect(&buf, &host);
+        let out = String::from_utf8_lossy(&comp.finish_frame(&buf, &host)).into_owned();
+        assert!(out.contains("\x1b[2;3H\x1b[0m中\x1b[2;5H"), "{out}");
+        assert!(!out.contains("\x1b[2;4H"), "{out}");
     }
 }

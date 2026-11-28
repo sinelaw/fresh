@@ -692,6 +692,28 @@ impl TerminalState {
         self.graphics.set_host(host);
     }
 
+    /// End a synchronized update (`CSI ? 2026 h`) whose time is up, applying
+    /// what it held back — kitty's rule, so a program that dies mid-update
+    /// does not freeze its terminal. Whether one did.
+    pub fn expire_sync(&mut self) -> bool {
+        let due = self
+            .parser
+            .sync_timeout()
+            .sync_timeout()
+            .is_some_and(|deadline| std::time::Instant::now() >= deadline);
+        if due {
+            self.parser.stop_sync(&mut self.term);
+            self.dirty = true;
+        }
+        due
+    }
+
+    /// The program runs on another machine (over SSH, in a container): its
+    /// image transfers can't name files or shared memory here.
+    pub fn set_remote_program(&mut self, remote: bool) {
+        self.graphics.set_remote(remote);
+    }
+
     /// Answer programs' color queries with these colors (see
     /// [`super::colors`]).
     pub fn set_colors(&mut self, colors: TerminalColors) {
@@ -741,6 +763,10 @@ impl TerminalState {
     pub fn process_output(&mut self, data: &[u8]) {
         use alacritty_terminal::grid::Dimensions;
 
+        // A synchronized update that timed out ends before anything new is
+        // parsed, so what it held lands ahead of what follows.
+        self.expire_sync();
+
         let history_before = self.term.grid().history_size();
         let alt_before = self.term.mode().contains(TermMode::ALT_SCREEN);
 
@@ -776,8 +802,9 @@ impl TerminalState {
         }
 
         let alt_after = self.term.mode().contains(TermMode::ALT_SCREEN);
-        if alt_before && !alt_after {
-            // What a program placed on the alternate screen left with it.
+        if !alt_after {
+            // What a program placed on the alternate screen left with it —
+            // even when it came and went within this one read.
             self.graphics.left_alt_screen();
         }
         if alt_before && !alt_after && self.pending_reflow_resync {

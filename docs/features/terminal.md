@@ -113,14 +113,19 @@ How they reach your screen depends on the terminal Fresh runs in (**Settings →
 |---|---|---|
 | `kitty` | the outer terminal's own kitty graphics | kitty, Ghostty, WezTerm |
 | `sixel` | sixel images | foot, Windows Terminal, iTerm2, Konsole, mlterm, contour |
-| `half_blocks` | colored `▀` characters, two pixels per cell | everything else, inside tmux/screen, the GUI and the browser |
+| `half_blocks` | colored `▀` characters, two pixels per cell | everything else, inside tmux/screen/Zellij, the GUI and the browser |
 | `off` | nothing — programs are told there is no image support and fall back to text | |
 
 The environment variable `FRESH_TERMINAL_GRAPHICS` (same values) overrides the automatic choice, for when you run Fresh in a terminal it doesn't recognize.
 
-Programs size images in pixels, so the terminal reports its size in pixels (`TIOCGWINSZ`, `CSI 14 t`, `CSI 16 t`) using the cell size your terminal reports; when it reports none, a 10×20 cell is assumed.
+Programs size images in pixels, so the terminal reports its size in pixels (`TIOCGWINSZ`, `CSI 14 t`, `CSI 16 t`) using the cell size your terminal reports. When it reports none, neither does Fresh, and images are laid out assuming 10×20 pixel cells.
 
-Limitations: animation (`a=f`, `a=a`, `a=c`) is not supported; images are not shown in the read-only scrollback view or restored with a session; text written over every cell of an image removes it (writing over part of it doesn't, as in kitty).
+Limitations:
+
+*   Animation (`a=f`, `a=a`, `a=c`) is not supported.
+*   Images are not shown in the read-only scrollback view or restored with a session.
+*   An image goes away once every cell it covers has been overwritten or erased (writing over part of it doesn't remove it). kitty keeps an image through line and character erases until the screen is cleared.
+*   When the program runs on another machine (an SSH or container terminal), images must be sent inline: file and shared-memory transfers are refused, since they would name this machine's files.
 
 Programs that ask the terminal for its colors (`OSC 10`/`11`/`4` with `?`, how many pick a light or dark look) get the colors the pane is drawn in: the theme's terminal foreground and background.
 
