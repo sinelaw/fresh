@@ -67,6 +67,14 @@ function workspaceOf(d) { return d.kind === "ws" ? [d.w] : []; }
 function pendingOf(d) { return d.kind === "pending" ? [d.key] : []; }
 /** function folderOf(d: DockRow) => String[] */
 function folderOf(d) { return d.kind === "folder" ? [d.path] : []; }
+// A panel's options (PanelOptions, types/fresh.d.js).
+/** function panelOf(
+ *   id: String,
+ *   title: String,
+ *   place: String,
+ *   onClose: (() => Undefined) | Null,
+ * ) => PanelOptions */
+function panelOf(id, title, place, onClose) { return { id, title, place, onClose }; }
 
 // The start of today and of this week (Monday), in ms.
 /** function dayStarts() => {day: Number, week: Number} */
@@ -477,9 +485,9 @@ export class Orchestrator {
       items: this.list.filter((w) => w.status !== null).map((w) => ({
         label: `${markOf(stateOf(w))} ${displayName(w)}${w.id === this.current ? " (this one)" : ""}`,
         detail: [w.folder, hostText(w.host), branchOf(w), attentionOf(w)].filter((x) => x !== "").join(" · "),
-        value: w.id,
+        value: () => { this.switchTo(w.id); },
       })),
-      onAccept: (it) => { this.switchTo(it.value); },
+      onAccept: (it) => { it.value(); },
       onChange: (_it) => {},
       onCancel: () => {},
     });
@@ -489,7 +497,7 @@ export class Orchestrator {
 
   // The dock's panel, opened.
   openDock() {
-    const panel = this.editor.panel({ id: "orchestrator", title: "Orchestrator", place: "left", onClose: () => this.dockClosed() });
+    const panel = this.editor.panel(panelOf("orchestrator", "Orchestrator", "left", () => this.dockClosed()));
     if (!this.prefs.dock) { this.prefs.dock = true; this.savePrefs(); }
     this.renderDock();
     return panel;
@@ -706,24 +714,21 @@ export class Orchestrator {
   }
 
   move(w) {
-    // A folder, or a new one.
-    const to = (folder, create) => ({ folder, create });
+    // Into a folder (the top level: ""), or a new one.
+    const into = async (folder) => { if (folder !== null) await changeWorkspace((t) => { this.editor.say(t); }, { workspace: w.id, folder }); };
+    const to = (folder) => () => { into(folder); };
     const items = [
-      { label: "Top level", detail: "", value: to("", false) },
-      ...this.folders.map((f) => ({ label: f, detail: "", value: to(f, false) })),
-      { label: "New folder…", detail: "", value: to("", true) },
+      { label: "Top level", detail: "", value: to("") },
+      ...this.folders.map((f) => ({ label: f, detail: "", value: to(f) })),
+      { label: "New folder…", detail: "", value: () => { this.newFolder("").then(into); } },
     ];
+    // (Each item's value is what choosing it does: the picks here share
+    // one type.)
     this.editor.pick({
       title: `Move ${displayName(w)} to`,
       value: "",
       items,
-      onAccept: (it) => {
-        const go = async () => {
-          const folder = it.value.create ? await this.newFolder("") : it.value.folder;
-          if (folder !== null) await changeWorkspace((t) => { this.editor.say(t); }, { workspace: w.id, folder });
-        };
-        go();
-      },
+      onAccept: (it) => { it.value(); },
       onChange: (_it) => {},
       onCancel: () => {},
     });
@@ -760,7 +765,7 @@ export class Orchestrator {
 
   async dismiss(w) {
     if (!(await this.editor.confirm(`Forget ${displayName(w)}? Its folder stays where it is.`, "Dismiss"))) return;
-    await rpc("workspace.close", { workspace: w.id }).catch((e) => this.editor.say(failure(e)));
+    try { await rpc("workspace.close", { workspace: w.id }); } catch (e) { this.editor.say(failure(e)); }
   }
 
   // Close a workspace: its terminals and agents stop. Unsaved documents
@@ -791,8 +796,8 @@ export class Orchestrator {
     this.editor.pick({
       title: "Run agent",
       value: "",
-      items: AGENT_CHOICES.filter((c) => c.value !== "terminal").map((c) => ({ label: c.label, detail: "", value: c.value })),
-      onAccept: (it) => { this.runAgent(it.value); },
+      items: AGENT_CHOICES.filter((c) => c.value !== "terminal").map((c) => ({ label: c.label, detail: "", value: () => { this.runAgent(c.value); } })),
+      onAccept: (it) => { it.value(); },
       onChange: (_it) => {},
       onCancel: () => {},
     });
@@ -821,7 +826,7 @@ export class Orchestrator {
   // Working, Parked. Board: Backlog, Needs me, Working, Review. Tab or 1–2
   // switch the lens, Enter opens, n goes to the next one that needs you.
   workboard() {
-    const panel = this.editor.panel({ id: "workboard", title: "Workboard", place: "dialog", onClose: null });
+    const panel = this.editor.panel(panelOf("workboard", "Workboard", "dialog", null));
     // Where each workspace goes, from its state; idle with unsaved files
     // is work to review.
     const column = (w) => {
@@ -931,7 +936,7 @@ export class Orchestrator {
   // resume it in its folder.
   importSessions() {
     const st = { machine: this.machineChoice(this.prefs.machine), sessions: null, error: "", busy: false };
-    const panel = this.editor.panel({ id: "orchestrator-import", title: "Import Sessions", place: "dialog", onClose: null });
+    const panel = this.editor.panel(panelOf("orchestrator-import", "Import Sessions", "dialog", null));
     const scan = async () => {
       st.busy = true;
       st.error = "";
@@ -1054,7 +1059,7 @@ export class Orchestrator {
     // loaded as they are opened; the text box filters them by name, or (a
     // path, absolute or from ~) moves `base` there.
     const browse = { shown: false, base: "", text: "", dirs: new Map(), open: new Set(), sel: "", error: "", timer: 0 };
-    const panel = this.editor.panel({ id: "orchestrator-new", title: "New Workspace", place: "dialog", onClose: null });
+    const panel = this.editor.panel(panelOf("orchestrator-new", "New Workspace", "dialog", null));
     const worktree = () => f.git === "worktree" && where.kind === "repo";
     const go = async (background) => {
       if (f.busy || f.machine.kind === "adding" || !f.root.trim() || where.kind === "missing") return;
