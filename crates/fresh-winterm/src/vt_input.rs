@@ -282,6 +282,13 @@ impl VtInputReader {
             if ok == 0 || count == 0 {
                 continue;
             }
+            // Opt in with `RUST_LOG=fresh_winterm=trace`: what the console
+            // handed over, record by record, before any of it is interpreted.
+            // Terminals differ in how they deliver keys, mouse reports and
+            // win32-input-mode reports, and this is what tells them apart.
+            if tracing::enabled!(tracing::Level::TRACE) {
+                trace_key_records(&records[..count as usize]);
+            }
 
             let mut vt_bytes = Vec::new();
             let mut structured_events: Vec<VtInputEvent> = Vec::new();
@@ -347,6 +354,10 @@ impl VtInputReader {
 
             // Strip corrupt mouse sequences before sending
             if !vt_bytes.is_empty() {
+                tracing::trace!(
+                    "console input bytes: {:?}",
+                    String::from_utf8_lossy(&vt_bytes)
+                );
                 vt_bytes = corrupt_input.strip(vt_bytes);
             }
 
@@ -364,6 +375,33 @@ impl VtInputReader {
             unsafe { windows_sys::Win32::System::Threading::SetEvent(event_handle) };
         }
     }
+}
+
+/// Log one console read's key records: down/up, virtual key, scan code,
+/// character and control-key state, in the order the console gave them.
+fn trace_key_records(records: &[MaybeUninit<INPUT_RECORD>]) {
+    use std::fmt::Write;
+    let mut line = String::new();
+    for rec in records {
+        let rec = unsafe { rec.assume_init_ref() };
+        if rec.EventType as u32 != KEY_EVENT {
+            let _ = write!(line, " [event {}]", rec.EventType);
+            continue;
+        }
+        let key = unsafe { rec.Event.KeyEvent };
+        let ch = unsafe { key.uChar.UnicodeChar };
+        let _ = write!(
+            line,
+            " [{} vk={:#04x} sc={:#04x} ch={:#06x} st={:#x} n={}]",
+            if key.bKeyDown != 0 { "down" } else { "up" },
+            key.wVirtualKeyCode,
+            key.wVirtualScanCode,
+            ch,
+            key.dwControlKeyState,
+            key.wRepeatCount,
+        );
+    }
+    tracing::trace!("console read: {} records:{}", records.len(), line);
 }
 
 impl Drop for VtInputReader {

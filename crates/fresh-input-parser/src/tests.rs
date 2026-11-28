@@ -2315,3 +2315,110 @@ fn win32_malformed_reports_are_dropped() {
         assert!(parse_all(bytes).is_empty(), "{bytes:?}");
     }
 }
+
+// ---- win32-input-mode reports that carry an escape sequence ----
+//
+// Some terminals and console hosts (Tabby's, for one) deliver every escape
+// sequence as win32-input-mode reports with no virtual key, one character per
+// report, `ESC` first, each a key-down followed by a key-up. Read as key
+// presses, that `ESC` was the Escape key and the rest typed text: a click left
+// `[<0;26;56M` in the buffer and an arrow `[C`.
+
+/// `text` the way such a terminal reports it: each character as a Vk-0
+/// key-down and key-up.
+fn carried(text: &str) -> Vec<u8> {
+    let mut out = String::new();
+    for unit in text.encode_utf16() {
+        out.push_str(&format!("\x1b[0;0;{unit};1;0;1_\x1b[0;0;{unit};0;0;1_"));
+    }
+    out.into_bytes()
+}
+
+#[test]
+fn win32_carried_arrow_key_is_the_arrow() {
+    assert_eq!(
+        keys(&parse_all(&carried("\x1b[C"))),
+        vec![(KeyCode::Right, KeyModifiers::empty())]
+    );
+}
+
+#[test]
+fn win32_carried_sequence_survives_any_read_boundary() {
+    let bytes = carried("\x1b[D");
+    for split in 0..=bytes.len() {
+        let mut p = InputParser::new();
+        let mut ev = p.parse(&bytes[..split]);
+        ev.extend(p.parse(&bytes[split..]));
+        ev.extend(p.flush());
+        assert_eq!(
+            keys(&ev),
+            vec![(KeyCode::Left, KeyModifiers::empty())],
+            "split at {split}"
+        );
+    }
+}
+
+#[test]
+fn win32_carried_mouse_report_is_a_click() {
+    let ev = parse_all(&carried("\x1b[<0;26;56M\x1b[<0;26;56m"));
+    assert_eq!(ev.len(), 2, "{ev:?}");
+    assert!(
+        ev.iter().all(|e| matches!(e, Event::Mouse(_))),
+        "a click, not Escape and typed text: {ev:?}"
+    );
+}
+
+#[test]
+fn win32_carried_bracketed_paste_is_a_paste() {
+    let ev = parse_all(&carried("\x1b[200~hello\x1b[201~"));
+    assert_eq!(ev.len(), 1, "{ev:?}");
+    assert!(matches!(&ev[0], Event::Paste(t) if t == "hello"), "{ev:?}");
+}
+
+#[test]
+fn win32_escape_key_report_is_still_escape() {
+    // A real Escape key has its own virtual key (VK_ESCAPE, 0x1B).
+    assert_eq!(
+        keys(&parse_all(b"\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_")),
+        vec![(KeyCode::Esc, KeyModifiers::empty())]
+    );
+}
+
+#[test]
+fn win32_carried_lone_escape_waits_then_resolves_as_escape() {
+    let mut p = InputParser::new();
+    assert!(p.parse(&carried("\x1b")).is_empty());
+    assert!(
+        p.escape_pending(),
+        "a carried ESC is as ambiguous as a raw one"
+    );
+    assert_eq!(
+        keys(&p.flush()),
+        vec![(KeyCode::Esc, KeyModifiers::empty())]
+    );
+    assert!(!p.escape_pending());
+}
+
+#[test]
+fn win32_real_key_after_a_carried_escape_keeps_the_order() {
+    let mut bytes = carried("\x1b");
+    bytes.extend_from_slice(b"\x1b[65;30;97;1;0;1_");
+    assert_eq!(
+        keys(&parse_all(&bytes)),
+        vec![
+            (KeyCode::Esc, KeyModifiers::empty()),
+            (KeyCode::Char('a'), KeyModifiers::empty()),
+        ]
+    );
+}
+
+#[test]
+fn win32_carried_text_is_still_text() {
+    assert_eq!(
+        keys(&parse_all(&carried("a😀"))),
+        vec![
+            (KeyCode::Char('a'), KeyModifiers::empty()),
+            (KeyCode::Char('😀'), KeyModifiers::empty()),
+        ]
+    );
+}
