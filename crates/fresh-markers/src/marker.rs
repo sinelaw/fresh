@@ -1,53 +1,22 @@
-/// Marker system for content-anchored positions
-///
-/// This module provides a marker system where markers automatically adjust
-/// their positions when text is inserted or deleted.
-///
-/// **Implementation Note:**
-/// The MarkerList struct provides backward-compatible API using the old Vec-based
-/// implementation (O(n) operations). For performance-critical use cases with many
-/// markers, use IntervalTree directly from marker_tree module (O(log n) operations).
-///
-/// The Vec-based implementation is kept for compatibility and simplicity in
-/// situations where marker count is low (<100).
-use std::collections::HashMap;
+//! Marker system for content-anchored positions
+//!
+//! Markers automatically adjust their positions when text is inserted or
+//! deleted. [`MarkerList`] is a typed front end over the
+//! [`IntervalTree`](crate::marker_tree::IntervalTree), so every operation is
+//! O(log n).
 
 use crate::marker_tree::IntervalTree;
 
 /// Unique identifier for a marker
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MarkerId(pub u64);
 
-/// Entry in the marker list - either a gap (content bytes) or a marker
-#[derive(Debug, Clone, PartialEq)]
-pub enum MarkerEntry {
-    /// A gap representing N bytes of buffer content
-    Gap(usize),
-
-    /// A marker at this position
-    Marker {
-        id: MarkerId,
-        /// Insertion affinity:
-        /// - true (left): marker stays before text inserted at this position
-        /// - false (right): marker moves after text inserted at this position
-        left_affinity: bool,
-    },
-}
-
-/// Marker list implementation using IntervalTree for O(log n) operations
-///
-/// This provides a backward-compatible API for the old Vec-based implementation,
-/// but uses IntervalTree internally for better performance with many markers.
+/// Markers over an [`IntervalTree`], for O(log n) operations.
 ///
 /// Point markers (single positions) are represented as zero-length intervals.
 #[derive(Debug)]
 pub struct MarkerList {
-    /// Internal interval tree for O(log n) operations
     tree: IntervalTree,
-
-    /// Track affinity for compatibility (though IntervalTree handles this through intervals)
-    /// We don't strictly need this for the tree, but keep it for API compatibility
-    _affinity_map: HashMap<MarkerId, bool>,
 }
 
 impl MarkerList {
@@ -59,7 +28,6 @@ impl MarkerList {
     pub fn new() -> Self {
         Self {
             tree: IntervalTree::new(),
-            _affinity_map: HashMap::new(),
         }
     }
 
@@ -82,9 +50,7 @@ impl MarkerList {
         let pos = position as u64;
 
         // Create a zero-length interval for point markers
-        let tree_id = self.tree.insert(pos, pos);
-        let id = MarkerId(tree_id);
-        self._affinity_map.insert(id, false);
+        let id = self.tree.insert(pos, pos);
 
         tracing::trace!("Created marker {:?} at position {}", id, position);
 
@@ -99,10 +65,7 @@ impl MarkerList {
     /// grow when text is typed immediately after it.
     pub fn create_left_gravity(&mut self, position: usize) -> MarkerId {
         let pos = position as u64;
-        let tree_id = self.tree.insert_left_gravity(pos, pos);
-        let id = MarkerId(tree_id);
-        self._affinity_map.insert(id, true);
-        id
+        self.tree.insert_left_gravity(pos, pos)
     }
 
     /// Create a point marker placed among the markers at its position by
@@ -112,9 +75,7 @@ impl MarkerList {
     /// [`create_left_gravity`](Self::create_left_gravity).
     pub fn create_ordered(&mut self, position: usize, order: i64, left_gravity: bool) -> MarkerId {
         let pos = position as u64;
-        let id = MarkerId(self.tree.insert_ordered(pos, pos, order, !left_gravity));
-        self._affinity_map.insert(id, left_gravity);
-        id
+        self.tree.insert_ordered(pos, pos, order, !left_gravity)
     }
 
     /// How many markers the list holds.
@@ -140,9 +101,7 @@ impl MarkerList {
     /// The marker `k`th in position order (0-based), and where it starts.
     /// O(log n)
     pub fn nth(&self, k: usize) -> Option<(MarkerId, usize)> {
-        self.tree
-            .nth(k)
-            .map(|m| (MarkerId(m.id), m.interval.start as usize))
+        self.tree.nth(k).map(|m| (m.id, m.interval.start as usize))
     }
 
     /// The markers starting in `[start, end)`, in position order (same-position
@@ -151,7 +110,7 @@ impl MarkerList {
         self.tree
             .in_range(start as u64, end as u64)
             .into_iter()
-            .map(|m| (MarkerId(m.id), m.interval.start as usize))
+            .map(|m| (m.id, m.interval.start as usize))
             .collect()
     }
 
@@ -168,10 +127,7 @@ impl MarkerList {
     ///
     /// Right gravity, matching `create`.
     pub fn create_span(&mut self, start: usize, end: usize) -> MarkerId {
-        let tree_id = self.tree.insert(start as u64, end.max(start) as u64);
-        let id = MarkerId(tree_id);
-        self._affinity_map.insert(id, false);
-        id
+        self.tree.insert(start as u64, end.max(start) as u64)
     }
 
     /// Create a marker covering `start..end` whose two ends each have their
@@ -186,14 +142,12 @@ impl MarkerList {
         start_right_gravity: bool,
         end_right_gravity: bool,
     ) -> MarkerId {
-        let id = MarkerId(self.tree.insert_with_gravity(
+        self.tree.insert_with_gravity(
             start as u64,
             end.max(start) as u64,
             start_right_gravity,
             end_right_gravity,
-        ));
-        self._affinity_map.insert(id, !start_right_gravity);
-        id
+        )
     }
 
     /// Create the three markers an overlay needs — a start point, an end
@@ -215,26 +169,16 @@ impl MarkerList {
             intervals.push((range.end as u64, range.end as u64));
             intervals.push((start, end));
         }
-        let ids = self.tree.insert_many(&intervals);
-        let mut out = Vec::with_capacity(ranges.len());
-        for triple in ids.chunks_exact(3) {
-            let (s, e, span) = (
-                MarkerId(triple[0]),
-                MarkerId(triple[1]),
-                MarkerId(triple[2]),
-            );
-            self._affinity_map.insert(s, false);
-            self._affinity_map.insert(e, false);
-            self._affinity_map.insert(span, false);
-            out.push((s, e, span));
-        }
-        out
+        self.tree
+            .insert_many(&intervals)
+            .chunks_exact(3)
+            .map(|triple| (triple[0], triple[1], triple[2]))
+            .collect()
     }
 
     /// Delete a marker
     pub fn delete(&mut self, id: MarkerId) {
-        self.tree.delete(id.0);
-        self._affinity_map.remove(&id);
+        self.tree.delete(id);
     }
 
     /// Move a marker to a new byte position, preserving its ID and affinity.
@@ -246,7 +190,7 @@ impl MarkerList {
     /// Cost: O(log n)
     pub fn set_position(&mut self, id: MarkerId, new_position: usize) -> bool {
         let pos = new_position as u64;
-        self.tree.set_position(id.0, pos, pos)
+        self.tree.set_position(id, pos, pos)
     }
 
     /// Move several markers at once, each to its position, placed among the
@@ -255,7 +199,7 @@ impl MarkerList {
     /// clamped onto one position: see [`IntervalTree::set_positions`], which
     /// also states what the rest of the list must satisfy.
     pub fn set_positions(&mut self, moves: &[(MarkerId, usize)]) {
-        let moves: Vec<_> = moves.iter().map(|(id, pos)| (id.0, *pos as u64)).collect();
+        let moves: Vec<_> = moves.iter().map(|(id, pos)| (*id, *pos as u64)).collect();
         self.tree.set_positions(&moves);
     }
 
@@ -264,13 +208,13 @@ impl MarkerList {
     /// For point markers (zero-length intervals), returns the start position.
     /// Cost: O(log n) with the IntervalTree implementation.
     pub fn get_position(&self, id: MarkerId) -> Option<usize> {
-        let (start, _end) = self.tree.get_position(id.0)?;
+        let (start, _end) = self.tree.get_position(id)?;
         Some(start as usize)
     }
 
     /// Get the current start and end of a marker. Cost: O(log n)
     pub fn get_range(&self, id: MarkerId) -> Option<(usize, usize)> {
-        let (start, end) = self.tree.get_position(id.0)?;
+        let (start, end) = self.tree.get_position(id)?;
         Some((start as usize, end as usize))
     }
 
@@ -290,13 +234,7 @@ impl MarkerList {
         self.tree
             .query(start as u64, end as u64)
             .into_iter()
-            .map(|m| {
-                (
-                    MarkerId(m.id),
-                    m.interval.start as usize,
-                    m.interval.end as usize,
-                )
-            })
+            .map(|m| (m.id, m.interval.start as usize, m.interval.end as usize))
             .collect()
     }
 
@@ -373,51 +311,6 @@ impl MarkerList {
         positions.sort_unstable();
         positions.windows(2).any(|w| w[0] == w[1])
     }
-
-    /// Get the total size of the buffer (not directly tracked by IntervalTree)
-    ///
-    /// Note: This method is kept for API compatibility but is no longer used internally.
-    /// The buffer size is managed by the Buffer struct, not by markers.
-    pub fn buffer_size(&self) -> usize {
-        // Find the maximum end position among all markers
-        // This is an approximation - the actual buffer size should be tracked separately
-        0 // The buffer size is not tracked by markers in the tree-based implementation
-    }
-
-    /// Get the number of markers
-    pub fn marker_count(&self) -> usize {
-        self._affinity_map.len()
-    }
-
-    /// Set the initial buffer size (for tests)
-    ///
-    /// Note: This is a no-op in the IntervalTree implementation as buffer size
-    /// is not tracked by markers. Kept for backward compatibility with tests,
-    /// which now live in `fresh-editor` and so never see this crate's `test` cfg.
-    #[doc(hidden)]
-    pub fn set_buffer_size(&mut self, _size: usize) {
-        // No-op: IntervalTree doesn't track buffer size
-    }
-
-    /// Iterate through entries (for testing and debugging)
-    ///
-    /// Note: Not supported in IntervalTree implementation as there are no "entries".
-    /// This returns an empty slice for compatibility.
-    #[cfg(test)]
-    pub fn entries(&self) -> &[MarkerEntry] {
-        &[]
-    }
-
-    /// Check invariants (for testing)
-    ///
-    /// Note: IntervalTree has its own internal invariants. This is a compatibility stub.
-    #[cfg(test)]
-    pub fn check_invariants(&self) -> Result<(), String> {
-        // IntervalTree maintains its own invariants internally
-        Ok(())
-    }
-
-    // --- Line Anchor Methods ---
 }
 
 impl Default for MarkerList {
@@ -462,14 +355,12 @@ mod tests {
                 per_edit.get_position(per_edit_id)
             );
         }
-        batched.check_invariants().unwrap();
     }
 
     #[test]
     fn test_new_marker_list() {
         let list = MarkerList::new();
-        assert_eq!(list.marker_count(), 0);
-        list.check_invariants().unwrap();
+        assert_eq!(list.len(), 0);
     }
 
     #[test]
@@ -477,9 +368,8 @@ mod tests {
         let mut list = MarkerList::new();
 
         let m1 = list.create(0);
-        assert_eq!(list.marker_count(), 1);
+        assert_eq!(list.len(), 1);
         assert_eq!(list.get_position(m1), Some(0));
-        list.check_invariants().unwrap();
     }
 
     #[test]
@@ -491,7 +381,6 @@ mod tests {
 
         assert_eq!(list.get_position(m1), Some(5));
         assert_eq!(list.get_position(m2), Some(15));
-        list.check_invariants().unwrap();
     }
 
     #[test]
@@ -506,7 +395,6 @@ mod tests {
 
         // Marker should have moved forward
         assert_eq!(list.get_position(m1), Some(15));
-        list.check_invariants().unwrap();
     }
 
     #[test]
@@ -521,7 +409,6 @@ mod tests {
 
         // Marker should stay at same position
         assert_eq!(list.get_position(m1), Some(10));
-        list.check_invariants().unwrap();
     }
 
     #[test]
@@ -540,7 +427,6 @@ mod tests {
         // This is different from the old Vec implementation but more consistent
         // with interval tree semantics where intervals can expand.
         assert_eq!(list.get_position(m1), Some(15));
-        list.check_invariants().unwrap();
     }
 
     #[test]
@@ -555,7 +441,6 @@ mod tests {
 
         // Marker should move to 15, insertion goes before
         assert_eq!(list.get_position(m1), Some(15));
-        list.check_invariants().unwrap();
     }
 
     #[test]
@@ -570,7 +455,6 @@ mod tests {
 
         // Marker should move backward
         assert_eq!(list.get_position(m1), Some(10));
-        list.check_invariants().unwrap();
     }
 
     #[test]
@@ -585,7 +469,6 @@ mod tests {
 
         // Marker should stay at same position
         assert_eq!(list.get_position(m1), Some(10));
-        list.check_invariants().unwrap();
     }
 
     #[test]
@@ -600,8 +483,7 @@ mod tests {
         // IntervalTree clamps markers instead of deleting them
         // Zero-length marker at position 10 gets clamped to position 10
         assert_eq!(list.get_position(m1), Some(10));
-        assert_eq!(list.marker_count(), 1);
-        list.check_invariants().unwrap();
+        assert_eq!(list.len(), 1);
     }
 
     #[test]
@@ -620,8 +502,7 @@ mod tests {
         assert_eq!(list.get_position(m1), Some(8)); // Clamped to deletion start
         assert_eq!(list.get_position(m2), Some(8)); // Clamped to deletion start
         assert_eq!(list.get_position(m3), Some(10)); // 20 - 10 = 10
-        assert_eq!(list.marker_count(), 3);
-        list.check_invariants().unwrap();
+        assert_eq!(list.len(), 3);
     }
 
     #[test]
@@ -645,8 +526,6 @@ mod tests {
         assert_eq!(list.get_position(m1), Some(10)); // Before deletion
         assert_eq!(list.get_position(m2), Some(17)); // 25 - 8 = 17
         assert_eq!(list.get_position(m3), Some(27)); // 35 - 8 = 27
-
-        list.check_invariants().unwrap();
     }
 
     #[test]
@@ -661,8 +540,7 @@ mod tests {
 
         assert_eq!(list.get_position(m1), None);
         assert_eq!(list.get_position(m2), Some(15));
-        assert_eq!(list.marker_count(), 1);
-        list.check_invariants().unwrap();
+        assert_eq!(list.len(), 1);
     }
 
     // Property-based tests
@@ -727,7 +605,6 @@ mod tests {
                     }
 
                     // Invariants must hold after every operation
-                    list.check_invariants().unwrap();
                 }
 
                 // All remaining markers should still exist
@@ -773,7 +650,7 @@ mod tests {
                 // Debug: Get full intervals (start, end) from tree
                 let intervals: Vec<_> = markers
                     .iter()
-                    .filter_map(|&m| list.tree.get_position(m.0))
+                    .filter_map(|&m| list.tree.get_position(m))
                     .collect();
 
                 // Should still be in order (no inversions)
