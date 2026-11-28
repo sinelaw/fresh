@@ -42,11 +42,11 @@ const enc = new TextEncoder();
  * } */
 export class Wasm {
   // `module`: the compiled module `exports` are an instance's of.
-  /** method constructor(exports: WasmExports, module: WasmModule) => Undefined */
+  /** method constructor(exports: WasmExports, module: WebAssemblyModule) => Undefined */
   constructor(exports, module) {
     /** this.x: WasmExports */
     this.x = exports;
-    /** this.module: WasmModule */
+    /** this.module: WebAssemblyModule */
     this.module = module;
   }
   // `n` bytes of the module's memory from `ptr`.
@@ -156,7 +156,7 @@ export async function loadWasm() {
   return new Wasm(instance.exports, module);
 }
 // A new instance of a compiled module.
-/** function instantiate(module: WasmModule) => Promise<Wasm> */
+/** function instantiate(module: WebAssemblyModule) => Promise<Wasm> */
 export async function instantiate(module) {
   const instance = await WebAssembly.instantiate(module, {});
   return new Wasm(instance.exports, module);

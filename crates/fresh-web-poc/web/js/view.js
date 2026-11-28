@@ -709,7 +709,7 @@ export class Pane {
         const mark = folded.has(li) ? "▸" : sev !== undefined ? (sev === 1 ? "●" : "▲") : m !== undefined ? m.glyph : " ";
         /** const mcol: String | Null */
         const mcol = sev !== undefined ? THEME[diagKey(sev)] ?? null : m !== undefined ? color(m.color) : null;
-        const num = g.nums && L.firstLine !== null ? String(L.firstLine + li + 1).padStart(g.digits) + " " : "";
+        const num = g.nums ? listOf(L.firstLine).map((f) => String(f + li + 1).padStart(g.digits) + " ").at(0) ?? "" : "";
         const title = m !== undefined && sev === undefined && m.title ? ` title="${escapeHtml(m.title)}"` : "";
         ghtml = `<div class="row${current ? " current" : ""}" data-line="${li}"${title}>${num}<span class="mark"${mcol !== null ? ` style="color:${mcol}"` : ""}>${escapeHtml(mark)}</span></div>`;
       }

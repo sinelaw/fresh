@@ -11,7 +11,7 @@
 import { found } from "./maybe.js";
 
 // What travels to the worker and back (grammar-worker.js).
-/** function startMsg(module: WasmModule, packdump: Uint8Array) => ToGrammarWorker */
+/** function startMsg(module: WebAssemblyModule, packdump: Uint8Array) => ToGrammarWorker */
 function startMsg(module, packdump) { return { kind: "start", module, packdump }; }
 /** function buildMsg(id: Number, grammars: GrammarSource[]) => ToGrammarWorker */
 function buildMsg(id, grammars) { return { kind: "build", id, grammars }; }

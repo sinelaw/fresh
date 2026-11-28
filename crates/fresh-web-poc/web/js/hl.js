@@ -543,6 +543,7 @@ export class Highlighting {
     this.waiting = [];
     this.scheduled = false;
     // Slices run as separate tasks, so input and drawing go between them.
+    /** this.channel: MessageChannel<Null> */
     this.channel = new MessageChannel();
   }
   tick() { this.channel.port2.postMessage(null); }

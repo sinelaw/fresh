@@ -13,6 +13,7 @@ inty=${INTY:-inty}
 cd "$here/web"
 "$inty" fmt --check js plugins ../types
 exec "$inty" \
+  --lib builtin:worker \
   --lib "$here/types/browser.d.js" \
   --lib "$here/types/fresh.d.js" \
   "$@" js/*.js plugins/*.js

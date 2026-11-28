@@ -40,10 +40,12 @@ function cannotStart(why) {
 async function main() {
   // The module, or why it did not load (a list of at most one).
   /** const loaded: Wasm[] */
-  const loaded = await loadWasm().then((w) => [w], (e) => {
-    cannotStart(`its WebAssembly module did not load (${failure(e)}).`);
-    return [];
-  });
+  const loaded = await loadWasm()
+    .then((w) => [w])
+    .catch((e) => {
+      cannotStart(`its WebAssembly module did not load (${failure(e)}).`);
+      return [];
+    });
   if (loaded.length === 0) return;
   const wasm = loaded[0];
   useClusters(wasm);

@@ -82,7 +82,7 @@
 /** type GrammarSource = {name: String, source: String} */
 // What the grammar worker is told (grammar-worker.js), and answers.
 /** type ToGrammarWorker =
- *   | {kind: "start", module: WasmModule, packdump: Uint8Array}
+ *   | {kind: "start", module: WebAssemblyModule, packdump: Uint8Array}
  *   | {kind: "build", id: Number, grammars: GrammarSource[]} */
 /** type FromGrammarWorker =
  *   | {kind: "built", id: Number, packdump: Uint8Array}
