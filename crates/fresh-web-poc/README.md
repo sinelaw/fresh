@@ -248,7 +248,8 @@ Operations:
 - `lsp.call` (any request about a document: `{doc, method, params,
   pos}`; or about the workspace, such as `workspace/symbol`: `{language,
   method, params}`, to that language's running server), `lsp.status` (`{language:
-  running}`), `lsp.restart` (`{language}`: the server starts again and is
+  state}`, each an `LspState`: `{kind: "running"}`, `{kind: "stopped"}` or
+  `{kind: "failed", why}`), `lsp.restart` (`{language}`: the server starts again and is
   handed the language's open documents), `lsp.stop` (`{language}`: it
   stays stopped — no file starts it — until restarted; its documents'
   diagnostics are cleared)
