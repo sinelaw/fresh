@@ -115,7 +115,7 @@ impl Fit {
         (scale.0 > 0.0 && scale.1 > 0.0).then_some(Self {
             src: draw.src,
             scale,
-            offset: (f64::from(draw.offset.0), f64::from(draw.offset.1)),
+            offset: draw.origin(cell),
         })
     }
 
@@ -355,6 +355,7 @@ mod tests {
             z: 0,
             offset: (0, 0),
             fit: Sizing::Stretch,
+            placeholder: false,
         }
     }
 

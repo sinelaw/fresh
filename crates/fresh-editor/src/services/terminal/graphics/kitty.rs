@@ -430,7 +430,11 @@ impl KittyGraphics {
                 src,
                 offset: (cmd.x_offset, cmd.y_offset),
                 z: cmd.z,
-                fit: Fit::of(cmd.c, cmd.r),
+                fit: if kind == Kind::Virtual {
+                    Fit::Contain
+                } else {
+                    Fit::of(cmd.c, cmd.r)
+                },
                 kind,
             },
         );
@@ -683,6 +687,7 @@ impl KittyGraphics {
             z: p.z,
             offset: p.offset,
             fit: p.fit,
+            placeholder: false,
         }
     }
 
@@ -762,6 +767,7 @@ impl KittyGraphics {
                 let p = self.placements.get(&pid)?;
                 let mut draw = self.draw_of(pid, p, (i32::from(scol), i32::from(srow)));
                 draw.part = [gcol, grow, len, height];
+                draw.placeholder = true;
                 Some(PlaceholderPiece {
                     placement: pid,
                     origin: (

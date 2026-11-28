@@ -106,6 +106,9 @@ pub struct ImageDraw {
     pub offset: (u32, u32),
     /// How the image is sized to the placement's cells.
     pub fit: Fit,
+    /// Shown by the program's own Unicode placeholder cells (a virtual
+    /// placement), which an outer kitty can draw itself.
+    pub placeholder: bool,
 }
 
 impl ImageDraw {
@@ -147,7 +150,27 @@ impl ImageDraw {
             Fit::Width => (across, across),
             Fit::Height => (down, down),
             Fit::Stretch => (across, down),
+            Fit::Contain => {
+                let s = across.min(down);
+                (s, s)
+            }
         }
+    }
+
+    /// Where the image's top-left is within the placement, in pixels: the
+    /// program's offset, or centered in the cells when it is fitted inside
+    /// them ([`Fit::Contain`]).
+    pub fn origin(&self, cell: (u16, u16)) -> (f64, f64) {
+        if self.fit != Fit::Contain {
+            return (f64::from(self.offset.0), f64::from(self.offset.1));
+        }
+        let (k, _) = self.scale(cell);
+        let gw = f64::from(self.grid.0) * f64::from(cell.0);
+        let gh = f64::from(self.grid.1) * f64::from(cell.1);
+        (
+            ((gw - f64::from(self.src[2]) * k) / 2.0).max(0.0),
+            ((gh - f64::from(self.src[3]) * k) / 2.0).max(0.0),
+        )
     }
 
     /// The source rectangle (pixels) the part shows. `None` when the part
@@ -159,7 +182,7 @@ impl ImageDraw {
         }
         let (kx, ky) = self.scale(cell);
         let (cw, ch) = (f64::from(cell.0), f64::from(cell.1));
-        let (ox, oy) = (f64::from(self.offset.0), f64::from(self.offset.1));
+        let (ox, oy) = self.origin(cell);
         let [c0, r0, w, h] = self.part.map(f64::from);
         let (sw, sh) = (f64::from(sw), f64::from(sh));
         let x0 = ((c0 * cw - ox) / kx).floor().clamp(0.0, sw);
@@ -189,6 +212,9 @@ pub enum Fit {
     Height,
     /// Both given: stretched to fill them.
     Stretch,
+    /// Fitted inside the cells keeping its aspect ratio, centered — how
+    /// kitty fills a virtual placement's Unicode placeholders.
+    Contain,
 }
 
 impl Fit {
@@ -220,6 +246,7 @@ mod tests {
             z: 0,
             offset: (0, 0),
             fit: Fit::Stretch,
+            placeholder: false,
         };
         let clipped = draw.clip(5, 6).unwrap();
         assert_eq!(clipped.part, [3, 0, 5, 1]);

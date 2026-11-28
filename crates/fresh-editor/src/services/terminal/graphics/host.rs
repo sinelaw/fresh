@@ -116,6 +116,11 @@ struct HostInner {
     cell_px: AtomicU32,
     /// What the panes painted this frame for the outer terminal to draw.
     painted: Mutex<Vec<PaintedImage>>,
+    /// The id each image (by its key) has on an outer kitty.
+    /// Shared because a pane paints placeholder cells naming it before the
+    /// frame sends the image.
+    kitty_ids: Mutex<std::collections::HashMap<u64, u32>>,
+    next_kitty_id: AtomicU32,
 }
 
 impl Default for HostInner {
@@ -125,6 +130,8 @@ impl Default for HostInner {
             detected: AtomicU8::new(GraphicsBackend::HalfBlocks as u8),
             cell_px: AtomicU32::new(0),
             painted: Mutex::new(Vec::new()),
+            kitty_ids: Mutex::new(std::collections::HashMap::new()),
+            next_kitty_id: AtomicU32::new(0),
         }
     }
 }
@@ -202,6 +209,28 @@ impl GraphicsHost {
             (u32::from(width) << 16) | u32::from(height)
         };
         self.inner.cell_px.store(v, Ordering::Relaxed);
+    }
+
+    /// The id image `key` has on an outer kitty, assigned on first use.
+    /// Within 24 bits, so a placeholder cell's true-color foreground can
+    /// carry it; never 0.
+    pub fn kitty_image_id(&self, key: u64) -> u32 {
+        let Ok(mut ids) = self.inner.kitty_ids.lock() else {
+            return 1;
+        };
+        *ids.entry(key).or_insert_with(|| loop {
+            let id = self.inner.next_kitty_id.fetch_add(1, Ordering::Relaxed) % 0x00FF_FFFF + 1;
+            if id != 0 {
+                break id;
+            }
+        })
+    }
+
+    /// Forget image `key`'s kitty id (the image is gone).
+    pub fn forget_kitty_image(&self, key: u64) {
+        if let Ok(mut ids) = self.inner.kitty_ids.lock() {
+            ids.remove(&key);
+        }
     }
 
     /// Note an image piece a pane painted this frame.

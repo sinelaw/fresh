@@ -116,7 +116,7 @@ def shoot(command, home, workdir, done, out, env_extra=None):
 
 
 def fresh_home(home, command):
-    """A home for Fresh: no menu, tab or status bar, and a terminal running
+    """A home for Fresh: no menu, tab, status bar or prompt line, and a terminal running
     the scene opened in the one pane at startup."""
     config = home / ".config" / "fresh"
     config.mkdir(parents=True, exist_ok=True)
@@ -127,6 +127,7 @@ def fresh_home(home, command):
                     "show_menu_bar": False,
                     "show_tab_bar": False,
                     "show_status_bar": False,
+                    "show_prompt_line": False,
                 },
                 "terminal": {
                     "shell": {"command": command[0], "args": command[1:]},

@@ -69,12 +69,55 @@ pub(crate) fn paint_pane_images(
         draw.at = (draw.at.0 + i32::from(area.x), draw.at.1 + i32::from(area.y));
         if as_cells {
             paint_half_blocks(buf, &draw, cell, default_bg);
+        } else if draw.placeholder && backend == GraphicsBackend::Kitty {
+            // The program's own placeholder cells: hand them to the outer
+            // kitty as placeholder cells naming its copy of the image, and
+            // it draws them exactly as it would have. They are cells, so
+            // whatever paints over them covers them.
+            paint_placeholder_cells(buf, &draw, host);
+            host.record_painted(PaintedImage {
+                draw,
+                snapshot: Vec::new(),
+            });
         } else {
             let snapshot = cells_of(&draw)
                 .map(|p| buf.cell(p).map(cell_sig).unwrap_or(0))
                 .collect();
             host.record_painted(PaintedImage { draw, snapshot });
         }
+    }
+}
+
+/// The placement id a virtual placement has on an outer kitty: placeholder
+/// cells carry it in their underline color, so within 24 bits, and never 0.
+fn kitty_virtual_placement(draw: &ImageDraw) -> u32 {
+    (draw.placement & 0x00FF_FFFF).max(1)
+}
+
+/// Unicode placeholder cells for `draw`'s part of its virtual placement,
+/// naming the outer kitty's image (foreground) and placement (underline
+/// color), each with its row and column diacritics.
+fn paint_placeholder_cells(buf: &mut Buffer, draw: &ImageDraw, host: &GraphicsHost) {
+    use crate::services::terminal::graphics::placeholder::{diacritic, PLACEHOLDER};
+    let id = host.kitty_image_id(draw.image.key());
+    let p = kitty_virtual_placement(draw);
+    let rgb = |v: u32| Color::Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
+    let [c0, r0, cols, _] = draw.part;
+    for (i, pos) in cells_of(draw).enumerate() {
+        let (r, c) = (i / usize::from(cols), i % usize::from(cols));
+        let (Some(row), Some(col)) = (
+            diacritic(usize::from(r0) + r),
+            diacritic(usize::from(c0) + c),
+        ) else {
+            continue;
+        };
+        let Some(target) = buf.cell_mut(pos) else {
+            continue;
+        };
+        target.set_symbol(&[PLACEHOLDER, row, col].iter().collect::<String>());
+        target.fg = rgb(id);
+        target.underline_color = rgb(p);
+        target.modifier = Modifier::empty();
     }
 }
 
@@ -238,9 +281,15 @@ pub(crate) struct ImageCompositor {
     /// the panes painted).
     pieces: Vec<(PieceKey, ImageDraw)>,
     area: Option<Rect>,
+    /// This frame's virtual placements (the program's placeholder cells),
+    /// for an outer kitty.
+    virtuals: Vec<ImageDraw>,
     kitty_images: HashMap<u64, KittyImage>,
     kitty_shown: HashMap<PieceKey, KittyPlacement>,
-    next_kitty_id: u32,
+    /// The virtual placements on the outer kitty: (image, placement) → the
+    /// command that made it.
+    virtual_shown: HashMap<(u64, u32), String>,
+    next_placement_id: u32,
     sixel_shown: Vec<SixelShown>,
 }
 
@@ -248,7 +297,12 @@ impl ImageCompositor {
     /// After the panes and layers are painted, before the frame's colors are
     /// converted: find what of each painted image is still uncovered.
     pub(crate) fn collect(&mut self, buf: &Buffer, host: &GraphicsHost) {
-        self.pieces = visible_pieces(buf, host.take_painted());
+        let (virtuals, painted): (Vec<PaintedImage>, Vec<PaintedImage>) = host
+            .take_painted()
+            .into_iter()
+            .partition(|p| p.draw.placeholder);
+        self.virtuals = virtuals.into_iter().map(|p| p.draw).collect();
+        self.pieces = visible_pieces(buf, painted);
     }
 
     /// The outer terminal forgot everything Fresh drew on it (the screen was
@@ -258,6 +312,7 @@ impl ImageCompositor {
             image.sent = false;
         }
         self.kitty_shown.clear();
+        self.virtual_shown.clear();
         self.sixel_shown.clear();
     }
 
@@ -273,12 +328,18 @@ impl ImageCompositor {
         let pieces = std::mem::take(&mut self.pieces);
         let cell = host.layout_cell_size();
         let mut out = Vec::new();
+        let virtuals = std::mem::take(&mut self.virtuals);
         let (kitty, sixel): (&[_], &[_]) = match host.backend() {
             GraphicsBackend::Kitty => (&pieces, &[]),
             GraphicsBackend::Sixel => (&[], &pieces),
             _ => (&[], &[]),
         };
-        self.kitty_frame(kitty, cell, &mut out);
+        let virtuals: &[ImageDraw] = if host.backend() == GraphicsBackend::Kitty {
+            &virtuals
+        } else {
+            &[]
+        };
+        self.kitty_frame(kitty, virtuals, cell, host, &mut out);
         self.sixel_frame(buf, sixel, cell, &mut out);
         if out.is_empty() {
             return out;
@@ -298,20 +359,48 @@ impl ImageCompositor {
         }
         self.kitty_images.clear();
         self.kitty_shown.clear();
+        self.virtual_shown.clear();
         self.sixel_shown.clear();
         out
     }
 
-    fn alloc_kitty_id(&mut self) -> u32 {
-        // Within 24 bits, like most programs' ids; never 0.
-        self.next_kitty_id = (self.next_kitty_id % 0x00FF_FFFF) + 1;
-        self.next_kitty_id
+    /// An id for a placement Fresh positions itself — above the 24 bits
+    /// virtual placements' ids use, so the two never meet.
+    fn alloc_placement_id(&mut self) -> u32 {
+        self.next_placement_id = self.next_placement_id.wrapping_add(1);
+        0x0100_0000 | (self.next_placement_id & 0x00FF_FFFF)
+    }
+
+    /// The outer kitty's id for `image`, sending it the image first if it
+    /// doesn't have it.
+    fn ensure_kitty_image(
+        &mut self,
+        image: &Arc<ImageData>,
+        host: &GraphicsHost,
+        out: &mut Vec<u8>,
+    ) -> u32 {
+        let id = host.kitty_image_id(image.key());
+        let entry = self
+            .kitty_images
+            .entry(image.key())
+            .or_insert_with(|| KittyImage {
+                id,
+                image: Arc::downgrade(image),
+                sent: false,
+            });
+        if !entry.sent {
+            out.extend(kitty_transmit(image, id));
+            entry.sent = true;
+        }
+        id
     }
 
     fn kitty_frame(
         &mut self,
         pieces: &[(PieceKey, ImageDraw)],
+        virtuals: &[ImageDraw],
         cell: (u16, u16),
+        host: &GraphicsHost,
         out: &mut Vec<u8>,
     ) {
         let mut shown = HashMap::new();
@@ -336,29 +425,9 @@ impl ImageCompositor {
                 Fit::Natural => String::new(),
                 Fit::Width => format!(",c={cols}"),
                 Fit::Height => format!(",r={rows}"),
-                Fit::Stretch => format!(",c={cols},r={rows}"),
+                Fit::Stretch | Fit::Contain => format!(",c={cols},r={rows}"),
             };
-            let image_id = match self.kitty_images.get(&draw.image.key()) {
-                Some(image) => image.id,
-                None => {
-                    let id = self.alloc_kitty_id();
-                    self.kitty_images.insert(
-                        draw.image.key(),
-                        KittyImage {
-                            id,
-                            image: Arc::downgrade(&draw.image),
-                            sent: false,
-                        },
-                    );
-                    id
-                }
-            };
-            if let Some(image) = self.kitty_images.get_mut(&draw.image.key()) {
-                if !image.sent {
-                    out.extend(kitty_transmit(&draw.image, image_id));
-                    image.sent = true;
-                }
-            }
+            let image_id = self.ensure_kitty_image(&draw.image, host, out);
             let mut control = format!(
                 "a=p,q=2,C=1,i={image_id}{size},x={},y={},w={},h={}",
                 src[0], src[1], src[2], src[3]
@@ -374,7 +443,7 @@ impl ImageCompositor {
             }
             let p = match self.kitty_shown.get(key) {
                 Some(old) if old.image == image_id => old.p,
-                _ => self.alloc_kitty_id(),
+                _ => self.alloc_placement_id(),
             };
             let placement = KittyPlacement {
                 image: image_id,
@@ -400,6 +469,35 @@ impl ImageCompositor {
             }
         }
         self.kitty_shown = shown;
+
+        // Virtual placements for the placeholder cells the panes painted.
+        let mut virtual_shown = HashMap::new();
+        for draw in virtuals {
+            let image_id = self.ensure_kitty_image(&draw.image, host, out);
+            let p = kitty_virtual_placement(draw);
+            let [x, y, w, h] = draw.src;
+            let command = format!(
+                "a=p,U=1,q=2,i={image_id},p={p},c={},r={},x={x},y={y},w={w},h={h}",
+                draw.grid.0, draw.grid.1
+            );
+            let key = (draw.image.key(), p);
+            if self.virtual_shown.get(&key) != Some(&command) {
+                out.extend(kitty_command(&command, &[]));
+            }
+            virtual_shown.insert(key, command);
+        }
+        for key in self.virtual_shown.keys() {
+            if !virtual_shown.contains_key(key) {
+                if let Some(image) = self.kitty_images.get(&key.0) {
+                    out.extend(kitty_command(
+                        &format!("a=d,d=i,i={},p={},q=2", image.id, key.1),
+                        &[],
+                    ));
+                }
+            }
+        }
+        self.virtual_shown = virtual_shown;
+
         // Images no terminal holds any more.
         let gone: Vec<u64> = self
             .kitty_images
@@ -408,6 +506,7 @@ impl ImageCompositor {
             .map(|(key, _)| *key)
             .collect();
         for key in gone {
+            host.forget_kitty_image(key);
             if let Some(image) = self.kitty_images.remove(&key) {
                 if image.sent {
                     out.extend(kitty_command(&format!("a=d,d=I,i={},q=2", image.id), &[]));
@@ -614,6 +713,7 @@ mod tests {
             z: 0,
             offset: (0, 0),
             fit: Fit::Stretch,
+            placeholder: false,
         }
     }
 
@@ -658,7 +758,9 @@ mod tests {
             "{first}"
         );
         assert!(
-            first.contains("\x1b[2;3H\x1b_Ga=p,q=2,C=1,i=1,c=4,r=2,x=0,y=0,w=4,h=4,p=2\x1b\\"),
+            first.contains(
+                "\x1b[2;3H\x1b_Ga=p,q=2,C=1,i=1,c=4,r=2,x=0,y=0,w=4,h=4,p=16777217\x1b\\"
+            ),
             "{first}"
         );
         // Nothing changed: nothing sent.
@@ -668,7 +770,7 @@ mod tests {
         let buf = Buffer::empty(Rect::new(0, 0, 20, 6));
         comp.collect(&buf, &host);
         let last = String::from_utf8_lossy(&comp.finish_frame(&buf, &host)).into_owned();
-        assert!(last.contains("a=d,d=i,i=1,p=2,q=2"), "{last}");
+        assert!(last.contains("a=d,d=i,i=1,p=16777217,q=2"), "{last}");
         assert!(last.contains("a=d,d=I,i=1,q=2"), "{last}");
     }
 

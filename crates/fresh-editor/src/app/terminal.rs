@@ -2477,6 +2477,34 @@ impl Window {
         )
     }
 
+    /// Size each live terminal on screen to the content slot the layout
+    /// just gave its pane — the cells it is painted into. Run by every frame
+    /// after it lays the panes out: a pane's chrome can change without a
+    /// resize event (a buffer becoming a live terminal gives up its
+    /// scrollbar column), and the program must be told the size it is shown
+    /// at. A terminal already that size is left alone.
+    pub(crate) fn fit_live_terminals_to_panes(&mut self) {
+        let fits: Vec<(BufferId, u16, u16)> = self
+            .visible_panes()
+            .into_iter()
+            .filter(|(leaf, buffer, _)| {
+                self.terminal_buffers.contains_key(buffer)
+                    && !self.split_terminal_scrollback(*leaf, *buffer)
+            })
+            .filter_map(|(leaf, buffer, _)| {
+                let content = self.pane_rects.content(leaf)?;
+                (content.width > 0 && content.height > 0).then_some((
+                    buffer,
+                    content.width,
+                    content.height,
+                ))
+            })
+            .collect();
+        for (buffer, cols, rows) in fits {
+            self.resize_terminal(buffer, cols, rows);
+        }
+    }
+
     /// Resize all this window's visible terminal PTYs to match their
     /// current split dimensions, and re-pin the scroll-back view's grid
     /// wrap column to the same pane width. Reads the panes as the last
@@ -2502,17 +2530,27 @@ impl Window {
                 // matches the rendered `content_rect`.
                 let showing_live_grid = !self.split_terminal_scrollback(split_id, buffer_id);
                 let scrollbar_cols = if showing_live_grid { 0 } else { 1 };
+                // The PTY is the pane's content slot as the layout placed it —
+                // the rectangle the live grid is painted into — so a program
+                // is told exactly the cells it is shown in, whichever chrome
+                // (tab bar, scrollbars) the pane has. Before the first layout
+                // there is no slot yet: estimate it from the pane's box (a tab
+                // row, a scrollbar row).
+                let (content_width, content_height) = match self.pane_rects.content(split_id) {
+                    Some(content) if content.width > 0 && content.height > 0 => {
+                        (content.width, content.height)
+                    }
+                    _ => (
+                        split_area.width.saturating_sub(1 + scrollbar_cols),
+                        split_area.height.saturating_sub(2),
+                    ),
+                };
                 // The column count this pane lays terminal content out at,
                 // whichever view it shows: the live grid is drawn at exactly
                 // this width, and a split in scroll-back reserves the scrollbar
-                // column out of it, which puts the text `content_rect` at the
-                // same width. That shared value is what the scroll-back view
-                // must wrap at.
-                let grid_cols = split_area.width.saturating_sub(1);
-                // Tab bar takes 1 row; reserve 1 row for chrome and the
-                // scrollbar column (when shown) on the right.
-                let content_height = split_area.height.saturating_sub(2);
-                let content_width = grid_cols.saturating_sub(scrollbar_cols);
+                // column out of it. That shared value is what the scroll-back
+                // view must wrap at.
+                let grid_cols = content_width + scrollbar_cols;
 
                 plan.push((
                     split_id,
