@@ -16,7 +16,7 @@ export function clientId() {
 // A refused operation: `code` is the server's stable reason (see the
 // README's protocol section), `detail` its message for people, `message`
 // both with the operation, as an Error's message reads.
-export class RpcError {
+class RpcError {
   constructor(op, error) {
     this.op = op;
     this.code = error.code;

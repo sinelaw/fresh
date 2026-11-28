@@ -979,7 +979,7 @@ export class Editing {
       if (kept.length < line.length) ops.push(delOp(L.starts[i] + byteLen(kept), byteLen(line) - byteLen(kept)));
     }
     if (ops.length > 0) this.editor.edit(b, ops, "none");
-    this.editor.say(ops.length > 0 ? `Trimmed ${ops.length} line${ops.length === 1 ? "" : "s"}` : "No trailing whitespace");
+    this.editor.say(ops.length > 0 ? `Trimmed ${plural(ops.length, "line")}` : "No trailing whitespace");
     pane.scheduleRender();
   }
 

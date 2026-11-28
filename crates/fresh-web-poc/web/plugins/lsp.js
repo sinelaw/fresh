@@ -237,16 +237,13 @@ export function activate(app) {
     return resolved.length;
   };
 
-  // The identifier characters that end `s`, and that start it.
+  // The identifier characters that end `s`.
   const wordEnd = (s) => s.slice(s.search(/[\w$]*$/));
-  const wordStart = (s) => s.slice(0, s.search(/[^\w$]|$/));
-  // The identifier around the cursor.
+  // The word around the cursor, as a rename starts from (empty: none).
   /** const currentWord: (ViewHandle) => String */
   const currentWord = (v) => {
-    const b = v.buffer;
-    const left = b.text(Math.max(0, v.cursor() - 100), v.cursor()) || "";
-    const right = b.text(v.cursor(), Math.min(b.length(), v.cursor() + 100)) || "";
-    return wordEnd(left) + wordStart(right);
+    const w = fresh.wordAt(app, v.buffer, v.cursor());
+    return (w === null ? null : v.buffer.text(w.start, w.end)) ?? "";
   };
 
   const rename = async () => {
@@ -548,23 +545,16 @@ export function activate(app) {
   fresh.on(app, "workspace.trusted", () => { const b = fresh.activeBuffer(app); showStatus(b); if (b) { refreshFolds(b); refreshHints(b); } });
   fresh.onBuffer(app, "buffer.saved", (buffer) => refreshFolds(buffer));
 
-  // A command, and its key ("" for none).
-  // A failure (a refused request) shows the server's reason.
-  /** const reg: (String, String, () => Promise<Undefined>, String) => Undefined */
-  const reg = (id, title, run, key) => {
-    fresh.register(app, id, { title, hidden: false, run: () => { run().catch((e) => fresh.showError(app, e)); } });
-    if (key) fresh.bindKey(app, key, id);
-  };
-  reg("lsp.definition", "LSP: Go to Definition", async () => { await definition(); }, "F12");
-  reg("lsp.references", "LSP: Find References", async () => { await references(); }, "S-F12");
-  reg("lsp.completion", "LSP: Completion", async () => { for (const v of listOf(active())) await completion(v.cursor()); }, "C-Space");
-  reg("lsp.hover", "LSP: Hover", async () => { await hover(); }, "C-k");
-  reg("lsp.rename", "LSP: Rename Symbol", async () => { await rename(); }, "F2");
-  reg("lsp.codeActions", "LSP: Code Actions", async () => { await codeActions(); }, "C-.");
-  reg("lsp.format", "LSP: Format Document", async () => { await format(); }, "M-S-f");
-  reg("lsp.symbols", "Go to Symbol in File…", async () => { await symbols(); }, "C-S-o");
-  reg("lsp.signatureHelp", "LSP: Signature Help", async () => { for (const v of listOf(active())) await signatureHelp(v.cursor()); }, "C-S-Space");
-  reg("lsp.diagnostics", "Diagnostics: Show Panel", async () => { diagnosticsPanel(); }, "C-S-m");
+  fresh.registerKeyed(app, "lsp.definition", "F12", { title: "LSP: Go to Definition", hidden: false, run: definition });
+  fresh.registerKeyed(app, "lsp.references", "S-F12", { title: "LSP: Find References", hidden: false, run: references });
+  fresh.registerKeyed(app, "lsp.completion", "C-Space", { title: "LSP: Completion", hidden: false, run: async () => { for (const v of listOf(active())) await completion(v.cursor()); } });
+  fresh.registerKeyed(app, "lsp.hover", "C-k", { title: "LSP: Hover", hidden: false, run: hover });
+  fresh.registerKeyed(app, "lsp.rename", "F2", { title: "LSP: Rename Symbol", hidden: false, run: rename });
+  fresh.registerKeyed(app, "lsp.codeActions", "C-.", { title: "LSP: Code Actions", hidden: false, run: codeActions });
+  fresh.registerKeyed(app, "lsp.format", "M-S-f", { title: "LSP: Format Document", hidden: false, run: format });
+  fresh.registerKeyed(app, "lsp.symbols", "C-S-o", { title: "Go to Symbol in File…", hidden: false, run: symbols });
+  fresh.registerKeyed(app, "lsp.signatureHelp", "C-S-Space", { title: "LSP: Signature Help", hidden: false, run: async () => { for (const v of listOf(active())) await signatureHelp(v.cursor()); } });
+  fresh.registerKeyed(app, "lsp.diagnostics", "C-S-m", { title: "Diagnostics: Show Panel", hidden: false, run: diagnosticsPanel });
   // The next (previous) diagnostic after (before) the cursor, round the
   // end of the file; its message in the status bar.
   const stepDiagnostic = async (dir) => {
@@ -578,11 +568,11 @@ export function activate(app) {
     await v.setCursor(d.start, { center: true });
     fresh.message(app, `${SEV[d.severity] || "error"}: ${d.message.split("\n")[0]}`);
   };
-  reg("lsp.nextDiagnostic", "Go to Next Problem", async () => { await stepDiagnostic(1); }, "F8");
-  reg("lsp.prevDiagnostic", "Go to Previous Problem", async () => { await stepDiagnostic(-1); }, "S-F8");
-  reg("lsp.status", "LSP: Show Status", async () => { await lspStatus(); }, "");
-  reg("lsp.workspaceSymbols", "Go to Symbol in Workspace…", async () => { await workspaceSymbols(); }, "");
-  reg("lsp.restart", "LSP: Start/Restart Server", async () => { activeServerOp("restart"); }, "");
-  reg("lsp.stop", "LSP: Stop Server", async () => { activeServerOp("stop"); }, "");
-  reg("lsp.toggleInlayHints", "LSP: Toggle Inlay Hints", async () => { toggleHints(); }, "");
+  fresh.registerKeyed(app, "lsp.nextDiagnostic", "F8", { title: "Go to Next Problem", hidden: false, run: async () => { await stepDiagnostic(1); } });
+  fresh.registerKeyed(app, "lsp.prevDiagnostic", "S-F8", { title: "Go to Previous Problem", hidden: false, run: async () => { await stepDiagnostic(-1); } });
+  fresh.register(app, "lsp.status", { title: "LSP: Show Status", hidden: false, run: lspStatus });
+  fresh.register(app, "lsp.workspaceSymbols", { title: "Go to Symbol in Workspace…", hidden: false, run: workspaceSymbols });
+  fresh.register(app, "lsp.restart", { title: "LSP: Start/Restart Server", hidden: false, run: () => activeServerOp("restart") });
+  fresh.register(app, "lsp.stop", { title: "LSP: Stop Server", hidden: false, run: () => activeServerOp("stop") });
+  fresh.register(app, "lsp.toggleInlayHints", { title: "LSP: Toggle Inlay Hints", hidden: false, run: toggleHints });
 }

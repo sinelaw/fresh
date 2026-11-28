@@ -134,7 +134,6 @@ async function main() {
     metrics: () => app.metrics,
     shown: (pane, v) => { app.onViewShown(pane, v); },
     dropIfUnshown: (buf) => { app.dropIfUnshown(buf); },
-    resized: (v) => { app.viewEvent("view.resized", v); },
     updateStatus: () => { app.updateStatus(); },
     syncScroll: (pane, v) => { app.syncScroll(pane, v); },
     scrollTo: (pane, f) => { scrollToFraction(pane, f); },

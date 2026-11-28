@@ -202,7 +202,6 @@ impl Skin {
             "scale": scale,
             "furniture": furniture,
             "theme": self.theme_key(ws),
-            "keys": if self.get("keys") == "symbols" { "symbols" } else { "words" },
             "source": match self.folder { Folder::Builtin(_) => "builtin", Folder::User(_) => "user" },
         })
     }

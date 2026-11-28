@@ -282,7 +282,6 @@ export class Pane {
     this.rowsDrawn = [];
     this.gutterDrawn = [];
     this.drawn = { rulers: "", carets: "", cw: 0 };
-    this.lastWidth = new Map();
     // Sizes come from a ResizeObserver, never read while drawing: reading
     // layout after writing rows would force a synchronous reflow.
     this.size = { w: 0, h: 0, sb: 0 };
@@ -778,10 +777,6 @@ export class Pane {
   finishRender(v, g) {
     this.renderScrollbar(v, g);
     this.editor.syncScroll(this, v);
-    if (this.lastWidth.get(v) !== g.width) {
-      this.lastWidth.set(v, g.width);
-      this.editor.resized(v);
-    }
     this.editor.updateStatus();
   }
 

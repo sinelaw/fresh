@@ -83,10 +83,9 @@ function cutClip(paths) { return { kind: "cut", paths }; }
 const SHOW = "fresh-poc:explorer";
 /** function savedShow() => Show */
 function savedShow() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(SHOW) || "{}");
-    return { hidden: saved.hidden === true, ignored: saved.ignored === true };
-  } catch { return { hidden: false, ignored: false }; }
+  /** const saved: Show | Null */
+  const saved = fresh.recall(SHOW);
+  return saved ?? { hidden: false, ignored: false };
 }
 
 export function activate(app) {
@@ -355,6 +354,7 @@ export function activate(app) {
   fresh.onBuffer(app, "buffer.saved", (_b) => { refresh(); });
   fresh.register(app, "explorer.focus", { title: "Explorer: Focus", hidden: false, run: () => panel.focus("tree") });
   fresh.register(app, "explorer.toggle", { title: "View: Toggle File Explorer", hidden: false, run: () => fresh.run(app, "view.toggleSidebar") });
+  fresh.setMenuCheck(app, "explorer.toggle", () => panel.visible);
   fresh.register(app, "explorer.newFile", { title: "Explorer: New File…", hidden: false, run: () => ops.newFile(root) });
   fresh.register(app, "explorer.refresh", { title: "Explorer: Refresh", hidden: false, run: refresh });
   // The same on the explorer's selected row (the menu bar's Explorer menu).
@@ -371,7 +371,7 @@ export function activate(app) {
   } });
   const setShow = (next) => {
     show = next;
-    try { localStorage.setItem(SHOW, JSON.stringify(show)); } catch {}
+    fresh.remember(SHOW, show);
     render();
   };
   fresh.register(app, "explorer.toggleHidden", { title: "Explorer: Toggle Hidden Files", hidden: false, run: () => setShow({ hidden: !show.hidden, ignored: show.ignored }) });

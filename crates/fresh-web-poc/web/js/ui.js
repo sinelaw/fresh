@@ -15,7 +15,7 @@
 // virtualised (any number of items) and keyboard-navigable.
 
 import { $, setClass, escapeHtml, within } from "./dom.js";
-import { listOf, found } from "./maybe.js";
+import { listOf, found, some, none } from "./maybe.js";
 import { color } from "./highlight.js";
 import { makeMenu, menuSpec } from "./menu.js";
 
@@ -166,9 +166,11 @@ export class UIKit {
     return p;
   }
 
-  // The panel `id` if it is on screen, else undefined (never makes one).
+  // The panel `id` if it is on screen (none: it is not; this never makes
+  // one).
   shown(id) {
-    return this.panels.get(id);
+    const p = this.panels.get(id);
+    return p === undefined ? none() : some(p);
   }
 
   // A context menu of MenuItems (menu.js) at {x, y}; it has the keyboard
@@ -340,6 +342,8 @@ class Panel {
   }
 
   get open() { return this.kit.panels.get(this.id) === this; }
+  // Open, and in no hidden part of the page (a hidden sidebar).
+  get visible() { return this.open && this.el.closest(".hidden") === null; }
 
   // Buttons in the panel's head, before its close: [{icon, title, run}].
   actions(list) {
@@ -754,7 +758,7 @@ function inline(t) {
 // A list being read: its tag ("ul", "ol") and its items so far.
 /** type MdList = {tag: String, items: String[]} */
 /** function markdownHtml(text: String) => String */
-export function markdownHtml(text) {
+function markdownHtml(text) {
   /** const out: String[] */
   const out = [];
   const lines = text.replace(/\r\n?/g, "\n").split("\n");

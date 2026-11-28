@@ -235,7 +235,6 @@
 .skin-bridge .ui-button.open { background: var(--br-lilac); color: #000; border: 0; border-radius: 999px 999px 0 0; }
 .skin-bridge .ctxmenu.attached:not(.of-field)::before { top: -2px; left: calc(var(--joint-left) - 6px); height: 2px; background: var(--br-lilac); }
 .skin-bridge .ui-toggle.on { color: #000; background: var(--br-orange); border-color: var(--br-orange); border-radius: 999px; }
-.skin-bridge .ui-badge { background: var(--br-lav); color: #000; }
 
 /* ---- scrollbars: a tan pill on a thin rail ------------------------------- */
 .skin-bridge .scrollbar { width: 12px; background: linear-gradient(90deg, transparent 5px, #1c1730 5px 7px, transparent 7px); }

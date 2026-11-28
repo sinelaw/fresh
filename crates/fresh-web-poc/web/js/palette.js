@@ -88,9 +88,7 @@ function matching(items, q) {
   return hits.map((it, i) => ({ lead: lead(it), i, it })).sort((a, b) => a.lead - b.lead || a.i - b.i).map((x) => x.it);
 }
 
-// `path` from `root` (as it is if not under it).
-
-
+// The longest string every one of `list` starts with.
 /** function commonPrefix(list: String[]) => String */
 function commonPrefix(list) {
   let p = list.at(0) ?? "";

@@ -14,10 +14,6 @@
 // CSS colour, a colour name, "Indexed:N", or [r, g, b].
 /** type Color = String | Number[] */
 
-// A syntax span of a line (highlight.js), in UTF-16 indices; `k` is a theme
-// key.
-/** type Highlight = {s: Number, e: Number, k: String, bold: Boolean, italic: Boolean} */
-
 // A style as drawn: CSS colours (null for none) and attributes. `mono` is
 // inline code in a document; `markup` revealed Markdown source, drawn dim;
 // `wavy` a diagnostic's underline colour.
@@ -241,7 +237,7 @@
 
 // ---------------------------------------------------------------- navigation
 
-// Where a file opens (`fresh.buffers.open`): at `line` (1-based; null: where
+// Where a file opens (`fresh.open`): at `line` (1-based; null: where
 // its view is) and `column` (UTF-16, 1-based), in `place` ("tab", "split"
 // or "right"), as the split's preview tab (`preview` true), in a tab of its
 // own (false) or as it is shown already (null); `focus: false` leaves the
@@ -293,7 +289,7 @@
 
 // ---------------------------------------------------------------- panels
 
-// A panel (`fresh.ui.panel`) in `place`: "bottom" (the dock), "sidebar",
+// A panel (`fresh.panel`) in `place`: "bottom" (the dock), "sidebar",
 // "left" (a column before the sidebar), "right", "bar" (above the editor)
 // or "dialog"; `onClose` runs when it is closed.
 /** type PanelOptions = {
@@ -487,20 +483,6 @@
 // and its panes redrawn (the dock took or gave room).
 /** type UIKitEditor = {focus: () => Undefined, redraw: () => Undefined} */
 
-// A button in a panel's head: its icon, tooltip and what it does.
-/** type PanelAction = {icon: String, title: String, run: () => Undefined} */
-// A panel (`fresh.ui.panel`): `render` shows a tree of elements in it;
-// `focus` gives the keyboard to the control keyed `key`, `focusFirst` to
-// its first control; `open` while it is on screen.
-/** type UIPanel = {
- *   render: (UINode) => Undefined,
- *   focus: (String) => Undefined,
- *   focusFirst: () => Undefined,
- *   actions: (PanelAction[]) => Undefined,
- *   close: () => Undefined,
- *   show: () => Undefined,
- *   open: Boolean,
- * } */
 
 // ---------------------------------------------------------------- buffers
 
@@ -508,8 +490,8 @@
 // back with `propsAt`), `style` overlays it.
 /** type Entry = {text: String, props: Dict<String>, style: Style | Null} */
 
-// A virtual buffer (`fresh.buffers.createVirtual`): `mode` names the keys
-// that apply in it (`fresh.modes.define`), `keep` keeps it while no view
+// A virtual buffer (`fresh.createVirtual`): `mode` names the keys
+// that apply in it (`fresh.defineMode`), `keep` keeps it while no view
 // shows it, `place` shows it ("tab", "split" or "right"; null: not shown).
 /** type VirtualOptions = {
  *   name: String,
@@ -543,7 +525,8 @@
  *   overlays: () => Range[],
  * } */
 
-// A buffer: `path()` is "" while untitled; `whole()`: its whole text is
+// A buffer: `path()` is its file's path (a list of at most one: none
+// while untitled, or for a plugin's buffer); `whole()`: its whole text is
 // held (an ordinary file, or a virtual buffer); `text(start, end)` is null
 // where the text is not held; `lines()` the held lines; `propsAt(pos)` a
 // virtual buffer's entries' props there; `setFoldRanges` the foldable
@@ -750,7 +733,6 @@
  *   scale: Number | Null,
  *   furniture: String | Null,
  *   theme: String | Null,
- *   keys: String,
  *   source: String,
  * } */
 
@@ -861,9 +843,9 @@
  * } */
 // A command as the plugin API lists it.
 /** type CommandInfo = {id: String, title: String, source: String, hidden: Boolean} */
-// The palette's rows for commands (`key`: its keys, "" for none) and open
-// buffers (`stored`: the server keeps it; `path` "" for none).
-// (`keys`: the keys bound to it, none for most.)
+// The palette's rows for commands (`keys`: the keys bound to it, none for
+// most) and open buffers (`stored`: the server keeps it; `path`: its
+// file's, a list of at most one: none while untitled).
 /** type PaletteCommand = {title: String, keys: String[], source: String, run: () => Undefined} */
 /** type PaletteBuffer = {
  *   name: String,
@@ -903,7 +885,7 @@
  *   title: (String) => String | Null,
  *   keyLabel: (String) => String[],
  *   run: (String) => Undefined,
- *   isOn: ("setting" | "state" | "read", String) => Boolean,
+ *   isOn: ("setting" | "state", String) => Boolean,
  *   focus: () => Undefined,
  * } */
 // What terminals ask of the editor (terminal.js): to take a key pressed
