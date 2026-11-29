@@ -610,6 +610,7 @@ fn bulk_delete_kills_probes_parked_in_the_worktrees() {
         &format!(
             "#!/bin/sh\n\
              echo $$ > \"{park_s}/$$.tmp\" && mv \"{park_s}/$$.tmp\" \"{park_s}/$(basename \"$PWD\").pid\"\n\
+             for a; do case \"$a\" in b[0-9]*=*) echo \"$$ ${{a#*=}}\" >> \"{park_s}/branches\";; esac; done\n\
              while [ ! -e \"{park_s}/release\" ]; do sleep 0.05; done\n\
              exit 1\n"
         ),
@@ -645,12 +646,21 @@ fn bulk_delete_kills_probes_parked_in_the_worktrees() {
             s.contains("feature-x") && s.contains("feature-y") && s.contains("· on-disk")
         })
         .unwrap();
-    // Both worktrees have a `gh` probe parked in them.
-    let parked =
-        |wt: &Path| park.join(format!("{}.pid", wt.file_name().unwrap().to_string_lossy()));
+    // The worktrees' PR probe is parked: a `gh` in the main checkout, so not
+    // in the way of deleting them, but theirs, so the delete stops it.
+    let asked = park.join("branches");
+    let probes_of_worktrees = || -> Vec<String> {
+        std::fs::read_to_string(&asked)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.ends_with(" feature-x") || l.ends_with(" feature-y"))
+            .map(|l| l.split(' ').next().unwrap_or_default().to_string())
+            .collect()
+    };
     harness
-        .wait_until(|_| parked(&wt1).exists() && parked(&wt2).exists())
+        .wait_until(|_| !probes_of_worktrees().is_empty())
         .unwrap();
+    let pids = probes_of_worktrees();
 
     navigate_to_discovered_row(&mut harness);
     harness
@@ -689,6 +699,69 @@ fn bulk_delete_kills_probes_parked_in_the_worktrees() {
                 harness.screen_to_string()
             )
         });
+    // The deleted rows' PR probe was stopped too.
+    for pid in pids {
+        let alive = std::process::Command::new("kill")
+            .args(["-0", &pid])
+            .status()
+            .unwrap();
+        assert!(!alive.success(), "the parked gh {pid} outlived the delete");
+    }
+}
+
+/// The dock looks up every worktree's PR with one `gh` query per
+/// repository, run in its main checkout, rather than a `gh` per row.
+#[test]
+#[cfg(unix)]
+fn pr_probes_for_a_repository_are_one_query() {
+    let (temp, repo, _wt1, _wt2) = set_up_repo_with_two_worktrees();
+    let bin = temp.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let log = temp.path().join("gh.log");
+    // Logs each call's directory and branches; answers feature-x with PR 101
+    // and feature-y with PR 202.
+    let script = r#"#!/bin/sh
+out=""
+branches=""
+for a; do
+  case "$a" in
+  b[0-9]*=*)
+    i=${a%%=*}; i=${i#b}; br=${a#*=}; branches="$branches $br"
+    case "$br" in feature-x) n=101;; feature-y) n=202;; *) n=;; esac
+    nodes=""
+    if [ -n "$n" ]; then nodes="{\"number\":$n,\"state\":\"OPEN\",\"isCrossRepository\":false}"; fi
+    out="$out${out:+,}\"p$i\":{\"nodes\":[$nodes]}";;
+  esac
+done
+echo "cwd=$PWD branches=$branches" >> "LOG"
+echo "{\"data\":{\"repository\":{$out}}}"
+"#;
+    write_executable(
+        &bin.join("gh"),
+        &script.replace("LOG", &log.display().to_string()),
+    );
+    let _path = crate::common::global_state::pin_path_with_dir_first(&bin);
+
+    let mut harness = EditorTestHarness::with_working_dir(160, 50, repo.clone()).unwrap();
+    harness.tick_and_render().unwrap();
+    wait_for_command(&mut harness, "Orchestrator: Open");
+    open_orchestrator_dialog(&mut harness);
+    ensure_worktrees_shown(&mut harness);
+    harness
+        .wait_until(|h| {
+            let s = h.screen_to_string();
+            s.contains("#101") && s.contains("#202")
+        })
+        .unwrap();
+    let calls = std::fs::read_to_string(&log).unwrap();
+    let both = calls
+        .lines()
+        .find(|l| l.contains(" feature-x") && l.contains(" feature-y"))
+        .unwrap_or_else(|| panic!("no one query looked up both branches:\n{calls}"));
+    assert!(
+        both.starts_with(&format!("cwd={} ", repo.display())),
+        "the query ran outside the main checkout: {both}"
+    );
 }
 
 fn set_up_repo_with_many_worktrees(n: usize) -> (tempfile::TempDir, PathBuf) {
