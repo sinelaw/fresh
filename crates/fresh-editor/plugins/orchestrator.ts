@@ -15,36 +15,45 @@
 //   - Each workspace's state (working / needs you / done / idle) comes
 //     from its agent terminal's output and exit code.
 //
-// Code map. This file holds the dock, the New Workspace form, creating
-// workspaces, the lifecycle actions and the plugin API. The rest is in
-// `orchestrator/`, bundled with this file:
+// Code map. This file wires the plugin together: it builds the context,
+// registers commands and hooks, and is the plugin API (`exportPluginApi`)
+// whose types other plugins and init.ts see. Everything else is in
+// `orchestrator/`, bundled with it:
 //
-//   types.ts            the shared data types
-//   sessions.ts         the workspaces known, by id, and their order
-//   dock_store.ts       folders, names, pins and recency kept across restarts
-//   external.ts         sessions running outside the editor
-//   agent_state.ts      working / needs you / done / idle, and its rules
-//   explain.ts          the Explain State popup
-//   probes.ts           git status and PR lookups for the dock's rows
-//   agents.ts           agent presets and how each is launched
-//   create_spec.ts      a create's inputs as plain values (local, ssh, k8s)
-//   git.ts              default branch, repository root, worktree listing
-//   archive.ts          the archive manifest
-//   machines.ts         the machine registry and the remote git steps
-//   machine_dialog.ts   Add / Edit Machine
-//   machines_list.ts    the Machines list
-//   hostkey.ts          trust on first use for an unknown ssh host key
-//   ssh.ts              ~/.ssh/config and ssh targets
-//   repositories.ts     the project registry and the clone job
-//   projects_dialog.ts  the Projects dialog and the "where is it?" question
-//   form_widgets.ts     the rows every dialog is built from
-//   settings.ts, shell.ts, util.ts   small helpers
+//   The dock          dock.ts (events and actions), dock_view.ts (drawing),
+//                     dock_state.ts (its state), dock_store.ts (folders,
+//                     names, pins and recency kept across restarts)
+//   Workspaces        sessions.ts (known workspaces), sync.ts (kept in step
+//                     with the editor's windows and the worktrees on disk),
+//                     external.ts (sessions running outside the editor)
+//   Creating          form.ts (New Workspace form), create.ts (pending rows,
+//                     local and remote creates), create_spec.ts, names.ts,
+//                     history.ts, placeholder.ts (the page shown meanwhile),
+//                     run_agent.ts, agents.ts
+//   Lifecycle         lifecycle.ts (Stop, Archive, Delete, Unarchive),
+//                     archive.ts (the archive manifest)
+//   Agent state       agent_state.ts (rules), activity.ts (terminal output),
+//                     attention.ts (notices and Jump), explain.ts
+//   Machines          machines.ts, machines_list.ts, machine_dialog.ts,
+//                     hostkey.ts, ssh.ts
+//   Projects          repositories.ts, projects_dialog.ts
+//   Git and PRs       git.ts, probes.ts
+//   Shared            types.ts, form_widgets.ts, settings.ts, shell.ts,
+//                     util.ts
 //
-// A module never imports this file. When one needs something only this file
-// has (the dock's rows, a redraw, the form), the caller passes it in: the
-// probes take a `DockView` when polling starts, the Machine dialog an
-// `onClose`, the Projects dialog a `FormLink`, the "where is it?" question a
-// `PlaceHost`. Nothing is set from outside a module after it loads.
+// State. No module keeps mutable state in a module-level variable. A module
+// that keeps state exports its type and a `create…()` factory, and its
+// functions take that state as their first argument. `createContext()`
+// below makes them all, handing each the other states it needs, and the
+// result (`ctx`) is the only place they live; this file passes `ctx.<x>` to
+// module `<x>`'s functions and never reads its fields. Dialogs register
+// their modes and keys through `register…(state)` at startup.
+//
+// A module never imports this file. What it needs from the dock or the form
+// it gets as a `DockView` / `FormView` (made here, in the context), and what
+// a single call needs from its caller comes as an argument: the Machine
+// dialog's `onClose`, the Projects dialog's `FormLink`, the "where is it?"
+// question's `PlaceHost`.
 
 import {
   activate,
@@ -153,7 +162,6 @@ import {
   apiSetDockFilter,
   apiSetDockView,
   attachToWorktree,
-  createDockUi,
   dockBlur,
   dockColsShown,
   dockFollowActive,
@@ -180,6 +188,9 @@ import {
   showDockUnfocused,
   workspaceOrder,
 } from "./orchestrator/dock.ts";
+import {
+  createDockUi,
+} from "./orchestrator/dock_state.ts";
 import {
   childFoldersOf,
   createDockStore,

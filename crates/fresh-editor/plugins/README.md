@@ -24,14 +24,14 @@ This directory contains production-ready plugins for the editor. Plugins are wri
 | `orchestrator.ts` | Parallel workspaces and coding-agent sessions: the dock, new-workspace dialog and lifecycle |
 | `workboard.ts` | Every Orchestrator workspace on one full-screen board: an attention inbox, project and folder lenses, a self-sorting kanban, and a status-bar beacon. See [`docs/features/workboard.md`](../../../docs/features/workboard.md) |
 
-`orchestrator.ts` keeps the dock, the New Workspace form, creating workspaces
-and the plugin API. The parts that stand on their own are modules in
-`orchestrator/`, which the plugin bundles as it does `lib/`: the data types,
-the machine and project registries and their dialogs, ssh and host-key trust,
-git and PR probes, agent-state rules, the archive, and the dock's stored
-folders and names. A plugin's own folder is copied with it by the test
-harness's `copy_plugin`, and left out of an embedded build once the plugin is
-precompiled.
+`orchestrator.ts` wires the plugin together and is its public API; the dock,
+the New Workspace form, creating workspaces and the rest are modules in
+`orchestrator/`, which the plugin bundles as it does `lib/` (see the code map
+at the top of `orchestrator.ts`). The modules keep no module-level mutable
+state: each exports a state type and a `create…()` factory, and the entry
+builds them all into one context. A plugin's own folder is copied with it by
+the test harness's `copy_plugin`, and left out of an embedded build once the
+plugin is precompiled.
 
 ### Git Integration
 
