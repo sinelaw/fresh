@@ -84,6 +84,7 @@ pub(crate) mod plugin_timers;
 mod popup_actions;
 mod popup_dialogs;
 mod popup_overlay_actions;
+mod program_resume;
 mod prompt_actions;
 mod prompt_lifecycle;
 mod recovery_actions;
@@ -247,6 +248,8 @@ pub fn editor_tick(
     if editor.poll_stdin_streaming() {
         needs_render = true;
     }
+
+    editor.check_program_resume_records();
 
     if let Err(e) = editor.auto_recovery_save_dirty_buffers() {
         tracing::debug!("Auto-recovery-save error: {}", e);

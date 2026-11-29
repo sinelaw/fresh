@@ -6129,6 +6129,31 @@ fn run_attach(
     // `emergency_cleanup` below puts stderr back.
     fresh::services::stderr_redirect::redirect_to_log();
 
+    let resume_command = {
+        use fresh::services::program_resume::{launch, own_program};
+        let flags = launch::Flags {
+            config,
+            locale,
+            ..launch::Flags::default()
+        };
+        // An SSH daemon would have to be reconnected to.
+        (ssh_url.is_none() && launch::enabled(config, &working_dir))
+            .then(own_program)
+            .flatten()
+            .and_then(|program| {
+                launch::attach(
+                    program,
+                    flags,
+                    session_name,
+                    orchestrator_mode,
+                    &working_dir,
+                )
+            })
+    };
+    if let Some(cmd) = resume_command {
+        fresh::services::program_resume::report_resume(cmd);
+    }
+
     // Run the client relay loop (handshake already done)
     let result = client::run_client_relay(conn);
 
@@ -6148,10 +6173,22 @@ fn run_attach(
     #[cfg(windows)]
     let _ = fresh_winterm::restore_console_mode(original_console_mode);
 
+    // Clear only when the user ended it. `Detached` is stdin EOF, i.e. the
+    // terminal going away, which is when the report must survive.
+    if matches!(
+        result,
+        Ok(client::ClientExitReason::ServerQuit | client::ClientExitReason::VersionMismatch { .. })
+    ) {
+        fresh::services::program_resume::clear_resume();
+    }
+
     // Handle result
     match result {
         Ok(client::ClientExitReason::ServerQuit) => {
             tracing::debug!("Client exit: ServerQuit");
+        }
+        Ok(client::ClientExitReason::ServerGone) => {
+            tracing::debug!("Client exit: ServerGone");
         }
         Err(e) => {
             tracing::debug!("Client error: {}", e);
@@ -6175,6 +6212,48 @@ fn run_attach(
     }
 
     Ok(())
+}
+
+/// The OSC 7577 resume command for a direct launch: `None` for stdin, SSH
+/// (would prompt) and `--no-restore`.
+fn direct_resume_command(
+    args: &Args,
+    file_launch: bool,
+    workspace_enabled: bool,
+    working_dir: Option<&Path>,
+    file_locations: &[FileLocation],
+    reading_stdin: bool,
+) -> Option<fresh::services::program_resume::ResumeCommand> {
+    use fresh::services::program_resume::{launch, own_program};
+    let remote = extract_ssh_url_from_files(&args.files)
+        .ok()
+        .flatten()
+        .is_some();
+    if reading_stdin || remote {
+        return None;
+    }
+    let files: Vec<PathBuf> = file_locations.iter().map(|l| l.path.clone()).collect();
+    let kind = match &args.diff {
+        Some((left, right)) => launch::Direct::Diff(left, right),
+        None if file_launch => launch::Direct::Files {
+            simple: args.simple,
+            files: &files,
+        },
+        None if workspace_enabled => launch::Direct::Workspace,
+        None => return None,
+    };
+    let cwd = match working_dir {
+        Some(dir) => dir.to_path_buf(),
+        None => std::env::current_dir().ok()?,
+    };
+    let flags = launch::Flags {
+        config: args.config.as_deref(),
+        locale: args.locale.as_deref(),
+        no_plugins: args.no_plugins,
+        no_init: args.no_init,
+        safe: args.safe,
+    };
+    launch::direct(own_program()?, flags, kind, &cwd)
 }
 
 /// Print deprecation warnings for old CLI flags
@@ -6681,6 +6760,10 @@ fn real_main() -> AnyhowResult<()> {
     #[cfg(all(not(windows), feature = "gui"))]
     let console_available = true;
 
+    // OSC 7577: take the token out of the environment before any thread or
+    // child exists.
+    fresh::services::program_resume::init_from_env();
+
     // Enable backtraces for error reporting if not already set.
     // Errors that crash the editor are bugs — backtraces help diagnose them.
     if std::env::var_os("RUST_BACKTRACE").is_none() {
@@ -6749,6 +6832,10 @@ fn real_main() -> AnyhowResult<()> {
             _ => {}
         }
     }
+
+    // A `--wait` editor belongs to the program waiting on it (git), so it
+    // isn't reported for resuming.
+    let launched_with_wait = cli.wait;
 
     // Convert to legacy Args format for compatibility
     let mut args: Args = cli.into();
@@ -6985,6 +7072,26 @@ fn real_main() -> AnyhowResult<()> {
             editor.set_diff_launch(left.clone(), right.clone());
         }
 
+        // Before first-run setup consumes the stdin stream.
+        let resume_command = if config.editor.resume_in_terminal
+            && is_interactive_launch(&args)
+            && !launched_with_wait
+        {
+            direct_resume_command(
+                &args,
+                file_launch,
+                workspace_enabled,
+                current_working_dir.as_deref(),
+                &file_locations,
+                stdin_stream.is_some(),
+            )
+        } else {
+            None
+        };
+        if let Some(cmd) = resume_command {
+            fresh::services::program_resume::report_resume(cmd);
+        }
+
         tracing::info!("Running first-run setup...");
         handle_first_run_setup(
             &mut editor,
@@ -7050,6 +7157,12 @@ fn real_main() -> AnyhowResult<()> {
     // Restore terminal state
     terminal_modes.undo();
 
+    // A clean exit is a user quit; an error exit (lost terminal) keeps the
+    // report.
+    if result.is_ok() {
+        fresh::services::program_resume::clear_resume();
+    }
+
     // Restore the original console mode AFTER all other cleanup (crossterm's
     // disable_raw_mode, DisableMouseCapture, etc.) to ensure Quick Edit mode
     // is properly restored. Without this, text selection with mouse doesn't
@@ -7103,6 +7216,8 @@ fn handle_suspend_request(
         let keyboard_config = KeyboardConfig::from_editor_config(&editor.config().editor);
         terminal_modes::suspend_and_resume(terminal_modes, Some(&keyboard_config))
             .context("Failed to suspend process")?;
+        // Something else may have reported while we were suspended.
+        fresh::services::program_resume::refresh_resume();
         editor.request_full_redraw();
         editor.set_status_message(fresh_i18n::t!("status.resumed_after_suspend").to_string());
     }

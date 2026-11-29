@@ -1266,6 +1266,12 @@ pub struct Window {
     pub terminal_resume_requires:
         std::collections::HashMap<crate::services::terminal::TerminalId, std::path::PathBuf>,
 
+    /// Shell terminals restored running their OSC 7577 program; they get
+    /// their shell back when it exits.
+    pub program_resumed_terminals: std::collections::HashSet<crate::services::terminal::TerminalId>,
+
+    pub program_resume_polled_at: Option<std::time::Instant>,
+
     /// Terminals whose child was handed a `FRESH_CMD_TOKEN` capability token
     /// (`allowScript`), mapped to the token that terminal's *current*
     /// incarnation carries.
@@ -2760,6 +2766,8 @@ impl Window {
             terminal_commands: std::collections::HashMap::new(),
             terminal_resume_commands: std::collections::HashMap::new(),
             terminal_resume_requires: std::collections::HashMap::new(),
+            program_resumed_terminals: std::collections::HashSet::new(),
+            program_resume_polled_at: None,
             terminal_script_tokens: std::collections::HashMap::new(),
             exited_terminals: HashMap::new(),
             plugin_dev_workspaces: HashMap::new(),

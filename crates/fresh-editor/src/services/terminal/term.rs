@@ -551,6 +551,10 @@ pub struct TerminalState {
     /// The pane's colors, shared with the event listener that answers color
     /// queries.
     colors: Arc<Mutex<TerminalColors>>,
+    /// OSC 7577 state; `None` when this terminal got no token.
+    program_resume: Option<crate::services::program_resume::ResumeTracker>,
+    program_resume_scanner: crate::services::program_resume::ReportScanner,
+    program_resume_clock: fn() -> u64,
 }
 
 /// What `append_visible_screen` re-attached ahead of the first visible
@@ -683,6 +687,9 @@ impl TerminalState {
             osc_activity: OscActivityScanner::default(),
             graphics: TerminalGraphics::default(),
             colors,
+            program_resume: None,
+            program_resume_scanner: Default::default(),
+            program_resume_clock: crate::services::program_resume::unix_now,
         }
     }
 
@@ -720,6 +727,44 @@ impl TerminalState {
         if let Ok(mut c) = self.colors.lock() {
             *c = colors;
         }
+    }
+
+    pub fn enable_program_resume(
+        &mut self,
+        tracker: crate::services::program_resume::ResumeTracker,
+    ) {
+        self.program_resume = Some(tracker);
+    }
+
+    pub fn adopt_program_resume(
+        &mut self,
+        pid: u32,
+        record: crate::services::program_resume::ResumeRecord,
+    ) {
+        if let Some(tracker) = self.program_resume.as_mut() {
+            tracker.adopt(pid, record);
+        }
+    }
+
+    pub fn program_resume_command(
+        &mut self,
+        now: std::time::Instant,
+    ) -> Option<crate::services::program_resume::ResumeRecord> {
+        self.program_resume.as_mut()?.current(now)
+    }
+
+    /// Whether the OSC 7577 records changed since the last call.
+    pub fn poll_program_resume(&mut self, now: std::time::Instant) -> bool {
+        let Some(tracker) = self.program_resume.as_mut() else {
+            return false;
+        };
+        tracker.observe_exits(now);
+        tracker.take_changed()
+    }
+
+    /// For tests.
+    pub fn set_program_resume_clock(&mut self, clock: fn() -> u64) {
+        self.program_resume_clock = clock;
     }
 
     /// The terminal's current working directory as last reported by the shell
@@ -782,6 +827,17 @@ impl TerminalState {
         // Sniff activity markers (OSC 133 / OSC 9;4) out of the same raw
         // stream — the emulator discards them too.
         self.osc_activity.feed(data);
+
+        if let Some(tracker) = self.program_resume.as_mut() {
+            let mut reports = Vec::new();
+            self.program_resume_scanner.feed(data, &mut reports);
+            if !reports.is_empty() {
+                let now = (self.program_resume_clock)();
+                for report in &reports {
+                    tracker.handle_payload(report, now);
+                }
+            }
+        }
 
         // Graphics commands are run in order with the rest of the output,
         // their replies queued among the emulator's own.

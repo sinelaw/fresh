@@ -280,6 +280,27 @@ impl TerminalHandle {
         self.cwd.clone()
     }
 
+    pub fn program_resume_command(
+        &self,
+        now: std::time::Instant,
+    ) -> Option<crate::services::program_resume::ResumeRecord> {
+        self.state.lock().ok()?.program_resume_command(now)
+    }
+
+    /// Whether the OSC 7577 records changed since the last call.
+    pub fn poll_program_resume(&self, now: std::time::Instant) -> bool {
+        self.state
+            .lock()
+            .map(|mut s| s.poll_program_resume(now))
+            .unwrap_or(false)
+    }
+
+    pub fn adopt_program_resume(&self, record: crate::services::program_resume::ResumeRecord) {
+        if let (Some(pid), Ok(mut state)) = (self.pid, self.state.lock()) {
+            state.adopt_program_resume(pid, record);
+        }
+    }
+
     /// Get the shell executable path used for this terminal
     pub fn shell(&self) -> &str {
         &self.shell
@@ -334,6 +355,8 @@ pub struct TerminalManager {
     graphics: GraphicsHost,
     /// The colors panes are drawn in, for programs that ask; editor-wide.
     colors: TerminalColors,
+    /// `terminal.resume_programs`, set by the window before each spawn.
+    program_resume: bool,
 }
 
 impl TerminalManager {
@@ -355,7 +378,12 @@ impl TerminalManager {
             async_bridge: None,
             graphics,
             colors,
+            program_resume: true,
         }
+    }
+
+    pub fn set_program_resume(&mut self, enabled: bool) {
+        self.program_resume = enabled;
     }
 
     /// The window that owns this manager.
@@ -447,6 +475,24 @@ impl TerminalManager {
         let pty_pair = open_pty(cols, rows, px_width, px_height)?;
         let cwd_is_local = !terminal_wrapper.manages_cwd;
 
+        // OSC 7577: the token must stay on this machine, with this user.
+        // Not on Windows, where pids can't be checked against the pane.
+        let program_resume_token = (self.program_resume
+            && cwd_is_local
+            && cfg!(not(windows))
+            && !crate::services::program_resume::crosses_boundary(
+                &terminal_wrapper.command,
+                &terminal_wrapper.args,
+            ))
+        .then(crate::services::program_resume::new_token);
+        let mut extra_env = extra_env;
+        if let Some(token) = &program_resume_token {
+            extra_env.insert(
+                crate::services::program_resume::TOKEN_ENV.to_string(),
+                token.clone(),
+            );
+        }
+
         // The active authority's terminal wrapper drives the shell command
         // unconditionally — local wraps `detect_shell()` with no args;
         // container/remote authorities re-parent into `docker exec -w …`,
@@ -470,6 +516,12 @@ impl TerminalManager {
         terminal_state.set_graphics_host(self.graphics.clone());
         terminal_state.set_colors(self.colors.clone());
         terminal_state.set_remote_program(!cwd_is_local);
+        if let Some(token) = program_resume_token {
+            let mut tracker = crate::services::program_resume::ResumeTracker::new(token);
+            // portable-pty runs the child under `setsid`.
+            tracker.set_session_leader(child_pid);
+            terminal_state.enable_program_resume(tracker);
+        }
         let state = Arc::new(Mutex::new(terminal_state));
 
         // A *continuing* terminal (workspace restore, respawn after exit) picks

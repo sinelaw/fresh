@@ -151,6 +151,7 @@
         "confirm_quit": false,
         "restore_previous_session": true,
         "skip_session_restore_when_files_passed": true,
+        "resume_in_terminal": true,
         "ephemeral_file_patterns": [
           "**/.git/**"
         ],
@@ -218,6 +219,8 @@
         "shell": null,
         "skip_app_execution_alias": true,
         "resume_agents": true,
+        "resume_programs": true,
+        "resume_programs_as_root": false,
         "mouse_drag_selects": true,
         "mouse_forwarding": "requested",
         "kitty_graphics": true,
@@ -957,6 +960,12 @@
           "default": true,
           "x-section": "Startup"
         },
+        "resume_in_terminal": {
+          "description": "In a terminal that can reopen its tabs' programs after it restarts\n(the OSC 7577 Program Resume protocol), tell it how to bring Fresh\nback: the same workspace, files or daemon. Has no effect in other\nterminals. Default: true",
+          "type": "boolean",
+          "default": true,
+          "x-section": "Startup"
+        },
         "ephemeral_file_patterns": {
           "description": "Files whose cursor, scroll and folds are never remembered, because other tools\nrewrite them. Plain names match exactly; `*`/`?` globs match the full path if they\ninclude folders, else the file name. Default: `[\"**/.git/**\"]` (e.g. `COMMIT_EDITMSG`)",
           "type": "array",
@@ -1441,6 +1450,16 @@
           "description": "When restoring Orchestrator agent sessions, resume the previous\nconversation (e.g. `claude --resume`) instead of starting clean. Default: true",
           "type": "boolean",
           "default": true
+        },
+        "resume_programs": {
+          "description": "Let programs in terminals say how to resume them (the OSC 7577\nProgram Resume protocol, e.g. an editor reopening its session), and\nwhen restoring a workspace bring each terminal back running its\nprogram. The shell returns when the program quits. Off: terminals\nget no token and nothing is recorded or resumed. Default: true",
+          "type": "boolean",
+          "default": true
+        },
+        "resume_programs_as_root": {
+          "description": "Also resume terminals' programs (see `resume_programs`) when Fresh\nruns as root. Off by default: a restore would start, as root, whatever\na program asked for. Default: false",
+          "type": "boolean",
+          "default": false
         },
         "mouse_drag_selects": {
           "description": "Dragging in a terminal selects text for Ctrl+C, switching to scrollback\n(Ctrl+Space returns). A click only focuses. Default: true",

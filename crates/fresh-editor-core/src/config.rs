@@ -1586,6 +1586,14 @@ pub struct EditorConfig {
     #[schemars(extend("x-section" = "Startup"))]
     pub skip_session_restore_when_files_passed: bool,
 
+    /// In a terminal that can reopen its tabs' programs after it restarts
+    /// (the OSC 7577 Program Resume protocol), tell it how to bring Fresh
+    /// back: the same workspace, files or daemon. Has no effect in other
+    /// terminals. Default: true
+    #[serde(default = "default_true")]
+    #[schemars(extend("x-section" = "Startup"))]
+    pub resume_in_terminal: bool,
+
     /// Files whose cursor, scroll and folds are never remembered, because other tools
     /// rewrite them. Plain names match exactly; `*`/`?` globs match the full path if they
     /// include folders, else the file name. Default: `["**/.git/**"]` (e.g. `COMMIT_EDITMSG`)
@@ -1824,6 +1832,7 @@ impl Default for EditorConfig {
             confirm_quit: false,
             restore_previous_session: true,
             skip_session_restore_when_files_passed: true,
+            resume_in_terminal: true,
             ephemeral_file_patterns: default_ephemeral_file_patterns(),
             auto_create_empty_buffer_on_last_buffer_close: true,
             recovery_enabled: true,
@@ -2314,6 +2323,20 @@ pub struct TerminalConfig {
     #[serde(default = "default_true")]
     pub resume_agents: bool,
 
+    /// Let programs in terminals say how to resume them (the OSC 7577
+    /// Program Resume protocol, e.g. an editor reopening its session), and
+    /// when restoring a workspace bring each terminal back running its
+    /// program. The shell returns when the program quits. Off: terminals
+    /// get no token and nothing is recorded or resumed. Default: true
+    #[serde(default = "default_true")]
+    pub resume_programs: bool,
+
+    /// Also resume terminals' programs (see `resume_programs`) when Fresh
+    /// runs as root. Off by default: a restore would start, as root, whatever
+    /// a program asked for. Default: false
+    #[serde(default)]
+    pub resume_programs_as_root: bool,
+
     /// Dragging in a terminal selects text for Ctrl+C, switching to scrollback
     /// (Ctrl+Space returns). A click only focuses. Default: true
     #[serde(default = "default_true")]
@@ -2467,6 +2490,8 @@ impl Default for TerminalConfig {
             shell: None,
             skip_app_execution_alias: true,
             resume_agents: true,
+            resume_programs: true,
+            resume_programs_as_root: false,
             mouse_drag_selects: true,
             mouse_forwarding: TerminalMouseForwarding::default(),
             kitty_graphics: true,
