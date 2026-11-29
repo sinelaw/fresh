@@ -16,9 +16,12 @@
 // The palette's `@` lists the file's symbols, its `%` the workspace's
 // (`workspace/symbol`, asked of every running server). Inlay hints
 // (`textDocument/inlayHint`) are drawn as inline decorations, asked again
-// after edits; LSP: Toggle Inlay Hints. LSP: Restart Server and Stop
-// Server act on the active file's language (Show Status offers them for
-// each).
+// after edits; LSP: Toggle Inlay Hints. Where the server offers them, the
+// symbol at the cursor's occurrences (`documentHighlight`), semantic
+// tokens and code lenses (LSP: Run Code Lens…) are drawn too, each asked
+// again when the server refreshes it. What a server offers comes with its
+// status (`fresh.lspOffers`). LSP: Restart Server and Stop Server act on
+// the active file's language (Show Status offers them for each).
 
 import * as fresh from "../js/api.js";
 import { insOp, delOp, found, listOf } from "../js/api.js";
