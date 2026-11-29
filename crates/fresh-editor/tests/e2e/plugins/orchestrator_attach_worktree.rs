@@ -396,8 +396,9 @@ echo "{\"data\":{\"repository\":{$out}}}"
     harness
         .wait_until(|h| !h.screen_to_string().contains("(•) Cards") && h.editor().is_dock_focused())
         .unwrap();
-    // Arrowing onto an on-disk row opens it as a workspace.
-    harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    // Clicking an on-disk row opens it as a workspace.
+    let row = wait_dock_row_of(&mut harness, "feature-x") as u16;
+    harness.mouse_click(4, row).unwrap();
     harness
         .wait_until(|h| {
             let s = h.screen_to_string();
