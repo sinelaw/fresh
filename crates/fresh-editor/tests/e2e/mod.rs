@@ -528,4 +528,5 @@ pub mod word_drag_selection;
 pub mod workboard;
 #[cfg(feature = "plugins")]
 pub mod workspace;
+pub mod wrap_end_caret;
 pub mod wrap_hanging_indent_edges;

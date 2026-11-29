@@ -57,7 +57,12 @@ impl Editor {
         for (cursor_id, cursor) in cursors {
             // Try the visual-line path first when line wrap is on.
             let visual_target = if let Some(split_id) = split_id {
-                self.smart_home_visual_line(split_id, cursor.position, estimated_line_length)
+                self.smart_home_visual_line(
+                    split_id,
+                    cursor.position,
+                    cursor.at_wrap_end(),
+                    estimated_line_length,
+                )
             } else {
                 None
             };
@@ -157,13 +162,15 @@ impl Editor {
         &mut self,
         split_id: LeafId,
         cursor_pos: usize,
+        // `Cursor::at_wrap_end`: the cursor is on the row above its byte.
+        wrap_end: bool,
         estimated_line_length: usize,
     ) -> Option<usize> {
         use super::smart_home::{smart_home_on_row, SmartHomeTarget};
 
         let visual_start = self
             .active_window()
-            .visual_line_start(split_id, cursor_pos, false)?;
+            .cursor_line_start(split_id, cursor_pos, wrap_end, false)?;
 
         // Determine the physical line start to tell first-row from continuation.
         // The buffer the user is on, which `split_id`'s pane shows — not
@@ -188,8 +195,8 @@ impl Editor {
         let visual_len = if is_first_visual_row {
             let visual_end = self
                 .active_window()
-                .visual_line_end(split_id, cursor_pos, false)
-                .unwrap_or(visual_start);
+                .cursor_line_end(split_id, cursor_pos, wrap_end, false)
+                .map_or(visual_start, |(end, _)| end);
             visual_end.saturating_sub(visual_start)
         } else {
             0
@@ -204,7 +211,7 @@ impl Editor {
             SmartHomeTarget::At(offset) => Some(visual_start + offset),
             SmartHomeTarget::PreviousVisualRowStart => self
                 .active_window()
-                .visual_line_start(split_id, cursor_pos, true),
+                .cursor_line_start(split_id, cursor_pos, wrap_end, true),
         }
     }
 
