@@ -10,6 +10,8 @@ const server = useServer({
   "complete.py": "x = 1\n",
   "goto.py": "a = 1\nb = a\nc = a\nd = a\n",
   "format.py": "abc\ndef\nghi\n",
+  "highlight.py": "foo = 1\n# foo\nbar = foo\n",
+  "rename.py": "fixed = 1\nvalue = fixed\n",
 }, null, {});
 
 /** Open `name` and wait for its language server. */
@@ -94,4 +96,31 @@ test("formatting formats the selection when there is one", async ({ page }) => {
   await ed.press("Shift+Alt+F");
   await ed.expectLines(["ABC", "DEF", "GHI"]);
   await expect(ed.status).toHaveText("Formatted: 1 edit(s)");
+});
+
+test("the symbol at the cursor is highlighted where the server says it occurs", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await openPython(ed, "highlight.py");
+  const marked = page.locator(".pane.active .surface .text .row span[style*=\"occurrence\"]");
+  // The fake server leaves out comment lines; the textual highlight would
+  // mark three.
+  await ed.press("ArrowRight");
+  await expect(marked).toHaveCount(2);
+  await expect(marked).toHaveText(["foo", "foo"]);
+  await ed.press("ArrowDown", "Home");
+  await expect(marked).toHaveCount(0);
+});
+
+test("rename asks the server whether the place can be renamed, and what it is", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await openPython(ed, "rename.py");
+  await ed.press("F2");
+  await expect(ed.status).toHaveText("Cannot rename at this position");
+  await ed.press("ArrowDown");
+  await ed.press("F2");
+  const input = ed.prompt.locator("input");
+  await expect(input).toHaveValue("value");
+  await ed.type("total");
+  await ed.press("Enter");
+  await ed.expectLines(["fixed = 1", "total = fixed"]);
 });

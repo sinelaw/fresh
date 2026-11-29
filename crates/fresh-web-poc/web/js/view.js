@@ -283,6 +283,7 @@ export function copyTab(v, to, index) {
  *   toggleFold: (Pane, Number) => Undefined,
  *   mountTerminal: (Number, El) => Undefined,
  *   wordAt: (Buffer, Number) => Range | Null,
+ *   lspOffers: (Buffer, String) => Boolean,
  *   bracketPair: (Buffer, Number) => {at: Number, match: Number} | Null,
  *   syntaxOf: (Buffer) => LineSyntax,
  *   wantColours: (Buffer, Number, Number) => Undefined,
@@ -507,7 +508,11 @@ export class Pane {
     // where the layout reaches it (the interval index makes that cost what
     // the stretch has), in order of precedence: overlays, occurrences,
     // diagnostics, selection, then the overlays drawn above the selection.
-    const w = s.flags.highlight_occurrences === true ? v.selection() ?? this.editor.wordAt(buf, v.primary.pos) : null;
+    // A selection's text, else the word at the cursor: where the language
+    // server highlights the symbol there (`textDocument/documentHighlight`,
+    // web/plugins/lsp.js) its answer does instead.
+    const symbolic = this.editor.lspOffers(buf, "textDocument/documentHighlight");
+    const w = s.flags.highlight_occurrences === true ? v.selection() ?? (symbolic ? null : this.editor.wordAt(buf, v.primary.pos)) : null;
     const t /*: String | Null */ = w !== null ? buf.textRange(w.start, w.end) : null;
     /** const occ: String | Null */
     const occ = t !== null && t.length >= 2 && !t.includes("\n") ? t : null;

@@ -155,8 +155,10 @@ def answer(method, p):
         if w is None:
             return None
         word = text[w[0]:w[1]]
+        # Not in a comment line: a symbol, not a word.
         return [{"range": rng(text, m.start(), m.end()), "kind": 1}
-                for m in re.finditer(r"\b%s\b" % re.escape(word), text)]
+                for m in re.finditer(r"\b%s\b" % re.escape(word), text)
+                if not text[text.rfind("\n", 0, m.start()) + 1:].startswith("#")]
     if method == "textDocument/prepareRename":
         uri, text, w = at(p)
         if w is None or text[w[0]:w[1]] == "fixed":

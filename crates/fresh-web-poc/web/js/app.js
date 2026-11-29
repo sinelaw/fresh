@@ -1390,10 +1390,12 @@ export class App {
     }
   }
 
-  // A view's cursor moved: the popup goes, the status bar follows.
-  cursorMoved(_v, _old) {
+  // A view's cursor moved: the popup goes, the status bar follows, and
+  // plugins hear of it ("cursor.moved").
+  cursorMoved(v, _old) {
     hidePopup();
     this.updateStatus();
+    this.bufferEvent("cursor.moved", v.buf, [], false);
   }
 
   // Move a view's cursor to `pos`, loading the text there first.

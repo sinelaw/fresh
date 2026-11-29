@@ -269,10 +269,34 @@ export function activate(app) {
     return wordEnd(v.buffer.text(Math.max(0, p - 100), p) || "") + wordStart(v.buffer.text(p, p + 100) || "");
   };
 
+  // What a server's prepareRename names: its placeholder, else the text of
+  // its range (none: neither, the client's word stands).
+  /** const renamedText: (ViewHandle, LspRenameAt) => String[] */
+  const renamedText = (v, at) => {
+    const named = at.placeholder, r = at.range;
+    if (named !== null) return [named];
+    if (r === null) return [];
+    const s = fresh.lspOffset(app, v.buffer, r.start.line, r.start.character), e = fresh.lspOffset(app, v.buffer, r.end.line, r.end.character);
+    return s !== null && e !== null ? listOf(v.buffer.text(s, e)) : [];
+  };
+  // Rename the symbol at the cursor. A server that checks the place first
+  // (`textDocument/prepareRename`) is asked, as the terminal editor does:
+  // it may refuse, and names what is renamed.
   const rename = async () => {
     const v = active();
     if (!v) return;
-    const name = await fresh.input(app, { title: "Rename to", value: currentWord(v), hint: "", select: true });
+    /** let from: String */
+    let from = currentWord(v);
+    if (fresh.lspOffers(app, v.buffer, "textDocument/prepareRename")) {
+      /** let at: LspRenameAt | Null */
+      let at = null;
+      try { at = await ask(v, "textDocument/prepareRename", {}); } catch (e) { return fresh.message(app, `Cannot rename: ${fresh.errorText(e)}`); }
+      /** const checked: LspRenameAt | Null */
+      const checked = at;
+      if (checked === null) return fresh.message(app, "Cannot rename at this position");
+      for (const t of renamedText(v, checked)) from = t;
+    }
+    const name = await fresh.input(app, { title: "Rename to", value: from, hint: "", select: true });
     if (!name) return;
     /** const r: LspFileEdit[] */
     const r = await ask(v, "textDocument/rename", { newName: name });
@@ -588,6 +612,46 @@ export function activate(app) {
     const b = fresh.activeBuffer(app);
     showStatus(b);
     for (const x of fresh.buffers(app)) refreshHints(x);
+  });
+
+  // ---------------------------------------------------------------- the symbol's occurrences
+
+  // Where the server highlights a symbol's occurrences
+  // (`textDocument/documentHighlight`), those of the one at the cursor are
+  // its answer, asked once the cursor rests; the view highlights the word's
+  // textual occurrences where it does not (view.js).
+  /** const SYMBOL: Style */
+  const SYMBOL = { fg: null, bg: "editor.occurrence_bg", bold: false, italic: false, underline: false, strike: false, mono: false, extendToLineEnd: false };
+  const highlightLater = fresh.debouncer();
+  /** const highlightSymbol: (ViewHandle) => Promise<Undefined> */
+  const highlightSymbol = async (v) => {
+    const b = v.buffer;
+    const deco = b.decorations("symbol");
+    const on = fresh.settings(app).flags.highlight_occurrences === true && fresh.lspOffers(app, b, "textDocument/documentHighlight");
+    // A selection's occurrences are the view's.
+    if (!on || v.selection() !== null) { deco.clear(); b.render(); return; }
+    const pos = v.cursor(), len = b.length();
+    /** let found: LspHighlight[] */
+    let found = [];
+    try { found = await ask(v, "textDocument/documentHighlight", {}); } catch { return; }
+    // Moved or edited meanwhile: the next answer draws.
+    if (v.cursor() !== pos || b.length() !== len) return;
+    deco.clear();
+    for (const h of found) {
+      const s = fresh.lspOffset(app, b, h.range.start.line, h.range.start.character), e = fresh.lspOffset(app, b, h.range.end.line, h.range.end.character);
+      if (s !== null && e !== null && e > s) deco.overlay(s, e, SYMBOL, { when: "always", mark: false, above: false });
+    }
+    b.render();
+  };
+  fresh.onBuffer(app, "cursor.moved", (buffer) => {
+    if (!fresh.lspOffers(app, buffer, "textDocument/documentHighlight")) return;
+    for (const v of listOf(fresh.activeView(app))) {
+      if (v.buffer.id !== buffer.id) continue;
+      // Off the occurrences drawn: they go now, not when the answer comes.
+      const deco = buffer.decorations("symbol"), at = v.cursor();
+      if (!deco.overlays().some((r) => at >= r.start && at <= r.end)) { deco.clear(); buffer.render(); }
+      highlightLater(String(buffer.id), 250, () => { highlightSymbol(v); });
+    }
   });
 
   // ---------------------------------------------------------------- inlay hints

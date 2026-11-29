@@ -8,8 +8,8 @@
 // Events come on three channels: `on` (no payload: "app.ready", "escape",
 // "workspace.trusted"), `onBuffer` ("buffer.changed" with its ops —
 // `onBufferChanged` —, "buffer.saved", "buffer.activated", "buffer.info",
-// "diagnostics.changed", and "buffer.colours" — `onColours`) and
-// `onLspStatus`.
+// "cursor.moved" (a view's cursor), "diagnostics.changed", and
+// "buffer.colours" — `onColours`) and `onLspStatus`.
 
 import { rpc, failure } from "./rpc.js";
 import { wordAt as wordAtIn } from "./editing.js";

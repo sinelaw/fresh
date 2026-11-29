@@ -209,6 +209,8 @@ impl Server {
                             "implementation": {"linkSupport": true},
                             "formatting": {},
                             "rangeFormatting": {},
+                            "documentHighlight": {},
+                            "rename": {"prepareSupport": true},
                             "codeAction": {
                                 "codeActionLiteralSupport": {"codeActionKind": {"valueSet": [
                                     "", "quickfix", "refactor", "refactor.extract", "refactor.inline",

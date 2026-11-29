@@ -159,6 +159,7 @@ async function main() {
     toggleFold: (pane, line) => { toggleFoldAt(pane, line); },
     mountTerminal: (id, box) => { app.terminals.mount(id, box); },
     wordAt: (buf, pos) => wordAt(buf, pos, OCCURRENCE_MAX),
+    lspOffers: (buf, method) => app.lspOffers(buf, method),
     bracketPair: (buf, pos) => bracketPair(app.syntaxOf(buf), buf, pos),
     syntaxOf: (buf) => app.syntaxOf(buf),
     wantColours: (buf, from, to) => { for (const hl of app.hl) hl.want(buf, from, to); },

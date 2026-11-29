@@ -727,6 +727,11 @@
  *   documentation: String | Null,
  *   resolve: String,
  * } */
+// documentHighlight (kind: 1 text, 2 read, 3 write):
+/** type LspHighlight = {range: LspRange, kind: Number} */
+// prepareRename (null: nothing to rename there; either field null: the
+// client's own idea of the word at the cursor):
+/** type LspRenameAt = {range: LspRange | Null, placeholder: String | Null} */
 // signatureHelp (the active signature; null for none):
 /** type LspSignature = {label: String, documentation: String | Null} */
 // inlayHint:

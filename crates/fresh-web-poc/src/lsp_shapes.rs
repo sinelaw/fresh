@@ -47,6 +47,14 @@ pub fn plain(method: &str, r: Value) -> Value {
         "codeAction/resolve" => code_action(&r),
         // [FileEdit]: {path, edits: [{range, newText}]}
         "textDocument/rename" => workspace_edit(&r),
+        // {range, placeholder} (either null: the client's own word), or
+        // null: nothing to rename there
+        "textDocument/prepareRename" => prepare_rename(&r),
+        // [{range, kind}]: kind 1 text, 2 read, 3 write
+        "textDocument/documentHighlight" => list(r)
+            .iter()
+            .map(|h| json!({"range": range(&h["range"]), "kind": h["kind"].as_u64().unwrap_or(1)}))
+            .collect(),
         // [{range, newText}]
         "textDocument/formatting" | "textDocument/rangeFormatting" => {
             list(r).iter().map(text_edit).collect()
@@ -252,6 +260,22 @@ fn workspace_edit(e: &Value) -> Value {
         .collect()
 }
 
+/// A `Range`, a `{range, placeholder}` or a `{defaultBehavior}`.
+fn prepare_rename(r: &Value) -> Value {
+    if r.is_null() {
+        return Value::Null;
+    }
+    let at = if r["start"].is_object() {
+        r
+    } else {
+        &r["range"]
+    };
+    json!({
+        "range": if at["start"].is_object() { range(at) } else { Value::Null },
+        "placeholder": text_or_null(&r["placeholder"]),
+    })
+}
+
 fn signature(r: &Value) -> Value {
     let active = r["activeSignature"].as_u64().unwrap_or(0) as usize;
     let Some(s) = r["signatures"].get(active) else {
@@ -367,6 +391,27 @@ mod tests {
             json!([{"path": "/a.rs", "edits": [{"range": R(1), "newText": "z"}]}])
         );
         assert_eq!(plain("textDocument/rename", Value::Null), json!([]));
+        for (answer, plained) in [
+            (Value::Null, Value::Null),
+            (R(1), json!({"range": R(1), "placeholder": null})),
+            (
+                json!({"range": R(2), "placeholder": "x"}),
+                json!({"range": R(2), "placeholder": "x"}),
+            ),
+            (
+                json!({"defaultBehavior": true}),
+                json!({"range": null, "placeholder": null}),
+            ),
+        ] {
+            assert_eq!(plain("textDocument/prepareRename", answer), plained);
+        }
+        assert_eq!(
+            plain(
+                "textDocument/documentHighlight",
+                json!([{"range": R(1)}, {"range": R(2), "kind": 3}])
+            ),
+            json!([{"range": R(1), "kind": 1}, {"range": R(2), "kind": 3}])
+        );
     }
 
     #[test]
