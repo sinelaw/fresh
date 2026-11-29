@@ -615,7 +615,7 @@ fn bulk_delete_kills_probes_parked_in_the_worktrees() {
             "#!/bin/sh\n\
              if [ \"$1\" = status ] && case \"$PWD\" in \"{root_s}\"/*) true;; *) false;; esac; then\n\
              \x20 echo $$ > \"{park_s}/$$.tmp\" && mv \"{park_s}/$$.tmp\" \"{park_s}/$(basename \"$PWD\").pid\"\n\
-             \x20 while [ ! -e \"{park_s}/release\" ]; do sleep 0.05; done\n\
+             \x20 while [ ! -e \"{park_s}/release\" ] && [ -d \"{park_s}\" ]; do sleep 0.05; done\n\
              \x20 exit 1\n\
              fi\n\
              if [ \"$1\" = -C ] && [ \"$3\" = worktree ] && [ \"$4\" = remove ]; then\n\
@@ -722,7 +722,9 @@ fn pr_probes_for_a_repository_are_one_query() {
     let log = temp.path().join("gh.log");
     // Logs each call's directory and branches; answers feature-x with PR 101,
     // feature-y with PR 202, and any other branch with only a fork's PR 303.
+    // PATH is the process's: other tests' editors get no answers from it.
     let script = r#"#!/bin/sh
+case "$PWD" in "ROOT"/*) ;; *) exit 1;; esac
 if [ "$1" = repo ]; then echo '{"name":"app","owner":{"login":"me"}}'; exit 0; fi
 out=""
 branches=""
@@ -741,7 +743,9 @@ echo "{\"data\":{\"repository\":{$out}}}"
 "#;
     write_executable(
         &bin.join("gh"),
-        &script.replace("LOG", &log.display().to_string()),
+        &script
+            .replace("LOG", &log.display().to_string())
+            .replace("ROOT", &repo.parent().unwrap().display().to_string()),
     );
     let _path = crate::common::global_state::pin_path_with_dir_first(&bin);
 
