@@ -231,6 +231,25 @@ impl Server {
                             "rangeFormatting": {},
                             "documentHighlight": {},
                             "inlayHint": {},
+                            // Asked for the whole document, drawn over the
+                            // grammar's colours.
+                            "semanticTokens": {
+                                "dynamicRegistration": true,
+                                "requests": {"full": true},
+                                "tokenTypes": [
+                                    "namespace", "type", "class", "enum", "interface", "struct",
+                                    "typeParameter", "parameter", "variable", "property", "enumMember",
+                                    "event", "function", "method", "macro", "keyword", "modifier",
+                                    "comment", "string", "number", "regexp", "operator", "decorator",
+                                ],
+                                "tokenModifiers": [
+                                    "declaration", "definition", "readonly", "static", "deprecated",
+                                    "abstract", "async", "modification", "documentation", "defaultLibrary",
+                                ],
+                                "formats": ["relative"],
+                                "overlappingTokenSupport": false,
+                                "multilineTokenSupport": false,
+                            },
                             // Pulled for each open document after it
                             // opens and after its edits rest.
                             "diagnostic": {"dynamicRegistration": true, "relatedDocumentSupport": true},
@@ -254,6 +273,7 @@ impl Server {
                             "applyEdit": true,
                             "workspaceEdit": {"documentChanges": true, "failureHandling": "transactional"},
                             "inlayHint": {"refreshSupport": true},
+                            "semanticTokens": {"refreshSupport": true},
                             "diagnostics": {"refreshSupport": true},
                         },
                     },
@@ -290,6 +310,22 @@ impl Server {
     /// answered `initialize`), in the order of [`OFFERS`].
     pub fn offers(&self) -> Vec<&'static str> {
         self.capabilities.lock().unwrap().offers()
+    }
+
+    /// The legend its semantic tokens are written in (`{tokenTypes,
+    /// tokenModifiers}`), from `initialize` or its registration; null when
+    /// it gave none.
+    pub fn legend(&self) -> Value {
+        let caps = self.capabilities.lock().unwrap();
+        let initial =
+            &caps.initial.as_ref().unwrap_or(&Value::Null)["semanticTokensProvider"]["legend"];
+        if !initial.is_null() {
+            return initial.clone();
+        }
+        caps.registered
+            .iter()
+            .find(|r| r.method == "textDocument/semanticTokens")
+            .map_or(Value::Null, |r| r.options["legend"].clone())
     }
 
     /// Whether it answers `method` (see [`Self::offers`]).
@@ -435,6 +471,11 @@ pub const OFFERS: &[(&str, &str, Option<&str>)] = &[
     ),
     ("textDocument/inlayHint", "inlayHintProvider", None),
     ("textDocument/diagnostic", "diagnosticProvider", None),
+    (
+        "textDocument/semanticTokens/full",
+        "semanticTokensProvider",
+        Some("full"),
+    ),
     ("workspace/symbol", "workspaceSymbolProvider", None),
     ("workspace/executeCommand", "executeCommandProvider", None),
 ];
@@ -444,9 +485,13 @@ fn on(v: &Value) -> bool {
     v.as_bool().unwrap_or(v.is_object())
 }
 
-/// The method a provider answers (`completionProvider`:
-/// `textDocument/completion`), as a server registers it.
+/// The method a server registers a provider as (`completionProvider`:
+/// `textDocument/completion`): the method it answers, or for semantic
+/// tokens the name the protocol registers all three requests by.
 fn provided(provider: &str) -> Option<&'static str> {
+    if provider == "semanticTokensProvider" {
+        return Some("textDocument/semanticTokens");
+    }
     OFFERS
         .iter()
         .find(|(_, p, o)| *p == provider && o.is_none())

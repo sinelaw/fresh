@@ -611,7 +611,7 @@ export function activate(app) {
     running = statusOf(s);
     const b = fresh.activeBuffer(app);
     showStatus(b);
-    for (const x of fresh.buffers(app)) refreshHints(x);
+    for (const x of fresh.buffers(app)) { refreshHints(x); refreshTokens(x); }
   });
 
   // ---------------------------------------------------------------- the symbol's occurrences
@@ -693,13 +693,61 @@ export function activate(app) {
     for (const b of fresh.buffers(app)) refreshHints(b);
     fresh.message(app, `Inlay hints: ${fresh.settings(app).flags.inlay_hints === true ? "on" : "off"}`);
   };
+  // ---------------------------------------------------------------- semantic tokens
+
+  // Where the server colours what it knows of the code
+  // (`textDocument/semanticTokens/full`), its tokens are drawn over the
+  // grammar's colours, in the theme's syntax colours as the terminal
+  // editor maps them, asked for the whole document once its text has
+  // settled after an edit. An answer to an older text is dropped.
+  /** const TOKEN_KEYS: Map<String, String> */
+  const TOKEN_KEYS = new Map([
+    ["keyword", "syntax.keyword"], ["modifier", "syntax.keyword"],
+    ["function", "syntax.function"], ["method", "syntax.function"], ["macro", "syntax.function"], ["decorator", "syntax.function"],
+    ["type", "syntax.type"], ["class", "syntax.type"], ["interface", "syntax.type"], ["struct", "syntax.type"],
+    ["typeParameter", "syntax.type"], ["namespace", "syntax.type"], ["enum", "syntax.type"],
+    ["number", "syntax.constant"], ["string", "syntax.string"], ["regexp", "syntax.string"],
+    ["operator", "syntax.operator"], ["comment", "syntax.comment"],
+  ]);
+  // A token's colour: deprecated in the warnings' colour, else its type's
+  // (a variable's, for the rest).
+  /** const tokenStyle: (LspToken) => Style */
+  const tokenStyle = (t) => {
+    const fg = t.modifiers.includes("deprecated") ? "diagnostic.warning" : TOKEN_KEYS.get(t.type) ?? "syntax.variable";
+    return { fg, bg: null, bold: false, italic: false, underline: false, strike: false, mono: false, extendToLineEnd: false };
+  };
+  /** const refreshTokens: (BufferHandle) => Promise<Undefined> */
+  const refreshTokens = async (b) => {
+    const deco = b.decorations("semantic");
+    if (!fresh.lspOffers(app, b, "textDocument/semanticTokens/full") || !b.whole()) { deco.clear(); b.render(); return; }
+    const len = b.length(), text0 = b.text(0, Math.min(len, 64));
+    /** let tokens: LspToken[] */
+    let tokens = [];
+    try { tokens = await fresh.lspRequest(app, b, "textDocument/semanticTokens/full", {}); } catch { return; }
+    if (b.length() !== len || b.text(0, Math.min(len, 64)) !== text0) return;
+    deco.clear();
+    for (const t of tokens) {
+      const s = fresh.lspOffset(app, b, t.line, t.character), e = fresh.lspOffset(app, b, t.line, t.character + t.length);
+      if (s !== null && e !== null && e > s) deco.overlay(s, e, tokenStyle(t), { when: "always", mark: false, above: false });
+    }
+    b.render();
+  };
+  fresh.onBuffer(app, "buffer.changed", (buffer) => {
+    if (fresh.lspOffers(app, buffer, "textDocument/semanticTokens/full")) later(`tokens:${buffer.id}`, 500, () => { refreshTokens(buffer); });
+  });
+  fresh.onBuffer(app, "buffer.activated", (buffer) => { refreshTokens(buffer); });
+
   // The server learned more (another file changed): its documents' hints
-  // are asked again.
+  // or tokens are asked again.
   fresh.onLspRefresh(app, (language, what) => {
-    if (what === "inlayHint") for (const b of fresh.buffers(app)) if (b.language() === language) refreshHints(b);
+    for (const b of fresh.buffers(app)) {
+      if (b.language() !== language) continue;
+      if (what === "inlayHint") refreshHints(b);
+      if (what === "semanticTokens") refreshTokens(b);
+    }
   });
   // Trusting the workspace starts its language servers.
-  fresh.on(app, "workspace.trusted", () => { const b = fresh.activeBuffer(app); showStatus(b); if (b) { refreshFolds(b); refreshHints(b); } });
+  fresh.on(app, "workspace.trusted", () => { const b = fresh.activeBuffer(app); showStatus(b); if (b) { refreshFolds(b); refreshHints(b); refreshTokens(b); } });
   fresh.onBuffer(app, "buffer.saved", (buffer) => refreshFolds(buffer));
 
   fresh.registerKeyed(app, "lsp.definition", "F12", { title: "LSP: Go to Definition", hidden: false, run: definition });

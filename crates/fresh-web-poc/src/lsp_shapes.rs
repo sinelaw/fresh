@@ -74,6 +74,48 @@ pub fn plain(method: &str, r: Value) -> Value {
     }
 }
 
+/// Semantic tokens (`{data}`: five numbers a token — its line and start
+/// relative to the token before, its length, type and modifier bits) as
+/// `[{line, character, length, type, modifiers}]`, the type and modifiers
+/// named by the server's `legend` (a type it does not name is left out).
+pub fn semantic_tokens(r: &Value, legend: &Value) -> Value {
+    let names = |k: &str| -> Vec<&str> {
+        legend[k]
+            .as_array()
+            .map(|a| a.iter().map(|t| t.as_str().unwrap_or_default()).collect())
+            .unwrap_or_default()
+    };
+    let (types, modifiers) = (names("tokenTypes"), names("tokenModifiers"));
+    let data: Vec<u64> = r["data"]
+        .as_array()
+        .map(|a| a.iter().map(|n| n.as_u64().unwrap_or(0)).collect())
+        .unwrap_or_default();
+    let (mut line, mut character) = (0, 0);
+    let mut out = vec![];
+    for t in data.chunks_exact(5) {
+        let &[dl, dc, length, ty, bits] = t else {
+            continue;
+        };
+        if dl > 0 {
+            line += dl;
+            character = dc;
+        } else {
+            character += dc;
+        }
+        let Some(ty) = types.get(ty as usize) else {
+            continue;
+        };
+        let mods: Vec<&str> = modifiers
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i < 64 && bits & (1 << i) != 0)
+            .map(|(_, m)| *m)
+            .collect();
+        out.push(json!({"line": line, "character": character, "length": length, "type": ty, "modifiers": mods}));
+    }
+    Value::Array(out)
+}
+
 /// One item, a list of them, or none, as a list.
 fn list(r: Value) -> Vec<Value> {
     match r {
@@ -345,6 +387,23 @@ mod tests {
             plain("textDocument/documentSymbol", flat),
             json!([{"name": "g", "kind": 12, "container": "m", "range": R(4), "children": []}])
         );
+    }
+
+    #[test]
+    fn semantic_tokens_are_placed_and_named() {
+        let legend = json!({"tokenTypes": ["function", "variable"], "tokenModifiers": ["declaration", "deprecated"]});
+        // f at 1:4 (a declaration), x at 1:10 (deprecated), y at 3:2, then
+        // a type the legend does not name.
+        let r = json!({"data": [1, 4, 1, 0, 1, 0, 6, 1, 1, 2, 2, 2, 1, 1, 0, 0, 3, 1, 9, 0]});
+        assert_eq!(
+            semantic_tokens(&r, &legend),
+            json!([
+                {"line": 1, "character": 4, "length": 1, "type": "function", "modifiers": ["declaration"]},
+                {"line": 1, "character": 10, "length": 1, "type": "variable", "modifiers": ["deprecated"]},
+                {"line": 3, "character": 2, "length": 1, "type": "variable", "modifiers": []},
+            ])
+        );
+        assert_eq!(semantic_tokens(&Value::Null, &legend), json!([]));
     }
 
     #[test]

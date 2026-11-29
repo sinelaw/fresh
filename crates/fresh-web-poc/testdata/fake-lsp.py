@@ -36,6 +36,8 @@ CAPABILITIES = {
     "documentFormattingProvider": True,
     "documentRangeFormattingProvider": True,
     "inlayHintProvider": True,
+    "semanticTokensProvider": {"legend": {"tokenTypes": ["type", "variable"], "tokenModifiers": []},
+                               "full": True},
     "diagnosticProvider": {"interFileDependencies": False, "workspaceDiagnostics": False},
     "executeCommandProvider": {
         "commands": ["fake.apply", "fake.request", "fake.notify", "fake.received", "fake.text"]
@@ -232,6 +234,19 @@ def answer(method, p):
         head = text.split("\n")[0]
         return [{"position": {"line": 0, "character": len(head)},
                  "label": " hint %d" % hints_asked[0]}]
+    if method == "textDocument/semanticTokens/full":
+        # In a file named tokens*, every "thing" is a type.
+        uri = p["textDocument"]["uri"]
+        if not uri.rsplit("/", 1)[-1].startswith("tokens"):
+            return {"data": []}
+        text = docs.get(uri, "")
+        data, last = [], (0, 0)
+        for m in re.finditer(r"\bthing\b", text):
+            here = position(text, m.start())
+            line, ch = here["line"], here["character"]
+            data += [line - last[0], ch - last[1] if line == last[0] else ch, 5, 0, 0]
+            last = (line, ch)
+        return {"data": data}
     if method == "textDocument/formatting":
         uri = p["textDocument"]["uri"]
         text = docs.get(uri, "")

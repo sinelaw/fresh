@@ -732,6 +732,14 @@
 // prepareRename (null: nothing to rename there; either field null: the
 // client's own idea of the word at the cursor):
 /** type LspRenameAt = {range: LspRange | Null, placeholder: String | Null} */
+// semanticTokens/full (its legend's names; positions UTF-16, on one line):
+/** type LspToken = {
+ *   line: Number,
+ *   character: Number,
+ *   length: Number,
+ *   type: String,
+ *   modifiers: String[],
+ * } */
 // signatureHelp (the active signature; null for none):
 /** type LspSignature = {label: String, documentation: String | Null} */
 // inlayHint:

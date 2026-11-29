@@ -14,6 +14,7 @@ const server = useServer({
   "rename.py": "fixed = 1\nvalue = fixed\n",
   "hints.py": "x = 1\n",
   "pull.py": "x = bad\n",
+  "tokens.py": "thing = 1\nother = thing\n",
 }, null, {});
 
 /** Open `name` and wait for its language server. */
@@ -146,4 +147,16 @@ test("diagnostics are pulled from a server that is asked for them", async ({ pag
   await ed.press("Control+End");
   await ed.type("bad");
   await expect(ed.facts).toContainText("▲ 2");
+});
+
+test("semantic tokens colour what the server knows of the code", async ({ page }) => {
+  const ed = new Editor(page, server());
+  // The fake server makes every "thing" in a file named tokens* a type.
+  await openPython(ed, "tokens.py");
+  const typed = page.locator(".pane.active .surface .text .row span[style*=\"syntax-type\"]");
+  await expect(typed).toHaveText(["thing", "thing"]);
+  // Asked again after an edit: the new one is coloured too.
+  await ed.press("Control+End");
+  await ed.type("thing");
+  await expect(typed).toHaveText(["thing", "thing", "thing"]);
 });

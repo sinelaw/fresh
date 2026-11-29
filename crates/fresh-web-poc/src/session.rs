@@ -1190,8 +1190,8 @@ impl Session {
     /// What `language`'s server asks of the workspace, answered: an edit to
     /// apply (`workspace/applyEdit`); to ask again what it said of the open
     /// documents — their diagnostics, pulled here again, or their inlay
-    /// hints, which every client asks again (`lsp.refresh`). Anything else
-    /// is acknowledged.
+    /// hints or semantic tokens, which every client asks again
+    /// (`lsp.refresh`). Anything else is acknowledged.
     fn server_request(&self, language: &str, method: &str, params: &Value) -> Value {
         match method {
             "workspace/applyEdit" => match self.apply_edit(params) {
@@ -1202,10 +1202,14 @@ impl Session {
                 self.pull_language(language);
                 Value::Null
             }
-            "workspace/inlayHint/refresh" => {
-                self.room.broadcast(
-                    &json!({"ev": "lsp.refresh", "language": language, "what": "inlayHint"}),
-                );
+            "workspace/inlayHint/refresh" | "workspace/semanticTokens/refresh" => {
+                let what = if method == "workspace/inlayHint/refresh" {
+                    "inlayHint"
+                } else {
+                    "semanticTokens"
+                };
+                self.room
+                    .broadcast(&json!({"ev": "lsp.refresh", "language": language, "what": what}));
                 Value::Null
             }
             _ => Value::Null,
@@ -1390,7 +1394,7 @@ impl Session {
                 )
             })?;
             let r = server.request(&method, params, Duration::from_secs(20))?;
-            return Ok(lsp_shapes::plain(&method, r));
+            return Ok(plain(&server, &method, r));
         }
         let server = {
             let mut docs = self.docs.lock().unwrap();
@@ -1409,7 +1413,7 @@ impl Session {
             server
         };
         let r = server.request(&method, params, Duration::from_secs(20))?;
-        Ok(lsp_shapes::plain(&method, r))
+        Ok(plain(&server, &method, r))
     }
 
     /// The workspace is closed, or the server is exiting: stop every
@@ -1428,6 +1432,15 @@ impl Session {
         for d in closed {
             self.lsp_close(&d);
         }
+    }
+}
+
+/// `server`'s answer `r` to `method`, in its one shape (`lsp_shapes`):
+/// semantic tokens are read with the server's legend.
+fn plain(server: &lsp::Server, method: &str, r: Value) -> Value {
+    match method {
+        "textDocument/semanticTokens/full" => lsp_shapes::semantic_tokens(&r, &server.legend()),
+        _ => lsp_shapes::plain(method, r),
     }
 }
 
