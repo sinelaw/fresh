@@ -36,6 +36,7 @@ CAPABILITIES = {
     "documentFormattingProvider": True,
     "documentRangeFormattingProvider": True,
     "inlayHintProvider": True,
+    "codeLensProvider": {"resolveProvider": True},
     "semanticTokensProvider": {"legend": {"tokenTypes": ["type", "variable"], "tokenModifiers": []},
                                "full": True},
     "diagnosticProvider": {"interFileDependencies": False, "workspaceDiagnostics": False},
@@ -234,6 +235,25 @@ def answer(method, p):
         head = text.split("\n")[0]
         return [{"position": {"line": 0, "character": len(head)},
                  "label": " hint %d" % hints_asked[0]}]
+    if method == "textDocument/codeLens":
+        # In a file named lens*, above each `def NAME`: a lens that runs (it
+        # adds a line at the top), and one filled in lazily.
+        uri = p["textDocument"]["uri"]
+        if not uri.rsplit("/", 1)[-1].startswith("lens"):
+            return []
+        text = docs.get(uri, "")
+        out = []
+        for m in re.finditer(r"^def (\w+)", text, re.M):
+            r = rng(text, m.start(), m.end())
+            out.append({"range": r, "command": {"title": "Run " + m.group(1), "command": "fake.apply",
+                        "arguments": [{"label": "Run", "edit": {"changes": {uri: [start_insert("# ran %s\n" % m.group(1))]}}}]}})
+            out.append({"range": r, "data": {"name": m.group(1)}})
+        return out
+    if method == "codeLens/resolve":
+        lens = dict(p)
+        lens["command"] = {"title": "%s: 1 reference" % lens["data"]["name"], "command": "fake.notify",
+                           "arguments": ["window/logMessage", {"type": 4, "message": "ref"}]}
+        return lens
     if method == "textDocument/semanticTokens/full":
         # In a file named tokens*, every "thing" is a type.
         uri = p["textDocument"]["uri"]

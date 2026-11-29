@@ -15,6 +15,7 @@ const server = useServer({
   "hints.py": "x = 1\n",
   "pull.py": "x = bad\n",
   "tokens.py": "thing = 1\nother = thing\n",
+  "lens.py": "def go():\n    pass\n",
 }, null, {});
 
 /** Open `name` and wait for its language server. */
@@ -159,4 +160,15 @@ test("semantic tokens colour what the server knows of the code", async ({ page }
   await ed.press("Control+End");
   await ed.type("thing");
   await expect(typed).toHaveText(["thing", "thing", "thing"]);
+});
+
+test("code lenses show above their lines, resolved, and run", async ({ page }) => {
+  const ed = new Editor(page, server());
+  // The fake server's lenses: above each `def` in a file named lens*.
+  await ed.open("lens.py");
+  await ed.expectLines(["Run go | go: 1 reference", "def go():", "    pass"]);
+  const menu = await ed.openMenu("LSP");
+  await ed.menuItem(menu, "Run Code Lens…").click();
+  await pick(ed, "Run go");
+  await ed.expectLines(["# ran go", "Run go | go: 1 reference", "def go():"]);
 });

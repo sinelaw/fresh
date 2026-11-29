@@ -249,6 +249,7 @@ const MENUS = [
     cmd("lsp.completion", "Completion"),
     cmd("lsp.signatureHelp", "Signature Help"),
     cmd("lsp.codeActions", "Code Actions…"),
+    cmd("lsp.codeLens", "Run Code Lens…"),
     cmd("lsp.format", "Format Document"),
     cmd("lsp.formatSelection", "Format Selection"),
     cmd("lsp.symbols", "Go to Symbol in File…"),

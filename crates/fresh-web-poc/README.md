@@ -149,7 +149,8 @@ asked for diagnostics (`textDocument/diagnostic`) is asked for each open
 document when it opens, once its edits rest, and when the server asks
 (`workspace/diagnostic/refresh`); a full report is handled as a published
 one. A server asking for its inlay hints again
-(`workspace/inlayHint/refresh`, and the same for semantic tokens) has
+(`workspace/inlayHint/refresh`, and the same for semantic tokens and code
+lenses) has
 every client ask (`lsp.refresh`). Semantic tokens are answered decoded
 with the server's legend (`{line, character, length, type, modifiers}`).
 A server that registered file watchers (`workspace/didChangeWatchedFiles`)
@@ -316,7 +317,7 @@ what it offers; `hello` carries it too, as `servers`),
 `lsp.edited` (`{label, changes, opened}`: a language server edited files;
 `opened`, those opened for it, which the client shows in tabs),
 `lsp.refresh` (`{language, what}`: ask that language's server for `what`,
-`inlayHint` or `semanticTokens`, of its documents again) —
+`inlayHint`, `semanticTokens` or `codeLens`, of its documents again) —
 to the clients of the workspace they concern; and to every client,
 `workspace.added` (`{workspace}`), `workspace.removed` (`{workspace: id}`),
 `workspace.changed` (`{workspace}`: its name, folder, pin, or a retry),

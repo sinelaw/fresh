@@ -63,6 +63,10 @@ pub fn plain(method: &str, r: Value) -> Value {
         "textDocument/signatureHelp" => signature(&r),
         // [{position, label, paddingLeft, paddingRight}]
         "textDocument/inlayHint" => list(r).iter().map(inlay_hint).collect(),
+        // [{range, title, command, resolve}]
+        "textDocument/codeLens" => list(r).iter().map(code_lens).collect(),
+        // the lens filled in, in the same shape
+        "codeLens/resolve" => code_lens(&r),
         // [{start, end}]: document lines
         "textDocument/foldingRange" => list(r)
             .iter()
@@ -267,6 +271,19 @@ fn code_action(a: &Value) -> Value {
     })
 }
 
+/// A code lens: its range, its command's title and the command (both
+/// null until it is resolved), and the lens as JSON text, which
+/// `codeLens/resolve` takes back to fill in.
+fn code_lens(l: &Value) -> Value {
+    let c = &l["command"];
+    json!({
+        "range": range(&l["range"]),
+        "title": text_or_null(&c["title"]),
+        "command": if c.is_object() { command(c) } else { Value::Null },
+        "resolve": l.to_string(),
+    })
+}
+
 fn text_edit(e: &Value) -> Value {
     json!({"range": range(&e["range"]), "newText": e["newText"].as_str().unwrap_or_default()})
 }
@@ -436,6 +453,17 @@ mod tests {
             json!([
                 {"title": "Run", "kind": null, "edit": null, "command": {"command": "x.run", "arguments": "[1]"}, "resolve": null},
                 {"title": "Fix", "kind": "quickfix", "edit": [{"path": "/a.rs", "edits": [{"range": R(0), "newText": "y"}]}], "command": null, "resolve": null},
+            ])
+        );
+        let lens = json!({"range": R(2), "command": {"title": "2 references", "command": "show", "arguments": [1]}});
+        assert_eq!(
+            plain(
+                "textDocument/codeLens",
+                json!([lens, {"range": R(3), "data": 1}])
+            ),
+            json!([
+                {"range": R(2), "title": "2 references", "command": {"command": "show", "arguments": "[1]"}, "resolve": lens.to_string()},
+                {"range": R(3), "title": null, "command": null, "resolve": json!({"range": R(3), "data": 1}).to_string()},
             ])
         );
         // Lazy: filled in by `codeAction/resolve`.

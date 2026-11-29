@@ -732,6 +732,14 @@
 // prepareRename (null: nothing to rename there; either field null: the
 // client's own idea of the word at the cursor):
 /** type LspRenameAt = {range: LspRange | Null, placeholder: String | Null} */
+// codeLens, and codeLens/resolve (`title` and `command` null until it is
+// resolved; `resolve`: the lens as JSON text, which codeLens/resolve takes):
+/** type LspLens = {
+ *   range: LspRange,
+ *   title: String | Null,
+ *   command: LspCommand | Null,
+ *   resolve: String,
+ * } */
 // semanticTokens/full (its legend's names; positions UTF-16, on one line):
 /** type LspToken = {
  *   line: Number,

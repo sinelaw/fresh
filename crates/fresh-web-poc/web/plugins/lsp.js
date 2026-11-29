@@ -611,7 +611,7 @@ export function activate(app) {
     running = statusOf(s);
     const b = fresh.activeBuffer(app);
     showStatus(b);
-    for (const x of fresh.buffers(app)) { refreshHints(x); refreshTokens(x); }
+    for (const x of fresh.buffers(app)) { refreshHints(x); refreshTokens(x); refreshLenses(x); }
   });
 
   // ---------------------------------------------------------------- the symbol's occurrences
@@ -737,17 +737,86 @@ export function activate(app) {
   });
   fresh.onBuffer(app, "buffer.activated", (buffer) => { refreshTokens(buffer); });
 
-  // The server learned more (another file changed): its documents' hints
-  // or tokens are asked again.
+  // ---------------------------------------------------------------- code lenses
+
+  // Where the server offers code lenses (`textDocument/codeLens`: "3
+  // references", "Run test"), each line's are drawn in a row above it, in
+  // the inlay hints' colour, those it fills in lazily resolved
+  // (`codeLens/resolve`); asked for the whole document once its text has
+  // settled after an edit. LSP: Run Code Lens… runs one: those of the
+  // cursor's line, else the file's.
+  /** const LENS: Style */
+  const LENS = { fg: "editor.line_number_fg", bg: null, bold: false, italic: false, underline: false, strike: false, mono: false, extendToLineEnd: false };
+  // Each buffer's lenses, as last drawn.
+  /** const lensesOf: Map<Number, LspLens[]> */
+  const lensesOf = new Map();
+  /** const refreshLenses: (BufferHandle) => Promise<Undefined> */
+  const refreshLenses = async (b) => {
+    const deco = b.decorations("lens");
+    const lang = b.language();
+    if (lang === null || !fresh.lspOffers(app, b, "textDocument/codeLens") || !b.whole()) { deco.clear(); lensesOf.delete(b.id); b.render(); return; }
+    const L = b.lines();
+    if (!L) return;
+    const len = b.length(), text0 = b.text(0, Math.min(len, 64));
+    /** let given: LspLens[] */
+    let given = [];
+    try { given = await fresh.lspRequest(app, b, "textDocument/codeLens", {}); } catch { return; }
+    const resolves = fresh.lspOffers(app, b, "codeLens/resolve");
+    /** const lenses: LspLens[] */
+    const lenses = await Promise.all(given.map((l) => (l.command !== null || !resolves ? Promise.resolve(l) : fresh.lspWorkspaceRequest(app, lang, "codeLens/resolve", JSON.parse(l.resolve)).catch(() => l))));
+    if (b.length() !== len || b.text(0, Math.min(len, 64)) !== text0) return;
+    deco.clear();
+    lensesOf.set(b.id, lenses);
+    // Each line's titles, in a row above it, indented as the line is.
+    /** const rows: Map<Number, String[]> */
+    const rows = new Map();
+    for (const l of lenses) for (const t of listOf(l.title)) rows.set(l.range.start.line, [...(rows.get(l.range.start.line) ?? []), t]);
+    for (const [line, titles] of rows) {
+      for (const i of fresh.heldIndex(L, line)) {
+        const indent = (/^\s*/.exec(L.lines[i]) ?? [""])[0];
+        deco.line(L.starts[i], { text: indent + titles.join(" | "), style: LENS, above: true, order: 0, when: "always" });
+      }
+    }
+    b.render();
+  };
+  fresh.onBuffer(app, "buffer.changed", (buffer) => {
+    if (fresh.lspOffers(app, buffer, "textDocument/codeLens")) later(`lenses:${buffer.id}`, 500, () => { refreshLenses(buffer); });
+  });
+  fresh.onBuffer(app, "buffer.activated", (buffer) => { refreshLenses(buffer); });
+  const runLens = () => {
+    const v = active();
+    if (!v) return;
+    /** const runnable: {lens: LspLens, command: LspCommand}[] */
+    const runnable = (lensesOf.get(v.buffer.id) ?? []).flatMap((l) => {
+      const c = l.command;
+      return c !== null ? [{ lens: l, command: c }] : [];
+    });
+    if (!runnable.length) return fresh.message(app, "No code lenses in this file");
+    const at = fresh.lspPosition(app, v.buffer, v.cursor());
+    const here = runnable.filter((r) => at !== null && r.lens.range.start.line === at.line);
+    const shown = here.length ? here : runnable;
+    fresh.pick(app, {
+      title: "Code lenses",
+      value: "",
+      items: shown.map((r) => ({ label: r.lens.title ?? r.command.command, detail: `line ${r.lens.range.start.line + 1}`, value: r.command })),
+      onAccept: ({ value: c }) => { ask(v, "workspace/executeCommand", { command: c.command, arguments: JSON.parse(c.arguments) }).catch((e) => { fresh.showError(app, e); }); },
+      onChange: (_it) => {},
+      onCancel: () => {},
+    });
+  };
+
+  // The server learned more (another file changed): its documents' hints,
+  // tokens or lenses are asked again.
   fresh.onLspRefresh(app, (language, what) => {
     for (const b of fresh.buffers(app)) {
       if (b.language() !== language) continue;
       if (what === "inlayHint") refreshHints(b);
       if (what === "semanticTokens") refreshTokens(b);
+      if (what === "codeLens") refreshLenses(b);
     }
   });
   // Trusting the workspace starts its language servers.
-  fresh.on(app, "workspace.trusted", () => { const b = fresh.activeBuffer(app); showStatus(b); if (b) { refreshFolds(b); refreshHints(b); refreshTokens(b); } });
+  fresh.on(app, "workspace.trusted", () => { const b = fresh.activeBuffer(app); showStatus(b); if (b) { refreshFolds(b); refreshHints(b); refreshTokens(b); refreshLenses(b); } });
   fresh.onBuffer(app, "buffer.saved", (buffer) => refreshFolds(buffer));
 
   fresh.registerKeyed(app, "lsp.definition", "F12", { title: "LSP: Go to Definition", hidden: false, run: definition });
@@ -783,5 +852,6 @@ export function activate(app) {
   fresh.register(app, "lsp.workspaceSymbols", { title: "Go to Symbol in Workspace…", hidden: false, run: workspaceSymbols });
   fresh.register(app, "lsp.restart", { title: "LSP: Start/Restart Server", hidden: false, run: () => activeServerOp("restart") });
   fresh.register(app, "lsp.stop", { title: "LSP: Stop Server", hidden: false, run: () => activeServerOp("stop") });
+  fresh.register(app, "lsp.codeLens", { title: "LSP: Run Code Lens…", hidden: false, run: runLens });
   fresh.register(app, "lsp.toggleInlayHints", { title: "LSP: Toggle Inlay Hints", hidden: false, run: toggleHints });
 }

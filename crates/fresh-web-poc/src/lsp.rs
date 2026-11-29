@@ -231,6 +231,7 @@ impl Server {
                             "rangeFormatting": {},
                             "documentHighlight": {},
                             "inlayHint": {},
+                            "codeLens": {},
                             // Asked for the whole document, drawn over the
                             // grammar's colours.
                             "semanticTokens": {
@@ -273,6 +274,7 @@ impl Server {
                             "applyEdit": true,
                             "workspaceEdit": {"documentChanges": true, "failureHandling": "transactional"},
                             "inlayHint": {"refreshSupport": true},
+                            "codeLens": {"refreshSupport": true},
                             "semanticTokens": {"refreshSupport": true},
                             "diagnostics": {"refreshSupport": true},
                         },
@@ -470,6 +472,12 @@ pub const OFFERS: &[(&str, &str, Option<&str>)] = &[
         None,
     ),
     ("textDocument/inlayHint", "inlayHintProvider", None),
+    ("textDocument/codeLens", "codeLensProvider", None),
+    (
+        "codeLens/resolve",
+        "codeLensProvider",
+        Some("resolveProvider"),
+    ),
     ("textDocument/diagnostic", "diagnosticProvider", None),
     (
         "textDocument/semanticTokens/full",

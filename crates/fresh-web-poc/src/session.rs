@@ -1190,7 +1190,7 @@ impl Session {
     /// What `language`'s server asks of the workspace, answered: an edit to
     /// apply (`workspace/applyEdit`); to ask again what it said of the open
     /// documents — their diagnostics, pulled here again, or their inlay
-    /// hints or semantic tokens, which every client asks again
+    /// hints, semantic tokens or code lenses, which every client asks again
     /// (`lsp.refresh`). Anything else is acknowledged.
     fn server_request(&self, language: &str, method: &str, params: &Value) -> Value {
         match method {
@@ -1202,11 +1202,13 @@ impl Session {
                 self.pull_language(language);
                 Value::Null
             }
-            "workspace/inlayHint/refresh" | "workspace/semanticTokens/refresh" => {
-                let what = if method == "workspace/inlayHint/refresh" {
-                    "inlayHint"
-                } else {
-                    "semanticTokens"
+            "workspace/inlayHint/refresh"
+            | "workspace/semanticTokens/refresh"
+            | "workspace/codeLens/refresh" => {
+                let what = match method {
+                    "workspace/inlayHint/refresh" => "inlayHint",
+                    "workspace/semanticTokens/refresh" => "semanticTokens",
+                    _ => "codeLens",
                 };
                 self.room
                     .broadcast(&json!({"ev": "lsp.refresh", "language": language, "what": what}));
