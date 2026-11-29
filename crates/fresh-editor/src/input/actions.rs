@@ -3417,6 +3417,7 @@ pub fn action_to_events_with_edit_rules(
     // Entries queued by a previous action whose events never applied must
     // not leak into this action's cursor moves.
     state.pending_virtual_lines.clear();
+    state.pending_wrap_end.clear();
 
     // Convert block selection to multi-cursor before processing editing actions
     // This allows normal multi-cursor logic to handle typing, deletion, etc.

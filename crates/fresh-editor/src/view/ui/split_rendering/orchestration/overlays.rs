@@ -25,6 +25,7 @@ pub(crate) fn selection_context(state: &EditorState, cursors: &Cursors) -> Selec
             block_rects: Vec::new(),
             cursor_positions: Vec::new(),
             primary_cursor_position: cursors.primary().position,
+            primary_at_wrap_end: false,
             primary_selection: None,
             primary_virtual_cols: 0,
             primary_virtual_lines: 0,
@@ -80,7 +81,16 @@ pub(crate) fn selection_context(state: &EditorState, cursors: &Cursors) -> Selec
     // Sort by start_line for the render loop's per-line active-set sweep.
     block_rects.sort_by_key(|(start_line, _, _, _)| *start_line);
 
-    let cursor_positions: Vec<usize> = cursors.iter().map(|(_, cursor)| cursor.position).collect();
+    // A primary drawn at the end of the row above its byte is not on the cell
+    // that byte has, so that cell is not painted as a cursor: the caret's own
+    // cell, past the row above's last character, is (see `CursorTracker`).
+    let primary_id = cursors.primary_id();
+    let primary_at_wrap_end = cursors.primary().at_wrap_end();
+    let cursor_positions: Vec<usize> = cursors
+        .iter()
+        .filter(|(id, _)| !(primary_at_wrap_end && *id == primary_id))
+        .map(|(_, cursor)| cursor.position)
+        .collect();
 
     // Virtual-space positions: cursors sitting past their line's content
     // end. `cursor_virtual_columns` returns 0 whenever the mode is off, so
@@ -134,6 +144,7 @@ pub(crate) fn selection_context(state: &EditorState, cursors: &Cursors) -> Selec
         block_rects,
         cursor_positions,
         primary_cursor_position: cursors.primary().position,
+        primary_at_wrap_end,
         primary_selection,
         primary_virtual_cols,
         primary_virtual_lines,

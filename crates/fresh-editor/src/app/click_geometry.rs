@@ -95,6 +95,10 @@ pub(crate) struct ClickTarget {
     /// The clicked column within the content area (viewport-relative,
     /// after the gutter).
     pub text_col: usize,
+    /// The click was past the content of a row wrapped inside a run, and
+    /// `position` is that row's `wrap_end`: the first byte of the row below,
+    /// to be drawn on the clicked row (`Cursor::wrap_end_at`).
+    pub wrap_end: bool,
 }
 
 /// Like [`screen_to_buffer_position`], but also reports how far past the
@@ -163,58 +167,71 @@ pub(crate) fn screen_to_buffer_position_with_overshoot(
 
     // Helper to get position (and cells past the rendered content) from a
     // line mapping at a given visual column.
-    let position_from_mapping = |line_mapping: &ViewLineMapping, col: usize| -> (usize, usize) {
-        // A click at or beyond the column just past the last content cell
-        // is a click past the line's content; the difference is the
-        // virtual-space overshoot.
-        let content_end_col = line_mapping.content_end_col();
+    let position_from_mapping =
+        |line_mapping: &ViewLineMapping, col: usize| -> (usize, usize, bool) {
+            // A click at or beyond the column just past the last content cell
+            // is a click past the line's content; the difference is the
+            // virtual-space overshoot.
+            let content_end_col = line_mapping.content_end_col();
 
-        if col < content_end_col {
-            // Use O(1) lookup: visual column -> char index -> source byte
-            if let Some(byte_pos) = line_mapping.source_byte_at_visual_col(col) {
-                return (byte_pos, 0);
-            }
-            // Column maps to virtual/injected content - find nearest real position
-            for c in (0..col).rev() {
-                if let Some(byte_pos) = line_mapping.source_byte_at_visual_col(c) {
-                    return (byte_pos, 0);
+            if col < content_end_col {
+                // Use O(1) lookup: visual column -> char index -> source byte
+                if let Some(byte_pos) = line_mapping.source_byte_at_visual_col(col) {
+                    return (byte_pos, 0, false);
                 }
-            }
-            (line_mapping.line_end_byte, 0)
-        } else {
-            // Click is past end of visible content.
-            let overshoot = col - content_end_col;
-            // For empty lines (no content cells, at most a newline cell),
-            // return the line start position to keep cursor on this line
-            // rather than jumping to the next line. The cell count can't
-            // tell: the newline usually draws no cell, so a one-character
-            // line has exactly one (issue #3351).
-            if content_end_col == 0 {
-                if let Some(Some(first_byte)) = line_mapping.char_source_bytes.first() {
-                    return (*first_byte, overshoot);
+                // Column maps to virtual/injected content - find nearest real position
+                for c in (0..col).rev() {
+                    if let Some(byte_pos) = line_mapping.source_byte_at_visual_col(c) {
+                        return (byte_pos, 0, false);
+                    }
                 }
+                (line_mapping.line_end_byte, 0, false)
+            } else {
+                // Click is past end of visible content.
+                let overshoot = col - content_end_col;
+                // For empty lines (no content cells, at most a newline cell),
+                // return the line start position to keep cursor on this line
+                // rather than jumping to the next line. The cell count can't
+                // tell: the newline usually draws no cell, so a one-character
+                // line has exactly one (issue #3351).
+                if content_end_col == 0 {
+                    if let Some(Some(first_byte)) = line_mapping.char_source_bytes.first() {
+                        return (*first_byte, overshoot, false);
+                    }
+                }
+                // A row wrapped inside a run ends past its last character, as
+                // `End` takes it; `line_end_byte` is that character.
+                if let Some(end) = line_mapping.wrap_end {
+                    return (end, overshoot, true);
+                }
+                (line_mapping.line_end_byte, overshoot, false)
             }
-            (line_mapping.line_end_byte, overshoot)
-        }
-    };
+        };
 
-    let (position, col_overshoot, row_overshoot) = cached_mappings
+    let (position, col_overshoot, row_overshoot, wrap_end) = cached_mappings
         .as_ref()
         .and_then(|mappings| {
             if let Some(line_mapping) = mappings.get(visual_row) {
                 // Click is on a visible line
-                let (position, col_overshoot) = position_from_mapping(line_mapping, text_col);
-                Some((position, col_overshoot, 0))
+                let (position, col_overshoot, wrap_end) =
+                    position_from_mapping(line_mapping, text_col);
+                Some((position, col_overshoot, 0, wrap_end))
             } else if !mappings.is_empty() {
                 // Click is below last visible line — use the last line at the clicked column
                 let last_mapping = mappings.last().unwrap();
-                let (position, col_overshoot) = position_from_mapping(last_mapping, text_col);
-                Some((position, col_overshoot, visual_row - (mappings.len() - 1)))
+                let (position, col_overshoot, wrap_end) =
+                    position_from_mapping(last_mapping, text_col);
+                Some((
+                    position,
+                    col_overshoot,
+                    visual_row - (mappings.len() - 1),
+                    wrap_end,
+                ))
             } else {
                 None
             }
         })
-        .unwrap_or((fallback_position, 0, 0));
+        .unwrap_or((fallback_position, 0, 0, false));
 
     Some(ClickTarget {
         position,
@@ -222,6 +239,7 @@ pub(crate) fn screen_to_buffer_position_with_overshoot(
         row_overshoot,
         row_undershoot,
         text_col,
+        wrap_end,
     })
 }
 
