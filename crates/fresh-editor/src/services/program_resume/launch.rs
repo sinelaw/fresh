@@ -134,6 +134,15 @@ mod tests {
         v.iter().map(|s| s.to_string()).collect()
     }
 
+    /// A path as the launch command writes it: absolute on this host.
+    fn abs(p: &str) -> String {
+        std::path::absolute(p)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string()
+    }
+
     #[test]
     fn a_workspace_restores_with_its_flags() {
         let flags = Flags {
@@ -148,14 +157,14 @@ mod tests {
             strs(&[
                 "fresh",
                 "--config",
-                "/etc/fresh.json",
+                &abs("/etc/fresh.json"),
                 "--locale",
                 "de",
                 "--no-init",
                 "--restore"
             ])
         );
-        assert_eq!(cmd.cwd.as_deref(), Some(Path::new("/p")));
+        assert_eq!(cmd.cwd, Some(PathBuf::from(abs("/p"))));
     }
 
     #[test]
@@ -191,7 +200,7 @@ mod tests {
                 launch,
                 Path::new("/p")
             )),
-            strs(&["fresh", "--simple", "/p/a.rs", "/p/b.rs"])
+            strs(&["fresh", "--simple", &abs("/p/a.rs"), &abs("/p/b.rs")])
         );
         let diff = Direct::Diff(Path::new("/l"), Path::new("/r"));
         assert_eq!(
