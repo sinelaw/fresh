@@ -240,12 +240,12 @@ const panes = registryTmuxPanes([
   JSON.stringify({ pid: 13, sessionId: "t3", kind: "interactive", tmux: "dead:@1.%1" }),
 ], new Set([11, 12]));
 eq([...panes.entries()], [["t1", "work:@3.%7"]], "tmux: a live session's pane; a malformed target or a dead pid is not trusted");
-eq(tmuxAttachArgv("work:@3.%7"), ["env", "-u", "TMUX", "tmux", "attach-session", "-t", "work", ";", "select-window", "-t", "@3", ";", "select-pane", "-t", "%7"], "tmux: attach lands on the session, window and pane");
+eq(tmuxAttachArgv("work:@3.%7"), ["env", "-u", "TMUX", "tmux", "-u", "attach-session", "-t", "work", ";", "select-window", "-t", "@3", ";", "select-pane", "-t", "%7"], "tmux: attach lands on the session, window and pane");
 eq(livePlan({ ...agents[0], tmux: "work:@3.%7" }, env, false), {
   kind: "workspace",
   root: "/home/u/fresh",
   label: "fresh-04",
-  command: ["env", "-u", "TMUX", "tmux", "attach-session", "-t", "work", ";", "select-window", "-t", "@3", ";", "select-pane", "-t", "%7"],
+  command: ["env", "-u", "TMUX", "tmux", "-u", "attach-session", "-t", "work", ";", "select-window", "-t", "@3", ";", "select-pane", "-t", "%7"],
 }, "plan: a terminal session in tmux is connected to by attaching its pane");
 eq(livePlan(cloud[0], env, false), { kind: "teleport", command: ["claude", "--teleport", "session_01"] }, "plan: opening a Claude cloud session takes it over");
 eq(livePlan(cloud[0], env, true), { kind: "teleport", command: ["claude", "--teleport", "session_01"] }, "plan: making a Claude cloud session a workspace teleports it");

@@ -94,6 +94,11 @@ eq(table.nodes[1].cells[2].text, "Postgres or Redis?", "inbox: a waiting agent's
 eq(table.expandedKeys.length, 4, "inbox: every group open");
 eq(panelSpec(input({ collapsed: new Set(["parked"]) })).children[2].expandedKeys.includes("group:parked"), false, "inbox: a folded group stays folded");
 
+{
+  const texts = (spec: Any) => JSON.stringify(spec);
+  eq(texts(panelSpec(input({ notice: "Could not open x: gone" }))).includes("Could not open x: gone"), true, "notice: a card that did not open says why on the board");
+  eq(texts(panelSpec(input())).includes("Could not open"), false, "notice: none when there is nothing to say");
+}
 const chosen = panelSpec(input({ selected: new Map([[listKey("inbox"), cards[2].key]]) }));
 const t2 = all(chosen, "tree")[0];
 eq(t2.itemKeys[t2.selectedIndex], cardItemKey(cards[2].key), "inbox: the cursor follows the card the host last reported");
@@ -123,6 +128,10 @@ eq(trees.every((t: Any) => t.cardBorders && t.itemHeight === 2), true, "board: t
 eq(trees[1].nodes[0].extraLines[0].segments[0].text, "api · asking · <1m", "board: a card's second line says where and how long");
 const pinned = panelSpec(input({ lens: "board", cards: [{ ...cards[3], pin: "shipped" }] }));
 eq(all(pinned, "tree").find((t: Any) => t.key === columnKey("shipped")).nodes[0].text.segments.some((s: Any) => s.text.includes("⊙")), true, "board: a pinned card wears the pin");
+{
+  const segs = all(pinned, "tree").find((t: Any) => t.key === columnKey("shipped")).nodes[0].text.segments.map((s: Any) => s.text);
+  eq(segs.findIndex((t: string) => t.includes("⊙")) < segs.findIndex((t: string) => t.trim() !== "" && !t.includes("⊙") && segs.indexOf(t) > 0), true, "board: the pin comes before the name, so a cut-short name keeps it");
+}
 
 // ── Sizes are the host's ───────────────────────────────────────────────────
 

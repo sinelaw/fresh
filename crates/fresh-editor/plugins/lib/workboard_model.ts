@@ -337,7 +337,12 @@ export function cardAge(card: Card, now: number): number {
   return card.ws.kind === "detected" && card.ws.updatedAt !== undefined ? now - card.ws.updatedAt : now - card.since;
 }
 
-/** Projects: one group per project, alphabetical, each sorted by urgency.
+/** The project key of a card with no directory and no project: a session
+ *  that did not say where it works. */
+const NO_PROJECT = "path:";
+
+/** Projects: one group per project, alphabetical, each sorted by urgency;
+ *  sessions with no directory last, since they belong to no project.
  *  Two projects that would read the same (`api` here and `api` there) are
  *  told apart by their identity, which names the host or the path. */
 export function projectGroups(cards: readonly Card[]): Group[] {
@@ -353,7 +358,8 @@ export function projectGroups(cards: readonly Card[]): Group[] {
     tone: null,
     cards: members.sort(byUrgency),
   }));
-  return groups.sort((a, b) => a.label.localeCompare(b.label));
+  const last = (g: Group) => (g.id === `project:${NO_PROJECT}` ? 1 : 0);
+  return groups.sort((a, b) => last(a) - last(b) || a.label.localeCompare(b.label));
 }
 
 /** A folder's full name, its ancestors first: `Work / Billing`. */
@@ -373,13 +379,14 @@ export function folderPath(folderId: string, folders: readonly FolderLike[]): st
 
 /** Folders: the dock's folders in the dock's order, then the workspaces
  *  filed in none of them. Members keep the dock's order: the user arranged
- *  them, so this lens does not re-sort. Empty folders are left out. */
+ *  them, so this lens does not re-sort. An empty folder is listed too: it
+ *  is where a workspace dragged onto it goes, and leaving it out left no
+ *  way to fill it from the board. */
 export function folderGroups(cards: readonly Card[], folders: readonly FolderLike[]): Group[] {
   const known = new Set(folders.map((f) => f.folderId));
   const groups: Group[] = [];
   for (const f of folders) {
     const members = cards.filter((c) => c.ws.folderId === f.folderId);
-    if (members.length === 0) continue;
     groups.push({ id: `folder:${f.folderId}`, label: folderPath(f.folderId, folders), tone: null, cards: members });
   }
   const loose = cards.filter((c) => inEditor(c.ws) && (c.ws.folderId === null || !known.has(c.ws.folderId)));
@@ -468,25 +475,51 @@ export function formatAge(ms: number): string {
   return `${Math.floor(h / 24)}d`;
 }
 
+/** How long a card can leave a state and still come back to it with its
+ *  old start: about two idle windows of the Orchestrator's, the length of a
+ *  `working` blip from a redraw or a status line. */
+export const FLICKER_MS = 12_000;
+
+/** When a card entered its state, and — for a moment after it changed —
+ *  the state it left, so a blip can be undone. */
+export interface SinceEntry {
+  state: AgentState;
+  since: number;
+  left?: { state: AgentState; since: number; at: number };
+}
+
 /** Track when each workspace entered its current state. A workspace seen
- *  for the first time counts from `now`: the plugin cannot know earlier. */
+ *  for the first time counts from `now`: the plugin cannot know earlier.
+ *  One that returns within `FLICKER_MS` to the state it just left resumes
+ *  that state's start: a few seconds of `working` from a redraw must not
+ *  make an agent that has waited ten minutes the newest in the queue. */
 export function trackSince(
-  prev: ReadonlyMap<string, { state: AgentState; since: number }>,
+  prev: ReadonlyMap<string, SinceEntry>,
   workspaces: readonly WorkspaceLike[],
   now: number,
-): Map<string, { state: AgentState; since: number }> {
-  const next = new Map<string, { state: AgentState; since: number }>();
+): Map<string, SinceEntry> {
+  const next = new Map<string, SinceEntry>();
   for (const ws of workspaces) {
     const key = cardKey(ws);
     const state = effectiveState(ws);
     const old = prev.get(key);
-    next.set(key, old && old.state === state ? old : { state, since: now });
+    if (!old) next.set(key, { state, since: now });
+    else if (old.state === state) next.set(key, old);
+    else if (old.left && old.left.state === state && now - old.left.at <= FLICKER_MS) {
+      next.set(key, { state, since: old.left.since });
+    } else next.set(key, { state, since: now, left: { state: old.state, since: old.since, at: now } });
   }
   return next;
 }
 
 const LENS_IDS = new Set<string>(LENSES.map((l) => l.id));
 const COLUMN_IDS = new Set<string>(COLUMNS.map((c) => c.id));
+
+/** Whether `x` names a lens — `setLens` is reachable from scripts, which
+ *  can pass anything. */
+export function isLensId(x: unknown): x is LensId {
+  return typeof x === "string" && LENS_IDS.has(x);
+}
 
 /** Read saved state back, dropping anything malformed rather than failing:
  *  a hand-edited or older file must not stop the board from opening. */

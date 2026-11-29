@@ -30,7 +30,6 @@ import { resolveProjects } from "./lib/project_identity.ts";
 import { FloatingWidgetPanel, type WidgetSpec } from "./lib/widgets.ts";
 import { WindowMachines } from "./lib/window_machines.ts";
 import {
-  type AgentState,
   beaconText,
   type Card,
   cardKey,
@@ -39,6 +38,7 @@ import {
   type FolderLike,
   groupsFor,
   inEditor,
+  isLensId,
   itemSubject,
   LENSES,
   type LensId,
@@ -46,6 +46,7 @@ import {
   normalizeSaved,
   type SavedState,
   shiftPin,
+  type SinceEntry,
   trackSince,
   type WorkboardApi,
   type WorkboardSource,
@@ -66,6 +67,16 @@ import {
   panelSpec,
   treeItemKeys,
 } from "./lib/workboard_view.ts";
+
+// The API's registry entry, here in the plugin's own file as well as in the
+// model: `<config_dir>/types/plugins.d.ts` is built from each plugin's own
+// declarations, so without it `getPluginApi("workboard")` reached init.ts
+// untyped.
+declare global {
+  interface FreshPluginRegistry {
+    workboard: WorkboardApi;
+  }
+}
 
 const editor = getEditor();
 
@@ -96,7 +107,7 @@ const TICK_MS = 1000;
 const BEACON = "attention";
 
 let saved: SavedState = normalizeSaved(editor.getGlobalState(STATE_KEY));
-let since = new Map<string, { state: AgentState; since: number }>();
+let since = new Map<string, SinceEntry>();
 let cards: Card[] = [];
 let folders: FolderLike[] = [];
 let panel: FloatingWidgetPanel | null = null;
@@ -302,19 +313,16 @@ function refreshSources(maxAge?: number): void {
   }
 }
 
-/** Open a source's card; a reason it could not open goes to the status bar. */
-async function openSourceCard(card: Card): Promise<void> {
+/** Open a source's card: null when it opened, else the reason it did not. */
+async function openSourceCard(card: Card): Promise<string | null> {
   const ref = card.ws.source!;
   const src = sources.get(ref.id);
-  let why: string | null = src ? null : "its source is gone";
-  if (src) {
-    try {
-      why = (await src.open(ref.item)) || null;
-    } catch (e) {
-      why = e instanceof Error ? e.message : String(e);
-    }
+  if (!src) return "its source is gone";
+  try {
+    return (await src.open(ref.item)) || null;
+  } catch (e) {
+    return (e instanceof Error ? e.message : String(e)) || "it failed";
   }
-  if (why) editor.setStatus(`Workboard: could not open ${card.ws.name}: ${why}`);
 }
 
 /** Agents running outside the editor: the `live-sessions` plugin finds them
@@ -402,14 +410,22 @@ function cardByKey(key: string | null | undefined): Card | null {
   return key ? cards.find((c) => c.key === key) ?? null : null;
 }
 
+/** A notice shown on the board until `until` (epoch ms): why a card did
+ *  not open. The board covers the status bar, so it says so itself. */
+let notice: { text: string; until: number } | null = null;
+const NOTICE_MS = 8000;
+
 function viewInput() {
+  const now = Date.now();
+  if (notice && notice.until <= now) notice = null;
   return {
     lens: saved.lens,
     cards,
     folders,
-    now: Date.now(),
+    now,
     selected,
     collapsed,
+    notice: notice?.text ?? null,
   };
 }
 
@@ -563,6 +579,8 @@ function closeBoard(): void {
 // ── Keys and events ───────────────────────────────────────────────────────
 
 function setLens(lens: LensId): void {
+  // Saved and reopened on, so an unknown name would break every later open.
+  if (!isLensId(lens)) return;
   if (lens === saved.lens) return;
   saved.lens = lens;
   save();
@@ -578,27 +596,57 @@ function cycleLens(delta: number): void {
   setLens(LENSES[(i + delta + LENSES.length) % LENSES.length].id);
 }
 
-/** Step the cursor to the next card that wants you after the current one,
- *  in the order the lens shows them: waiting agents first, then finished
- *  work. */
+/** Step the cursor to the next card that wants you: every waiting agent,
+ *  then every piece of finished work, each in the order the lens shows
+ *  them, and round again. From a card that wants nothing, the first one
+ *  after it — waiting before finished. */
 function selectNextWaiting(): void {
   const order = groupsFor(saved.lens, cards, folders).flatMap((g) => g.cards);
-  const i = order.findIndex((c) => c.key === focusedCard()?.key);
-  const rest = [...order.slice(i + 1), ...order.slice(0, i + 1)];
-  const hit = rest.find((c) => effectiveState(c.ws) === "blocked") ??
-    rest.find((c) => effectiveState(c.ws) === "done");
-  if (!hit) {
+  const wanted = [
+    ...order.filter((c) => effectiveState(c.ws) === "blocked"),
+    ...order.filter((c) => effectiveState(c.ws) === "done"),
+  ];
+  if (wanted.length === 0) {
     editor.setStatus("Workboard: nothing needs you right now");
     return;
   }
-  reveal(hit);
+  const cur = focusedCard()?.key;
+  const at = wanted.findIndex((c) => c.key === cur);
+  if (at >= 0) {
+    reveal(wanted[(at + 1) % wanted.length]);
+    return;
+  }
+  const i = order.findIndex((c) => c.key === cur);
+  const rest = [...order.slice(i + 1), ...order.slice(0, i + 1)];
+  reveal(
+    rest.find((c) => effectiveState(c.ws) === "blocked") ?? rest.find((c) => effectiveState(c.ws) === "done") ??
+      wanted[0],
+  );
 }
 
+/** Open `card` and close the board. When it cannot be opened, the board
+ *  comes back on the same card with the reason in the status bar: the user
+ *  was choosing from it, and dropping them back in the editor lost their
+ *  place for nothing. */
 async function openCard(card: Card): Promise<void> {
+  // Closed first: opening may show something of its own (the New
+  // Workspace form, for a found session) that the board would cover.
   closeBoard();
-  if (card.ws.source) return openSourceCard(card);
-  const ok = await orchestrator()?.focusWorkspace(card.ws.workspaceId || card.ws.windowId);
-  if (!ok) editor.setStatus(`Workboard: could not open ${card.ws.name}`);
+  let why: string | null;
+  if (card.ws.source) {
+    why = await openSourceCard(card);
+  } else {
+    const ok = await orchestrator()?.focusWorkspace(card.ws.workspaceId || card.ws.windowId);
+    why = ok ? null : "";
+  }
+  if (why === null) return;
+  const text = `Could not open ${card.ws.name}${why ? `: ${why}` : ""}`;
+  editor.setStatus(`Workboard: ${text}`);
+  notice = { text, until: Date.now() + NOTICE_MS };
+  if (!panel) openBoard();
+  const again = cardByKey(card.key);
+  if (again) reveal(again);
+  render();
 }
 
 function pin(delta: number): void {
@@ -813,6 +861,13 @@ editor.exportPluginApi("workboard", {
     if (!panel) openBoard();
   },
   close: closeBoard,
-  setLens: (lens: LensId) => setLens(lens),
+  setLens: (lens: LensId) => {
+    // A script can pass anything; saying so beats a board that will not
+    // open on the bad lens it would otherwise have saved.
+    if (!isLensId(lens)) {
+      throw new Error(`workboard: unknown lens ${JSON.stringify(lens)} (${LENSES.map((l) => l.id).join(", ")})`);
+    }
+    setLens(lens);
+  },
   registerSource,
 } satisfies WorkboardApi);

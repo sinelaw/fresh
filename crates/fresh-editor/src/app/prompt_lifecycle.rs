@@ -365,7 +365,17 @@ impl Editor {
                 .map(|p| p.display().to_string()),
             has_selection: self.has_active_selection(),
             key_context: self.active_window().key_context.clone(),
-            custom_contexts: self.active_window().active_custom_contexts.clone(),
+            custom_contexts: {
+                // Session mode belongs to the editor, not to one window:
+                // `set_session_mode` marks only the window active at the
+                // time, so in every other Orchestrator workspace the
+                // palette lost `Detach`.
+                let mut contexts = self.active_window().active_custom_contexts.clone();
+                if self.session_mode {
+                    contexts.insert(crate::types::context_keys::SESSION_MODE.to_string());
+                }
+                contexts
+            },
             buffer_mode: self
                 .active_window()
                 .buffer_metadata

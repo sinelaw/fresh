@@ -84,12 +84,25 @@ export interface AgentSession {
   // BLOCKED_PATTERNS to tell a "waiting on you" prompt from plain idle.
   recentLines?: string[];
   // The bottom of the agent terminal's visible screen (its last
-  // RECENT_LINES non-blank rows), read once it has gone quiet. A full-screen
-  // TUI parks its cursor at the top of its own UI after drawing, so the
-  // cursor row `recentLines` is built from never holds its prompt — this
-  // does. Cleared by new output; `screenTailPending` while a read waits.
+  // RECENT_LINES non-blank rows), read every SCREEN_POLL_MS while output
+  // flows and once more when it goes quiet. A full-screen TUI parks its
+  // cursor at the top of its own UI after drawing, so the cursor row
+  // `recentLines` is built from never holds its prompt — this does. When
+  // there is one, it alone decides whether the agent is asking: the cursor
+  // history keeps lines from screens long gone (a first-run "Press Enter to
+  // continue" a TUI never scrolls away, since it redraws in place).
+  // `screenTailPending` while a read loop runs.
   screenTail?: string[];
   screenTailPending?: boolean;
+  // A few more rows above `screenTail`, for the question's own wording: the
+  // line a rule matches is often a menu's footer (`Esc to cancel`), and the
+  // question (`Do you want to proceed?`) sits above the menu.
+  screenContext?: string[];
+  // Since when `screenTail` has read the same. A TUI can keep printing while
+  // it waits — Claude Code blinks the bullet of a tool call awaiting
+  // permission — so "no output" is not the only sign of an agent at rest:
+  // a bottom of the screen that has not changed is another.
+  screenTailSince?: number;
   // `true` once the agent has produced a sustained burst of output
   // (≥ WORK_MIN_MS) while its window was NOT the active one — i.e.
   // there is something the user hasn't seen yet. Cleared on activation.

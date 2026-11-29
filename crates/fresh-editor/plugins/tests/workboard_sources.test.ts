@@ -95,6 +95,12 @@ const withProject = detectedItems(
 )[0];
 eq([withProject.title, withProject.project], ["Fix it", { id: "repo:github.com/a/b", label: "a/b" }], "found: the scan's own project and title");
 
+const nameless = detectedItems(
+  [{ ...found("4b35b51e-e44e-4665-894b-f44ffc5c789b", 0), session: { id: "4b35b51e-e44e-4665-894b-f44ffc5c789b", tool: "claude_code", mtime: now / 1000 } }],
+  now,
+)[0];
+eq(nameless.title, "claude_code 4b35b51e", "found: no title and no directory reads as its tool and short id, not a UUID");
+
 const id = detectedItemId(found("x", 0));
 eq(parseDetectedItemId(id), { machineKey: "local", tool: "claude_code", sessionId: "x" }, "found: the id carries machine, tool and session");
 eq(parseDetectedItemId("nope"), null, "found: an id it did not make");

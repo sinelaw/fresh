@@ -64,6 +64,16 @@ export function createAgentStateRules(): AgentStateRules {
   };
 }
 
+// How often the bottom of a printing agent's screen is read. Reading only
+// once output stopped missed an agent that never stops — a blinking cursor
+// or bullet while it waits on you — so it is also read while output flows,
+// this often: each read is one screen snapshot of the window's terminals.
+export const SCREEN_POLL_MS = 2000;
+
+// How many rows above the matched line are searched for the question's own
+// wording (`screenContext`).
+export const QUESTION_CONTEXT_LINES = 12;
+
 // Lines that mean "the agent is waiting on the user", generic across Claude
 // Code, Codex, Aider, Gemini and a plain shell `read -p`. Matched against the
 // last timing.recentLines lines only, so a question that scrolled off cannot keep a
@@ -304,9 +314,7 @@ export async function loadDetectionRules(rs: AgentStateRules): Promise<Detection
 // The most recent line of the agent terminal that reads as a question for
 // the user, with the rule that matched it — or null when none does.
 export function agentQuestionMatch(rs: AgentStateRules, s: AgentSession): { line: string; rule: string; index: number } | null {
-  // The bottom of the screen last, so it is read first: it is where a TUI's
-  // prompt actually is.
-  const lines = [...(s.recentLines ?? []), ...(s.screenTail ?? [])];
+  const lines = questionLines(s);
   for (let i = lines.length - 1; i >= 0; i--) {
     const idx = rs.compiled.patterns.findIndex((re) => re.test(lines[i]));
     if (idx >= 0) {
@@ -315,6 +323,51 @@ export function agentQuestionMatch(rs: AgentStateRules, s: AgentSession): { line
     }
   }
   return null;
+}
+
+// The lines a question is looked for in: the bottom of the screen when it
+// has been read — it is what the agent shows now — else the cursor-row
+// history. Not both: the history keeps lines from screens a full-screen TUI
+// has long since redrawn over, and one of them (a first-run "Press Enter to
+// continue") kept an agent "waiting on you" for good. While the first read
+// is still on its way the history is not trusted either, so a stale line
+// cannot announce a question for the moment before it arrives.
+function questionLines(s: AgentSession): string[] {
+  if (s.screenTail !== undefined) return s.screenTail;
+  if (s.screenTailPending) return [];
+  return s.recentLines ?? [];
+}
+
+// The question as a person would read it. A rule often matches a menu's
+// footer (`Esc to cancel · Tab to amend`, `Enter to confirm`) below the
+// question itself, so the nearest line above it that asks something
+// (`Do you want to proceed?`) is the one to show; failing that, the line
+// that matched.
+export function agentQuestionText(rs: AgentStateRules, s: AgentSession): string | null {
+  const q = agentQuestionMatch(rs, s);
+  if (!q) return null;
+  if (q.line.includes("?")) return q.line;
+  const context = s.screenTail !== undefined ? (s.screenContext ?? s.screenTail) : questionLines(s);
+  const at = context.lastIndexOf(q.line);
+  for (let i = at - 1; i >= 0 && i >= at - QUESTION_CONTEXT_LINES; i--) {
+    // A line that asks, not one that offers help: `? for shortcuts` is a
+    // footer, and a lone `?` is a key hint.
+    if (/\w[^?]*\?/.test(context[i])) return context[i];
+  }
+  return q.line;
+}
+
+// Whether the bottom of the agent's screen reads as a question and has not
+// changed for the idle window, though output keeps arriving. Only the
+// screen counts here, not the cursor-row history: it is the screen that
+// has to have settled.
+function screenSettledOnQuestion(rs: AgentStateRules, s: AgentSession): boolean {
+  return (
+    s.screenTail !== undefined &&
+    s.screenTailSince !== undefined &&
+    Date.now() - s.screenTailSince >= rs.timing.idleAfterMs &&
+    agentQuestionMatch(rs, s) !== null
+  );
 }
 
 // The question line alone (the notice's repeat guard keys on it).
@@ -339,7 +392,10 @@ export function explainState(rs: AgentStateRules, s: AgentSession): StateExplana
   else if (age === null) reasons.push("the terminal has produced no output yet, or it exited");
   else {
     if (s.oscRunning === false) reasons.push("shell integration marks the last command finished");
-    if (age < rs.timing.idleAfterMs && s.oscRunning !== false) {
+    if (age < rs.timing.idleAfterMs && s.oscRunning !== false && screenSettledOnQuestion(rs, s) && q) {
+      reasons.push(`output ${secs(age)} ago, but the bottom of the screen has not changed for ${secs(Date.now() - s.screenTailSince!)}`);
+      reasons.push(`line ${JSON.stringify(q.line)} matched rule ${q.index + 1}: /${q.rule}/i`);
+    } else if (age < rs.timing.idleAfterMs && s.oscRunning !== false) {
       reasons.push(`output ${secs(age)} ago, inside the ${secs(rs.timing.idleAfterMs)} idle window`);
     } else {
       reasons.push(`quiet for ${secs(age)} (idle window ${secs(rs.timing.idleAfterMs)})`);
@@ -359,7 +415,9 @@ export function explainState(rs: AgentStateRules, s: AgentSession): StateExplana
   return {
     state,
     reasons,
-    question: q?.line ?? null,
+    // The question in its own words — the line the rule matched is in
+    // `reasons` (it is often the menu's footer).
+    question: agentQuestionText(rs, s),
     rule: q ? q.rule : null,
     outputAgeMs: age,
     osc: s.oscRunning ?? null,
@@ -383,9 +441,12 @@ export function sessionState(rs: AgentStateRules, s: AgentSession): AgentState {
   // terminal exited — is a blank ("unknown").
   if (s.lastOutputAt === null) return s.terminalId === null ? "idle" : "unknown";
   // A finished OSC command flips out of "working" at once rather than
-  // riding out timing.idleAfterMs; otherwise recent output means working.
+  // riding out timing.idleAfterMs; otherwise recent output means working —
+  // unless the output changes nothing that matters: an agent sitting on a
+  // question can keep printing (Claude Code blinks the bullet of a tool
+  // call awaiting permission, twice a second, for as long as it waits).
   if (s.oscRunning !== false && Date.now() - s.lastOutputAt < rs.timing.idleAfterMs) {
-    return "working";
+    return screenSettledOnQuestion(rs, s) ? "blocked" : "working";
   }
   // Quiet. A question on screen needs the user regardless of anything
   // else; otherwise unseen work is "done" until they look at it.

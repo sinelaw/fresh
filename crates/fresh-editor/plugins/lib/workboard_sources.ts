@@ -61,6 +61,14 @@ export function parseDetectedItemId(id: string): { machineKey: string; tool: str
   return null;
 }
 
+/** A name for a found session with no title and no directory: its tool and
+ *  the start of its id (`claude_code 4b35b51e`), not a 36-character UUID
+ *  that widens the board's name column for one row. */
+export function untitled(tool: string, id: string): string {
+  const short = id.length > 12 ? id.slice(0, 8) : id;
+  return tool ? `${tool} ${short}` : short;
+}
+
 /** The sessions a scan found, as board items: those active in the last
  *  `maxAgeDays` (a live listing such as a tmux pane has no age and is kept),
  *  newest first. */
@@ -80,7 +88,7 @@ export function detectedItems(
     const away = d.machineKey !== "local" ? d.machineLabel : "";
     items.push({
       id: detectedItemId(d),
-      title: s.title || (s.cwd ? baseName(s.cwd) : "") || s.id,
+      title: s.title || (s.cwd ? baseName(s.cwd) : "") || untitled(s.agent || tool, s.id),
       state: "idle",
       ...(s.agent || tool ? { agent: s.agent || tool } : {}),
       ...(s.cwd ? { cwd: s.cwd } : {}),

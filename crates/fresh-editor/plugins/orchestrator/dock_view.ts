@@ -642,7 +642,14 @@ export function attentionCounts(dk: DockUi, ids: Iterable<number>): { blocked: n
   let done = 0;
   for (const id of ids) {
     const s = getSession(dk.sessions, id);
-    if (!s || s.discovered || s.pending) continue;
+    if (!s || s.discovered) continue;
+    // A create that failed waits on the user (retry or dismiss), as a
+    // question does: Jump to Attention goes there and the Workboard's beacon
+    // counts it, so the dock's `● n need you` counts it too.
+    if (s.pending) {
+      if (s.pending.phase === "error") blocked++;
+      continue;
+    }
     const st = sessionState(dk.agentState, s);
     if (st === "blocked") blocked++;
     else if (st === "done") done++;

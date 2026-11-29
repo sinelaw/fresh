@@ -291,11 +291,14 @@ export function registryTmuxPanes(records: string[], alive: Set<number>): Map<st
 
 /** `tmux attach` argv that lands on `pane`: its session, then its window and
  *  the pane itself. `TMUX` is cleared so it works from a terminal that is
- *  itself inside tmux (tmux refuses a nested attach otherwise). */
+ *  itself inside tmux (tmux refuses a nested attach otherwise). `-u`: the
+ *  editor's terminal speaks UTF-8, whatever the locale says — without it a
+ *  machine with no UTF-8 `LANG` (a container, a bare SSH session) gets every
+ *  non-ASCII character of the agent's screen as `_`. */
 export function tmuxAttachArgv(pane: string): string[] {
   const [session, rest] = [pane.slice(0, pane.lastIndexOf(":")), pane.slice(pane.lastIndexOf(":") + 1)];
   const [win, p] = rest.split(".");
-  return ["env", "-u", "TMUX", "tmux", "attach-session", "-t", session, ";", "select-window", "-t", win, ";", "select-pane", "-t", p];
+  return ["env", "-u", "TMUX", "tmux", "-u", "attach-session", "-t", session, ";", "select-window", "-t", win, ";", "select-pane", "-t", p];
 }
 
 /** One SSH connection Claude Desktop saved: `{name, sshHost, sshPort?,

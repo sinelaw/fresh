@@ -20,7 +20,7 @@ The list lenses are tables: a heading per group (`←` / `→` or a click fold i
 | --- | --- |
 | **Inbox** | Sorted by what needs you: **Needs you** (agent asked a question), **Ready to review** (finished, unseen), **Working**, **Parked**, then **Detected** (sessions found in history, newest first). In the first two, the one that has waited longest is on top. A waiting agent's question is its status; a workspace whose create failed waits here too, with the reason. |
 | **Projects** | One group per project, resolved the way **Import sessions** resolves one: by the repository's git remote (`origin`, else the first remote), so every worktree of a repo and every clone of it, wherever it sits on disk, lands in the same group, and the ssh and https forms of one URL match. A repository with no remote is grouped by its own folder (so each of its worktrees gets its own group), anything else by its directory. A cloud session joins the group of the GitHub repository it works on. |
-| **Folders** | The Orchestrator dock's folders, in the dock's order, so an arrangement you made by hand is one key away. Drag a workspace onto a folder (or onto a workspace in it) to file it there; drop it on **Not in a folder** to unfile it. Sessions outside the editor are listed under **Outside the editor**. |
+| **Folders** | The Orchestrator dock's folders, in the dock's order, so an arrangement you made by hand is one key away. Empty folders are listed too, so there is somewhere to drop. Drag a workspace onto a folder (or onto a workspace in it) to file it there; drop it on **Not in a folder** to unfile it. Sessions outside the editor are listed under **Outside the editor**. |
 | **Board** | A kanban board that fills itself, one column of cards each: **Backlog**, **Needs me**, **Working**, **Review**, **Shipped**. |
 
 ![The Workboard's Board lens: cards sorted into Backlog, Needs me, Working, Review and Shipped columns](/images/workboard-board.png)
@@ -56,8 +56,8 @@ The cards are ordinary lists and trees, so they answer the keys and the mouse th
 
 | Key | Action |
 | --- | --- |
-| `Enter` | Open the workspace and close the board |
-| `n` | Move to the next card that needs you (waiting first, then finished) |
+| `Enter` | Open the workspace and close the board (if it cannot be opened, the board stays, with the reason in the status bar) |
+| `n` | Move to the next card that needs you: each waiting one, then each finished one, then round again |
 | `Tab` / `Shift+Tab`, `1`–`4` | Change lens (or click a lens button) |
 | `Shift+←` `Shift+→`, `<` `>` | Board: move (pin) the card one column left or right |
 | `p` | Board: unpin the card |
@@ -75,7 +75,7 @@ The plugin exports a small API for `init.ts` or [scripts](./scripting.md):
 
 ```ts
 const board = editor.getPluginApi("workboard");
-board?.setLens("board"); // "inbox" | "projects" | "folders" | "board"
+board?.setLens("board"); // "inbox" | "projects" | "folders" | "board"; anything else throws
 board?.open();
 ```
 

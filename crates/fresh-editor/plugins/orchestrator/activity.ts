@@ -4,7 +4,7 @@
 // its agent (working, quiet, a question on screen), and when the dock is
 // redrawn for it.
 
-import { type AgentStateRules, agentQuestionMatch, idleAfterMs, noteRecentLine, noteTerminalExit, noteTerminalOutput, reapTerminalStamps, recentLineCount, workMinMs } from "./agent_state.ts";
+import { type AgentStateRules, QUESTION_CONTEXT_LINES, SCREEN_POLL_MS, idleAfterMs, noteRecentLine, noteTerminalExit, noteTerminalOutput, reapTerminalStamps, recentLineCount, sessionState, workMinMs } from "./agent_state.ts";
 import { type Attention, sweepAttention } from "./attention.ts";
 import { type DockStore, markSessionActiveToday } from "./dock_store.ts";
 import { type PlaceholderPages, applyResolvedLabel } from "./placeholder.ts";
@@ -68,46 +68,70 @@ export function createActivity(dock: DockView, sessions: Sessions, agentState: A
 // These rows are shown verbatim in the Explain popup, so a line that is only
 // cursor-parking and a bell has to read as empty rather than as the question
 // that blocked the agent.
-// Read the bottom of the agent's screen once it has gone quiet (see
-// `AgentSession.screenTail`). One read in flight per session: a chatty
-// terminal calls this on every output batch, and each call only clears the
-// stale tail; the waiting read re-arms itself until the output stops.
+// Read the bottom of the agent's screen (see `AgentSession.screenTail`):
+// every SCREEN_POLL_MS while output flows, and once more when it stops. One
+// read loop per session: a chatty terminal calls this on every output
+// batch, and a call that finds the loop running leaves it to it.
 export function scheduleScreenTail(ac: Activity, s: AgentSession): void {
-  s.screenTail = undefined;
   if (s.screenTailPending) return;
   s.screenTailPending = true;
   const quietFor = (): number => (s.lastOutputAt === null ? Infinity : Date.now() - s.lastOutputAt);
   const run = async (): Promise<void> => {
-    let screens: TerminalScreen[] = [];
-    // Wait for quiet, read, and — when output arrived during the read (its
-    // own call found this read pending and left it to us) — wait again.
+    // The first read comes soon: output after a quiet spell is when the
+    // screen most likely changed (a question answered, a new one asked).
+    let wait = 250;
     for (;;) {
-      while (quietFor() < idleAfterMs(ac.agentState)) {
-        await editor.delay(Math.max(50, idleAfterMs(ac.agentState) - quietFor() + 50));
+      const idle = idleAfterMs(ac.agentState);
+      if (quietFor() < idle) {
+        await editor.delay(Math.max(50, Math.min(wait, idle - quietFor() + 50)));
       }
-      screens = await editor.getTerminalScreens(s.id);
+      wait = SCREEN_POLL_MS;
+      const screens = await editor.getTerminalScreens(s.id);
+      if (getSession(ac.sessions, s.id) !== s) break;
+      const before = sessionState(ac.agentState, s);
+      noteScreenTail(ac, s, screens);
+      if (sessionState(ac.agentState, s) !== before) {
+        sweepAttention(ac.attention);
+        ac.dock.redraw();
+      }
       if (quietFor() >= idleAfterMs(ac.agentState)) break;
     }
     s.screenTailPending = false;
-    if (getSession(ac.sessions, s.id) !== s) return;
-    // The agent's own terminal: the window's only one, or the one its tab
-    // names after the agent. With several and none named for it, there is no
-    // telling which is the agent's, and a side shell's `[y/N]` must not mark
-    // the agent as needing you — so no tail, as the cursor-row history
-    // already keeps to the agent's own terminal.
-    const own = screens.length <= 1
-      ? screens
-      : screens.filter((sc) => s.terminalTitle && sc.name === s.terminalTitle);
-    const tail: string[] = [];
-    for (const sc of own) {
-      tail.push(...sc.lines.map((l) => l.trim()).filter((l) => l !== "").slice(-recentLineCount(ac.agentState)));
-    }
-    s.screenTail = tail;
-    if (agentQuestionMatch(ac.agentState, s)) ac.dock.redraw();
   };
   void run().catch(() => {
     s.screenTailPending = false;
   });
+}
+
+// Keep what a screen read found: the bottom rows of the agent's own
+// terminal — the window's only one, or the one its tab names after the
+// agent. With several and none named for it there is no telling which is
+// the agent's, and a side shell's `[y/N]` must not mark the agent as
+// needing you, so there is no tail and the cursor-row history (which keeps
+// to the agent's own terminal) is what counts.
+function noteScreenTail(ac: Activity, s: AgentSession, screens: TerminalScreen[]): void {
+  const own = screens.length <= 1
+    ? screens
+    : screens.filter((sc) => s.terminalTitle && sc.name === s.terminalTitle);
+  if (own.length === 0) {
+    s.screenTail = undefined;
+    s.screenContext = undefined;
+    s.screenTailSince = undefined;
+    return;
+  }
+  const lines = recentLineCount(ac.agentState);
+  const tail: string[] = [];
+  const context: string[] = [];
+  for (const sc of own) {
+    const rows = sc.lines.map((l) => l.trim()).filter((l) => l !== "");
+    tail.push(...rows.slice(-lines));
+    context.push(...rows.slice(-(lines + QUESTION_CONTEXT_LINES)));
+  }
+  if (s.screenTail === undefined || s.screenTail.join("\n") !== tail.join("\n")) {
+    s.screenTailSince = Date.now();
+  }
+  s.screenTail = tail;
+  s.screenContext = context;
 }
 
 // Grace window after a session becomes active during which terminal
@@ -276,6 +300,9 @@ export function onTerminalExit(ac: Activity, payload: HookEventMap["terminal_exi
     s.lastOutputAt = null;
     s.state = "unknown";
     s.recentLines = [];
+    s.screenTail = undefined;
+    s.screenContext = undefined;
+    s.screenTailSince = undefined;
     s.workedSinceSeen = false;
     s.burstStartAt = undefined;
     // The terminal is gone, so any running OSC marker is stale — clear it so
