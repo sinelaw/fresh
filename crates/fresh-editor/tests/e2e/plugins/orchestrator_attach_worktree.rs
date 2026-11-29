@@ -160,200 +160,10 @@ fn wait_for_command(harness: &mut EditorTestHarness, name: &str) {
         .unwrap();
 }
 
-fn open_orchestrator_dialog(harness: &mut EditorTestHarness) {
-    harness
-        .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
-        .unwrap();
-    harness.wait_for_prompt().unwrap();
-    harness.type_text("Orchestrator: Open").unwrap();
-    harness
-        .wait_until(|h| h.screen_to_string().contains("Orchestrator: Open"))
-        .unwrap();
-    harness
-        .send_key(KeyCode::Enter, KeyModifiers::NONE)
-        .unwrap();
-    harness
-        .wait_until(|h| h.screen_to_string().contains("ORCHESTRATOR :: Workspaces"))
-        .unwrap();
-}
-
-/// Discovered on-disk worktrees are hidden by default; flip the "Show
-/// all worktrees" toggle on via its Alt+T chord so the worktree-
-/// dependent assertions have rows to find. Idempotent — a no-op when
-/// the toggle already reads checked (`[v]`).
-fn ensure_worktrees_shown(harness: &mut EditorTestHarness) {
-    if harness
-        .screen_to_string()
-        .contains("[ ] Show all worktrees")
-    {
-        harness
-            .send_key(KeyCode::Char('t'), KeyModifiers::ALT)
-            .unwrap();
-        harness.tick_and_render().ok();
-    }
-}
-
 fn open_new_session_form(harness: &mut EditorTestHarness) {
     crate::common::launch_form::open_new_workspace_form(harness);
     // The form opens on the agent; these tests type into its Folder field.
     crate::common::launch_form::focus_stop(harness, "Folder:");
-}
-
-/// Move the list highlight down onto the discovered on-disk worktree
-/// row (which now sorts after the live sessions). ↓ first walks focus
-/// down the picker's controls to the Filter field (an arrow a control does
-/// not use moves focus by position), and from the filter it moves the
-/// list. Each ↓ is let settle before the next is judged, so a slow
-/// re-render cannot make the walk overshoot the row. Stops once the
-/// on-disk preview pane is showing.
-fn navigate_to_discovered_row(harness: &mut EditorTestHarness) {
-    for _ in 0..12 {
-        if harness.screen_to_string().contains("On-disk worktree") {
-            return;
-        }
-        harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
-        harness.wait_until_stable(|_| true).unwrap();
-    }
-    harness
-        .wait_until(|h| h.screen_to_string().contains("On-disk worktree"))
-        .unwrap_or_else(|_| {
-            panic!(
-                "could not navigate to the discovered on-disk row.\nScreen:\n{}",
-                harness.screen_to_string()
-            )
-        });
-}
-
-/// Opening the dialog discovers the on-disk `feature-x` worktree and
-/// lists it as an on-disk row labelled with its branch — even though no
-/// session was ever opened there.
-#[test]
-fn open_dialog_discovers_existing_worktree() {
-    let (_temp, repo, _wt) = set_up_repo_with_worktree();
-    let mut harness = EditorTestHarness::with_working_dir(160, 50, repo.clone()).unwrap();
-    harness.tick_and_render().unwrap();
-    wait_for_command(&mut harness, "Orchestrator: Open");
-
-    open_orchestrator_dialog(&mut harness);
-    ensure_worktrees_shown(&mut harness);
-
-    // The discovered worktree row carries the `· on-disk` tag and its
-    // branch name. The async per-project `git worktree list` scan
-    // lands a beat after the dialog opens, so wait for it.
-    harness
-        .wait_until(|h| {
-            let s = h.screen_to_string();
-            s.contains("feature-x") && s.contains("· on-disk")
-        })
-        .unwrap_or_else(|_| {
-            panic!(
-                "Open dialog should discover the on-disk `feature-x` worktree as a \
-                 `· on-disk` row.\nScreen:\n{}",
-                harness.screen_to_string()
-            )
-        });
-}
-
-/// Selecting the discovered worktree row shows the on-disk preview
-/// panel — the "On-disk worktree" header and the "click / Enter to
-/// open" affordance — rather than a live window embed.
-#[test]
-fn discovered_worktree_preview_offers_open() {
-    let (_temp, repo, _wt) = set_up_repo_with_worktree();
-    let mut harness = EditorTestHarness::with_working_dir(160, 50, repo.clone()).unwrap();
-    harness.tick_and_render().unwrap();
-    wait_for_command(&mut harness, "Orchestrator: Open");
-
-    open_orchestrator_dialog(&mut harness);
-    ensure_worktrees_shown(&mut harness);
-    harness
-        .wait_until(|h| h.screen_to_string().contains("· on-disk"))
-        .unwrap();
-
-    // The discovered row sorts after the live sessions now; navigate
-    // onto it and confirm its preview pane describes the open-by-attach
-    // flow.
-    navigate_to_discovered_row(&mut harness);
-    harness
-        .wait_until(|h| {
-            let s = h.screen_to_string();
-            s.contains("On-disk worktree") && s.contains("to open this worktree as a workspace")
-        })
-        .unwrap_or_else(|_| {
-            panic!(
-                "Discovered-worktree preview pane should describe the open-by-attach \
-                 flow.\nScreen:\n{}",
-                harness.screen_to_string()
-            )
-        });
-}
-
-/// Diving a discovered worktree opens a real session there: the
-/// `· on-disk` row is replaced by a live session row at the worktree
-/// (no `⇄` shared badge — it's managed as the worktree it is).
-/// Reproduces the headline "attach to existing worktree" flow.
-#[test]
-#[cfg_attr(target_os = "windows", ignore)] // attach spawns a Unix shell terminal.
-fn diving_discovered_worktree_attaches_managed_session() {
-    if !pty_available() {
-        eprintln!("skipping: no PTY available in this environment");
-        return;
-    }
-    let (_temp, repo, _wt) = set_up_repo_with_worktree();
-    let mut harness = EditorTestHarness::with_working_dir(160, 50, repo.clone()).unwrap();
-    harness.tick_and_render().unwrap();
-    wait_for_command(&mut harness, "Orchestrator: Open");
-
-    open_orchestrator_dialog(&mut harness);
-    ensure_worktrees_shown(&mut harness);
-    // Discovered worktrees now sort *after* the live sessions, so the
-    // `· on-disk` row isn't the default selection. Wait for it, then
-    // move the highlight down onto it (Down routes to the list even
-    // though focus sits on a button) until its on-disk preview shows.
-    harness
-        .wait_until(|h| h.screen_to_string().contains("· on-disk"))
-        .unwrap();
-    navigate_to_discovered_row(&mut harness);
-    harness
-        .send_key(KeyCode::Enter, KeyModifiers::NONE)
-        .unwrap();
-
-    // Attach is async (`createWindowWithTerminal`). Synchronize on the
-    // new window existing before reopening so the dialog's one-shot
-    // discovery scan sees the worktree as live, not on-disk.
-    harness
-        .wait_until(|h| h.editor().session_count() >= 2)
-        .unwrap();
-
-    // Reopen the dialog. The worktree is now a live session, so the
-    // discovery scan no longer surfaces it as a `· on-disk` row.
-    open_orchestrator_dialog(&mut harness);
-    ensure_worktrees_shown(&mut harness);
-    harness
-        .wait_until(|h| {
-            let s = h.screen_to_string();
-            s.contains("feature-x") && !s.contains("· on-disk")
-        })
-        .unwrap_or_else(|_| {
-            panic!(
-                "After diving the discovered worktree it should appear as a live \
-                 (non-`· on-disk`) session.\nScreen:\n{}",
-                harness.screen_to_string()
-            )
-        });
-
-    // The attached worktree is managed, not shared: no `⇄` badge.
-    let screen = harness.screen_to_string();
-    let feature_line = screen
-        .lines()
-        .find(|l| l.contains("feature-x") && l.contains("[ ]"))
-        .unwrap_or("");
-    assert!(
-        !feature_line.contains('⇄'),
-        "attached worktree session must not be flagged shared (`⇄`).\nRow: {}\nScreen:\n{}",
-        feature_line,
-        screen,
-    );
 }
 
 /// Pointing the New Workspace form's Folder field at an existing linked
@@ -403,162 +213,6 @@ fn new_session_form_hints_existing_worktree() {
         });
 }
 
-/// The session list sorts by a *stable* key: the project's own checkout
-/// (the `mainrepo` base) sits above its linked worktrees, then rows are
-/// alphabetical. This grouping is by `root == projectPath`, NOT by
-/// live/discovered state — so a worktree keeps its place when opened (see
-/// `dock_opening_worktree_keeps_its_row_position`) instead of jumping into
-/// a "live" group. Here the `mainrepo` base row stays above the discovered
-/// `feature-x` worktree. The base row is identified by its `[ ]` checkbox
-/// and the absence of the `· on-disk` tag (which marks the worktree).
-#[test]
-fn rows_sort_stably_main_checkout_above_worktrees() {
-    let (_temp, repo, _wt) = set_up_repo_with_worktree();
-    let mut harness = EditorTestHarness::with_working_dir(160, 50, repo.clone()).unwrap();
-    harness.tick_and_render().unwrap();
-    wait_for_command(&mut harness, "Orchestrator: Open");
-
-    open_orchestrator_dialog(&mut harness);
-    ensure_worktrees_shown(&mut harness);
-    harness
-        .wait_until(|h| h.screen_to_string().contains("· on-disk"))
-        .unwrap();
-
-    let screen = harness.screen_to_string();
-    let lines: Vec<&str> = screen.lines().collect();
-    let base_idx = lines
-        .iter()
-        .position(|l| l.contains("[ ]") && l.contains("mainrepo") && !l.contains("· on-disk"));
-    let disc_idx = lines.iter().position(|l| l.contains("· on-disk"));
-    assert!(
-        base_idx.is_some() && disc_idx.is_some() && base_idx < disc_idx,
-        "main checkout (mainrepo) must sort above its worktrees, independent \
-         of live/discovered state.\nbase_idx={:?} disc_idx={:?}\nScreen:\n{}",
-        base_idx,
-        disc_idx,
-        screen
-    );
-}
-
-/// Space-selecting two rows shows the dedicated bulk selection bar
-/// (Layout B) with per-action counts. Uses the two discovered
-/// worktree rows (selectable, no PTY needed). Space is the rebindable
-/// `orchestrator_toggle_select` mode chord, so it fires regardless of
-/// which control holds focus.
-#[test]
-fn space_selects_rows_and_shows_bulk_bar() {
-    let (_temp, repo, _wt1, _wt2) = set_up_repo_with_two_worktrees();
-    let mut harness = EditorTestHarness::with_working_dir(160, 50, repo.clone()).unwrap();
-    harness.tick_and_render().unwrap();
-    wait_for_command(&mut harness, "Orchestrator: Open");
-
-    open_orchestrator_dialog(&mut harness);
-    ensure_worktrees_shown(&mut harness);
-    // Wait for both discovered worktrees to land.
-    harness
-        .wait_until(|h| {
-            let s = h.screen_to_string();
-            s.contains("feature-x") && s.contains("feature-y") && s.contains("· on-disk")
-        })
-        .unwrap();
-
-    // Highlight the first discovered row and check it; move down and
-    // check the second.
-    navigate_to_discovered_row(&mut harness);
-    harness
-        .send_key(KeyCode::Char(' '), KeyModifiers::NONE)
-        .unwrap();
-    harness.tick_and_render().unwrap();
-    harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
-    harness
-        .send_key(KeyCode::Char(' '), KeyModifiers::NONE)
-        .unwrap();
-
-    harness
-        .wait_until(|h| {
-            let s = h.screen_to_string();
-            s.contains("Bulk actions") && s.contains("2 selected") && s.contains("Delete (2)")
-        })
-        .unwrap_or_else(|_| {
-            panic!(
-                "Selecting two rows should show the bulk bar with `Delete (2)`.\n\
-                 Screen:\n{}",
-                harness.screen_to_string()
-            )
-        });
-}
-
-/// Bulk-deleting two checked discovered worktrees runs `git worktree
-/// remove` on both, so their directories disappear from disk. Drives
-/// the selection → Delete (2) → Confirm Delete flow entirely from the
-/// keyboard.
-#[test]
-fn bulk_delete_removes_selected_worktrees() {
-    let (_temp, repo, wt1, wt2) = set_up_repo_with_two_worktrees();
-    let mut harness = EditorTestHarness::with_working_dir(160, 50, repo.clone()).unwrap();
-    harness.tick_and_render().unwrap();
-    wait_for_command(&mut harness, "Orchestrator: Open");
-
-    open_orchestrator_dialog(&mut harness);
-    ensure_worktrees_shown(&mut harness);
-    harness
-        .wait_until(|h| {
-            let s = h.screen_to_string();
-            s.contains("feature-x") && s.contains("feature-y") && s.contains("· on-disk")
-        })
-        .unwrap();
-
-    // Check both discovered rows.
-    navigate_to_discovered_row(&mut harness);
-    harness
-        .send_key(KeyCode::Char(' '), KeyModifiers::NONE)
-        .unwrap();
-    harness.tick_and_render().unwrap();
-    harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
-    harness
-        .send_key(KeyCode::Char(' '), KeyModifiers::NONE)
-        .unwrap();
-    harness
-        .wait_until(|h| h.screen_to_string().contains("Delete (2)"))
-        .unwrap();
-
-    // Entering bulk mode lands focus on `Archive`; Tab to `Delete`
-    // (Stop is disabled for discovered rows, so it's out of the Tab
-    // cycle), Enter to open the confirm panel.
-    harness.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
-    harness
-        .send_key(KeyCode::Enter, KeyModifiers::NONE)
-        .unwrap();
-    harness
-        .wait_until(|h| h.screen_to_string().contains("Confirm Delete"))
-        .unwrap_or_else(|_| {
-            panic!(
-                "Delete (2) should open the bulk Confirm Delete panel.\nScreen:\n{}",
-                harness.screen_to_string()
-            )
-        });
-
-    // Confirm panel defaults focus to Cancel; Tab to `Confirm Delete`
-    // and activate.
-    harness.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
-    harness
-        .send_key(KeyCode::Enter, KeyModifiers::NONE)
-        .unwrap();
-
-    // Both worktree directories should be removed from disk.
-    harness
-        .wait_until(|_| !wt1.exists() && !wt2.exists())
-        .unwrap_or_else(|_| {
-            panic!(
-                "bulk delete should `git worktree remove` both worktrees.\n\
-                 wt1.exists()={} wt2.exists()={}\nScreen:\n{}",
-                wt1.exists(),
-                wt2.exists(),
-                harness.screen_to_string()
-            )
-        });
-}
-
 /// Build a repo with `n` linked worktrees `feat-1..feat-n`, plus the
 /// orchestrator plugin installed. Used to overflow the session list so
 /// it grows a scrollbar.
@@ -584,9 +238,9 @@ fn write_executable(path: &Path, body: &str) {
 
 /// The dock's background `git status` probes run with their cwd inside each
 /// worktree, and Windows will not delete a directory a live process is
-/// sitting in: a probe still running in the second row of a bulk Delete
-/// failed it with "deleted 1/2; … Permission denied". Delete has to stop a
-/// worktree's probes before it removes the worktree.
+/// sitting in: a probe still running there failed a Delete with
+/// "Permission denied". Delete has to stop a worktree's probes before it
+/// removes the worktree.
 ///
 /// Unix deletes a process's cwd without complaint, so the Windows rule is put
 /// on `$PATH`: a fake `git` whose `status` parks in its cwd until the test
@@ -595,8 +249,8 @@ fn write_executable(path: &Path, body: &str) {
 /// fails here.)
 #[test]
 #[cfg(unix)]
-fn bulk_delete_kills_probes_parked_in_the_worktrees() {
-    let (temp, repo, wt1, wt2) = set_up_repo_with_two_worktrees();
+fn delete_kills_probes_parked_in_the_worktree() {
+    let (temp, repo, wt) = set_up_repo_with_worktree();
     let real_git = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
         .map(|dir| dir.join("git"))
         .find(|p| p.is_file())
@@ -636,80 +290,35 @@ fn bulk_delete_kills_probes_parked_in_the_worktrees() {
 
     let mut harness = EditorTestHarness::with_working_dir(160, 50, repo.clone()).unwrap();
     harness.tick_and_render().unwrap();
-    wait_for_command(&mut harness, "Orchestrator: Open");
+    wait_for_command(&mut harness, "Orchestrator: Toggle Dock");
+    open_dock_with_worktrees(&mut harness, &["feature-x"]);
 
-    open_orchestrator_dialog(&mut harness);
-    ensure_worktrees_shown(&mut harness);
-    harness
-        .wait_until(|h| {
-            let s = h.screen_to_string();
-            s.contains("feature-x") && s.contains("feature-y") && s.contains("· on-disk")
-        })
-        .unwrap();
-    // Both worktrees have a `git status` probe parked in them.
-    let parked =
-        |wt: &Path| park.join(format!("{}.pid", wt.file_name().unwrap().to_string_lossy()));
-    harness
-        .wait_until(|_| parked(&wt1).exists() && parked(&wt2).exists())
-        .unwrap();
-    let pids: Vec<String> = [&wt1, &wt2]
-        .map(|wt| {
-            std::fs::read_to_string(parked(wt))
-                .unwrap()
-                .trim()
-                .to_string()
-        })
-        .to_vec();
+    // The worktree has a `git status` probe parked in it.
+    let parked = park.join(format!("{}.pid", wt.file_name().unwrap().to_string_lossy()));
+    harness.wait_until(|_| parked.exists()).unwrap();
+    let pid = std::fs::read_to_string(&parked).unwrap().trim().to_string();
 
-    navigate_to_discovered_row(&mut harness);
+    delete_dock_row(&mut harness, "feature-x");
     harness
-        .send_key(KeyCode::Char(' '), KeyModifiers::NONE)
-        .unwrap();
-    harness.tick_and_render().unwrap();
-    harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
-    harness
-        .send_key(KeyCode::Char(' '), KeyModifiers::NONE)
-        .unwrap();
-    harness
-        .wait_until(|h| h.screen_to_string().contains("Delete (2)"))
-        .unwrap();
-    harness.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
-    harness
-        .send_key(KeyCode::Enter, KeyModifiers::NONE)
-        .unwrap();
-    harness
-        .wait_until(|h| h.screen_to_string().contains("Confirm Delete"))
-        .unwrap();
-    harness.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
-    harness
-        .send_key(KeyCode::Enter, KeyModifiers::NONE)
-        .unwrap();
-
-    harness
-        .wait_until(|h| {
-            !wt1.exists() && !wt2.exists() && h.screen_to_string().contains("deleted 2")
-        })
+        .wait_until(|h| !wt.exists() && !h.screen_to_string().contains("feature-x"))
         .unwrap_or_else(|_| {
             panic!(
-                "bulk delete should stop the probes in both worktrees and remove them.\n\
-                 wt1.exists()={} wt2.exists()={}\nScreen:\n{}",
-                wt1.exists(),
-                wt2.exists(),
+                "delete should stop the worktree's probe and remove it.\n\
+                 wt.exists()={}\nScreen:\n{}",
+                wt.exists(),
                 harness.screen_to_string()
             )
         });
-    // Their probes were stopped, not merely outlived.
-    for pid in pids {
-        // The shell's own `kill`: not every system has the program.
-        let alive = std::process::Command::new("sh")
-            .args(["-c", &format!("kill -0 {pid} 2>/dev/null")])
-            .status()
-            .unwrap();
-        assert!(
-            !alive.success(),
-            "the parked probe {pid} outlived the delete"
-        );
-    }
+    // Its probe was stopped, not merely outlived. (The shell's own `kill`:
+    // not every system has the program.)
+    let alive = std::process::Command::new("sh")
+        .args(["-c", &format!("kill -0 {pid} 2>/dev/null")])
+        .status()
+        .unwrap();
+    assert!(
+        !alive.success(),
+        "the parked probe {pid} outlived the delete"
+    );
 }
 
 /// The dock looks up every worktree's PR with one `gh` query per
@@ -752,210 +361,173 @@ echo "{\"data\":{\"repository\":{$out}}}"
 
     let mut harness = EditorTestHarness::with_working_dir(160, 50, repo.clone()).unwrap();
     harness.tick_and_render().unwrap();
-    wait_for_command(&mut harness, "Orchestrator: Open");
-    open_orchestrator_dialog(&mut harness);
-    ensure_worktrees_shown(&mut harness);
+    wait_for_command(&mut harness, "Orchestrator: Toggle Dock");
+    open_dock_with_worktrees(&mut harness, &["feature-x", "feature-y"]);
+    // PATH is the process's, so editors of tests running alongside may log
+    // here too: only lines from this repository's main checkout count.
+    let here = format!("cwd={} ", repo.display());
+    let one_query = |calls: &str| {
+        calls
+            .lines()
+            .any(|l| l.starts_with(&here) && l.contains(" feature-x") && l.contains(" feature-y"))
+    };
+    harness
+        .wait_until(|_| one_query(&std::fs::read_to_string(&log).unwrap_or_default()))
+        .unwrap_or_else(|_| {
+            panic!(
+                "no one query from the main checkout looked up both branches:\n{}",
+                std::fs::read_to_string(&log).unwrap_or_default()
+            )
+        });
+
+    // A row shows its PR in card view once it is a workspace. A fork's PR
+    // from a branch of the same name isn't this branch's.
+    if !pty_available() {
+        return;
+    }
+    let (mcol, mrow) = harness.find_text_on_screen("Menu ▾").unwrap();
+    harness.mouse_click(mcol, mrow).unwrap();
+    harness
+        .wait_until(|h| h.find_text_on_screen("( ) Cards").is_some())
+        .unwrap();
+    let (ccol, crow) = harness.find_text_on_screen("( ) Cards").unwrap();
+    harness.mouse_click(ccol + 1, crow).unwrap();
+    harness
+        .wait_until(|h| h.screen_to_string().contains("(•) Cards"))
+        .unwrap();
+    harness.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    harness
+        .wait_until(|h| !h.screen_to_string().contains("(•) Cards") && h.editor().is_dock_focused())
+        .unwrap();
+    // Clicking an on-disk row opens it as a workspace.
+    let row = wait_dock_row_of(&mut harness, "feature-x") as u16;
+    harness.mouse_click(4, row).unwrap();
     harness
         .wait_until(|h| {
             let s = h.screen_to_string();
-            s.contains("#101") && s.contains("#202")
+            s.contains("#101") || s.contains("#202")
         })
-        .unwrap();
-    // A fork's PR from a branch of the same name isn't this branch's.
-    assert!(!harness.screen_to_string().contains("#303"));
-    // PATH is the process's, so editors of tests running alongside may log
-    // here too: only lines from this repository's main checkout count.
-    let calls = std::fs::read_to_string(&log).unwrap();
-    let here = format!("cwd={} ", repo.display());
-    assert!(
-        calls
-            .lines()
-            .any(|l| l.starts_with(&here) && l.contains(" feature-x") && l.contains(" feature-y")),
-        "no one query from the main checkout looked up both branches:\n{calls}"
-    );
-}
-
-fn set_up_repo_with_many_worktrees(n: usize) -> (tempfile::TempDir, PathBuf) {
-    fresh::i18n::set_locale("en");
-    let temp = tempfile::tempdir().unwrap();
-    let root = canonical_dir(temp.path());
-    let repo = root.join("mainrepo");
-    std::fs::create_dir(&repo).unwrap();
-    git(&repo, &["init", "-q"]);
-    git(&repo, &["config", "user.name", "Test User"]);
-    git(&repo, &["config", "user.email", "test@example.com"]);
-    git(&repo, &["config", "commit.gpgsign", "false"]);
-    std::fs::write(repo.join("file.txt"), "hello\n").unwrap();
-    git(&repo, &["add", "file.txt"]);
-    git(&repo, &["commit", "-qm", "init"]);
-    for i in 1..=n {
-        let branch = format!("feat-{i}");
-        git(&repo, &["branch", &branch]);
-        let wt = root.join(format!("wt-{i}"));
-        git(&repo, &["worktree", "add", wt.to_str().unwrap(), &branch]);
-    }
-    let plugins_dir = repo.join("plugins");
-    std::fs::create_dir_all(&plugins_dir).unwrap();
-    copy_plugin_lib(&plugins_dir);
-    copy_plugin(&plugins_dir, "orchestrator");
-    (temp, repo)
-}
-
-/// The set of `feat-N` labels currently rendered in the Sessions
-/// list column (the left pane). At open, nothing is selected so the
-/// preview pane shows the base session — `feat-` only appears in the
-/// list rows.
-fn visible_feats(screen: &str) -> std::collections::BTreeSet<String> {
-    let mut out = std::collections::BTreeSet::new();
-    for line in screen.lines() {
-        // Each "feat-<n>" token followed by a space/non-digit.
-        let mut rest = line;
-        while let Some(pos) = rest.find("feat-") {
-            let after = &rest[pos + "feat-".len()..];
-            let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
-            if !digits.is_empty() {
-                out.insert(format!("feat-{digits}"));
-            }
-            rest = &after[digits.len().max(1).min(after.len())..];
-        }
-    }
-    out
-}
-
-/// A long session list grows a draggable scrollbar; clicking near the
-/// bottom of its track scrolls the list (the canonical `ScrollbarMouse`
-/// press path), surfacing rows that were hidden at the top. Runs in a
-/// short terminal so the ~16 rows overflow the visible height.
-#[test]
-fn scrollbar_click_scrolls_the_session_list() {
-    let (_temp, repo) = set_up_repo_with_many_worktrees(15);
-    // 16 sessions rendered as multi-row cards far exceed the visible
-    // height, so the list overflows and a scrollbar is drawn. The
-    // terminal is tall enough that a few whole cards (each carrying a
-    // `· on-disk` line) are visible to confirm discovery landed.
-    let mut harness = EditorTestHarness::with_working_dir(160, 40, repo.clone()).unwrap();
-    harness.tick_and_render().unwrap();
-    wait_for_command(&mut harness, "Orchestrator: Open");
-
-    open_orchestrator_dialog(&mut harness);
-    ensure_worktrees_shown(&mut harness);
-    // Wait for the discovery scan to fold in the on-disk worktrees,
-    // and for the screen to settle, so the full set is present before
-    // we snapshot.
-    harness
-        .wait_until_stable(|h| h.screen_to_string().matches("· on-disk").count() >= 3)
-        .unwrap();
-
-    let before = visible_feats(&harness.screen_to_string());
-    assert!(
-        !before.is_empty(),
-        "expected discovered feat- rows.\nScreen:\n{}",
-        harness.screen_to_string()
-    );
-
-    // Locate the Sessions box: its top-border `╮` marks the right
-    // edge; the scrollbar sits in the column just inside it. Click one
-    // row above the box's bottom border — the bottom of the track.
-    let screen = harness.screen_to_string();
-    let lines: Vec<&str> = screen.lines().collect();
-    let top_border_row = lines
-        .iter()
-        .position(|l| l.contains("╭─ Workspaces"))
-        .expect("Workspaces box top border");
-    let border_col = lines[top_border_row]
-        .chars()
-        .position(|c| c == '╮')
-        .expect("Sessions box right corner");
-    let bottom_border_row = lines
-        .iter()
-        .skip(top_border_row + 1)
-        .position(|l| l.contains('╰'))
-        .map(|p| p + top_border_row + 1)
-        .expect("Sessions box bottom border");
-    // Scrollbar column = the last content column. The section wraps
-    // its child as `│ <content> │` — a 2-column ` │` suffix — so the
-    // scrollbar sits at `border_col - 2`, not directly under the
-    // border. Click row = last track row (just above the bottom
-    // border). (Verified interactively: border `╮` at col N ⇒ thumb at
-    // col N-2.)
-    let sb_col = (border_col.saturating_sub(2)) as u16;
-    let click_row = (bottom_border_row.saturating_sub(1)) as u16;
-
-    harness.mouse_click(sb_col, click_row).unwrap();
-    harness
-        .wait_until(|h| visible_feats(&h.screen_to_string()) != before)
         .unwrap_or_else(|_| {
             panic!(
-                "clicking the scrollbar track (col {sb_col}, row {click_row}) should \
-                 scroll the session list to a different set of rows.\n\
-                 before={:?}\nScreen:\n{}",
-                before,
+                "the opened worktree's card should show its PR.\nScreen:\n{}",
+                harness.screen_to_string()
+            )
+        });
+    assert!(!harness.screen_to_string().contains("#303"));
+}
+
+/// The row menu offers Stop for a workspace with an agent terminal, and not
+/// for one without; confirming it sends the agent the stop signal. (Stop was
+/// only reachable from the removed Open picker for a while.)
+#[test]
+#[cfg_attr(target_os = "windows", ignore)] // attach spawns a Unix shell terminal.
+fn row_menu_stops_a_workspace_with_an_agent() {
+    if !pty_available() {
+        eprintln!("skipping: no PTY available in this environment");
+        return;
+    }
+    let (_temp, repo, _wt) = set_up_repo_with_worktree();
+    let mut harness = EditorTestHarness::with_working_dir(160, 50, repo.clone()).unwrap();
+    harness.tick_and_render().unwrap();
+    wait_for_command(&mut harness, "Orchestrator: Toggle Dock");
+    open_dock_with_worktrees(&mut harness, &["feature-x"]);
+
+    // The launch workspace has no agent terminal: no Stop.
+    harness.send_key(KeyCode::F(2), KeyModifiers::NONE).unwrap();
+    harness
+        .wait_until(|h| h.find_text_on_screen("Archive").is_some())
+        .unwrap();
+    assert!(
+        harness.find_text_on_screen("Stop").is_none(),
+        "a workspace with no agent has nothing to stop.\nScreen:\n{}",
+        harness.screen_to_string()
+    );
+    harness.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    harness
+        .wait_until(|h| h.find_text_on_screen("Archive").is_none() && h.editor().is_dock_focused())
+        .unwrap();
+
+    // Arrowing onto the on-disk worktree opens it with a terminal. Let the
+    // dock settle first: until it rebuilds, the row is still the on-disk one.
+    harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    harness
+        .wait_until(|h| h.editor().session_count() >= 2)
+        .unwrap();
+    harness.wait_until_stable(|_| true).unwrap();
+    harness.send_key(KeyCode::F(2), KeyModifiers::NONE).unwrap();
+    harness
+        .wait_until(|h| h.find_text_on_screen("Stop").is_some())
+        .unwrap_or_else(|_| {
+            panic!(
+                "a workspace with a terminal should offer Stop.\nScreen:\n{}",
+                harness.screen_to_string()
+            )
+        });
+    let (col, row) = harness.find_text_on_screen("Stop").unwrap();
+    harness.mouse_click(col, row).unwrap();
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Confirm Stop"))
+        .unwrap_or_else(|_| {
+            panic!(
+                "Stop should ask first.\nScreen:\n{}",
+                harness.screen_to_string()
+            )
+        });
+    harness.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+    harness
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .unwrap();
+    harness
+        .wait_until(|h| h.screen_to_string().contains("stop signal sent to 1"))
+        .unwrap_or_else(|_| {
+            panic!(
+                "confirming Stop should signal the agent.\nScreen:\n{}",
                 harness.screen_to_string()
             )
         });
 }
 
-/// On-disk worktrees are hidden by default; the "Show all worktrees"
-/// checkbox (unchecked at open) reveals them, and its Alt+T chord
-/// toggles it. Verifies the inverted default + rebindable keybinding.
+/// On-disk worktrees are hidden by default; Alt+T (Menu ▾ → Show → All
+/// worktrees) reveals them, and again hides them.
 #[test]
 fn worktrees_hidden_by_default_until_show_toggled() {
     let (_temp, repo, _wt) = set_up_repo_with_worktree();
     let mut harness = EditorTestHarness::with_working_dir(160, 50, repo.clone()).unwrap();
     harness.tick_and_render().unwrap();
-    wait_for_command(&mut harness, "Orchestrator: Open");
+    wait_for_command(&mut harness, "Orchestrator: Toggle Dock");
+    open_dock(&mut harness);
 
-    // NB: open WITHOUT `ensure_worktrees_shown` — we're testing the
-    // default-hidden state here.
-    open_orchestrator_dialog(&mut harness);
-
-    // The toggle renders unchecked (`[ ]`), and no on-disk row shows.
-    assert!(
-        harness
-            .screen_to_string()
-            .contains("[ ] Show all worktrees"),
-        "the worktree toggle should default to unchecked.\nScreen:\n{}",
-        harness.screen_to_string()
-    );
-    // Give the discovery scan time to run; it finds the worktree but
-    // the filter keeps it hidden while the toggle is off.
+    // Give the discovery scan time to run; it finds the worktree but the
+    // filter keeps it hidden.
     harness
-        .wait_until(|h| h.editor().session_count() >= 1)
+        .wait_until_stable(|h| h.screen_to_string().contains("mainrepo"))
         .unwrap();
-    harness.tick_and_render().unwrap();
     assert!(
-        !harness.screen_to_string().contains("· on-disk"),
-        "discovered worktrees must stay hidden while the toggle is off.\nScreen:\n{}",
+        !harness.screen_to_string().contains("feature-x"),
+        "discovered worktrees must stay hidden by default.\nScreen:\n{}",
         harness.screen_to_string()
     );
 
-    // Alt+T (the rebindable `orchestrator_toggle_worktrees`) reveals
-    // them, and the toggle flips to checked.
     harness
         .send_key(KeyCode::Char('t'), KeyModifiers::ALT)
         .unwrap();
     harness
-        .wait_until(|h| {
-            let s = h.screen_to_string();
-            s.contains("· on-disk") && s.contains("[v] Show all worktrees")
-        })
+        .wait_until(|h| h.screen_to_string().contains("feature-x"))
         .unwrap_or_else(|_| {
             panic!(
-                "Alt+T should reveal the on-disk worktree and check the toggle.\n\
-                 Screen:\n{}",
+                "Alt+T should reveal the on-disk worktree.\nScreen:\n{}",
                 harness.screen_to_string()
             )
         });
 
-    // Alt+T again hides them.
     harness
         .send_key(KeyCode::Char('t'), KeyModifiers::ALT)
         .unwrap();
     harness
-        .wait_until(|h| !h.screen_to_string().contains("· on-disk"))
+        .wait_until(|h| !h.screen_to_string().contains("feature-x"))
         .unwrap_or_else(|_| {
             panic!(
-                "Alt+T again should hide the on-disk worktree.\nScreen:\n{}",
+                "Alt+T again should hide it.\nScreen:\n{}",
                 harness.screen_to_string()
             )
         });
@@ -978,6 +550,58 @@ fn open_dock(harness: &mut EditorTestHarness) {
         .unwrap();
     harness
         .wait_until(|h| h.screen_to_string().contains("+ New") && h.editor().is_dock_focused())
+        .unwrap();
+}
+
+/// Open the dock and reveal the on-disk worktrees (Alt+T), waiting until
+/// every row in `names` is listed.
+fn open_dock_with_worktrees(harness: &mut EditorTestHarness, names: &[&str]) {
+    open_dock(harness);
+    harness
+        .send_key(KeyCode::Char('t'), KeyModifiers::ALT)
+        .unwrap();
+    let want: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+    harness
+        .wait_until(|h| {
+            let s = h.screen_to_string();
+            want.iter().all(|n| s.contains(n.as_str()))
+        })
+        .unwrap_or_else(|_| {
+            panic!(
+                "the dock should list {names:?} after Alt+T.\nScreen:\n{}",
+                harness.screen_to_string()
+            )
+        });
+}
+
+/// Delete one dock row from its right-click menu: Delete, then Confirm
+/// Delete. A right-click opens the menu without opening the row, so an
+/// on-disk worktree is deleted as the on-disk row it is.
+fn delete_dock_row(harness: &mut EditorTestHarness, name: &str) {
+    let row = wait_dock_row_of(harness, name) as u16;
+    harness.mouse_right_click(4, row).unwrap();
+    harness
+        .wait_until(|h| h.find_text_on_screen("Delete").is_some())
+        .unwrap_or_else(|_| {
+            panic!(
+                "the row menu should offer Delete.\nScreen:\n{}",
+                harness.screen_to_string()
+            )
+        });
+    let (col, row) = harness.find_text_on_screen("Delete").unwrap();
+    harness.mouse_click(col, row).unwrap();
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Confirm Delete"))
+        .unwrap_or_else(|_| {
+            panic!(
+                "Delete should ask first.\nScreen:\n{}",
+                harness.screen_to_string()
+            )
+        });
+    // Cancel is focused first; Tab to Confirm Delete.
+    harness.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+    harness
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
 }
 
@@ -1241,7 +865,7 @@ fn archive_the_only_workspace(move_folder_away: bool) {
     let (_temp, repo, _wt) = set_up_repo_with_worktree();
     let mut harness = EditorTestHarness::with_working_dir(160, 50, repo.clone()).unwrap();
     harness.tick_and_render().unwrap();
-    wait_for_command(&mut harness, "Orchestrator: Open");
+    wait_for_command(&mut harness, "Orchestrator: Toggle Dock");
     if move_folder_away {
         // Where the replacement goes instead. A real home folder exists; the
         // test harness only names one.
@@ -1252,28 +876,23 @@ fn archive_the_only_workspace(move_folder_away: bool) {
         std::fs::rename(&repo, &moved).unwrap();
     }
 
-    open_orchestrator_dialog(&mut harness);
-    // The launch workspace is a trivial (empty) session, hidden by default;
-    // Alt+I reveals it so it can be selected.
+    // The launch workspace is the active row; F2 opens its menu. Archive is
+    // the sixth item (Visit, Rename, Move, Pin, Refresh, Archive). Without
+    // the fix Archive was refused for the last workspace, so the confirm
+    // never showed.
+    open_dock(&mut harness);
+    harness.send_key(KeyCode::F(2), KeyModifiers::NONE).unwrap();
     harness
-        .send_key(KeyCode::Char('i'), KeyModifiers::ALT)
-        .unwrap();
-    harness
-        .wait_until(|h| h.screen_to_string().contains("launch workspace"))
+        .wait_until(|h| h.screen_to_string().contains("Archive"))
         .unwrap_or_else(|_| {
             panic!(
-                "the launch workspace should be listed after Alt+I.\nScreen:\n{}",
+                "F2 should open the row menu.\nScreen:\n{}",
                 harness.screen_to_string()
             )
         });
-
-    // Focus opens on Visit; Tab to the Archive button (Stop is disabled
-    // for the terminal-less launch workspace, so the cycle skips it:
-    // visit -> toggle-details -> archive). Activate it to open the
-    // confirm. Without the fix Archive is disabled (dropped from the Tab
-    // cycle) and the action is refused, so the confirm never shows.
-    harness.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
-    harness.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+    for _ in 0..5 {
+        harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    }
     harness
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
@@ -1377,11 +996,10 @@ fn deleting_worktree_session_from_dock_does_not_resurrect_it() {
         .unwrap();
 
     // Open the row's right-click context menu (F2 is its keyboard
-    // equivalent), then pick Delete: Visit / Rename / Move / Pin / Refresh /
-    // Archive / Delete, so six Downs land on Delete.
+    // equivalent), then pick Delete.
     harness.send_key(KeyCode::F(2), KeyModifiers::NONE).unwrap();
     harness
-        .wait_until(|h| h.screen_to_string().contains("Delete"))
+        .wait_until(|h| h.find_text_on_screen("Delete").is_some())
         .unwrap_or_else(|_| {
             panic!(
                 "F2 on the worktree row should open its context menu with a \
@@ -1389,12 +1007,8 @@ fn deleting_worktree_session_from_dock_does_not_resurrect_it() {
                 harness.screen_to_string()
             )
         });
-    for _ in 0..6 {
-        harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
-    }
-    harness
-        .send_key(KeyCode::Enter, KeyModifiers::NONE)
-        .unwrap();
+    let (col, row) = harness.find_text_on_screen("Delete").unwrap();
+    harness.mouse_click(col, row).unwrap();
     harness
         .wait_until(|h| h.screen_to_string().contains("Confirm Delete"))
         .unwrap_or_else(|_| {
@@ -1506,7 +1120,7 @@ fn deleting_a_workspace_touches_neither_the_repo_nor_its_origin() {
         EditorTestHarness::with_shared_dir_context(160, 50, config, repo.clone(), dir_context)
             .unwrap();
     harness.tick_and_render().unwrap();
-    wait_for_command(&mut harness, "Orchestrator: Open");
+    wait_for_command(&mut harness, "Orchestrator: Toggle Dock");
 
     let branches_before = refs_in(&repo);
     assert!(
@@ -1515,54 +1129,37 @@ fn deleting_a_workspace_touches_neither_the_repo_nor_its_origin() {
         refs_in(&origin)
     );
 
-    open_orchestrator_dialog(&mut harness);
-    ensure_worktrees_shown(&mut harness);
-    harness
-        .wait_until(|h| {
-            let s = h.screen_to_string();
-            s.contains("feature-x") && s.contains("feature-y") && s.contains("· on-disk")
-        })
-        .unwrap();
+    open_dock_with_worktrees(&mut harness, &["feature-x", "feature-y"]);
 
-    // Check both discovered rows, then Archive → Tab → Delete (2) → Enter.
-    navigate_to_discovered_row(&mut harness);
-    harness
-        .send_key(KeyCode::Char(' '), KeyModifiers::NONE)
-        .unwrap();
-    harness.tick_and_render().unwrap();
-    harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
-    harness
-        .send_key(KeyCode::Char(' '), KeyModifiers::NONE)
-        .unwrap();
-    harness
-        .wait_until(|h| h.screen_to_string().contains("Delete (2)"))
-        .unwrap();
-    harness.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
-    harness
-        .send_key(KeyCode::Enter, KeyModifiers::NONE)
-        .unwrap();
-    harness
-        .wait_until(|h| h.screen_to_string().contains("Confirm Delete"))
-        .unwrap_or_else(|_| {
-            panic!(
-                "Delete (2) should open the bulk Confirm Delete panel.\nScreen:\n{}",
-                harness.screen_to_string()
-            )
-        });
-
-    // The confirmation must not mention a session-list branch either: the
-    // dialog enumerates what the action does, and it no longer does this.
-    let confirm_screen = harness.screen_to_string();
-    assert!(
-        !confirm_screen.contains("fresh-sessions"),
-        "the delete confirmation still promises a session-list branch.\n\
-         Screen:\n{confirm_screen}"
-    );
-
-    harness.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
-    harness
-        .send_key(KeyCode::Enter, KeyModifiers::NONE)
-        .unwrap();
+    // Delete both on-disk worktrees from their row menus. The confirmation
+    // must not mention a session-list branch: it enumerates what the action
+    // does, and it no longer does this.
+    for name in ["feature-x", "feature-y"] {
+        let row = wait_dock_row_of(&mut harness, name) as u16;
+        harness.mouse_right_click(4, row).unwrap();
+        harness
+            .wait_until(|h| h.find_text_on_screen("Delete").is_some())
+            .unwrap();
+        let (col, row) = harness.find_text_on_screen("Delete").unwrap();
+        harness.mouse_click(col, row).unwrap();
+        harness
+            .wait_until(|h| h.screen_to_string().contains("Confirm Delete"))
+            .unwrap();
+        let confirm_screen = harness.screen_to_string();
+        assert!(
+            !confirm_screen.contains("fresh-sessions"),
+            "the delete confirmation still promises a session-list branch.\n\
+             Screen:\n{confirm_screen}"
+        );
+        harness.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+        harness
+            .send_key(KeyCode::Enter, KeyModifiers::NONE)
+            .unwrap();
+        let name_owned = name.to_string();
+        harness
+            .wait_until(move |h| !h.screen_to_string().contains(&name_owned))
+            .unwrap();
+    }
 
     harness
         .wait_until(|_| !wt1.exists() && !wt2.exists())
