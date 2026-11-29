@@ -153,6 +153,15 @@ impl KittyGraphics {
         self.remote = remote;
     }
 
+    /// The images the program holds, in the order it sent them.
+    pub(crate) fn held_images(&self) -> Vec<Arc<ImageData>> {
+        let mut held: Vec<&Stored> = self.images.values().collect();
+        held.sort_by_key(|stored| stored.seq);
+        held.into_iter()
+            .map(|stored| Arc::clone(&stored.data))
+            .collect()
+    }
+
     /// Whether anything could be on screen.
     pub(crate) fn has_placements(&self) -> bool {
         !self.placements.is_empty()
@@ -887,7 +896,7 @@ struct PlaceholderPiece {
 }
 
 /// Raw images at least this large are compressed ahead of time.
-const COMPRESS_AHEAD_BYTES: usize = 1 << 20;
+pub(super) const COMPRESS_AHEAD_BYTES: usize = 1 << 20;
 
 /// Compress a large raw image for the outer kitty now, on a thread of its
 /// own, rather than in the frame that first shows it: a document viewer
@@ -900,13 +909,17 @@ fn compress_ahead(image: &Arc<ImageData>) {
     if image.format == 100 || image.bytes.len() < COMPRESS_AHEAD_BYTES {
         return;
     }
-    let image = Arc::clone(image);
-    #[allow(clippy::let_underscore_must_use)]
-    let _ = std::thread::Builder::new()
+    let ahead = Arc::clone(image);
+    let spawned = std::thread::Builder::new()
         .name("kitty-compress".into())
         .spawn(move || {
-            image.compressed();
+            ahead.compressed();
         });
+    if spawned.is_err() {
+        // No thread: make it here, so the copy is always made and
+        // `ImageData::compressed_ready` always turns true.
+        image.compressed();
+    }
 }
 
 fn reply(cmd: &Command, result: Result<()>) -> Outcome {

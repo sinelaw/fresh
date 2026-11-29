@@ -2,7 +2,7 @@
 //! from its environment, and what the embedded terminals share about it
 //! ([`GraphicsHost`]).
 
-use super::image::ImageDraw;
+use super::image::{ImageData, ImageDraw};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -151,6 +151,9 @@ struct HostInner {
     cell_px: AtomicU32,
     /// What the panes painted this frame for the outer terminal to draw.
     painted: Mutex<Vec<PaintedImage>>,
+    /// The images the panes painted this frame hold, shown or not, for an
+    /// outer kitty to be sent ahead of showing them.
+    held: Mutex<Vec<Arc<ImageData>>>,
     /// The id each image (by its key) has on an outer kitty.
     /// Shared because a pane paints placeholder cells naming it before the
     /// frame sends the image.
@@ -169,6 +172,7 @@ impl Default for HostInner {
             advertising: AtomicU8::new(ImageAdvertising::Always as u8),
             cell_px: AtomicU32::new(0),
             painted: Mutex::new(Vec::new()),
+            held: Mutex::new(Vec::new()),
             kitty_ids: Mutex::new(std::collections::HashMap::new()),
             // Ids start at a random point: the outer kitty's image ids are
             // shared with whatever else runs in it (a program that showed an
@@ -324,6 +328,27 @@ impl GraphicsHost {
     pub fn take_painted(&self) -> Vec<PaintedImage> {
         self.inner
             .painted
+            .lock()
+            .map(|mut list| std::mem::take(&mut *list))
+            .unwrap_or_default()
+    }
+
+    /// Note the images a pane painted this frame holds (see
+    /// [`Self::take_held`]). Only an outer kitty is sent images ahead.
+    pub fn record_held(&self, images: Vec<Arc<ImageData>>) {
+        if images.is_empty() || !self.accepts_images() || self.backend() != GraphicsBackend::Kitty {
+            return;
+        }
+        if let Ok(mut list) = self.inner.held.lock() {
+            list.extend(images);
+        }
+    }
+
+    /// The images the panes painted this frame hold, in the order each
+    /// program sent them.
+    pub fn take_held(&self) -> Vec<Arc<ImageData>> {
+        self.inner
+            .held
             .lock()
             .map(|mut list| std::mem::take(&mut *list))
             .unwrap_or_default()

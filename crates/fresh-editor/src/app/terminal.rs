@@ -2904,6 +2904,9 @@ impl Window {
         // a while, and the PTY reader must not wait for it.
         let draws = state.image_draws();
         let host = state.graphics_host().clone();
+        if images_to_screen {
+            host.record_held(state.held_images());
+        }
         drop(state);
         crate::app::terminal_images::paint_pane_images(
             buf,

@@ -291,7 +291,16 @@ pub(crate) struct ImageCompositor {
     virtual_shown: HashMap<(u64, u32), String>,
     next_placement_id: u32,
     sixel_shown: Vec<SixelShown>,
+    /// The images the painted panes hold this frame, shown or not.
+    held: Vec<Arc<ImageData>>,
+    /// The last frame left an image to send ahead ([`Self::wants_frame`]).
+    ahead_pending: bool,
 }
+
+/// What Fresh keeps on an outer kitty before sending more ahead of showing
+/// it, in pixel bytes (kitty's own quota is 320 MB): images sent ahead must
+/// not crowd out the ones on screen.
+const AHEAD_BUDGET: usize = 128 << 20;
 
 impl ImageCompositor {
     /// After the panes and layers are painted, before the frame's colors are
@@ -306,6 +315,13 @@ impl ImageCompositor {
             .partition(|p| kitty && p.draw.placeholder);
         self.virtuals = virtuals.into_iter().map(|p| p.draw).collect();
         self.pieces = visible_pieces(buf, painted);
+        self.held = host.take_held();
+    }
+
+    /// Whether another frame is wanted to send an image ahead of showing it
+    /// (see [`Self::kitty_frame`]), when nothing else asks for one.
+    pub(crate) fn wants_frame(&self) -> bool {
+        self.ahead_pending
     }
 
     /// The outer terminal forgot everything Fresh drew on it (the screen was
@@ -375,13 +391,13 @@ impl ImageCompositor {
     }
 
     /// The outer kitty's id for `image`, sending it the image first if it
-    /// doesn't have it.
+    /// doesn't have it; and whether it was sent now.
     fn ensure_kitty_image(
         &mut self,
         image: &Arc<ImageData>,
         host: &GraphicsHost,
         out: &mut Vec<u8>,
-    ) -> u32 {
+    ) -> (u32, bool) {
         let id = host.kitty_image_id(image.key());
         let entry = self
             .kitty_images
@@ -391,11 +407,26 @@ impl ImageCompositor {
                 image: Arc::downgrade(image),
                 sent: false,
             });
-        if !entry.sent {
+        let send = !entry.sent;
+        if send {
             out.extend(kitty_transmit(image, id));
             entry.sent = true;
         }
-        id
+        (id, send)
+    }
+
+    /// Pixel bytes of the images the outer kitty has from Fresh.
+    fn sent_pixel_bytes(&self) -> usize {
+        self.kitty_images
+            .values()
+            .filter(|image| image.sent)
+            .filter_map(|image| image.image.upgrade())
+            .map(|image| {
+                (image.width as usize)
+                    .saturating_mul(image.height as usize)
+                    .saturating_mul(4)
+            })
+            .fold(0, usize::saturating_add)
     }
 
     fn kitty_frame(
@@ -407,6 +438,7 @@ impl ImageCompositor {
         out: &mut Vec<u8>,
     ) {
         let mut shown = HashMap::new();
+        let mut transmitted = false;
         for (key, draw) in pieces {
             // The size as the program gave it, so the outer kitty sizes the
             // image as it would have (its own size, one side following the
@@ -430,7 +462,8 @@ impl ImageCompositor {
                 Fit::Height => format!(",r={rows}"),
                 Fit::Stretch | Fit::Contain => format!(",c={cols},r={rows}"),
             };
-            let image_id = self.ensure_kitty_image(&draw.image, host, out);
+            let (image_id, sent) = self.ensure_kitty_image(&draw.image, host, out);
+            transmitted |= sent;
             let mut control = format!(
                 "a=p,q=2,C=1,i={image_id}{size},x={},y={},w={},h={}",
                 src[0], src[1], src[2], src[3]
@@ -476,7 +509,8 @@ impl ImageCompositor {
         // Virtual placements for the placeholder cells the panes painted.
         let mut virtual_shown = HashMap::new();
         for draw in virtuals {
-            let image_id = self.ensure_kitty_image(&draw.image, host, out);
+            let (image_id, sent) = self.ensure_kitty_image(&draw.image, host, out);
+            transmitted |= sent;
             let p = kitty_virtual_placement(draw);
             let [x, y, w, h] = draw.src;
             let command = format!(
@@ -500,6 +534,37 @@ impl ImageCompositor {
             }
         }
         self.virtual_shown = virtual_shown;
+
+        // Images the panes hold but don't show yet, such as a document
+        // viewer's later pages: sent ahead, as the program sent them to a
+        // kitty of its own, so the frame that first shows one doesn't carry
+        // it (a page is half a megabyte compressed). One per frame, in a frame
+        // that sent nothing for what it shows, and only once its compressed
+        // copy is made: no frame gets a second large write, or compresses.
+        // While some are left, the next frame is asked for.
+        let held = std::mem::take(&mut self.held);
+        let mut seen = std::collections::HashSet::new();
+        let unsent: Vec<&Arc<ImageData>> = held
+            .iter()
+            .filter(|image| seen.insert(image.key()))
+            .filter(|image| {
+                !self
+                    .kitty_images
+                    .get(&image.key())
+                    .is_some_and(|known| known.sent)
+            })
+            .collect();
+        self.ahead_pending = !unsent.is_empty() && self.sent_pixel_bytes() < AHEAD_BUDGET;
+        if self.ahead_pending && !transmitted {
+            if let Some(image) = unsent.iter().find(|image| image.compressed_ready()) {
+                self.ensure_kitty_image(image, host, out);
+                self.ahead_pending = unsent.len() > 1;
+            }
+        }
+        // Not kept past the frame: an image a program dropped is deleted
+        // below as soon as nothing else holds it.
+        drop(unsent);
+        drop(held);
 
         // Images no terminal holds any more.
         let gone: Vec<u64> = self
@@ -892,6 +957,107 @@ mod tests {
         comp.area = Some(Rect::new(0, 0, 1, 1));
         let again = frame(&host, &mut comp, &img, |_| {});
         assert!(again.contains("a=t,"), "{again}");
+    }
+
+    /// A frame in which the panes showed nothing but hold `held`.
+    fn held_frame(
+        host: &GraphicsHost,
+        comp: &mut ImageCompositor,
+        held: &[Arc<ImageData>],
+    ) -> String {
+        let buf = Buffer::empty(Rect::new(0, 0, 20, 6));
+        host.record_held(held.to_vec());
+        comp.collect(&buf, host);
+        String::from_utf8_lossy(&comp.finish_frame(&buf, host)).into_owned()
+    }
+
+    #[test]
+    fn held_images_are_sent_ahead_one_a_frame() {
+        let host = host(GraphicsBackend::Kitty);
+        let mut comp = ImageCompositor::default();
+        let pages = [image(4, 4), image(4, 4)];
+        let first = held_frame(&host, &mut comp, &pages);
+        assert_eq!(first.matches("a=t,").count(), 1, "{first}");
+        assert!(first.contains("a=t,q=2,i=1,"), "{first}");
+        assert!(!first.contains("a=p,"), "{first}");
+        assert!(comp.wants_frame());
+        let second = held_frame(&host, &mut comp, &pages);
+        assert_eq!(second.matches("a=t,").count(), 1, "{second}");
+        assert!(second.contains("a=t,q=2,i=2,"), "{second}");
+        assert!(!comp.wants_frame());
+        assert_eq!(held_frame(&host, &mut comp, &pages), "");
+        // Shown later: placed, not sent again.
+        let shown = frame(&host, &mut comp, &pages[0], |_| {});
+        assert!(!shown.contains("a=t,"), "{shown}");
+        assert!(shown.contains("a=p,q=2,C=1,i=1,"), "{shown}");
+        // Dropped by its terminal before it was ever shown: deleted.
+        let [page, other] = pages;
+        drop(other);
+        let gone = held_frame(&host, &mut comp, &[page]);
+        assert!(gone.contains("a=d,d=I,i=2,q=2"), "{gone}");
+    }
+
+    #[test]
+    fn a_frame_that_sends_what_it_shows_sends_nothing_ahead() {
+        let host = host(GraphicsBackend::Kitty);
+        let mut comp = ImageCompositor::default();
+        let (shown, page) = (image(4, 4), image(4, 4));
+        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 6));
+        paint_pane_images(
+            &mut buf,
+            Rect::new(2, 1, 10, 4),
+            vec![draw(shown.clone(), (0, 0), (4, 2))],
+            &host,
+            true,
+            None,
+        );
+        host.record_held(vec![shown.clone(), page.clone()]);
+        comp.collect(&buf, &host);
+        let out = String::from_utf8_lossy(&comp.finish_frame(&buf, &host)).into_owned();
+        assert_eq!(out.matches("a=t,").count(), 1, "{out}");
+        assert!(comp.wants_frame());
+        let next = held_frame(&host, &mut comp, &[shown, page]);
+        assert_eq!(next.matches("a=t,").count(), 1, "{next}");
+        assert!(next.contains("a=t,q=2,i=2,"), "{next}");
+    }
+
+    #[test]
+    fn a_large_image_goes_ahead_once_its_compressed_copy_is_made() {
+        let host = host(GraphicsBackend::Kitty);
+        let mut comp = ImageCompositor::default();
+        let big = image(512, 512); // 1 MiB: compressed on a thread of its own
+        assert!(!big.compressed_ready());
+        let out = held_frame(&host, &mut comp, std::slice::from_ref(&big));
+        assert_eq!(out, "", "not compressed in the frame");
+        assert!(comp.wants_frame(), "and asked about again");
+        big.compressed();
+        let out = held_frame(&host, &mut comp, std::slice::from_ref(&big));
+        assert!(out.contains("a=t,q=2,i=1,"), "{out}");
+        assert!(!comp.wants_frame());
+    }
+
+    #[test]
+    fn nothing_more_goes_ahead_past_the_budget() {
+        let host = host(GraphicsBackend::Kitty);
+        let mut comp = ImageCompositor::default();
+        // A PNG's size is what it says: 8192² pixels, 256 MiB on the outer
+        // kitty, without making them here.
+        let huge = Arc::new(ImageData::new(100, 8192, 8192, b"\x89PNG".to_vec()));
+        let page = image(4, 4);
+        let held = [huge, page];
+        let first = held_frame(&host, &mut comp, &held);
+        assert!(first.contains("a=t,q=2,i=1,"), "{first}");
+        assert_eq!(held_frame(&host, &mut comp, &held), "");
+        assert!(!comp.wants_frame());
+    }
+
+    #[test]
+    fn only_an_outer_kitty_is_sent_images_ahead() {
+        for backend in [GraphicsBackend::Sixel, GraphicsBackend::HalfBlocks] {
+            let host = host(backend);
+            host.record_held(vec![image(4, 4)]);
+            assert!(host.take_held().is_empty(), "{backend:?}");
+        }
     }
     #[test]
     fn sixel_cleanup_leaves_wide_characters_whole() {

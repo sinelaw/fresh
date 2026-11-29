@@ -905,6 +905,12 @@ impl TerminalState {
         self.graphics.draws(&self.term)
     }
 
+    /// The images the program holds, placed or not (see
+    /// [`TerminalGraphics::held_images`]).
+    pub fn held_images(&self) -> Vec<std::sync::Arc<graphics::image::ImageData>> {
+        self.graphics.held_images()
+    }
+
     /// The outer terminal's graphics, as this terminal was told of them.
     pub fn graphics_host(&self) -> &GraphicsHost {
         self.graphics.host()

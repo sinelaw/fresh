@@ -223,6 +223,12 @@ impl TerminalGraphics {
         self.gc_threshold = (alive.len() * 2).max(GC_MIN_PLACEMENTS);
     }
 
+    /// The images the program holds, placed or not, in the order it sent
+    /// them: an outer kitty can be sent them before they are shown.
+    pub fn held_images(&self) -> Vec<std::sync::Arc<image::ImageData>> {
+        self.kitty.held_images()
+    }
+
     /// What to draw over the screen as `term` shows it now (scrolled back or
     /// not). Positions are screen cells and may lie partly off screen.
     pub fn draws<L: EventListener>(&self, term: &Term<L>) -> Vec<ImageDraw> {

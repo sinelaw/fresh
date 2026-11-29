@@ -115,6 +115,16 @@ impl ImageData {
             .as_deref()
     }
 
+    /// Whether [`Self::compressed`] is already answered, or cheap to
+    /// answer: a PNG, small data, or a copy already made. A large image's
+    /// copy is made on a thread of its own when it arrives
+    /// (`kitty::compress_ahead`), so this turns true shortly after.
+    pub fn compressed_ready(&self) -> bool {
+        self.format == 100
+            || self.bytes.len() < super::kitty::COMPRESS_AHEAD_BYTES
+            || self.compressed.get().is_some()
+    }
+
     /// The pixels, decoded once on first use; `None` if they don't decode.
     pub fn decoded(&self) -> Option<Arc<Rgba>> {
         self.decoded
