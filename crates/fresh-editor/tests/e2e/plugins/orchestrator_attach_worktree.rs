@@ -315,7 +315,10 @@ fn delete_kills_probes_parked_in_the_worktree() {
         .args(["-c", &format!("kill -0 {pid} 2>/dev/null")])
         .status()
         .unwrap();
-    assert!(!alive.success(), "the parked probe {pid} outlived the delete");
+    assert!(
+        !alive.success(),
+        "the parked probe {pid} outlived the delete"
+    );
 }
 
 /// The dock looks up every worktree's PR with one `gh` query per
@@ -405,7 +408,10 @@ echo "{\"data\":{\"repository\":{$out}}}"
             s.contains("#101") || s.contains("#202")
         })
         .unwrap_or_else(|_| {
-            panic!("the opened worktree's card should show its PR.\nScreen:\n{}", harness.screen_to_string())
+            panic!(
+                "the opened worktree's card should show its PR.\nScreen:\n{}",
+                harness.screen_to_string()
+            )
         });
     assert!(!harness.screen_to_string().contains("#303"));
 }
@@ -452,14 +458,20 @@ fn row_menu_stops_a_workspace_with_an_agent() {
     harness
         .wait_until(|h| h.find_text_on_screen("Stop").is_some())
         .unwrap_or_else(|_| {
-            panic!("a workspace with a terminal should offer Stop.\nScreen:\n{}", harness.screen_to_string())
+            panic!(
+                "a workspace with a terminal should offer Stop.\nScreen:\n{}",
+                harness.screen_to_string()
+            )
         });
     let (col, row) = harness.find_text_on_screen("Stop").unwrap();
     harness.mouse_click(col, row).unwrap();
     harness
         .wait_until(|h| h.screen_to_string().contains("Confirm Stop"))
         .unwrap_or_else(|_| {
-            panic!("Stop should ask first.\nScreen:\n{}", harness.screen_to_string())
+            panic!(
+                "Stop should ask first.\nScreen:\n{}",
+                harness.screen_to_string()
+            )
         });
     harness.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
     harness
@@ -468,7 +480,10 @@ fn row_menu_stops_a_workspace_with_an_agent() {
     harness
         .wait_until(|h| h.screen_to_string().contains("stop signal sent to 1"))
         .unwrap_or_else(|_| {
-            panic!("confirming Stop should signal the agent.\nScreen:\n{}", harness.screen_to_string())
+            panic!(
+                "confirming Stop should signal the agent.\nScreen:\n{}",
+                harness.screen_to_string()
+            )
         });
 }
 
@@ -484,7 +499,9 @@ fn worktrees_hidden_by_default_until_show_toggled() {
 
     // Give the discovery scan time to run; it finds the worktree but the
     // filter keeps it hidden.
-    harness.wait_until_stable(|h| h.screen_to_string().contains("mainrepo")).unwrap();
+    harness
+        .wait_until_stable(|h| h.screen_to_string().contains("mainrepo"))
+        .unwrap();
     assert!(
         !harness.screen_to_string().contains("feature-x"),
         "discovered worktrees must stay hidden by default.\nScreen:\n{}",
@@ -497,7 +514,10 @@ fn worktrees_hidden_by_default_until_show_toggled() {
     harness
         .wait_until(|h| h.screen_to_string().contains("feature-x"))
         .unwrap_or_else(|_| {
-            panic!("Alt+T should reveal the on-disk worktree.\nScreen:\n{}", harness.screen_to_string())
+            panic!(
+                "Alt+T should reveal the on-disk worktree.\nScreen:\n{}",
+                harness.screen_to_string()
+            )
         });
 
     harness
@@ -506,7 +526,10 @@ fn worktrees_hidden_by_default_until_show_toggled() {
     harness
         .wait_until(|h| !h.screen_to_string().contains("feature-x"))
         .unwrap_or_else(|_| {
-            panic!("Alt+T again should hide it.\nScreen:\n{}", harness.screen_to_string())
+            panic!(
+                "Alt+T again should hide it.\nScreen:\n{}",
+                harness.screen_to_string()
+            )
         });
 }
 
@@ -560,14 +583,20 @@ fn delete_dock_row(harness: &mut EditorTestHarness, name: &str) {
     harness
         .wait_until(|h| h.find_text_on_screen("Delete").is_some())
         .unwrap_or_else(|_| {
-            panic!("the row menu should offer Delete.\nScreen:\n{}", harness.screen_to_string())
+            panic!(
+                "the row menu should offer Delete.\nScreen:\n{}",
+                harness.screen_to_string()
+            )
         });
     let (col, row) = harness.find_text_on_screen("Delete").unwrap();
     harness.mouse_click(col, row).unwrap();
     harness
         .wait_until(|h| h.screen_to_string().contains("Confirm Delete"))
         .unwrap_or_else(|_| {
-            panic!("Delete should ask first.\nScreen:\n{}", harness.screen_to_string())
+            panic!(
+                "Delete should ask first.\nScreen:\n{}",
+                harness.screen_to_string()
+            )
         });
     // Cancel is focused first; Tab to Confirm Delete.
     harness.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
@@ -856,7 +885,10 @@ fn archive_the_only_workspace(move_folder_away: bool) {
     harness
         .wait_until(|h| h.screen_to_string().contains("Archive"))
         .unwrap_or_else(|_| {
-            panic!("F2 should open the row menu.\nScreen:\n{}", harness.screen_to_string())
+            panic!(
+                "F2 should open the row menu.\nScreen:\n{}",
+                harness.screen_to_string()
+            )
         });
     for _ in 0..5 {
         harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
