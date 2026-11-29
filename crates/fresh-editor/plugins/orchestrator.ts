@@ -26,7 +26,9 @@
 //   Workspaces        sessions.ts (known workspaces), sync.ts (kept in step
 //                     with the editor's windows and the worktrees on disk),
 //                     external.ts (sessions running outside the editor)
-//   Creating          form.ts (New Workspace form), create.ts (pending rows,
+//   Creating          form.ts (New Workspace form: its actions),
+//                     form_view.ts (drawing it), form_state.ts (its state),
+//                     create.ts (pending rows,
 //                     local and remote creates), create_spec.ts, names.ts,
 //                     history.ts, placeholder.ts (the page shown meanwhile),
 //                     run_agent.ts, agents.ts
@@ -209,14 +211,18 @@ import {
 } from "./orchestrator/external.ts";
 import {
   closeForm,
-  createWorkspaceForm,
   formLink,
-  localProjectDefault,
   openForm,
   openWorkspaceForm,
   registerForm,
   routeFormEvent,
 } from "./orchestrator/form.ts";
+import {
+  createWorkspaceForm,
+} from "./orchestrator/form_state.ts";
+import {
+  localProjectDefault,
+} from "./orchestrator/form_view.ts";
 import {
   createHostKeyQuestion,
   registerHostKey,

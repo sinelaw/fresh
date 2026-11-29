@@ -12,7 +12,7 @@ import { type Creator } from "./create.ts";
 import { type DockStore } from "./dock_store.ts";
 import { type ExplainPopup } from "./explain.ts";
 import { type ExternalSessions } from "./external.ts";
-import { type WorkspaceForm } from "./form.ts";
+import { type WorkspaceForm } from "./form_state.ts";
 import { type Lifecycle } from "./lifecycle.ts";
 import { type MachineDialog } from "./machine_dialog.ts";
 import { type MachinesList } from "./machines_list.ts";
@@ -22,6 +22,8 @@ import { type Sessions } from "./sessions.ts";
 import { dockSettings } from "./settings.ts";
 import { type SessionSync } from "./sync.ts";
 import { type DockView, type Field, type LifecycleAction } from "./types.ts";
+
+const editor = getEditor();
 
 // The dock's panel and everything it shows or is in the middle of: the
 // list and its filters, the open menus, the New Folder dialog, a row being

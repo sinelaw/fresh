@@ -14,7 +14,7 @@ import { dismissPending, retryPending, startPendingWorkspace } from "./create.ts
 import { buildSshSpec } from "./create_spec.ts";
 import { type DockMenuTarget, type DockNode, type DockUi, type MovePick, configuredDockMode } from "./dock_state.ts";
 import { FOLDER_NODE_PREFIX, SESSION_NODE_PREFIX, assignSessionToFolder, createFolder, customNameFor, dateBucketOf, deleteFolder, dockGroupBy, folderById, folderNodeKey, folderOfSession, isPinned, lastInteractionMs, markSessionActiveToday, ownRootKey, recordInteraction, renameFolder, sessionNodeKey, sessionShortName, setDockGroupBy, setPinned, workspaceCustomName } from "./dock_store.ts";
-import { DOCK_CARD_HEIGHT, DOCK_PROJECT_OVERLAY_KEY, MAIN_MENU_PREFIX, MAIN_MENU_PROJECT_KEY, MIN_LIST_ROWS, PROJECT_MENU_KEY, buildCreateFolderSpec, buildDockMenuSpec, buildDockSpec, buildMainMenuSpec, clampMenuIndex, dockNodeAt, dockWidth, dropFolderFor, editor, filterSessions, projectMenuKeys, workspaceFolderMissing } from "./dock_view.ts";
+import { DOCK_CARD_HEIGHT, DOCK_PROJECT_OVERLAY_KEY, MAIN_MENU_PREFIX, MAIN_MENU_PROJECT_KEY, MIN_LIST_ROWS, PROJECT_MENU_KEY, buildCreateFolderSpec, buildDockMenuSpec, buildDockSpec, buildMainMenuSpec, clampMenuIndex, dockNodeAt, dockWidth, dropFolderFor, filterSessions, projectMenuKeys, workspaceFolderMissing } from "./dock_view.ts";
 import { openExplainPopup, renderExplainPopup } from "./explain.ts";
 import { EXTERNAL_FOLDERS_KEY, type ExternalUpdate, LIVE_NODE_PREFIX, applyExternalUpdate, desktopLink, dockExpandedKeys, externalCommand, externalFeed, externalFolderOf, externalFoldersMap, externalGroupKey, externalPlan, folderKeyExpanded, isExternalFolder, isSyntheticFolder, isViewFolder, liveByKey, openLiveOutside, setFolderKeyExpanded, teleportedWorkspace } from "./external.ts";
 import { openForm, openWorkspaceForm, renderForm } from "./form.ts";
@@ -29,6 +29,8 @@ import { dockSettings } from "./settings.ts";
 import { reconcileSessions, refreshDiscoveredWorktrees, resolveWorkspace, scanSessionContent, syncWorktreeRefreshTimer } from "./sync.ts";
 import { type AgentSession, type LifecycleAction, type StateExplanation } from "./types.ts";
 import { hostCursor, trimmed, utf8Len } from "./util.ts";
+
+const editor = getEditor();
 
 // What the orchestrator's modules keep, one field per module. Each field is
 // made by that module's `create…` and only ever handed to that module's

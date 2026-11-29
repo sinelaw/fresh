@@ -18,7 +18,7 @@ import { reconcileSessions, requestAllWorkspaces, sessionContent } from "./sync.
 import { type AgentSession, type DockFolder, type Entry, type SessionBackend } from "./types.ts";
 import { normRoot, utf8Len } from "./util.ts";
 
-export const editor = getEditor();
+const editor = getEditor();
 
 // The dock's project scope dropdown, by widget key. It is a `list`, so ↑/↓
 // and Enter are the list's own and the plugin hears `select` and `activate`;
