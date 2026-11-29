@@ -7932,6 +7932,845 @@ function orchestrator_mode_text_input(args: { text: string }): void {
 }
 registerHandler("mode_text_input", orchestrator_mode_text_input);
 
+// "New Folder" dialog: name field, organize checkbox, Cancel / Create.
+function routeCreateFolderEvent(e: WidgetEvt): boolean {
+  if (!(createFolderPanel && createFolderDialog && e.panel_id === createFolderPanel.id())) return false;
+  const d = createFolderDialog;
+  if (e.event_type === "cancel") {
+    // Esc / click-outside: the host already unmounted the panel (and
+    // gave the keyboard back to what opened it), so drop our handle.
+    createFolderPanel = null;
+    createFolderDialog = null;
+    return true;
+  }
+  if (e.event_type === "change" && e.widget_key === "folder-name") {
+    const payload = (e.payload ?? {}) as Record<string, unknown>;
+    if (typeof payload.value === "string") d.name.value = payload.value;
+    if (typeof payload.cursorByte === "number") d.name.cursor = hostCursor(payload.cursorByte);
+    return true;
+  }
+  if (e.event_type === "toggle" && e.widget_key === "folder-organize") {
+    const checked = (e.payload as { checked?: unknown })?.checked;
+    d.organizeCurrent = typeof checked === "boolean" ? checked : !d.organizeCurrent;
+    createFolderPanel.update(buildCreateFolderSpec());
+    return true;
+  }
+  if (e.event_type === "activate" && e.widget_key === "folder-cancel") {
+    closeCreateFolderDialog();
+    return true;
+  }
+  if (e.event_type === "activate" && e.widget_key === "folder-create") {
+    submitCreateFolder();
+    return true;
+  }
+  return true;
+  return true;
+}
+
+// "Run Agent…" dialog: agent picker, target picker, Auto toggle,
+// Start-prompt field, Cancel / Run.
+// Dock session context menu (right-click): Visit / Archive / Delete.
+// The dock's Menu panel.
+function routeMainMenuEvent(e: WidgetEvt): boolean {
+  if (!(mainMenuPanel && e.panel_id === mainMenuPanel.id())) return false;
+  if (e.event_type === "cancel") {
+    // Esc or a press outside: the host unmounted it already. A press on
+    // the Menu button is spent on the dismissal, so it cannot reopen it.
+    mainMenuPanel = null;
+    closeMainMenu();
+    return true;
+  }
+  // The project dropdown: a `change` is an accepted value (the list's
+  // highlight moves fire nothing), so the filter moves on it.
+  if (e.event_type === "change" && e.widget_key === MAIN_MENU_PROJECT_KEY) {
+    const index = Number(((e.payload ?? {}) as Record<string, unknown>).index ?? 0);
+    applyProjectFilter(projectMenuKeys()[index] ?? "");
+    return true;
+  }
+  if (e.event_type === "activate" && typeof e.widget_key === "string" && e.widget_key.startsWith(MAIN_MENU_PREFIX)) {
+    runDockMenuOption(e.widget_key.slice(MAIN_MENU_PREFIX.length));
+  }
+  return true;
+  return true;
+}
+
+function routeDockMenuEvent(e: WidgetEvt): boolean {
+  if (!(dockMenuPanel && dockMenuState && e.panel_id === dockMenuPanel.id())) return false;
+  const target = dockMenuState.target;
+  if (e.event_type === "cancel") {
+    // Esc or a click outside dismissed the popup — the host already
+    // unmounted the panel and gave the keyboard back to what opened it,
+    // so just drop our handle (don't unmount it again).
+    dockMenuPanel = null;
+    dockMenuState = null;
+    return true;
+  }
+  // The confirm pane's "also remove the worktree" checkbox. Handled before
+  // the `activate` narrowing below, because a toggle is its own event type.
+  if (e.event_type === "toggle" && e.widget_key === "confirm-worktree") {
+    const payload = (e.payload ?? {}) as Record<string, unknown>;
+    setRemoveWorktree(ctx.lifecycle, typeof payload.checked === "boolean" ? payload.checked : !removeWorktreeChecked(ctx.lifecycle));
+    // The consequence list above the checkbox says what it will do, so it
+    // has to be rebuilt with it.
+    renderDockMenu();
+    return true;
+  }
+  if (e.event_type === "activate") {
+    if (target.kind === "folder" && isExternalFolder(target.id)) {
+      if (e.widget_key === "ctx-external-refresh") {
+        closeDockContextMenu();
+        refreshDockSources();
+      }
+      return true;
+    }
+    if (target.kind === "live") {
+      if (e.widget_key === "ctx-live-open") {
+        closeDockContextMenu();
+        void openLiveSession(target.key, { dive: true });
+      } else if (e.widget_key === "ctx-live-move") {
+        closeDockContextMenu();
+        startMovePick({ kind: "live", key: target.key, name: liveByKey(ctx.external, target.key)?.title ?? target.key });
+      } else if (e.widget_key === "ctx-live-goto") {
+        closeDockContextMenu();
+        const s = liveByKey(ctx.external, target.key);
+        const w = s ? teleportedWorkspace(ctx.external, s) : undefined;
+        if (w) {
+          if (w.id !== editor.activeWindow()) editor.setActiveWindow(w.id);
+          if (openPanel) {
+            dockDiveBlur = true;
+            dockBlurred = true;
+            editor.floatingPanelControl(openPanel.id(), "blur", 0);
+          }
+        }
+      } else if (e.widget_key === "ctx-live-teleport") {
+        closeDockContextMenu();
+        teleportLiveSession(target.key);
+      } else if (e.widget_key === "ctx-live-browser") {
+        closeDockContextMenu();
+        const s = liveByKey(ctx.external, target.key);
+        if (s?.url) openLiveOutside(s, s.url);
+      } else if (e.widget_key === "ctx-live-desktop") {
+        closeDockContextMenu();
+        const s = liveByKey(ctx.external, target.key);
+        const link = s ? desktopLink(s) : null;
+        if (s && link) openLiveOutside(s, link);
+      }
+      return true;
+    }
+    // Folder organise actions.
+    if (target.kind === "folder") {
+      if (e.widget_key === "ctx-rename") {
+        // Same centered dialog UX as "New Folder" (was: a bottom
+        // minibuffer prompt, inconsistent and label/value ran
+        // together). The host blurs the dock as the dialog mounts.
+        closeDockContextMenu();
+        openRenameFolderDialog(target.id);
+        return true;
+      }
+      if (e.widget_key === "ctx-new-subfolder") {
+        closeDockContextMenu();
+        openCreateFolderDialog(target.id);
+        return true;
+      }
+      if (e.widget_key === "ctx-delete-folder") {
+        apiDeleteFolder(target.id);
+        closeDockContextMenu();
+        return true;
+      }
+      if (e.widget_key === "ctx-refresh") {
+        closeDockContextMenu();
+        refreshDockSources();
+        return true;
+      }
+      return true;
+    }
+    const id = target.id;
+    if (e.widget_key === "ctx-refresh") {
+      closeDockContextMenu();
+      refreshDockSources();
+      return true;
+    }
+    if (e.widget_key === "ctx-retry") {
+      closeDockContextMenu();
+      retryPending(ctx.creator, id);
+      return true;
+    }
+    if (e.widget_key === "ctx-dismiss") {
+      closeDockContextMenu();
+      dismissPending(ctx.creator, id);
+      return true;
+    }
+    if (e.widget_key === "ctx-visit") {
+      // Visit dives into the editor — no dock refocus.
+      closeDockContextMenu();
+      dockMenuVisit(id);
+      return true;
+    }
+    if (e.widget_key === "ctx-rename-session") {
+      // Same centered dialog as folder rename; the host blurs the dock as it mounts.
+      closeDockContextMenu();
+      openRenameWorkspaceDialog(id);
+      return true;
+    }
+    if (e.widget_key === "ctx-pin") {
+      closeDockContextMenu();
+      const s = getSession(ctx.sessions, id);
+      if (s) setPinned(ctx.dockStore, s, !isPinned(ctx.dockStore, s));
+      if (openPanel) refreshOpenDialog();
+      return true;
+    }
+    if (e.widget_key === "ctx-move") {
+      // The dock asks for the target: the user clicks a folder.
+      closeDockContextMenu();
+      startMovePick({ kind: "session", id, name: getSession(ctx.sessions, id)?.label ?? String(id) });
+      return true;
+    }
+    if (e.widget_key === "ctx-stop" && actionEligible(ctx.lifecycle, "stop", id)) {
+      dockMenuEnterConfirm("stop");
+      return true;
+    }
+    if (e.widget_key === "ctx-archive" && actionEligible(ctx.lifecycle, "archive", id)) {
+      dockMenuEnterConfirm("archive");
+      return true;
+    }
+    if (e.widget_key === "ctx-delete" && actionEligible(ctx.lifecycle, "delete", id)) {
+      dockMenuEnterConfirm("delete");
+      return true;
+    }
+    if (e.widget_key === "confirm-cancel") {
+      // Back to the anchored menu (not all the way out) so a mis-click
+      // on a destructive action is one click from recoverable.
+      dockMenuState = {
+        target,
+        anchorCol: dockMenuState.anchorCol,
+        anchorRow: dockMenuState.anchorRow,
+        stage: "menu",
+      };
+      mountDockMenu();
+      return true;
+    }
+    if (e.widget_key === "confirm-stop" || e.widget_key === "confirm-archive" || e.widget_key === "confirm-delete") {
+      const action: LifecycleAction = e.widget_key === "confirm-stop"
+        ? "stop"
+        : e.widget_key === "confirm-archive" ? "archive" : "delete";
+      closeDockContextMenu();
+      void runConfirmedAction(ctx.lifecycle, ctx.dock, action, [id]);
+      return true;
+    }
+  }
+  return true;
+  return true;
+}
+
+// New-session form
+function routeFormEvent(e: WidgetEvt): boolean {
+  if (!(form && formPanel && e.panel_id === formPanel.id())) return false;
+  // The launch-time "where is it?" question owns its own widgets.
+  if (form.place && e.event_type !== "focus" && handlePlaceEvent(ctx.projectsDialog, form.place, formPlaceHost(form), e as WidgetEvt)) return true;
+  if (e.event_type === "focus") {
+    // Leaving the where-is-it question's folder browser closes it.
+    form.place?.browse.focusMoved(e.widget_key ?? "");
+    // Leaving a field (Shift+Tab, a click) closes its suggestions.
+    if (form.completion.field !== null && form.completion.field !== e.widget_key) {
+      closeCompletion();
+    }
+    return true;
+  }
+  if (e.event_type === "change" && e.widget_key === "machine") {
+    // The Machine control moved (design §5.1): the option decides the
+    // backend and the host state; the body follows.
+    const payload = (e.payload ?? {}) as Record<string, unknown>;
+    const index = payload.index;
+    if (typeof index === "number" && index !== form.machinePick) {
+      applyMachinePick(index);
+      syncRepoPath();
+      renderForm();
+    }
+    return true;
+  }
+  if (e.event_type === "change" && e.widget_key === "launch_mode") {
+    // New workspace ⇄ here. The prompt, agent and options carry over; the
+    // panel re-mounts because its title is mount-time chrome.
+    const index = ((e.payload ?? {}) as Record<string, unknown>).index;
+    if (typeof index === "number") {
+      const next: RunAgentTarget = index === 0 ? "new" : "current";
+      if (next !== form.target) {
+        form.target = next;
+        form.lastError = null;
+        mountFormPanel("launch_mode");
+      }
+    }
+    return true;
+  }
+  if (e.event_type === "change" && e.widget_key === "project") {
+    const index = ((e.payload ?? {}) as Record<string, unknown>).index;
+    if (typeof index !== "number") return true;
+    const repos = loadRepositories(ctx.projects);
+    if (index < repos.length) {
+      form.repoId = repos[index].id;
+      syncRepoPath();
+    } else if (index === repos.length) {
+      if (form.repoId) {
+        form.repoId = null;
+        clearRepoPath();
+      }
+    } else {
+      // `Manage repositories…` is an action, not a project: it runs when it
+      // is chosen (a `change` is an accepted value), and the dropdown goes
+      // back to the project it showed.
+      formPanel.setDropdown("project", projectPickIndex(form));
+      openRepositoriesFromForm(form.repoId, formMachineKey(form));
+      return true;
+    }
+    form.lastError = null;
+    renderForm();
+    return true;
+  }
+  if (e.event_type === "change" && e.widget_key === "worktree") {
+    // Git mode radio: 0 = new worktree, 1 = work in the folder as is.
+    const index = ((e.payload ?? {}) as Record<string, unknown>).index;
+    if (typeof index === "number") {
+      form.createWorktree = index === 0;
+      renderForm();
+    }
+    return true;
+  }
+  if (e.event_type === "change" && e.widget_key === "agent_dropdown") {
+    // Agent selector: the host reports the newly-selected option index
+    // (`payload.index`, verified against `handle_widget_dropdown_cycle`).
+    // Map it back to a preset and apply it (fills the command field / hands
+    // focus to it for "custom…"), then relay out the Tab cycle.
+    const payload = (e.payload ?? {}) as Record<string, unknown>;
+    const index = payload.index;
+    if (typeof index === "number") {
+      const presets = agentPresets();
+      const preset = presets[index];
+      if (preset) {
+        const wasUnset = form.agentUnset;
+        form.agentUnset = false;
+        applyAgentPreset(preset);
+        // The placeholder is the dropdown's, not an option, so the indices
+        // do not move when it goes; only the form's rows may change.
+        if (wasUnset) renderForm();
+      }
+    }
+    return true;
+  }
+  if (e.event_type === "change") {
+    const field = e.widget_key ?? "";
+    const payload = (e.payload ?? {}) as Record<string, unknown>;
+    const value = payload.value;
+    const cursor = payload.cursorByte;
+    if (typeof value !== "string") return true;
+    const slot = field === "project_path"
+      ? form.projectPath
+      : field === "name"
+      ? form.name
+      : field === "cmd"
+      ? form.cmd
+      : field === "start_prompt"
+      ? form.startPrompt
+      : field === "branch"
+      ? form.branch
+      : field === "new_branch"
+      ? form.newBranch
+      : field === "ssh_path"
+      ? form.sshPath
+      : field === "k8s_workspace"
+      ? form.k8sWorkspace
+      : null;
+    if (slot) {
+      slot.value = value;
+      if (typeof cursor === "number") slot.cursor = hostCursor(cursor);
+      // Typing in any history-bearing field invalidates the
+      // history cursor — the user is composing a new draft.
+      const histField = focusToHistoryField(field);
+      if (histField) form.historyCursor[histField] = -1;
+      // Snap our focus mirror to wherever the change just
+      // landed — covers mouse-click focus changes (no Tab key
+      // for us to intercept).
+    }
+    if (field === "project_path") {
+      scheduleProjectPathReprobe();
+      scheduleCompletionRefresh("project_path");
+      // Re-render so the Create gating (which keys off the project path)
+      // updates the disabled state as the user types.
+      renderForm();
+    } else if (field === "ssh_path") {
+      scheduleRemoteReprobe();
+      renderForm();
+    } else if (field === "branch") {
+      scheduleCompletionRefresh("branch");
+      // The branch preview under "New branch name" names the fork point,
+      // so it has to redraw as the fork point is typed — a preview that
+      // lags the field it previews is the stale-hint problem again.
+      renderForm();
+    } else {
+      // Any other field's change implicitly closes the
+      // dropdown (the user moved on).
+      closeCompletion();
+      // Editing the command changes which agent it resolves to, and thus
+      // whether the Auto mode / Start prompt controls appear — re-lay-out.
+      if (field === "cmd") {
+        // Typing a command is `custom…` by definition — keep the field
+        // even if what was typed happens to spell a preset.
+        form.agentCustom = true;
+        renderForm();
+      }
+      // The remaining Create-gating fields: re-render so the disabled
+      // state on the Create buttons tracks what the user has typed.
+      //
+      // `name` and `new_branch` are here for the branch/worktree preview:
+      // it names the branch and the directory the create will make, both
+      // of which are derived from these two.
+      if (field === "name" || field === "new_branch") {
+        renderForm();
+      }
+    }
+    return true;
+  }
+  if (e.event_type === "toggle" && e.widget_key === "worktree") {
+    const payload = (e.payload ?? {}) as Record<string, unknown>;
+    const checked = payload.checked;
+    if (typeof checked === "boolean") {
+      form.createWorktree = checked;
+    } else {
+      form.createWorktree = !form.createWorktree;
+    }
+    renderForm();
+    return true;
+  }
+  if (e.event_type === "toggle" && e.widget_key === "auto_mode") {
+    const payload = (e.payload ?? {}) as Record<string, unknown>;
+    const checked = payload.checked;
+    if (typeof checked === "boolean") {
+      form.autoMode = checked;
+    } else {
+      form.autoMode = !form.autoMode;
+    }
+    renderForm();
+    return true;
+  }
+  if (e.event_type === "toggle" && e.widget_key === "teach_fresh_cli") {
+    const payload = (e.payload ?? {}) as Record<string, unknown>;
+    const checked = payload.checked;
+    if (typeof checked === "boolean") {
+      form.teachFreshCli = checked;
+    } else {
+      form.teachFreshCli = !form.teachFreshCli;
+    }
+    renderForm();
+    return true;
+  }
+  if (e.event_type === "completion_accept") {
+    // The host already put the accepted suggestion in the field and
+    // reported it as a `change` (which re-probes the path). Keep the list
+    // shut after an accept — even onto a folder — so the next Tab moves on
+    // rather than re-accepting (F8); typing re-opens it.
+    closeCompletion();
+    return true;
+  }
+  if (e.event_type === "completion_dismiss") {
+    // Host fires this on Enter / Esc against a Text widget
+    // with an open popup. Sync plugin-side state so the
+    // history-walk gate (Up/Down on an empty-popup history-
+    // bearing field) reads `false` again.
+    closeCompletion();
+    return true;
+  }
+  if (e.event_type === "activate") {
+    if (e.widget_key === "create-visit") {
+      // Gate: a Create with no required input is a no-op (the button is
+      // also rendered disabled, but Enter-on-button could still reach here).
+      if (!formIsSubmittable()) return true;
+      void submitForm(true);
+    } else if (e.widget_key === "create-bg") {
+      if (!formIsSubmittable()) return true;
+      void submitForm(false);
+    } else if (e.widget_key === "details") {
+      toggleFormDetails();
+    } else if (e.widget_key === "change_clone") {
+      openRepositoriesFromForm(form.repoId, formMachineKey(form));
+    } else if (e.widget_key === "switch_repo") {
+      const known = folderKnownRepo(form);
+      if (known) {
+        form.repoId = known.id;
+        syncRepoPath();
+        renderForm();
+        // The dropdown's pick is host-owned after the first render.
+        formPanel.setDropdown("project", projectPickIndex(form));
+        formPanel.setFocusKey("project");
+      }
+    } else if (e.widget_key === "make_main_clone") {
+      const known = folderKnownRepo(form);
+      const key = formMachineKey(form);
+      if (known && key) {
+        known.clones[key] = tildePath(formFolderPath(form));
+        upsertRepository(ctx.projects, known);
+        form.repoId = known.id;
+        syncRepoPath();
+        renderForm();
+        formPanel.setDropdown("project", projectPickIndex(form));
+        formPanel.setFocusKey("project");
+      }
+    } else if (e.widget_key === "save_repo") {
+      openAddRepositoryFromForm(tildePath(formFolderPath(form)), formMachineKey(form));
+    } else if (e.widget_key === "form_add_machine") {
+      // Set the form aside; Save brings it back on the new machine.
+      suspendForm();
+      openMachineDialog(ctx.machineDialog, null, backToFormFromMachine);
+    } else if (e.widget_key === "cancel") {
+      cancelForm();
+    }
+    return true;
+  }
+  if (e.event_type === "cancel") {
+    // Host fires this when Esc unmounts the floating panel — mirror our
+    // own state. A clone the form's place question started finishes on
+    // its own.
+    detachPlace(form?.place);
+    form = null;
+    formPanel = null;
+    return true;
+  }
+  return true;
+  return true;
+}
+
+// The dock
+function routeDockEvent(e: WidgetEvt): boolean {
+  if (!(openPanel && openDialog && e.panel_id === openPanel.id())) return false;
+  if (e.event_type === "blur") {
+    // Host fired this because focus left the dock (Enter/Esc dive or
+    // leave, editor click, or an unhandled chord like Ctrl+P). The
+    // dock stays visible; the host stops routing keys to it.
+    {
+      const wasDive = dockDiveBlur;
+      dockDiveBlur = false;
+      dockBlurred = true;
+      dockBlurredPassingKey =
+        (e.payload as { passed_on?: boolean } | undefined)?.passed_on === true;
+      // Leaving the dock abandons a move-to-folder pick.
+      movePick = null;
+      // Leaving the dock also closes its dropdowns so they don't
+      // linger over the blurred dock. `dockMenu` covers the "New
+      // Task… ▾" and "Move to Folder…" overlays: they are menus, and
+      // clicking away from a menu dismisses it.
+      openDialog.projectMenuOpen = false;
+      // The Menu is a panel of its own that takes the keyboard, so the
+      // dock blurs when it opens; it stays up.
+      if (!mainMenuPanel) openDialog.dockMenu = null;
+      // The search row goes with them — unless a needle keeps it (a
+      // dive keeps the filter, see below), which the render decides.
+      openDialog.searchOpen = false;
+      // Leaving the dock resets the filter so re-entering always
+      // shows the full session list. A stale filter (e.g. an old
+      // "/gamma") otherwise silently hides sessions on the next
+      // focus, with only the filter box as a clue — and there is no
+      // one-key clear from the list. (See F5.)
+      //
+      // A *dive* is the exception: clicking a row (or Enter on it) is
+      // acting on the filtered list, not abandoning it, so the needle
+      // stays put and the next workspace can be picked out of the same
+      // search without retyping it. Esc/editor-click still clear, so
+      // the one-key escape from a stale filter is unchanged.
+      if (!wasDive && openDialog.filter.value !== "") {
+        // Clearing goes through the shared path, which also pushes the
+        // empty value back into the (controlled) text box — without that
+        // the list would show every session while the box still read
+        // "gamma".
+        apiSetDockFilter({ text: "" });
+        // Then override the highlight: leaving the dock lands on the
+        // *active* session, not on whatever row the abandoned search had
+        // highlighted.
+        const activeIdx = openDialog.filteredIds.indexOf(editor.activeWindow());
+        openDialog.selectedIndex = activeIdx >= 0 ? activeIdx : 0;
+        refreshOpenDialog();
+      } else {
+        // Re-render so the keyboard hints drop off the blurred dock.
+        openPanel?.update(buildDockSpec());
+      }
+    }
+    return true;
+  }
+  if (e.event_type === "focus") {
+    // Focus (re-)entered the dock — a mouse click on a row/filter, a
+    // host-driven focus move, or the symmetric refocus_floating_panel
+    // notification fired by the host's un-dive mouse handler. Mark the
+    // dock active.
+    {
+      // A dropdown is a menu: focus leaving its list (Tab, a click
+      // elsewhere) dismisses it, the way any menu goes away when you
+      // act elsewhere. The host's re-focus — the dock getting the
+      // keyboard back as a dialog over it closes — is not focus leaving
+      // anything, and leaves it open.
+      const refocus = (e.payload as { previous?: string } | undefined)?.previous === "(re-focus)";
+      if (
+        openDialog.projectMenuOpen && e.widget_key !== PROJECT_MENU_KEY && !refocus
+      ) {
+        openDialog.projectMenuOpen = false;
+        openPanel?.update(buildDockSpec());
+      }
+      // A dive that never produced a `blur` (already blurred, say)
+      // must not leave the flag armed for the next, unrelated one.
+      dockDiveBlur = false;
+      const wasBlurred = dockBlurred;
+      dockBlurred = false;
+      dockBlurredPassingKey = false;
+      // Re-render so the keyboard hints reappear now the dock holds
+      // focus again.
+      if (wasBlurred) openPanel?.update(buildDockSpec());
+    }
+    return true;
+  }
+  if (e.event_type === "change" && e.widget_key === "filter") {
+    const payload = (e.payload ?? {}) as Record<string, unknown>;
+    const value = payload.value;
+    const cursor = payload.cursorByte;
+    if (typeof value !== "string") return true;
+    // Same path a script's `setDockFilter({ text })` takes: it re-filters,
+    // preserves the highlighted session where it survives, re-renders and
+    // reconciles the tree's expansion. `fromWidget` keeps the caret where
+    // the user put it instead of snapping it to the end.
+    apiSetDockFilter(
+      { text: value },
+      { cursorByte: typeof cursor === "number" ? cursor : undefined },
+    );
+    return true;
+  }
+  // A row being dragged with the mouse: where it is, for the dock to show
+  // what it lifted and where it would land; and the drag's end.
+  if ((e.event_type === "drag" || e.event_type === "dragend") && e.widget_key === "sessions") {
+    const payload = (e.payload ?? {}) as Record<string, unknown>;
+    dockDrag = e.event_type === "drag" && typeof payload.key === "string"
+      ? { key: payload.key, target: typeof payload.target === "string" ? payload.target : null }
+      : null;
+    syncDockMovePreview();
+    if (openPanel) openPanel.update(buildDockSpec());
+    return true;
+  }
+  // A row dragged onto another with the mouse (`draggable` rows): filed
+  // where the row it landed on is.
+  if (e.event_type === "drop" && e.widget_key === "sessions") {
+    // The drop is the drag's end as far as drawing goes: the frame that
+    // shows the row filed must not show it lifted, and `dragend` is a
+    // separate event a frame can be painted before.
+    dockDrag = null;
+    const payload = (e.payload ?? {}) as Record<string, unknown>;
+    if (typeof payload.key === "string" && typeof payload.target === "string") {
+      commitDockDrop(payload.key, payload.target);
+    }
+    return true;
+  }
+  // The drop's preview has played out: file the row now.
+  if (e.event_type === "movepreviewend" && e.widget_key === "sessions") {
+    const payload = (e.payload ?? {}) as Record<string, unknown>;
+    if (typeof payload.key !== "string") return true;
+    const toKey = committedDockDrops.get(payload.key);
+    if (pendingDockDrop?.committed && pendingDockDrop.fromKey === payload.key) pendingDockDrop = null;
+    if (toKey === undefined) return true;
+    committedDockDrops.delete(payload.key);
+    dropOnDockRow(payload.key, toKey);
+    return true;
+  }
+  // The `⋯` a hovered row shows (see `withRowMenuOnHover`) → that row's
+  // menu, anchored at the row the way the keyboard's is.
+  if (e.event_type === "action" && e.widget_key === "sessions") {
+    // Choosing a folder to move into: a row's menu is not a target.
+    if (movePick) return true;
+    const payload = (e.payload ?? {}) as Record<string, unknown>;
+    const key = typeof payload.key === "string" ? payload.key : null;
+    if (openDialog && key && openDialog.dockKeys.includes(key)) {
+      openDialog.dockSelKey = key;
+      openDockContextMenuFromKeyboard();
+    }
+    return true;
+  }
+  // Right-click on a tree node → open its context menu. Only the dock
+  // wires this up (the host fires `context` for right-clicks in the dock
+  // column). For the tree
+  // the node key rides in `payload.key`/`widget_key`; `payload.index` is
+  // the flat node index into `dockNodes`.
+  if (
+    e.event_type === "context" &&
+    (e.widget_key === "sessions" ||
+      ((e.payload ?? {}) as Record<string, unknown>).list_key === "sessions")
+  ) {
+    const payload = (e.payload ?? {}) as Record<string, unknown>;
+    const idx = payload.index;
+    const col = typeof payload.col === "number" ? payload.col : 0;
+    const row = typeof payload.row === "number" ? payload.row : 0;
+    // One row below the pointer, as a click's menu opens, so the row it
+    // is for stays in sight above it.
+    if (typeof idx === "number") openDockContextMenu(idx, col, row + 1);
+    return true;
+  }
+  // List selection. Keyboard nav fires this with `widget_key`
+  // "sessions" (the list's own key); a mouse click on a row fires it
+  // with `widget_key` set to the clicked item's key, carrying the
+  // list key in `payload.list_key` instead — accept both so clicking a
+  // row selects it (highlight + preview) just like arrowing to it.
+  if (
+    e.event_type === "select" &&
+    (e.widget_key === "sessions" ||
+      ((e.payload ?? {}) as Record<string, unknown>).list_key === "sessions")
+  ) {
+    const payload = (e.payload ?? {}) as Record<string, unknown>;
+    const idx = payload.index;
+    if (typeof idx === "number") {
+      {
+        // The dock is a tree. Track the highlighted node by key. A
+        // *folder* row only moves the highlight (and a click toggles
+        // its expansion — the disclosure column does that too). A
+        // *session* row live-switches the active window: arrowing
+        // wipes down/up and keeps focus on the dock so you can keep
+        // arrowing; a *click* is a deliberate "open this" gesture that
+        // also dives (hands keyboard focus to the window). A discovered
+        // on-disk worktree has no window, so both paths attach a fresh
+        // session instead.
+        // Reaching the tree at all means the pointer (or the arrow
+        // keys) landed outside any open dropdown — the overlay is
+        // opaque to clicks over its own rows — so dismiss it, the way
+        // any menu goes away when you act elsewhere.
+        openDialog.dockMenu = null;
+        const key = typeof payload.key === "string"
+          ? payload.key
+          : (openDialog.dockKeys[idx] ?? null);
+        const prevKey = openDialog.dockSelKey;
+        const prevIdx = prevKey ? openDialog.dockKeys.indexOf(prevKey) : -1;
+        openDialog.dockSelKey = key;
+        openPanel.update(buildDockSpec());
+        openPanel.setSelectedIndex("sessions", idx);
+        const node = key
+          ? openDialog.dockNodes[openDialog.dockKeys.indexOf(key)] ?? null
+          : null;
+        // Choosing a folder: a click on one picks it; a click anywhere
+        // else in the tree only moves the highlight.
+        if (movePick) {
+          if (payload.via === "click" && node?.kind === "folder" && !isSyntheticFolder(node.folderId)) {
+            applyMovePick(node.folderId);
+          }
+          return true;
+        }
+        if (node && node.kind === "folder") {
+          if (payload.via === "click") toggleDockFolderExpansion(key!);
+          return true;
+        }
+        // An external session row is not a window: arrowing onto it only moves
+        // the highlight (opening one creates a workspace, which must not
+        // happen by scrolling past it); a click opens it.
+        if (node && node.kind === "live") {
+          dockSwitchToken++;
+          if (payload.via === "click") {
+            activateLiveRow(
+              node.liveKey,
+              typeof payload.col === "number" && typeof payload.row === "number"
+                ? { index: openDialog.dockKeys.indexOf(key!), col: payload.col, row: payload.row }
+                : undefined,
+            );
+          }
+          return true;
+        }
+        const fromEdge = idx > prevIdx ? "bottom" : idx < prevIdx ? "top" : null;
+        if (payload.via === "click") diveDockSelectionFromClick(fromEdge);
+        else scheduleDockSwitch(fromEdge);
+        return true;
+      }
+    }
+    return true;
+  }
+  // The dock's session tree: Enter dives into the row (or opens and
+  // closes a folder). Space is inert on it, and the tree says when Space
+  // was the key.
+  if (e.event_type === "activate" && e.widget_key === "sessions") {
+    if (((e.payload ?? {}) as Record<string, unknown>).via !== "space") dockActivate();
+    return true;
+  }
+  // The move-to-folder pick's banner buttons.
+  if (e.event_type === "activate" && movePick) {
+    if (e.widget_key === "pick-root") { applyMovePick(null); return true; }
+    if (e.widget_key === "pick-new") { movePickNew(); return true; }
+    if (e.widget_key === "pick-cancel") { endMovePick(); return true; }
+  }
+  if (e.event_type === "activate" && e.widget_key === "new-session") {
+    {
+      // `+ New` goes straight to the dialog — a centered modal in its
+      // own slot, so the dock stays visible behind it.
+      //
+      // **Repaint the dock here, before the modal is mounted.** The press
+      // that activated this button moved the panel's focus onto it, and a
+      // tree that loses focus drops its highlight (the host clears it, so
+      // a focus ring and a highlighted row are never up at once). The dock
+      // is about to be the inert background, where the rule is the
+      // opposite — `buildDockSpec` pins the highlight to the active
+      // workspace on every blurred paint — and the paint that re-asserts
+      // it would otherwise be the one the host's own `blur` notification
+      // triggers, which lands a few hundred ms later, with the modal
+      // already up. The dock must not change under a modal, so it settles
+      // now: `refreshOpenDialog` pushes the spec *and* re-pins the
+      // highlight (the tree's `selectedIndex` is a seed, not a setter).
+      dockBlurred = true;
+      refreshOpenDialog();
+      openForm();
+      return true;
+    }
+  }
+  if (e.event_type === "activate" && e.widget_key === "dock-close") {
+    closeOpenDialog();
+    rememberDockOpen(false);
+    return true;
+  }
+  if (e.event_type === "activate" && e.widget_key === "search-toggle") {
+    openDockSearch();
+    return true;
+  }
+  // A press outside an open dock menu: close it (the press itself goes
+  // on to whatever it was aimed at).
+  if (e.event_type === "dismiss") {
+    if (e.widget_key === DOCK_PROJECT_OVERLAY_KEY && openDialog.projectMenuOpen) {
+      closeProjectMenu();
+    }
+    return true;
+  }
+  if (e.event_type === "activate" && e.widget_key === "dock-menu") {
+    if (openDialog.dockMenu?.kind === "main") closeDockMenu();
+    else openMainMenu();
+    return true;
+  }
+  // Host-owned tree expansion changed (a disclosure click or →/← on a
+  // folder): mirror it into the persisted expansion set so it survives
+  // re-renders and restarts.
+  if (e.event_type === "expand" && e.widget_key === "sessions") {
+    const payload = (e.payload ?? {}) as Record<string, unknown>;
+    const key = payload.key;
+    const expanded = payload.expanded;
+    if (typeof key === "string" && key.startsWith(FOLDER_NODE_PREFIX)) {
+      setFolderKeyExpanded(ctx.external, key, expanded === true);
+      // A fold changes how many rows the tree occupies; re-render so
+      // the blank padding between the tree and the bottom hint bar
+      // re-balances and the hints stay pinned to the dock's bottom.
+      if (openPanel) openPanel.update(buildDockSpec());
+      // While a search holds every folder open the host's flip is undone
+      // here; otherwise this re-pushes the set the host already has.
+      if (openPanel) applyDockExpansion();
+    }
+    return true;
+  }
+  // The project dropdown list, the same way.
+  if (isListEvent(e, PROJECT_MENU_KEY)) {
+    const payload = (e.payload ?? {}) as Record<string, unknown>;
+    const idx = typeof payload.index === "number" ? payload.index : -1;
+    if (e.event_type === "select" && idx >= 0) {
+      projectMenuSelected(idx, payload.via === "click");
+    } else if (e.event_type === "activate") {
+      acceptProjectMenu(idx >= 0 ? idx : undefined);
+    }
+    return true;
+  }
+  return true;
+  return true;
+}
+
 editor.on("widget_event", (e) => {
   // ---------------------------------------------------------------------
   // A workspace's placeholder page: the two things to do about a build that
@@ -7954,844 +8793,11 @@ editor.on("widget_event", (e) => {
   if (routeRepoDialogEvent(ctx.projectsDialog, e)) return;
   if (routeExplainEvent(ctx.explain, e)) return;
   if (routeHostKeyEvent(ctx.hostKey, e)) return;
-  // ---------------------------------------------------------------------
-  // "New Folder" dialog: name field, organize checkbox, Cancel / Create.
-  // ---------------------------------------------------------------------
-  if (createFolderPanel && createFolderDialog && e.panel_id === createFolderPanel.id()) {
-    const d = createFolderDialog;
-    if (e.event_type === "cancel") {
-      // Esc / click-outside: the host already unmounted the panel (and
-      // gave the keyboard back to what opened it), so drop our handle.
-      createFolderPanel = null;
-      createFolderDialog = null;
-      return;
-    }
-    if (e.event_type === "change" && e.widget_key === "folder-name") {
-      const payload = (e.payload ?? {}) as Record<string, unknown>;
-      if (typeof payload.value === "string") d.name.value = payload.value;
-      if (typeof payload.cursorByte === "number") d.name.cursor = hostCursor(payload.cursorByte);
-      return;
-    }
-    if (e.event_type === "toggle" && e.widget_key === "folder-organize") {
-      const checked = (e.payload as { checked?: unknown })?.checked;
-      d.organizeCurrent = typeof checked === "boolean" ? checked : !d.organizeCurrent;
-      createFolderPanel.update(buildCreateFolderSpec());
-      return;
-    }
-    if (e.event_type === "activate" && e.widget_key === "folder-cancel") {
-      closeCreateFolderDialog();
-      return;
-    }
-    if (e.event_type === "activate" && e.widget_key === "folder-create") {
-      submitCreateFolder();
-      return;
-    }
-    return;
-  }
-  // ---------------------------------------------------------------------
-  // "Run Agent…" dialog: agent picker, target picker, Auto toggle,
-  // Start-prompt field, Cancel / Run.
-  // ---------------------------------------------------------------------
-  // ---------------------------------------------------------------------
-  // Dock session context menu (right-click): Visit / Archive / Delete.
-  // ---------------------------------------------------------------------
-  // ---------------------------------------------------------------------
-  // The dock's Menu panel.
-  // ---------------------------------------------------------------------
-  if (mainMenuPanel && e.panel_id === mainMenuPanel.id()) {
-    if (e.event_type === "cancel") {
-      // Esc or a press outside: the host unmounted it already. A press on
-      // the Menu button is spent on the dismissal, so it cannot reopen it.
-      mainMenuPanel = null;
-      closeMainMenu();
-      return;
-    }
-    // The project dropdown: a `change` is an accepted value (the list's
-    // highlight moves fire nothing), so the filter moves on it.
-    if (e.event_type === "change" && e.widget_key === MAIN_MENU_PROJECT_KEY) {
-      const index = Number(((e.payload ?? {}) as Record<string, unknown>).index ?? 0);
-      applyProjectFilter(projectMenuKeys()[index] ?? "");
-      return;
-    }
-    if (e.event_type === "activate" && typeof e.widget_key === "string" && e.widget_key.startsWith(MAIN_MENU_PREFIX)) {
-      runDockMenuOption(e.widget_key.slice(MAIN_MENU_PREFIX.length));
-    }
-    return;
-  }
-  if (dockMenuPanel && dockMenuState && e.panel_id === dockMenuPanel.id()) {
-    const target = dockMenuState.target;
-    if (e.event_type === "cancel") {
-      // Esc or a click outside dismissed the popup — the host already
-      // unmounted the panel and gave the keyboard back to what opened it,
-      // so just drop our handle (don't unmount it again).
-      dockMenuPanel = null;
-      dockMenuState = null;
-      return;
-    }
-    // The confirm pane's "also remove the worktree" checkbox. Handled before
-    // the `activate` narrowing below, because a toggle is its own event type.
-    if (e.event_type === "toggle" && e.widget_key === "confirm-worktree") {
-      const payload = (e.payload ?? {}) as Record<string, unknown>;
-      setRemoveWorktree(ctx.lifecycle, typeof payload.checked === "boolean" ? payload.checked : !removeWorktreeChecked(ctx.lifecycle));
-      // The consequence list above the checkbox says what it will do, so it
-      // has to be rebuilt with it.
-      renderDockMenu();
-      return;
-    }
-    if (e.event_type === "activate") {
-      if (target.kind === "folder" && isExternalFolder(target.id)) {
-        if (e.widget_key === "ctx-external-refresh") {
-          closeDockContextMenu();
-          refreshDockSources();
-        }
-        return;
-      }
-      if (target.kind === "live") {
-        if (e.widget_key === "ctx-live-open") {
-          closeDockContextMenu();
-          void openLiveSession(target.key, { dive: true });
-        } else if (e.widget_key === "ctx-live-move") {
-          closeDockContextMenu();
-          startMovePick({ kind: "live", key: target.key, name: liveByKey(ctx.external, target.key)?.title ?? target.key });
-        } else if (e.widget_key === "ctx-live-goto") {
-          closeDockContextMenu();
-          const s = liveByKey(ctx.external, target.key);
-          const w = s ? teleportedWorkspace(ctx.external, s) : undefined;
-          if (w) {
-            if (w.id !== editor.activeWindow()) editor.setActiveWindow(w.id);
-            if (openPanel) {
-              dockDiveBlur = true;
-              dockBlurred = true;
-              editor.floatingPanelControl(openPanel.id(), "blur", 0);
-            }
-          }
-        } else if (e.widget_key === "ctx-live-teleport") {
-          closeDockContextMenu();
-          teleportLiveSession(target.key);
-        } else if (e.widget_key === "ctx-live-browser") {
-          closeDockContextMenu();
-          const s = liveByKey(ctx.external, target.key);
-          if (s?.url) openLiveOutside(s, s.url);
-        } else if (e.widget_key === "ctx-live-desktop") {
-          closeDockContextMenu();
-          const s = liveByKey(ctx.external, target.key);
-          const link = s ? desktopLink(s) : null;
-          if (s && link) openLiveOutside(s, link);
-        }
-        return;
-      }
-      // Folder organise actions.
-      if (target.kind === "folder") {
-        if (e.widget_key === "ctx-rename") {
-          // Same centered dialog UX as "New Folder" (was: a bottom
-          // minibuffer prompt, inconsistent and label/value ran
-          // together). The host blurs the dock as the dialog mounts.
-          closeDockContextMenu();
-          openRenameFolderDialog(target.id);
-          return;
-        }
-        if (e.widget_key === "ctx-new-subfolder") {
-          closeDockContextMenu();
-          openCreateFolderDialog(target.id);
-          return;
-        }
-        if (e.widget_key === "ctx-delete-folder") {
-          apiDeleteFolder(target.id);
-          closeDockContextMenu();
-          return;
-        }
-        if (e.widget_key === "ctx-refresh") {
-          closeDockContextMenu();
-          refreshDockSources();
-          return;
-        }
-        return;
-      }
-      const id = target.id;
-      if (e.widget_key === "ctx-refresh") {
-        closeDockContextMenu();
-        refreshDockSources();
-        return;
-      }
-      if (e.widget_key === "ctx-retry") {
-        closeDockContextMenu();
-        retryPending(ctx.creator, id);
-        return;
-      }
-      if (e.widget_key === "ctx-dismiss") {
-        closeDockContextMenu();
-        dismissPending(ctx.creator, id);
-        return;
-      }
-      if (e.widget_key === "ctx-visit") {
-        // Visit dives into the editor — no dock refocus.
-        closeDockContextMenu();
-        dockMenuVisit(id);
-        return;
-      }
-      if (e.widget_key === "ctx-rename-session") {
-        // Same centered dialog as folder rename; the host blurs the dock as it mounts.
-        closeDockContextMenu();
-        openRenameWorkspaceDialog(id);
-        return;
-      }
-      if (e.widget_key === "ctx-pin") {
-        closeDockContextMenu();
-        const s = getSession(ctx.sessions, id);
-        if (s) setPinned(ctx.dockStore, s, !isPinned(ctx.dockStore, s));
-        if (openPanel) refreshOpenDialog();
-        return;
-      }
-      if (e.widget_key === "ctx-move") {
-        // The dock asks for the target: the user clicks a folder.
-        closeDockContextMenu();
-        startMovePick({ kind: "session", id, name: getSession(ctx.sessions, id)?.label ?? String(id) });
-        return;
-      }
-      if (e.widget_key === "ctx-stop" && actionEligible(ctx.lifecycle, "stop", id)) {
-        dockMenuEnterConfirm("stop");
-        return;
-      }
-      if (e.widget_key === "ctx-archive" && actionEligible(ctx.lifecycle, "archive", id)) {
-        dockMenuEnterConfirm("archive");
-        return;
-      }
-      if (e.widget_key === "ctx-delete" && actionEligible(ctx.lifecycle, "delete", id)) {
-        dockMenuEnterConfirm("delete");
-        return;
-      }
-      if (e.widget_key === "confirm-cancel") {
-        // Back to the anchored menu (not all the way out) so a mis-click
-        // on a destructive action is one click from recoverable.
-        dockMenuState = {
-          target,
-          anchorCol: dockMenuState.anchorCol,
-          anchorRow: dockMenuState.anchorRow,
-          stage: "menu",
-        };
-        mountDockMenu();
-        return;
-      }
-      if (e.widget_key === "confirm-stop" || e.widget_key === "confirm-archive" || e.widget_key === "confirm-delete") {
-        const action: LifecycleAction = e.widget_key === "confirm-stop"
-          ? "stop"
-          : e.widget_key === "confirm-archive" ? "archive" : "delete";
-        closeDockContextMenu();
-        void runConfirmedAction(ctx.lifecycle, ctx.dock, action, [id]);
-        return;
-      }
-    }
-    return;
-  }
-
-  // ---------------------------------------------------------------------
-  // New-session form
-  // ---------------------------------------------------------------------
-  if (form && formPanel && e.panel_id === formPanel.id()) {
-    // The launch-time "where is it?" question owns its own widgets.
-    if (form.place && e.event_type !== "focus" && handlePlaceEvent(ctx.projectsDialog, form.place, formPlaceHost(form), e as WidgetEvt)) return;
-    if (e.event_type === "focus") {
-      // Leaving the where-is-it question's folder browser closes it.
-      form.place?.browse.focusMoved(e.widget_key ?? "");
-      // Leaving a field (Shift+Tab, a click) closes its suggestions.
-      if (form.completion.field !== null && form.completion.field !== e.widget_key) {
-        closeCompletion();
-      }
-      return;
-    }
-    if (e.event_type === "change" && e.widget_key === "machine") {
-      // The Machine control moved (design §5.1): the option decides the
-      // backend and the host state; the body follows.
-      const payload = (e.payload ?? {}) as Record<string, unknown>;
-      const index = payload.index;
-      if (typeof index === "number" && index !== form.machinePick) {
-        applyMachinePick(index);
-        syncRepoPath();
-        renderForm();
-      }
-      return;
-    }
-    if (e.event_type === "change" && e.widget_key === "launch_mode") {
-      // New workspace ⇄ here. The prompt, agent and options carry over; the
-      // panel re-mounts because its title is mount-time chrome.
-      const index = ((e.payload ?? {}) as Record<string, unknown>).index;
-      if (typeof index === "number") {
-        const next: RunAgentTarget = index === 0 ? "new" : "current";
-        if (next !== form.target) {
-          form.target = next;
-          form.lastError = null;
-          mountFormPanel("launch_mode");
-        }
-      }
-      return;
-    }
-    if (e.event_type === "change" && e.widget_key === "project") {
-      const index = ((e.payload ?? {}) as Record<string, unknown>).index;
-      if (typeof index !== "number") return;
-      const repos = loadRepositories(ctx.projects);
-      if (index < repos.length) {
-        form.repoId = repos[index].id;
-        syncRepoPath();
-      } else if (index === repos.length) {
-        if (form.repoId) {
-          form.repoId = null;
-          clearRepoPath();
-        }
-      } else {
-        // `Manage repositories…` is an action, not a project: it runs when it
-        // is chosen (a `change` is an accepted value), and the dropdown goes
-        // back to the project it showed.
-        formPanel.setDropdown("project", projectPickIndex(form));
-        openRepositoriesFromForm(form.repoId, formMachineKey(form));
-        return;
-      }
-      form.lastError = null;
-      renderForm();
-      return;
-    }
-    if (e.event_type === "change" && e.widget_key === "worktree") {
-      // Git mode radio: 0 = new worktree, 1 = work in the folder as is.
-      const index = ((e.payload ?? {}) as Record<string, unknown>).index;
-      if (typeof index === "number") {
-        form.createWorktree = index === 0;
-        renderForm();
-      }
-      return;
-    }
-    if (e.event_type === "change" && e.widget_key === "agent_dropdown") {
-      // Agent selector: the host reports the newly-selected option index
-      // (`payload.index`, verified against `handle_widget_dropdown_cycle`).
-      // Map it back to a preset and apply it (fills the command field / hands
-      // focus to it for "custom…"), then relay out the Tab cycle.
-      const payload = (e.payload ?? {}) as Record<string, unknown>;
-      const index = payload.index;
-      if (typeof index === "number") {
-        const presets = agentPresets();
-        const preset = presets[index];
-        if (preset) {
-          const wasUnset = form.agentUnset;
-          form.agentUnset = false;
-          applyAgentPreset(preset);
-          // The placeholder is the dropdown's, not an option, so the indices
-          // do not move when it goes; only the form's rows may change.
-          if (wasUnset) renderForm();
-        }
-      }
-      return;
-    }
-    if (e.event_type === "change") {
-      const field = e.widget_key;
-      const payload = (e.payload ?? {}) as Record<string, unknown>;
-      const value = payload.value;
-      const cursor = payload.cursorByte;
-      if (typeof value !== "string") return;
-      const slot = field === "project_path"
-        ? form.projectPath
-        : field === "name"
-        ? form.name
-        : field === "cmd"
-        ? form.cmd
-        : field === "start_prompt"
-        ? form.startPrompt
-        : field === "branch"
-        ? form.branch
-        : field === "new_branch"
-        ? form.newBranch
-        : field === "ssh_path"
-        ? form.sshPath
-        : field === "k8s_workspace"
-        ? form.k8sWorkspace
-        : null;
-      if (slot) {
-        slot.value = value;
-        if (typeof cursor === "number") slot.cursor = hostCursor(cursor);
-        // Typing in any history-bearing field invalidates the
-        // history cursor — the user is composing a new draft.
-        const histField = focusToHistoryField(field);
-        if (histField) form.historyCursor[histField] = -1;
-        // Snap our focus mirror to wherever the change just
-        // landed — covers mouse-click focus changes (no Tab key
-        // for us to intercept).
-      }
-      if (field === "project_path") {
-        scheduleProjectPathReprobe();
-        scheduleCompletionRefresh("project_path");
-        // Re-render so the Create gating (which keys off the project path)
-        // updates the disabled state as the user types.
-        renderForm();
-      } else if (field === "ssh_path") {
-        scheduleRemoteReprobe();
-        renderForm();
-      } else if (field === "branch") {
-        scheduleCompletionRefresh("branch");
-        // The branch preview under "New branch name" names the fork point,
-        // so it has to redraw as the fork point is typed — a preview that
-        // lags the field it previews is the stale-hint problem again.
-        renderForm();
-      } else {
-        // Any other field's change implicitly closes the
-        // dropdown (the user moved on).
-        closeCompletion();
-        // Editing the command changes which agent it resolves to, and thus
-        // whether the Auto mode / Start prompt controls appear — re-lay-out.
-        if (field === "cmd") {
-          // Typing a command is `custom…` by definition — keep the field
-          // even if what was typed happens to spell a preset.
-          form.agentCustom = true;
-          renderForm();
-        }
-        // The remaining Create-gating fields: re-render so the disabled
-        // state on the Create buttons tracks what the user has typed.
-        //
-        // `name` and `new_branch` are here for the branch/worktree preview:
-        // it names the branch and the directory the create will make, both
-        // of which are derived from these two.
-        if (field === "name" || field === "new_branch") {
-          renderForm();
-        }
-      }
-      return;
-    }
-    if (e.event_type === "toggle" && e.widget_key === "worktree") {
-      const payload = (e.payload ?? {}) as Record<string, unknown>;
-      const checked = payload.checked;
-      if (typeof checked === "boolean") {
-        form.createWorktree = checked;
-      } else {
-        form.createWorktree = !form.createWorktree;
-      }
-      renderForm();
-      return;
-    }
-    if (e.event_type === "toggle" && e.widget_key === "auto_mode") {
-      const payload = (e.payload ?? {}) as Record<string, unknown>;
-      const checked = payload.checked;
-      if (typeof checked === "boolean") {
-        form.autoMode = checked;
-      } else {
-        form.autoMode = !form.autoMode;
-      }
-      renderForm();
-      return;
-    }
-    if (e.event_type === "toggle" && e.widget_key === "teach_fresh_cli") {
-      const payload = (e.payload ?? {}) as Record<string, unknown>;
-      const checked = payload.checked;
-      if (typeof checked === "boolean") {
-        form.teachFreshCli = checked;
-      } else {
-        form.teachFreshCli = !form.teachFreshCli;
-      }
-      renderForm();
-      return;
-    }
-    if (e.event_type === "completion_accept") {
-      // The host already put the accepted suggestion in the field and
-      // reported it as a `change` (which re-probes the path). Keep the list
-      // shut after an accept — even onto a folder — so the next Tab moves on
-      // rather than re-accepting (F8); typing re-opens it.
-      closeCompletion();
-      return;
-    }
-    if (e.event_type === "completion_dismiss") {
-      // Host fires this on Enter / Esc against a Text widget
-      // with an open popup. Sync plugin-side state so the
-      // history-walk gate (Up/Down on an empty-popup history-
-      // bearing field) reads `false` again.
-      closeCompletion();
-      return;
-    }
-    if (e.event_type === "activate") {
-      if (e.widget_key === "create-visit") {
-        // Gate: a Create with no required input is a no-op (the button is
-        // also rendered disabled, but Enter-on-button could still reach here).
-        if (!formIsSubmittable()) return;
-        void submitForm(true);
-      } else if (e.widget_key === "create-bg") {
-        if (!formIsSubmittable()) return;
-        void submitForm(false);
-      } else if (e.widget_key === "details") {
-        toggleFormDetails();
-      } else if (e.widget_key === "change_clone") {
-        openRepositoriesFromForm(form.repoId, formMachineKey(form));
-      } else if (e.widget_key === "switch_repo") {
-        const known = folderKnownRepo(form);
-        if (known) {
-          form.repoId = known.id;
-          syncRepoPath();
-          renderForm();
-          // The dropdown's pick is host-owned after the first render.
-          formPanel.setDropdown("project", projectPickIndex(form));
-          formPanel.setFocusKey("project");
-        }
-      } else if (e.widget_key === "make_main_clone") {
-        const known = folderKnownRepo(form);
-        const key = formMachineKey(form);
-        if (known && key) {
-          known.clones[key] = tildePath(formFolderPath(form));
-          upsertRepository(ctx.projects, known);
-          form.repoId = known.id;
-          syncRepoPath();
-          renderForm();
-          formPanel.setDropdown("project", projectPickIndex(form));
-          formPanel.setFocusKey("project");
-        }
-      } else if (e.widget_key === "save_repo") {
-        openAddRepositoryFromForm(tildePath(formFolderPath(form)), formMachineKey(form));
-      } else if (e.widget_key === "form_add_machine") {
-        // Set the form aside; Save brings it back on the new machine.
-        suspendForm();
-        openMachineDialog(ctx.machineDialog, null, backToFormFromMachine);
-      } else if (e.widget_key === "cancel") {
-        cancelForm();
-      }
-      return;
-    }
-    if (e.event_type === "cancel") {
-      // Host fires this when Esc unmounts the floating panel — mirror our
-      // own state. A clone the form's place question started finishes on
-      // its own.
-      detachPlace(form?.place);
-      form = null;
-      formPanel = null;
-      return;
-    }
-    return;
-  }
-
-  // ---------------------------------------------------------------------
-  // The dock
-  // ---------------------------------------------------------------------
-  if (openPanel && openDialog && e.panel_id === openPanel.id()) {
-    if (e.event_type === "blur") {
-      // Host fired this because focus left the dock (Enter/Esc dive or
-      // leave, editor click, or an unhandled chord like Ctrl+P). The
-      // dock stays visible; the host stops routing keys to it.
-      {
-        const wasDive = dockDiveBlur;
-        dockDiveBlur = false;
-        dockBlurred = true;
-        dockBlurredPassingKey =
-          (e.payload as { passed_on?: boolean } | undefined)?.passed_on === true;
-        // Leaving the dock abandons a move-to-folder pick.
-        movePick = null;
-        // Leaving the dock also closes its dropdowns so they don't
-        // linger over the blurred dock. `dockMenu` covers the "New
-        // Task… ▾" and "Move to Folder…" overlays: they are menus, and
-        // clicking away from a menu dismisses it.
-        openDialog.projectMenuOpen = false;
-        // The Menu is a panel of its own that takes the keyboard, so the
-        // dock blurs when it opens; it stays up.
-        if (!mainMenuPanel) openDialog.dockMenu = null;
-        // The search row goes with them — unless a needle keeps it (a
-        // dive keeps the filter, see below), which the render decides.
-        openDialog.searchOpen = false;
-        // Leaving the dock resets the filter so re-entering always
-        // shows the full session list. A stale filter (e.g. an old
-        // "/gamma") otherwise silently hides sessions on the next
-        // focus, with only the filter box as a clue — and there is no
-        // one-key clear from the list. (See F5.)
-        //
-        // A *dive* is the exception: clicking a row (or Enter on it) is
-        // acting on the filtered list, not abandoning it, so the needle
-        // stays put and the next workspace can be picked out of the same
-        // search without retyping it. Esc/editor-click still clear, so
-        // the one-key escape from a stale filter is unchanged.
-        if (!wasDive && openDialog.filter.value !== "") {
-          // Clearing goes through the shared path, which also pushes the
-          // empty value back into the (controlled) text box — without that
-          // the list would show every session while the box still read
-          // "gamma".
-          apiSetDockFilter({ text: "" });
-          // Then override the highlight: leaving the dock lands on the
-          // *active* session, not on whatever row the abandoned search had
-          // highlighted.
-          const activeIdx = openDialog.filteredIds.indexOf(editor.activeWindow());
-          openDialog.selectedIndex = activeIdx >= 0 ? activeIdx : 0;
-          refreshOpenDialog();
-        } else {
-          // Re-render so the keyboard hints drop off the blurred dock.
-          openPanel?.update(buildDockSpec());
-        }
-      }
-      return;
-    }
-    if (e.event_type === "focus") {
-      // Focus (re-)entered the dock — a mouse click on a row/filter, a
-      // host-driven focus move, or the symmetric refocus_floating_panel
-      // notification fired by the host's un-dive mouse handler. Mark the
-      // dock active.
-      {
-        // A dropdown is a menu: focus leaving its list (Tab, a click
-        // elsewhere) dismisses it, the way any menu goes away when you
-        // act elsewhere. The host's re-focus — the dock getting the
-        // keyboard back as a dialog over it closes — is not focus leaving
-        // anything, and leaves it open.
-        const refocus = (e.payload as { previous?: string } | undefined)?.previous === "(re-focus)";
-        if (
-          openDialog.projectMenuOpen && e.widget_key !== PROJECT_MENU_KEY && !refocus
-        ) {
-          openDialog.projectMenuOpen = false;
-          openPanel?.update(buildDockSpec());
-        }
-        // A dive that never produced a `blur` (already blurred, say)
-        // must not leave the flag armed for the next, unrelated one.
-        dockDiveBlur = false;
-        const wasBlurred = dockBlurred;
-        dockBlurred = false;
-        dockBlurredPassingKey = false;
-        // Re-render so the keyboard hints reappear now the dock holds
-        // focus again.
-        if (wasBlurred) openPanel?.update(buildDockSpec());
-      }
-      return;
-    }
-    if (e.event_type === "change" && e.widget_key === "filter") {
-      const payload = (e.payload ?? {}) as Record<string, unknown>;
-      const value = payload.value;
-      const cursor = payload.cursorByte;
-      if (typeof value !== "string") return;
-      // Same path a script's `setDockFilter({ text })` takes: it re-filters,
-      // preserves the highlighted session where it survives, re-renders and
-      // reconciles the tree's expansion. `fromWidget` keeps the caret where
-      // the user put it instead of snapping it to the end.
-      apiSetDockFilter(
-        { text: value },
-        { cursorByte: typeof cursor === "number" ? cursor : undefined },
-      );
-      return;
-    }
-    // A row being dragged with the mouse: where it is, for the dock to show
-    // what it lifted and where it would land; and the drag's end.
-    if ((e.event_type === "drag" || e.event_type === "dragend") && e.widget_key === "sessions") {
-      const payload = (e.payload ?? {}) as Record<string, unknown>;
-      dockDrag = e.event_type === "drag" && typeof payload.key === "string"
-        ? { key: payload.key, target: typeof payload.target === "string" ? payload.target : null }
-        : null;
-      syncDockMovePreview();
-      if (openPanel) openPanel.update(buildDockSpec());
-      return;
-    }
-    // A row dragged onto another with the mouse (`draggable` rows): filed
-    // where the row it landed on is.
-    if (e.event_type === "drop" && e.widget_key === "sessions") {
-      // The drop is the drag's end as far as drawing goes: the frame that
-      // shows the row filed must not show it lifted, and `dragend` is a
-      // separate event a frame can be painted before.
-      dockDrag = null;
-      const payload = (e.payload ?? {}) as Record<string, unknown>;
-      if (typeof payload.key === "string" && typeof payload.target === "string") {
-        commitDockDrop(payload.key, payload.target);
-      }
-      return;
-    }
-    // The drop's preview has played out: file the row now.
-    if (e.event_type === "movepreviewend" && e.widget_key === "sessions") {
-      const payload = (e.payload ?? {}) as Record<string, unknown>;
-      if (typeof payload.key !== "string") return;
-      const toKey = committedDockDrops.get(payload.key);
-      if (pendingDockDrop?.committed && pendingDockDrop.fromKey === payload.key) pendingDockDrop = null;
-      if (toKey === undefined) return;
-      committedDockDrops.delete(payload.key);
-      dropOnDockRow(payload.key, toKey);
-      return;
-    }
-    // The `⋯` a hovered row shows (see `withRowMenuOnHover`) → that row's
-    // menu, anchored at the row the way the keyboard's is.
-    if (e.event_type === "action" && e.widget_key === "sessions") {
-      // Choosing a folder to move into: a row's menu is not a target.
-      if (movePick) return;
-      const payload = (e.payload ?? {}) as Record<string, unknown>;
-      const key = typeof payload.key === "string" ? payload.key : null;
-      if (openDialog && key && openDialog.dockKeys.includes(key)) {
-        openDialog.dockSelKey = key;
-        openDockContextMenuFromKeyboard();
-      }
-      return;
-    }
-    // Right-click on a tree node → open its context menu. Only the dock
-    // wires this up (the host fires `context` for right-clicks in the dock
-    // column). For the tree
-    // the node key rides in `payload.key`/`widget_key`; `payload.index` is
-    // the flat node index into `dockNodes`.
-    if (
-      e.event_type === "context" &&
-      (e.widget_key === "sessions" ||
-        ((e.payload ?? {}) as Record<string, unknown>).list_key === "sessions")
-    ) {
-      const payload = (e.payload ?? {}) as Record<string, unknown>;
-      const idx = payload.index;
-      const col = typeof payload.col === "number" ? payload.col : 0;
-      const row = typeof payload.row === "number" ? payload.row : 0;
-      // One row below the pointer, as a click's menu opens, so the row it
-      // is for stays in sight above it.
-      if (typeof idx === "number") openDockContextMenu(idx, col, row + 1);
-      return;
-    }
-    // List selection. Keyboard nav fires this with `widget_key`
-    // "sessions" (the list's own key); a mouse click on a row fires it
-    // with `widget_key` set to the clicked item's key, carrying the
-    // list key in `payload.list_key` instead — accept both so clicking a
-    // row selects it (highlight + preview) just like arrowing to it.
-    if (
-      e.event_type === "select" &&
-      (e.widget_key === "sessions" ||
-        ((e.payload ?? {}) as Record<string, unknown>).list_key === "sessions")
-    ) {
-      const payload = (e.payload ?? {}) as Record<string, unknown>;
-      const idx = payload.index;
-      if (typeof idx === "number") {
-        {
-          // The dock is a tree. Track the highlighted node by key. A
-          // *folder* row only moves the highlight (and a click toggles
-          // its expansion — the disclosure column does that too). A
-          // *session* row live-switches the active window: arrowing
-          // wipes down/up and keeps focus on the dock so you can keep
-          // arrowing; a *click* is a deliberate "open this" gesture that
-          // also dives (hands keyboard focus to the window). A discovered
-          // on-disk worktree has no window, so both paths attach a fresh
-          // session instead.
-          // Reaching the tree at all means the pointer (or the arrow
-          // keys) landed outside any open dropdown — the overlay is
-          // opaque to clicks over its own rows — so dismiss it, the way
-          // any menu goes away when you act elsewhere.
-          openDialog.dockMenu = null;
-          const key = typeof payload.key === "string"
-            ? payload.key
-            : (openDialog.dockKeys[idx] ?? null);
-          const prevKey = openDialog.dockSelKey;
-          const prevIdx = prevKey ? openDialog.dockKeys.indexOf(prevKey) : -1;
-          openDialog.dockSelKey = key;
-          openPanel.update(buildDockSpec());
-          openPanel.setSelectedIndex("sessions", idx);
-          const node = key
-            ? openDialog.dockNodes[openDialog.dockKeys.indexOf(key)] ?? null
-            : null;
-          // Choosing a folder: a click on one picks it; a click anywhere
-          // else in the tree only moves the highlight.
-          if (movePick) {
-            if (payload.via === "click" && node?.kind === "folder" && !isSyntheticFolder(node.folderId)) {
-              applyMovePick(node.folderId);
-            }
-            return;
-          }
-          if (node && node.kind === "folder") {
-            if (payload.via === "click") toggleDockFolderExpansion(key!);
-            return;
-          }
-          // An external session row is not a window: arrowing onto it only moves
-          // the highlight (opening one creates a workspace, which must not
-          // happen by scrolling past it); a click opens it.
-          if (node && node.kind === "live") {
-            dockSwitchToken++;
-            if (payload.via === "click") {
-              activateLiveRow(
-                node.liveKey,
-                typeof payload.col === "number" && typeof payload.row === "number"
-                  ? { index: openDialog.dockKeys.indexOf(key!), col: payload.col, row: payload.row }
-                  : undefined,
-              );
-            }
-            return;
-          }
-          const fromEdge = idx > prevIdx ? "bottom" : idx < prevIdx ? "top" : null;
-          if (payload.via === "click") diveDockSelectionFromClick(fromEdge);
-          else scheduleDockSwitch(fromEdge);
-          return;
-        }
-      }
-      return;
-    }
-    // The dock's session tree: Enter dives into the row (or opens and
-    // closes a folder). Space is inert on it, and the tree says when Space
-    // was the key.
-    if (e.event_type === "activate" && e.widget_key === "sessions") {
-      if (((e.payload ?? {}) as Record<string, unknown>).via !== "space") dockActivate();
-      return;
-    }
-    // The move-to-folder pick's banner buttons.
-    if (e.event_type === "activate" && movePick) {
-      if (e.widget_key === "pick-root") return applyMovePick(null);
-      if (e.widget_key === "pick-new") return movePickNew();
-      if (e.widget_key === "pick-cancel") return endMovePick();
-    }
-    if (e.event_type === "activate" && e.widget_key === "new-session") {
-      {
-        // `+ New` goes straight to the dialog — a centered modal in its
-        // own slot, so the dock stays visible behind it.
-        //
-        // **Repaint the dock here, before the modal is mounted.** The press
-        // that activated this button moved the panel's focus onto it, and a
-        // tree that loses focus drops its highlight (the host clears it, so
-        // a focus ring and a highlighted row are never up at once). The dock
-        // is about to be the inert background, where the rule is the
-        // opposite — `buildDockSpec` pins the highlight to the active
-        // workspace on every blurred paint — and the paint that re-asserts
-        // it would otherwise be the one the host's own `blur` notification
-        // triggers, which lands a few hundred ms later, with the modal
-        // already up. The dock must not change under a modal, so it settles
-        // now: `refreshOpenDialog` pushes the spec *and* re-pins the
-        // highlight (the tree's `selectedIndex` is a seed, not a setter).
-        dockBlurred = true;
-        refreshOpenDialog();
-        openForm();
-        return;
-      }
-    }
-    if (e.event_type === "activate" && e.widget_key === "dock-close") {
-      closeOpenDialog();
-      rememberDockOpen(false);
-      return;
-    }
-    if (e.event_type === "activate" && e.widget_key === "search-toggle") {
-      openDockSearch();
-      return;
-    }
-    // A press outside an open dock menu: close it (the press itself goes
-    // on to whatever it was aimed at).
-    if (e.event_type === "dismiss") {
-      if (e.widget_key === DOCK_PROJECT_OVERLAY_KEY && openDialog.projectMenuOpen) {
-        closeProjectMenu();
-      }
-      return;
-    }
-    if (e.event_type === "activate" && e.widget_key === "dock-menu") {
-      if (openDialog.dockMenu?.kind === "main") closeDockMenu();
-      else openMainMenu();
-      return;
-    }
-    // Host-owned tree expansion changed (a disclosure click or →/← on a
-    // folder): mirror it into the persisted expansion set so it survives
-    // re-renders and restarts.
-    if (e.event_type === "expand" && e.widget_key === "sessions") {
-      const payload = (e.payload ?? {}) as Record<string, unknown>;
-      const key = payload.key;
-      const expanded = payload.expanded;
-      if (typeof key === "string" && key.startsWith(FOLDER_NODE_PREFIX)) {
-        setFolderKeyExpanded(ctx.external, key, expanded === true);
-        // A fold changes how many rows the tree occupies; re-render so
-        // the blank padding between the tree and the bottom hint bar
-        // re-balances and the hints stay pinned to the dock's bottom.
-        if (openPanel) openPanel.update(buildDockSpec());
-        // While a search holds every folder open the host's flip is undone
-        // here; otherwise this re-pushes the set the host already has.
-        if (openPanel) applyDockExpansion();
-      }
-      return;
-    }
-    // The project dropdown list, the same way.
-    if (isListEvent(e, PROJECT_MENU_KEY)) {
-      const payload = (e.payload ?? {}) as Record<string, unknown>;
-      const idx = typeof payload.index === "number" ? payload.index : -1;
-      if (e.event_type === "select" && idx >= 0) {
-        projectMenuSelected(idx, payload.via === "click");
-      } else if (e.event_type === "activate") {
-        acceptProjectMenu(idx >= 0 ? idx : undefined);
-      }
-      return;
-    }
-    return;
-  }
+  if (routeCreateFolderEvent(e)) return;
+  if (routeMainMenuEvent(e)) return;
+  if (routeDockMenuEvent(e)) return;
+  if (routeFormEvent(e)) return;
+  if (routeDockEvent(e)) return;
 });
 
 // =============================================================================
