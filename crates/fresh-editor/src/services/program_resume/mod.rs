@@ -103,7 +103,8 @@ pub struct ResumeCommand {
 
 impl ResumeCommand {
     /// A bare name or an absolute path (spec): a relative one depends on a
-    /// directory nobody can promise at resume time.
+    /// directory nobody can promise at resume time. Paths are POSIX on every
+    /// host: the protocol is.
     fn program_is_valid(argv: &[String]) -> bool {
         let Some(program) = argv.first() else {
             return false;
@@ -111,8 +112,13 @@ impl ResumeCommand {
         if program.is_empty() || program.starts_with('-') {
             return false;
         }
-        !program.contains('/') || Path::new(program).is_absolute()
+        !program.contains('/') || is_absolute(program)
     }
+}
+
+/// Absolute in the protocol's (POSIX) sense, whatever the host's own rules.
+fn is_absolute(path: &str) -> bool {
+    path.starts_with('/')
 }
 
 /// `owner_cwd` (the owner's directory when the report was accepted) is kept
@@ -153,7 +159,7 @@ pub fn encode_body(pid: u32, time: u64, report: Report<'_>) -> Option<String> {
             body.push_str(&encoded.join(","));
             if let Some(cwd) = &cmd.cwd {
                 let cwd = cwd.to_str()?;
-                if !Path::new(cwd).is_absolute() || cwd.chars().any(char::is_control) {
+                if !is_absolute(cwd) || cwd.chars().any(char::is_control) {
                     return None;
                 }
                 body.push_str(":cwd=");
@@ -524,11 +530,11 @@ fn parse_body(body: &str) -> Result<Verdict, &'static str> {
             }
             let cwd = match fields.get("cwd") {
                 Some(cwd) => {
-                    let cwd = PathBuf::from(decode_text(cwd)?);
-                    if !cwd.is_absolute() {
+                    let cwd = decode_text(cwd)?;
+                    if !is_absolute(&cwd) {
                         return Err("relative cwd");
                     }
-                    Some(cwd)
+                    Some(PathBuf::from(cwd))
                 }
                 None => None,
             };
@@ -953,8 +959,8 @@ mod tests {
     fn record(cmd: &ResumeCommand) -> ResumeRecord {
         ResumeRecord {
             command: cmd.clone(),
-            owner_cwd: if cmd.cwd.is_none() && cfg!(target_os = "linux") {
-                std::env::current_dir().ok()
+            owner_cwd: if cmd.cwd.is_none() {
+                proc_info::cwd(std::process::id())
             } else {
                 None
             },
@@ -1179,6 +1185,9 @@ mod tests {
 
     /// The tracker end to end against this test process itself, which is a
     /// live pid (in whatever session the test runs in).
+    // The tracker accepts only reports from a process it can check, which
+    // needs Unix process information.
+    #[cfg(unix)]
     #[test]
     fn tracker_records_replaces_and_clears() {
         let pid = std::process::id();
@@ -1217,6 +1226,19 @@ mod tests {
         assert_eq!(tracker.current(Instant::now()), None);
     }
 
+    #[cfg(not(unix))]
+    #[test]
+    fn tracker_accepts_nothing_where_processes_cannot_be_checked() {
+        let now = unix_now();
+        let mut tracker = ResumeTracker::new(SPEC_TOKEN.to_string());
+        let vim = cmd(&["vim"], Some("/tmp"));
+        let seq =
+            encode_sequence(std::process::id(), now, Report::Resume(&vim), SPEC_TOKEN).unwrap();
+        tracker.handle_payload(payload(&seq), now);
+        assert_eq!(tracker.current(Instant::now()), None);
+    }
+
+    #[cfg(unix)]
     #[test]
     fn tracker_adopts_a_resumed_programs_record_until_it_reports() {
         let pid = std::process::id();

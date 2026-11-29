@@ -227,6 +227,8 @@ fn terminal_op() -> impl Strategy<Value = TerminalOp> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(128))]
 
+    // Needs Unix process information to accept a report at all.
+    #[cfg(unix)]
     #[test]
     fn terminal_record_matches_its_model(
         ops in prop::collection::vec(terminal_op(), 1..30),
@@ -293,7 +295,8 @@ proptest! {
             state.process_output(&rest[..n]);
             rest = &rest[n..];
         }
-        let owner_cwd = if cfg!(target_os = "linux") {
+        // Where the owner's directory can be read.
+        let owner_cwd = if cfg!(any(target_os = "linux", target_os = "macos")) {
             std::env::current_dir().ok()
         } else {
             None
