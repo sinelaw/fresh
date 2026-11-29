@@ -208,8 +208,11 @@ impl KittyGraphics {
                 }
                 return self.complete(first, data, grid);
             }
-            // Anything else aborts the upload.
-            self.pending = None;
+            // Anything else aborts the upload, but a feature query, which
+            // transmits nothing, leaves it be (as in kitty).
+            if cmd.feature.is_none() {
+                self.pending = None;
+            }
         }
 
         if cmd.i != 0 && cmd.number != 0 {
@@ -915,11 +918,12 @@ struct PlaceholderPiece {
     draw: ImageDraw,
 }
 
-/// Whether a command arriving during a chunked upload is its next chunk:
-/// one that transmits directly, as kitty takes it. Continuations need only
-/// `m` (and `q`), but programs repeat more: `kitten icat` sends `a=T` again.
+/// Whether a command arriving during a chunked upload is its next chunk: one
+/// that transmits directly. Continuations need only `m` (and `q`), but
+/// programs repeat more: `kitten icat` sends `a=T` again. A query is never
+/// one: it is answered as itself, under its own id.
 fn continues_upload(cmd: &Command) -> bool {
-    matches!(cmd.action, None | Some(b't' | b'T' | b'q')) && matches!(cmd.medium, None | Some(b'd'))
+    matches!(cmd.action, None | Some(b't' | b'T')) && matches!(cmd.medium, None | Some(b'd'))
 }
 
 fn reply(cmd: &Command, result: Result<()>) -> Outcome {
@@ -1100,6 +1104,29 @@ mod tests {
         // Any other action still cancels the upload.
         k.handle(b"a=t,f=24,s=2,v=1,i=8,m=1;AQID", &screen());
         k.handle(b"a=d,d=a", &screen());
+        assert!(k.pending.is_none());
+    }
+
+    #[test]
+    fn a_query_during_an_upload_is_answered_as_itself() {
+        // A feature query transmits nothing: answered, and the upload goes on.
+        let mut k = graphics();
+        k.handle(b"a=T,f=24,s=2,v=1,i=9,m=1;AQID", &screen());
+        let out = k.handle(b"a=q,i=31,e=t", &screen());
+        assert!(
+            out.reply
+                .as_deref()
+                .is_some_and(|r| r.starts_with("\x1b_Gi=31,e=t")),
+            "{:?}",
+            out.reply
+        );
+        let out = k.handle(b"m=0;BAUG", &screen());
+        assert_eq!(out.reply.as_deref(), Some("\x1b_Gi=9;OK\x1b\\"));
+        // Any other query (a program's support check after one was cut off
+        // mid-upload) drops the stale upload and is answered under its own id.
+        k.handle(b"a=T,f=24,s=2,v=1,i=8,m=1;AQID", &screen());
+        let out = k.handle(b"a=q,i=32,s=1,v=1,f=24;AAAA", &screen());
+        assert_eq!(out.reply.as_deref(), Some("\x1b_Gi=32;OK\x1b\\"));
         assert!(k.pending.is_none());
     }
 

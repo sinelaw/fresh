@@ -15,7 +15,7 @@ pub(super) type Result<T> = std::result::Result<T, String>;
 /// letters to their protocol defaults.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Command {
-    /// `a`; `None` when absent (a continuation chunk).
+    /// `a`; `None` when absent, as on a continuation chunk.
     pub(super) action: Option<u8>,
     pub(super) medium: Option<u8>,
     pub(super) format: Option<u32>,
