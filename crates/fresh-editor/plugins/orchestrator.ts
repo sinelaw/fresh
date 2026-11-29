@@ -10794,6 +10794,8 @@ function cloneStagingPath(path: string): string {
 interface CloneJob {
   done: Promise<SpawnResult>;
   cancel(): Promise<void>;
+  // Whether `cancel` was called: a cancelled clone records nothing.
+  readonly cancelled: boolean;
 }
 
 // Clone `remote` to `path` on a machine.
@@ -10849,6 +10851,9 @@ function startClone(machineKey: string, remote: string, path: string): CloneJob 
   })();
   return {
     done,
+    get cancelled(): boolean {
+      return cancelled;
+    },
     async cancel(): Promise<void> {
       cancelled = true;
       const h: ProcessHandle<SpawnResult> | null = current;
@@ -10856,6 +10861,23 @@ function startClone(machineKey: string, remote: string, path: string): CloneJob 
       await done;
     },
   };
+}
+
+// A clone whose dialog closed while it ran reports in the status bar instead.
+// On success `record` saves what the clone was for and returns the project's
+// name for the message, or null when it already reported a problem.
+function finishDetachedClone(res: SpawnResult, path: string, machineKey: string, record: () => string | null): void {
+  if (res.exit_code !== 0) {
+    const reason = lastErrorLine(res) || String(res.exit_code);
+    editor.setStatus(editor.t("status.prefix", { msg: editor.t("form.clone_failed", { reason }) }));
+    return;
+  }
+  const name = record();
+  if (name === null) return;
+  editor.setStatus(editor.t("repo.cloned_in_background", { name, path, machine: machineKeyLabel(machineKey) }));
+  // A dialog open now may be showing that project: show it with its clone.
+  renderRepoDialog();
+  renderForm();
 }
 
 // The last line a failed git or ssh wrote, as the reason to show.
@@ -11567,6 +11589,9 @@ interface PlaceAsk {
   // The Folder field, Browse… and its browser.
   browse: PathPicker;
   cloning: { path: string; job: CloneJob } | null;
+  // The dialog let go of this question while its clone ran: the clone still
+  // finishes and is recorded, but reports in the status bar.
+  detached: boolean;
   error: string;
 }
 
@@ -11611,6 +11636,7 @@ function newPlaceAsk(r: Repository, machineKey: string, how: "clone" | "existing
       panel: () => host.panel(),
     }),
     cloning: null,
+    detached: false,
     error: "",
   };
   return a;
@@ -11758,16 +11784,26 @@ async function placeGo(a: PlaceAsk, host: PlaceHost): Promise<void> {
   host.render();
   host.panel()?.setFocusKey("place_cancel");
   const res = await job.done;
-  if (a.cloning?.job !== job) return;
+  if (job.cancelled) return;
   a.cloning = null;
+  // The project gets its clone on this machine whether or not the question
+  // is still on screen; only a question still on screen goes on from here.
+  const record = (): string => {
+    const fresh = repoById(r.id) ?? r;
+    fresh.clones[a.machineKey] = path;
+    upsertRepository(fresh);
+    return fresh.name;
+  };
+  if (a.detached) {
+    finishDetachedClone(res, path, a.machineKey, record);
+    return;
+  }
   if (res.exit_code !== 0) {
     a.error = editor.t("form.clone_failed", { reason: lastErrorLine(res) || String(res.exit_code) });
     host.render();
     return;
   }
-  const fresh = repoById(r.id) ?? r;
-  fresh.clones[a.machineKey] = path;
-  upsertRepository(fresh);
+  record();
   host.done(true);
 }
 
@@ -11778,13 +11814,11 @@ async function placeCancel(a: PlaceAsk, host: PlaceHost): Promise<void> {
   host.done(false);
 }
 
-// Let go of a place question without asking it to finish: a clone it started
-// is stopped, and its staging folder removed, in the background.
-function abandonPlace(a: PlaceAsk | null | undefined): void {
-  const c = a?.cloning;
-  if (!a || !c) return;
-  a.cloning = null;
-  void c.job.cancel();
+// Let go of a place question, as a dialog does when it closes or moves on.
+// A clone it started is not stopped: it finishes in the background and the
+// project still gets its clone (see `placeGo`). Only Cancel stops a clone.
+function detachPlace(a: PlaceAsk | null | undefined): void {
+  if (a?.cloning) a.detached = true;
 }
 
 // A widget event for the question; true when it was one.
@@ -12040,9 +12074,9 @@ function renderRepoDialog(): void {
 // Close, and go back where the dialog was opened from.
 function closeRepoDialog(): void {
   const d = repoDialog;
-  if (d?.cloning) void d.cloning.job.cancel();
-  if (d) d.cloning = null;
-  abandonPlace(d?.place);
+  // A clone still running finishes on its own (see `runRepoClone`,
+  // `placeGo`); only Cancel stops one.
+  detachPlace(d?.place);
   if (repoPanel) {
     repoPanel.unmount();
     repoPanel = null;
@@ -12584,10 +12618,33 @@ async function runRepoClone(): Promise<void> {
   }
   d.cloning = { job };
   d.error = "";
+  // What "Clone and add" will save, taken now: closing the dialog doesn't
+  // stop the clone, and a clone that finishes after it closed is still added.
+  const add: ProjectAdd = {
+    name: d.name.value.trim(),
+    remote,
+    path,
+    machineKey: d.machineKey,
+    plain: false,
+    rememberBase: d.addFrom === "url" && d.rememberBase,
+    cloneNewTo: d.cloneNewTo.value.trim() || DEFAULT_CLONE_NEW_TO,
+  };
   renderRepoDialog();
   repoPanel?.setFocusKey("repo_clone_cancel");
   const res = await job.done;
-  if (repoDialog !== d || d.cloning?.job !== job) return;
+  if (job.cancelled) return;
+  if (repoDialog !== d) {
+    finishDetachedClone(res, add.path, add.machineKey, () => {
+      if (!d.saveAfterClone || !add.name) return add.name || add.path;
+      const added = addProject(add);
+      if ("error" in added) {
+        editor.setStatus(editor.t("status.prefix", { msg: added.error }));
+        return null;
+      }
+      return added.repo.name;
+    });
+    return;
+  }
   d.cloning = null;
   if (res.exit_code !== 0) {
     d.error = editor.t("form.clone_failed", { reason: lastErrorLine(res) || String(res.exit_code) });
@@ -12619,6 +12676,42 @@ async function cancelRepoClone(): Promise<void> {
 
 // ── Save ─────────────────────────────────────────────────────────────────────
 
+// What Add Project saves: a new project, or this machine's clone of one that
+// has the same remote.
+interface ProjectAdd {
+  name: string;
+  remote: string;
+  path: string;
+  machineKey: string;
+  // A folder that is not a repository, added as a plain folder project.
+  plain: boolean;
+  // Make the clone's parent this machine's clone folder.
+  rememberBase: boolean;
+  cloneNewTo: string;
+}
+
+// Record a project. A remote that is already a project adds this machine's
+// clone to that project; it never renames it or moves a clone it already has.
+// The error, when there is one, is the text to show.
+function addProject(o: ProjectAdd): { repo: Repository } | { error: string } {
+  const existing = o.remote ? loadRepositories().find((r) => sameRemote(r.remote, o.remote)) : null;
+  const known = existing?.clones[o.machineKey];
+  if (existing && known && !samePath(o.machineKey, known, o.path)) {
+    return { error: editor.t("repo.err_remote_taken", { name: existing.name, path: known }) };
+  }
+  // A name picks a repository in the Project list, so two cannot share one.
+  if (!existing && loadRepositories().some((r) => r.name === o.name)) {
+    return { error: editor.t("repo.err_name_taken", { name: o.name }) };
+  }
+  const r: Repository = existing ?? { id: newRepoId(), name: o.name, remote: o.remote, cloneNewTo: o.cloneNewTo, clones: {} };
+  if (o.plain) r.kind = "folder";
+  r.clones[o.machineKey] = o.path;
+  if (existing) editor.setStatus(editor.t("repo.added_to_existing", { name: existing.name }));
+  if (o.rememberBase) setCloneBase(o.machineKey, placeParent(o.path));
+  upsertRepository(r);
+  return { repo: r };
+}
+
 function saveRepoDialog(): void {
   const d = repoDialog;
   if (!d || !repoPathSavable(d)) return;
@@ -12637,28 +12730,21 @@ function saveRepoDialog(): void {
       renderRepoDialog();
       return;
     }
-    const plain = d.addFrom === "folder" && d.check?.state === "not_git";
-    // A remote that is already a project adds this machine's clone to that
-    // project; it never renames it or moves a clone it already has.
-    const existing = remote ? loadRepositories().find((r) => sameRemote(r.remote, remote)) : null;
-    const known = existing?.clones[d.machineKey];
-    if (existing && known && !samePath(d.machineKey, known, path)) {
-      d.error = editor.t("repo.err_remote_taken", { name: existing.name, path: known });
+    const added = addProject({
+      name,
+      remote,
+      path,
+      machineKey: d.machineKey,
+      plain: d.addFrom === "folder" && d.check?.state === "not_git",
+      rememberBase: d.addFrom === "url" && d.rememberBase,
+      cloneNewTo,
+    });
+    if ("error" in added) {
+      d.error = added.error;
       renderRepoDialog();
       return;
     }
-    // A name picks a repository in the Project list, so two cannot share one.
-    if (!existing && loadRepositories().some((o) => o.name === name)) {
-      d.error = editor.t("repo.err_name_taken", { name });
-      renderRepoDialog();
-      return;
-    }
-    const r: Repository = existing ?? { id: newRepoId(), name, remote, cloneNewTo, clones: {} };
-    if (plain) r.kind = "folder";
-    r.clones[d.machineKey] = path;
-    if (existing) editor.setStatus(editor.t("repo.added_to_existing", { name: existing.name }));
-    if (d.addFrom === "url" && d.rememberBase) setCloneBase(d.machineKey, placeParent(path));
-    upsertRepository(r);
+    const r = added.repo;
     editor.setGlobalState(ADD_FROM_KEY, d.addFrom);
     if (d.returnTo === "form" && suspendedForm) {
       suspendedForm.repoId = r.id;
@@ -12684,7 +12770,7 @@ function repoDialogShow(repoId: string | null, machineKey: string): void {
   d.path = fieldOf(r?.clones[machineKey] ?? "");
   d.cloneConfirm = false;
   d.confirmRemove = false;
-  abandonPlace(d.place);
+  detachPlace(d.place);
   d.place = null;
   d.browse.reset();
   d.error = "";
@@ -12788,7 +12874,7 @@ function handleRepoDialogEvent(e: WidgetEvt): void {
       repoPanel?.setFocusKey(`repo_m_pick:${k}`);
       return;
     }
-    abandonPlace(d.place);
+    detachPlace(d.place);
     d.place = newPlaceAsk(r, k, action === "clone" ? "clone" : "existing", repoPlaceHost(d));
     renderRepoDialog();
     const first = d.place.how === "clone" ? "place_clone_path" : "place_folder";
@@ -12798,7 +12884,7 @@ function handleRepoDialogEvent(e: WidgetEvt): void {
   }
   if (e.event_type === "activate" && e.widget_key === "repo_machines_toggle") {
     d.machinesOpen = !d.machinesOpen;
-    abandonPlace(d.place);
+    detachPlace(d.place);
     d.place = null;
     renderRepoDialog();
     return;
@@ -12808,7 +12894,7 @@ function handleRepoDialogEvent(e: WidgetEvt): void {
     const r = loadRepositories()[idx];
     if (!r) return;
     if (e.event_type === "select" && r.id !== d.repoId) {
-      abandonPlace(d.place);
+      detachPlace(d.place);
       d.place = null;
       repoDialogShow(r.id, d.machineKey);
       renderRepoDialog();
@@ -15422,7 +15508,7 @@ async function fetchBranchCompletions(typed: string): Promise<string[]> {
 }
 
 function closeForm(): void {
-  abandonPlace(form?.place);
+  detachPlace(form?.place);
   if (formPanel) {
     formPanel.unmount();
     formPanel = null;
@@ -16758,7 +16844,7 @@ async function submitForm(visit: boolean): Promise<void> {
     const r = formRepo(form);
     const key = formMachineKey(form);
     if (formRepoBlocker(form) || !r || !key) return;
-    abandonPlace(form.place);
+    detachPlace(form.place);
     form.place = Object.assign(newPlaceAsk(r, key, undefined, formPlaceHost(form)), { visit });
     renderForm();
     const first = form.place.how === "clone" ? "place_go" : "place_folder";

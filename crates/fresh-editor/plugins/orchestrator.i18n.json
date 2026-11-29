@@ -544,7 +544,8 @@
     "repo.err_remote_taken": "Този адрес вече е проектът %{name}, клониран в %{path} на тази машина.",
     "repo.added_to_existing": "Този адрес вече е проектът %{name}; клонингът беше добавен към него.",
     "pill.pr_merged": " слят",
-    "pill.pr_closed": " затворен"
+    "pill.pr_closed": " затворен",
+    "repo.cloned_in_background": "%{name} е клониран в %{path} на %{machine}."
   },
   "cs": {
     "backend.devcontainer": "Devcontainer",
@@ -1091,7 +1092,8 @@
     "repo.err_remote_taken": "Tato adresa už patří projektu %{name}, naklonovanému v %{path} na tomto počítači.",
     "repo.added_to_existing": "Tato adresa už patří projektu %{name}; klon byl přidán k němu.",
     "pill.pr_merged": " sloučeno",
-    "pill.pr_closed": " zavřeno"
+    "pill.pr_closed": " zavřeno",
+    "repo.cloned_in_background": "%{name} naklonováno do %{path} na %{machine}."
   },
   "de": {
     "backend.devcontainer": "Devcontainer",
@@ -1638,7 +1640,8 @@
     "repo.err_remote_taken": "Dieses Remote ist bereits das Projekt %{name}, geklont unter %{path} auf diesem Rechner.",
     "repo.added_to_existing": "Dieses Remote ist bereits das Projekt %{name}; dieser Klon wurde ihm hinzugefügt.",
     "pill.pr_merged": " gemergt",
-    "pill.pr_closed": " geschlossen"
+    "pill.pr_closed": " geschlossen",
+    "repo.cloned_in_background": "%{name} nach %{path} auf %{machine} geklont."
   },
   "en": {
     "backend.devcontainer": "Devcontainer",
@@ -2185,7 +2188,8 @@
     "repo.err_remote_taken": "That remote is already the project %{name}, cloned at %{path} on this machine.",
     "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
     "pill.pr_merged": " merged",
-    "pill.pr_closed": " closed"
+    "pill.pr_closed": " closed",
+    "repo.cloned_in_background": "Cloned %{name} to %{path} on %{machine}."
   },
   "es": {
     "backend.devcontainer": "Devcontainer",
@@ -2732,7 +2736,8 @@
     "repo.err_remote_taken": "Ese remoto ya es el proyecto %{name}, clonado en %{path} en esta máquina.",
     "repo.added_to_existing": "Ese remoto ya es el proyecto %{name}; este clon se le ha añadido.",
     "pill.pr_merged": " fusionado",
-    "pill.pr_closed": " cerrado"
+    "pill.pr_closed": " cerrado",
+    "repo.cloned_in_background": "%{name} clonado en %{path} en %{machine}."
   },
   "fr": {
     "backend.devcontainer": "Devcontainer",
@@ -3279,7 +3284,8 @@
     "repo.err_remote_taken": "Ce dépôt distant est déjà le projet %{name}, cloné dans %{path} sur cette machine.",
     "repo.added_to_existing": "Ce dépôt distant est déjà le projet %{name} ; ce clone lui a été ajouté.",
     "pill.pr_merged": " fusionnée",
-    "pill.pr_closed": " fermée"
+    "pill.pr_closed": " fermée",
+    "repo.cloned_in_background": "%{name} cloné dans %{path} sur %{machine}."
   },
   "it": {
     "backend.devcontainer": "Devcontainer",
@@ -3826,7 +3832,8 @@
     "repo.err_remote_taken": "Questo remoto è già il progetto %{name}, clonato in %{path} su questa macchina.",
     "repo.added_to_existing": "Questo remoto è già il progetto %{name}; questo clone gli è stato aggiunto.",
     "pill.pr_merged": " unita",
-    "pill.pr_closed": " chiusa"
+    "pill.pr_closed": " chiusa",
+    "repo.cloned_in_background": "%{name} clonato in %{path} su %{machine}."
   },
   "ja": {
     "backend.devcontainer": "Devcontainer",
@@ -4373,7 +4380,8 @@
     "repo.err_remote_taken": "このリモートはすでにプロジェクト %{name} です。このマシンでは %{path} にクローンされています。",
     "repo.added_to_existing": "このリモートはすでにプロジェクト %{name} です。このクローンをそのプロジェクトに追加しました。",
     "pill.pr_merged": " マージ済み",
-    "pill.pr_closed": " クローズ済み"
+    "pill.pr_closed": " クローズ済み",
+    "repo.cloned_in_background": "%{name} を %{machine} の %{path} にクローンしました。"
   },
   "ko": {
     "backend.devcontainer": "Devcontainer",
@@ -4920,7 +4928,8 @@
     "repo.err_remote_taken": "이 원격은 이미 프로젝트 %{name}이며, 이 컴퓨터의 %{path}에 클론되어 있습니다.",
     "repo.added_to_existing": "이 원격은 이미 프로젝트 %{name}입니다. 이 클론을 해당 프로젝트에 추가했습니다.",
     "pill.pr_merged": " 병합됨",
-    "pill.pr_closed": " 닫힘"
+    "pill.pr_closed": " 닫힘",
+    "repo.cloned_in_background": "%{name}을(를) %{machine}의 %{path}에 클론했습니다."
   },
   "pt-BR": {
     "backend.devcontainer": "Devcontainer",
@@ -5467,7 +5476,8 @@
     "repo.err_remote_taken": "Esse remoto já é o projeto %{name}, clonado em %{path} nesta máquina.",
     "repo.added_to_existing": "Esse remoto já é o projeto %{name}; este clone foi adicionado a ele.",
     "pill.pr_merged": " mesclado",
-    "pill.pr_closed": " fechado"
+    "pill.pr_closed": " fechado",
+    "repo.cloned_in_background": "%{name} clonado em %{path} em %{machine}."
   },
   "ru": {
     "backend.devcontainer": "Devcontainer",
@@ -6014,7 +6024,8 @@
     "repo.err_remote_taken": "Этот удалённый репозиторий уже является проектом %{name}, клонированным в %{path} на этой машине.",
     "repo.added_to_existing": "Этот удалённый репозиторий уже является проектом %{name}; клон добавлен к нему.",
     "pill.pr_merged": " слит",
-    "pill.pr_closed": " закрыт"
+    "pill.pr_closed": " закрыт",
+    "repo.cloned_in_background": "%{name} клонирован в %{path} на %{machine}."
   },
   "th": {
     "backend.devcontainer": "Devcontainer",
@@ -6561,7 +6572,8 @@
     "repo.err_remote_taken": "รีโมตนี้เป็นโปรเจกต์ %{name} อยู่แล้ว โดยโคลนไว้ที่ %{path} บนเครื่องนี้",
     "repo.added_to_existing": "รีโมตนี้เป็นโปรเจกต์ %{name} อยู่แล้ว จึงเพิ่มโคลนนี้เข้าไปในโปรเจกต์นั้น",
     "pill.pr_merged": " รวมแล้ว",
-    "pill.pr_closed": " ปิดแล้ว"
+    "pill.pr_closed": " ปิดแล้ว",
+    "repo.cloned_in_background": "โคลน %{name} ไปที่ %{path} บน %{machine} แล้ว"
   },
   "uk": {
     "backend.devcontainer": "Devcontainer",
@@ -7108,7 +7120,8 @@
     "repo.err_remote_taken": "Цей віддалений репозиторій уже є проєктом %{name}, клонованим у %{path} на цій машині.",
     "repo.added_to_existing": "Цей віддалений репозиторій уже є проєктом %{name}; клон додано до нього.",
     "pill.pr_merged": " злито",
-    "pill.pr_closed": " закрито"
+    "pill.pr_closed": " закрито",
+    "repo.cloned_in_background": "%{name} клоновано в %{path} на %{machine}."
   },
   "vi": {
     "backend.devcontainer": "Devcontainer",
@@ -7655,7 +7668,8 @@
     "repo.err_remote_taken": "Remote này đã là dự án %{name}, được clone tại %{path} trên máy này.",
     "repo.added_to_existing": "Remote này đã là dự án %{name}; bản clone này đã được thêm vào dự án đó.",
     "pill.pr_merged": " đã hợp nhất",
-    "pill.pr_closed": " đã đóng"
+    "pill.pr_closed": " đã đóng",
+    "repo.cloned_in_background": "Đã clone %{name} vào %{path} trên %{machine}."
   },
   "zh-CN": {
     "backend.devcontainer": "Devcontainer",
@@ -8202,6 +8216,7 @@
     "repo.err_remote_taken": "该远程仓库已是项目 %{name}，在本机克隆于 %{path}。",
     "repo.added_to_existing": "该远程仓库已是项目 %{name}；已将此克隆添加到该项目。",
     "pill.pr_merged": " 已合并",
-    "pill.pr_closed": " 已关闭"
+    "pill.pr_closed": " 已关闭",
+    "repo.cloned_in_background": "已将 %{name} 克隆到 %{machine} 上的 %{path}。"
   }
 }
