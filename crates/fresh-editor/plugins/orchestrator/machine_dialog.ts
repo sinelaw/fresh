@@ -78,7 +78,8 @@ const MACHINE_DIALOG_WIDTH_PCT = 60;
 /** Open Add Machine (`existing` null) or Edit Machine. `onClose` runs once it
  *  closes, with the machine saved or null. `template` seeds it from a machine
  *  known only by its address, such as the host of an open window. */
-export function openMachineDialog(md: MachineDialog, 
+export function openMachineDialog(
+  md: MachineDialog,
   existing: Machine | null,
   onClose: (savedKey: string | null) => void,
   template?: Partial<Machine>,

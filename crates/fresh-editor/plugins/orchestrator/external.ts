@@ -5,7 +5,7 @@
 // folder each was filed in.
 
 import { type LivePlan, type LiveSession, liveDetail, livePlan, liveSource, liveWhere, unrepresented } from "../lib/live_sessions.ts";
-import { type DateBucket, type DockStore, FOLDER_NODE_PREFIX, folderById, folderNodeKey, loadExpanded, saveExpanded } from "./dock_store.ts";
+import { DATE_BUCKETS, type DateBucket, type DockStore, FOLDER_NODE_PREFIX, folderById, folderNodeKey, loadExpanded, saveExpanded } from "./dock_store.ts";
 import { type Sessions, allSessions } from "./sessions.ts";
 import { type AgentSession } from "./types.ts";
 import { agoText } from "./util.ts";
@@ -152,7 +152,7 @@ const VIEW_COLLAPSED_KEY = "orchestrator.dock.view_collapsed";
 
 // Every heading the dock can draw, so the expansion set can name them all
 // before the tree that holds them is built.
-export const VIEW_FOLDER_IDS: string[] = [PINNED_VIEW_ID];
+export const VIEW_FOLDER_IDS: readonly string[] = [PINNED_VIEW_ID, ...DATE_BUCKETS.map((b) => dateViewId(b))];
 
 export function isViewFolder(id: string | null | undefined): boolean {
   return typeof id === "string" && id.startsWith(VIEW_FOLDER_PREFIX);

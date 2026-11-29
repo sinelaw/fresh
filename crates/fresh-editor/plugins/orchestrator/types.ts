@@ -556,6 +556,11 @@ export interface DockView {
   showUnfocused(): void;
   // Give the keyboard back to the editor.
   blur(): void;
+  // Note that the keyboard is going elsewhere (a dialog is about to open),
+  // so the dock does not take it back when that closes.
+  markBlurred(): void;
+  // Redraw it from scratch, re-reading which folders are open.
+  rebuild(): void;
 }
 
 // The New Workspace form as the modules see it, made by orchestrator.ts like

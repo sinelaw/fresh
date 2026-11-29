@@ -207,7 +207,8 @@ export function confirmTitle(confirm: { action: LifecycleAction; ids: number[] }
 // renders this directly: the host already frames that panel, and a
 // `labeledSection` inside it drew a second, content-hugging box in the
 // top-left corner of the first.
-export function buildConfirmBody(lc: Lifecycle, 
+export function buildConfirmBody(
+  lc: Lifecycle,
   confirm: { action: LifecycleAction; ids: number[] },
 ): WidgetSpec {
   const { action, ids } = confirm;
@@ -567,7 +568,8 @@ export async function archiveOneNow(lc: Lifecycle, dock: DockView, id: number): 
 // can always be opened there again). Handles discovered on-disk
 // worktrees (no window to close). Does NOT trigger sync — the caller
 // batches it.
-export function deleteOne(lc: Lifecycle, 
+export function deleteOne(
+  lc: Lifecycle,
   dock: DockView,
   id: number,
   // Whether to remove the worktree as well as the workspace record. The
@@ -716,7 +718,8 @@ export interface LifecycleBatchResult {
 /// dock to report "nothing eligible", the API to throw the reason), and
 /// silently dropping an ineligible id would turn the API's refusal into a
 /// success.
-export async function runLifecycleBatch(lc: Lifecycle, 
+export async function runLifecycleBatch(
+  lc: Lifecycle,
   dock: DockView,
   action: "archive" | "delete",
   targets: number[],
@@ -767,7 +770,8 @@ export function runStopBatch(lc: Lifecycle, targets: number[]): number {
 // Run a confirmed Stop / Archive / Delete from the dock's row menu.
 // Re-checks eligibility at execution time (the row may have gone stale
 // between confirm and run) and reports the outcome in the status bar.
-export async function runConfirmedAction(lc: Lifecycle, 
+export async function runConfirmedAction(
+  lc: Lifecycle,
   dock: DockView,
   action: LifecycleAction,
   ids: number[],
@@ -787,7 +791,8 @@ export async function runConfirmedAction(lc: Lifecycle,
   // Read the checkbox once, here: the batch below runs across several awaits
   // and the dialog it came from is already gone.
   const removeWorktree = action === "delete" ? lc.confirmRemoveWorktree : true;
-  const { ok: okCount, lastErr, note } = await runLifecycleBatch(lc, 
+  const { ok: okCount, lastErr, note } = await runLifecycleBatch(
+    lc,
     dock,
     action,
     targets,

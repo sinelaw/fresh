@@ -92,7 +92,8 @@ async function probeSpawn(pr: Probes, s: AgentSession, command: string, args: st
 
 // One probe on behalf of several sessions, run in `cwd` on the first one's
 // machine: it counts as each one's, so holding any of them off kills it.
-async function probeSpawnFor(pr: Probes, 
+async function probeSpawnFor(
+  pr: Probes,
   members: AgentSession[],
   cwd: string,
   command: string,
@@ -271,7 +272,8 @@ function pickPr(
 // Kept per checkout for a while; `null` when gh can't tell.
 const PR_REPO_TTL_MS = 10 * 60_000;
 
-async function prRepo(pr: Probes, 
+async function prRepo(
+  pr: Probes,
   key: string,
   members: AgentSession[],
   cwd: string,

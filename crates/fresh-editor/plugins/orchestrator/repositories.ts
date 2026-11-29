@@ -150,7 +150,8 @@ export function cloneMachineKeys(px: Projects): string[] {
 
 // Ask one machine about one path: does it exist, is it a repository, what is
 // its origin and branch. Local runs git directly; a remote asks once over ssh.
-export async function checkClonePath(px: Projects, 
+export async function checkClonePath(
+  px: Projects,
   machineKey: string,
   path: string,
   remote: string,
@@ -262,7 +263,8 @@ export function startClone(px: Projects, machineKey: string, remote: string, pat
   const done = (async (): Promise<SpawnResult> => {
     // A symlink is refused outright, even to an empty folder: the clone is
     // moved into place with `rmdir` + `mv`, which would not follow it.
-    const pre = await run(machineShell(px, 
+    const pre = await run(machineShell(
+      px,
       machineKey,
       `if [ -L ${dest} ] || { [ -e ${dest} ] && ! { [ -d ${dest} ] && [ -z "$(ls -A ${dest} 2>/dev/null)" ]; }; }; then ${taken}; exit 1; fi`,
       REMOTE_PROBE_TIMEOUT_S,
@@ -281,7 +283,8 @@ export function startClone(px: Projects, machineKey: string, remote: string, pat
     // meanwhile stays as it is and the clone is dropped instead; so is one
     // that can't be moved there.
     finishing = true;
-    return await run(machineShell(px, 
+    return await run(machineShell(
+      px,
       machineKey,
       `if [ -L ${dest} ] || { [ -e ${dest} ] && ! rmdir ${dest} 2>/dev/null; }; then ${taken}; rm -rf ${stage}; exit 1; fi; mv ${stage} ${dest} || { rm -rf ${stage}; exit 1; }`,
       REMOTE_PROBE_TIMEOUT_S,
@@ -410,7 +413,8 @@ type RepoBrowseEntry = BrowseEntry;
 
 // The folders of `dir` on the dialog's machine, with a `git` tag on those that
 // hold a `.git`. Local reads the directory; a remote lists it over ssh.
-async function listMachineDir(px: Projects, 
+async function listMachineDir(
+  px: Projects,
   machineKey: string,
   dir: string,
   files = false,

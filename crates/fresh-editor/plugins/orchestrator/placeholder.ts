@@ -5,8 +5,9 @@
 // label, which that page shows.
 
 import { WidgetPanel, type WidgetSpec, button, col, endRow, label, row, spacer } from "../lib/widgets.ts";
-import { type DockStore, workspaceDisplayName } from "./dock_store.ts";
+import { type DockStore, hasLiveCoTenant, loadNames, saveNames, stableIdKey, workspaceDisplayName } from "./dock_store.ts";
 import { type AgentSession, type DockView, type PendingCreate } from "./types.ts";
+import { normRoot } from "./util.ts";
 
 const editor = getEditor();
 
@@ -212,4 +213,35 @@ export function pendingMsgFg(p: PendingCreate): string {
 // `creating` is passive (the create is running; the only action is Dismiss).
 export function pendingActionable(p: PendingCreate): boolean {
   return p.phase !== "creating";
+}
+
+// Set (or, with an empty name, clear) the manual name for a session and
+// refresh its resolved label. Clearing lets the auto-name / host label take
+// over again.
+export function renameWorkspace(ph: PlaceholderPages, s: AgentSession, name: string): void {
+  const rootKey = normRoot(s.root);
+  const store = loadNames(ph.dockStore);
+  const trimmed = name.trim();
+  if (s.stableId) {
+    const idKey = stableIdKey(s.stableId);
+    if (trimmed) store[idKey] = trimmed;
+    else delete store[idKey];
+    // Keep the per-root entry in step when it can only mean this
+    // workspace, so root-keyed lookups (a later discovered row at this
+    // root, a legacy workspace file) agree with the rename / clear.
+    // With a co-tenant present the entry may still name *that*
+    // workspace, so it is left alone — touching it is exactly the
+    // "renaming the extracted workspace renamed the original too" bug.
+    // A still-being-created workspace is borrowing its project's root the
+    // same way, so it never writes the root entry either.
+    if (!hasLiveCoTenant(ph.dockStore, s) && !s.pending) {
+      if (trimmed) store[rootKey] = trimmed;
+      else delete store[rootKey];
+    }
+  } else {
+    if (trimmed) store[rootKey] = trimmed;
+    else delete store[rootKey];
+  }
+  saveNames(ph.dockStore);
+  applyResolvedLabel(ph, s);
 }

@@ -112,7 +112,8 @@ export function pendingCreatingMessage(spec: CreateSpec): string {
 // the connect itself (`attachRemoteAgent`), which meant there was nothing to
 // land in while it ran and nothing to report on when it failed; the connect
 // now adopts this placeholder instead (`adopt_window`).
-export async function startPendingWorkspace(cr: Creator, 
+export async function startPendingWorkspace(
+  cr: Creator,
   spec: CreateSpec,
   opts?: { restored?: boolean; visit?: boolean; label?: string },
 ): Promise<number> {
@@ -509,7 +510,8 @@ export async function runLocalCreate(cr: Creator, id: number): Promise<void> {
         if (/already exists/i.test(addRes.stderr || "")) {
           failPending(cr, id, editor.t("err.branch_exists", { branch: newBranch }));
         } else {
-          failPending(cr, 
+          failPending(
+            cr,
             id,
             lastNonEmptyLine(addRes.stderr) || editor.t("err.worktree_add_failed"),
           );
@@ -525,7 +527,8 @@ export async function runLocalCreate(cr: Creator, id: number): Promise<void> {
         repoRoot,
       );
       if (addRes.code !== 0) {
-        failPending(cr, 
+        failPending(
+          cr,
           id,
           lastNonEmptyLine(addRes.stderr) || editor.t("err.worktree_add_failed"),
         );
@@ -547,7 +550,8 @@ export async function runLocalCreate(cr: Creator, id: number): Promise<void> {
           repoRoot,
         );
         if (fallback.code !== 0) {
-          failPending(cr, 
+          failPending(
+            cr,
             id,
             lastNonEmptyLine(fallback.stderr) ||
               lastNonEmptyLine(addRes.stderr) ||
@@ -601,7 +605,8 @@ export async function runLocalCreate(cr: Creator, id: number): Promise<void> {
       projectPath,
     );
     if (coRes.code !== 0) {
-      failPending(cr, 
+      failPending(
+        cr,
         id,
         lastNonEmptyLine(coRes.stderr) || editor.t("err.worktree_add_failed"),
       );
@@ -869,7 +874,8 @@ export async function runRemoteCreate(cr: Creator, id: number): Promise<void> {
         // create wedged mid-step. This is the state the study recorded as
         // "permanently in progress".
         setPendingMessage(cr, id, editor.t("dock.pending_awaiting_hostkey"));
-        const trusted = await offerHostKeyTrust(cr.hostKey, 
+        const trusted = await offerHostKeyTrust(
+          cr.hostKey,
           spec.remoteWorktree.ssh,
           spec.facet.detail,
         );

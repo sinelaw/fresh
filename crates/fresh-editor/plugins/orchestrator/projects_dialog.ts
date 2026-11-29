@@ -51,7 +51,8 @@ export function createProjectsDialog(projects: Projects, machines: Machines, mac
 // On success `record` saves what the clone was for and returns the project's
 // name for the message, or null when it already reported a problem; then
 // `landed` redraws what may be showing the project now.
-function finishDetachedClone(pd: ProjectsDialog, 
+function finishDetachedClone(
+  pd: ProjectsDialog,
   res: SpawnResult,
   path: string,
   machineKey: string,
@@ -194,7 +195,8 @@ export function placeAskRows(pd: ProjectsDialog, a: PlaceAsk): WidgetSpec[] {
   return out;
 }
 
-function placeCheckRows(pd: ProjectsDialog, 
+function placeCheckRows(
+  pd: ProjectsDialog,
   a: PlaceAsk,
   r: Repository,
   note: (t: string, s?: Partial<OverlayOptions>) => WidgetSpec,
