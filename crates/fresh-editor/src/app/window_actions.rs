@@ -60,6 +60,8 @@ impl crate::app::Editor {
             local_filesystem: std::sync::Arc::clone(&self.local_filesystem),
             buffer_id_alloc: self.buffer_id_alloc.clone(),
             terminal_id_alloc: self.terminal_id_alloc.clone(),
+            graphics_host: self.graphics_host.clone(),
+            terminal_colors: self.terminal_colors.clone(),
             time_source: std::sync::Arc::clone(&self.time_source),
             dir_context: self.dir_context.clone(),
             tokio_runtime: self.tokio_runtime.clone(),
@@ -418,7 +420,7 @@ impl crate::app::Editor {
         command: Option<Vec<String>>,
         title: Option<String>,
         connection: std::sync::Arc<crate::services::authority::Connection>,
-        resume: Option<Vec<String>>,
+        agent_resume: Option<crate::workspace::AgentResume>,
         env: Option<HashMap<String, String>>,
         allow_script: bool,
         adopt: Option<WindowId>,
@@ -579,7 +581,7 @@ impl crate::app::Editor {
         // An explicit `resume` argv (agent-resume) supersedes the launch
         // command on restore — see `restore_terminal_from_workspace`.
         if let Some(target) = self.windows.get_mut(&id) {
-            target.mark_terminal_restorable(terminal_id, Some(restore_command), resume);
+            target.mark_terminal_restorable(terminal_id, Some(restore_command), agent_resume);
             // File the token this terminal's child was handed, so workspace
             // capture persists the grant and a restore re-mints it — without
             // it a restored agent keeps its conversation but loses the ability
@@ -1187,8 +1189,8 @@ impl crate::app::Editor {
         let backing = src.terminal_backing_files.remove(&terminal_id);
         let log = src.terminal_log_files.remove(&terminal_id);
         let command = src.terminal_commands.remove(&terminal_id);
-        let resume = src.terminal_resume_commands.remove(&terminal_id);
-        let resume_requires = src.terminal_resume_requires.remove(&terminal_id);
+        let agent_resume = src.terminal_agent_resume.remove(&terminal_id);
+        let program_resumed = src.program_resumed_terminals.remove(&terminal_id);
         let ephemeral = src.ephemeral_terminals.remove(&terminal_id);
         let explicit_title = src.terminal_explicit_titles.remove(&buffer_id);
         let fg_name = src.terminal_fg_cache.remove(&buffer_id);
@@ -1216,11 +1218,11 @@ impl crate::app::Editor {
         if let Some(c) = command {
             tgt.terminal_commands.insert(new_id, c);
         }
-        if let Some(c) = resume {
-            tgt.terminal_resume_commands.insert(new_id, c);
+        if let Some(r) = agent_resume {
+            tgt.terminal_agent_resume.insert(new_id, r);
         }
-        if let Some(path) = resume_requires {
-            tgt.terminal_resume_requires.insert(new_id, path);
+        if program_resumed {
+            tgt.program_resumed_terminals.insert(new_id);
         }
         if ephemeral {
             tgt.ephemeral_terminals.insert(new_id);

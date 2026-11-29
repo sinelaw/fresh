@@ -91,7 +91,7 @@ lists. Nothing is edited, only deleted:
    the release notes), docs/icons/linux, docs/.vitepress/config.ts and
    docs/configuration/{actions,keyboard}.md (read by tests, one of which
    debian/rules runs), and scripts/{debian.py,write-install-receipt.sh,
-   install.sh,fake-devcontainer,fake-lsp}.
+   install.sh,fake-lsp}.
 
 Removing fresh-gui leaves the manifests naming it. Up to 0.5.9, patches/0002
 removes those references; later releases' scripts/debian.py patch-manifests

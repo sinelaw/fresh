@@ -67,10 +67,15 @@ use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
 /// to the original string so the spawn still surfaces a meaningful error
 /// rather than masking a genuine typo.
 ///
+/// It also makes `PATH` order hold: given a bare name, `CreateProcess`
+/// searches the application's directory and `System32` before `PATH`, so a
+/// `docker.exe` in `System32` won over the one the user (or a test) put
+/// first on `PATH`.
+///
 /// On other platforms it is a pass-through: a plain `PATH` lookup already
 /// does the right thing and pre-resolving would differ only cosmetically.
 #[cfg(windows)]
-fn resolve_program(command: &str) -> Cow<'_, str> {
+pub(crate) fn resolve_program(command: &str) -> Cow<'_, str> {
     match which::which(command) {
         Ok(path) => Cow::Owned(path.to_string_lossy().into_owned()),
         Err(_) => Cow::Borrowed(command),
@@ -79,8 +84,44 @@ fn resolve_program(command: &str) -> Cow<'_, str> {
 
 /// Non-Windows pass-through — see the Windows variant for rationale.
 #[cfg(not(windows))]
-fn resolve_program(command: &str) -> Cow<'_, str> {
+pub(crate) fn resolve_program(command: &str) -> Cow<'_, str> {
     Cow::Borrowed(command)
+}
+
+/// A command for a process on this computer: `program` resolved as every
+/// local spawn resolves it ([`resolve_program`]), with `args`.
+///
+/// On Windows, `cmd.exe` parses its own command line and does not undo the
+/// C-runtime quoting `Command` applies (`"` becomes `\"`), so a command string
+/// with quotes in it reached cmd mangled. When the arguments end in `/c`
+/// followed by exactly one argument, that argument is the command line cmd
+/// runs: it is passed raw, in quotes, after `/s` so cmd strips exactly those
+/// quotes, as `app::shell_command` and Node's `shell: true` do. Any other cmd
+/// invocation, such as `cmd /c start "" <url>`, keeps the normal quoting.
+pub(crate) fn host_command(program: &str, args: &[String]) -> tokio::process::Command {
+    let resolved = resolve_program(program);
+    let mut cmd = tokio::process::Command::new(resolved.as_ref());
+    #[cfg(windows)]
+    if is_cmd_exe(&resolved) {
+        if let [head @ .., slash_c, line] = args {
+            if slash_c.eq_ignore_ascii_case("/c") {
+                cmd.args(head.iter().filter(|a| !a.eq_ignore_ascii_case("/s")))
+                    .args(["/s", "/c"])
+                    .raw_arg(format!("\"{line}\""));
+                return cmd;
+            }
+        }
+    }
+    cmd.args(args);
+    cmd
+}
+
+/// Whether `program` (a name or a path) is `cmd.exe`.
+#[cfg(windows)]
+fn is_cmd_exe(program: &str) -> bool {
+    std::path::Path::new(program)
+        .file_stem()
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("cmd"))
 }
 
 /// Result of spawning a process

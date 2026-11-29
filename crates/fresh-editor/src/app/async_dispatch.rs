@@ -647,6 +647,15 @@ impl Editor {
             self.update_plugin_state_snapshot();
         }
 
+        // A command that edited a buffer (`insertText`, `replaceRange`,
+        // `replaceInBuffer`, ...) is announced in the pass that applied it
+        // rather than whenever the next one happens to come round — the
+        // editor may well be sitting idle waiting for input by then.
+        #[cfg(feature = "plugins")]
+        if processed_any_commands {
+            self.fire_buffer_modified_for_changed_buffers();
+        }
+
         // Process pending plugin action completions
         #[cfg(feature = "plugins")]
         {
@@ -1535,23 +1544,19 @@ impl Editor {
                 .get(&terminal_id)
                 .filter(|argv| !argv.is_empty())
                 .cloned(),
-            resume: window
-                .terminal_resume_commands
-                .get(&terminal_id)
-                .filter(|argv| !argv.is_empty())
-                .cloned(),
+            agent_resume: window.terminal_agent_resume.get(&terminal_id).cloned(),
             ephemeral: window.ephemeral_terminals.contains(&terminal_id),
             script_access: window.terminal_has_script_access(terminal_id),
             title: None,
             auto_title: None,
             held_by_trust: false,
-            resume_requires: window.terminal_resume_requires.get(&terminal_id).cloned(),
             // The launcher named what a conversation leaves behind: the
             // window's own machine says whether it is there. Named nothing,
             // or where it pointed can't be read: a resume, as ever.
             nothing_to_resume: window
-                .terminal_resume_requires
+                .terminal_agent_resume
                 .get(&terminal_id)
+                .and_then(|r| r.requires.as_deref())
                 .is_some_and(|path| window.resume_target_missing(path)),
         }
     }
@@ -1573,14 +1578,41 @@ impl Editor {
         // winding down); then there is nothing left to tear down, but the
         // plugin hook below still fires.
         let mut close_buffer = None;
+        let mut resume_records_changed = false;
+        let now = self.time_source().now();
         if let Some(window) = self.windows.get_mut(&exited_window_id) {
             let buffer_id = window
                 .terminal_buffers
                 .iter()
                 .find(|(_, tb)| tb.terminal_id == terminal_id)
                 .map(|(&id, _)| id);
+            // A shell pane restored running its OSC 7577 program.
+            let back_to_shell = window.program_resumed_terminals.remove(&terminal_id);
+            // A change the periodic check hasn't saved yet (typically the
+            // program's `clear` right before it exited) dies with the handle.
+            resume_records_changed = back_to_shell
+                || window
+                    .terminal_manager
+                    .get(terminal_id)
+                    .is_some_and(|h| h.poll_program_resume(now));
             Self::teardown_exited_terminal(window, terminal_id, exit_code);
-            close_buffer = buffer_id.filter(|&id| Self::closes_on_exit(window, id, terminal_id));
+            match buffer_id {
+                Some(id) if back_to_shell => {
+                    if window.restart_terminal_buffer(id).is_none() {
+                        tracing::warn!(
+                            "Could not start the shell again after terminal {}'s resumed program exited",
+                            terminal
+                        );
+                    }
+                }
+                _ => {
+                    close_buffer =
+                        buffer_id.filter(|&id| Self::closes_on_exit(window, id, terminal_id));
+                }
+            }
+        }
+        if resume_records_changed {
+            self.checkpoint_window_workspace(exited_window_id);
         }
         // The self-update terminal is where its outcome is read.
         let close_buffer =

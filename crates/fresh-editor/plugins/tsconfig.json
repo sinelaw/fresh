@@ -15,6 +15,7 @@
     "lib/fresh.d.ts",
     "lib/agent_scanner.ts",
     "lib/claude_code_format.ts",
+    "lib/agent_launch.ts",
     "lib/discovery.ts",
     "lib/tmux_format.ts",
     "lib/finder.ts",

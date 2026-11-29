@@ -10333,6 +10333,8 @@ impl JsEditorApi {
             command: None,
             title: None,
             resume: None,
+            resume_requires: None,
+            relaunch: None,
             env: None,
             allow_script: None,
         });
@@ -10354,6 +10356,8 @@ impl JsEditorApi {
             command: opts.command,
             title: opts.title,
             resume: opts.resume,
+            resume_requires: opts.resume_requires,
+            relaunch: opts.relaunch,
             env: opts.env,
             allow_script: opts.allow_script.unwrap_or(false),
             request_id: id,
@@ -10391,6 +10395,7 @@ impl JsEditorApi {
                 title: opts.title,
                 resume: opts.resume,
                 resume_requires: opts.resume_requires,
+                relaunch: opts.relaunch,
                 env: opts.env,
                 allow_script: opts.allow_script.unwrap_or(false),
                 adopt_window: opts.adopt_window.map(fresh_core::WindowId),
@@ -12080,7 +12085,9 @@ impl QuickJsBackend {
         self.services
             .set_js_execution_state(format!("action '{}' (fn: {})", action_name, function_name));
 
-        tracing::info!(
+        // Every action — including each tick of a plugin's `setInterval` —
+        // comes through here, so these lines are `trace` (#3899).
+        tracing::trace!(
             "start_action: BEGIN '{}' -> function '{}'",
             action_name,
             function_name
@@ -12141,12 +12148,9 @@ impl QuickJsBackend {
             None => format!(
                 r#"
             (function() {{
-                console.log('[JS] start_action: calling {fn}');
                 try {{
                     if (typeof {fn} === 'function') {{
-                        console.log('[JS] start_action: {action} is a function, invoking...');
                         {fn}{args};
-                        console.log('[JS] start_action: {action} invoked (may be async)');
                     }} else {{
                         console.error('[JS] Action {action} is not defined as a global function');
                     }}
@@ -12161,18 +12165,18 @@ impl QuickJsBackend {
             ),
         };
 
-        tracing::info!("start_action: evaluating JS code");
+        tracing::trace!("start_action: evaluating JS code");
         context.with(|ctx| {
             if let Err(e) = ctx.eval::<fresh_js::Value, _>(code.as_bytes()) {
                 log_js_error(&ctx, e, &format!("action {}", action_name));
             }
-            tracing::info!("start_action: running pending microtasks");
+            tracing::trace!("start_action: running pending microtasks");
             // Run any immediate microtasks
             let count = run_pending_jobs_checked(&ctx, &format!("start_action {}", action_name));
-            tracing::info!("start_action: executed {} pending jobs", count);
+            tracing::trace!("start_action: executed {} pending jobs", count);
         });
 
-        tracing::info!("start_action: END '{}'", action_name);
+        tracing::trace!("start_action: END '{}'", action_name);
 
         // Clear execution state (action started, may still be running async)
         self.services.clear_js_execution_state();
@@ -12303,7 +12307,8 @@ impl QuickJsBackend {
         result_json: &str,
     ) {
         let id = callback_id.as_u64();
-        tracing::debug!("resolve_callback: starting for callback_id={}", id);
+        // Every awaited host call resolves here: `trace` (#3899).
+        tracing::trace!("resolve_callback: starting for callback_id={}", id);
 
         // Find the plugin name and then context for this callback
         let plugin_name = {
@@ -12410,7 +12415,7 @@ impl QuickJsBackend {
 
             // IMPORTANT: Run pending jobs to process Promise continuations
             let job_count = run_pending_jobs_checked(&ctx, &format!("resolve_callback {}", id));
-            tracing::info!(
+            tracing::trace!(
                 "resolve_callback: executed {} pending jobs for callback_id={}",
                 job_count,
                 id

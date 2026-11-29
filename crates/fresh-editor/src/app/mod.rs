@@ -29,6 +29,7 @@ mod editor_accessors;
 mod editor_init;
 mod engine_data;
 pub use engine_data::WebMenu;
+mod agent_resume;
 mod event_apply;
 pub mod event_debug;
 mod event_debug_actions;
@@ -84,6 +85,7 @@ pub(crate) mod plugin_timers;
 mod popup_actions;
 mod popup_dialogs;
 mod popup_overlay_actions;
+mod program_resume;
 mod prompt_actions;
 mod prompt_lifecycle;
 mod recovery_actions;
@@ -106,6 +108,7 @@ mod split_actions;
 mod stdin_stream;
 mod tab_drag;
 mod terminal;
+pub(crate) mod terminal_images;
 pub(crate) mod tree_move_preview;
 pub use terminal::PluginTerminalSpec;
 mod terminal_input;
@@ -173,6 +176,14 @@ pub fn editor_tick(
     // Repair any LSP document whose change stream was broken while its server
     // was not draining commands, so diagnostics recover without needing the
     // user to type again (#3038).
+    // A terminal program that began a synchronized update and went quiet
+    // (or died) before ending it: show what it held back once the update
+    // times out, as kitty does.
+    for window in editor.windows.values() {
+        if window.expire_terminal_syncs() {
+            needs_render = true;
+        }
+    }
     for window in editor.windows.values_mut() {
         if window.resync_desynced_lsp_documents() {
             needs_render = true;
@@ -238,6 +249,8 @@ pub fn editor_tick(
     if editor.poll_stdin_streaming() {
         needs_render = true;
     }
+
+    editor.check_program_resume_records();
 
     if let Err(e) = editor.auto_recovery_save_dirty_buffers() {
         tracing::debug!("Auto-recovery-save error: {}", e);
@@ -637,6 +650,30 @@ pub struct Editor {
     /// windows.
     pub(crate) terminal_id_alloc: crate::services::terminal::TerminalIdAllocator,
 
+    /// The outer terminal's graphics, shared with every terminal: how their
+    /// programs' images reach the screen, and its cell size in pixels.
+    pub(crate) graphics_host: crate::services::terminal::GraphicsHost,
+
+    /// The colors terminal panes are drawn in, for their programs' color
+    /// queries; refreshed from the theme every frame.
+    pub(crate) terminal_colors: crate::services::terminal::TerminalColors,
+
+    /// What of terminal programs' images is on the outer terminal, so each
+    /// frame sends only the changes (see `terminal_images`).
+    pub(crate) terminal_images: crate::app::terminal_images::ImageCompositor,
+
+    /// The last frame's image output for the outer terminal, to write after
+    /// the frame's cells (`take_graphics_output`).
+    pub(crate) graphics_output: Vec<u8>,
+    /// Whether frames are drawn on an outer terminal that can be sent
+    /// images (the terminal UI, daemon mode), which
+    /// `configure_terminal_graphics` says. Otherwise (the GUI, the web UI)
+    /// terminal images are always drawn into the cells, as half blocks.
+    pub(crate) outer_terminal_graphics: bool,
+    /// The window the last frame drew (see the terminal fitting in
+    /// `Editor::render`).
+    pub(crate) last_framed_window: Option<fresh_core::WindowId>,
+
     /// Configuration.
     ///
     /// Stored as `Arc<Config>` so that mutations go through `Arc::make_mut`
@@ -896,6 +933,20 @@ pub struct Editor {
     /// Test override for the system clipboard a terminal paste reads; see
     /// `Clipboard::paste_for_terminal`. `None` reads the real one.
     pub(super) system_clipboard_probe: Option<fn() -> crate::services::clipboard::SystemClipboard>,
+    /// The `Buffer::version` each buffer had when `buffer_modified` was last
+    /// fired for it. A buffer missing from the map has not been looked at
+    /// yet: it is recorded, and nothing is announced for it, so opening a
+    /// file is not reported as an edit to it. Entries for closed buffers are
+    /// dropped on the next pass. See
+    /// `Editor::fire_buffer_modified_for_changed_buffers`.
+    pub(crate) plugin_buffer_versions: std::collections::HashMap<BufferId, u64>,
+    /// Test override for `clipboard::PASTE_INLINE_WAIT`, the budget
+    /// `paste()` gives the clipboard read before it falls back to the
+    /// placeholder path. A test that must exercise one of the two paths
+    /// sets this rather than racing the real budget: a long one turns the
+    /// wait into "block until the read answers" (the fast path), a zero one
+    /// into "never wait" (the placeholder path).
+    pub(super) paste_inline_wait: Option<std::time::Duration>,
 
     // split_manager and split_view_states moved onto `Window`. Access
     // via `Editor::split_manager()` / `split_manager_mut()` and
@@ -1667,6 +1718,12 @@ pub struct Editor {
     /// pane jumps animate unconditionally; same-pane jumps animate when
     /// the cursor moved more than two rows or at least ten columns.
     pub(crate) previous_cursor_screen_pos: Option<((u16, u16), LeafId)>,
+    /// Where the last frame's caret is when the frame drew it into its own
+    /// cells and showed no hardware cursor (several cursors — see
+    /// `char_style::CursorPaint`). The frontend parks the hidden hardware
+    /// cursor here after drawing ([`Editor::hidden_caret`]), so input methods
+    /// and screen readers that follow it still find the caret.
+    pub(crate) hidden_caret: Option<(u16, u16)>,
     /// ID of the most recent cursor-jump animation, kept so successive jumps
     /// cancel the prior one instead of stacking trail effects.
     pub(crate) cursor_jump_animation: Option<crate::view::animation::AnimationId>,

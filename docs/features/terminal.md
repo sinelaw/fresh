@@ -51,6 +51,23 @@ To have a shell's tab close when you `exit` it (or press `Ctrl+D`) instead, turn
 
 In a terminal pane, `Ctrl+V` pastes the system clipboard's text. When the clipboard holds no text, for example an image you copied, `Ctrl+V` goes to the program instead, so an agent CLI such as Claude Code can read the image from the clipboard itself. Turn off **Pass Ctrl V Without Text** under **Settings → Terminal** (`terminal.pass_ctrl_v_without_text`) to paste your last yank in that case instead. When the system clipboard can't be read at all (no display, over SSH), `Ctrl+V` pastes your last yank either way.
 
+## Programs That Resume Themselves
+
+Fresh's terminals implement the [Program Resume protocol](https://www.superlogical.com/rex/docs/build/program-resume) (OSC 7577). Each local terminal gives its shell a secret token in `OSC7577_TOKEN`. A program that supports the protocol uses it to tell Fresh how to resume itself, for example `nvim -S <session>` or `lazygit` in a given directory. When the workspace is reopened, that terminal comes back **running the program** in the directory it named, instead of a bare shell. Once the program quits, the terminal is its shell again.
+
+*   Only a signed report counts. Anything else that prints the sequence (a log being `cat`'d, a remote host) is ignored.
+*   The report must come from a process still running in that terminal when the workspace is saved. A program you quit, or one that sent `clear`, leaves nothing behind.
+*   A resumed program keeps its record across further restarts until it reports again or exits.
+*   Records are saved as they change (within a second), not only at quit, so a program still comes back after Fresh is killed — logout, reboot, a crash. A program that exits a second or two before Fresh does (as at logout) still counts as running.
+*   A resumed program starts in the directory it reported, else the one it was in when it reported, else the workspace root — never a directory a shell merely announced (OSC 7).
+*   Nothing is resumed when the directory it reported is gone, or when Fresh runs as root unless `terminal.resume_programs_as_root` is on. Container and SSH terminals never get a token, and neither does a `terminal.shell` that leaves the machine or the user (`ssh`, `distrobox`, `toolbox`, `sudo`, … — also behind `env` or `nice`). It is off on Windows. A program that can't be started (no longer installed, say) leaves the terminal as the shell it was.
+*   A terminal with an Orchestrator agent-resume spec comes back the way its launcher configured (`terminal.resume_agents`), whatever the agent itself reported.
+*   The program runs directly, never through shell source. It starts with the terminal's environment, not your shell's startup files.
+
+Turn it off with **Settings → Terminal → Resume Programs** (`terminal.resume_programs`, default on): terminals then get no token, so nothing is recorded or resumed, and restored terminals come back as shells.
+
+Fresh is also a resumable program itself, in any terminal that offers the protocol; see [Daemon Mode](./session-persistence.md#terminals-that-restore-running-programs-osc-7577).
+
 ## Terminal Modes
 
 The terminal has two modes, and a status message announces each switch:
@@ -102,6 +119,36 @@ By default the integrated terminal runs `$SHELL` (or the platform default if `$S
 ```
 
 The override applies to host-shell terminals; wrappers that re-parent the shell keep their own spawn contract and ignore `terminal.shell`. This includes `docker exec` when attached to a devcontainer and the `ssh -t` wrapper used when [editing a remote over SSH](./ssh.md) — in those cases the terminal opens the shell *inside the container / on the remote host*, rooted at the workspace.
+
+## Images
+
+Programs in the terminal can show pictures with the [kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/) — `kitten icat`, `yazi` previews, `timg`, `chafa -f kitty`, `viu`, Neovim image plugins and anything else that asks the terminal whether it supports it. Images scroll with the text around them, stay inside their pane, and are hidden under popups and menus.
+
+How they reach your screen depends on the terminal Fresh runs in (**Settings → Terminal → Graphics**, `terminal.graphics`):
+
+| `terminal.graphics` | Drawn as | Picked by `auto` for |
+|---|---|---|
+| `kitty` | the outer terminal's own kitty graphics | kitty, Ghostty, WezTerm |
+| `sixel` | sixel images | foot, Windows Terminal, iTerm2, Konsole, mlterm, contour |
+| `half_blocks` | colored `▀` characters, two pixels per cell | everything else, inside tmux/screen/Zellij, the GUI and the browser |
+
+The environment variable `FRESH_TERMINAL_GRAPHICS` (same values, or `off`) overrides the automatic choice, for when you run Fresh in a terminal it doesn't recognize.
+
+Two more settings sit beside it:
+
+*   **Kitty Graphics** (`terminal.kitty_graphics`, default on): turn it off and programs' image commands are ignored and unanswered, so they fall back to text.
+*   **Advertise Image Support** (`terminal.advertise_image_support`): whether a program that asks if the terminal can show images is told it can. `auto` (default) says yes only when images are drawn as real images (kitty graphics or sixel). Where Fresh could only draw half blocks, programs keep their own text rendering, which is usually as good. `always` and `never` do what they say. Images a program sends without asking are shown either way.
+
+Programs size images in pixels, so the terminal reports its size in pixels (`TIOCGWINSZ`, `CSI 14 t`, `CSI 16 t`) using the cell size your terminal reports. When it reports none, neither does Fresh, and images are laid out assuming 10×20 pixel cells.
+
+Limitations:
+
+*   Animation (`a=f`, `a=a`, `a=c`) is not supported.
+*   Images are not shown in the read-only scrollback view or restored with a session.
+*   An image goes away once every cell it covers has been overwritten or erased (writing over part of it doesn't remove it). kitty keeps an image through line and character erases until the screen is cleared.
+*   When the program runs on another machine (an SSH or container terminal), images must be sent inline: file and shared-memory transfers are refused, since they would name this machine's files.
+
+Programs that ask the terminal for its colors (`OSC 10`/`11`/`4` with `?`, how many pick a light or dark look) get the colors the pane is drawn in: the theme's terminal foreground and background.
 
 ## Tips and Quirks
 

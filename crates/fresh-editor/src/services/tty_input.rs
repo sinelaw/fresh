@@ -256,6 +256,10 @@ pub struct TtyReader {
     parser: InputParser,
     queue: VecDeque<InputEvent>,
     stdin_fd: RawFd,
+    /// Also ends a wait: see [`Self::wake_on`].
+    wake_fd: Option<RawFd>,
+    /// Since when a lone `ESC` has been buffered with nothing after it.
+    escape_since: Option<Instant>,
 }
 
 impl TtyReader {
@@ -270,7 +274,22 @@ impl TtyReader {
             parser: InputParser::new(),
             queue: VecDeque::new(),
             stdin_fd: std::io::stdin().as_raw_fd(),
+            wake_fd: None,
+            escape_since: None,
         }
+    }
+
+    /// The descriptor [`Self::poll_or_wake`] also waits on: an
+    /// [`AsyncBridge::wake_fd`](crate::services::async_bridge::AsyncBridge::wake_fd),
+    /// which a terminal's output makes readable.
+    pub fn wake_on(&mut self, fd: Option<RawFd>) {
+        self.wake_fd = fd;
+    }
+
+    /// The wake descriptor, for a caller that waits on more descriptors
+    /// itself (GPM's) and must include it.
+    pub fn wake_fd(&self) -> Option<RawFd> {
+        self.wake_fd
     }
 
     /// Return a pending resize event if a `SIGWINCH` fired since last checked.
@@ -310,6 +329,18 @@ impl TtyReader {
                 break;
             }
         }
+        self.escape_since = if self.parser.escape_pending() {
+            self.escape_since.or_else(|| Some(Instant::now()))
+        } else {
+            None
+        };
+    }
+
+    /// A buffered lone `ESC` has waited a further [`ESC_GRACE`] for the rest
+    /// of a sequence: even a poll that doesn't wait may now resolve it.
+    pub fn escape_overdue(&self) -> bool {
+        self.escape_since
+            .is_some_and(|since| since.elapsed() >= ESC_GRACE)
     }
 
     /// Resolve a buffered lone `ESC` as the Escape key press, queueing the
@@ -323,6 +354,7 @@ impl TtyReader {
     /// sinelaw/fresh#2793 structurally impossible: while bytes are still
     /// arriving the `ESC` stays buffered and combines with its continuation.
     pub fn flush_pending_escape(&mut self) {
+        self.escape_since = None;
         for ev in self.parser.flush() {
             self.push_coalesced(ev);
         }
@@ -394,6 +426,21 @@ impl TtyReader {
 
     /// Blocking (up to `timeout`) read of the next event, or `None` on timeout.
     pub fn poll(&mut self, timeout: Duration) -> anyhow::Result<Option<InputEvent>> {
+        self.poll_inner(timeout, false)
+    }
+
+    /// [`Self::poll`], but a wake (see [`Self::wake_on`]) also ends the wait:
+    /// it returns no event, having emptied the wake descriptor, and the
+    /// caller's loop reads its channels next. For a loop with no frame owed:
+    /// a terminal's output is then drawn at once rather than at the next key
+    /// or the timeout. A loop that already owes a frame waits out its frame
+    /// budget with [`Self::poll`] instead: waking on every chunk of a
+    /// streaming program's output would only spin it.
+    pub fn poll_or_wake(&mut self, timeout: Duration) -> anyhow::Result<Option<InputEvent>> {
+        self.poll_inner(timeout, true)
+    }
+
+    fn poll_inner(&mut self, timeout: Duration, wake: bool) -> anyhow::Result<Option<InputEvent>> {
         if let Some(ev) = self.next_buffered() {
             return Ok(Some(ev));
         }
@@ -410,11 +457,24 @@ impl TtyReader {
         } else {
             timeout
         };
-        if poll_readable(self.stdin_fd, wait) {
+        let (stdin, woken) = match self.wake_fd.filter(|_| wake) {
+            Some(wake) => {
+                let ready = crate::services::fd_wait::wait_readable(&[self.stdin_fd, wake], wait)
+                    .unwrap_or_default();
+                (ready.readable(0), ready.readable(1))
+            }
+            None => (poll_readable(self.stdin_fd, wait), false),
+        };
+        if let (true, Some(fd)) = (woken, self.wake_fd) {
+            crate::services::async_bridge::drain_wake_fd(fd);
+        }
+        if stdin {
             self.drain_stdin();
-        } else {
+        } else if !woken && (!wait.is_zero() || self.escape_overdue()) {
             // stdin idle for the whole wait: a buffered lone `ESC` is now
             // unambiguously the Escape key (no-op when nothing is pending).
+            // A zero wait only asked what had arrived, so it resolves one
+            // only once it is overdue.
             self.flush_pending_escape();
         }
         Ok(self.next_buffered().or_else(|| self.take_resize()))
@@ -437,6 +497,8 @@ impl TtyReader {
             parser: InputParser::new(),
             queue: VecDeque::new(),
             stdin_fd: fd,
+            wake_fd: None,
+            escape_since: None,
         }
     }
 }
@@ -472,6 +534,47 @@ mod tests {
                 libc::close(self.1);
             }
         }
+    }
+
+    /// A wake (a terminal's output) ends the wait at once with no event, and
+    /// is used up by it; keys still come through after it.
+    #[test]
+    fn a_wake_ends_the_wait_without_an_event() {
+        let input = Pipe::new();
+        let wake = Pipe::new();
+        let mut reader = TtyReader::for_test(input.0);
+        reader.wake_on(Some(wake.0));
+        // SAFETY: the read end is ours; non-blocking so the drain stops.
+        unsafe {
+            let flags = libc::fcntl(wake.0, libc::F_GETFL);
+            libc::fcntl(wake.0, libc::F_SETFL, flags | libc::O_NONBLOCK);
+        }
+
+        wake.write(b"\x01\x01");
+        // A plain poll does not look at it.
+        let start = Instant::now();
+        assert!(reader.poll(Duration::from_millis(50)).unwrap().is_none());
+        assert!(start.elapsed() >= Duration::from_millis(40));
+        let start = Instant::now();
+        assert!(reader
+            .poll_or_wake(Duration::from_secs(5))
+            .unwrap()
+            .is_none());
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "the wake ended the wait"
+        );
+        // Used up: the next wait runs its course.
+        let start = Instant::now();
+        assert!(reader
+            .poll_or_wake(Duration::from_millis(50))
+            .unwrap()
+            .is_none());
+        assert!(start.elapsed() >= Duration::from_millis(40));
+
+        input.write(b"a");
+        let ev = reader.poll_or_wake(Duration::from_secs(5)).unwrap();
+        assert!(matches!(ev, Some(InputEvent::Key(k)) if k.code == KeyCode::Char('a')));
     }
 
     /// A press whose release never reached us — dragged off the pane and let
@@ -569,6 +672,45 @@ mod tests {
             ),
             "expected Esc key, got {:?}",
             events[0],
+        );
+    }
+
+    /// A zero-timeout poll only asks what has arrived: a lone `ESC` stays
+    /// pending through it, so the rest of its sequence still joins it, until it
+    /// is overdue. A poll that waits and sees nothing resolves it as before.
+    #[test]
+    fn a_zero_wait_does_not_resolve_a_lone_escape() {
+        let pipe = Pipe::new();
+        let mut reader = TtyReader::for_test(pipe.0);
+
+        pipe.write(b"\x1b");
+        reader.drain_stdin();
+        assert!(reader.poll(Duration::ZERO).unwrap().is_none());
+        pipe.write(b"[A");
+        let event = reader.poll(Duration::from_millis(50)).unwrap();
+        assert!(
+            matches!(event, Some(InputEvent::Key(k)) if k.code == KeyCode::Up),
+            "expected Up, got {event:?}",
+        );
+
+        pipe.write(b"\x1b");
+        reader.drain_stdin();
+        let event = reader.poll(Duration::from_millis(20)).unwrap();
+        assert!(
+            matches!(event, Some(InputEvent::Key(k)) if k.code == KeyCode::Esc),
+            "expected Esc, got {event:?}",
+        );
+
+        // Overdue, even a zero wait resolves it: a loop polling only that way
+        // (frames back to back) doesn't hold Escape back.
+        pipe.write(b"\x1b");
+        reader.drain_stdin();
+        assert!(reader.poll(Duration::ZERO).unwrap().is_none());
+        std::thread::sleep(ESC_GRACE);
+        let event = reader.poll(Duration::ZERO).unwrap();
+        assert!(
+            matches!(event, Some(InputEvent::Key(k)) if k.code == KeyCode::Esc),
+            "expected Esc, got {event:?}",
         );
     }
 

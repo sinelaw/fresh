@@ -274,6 +274,11 @@ pub struct BodyPainter<'a> {
     /// pane*: a clone in there is a copy of the whole map for every pane on
     /// screen, every frame.
     pane_chrome: std::collections::HashMap<LeafId, PaneChrome>,
+    /// Painting into an embed's own buffer, copied into the frame elsewhere
+    /// afterwards: terminal images are drawn into the cells (half blocks),
+    /// since pieces recorded for the outer terminal would be at the buffer's
+    /// coordinates, not the frame's.
+    embed: bool,
     /// The splits whose active buffer is a terminal shown in read-only
     /// scrollback. Gathered once per frame, for the same reason.
     scrollback: HashSet<LeafId>,
@@ -325,11 +330,18 @@ impl<'a> BodyPainter<'a> {
             contents: Default::default(),
             screen_width: 0,
             pane_chrome,
+            embed: false,
             scrollback,
             described_panes,
             rects,
             prepared,
         }
+    }
+
+    /// The painter of an embed ([`paint_embed`]).
+    fn for_embed(mut self) -> Self {
+        self.embed = true;
+        self
     }
 
     /// Resolve what the panes share, once per frame, before the first pane
@@ -446,7 +458,7 @@ impl<'a> BodyPainter<'a> {
             if let Some(win) = self.editor.windows.get(&window) {
                 // The block cursor is the frame's, and the active window's:
                 // an embed is not the input target.
-                win.paint_terminal_grid(buf, leaf, buffer_id, rect, active);
+                win.paint_terminal_grid(buf, leaf, buffer_id, rect, active, !self.embed);
             }
         } else if active {
             // The fade is the frame's affordance for scrolling; an embed
@@ -575,7 +587,16 @@ fn settle_views(editor: &mut Editor, window: fresh_core::WindowId, prepared: &mu
         let caret = c
             .caret
             .map(|(x, y)| (x.saturating_sub(rect.x), y.saturating_sub(rect.y)));
-        settle_pane_view(editor, window, *leaf, rect, rows, caret, c.caret_shown);
+        settle_pane_view(
+            editor,
+            window,
+            *leaf,
+            rect,
+            rows,
+            caret,
+            c.caret_shown,
+            c.caret_by_terminal,
+        );
     }
     // **A pane the pass did not settle shows no caret.** Its handle keeps
     // the rows it last drew — a hidden sibling of a maximized pane comes
@@ -637,6 +658,7 @@ pub fn content_body(
 /// The one writer of a pane's view. The frame's content pass calls it per
 /// pane of the window it laid out — the active window's at the frame's
 /// rectangles, an embedded window's at the embed's own (`paint_embed`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn settle_pane_view(
     editor: &mut Editor,
     window: fresh_core::WindowId,
@@ -645,6 +667,7 @@ pub(crate) fn settle_pane_view(
     rows: Vec<crate::app::types::ViewLineMapping>,
     caret: Option<(u16, u16)>,
     caret_shown: bool,
+    caret_by_terminal: bool,
 ) {
     let Some(win) = editor.windows.get_mut(&window) else {
         return;
@@ -680,6 +703,7 @@ pub(crate) fn settle_pane_view(
         top_byte,
         caret,
         caret_shown,
+        caret_by_terminal,
         drawn_from,
     );
 }
@@ -822,7 +846,7 @@ fn with_grid<R>(
         editor.software_cursor_only,
         editor.linux_console,
     );
-    let session_mode = editor.session_mode || !editor.software_cursor_only;
+    let hardware_cursor = editor.session_mode || !editor.software_cursor_only;
 
     let win = editor.windows.get_mut(&window)?;
 
@@ -848,7 +872,7 @@ fn with_grid<R>(
             described_panes,
             lsp_waiting: state.lsp_waiting,
             hide_cursor: state.hide_cursor,
-            session_mode,
+            hardware_cursor,
             screen_width,
         };
         let mut stores = Stores {
@@ -1017,8 +1041,11 @@ pub(crate) fn paint_embed(
     }
     // The window's PTYs are sized to the panes the embed gives them before
     // the panes paint their grids — a PTY left at the size it had when last
-    // active draws a taller frame than the box shows.
-    if let Some(win) = editor.windows.get_mut(&window) {
+    // active draws a taller frame than the box shows. Not the active
+    // window's, though: the frame sizes those to its own panes, and the two
+    // sizes would take turns every frame.
+    let sized_by_frame = window == editor.active_window;
+    if let Some(win) = editor.windows.get_mut(&window).filter(|_| !sized_by_frame) {
         for (leaf, buffer_id) in win.buffer_panes() {
             let Some(content) = rects.content(leaf) else {
                 continue;
@@ -1034,7 +1061,8 @@ pub(crate) fn paint_embed(
     let spec = ui.paint();
     let palette = editor.shell_palette();
     let mut scratch = Buffer::empty(local);
-    let mut body = BodyPainter::new(editor, window, state, pane_chrome, rects, prepared);
+    let mut body =
+        BodyPainter::new(editor, window, state, pane_chrome, rects, prepared).for_embed();
     crate::view::shell::fold::fold(spec, &mut scratch, &palette, &mut body);
     drop(body);
 

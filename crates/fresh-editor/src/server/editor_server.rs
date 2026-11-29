@@ -202,6 +202,11 @@ struct ConnectedClient {
     input_parser: ClientInputParser,
     /// Whether this client needs a full screen render on next frame
     needs_full_render: bool,
+    /// A frame to this client was dropped (its output buffer was full): it
+    /// is owed a full render, asked for once a frame gets through again, so
+    /// a client that stays behind doesn't make every frame a full one for
+    /// everybody.
+    lost_frame: bool,
     /// If set, this client is waiting for a --wait completion signal
     wait_id: Option<u64>,
     /// Control-socket bytes not yet ending in a newline.
@@ -209,6 +214,9 @@ struct ConnectedClient {
     /// The client forwards a Linux console mouse from GPM
     /// (`ClientControl::GpmPointer`), so the editor draws the pointer.
     gpm_pointer: bool,
+    /// The terminal's cell size in pixels, once it said
+    /// (`ClientControl::CellSize`).
+    cell_px: Option<(u16, u16)>,
     /// Per-workspace capability token presented in this client's `Hello`
     /// (from `$FRESH_CMD_TOKEN`). Authorizes `RunScript` against the token's
     /// grant; `None` for clients that carry no token.
@@ -655,8 +663,11 @@ impl EditorServer {
             // read by the web push below.)
             #[cfg_attr(not(feature = "web"), allow(unused_variables))]
             let drew_frame = if needs_render && last_render.elapsed() >= FRAME_DURATION {
-                let drew = self.render_and_broadcast()?;
+                // The budget runs from the frame's start, as in the
+                // in-process loop: a frame every FRAME_DURATION, not every
+                // FRAME_DURATION plus the time one takes.
                 last_render = Instant::now();
+                let drew = self.render_and_broadcast()?;
                 needs_render = false;
                 drew
             } else {
@@ -1075,8 +1086,10 @@ impl EditorServer {
             id: client_id,
             input_parser: ClientInputParser::new(),
             needs_full_render: true,
+            lost_frame: false,
             wait_id: None,
             gpm_pointer: false,
+            cell_px: None,
             control_buf: Vec::new(),
             cmd_token: hello.cmd_token,
         })
@@ -1239,6 +1252,12 @@ impl EditorServer {
                         // it while a one-shot `fresh FILE` client does not.
                         claimed_by = Some(client.id);
                         resize_occurred = true;
+                    }
+                }
+                ClientControl::CellSize { width, height } => {
+                    if let Some(client) = self.clients.get_mut(idx) {
+                        client.cell_px = Some((width, height));
+                        resize_occurred = true; // images re-laid out
                     }
                 }
                 ClientControl::GpmPointer => {
@@ -1567,6 +1586,9 @@ impl EditorServer {
         let linux_console = self
             .sizing_client()
             .is_some_and(|c| c.term() == Some("linux"));
+        // How the terminal in use shows terminal programs' images, from its
+        // environment and cell size, as an in-process editor judges its own.
+        let graphics = self.sizing_client().map(|c| (c.env.clone(), c.cell_px));
         let Some(ref mut editor) = self.editor else {
             return Ok(false);
         };
@@ -1574,6 +1596,11 @@ impl EditorServer {
         editor.set_linux_console(linux_console);
         if let Some(colors) = colors {
             editor.set_color_capability(colors);
+        }
+        if let Some((env, cell_px)) = graphics {
+            editor.configure_terminal_graphics(|name| env.get(name).cloned().flatten());
+            let (w, h) = cell_px.unwrap_or((0, 0));
+            editor.graphics_host().set_cell_size(w, h);
         }
 
         let Some(ref mut terminal) = self.terminal else {
@@ -1592,6 +1619,9 @@ impl EditorServer {
             // Best-effort terminal clear for full redraw
             #[allow(clippy::let_underscore_must_use)]
             let _ = terminal.clear();
+            // A terminal just attached has none of the images yet (and a
+            // clear removes them from the others): send them all again.
+            editor.reset_terminal_images();
         }
 
         // Take any pending escape sequences (e.g., cursor style changes)
@@ -1601,6 +1631,14 @@ impl EditorServer {
         terminal
             .draw(|frame| editor.render(frame))
             .map_err(|e| io::Error::other(e.to_string()))?;
+        // Several cursors: the frame drew them into its cells and hid the
+        // hardware cursor — park it at the caret for the client's input
+        // method and screen reader.
+        if let Some(caret) = editor.hidden_caret() {
+            terminal
+                .set_cursor_position(caret)
+                .map_err(|e| io::Error::other(e.to_string()))?;
+        }
 
         // A client owed a full render (just attached, or resumed) missed the
         // change that set the current title.
@@ -1622,8 +1660,9 @@ impl EditorServer {
             }
         }
 
-        // Get the captured output
-        let output = terminal.backend_mut().take_buffer();
+        // Get the captured output, the terminals' images after the cells
+        let mut output = terminal.backend_mut().take_buffer();
+        output.extend(editor.take_graphics_output());
 
         if output.is_empty() && pending_sequences.is_empty() {
             return Ok(true);
@@ -1646,11 +1685,21 @@ impl EditorServer {
                 output.clone()
             };
 
-            if !frame.is_empty() && !client.data_writer.try_write(&frame) {
-                tracing::warn!("Client {} output buffer full, dropping frame", client.id);
-            }
             // Clear full render flag after sending
             client.needs_full_render = false;
+            if frame.is_empty() {
+                continue;
+            }
+            if client.data_writer.try_write(&frame) {
+                // Through again after a lost frame, whose cells and images
+                // it never got: the next frame repaints everything.
+                if std::mem::take(&mut client.lost_frame) {
+                    client.needs_full_render = true;
+                }
+            } else {
+                tracing::warn!("Client {} output buffer full, dropping frame", client.id);
+                client.lost_frame = true;
+            }
         }
 
         Ok(true)

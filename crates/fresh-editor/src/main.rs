@@ -6129,6 +6129,31 @@ fn run_attach(
     // `emergency_cleanup` below puts stderr back.
     fresh::services::stderr_redirect::redirect_to_log();
 
+    let resume_command = {
+        use fresh::services::program_resume::{launch, own_program};
+        let flags = launch::Flags {
+            config,
+            locale,
+            ..launch::Flags::default()
+        };
+        // An SSH daemon would have to be reconnected to.
+        (ssh_url.is_none() && launch::enabled(config, &working_dir))
+            .then(own_program)
+            .flatten()
+            .and_then(|program| {
+                launch::attach(
+                    program,
+                    flags,
+                    session_name,
+                    orchestrator_mode,
+                    &working_dir,
+                )
+            })
+    };
+    if let Some(cmd) = resume_command {
+        fresh::services::program_resume::report_resume(cmd);
+    }
+
     // Run the client relay loop (handshake already done)
     let result = client::run_client_relay(conn);
 
@@ -6148,10 +6173,22 @@ fn run_attach(
     #[cfg(windows)]
     let _ = fresh_winterm::restore_console_mode(original_console_mode);
 
+    // Clear only when the user ended it. `Detached` is stdin EOF, i.e. the
+    // terminal going away, which is when the report must survive.
+    if matches!(
+        result,
+        Ok(client::ClientExitReason::ServerQuit | client::ClientExitReason::VersionMismatch { .. })
+    ) {
+        fresh::services::program_resume::clear_resume();
+    }
+
     // Handle result
     match result {
         Ok(client::ClientExitReason::ServerQuit) => {
             tracing::debug!("Client exit: ServerQuit");
+        }
+        Ok(client::ClientExitReason::ServerGone) => {
+            tracing::debug!("Client exit: ServerGone");
         }
         Err(e) => {
             tracing::debug!("Client error: {}", e);
@@ -6175,6 +6212,48 @@ fn run_attach(
     }
 
     Ok(())
+}
+
+/// The OSC 7577 resume command for a direct launch: `None` for stdin, SSH
+/// (would prompt) and `--no-restore`.
+fn direct_resume_command(
+    args: &Args,
+    file_launch: bool,
+    workspace_enabled: bool,
+    working_dir: Option<&Path>,
+    file_locations: &[FileLocation],
+    reading_stdin: bool,
+) -> Option<fresh::services::program_resume::ResumeCommand> {
+    use fresh::services::program_resume::{launch, own_program};
+    let remote = extract_ssh_url_from_files(&args.files)
+        .ok()
+        .flatten()
+        .is_some();
+    if reading_stdin || remote {
+        return None;
+    }
+    let files: Vec<PathBuf> = file_locations.iter().map(|l| l.path.clone()).collect();
+    let kind = match &args.diff {
+        Some((left, right)) => launch::Direct::Diff(left, right),
+        None if file_launch => launch::Direct::Files {
+            simple: args.simple,
+            files: &files,
+        },
+        None if workspace_enabled => launch::Direct::Workspace,
+        None => return None,
+    };
+    let cwd = match working_dir {
+        Some(dir) => dir.to_path_buf(),
+        None => std::env::current_dir().ok()?,
+    };
+    let flags = launch::Flags {
+        config: args.config.as_deref(),
+        locale: args.locale.as_deref(),
+        no_plugins: args.no_plugins,
+        no_init: args.no_init,
+        safe: args.safe,
+    };
+    launch::direct(own_program()?, flags, kind, &cwd)
 }
 
 /// Print deprecation warnings for old CLI flags
@@ -6681,6 +6760,10 @@ fn real_main() -> AnyhowResult<()> {
     #[cfg(all(not(windows), feature = "gui"))]
     let console_available = true;
 
+    // OSC 7577: take the token out of the environment before any thread or
+    // child exists.
+    fresh::services::program_resume::init_from_env();
+
     // Enable backtraces for error reporting if not already set.
     // Errors that crash the editor are bugs — backtraces help diagnose them.
     if std::env::var_os("RUST_BACKTRACE").is_none() {
@@ -6749,6 +6832,10 @@ fn real_main() -> AnyhowResult<()> {
             _ => {}
         }
     }
+
+    // A `--wait` editor belongs to the program waiting on it (git), so it
+    // isn't reported for resuming.
+    let launched_with_wait = cli.wait;
 
     // Convert to legacy Args format for compatibility
     let mut args: Args = cli.into();
@@ -6924,6 +7011,11 @@ fn real_main() -> AnyhowResult<()> {
         .context("Failed to create editor instance")?;
         tracing::info!("Editor instance created");
 
+        // How terminal programs' images reach this terminal, and its cell
+        // size in pixels (kept current every frame, see the event loop).
+        editor.configure_terminal_graphics(|name| std::env::var(name).ok());
+        update_graphics_cell_size(&editor);
+
         // The quit-time save below already honors `workspace_enabled`; this
         // extends it to the mid-session checkpoints (window switches,
         // session-identity finalization) that wrote regardless (#2735).
@@ -6978,6 +7070,26 @@ fn real_main() -> AnyhowResult<()> {
 
         if let Some((left, right)) = &args.diff {
             editor.set_diff_launch(left.clone(), right.clone());
+        }
+
+        // Before first-run setup consumes the stdin stream.
+        let resume_command = if config.editor.resume_in_terminal
+            && is_interactive_launch(&args)
+            && !launched_with_wait
+        {
+            direct_resume_command(
+                &args,
+                file_launch,
+                workspace_enabled,
+                current_working_dir.as_deref(),
+                &file_locations,
+                stdin_stream.is_some(),
+            )
+        } else {
+            None
+        };
+        if let Some(cmd) = resume_command {
+            fresh::services::program_resume::report_resume(cmd);
         }
 
         tracing::info!("Running first-run setup...");
@@ -7045,6 +7157,12 @@ fn real_main() -> AnyhowResult<()> {
     // Restore terminal state
     terminal_modes.undo();
 
+    // A clean exit is a user quit; an error exit (lost terminal) keeps the
+    // report.
+    if result.is_ok() {
+        fresh::services::program_resume::clear_resume();
+    }
+
     // Restore the original console mode AFTER all other cleanup (crossterm's
     // disable_raw_mode, DisableMouseCapture, etc.) to ensure Quick Edit mode
     // is properly restored. Without this, text selection with mouse doesn't
@@ -7098,6 +7216,8 @@ fn handle_suspend_request(
         let keyboard_config = KeyboardConfig::from_editor_config(&editor.config().editor);
         terminal_modes::suspend_and_resume(terminal_modes, Some(&keyboard_config))
             .context("Failed to suspend process")?;
+        // Something else may have reported while we were suspended.
+        fresh::services::program_resume::refresh_resume();
         editor.request_full_redraw();
         editor.set_status_message(fresh_i18n::t!("status.resumed_after_suspend").to_string());
     }
@@ -7123,13 +7243,16 @@ fn run_event_loop(
     // `services::tty_input`), not crossterm — this is what prevents mouse
     // reports from leaking into focused terminals (#2745).
     let mut reader = fresh::services::tty_input::TtyReader::new();
+    // With no frame owed, a terminal's output ends the wait for input, so it
+    // is drawn at once (`TtyReader::poll_or_wake`).
+    reader.wake_on(editor.async_bridge().and_then(|b| b.wake_fd()));
     run_event_loop_common(
         editor,
         terminal,
         workspace_enabled,
         key_translator,
         terminal_modes,
-        |timeout| poll_with_gpm(&mut reader, gpm_client.as_ref(), timeout),
+        |timeout, wake| poll_with_gpm(&mut reader, gpm_client.as_ref(), timeout, wake),
     )
 }
 
@@ -7142,7 +7265,7 @@ fn run_event_loop(
     key_translator: &KeyTranslator,
     terminal_modes: &mut TerminalModes,
 ) -> AnyhowResult<()> {
-    use fresh::server::input_parser::InputParser;
+    use fresh::server::input_parser::ClientInputParser;
     use fresh_winterm::{VtInputEvent, VtInputReader};
 
     let old_console_mode = fresh_winterm::enable_vt_input()?;
@@ -7165,7 +7288,9 @@ fn run_event_loop(
     // from VT mouse sequences under high event rates (1003 all-motion).
     let reader = VtInputReader::spawn();
 
-    let mut input_parser = InputParser::new();
+    // A lone `ESC` stays buffered until the input goes idle for a grace
+    // window; then it is the Escape key. `parse(b"")` does not resolve it.
+    let mut input_parser = ClientInputParser::new();
     let mut event_buffer: std::collections::VecDeque<InputEvent> =
         std::collections::VecDeque::new();
 
@@ -7175,17 +7300,27 @@ fn run_event_loop(
         workspace_enabled,
         key_translator,
         terminal_modes,
-        |timeout| -> AnyhowResult<Option<InputEvent>> {
+        // Windows has no wake descriptor to wait on: output is drawn on the
+        // next tick, as before.
+        |timeout, _wake| -> AnyhowResult<Option<InputEvent>> {
             // Return buffered events first
             if let Some(event) = event_buffer.pop_front() {
                 return Ok(Some(event));
             }
 
+            // Wake in time to resolve a buffered `ESC`.
+            let wait = match input_parser.escape_deadline() {
+                Some(deadline) => {
+                    timeout.min(deadline.saturating_duration_since(std::time::Instant::now()))
+                }
+                None => timeout,
+            };
+
             // Drain all available events from the reader thread
             let mut got_any = false;
             loop {
                 let event = if !got_any {
-                    reader.poll(timeout)
+                    reader.poll(wait)
                 } else {
                     // Subsequent: non-blocking drain of anything queued
                     reader.try_recv()
@@ -7217,13 +7352,9 @@ fn run_event_loop(
                 }
             }
 
-            if !got_any {
-                // Timed out — flush standalone ESC if any (MS Edit pattern)
-                let flushed = input_parser.parse(b"");
-                for ev in flushed {
-                    event_buffer.push_back(ev);
-                }
-            }
+            // A buffered `ESC` with nothing after it for the grace window is
+            // the Escape key.
+            event_buffer.extend(input_parser.flush_idle(std::time::Instant::now()));
 
             Ok(event_buffer.pop_front())
         },
@@ -7250,13 +7381,22 @@ fn run_event_loop(
     // `services::tty_input`), not crossterm — this is what prevents mouse
     // reports from leaking into focused terminals (#2745).
     let mut reader = fresh::services::tty_input::TtyReader::new();
+    // With no frame owed, a terminal's output ends the wait for input, so it
+    // is drawn at once (`TtyReader::poll_or_wake`).
+    reader.wake_on(editor.async_bridge().and_then(|b| b.wake_fd()));
     run_event_loop_common(
         editor,
         terminal,
         workspace_enabled,
         key_translator,
         terminal_modes,
-        |timeout| reader.poll(timeout),
+        |timeout, wake| {
+            if wake {
+                reader.poll_or_wake(timeout)
+            } else {
+                reader.poll(timeout)
+            }
+        },
     )
 }
 
@@ -7305,6 +7445,20 @@ fn safe_event_read() -> std::io::Result<Option<InputEvent>> {
     }
 }
 
+/// Keep the outer terminal's cell size in pixels current, for laying out
+/// terminal programs' images. Opens the tty for an `ioctl`, so not every
+/// frame; terminals that don't report pixels leave it unknown.
+fn update_graphics_cell_size(editor: &Editor) {
+    if let Ok(size) = crossterm::terminal::window_size() {
+        editor.graphics_host().set_cell_size_from_window(
+            size.columns,
+            size.rows,
+            size.width,
+            size.height,
+        );
+    }
+}
+
 fn run_event_loop_common<F>(
     editor: &mut Editor,
     terminal: &mut Terminal<ratatui::backend::CrosstermBackend<io::Stdout>>,
@@ -7314,7 +7468,9 @@ fn run_event_loop_common<F>(
     mut poll_event: F,
 ) -> AnyhowResult<()>
 where
-    F: FnMut(Duration) -> AnyhowResult<Option<InputEvent>>,
+    // The flag: whether a terminal's output may end the wait (see
+    // `TtyReader::poll_or_wake`).
+    F: FnMut(Duration, bool) -> AnyhowResult<Option<InputEvent>>,
 {
     use std::time::Instant;
 
@@ -7326,10 +7482,15 @@ where
     let mut last_render_started = last_render;
     let mut needs_render = true;
     let mut pending_event: Option<InputEvent> = None;
+    // When the frame now owed fell due, while input that had already arrived
+    // is handled ahead of it (see below).
+    let mut frame_due_since: Option<Instant> = None;
     // Time of the last real input event, used to start the wave-animation
     // screensaver after the configured idle period. Read from the editor's
     // injected time source so tests can drive idle time deterministically.
     let mut last_input_time = editor.time_source().now();
+    // When the outer terminal's cell size was last read, and at what size.
+    let mut cell_size_read: Option<(Instant, ratatui::layout::Size)> = None;
 
     loop {
         // Apply any nested-forward requests (file/dir opens from a `fresh`
@@ -7342,11 +7503,17 @@ where
         // Run shared per-tick housekeeping (async messages, timers, auto-save, etc.)
         {
             let _span = tracing::info_span!("editor_tick").entered();
+            let mut cleared = false;
             if fresh::app::editor_tick(editor, || {
                 terminal.clear()?;
+                cleared = true;
                 Ok(())
             })? {
                 needs_render = true;
+            }
+            if cleared {
+                // The clear took the images on screen with it.
+                editor.reset_terminal_images();
             }
         }
 
@@ -7356,6 +7523,14 @@ where
             // Each failure is logged inside; none blocks quit.
             if let Err(e) = editor.persist_on_exit(workspace_enabled) {
                 tracing::debug!("Quit-time persistence incomplete: {e}");
+            }
+            // Take the terminals' images off the screen with us.
+            let images = editor.terminal_images_teardown();
+            if !images.is_empty() {
+                use std::io::Write;
+                let mut out = stdout();
+                #[allow(clippy::let_underscore_must_use)]
+                let _ = out.write_all(&images).and_then(|()| out.flush());
             }
             break;
         }
@@ -7413,23 +7588,72 @@ where
             needs_render = true;
         }
 
-        if needs_render
+        let frame_due = needs_render
             && last_render.elapsed() >= FRAME_DURATION
             && !editor.should_suppress_render()
-            && !editor.holds_launch_frames()
-        {
+            && !editor.holds_launch_frames();
+        // Input that has already arrived goes into the frame about to be
+        // drawn: it is handled first (below), and the frame drawn on the next
+        // pass. Frames are paced from their start, so one that takes longer
+        // than the budget is followed straight by the next, and without this
+        // only one event would be handled between them, however slow the
+        // frames. Counted from when the frame fell due, input that keeps
+        // coming holds it back by one frame at most.
+        let holding_for_input = if frame_due {
+            let since = *frame_due_since.get_or_insert_with(Instant::now);
+            let may_hold = since.elapsed() < FRAME_DURATION;
+            if may_hold && pending_event.is_none() {
+                pending_event = poll_event(Duration::ZERO, false)?;
+            }
+            may_hold && pending_event.is_some()
+        } else {
+            frame_due_since = None;
+            false
+        };
+        if frame_due && !holding_for_input {
+            frame_due_since = None;
             let r0 = Instant::now();
             last_render_started = r0;
             let was_paste_pending = editor.is_paste_pending();
             {
                 let _span = tracing::info_span!("terminal_draw").entered();
                 use crossterm::ExecutableCommand;
+                // The cell size changes with the font, which resizes the
+                // window in cells: read it again then, or once a second.
+                let size = terminal.size()?;
+                if cell_size_read
+                    .is_none_or(|(at, read)| read != size || at.elapsed() >= Duration::from_secs(1))
+                {
+                    update_graphics_cell_size(editor);
+                    cell_size_read = Some((Instant::now(), size));
+                }
                 stdout().execute(crossterm::terminal::BeginSynchronizedUpdate)?;
                 terminal.draw(|frame| editor.render(frame))?;
+                // Terminal programs' images go over the cells just drawn.
+                let images = editor.take_graphics_output();
+                if !images.is_empty() {
+                    use std::io::Write;
+                    let mut out = stdout();
+                    out.write_all(&images)?;
+                    out.flush()?;
+                }
+                if let Some(caret) = editor.hidden_caret() {
+                    terminal.set_cursor_position(caret)?;
+                }
                 stdout().execute(crossterm::terminal::EndSynchronizedUpdate)?;
             }
-            tracing::info!(target: "paste_timing", "render: {}ms (paste_pending={})", r0.elapsed().as_millis(), was_paste_pending);
-            last_render = Instant::now();
+            // Every frame renders, so only the frame that lands a paste is
+            // worth an `info` line; the rest are `trace` (#3899).
+            if was_paste_pending {
+                tracing::info!(target: "paste_timing", "render: {}ms (paste_pending=true)", r0.elapsed().as_millis());
+            } else {
+                tracing::trace!(target: "paste_timing", "render: {}ms (paste_pending=false)", r0.elapsed().as_millis());
+            }
+            // The budget runs from the frame's start: frames come every
+            // FRAME_DURATION, not every FRAME_DURATION plus the time one takes
+            // to draw (16 + 4 ms capped a terminal program's updates at ~45 a
+            // second where it made 55).
+            last_render = r0;
             needs_render = false;
         }
 
@@ -7476,7 +7700,10 @@ where
             if editor.holds_launch_frames() {
                 timeout = LAUNCH_HOLD_POLL;
             }
-            poll_event(timeout)?
+            // With no frame owed, a terminal's output ends the wait, so it
+            // is drawn now rather than at the next key or the timeout. With
+            // one owed, the wait is the frame budget's anyway.
+            poll_event(timeout, !needs_render)?
         };
 
         let Some(event) = event else {
@@ -7549,6 +7776,7 @@ fn poll_with_gpm(
     reader: &mut fresh::services::tty_input::TtyReader,
     gpm_client: Option<&GpmClient>,
     timeout: Duration,
+    wake: bool,
 ) -> AnyhowResult<Option<InputEvent>> {
     use nix::poll::{poll, PollFd, PollFlags, PollTimeout};
     use std::os::unix::io::{AsRawFd, BorrowedFd};
@@ -7563,7 +7791,11 @@ fn poll_with_gpm(
 
     // Without GPM, the reader owns stdin polling + parsing entirely.
     let Some(gpm) = gpm_client else {
-        return reader.poll(timeout);
+        return if wake {
+            reader.poll_or_wake(timeout)
+        } else {
+            reader.poll(timeout)
+        };
     };
 
     // With GPM, poll stdin and the GPM fd together so a mouse event on either
@@ -7575,10 +7807,20 @@ fn poll_with_gpm(
     let stdin_borrowed = unsafe { BorrowedFd::borrow_raw(stdin_fd) };
     let gpm_borrowed = unsafe { BorrowedFd::borrow_raw(gpm_fd) };
 
-    let mut poll_fds = [
+    let mut poll_fds = vec![
         PollFd::new(stdin_borrowed, PollFlags::POLLIN),
         PollFd::new(gpm_borrowed, PollFlags::POLLIN),
     ];
+    // The editor's wake pipe ends the wait too, when asked for (see
+    // `TtyReader::poll_or_wake`).
+    let wake_fd = reader.wake_fd().filter(|_| wake);
+    if let Some(fd) = wake_fd {
+        // SAFETY: the bridge owning the pipe outlives this call.
+        poll_fds.push(PollFd::new(
+            unsafe { BorrowedFd::borrow_raw(fd) },
+            PollFlags::POLLIN,
+        ));
+    }
 
     // Convert timeout to milliseconds, clamping to u16::MAX (about 65 seconds)
     let timeout_ms = timeout.as_millis().min(u16::MAX as u128) as u16;
@@ -7591,12 +7833,24 @@ fn poll_with_gpm(
         // stdin (and GPM) idle for the whole wait: resolve a buffered lone
         // `ESC` as the Escape key, mirroring the no-GPM `reader.poll` path so a
         // pending Escape still registers here (no-op when nothing is pending).
-        reader.flush_pending_escape();
+        // A zero wait only asked what had arrived, so it resolves one only
+        // once it is overdue.
+        if !timeout.is_zero() || reader.escape_overdue() {
+            reader.flush_pending_escape();
+        }
         return Ok(reader.next_buffered().or_else(|| reader.take_resize()));
     }
 
     let stdin_revents = poll_fds[0].revents();
     let gpm_revents = poll_fds[1].revents();
+    if let Some(fd) = wake_fd {
+        if poll_fds[2]
+            .revents()
+            .is_some_and(|r| r.contains(PollFlags::POLLIN))
+        {
+            fresh::services::async_bridge::drain_wake_fd(fd);
+        }
+    }
 
     // Check GPM first (mouse events are typically less frequent)
     //

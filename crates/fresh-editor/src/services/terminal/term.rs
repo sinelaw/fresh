@@ -37,6 +37,8 @@
 //! `backing_file_history_end` tracks the byte offset where scrollback ends in the
 //! backing file, used for truncation when re-entering terminal mode.
 
+use super::colors::TerminalColors;
+use super::graphics::{self, GraphicsHost, ImageDraw, TerminalGraphics};
 use crate::model::filesystem::FileSystem;
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Scroll;
@@ -85,6 +87,9 @@ struct PtyWriteListener {
     /// the terminal manager after each read and forwarded to the editor's
     /// clipboard, so a copy made inside the terminal reaches the host.
     pending_clipboard: Arc<Mutex<Vec<String>>>,
+    /// The pane's colors, for answering color queries (OSC 4/10/11/12).
+    /// Shared with the editor, which can swap in its own.
+    colors: Arc<Mutex<TerminalColors>>,
 }
 
 impl PtyWriteListener {
@@ -93,6 +98,20 @@ impl PtyWriteListener {
             write_queue: Arc::new(Mutex::new(Vec::new())),
             pending_title: Arc::new(Mutex::new(None)),
             pending_clipboard: Arc::new(Mutex::new(Vec::new())),
+            colors: Arc::new(Mutex::new(TerminalColors::new())),
+        }
+    }
+
+    /// The color a query for `index` names: the 256-color palette the pane
+    /// is drawn with, or the pane's foreground (also the cursor) and
+    /// background.
+    fn queried_color(&self, index: usize) -> Option<(u8, u8, u8)> {
+        use alacritty_terminal::vte::ansi::{Color, NamedColor};
+        let pane = self.colors.lock().ok()?.get();
+        match index {
+            0..=255 => color_to_rgb(&Color::Indexed(index as u8)),
+            i if i == NamedColor::Background as usize => Some(pane.background),
+            _ => Some(pane.foreground),
         }
     }
 }
@@ -127,6 +146,17 @@ impl EventListener for PtyWriteListener {
             Event::ClipboardStore(_, text) => {
                 if let Ok(mut queue) = self.pending_clipboard.lock() {
                     queue.push(text);
+                }
+            }
+            // A program asked a color (OSC 4/10/11/12 with `?`): answer with
+            // the color the pane is drawn in. Queued with the other replies,
+            // in order.
+            Event::ColorRequest(index, format) => {
+                if let Some((r, g, b)) = self.queried_color(index) {
+                    let answer = format(alacritty_terminal::vte::ansi::Rgb { r, g, b });
+                    if let Ok(mut queue) = self.write_queue.lock() {
+                        queue.push(answer);
+                    }
                 }
             }
             // Other events (ClipboardLoad, etc.) are ignored for now.
@@ -514,6 +544,17 @@ pub struct TerminalState {
     /// lifecycle, OSC 9;4 progress) — the emulator drops these, so we sniff
     /// them from the raw stream too. Drives the workspace working/idle dot.
     osc_activity: OscActivityScanner,
+    /// Images programs draw with the kitty graphics protocol: the commands
+    /// taken out of the PTY output before the emulator sees it, and where the
+    /// images are in the grid.
+    graphics: TerminalGraphics,
+    /// The pane's colors, shared with the event listener that answers color
+    /// queries.
+    colors: Arc<Mutex<TerminalColors>>,
+    /// OSC 7577 state; `None` when this terminal got no token.
+    program_resume: Option<crate::services::program_resume::ResumeTracker>,
+    program_resume_scanner: crate::services::program_resume::ReportScanner,
+    program_resume_clock: fn() -> u64,
 }
 
 /// What `append_visible_screen` re-attached ahead of the first visible
@@ -621,6 +662,7 @@ impl TerminalState {
         let pty_write_queue = listener.write_queue.clone();
         let pending_title = listener.pending_title.clone();
         let pending_clipboard = listener.pending_clipboard.clone();
+        let colors = listener.colors.clone();
         let term = Term::new(config, &size, listener);
 
         Self {
@@ -643,7 +685,86 @@ impl TerminalState {
             cwd: None,
             osc7: Osc7Scanner::default(),
             osc_activity: OscActivityScanner::default(),
+            graphics: TerminalGraphics::default(),
+            colors,
+            program_resume: None,
+            program_resume_scanner: Default::default(),
+            program_resume_clock: crate::services::program_resume::unix_now,
         }
+    }
+
+    /// Connect this terminal to the outer terminal's graphics, so programs
+    /// in it can show kitty graphics there (see [`super::graphics`]).
+    pub fn set_graphics_host(&mut self, host: GraphicsHost) {
+        self.graphics.set_host(host);
+    }
+
+    /// End a synchronized update (`CSI ? 2026 h`) whose time is up, applying
+    /// what it held back — kitty's rule, so a program that dies mid-update
+    /// does not freeze its terminal. Whether one did.
+    pub fn expire_sync(&mut self) -> bool {
+        let due = self
+            .parser
+            .sync_timeout()
+            .sync_timeout()
+            .is_some_and(|deadline| std::time::Instant::now() >= deadline);
+        if due {
+            self.parser.stop_sync(&mut self.term);
+            self.dirty = true;
+        }
+        due
+    }
+
+    /// The program runs on another machine (over SSH, in a container): its
+    /// image transfers can't name files or shared memory here.
+    pub fn set_remote_program(&mut self, remote: bool) {
+        self.graphics.set_remote(remote);
+    }
+
+    /// Answer programs' color queries with these colors (see
+    /// [`super::colors`]).
+    pub fn set_colors(&mut self, colors: TerminalColors) {
+        if let Ok(mut c) = self.colors.lock() {
+            *c = colors;
+        }
+    }
+
+    pub fn enable_program_resume(
+        &mut self,
+        tracker: crate::services::program_resume::ResumeTracker,
+    ) {
+        self.program_resume = Some(tracker);
+    }
+
+    pub fn adopt_program_resume(
+        &mut self,
+        pid: u32,
+        record: crate::services::program_resume::ResumeRecord,
+    ) {
+        if let Some(tracker) = self.program_resume.as_mut() {
+            tracker.adopt(pid, record);
+        }
+    }
+
+    pub fn program_resume_command(
+        &mut self,
+        now: std::time::Instant,
+    ) -> Option<crate::services::program_resume::ResumeRecord> {
+        self.program_resume.as_mut()?.current(now)
+    }
+
+    /// Whether the OSC 7577 records changed since the last call.
+    pub fn poll_program_resume(&mut self, now: std::time::Instant) -> bool {
+        let Some(tracker) = self.program_resume.as_mut() else {
+            return false;
+        };
+        tracker.observe_exits(now);
+        tracker.take_changed()
+    }
+
+    /// For tests.
+    pub fn set_program_resume_clock(&mut self, clock: fn() -> u64) {
+        self.program_resume_clock = clock;
     }
 
     /// The terminal's current working directory as last reported by the shell
@@ -687,6 +808,10 @@ impl TerminalState {
     pub fn process_output(&mut self, data: &[u8]) {
         use alacritty_terminal::grid::Dimensions;
 
+        // A synchronized update that timed out ends before anything new is
+        // parsed, so what it held lands ahead of what follows.
+        self.expire_sync();
+
         let history_before = self.term.grid().history_size();
         let alt_before = self.term.mode().contains(TermMode::ALT_SCREEN);
 
@@ -703,7 +828,26 @@ impl TerminalState {
         // stream — the emulator discards them too.
         self.osc_activity.feed(data);
 
-        self.parser.advance(&mut self.term, data);
+        if let Some(tracker) = self.program_resume.as_mut() {
+            let mut reports = Vec::new();
+            self.program_resume_scanner.feed(data, &mut reports);
+            if !reports.is_empty() {
+                let now = (self.program_resume_clock)();
+                for report in &reports {
+                    tracker.handle_payload(report, now);
+                }
+            }
+        }
+
+        // Graphics commands are run in order with the rest of the output,
+        // their replies queued among the emulator's own.
+        let replies = &self.pty_write_queue;
+        self.graphics
+            .feed(data, &mut self.term, &mut self.parser, &mut |reply| {
+                if let Ok(mut queue) = replies.lock() {
+                    queue.push(reply);
+                }
+            });
         // The parser may have emitted OSC title events (0/1/2) into the
         // listener's pending slot during `advance`. Apply the latest so
         // the stored title reflects what the program requested.
@@ -714,6 +858,11 @@ impl TerminalState {
         }
 
         let alt_after = self.term.mode().contains(TermMode::ALT_SCREEN);
+        if !alt_after {
+            // What a program placed on the alternate screen left with it —
+            // even when it came and went within this one read.
+            self.graphics.left_alt_screen();
+        }
         if alt_before && !alt_after && self.pending_reflow_resync {
             // Returned from the alternate screen after a width resize happened
             // while it was active: the primary grid (now back in view) was
@@ -734,6 +883,7 @@ impl TerminalState {
             if history_after < history_before {
                 self.synced_history_lines = 0;
                 self.synced_logical_lines = 0;
+                self.graphics.history_cleared(&self.term);
             }
             // History reached the grid's hard cap, so the emulator started
             // evicting its own oldest rows — the origin `synced_history_lines`
@@ -747,6 +897,23 @@ impl TerminalState {
         }
 
         self.dirty = true;
+    }
+
+    /// The images to draw over the screen as it is shown now (scrolled back
+    /// or not). Positions are screen cells and may lie partly off screen.
+    pub fn image_draws(&self) -> Vec<ImageDraw> {
+        self.graphics.draws(&self.term)
+    }
+
+    /// The images the program holds, placed or not (see
+    /// [`TerminalGraphics::held_images`]).
+    pub fn held_images(&self) -> Vec<std::sync::Arc<graphics::image::ImageData>> {
+        self.graphics.held_images()
+    }
+
+    /// The outer terminal's graphics, as this terminal was told of them.
+    pub fn graphics_host(&self) -> &GraphicsHost {
+        self.graphics.host()
     }
 
     /// Resize the terminal.
@@ -772,6 +939,9 @@ impl TerminalState {
     pub fn resize(&mut self, cols: u16, rows: u16) {
         if cols != self.cols || rows != self.rows {
             let cols_changed = cols != self.cols;
+            if cols < self.cols {
+                self.graphics.narrowing(&mut self.term, usize::from(cols));
+            }
             self.cols = cols;
             self.rows = rows;
             let size = TermSize::new(cols as usize, rows as usize);
@@ -846,9 +1016,9 @@ impl TerminalState {
 
     /// Check if cursor is visible
     pub fn cursor_visible(&self) -> bool {
-        // alacritty_terminal doesn't expose cursor visibility directly
-        // We'll assume it's always visible for now
-        true
+        // DECTCEM (`CSI ? 25 l` / `h`): full-screen programs hide the cursor
+        // while they draw, and some for good.
+        self.term.mode().contains(TermMode::SHOW_CURSOR)
     }
 
     /// Snapshot of the cursor row's text content as a plain string.
@@ -912,6 +1082,15 @@ impl TerminalState {
             let cell = &row_data[Column(col)];
             let c = cell.c;
 
+            if graphics::is_image_cell(c) {
+                // A piece of an image, drawn over the cell by the frame.
+                cells.push(TerminalCell {
+                    bg: color_to_rgb(&cell.bg),
+                    ..TerminalCell::default()
+                });
+                continue;
+            }
+
             // Convert colors
             let fg = color_to_rgb(&cell.fg);
             let bg = color_to_rgb(&cell.bg);
@@ -956,7 +1135,7 @@ impl TerminalState {
                     .flags
                     .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
                 {
-                    line.push(cell.c);
+                    line.push(graphics::plain_char(cell.c));
                 }
             }
             if !self.row_wraps(Line(row)) || row + 1 == rows {
@@ -1465,7 +1644,7 @@ impl TerminalState {
                 sgr.underline = underline;
             }
 
-            out.push(cell.c);
+            out.push(graphics::plain_char(cell.c));
         }
     }
 
@@ -2814,5 +2993,49 @@ mod tests {
                 prop_assert_eq!(printed_lines(&file), printed);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod color_query_tests {
+    use super::*;
+
+    #[test]
+    fn a_program_can_hide_the_cursor() {
+        let mut t = TerminalState::new(20, 5);
+        assert!(t.cursor_visible());
+        t.process_output(b"\x1b[?25l");
+        assert!(!t.cursor_visible());
+        t.process_output(b"\x1b[?25h");
+        assert!(t.cursor_visible());
+    }
+    use crate::services::terminal::PaneColors;
+
+    #[test]
+    fn color_queries_get_the_pane_colors_in_order() {
+        let mut t = TerminalState::new(20, 5);
+        let colors = TerminalColors::new();
+        colors.set(PaneColors {
+            foreground: (0x11, 0x22, 0x33),
+            background: (0xfe, 0xfd, 0xfc),
+        });
+        t.set_colors(colors.clone());
+        t.process_output(b"\x1b]11;?\x1b\\\x1b]10;?\x07\x1b]4;1;?\x07\x1b[c");
+        assert_eq!(
+            t.drain_pty_write_queue(),
+            vec![
+                "\x1b]11;rgb:fefe/fdfd/fcfc\x1b\\".to_string(),
+                "\x1b]10;rgb:1111/2222/3333\x07".to_string(),
+                "\x1b]4;1;rgb:cdcd/3131/3131\x07".to_string(),
+                "\x1b[?62;22c".to_string(),
+            ]
+        );
+        // A theme change is seen by the next question.
+        colors.set(PaneColors::default());
+        t.process_output(b"\x1b]11;?\x07");
+        assert_eq!(
+            t.drain_pty_write_queue(),
+            vec!["\x1b]11;rgb:0000/0000/0000\x07".to_string()]
+        );
     }
 }

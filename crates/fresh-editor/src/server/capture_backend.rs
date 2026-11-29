@@ -22,6 +22,7 @@ pub struct CaptureBackend {
     /// Current style state for diff optimization
     current_fg: Color,
     current_bg: Color,
+    current_underline: Color,
     current_modifiers: Modifier,
 }
 
@@ -35,6 +36,7 @@ impl CaptureBackend {
             cursor_visible: true,
             current_fg: Color::Reset,
             current_bg: Color::Reset,
+            current_underline: Color::Reset,
             current_modifiers: Modifier::empty(),
         }
     }
@@ -78,6 +80,7 @@ impl CaptureBackend {
             .extend_from_slice(crate::services::terminal_modes::sequences::RESET_ATTRIBUTES);
         self.current_fg = Color::Reset;
         self.current_bg = Color::Reset;
+        self.current_underline = Color::Reset;
         self.current_modifiers = Modifier::empty();
     }
 
@@ -106,6 +109,7 @@ impl CaptureBackend {
             sgr_params.push(0);
             self.current_fg = Color::Reset;
             self.current_bg = Color::Reset;
+            self.current_underline = Color::Reset;
             self.current_modifiers = Modifier::empty();
         }
 
@@ -165,6 +169,18 @@ impl CaptureBackend {
             self.write_color_params(&mut sgr_params, cell.bg, false);
         }
 
+        // Underline color (SGR 58/59). Besides styling, a kitty graphics
+        // placeholder cell names its placement with it.
+        if cell.underline_color != self.current_underline {
+            match cell.underline_color {
+                Color::Reset => sgr_params.push(59),
+                Color::Rgb(r, g, b) => sgr_params.extend([58, 2, r, g, b]),
+                Color::Indexed(i) => sgr_params.extend([58, 5, i]),
+                // Named colors have no SGR 58 form of their own.
+                _ => sgr_params.push(59),
+            }
+        }
+
         // Write SGR sequence if needed
         if !sgr_params.is_empty() {
             self.buffer.extend_from_slice(b"\x1b[");
@@ -179,6 +195,7 @@ impl CaptureBackend {
 
         self.current_fg = cell.fg;
         self.current_bg = cell.bg;
+        self.current_underline = cell.underline_color;
         self.current_modifiers = cell.modifier;
     }
 
@@ -585,6 +602,24 @@ mod tests {
         };
         let setup = String::from_utf8(terminal_setup_sequences(true, &keyboard)).unwrap();
         assert!(!setup.contains("\x1b[>"));
+    }
+
+    /// A cell's underline color reaches the client (a kitty graphics
+    /// placeholder cell names its placement with it), and is reset after.
+    #[test]
+    fn underline_color_is_sent() {
+        use ratatui::Terminal;
+        let backend = CaptureBackend::new(4, 1);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                let cell = &mut frame.buffer_mut()[(0, 0)];
+                cell.set_symbol("x");
+                cell.underline_color = ratatui::style::Color::Rgb(1, 2, 3);
+            })
+            .unwrap();
+        let out = String::from_utf8(terminal.backend_mut().take_buffer()).unwrap();
+        assert!(out.contains("58;2;1;2;3mx\x1b[0m"), "{out:?}");
     }
 
     /// Issue #2723: a resize inside a daemon session left blank cells filled

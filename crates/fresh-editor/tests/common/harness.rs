@@ -309,6 +309,10 @@ pub struct HarnessOptions {
     pub force_embedded_plugins: bool,
     /// Build the editor in Orchestrator mode (a bare `fresh`). Defaults to false.
     pub orchestrator_mode: bool,
+    /// The colour depth the editor paints for; `None` is truecolor. A test of
+    /// what a 256-colour terminal is sent sets `Color256`, and the frame's
+    /// cells then hold the palette entries the terminal would draw.
+    pub color_capability: Option<fresh::view::color_support::ColorCapability>,
     /// Keep the dock column the host holds open at startup for the plugin's
     /// `ready` mount (`Editor::dock_reserved`). Off by default: the harness
     /// fires no startup hooks, so the column would otherwise sit empty for
@@ -316,8 +320,8 @@ pub struct HarnessOptions {
     pub startup_chrome: bool,
     /// Per-test fake-devcontainer state. Set by [`HarnessOptions::with_fake_devcontainer`];
     /// moved into the harness on `create()` so the lock + tempdir live as long as the test.
-    /// Unix-only: the fake CLI is a bash script that doesn't run on Windows.
-    #[cfg(unix)]
+    /// Needs the `test-fakes` feature, which builds the fake CLI.
+    #[cfg(feature = "test-fakes")]
     pub fake_devcontainer: Option<FakeDevcontainerHandle>,
 }
 
@@ -338,8 +342,9 @@ impl HarnessOptions {
             use_full_grammar_registry: false,
             force_embedded_plugins: false,
             orchestrator_mode: false,
+            color_capability: None,
             startup_chrome: false,
-            #[cfg(unix)]
+            #[cfg(feature = "test-fakes")]
             fake_devcontainer: None,
         }
     }
@@ -356,6 +361,15 @@ impl HarnessOptions {
     /// Build the editor in Orchestrator mode (a bare `fresh`).
     pub fn with_orchestrator_mode(mut self) -> Self {
         self.orchestrator_mode = true;
+        self
+    }
+
+    /// See [`HarnessOptions::color_capability`].
+    pub fn with_color_capability(
+        mut self,
+        capability: fresh::view::color_support::ColorCapability,
+    ) -> Self {
+        self.color_capability = Some(capability);
         self
     }
 
@@ -440,34 +454,29 @@ impl HarnessOptions {
     }
 
     /// Wire the test process so that `devcontainer` and `docker` resolve
-    /// to the in-tree fake CLIs at `scripts/fake-devcontainer/bin`. The
-    /// returned `HarnessOptions` carries a per-test state directory and
-    /// a [`PathPin`](super::global_state::PathPin), so concurrent tests
-    /// don't clobber each other's `$PATH` or `FAKE_DEVCONTAINER_STATE`.
+    /// to the fake CLI (`src/bin/fake_devcontainer.rs`), the same program on
+    /// every platform. The options carry a per-test state directory and a
+    /// [`PathPin`](super::global_state::PathPin), so concurrent tests don't
+    /// clobber each other's `$PATH` or `FAKE_DEVCONTAINER_STATE`.
     ///
-    /// The fake state path is reachable via
+    /// The fake's state is reachable via
     /// [`EditorTestHarness::fake_devcontainer_state`].
     ///
     /// Sets `FAKE_DC_UP_DELAY_MS=0` so build-progress lines are emitted
     /// without sleeps; tests that want to exercise streaming should
     /// override the env var explicitly after this call.
     ///
-    /// Unix-only: the fake CLI is a bash script (`#!/usr/bin/env bash`)
-    /// that doesn't run on native Windows, and the PATH manipulation
-    /// below uses `:` as the separator. The test files that opt in
-    /// (`devcontainer_attach_e2e`, `devcontainer_spec_repros`,
-    /// `devcontainer_spec_conformance`) are gated to `cfg(unix)` in
-    /// `tests/e2e/plugins/mod.rs`, so this stays available everywhere
-    /// they compile.
-    #[cfg(unix)]
+    /// On Windows the fake runs "container" commands in Git for Windows'
+    /// POSIX userland (`FAKE_DC_POSIX_BIN`), as a real dev container is
+    /// Linux whatever the host.
+    #[cfg(feature = "test-fakes")]
     pub fn with_fake_devcontainer(mut self) -> Self {
-        let fake_bin = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../scripts/fake-devcontainer/bin")
-            .canonicalize()
-            .expect("scripts/fake-devcontainer/bin must exist relative to CARGO_MANIFEST_DIR");
-
         let temp = TempDir::new().expect("tempdir for fake-devcontainer state");
-        let state_path = temp.path().to_path_buf();
+        let bin = temp.path().join("bin");
+        let state_path = temp.path().join("state");
+        std::fs::create_dir_all(&bin).expect("fake-devcontainer bin dir");
+        std::fs::create_dir_all(&state_path).expect("fake-devcontainer state dir");
+        install_fake_devcontainer(&bin);
 
         // `$PATH` and `FAKE_DEVCONTAINER_STATE` are process-global, so this
         // takes the same pin as every other test that shadows a binary on
@@ -475,9 +484,11 @@ impl HarnessOptions {
         // (With a lock of its own, a test pinning `$PATH` concurrently could
         // restore the `$PATH` it saw before the fake was prepended, and the
         // attach would find no `devcontainer`.)
-        let mut pin = super::global_state::pin_path_with_dir_first(&fake_bin);
+        let mut pin = super::global_state::pin_path_with_dir_first(&bin);
         pin.set_env("FAKE_DEVCONTAINER_STATE", &state_path);
         pin.set_env("FAKE_DC_UP_DELAY_MS", "0");
+        #[cfg(windows)]
+        pin.set_env("FAKE_DC_POSIX_BIN", git_posix_userland());
 
         self.fake_devcontainer = Some(FakeDevcontainerHandle {
             _pin: pin,
@@ -488,18 +499,71 @@ impl HarnessOptions {
     }
 }
 
+/// `path` as a test writes it into a devcontainer.json command, which runs
+/// in the fake's POSIX userland and must also be a valid JSON string. On
+/// Windows that is `C:/…`: forward slashes, without the verbatim `\\?\`
+/// prefix `canonicalize` adds. Elsewhere the path unchanged.
+pub fn shell_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) {
+        text.strip_prefix(r"\\?\")
+            .unwrap_or(&text)
+            .replace('\\', "/")
+    } else {
+        text.into_owned()
+    }
+}
+
+/// Put the fake CLI into `bin` as `devcontainer` and `docker`: it takes its
+/// personality from the name it runs under. Symlinks on Unix (a copy being
+/// written while another test thread forks could make exec'ing it fail
+/// with "text file busy"); copies on Windows, where symlinks need
+/// privileges.
+#[cfg(feature = "test-fakes")]
+fn install_fake_devcontainer(bin: &Path) {
+    let fake = Path::new(env!("CARGO_BIN_EXE_fake-devcontainer"));
+    for name in ["devcontainer", "docker"] {
+        let target = bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(fake, &target)
+            .unwrap_or_else(|e| panic!("linking fake {name} at {target:?}: {e}"));
+        #[cfg(not(unix))]
+        std::fs::copy(fake, &target)
+            .unwrap_or_else(|e| panic!("copying fake {name} to {target:?}: {e}"));
+    }
+}
+
+/// Git for Windows' `usr\bin` (`sh`, `bash`, `env`, `cat`, `touch`, …):
+/// the POSIX userland the fake runs "container" commands in on Windows.
+/// Found from `git` on `PATH` (`<root>\cmd\git.exe` or
+/// `<root>\bin\git.exe`).
+#[cfg(all(windows, feature = "test-fakes"))]
+fn git_posix_userland() -> PathBuf {
+    let git = which::which("git").expect("the dev-container tests need Git for Windows on PATH");
+    let root = git
+        .parent()
+        .and_then(Path::parent)
+        .unwrap_or_else(|| panic!("unexpected git location {git:?}"));
+    let usr_bin = root.join("usr").join("bin");
+    assert!(
+        usr_bin.join("sh.exe").is_file(),
+        "no sh.exe in {usr_bin:?} (from git at {git:?})"
+    );
+    usr_bin
+}
+
 /// State directory + `$PATH` pin for a single harness's fake-devcontainer
 /// session. Kept inside `EditorTestHarness` so dropping the harness
 /// drops the pin (restoring `$PATH` and the fake's variables, and letting
 /// the next test pin them) and the tempdir (cleaning up state files).
-#[cfg(unix)]
+#[cfg(feature = "test-fakes")]
 pub struct FakeDevcontainerHandle {
     /// Held for the harness's lifetime so concurrent tests can't race
     /// on `$PATH` or the global `FAKE_DEVCONTAINER_STATE` env var.
     _pin: super::global_state::PathPin,
     /// Tempdir kept alive for the harness's lifetime.
     _temp: TempDir,
-    /// Path to the fake's state directory (`<temp>/`).
+    /// The fake's state directory (`<temp>/state`).
     pub state_path: PathBuf,
 }
 
@@ -606,8 +670,8 @@ pub struct EditorTestHarness {
     /// Optional fake-devcontainer state (kept alive for the duration
     /// of the test). The `Drop` of this field releases the global lock
     /// so the next test can claim it.
-    /// Unix-only: see [`HarnessOptions::with_fake_devcontainer`].
-    #[cfg(unix)]
+    /// Needs `test-fakes`: see [`HarnessOptions::with_fake_devcontainer`].
+    #[cfg(feature = "test-fakes")]
     fake_devcontainer: Option<FakeDevcontainerHandle>,
 
     /// Optional metrics for slow filesystem backend
@@ -976,7 +1040,9 @@ impl EditorTestHarness {
             height,
             Some(working_dir),
             dir_context.clone(),
-            fresh::view::color_support::ColorCapability::TrueColor,
+            options
+                .color_capability
+                .unwrap_or(fresh::view::color_support::ColorCapability::TrueColor),
             filesystem,
             Some(time_source),
             grammar_registry,
@@ -1011,7 +1077,7 @@ impl EditorTestHarness {
             editor: std::mem::ManuallyDrop::new(editor),
             terminal,
             _temp_dir: temp_dir,
-            #[cfg(unix)]
+            #[cfg(feature = "test-fakes")]
             fake_devcontainer: options.fake_devcontainer,
             fs_metrics,
             _tokio_runtime: None,
@@ -1227,8 +1293,8 @@ impl EditorTestHarness {
     /// by [`HarnessOptions::with_fake_devcontainer`]. Returns `None`
     /// for harnesses that didn't opt into the fake CLI. Tests use this
     /// to read `last_id`, container `logs` files, etc.
-    /// Unix-only: see [`HarnessOptions::with_fake_devcontainer`].
-    #[cfg(unix)]
+    /// Needs `test-fakes`: see [`HarnessOptions::with_fake_devcontainer`].
+    #[cfg(feature = "test-fakes")]
     pub fn fake_devcontainer_state(&self) -> Option<&Path> {
         self.fake_devcontainer
             .as_ref()
@@ -1242,8 +1308,8 @@ impl EditorTestHarness {
     /// its knobs to the next one.
     ///
     /// Panics for a harness that didn't opt into the fake CLI.
-    /// Unix-only: see [`HarnessOptions::with_fake_devcontainer`].
-    #[cfg(unix)]
+    /// Needs `test-fakes`: see [`HarnessOptions::with_fake_devcontainer`].
+    #[cfg(feature = "test-fakes")]
     pub fn fake_devcontainer_env(&mut self) -> &mut super::global_state::PathPin {
         &mut self
             .fake_devcontainer
@@ -1883,6 +1949,11 @@ impl EditorTestHarness {
         self.terminal.draw(|frame| {
             self.editor.render(frame);
         })?;
+        // As the terminal frontends do: a frame that drew its carets into the
+        // cells hides the hardware cursor, which is then parked at the caret.
+        if let Some(caret) = self.editor.hidden_caret() {
+            self.terminal.set_cursor_position(caret)?;
+        }
         // A visible text pane is placed once, formatted once, and has its
         // rows built once per frame — the invariant the retained-mode
         // migration rests on (`split_rendering::instrument`). Asserted on
@@ -2853,6 +2924,10 @@ impl EditorTestHarness {
         self.terminal
             .set_cursor_position(ratatui::layout::Position::new(0, 0))?;
         self.render()?;
+        if self.editor.hidden_caret().is_some() {
+            // Parked at the caret by `render`, but hidden.
+            return Ok(None);
+        }
         let pos = self.terminal.get_cursor_position().unwrap_or_default();
         if pos.x == 0 && pos.y == 0 {
             Ok(None)
@@ -2863,14 +2938,22 @@ impl EditorTestHarness {
 
     /// Find all visible cursors on screen
     /// Returns a vec of (x, y, character_at_cursor, is_primary)
-    /// Primary cursor is detected at hardware cursor position
-    /// Secondary cursors are detected by REVERSED style modifier or inactive cursor background
+    /// Primary cursor is detected at hardware cursor position, when the frame
+    /// shows one. With several cursors the editor paints every cursor itself
+    /// and hides the hardware cursor, so then none is reported as primary.
+    /// Editor-painted cursors are detected by REVERSED style modifier or
+    /// inactive cursor background
     pub fn find_all_cursors(&mut self) -> Vec<(u16, u16, String, bool)> {
         use ratatui::style::Modifier;
         let mut cursors = Vec::new();
 
-        // Get hardware cursor position (primary cursor)
-        let (hw_x, hw_y) = self.screen_cursor_position();
+        // Get hardware cursor position (primary cursor), if the frame shows
+        // one. `u16::MAX` never matches a cell below.
+        let (hw_x, hw_y) = self
+            .render_observing_cursor()
+            .ok()
+            .flatten()
+            .unwrap_or((u16::MAX, u16::MAX));
 
         // Get the buffer to read cell content
         let theme_inactive_cursor = self.editor.theme().inactive_cursor;
@@ -3403,8 +3486,7 @@ impl EditorTestHarness {
         step_name: &str,
         description: &str,
     ) -> anyhow::Result<()> {
-        self.render()?;
-        let cursor_pos = self.screen_cursor_position();
+        let cursor_pos = self.render_observing_cursor()?;
         flow.step(self.buffer(), cursor_pos, step_name, description)?;
         Ok(())
     }

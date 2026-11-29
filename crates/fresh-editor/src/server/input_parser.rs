@@ -32,6 +32,9 @@ const ESC_GRACE: Duration = Duration::from_millis(15);
 /// Call [`parse`](Self::parse) for every chunk read from the client and
 /// [`flush_idle`](Self::flush_idle) on every tick; the latter emits the Escape
 /// once the grace window has elapsed with no continuation.
+///
+/// The direct Windows loop uses it too: its console reader hands over chunks
+/// on a channel, so it has no poll on stdin to time out either.
 pub struct ClientInputParser {
     parser: InputParser,
     /// When the currently-buffered lone `ESC` was first observed. `None`
@@ -70,6 +73,13 @@ impl ClientInputParser {
         let events = self.parser.flush();
         self.escape_pending_since = None;
         events
+    }
+
+    /// When a buffered lone `ESC` will be resolved by
+    /// [`flush_idle`](Self::flush_idle), or `None` when nothing is pending. A
+    /// reader that blocks waiting for input must wake by then.
+    pub fn escape_deadline(&self) -> Option<Instant> {
+        self.escape_pending_since.map(|since| since + ESC_GRACE)
     }
 
     /// Start the timer when an `ESC` becomes pending, and clear it as soon as
@@ -133,5 +143,28 @@ mod tests {
         assert!(p.flush_idle(Instant::now() + ESC_GRACE).is_empty());
         assert!(p.parse(b"\x1b\\").is_empty());
         assert!(p.flush_idle(Instant::now() + ESC_GRACE).is_empty());
+    }
+
+    /// The Escape key as a terminal that carries its input in
+    /// win32-input-mode reports with no virtual key sends it (a key-down and
+    /// a key-up report for `ESC`). Once the input goes idle it is Escape, as
+    /// a raw `ESC` is; before, it sat there and the next key read as Alt+key.
+    #[test]
+    fn carried_escape_resolves_to_escape_after_grace() {
+        let mut p = ClientInputParser::new();
+        let before = Instant::now();
+        assert!(p.parse(b"\x1b[0;0;27;1;0;1_\x1b[0;0;27;0;0;1_").is_empty());
+        let deadline = p.escape_deadline().expect("a carried ESC is pending");
+        assert!(deadline >= before + ESC_GRACE);
+        assert!(p.flush_idle(before).is_empty());
+        let events = p.flush_idle(deadline);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [Event::Key(k)] if k.code == KeyCode::Esc && k.modifiers.is_empty(),
+            ),
+            "expected Escape, got {events:?}",
+        );
+        assert_eq!(p.escape_deadline(), None);
     }
 }

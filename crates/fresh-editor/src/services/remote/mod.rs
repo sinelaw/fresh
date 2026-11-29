@@ -41,6 +41,9 @@ pub use spawner::{
     LongRunningSpawner, ProcessSpawner, RawSpawnResult, RemoteLongRunningSpawner,
     RemoteProcessSpawner, SpawnError, SpawnResult, StdioChild, SSH_EXEC_LOGIN_SHELL,
 };
+/// How every local spawn names its program (`PATH` order and `.cmd` shims on
+/// Windows). Crate-internal.
+pub(crate) use spawner::{host_command, resolve_program};
 /// Shared `kubectl exec` argv builder, used by the agent transport, the
 /// terminal wrapper, and the long-running (LSP) spawner. Crate-internal.
 pub(crate) use transport::kubectl_exec_argv;

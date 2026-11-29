@@ -11,6 +11,7 @@ pub mod background_process_kill;
 #[cfg(unix)]
 pub mod background_process_running;
 pub mod buffer_info_splits;
+pub mod buffer_modified_hook;
 pub mod command_keybinding_editor;
 pub mod compare_files;
 pub mod config_changed_adoption;
@@ -18,23 +19,20 @@ pub mod context_menu_items;
 pub mod csharp_restore_trust;
 pub mod dashboard;
 pub mod hostile_plugin;
-// The three modules below drive the in-tree fake-devcontainer
-// CLI (a bash script under `scripts/fake-devcontainer/bin/`).
-// Native Windows can't execute `#!/usr/bin/env bash` shebangs
-// and the harness helper (`HarnessOptions::with_fake_devcontainer`)
-// uses POSIX PATH separators. The other devcontainer test files
-// stay on every OS — they exercise plugin wiring through the
-// editor's command channel and don't shell out.
-#[cfg(unix)]
+// The modules gated on `test-fakes` drive the fake `devcontainer` /
+// `docker` CLI (`src/bin/fake_devcontainer.rs`), which that feature
+// builds. They run on every OS.
+#[cfg(feature = "test-fakes")]
 pub mod devcontainer_attach_e2e;
 pub mod devcontainer_failed_attach_popup;
-#[cfg(unix)]
+pub mod devcontainer_host_attach;
+#[cfg(feature = "test-fakes")]
 pub mod devcontainer_lsp_definition;
 pub mod devcontainer_ports_panel;
 pub mod devcontainer_run_lifecycle;
-#[cfg(unix)]
+#[cfg(feature = "test-fakes")]
 pub mod devcontainer_spec_conformance;
-#[cfg(unix)]
+#[cfg(feature = "test-fakes")]
 pub mod devcontainer_spec_repros;
 pub mod devcontainer_usability_repros;
 pub mod diagnostics_panel_bugs;
@@ -64,7 +62,6 @@ pub mod orchestrator_discover_sessions;
 pub mod orchestrator_machines;
 pub mod orchestrator_new_dialog;
 pub mod orchestrator_new_session_renders;
-pub mod orchestrator_open_cross_project;
 pub mod orchestrator_plugin_api;
 pub mod package_manager;
 pub mod plugin;

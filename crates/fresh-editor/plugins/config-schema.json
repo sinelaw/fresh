@@ -151,6 +151,7 @@
         "confirm_quit": false,
         "restore_previous_session": true,
         "skip_session_restore_when_files_passed": true,
+        "resume_in_terminal": true,
         "ephemeral_file_patterns": [
           "**/.git/**"
         ],
@@ -218,8 +219,13 @@
         "shell": null,
         "skip_app_execution_alias": true,
         "resume_agents": true,
+        "resume_programs": true,
+        "resume_programs_as_root": false,
         "mouse_drag_selects": true,
         "mouse_forwarding": "requested",
+        "kitty_graphics": true,
+        "advertise_image_support": "auto",
+        "graphics": "auto",
         "close_on_exit": false,
         "pass_ctrl_v_without_text": true
       }
@@ -660,7 +666,7 @@
           "x-section": "Display"
         },
         "cursor_style": {
-          "description": "Cursor shape: block, bar or underline, blinking or steady.\nDefault: the terminal's own style.",
+          "description": "Cursor shape: block, bar or underline, blinking or steady.\nDefault: the terminal's own style. With several cursors, all\nof them, the primary included, are drawn as steady blocks so they look\nalike: a terminal can draw only one cursor in this shape.",
           "$ref": "#/$defs/CursorStyle",
           "default": "default",
           "x-section": "Display"
@@ -950,6 +956,12 @@
         },
         "skip_session_restore_when_files_passed": {
           "description": "When started with files (e.g. `fresh main.rs`, or as git's editor), open only\nthose files: the session is neither restored nor saved, no dock opens, and only\nthose files' unsaved changes come back. Off makes it a full session. Default: true",
+          "type": "boolean",
+          "default": true,
+          "x-section": "Startup"
+        },
+        "resume_in_terminal": {
+          "description": "In a terminal that can reopen its tabs' programs after it restarts\n(the OSC 7577 Program Resume protocol), tell it how to bring Fresh\nback: the same workspace, files or daemon. Has no effect in other\nterminals. Default: true",
           "type": "boolean",
           "default": true,
           "x-section": "Startup"
@@ -1439,6 +1451,16 @@
           "type": "boolean",
           "default": true
         },
+        "resume_programs": {
+          "description": "Let programs in terminals say how to resume them (the OSC 7577\nProgram Resume protocol, e.g. an editor reopening its session), and\nwhen restoring a workspace bring each terminal back running its\nprogram. The shell returns when the program quits. Off: terminals\nget no token and nothing is recorded or resumed. Default: true",
+          "type": "boolean",
+          "default": true
+        },
+        "resume_programs_as_root": {
+          "description": "Also resume terminals' programs (see `resume_programs`) when Fresh\nruns as root. Off by default: a restore would start, as root, whatever\na program asked for. Default: false",
+          "type": "boolean",
+          "default": false
+        },
         "mouse_drag_selects": {
           "description": "Dragging in a terminal selects text for Ctrl+C, switching to scrollback\n(Ctrl+Space returns). A click only focuses. Default: true",
           "type": "boolean",
@@ -1448,6 +1470,21 @@
           "description": "When programs in the terminal get mouse events. `requested` (default):\nonly programs that ask for the mouse (plus wheel for full-screen apps);\nShift+drag still selects. `alt_screen`: every full-screen program gets all events.",
           "$ref": "#/$defs/TerminalMouseForwarding",
           "default": "requested"
+        },
+        "kitty_graphics": {
+          "description": "Let programs in the terminal show images with the kitty graphics\nprotocol (`kitten icat`, yazi, timg, Neovim image plugins…). Off: their\nimage commands are ignored and get no reply, so they fall back to\ntext. Default: true",
+          "type": "boolean",
+          "default": true
+        },
+        "advertise_image_support": {
+          "description": "Whether programs that ask if the terminal can show images are told it\ncan. `auto` (default): only when images are drawn as real images (kitty\ngraphics or sixel), so programs keep their own text rendering where\nFresh could only draw half blocks. `always` / `never`. Images a program\nsends without asking are shown either way.",
+          "$ref": "#/$defs/TerminalImageAdvertising",
+          "default": "auto"
+        },
+        "graphics": {
+          "description": "How images that programs show with the kitty graphics protocol are\ndrawn. `auto` (default) picks by terminal: kitty graphics in kitty,\nGhostty and WezTerm, sixel in foot, Windows Terminal, iTerm2 and\nKonsole, half blocks elsewhere.",
+          "$ref": "#/$defs/TerminalGraphics",
+          "default": "auto"
         },
         "close_on_exit": {
           "description": "Close a shell's tab (and its pane, if it was the only tab) when the\nshell exits (`exit`, Ctrl+D) instead of keeping it as read-only\nscrollback. Terminals running a command (agents, plugins) are kept.",
@@ -1484,18 +1521,33 @@
     },
     "TerminalMouseForwarding": {
       "description": "When programs in the terminal get mouse events.",
-      "oneOf": [
-        {
-          "description": "Only to programs that ask for the mouse; Shift+drag still selects.",
-          "type": "string",
-          "const": "requested"
-        },
-        {
-          "description": "Old behavior: all events to any full-screen program.",
-          "type": "string",
-          "const": "alt_screen"
-        }
-      ]
+      "type": "string",
+      "enum": [
+        "requested",
+        "alt_screen"
+      ],
+      "default": "requested"
+    },
+    "TerminalImageAdvertising": {
+      "description": "Whether programs asking for image support are told the terminal has it.",
+      "type": "string",
+      "enum": [
+        "auto",
+        "always",
+        "never"
+      ],
+      "default": "auto"
+    },
+    "TerminalGraphics": {
+      "description": "How terminal programs' images are drawn.",
+      "type": "string",
+      "enum": [
+        "auto",
+        "kitty",
+        "sixel",
+        "half_blocks"
+      ],
+      "default": "auto"
     },
     "Keybinding": {
       "description": "Keybinding definition",

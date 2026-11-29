@@ -123,12 +123,15 @@ jobs:
           test "$(dpkg --print-architecture)" = "${{ matrix.arch }}"
           dpkg-deb --field /build/fresh-editor_*.deb Depends Recommends Suggests Built-Using Static-Built-Using
           apt-get install -y --no-install-recommends autopkgtest
+          # Installed here, not handed to autopkgtest: from 6.6 it refuses to
+          # install local binaries on a testbed it can't revert, as `null` is.
+          apt-get install -y --no-install-recommends /build/fresh-editor_*.deb
           apt-get purge -y esbuild
           # The tests need only debian/; autopkgtest would copy the whole built
           # tree, target/ included.
           mkdir /autopkgtest-src
           cp -r "$SRC/debian" /autopkgtest-src/
-          autopkgtest /build/fresh-editor_*.deb /autopkgtest-src -- null
+          autopkgtest --no-built-binaries /autopkgtest-src -- null
 
       - name: Stage release assets
         if: ${{ inputs.release && matrix.suite == 'testing' }}

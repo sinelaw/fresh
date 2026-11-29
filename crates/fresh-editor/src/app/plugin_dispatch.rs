@@ -207,6 +207,9 @@ impl Editor {
     /// Rebuild the plugin state snapshot if anything happened since the last
     /// rebuild; an idle loop pass leaves it untouched.
     pub(crate) fn refresh_plugin_state_snapshot(&mut self) {
+        // Edits announce themselves here, at one fork, and the hook wants the
+        // snapshot this would rebuild anyway.
+        self.fire_buffer_modified_for_changed_buffers();
         let env_changed = self.take_env_probe_result();
         if env_changed
             || self.plugin_snapshot_dirty
@@ -214,6 +217,99 @@ impl Editor {
         {
             self.update_plugin_state_snapshot();
         }
+    }
+
+    /// Fire `buffer_modified` for every buffer whose content has changed since
+    /// this last ran — the one and only place that hook is fired.
+    ///
+    /// # Why it lives here and not at the edit sites
+    ///
+    /// A buffer is edited through four very different paths (the event path,
+    /// the two bulk-edit appliers, and the plugin API's own edit commands),
+    /// and each one that announced itself had to remember to. They did not:
+    /// the bulk-edit paths fired nothing at all, which is #3757 — the project
+    /// search panel kept listing a match an in-file Replace had already
+    /// rewritten — and the plugin API's five edit commands and the on-save
+    /// formatter fired nothing either, so the hook's documented "after any
+    /// edit" was false however many sites were patched.
+    ///
+    /// So nothing is announced at an edit site. What this reads instead is
+    /// `Buffer::version`, which the buffer bumps itself inside every method
+    /// that alters its content — `insert_bytes`, `delete_bytes`,
+    /// `apply_bulk_edits`, `replace_content`, `restore_buffer_state` (undo and
+    /// redo), `set_line_ending`, `set_encoding`. A path cannot edit a buffer
+    /// without moving it, so a new edit path is covered the day it is written
+    /// and there is nothing for it to forget.
+    ///
+    /// # What that costs
+    ///
+    /// The hook is coalesced: once per pass per buffer, not once per edit. An
+    /// N-file LSP rename now rebuilds the snapshot once rather than N times,
+    /// all but the last discarded. A lazily loaded file growing as it streams
+    /// off disk moves the version too, and is reported — bounded by the same
+    /// one-per-pass, not one per chunk.
+    ///
+    /// A handler that edits the buffer it was told about will be called again
+    /// on the next pass, which is why `search_replace.ts` holds
+    /// `replaceInProgress` across its own project-wide replace.
+    pub(crate) fn fire_buffer_modified_for_changed_buffers(&mut self) {
+        let modified = self.take_modified_buffers();
+        if modified.is_empty() {
+            return;
+        }
+
+        // Before the hook, never after: it runs on the plugin thread, and a
+        // handler that reads the buffer (its length, its text) through the
+        // snapshot would otherwise see it as it was before the edit.
+        #[cfg(feature = "plugins")]
+        self.update_plugin_state_snapshot();
+
+        for (window_id, buffer_id) in modified {
+            self.plugin_manager.read().unwrap().run_hook(
+                "buffer_modified",
+                crate::services::plugins::hooks::HookArgs::BufferModified {
+                    buffer_id,
+                    window_id,
+                },
+            );
+        }
+    }
+
+    /// Every buffer whose content has moved since it was last looked at, as
+    /// `(window_id, buffer_id)`, recording where each one is now.
+    ///
+    /// A buffer this has not seen before is recorded and not reported: its
+    /// content arrived as it was built, which is not an edit to it. The one
+    /// consequence is that a buffer opened *and* edited before the next pass
+    /// — `replaceInBuffer` on a file that was not open — is announced only
+    /// from its next edit, which is what that path's only caller wants.
+    fn take_modified_buffers(&mut self) -> Vec<(u64, crate::model::event::BufferId)> {
+        use std::collections::hash_map::Entry;
+
+        let mut modified = Vec::new();
+        let mut live = std::collections::HashSet::new();
+        for (window_id, window) in &self.windows {
+            for (buffer_id, state) in &window.buffers {
+                live.insert(*buffer_id);
+                let version = state.buffer.version();
+                match self.plugin_buffer_versions.entry(*buffer_id) {
+                    Entry::Occupied(mut seen) => {
+                        if *seen.get() != version {
+                            seen.insert(version);
+                            modified.push((window_id.0, *buffer_id));
+                        }
+                    }
+                    Entry::Vacant(unseen) => {
+                        unseen.insert(version);
+                    }
+                }
+            }
+        }
+        // A buffer can close and its id be handed out again; a stale entry
+        // would then read as "already announced at that version".
+        self.plugin_buffer_versions
+            .retain(|id, _| live.contains(id));
+        modified
     }
 
     /// Which windows have a live remote connection, folded into one value.
@@ -1307,6 +1403,7 @@ impl Editor {
                 title,
                 resume,
                 resume_requires,
+                relaunch,
                 env,
                 allow_script,
                 adopt_window,
@@ -1318,8 +1415,7 @@ impl Editor {
                     cwd,
                     command,
                     title,
-                    resume,
-                    resume_requires,
+                    crate::workspace::AgentResume::from_options(resume, resume_requires, relaunch),
                     env,
                     allow_script,
                     adopt_window,
@@ -2159,6 +2255,8 @@ impl Editor {
                 command,
                 title,
                 resume,
+                resume_requires,
+                relaunch,
                 env,
                 allow_script,
                 request_id,
@@ -2172,7 +2270,7 @@ impl Editor {
                     window_id,
                     command,
                     title,
-                    resume,
+                    crate::workspace::AgentResume::from_options(resume, resume_requires, relaunch),
                     env,
                     allow_script,
                     request_id,
@@ -3952,7 +4050,6 @@ impl Editor {
         // Indicator popup during `devcontainer up`).
         if let (Some(runtime), Some(bridge)) = (&self.tokio_runtime, &self.async_bridge) {
             use tokio::io::{AsyncReadExt, BufReader};
-            use tokio::process::Command as TokioCommand;
 
             let effective_cwd = cwd.or_else(|| {
                 std::env::current_dir()
@@ -3988,8 +4085,11 @@ impl Editor {
 
             runtime.spawn(async move {
                 use crate::services::process_hidden::HideWindow;
-                let mut cmd = TokioCommand::new(&command);
-                cmd.args(&args);
+                // Resolved as the local spawner resolves (`PATH` order and
+                // `.cmd` shims on Windows), not by `CreateProcess`'s own
+                // search, which puts `System32` ahead of `PATH`; and a
+                // `cmd /c <command>` passed as cmd.exe reads it.
+                let mut cmd = crate::services::remote::host_command(&command, &args);
                 // As for `run` (`LocalProcessSpawner`): nothing writes to it,
                 // and one reading the editor's stdin could wait forever.
                 cmd.stdin(std::process::Stdio::null());
@@ -4085,7 +4185,6 @@ impl Editor {
         // Spawn background process with streaming output via tokio
         if let (Some(runtime), Some(bridge)) = (&self.tokio_runtime, &self.async_bridge) {
             use tokio::io::{AsyncBufReadExt, BufReader};
-            use tokio::process::Command as TokioCommand;
 
             let effective_cwd = cwd.unwrap_or_else(|| {
                 std::env::current_dir()
@@ -4109,8 +4208,7 @@ impl Editor {
             #[allow(clippy::let_underscore_must_use)]
             runtime.spawn(async move {
                 use crate::services::process_hidden::HideWindow;
-                let mut child = match TokioCommand::new(&command)
-                    .args(&args)
+                let mut child = match crate::services::remote::host_command(&command, &args)
                     .current_dir(&effective_cwd)
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::piped())
@@ -5040,8 +5138,7 @@ impl Editor {
         cwd: Option<String>,
         command: Option<Vec<String>>,
         title: Option<String>,
-        resume: Option<Vec<String>>,
-        resume_requires: Option<String>,
+        agent_resume: Option<crate::workspace::AgentResume>,
         env: Option<std::collections::HashMap<String, String>>,
         allow_script: bool,
         adopt_window: Option<fresh_core::WindowId>,
@@ -5109,19 +5206,12 @@ impl Editor {
             command,
             title,
             new_connection,
-            resume,
+            agent_resume,
             env,
             allow_script,
             adopt,
         ) {
             Ok((window_id, terminal_id, buffer_id)) => {
-                if let (Some(path), Some(w)) = (
-                    resume_requires.filter(|p| !p.is_empty()),
-                    self.windows.get_mut(&window_id),
-                ) {
-                    w.terminal_resume_requires
-                        .insert(terminal_id, std::path::PathBuf::from(path));
-                }
                 let api_result = fresh_core::api::SessionWithTerminalResult {
                     window_id: window_id.0,
                     // The durable id is minted with the window, so a caller
@@ -5162,7 +5252,7 @@ impl Editor {
         target_session_id: Option<fresh_core::WindowId>,
         command: Option<Vec<String>>,
         title: Option<String>,
-        resume: Option<Vec<String>>,
+        agent_resume: Option<crate::workspace::AgentResume>,
         env: Option<std::collections::HashMap<String, String>>,
         allow_script: bool,
         request_id: u64,
@@ -5227,7 +5317,7 @@ impl Editor {
             // terminal at all: it vanished on workspace save, and a restart
             // respawned a bare shell instead of the agent.
             if let Ok((terminal_id, _, _)) = &spawned {
-                target.mark_terminal_restorable(*terminal_id, command, resume);
+                target.mark_terminal_restorable(*terminal_id, command, agent_resume);
                 // File the token this terminal's child was handed, so workspace
                 // capture persists the grant and a restore re-mints it.
                 target.record_terminal_script_token(*terminal_id, &terminal_env);

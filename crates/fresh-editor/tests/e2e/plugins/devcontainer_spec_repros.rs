@@ -33,7 +33,9 @@
 
 #![cfg(feature = "plugins")]
 
-use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness, HarnessOptions};
+use crate::common::harness::{
+    copy_plugin, copy_plugin_lib, shell_path, EditorTestHarness, HarnessOptions,
+};
 use crossterm::event::{KeyCode, KeyModifiers};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -66,9 +68,15 @@ fn set_up_probe_workspace(
         ),
         None => String::new(),
     };
+    // With `remoteEnv` set, the userEnvProbe the plugin runs before a
+    // lifecycle command is wrapped in `env K=V`, which the fake answers by
+    // running a real login-interactive bash on this computer. These tests
+    // are about env and cwd reaching the command, not the probe, so they
+    // turn it off to keep the host's shell out of them.
     let remote_env_block = match remote_env {
         Some((k, v)) => format!(
             r#"  "remoteEnv": {{ "{k}": "{v}" }},
+  "userEnvProbe": "none",
 "#
         ),
         None => String::new(),
@@ -94,7 +102,7 @@ fn set_up_probe_workspace(
 {container_env_block}{remote_env_block}  "postCreateCommand": "{{ echo PWD=$PWD; echo REQUESTED_CWD=$FAKE_DC_REQUESTED_CWD; echo CE_TEST=${{CE_TEST-unset}}; echo RE_TEST=${{RE_TEST-unset}}; }} >> {probe} 2>&1"
 }}
 "#,
-        probe = probe.display(),
+        probe = shell_path(&probe),
     );
     fs::write(dc.join("devcontainer.json"), dc_json).unwrap();
 

@@ -52,7 +52,7 @@
 
 #![cfg(feature = "plugins")]
 
-#[cfg(unix)]
+#[cfg(feature = "test-fakes")]
 use crate::common::harness::HarnessOptions;
 use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness};
 use crossterm::event::{KeyCode, KeyModifiers};
@@ -132,10 +132,36 @@ fn dev_container_command_names(harness: &EditorTestHarness) -> Vec<String> {
 // Critical: commands disappear after a Rebuild with broken JSON
 // ---------------------------------------------------------------------------
 
+/// Whether a build log (`.fresh-cache/devcontainer-logs/build-<ts>.log`)
+/// is open in a buffer and shown. Checked on the buffer's path by its
+/// components rather than on screen text, whose separator and how much of
+/// the path shows differ by platform.
+#[cfg(feature = "test-fakes")]
+fn build_log_on_screen(harness: &EditorTestHarness) -> bool {
+    let handle = harness
+        .editor()
+        .plugin_manager()
+        .state_snapshot_handle()
+        .expect("plugin manager must have a state snapshot in plugins-feature builds");
+    let open = handle.read().unwrap().buffers.values().any(|b| {
+        b.path.as_deref().is_some_and(|p| {
+            let in_log_dir = p
+                .parent()
+                .and_then(|d| d.file_name())
+                .is_some_and(|n| n == "devcontainer-logs");
+            let named = p
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("build-"));
+            in_log_dir && named
+        })
+    });
+    open && harness.screen_to_string().contains("build-")
+}
+
 /// Drive the attach popup, accept it, and pump until the container
 /// authority lands. Mirror of `devcontainer_attach_e2e::wait_for_container_authority`
 /// inlined here to keep this file self-contained.
-#[cfg(unix)]
+#[cfg(feature = "test-fakes")]
 fn attach_via_fake(harness: &mut EditorTestHarness) {
     harness
         .wait_until(|h| {
@@ -192,7 +218,7 @@ fn attach_via_fake(harness: &mut EditorTestHarness) {
 ///
 /// Kept `#[ignore]`: there is nothing left to reproduce, and the test is
 /// timing-dependent (200 ticks against real sleeps).
-#[cfg(unix)]
+#[cfg(feature = "test-fakes")]
 #[test]
 #[ignore = "the restart that caused this is gone, so there is nothing left to reproduce; the test is also timing-dependent"]
 fn dev_container_commands_persist_after_rebuild_with_broken_config() {
@@ -343,7 +369,7 @@ fn palette_popup_renders_when_layout_has_many_splits() {
 /// We assert via the command registry rather than the rendered palette
 /// because the registry is the source of truth — the palette is just
 /// a renderer over it.
-#[cfg(unix)]
+#[cfg(feature = "test-fakes")]
 #[test]
 fn palette_attach_command_hidden_when_already_attached() {
     let (_temp, workspace) = set_up_workspace();
@@ -532,7 +558,7 @@ fn broken_devcontainer_json_keeps_recovery_commands_registered() {
 /// What this fix does NOT cover: actually publishing ports that
 /// docker hasn't already mapped. That requires a host-side
 /// userspace forwarder, much larger work — separate effort.
-#[cfg(unix)]
+#[cfg(feature = "test-fakes")]
 #[test]
 fn auto_forward_notify_fires_for_configured_port() {
     fresh::i18n::set_locale("en");
@@ -604,7 +630,7 @@ fn auto_forward_notify_fires_for_configured_port() {
 /// bug as observed was a real-tmux/PTY teardown artifact and
 /// not present in the harness flow. If it fails, we'll see the
 /// concrete teardown path and can fix it.
-#[cfg(unix)]
+#[cfg(feature = "test-fakes")]
 #[test]
 fn rebuild_does_not_kill_open_terminal_buffer() {
     let (_temp, workspace) = set_up_workspace();
@@ -667,7 +693,7 @@ fn rebuild_does_not_kill_open_terminal_buffer() {
 /// log #2 with a different timestamp). Assert the split count
 /// after rebuild equals the split count after attach — i.e. the
 /// new log reused the existing split rather than stacking.
-#[cfg(unix)]
+#[cfg(feature = "test-fakes")]
 #[test]
 fn rebuild_reuses_build_log_split_instead_of_stacking() {
     let (_temp, workspace) = set_up_workspace();
@@ -685,9 +711,7 @@ fn rebuild_reuses_build_log_split_instead_of_stacking() {
     attach_via_fake(&mut harness);
     // Wait for the build log to actually land in a split (the
     // log spawn is async).
-    harness
-        .wait_until(|h| h.screen_to_string().contains("devcontainer-logs/build-"))
-        .unwrap();
+    harness.wait_until(build_log_on_screen).unwrap();
     let splits_after_attach = harness.editor().active_window().get_split_count();
 
     // 2. Trigger Rebuild via the palette — produces a new
@@ -740,7 +764,7 @@ fn rebuild_reuses_build_log_split_instead_of_stacking() {
 /// Regression guard: invoke `Show Container Info` then
 /// `Show Container Logs` one after the other, assert the split
 /// count stays put.
-#[cfg(unix)]
+#[cfg(feature = "test-fakes")]
 #[test]
 fn show_panels_reuse_single_split_instead_of_stacking() {
     let (_temp, workspace) = set_up_workspace();
@@ -757,9 +781,7 @@ fn show_panels_reuse_single_split_instead_of_stacking() {
     attach_via_fake(&mut harness);
     // Wait for the build log to land in the panel slot so we
     // measure the count *with* the panel split in play.
-    harness
-        .wait_until(|h| h.screen_to_string().contains("devcontainer-logs/build-"))
-        .unwrap();
+    harness.wait_until(build_log_on_screen).unwrap();
     let baseline = harness.editor().active_window().get_split_count();
 
     // Show Container Info — should reuse the panel slot.
@@ -825,7 +847,7 @@ fn show_panels_reuse_single_split_instead_of_stacking() {
 ///
 /// Regression guard: invoke `Show Container Info`, then
 /// `Show Container Logs`, and assert both buffers exist after.
-#[cfg(unix)]
+#[cfg(feature = "test-fakes")]
 #[test]
 fn show_panels_keep_per_command_buffers_alive_across_commands() {
     let (_temp, workspace) = set_up_workspace();
@@ -842,9 +864,7 @@ fn show_panels_keep_per_command_buffers_alive_across_commands() {
 
     // Wait for the build log to settle so we don't race the panel
     // split's first occupant.
-    harness
-        .wait_until(|h| h.screen_to_string().contains("devcontainer-logs/build-"))
-        .unwrap();
+    harness.wait_until(build_log_on_screen).unwrap();
 
     // Show Container Info first.
     harness
@@ -908,7 +928,7 @@ fn show_panels_keep_per_command_buffers_alive_across_commands() {
 /// output, lifecycle command stdout) would soft-wrap at the panel
 /// width and become unreadable. Pin: panel buffers come up with
 /// line wrap disabled.
-#[cfg(unix)]
+#[cfg(feature = "test-fakes")]
 #[test]
 fn show_container_logs_buffer_has_line_wrap_disabled() {
     let (_temp, workspace) = set_up_workspace();
@@ -922,9 +942,7 @@ fn show_container_logs_buffer_has_line_wrap_disabled() {
     .unwrap();
     harness.tick_and_render().unwrap();
     attach_via_fake(&mut harness);
-    harness
-        .wait_until(|h| h.screen_to_string().contains("devcontainer-logs/build-"))
-        .unwrap();
+    harness.wait_until(build_log_on_screen).unwrap();
 
     harness
         .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
@@ -989,7 +1007,7 @@ fn show_container_logs_buffer_has_line_wrap_disabled() {
 /// into the shared panel slot. This test pins that the
 /// captured stdout actually lands in a buffer the user can
 /// read.
-#[cfg(unix)]
+#[cfg(feature = "test-fakes")]
 #[test]
 fn lifecycle_command_output_lands_in_panel() {
     fresh::i18n::set_locale("en");

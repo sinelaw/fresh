@@ -89,10 +89,11 @@ fn left_pane_text(screen: &str) -> String {
 }
 
 /// Shell command emitting one line of `X` * 100 followed by the marker
-/// `ZEND`. The `Z` is written as `\x5a` so the marker never appears
+/// `ZEND`. The `Z` is written as `\132` (octal, which `printf` takes in
+/// every POSIX shell, unlike `\x5a`) so the marker never appears
 /// literally in the echoed command line — finding "ZEND" on screen can only
 /// mean the *output* row's tail was actually rendered.
-const WIDE_LINE_CMD: &[u8] = b"printf 'X%.0s' $(seq 1 100); printf '\\x5aEND\\n'\n";
+const WIDE_LINE_CMD: &[u8] = b"printf 'X%.0s' $(seq 1 100); printf '\\132END\\n'\n";
 
 /// Regression: with the keyboard focused on an *active terminal* buffer
 /// (terminal mode owns the keyboard), opening the tab bar's "+" popup must
@@ -4947,9 +4948,32 @@ fn test_terminal_mode_hides_scrollbar_and_reclaims_width() {
     // The live PTY was sized to the wider, scrollbar-free content area: one
     // column wider than the scrollback view reserves for its scrollbar.
     assert_eq!(
-        live_pty_cols, scrollback_content_width,
+        live_pty_cols,
+        scrollback_content_width + scrollback_scrollbar_width,
         "live PTY width should span the scrollbar column the scrollback view reserves"
     );
+    assert_eq!(
+        live_pty_cols, live_content_width,
+        "the live PTY is exactly as wide as the cells it is painted into"
+    );
+
+    // Scroll-back shows its scrollbar over the same grid: the PTY is not
+    // resized (that would reflow the history being read).
+    let scrollback_pty_cols = {
+        let terminal_id = harness
+            .editor()
+            .active_window()
+            .get_terminal_id(terminal_buffer)
+            .unwrap();
+        harness
+            .editor()
+            .terminal_manager()
+            .get(terminal_id)
+            .unwrap()
+            .size()
+            .0
+    };
+    assert_eq!(scrollback_pty_cols, live_pty_cols);
 }
 
 /// Terminal buffers always line-wrap in *grid* mode (fresh#2649): scroll-back
@@ -6004,4 +6028,97 @@ fn test_checkpoint_leaves_a_lazily_read_scrollback_view_intact() {
     let buffer = &mut harness.editor_mut().active_state_mut().buffer;
     let len = buffer.len();
     assert_eq!(buffer.get_text_range_mut(0, len).unwrap(), shown);
+}
+
+/// A program that shows a picture with the kitty graphics protocol: a 2×2 px
+/// red RGB image over 4×2 cells, then a marker line (`IMG_42`) after it.
+const KITTY_IMAGE_CMD: &[u8] =
+    b"printf '\\033_Ga=T,f=24,s=2,v=2,c=4,r=2,q=2;/wAA/wAA/wAA/wAA\\033\\\\'; echo; echo IMG_$((40+2))\n";
+
+/// The program printed its marker line, so the image (printed before it) is
+/// on screen. The marker is computed by the shell, so the typed command line
+/// doesn't contain it.
+fn image_done(harness: &EditorTestHarness) -> bool {
+    harness.screen_to_string().contains("IMG_42")
+}
+
+/// The cells that show the image as half blocks: `▀` in red over red.
+fn red_half_block_cells(harness: &EditorTestHarness) -> usize {
+    let buf = harness.buffer();
+    buf.content
+        .iter()
+        .filter(|c| {
+            c.symbol() == "▀"
+                && c.fg == ratatui::style::Color::Rgb(255, 0, 0)
+                && c.bg == ratatui::style::Color::Rgb(255, 0, 0)
+        })
+        .count()
+}
+
+/// Kitty graphics from a program in the terminal reach the screen — here
+/// as half blocks, which is what a terminal without image support (and the
+/// test backend) gets.
+#[test]
+#[cfg_attr(target_os = "windows", ignore)] // Uses a Unix shell's printf
+fn kitty_graphics_image_is_drawn_as_half_blocks() {
+    let mut harness = harness_or_return!(80, 24);
+    harness.editor_mut().open_terminal();
+    harness
+        .editor_mut()
+        .active_window_mut()
+        .send_terminal_input(KITTY_IMAGE_CMD);
+    harness
+        .wait_until(|h| image_done(h) && red_half_block_cells(h) == 8)
+        .unwrap();
+}
+
+/// With an outer kitty terminal the image goes out as kitty graphics after
+/// the frame — sent once, then placed — and not into the cells.
+#[test]
+#[cfg_attr(target_os = "windows", ignore)] // Uses a Unix shell's printf
+fn kitty_graphics_image_is_forwarded_to_an_outer_kitty_terminal() {
+    let mut harness = harness_or_return!(80, 24);
+    harness
+        .editor_mut()
+        .configure_terminal_graphics(|name| (name == "TERM").then(|| "xterm-kitty".to_string()));
+    harness.editor_mut().open_terminal();
+    harness
+        .editor_mut()
+        .active_window_mut()
+        .send_terminal_input(KITTY_IMAGE_CMD);
+    harness.wait_until(image_done).unwrap();
+    // Every frame's image output since the start (nothing took it).
+    let sent = harness.editor_mut().take_graphics_output();
+    let sent = String::from_utf8_lossy(&sent);
+    // The id the outer kitty knows the image by starts at a random point.
+    let id: String = sent
+        .split("\x1b_Ga=t,q=2,i=")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no transmission in {sent}"))
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    // The transmission: the image's size and format, and its pixels, which
+    // go zlib-compressed (`o=z`) when that is smaller.
+    let head = format!("\x1b_Ga=t,q=2,i={id},t=d,f=24,s=2,v=2");
+    let rest = &sent[sent.find(&head).unwrap_or_else(|| panic!("{sent}")) + head.len()..];
+    let (keys, rest) = rest.split_once(';').unwrap();
+    let payload = &rest[..rest.find('\x1b').unwrap()];
+    let data = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, payload).unwrap();
+    let pixels = match keys {
+        ",o=z" => {
+            let mut out = Vec::new();
+            std::io::Read::read_to_end(&mut flate2::read::ZlibDecoder::new(&data[..]), &mut out)
+                .unwrap();
+            out
+        }
+        "" => data,
+        other => panic!("unexpected keys {other:?} in {sent}"),
+    };
+    assert_eq!(pixels, [255, 0, 0].repeat(4), "four red pixels");
+    assert!(
+        sent.contains(&format!("a=p,q=2,C=1,i={id},c=4,r=2,x=0,y=0,w=2,h=2")),
+        "{sent}"
+    );
+    assert_eq!(red_half_block_cells(&harness), 0);
 }

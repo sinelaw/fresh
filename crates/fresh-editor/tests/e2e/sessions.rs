@@ -154,6 +154,8 @@ fn create_terminal_targets_inactive_session_via_session_id() {
             command: None,
             title: None,
             resume: None,
+            resume_requires: None,
+            relaunch: None,
             env: None,
             allow_script: false,
             request_id: 9999,

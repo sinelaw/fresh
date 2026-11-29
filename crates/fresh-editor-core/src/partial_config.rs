@@ -260,6 +260,7 @@ pub struct PartialEditorConfig {
     pub confirm_quit: Option<bool>,
     pub restore_previous_session: Option<bool>,
     pub skip_session_restore_when_files_passed: Option<bool>,
+    pub resume_in_terminal: Option<bool>,
     pub ephemeral_file_patterns: Option<Vec<String>>,
     pub auto_create_empty_buffer_on_last_buffer_close: Option<bool>,
     pub highlight_context_bytes: Option<usize>,
@@ -365,6 +366,8 @@ impl Merge for PartialEditorConfig {
             .merge_from(&other.restore_previous_session);
         self.skip_session_restore_when_files_passed
             .merge_from(&other.skip_session_restore_when_files_passed);
+        self.resume_in_terminal
+            .merge_from(&other.resume_in_terminal);
         self.ephemeral_file_patterns
             .merge_from(&other.ephemeral_file_patterns);
         self.auto_create_empty_buffer_on_last_buffer_close
@@ -574,8 +577,13 @@ pub struct PartialTerminalConfig {
     pub shell: Option<crate::config::TerminalShellConfig>,
     pub skip_app_execution_alias: Option<bool>,
     pub resume_agents: Option<bool>,
+    pub resume_programs: Option<bool>,
+    pub resume_programs_as_root: Option<bool>,
     pub mouse_drag_selects: Option<bool>,
     pub mouse_forwarding: Option<crate::config::TerminalMouseForwarding>,
+    pub kitty_graphics: Option<bool>,
+    pub advertise_image_support: Option<crate::config::TerminalImageAdvertising>,
+    pub graphics: Option<crate::config::TerminalGraphics>,
     pub close_on_exit: Option<bool>,
     pub pass_ctrl_v_without_text: Option<bool>,
 }
@@ -588,9 +596,16 @@ impl Merge for PartialTerminalConfig {
         self.skip_app_execution_alias
             .merge_from(&other.skip_app_execution_alias);
         self.resume_agents.merge_from(&other.resume_agents);
+        self.resume_programs.merge_from(&other.resume_programs);
+        self.resume_programs_as_root
+            .merge_from(&other.resume_programs_as_root);
         self.mouse_drag_selects
             .merge_from(&other.mouse_drag_selects);
         self.mouse_forwarding.merge_from(&other.mouse_forwarding);
+        self.kitty_graphics.merge_from(&other.kitty_graphics);
+        self.advertise_image_support
+            .merge_from(&other.advertise_image_support);
+        self.graphics.merge_from(&other.graphics);
         self.close_on_exit.merge_from(&other.close_on_exit);
         self.pass_ctrl_v_without_text
             .merge_from(&other.pass_ctrl_v_without_text);
@@ -783,6 +798,7 @@ impl From<&crate::config::EditorConfig> for PartialEditorConfig {
             skip_session_restore_when_files_passed: Some(
                 cfg.skip_session_restore_when_files_passed,
             ),
+            resume_in_terminal: Some(cfg.resume_in_terminal),
             ephemeral_file_patterns: Some(cfg.ephemeral_file_patterns.clone()),
             auto_create_empty_buffer_on_last_buffer_close: Some(
                 cfg.auto_create_empty_buffer_on_last_buffer_close,
@@ -921,6 +937,9 @@ impl PartialEditorConfig {
             skip_session_restore_when_files_passed: self
                 .skip_session_restore_when_files_passed
                 .unwrap_or(defaults.skip_session_restore_when_files_passed),
+            resume_in_terminal: self
+                .resume_in_terminal
+                .unwrap_or(defaults.resume_in_terminal),
             ephemeral_file_patterns: self
                 .ephemeral_file_patterns
                 .unwrap_or_else(|| defaults.ephemeral_file_patterns.clone()),
@@ -1155,8 +1174,13 @@ impl From<&TerminalConfig> for PartialTerminalConfig {
             shell: cfg.shell.clone(),
             skip_app_execution_alias: Some(cfg.skip_app_execution_alias),
             resume_agents: Some(cfg.resume_agents),
+            resume_programs: Some(cfg.resume_programs),
+            resume_programs_as_root: Some(cfg.resume_programs_as_root),
             mouse_drag_selects: Some(cfg.mouse_drag_selects),
             mouse_forwarding: Some(cfg.mouse_forwarding),
+            kitty_graphics: Some(cfg.kitty_graphics),
+            advertise_image_support: Some(cfg.advertise_image_support),
+            graphics: Some(cfg.graphics),
             close_on_exit: Some(cfg.close_on_exit),
             pass_ctrl_v_without_text: Some(cfg.pass_ctrl_v_without_text),
         }
@@ -1174,10 +1198,19 @@ impl PartialTerminalConfig {
                 .skip_app_execution_alias
                 .unwrap_or(defaults.skip_app_execution_alias),
             resume_agents: self.resume_agents.unwrap_or(defaults.resume_agents),
+            resume_programs: self.resume_programs.unwrap_or(defaults.resume_programs),
+            resume_programs_as_root: self
+                .resume_programs_as_root
+                .unwrap_or(defaults.resume_programs_as_root),
             mouse_drag_selects: self
                 .mouse_drag_selects
                 .unwrap_or(defaults.mouse_drag_selects),
             mouse_forwarding: self.mouse_forwarding.unwrap_or(defaults.mouse_forwarding),
+            kitty_graphics: self.kitty_graphics.unwrap_or(defaults.kitty_graphics),
+            advertise_image_support: self
+                .advertise_image_support
+                .unwrap_or(defaults.advertise_image_support),
+            graphics: self.graphics.unwrap_or(defaults.graphics),
             close_on_exit: self.close_on_exit.unwrap_or(defaults.close_on_exit),
             pass_ctrl_v_without_text: self
                 .pass_ctrl_v_without_text

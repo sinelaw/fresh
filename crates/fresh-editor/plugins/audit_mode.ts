@@ -1387,6 +1387,46 @@ function renderToolbar(): void {
     ));
 }
 
+/** Whether a file's diff is between two CRLF versions, voted the way the
+ *  editor detects a file's line ending: the old side's rows are context
+ *  and `-`, the new side's context and `+`, and a side is CRLF when more
+ *  of its rows end in `\r` than do not.
+ *
+ *  The stream renders in LF mode, where each `\r` is a stray control
+ *  byte painted `<0D>` — on every row of a file whose blobs are CRLF
+ *  (#3873). Opened in the editor, such a file is CRLF and its `\r\n` is
+ *  the line terminator; dropping each row's `\r` gives the stream that
+ *  view. Both sides have to be CRLF: git has already applied `autocrlf`
+ *  to what it diffs, so a `\r` on one side only is the change itself —
+ *  a file converted between LF and CRLF — and stays visible. */
+function isCrlfDiff(hunks: readonly Hunk[]): boolean {
+    let oldCr = 0, oldLf = 0, newCr = 0, newLf = 0;
+    for (const h of hunks) {
+        for (const line of h.lines) {
+            const c = line[0];
+            if (c !== ' ' && c !== '-' && c !== '+') continue;
+            const cr = line.charCodeAt(line.length - 1) === 13;
+            if (c !== '+') { if (cr) oldCr++; else oldLf++; }
+            if (c !== '-') { if (cr) newCr++; else newLf++; }
+        }
+    }
+    return oldCr > oldLf && newCr > newLf;
+}
+
+/** `text` — newline-terminated diff rows — with the trailing `\r` taken
+ *  off each context, `-` and `+` row. Other rows (`\ No newline at end
+ *  of file`, `@@`) are left as they are. */
+function stripRowCr(text: string): string {
+    const rows = text.split('\n');
+    for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        if (r.length < 2 || r.charCodeAt(r.length - 1) !== 13) continue;
+        const c = r[0];
+        if (c === ' ' || c === '-' || c === '+') rows[i] = r.slice(0, -1);
+    }
+    return rows.join('\n');
+}
+
 /**
  * Build the unified stream: git's own output, file by file, with the
  * plugin's rows — section headers, note boxes, placeholders — spliced in
@@ -1613,6 +1653,13 @@ function buildStreamContent(): TextPropertyEntry[] {
             continue;
         }
 
+        // A CRLF file's rows drop the `\r` of their `\r\n` (#3873); see
+        // `isCrlfDiff`. Offsets are taken from what is pushed, so the row
+        // maps follow; `hunk.lines`, which patches are built from, keep
+        // git's bytes.
+        const pushBody = isCrlfDiff(fileHunks)
+            ? (text: string) => pushRaw(stripRowCr(text))
+            : pushRaw;
         for (const hunk of fileHunks) {
             const headerRow = row + 1;
             hunkHeaderRows.push(headerRow);
@@ -1622,7 +1669,7 @@ function buildStreamContent(): TextPropertyEntry[] {
             const notes: StreamNote[] = [];
             const hunkComments = commentsByHunk.get(hunk.id);
             if (hunkComments === undefined) {
-                pushRaw(raw.text.slice(hunk.bodyStart, hunk.end));
+                pushBody(raw.text.slice(hunk.bodyStart, hunk.end));
             } else {
                 // Cut the body after each annotated row and splice the
                 // note box in. `from` and `cut` are offsets into
@@ -1637,7 +1684,7 @@ function buildStreamContent(): TextPropertyEntry[] {
                         lineIdx++;
                     }
                     if (cut > from) {
-                        pushRaw(raw.text.slice(from, cut));
+                        pushBody(raw.text.slice(from, cut));
                         from = cut;
                         anchorRow = row;
                     }
@@ -1648,7 +1695,7 @@ function buildStreamContent(): TextPropertyEntry[] {
                     }
                     notes.push({ afterLine, rows: box.length, commentId: comment.id });
                 }
-                if (hunk.end > from) pushRaw(raw.text.slice(from, hunk.end));
+                if (hunk.end > from) pushBody(raw.text.slice(from, hunk.end));
             }
             hunkBodyRange[hunk.id] = { start: bodyStart, end: byte };
             const sh: StreamHunk = { hunk, headerRow, rowCount: row + 1 - headerRow, notes };
@@ -5143,10 +5190,35 @@ function contentToLines(content: string): string[] {
  *
  *  The trailing newline is dropped so the buffer's line count matches the
  *  number of real lines — otherwise it adds a phantom empty line with no
- *  ViewLine, which logs "ViewLine missing" when scrolled to the bottom. */
+ *  ViewLine, which logs "ViewLine missing" when scrolled to the bottom.
+ *
+ *  A CRLF side is stored with LF endings. The pane is a virtual buffer,
+ *  which renders in LF mode, where a `\r` is a stray control byte and is
+ *  painted `<0D>` — on every line of a CRLF file (#3873). Opened in the
+ *  editor, the same file is detected as CRLF and its `\r\n` is the line
+ *  terminator; dropping the `\r` of each pair gives the pane that view.
+ *  A lone `\r` is left alone, as it is in a CRLF buffer. */
 function contentToEntries(content: string): TextPropertyEntry[] {
-    const text = contentToLines(content).join('\n');
+    const normalized = isCrlfText(content) ? content.replace(/\r\n/g, '\n') : content;
+    const text = contentToLines(normalized).join('\n');
     return text.length > 0 ? [{ text }] : [];
+}
+
+/** Whether the editor would open `content` as a CRLF file: the same
+ *  majority vote over the first 8 KB as the host's `detect_line_ending`. */
+function isCrlfText(content: string): boolean {
+    const sample = content.length > 8192 ? content.slice(0, 8192) : content;
+    let crlf = 0, lf = 0, cr = 0;
+    for (let i = 0; i < sample.length; i++) {
+        const c = sample.charCodeAt(i);
+        if (c === 13) {
+            if (i + 1 < sample.length && sample.charCodeAt(i + 1) === 10) { crlf++; i++; }
+            else cr++;
+        } else if (c === 10) {
+            lf++;
+        }
+    }
+    return crlf > lf && crlf > cr;
 }
 
 function compositeHunksForFile(fileHunks: readonly Hunk[]): TsCompositeHunk[] {
@@ -7466,6 +7538,11 @@ function resetPerSessionState(): void {
     state.commentsHighlightId = null;
     state.stickyCurrentFile = null;
     state.lineSelection = null;
+    // A new session opens on the overview. Carrying the last session's
+    // side-by-side over reopened the review on one file's composite
+    // instead of the list of changes (#3869).
+    state.reviewLayout = 'unified';
+    layoutReturn = null;
 }
 
 const REVIEW_LAYOUT = JSON.stringify({
@@ -7519,6 +7596,7 @@ async function openReviewPanels(groupName: string): Promise<boolean> {
     editor.setContext("review-mode", true);
     const groupResult = await editor.createBufferGroup(groupName, "review-mode", REVIEW_LAYOUT);
     state.groupId = groupResult.groupId;
+    reviewWindowId = editor.activeWindow();
     state.panelBuffers = groupResult.panels;
     state.reviewBufferId = groupResult.panels["diff"];
     // A brand-new stream buffer holds nothing yet, whatever the last
@@ -7570,6 +7648,7 @@ async function openReviewPanels(groupName: string): Promise<boolean> {
     startWatchPoll();
     editor.on("buffer_activated", on_review_buffer_activated);
     editor.on("buffer_closed", on_review_buffer_closed);
+    editor.on("buffer_group_closed", on_review_group_closed);
     editor.on("cursor_moved", on_review_cursor_moved);
     editor.on("viewport_changed", on_review_viewport_changed);
     editor.on("mouse_click", on_review_mouse_click);
@@ -7658,6 +7737,10 @@ async function start_review_diff() {
 registerHandler("start_review_diff", start_review_diff);
 
 function stop_review_diff() {
+    // While a composite is up it, not the unified stream buffer, is what
+    // the group's diff panel shows — so closing the group leaves the
+    // stream buffer behind, and it has to be closed here (#3869).
+    const streamDetached = state.centerComposite !== null;
     teardownCenterComposite();
     discardParkedComposite();
     state.streamMountedSignature = null;
@@ -7669,12 +7752,19 @@ function stop_review_diff() {
     filesPanel = null;
     commentsPanel = null;
     filesCollapsedKeys = new Set<string>();
-    if (state.groupId !== null) {
-        editor.closeBufferGroup(state.groupId);
-        state.groupId = null;
-        state.panelBuffers = {};
-    }
+    // Cleared before anything is closed: the closes below fire
+    // `buffer_closed` / `buffer_group_closed`, which must not find a live
+    // session to stop a second time.
+    const groupId = state.groupId;
+    const streamId = state.reviewBufferId;
+    state.groupId = null;
+    state.panelBuffers = {};
     state.reviewBufferId = null;
+    reviewWindowId = null;
+    if (groupId !== null) editor.closeBufferGroup(groupId);
+    if (streamDetached && streamId !== null) {
+        try { editor.closeBuffer(streamId); } catch { /* already gone */ }
+    }
     // Keyed by panel name, so the next session would inherit these — its
     // panels are different buffers in a differently sized group.
     state.panelWidths = {};
@@ -7686,6 +7776,7 @@ function stop_review_diff() {
     editor.off("resize", onReviewDiffResize);
     editor.off("buffer_activated", on_review_buffer_activated);
     editor.off("buffer_closed", on_review_buffer_closed);
+    editor.off("buffer_group_closed", on_review_group_closed);
     editor.off("cursor_moved", on_review_cursor_moved);
     editor.off("viewport_changed", on_review_viewport_changed);
     editor.off("mouse_click", on_review_mouse_click);
@@ -8080,6 +8171,26 @@ function on_review_buffer_closed(data: any) {
     if (data.buffer_id === state.reviewBufferId) stop_review_diff();
 }
 registerHandler("on_review_buffer_closed", on_review_buffer_closed);
+
+/** The window the review's group lives in: group ids are per window. */
+let reviewWindowId: number | null = null;
+
+/** The review's group was closed from outside the plugin — its tab closed
+ *  (Alt+W, Close Tab, the tab's ×). In the unified layout that also closes
+ *  the stream buffer and `on_review_buffer_closed` ends the session; in
+ *  side-by-side the diff panel shows the composite instead, so nothing
+ *  else tells the plugin, and `state.groupId` kept pointing at a group
+ *  that no longer exists — `Review Diff` then "focused" it and opened
+ *  nothing (#3869). */
+function on_review_group_closed(data: { group_id: number; window_id: number }): void {
+    if (state.groupId === null || data.group_id !== state.groupId) return;
+    if (reviewWindowId !== null && data.window_id !== reviewWindowId) return;
+    // The group (and its panel buffers) is already gone; don't close it again.
+    state.groupId = null;
+    state.panelBuffers = {};
+    stop_review_diff();
+}
+registerHandler("on_review_group_closed", on_review_group_closed);
 
 // Side-by-side diff for current file using composite buffers
 async function side_by_side_diff_current_file() {
