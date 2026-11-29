@@ -410,6 +410,68 @@ echo "{\"data\":{\"repository\":{$out}}}"
     assert!(!harness.screen_to_string().contains("#303"));
 }
 
+/// The row menu offers Stop for a workspace with an agent terminal, and not
+/// for one without; confirming it sends the agent the stop signal. (Stop was
+/// only reachable from the removed Open picker for a while.)
+#[test]
+#[cfg_attr(target_os = "windows", ignore)] // attach spawns a Unix shell terminal.
+fn row_menu_stops_a_workspace_with_an_agent() {
+    if !pty_available() {
+        eprintln!("skipping: no PTY available in this environment");
+        return;
+    }
+    let (_temp, repo, _wt) = set_up_repo_with_worktree();
+    let mut harness = EditorTestHarness::with_working_dir(160, 50, repo.clone()).unwrap();
+    harness.tick_and_render().unwrap();
+    wait_for_command(&mut harness, "Orchestrator: Toggle Dock");
+    open_dock_with_worktrees(&mut harness, &["feature-x"]);
+
+    // The launch workspace has no agent terminal: no Stop.
+    harness.send_key(KeyCode::F(2), KeyModifiers::NONE).unwrap();
+    harness
+        .wait_until(|h| h.find_text_on_screen("Archive").is_some())
+        .unwrap();
+    assert!(
+        harness.find_text_on_screen("Stop").is_none(),
+        "a workspace with no agent has nothing to stop.\nScreen:\n{}",
+        harness.screen_to_string()
+    );
+    harness.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    harness
+        .wait_until(|h| h.find_text_on_screen("Archive").is_none() && h.editor().is_dock_focused())
+        .unwrap();
+
+    // Arrowing onto the on-disk worktree opens it with a terminal. Let the
+    // dock settle first: until it rebuilds, the row is still the on-disk one.
+    harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    harness
+        .wait_until(|h| h.editor().session_count() >= 2)
+        .unwrap();
+    harness.wait_until_stable(|_| true).unwrap();
+    harness.send_key(KeyCode::F(2), KeyModifiers::NONE).unwrap();
+    harness
+        .wait_until(|h| h.find_text_on_screen("Stop").is_some())
+        .unwrap_or_else(|_| {
+            panic!("a workspace with a terminal should offer Stop.\nScreen:\n{}", harness.screen_to_string())
+        });
+    let (col, row) = harness.find_text_on_screen("Stop").unwrap();
+    harness.mouse_click(col, row).unwrap();
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Confirm Stop"))
+        .unwrap_or_else(|_| {
+            panic!("Stop should ask first.\nScreen:\n{}", harness.screen_to_string())
+        });
+    harness.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+    harness
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .unwrap();
+    harness
+        .wait_until(|h| h.screen_to_string().contains("stop signal sent to 1"))
+        .unwrap_or_else(|_| {
+            panic!("confirming Stop should signal the agent.\nScreen:\n{}", harness.screen_to_string())
+        });
+}
+
 /// On-disk worktrees are hidden by default; Alt+T (Menu ▾ → Show → All
 /// worktrees) reveals them, and again hides them.
 #[test]
@@ -902,11 +964,10 @@ fn deleting_worktree_session_from_dock_does_not_resurrect_it() {
         .unwrap();
 
     // Open the row's right-click context menu (F2 is its keyboard
-    // equivalent), then pick Delete: Visit / Rename / Move / Pin / Refresh /
-    // Archive / Delete, so six Downs land on Delete.
+    // equivalent), then pick Delete.
     harness.send_key(KeyCode::F(2), KeyModifiers::NONE).unwrap();
     harness
-        .wait_until(|h| h.screen_to_string().contains("Delete"))
+        .wait_until(|h| h.find_text_on_screen("Delete").is_some())
         .unwrap_or_else(|_| {
             panic!(
                 "F2 on the worktree row should open its context menu with a \
@@ -914,12 +975,8 @@ fn deleting_worktree_session_from_dock_does_not_resurrect_it() {
                 harness.screen_to_string()
             )
         });
-    for _ in 0..6 {
-        harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
-    }
-    harness
-        .send_key(KeyCode::Enter, KeyModifiers::NONE)
-        .unwrap();
+    let (col, row) = harness.find_text_on_screen("Delete").unwrap();
+    harness.mouse_click(col, row).unwrap();
     harness
         .wait_until(|h| h.screen_to_string().contains("Confirm Delete"))
         .unwrap_or_else(|_| {

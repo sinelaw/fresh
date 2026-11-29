@@ -18,7 +18,7 @@
     "cmd.new": "Orchestrator: Нова работна област",
     "cmd.new_desc": "Създаване на нова работна област на редактор в работно дърво",
     "cmd.open": "Orchestrator: Отваряне",
-    "cmd.open_desc": "Показване на всички работни области на редактора в плаващ селектор",
+    "cmd.open_desc": "Отваря панела с работните области с курсор в търсенето, за да намерите работна област по име",
     "cmd.reload_rules": "Orchestrator: Презареждане на правилата за откриване",
     "cmd.reload_rules_desc": "Препрочита <директория с данни>/orchestrator/detection-rules.json и изтегля detection_rules_url, ако е зададен",
     "cmd.repositories": "Orchestrator: Projects",
@@ -433,7 +433,10 @@
     "repo.added_to_existing": "Този адрес вече е проектът %{name}; клонингът беше добавен към него.",
     "pill.pr_merged": " слято",
     "pill.pr_closed": " затворено",
-    "repo.cloned_in_background": "%{name} е клониран в %{path} на %{machine}."
+    "repo.cloned_in_background": "%{name} е клониран в %{path} на %{machine}.",
+    "dock.ctx_stop": "Стоп",
+    "dock.busy_archiving": "Архивиране…",
+    "dock.busy_deleting": "Премахване…"
   },
   "cs": {
     "backend.devcontainer": "Devcontainer",
@@ -454,7 +457,7 @@
     "cmd.new": "Orchestrator: Nový pracovní prostor",
     "cmd.new_desc": "Spustit nový pracovní prostor editoru ve worktree",
     "cmd.open": "Orchestrator: Otevřít",
-    "cmd.open_desc": "Zobrazit všechny pracovní prostory editoru v plovoucím výběru",
+    "cmd.open_desc": "Otevře panel pracovních prostorů s kurzorem ve vyhledávání, abyste pracovní prostor našli podle názvu",
     "cmd.reload_rules": "Orchestrator: Znovu načíst pravidla detekce",
     "cmd.reload_rules_desc": "Znovu načte <datový adresář>/orchestrator/detection-rules.json a stáhne detection_rules_url, je-li nastaveno",
     "cmd.repositories": "Orchestrator: Projects",
@@ -869,7 +872,10 @@
     "repo.added_to_existing": "Tato adresa už patří projektu %{name}; klon byl přidán k němu.",
     "pill.pr_merged": " sloučeno",
     "pill.pr_closed": " zavřeno",
-    "repo.cloned_in_background": "%{name} naklonováno do %{path} na %{machine}."
+    "repo.cloned_in_background": "%{name} naklonováno do %{path} na %{machine}.",
+    "dock.ctx_stop": "Zastavit",
+    "dock.busy_archiving": "Archivuje se…",
+    "dock.busy_deleting": "Maže se…"
   },
   "de": {
     "backend.devcontainer": "Devcontainer",
@@ -890,7 +896,7 @@
     "cmd.new": "Orchestrator: Neuer Arbeitsbereich",
     "cmd.new_desc": "Einen neuen Editor-Arbeitsbereich in einem worktree erzeugen",
     "cmd.open": "Orchestrator: Öffnen",
-    "cmd.open_desc": "Alle Editor-Arbeitsbereiche in einer schwebenden Auswahl anzeigen",
+    "cmd.open_desc": "Öffnet die Arbeitsbereichsleiste mit der Tastatur in ihrer Suche, um einen Arbeitsbereich nach Namen zu finden",
     "cmd.reload_rules": "Orchestrator: Erkennungsregeln neu laden",
     "cmd.reload_rules_desc": "<Datenverzeichnis>/orchestrator/detection-rules.json neu lesen und detection_rules_url abrufen, falls gesetzt",
     "cmd.repositories": "Orchestrator: Projects",
@@ -1305,7 +1311,10 @@
     "repo.added_to_existing": "Dieses Remote ist bereits das Projekt %{name}; dieser Klon wurde ihm hinzugefügt.",
     "pill.pr_merged": " gemergt",
     "pill.pr_closed": " geschlossen",
-    "repo.cloned_in_background": "%{name} nach %{path} auf %{machine} geklont."
+    "repo.cloned_in_background": "%{name} nach %{path} auf %{machine} geklont.",
+    "dock.ctx_stop": "Stoppen",
+    "dock.busy_archiving": "Wird archiviert…",
+    "dock.busy_deleting": "Wird gelöscht…"
   },
   "en": {
     "backend.devcontainer": "Devcontainer",
@@ -1326,7 +1335,7 @@
     "cmd.new": "Orchestrator: New Workspace",
     "cmd.new_desc": "Spawn a new editor workspace in a worktree",
     "cmd.open": "Orchestrator: Open",
-    "cmd.open_desc": "Show all editor workspaces in a floating selector",
+    "cmd.open_desc": "Open the workspace dock with the keyboard in its search, to find a workspace by name",
     "cmd.reload_rules": "Orchestrator: Reload Detection Rules",
     "cmd.reload_rules_desc": "Re-read <data dir>/orchestrator/detection-rules.json and fetch detection_rules_url if set",
     "cmd.repositories": "Orchestrator: Projects",
@@ -1741,7 +1750,10 @@
     "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
     "pill.pr_merged": " merged",
     "pill.pr_closed": " closed",
-    "repo.cloned_in_background": "Cloned %{name} to %{path} on %{machine}."
+    "repo.cloned_in_background": "Cloned %{name} to %{path} on %{machine}.",
+    "dock.ctx_stop": "Stop",
+    "dock.busy_archiving": "Archiving…",
+    "dock.busy_deleting": "Deleting…"
   },
   "es": {
     "backend.devcontainer": "Devcontainer",
@@ -1762,7 +1774,7 @@
     "cmd.new": "Orchestrator: Nuevo espacio de trabajo",
     "cmd.new_desc": "Crear un nuevo espacio de trabajo del editor en un worktree",
     "cmd.open": "Orchestrator: Abrir",
-    "cmd.open_desc": "Mostrar todos los espacios de trabajo del editor en un selector flotante",
+    "cmd.open_desc": "Abre el panel de espacios de trabajo con el teclado en su búsqueda, para encontrar un espacio de trabajo por nombre",
     "cmd.reload_rules": "Orchestrator: Recargar reglas de detección",
     "cmd.reload_rules_desc": "Releer <directorio de datos>/orchestrator/detection-rules.json y descargar detection_rules_url si está definido",
     "cmd.repositories": "Orchestrator: Repositories",
@@ -2177,7 +2189,10 @@
     "repo.added_to_existing": "Ese remoto ya es el proyecto %{name}; este clon se le ha añadido.",
     "pill.pr_merged": " fusionado",
     "pill.pr_closed": " cerrado",
-    "repo.cloned_in_background": "%{name} clonado en %{path} en %{machine}."
+    "repo.cloned_in_background": "%{name} clonado en %{path} en %{machine}.",
+    "dock.ctx_stop": "Detener",
+    "dock.busy_archiving": "Archivando…",
+    "dock.busy_deleting": "Eliminando…"
   },
   "fr": {
     "backend.devcontainer": "Devcontainer",
@@ -2198,7 +2213,7 @@
     "cmd.new": "Orchestrator : nouvel espace de travail",
     "cmd.new_desc": "Créer un nouvel espace de travail de l'éditeur dans un worktree",
     "cmd.open": "Orchestrator : ouvrir",
-    "cmd.open_desc": "Afficher tous les espaces de travail de l'éditeur dans un sélecteur flottant",
+    "cmd.open_desc": "Ouvre le panneau des espaces de travail avec le clavier dans sa recherche, pour trouver un espace de travail par son nom",
     "cmd.reload_rules": "Orchestrator : Recharger les règles de détection",
     "cmd.reload_rules_desc": "Relire <dossier de données>/orchestrator/detection-rules.json et récupérer detection_rules_url si défini",
     "cmd.repositories": "Orchestrator: Repositories",
@@ -2613,7 +2628,10 @@
     "repo.added_to_existing": "Ce dépôt distant est déjà le projet %{name} ; ce clone lui a été ajouté.",
     "pill.pr_merged": " fusionnée",
     "pill.pr_closed": " fermée",
-    "repo.cloned_in_background": "%{name} cloné dans %{path} sur %{machine}."
+    "repo.cloned_in_background": "%{name} cloné dans %{path} sur %{machine}.",
+    "dock.ctx_stop": "Arrêter",
+    "dock.busy_archiving": "Archivage…",
+    "dock.busy_deleting": "Suppression…"
   },
   "it": {
     "backend.devcontainer": "Devcontainer",
@@ -2634,7 +2652,7 @@
     "cmd.new": "Orchestrator: Nuovo spazio di lavoro",
     "cmd.new_desc": "Crea un nuovo spazio di lavoro dell'editor in un worktree",
     "cmd.open": "Orchestrator: Apri",
-    "cmd.open_desc": "Mostra tutti gli spazi di lavoro dell'editor in un selettore fluttuante",
+    "cmd.open_desc": "Apre il pannello degli spazi di lavoro con la tastiera nella sua ricerca, per trovare uno spazio di lavoro per nome",
     "cmd.reload_rules": "Orchestrator: Ricarica regole di rilevamento",
     "cmd.reload_rules_desc": "Rilegge <cartella dati>/orchestrator/detection-rules.json e scarica detection_rules_url se impostato",
     "cmd.repositories": "Orchestrator: Repositories",
@@ -3049,7 +3067,10 @@
     "repo.added_to_existing": "Questo remoto è già il progetto %{name}; questo clone gli è stato aggiunto.",
     "pill.pr_merged": " unita",
     "pill.pr_closed": " chiusa",
-    "repo.cloned_in_background": "%{name} clonato in %{path} su %{machine}."
+    "repo.cloned_in_background": "%{name} clonato in %{path} su %{machine}.",
+    "dock.ctx_stop": "Ferma",
+    "dock.busy_archiving": "Archiviazione…",
+    "dock.busy_deleting": "Eliminazione…"
   },
   "ja": {
     "backend.devcontainer": "Devcontainer",
@@ -3070,7 +3091,7 @@
     "cmd.new": "Orchestrator: 新規ワークスペース",
     "cmd.new_desc": "worktree に新しいエディタワークスペースを生成",
     "cmd.open": "Orchestrator: 開く",
-    "cmd.open_desc": "すべてのエディタワークスペースをフローティングセレクタに表示",
+    "cmd.open_desc": "ワークスペースのドックを検索欄にキーボードを置いた状態で開き、名前でワークスペースを探します",
     "cmd.reload_rules": "Orchestrator: 検出ルールを再読み込み",
     "cmd.reload_rules_desc": "<データディレクトリ>/orchestrator/detection-rules.json を再読み込みし、detection_rules_url が設定されていれば取得",
     "cmd.repositories": "Orchestrator: Repositories",
@@ -3485,7 +3506,10 @@
     "repo.added_to_existing": "このリモートはすでにプロジェクト %{name} です。このクローンをそのプロジェクトに追加しました。",
     "pill.pr_merged": " マージ済み",
     "pill.pr_closed": " クローズ済み",
-    "repo.cloned_in_background": "%{name} を %{machine} の %{path} にクローンしました。"
+    "repo.cloned_in_background": "%{name} を %{machine} の %{path} にクローンしました。",
+    "dock.ctx_stop": "停止",
+    "dock.busy_archiving": "アーカイブ中…",
+    "dock.busy_deleting": "削除中…"
   },
   "ko": {
     "backend.devcontainer": "Devcontainer",
@@ -3506,7 +3530,7 @@
     "cmd.new": "Orchestrator: 새 워크스페이스",
     "cmd.new_desc": "worktree에 새 에디터 워크스페이스 생성",
     "cmd.open": "Orchestrator: 열기",
-    "cmd.open_desc": "모든 에디터 워크스페이스를 플로팅 선택기에 표시",
+    "cmd.open_desc": "검색창에 키보드를 둔 채 워크스페이스 도크를 열어 이름으로 워크스페이스를 찾습니다",
     "cmd.reload_rules": "Orchestrator: 감지 규칙 다시 불러오기",
     "cmd.reload_rules_desc": "<데이터 디렉터리>/orchestrator/detection-rules.json을 다시 읽고, detection_rules_url이 설정되어 있으면 가져옵니다",
     "cmd.repositories": "Orchestrator: Repositories",
@@ -3921,7 +3945,10 @@
     "repo.added_to_existing": "이 원격은 이미 프로젝트 %{name}입니다. 이 클론을 해당 프로젝트에 추가했습니다.",
     "pill.pr_merged": " 병합됨",
     "pill.pr_closed": " 닫힘",
-    "repo.cloned_in_background": "%{name}을(를) %{machine}의 %{path}에 클론했습니다."
+    "repo.cloned_in_background": "%{name}을(를) %{machine}의 %{path}에 클론했습니다.",
+    "dock.ctx_stop": "중지",
+    "dock.busy_archiving": "보관 중…",
+    "dock.busy_deleting": "삭제 중…"
   },
   "pt-BR": {
     "backend.devcontainer": "Devcontainer",
@@ -3942,7 +3969,7 @@
     "cmd.new": "Orchestrator: Novo espaço de trabalho",
     "cmd.new_desc": "Criar um novo espaço de trabalho do editor em um worktree",
     "cmd.open": "Orchestrator: Abrir",
-    "cmd.open_desc": "Mostrar todos os espaços de trabalho do editor em um seletor flutuante",
+    "cmd.open_desc": "Abre o painel de espaços de trabalho com o teclado na busca, para encontrar um espaço de trabalho pelo nome",
     "cmd.reload_rules": "Orchestrator: Recarregar regras de detecção",
     "cmd.reload_rules_desc": "Reler <diretório de dados>/orchestrator/detection-rules.json e baixar detection_rules_url se definido",
     "cmd.repositories": "Orchestrator: Repositories",
@@ -4357,7 +4384,10 @@
     "repo.added_to_existing": "Esse remoto já é o projeto %{name}; este clone foi adicionado a ele.",
     "pill.pr_merged": " mesclado",
     "pill.pr_closed": " fechado",
-    "repo.cloned_in_background": "%{name} clonado em %{path} em %{machine}."
+    "repo.cloned_in_background": "%{name} clonado em %{path} em %{machine}.",
+    "dock.ctx_stop": "Parar",
+    "dock.busy_archiving": "Arquivando…",
+    "dock.busy_deleting": "Excluindo…"
   },
   "ru": {
     "backend.devcontainer": "Devcontainer",
@@ -4378,7 +4408,7 @@
     "cmd.new": "Orchestrator: Новая рабочая область",
     "cmd.new_desc": "Создать новую рабочую область редактора в worktree",
     "cmd.open": "Orchestrator: Открыть",
-    "cmd.open_desc": "Показать все рабочие области редактора в плавающем селекторе",
+    "cmd.open_desc": "Открывает панель рабочих областей с курсором в поиске, чтобы найти рабочую область по имени",
     "cmd.reload_rules": "Orchestrator: Перезагрузить правила обнаружения",
     "cmd.reload_rules_desc": "Перечитать <каталог данных>/orchestrator/detection-rules.json и загрузить detection_rules_url, если задан",
     "cmd.repositories": "Orchestrator: Repositories",
@@ -4793,7 +4823,10 @@
     "repo.added_to_existing": "Этот удалённый репозиторий уже является проектом %{name}; клон добавлен к нему.",
     "pill.pr_merged": " слит",
     "pill.pr_closed": " закрыт",
-    "repo.cloned_in_background": "%{name} клонирован в %{path} на %{machine}."
+    "repo.cloned_in_background": "%{name} клонирован в %{path} на %{machine}.",
+    "dock.ctx_stop": "Остановить",
+    "dock.busy_archiving": "Архивирование…",
+    "dock.busy_deleting": "Удаление…"
   },
   "th": {
     "backend.devcontainer": "Devcontainer",
@@ -4814,7 +4847,7 @@
     "cmd.new": "Orchestrator: พื้นที่ทำงานใหม่",
     "cmd.new_desc": "สร้างพื้นที่ทำงานของตัวแก้ไขใหม่ใน worktree",
     "cmd.open": "Orchestrator: เปิด",
-    "cmd.open_desc": "แสดงพื้นที่ทำงานของตัวแก้ไขทั้งหมดในตัวเลือกแบบลอย",
+    "cmd.open_desc": "เปิดแถบพื้นที่ทำงานโดยให้แป้นพิมพ์อยู่ที่ช่องค้นหา เพื่อค้นหาพื้นที่ทำงานตามชื่อ",
     "cmd.reload_rules": "Orchestrator: โหลดกฎการตรวจจับใหม่",
     "cmd.reload_rules_desc": "อ่าน <ไดเรกทอรีข้อมูล>/orchestrator/detection-rules.json ใหม่ และดึง detection_rules_url ถ้าตั้งค่าไว้",
     "cmd.repositories": "Orchestrator: Repositories",
@@ -5229,7 +5262,10 @@
     "repo.added_to_existing": "รีโมตนี้เป็นโปรเจกต์ %{name} อยู่แล้ว จึงเพิ่มโคลนนี้เข้าไปในโปรเจกต์นั้น",
     "pill.pr_merged": " รวมแล้ว",
     "pill.pr_closed": " ปิดแล้ว",
-    "repo.cloned_in_background": "โคลน %{name} ไปที่ %{path} บน %{machine} แล้ว"
+    "repo.cloned_in_background": "โคลน %{name} ไปที่ %{path} บน %{machine} แล้ว",
+    "dock.ctx_stop": "หยุด",
+    "dock.busy_archiving": "กำลังเก็บถาวร…",
+    "dock.busy_deleting": "กำลังลบ…"
   },
   "uk": {
     "backend.devcontainer": "Devcontainer",
@@ -5250,7 +5286,7 @@
     "cmd.new": "Orchestrator: Нова робоча область",
     "cmd.new_desc": "Створити нову робочу область редактора у worktree",
     "cmd.open": "Orchestrator: Відкрити",
-    "cmd.open_desc": "Показати всі робочі області редактора у плаваючому селекторі",
+    "cmd.open_desc": "Відкриває панель робочих областей із курсором у пошуку, щоб знайти робочу область за назвою",
     "cmd.reload_rules": "Orchestrator: Перезавантажити правила виявлення",
     "cmd.reload_rules_desc": "Перечитати <каталог даних>/orchestrator/detection-rules.json і завантажити detection_rules_url, якщо задано",
     "cmd.repositories": "Orchestrator: Repositories",
@@ -5665,7 +5701,10 @@
     "repo.added_to_existing": "Цей віддалений репозиторій уже є проєктом %{name}; клон додано до нього.",
     "pill.pr_merged": " злито",
     "pill.pr_closed": " закрито",
-    "repo.cloned_in_background": "%{name} клоновано в %{path} на %{machine}."
+    "repo.cloned_in_background": "%{name} клоновано в %{path} на %{machine}.",
+    "dock.ctx_stop": "Зупинити",
+    "dock.busy_archiving": "Архівування…",
+    "dock.busy_deleting": "Видалення…"
   },
   "vi": {
     "backend.devcontainer": "Devcontainer",
@@ -5686,7 +5725,7 @@
     "cmd.new": "Orchestrator: Không gian làm việc mới",
     "cmd.new_desc": "Tạo một không gian làm việc mới của trình soạn thảo trong một worktree",
     "cmd.open": "Orchestrator: Mở",
-    "cmd.open_desc": "Hiển thị tất cả không gian làm việc của trình soạn thảo trong bộ chọn nổi",
+    "cmd.open_desc": "Mở thanh không gian làm việc với bàn phím ở ô tìm kiếm, để tìm không gian làm việc theo tên",
     "cmd.reload_rules": "Orchestrator: Tải lại quy tắc phát hiện",
     "cmd.reload_rules_desc": "Đọc lại <thư mục dữ liệu>/orchestrator/detection-rules.json và tải detection_rules_url nếu được đặt",
     "cmd.repositories": "Orchestrator: Repositories",
@@ -6101,7 +6140,10 @@
     "repo.added_to_existing": "Remote này đã là dự án %{name}; bản clone này đã được thêm vào dự án đó.",
     "pill.pr_merged": " đã hợp nhất",
     "pill.pr_closed": " đã đóng",
-    "repo.cloned_in_background": "Đã clone %{name} vào %{path} trên %{machine}."
+    "repo.cloned_in_background": "Đã clone %{name} vào %{path} trên %{machine}.",
+    "dock.ctx_stop": "Dừng",
+    "dock.busy_archiving": "Đang lưu trữ…",
+    "dock.busy_deleting": "Đang xóa…"
   },
   "zh-CN": {
     "backend.devcontainer": "Devcontainer",
@@ -6122,7 +6164,7 @@
     "cmd.new": "Orchestrator：新建工作区",
     "cmd.new_desc": "在 worktree 中启动新的编辑器工作区",
     "cmd.open": "Orchestrator：打开",
-    "cmd.open_desc": "在浮动选择器中显示所有编辑器工作区",
+    "cmd.open_desc": "打开工作区停靠栏并将键盘焦点置于其搜索框，按名称查找工作区",
     "cmd.reload_rules": "Orchestrator：重新加载检测规则",
     "cmd.reload_rules_desc": "重新读取 <数据目录>/orchestrator/detection-rules.json，并在设置了 detection_rules_url 时拉取",
     "cmd.repositories": "Orchestrator: Repositories",
@@ -6537,6 +6579,9 @@
     "repo.added_to_existing": "该远程仓库已是项目 %{name}；已将此克隆添加到该项目。",
     "pill.pr_merged": " 已合并",
     "pill.pr_closed": " 已关闭",
-    "repo.cloned_in_background": "已将 %{name} 克隆到 %{machine} 上的 %{path}。"
+    "repo.cloned_in_background": "已将 %{name} 克隆到 %{machine} 上的 %{path}。",
+    "dock.ctx_stop": "停止",
+    "dock.busy_archiving": "归档中…",
+    "dock.busy_deleting": "删除中…"
   }
 }

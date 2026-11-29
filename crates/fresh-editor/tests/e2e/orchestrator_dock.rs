@@ -1068,8 +1068,7 @@ fn dock_show_empty_toggle_flips_on_click() {
 }
 
 /// Alt+T in the dock toggles "all worktrees" rather than blurring the
-/// dock. The Open dialog handles Alt+T via its OPEN_MODE chord, but the
-/// dock has no editor mode (it floats over the active buffer's mode), so
+/// dock. The dock has no editor mode (it floats over the active buffer's mode), so
 /// before the fix the host treated Alt+T as an unhandled Ctrl/Alt chord
 /// and blurred the dock — the checkbox never flipped. The host now routes
 /// it as a `dock_toggle_worktrees` widget_event the plugin maps to the

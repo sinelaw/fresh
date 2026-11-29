@@ -39,7 +39,6 @@ import {
   toggle,
   tree,
   treeNode,
-  windowEmbed,
   WidgetPanel,
   type WidgetSpec,
   type WidgetEvt,
@@ -793,10 +792,10 @@ let dockBlurredPassingKey = false;
 let dockSwitchToken = 0;
 // Right-click context menu for a dock session row. At `stage: "menu"`
 // it's an unobtrusive content-sized popup anchored at the click (no
-// background dim) offering Visit / Archive / Delete against one session.
-// Choosing Archive/Delete swaps the SAME panel to a centered, dimmed
-// `stage: "confirm"` modal (the destructive actions require a
-// confirmation), reusing `buildConfirmPane`. Visit acts immediately.
+// background dim) offering Visit / Stop / Archive / Delete against one
+// session. Choosing Stop/Archive/Delete swaps the SAME panel to a centered,
+// dimmed `stage: "confirm"` modal (these require a confirmation), built by
+// `buildConfirmBody`. Visit acts immediately.
 // `anchorCol`/`anchorRow` are the right-click cell, kept so a return
 // from confirm→menu (Cancel) re-anchors the popup where it opened.
 // The right-clicked target: a session (Visit / Move to folder… /
@@ -815,7 +814,7 @@ type DockMenuState =
       anchorCol: number;
       anchorRow: number;
       stage: "confirm";
-      action: "archive" | "delete";
+      action: LifecycleAction;
     };
 let dockMenuPanel: FloatingWidgetPanel | null = null;
 let dockMenuState: DockMenuState | null = null;
@@ -2641,6 +2640,17 @@ function remoteDetailSegs(s: AgentSession): Entry[] {
 // name, a warning when its folder is gone, and — for a remote session — its
 // backend target (host / ns·pod), coloured by the connection state and
 // skipped when the label already names it (see `remoteDetailSegs`).
+// What a row reports to the left of its state column: that an Archive or
+// Delete is running on it, else its git summary.
+function rowStatusLead(s: AgentSession): Entry[] {
+  const busy = busyRows.get(s.id);
+  if (busy) {
+    const text = editor.t(busy === "archive" ? "dock.busy_archiving" : "dock.busy_deleting");
+    return [{ text, style: { fg: "ui.menu_disabled_fg", italic: true } }];
+  }
+  return gitSummary(s);
+}
+
 function sessionNameSegs(s: AgentSession): Entry[] {
   const segs: Entry[] = [{ text: s.label, style: { bold: true } }];
   if (workspaceFolderMissing(s)) {
@@ -2682,7 +2692,7 @@ function sessionNodeEntry(id: number): TextPropertyEntry {
   // name, so it stands in one column down the dock and a long name is what
   // gets cut.
   return withRowMenuOnHover(
-    cardSplitRow(segs, indicatorColumn(gitSummary(s), stateGlyphEntry(s), s.remote)),
+    cardSplitRow(segs, indicatorColumn(rowStatusLead(s), stateGlyphEntry(s), s.remote)),
   );
 }
 
@@ -2817,7 +2827,7 @@ function sessionCardPrimary(id: number): TextPropertyEntry {
       ),
     );
   }
-  return cardSplitRow(segs, indicatorColumn(gitSummary(s), stateGlyphEntry(s), s.remote));
+  return cardSplitRow(segs, indicatorColumn(rowStatusLead(s), stateGlyphEntry(s), s.remote));
 }
 
 // Card line 2 (the continuation row): what this workspace *is* on the
@@ -4026,11 +4036,11 @@ function filterSessions(needle: string): number[] {
     });
   }
 
-  // Dock project dropdown: when a specific project is picked, hard-
-  // restrict the list to that project (search included — the dock is a
-  // per-project switcher once a project is chosen). `null` = all
-  // projects, the default.
-  if (openDialog?.projectFilter) {
+  // Dock project dropdown: when a specific project is picked, restrict the
+  // list to that project. `null` = all projects, the default. A search looks
+  // across every project regardless: it is how a workspace is found by name
+  // (Orchestrator: Open), and a match in another project is still a match.
+  if (openDialog?.projectFilter && !needle) {
     const want = openDialog.projectFilter;
     // A being-created placeholder is always shown (its project isn't
     // meaningful until it resolves) so the user sees it appear.
@@ -4286,6 +4296,10 @@ function ownsWorktree(s: AgentSession): boolean {
 
 type LifecycleAction = "stop" | "archive" | "delete";
 
+// Workspaces an Archive or Delete is running on right now. Their rows say
+// so, and none of the three actions is offered on them until it finishes.
+const busyRows = new Map<number, "archive" | "delete">();
+
 // Is `id` a legal target for `action`? Base session is never
 // touched. Stop only applies to live windows. Archive/Delete apply
 // to discovered worktrees (removable on disk) and to live sessions
@@ -4293,11 +4307,12 @@ type LifecycleAction = "stop" | "archive" | "delete";
 // project root).
 function actionEligible(action: LifecycleAction, id: number): boolean {
   const s = orchestratorSessions.get(id);
-  if (!s) return false;
+  if (!s || busyRows.has(id)) return false;
   // Stop kills the agent process group — only meaningful for a live
   // session that actually spawned one (never the launch session, which
   // has no agent terminal, so signalling it can't touch the editor).
-  if (action === "stop") return !s.discovered && id > 0 && !!s.terminalId;
+  // Terminal ids start at 0, so "has a terminal" is "not null", not truthy.
+  if (action === "stop") return !s.discovered && id > 0 && s.terminalId !== null;
   // Delete forgets any session. When it owns a worktree the worktree is
   // removed too; otherwise (launch/in-place) it's just dropped.
   if (action === "delete") return id > 0 || !!s.discovered;
@@ -4324,8 +4339,7 @@ function actionEligible(action: LifecycleAction, id: number): boolean {
 let confirmRemoveWorktree = true;
 
 // Does this confirmation have a worktree to offer a choice about? True when
-// any target has one — a mixed bulk selection still gets the checkbox, and the
-// sessions without a worktree simply have nothing for it to do.
+// any target has one.
 function confirmTouchesWorktree(ids: number[]): boolean {
   return ids.some((id) => {
     const s = orchestratorSessions.get(id);
@@ -6298,6 +6312,11 @@ function buildDockMenuSpec(state: DockMenuState): WidgetSpec {
   if (pending && pendingActionable(pending)) {
     items.push({ label: editor.t("dock.ctx_retry"), key: "ctx-retry" });
   }
+  // Stop only where there is an agent to stop: a workspace with no agent
+  // terminal has nothing for it to do.
+  if (!pending && actionEligible("stop", sid)) {
+    items.push({ label: editor.t("dock.ctx_stop"), key: "ctx-stop" });
+  }
   items.push({ label: editor.t("dock.ctx_archive"), key: "ctx-archive", disabled: !canArchive });
   // Deleting a workspace that is still being created cancels the build and
   // clears up after it (`ctx-dismiss` — the same teardown the placeholder
@@ -6743,7 +6762,7 @@ registerHandler("orchestrator_move", openMoveToFolderForCurrent);
 // Switch the popup to the centered, full-screen-dimmed confirmation for a
 // destructive action. Reuses the same panel; only the placement + spec
 // change.
-function dockMenuEnterConfirm(action: "archive" | "delete"): void {
+function dockMenuEnterConfirm(action: LifecycleAction): void {
   if (!dockMenuPanel || !dockMenuState) return;
   if (dockMenuState.target.kind !== "session") return;
   confirmRemoveWorktree = true;
@@ -6935,13 +6954,13 @@ function toggleDock(): void {
 registerHandler("orchestrator_dock_toggle", toggleDock);
 
 // Orchestrator: Open — find a workspace by name. The dock, with the
-// keyboard in its search: typing narrows the list, ↓ and Enter open the
-// match. A closed dock is opened (and stays open, as Toggle Dock leaves it);
-// an open one, blurred or not, takes the keyboard.
+// keyboard in its search: typing narrows the list (across every project),
+// ↓ and Enter open the match. A closed dock is opened for this, without
+// changing whether the dock opens at the next start (only Toggle Dock and
+// the dock's × set that); an open one, blurred or not, takes the keyboard.
 function openWorkspaceSearch(): void {
   if (!openPanel) {
     openControlRoom();
-    rememberDockOpen(true);
   } else {
     editor.floatingPanelControl(openPanel.id(), "focus", 0);
   }
@@ -6995,7 +7014,7 @@ let lastDockMode = configuredDockMode();
 // live window).
 function stopOne(id: number): boolean {
   const s = orchestratorSessions.get(id);
-  if (!s || id <= 0 || s.discovered || !s.terminalId) return false;
+  if (!s || id <= 0 || s.discovered || s.terminalId === null) return false;
   editor.signalWindow(id, "SIGTERM");
   // SIGKILL fallback for agents that ignore SIGTERM. The host's
   // signalWindow is idempotent on already-exited process groups, so
@@ -7369,7 +7388,7 @@ async function archiveOneNow(id: number): Promise<LifecycleResult> {
     if (id === editor.activeWindow()) {
       editor.setActiveWindow(pickNextActiveSession(id));
     }
-    if (s.terminalId) editor.signalWindow(id, "SIGKILL");
+    if (s.terminalId !== null) editor.signalWindow(id, "SIGKILL");
     // Tombstone before the (async) close so a mid-archive
     // `refreshOpenDialog` doesn't reconcile the workspace back in from the
     // still-stale window snapshot.
@@ -7505,7 +7524,7 @@ async function deleteOneNow(id: number, removeWorktree: boolean): Promise<Lifecy
     if (id === editor.activeWindow()) {
       editor.setActiveWindow(pickNextActiveSession(id));
     }
-    if (s.terminalId) editor.signalWindow(id, "SIGKILL");
+    if (s.terminalId !== null) editor.signalWindow(id, "SIGKILL");
     // Tombstone before the (async) close so any `refreshOpenDialog` that
     // runs before the host processes it doesn't reconcile the workspace
     // straight back in from the still-stale window snapshot.
@@ -7616,19 +7635,28 @@ async function runLifecycleBatch(
   let okCount = 0;
   let lastErr = "";
   let note = "";
-  for (let i = 0; i < targets.length; i++) {
-    const id = targets[i];
-    const res = action === "archive"
-      ? await archiveOne(id)
-      : await deleteOne(id, removeWorktree);
-    if (res.ok) {
-      okCount += 1;
-      if (res.repoRoot) touchedRepos.add(res.repoRoot);
-      if (res.note && !note) note = res.note;
-    } else {
-      lastErr = res.err ?? editor.t("err.failed");
+  // Every target says it is going until it is gone, and offers no second
+  // Archive or Delete meanwhile (see `actionEligible`).
+  for (const id of targets) busyRows.set(id, action);
+  refreshOpenDialog();
+  try {
+    for (let i = 0; i < targets.length; i++) {
+      const id = targets[i];
+      const res = action === "archive"
+        ? await archiveOne(id)
+        : await deleteOne(id, removeWorktree);
+      busyRows.delete(id);
+      if (res.ok) {
+        okCount += 1;
+        if (res.repoRoot) touchedRepos.add(res.repoRoot);
+        if (res.note && !note) note = res.note;
+      } else {
+        lastErr = res.err ?? editor.t("err.failed");
+      }
+      onProgress?.(i, id);
     }
-    onProgress?.(i, id);
+  } finally {
+    for (const id of targets) busyRows.delete(id);
   }
   // The cores deliberately skip this so a batch pushes once per repo rather
   // than once per workspace.
@@ -14886,7 +14914,7 @@ async function runLocalCreate(id: number): Promise<void> {
         const other = editor.listWindows().find((w) => w.id !== winId);
         if (other) editor.setActiveWindow(other.id);
       }
-      if (result.terminalId) editor.signalWindow(winId, "SIGKILL");
+      if (result.terminalId != null) editor.signalWindow(winId, "SIGKILL");
       editor.closeWindow(winId);
       if (addedWorktree) await discardCreatedWorktree(repoRoot, root);
       settleDismissed(id);
@@ -15195,7 +15223,23 @@ function recoverPendingWorkspaces(): void {
 
 // `visit`: "Create & Visit" — focus follows into the workspace once it's real.
 // `!visit`: "Create in Background" — stay put. Both are non-blocking.
+// One launch per press. The form stays open across a couple of awaits
+// (naming a free worktree, making the placeholder window), so a second
+// Ctrl+Enter in that gap would otherwise start a second create.
+let formSubmitInFlight: NewSessionForm | null = null;
+
 async function submitForm(visit: boolean): Promise<void> {
+  const f = form;
+  if (!f || formSubmitInFlight === f) return;
+  formSubmitInFlight = f;
+  try {
+    await submitFormNow(visit);
+  } finally {
+    if (formSubmitInFlight === f) formSubmitInFlight = null;
+  }
+}
+
+async function submitFormNow(visit: boolean): Promise<void> {
   if (!form) return;
   // A project this machine doesn't know the place of: ask (§4.17). The
   // answer resumes this launch (`formPlaceHost`).
@@ -16348,6 +16392,7 @@ function apiDeleteFolder(folderId: string): boolean {
 /// action it cannot honour, and a caller deserves the reason rather than a no-op.
 function requireEligible(s: AgentSession, action: LifecycleAction): void {
   if (actionEligible(action, s.id)) return;
+  if (busyRows.has(s.id)) throw new Error("workspace is already being archived or deleted");
   if (action === "stop") {
     throw new Error("workspace has no agent process to stop");
   }
@@ -17067,6 +17112,10 @@ editor.on("widget_event", (e) => {
         startMovePick({ kind: "session", id, name: orchestratorSessions.get(id)?.label ?? String(id) });
         return;
       }
+      if (e.widget_key === "ctx-stop" && actionEligible("stop", id)) {
+        dockMenuEnterConfirm("stop");
+        return;
+      }
       if (e.widget_key === "ctx-archive" && actionEligible("archive", id)) {
         dockMenuEnterConfirm("archive");
         return;
@@ -17087,8 +17136,10 @@ editor.on("widget_event", (e) => {
         mountDockMenu();
         return;
       }
-      if (e.widget_key === "confirm-archive" || e.widget_key === "confirm-delete") {
-        const action = e.widget_key === "confirm-archive" ? "archive" : "delete";
+      if (e.widget_key === "confirm-stop" || e.widget_key === "confirm-archive" || e.widget_key === "confirm-delete") {
+        const action: LifecycleAction = e.widget_key === "confirm-stop"
+          ? "stop"
+          : e.widget_key === "confirm-archive" ? "archive" : "delete";
         closeDockContextMenu();
         void runConfirmedAction(action, [id]);
         return;

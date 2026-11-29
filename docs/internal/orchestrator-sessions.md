@@ -16,7 +16,7 @@ roadmaps, this records what the code actually does.
 The Orchestrator lets one Fresh process hold several independent editor sessions
 — typically one per git worktree, each often running a coding agent (Claude,
 aider) in a terminal — and switch between them instantly via a left-column
-**dock** or a modal **Open dialog**.
+**dock**.
 
 There are three names for the same thing at three layers, and the disambiguation
 matters:
@@ -438,20 +438,24 @@ which writes the core setting through the `saveSetting` plugin API.
 
 ---
 
-## 5. The dock and Open dialog UX
+## 5. The dock UX
 
 All UI is plugin-side (orchestrator.ts). Shipped surfaces:
 
-- **Dock** — persistent left-column session list; rows are bordered two-line PR
-  pill cards (see below). Toggled via `orchestrator_dock_toggle`. Live-switch
-  with ↑/↓ rebuilds the active window in place.
-- **Open dialog** (`OPEN_MODE = "orchestrator-open"`) — modal two-pane picker
-  (session list + preview), with filter, project **scope toggle** (Alt+P),
-  "show all worktrees" toggle (Alt+T), "hide trivial" toggle, and multi-select
-  for bulk lifecycle actions.
+- **Dock** — persistent left-column session list, in compact rows or two-line
+  cards (see below). Toggled via `orchestrator_dock_toggle`. Live-switch with
+  ↑/↓ rebuilds the active window in place. Its search (`/`) finds a workspace
+  by name across every project; **Orchestrator: Open** (`orchestrator_open`)
+  opens the dock with the keyboard in that search. Menu ▾ holds the project
+  filter, "all worktrees" (Alt+T) and "empty workspaces" (Alt+I).
+- **Row menu** (right-click, F2, or the `⋯` a hovered row shows) — Visit,
+  Rename, Move, Pin, Refresh, and the lifecycle actions Stop (only for a
+  workspace with an agent running) / Archive / Delete, each confirmed first.
 - **New Session form** (`NEW_SESSION_MODE = "orchestrator-new-form"`) — see §7.
-- **Preview pane** — branch, worktree path, working-tree diffstat, PR info, and
-  per-session action buttons (Visit / Stop / Archive / Delete).
+
+The modal "Open" picker (a second list with a live preview, a current/all
+projects scope and checkbox bulk actions) was removed; the dock covers its
+uses one workspace at a time.
 
 ### 5.0 Dock settings
 
@@ -468,7 +472,7 @@ the generated settings widgets.
 | `auto_open_dock`        | `"auto"` | Whether the dock opens (unfocused) on the `ready` event: `never`, `always`, or `auto` — as the user left it, else closed. Opening or closing the dock yourself writes `always` / `never`, so a start follows your last instruction; editing it to `always` / `never` opens or closes the dock now. The pre-#3442 booleans are read as `never` / `auto` and rewritten. |
 | `default_view`         | `"card"` | Density the dock opens at: `card` or `compact`.      |
 | `show_all_worktrees`    | `false`  | Initial state of the "all worktrees" checkbox.       |
-| `worktree_refresh_seconds` | `30`  | How often an open dock / Open picker with "all worktrees" on re-scans `git worktree list`, so worktrees added or removed outside Fresh show up without reopening it. `0` turns the periodic scan off; **Refresh** in any row's right-click menu still re-scans on demand. Worktrees git reports as `prunable` (directory deleted without `git worktree remove`) are never listed. |
+| `worktree_refresh_seconds` | `30`  | How often an open dock with "all worktrees" on re-scans `git worktree list`, so worktrees added or removed outside Fresh show up without reopening it. `0` turns the periodic scan off; **Refresh** in any row's right-click menu still re-scans on demand. Worktrees git reports as `prunable` (directory deleted without `git worktree remove`) are never listed. |
 | `show_empty_workspaces` | `true`   | Initial state of the "show empty" checkbox (i.e. `hideTrivial = !show_empty_workspaces`). |
 | `notifications`       | `"all"`  | Status-bar notice when a background workspace turns `blocked` (`needs-you`) or also `done` (`all`); `off` leaves only the dock's attention line. |
 | `notify_sound`         | `false`  | Ring the terminal bell with each notice.             |
@@ -528,9 +532,8 @@ a plain click never flashes any of it.
 ### 5.1 Project scoping (the "yesterday's directories" fix)
 
 Globally-listed sessions confused users by combining unrelated projects. The
-shipped rule (orchestrator-open-dialog-and-lifecycle.md): **scope to the current
-project by default, go global on demand** (Alt+P). Current-project rows sort
-first; a project column appears only for cross-project rows. Persisted sessions
+dock lists every project by default and narrows to one through Menu ▾'s
+project filter; a search always looks across every project. Persisted sessions
 are **never auto-activated** — any "Resume last?" must be explicit and
 dismissible. `project_path` exists purely as this grouping metadata; it is *not*
 used to choose the boot window (§4.1).
@@ -895,8 +898,9 @@ Implemented (shipped):
   legacy-migration chain with `.bak` safety.
 - Lazy materialization (inert → warm on first dive), cwd-scoped boot selection,
   quit-time save that won't clobber unmaterialized seeds.
-- Dock + Open dialog + New Session form + preview, PR pills, project scoping,
-  multi-select Stop/Archive/Delete.
+- Dock + New Session form, PR pills, project filter, Stop/Archive/Delete from
+  the row menu. (The Open dialog, its preview and its multi-select shipped
+  and were later removed.)
 - Per-session backends (Local/Plugin/RemoteAgent), Live/Dormant restore,
   reconnect-on-activate, per-session trust + env, type-enforced isolation.
 - Agent resume (provision/continue), resume-spec persistence, deferred-to-dive
@@ -929,7 +933,9 @@ unless confirmed against code here.
 - `orchestrator-new-session-base-path.md` — arbitrary project paths, worktree
   toggle, input history, global persistence. *Phases 1–5 shipped; 6–7 deferred.*
 - `orchestrator-open-dialog-and-lifecycle.md` — picker UX, Stop/Archive/Delete,
-  project scoping. *Phases 1–5 shipped; cross-machine recovery deferred.*
+  project scoping. *Phases 1–5 shipped; cross-machine recovery deferred. The
+  picker itself has since been removed; its lifecycle actions live in the
+  dock's row menu.*
 - `orchestrator-pr-pill-wireframes.md` — two-line PR pill (Option B). *Shipped.*
 - `orchestrator-dock-gaps.md` — open dock UX gaps + the "dock as chrome" (P1) /
   layer-compositor (P2) principles. *Phase 1 shipped; P1/P2 aspirational.*
