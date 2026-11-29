@@ -606,12 +606,14 @@ fn bulk_delete_kills_probes_parked_in_the_worktrees() {
     std::fs::create_dir(&park).unwrap();
     std::fs::create_dir(&bin).unwrap();
     let park_s = park.display();
+    // PATH is the process's: only this test's own probes park.
+    let root_s = repo.parent().unwrap().display();
     write_executable(&bin.join("gh"), "#!/bin/sh\nexit 1\n");
     write_executable(
         &bin.join("git"),
         &format!(
             "#!/bin/sh\n\
-             if [ \"$1\" = status ]; then\n\
+             if [ \"$1\" = status ] && case \"$PWD\" in \"{root_s}\"/*) true;; *) false;; esac; then\n\
              \x20 echo $$ > \"{park_s}/$$.tmp\" && mv \"{park_s}/$$.tmp\" \"{park_s}/$(basename \"$PWD\").pid\"\n\
              \x20 while [ ! -e \"{park_s}/release\" ]; do sleep 0.05; done\n\
              \x20 exit 1\n\
@@ -619,6 +621,7 @@ fn bulk_delete_kills_probes_parked_in_the_worktrees() {
              if [ \"$1\" = -C ] && [ \"$3\" = worktree ] && [ \"$4\" = remove ]; then\n\
              \x20 for target; do :; done\n\
              \x20 pidfile=\"{park_s}/$(basename \"$target\").pid\"\n\
+             \x20 case \"$target\" in \"{root_s}\"/*) ;; *) pidfile=/nonexistent;; esac\n\
              \x20 if [ -e \"$pidfile\" ] && kill -0 \"$(cat \"$pidfile\")\" 2>/dev/null; then\n\
              \x20   echo \"error: failed to delete '$target': Permission denied\" >&2\n\
              \x20   exit 128\n\
@@ -755,14 +758,15 @@ echo "{\"data\":{\"repository\":{$out}}}"
         .unwrap();
     // A fork's PR from a branch of the same name isn't this branch's.
     assert!(!harness.screen_to_string().contains("#303"));
+    // PATH is the process's, so editors of tests running alongside may log
+    // here too: only lines from this repository's main checkout count.
     let calls = std::fs::read_to_string(&log).unwrap();
-    let both = calls
-        .lines()
-        .find(|l| l.contains(" feature-x") && l.contains(" feature-y"))
-        .unwrap_or_else(|| panic!("no one query looked up both branches:\n{calls}"));
+    let here = format!("cwd={} ", repo.display());
     assert!(
-        both.starts_with(&format!("cwd={} ", repo.display())),
-        "the query ran outside the main checkout: {both}"
+        calls
+            .lines()
+            .any(|l| l.starts_with(&here) && l.contains(" feature-x") && l.contains(" feature-y")),
+        "no one query from the main checkout looked up both branches:\n{calls}"
     );
 }
 
