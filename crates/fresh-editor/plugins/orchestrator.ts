@@ -142,13 +142,11 @@ import {
 } from "./orchestrator/attention.ts";
 import {
   awaitCreateOutcome,
-  claimPendingRemoteFacet,
   createCreator,
   dismissPending,
   freeWorktreeName,
   recoverPendingWorkspaces,
   retryPending,
-  settleDismissed,
   startPendingWorkspace,
 } from "./orchestrator/create.ts";
 import {
@@ -261,8 +259,6 @@ import {
 import {
   classifyWorktree,
   detectDefaultBranchWithFallback,
-  isInternalWorktreePath,
-  listLinkedWorktrees,
   pathIsInsideGitWorkTree,
   resolveCanonicalRepoRoot,
 } from "./orchestrator/git.ts";
@@ -367,20 +363,16 @@ import {
 import {
   allSessions,
   createSessions,
-  discoveredIdFor,
   dropSession,
   forgetDiscoveredId,
   getSession,
   hasSession,
-  isClosing,
   putSession,
   sessionEntries,
   sessionIds,
-  settleClosing,
   stableOrderKey,
 } from "./orchestrator/sessions.ts";
 import {
-  configuredWorktreeRefreshMs,
   dockSettings,
 } from "./orchestrator/settings.ts";
 import {
@@ -390,6 +382,15 @@ import {
   isHostKeyFailure,
   isLocalDir,
 } from "./orchestrator/ssh.ts";
+import {
+  createSessionSync,
+  reconcileSessions,
+  refreshDiscoveredWorktrees,
+  requestAllWorkspaces,
+  scanSessionContent,
+  sessionContent,
+  syncWorktreeRefreshTimer,
+} from "./orchestrator/sync.ts";
 import {
   type AgentSession,
   type AgentState,
@@ -471,6 +472,7 @@ function createContext(dock: DockView, form: FormView) {
   const lifecycle = createLifecycle(sessions, probes, dockStore);
   const placeholders = createPlaceholderPages(dock, dockStore);
   const creator = createCreator(dock, form, sessions, dockStore, hostKey, placeholders);
+  const sync = createSessionSync(dock, sessions, dockStore, placeholders, creator);
   return {
     dock,
     form,
@@ -490,6 +492,7 @@ function createContext(dock: DockView, form: FormView) {
     lifecycle,
     placeholders,
     creator,
+    sync,
   };
 }
 
@@ -1069,7 +1072,7 @@ function refreshExternal(): void {
 // worktrees on disk and the external sessions. What the right-click menu's
 // Refresh runs, on any row.
 function refreshDockSources(): void {
-  void refreshDiscoveredWorktrees();
+  void refreshDiscoveredWorktrees(ctx.sync);
   refreshExternal();
 }
 
@@ -1867,322 +1870,9 @@ function sessionCardExtraLines(id: number): TextPropertyEntry[] {
   ];
 }
 
-// Per-session content summary keyed by canonical session root, built
-// from the on-disk workspace files. The restored shell windows don't
-// carry their open-tab layout (it's lazily re-warmed on first dive), so
-// the workspace file is the only place to learn how much a session
-// holds. Rebuilt each time the dock opens. A session is "trivial"
-// when it has no terminal and at most one real file/unnamed buffer —
-// the empty-unnamed-buffer and single-file cases the filter targets.
-interface SessionContent {
-  files: number;
-  hasTerminal: boolean;
-  trivial: boolean;
-}
-const sessionContentByRoot = new Map<string, SessionContent>();
-
-// Scan `<dataDir>/workspaces/*.json` and summarise each session's open
-// content. Mirrors the host's own `discover_sessions` (which keys on the
-// file's `working_dir`), so a root matches regardless of how the
-// filename was percent-encoded. Best-effort: unreadable / unparseable
-// files are skipped, and a missing summary is treated as "not trivial"
-// (shown) by the filter, so we never hide a session we couldn't classify.
-function scanSessionContent(): void {
-  sessionContentByRoot.clear();
-  const dir = editor.pathJoin(editor.getDataDir(), "workspaces");
-  let entries: DirEntry[];
-  try {
-    entries = editor.readDir(editor.localPath(dir));
-  } catch {
-    return;
-  }
-  if (!entries) return;
-  for (const e of entries) {
-    if (!e.is_file || !e.name.endsWith(".json")) continue;
-    const raw = editor.readFile(editor.localPath(editor.pathJoin(dir, e.name)));
-    if (!raw) continue;
-    let ws: Record<string, unknown>;
-    try {
-      ws = JSON.parse(raw);
-    } catch {
-      continue;
-    }
-    const wd = ws["working_dir"];
-    if (typeof wd !== "string") continue;
-    let files = 0;
-    let hasTerminal = Array.isArray(ws["terminals"]) &&
-      (ws["terminals"] as unknown[]).length > 0;
-    const splits = ws["split_states"];
-    if (splits && typeof splits === "object") {
-      for (const sv of Object.values(splits as Record<string, unknown>)) {
-        const tabs = (sv as Record<string, unknown> | null)?.["open_tabs"];
-        if (!Array.isArray(tabs)) continue;
-        for (const t of tabs) {
-          if (t && typeof t === "object") {
-            if ("File" in t || "Unnamed" in t) files++;
-            else if ("Terminal" in t) hasTerminal = true;
-          }
-        }
-      }
-    }
-    sessionContentByRoot.set(normRoot(wd), {
-      files,
-      hasTerminal,
-      trivial: !hasTerminal && files <= 1,
-    });
-  }
-}
-
-// =============================================================================
-// Session-list reconciliation
-// =============================================================================
-
-// Remote facet derived from the host's `WindowInfo.remote` backend identity.
-// Present for SSH/Kubernetes sessions — including *dormant* ones restored
-// from disk that have never connected this run — so their dock rows carry
-// the backend glyph + detail and a disconnected ("stopped") state instead of
-// masquerading as local sessions. Plugin-managed backends (devcontainer)
-// carry no host facet; theirs still arrives via `pendingRemoteFacet`.
-function backendFacet(info: WindowInfo): AgentSession["remote"] | undefined {
-  if (!info.remote) return undefined;
-  return {
-    kind: info.remote.kind as SessionBackend,
-    detail: info.remote.detail,
-    state: info.remote.connected ? "running" : "stopped",
-  };
-}
-
-// The editor reads only the launch directory's workspaces at startup; the
-// rest of the registry is read once something lists them to the user. The
-// dock is that something: the first time it lists
-// workspaces, ask for the rest and redraw when they are in.
-let allWorkspacesRequested = false;
-function requestAllWorkspaces(): void {
-  if (allWorkspacesRequested) return;
-  allWorkspacesRequested = true;
-  void editor.loadWorkspaces().then(() => {
-    reconcileSessions();
-    refreshOpenDialog();
-  });
-}
-
-function reconcileSessions(): void {
-  const editorSessions = editor.listWindows();
-  const seen = new Set<number>();
-  for (const s of editorSessions) {
-    seen.add(s.id);
-    // A window we just closed for a lifecycle action still shows up in the
-    // host snapshot until the deferred close lands. Keep it out of the
-    // model rather than re-adding the row the user just deleted.
-    if (isClosing(ctx.sessions, s.id)) {
-      dropSession(ctx.sessions, s.id);
-      continue;
-    }
-    const existing = getSession(ctx.sessions, s.id);
-    if (!existing) {
-      // A born-attached remote window (created by core after
-      // `attachRemoteAgent({ window: true })`) surfaces here for the first
-      // time. Core makes it the *active* window, so claim the pending facet
-      // only for the active id — otherwise a pre-existing untracked window
-      // processed first would wrongly grab it. Cleared once claimed.
-      const remote = s.id === editor.activeWindow() ? claimPendingRemoteFacet(ctx.creator) : undefined;
-      putSession(ctx.sessions, s.id, {
-        id: s.id,
-        stableId: s.stable_id || undefined,
-        label: customNameFor(ctx.dockStore, s.stable_id || undefined, s.root) ?? s.label,
-        hostLabel: s.label,
-        root: s.root,
-        projectPath: s.project_path,
-        sharedWorktree: s.shared_worktree ?? false,
-        terminalId: null,
-        // Idle until the terminal actually prints something — we have
-        // no evidence of work yet. `lastOutputAt` is the real signal;
-        // `state` is recomputed from it at render time.
-        state: "idle",
-        lastOutputAt: null,
-        createdAt: Date.now(),
-        remote: remote ?? backendFacet(s),
-      });
-    } else {
-      // Track the host's raw label, then re-resolve the display name (a
-      // manual rename or terminal auto-name overrides it). The stable id
-      // is adopted first — the manual-name lookup is keyed by it.
-      existing.stableId = s.stable_id || undefined;
-      existing.hostLabel = s.label;
-      applyResolvedLabel(ctx.placeholders, existing);
-      existing.root = s.root;
-      existing.projectPath = s.project_path;
-      if (s.shared_worktree != null) existing.sharedWorktree = s.shared_worktree;
-      // Keep the backend facet in step with the host's view: adopt it when
-      // missing (a dormant session that predates the facet, or one whose
-      // plugin-side record was created before the snapshot carried it), and
-      // track the connected/disconnected flip so a promoted or dropped
-      // backend re-badges the row. A plugin-owned lifecycle state
-      // ("starting") is left alone — it resolves through its own path.
-      const facet = backendFacet(s);
-      if (facet) {
-        if (!existing.remote) {
-          existing.remote = facet;
-        } else if (existing.remote.state !== "starting") {
-          existing.remote.state = facet.state;
-        }
-      } else if (existing.remote && existing.remote.state !== "starting") {
-        // The window detached: drop the badge, or the row keeps naming a
-        // backend it has left. "starting" is left alone; the connect sets it
-        // before the window has a backend to report.
-        existing.remote = undefined;
-      }
-    }
-  }
-  // Live windows live in the positive id space; their absence from
-  // `listWindows()` means they were closed, so drop them. Discovered
-  // worktrees (negative ids) are NOT backed by a window and must
-  // survive this sweep — they're pruned separately, against the
-  // on-disk worktree set, by `refreshDiscoveredWorktrees`.
-  for (const id of sessionIds(ctx.sessions)) {
-    if (id > 0 && !seen.has(id)) {
-      // A placeholder's window closed under it: its create is over.
-      if (getSession(ctx.sessions, id)?.pending) settleDismissed(ctx.creator, id);
-      dropSession(ctx.sessions, id);
-    }
-  }
-  // Retire tombstones whose window the host has now actually closed: a
-  // live window is added to `seen` above (before the tombstone skip), so
-  // `!seen.has(id)` means the close landed and `listWindows()` no longer
-  // reports it. Clearing it keeps a future window that reuses the id from
-  // being wrongly suppressed.
-  settleClosing(ctx.sessions, seen);
-  // A worktree that's now open as a live window must not also linger
-  // as a discovered row. Drop any discovered entry whose root a live
-  // session already occupies.
-  const liveRoots = new Set<string>();
-  for (const s of allSessions(ctx.sessions)) {
-    if (!s.discovered) liveRoots.add(s.root);
-  }
-  for (const [id, s] of sessionEntries(ctx.sessions)) {
-    if (s.discovered && liveRoots.has(s.root)) dropSession(ctx.sessions, id);
-  }
-}
-
-// =============================================================================
-// Discovered-worktree scan
-//
-// Surfaces worktrees that exist on disk but have no live editor
-// window, so the user doesn't have to add them by hand. Because
-// open sessions can span several repos, `git worktree list` must
-// run once *per project*: the scan set is the distinct canonical
-// repo roots of every live session, plus the editor's cwd repo.
-// Each linked worktree not already open (and not an
-// orchestrator-internal tree) becomes a discovered row that dives
-// by attaching a fresh session to it.
-// =============================================================================
-
-let discoveryInFlight = false;
-
-async function refreshDiscoveredWorktrees(): Promise<void> {
-  if (discoveryInFlight) return;
-  discoveryInFlight = true;
-  try {
-    reconcileSessions();
-
-    // (1) Candidate dirs: every live session's root + the editor
-    //     cwd. Resolve each to its canonical main repo root and
-    //     dedupe so a repo with N open worktrees is scanned once.
-    const candidates = new Set<string>([editor.getCwd()]);
-    for (const s of allSessions(ctx.sessions)) {
-      if (!s.discovered) candidates.add(s.root);
-    }
-    const mainRoots = new Set<string>();
-    for (const dir of candidates) {
-      const canonical = await resolveCanonicalRepoRoot(dir);
-      if (canonical) mainRoots.add(canonical);
-    }
-
-    // (2) Roots already occupied by a live session — discovered rows
-    //     for these would be duplicates.
-    const liveRoots = new Set<string>();
-    for (const s of allSessions(ctx.sessions)) {
-      if (!s.discovered) liveRoots.add(s.root);
-    }
-
-    // (3) Scan each repo and collect the linked worktrees worth
-    //     surfacing.
-    const foundPaths = new Set<string>();
-    for (const repoRoot of mainRoots) {
-      const listed = await listLinkedWorktrees(repoRoot);
-      if (!listed) continue;
-      for (const wt of listed.worktrees) {
-        if (liveRoots.has(wt.path)) continue;
-        if (isInternalWorktreePath(wt.path)) continue;
-        foundPaths.add(wt.path);
-        const id = discoveredIdFor(ctx.sessions, wt.path);
-        const label = wt.branch || editor.pathBasename(wt.path);
-        const existing = getSession(ctx.sessions, id);
-        if (existing) {
-          existing.hostLabel = label;
-          applyResolvedLabel(ctx.placeholders, existing);
-          existing.root = wt.path;
-          existing.projectPath = listed.mainRoot;
-          existing.branch = wt.branch;
-        } else {
-          putSession(ctx.sessions, id, {
-            id,
-            label: customNameFor(ctx.dockStore, undefined, wt.path) ?? label,
-            hostLabel: label,
-            root: wt.path,
-            projectPath: listed.mainRoot,
-            sharedWorktree: false,
-            terminalId: null,
-            // Discovered on-disk rows have no live terminal; they render
-            // a `· on-disk` tag, not a pill, so state is moot — idle.
-            state: "idle",
-            lastOutputAt: null,
-            createdAt: Date.now(),
-            discovered: true,
-            branch: wt.branch,
-          });
-        }
-      }
-    }
-
-    // (4) Prune discovered rows that vanished from disk (or got
-    //     opened, picked up by the liveRoots check above).
-    for (const [id, s] of sessionEntries(ctx.sessions)) {
-      if (s.discovered && !foundPaths.has(s.root)) {
-        dropSession(ctx.sessions, id);
-        forgetDiscoveredId(ctx.sessions, s.root);
-      }
-    }
-  } finally {
-    discoveryInFlight = false;
-  }
-  if (openPanel) refreshOpenDialog();
-}
-
-// Periodic re-scan. Discovery otherwise runs only when the dock opens, so a dock left open kept listing worktrees that had been removed
-// and never showed new ones until it was toggled. One host timer at the
-// configured period (`worktree_refresh_seconds`, 0 = off); each tick is a
-// no-op unless a panel is up with its discovered rows shown, so a closed
-// dock spawns no git.
-let worktreeRefreshTimer: number | null = null;
-let worktreeRefreshPeriodMs = 0;
-
-function syncWorktreeRefreshTimer(): void {
-  const want = configuredWorktreeRefreshMs();
-  if (want === worktreeRefreshPeriodMs) return;
-  if (worktreeRefreshTimer !== null) {
-    editor.clearInterval(worktreeRefreshTimer);
-    worktreeRefreshTimer = null;
-  }
-  worktreeRefreshPeriodMs = want;
-  if (want > 0) {
-    worktreeRefreshTimer = editor.setInterval(want, "orchestrator_worktree_refresh_tick");
-  }
-}
-
 registerHandler("orchestrator_worktree_refresh_tick", () => {
   if (!openPanel || !openDialog?.showWorktrees) return;
-  void refreshDiscoveredWorktrees();
+  void refreshDiscoveredWorktrees(ctx.sync);
 });
 
 // =============================================================================
@@ -2341,8 +2031,8 @@ function projectLabel(key: string): string {
 // sorted by project (current project first) so rows are grouped
 // rather than interleaved.
 function filterSessions(needle: string): number[] {
-  requestAllWorkspaces();
-  reconcileSessions();
+  requestAllWorkspaces(ctx.sync);
+  reconcileSessions(ctx.sync);
   const showWorktrees = openDialog?.showWorktrees ?? false;
   const hideTrivial = openDialog?.hideTrivial ?? false;
   let allIds = Array.from(sessionIds(ctx.sessions));
@@ -2373,7 +2063,7 @@ function filterSessions(needle: string): number[] {
       // being the active card. In the dock (a live switcher) that made the
       // first card vanish on the first ↓ and desynced the selection.
       if (s.discovered || id === activeId || s.remote) return true;
-      const c = sessionContentByRoot.get(normRoot(s.root));
+      const c = sessionContent(ctx.sync, s.root);
       return !c || !c.trivial;
     });
   }
@@ -2461,7 +2151,7 @@ function dockProjectOptions(): string[] {
   for (const [id, s] of sessionEntries(ctx.sessions)) {
     if (!showWorktrees && s.discovered) continue;
     if (hideTrivial && !s.discovered && id !== activeId && !s.remote) {
-      const c = sessionContentByRoot.get(normRoot(s.root));
+      const c = sessionContent(ctx.sync, s.root);
       if (c && c.trivial) continue;
     }
     keys.add(projectKeyOf(s));
@@ -2669,10 +2359,10 @@ function syncDockSelectionToActive(): void {
 function openControlRoom(opts: { blurred?: boolean } = {}): void {
   if (openPanel) return;
   noteLayoutChange();
-  reconcileSessions();
+  reconcileSessions(ctx.sync);
   // Summarise on-disk session content up front so the trivial filter
   // has data on the first render.
-  scanSessionContent();
+  scanSessionContent(ctx.sync);
   const activeId = editor.activeWindow();
   openDialog = {
     filter: fieldOf(""),
@@ -2728,10 +2418,10 @@ function openControlRoom(opts: { blurred?: boolean } = {}): void {
   // them into the list. Async (it shells out to git per project); the
   // dock renders immediately with live sessions and gains the discovered
   // rows when the scan lands.
-  void refreshDiscoveredWorktrees();
+  void refreshDiscoveredWorktrees(ctx.sync);
   // And keeps re-scanning while it stays up (also catches a plugin reload,
   // which gets no `ready`).
-  syncWorktreeRefreshTimer();
+  syncWorktreeRefreshTimer(ctx.sync);
   // The external sessions group, the same way: what the feed already has
   // now, a fresh listing when it lands.
   refreshExternal();
@@ -7527,11 +7217,11 @@ function listWorkspaces(): WorkspaceSummary[] {
   // dock loads on first open. A caller that lists before
   // either has opened (a script, the Workboard) asks for the same load;
   // it is requested once, and its rows land on a later call.
-  requestAllWorkspaces();
+  requestAllWorkspaces(ctx.sync);
   // Reconcile first: a workspace created seconds ago (by a script, or by
   // the dialog) is only in the model once the host's window list has been
   // folded in, and a caller listing right after creating should see it.
-  reconcileSessions();
+  reconcileSessions(ctx.sync);
   const windows = editor.listWindows();
   const activeId = editor.activeWindow();
   return [...allSessions(ctx.sessions)].map((session) => {
@@ -7582,7 +7272,7 @@ function workspaceOrder(): { windowId: number; name: string }[] {
       .filter((k) => k.startsWith(SESSION_NODE_PREFIX))
       .map((k) => Number(k.slice(SESSION_NODE_PREFIX.length)))
     : [];
-  reconcileSessions();
+  reconcileSessions(ctx.sync);
   const rest = [...sessionIds(ctx.sessions)].filter((id) => !fromDock.includes(id));
   return [...fromDock, ...rest].flatMap((id) => {
     const session = getSession(ctx.sessions, id);
@@ -7636,7 +7326,7 @@ async function focusWorkspace(
 /// been folded in, and a caller acting on an id it was just handed should not
 /// have to sleep first.
 function resolveWorkspace(target: string | number): AgentSession | null {
-  reconcileSessions();
+  reconcileSessions(ctx.sync);
   // Match on either identity. `workspaceId` (the host's `stable_id`) is the
   // one worth recording; `windowId` is accepted because it is right there in
   // the same summary and a caller reaching for it is not wrong to.
@@ -7847,7 +7537,7 @@ async function apiUnarchiveWorkspace(target: string): Promise<boolean> {
   if (!match) return false;
   const res = await unarchiveOne(match);
   if (!res.ok) throw new Error(res.err || "unarchive failed");
-  void refreshDiscoveredWorktrees();
+  void refreshDiscoveredWorktrees(ctx.sync);
   // The manifest changed, so push it the same way the archive path does.
   refreshOpenDialog();
   return true;
@@ -7927,7 +7617,7 @@ function apiSetDockFilter(
   // fresh scan here is what makes the toggle show worktrees across all
   // projects rather than a stale subset. Async; `refreshDiscoveredWorktrees`
   // re-renders the dialog when the scan lands.
-  if (options.worktrees === true) void refreshDiscoveredWorktrees();
+  if (options.worktrees === true) void refreshDiscoveredWorktrees(ctx.sync);
 }
 
 editor.exportPluginApi("orchestrator", {
@@ -9144,7 +8834,7 @@ editor.on("window_closed", (args) => {
 // editor last quit. They come back as paused placeholder rows the user
 // resumes (Enter) or dismisses — nothing auto-runs (§ recoverPendingWorkspaces).
 editor.on("ready", () => {
-  syncWorktreeRefreshTimer();
+  syncWorktreeRefreshTimer(ctx.sync);
   void loadDetectionRules(ctx.agentState);
   recoverPendingWorkspaces(ctx.creator);
   // Blurred, so the keyboard stays with the editor. Whether it opens is the
@@ -9172,7 +8862,7 @@ editor.on("ready", () => {
 // instruction, so acting on it then is the rule, not a leak.
 editor.on("config_changed", () => {
   // A Settings edit to the re-scan period takes effect now.
-  syncWorktreeRefreshTimer();
+  syncWorktreeRefreshTimer(ctx.sync);
   const mode = configuredDockMode();
   if (mode === lastDockMode) return;
   lastDockMode = mode;
