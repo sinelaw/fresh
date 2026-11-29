@@ -149,7 +149,7 @@ export function openMachineDialog(md: MachineDialog,
 }
 
 /** Files `~/.ssh` holds that are not a private key. */
-const SSH_DIR_NON_KEYS = new Set(["known_hosts", "known_hosts.old", "config", "authorized_keys", "environment"]);
+const SSH_DIR_NON_KEYS: ReadonlySet<string> = new Set(["known_hosts", "known_hosts.old", "config", "authorized_keys", "environment"]);
 
 function blankMachine(): Machine {
   return {

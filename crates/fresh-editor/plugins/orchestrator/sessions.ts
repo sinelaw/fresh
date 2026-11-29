@@ -31,6 +31,10 @@ export interface Sessions {
   // "no selection" sentinel elsewhere, so allocation starts at `-2`.
   discoveredIds: Map<string, number>;
   nextDiscoveredId: number;
+  // Windows closed for Archive / Delete that the host may still list for a
+  // moment (`editor.closeWindow` is asynchronous). Syncing the session list
+  // skips them rather than bringing back a row the user just removed.
+  closing: Set<number>;
 }
 
 export function createSessions(): Sessions {
@@ -40,6 +44,7 @@ export function createSessions(): Sessions {
     nextRootOrder: 0,
     discoveredIds: new Map<string, number>(),
     nextDiscoveredId: -2,
+    closing: new Set<number>(),
   };
 }
 
@@ -101,4 +106,20 @@ export function discoveredIdFor(st: Sessions, path: string): number {
     st.discoveredIds.set(path, id);
   }
   return id;
+}
+
+// A window is being closed: keep it out of the list until the host stops
+// reporting it.
+export function markClosing(st: Sessions, id: number): void {
+  st.closing.add(id);
+}
+
+export function isClosing(st: Sessions, id: number): boolean {
+  return st.closing.has(id);
+}
+
+// The host no longer lists these windows' closes as pending: forget every
+// closing id not in `stillListed`.
+export function settleClosing(st: Sessions, stillListed: ReadonlySet<number>): void {
+  for (const id of [...st.closing]) if (!stillListed.has(id)) st.closing.delete(id);
 }

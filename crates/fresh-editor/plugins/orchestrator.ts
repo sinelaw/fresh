@@ -105,7 +105,6 @@ import {
 } from "./lib/live_sessions.ts";
 import {
   STATE_SYMBOL,
-  agentQuestionLine,
   agentQuestionMatch,
   createAgentStateRules,
   explainState,
@@ -131,12 +130,15 @@ import {
   resolveAgentLaunch,
 } from "./orchestrator/agents.ts";
 import {
-  archivedPathFor,
-  archivedRepoRoot,
-  loadArchiveManifest,
-  saveArchiveManifest,
   scanArchiveManifests,
 } from "./orchestrator/archive.ts";
+import {
+  createAttention,
+  jumpBack,
+  jumpToAttention,
+  recordJump,
+  sweepAttention,
+} from "./orchestrator/attention.ts";
 import {
   type AgentOptionInputs,
   type CaptureResult,
@@ -253,7 +255,6 @@ import {
   listLinkedWorktrees,
   pathIsInsideGitWorkTree,
   resolveCanonicalRepoRoot,
-  worktreeRepoRoot,
 } from "./orchestrator/git.ts";
 import {
   createHostKeyQuestion,
@@ -261,6 +262,19 @@ import {
   registerHostKey,
   routeHostKeyEvent,
 } from "./orchestrator/hostkey.ts";
+import {
+  actionEligible,
+  buildConfirmBody,
+  busyAction,
+  confirmTitle,
+  createLifecycle,
+  removeWorktreeChecked,
+  runConfirmedAction,
+  runLifecycleBatch,
+  runStopBatch,
+  setRemoveWorktree,
+  unarchiveOne,
+} from "./orchestrator/lifecycle.ts";
 import {
   createMachineDialog,
   openMachineDialog,
@@ -275,13 +289,10 @@ import {
   createRemoteWorktree,
   invalidateMachines,
   loadMachines,
-  looksLikeOurRemoteWorktree,
   machineById,
   machineKindTag,
   machineSummary,
   probeRemoteGit,
-  remoteWorktreeReachable,
-  removeRemoteWorktree,
   specSshArgv,
   sshTargetParts,
 } from "./orchestrator/machines.ts";
@@ -294,10 +305,8 @@ import {
   scanTargets,
 } from "./orchestrator/machines_list.ts";
 import {
-  type DockView,
   createProbes,
   forgetWindowMachine,
-  holdProbesOff,
   startProbePolling,
 } from "./orchestrator/probes.ts";
 import {
@@ -339,10 +348,13 @@ import {
   forgetDiscoveredId,
   getSession,
   hasSession,
+  isClosing,
   knownDiscoveredId,
+  markClosing,
   putSession,
   sessionEntries,
   sessionIds,
+  settleClosing,
   stableOrderKey,
 } from "./orchestrator/sessions.ts";
 import {
@@ -365,6 +377,7 @@ import {
   type CompletionItem,
   type CreateSpec,
   type DockFolder,
+  type DockView,
   type Entry,
   type Field,
   type FormBackend,
@@ -408,6 +421,8 @@ function createContext() {
   const machineDialog = createMachineDialog(machines, projects);
   const machinesList = createMachinesList(machines, sessions, machineDialog);
   const projectsDialog = createProjectsDialog(projects, machines, machineDialog);
+  const attention = createAttention(sessions, agentState, dockStore);
+  const lifecycle = createLifecycle(sessions, probes, dockStore);
   return {
     sessions,
     machines,
@@ -421,6 +436,8 @@ function createContext() {
     machineDialog,
     machinesList,
     projectsDialog,
+    attention,
+    lifecycle,
   };
 }
 
@@ -1760,7 +1777,7 @@ function remoteDetailSegs(s: AgentSession): Entry[] {
 // What a row reports to the left of its state column: that an Archive or
 // Delete is running on it, else its git summary.
 function rowStatusLead(s: AgentSession): Entry[] {
-  const busy = busyRows.get(s.id);
+  const busy = busyAction(ctx.lifecycle, s.id);
   if (busy) {
     const text = editor.t(busy === "archive" ? "dock.busy_archiving" : "dock.busy_deleting");
     return [{ text, style: { fg: "ui.menu_disabled_fg", italic: true } }];
@@ -2088,18 +2105,6 @@ function backendFacet(info: WindowInfo): AgentSession["remote"] | undefined {
   };
 }
 
-// Window ids we've deliberately closed as part of a lifecycle action
-// (Delete / Archive / Kill). `editor.closeWindow` is asynchronous — the
-// host keeps reporting the window from `listWindows()` for a beat after we
-// drop it from the model — so without this guard the very next
-// `refreshOpenDialog` → `reconcileSessions` resurrects the workspace the
-// user just deleted from that stale snapshot, leaving a deleted row
-// lingering in the dock (and, whenever the healing reconcile lost the
-// race, staying there for good). An id is removed from the set once the
-// host confirms the close (the window leaves `listWindows()`), or by the
-// `window_closed` hook.
-const closingWindowIds = new Set<number>();
-
 // The editor reads only the launch directory's workspaces at startup; the
 // rest of the registry is read once something lists them to the user. The
 // dock is that something: the first time it lists
@@ -2122,7 +2127,7 @@ function reconcileSessions(): void {
     // A window we just closed for a lifecycle action still shows up in the
     // host snapshot until the deferred close lands. Keep it out of the
     // model rather than re-adding the row the user just deleted.
-    if (closingWindowIds.has(s.id)) {
+    if (isClosing(ctx.sessions, s.id)) {
       dropSession(ctx.sessions, s.id);
       continue;
     }
@@ -2203,9 +2208,7 @@ function reconcileSessions(): void {
   // `!seen.has(id)` means the close landed and `listWindows()` no longer
   // reports it. Clearing it keeps a future window that reuses the id from
   // being wrongly suppressed.
-  for (const id of [...closingWindowIds]) {
-    if (!seen.has(id)) closingWindowIds.delete(id);
-  }
+  settleClosing(ctx.sessions, seen);
   // A worktree that's now open as a live window must not also linger
   // as a discovered row. Drop any discovered entry whose root a live
   // session already occupies.
@@ -2415,170 +2418,6 @@ function scheduleScreenTail(s: AgentSession): void {
   void run().catch(() => {
     s.screenTailPending = false;
   });
-}
-
-// =============================================================================
-// Attention notifications + jump
-//
-// The attention line only helps while the dock is in view, so a workspace
-// that turns `blocked` or `done` while the user is elsewhere is also
-// announced in the status bar — `● ux-3 needs you · F8 to jump` — with an
-// optional bell, and `orchestrator_jump` takes the user there and back.
-// =============================================================================
-
-// Where "Jump Back" returns to: the window the first jump of a chain left.
-let jumpReturnId: number | null = null;
-// The windows visited by the current chain of jumps (blocked → done → …),
-// so the same command walks each pending workspace once and then goes
-// back, instead of bouncing between two that stay pending.
-const jumpVisited = new Set<number>();
-// The notice currently in the status bar, so it can be retired when its
-// workspace is looked at or moves on. `setStatus` writes to whichever window
-// is active at the time and only that window can clear it, so the notice has
-// to remember where it landed or a retired one lingers there.
-let lastNotice: { id: number; state: AgentState; windowId: number } | null = null;
-const noticeWindows = new Set<number>();
-
-function showNotice(text: string): void {
-  editor.setStatus(text);
-  noticeWindows.add(editor.activeWindow());
-}
-
-function clearNoticeHere(): void {
-  editor.setStatus("");
-  noticeWindows.delete(editor.activeWindow());
-}
-
-// No host API rings the terminal bell, so write BEL to the controlling tty
-// from a child process; the terminal (or tmux, which forwards it) sounds it.
-function ringBell(): void {
-  try {
-    void Promise.resolve(editor.spawnHostProcess("sh", ["-c", "printf '\\a' > /dev/tty"])).catch(
-      () => undefined,
-    );
-  } catch {
-    // No shell / no tty: the notice still shows.
-  }
-}
-
-// `● name needs you · <key> to jump` — the key from the user's binding for
-// `orchestrator_jump` when there is one, else the command's palette name.
-function noticeText(s: AgentSession, st: AgentState): string {
-  // The status bar's message slot is short, so: the workspace's own name
-  // (rename or host label, not the `name · title` dock row), and the jump
-  // key only when one is bound — the palette command is always there.
-  const name = workspaceCustomName(ctx.dockStore, s) || s.hostLabel || s.label;
-  const body =
-    st === "blocked"
-      ? editor.t("notify.needs_you", { name })
-      : editor.t("notify.done", { name });
-  const key =
-    editor.getKeybindingLabel("orchestrator_jump", "normal") ??
-    editor.getKeybindingLabel("orchestrator_jump", null);
-  return `${STATE_SYMBOL[st].glyph} ${body}` + (key ? ` ${editor.t("notify.jump_key", { key })}` : "");
-}
-
-// Announce every session whose state just became blocked/done while the
-// user was elsewhere, and retire a notice whose workspace was looked at
-// or moved on. Called wherever a state can change: terminal output, the
-// idle sweep, a terminal exit, a window switch.
-function sweepAttention(): void {
-  const active = editor.activeWindow();
-  const settings = dockSettings();
-  const mode = settings.notifications ?? "all";
-  if (noticeWindows.has(active) && lastNotice?.windowId !== active) clearNoticeHere();
-  // One sweep can flip several sessions at once (they went quiet in the
-  // same window); the status bar holds one line, so a needs-you wins over
-  // a finished, and the bell rings once.
-  let announce: { s: AgentSession; st: AgentState } | null = null;
-  for (const s of allSessions(ctx.sessions)) {
-    if (s.discovered || s.pending) continue;
-    const st = sessionState(ctx.agentState, s);
-    if (st === s.notifiedState) continue;
-    s.notifiedState = st;
-    if (s.id === active) continue;
-    if (st !== "blocked" && st !== "done") continue;
-    if (mode === "off" || (mode === "needs-you" && st !== "blocked")) continue;
-    if (st === "blocked") {
-      // `done` can't repeat without a fresh burst (activation clears it);
-      // `blocked` can, so it is keyed on the question itself.
-      const prompt = agentQuestionLine(ctx.agentState, s) ?? "";
-      if (prompt === s.announcedPrompt) continue;
-      s.announcedPrompt = prompt;
-    }
-    if (!announce || (st === "blocked" && announce.st !== "blocked")) announce = { s, st };
-  }
-  if (announce) {
-    lastNotice = { id: announce.s.id, state: announce.st, windowId: active };
-    showNotice(noticeText(announce.s, announce.st));
-    if (settings.notify_sound) ringBell();
-  }
-  if (lastNotice) {
-    const s = getSession(ctx.sessions, lastNotice.id);
-    if (!s || s.id === active || sessionState(ctx.agentState, s) !== lastNotice.state) {
-      if (lastNotice.windowId === active) clearNoticeHere();
-      lastNotice = null;
-    }
-  }
-}
-
-// The workspace the user should look at next: blocked before done, each in
-// the order the dock lists them, never the one they are already in.
-function attentionTarget(): number | null {
-  const active = editor.activeWindow();
-  // A create that failed waits on the user (retry or dismiss) just as a
-  // blocked agent does, and the Workboard's beacon counts it as waiting.
-  const failed = (s: AgentSession): boolean => s.pending?.phase === "error";
-  const live = [...allSessions(ctx.sessions)].filter(
-    (s) =>
-      !s.discovered && (!s.pending || failed(s)) && s.id > 0 && s.id !== active &&
-      !jumpVisited.has(s.id),
-  );
-  const pick = (st: AgentState): number | null =>
-    live.find((s) => (failed(s) ? "blocked" : sessionState(ctx.agentState, s)) === st)?.id ?? null;
-  return pick("blocked") ?? pick("done");
-}
-
-// Remember where a jump to `target` came from, so Jump Back returns there.
-// A fresh chain starts from wherever the user is; a continued one keeps its
-// original return point.
-function recordJump(target: number): void {
-  const from = editor.activeWindow();
-  if (!jumpVisited.has(from)) {
-    jumpReturnId = from;
-    jumpVisited.clear();
-    jumpVisited.add(from);
-  }
-  jumpVisited.add(target);
-}
-
-// Jump to what needs you; with nothing pending, the same command returns
-// to where the last jump came from (so one key toggles there and back).
-function jumpToAttention(): void {
-  const target = attentionTarget();
-  if (target === null) {
-    if (jumpReturnId === null) {
-      jumpVisited.clear();
-      editor.setStatus(editor.t("notify.nothing"));
-      return;
-    }
-    jumpBack();
-    return;
-  }
-  recordJump(target);
-  editor.setActiveWindow(target);
-}
-
-function jumpBack(): void {
-  jumpVisited.clear();
-  if (jumpReturnId === null || !hasSession(ctx.sessions, jumpReturnId)) {
-    jumpReturnId = null;
-    editor.setStatus(editor.t("notify.no_return"));
-    return;
-  }
-  const to = jumpReturnId;
-  jumpReturnId = editor.activeWindow();
-  editor.setActiveWindow(to);
 }
 
 // =============================================================================
@@ -2919,246 +2758,9 @@ function stateGlyphEntry(s: AgentSession): Entry {
   return { text: sym.glyph + " ", style: { fg: sym.fg, bold: true } };
 }
 
-// Is there a worktree for Delete to remove at all?
-//
-// `ownsWorktree` answers it for a local session (and for a discovered on-disk
-// one); a remote session needs the separate test, because the host records no
-// separate project for it. The confirm dialog asks this to decide whether the
-// "also remove the worktree" choice is even meaningful — an in-place or
-// shared-tree session has nothing to remove, and offering the choice there
-// would imply it does.
-function hasRemovableWorktree(s: AgentSession): boolean {
-  return ownsWorktree(s) || looksLikeOurRemoteWorktree(s);
-}
-
-// A session "owns" a removable git worktree when it was created as a
-// dedicated `git worktree add` (project path set, not a shared/in-place
-// root) or was discovered on disk via `git worktree list`. Only these
-// have a worktree to `git worktree remove`/`move`. The launch session
-// (the dir the editor was started in) and in-place sessions run inside
-// a real checkout, so Archive (which moves the worktree) doesn't apply
-// and Delete simply forgets the session without touching the directory.
-function ownsWorktree(s: AgentSession): boolean {
-  // "Has an explicit project that's separate from this session's
-  // root" means the session is a worktree of that project — Archive
-  // / Delete apply. `projectPath === root` is the "no separate
-  // project" case (host normalises absence → root); skip those too.
-  return (
-    !!s.discovered || (s.projectPath !== s.root && !s.sharedWorktree)
-  );
-}
-
-// =============================================================================
-// Lifecycle actions: Stop / Archive / Delete, and their confirmation
-// =============================================================================
-
-// Workspaces an Archive or Delete is running on right now. Their rows say
-// so, and none of the three actions is offered on them until it finishes.
-const busyRows = new Map<number, "archive" | "delete">();
-
-// Is `id` a legal target for `action`? Base session is never
-// touched. Stop only applies to live windows. Archive/Delete apply
-// to discovered worktrees (removable on disk) and to live sessions
-// that own their worktree outright (not shared with siblings or the
-// project root).
-function actionEligible(action: LifecycleAction, id: number): boolean {
-  const s = getSession(ctx.sessions, id);
-  if (!s || busyRows.has(id)) return false;
-  // Stop kills the agent process group — only meaningful for a live
-  // session that actually spawned one (never the launch session, which
-  // has no agent terminal, so signalling it can't touch the editor).
-  // Terminal ids start at 0, so "has a terminal" is "not null", not truthy.
-  if (action === "stop") return !s.discovered && id > 0 && s.terminalId !== null;
-  // Delete forgets any session. When it owns a worktree the worktree is
-  // removed too; otherwise (launch/in-place) it's just dropped.
-  if (action === "delete") return id > 0 || !!s.discovered;
-  // Archive applies to any session: a worktree session moves to the
-  // graveyard; a launch/in-place session is recorded at its own root.
-  return id > 0 || !!s.discovered;
-}
-
-// The per-action bullet lines shown in the confirmation panel.
-// `delete` adds a separate red "uncommitted changes" line in the
-// caller because it needs distinct styling.
-//
-// The list is exhaustive on purpose: a careful reader takes it as "and
-// nothing else happens", so anything the action does belongs here. There
-// used to be a fifth line disclosing a `<user>/fresh-sessions` branch that
-// archive and delete wrote into the user's own repository. That mechanism is
-// gone, so the line is too — the list is true again without it.
-// The Delete confirmation's "also remove the worktree" choice, for as long as
-// one confirmation is open. It lives here rather than on `pendingConfirm`
-// because the dock's context menu reaches the same pane through
-// `dockMenuState`, and a confirmation is modal — there is never a second one to
-// confuse it with. Both entry points reset it, so it never carries a previous
-// decision into a new dialog.
-let confirmRemoveWorktree = true;
-
-// Does this confirmation have a worktree to offer a choice about? True when
-// any target has one.
-function confirmTouchesWorktree(ids: number[]): boolean {
-  return ids.some((id) => {
-    const s = getSession(ctx.sessions, id);
-    return !!s && hasRemovableWorktree(s);
-  });
-}
-
-// Is any target a remote worktree the delete will *not* be able to reach? A
-// disconnected host has no authority to route `git worktree remove` through
-// (see `remoteWorktreeReachable`), so promising it would be the same kind of
-// lie the rest of this dialog was fixed for — the pane says the worktree stays
-// put and why, instead.
-function confirmHasUnreachableRemote(ids: number[]): boolean {
-  return ids.some((id) => {
-    const s = getSession(ctx.sessions, id);
-    return !!s && looksLikeOurRemoteWorktree(s) && !remoteWorktreeReachable(s);
-  });
-}
-
-function confirmActionLines(action: LifecycleAction, worktree = true, unreachable = false): string[] {
-  switch (action) {
-    case "stop":
-      return [
-        editor.t("confirm.stop_line1"),
-        editor.t("confirm.stop_line2"),
-        "",
-        editor.t("confirm.stop_note"),
-      ];
-    case "archive":
-      return [
-        editor.t("confirm.archive_line1"),
-        editor.t("confirm.archive_line2"),
-        editor.t("confirm.archive_line3"),
-        "",
-        editor.t("confirm.archive_note"),
-      ];
-    case "delete":
-      // The fourth line is the one the dialog used to leave out. Everything
-      // else about this confirmation is exhaustive, which is exactly what
-      // makes an omission read as "this is all that happens" — and the branch
-      // outliving the workspace then turns up later as an unexplained ref.
-      // Keeping it is the right default; saying nothing about it is not.
-      // **The worktree lines are conditional, because they were not always
-      // true.** An in-place or shared-tree session has no worktree, and a
-      // dialog that still announced `git worktree remove` and a surviving
-      // branch described an action it was not about to take. Now the list says
-      // what will happen to *this* selection: the worktree removed, the
-      // worktree kept, or neither line at all.
-      return [
-        editor.t("confirm.delete_line1"),
-        ...(worktree
-          ? confirmRemoveWorktree
-            ? unreachable
-              ? [editor.t("confirm.delete_worktree_unreachable")]
-              : [editor.t("confirm.delete_line2"), editor.t("confirm.delete_line4")]
-            : [editor.t("confirm.delete_keep_worktree")]
-          : []),
-        editor.t("confirm.delete_line3"),
-      ];
-  }
-}
-
-// Localized, capitalized verb for an action (Stop / Archive / Delete),
-// used in confirmation headers and button labels.
-function capAction(action: LifecycleAction): string {
-  switch (action) {
-    case "stop":
-      return editor.t("confirm.cap_stop");
-    case "archive":
-      return editor.t("confirm.cap_archive");
-    case "delete":
-      return editor.t("confirm.cap_delete");
-  }
-}
-
-// The confirmation's heading ("Confirm Delete"), the popup's native title.
-function confirmTitle(confirm: { action: LifecycleAction; ids: number[] }): string {
-  return editor.t("confirm.label_single", { cap: capAction(confirm.action) });
-}
-
-// The confirmation's contents without a frame of its own. The dock's popup
-// renders this directly: the host already frames that panel, and a
-// `labeledSection` inside it drew a second, content-hugging box in the
-// top-left corner of the first.
-function buildConfirmBody(
-  confirm: { action: LifecycleAction; ids: number[] },
-): WidgetSpec {
-  const { action, ids } = confirm;
-  const cap = capAction(action);
-  const existing = ids.filter((id) => hasSession(ctx.sessions, id));
-  const ss = existing[0] !== undefined ? getSession(ctx.sessions, existing[0]) : undefined;
-  const entries: TextPropertyEntry[] = [
-    styledRow([
-      {
-        text: editor.t("confirm.single_header", { cap, name: ss ? sessionShortName(ctx.dockStore, ss) : "" }),
-        style: { bold: true },
-      },
-    ]),
-  ];
-  const worktree = action === "delete" && confirmTouchesWorktree(existing);
-  const unreachable = worktree && confirmHasUnreachableRemote(existing);
-  entries.push(
-    styledRow([{ text: "" }]),
-    styledRow([{ text: editor.t("confirm.this_will") }]),
-  );
-  for (const line of confirmActionLines(action, worktree, unreachable)) {
-    entries.push(styledRow([{ text: line }]));
-  }
-  // **Only when files are actually going.** Delete removes nothing on disk for
-  // an in-place session, and nothing when the worktree is being kept, so in
-  // both of those the warning describes a loss that does not happen — and a
-  // warning that cries wolf is worse than none, because the one that matters
-  // stops being read.
-  if (action === "delete" && worktree && confirmRemoveWorktree && !unreachable) {
-    entries.push(
-      styledRow([{ text: "" }]),
-      styledRow([
-        {
-          text: editor.t("confirm.uncommitted_lost"),
-          style: { fg: "diagnostic.error_fg", bold: true },
-        },
-      ]),
-    );
-  }
-  return col(
-    { kind: "raw", entries },
-    // Only rendered when there is a worktree to remove: on an in-place or
-    // shared-tree session the control would be a switch wired to nothing.
-    // Checked by default, because removing it is what Delete has always
-    // done — this adds a way to keep the files, it does not quietly change
-    // what the button means.
-    ...(worktree
-      ? [
-        spacer(0),
-        toggle(confirmRemoveWorktree, editor.t("confirm.remove_worktree"), {
-          key: "confirm-worktree",
-        }),
-      ]
-      : []),
-    spacer(0),
-    // `endRow`: flush right, reflowing instead of clipping on a narrow pane.
-    // No leading flex spacer; the wrap path ignores flex.
-    endRow(
-      button(editor.t("confirm.btn_cancel"), { key: "confirm-cancel" }),
-      spacer(2),
-      button(editor.t("confirm.btn_confirm", { cap }), { intent: "danger", key: `confirm-${action}` }),
-    ),
-  );
-}
-
-// Surface a lifecycle-action refusal in two places: the dialog
-// itself (a coloured banner above the filter, hard to miss while
-// the user's attention is on the dialog) and the status bar
-// (matches the long-standing convention and survives if the
-// dialog closes). Pass the bare reason — this prepends
-// "Orchestrator: " for the status bar.
-function setDialogError(msg: string): void {
-  editor.setStatus(editor.t("status.prefix", { msg }));
-}
-
-// The dock as the git and PR probes (orchestrator/probes.ts) see it: the
-// rows it lists while it is open, and its redraw.
-const dockForProbes: DockView = {
+// The dock as the modules see it (see `DockView`): the rows it lists while
+// it is open, and its redraw.
+const dockLink: DockView = {
   rows: () => (openPanel && openDialog ? openDialog.filteredIds : null),
   redraw: () => {
     if (openPanel) refreshOpenDialog();
@@ -3171,7 +2773,7 @@ function refreshOpenDialog(): void {
   // Ensure the background probe poll is running (idempotent; it stops
   // itself when the panel closes). PR/git info is gathered on that
   // loop's own cadence, never synchronously from this refresh.
-  startProbePolling(ctx.probes, dockForProbes);
+  startProbePolling(ctx.probes, dockLink);
   // Clamp the selection into range so a fresh filter or a
   // session vanishing under us doesn't leave us pointing past
   // the end of the list.
@@ -4358,7 +3960,7 @@ function buildDockMenuSpec(state: DockMenuState): WidgetSpec {
     // The confirmation contents, unframed: the popup's own frame carries the title (see
     // `dockMenuEnterConfirm`). Its buttons are keyed `confirm-cancel` /
     // `confirm-<action>`, handled in the dock-menu `widget_event` block.
-    return buildConfirmBody({ action: state.action, ids: [state.target.id] });
+    return buildConfirmBody(ctx.lifecycle, { action: state.action, ids: [state.target.id] });
   }
   // The external sessions group: nothing to organise, but a way to re-list now, and
   // what went wrong with a source, if anything did (a sign-in that expired).
@@ -4439,8 +4041,8 @@ function buildDockMenuSpec(state: DockMenuState): WidgetSpec {
     return contextMenuSpec(label, items);
   }
   const pending = s?.pending;
-  const canArchive = !pending && actionEligible("archive", sid);
-  const canDelete = pending ? true : actionEligible("delete", sid);
+  const canArchive = !pending && actionEligible(ctx.lifecycle, "archive", sid);
+  const canDelete = pending ? true : actionEligible(ctx.lifecycle, "delete", sid);
   const items: { label: string; key: string; intent?: "primary" | "danger"; disabled?: boolean }[] =
     [
       { label: editor.t("dock.ctx_visit"), key: "ctx-visit", intent: "primary" },
@@ -4458,7 +4060,7 @@ function buildDockMenuSpec(state: DockMenuState): WidgetSpec {
   }
   // Stop only where there is an agent to stop: a workspace with no agent
   // terminal has nothing for it to do.
-  if (!pending && actionEligible("stop", sid)) {
+  if (!pending && actionEligible(ctx.lifecycle, "stop", sid)) {
     items.push({ label: editor.t("dock.ctx_stop"), key: "ctx-stop" });
   }
   items.push({ label: editor.t("dock.ctx_archive"), key: "ctx-archive", disabled: !canArchive });
@@ -4909,7 +4511,7 @@ registerHandler("orchestrator_move", openMoveToFolderForCurrent);
 function dockMenuEnterConfirm(action: LifecycleAction): void {
   if (!dockMenuPanel || !dockMenuState) return;
   if (dockMenuState.target.kind !== "session") return;
-  confirmRemoveWorktree = true;
+  setRemoveWorktree(ctx.lifecycle, true);
   dockMenuState = {
     target: dockMenuState.target,
     anchorCol: dockMenuState.anchorCol,
@@ -5147,529 +4749,6 @@ function rememberDockOpen(open: boolean): void {
 // The last mode this plugin wrote or adopted, so a `config_changed` that did
 // not touch `auto_open_dock` is not mistaken for one that did.
 let lastDockMode = configuredDockMode();
-
-// Stop every process one session owns. Sends SIGTERM first via the
-// host's `signalWindow` (which fans out through the window's
-// process-group tracker), then follows up with SIGKILL after a short
-// grace period so ill-behaved agents that ignore SIGTERM still get
-// reaped. The session record stays put — Stop only kills processes,
-// it doesn't touch the worktree or the editor session. Returns false
-// for ids it can't stop (base session, discovered worktrees with no
-// live window).
-function stopOne(id: number): boolean {
-  const s = getSession(ctx.sessions, id);
-  if (!s || id <= 0 || s.discovered || s.terminalId === null) return false;
-  editor.signalWindow(id, "SIGTERM");
-  // SIGKILL fallback for agents that ignore SIGTERM. The host's
-  // signalWindow is idempotent on already-exited process groups, so
-  // the second call is safe whether or not the first one took.
-  // QuickJS has no `setTimeout`; `editor.delay(ms)` is the async
-  // sleep primitive, which we kick off but don't await.
-  void editor.delay(2000).then(() => {
-    editor.signalWindow(id, "SIGKILL");
-  });
-  return true;
-}
-
-/// Move an archived worktree back to where it came from and drop its manifest
-/// entry. Reverses `archiveOne`'s graveyard move; an entry archived in place
-/// (`original_root === root`, no move happened) just leaves the manifest, and
-/// the directory is already where it belongs.
-///
-/// Does NOT trigger sync — the caller batches that, matching the other
-/// lifecycle cores.
-async function unarchiveOne(e: ArchivedSession): Promise<LifecycleResult> {
-  const repoRoot = await archivedRepoRoot(e);
-  if (!repoRoot) return { ok: false, err: editor.t("err.not_git_repo") };
-
-  const moved = e.original_root !== e.root;
-  if (moved) {
-    if (!editor.fileExists(editor.localPath(e.root))) {
-      return { ok: false, err: `archived worktree is gone: ${e.root}`, repoRoot };
-    }
-    // Refuse rather than clobber: something else already occupies the path
-    // this worktree wants back, and `git worktree move` would fail anyway —
-    // with a message about a destination the user never named.
-    if (editor.fileExists(editor.localPath(e.original_root))) {
-      return {
-        ok: false,
-        err: `something already exists at ${e.original_root}`,
-        repoRoot,
-      };
-    }
-    const parent = editor.pathDirname(e.original_root);
-    if (!editor.createDir(editor.localPath(parent))) {
-      return { ok: false, err: editor.t("err.could_not_create", { path: parent }), repoRoot };
-    }
-    const res = await spawnCollect(
-      "git",
-      ["-C", repoRoot, "worktree", "move", e.root, e.original_root],
-      repoRoot,
-    );
-    if (res.code !== 0) {
-      return {
-        ok: false,
-        err: lastNonEmptyLine(res.stderr) || editor.t("err.worktree_move_failed"),
-        repoRoot,
-      };
-    }
-  }
-
-  const manifest = loadArchiveManifest(repoRoot);
-  manifest.sessions = manifest.sessions.filter((x) => x.root !== e.root);
-  saveArchiveManifest(repoRoot, manifest);
-  // Nothing re-adds the row to the model here: the worktree is back on disk,
-  // so the discovered-worktree scan picks it up as an unopened row the next
-  // time it runs (and `focusWorkspace` / Enter opens it). Forcing a window
-  // open would make unarchive mean "restore *and* launch", which is not what
-  // the archive action's inverse should do.
-  void refreshDiscoveredWorktrees();
-  return { ok: true, repoRoot };
-}
-
-// Pick a session id to make active so that `excludeId` can be
-// closed. `close_window` refuses to close the active window, so
-// archive/delete of the currently-active session needs to switch
-// away first. Prefers a session already visible in the open
-// dialog's current filter (keeps the user in roughly the same
-// project context they were browsing), falls back to the base
-// session — which always exists and can't itself be archived /
-// deleted, so this is guaranteed to return a valid target.
-function pickNextActiveSession(excludeId: number): number {
-  if (openDialog) {
-    const inFilter = openDialog.filteredIds.find(
-      (sid) => sid !== excludeId && sid > 0,
-    );
-    if (typeof inFilter === "number") return inFilter;
-  }
-  for (const sid of sessionIds(ctx.sessions)) {
-    if (sid !== excludeId && sid > 0) return sid;
-  }
-  // No other live window. Callers guard against closing the last
-  // window before reaching here, so this is a safe no-op swap (id 1
-  // is no longer guaranteed to exist — it's deletable like any other).
-  return excludeId;
-}
-
-// Number of real editor windows. Discovered on-disk rows have negative
-// ids and are not windows. The editor must always host at least one
-// window; archiving/deleting the last live window therefore opens a
-// replacement first (see `ensureReplacementWindow`).
-function liveWindowCount(): number {
-  let n = 0;
-  for (const s of allSessions(ctx.sessions)) {
-    if (s.id > 0) n += 1;
-  }
-  return n;
-}
-
-// Closing the last live window would leave the editor with nothing to
-// show, so before archiving/deleting the sole remaining session we open
-// a fresh terminal session in `projectRoot` — the project that session
-// belonged to, i.e. "the last project" — and dive into it. The new
-// window becomes active, so the caller can then close the old one
-// normally. No-op when another live window already exists (the caller
-// just switches to it instead). Returns true when a replacement opened.
-async function ensureReplacementWindow(projectPath: string): Promise<boolean> {
-  if (liveWindowCount() > 1) return false;
-  // The replacement is a local window, and its terminal needs a folder that
-  // is here: the project's, unless that is on another machine (a remote
-  // workspace's path) or gone (moved or deleted), in which case the home
-  // folder — a window that can't open would leave the last one unclosable.
-  const projectRoot = isLocalDir(projectPath) ? projectPath : homeDir();
-  const label = editor.pathBasename(projectRoot) || "session";
-  try {
-    const result = await editor.createWindowWithTerminal({
-      root: projectRoot,
-      label,
-      cwd: projectRoot,
-      // Always mint the workspace's capability token (see runLocalCreate).
-      allowScript: FRESH_CLI_ALLOW_SCRIPT,
-    });
-    // `createWindowWithTerminal` fires `window_created`, which reconciles
-    // the new window into the model; set it eagerly too so the immediate
-    // close-and-switch below sees a second live window.
-    putSession(ctx.sessions, result.windowId, {
-      id: result.windowId,
-      stableId: result.stableId || undefined,
-      label,
-      hostLabel: label,
-      root: projectRoot,
-      projectPath: projectRoot,
-      sharedWorktree: false,
-      terminalId: result.terminalId,
-      state: "idle",
-      lastOutputAt: null,
-      createdAt: Date.now(),
-    });
-    return true;
-  } catch (e) {
-    editor.setStatus(
-      editor.t("status.replacement_failed", {
-        error: e instanceof Error ? e.message : String(e),
-      }),
-    );
-    return false;
-  }
-}
-
-interface LifecycleResult {
-  ok: boolean;
-  err?: string;
-  repoRoot?: string;
-  // Something that succeeded but is worth saying — today, a remote worktree
-  // left on its host. Not an `err`: the delete did what it could, and failing
-  // the row would misreport it. Carried out to the batch rather than written
-  // to the status bar here, because the batch sets its own summary afterwards
-  // and would overwrite anything this wrote.
-  note?: string;
-}
-
-function archiveOne(id: number): Promise<LifecycleResult> {
-  return holdProbesOff(ctx.probes, id, () => archiveOneNow(id));
-}
-
-async function archiveOneNow(id: number): Promise<LifecycleResult> {
-  const s = getSession(ctx.sessions, id);
-  if (!s) return { ok: false, err: editor.t("err.workspace_gone") };
-  const removable = ownsWorktree(s);
-
-  // Live session: the editor must always host a window. If this is the
-  // only one, open a replacement in its project first; then switch away
-  // (close_window refuses the active window), SIGKILL the process group
-  // so pty children release any worktree locks, and close the session.
-  if (!s.discovered && id > 0) {
-    await ensureReplacementWindow(s.projectPath ?? s.root);
-    if (id === editor.activeWindow()) {
-      editor.setActiveWindow(pickNextActiveSession(id));
-    }
-    if (s.terminalId !== null) editor.signalWindow(id, "SIGKILL");
-    // Tombstone before the (async) close so a mid-archive
-    // `refreshOpenDialog` doesn't reconcile the workspace back in from the
-    // still-stale window snapshot.
-    closingWindowIds.add(id);
-    editor.closeWindow(id);
-    // Brief settle so the filesystem reflects the pty's exit before we
-    // move the worktree out from under it.
-    if (removable) await editor.delay(250);
-  }
-
-  if (removable) {
-    // Owns a worktree: move it to the `.archived/` graveyard so git's
-    // bookkeeping stays consistent and Unarchive can move it back.
-    const repoRoot = await worktreeRepoRoot(s);
-    if (!repoRoot) return { ok: false, err: editor.t("err.not_git_repo") };
-    const archivedRoot = archivedPathFor(repoRoot, s);
-    const parent = editor.pathDirname(archivedRoot);
-    if (!editor.createDir(editor.localPath(parent))) {
-      return { ok: false, err: editor.t("err.could_not_create", { path: parent }), repoRoot };
-    }
-    const moveRes = await spawnCollect(
-      "git",
-      ["-C", repoRoot, "worktree", "move", s.root, archivedRoot],
-      repoRoot,
-    );
-    if (moveRes.code !== 0) {
-      return {
-        ok: false,
-        err: lastNonEmptyLine(moveRes.stderr) || editor.t("err.worktree_move_failed"),
-        repoRoot,
-      };
-    }
-    const manifest = loadArchiveManifest(repoRoot);
-    manifest.sessions.push({
-      label: s.label,
-      root: archivedRoot,
-      original_root: s.root,
-      branch: s.branch || s.label,
-      archived_at: new Date().toISOString(),
-      repo_root: repoRoot,
-    });
-    saveArchiveManifest(repoRoot, manifest);
-    // A discovered row has no window_closed hook to drop it — remove it
-    // from the model directly.
-    if (s.discovered) {
-      dropSession(ctx.sessions, id);
-      forgetDiscoveredId(ctx.sessions, s.root);
-    }
-    // The worktree moved to the graveyard, so the original root is gone;
-    // forget its now-dangling persisted workspace explicitly rather than
-    // leaning on boot-time GC to notice the directory vanished.
-    editor.deleteWorkspace(s.root);
-    return { ok: true, repoRoot };
-  }
-
-  // In-place / launch session: there's no separate worktree to move, so
-  // archiving just records the session at its own root (original_root ===
-  // root, no graveyard move) — listing it as archived and letting a
-  // future Unarchive reopen a window there — then drops the live record.
-  // The window was already closed above.
-  const repoRoot = (await resolveCanonicalRepoRoot(s.root)) ?? s.root;
-  const manifest = loadArchiveManifest(repoRoot);
-  manifest.sessions.push({
-    label: s.label,
-    root: s.root,
-    original_root: s.root,
-    branch: s.branch || s.label,
-    archived_at: new Date().toISOString(),
-    repo_root: repoRoot,
-  });
-  saveArchiveManifest(repoRoot, manifest);
-  dropSession(ctx.sessions, id);
-  // In-place archive leaves the directory on disk, so its persisted
-  // workspace must be forgotten too — otherwise discovery re-adds it as a
-  // live session on the next launch, double-listed with its archive entry.
-  // Unarchive reopens from the manifest, so the dropped layout is expendable.
-  editor.deleteWorkspace(s.root);
-  return { ok: true, repoRoot };
-}
-
-// Delete a single session: close the editor session, then — only when
-// the session owns a worktree — `git worktree remove --force` to drop
-// it from disk (and prune any archive-manifest entry). A launch or
-// in-place session owns no worktree, so Delete just forgets it: the
-// window closes and the directory is left untouched (a fresh session
-// can always be opened there again). Handles discovered on-disk
-// worktrees (no window to close). Does NOT trigger sync — the caller
-// batches it.
-function deleteOne(
-  id: number,
-  // Whether to remove the worktree as well as the workspace record. The
-  // confirm dialog offers this as a checkbox; every other caller (the plugin
-  // API, in particular) gets the long-standing behaviour by default, so the
-  // choice cannot leak out of the dialog that asked for it.
-  removeWorktree = true,
-): Promise<LifecycleResult> {
-  return holdProbesOff(ctx.probes, id, () => deleteOneNow(id, removeWorktree));
-}
-
-async function deleteOneNow(id: number, removeWorktree: boolean): Promise<LifecycleResult> {
-  const s = getSession(ctx.sessions, id);
-  if (!s) return { ok: false, err: editor.t("err.workspace_gone") };
-  const removable = ownsWorktree(s);
-
-  // **The remote worktree goes first, while its own window is still here.**
-  // The confirm dialog promises `git worktree remove`, and for a remote
-  // workspace nothing used to run it: `ownsWorktree` answers on
-  // `projectPath !== root`, which the host does not record for a remote
-  // session, so every delete left a directory behind on the far side. The
-  // removal has to happen before the teardown below, because that closes the
-  // very window this spawn routes through.
-  let remoteLeftBehind: string | null = null;
-  if (removeWorktree && !s.discovered && id > 0 && looksLikeOurRemoteWorktree(s)) {
-    if (!remoteWorktreeReachable(s)) {
-      // Disconnected: there is no authority to route through, and forcing one
-      // open here would race the connect (see `remoteWorktreeReachable`).
-      remoteLeftBehind = editor.t("err.remote_disconnected");
-    } else {
-      if (id !== editor.activeWindow()) editor.setActiveWindow(id);
-      remoteLeftBehind = await removeRemoteWorktree(s);
-      if (!hasSession(ctx.sessions, id)) return { ok: false, err: editor.t("err.workspace_gone") };
-    }
-  }
-
-  if (!s.discovered && id > 0) {
-    // The editor must keep at least one window. If this is the only live
-    // one, open a replacement in its project first (so a removable
-    // session can't `git worktree remove` the tree the editor is still
-    // sitting in, and the editor never goes empty). Then swap away
-    // (close_window refuses the active window), SIGKILL only when there's
-    // an agent terminal — a launch/in-place session has none — and close.
-    await ensureReplacementWindow(s.projectPath ?? s.root);
-    if (id === editor.activeWindow()) {
-      editor.setActiveWindow(pickNextActiveSession(id));
-    }
-    if (s.terminalId !== null) editor.signalWindow(id, "SIGKILL");
-    // Tombstone before the (async) close so any `refreshOpenDialog` that
-    // runs before the host processes it doesn't reconcile the workspace
-    // straight back in from the still-stale window snapshot.
-    closingWindowIds.add(id);
-    editor.closeWindow(id);
-    if (removable) await editor.delay(250);
-  }
-
-  let repoRoot: string | undefined;
-  if (removable) {
-    const rr = await worktreeRepoRoot(s);
-    if (!rr) return { ok: false, err: editor.t("err.not_git_repo") };
-    repoRoot = rr;
-    // The repo root is resolved either way — the manifest entry below and the
-    // session-list sync both need it — but the removal itself is the part the
-    // user chose.
-    if (removeWorktree) {
-      // `--force` because the worktree may have unstaged changes the user
-      // explicitly chose to discard via the confirm step.
-      const removeRes = await spawnCollect(
-        "git",
-        ["-C", rr, "worktree", "remove", "--force", s.root],
-        rr,
-      );
-      if (removeRes.code !== 0) {
-        return {
-          ok: false,
-          err: lastNonEmptyLine(removeRes.stderr) || editor.t("err.worktree_remove_failed"),
-          repoRoot,
-        };
-      }
-    }
-
-    // Drop the matching manifest entry too, in case the session was
-    // already archived (delete-from-archived drops dormant sessions). It is
-    // matched by folder, never by label: labels are display text, and two
-    // workspaces can share one.
-    const manifest = loadArchiveManifest(rr);
-    const before = manifest.sessions.length;
-    const gone = normRoot(s.root);
-    manifest.sessions = manifest.sessions.filter(
-      (e) => normRoot(e.root) !== gone && normRoot(e.original_root) !== gone,
-    );
-    if (manifest.sessions.length !== before) {
-      saveArchiveManifest(rr, manifest);
-    }
-  }
-
-  if (s.discovered) {
-    dropSession(ctx.sessions, id);
-    forgetDiscoveredId(ctx.sessions, s.root);
-  } else if (id > 0) {
-    // Drop the live record explicitly. `close_window` fires
-    // `window_closed` → reconcile, which also prunes it, but an in-place
-    // / launch session left the directory untouched, so without this it
-    // could linger in the model and "come back" when the dialog reopens.
-    dropSession(ctx.sessions, id);
-  }
-  // Permanently forget the persisted workspace so boot-time session
-  // discovery can't resurrect this row on the next launch. A worktree
-  // session already had its directory removed above (discovery GCs the
-  // now-dangling file), but an in-place / launch session keeps its
-  // directory, so its `workspaces/<root>.json` must be dropped explicitly
-  // or the row reappears after a restart.
-  editor.deleteWorkspace(s.root);
-  // A host that could not be reached does not block the delete — the row goes
-  // either way — but it is said out loud, with the path, so the user knows
-  // what is still sitting on the far side.
-  return {
-    ok: true,
-    repoRoot,
-    ...(remoteLeftBehind
-      ? { note: editor.t("err.remote_worktree_kept", { path: s.root, error: remoteLeftBehind }) }
-      : {}),
-  };
-}
-
-/// Outcome of a lifecycle batch: how many targets the action ran on
-/// successfully, and the last failure reason when some did not.
-interface LifecycleBatchResult {
-  ran: number;
-  ok: number;
-  lastErr: string;
-  // The first "succeeded, but…" note any member produced (see
-  // `LifecycleResult.note`). One is enough for a status line; the rest of the
-  // batch is reported by the counts.
-  note?: string;
-}
-
-/// Run Archive / Delete over `targets`, batching one sync per touched repo.
-///
-/// This is the single execution path for the destructive lifecycle actions:
-/// the dock's confirmed row action and the plugin API's `archiveWorkspace` /
-/// `deleteWorkspace` both call it. `onProgress` lets the dock refresh after
-/// each workspace; a headless caller passes nothing.
-///
-/// Targets are NOT re-filtered here: both callers check eligibility first (the
-/// dock to report "nothing eligible", the API to throw the reason), and
-/// silently dropping an ineligible id would turn the API's refusal into a
-/// success.
-async function runLifecycleBatch(
-  action: "archive" | "delete",
-  targets: number[],
-  onProgress?: (doneIndex: number, id: number) => void,
-  removeWorktree = true,
-): Promise<LifecycleBatchResult> {
-  const touchedRepos = new Set<string>();
-  let okCount = 0;
-  let lastErr = "";
-  let note = "";
-  // Every target says it is going until it is gone, and offers no second
-  // Archive or Delete meanwhile (see `actionEligible`).
-  for (const id of targets) busyRows.set(id, action);
-  refreshOpenDialog();
-  try {
-    for (let i = 0; i < targets.length; i++) {
-      const id = targets[i];
-      const res = action === "archive"
-        ? await archiveOne(id)
-        : await deleteOne(id, removeWorktree);
-      busyRows.delete(id);
-      if (res.ok) {
-        okCount += 1;
-        if (res.repoRoot) touchedRepos.add(res.repoRoot);
-        if (res.note && !note) note = res.note;
-      } else {
-        lastErr = res.err ?? editor.t("err.failed");
-      }
-      onProgress?.(i, id);
-    }
-  } finally {
-    for (const id of targets) busyRows.delete(id);
-  }
-  // The cores deliberately skip this so a batch pushes once per repo rather
-  // than once per workspace.
-  return { ran: targets.length, ok: okCount, lastErr, ...(note ? { note } : {}) };
-}
-
-/// Signal the agent process groups of `targets`. Shared by the dock's
-/// confirmed Stop and the API's `stopWorkspace`; returns how many were
-/// signalled.
-function runStopBatch(targets: number[]): number {
-  let n = 0;
-  for (const id of targets) if (stopOne(id)) n += 1;
-  return n;
-}
-
-// Run a confirmed Stop / Archive / Delete from the dock's row menu.
-// Re-checks eligibility at execution time (the row may have gone stale
-// between confirm and run) and reports the outcome in the status bar.
-async function runConfirmedAction(
-  action: LifecycleAction,
-  ids: number[],
-): Promise<void> {
-  const targets = ids.filter((id) => actionEligible(action, id));
-  if (targets.length === 0) {
-    setDialogError(editor.t("err.nothing_eligible", { action }));
-    refreshOpenDialog();
-    return;
-  }
-  if (action === "stop") {
-    const n = runStopBatch(targets);
-    editor.setStatus(editor.t("status.stop_sent", { count: String(n) }));
-    refreshOpenDialog();
-    return;
-  }
-  // Read the checkbox once, here: the batch below runs across several awaits
-  // and the dialog it came from is already gone.
-  const removeWorktree = action === "delete" ? confirmRemoveWorktree : true;
-  const { ok: okCount, lastErr, note } = await runLifecycleBatch(
-    action,
-    targets,
-    () => refreshOpenDialog(),
-    removeWorktree,
-  );
-  const verb = action === "archive" ? editor.t("status.verb_archived") : editor.t("status.verb_deleted");
-  if (okCount === 0) {
-    setDialogError(editor.t("err.action_failed", { action, error: lastErr || editor.t("err.unknown_error") }));
-  } else if (lastErr) {
-    setDialogError(editor.t("err.partial_done", { verb, ok: String(okCount), total: String(targets.length), error: lastErr }));
-  } else if (note) {
-    // Succeeded, with something the user needs to know — say that instead of
-    // the bare count, which would read as "all done" while a directory is
-    // still sitting on a host.
-    editor.setStatus(editor.t("status.prefix", { msg: note }));
-  } else {
-    editor.setStatus(editor.t("status.bulk_done", { verb, count: String(okCount) }));
-  }
-  refreshOpenDialog();
-}
 
 // The dock's Enter / Esc / Space / "/" are handled at the host's
 // floating-panel layer (see dispatch_floating_widget_key), not via an
@@ -8132,7 +7211,7 @@ function dismissPending(id: number): void {
   // window — and mark it closing so `reconcileSessions` doesn't resurrect
   // the row from the host snapshot before the close lands.
   if (id > 0) {
-    closingWindowIds.add(id);
+    markClosing(ctx.sessions, id);
     if (editor.activeWindow() === id) {
       const other = editor.listWindows().find((w) => w.id !== id);
       if (other) editor.setActiveWindow(other.id);
@@ -9770,7 +8849,7 @@ async function focusWorkspace(
 
   if (match.id <= 0) return false;
   if (match.id !== editor.activeWindow()) {
-    if (options?.asJump) recordJump(match.id);
+    if (options?.asJump) recordJump(ctx.attention, match.id);
     editor.setActiveWindow(match.id);
   }
   return true;
@@ -9915,8 +8994,8 @@ function apiDeleteFolder(folderId: string): boolean {
 /// Shared guard for the three lifecycle verbs: the row menu leaves out an
 /// action it cannot honour, and a caller deserves the reason rather than a no-op.
 function requireEligible(s: AgentSession, action: LifecycleAction): void {
-  if (actionEligible(action, s.id)) return;
-  if (busyRows.has(s.id)) throw new Error("workspace is already being archived or deleted");
+  if (actionEligible(ctx.lifecycle, action, s.id)) return;
+  if (busyAction(ctx.lifecycle, s.id) !== undefined) throw new Error("workspace is already being archived or deleted");
   if (action === "stop") {
     throw new Error("workspace has no agent process to stop");
   }
@@ -9928,7 +9007,7 @@ function apiStopWorkspace(target: string | number): boolean {
   if (!s) return false;
   requireEligible(s, "stop");
   // Same batch runner as the dock's confirmed Stop, over one id.
-  if (runStopBatch([s.id]) === 0) throw new Error("stop failed");
+  if (runStopBatch(ctx.lifecycle, [s.id]) === 0) throw new Error("stop failed");
   refreshOpenDialog();
   return true;
 }
@@ -9945,7 +9024,7 @@ async function runLifecycle(
   const s = resolveWorkspace(target);
   if (!s) return false;
   requireEligible(s, action);
-  const res = await runLifecycleBatch(action, [s.id]);
+  const res = await runLifecycleBatch(ctx.lifecycle, dockLink, action, [s.id]);
   if (res.ok === 0) {
     throw new Error(res.lastErr || `${action} failed`);
   }
@@ -9995,6 +9074,7 @@ async function apiUnarchiveWorkspace(target: string): Promise<boolean> {
   if (!match) return false;
   const res = await unarchiveOne(match);
   if (!res.ok) throw new Error(res.err || "unarchive failed");
+  void refreshDiscoveredWorktrees();
   // The manifest changed, so push it the same way the archive path does.
   refreshOpenDialog();
   return true;
@@ -10489,9 +9569,7 @@ editor.on("widget_event", (e) => {
     // the `activate` narrowing below, because a toggle is its own event type.
     if (e.event_type === "toggle" && e.widget_key === "confirm-worktree") {
       const payload = (e.payload ?? {}) as Record<string, unknown>;
-      confirmRemoveWorktree = typeof payload.checked === "boolean"
-        ? payload.checked
-        : !confirmRemoveWorktree;
+      setRemoveWorktree(ctx.lifecycle, typeof payload.checked === "boolean" ? payload.checked : !removeWorktreeChecked(ctx.lifecycle));
       // The consequence list above the checkbox says what it will do, so it
       // has to be rebuilt with it.
       renderDockMenu();
@@ -10607,15 +9685,15 @@ editor.on("widget_event", (e) => {
         startMovePick({ kind: "session", id, name: getSession(ctx.sessions, id)?.label ?? String(id) });
         return;
       }
-      if (e.widget_key === "ctx-stop" && actionEligible("stop", id)) {
+      if (e.widget_key === "ctx-stop" && actionEligible(ctx.lifecycle, "stop", id)) {
         dockMenuEnterConfirm("stop");
         return;
       }
-      if (e.widget_key === "ctx-archive" && actionEligible("archive", id)) {
+      if (e.widget_key === "ctx-archive" && actionEligible(ctx.lifecycle, "archive", id)) {
         dockMenuEnterConfirm("archive");
         return;
       }
-      if (e.widget_key === "ctx-delete" && actionEligible("delete", id)) {
+      if (e.widget_key === "ctx-delete" && actionEligible(ctx.lifecycle, "delete", id)) {
         dockMenuEnterConfirm("delete");
         return;
       }
@@ -10636,7 +9714,7 @@ editor.on("widget_event", (e) => {
           ? "stop"
           : e.widget_key === "confirm-archive" ? "archive" : "delete";
         closeDockContextMenu();
-        void runConfirmedAction(action, [id]);
+        void runConfirmedAction(ctx.lifecycle, dockLink, action, [id]);
         return;
       }
     }
@@ -11359,7 +10437,7 @@ editor.on("active_window_changed", () => {
     // order (persisted at day granularity).
     markSessionActiveToday(ctx.dockStore, s);
   }
-  sweepAttention();
+  sweepAttention(ctx.attention);
   refreshOpenDialog();
   // A passive (blurred) dock mirrors the active window, so keep its
   // highlighted row in sync when focus moves to another window from
@@ -11428,7 +10506,7 @@ let lastOutputRefreshAt = 0;
 function scheduleOutputRefresh(now: boolean): void {
   const run = (): void => {
     lastOutputRefreshAt = Date.now();
-    sweepAttention();
+    sweepAttention(ctx.attention);
     refreshOpenDialog();
   };
   const wait = OUTPUT_REFRESH_MIN_INTERVAL_MS - (Date.now() - lastOutputRefreshAt);
@@ -11449,7 +10527,7 @@ function scheduleIdleSweep(): void {
   void editor.delay(idleAfterMs(ctx.agentState) + 100).then(() => {
     if (idleSweepToken !== token) return;
     // Quiet is when a session turns blocked or done — announce it.
-    sweepAttention();
+    sweepAttention(ctx.attention);
     refreshOpenDialog();
   });
 }
@@ -11564,7 +10642,7 @@ editor.on("terminal_exit", (payload) => {
     // a command that never emitted its "done" marker (killed, detached)
     // doesn't leave the row stuck "working".
     s.oscRunning = null;
-    sweepAttention();
+    sweepAttention(ctx.attention);
     refreshOpenDialog();
   }
 });
@@ -11662,11 +10740,11 @@ editor.registerCommand("%cmd.reload_rules", "%cmd.reload_rules_desc", "orchestra
   terminalBypass: true,
 });
 
-registerHandler("orchestrator_jump", jumpToAttention);
+registerHandler("orchestrator_jump", () => jumpToAttention(ctx.attention));
 editor.registerCommand("%cmd.jump", "%cmd.jump_desc", "orchestrator_jump", null, {
   terminalBypass: true,
 });
-registerHandler("orchestrator_jump_back", jumpBack);
+registerHandler("orchestrator_jump_back", () => jumpBack(ctx.attention));
 editor.registerCommand("%cmd.jump_back", "%cmd.jump_back_desc", "orchestrator_jump_back", null, {
   terminalBypass: true,
 });

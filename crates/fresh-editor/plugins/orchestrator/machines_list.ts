@@ -16,7 +16,7 @@ const editor = getEditor();
 
 // The Machines list, while it is open. Make one with `createMachinesList`;
 // only this module reads or changes its fields.
-interface MachinesList {
+export interface MachinesList {
   machines: Machines;
   sessions: Sessions;
   machineDialog: MachineDialog;

@@ -538,3 +538,12 @@ export interface CloneJob {
   // Whether `cancel` was called: a cancelled clone records nothing.
   readonly cancelled: boolean;
 }
+
+// The dock as the modules see it, passed down by whoever calls them: the
+// rows it lists (null while it is closed), and a redraw. The probes run over
+// its rows while it is open; Archive and Delete redraw it as they go and
+// pick the next workspace to show from its rows.
+export interface DockView {
+  rows(): readonly number[] | null;
+  redraw(): void;
+}

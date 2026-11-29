@@ -11,7 +11,7 @@ const editor = getEditor();
 
 // The host-key question, while it is asked. Make one with
 // `createHostKeyQuestion`; only this module reads or changes its fields.
-interface HostKeyQuestion {
+export interface HostKeyQuestion {
   panel: FloatingWidgetPanel | null;
   asked: { offer: HostKeyOffer; settle: (trust: boolean) => void } | null;
 }

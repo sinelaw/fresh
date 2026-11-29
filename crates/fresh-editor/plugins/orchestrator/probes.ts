@@ -16,14 +16,14 @@ import { BIG_FILE_ARGS } from "../lib/git_repo.ts";
 import { WindowMachines } from "../lib/window_machines.ts";
 import { parsePorcelainV2 } from "./git.ts";
 import { type Sessions, getSession } from "./sessions.ts";
-import { type AgentSession, type PrInfo, type PrProbe } from "./types.ts";
+import { type AgentSession, type DockView, type PrInfo, type PrProbe } from "./types.ts";
 
 const editor = getEditor();
 
 // The git and PR probes in flight, their processes, and the poll that
 // starts them. Make one with `createProbes`; only this module reads or
 // changes its fields.
-interface Probes {
+export interface Probes {
   sessions: Sessions;
   prProbesInFlight: Set<number>;
   gitProbesInFlight: Set<number>;
@@ -60,15 +60,6 @@ export function createProbes(sessions: Sessions): Probes {
     probeRefreshPending: false,
     lastProbeRefreshAt: 0,
   };
-}
-
-// The dock as the probes see it, handed to `startProbePolling` and passed
-// down to every probe it starts: the rows it lists (null once it has closed;
-// the probes run only while it is open), and a redraw once a batch of
-// results is in.
-export interface DockView {
-  rows(): readonly number[] | null;
-  redraw(): void;
 }
 
 const PR_PROBE_TTL_MS = 90_000;

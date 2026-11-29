@@ -20,7 +20,7 @@ const editor = getEditor();
 // The Projects dialog while it is open, the one set aside for Add Machine,
 // and the timers behind its live path and URL checks. Make one with
 // `createProjectsDialog`; only this module reads or changes its fields.
-interface ProjectsDialog {
+export interface ProjectsDialog {
   projects: Projects;
   machines: Machines;
   machineDialog: MachineDialog;

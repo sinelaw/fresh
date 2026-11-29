@@ -15,7 +15,7 @@ const editor = getEditor();
 // Sessions running outside the editor, as the feed last reported them.
 // Make one with `createExternalSessions`; only this module reads or changes
 // its fields.
-interface ExternalSessions {
+export interface ExternalSessions {
   sessions: Sessions;
   dockStore: DockStore;
   list: LiveSession[];
@@ -26,7 +26,7 @@ interface ExternalSessions {
   // with the same program the listing came from.
   commands: { claude: string; codex: string; };
   // First-seen order, so a poll never reshuffles the group (the dock's rule for
-  // workspaces too, see `rootDisplayOrder`).
+  // workspaces too, see `stableOrderKey`).
   order: Map<string, number>;
   nextOrder: number;
   // The last answer drawn, so a poll that changed nothing costs no repaint.

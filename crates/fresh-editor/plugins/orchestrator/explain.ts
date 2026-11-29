@@ -13,7 +13,7 @@ const editor = getEditor();
 
 // The Explain State popup, while it is open. Make one with
 // `createExplainPopup`; only this module reads or changes its fields.
-interface ExplainPopup {
+export interface ExplainPopup {
   agentState: AgentStateRules;
   dockStore: DockStore;
   panel: FloatingWidgetPanel | null;
