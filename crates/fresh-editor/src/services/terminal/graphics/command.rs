@@ -408,9 +408,9 @@ fn read_image_file(cmd: &Command, payload: &[u8]) -> Option<Vec<u8>> {
 
 /// Read the POSIX shared memory object a `t=s` transmission names, and
 /// unlink it, as the protocol says the terminal does. The name is passed to
-/// `shm_open` as given; the object is opened without blocking (a FIFO in
-/// `/dev/shm` must not stall the terminal), checked to be a shared memory
-/// object ([`is_shared_memory_object`]) and read ([`read_object`]).
+/// `shm_open` as given; the object is opened without blocking
+/// ([`SHM_OPEN_FLAGS`]), checked to be a shared memory object
+/// ([`is_shared_memory_object`]) and read ([`read_object`]).
 #[cfg(unix)]
 fn read_shared_memory(cmd: &Command, payload: &[u8]) -> Result<Vec<u8>> {
     use std::os::fd::FromRawFd;
@@ -421,7 +421,7 @@ fn read_shared_memory(cmd: &Command, payload: &[u8]) -> Result<Vec<u8>> {
     let name = std::ffi::CString::new(name).map_err(|_| "name holds a NUL".to_string())?;
     // SAFETY: `name` is a valid NUL-terminated string; the result is
     // checked before use.
-    let fd = unsafe { libc::shm_open(name.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK, 0) };
+    let fd = unsafe { libc::shm_open(name.as_ptr(), SHM_OPEN_FLAGS, 0) };
     if fd < 0 {
         return Err(os_error("shm_open"));
     }
@@ -454,6 +454,16 @@ fn read_shared_memory(cmd: &Command, payload: &[u8]) -> Result<Vec<u8>> {
     }
     read_object(&file, offset, end, len)
 }
+
+/// How `shm_open` opens the object. On Linux the name is a file in
+/// `/dev/shm`, which could be a FIFO: opening one must not block.
+#[cfg(all(unix, not(target_os = "macos")))]
+const SHM_OPEN_FLAGS: libc::c_int = libc::O_RDONLY | libc::O_NONBLOCK;
+
+/// macOS refuses `O_NONBLOCK` (`EINVAL`), and its names can only be shared
+/// memory objects, which open without blocking.
+#[cfg(target_os = "macos")]
+const SHM_OPEN_FLAGS: libc::c_int = libc::O_RDONLY;
 
 /// Whether what `shm_open` opened is a shared memory object. On Linux the
 /// names are files in `/dev/shm`, which could be a FIFO or a device, so it
