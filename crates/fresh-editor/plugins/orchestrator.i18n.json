@@ -192,7 +192,7 @@
     "form.folder_missing_path": "На този път няма папка.",
     "form.check_out": "Check out",
     "form.checkout_branch": "Checkout клон",
-    "form.clone_failed": "clone failed: %{reason}",
+    "form.clone_failed": "клонирането не успя: %{reason}",
     "form.cloning": "Cloning %{remote} → %{where}…",
     "form.cmd_placeholder_ssh": "отдалечена login shell (Изчистване за подразбиране)",
     "form.connecting": "Свързване…",
@@ -367,10 +367,10 @@
     "pill.branch_detached": "(откачен)",
     "pill.branch_worktree": "(worktree)",
     "pill.on_disk_worktree": "· worktree на диска",
-    "pill.pr_approved": "одобено",
-    "pill.pr_chg_req": "chg-req",
-    "pill.pr_conflicts": "· ✗ конфликт",
-    "pill.pr_draft": "чернова",
+    "pill.pr_approved": " одобрено",
+    "pill.pr_chg_req": " поискани промени",
+    "pill.pr_conflicts": " · ✗ конфликт",
+    "pill.pr_draft": " чернова",
     "pill.pr_prefix": "PR ",
     "pill.unknown": "(неизвестно)",
     "place.already_there": "It's already there",
@@ -540,7 +540,12 @@
     "dock.ctx_take_over": "Поемане тук",
     "dock.ctx_open_desktop": "Отваряне в Claude Desktop",
     "status.external_desktop": "%{name} е отворено в Claude Desktop",
-    "status.external_taking_over": "Поемане на %{name} на %{host}…"
+    "status.external_taking_over": "Поемане на %{name} на %{host}…",
+    "repo.err_remote_taken": "Този адрес вече е проектът %{name}, клониран в %{path} на %{machine}.",
+    "repo.added_to_existing": "Този адрес вече е проектът %{name}; клонингът беше добавен към него.",
+    "pill.pr_merged": " слято",
+    "pill.pr_closed": " затворено",
+    "repo.cloned_in_background": "%{name} е клониран в %{path} на %{machine}."
   },
   "cs": {
     "backend.devcontainer": "Devcontainer",
@@ -735,7 +740,7 @@
     "form.folder_missing_path": "Na této cestě není žádná složka.",
     "form.check_out": "Check out",
     "form.checkout_branch": "Checkout branch",
-    "form.clone_failed": "clone failed: %{reason}",
+    "form.clone_failed": "klonování selhalo: %{reason}",
     "form.cloning": "Cloning %{remote} → %{where}…",
     "form.cmd_placeholder_ssh": "vzdálený přihlašovací shell  (vymazáním obnovíte)",
     "form.connecting": "Připojuje se… ",
@@ -1083,7 +1088,12 @@
     "dock.ctx_take_over": "Převzít sem",
     "dock.ctx_open_desktop": "Otevřít v Claude Desktop",
     "status.external_desktop": "%{name} otevřeno v Claude Desktop",
-    "status.external_taking_over": "Přebírání %{name} na %{host}…"
+    "status.external_taking_over": "Přebírání %{name} na %{host}…",
+    "repo.err_remote_taken": "Tato adresa už patří projektu %{name}, naklonovanému v %{path} na %{machine}.",
+    "repo.added_to_existing": "Tato adresa už patří projektu %{name}; klon byl přidán k němu.",
+    "pill.pr_merged": " sloučeno",
+    "pill.pr_closed": " zavřeno",
+    "repo.cloned_in_background": "%{name} naklonováno do %{path} na %{machine}."
   },
   "de": {
     "backend.devcontainer": "Devcontainer",
@@ -1278,7 +1288,7 @@
     "form.folder_missing_path": "Unter diesem Pfad gibt es keinen Ordner.",
     "form.check_out": "Check out",
     "form.checkout_branch": "Checkout branch",
-    "form.clone_failed": "clone failed: %{reason}",
+    "form.clone_failed": "Klonen fehlgeschlagen: %{reason}",
     "form.cloning": "Cloning %{remote} → %{where}…",
     "form.cmd_placeholder_ssh": "Remote-Login-Shell  (leeren zum Zurücksetzen)",
     "form.connecting": "Verbinde… ",
@@ -1626,7 +1636,12 @@
     "dock.ctx_take_over": "Hier übernehmen",
     "dock.ctx_open_desktop": "In Claude Desktop öffnen",
     "status.external_desktop": "%{name} in Claude Desktop geöffnet",
-    "status.external_taking_over": "%{name} auf %{host} wird übernommen…"
+    "status.external_taking_over": "%{name} auf %{host} wird übernommen…",
+    "repo.err_remote_taken": "Dieses Remote ist bereits das Projekt %{name}, geklont unter %{path} auf %{machine}.",
+    "repo.added_to_existing": "Dieses Remote ist bereits das Projekt %{name}; dieser Klon wurde ihm hinzugefügt.",
+    "pill.pr_merged": " gemergt",
+    "pill.pr_closed": " geschlossen",
+    "repo.cloned_in_background": "%{name} nach %{path} auf %{machine} geklont."
   },
   "en": {
     "backend.devcontainer": "Devcontainer",
@@ -2169,7 +2184,12 @@
     "dock.ctx_take_over": "Take Over Here",
     "dock.ctx_open_desktop": "Open in Claude Desktop",
     "status.external_desktop": "Opened %{name} in Claude Desktop",
-    "status.external_taking_over": "Taking over %{name} on %{host}…"
+    "status.external_taking_over": "Taking over %{name} on %{host}…",
+    "repo.err_remote_taken": "That remote is already the project %{name}, cloned at %{path} on %{machine}.",
+    "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
+    "pill.pr_merged": " merged",
+    "pill.pr_closed": " closed",
+    "repo.cloned_in_background": "Cloned %{name} to %{path} on %{machine}."
   },
   "es": {
     "backend.devcontainer": "Devcontainer",
@@ -2364,7 +2384,7 @@
     "form.folder_missing_path": "No hay ninguna carpeta en esta ruta.",
     "form.check_out": "Check out",
     "form.checkout_branch": "Checkout branch",
-    "form.clone_failed": "clone failed: %{reason}",
+    "form.clone_failed": "la clonación falló: %{reason}",
     "form.cloning": "Cloning %{remote} → %{where}…",
     "form.cmd_placeholder_ssh": "shell de inicio de sesión remoto  (borra para restablecer)",
     "form.connecting": "Conectando… ",
@@ -2712,7 +2732,12 @@
     "dock.ctx_take_over": "Tomar el control aquí",
     "dock.ctx_open_desktop": "Abrir en Claude Desktop",
     "status.external_desktop": "%{name} abierto en Claude Desktop",
-    "status.external_taking_over": "Tomando el control de %{name} en %{host}…"
+    "status.external_taking_over": "Tomando el control de %{name} en %{host}…",
+    "repo.err_remote_taken": "Ese remoto ya es el proyecto %{name}, clonado en %{path} en %{machine}.",
+    "repo.added_to_existing": "Ese remoto ya es el proyecto %{name}; este clon se le ha añadido.",
+    "pill.pr_merged": " fusionado",
+    "pill.pr_closed": " cerrado",
+    "repo.cloned_in_background": "%{name} clonado en %{path} en %{machine}."
   },
   "fr": {
     "backend.devcontainer": "Devcontainer",
@@ -2907,7 +2932,7 @@
     "form.folder_missing_path": "Aucun dossier à cet emplacement.",
     "form.check_out": "Check out",
     "form.checkout_branch": "Checkout branch",
-    "form.clone_failed": "clone failed: %{reason}",
+    "form.clone_failed": "échec du clonage : %{reason}",
     "form.cloning": "Cloning %{remote} → %{where}…",
     "form.cmd_placeholder_ssh": "shell de connexion distant  (effacer pour réinitialiser)",
     "form.connecting": "Connexion… ",
@@ -3255,7 +3280,12 @@
     "dock.ctx_take_over": "Reprendre ici",
     "dock.ctx_open_desktop": "Ouvrir dans Claude Desktop",
     "status.external_desktop": "%{name} ouvert dans Claude Desktop",
-    "status.external_taking_over": "Reprise de %{name} sur %{host}…"
+    "status.external_taking_over": "Reprise de %{name} sur %{host}…",
+    "repo.err_remote_taken": "Ce dépôt distant est déjà le projet %{name}, cloné dans %{path} sur %{machine}.",
+    "repo.added_to_existing": "Ce dépôt distant est déjà le projet %{name} ; ce clone lui a été ajouté.",
+    "pill.pr_merged": " fusionnée",
+    "pill.pr_closed": " fermée",
+    "repo.cloned_in_background": "%{name} cloné dans %{path} sur %{machine}."
   },
   "it": {
     "backend.devcontainer": "Devcontainer",
@@ -3450,7 +3480,7 @@
     "form.folder_missing_path": "Nessuna cartella in questo percorso.",
     "form.check_out": "Check out",
     "form.checkout_branch": "Checkout branch",
-    "form.clone_failed": "clone failed: %{reason}",
+    "form.clone_failed": "clonazione non riuscita: %{reason}",
     "form.cloning": "Cloning %{remote} → %{where}…",
     "form.cmd_placeholder_ssh": "shell di login remota  (svuota per reimpostare)",
     "form.connecting": "Connessione… ",
@@ -3798,7 +3828,12 @@
     "dock.ctx_take_over": "Prendi il controllo qui",
     "dock.ctx_open_desktop": "Apri in Claude Desktop",
     "status.external_desktop": "%{name} aperto in Claude Desktop",
-    "status.external_taking_over": "Presa di controllo di %{name} su %{host}…"
+    "status.external_taking_over": "Presa di controllo di %{name} su %{host}…",
+    "repo.err_remote_taken": "Questo remoto è già il progetto %{name}, clonato in %{path} su %{machine}.",
+    "repo.added_to_existing": "Questo remoto è già il progetto %{name}; questo clone gli è stato aggiunto.",
+    "pill.pr_merged": " unita",
+    "pill.pr_closed": " chiusa",
+    "repo.cloned_in_background": "%{name} clonato in %{path} su %{machine}."
   },
   "ja": {
     "backend.devcontainer": "Devcontainer",
@@ -3993,7 +4028,7 @@
     "form.folder_missing_path": "このパスにフォルダーはありません。",
     "form.check_out": "Check out",
     "form.checkout_branch": "Checkout branch",
-    "form.clone_failed": "clone failed: %{reason}",
+    "form.clone_failed": "クローンに失敗しました: %{reason}",
     "form.cloning": "Cloning %{remote} → %{where}…",
     "form.cmd_placeholder_ssh": "リモートログインシェル  (クリアでリセット)",
     "form.connecting": "接続中… ",
@@ -4341,7 +4376,12 @@
     "dock.ctx_take_over": "ここで引き継ぐ",
     "dock.ctx_open_desktop": "Claude Desktop で開く",
     "status.external_desktop": "%{name} を Claude Desktop で開きました",
-    "status.external_taking_over": "%{host} の %{name} を引き継いでいます…"
+    "status.external_taking_over": "%{host} の %{name} を引き継いでいます…",
+    "repo.err_remote_taken": "このリモートはすでにプロジェクト %{name} です。%{machine} では %{path} にクローンされています。",
+    "repo.added_to_existing": "このリモートはすでにプロジェクト %{name} です。このクローンをそのプロジェクトに追加しました。",
+    "pill.pr_merged": " マージ済み",
+    "pill.pr_closed": " クローズ済み",
+    "repo.cloned_in_background": "%{name} を %{machine} の %{path} にクローンしました。"
   },
   "ko": {
     "backend.devcontainer": "Devcontainer",
@@ -4536,7 +4576,7 @@
     "form.folder_missing_path": "이 경로에 폴더가 없습니다.",
     "form.check_out": "Check out",
     "form.checkout_branch": "Checkout branch",
-    "form.clone_failed": "clone failed: %{reason}",
+    "form.clone_failed": "클론 실패: %{reason}",
     "form.cloning": "Cloning %{remote} → %{where}…",
     "form.cmd_placeholder_ssh": "원격 로그인 셸  (재설정하려면 지우기)",
     "form.connecting": "연결 중… ",
@@ -4884,7 +4924,12 @@
     "dock.ctx_take_over": "여기서 이어받기",
     "dock.ctx_open_desktop": "Claude Desktop에서 열기",
     "status.external_desktop": "%{name}을(를) Claude Desktop에서 열었습니다",
-    "status.external_taking_over": "%{host}의 %{name} 이어받는 중…"
+    "status.external_taking_over": "%{host}의 %{name} 이어받는 중…",
+    "repo.err_remote_taken": "이 원격은 이미 프로젝트 %{name}이며, %{machine}의 %{path}에 클론되어 있습니다.",
+    "repo.added_to_existing": "이 원격은 이미 프로젝트 %{name}입니다. 이 클론을 해당 프로젝트에 추가했습니다.",
+    "pill.pr_merged": " 병합됨",
+    "pill.pr_closed": " 닫힘",
+    "repo.cloned_in_background": "%{name}을(를) %{machine}의 %{path}에 클론했습니다."
   },
   "pt-BR": {
     "backend.devcontainer": "Devcontainer",
@@ -5079,7 +5124,7 @@
     "form.folder_missing_path": "Não há pasta neste caminho.",
     "form.check_out": "Check out",
     "form.checkout_branch": "Checkout branch",
-    "form.clone_failed": "clone failed: %{reason}",
+    "form.clone_failed": "falha ao clonar: %{reason}",
     "form.cloning": "Cloning %{remote} → %{where}…",
     "form.cmd_placeholder_ssh": "shell de login remoto  (limpe para redefinir)",
     "form.connecting": "Conectando… ",
@@ -5427,7 +5472,12 @@
     "dock.ctx_take_over": "Assumir aqui",
     "dock.ctx_open_desktop": "Abrir no Claude Desktop",
     "status.external_desktop": "%{name} aberto no Claude Desktop",
-    "status.external_taking_over": "Assumindo %{name} em %{host}…"
+    "status.external_taking_over": "Assumindo %{name} em %{host}…",
+    "repo.err_remote_taken": "Esse remoto já é o projeto %{name}, clonado em %{path} em %{machine}.",
+    "repo.added_to_existing": "Esse remoto já é o projeto %{name}; este clone foi adicionado a ele.",
+    "pill.pr_merged": " mesclado",
+    "pill.pr_closed": " fechado",
+    "repo.cloned_in_background": "%{name} clonado em %{path} em %{machine}."
   },
   "ru": {
     "backend.devcontainer": "Devcontainer",
@@ -5622,7 +5672,7 @@
     "form.folder_missing_path": "По этому пути нет папки.",
     "form.check_out": "Check out",
     "form.checkout_branch": "Checkout branch",
-    "form.clone_failed": "clone failed: %{reason}",
+    "form.clone_failed": "не удалось клонировать: %{reason}",
     "form.cloning": "Cloning %{remote} → %{where}…",
     "form.cmd_placeholder_ssh": "удалённый login shell  (очистите для сброса)",
     "form.connecting": "Подключение… ",
@@ -5970,7 +6020,12 @@
     "dock.ctx_take_over": "Перехватить сюда",
     "dock.ctx_open_desktop": "Открыть в Claude Desktop",
     "status.external_desktop": "%{name} открыт в Claude Desktop",
-    "status.external_taking_over": "Перехват %{name} на %{host}…"
+    "status.external_taking_over": "Перехват %{name} на %{host}…",
+    "repo.err_remote_taken": "Этот удалённый репозиторий уже является проектом %{name}, клонированным в %{path} на %{machine}.",
+    "repo.added_to_existing": "Этот удалённый репозиторий уже является проектом %{name}; клон добавлен к нему.",
+    "pill.pr_merged": " слит",
+    "pill.pr_closed": " закрыт",
+    "repo.cloned_in_background": "%{name} клонирован в %{path} на %{machine}."
   },
   "th": {
     "backend.devcontainer": "Devcontainer",
@@ -6165,7 +6220,7 @@
     "form.folder_missing_path": "ไม่มีโฟลเดอร์ที่พาธนี้",
     "form.check_out": "Check out",
     "form.checkout_branch": "Checkout branch",
-    "form.clone_failed": "clone failed: %{reason}",
+    "form.clone_failed": "โคลนไม่สำเร็จ: %{reason}",
     "form.cloning": "Cloning %{remote} → %{where}…",
     "form.cmd_placeholder_ssh": "เชลล์ล็อกอินระยะไกล  (ล้างเพื่อรีเซ็ต)",
     "form.connecting": "กำลังเชื่อมต่อ… ",
@@ -6513,7 +6568,12 @@
     "dock.ctx_take_over": "รับช่วงต่อที่นี่",
     "dock.ctx_open_desktop": "เปิดใน Claude Desktop",
     "status.external_desktop": "เปิด %{name} ใน Claude Desktop แล้ว",
-    "status.external_taking_over": "กำลังรับช่วง %{name} บน %{host}…"
+    "status.external_taking_over": "กำลังรับช่วง %{name} บน %{host}…",
+    "repo.err_remote_taken": "รีโมตนี้เป็นโปรเจกต์ %{name} อยู่แล้ว โดยโคลนไว้ที่ %{path} บน %{machine}",
+    "repo.added_to_existing": "รีโมตนี้เป็นโปรเจกต์ %{name} อยู่แล้ว จึงเพิ่มโคลนนี้เข้าไปในโปรเจกต์นั้น",
+    "pill.pr_merged": " รวมแล้ว",
+    "pill.pr_closed": " ปิดแล้ว",
+    "repo.cloned_in_background": "โคลน %{name} ไปที่ %{path} บน %{machine} แล้ว"
   },
   "uk": {
     "backend.devcontainer": "Devcontainer",
@@ -6708,7 +6768,7 @@
     "form.folder_missing_path": "За цим шляхом немає теки.",
     "form.check_out": "Check out",
     "form.checkout_branch": "Checkout branch",
-    "form.clone_failed": "clone failed: %{reason}",
+    "form.clone_failed": "не вдалося клонувати: %{reason}",
     "form.cloning": "Cloning %{remote} → %{where}…",
     "form.cmd_placeholder_ssh": "віддалена оболонка входу  (очистіть для скидання)",
     "form.connecting": "Підключення… ",
@@ -7056,7 +7116,12 @@
     "dock.ctx_take_over": "Перехопити сюди",
     "dock.ctx_open_desktop": "Відкрити в Claude Desktop",
     "status.external_desktop": "%{name} відкрито в Claude Desktop",
-    "status.external_taking_over": "Перехоплення %{name} на %{host}…"
+    "status.external_taking_over": "Перехоплення %{name} на %{host}…",
+    "repo.err_remote_taken": "Цей віддалений репозиторій уже є проєктом %{name}, клонованим у %{path} на %{machine}.",
+    "repo.added_to_existing": "Цей віддалений репозиторій уже є проєктом %{name}; клон додано до нього.",
+    "pill.pr_merged": " злито",
+    "pill.pr_closed": " закрито",
+    "repo.cloned_in_background": "%{name} клоновано в %{path} на %{machine}."
   },
   "vi": {
     "backend.devcontainer": "Devcontainer",
@@ -7251,7 +7316,7 @@
     "form.folder_missing_path": "Không có thư mục nào ở đường dẫn này.",
     "form.check_out": "Check out",
     "form.checkout_branch": "Checkout branch",
-    "form.clone_failed": "clone failed: %{reason}",
+    "form.clone_failed": "clone thất bại: %{reason}",
     "form.cloning": "Cloning %{remote} → %{where}…",
     "form.cmd_placeholder_ssh": "shell đăng nhập từ xa  (xóa để đặt lại)",
     "form.connecting": "Đang kết nối… ",
@@ -7599,7 +7664,12 @@
     "dock.ctx_take_over": "Tiếp quản tại đây",
     "dock.ctx_open_desktop": "Mở trong Claude Desktop",
     "status.external_desktop": "Đã mở %{name} trong Claude Desktop",
-    "status.external_taking_over": "Đang tiếp quản %{name} trên %{host}…"
+    "status.external_taking_over": "Đang tiếp quản %{name} trên %{host}…",
+    "repo.err_remote_taken": "Remote này đã là dự án %{name}, được clone tại %{path} trên %{machine}.",
+    "repo.added_to_existing": "Remote này đã là dự án %{name}; bản clone này đã được thêm vào dự án đó.",
+    "pill.pr_merged": " đã hợp nhất",
+    "pill.pr_closed": " đã đóng",
+    "repo.cloned_in_background": "Đã clone %{name} vào %{path} trên %{machine}."
   },
   "zh-CN": {
     "backend.devcontainer": "Devcontainer",
@@ -7794,7 +7864,7 @@
     "form.folder_missing_path": "此路径下没有文件夹。",
     "form.check_out": "Check out",
     "form.checkout_branch": "Checkout branch",
-    "form.clone_failed": "clone failed: %{reason}",
+    "form.clone_failed": "克隆失败：%{reason}",
     "form.cloning": "Cloning %{remote} → %{where}…",
     "form.cmd_placeholder_ssh": "远程登录 shell  （清空以重置）",
     "form.connecting": "连接中… ",
@@ -8142,6 +8212,11 @@
     "dock.ctx_take_over": "在此接管",
     "dock.ctx_open_desktop": "在 Claude Desktop 中打开",
     "status.external_desktop": "已在 Claude Desktop 中打开 %{name}",
-    "status.external_taking_over": "正在接管 %{host} 上的 %{name}…"
+    "status.external_taking_over": "正在接管 %{host} 上的 %{name}…",
+    "repo.err_remote_taken": "该远程仓库已是项目 %{name}，在 %{machine} 上克隆于 %{path}。",
+    "repo.added_to_existing": "该远程仓库已是项目 %{name}；已将此克隆添加到该项目。",
+    "pill.pr_merged": " 已合并",
+    "pill.pr_closed": " 已关闭",
+    "repo.cloned_in_background": "已将 %{name} 克隆到 %{machine} 上的 %{path}。"
   }
 }

@@ -321,8 +321,9 @@ interface PendingCreate {
   // hasn't been resumed yet. Both `error` and `paused` offer retry / dismiss.
   phase: "creating" | "error" | "paused";
   // Human status shown on the row while creating, or the failure reason
-  // when `phase === "error"`.
-  message: string;
+  // when `phase === "error"`. Changed only through `setPendingStatus`, which
+  // keeps the placeholder's page in step; readonly so nothing else can.
+  readonly message: string;
   // Everything the worker needs to (re-)run the create.
   spec: CreateSpec;
   // `true` when the user chose "Create & Visit": once the workspace is real,
@@ -374,8 +375,9 @@ interface PrProbe {
 // partial/older `gh` still renders what it can.
 interface PrInfo {
   number: number;
-  // "OPEN" | "MERGED" | "CLOSED".
-  state?: string;
+  // Parsed from gh's "OPEN" | "MERGED" | "CLOSED"; an unknown value reads as
+  // open, which is what gh reports for a PR still in review.
+  state: "open" | "merged" | "closed";
   isDraft?: boolean;
   // "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | "".
   reviewDecision?: string;
@@ -506,19 +508,19 @@ interface NewSessionForm {
   machinePick: number;
   // Where on the saved machine the workspace is rooted (blank = the
   // machine's default path), for an ssh and a Kubernetes machine.
-  sshPath: { value: string; cursor: number };
-  k8sWorkspace: { value: string; cursor: number };
+  sshPath: Field;
+  k8sWorkspace: Field;
   // Project Path: the directory the session is rooted at. When
   // `createWorktree` is true (default for git paths) this is
   // the *base* repo for `git worktree add`. When false, this
   // is the session root itself (no git interaction).
-  projectPath: { value: string; cursor: number };
-  name: { value: string; cursor: number };
-  cmd: { value: string; cursor: number };
+  projectPath: Field;
+  name: Field;
+  cmd: Field;
   // Initial prompt handed to a supporting agent at launch (a single-line box,
   // shown only for the local backend where agent launch is wired). Ignored for
   // a bare terminal / an agent with no prompt argument.
-  startPrompt: { value: string; cursor: number };
+  startPrompt: Field;
   // "Auto mode" toggle — adds the resolved agent's auto/reduced-approval flag
   // to the launch (and resume) argv. Only meaningful for an agent that
   // documents such a flag; the checkbox is hidden otherwise.
@@ -528,11 +530,11 @@ interface NewSessionForm {
   // meaningful for an agent with a `systemPrompt` injection strategy; the
   // checkbox is hidden otherwise.
   teachFreshCli: boolean;
-  branch: { value: string; cursor: number };
+  branch: Field;
   // "New branch name" field (Advanced): when set, the new worktree is
   // created on a freshly-cut branch (`git worktree add -b <newBranch>`).
   // Empty ⇒ use the "Checkout branch" value (or the default) instead.
-  newBranch: { value: string; cursor: number };
+  newBranch: Field;
   // The agent selector is on `custom…`: picked from the dropdown, or
   // implied by a command no preset spells. Reveals the command field —
   // and keeps it revealed while the user types a command that happens to
@@ -695,7 +697,7 @@ const PROJECT_MENU_KEY = "project-pick";
 const CREATE_FOLDER_MODE = "orchestrator-folder-dialog";
 interface CreateFolderDialogState {
   // The name field: mirror of the host TextInput's value + cursor byte.
-  name: { value: string; cursor: number };
+  name: Field;
   // Checkbox: file `sessionId` under the new folder on create. Default
   // true. Only shown when `sessionId` resolves to a live session.
   organizeCurrent: boolean;
@@ -747,7 +749,7 @@ let createFolderPanel: FloatingWidgetPanel | null = null;
 interface OpenDialogState {
   // Filter input value + cursor byte. Mirrors what the host
   // renders inside the panel's filter TextInput.
-  filter: { value: string; cursor: number };
+  filter: Field;
   // Subset of `orchestratorSessions` keys that pass the filter,
   // in display order. Recomputed on every filter change.
   filteredIds: number[];
@@ -897,6 +899,8 @@ let openPanel: FloatingWidgetPanel | null = null;
 // the dock stays visible (dimmed + passive) in its left column beside
 // the picker.
 let dockPanel: FloatingWidgetPanel | null = null;
+// The dock's own `openDialog` while the picker has replaced it.
+let dockDialogBehindPicker: OpenDialogState | null = null;
 // When the open panel is mounted as the persistent left dock rather
 // than the centered modal picker. The dock reuses the same panel +
 // `openDialog` state; these flags drive the dock-only behaviours
@@ -1258,11 +1262,26 @@ function stableIdKey(stableId: string): string {
 // writers must leave it alone — touching it is the "renaming the
 // extracted workspace renamed the original too" bug, and its
 // move-to-folder twin.
+// A workspace still being created is not one: it only borrows its project's
+// folder until its own exists, and never reads or writes the folder entry.
 function hasLiveCoTenant(s: AgentSession): boolean {
   const rootKey = normRoot(s.root);
   return [...orchestratorSessions.values()].some(
-    (o) => o.id !== s.id && !o.discovered && o.id > 0 && normRoot(o.root) === rootKey,
+    (o) => o.id !== s.id && !o.discovered && !o.pending && o.id > 0 && normRoot(o.root) === rootKey,
   );
+}
+
+// The folder (root) key a workspace's own settings may use, or null when that
+// key is not its own. A row with no stable id has only its folder to go by. A
+// workspace with one keeps its settings under it, and the folder entry speaks
+// for it only when nothing else claims that folder: not while it is still
+// being created (the folder is its project's, borrowed until its worktree
+// exists), and not while another live workspace shares the folder (the entry
+// may be that one's). The per-workspace stores read and write the folder key
+// through this, so a pin, a date or an activity day can't cross over.
+function ownRootKey(s: AgentSession): string | null {
+  if (!s.stableId) return normRoot(s.root);
+  return s.pending || hasLiveCoTenant(s) ? null : normRoot(s.root);
 }
 
 function folderById(id: string): DockFolder | undefined {
@@ -1367,11 +1386,14 @@ function markSessionActiveToday(s: AgentSession): void {
   // On-disk (discovered) rows have no activity of their own — their recency
   // is meaningless, so don't record (and they sort oldest, see below).
   if (s.discovered) return;
-  const key = normRoot(s.root);
+  // Under its stable id, so workspaces sharing a folder keep their own day,
+  // and under the folder when that is its own (a discovered row at the same
+  // folder, or a workspace re-made with a new id, finds it there).
+  const keys = [s.stableId ? stableIdKey(s.stableId) : null, ownRootKey(s)].filter((k): k is string => !!k);
   const day = todayDayNumber();
   const store = loadLastActive();
-  if (store[key] === day) return;
-  store[key] = day;
+  if (keys.every((k) => store[k] === day)) return;
+  for (const k of keys) store[k] = day;
   saveLastActive();
 }
 
@@ -1385,7 +1407,9 @@ function markSessionActiveToday(s: AgentSession): void {
 // discovered on-disk row is keyed by the same root as the live session it
 // becomes, so opening it never changes its day — hence never its position.
 function sessionLastActiveDay(s: AgentSession): number {
-  const stored = loadLastActive()[normRoot(s.root)];
+  const store = loadLastActive();
+  const key = ownRootKey(s);
+  const stored = (s.stableId ? store[stableIdKey(s.stableId)] : undefined) ?? (key ? store[key] : undefined);
   if (stored !== undefined) return stored;
   const liveMs = Math.max(s.lastOutputAt ?? 0, s.activatedAt ?? 0, s.createdAt ?? 0);
   return liveMs > 0 ? Math.floor(liveMs / MS_PER_DAY) : todayDayNumber();
@@ -1902,16 +1926,18 @@ function loadPinned(): Set<string> {
 
 function isPinned(s: AgentSession): boolean {
   const set = loadPinned();
-  return (!!s.stableId && set.has(stableIdKey(s.stableId))) || set.has(normRoot(s.root));
+  const rootKey = ownRootKey(s);
+  return (!!s.stableId && set.has(stableIdKey(s.stableId))) || (!!rootKey && set.has(rootKey));
 }
 
 function setPinned(s: AgentSession, on: boolean): void {
   const set = loadPinned();
+  const rootKey = ownRootKey(s);
   if (on) {
     set.add(s.stableId ? stableIdKey(s.stableId) : normRoot(s.root));
   } else {
     if (s.stableId) set.delete(stableIdKey(s.stableId));
-    set.delete(normRoot(s.root));
+    if (rootKey) set.delete(rootKey);
   }
   editor.setGlobalState(PINNED_KEY, [...set] as unknown as object);
 }
@@ -1948,10 +1974,10 @@ function loadInteracted(): Record<string, number> {
 // can't grow without bound. Far more than a dock lists.
 const INTERACTED_MAX = 400;
 
-function recordInteraction(stableId: string | undefined, root: string, at = Date.now()): void {
+function recordInteraction(stableId: string | undefined, rootKey: string | null, at = Date.now()): void {
   const store = loadInteracted();
   if (stableId) store[stableIdKey(stableId)] = at;
-  store[normRoot(root)] = at;
+  if (rootKey) store[rootKey] = at;
   const keys = Object.keys(store);
   if (keys.length > INTERACTED_MAX) {
     keys.sort((a, b) => store[a] - store[b]);
@@ -1963,7 +1989,8 @@ function recordInteraction(stableId: string | undefined, root: string, at = Date
 function lastInteractionMs(s: AgentSession): number | null {
   const store = loadInteracted();
   const own = s.stableId ? store[stableIdKey(s.stableId)] : undefined;
-  return own ?? store[normRoot(s.root)] ?? null;
+  const rootKey = ownRootKey(s);
+  return own ?? (rootKey ? store[rootKey] : undefined) ?? null;
 }
 
 // How the dock arranges workspaces: the user's folders, or headings by
@@ -2763,6 +2790,19 @@ function remoteDetailSegs(s: AgentSession): Entry[] {
   }];
 }
 
+// What a dock row says about which workspace it is, in either density: the
+// name, a warning when its folder is gone, and — for a remote session — its
+// backend target (host / ns·pod), coloured by the connection state and
+// skipped when the label already names it (see `remoteDetailSegs`).
+function sessionNameSegs(s: AgentSession): Entry[] {
+  const segs: Entry[] = [{ text: s.label, style: { bold: true } }];
+  if (workspaceFolderMissing(s)) {
+    segs.push({ text: " ⚠", style: { fg: "diagnostic.warning_fg", bold: true } });
+  }
+  segs.push(...remoteDetailSegs(s));
+  return segs;
+}
+
 // One tree row for a session leaf: state glyph, optional remote facet,
 // and the name (highlighted when it's the active window). A single
 // line — the tree owns indentation and the disclosure column, so the
@@ -2779,14 +2819,7 @@ function sessionNodeEntry(id: number): TextPropertyEntry {
   // session whenever the dock is blurred, so the highlight *is* the
   // answer to "which workspace am I in". A second marker on the name
   // could only ever agree with it or contradict it.
-  segs.push({ text: s.label, style: { bold: true } });
-  if (workspaceFolderMissing(s)) {
-    segs.push({ text: " ⚠", style: { fg: "diagnostic.warning_fg", bold: true } });
-  }
-  // A remote session surfaces its backend target (host / ns·pod), coloured
-  // by the connection state — the same detail the pill shows on the right,
-  // and skipped when the label already names it (see `remoteDetailSegs`).
-  segs.push(...remoteDetailSegs(s));
+  segs.push(...sessionNameSegs(s));
   // No "· on-disk worktree" tag: the hollow `○` in the status column
   // already says "a worktree with no workspace open yet", and the tag only
   // pushed the name off a narrow dock.
@@ -2920,11 +2953,7 @@ function sessionCardPrimary(id: number): TextPropertyEntry {
   // The state and location are on the right (see `indicatorColumn`).
   const segs: Entry[] = [];
   // See `sessionNodeEntry`: the tree's highlight is the only one.
-  segs.push({ text: s.label, style: { bold: true } });
-  // A remote session surfaces its backend target (host / ns·pod) coloured
-  // by the connection state — pill parity (the pill shows it at the right
-  // end of line 1), and skipped when the label already names it.
-  segs.push(...remoteDetailSegs(s));
+  segs.push(...sessionNameSegs(s));
   // Right group. A being-created placeholder has no git summary; it gets
   // the one-key affordance instead ("↵ Retry"), so the row below is free
   // for the whole status message.
@@ -3200,7 +3229,11 @@ function reconcileSessions(): void {
   // survive this sweep — they're pruned separately, against the
   // on-disk worktree set, by `refreshDiscoveredWorktrees`.
   for (const id of orchestratorSessions.keys()) {
-    if (id > 0 && !seen.has(id)) orchestratorSessions.delete(id);
+    if (id > 0 && !seen.has(id)) {
+      // A placeholder's window closed under it: its create is over.
+      if (orchestratorSessions.get(id)?.pending) settleDismissed(id);
+      orchestratorSessions.delete(id);
+    }
   }
   // Retire tombstones whose window the host has now actually closed: a
   // live window is added to `seen` above (before the tombstone skip), so
@@ -4155,7 +4188,9 @@ function projectLabel(key: string): string {
 function filterSessions(needle: string): number[] {
   requestAllWorkspaces();
   reconcileSessions();
-  const scope = openDialog?.scope ?? "current";
+  // Scope is the picker's control; the dock narrows by `projectFilter` and
+  // never by a scope the picker left behind.
+  const scope = dockMode ? "all" : openDialog?.scope ?? "current";
   const showWorktrees = openDialog?.showWorktrees ?? false;
   const hideTrivial = openDialog?.hideTrivial ?? false;
   const cur = currentProjectKey();
@@ -4451,6 +4486,10 @@ function prLineEntries(s: AgentSession): Entry[] {
       { text: editor.t("pill.pr_prefix"), style: { fg: dim } },
       { text: `#${p.number}`, style: { fg: "ui.help_key_fg", bold: true } },
     ];
+    // A merged or closed PR is history: its checks and review no longer
+    // say anything, so the badge says what happened instead.
+    if (p.state === "merged") return [...out, { text: editor.t("pill.pr_merged"), style: { fg: dim } }];
+    if (p.state === "closed") return [...out, { text: editor.t("pill.pr_closed"), style: { fg: dim } }];
     if (p.isDraft) out.push({ text: editor.t("pill.pr_draft"), style: { fg: dim } });
     if (p.checksFail && p.checksFail > 0) {
       out.push({ text: ` ✗${p.checksFail}`, style: { fg: "diagnostic.error_fg" } });
@@ -5901,6 +5940,12 @@ async function probePr(s: AgentSession): Promise<void> {
       s.pr = { status: "none", fetchedAt: Date.now() };
       return;
     }
+    // The checkout moved on while gh answered (see `probeGit`): this PR is
+    // the old branch's, so it is dropped and the next probe asks again.
+    if (s.branch && s.branch !== branch) {
+      s.pr = undefined;
+      return;
+    }
     const j = JSON.parse(r.stdout || "{}") as Record<string, unknown>;
     const counts = rollupCounts(j.statusCheckRollup);
     const comments = Array.isArray(j.comments)
@@ -5913,7 +5958,7 @@ async function probePr(s: AgentSession): Promise<void> {
       fetchedAt: Date.now(),
       info: {
         number: Number(j.number),
-        state: j.state ? String(j.state) : undefined,
+        state: j.state === "MERGED" ? "merged" : j.state === "CLOSED" ? "closed" : "open",
         isDraft: Boolean(j.isDraft),
         reviewDecision: j.reviewDecision ? String(j.reviewDecision) : "",
         mergeable: j.mergeable ? String(j.mergeable) : undefined,
@@ -6002,7 +6047,13 @@ async function probeGit(s: AgentSession): Promise<void> {
       return;
     }
     const info = parsePorcelainV2(st.stdout || "");
-    if (info.branch && !s.branch) s.branch = info.branch;
+    // The checkout is the truth about the branch: after a `git checkout` in
+    // the workspace, the row follows it, and the PR found for the old branch
+    // is dropped so the next PR probe looks up the new one.
+    if (info.branch && info.branch !== s.branch) {
+      if (s.branch) s.pr = undefined;
+      s.branch = info.branch;
+    }
     // Uncommitted line churn vs HEAD (staged + unstaged). `BIG_FILE_ARGS`
     // because this runs on the session poll: `--shortstat` prints one line
     // either way, but without the cap git still diffs a multi-megabyte blob
@@ -6120,6 +6171,7 @@ function openControlRoom(
     // first; and a modal picker that is already up has nothing to do.
     if (!asDock && dockMode) {
       dockPanel = openPanel; // dock stays mounted behind the picker
+      dockDialogBehindPicker = openDialog; // and keeps its own state
       openPanel = null; // fall through builds the picker as a new panel
       dockHadKeyboardBehindPicker = !dockBlurred || dockBlurredPassingKey;
       dockBlurred = true; // the dock is now the inert background
@@ -6137,7 +6189,7 @@ function openControlRoom(
   // count on the first render (and every render after).
   const listVisibleRows = maxListRowsForScreen();
   openDialog = {
-    filter: { value: "", cursor: 0 },
+    filter: fieldOf(""),
     filteredIds: [],
     selectedIndex: 0,
     originalActiveSession: activeId,
@@ -6261,13 +6313,15 @@ function openControlRoom(
 // dropping the picker hands keyboard control back to the dock (which
 // stayed mounted in the Dock slot the whole time) instead of tearing
 // everything down. Returns true when it restored the dock — callers
-// then stop, treating the picker as "closed to the dock". The shared
-// `openDialog` may have been filtered/reselected by the picker, so reset
-// it to the full list before the dock re-renders.
+// then stop, treating the picker as "closed to the dock".
 function restoreDockBehindPicker(): boolean {
   if (!dockPanel) return false;
   openPanel = dockPanel;
   dockPanel = null;
+  // The dock gets back its own state (project filter, selection, menus);
+  // the picker's state goes with the picker.
+  if (dockDialogBehindPicker) openDialog = dockDialogBehindPicker;
+  dockDialogBehindPicker = null;
   dockMode = true;
   // Only a dock that had the keyboard gets it back. One the user had left
   // for a terminal stays blurred: focusing it here left the terminal
@@ -6278,9 +6332,8 @@ function restoreDockBehindPicker(): boolean {
   dockHadKeyboardBehindPicker = false;
   dockBlurred = !refocus;
   if (openDialog) {
-    openDialog.filter = { value: "", cursor: 0 };
     const activeId = editor.activeWindow();
-    openDialog.filteredIds = filterSessions("");
+    openDialog.filteredIds = filterSessions(openDialog.filter.value);
     const activeIdx = openDialog.filteredIds.indexOf(activeId);
     openDialog.selectedIndex = activeIdx >= 0 ? activeIdx : 0;
   }
@@ -7093,7 +7146,7 @@ function openCreateFolderDialog(
     // Start empty with the default shown as a placeholder, so the first
     // keystroke types a name cleanly (no pre-filled text to clear first).
     // An empty submit falls back to the default name (see submitCreateFolder).
-    name: { value: "", cursor: 0 },
+    name: fieldOf(""),
     organizeCurrent: true,
     parent,
     sessionId,
@@ -7106,14 +7159,20 @@ function openCreateFolderDialog(
 
 // UTF-8 byte length of a JS (UTF-16) string — text-input cursors are
 // byte offsets host-side.
-function utf8Len(s: string): number {
+function utf8Len(s: string): Utf8Offset {
   let b = 0;
   for (let i = 0; i < s.length; i++) {
     const c = s.codePointAt(i)!;
     if (c > 0xffff) i++; // surrogate pair consumed both units
     b += c <= 0x7f ? 1 : c <= 0x7ff ? 2 : c <= 0xffff ? 3 : 4;
   }
-  return b;
+  return b as Utf8Offset;
+}
+
+// A caret position the host reported for one of its text inputs, which is
+// already in UTF-8 bytes.
+function hostCursor(n: number): Utf8Offset {
+  return n as Utf8Offset;
 }
 
 // Open the folder dialog in rename mode for an existing folder — the
@@ -7125,7 +7184,7 @@ function openRenameFolderDialog(id: string): void {
   createFolderDialog = {
     // Pre-fill the current name with the cursor at its end so the user
     // can edit it in place. (Cursor offsets are UTF-8 bytes host-side.)
-    name: { value: f.name, cursor: utf8Len(f.name) },
+    name: fieldOf(f.name),
     organizeCurrent: false,
     parent: null,
     sessionId: null,
@@ -7147,7 +7206,7 @@ function openRenameWorkspaceDialog(id: number): void {
   // (root basename) — a cleaner starting point than the long auto-name.
   const current = workspaceCustomName(s) ?? s.hostLabel;
   createFolderDialog = {
-    name: { value: current, cursor: utf8Len(current) },
+    name: fieldOf(current),
     organizeCurrent: false,
     parent: null,
     sessionId: null,
@@ -8698,10 +8757,15 @@ async function deleteOneNow(id: number, removeWorktree: boolean): Promise<Lifecy
     }
 
     // Drop the matching manifest entry too, in case the session was
-    // already archived (delete-from-archived drops dormant sessions).
+    // already archived (delete-from-archived drops dormant sessions). It is
+    // matched by folder, never by label: labels are display text, and two
+    // workspaces can share one.
     const manifest = loadArchiveManifest(rr);
     const before = manifest.sessions.length;
-    manifest.sessions = manifest.sessions.filter((e) => e.label !== s.label);
+    const gone = normRoot(s.root);
+    manifest.sessions = manifest.sessions.filter(
+      (e) => normRoot(e.root) !== gone && normRoot(e.original_root) !== gone,
+    );
     if (manifest.sessions.length !== before) {
       saveArchiveManifest(rr, manifest);
     }
@@ -9139,7 +9203,7 @@ function walkHistory(field: HistoryField, delta: -1 | 1): void {
   } else {
     slot.value = history[next];
   }
-  slot.cursor = slot.value.length;
+  slot.cursor = utf8Len(slot.value);
   form.historyCursor[field] = next;
 
   // Sync the rendered widget so cursor + value match (the host
@@ -9153,7 +9217,7 @@ function walkHistory(field: HistoryField, delta: -1 | 1): void {
   renderForm();
 }
 
-function formSlot(field: HistoryField): { value: string; cursor: number } | null {
+function formSlot(field: HistoryField): Field | null {
   if (!form) return null;
   switch (field) {
     case "project_path": return form.projectPath;
@@ -9271,7 +9335,7 @@ function applyAgentPreset(p: AgentPreset): void {
   }
   form.agentCustom = false;
   form.cmd.value = p.cmd;
-  form.cmd.cursor = p.cmd.length;
+  form.cmd.cursor = utf8Len(p.cmd);
   // The Text widget's content is host-authoritative; push the new value into
   // it (re-rendering the spec alone won't change an already-mounted input).
   formPanel?.setValue("cmd", form.cmd.value, form.cmd.cursor);
@@ -9677,7 +9741,12 @@ interface Machine {
   lastTest: MachineTest | null;
 }
 
-type Field = { value: string; cursor: number };
+// A caret position in a text field, in UTF-8 bytes — the unit the host's
+// text inputs use. Branded so a string's `.length` (UTF-16 code units, wrong
+// for any non-ASCII text) can't be stored as one; `fieldOf` and `utf8Len`
+// make them.
+type Utf8Offset = number & { readonly __utf8Offset: true };
+type Field = { value: string; cursor: Utf8Offset };
 
 // Machines live one JSON file per machine under
 // `<data dir>/orchestrator/machines/<id>.json`, not in a single registry file.
@@ -10474,7 +10543,7 @@ function agoText(at: number): string {
 function applyTextChange(slot: Field, payload: unknown): void {
   const p = (payload ?? {}) as Record<string, unknown>;
   if (typeof p.value === "string") slot.value = p.value;
-  if (typeof p.cursorByte === "number") slot.cursor = p.cursorByte;
+  if (typeof p.cursorByte === "number") slot.cursor = hostCursor(p.cursorByte);
 }
 
 function fieldOf(value: string): Field {
@@ -10664,14 +10733,9 @@ async function checkClonePath(
     "git rev-parse --show-toplevel 2>/dev/null || echo",
     "git status --porcelain 2>/dev/null | head -1",
   ].join("; ");
-  let r: SpawnResult;
-  if (machineKey === "local") {
-    r = await editor.spawnHostProcess("sh", ["-c", script]);
-  } else {
-    const argv = machineKeySshArgv(machineKey, REMOTE_PROBE_TIMEOUT_S);
-    if (!argv) return { ...none, state: "unreachable", error: editor.t("repo.err_no_ssh") };
-    r = await editor.spawnHostProcess("ssh", [...argv, script]);
-  }
+  const h = machineShell(machineKey, script, REMOTE_PROBE_TIMEOUT_S);
+  if (!h) return { ...none, state: "unreachable", error: editor.t("repo.err_no_ssh") };
+  const r = await h;
   if (r.exit_code !== 0) {
     const err = (r.stderr || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop() || "";
     return { ...none, state: "unreachable", error: err || editor.t("err.connection_failed") };
@@ -10709,31 +10773,128 @@ function machineKeySshArgv(key: string, timeout: number): string[] | null {
   ];
 }
 
-// `git clone <remote> <path>` on a machine. The handle is kept by the caller
-// so Cancel can kill it; a partial directory is removed on failure.
-function startClone(machineKey: string, remote: string, path: string): ProcessHandle<SpawnResult> | null {
-  if (machineKey === "local") {
-    return editor.spawnHostProcess("git", ["clone", "--quiet", remote, expandHome(path)]);
-  }
-  const argv = machineKeySshArgv(machineKey, REMOTE_CREATE_TIMEOUT_S);
-  if (!argv) return null;
-  return editor.spawnHostProcess("ssh", [
-    ...argv,
-    `git clone --quiet ${shQuote(remote)} ${remoteShellPath(path)}`,
-  ]);
+// A path quoted for a shell on `machineKey`.
+function shellPathOn(machineKey: string, p: string): string {
+  return machineKey === "local" ? shQuote(expandHome(p)) : remoteShellPath(p);
 }
 
-// Remove what an interrupted clone left behind — only a directory that is
-// not a finished repository, so a clone that raced to completion is kept.
-async function cleanupPartialClone(machineKey: string, path: string): Promise<void> {
-  const q = machineKey === "local" ? shQuote(expandHome(path)) : remoteShellPath(path);
-  const script = `[ -d ${q} ] && ! git -C ${q} rev-parse HEAD >/dev/null 2>&1 && rm -rf ${q}; exit 0`;
-  if (machineKey === "local") {
-    await editor.spawnHostProcess("sh", ["-c", script]);
+// `sh -c script` on a machine: locally, or over ssh for a saved machine. On
+// a remote, ssh hands its command to the login shell, which may not be a
+// POSIX one (fish, csh), so the script is wrapped in `sh -c` there too.
+function machineShell(machineKey: string, script: string, timeout: number): ProcessHandle<SpawnResult> | null {
+  if (machineKey === "local") return editor.spawnHostProcess("sh", ["-c", script]);
+  const argv = machineKeySshArgv(machineKey, timeout);
+  return argv ? editor.spawnHostProcess("ssh", [...argv, `sh -c ${shQuote(script)}`]) : null;
+}
+
+// A staging folder beside `path`, with a name nothing else uses.
+function cloneStagingPath(path: string): string {
+  const p = path.trim().replace(/\/+$/, "");
+  const i = p.lastIndexOf("/");
+  const parent = i < 0 ? "." : i === 0 ? "" : p.slice(0, i);
+  return `${parent}/.fresh-clone-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+// A `git clone` in progress. `done` resolves when it has finished, failed or
+// been cancelled; `cancel` stops it and resolves once it has cleaned up.
+interface CloneJob {
+  done: Promise<SpawnResult>;
+  cancel(): Promise<void>;
+  // Whether `cancel` was called: a cancelled clone records nothing.
+  readonly cancelled: boolean;
+}
+
+// Clone `remote` to `path` on a machine.
+//
+// The clone goes into a staging folder beside `path` and is moved into place
+// only when it succeeded, so a failure or a cancel removes only that staging
+// folder. Nothing that was already at `path` is touched: an existing file or
+// non-empty folder fails the clone before it starts, and an empty folder is
+// replaced only by the finished clone.
+function startClone(machineKey: string, remote: string, path: string): CloneJob | null {
+  if (machineKey !== "local" && !machineKeySshArgv(machineKey, REMOTE_CREATE_TIMEOUT_S)) return null;
+  const dest = shellPathOn(machineKey, path.trim());
+  const stagePath = cloneStagingPath(path);
+  const stage = shellPathOn(machineKey, stagePath);
+  const taken = `echo ${shQuote(`fatal: destination path '${path.trim()}' already exists and is not an empty directory.`)} >&2`;
+  let current: ProcessHandle<SpawnResult> | null = null;
+  let cancelled = false;
+  // Once the clone is moving into place, a cancel waits for it instead: the
+  // move can't be undone halfway, and a finished clone is kept and recorded.
+  let finishing = false;
+  const fail = (stderr: string): SpawnResult => ({ stdout: "", stderr, exit_code: -1 });
+  // Only the check and the clone can be killed by a cancel; the cleanup and
+  // the final move always run to the end.
+  const run = async (h: ProcessHandle<SpawnResult> | null, killable = true): Promise<SpawnResult> => {
+    if (!h) return fail(editor.t("repo.err_no_ssh"));
+    if (killable) current = h;
+    try {
+      return await h;
+    } finally {
+      current = null;
+    }
+  };
+  const done = (async (): Promise<SpawnResult> => {
+    // A symlink is refused outright, even to an empty folder: the clone is
+    // moved into place with `rmdir` + `mv`, which would not follow it.
+    const pre = await run(machineShell(
+      machineKey,
+      `if [ -L ${dest} ] || { [ -e ${dest} ] && ! { [ -d ${dest} ] && [ -z "$(ls -A ${dest} 2>/dev/null)" ]; }; }; then ${taken}; exit 1; fi`,
+      REMOTE_PROBE_TIMEOUT_S,
+    ));
+    if (cancelled) return fail("cancelled");
+    if (pre.exit_code !== 0) return pre;
+    // Locally git itself is the process, so a cancel kills the clone.
+    const cloned = await run(machineKey === "local"
+      ? editor.spawnHostProcess("git", ["clone", "--quiet", remote, expandHome(stagePath)])
+      : machineShell(machineKey, `git clone --quiet ${shQuote(remote)} ${stage}`, REMOTE_CREATE_TIMEOUT_S));
+    if (cancelled || cloned.exit_code !== 0) {
+      await run(machineShell(machineKey, `rm -rf ${stage}`, REMOTE_PROBE_TIMEOUT_S), false);
+      return cancelled ? fail("cancelled") : cloned;
+    }
+    // `rmdir` only removes an empty folder, so a target that filled up
+    // meanwhile stays as it is and the clone is dropped instead; so is one
+    // that can't be moved there.
+    finishing = true;
+    return await run(machineShell(
+      machineKey,
+      `if [ -L ${dest} ] || { [ -e ${dest} ] && ! rmdir ${dest} 2>/dev/null; }; then ${taken}; rm -rf ${stage}; exit 1; fi; mv ${stage} ${dest} || { rm -rf ${stage}; exit 1; }`,
+      REMOTE_PROBE_TIMEOUT_S,
+    ), false);
+  })();
+  return {
+    done,
+    get cancelled(): boolean {
+      return cancelled;
+    },
+    async cancel(): Promise<void> {
+      if (finishing) {
+        await done;
+        return;
+      }
+      cancelled = true;
+      const h: ProcessHandle<SpawnResult> | null = current;
+      if (h) await h.kill();
+      await done;
+    },
+  };
+}
+
+// A clone whose dialog closed while it ran reports in the status bar instead.
+// On success `record` saves what the clone was for and returns the project's
+// name for the message, or null when it already reported a problem.
+function finishDetachedClone(res: SpawnResult, path: string, machineKey: string, record: () => string | null): void {
+  if (res.exit_code !== 0) {
+    const reason = lastErrorLine(res) || String(res.exit_code);
+    editor.setStatus(editor.t("status.prefix", { msg: editor.t("form.clone_failed", { reason }) }));
     return;
   }
-  const argv = machineKeySshArgv(machineKey, REMOTE_PROBE_TIMEOUT_S);
-  if (argv) await editor.spawnHostProcess("ssh", [...argv, script]);
+  const name = record();
+  if (name === null) return;
+  editor.setStatus(editor.t("repo.cloned_in_background", { name, path, machine: machineKeyLabel(machineKey) }));
+  // A dialog open now may be showing that project: show it with its clone.
+  renderRepoDialog();
+  renderForm();
 }
 
 // The last line a failed git or ssh wrote, as the reason to show.
@@ -10805,7 +10966,7 @@ function syncRepoPath(): void {
   const r = formRepo(form);
   if (!r) return;
   const p = formMainClone(form) || cloneTarget(r, formMachineKey(form) ?? "local");
-  const slot = { value: p, cursor: p.length };
+  const slot = fieldOf(p);
   if (form.backend === "ssh") {
     form.sshPath = slot;
     scheduleRemoteReprobe();
@@ -10821,9 +10982,9 @@ function syncRepoPath(): void {
 // defaults so the folder field starts where a plain launch would.
 function clearRepoPath(): void {
   if (!form) return;
-  form.projectPath = { value: "", cursor: 0 };
-  form.sshPath = { value: "", cursor: 0 };
-  form.k8sWorkspace = { value: "", cursor: 0 };
+  form.projectPath = fieldOf("");
+  form.sshPath = fieldOf("");
+  form.k8sWorkspace = fieldOf("");
   formPanel?.setValue(pathFieldKey(form.backend), "", 0);
   scheduleProjectPathReprobe();
   scheduleRemoteReprobe();
@@ -11444,7 +11605,10 @@ interface PlaceAsk {
   token: number;
   // The Folder field, Browse… and its browser.
   browse: PathPicker;
-  cloning: { path: string; handle: ProcessHandle<SpawnResult> } | null;
+  cloning: { path: string; job: CloneJob } | null;
+  // The dialog let go of this question while its clone ran: the clone still
+  // finishes and is recorded, but reports in the status bar.
+  detached: boolean;
   error: string;
 }
 
@@ -11489,6 +11653,7 @@ function newPlaceAsk(r: Repository, machineKey: string, how: "clone" | "existing
       panel: () => host.panel(),
     }),
     cloning: null,
+    detached: false,
     error: "",
   };
   return a;
@@ -11624,39 +11789,75 @@ async function placeGo(a: PlaceAsk, host: PlaceHost): Promise<void> {
     return;
   }
   const path = a.clonePath.value.trim();
+  // What this machine's clone was when the clone started (Change… replaces it).
+  const before = r.clones[a.machineKey];
   if (a.rememberBase) setCloneBase(a.machineKey, placeParent(path));
-  const handle = startClone(a.machineKey, r.remote, path);
-  if (!handle) {
+  const job = startClone(a.machineKey, r.remote, path);
+  if (!job) {
     a.error = editor.t("repo.err_no_ssh");
     host.render();
     return;
   }
-  a.cloning = { path, handle };
+  a.cloning = { path, job };
   a.error = "";
   host.render();
   host.panel()?.setFocusKey("place_cancel");
-  const res = await handle;
-  if (!a.cloning) return;
+  const res = await job.done;
+  if (job.cancelled) return;
   a.cloning = null;
+  // The project gets its clone on this machine whether or not the question
+  // is still on screen; only a question still on screen goes on from here.
+  // Recorded on the project as it is now, not as it was when the clone
+  // started: a project removed meanwhile is not brought back, and a clone
+  // recorded for this machine meanwhile (somewhere else) is not replaced.
+  const record = (): string | null => {
+    const now = repoById(r.id);
+    if (!now) return r.name;
+    const known = now.clones[a.machineKey];
+    if (known && known !== before && !samePath(a.machineKey, known, path)) {
+      editor.setStatus(editor.t("status.prefix", {
+        msg: editor.t("repo.err_remote_taken", { name: now.name, path: known, machine: machineKeyLabel(a.machineKey) }),
+      }));
+      return null;
+    }
+    now.clones[a.machineKey] = path;
+    upsertRepository(now);
+    return now.name;
+  };
+  if (a.detached) {
+    finishDetachedClone(res, path, a.machineKey, record);
+    return;
+  }
   if (res.exit_code !== 0) {
-    await cleanupPartialClone(a.machineKey, path);
     a.error = editor.t("form.clone_failed", { reason: lastErrorLine(res) || String(res.exit_code) });
     host.render();
     return;
   }
-  const fresh = repoById(r.id) ?? r;
-  fresh.clones[a.machineKey] = path;
-  upsertRepository(fresh);
+  if (record() === null) {
+    host.render();
+    return;
+  }
   host.done(true);
 }
 
 async function placeCancel(a: PlaceAsk, host: PlaceHost): Promise<void> {
   const c = a.cloning;
   a.cloning = null;
-  if (c) {
-    await c.handle.kill();
-    await cleanupPartialClone(a.machineKey, c.path);
-  }
+  if (c) await c.job.cancel();
+  host.done(false);
+}
+
+// Let go of a place question, as a dialog does when it closes or moves on.
+// A clone it started is not stopped: it finishes in the background and the
+// project still gets its clone (see `placeGo`). Only Cancel stops a clone.
+function detachPlace(a: PlaceAsk | null | undefined): void {
+  if (a?.cloning) a.detached = true;
+}
+
+// Esc, or the dialog's Done: drop the question, like closing it. A clone it
+// started carries on in the background; the Cancel button is what stops one.
+function dropPlace(a: PlaceAsk, host: PlaceHost): void {
+  detachPlace(a);
   host.done(false);
 }
 
@@ -11734,7 +11935,7 @@ interface RepoDialogState {
   checking: boolean;
   checkToken: number;
   cloneConfirm: boolean;
-  cloning: { handle: ProcessHandle<SpawnResult> } | null;
+  cloning: { job: CloneJob } | null;
   // The Path field, Browse… and its browser.
   browse: PathPicker;
   // Adding a folder that is a clone: whether its `origin` becomes the
@@ -11913,7 +12114,9 @@ function renderRepoDialog(): void {
 // Close, and go back where the dialog was opened from.
 function closeRepoDialog(): void {
   const d = repoDialog;
-  if (d?.cloning) void d.cloning.handle.kill();
+  // A clone still running finishes on its own (see `runRepoClone`,
+  // `placeGo`); only Cancel stops one.
+  detachPlace(d?.place);
   if (repoPanel) {
     repoPanel.unmount();
     repoPanel = null;
@@ -12446,33 +12649,70 @@ async function runRepoClone(): Promise<void> {
   const remote = repoDialogRemote(d);
   const path = d.path.value.trim();
   if (!remote || !path) return;
-  const handle = startClone(d.machineKey, remote, path);
+  const job = startClone(d.machineKey, remote, path);
   d.cloneConfirm = false;
-  if (!handle) {
+  if (!job) {
     d.error = editor.t("repo.err_no_ssh");
     renderRepoDialog();
     return;
   }
-  d.cloning = { handle };
+  d.cloning = { job };
   d.error = "";
+  // What "Clone and add" will save, taken now: closing the dialog doesn't
+  // stop the clone, and a clone that finishes after it closed is still added.
+  const add: ProjectAdd = {
+    name: d.name.value.trim(),
+    remote,
+    path,
+    machineKey: d.machineKey,
+    plain: false,
+    rememberBase: d.addFrom === "url" && d.rememberBase,
+    cloneNewTo: d.cloneNewTo.value.trim() || DEFAULT_CLONE_NEW_TO,
+  };
   renderRepoDialog();
   repoPanel?.setFocusKey("repo_clone_cancel");
-  const res = await handle;
-  if (repoDialog !== d || !d.cloning) return;
+  const res = await job.done;
+  if (job.cancelled) return;
+  // Done, one way or another. The dialog may be closed, set aside for Add
+  // Machine, or showing something else by now — its fields stay editable
+  // while the clone runs — so the result is recorded from `add`, taken when
+  // the clone started, never from what the dialog shows now.
   d.cloning = null;
+  const here = repoDialog === d && d.mode === "add";
   if (res.exit_code !== 0) {
-    await cleanupPartialClone(d.machineKey, path);
-    if (repoDialog !== d) return;
-    d.error = editor.t("form.clone_failed", { reason: lastErrorLine(res) || String(res.exit_code) });
-  }
-  await recheckRepoPath();
-  const thenSave = d.saveAfterClone;
-  d.saveAfterClone = false;
-  if (thenSave && repoDialog === d && d.check?.state === "ok") {
-    saveRepoDialog();
+    const msg = editor.t("form.clone_failed", { reason: lastErrorLine(res) || String(res.exit_code) });
+    if (!here) {
+      editor.setStatus(editor.t("status.prefix", { msg }));
+      return;
+    }
+    d.error = msg;
+    await recheckRepoPath();
+    repoPanel?.setFocusKey("repo_save");
     return;
   }
-  repoPanel?.setFocusKey("repo_save");
+  d.saveAfterClone = false;
+  const added = addProject(add);
+  if ("error" in added) {
+    if (here) {
+      d.error = added.error;
+      renderRepoDialog();
+    } else {
+      editor.setStatus(editor.t("status.prefix", { msg: added.error }));
+    }
+    return;
+  }
+  editor.setGlobalState(ADD_FROM_KEY, "url");
+  if (here) {
+    showAddedProject(d, added.repo);
+    return;
+  }
+  editor.setStatus(editor.t("repo.cloned_in_background", {
+    name: added.repo.name,
+    path: add.path,
+    machine: machineKeyLabel(add.machineKey),
+  }));
+  renderRepoDialog();
+  renderForm();
 }
 
 async function cancelRepoClone(): Promise<void> {
@@ -12484,14 +12724,49 @@ async function cancelRepoClone(): Promise<void> {
   d.cloning = null;
   renderRepoDialog();
   if (c) {
-    await c.handle.kill();
-    await cleanupPartialClone(d.machineKey, d.path.value.trim());
+    await c.job.cancel();
     await recheckRepoPath();
   }
 }
 
 
 // ── Save ─────────────────────────────────────────────────────────────────────
+
+// What Add Project saves: a new project, or this machine's clone of one that
+// has the same remote.
+interface ProjectAdd {
+  name: string;
+  remote: string;
+  path: string;
+  machineKey: string;
+  // A folder that is not a repository, added as a plain folder project.
+  plain: boolean;
+  // Make the clone's parent this machine's clone folder.
+  rememberBase: boolean;
+  cloneNewTo: string;
+}
+
+// Record a project. A remote that is already a project adds this machine's
+// clone to that project; it never renames it or moves a clone it already has.
+// The error, when there is one, is the text to show.
+function addProject(o: ProjectAdd): { repo: Repository } | { error: string } {
+  const existing = o.remote ? loadRepositories().find((r) => sameRemote(r.remote, o.remote)) : null;
+  const known = existing?.clones[o.machineKey];
+  if (existing && known && !samePath(o.machineKey, known, o.path)) {
+    return { error: editor.t("repo.err_remote_taken", { name: existing.name, path: known, machine: machineKeyLabel(o.machineKey) }) };
+  }
+  // A name picks a repository in the Project list, so two cannot share one.
+  if (!existing && loadRepositories().some((r) => r.name === o.name)) {
+    return { error: editor.t("repo.err_name_taken", { name: o.name }) };
+  }
+  const r: Repository = existing ?? { id: newRepoId(), name: o.name, remote: o.remote, cloneNewTo: o.cloneNewTo, clones: {} };
+  if (o.plain) r.kind = "folder";
+  r.clones[o.machineKey] = o.path;
+  if (existing) editor.setStatus(editor.t("repo.added_to_existing", { name: existing.name }));
+  if (o.rememberBase) setCloneBase(o.machineKey, placeParent(o.path));
+  upsertRepository(r);
+  return { repo: r };
+}
 
 function saveRepoDialog(): void {
   const d = repoDialog;
@@ -12511,32 +12786,37 @@ function saveRepoDialog(): void {
       renderRepoDialog();
       return;
     }
-    const plain = d.addFrom === "folder" && d.check?.state === "not_git";
-    const existing = remote ? loadRepositories().find((r) => sameRemote(r.remote, remote)) : null;
-    // A name picks a repository in the Project list, so two cannot share one.
-    if (loadRepositories().some((o) => o.name === name && o.id !== existing?.id)) {
-      d.error = editor.t("repo.err_name_taken", { name });
+    const added = addProject({
+      name,
+      remote,
+      path,
+      machineKey: d.machineKey,
+      plain: d.addFrom === "folder" && d.check?.state === "not_git",
+      rememberBase: d.addFrom === "url" && d.rememberBase,
+      cloneNewTo,
+    });
+    if ("error" in added) {
+      d.error = added.error;
       renderRepoDialog();
       return;
     }
-    const r: Repository = existing ?? { id: newRepoId(), name, remote, cloneNewTo, clones: {} };
-    r.name = name;
-    r.cloneNewTo = cloneNewTo;
-    if (plain) r.kind = "folder";
-    r.clones[d.machineKey] = path;
-    if (d.addFrom === "url" && d.rememberBase) setCloneBase(d.machineKey, placeParent(path));
-    upsertRepository(r);
     editor.setGlobalState(ADD_FROM_KEY, d.addFrom);
-    if (d.returnTo === "form" && suspendedForm) {
-      suspendedForm.repoId = r.id;
-      closeRepoDialog();
-      return;
-    }
-    d.mode = "manage";
-    d.repoId = r.id;
-    d.error = "";
-    mountRepoPanel();
+    showAddedProject(d, added.repo);
   }
+}
+
+// After a project is added: back to the form that asked for it, with it
+// picked, or on to the project in the dialog.
+function showAddedProject(d: RepoDialogState, r: Repository): void {
+  if (d.returnTo === "form" && suspendedForm) {
+    suspendedForm.repoId = r.id;
+    closeRepoDialog();
+    return;
+  }
+  d.mode = "manage";
+  d.repoId = r.id;
+  d.error = "";
+  mountRepoPanel();
 }
 
 // Switch the dialog to another repository or machine: the Path shows that
@@ -12551,6 +12831,7 @@ function repoDialogShow(repoId: string | null, machineKey: string): void {
   d.path = fieldOf(r?.clones[machineKey] ?? "");
   d.cloneConfirm = false;
   d.confirmRemove = false;
+  detachPlace(d.place);
   d.place = null;
   d.browse.reset();
   d.error = "";
@@ -12604,16 +12885,14 @@ registerHandler("orchestrator_repos_enter", () => {
 registerHandler("orchestrator_repos_escape", () => {
   const d = repoDialog;
   if (!d || !repoPanel) return;
-  // Esc closes a folder browser first, then drops the question.
+  // Esc closes a folder browser first, then drops the question, then closes
+  // the dialog. Like the `[×]`, it never stops a clone: one still running
+  // finishes in the background, and its Cancel button is what stops it.
   if (d.place) {
-    if (!d.place.browse.close()) void placeCancel(d.place, repoPlaceHost(d));
+    if (!d.place.browse.close()) dropPlace(d.place, repoPlaceHost(d));
     return;
   }
   if (d.browse.close()) return;
-  if (d.cloneConfirm || d.cloning) {
-    void cancelRepoClone();
-    return;
-  }
   closeRepoDialog();
 });
 registerHandler("orchestrator_repos_backspace", () => {
@@ -12654,6 +12933,7 @@ function handleRepoDialogEvent(e: WidgetEvt): void {
       repoPanel?.setFocusKey(`repo_m_pick:${k}`);
       return;
     }
+    detachPlace(d.place);
     d.place = newPlaceAsk(r, k, action === "clone" ? "clone" : "existing", repoPlaceHost(d));
     renderRepoDialog();
     const first = d.place.how === "clone" ? "place_clone_path" : "place_folder";
@@ -12663,6 +12943,7 @@ function handleRepoDialogEvent(e: WidgetEvt): void {
   }
   if (e.event_type === "activate" && e.widget_key === "repo_machines_toggle") {
     d.machinesOpen = !d.machinesOpen;
+    detachPlace(d.place);
     d.place = null;
     renderRepoDialog();
     return;
@@ -12672,6 +12953,7 @@ function handleRepoDialogEvent(e: WidgetEvt): void {
     const r = loadRepositories()[idx];
     if (!r) return;
     if (e.event_type === "select" && r.id !== d.repoId) {
+      detachPlace(d.place);
       d.place = null;
       repoDialogShow(r.id, d.machineKey);
       renderRepoDialog();
@@ -12820,6 +13102,8 @@ function handleRepoDialogEvent(e: WidgetEvt): void {
       saveRepoDialog();
       return;
     case "repo_cancel":
+      // Cancel means stop: a clone this Add started is stopped with it.
+      if (d.cloning) void cancelRepoClone();
       if (d.mode === "add" && d.returnTo !== "form" && loadRepositories().length > 0) {
         d.mode = "manage";
         d.repoId = loadRepositories()[0].id;
@@ -12848,7 +13132,6 @@ function handleRepoDialogEvent(e: WidgetEvt): void {
       return;
     }
     case "repo_done":
-      if (d.place) void placeCancel(d.place, repoPlaceHost(d));
       closeRepoDialog();
       return;
     case "repo_new_here":
@@ -12869,6 +13152,7 @@ function newWorkspaceOnRepo(): void {
     closeRepoDialog();
     return;
   }
+  detachPlace(d.place);
   if (repoPanel) {
     repoPanel.unmount();
     repoPanel = null;
@@ -13545,7 +13829,7 @@ function fieldNote(text: string, style: Partial<OverlayOptions> = NOTE_STYLE): W
 // One row of the grid: `<label>: [ value ]`, plus an optional note under it.
 function field(
   lbl: string,
-  slot: { value: string; cursor: number },
+  slot: Field,
   o: { key?: string; placeholder?: string; note?: string | undefined; combo?: boolean },
 ): WidgetSpec[] {
   const out: WidgetSpec[] = [
@@ -14111,7 +14395,7 @@ function remoteWorktreeKeys(f: NewSessionForm): string[] {
  *  recorded directory falls back to the machine's default. */
 function applyPrefillPath(path: string): void {
   if (!form || path === "") return;
-  const slot = { value: path, cursor: path.length };
+  const slot = fieldOf(path);
   switch (form.backend) {
     case "ssh":
       form.sshPath = slot;
@@ -14734,6 +15018,16 @@ function initialProjectRepo(): string | null {
 }
 
 function openForm(options?: { fromPicker?: boolean; target?: RunAgentTarget }): void {
+  // One form at a time, whichever command asks: an open form is brought to the
+  // front, and one set aside for the Repositories dialog comes back from there.
+  // What a caller queued for a fresh form is dropped, not left for a later one.
+  if (form || suspendedForm) {
+    pendingFormPrefill = null;
+    pendingFormMachine = undefined;
+    pendingFormRepo = null;
+    if (formPanel) editor.floatingPanelControl(formPanel.id(), "focus", 0);
+    return;
+  }
   invalidateRepositories();
   // Same reason as `openMachinesDialog`: the Machine picker is built from the
   // saved machines, so re-read them rather than offer this session's cached
@@ -14752,24 +15046,24 @@ function openForm(options?: { fromPicker?: boolean; target?: RunAgentTarget }): 
     backend: "local",
     machineId: null,
     machinePick: 0,
-    sshPath: { value: "", cursor: 0 },
-    k8sWorkspace: { value: "", cursor: 0 },
-    projectPath: { value: "", cursor: 0 },
-    name: { value: "", cursor: 0 },
+    sshPath: fieldOf(""),
+    k8sWorkspace: fieldOf(""),
+    projectPath: fieldOf(""),
+    name: fieldOf(""),
     // Prefill the last-used command as *actual* editable text (not a
     // placeholder), so the field value is the single source of truth: keep it,
     // edit it, or clear it to fall back to the backend default (a bare local
     // terminal, or — for SSH — the remote login shell). No hidden
     // "empty means reuse lastCmd" fallback at submit time.
-    cmd: { value: lastCmd, cursor: lastCmd.length },
-    startPrompt: { value: "", cursor: 0 },
+    cmd: fieldOf(lastCmd),
+    startPrompt: fieldOf(""),
     autoMode: false,
     // Teach the agent the Fresh CLI by default: the capability token is always
     // minted, so an agent that knows the `fresh` verbs is strictly more useful
     // out of the box. Only surfaces for agents with a systemPrompt strategy.
     teachFreshCli: true,
-    branch: { value: "", cursor: 0 },
-    newBranch: { value: "", cursor: 0 },
+    branch: fieldOf(""),
+    newBranch: fieldOf(""),
     agentCustom: storedCmd !== undefined && !agentPresets().some((p) => !p.custom && p.cmd === lastCmd.trim()),
     agentUnset: storedCmd === undefined,
     // Default checkbox state is `true` (the historical behaviour
@@ -14804,7 +15098,7 @@ function openForm(options?: { fromPicker?: boolean; target?: RunAgentTarget }): 
   const prefill = pendingFormPrefill;
   pendingFormPrefill = null;
   if (prefill) {
-    form.cmd = { value: prefill.cmd, cursor: prefill.cmd.length };
+    form.cmd = fieldOf(prefill.cmd);
     // The command is the choice: without this the Agent field still reads
     // "Choose an agent…" (no command was saved from a previous launch) and
     // the prefilled one is hidden behind it.
@@ -14816,7 +15110,7 @@ function openForm(options?: { fromPicker?: boolean; target?: RunAgentTarget }): 
     // form of the name and the workspace is renamed to the name itself.
     if (prefill.label) {
       const name = form.createWorktree ? liveBranchName(prefill.label) : prefill.label;
-      form.name = { value: name, cursor: utf8Len(name) };
+      form.name = fieldOf(name);
       form.prefillName = name;
       if (name !== prefill.label) form.displayName = prefill.label;
     }
@@ -15210,6 +15504,30 @@ async function fetchPathCompletions(typed: string): Promise<string[]> {
   return computePathCompletions(typed);
 }
 
+// The branch, remote-branch and tag names of the form's project, read on the
+// machine the project is on: locally for a local form, over ssh for an ssh
+// one. A Kubernetes form has none to offer. `null` when they can't be read.
+async function formRefNames(f: NewSessionForm): Promise<string | null> {
+  const refArgs = ["for-each-ref", "--format=%(refname:short)", "refs/heads/", "refs/remotes/", "refs/tags/"];
+  if (f.backend === "local") {
+    const projectPath = expandHome(f.projectPath.value.trim() || f.defaultProjectPath);
+    if (!projectPath || f.projectPathIsGit === false) return null;
+    const r = await editor.spawnHostProcess("git", ["-C", projectPath, ...refArgs]);
+    return r.exit_code === 0 ? r.stdout : null;
+  }
+  if (f.backend === "ssh") {
+    const path = f.remoteRepoRoot || f.sshPath.value.trim();
+    const argv = formSshArgv(f, REMOTE_PROBE_TIMEOUT_S);
+    if (!path || !argv || f.remoteIsGit === false) return null;
+    const r = await editor.spawnHostProcess("ssh", [
+      ...argv,
+      `git -C ${remoteShellPath(path)} ${refArgs.map(shQuote).join(" ")}`,
+    ]);
+    return r.exit_code === 0 ? r.stdout : null;
+  }
+  return null;
+}
+
 /// List the project's local + remote branches and tags via
 /// `git for-each-ref` (one subprocess instead of three). Filter
 /// by substring of the typed value — branch names commonly
@@ -15217,24 +15535,9 @@ async function fetchPathCompletions(typed: string): Promise<string[]> {
 /// the user often doesn't type first.
 async function fetchBranchCompletions(typed: string): Promise<string[]> {
   if (!form) return [];
-  const projectPath = expandHome(form.projectPath.value.trim() || form.defaultProjectPath);
-  if (!projectPath) return [];
-  if (form.projectPathIsGit === false) return [];
-  const res = await spawnCollect(
-    "git",
-    [
-      "-C",
-      projectPath,
-      "for-each-ref",
-      "--format=%(refname:short)",
-      "refs/heads/",
-      "refs/remotes/",
-      "refs/tags/",
-    ],
-    projectPath,
-  );
-  if (res.code !== 0) return [];
-  const lines = (res.stdout || "")
+  const refs = await formRefNames(form);
+  if (refs === null) return [];
+  const lines = (refs || "")
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => l.length > 0 && l !== "origin/HEAD");
@@ -15266,6 +15569,7 @@ async function fetchBranchCompletions(typed: string): Promise<string[]> {
 }
 
 function closeForm(): void {
+  detachPlace(form?.place);
   if (formPanel) {
     formPanel.unmount();
     formPanel = null;
@@ -15808,7 +16112,7 @@ function showDockUnfocused(): void {
 function launchPendingCreate(id: number): void {
   const s = orchestratorSessions.get(id);
   if (!s || !s.pending) return;
-  if (s.pending.spec.backend === "local") void runLocalCreate(id);
+  if (s.pending.spec.backend === "local") void runCreateJob(id, runLocalCreate);
   else enqueueRemoteCreate(id);
 }
 
@@ -15856,6 +16160,33 @@ function settleCreateOutcome(id: number, outcome: CreateOutcome): void {
   resolve(outcome);
 }
 
+// A create that ends without a result (its row was dismissed or its window
+// closed) still answers whoever awaits it. Settling is first-wins, so this is
+// a no-op after a success or a `failPending`.
+function settleDismissed(id: number): void {
+  settleCreateOutcome(id, { ok: false, error: "workspace creation was dismissed" });
+}
+
+// Run one attempt at a create. Whatever way it ends, a caller awaiting the
+// create gets an answer: success and failure settle inside `run`, and any
+// other ending (a dismissal noticed at a checkpoint, a throw) settles here.
+async function runCreateJob(id: number, run: (id: number) => Promise<void>): Promise<void> {
+  try {
+    await run(id);
+    settleDismissed(id);
+  } catch (e) {
+    settleCreateOutcome(id, { ok: false, error: e instanceof Error ? e.message : String(e) });
+  }
+}
+
+// The one way a placeholder's status changes: its page follows, so what the
+// workspace's own pane says can't fall behind the dock row.
+function setPendingStatus(s: AgentSession, message: string): void {
+  if (!s.pending) return;
+  (s.pending as { message: string }).message = message;
+  syncPreparingPage(s);
+}
+
 // Update a placeholder's status line (a no-op once the row is gone). The
 // same line narrates the dock row and — for a workspace that already owns a
 // window — the page inside it, so the user sees one story whether they are
@@ -15863,8 +16194,7 @@ function settleCreateOutcome(id: number, outcome: CreateOutcome): void {
 function setPendingMessage(id: number, msg: string): void {
   const s = orchestratorSessions.get(id);
   if (!s || !s.pending) return;
-  s.pending.message = msg;
-  syncPreparingPage(s);
+  setPendingStatus(s, msg);
   if (openPanel) refreshOpenDialog();
 }
 
@@ -15890,8 +16220,7 @@ function failPending(id: number, reason: string): void {
   const s = orchestratorSessions.get(id);
   if (!s || !s.pending) return;
   s.pending.phase = "error";
-  s.pending.message = reason.trim() || editor.t("err.connection_failed");
-  syncPreparingPage(s);
+  setPendingStatus(s, reason.trim() || editor.t("err.connection_failed"));
   if (s.remote) s.remote.state = "error";
   editor.setStatus(editor.t("status.prefix", { msg: s.pending.message }));
   savePendingSpecs();
@@ -15920,8 +16249,7 @@ function retryPending(id: number): void {
   const s = orchestratorSessions.get(id);
   if (!s || !s.pending) return;
   s.pending.phase = "creating";
-  s.pending.message = pendingCreatingMessage(s.pending.spec);
-  syncPreparingPage(s);
+  setPendingStatus(s, pendingCreatingMessage(s.pending.spec));
   if (s.remote) s.remote.state = "starting";
   savePendingSpecs();
   if (openPanel) refreshOpenDialog();
@@ -15934,6 +16262,7 @@ function retryPending(id: number): void {
 function dismissPending(id: number): void {
   const s = orchestratorSessions.get(id);
   if (!s || !s.pending) return;
+  settleDismissed(id);
   dropPlaceholderPage(id);
   if (remoteInFlightId === id) {
     pendingRemoteFacet = null;
@@ -16180,7 +16509,7 @@ async function runLocalCreate(id: number): Promise<void> {
     // Dismissed while the worktree was being added — remove what we just
     // created so a dismissed create leaves nothing orphaned on disk.
     if (addedWorktree) await discardCreatedWorktree(repoRoot, root);
-    settleCreateOutcome(id, { ok: false, error: "workspace creation was dismissed" });
+    settleDismissed(id);
     return;
   }
 
@@ -16262,11 +16591,11 @@ async function runLocalCreate(id: number): Promise<void> {
       if (result.terminalId) editor.signalWindow(winId, "SIGKILL");
       editor.closeWindow(winId);
       if (addedWorktree) await discardCreatedWorktree(repoRoot, root);
-      settleCreateOutcome(id, { ok: false, error: "workspace creation was dismissed" });
+      settleDismissed(id);
       return;
     }
     // Creating it is the user's doing: it is dated today until they type in it.
-    recordInteraction(result.stableId || undefined, root);
+    recordInteraction(result.stableId || undefined, normRoot(root));
     // Tag the new window by id: a background or scripted create leaves
     // another window active, and the tag must not land there (#3786).
     editor.setWindowState("project_path", effectiveProjectPath, winId);
@@ -16354,10 +16683,11 @@ function pumpRemoteQueue(): void {
     if (next === undefined) return;
     const s = orchestratorSessions.get(next);
     if (s?.pending && s.pending.phase !== "error") break;
+    settleDismissed(next);
   }
   remoteAttachBusy = true;
   remoteInFlightId = next;
-  void runRemoteCreate(next).finally(() => {
+  void runCreateJob(next, runRemoteCreate).finally(() => {
     remoteAttachBusy = false;
     remoteInFlightId = null;
     pumpRemoteQueue();
@@ -16380,7 +16710,7 @@ async function runRemoteCreate(id: number): Promise<void> {
   }
   const spec = s.pending.spec;
   s.pending.phase = "creating";
-  s.pending.message = editor.t("dock.pending_connecting");
+  setPendingStatus(s, editor.t("dock.pending_connecting"));
   if (s.remote) s.remote.state = "starting";
   const visit = s.pending.visit;
   // The born window adopts this facet via the `window_created` hook.
@@ -16422,7 +16752,7 @@ async function runRemoteCreate(id: number): Promise<void> {
       }
     }
     if (spec.backend === "ssh" && spec.remoteWorktree) {
-      s.pending.message = editor.t("dock.pending_adding_worktree");
+      setPendingStatus(s, editor.t("dock.pending_adding_worktree"));
       if (openPanel) refreshOpenDialog();
       let made = await createRemoteWorktree(spec.remoteWorktree);
       if (!orchestratorSessions.get(id)?.pending) return;
@@ -16449,7 +16779,7 @@ async function runRemoteCreate(id: number): Promise<void> {
           failPending(id, editor.t("hostkey.declined"));
           return;
         }
-        s.pending.message = editor.t("dock.pending_adding_worktree");
+        setPendingStatus(s, editor.t("dock.pending_adding_worktree"));
         if (openPanel) refreshOpenDialog();
         made = await createRemoteWorktree(spec.remoteWorktree);
         if (!orchestratorSessions.get(id)?.pending) return;
@@ -16575,6 +16905,7 @@ async function submitForm(visit: boolean): Promise<void> {
     const r = formRepo(form);
     const key = formMachineKey(form);
     if (formRepoBlocker(form) || !r || !key) return;
+    detachPlace(form.place);
     form.place = Object.assign(newPlaceAsk(r, key, undefined, formPlaceHost(form)), { visit });
     renderForm();
     const first = form.place.how === "clone" ? "place_go" : "place_folder";
@@ -16596,6 +16927,9 @@ async function submitForm(visit: boolean): Promise<void> {
       teachFreshCli: !!agent?.systemPrompt && form.teachFreshCli,
     };
     const cmd = form.cmd.value;
+    // The form remembers what the user ran; a script's `runAgent` goes
+    // through the same launch and must not replace that choice.
+    editor.setGlobalState("orchestrator.last_cmd", cmd.trim());
     closeForm();
     // The agent runs here, in the window the user is looking at: keyboard
     // focus goes to its terminal, so the dock (if one is mounted under the
@@ -16751,7 +17085,6 @@ async function attachToWorktree(opts: {
 }
 
 function startNewSession(): void {
-  if (form) return; // already open
   openForm();
 }
 
@@ -16798,7 +17131,6 @@ async function launchAgentInCurrentWorkspace(
     prompt: opts.prompt,
     systemPrompt: teach ? FRESH_CLI_SYSTEM_PROMPT : undefined,
   });
-  editor.setGlobalState("orchestrator.last_cmd", trimmedCmd);
   try {
     const created = await editor.createTerminal({
       cwd,
@@ -17838,7 +18170,7 @@ function apiSetDockFilter(
     const value = options.text;
     if (openDialog) {
       openDialog.filter.value = value;
-      openDialog.filter.cursor = fromWidget?.cursorByte ?? utf8Len(value);
+      openDialog.filter.cursor = fromWidget?.cursorByte !== undefined ? hostCursor(fromWidget.cursorByte) : utf8Len(value);
       // The filter box is a controlled widget with its own buffer: updating
       // our state only changes what we filter *by*, so the typed text has to
       // be pushed back explicitly or the list and the box disagree. Not when
@@ -17852,15 +18184,19 @@ function apiSetDockFilter(
     // `pickProject` re-filters, closes any open dropdown and re-renders; it
     // is a no-op with the dialog closed, which the remembered value covers.
     if (openDialog) pickProject(key);
+    // A dock waiting behind the picker gets it too, for when it comes back.
+    if (dockDialogBehindPicker) dockDialogBehindPicker.projectFilter = lastDockProjectFilter;
   }
   if (typeof options.worktrees === "boolean") {
     lastShowWorktrees = options.worktrees;
     if (openDialog) openDialog.showWorktrees = options.worktrees;
+    if (dockDialogBehindPicker) dockDialogBehindPicker.showWorktrees = options.worktrees;
   }
   if (typeof options.showEmpty === "boolean") {
     // The stored flag is the inverse of the user-facing checkbox.
     lastHideTrivial = !options.showEmpty;
     if (openDialog) openDialog.hideTrivial = !options.showEmpty;
+    if (dockDialogBehindPicker) dockDialogBehindPicker.hideTrivial = !options.showEmpty;
   }
   if (options.scope === "current" || options.scope === "all") {
     lastOpenScope = options.scope;
@@ -18184,8 +18520,9 @@ registerHandler("orchestrator_form_key_escape", () => {
   // An open suggestion list or dropdown took the first Esc already (the
   // focused control answers before this binding); this is the dialog's.
   if (form?.place) {
-    // Esc closes the folder browser first, then drops the question.
-    if (!form.place.browse.close()) void placeCancel(form.place, formPlaceHost(form));
+    // Esc closes the folder browser first, then drops the question (a clone
+    // it started finishes in the background; see `dropPlace`).
+    if (!form.place.browse.close()) dropPlace(form.place, formPlaceHost(form));
     return;
   }
   if (form) cancelForm();
@@ -18330,7 +18667,7 @@ editor.on("widget_event", (e) => {
     if (e.event_type === "change" && e.widget_key === "folder-name") {
       const payload = (e.payload ?? {}) as Record<string, unknown>;
       if (typeof payload.value === "string") d.name.value = payload.value;
-      if (typeof payload.cursorByte === "number") d.name.cursor = payload.cursorByte;
+      if (typeof payload.cursorByte === "number") d.name.cursor = hostCursor(payload.cursorByte);
       return;
     }
     if (e.event_type === "toggle" && e.widget_key === "folder-organize") {
@@ -18661,7 +18998,7 @@ editor.on("widget_event", (e) => {
         : null;
       if (slot) {
         slot.value = value;
-        if (typeof cursor === "number") slot.cursor = cursor;
+        if (typeof cursor === "number") slot.cursor = hostCursor(cursor);
         // Typing in any history-bearing field invalidates the
         // history cursor — the user is composing a new draft.
         const histField = focusToHistoryField(field);
@@ -18815,6 +19152,8 @@ editor.on("widget_event", (e) => {
         pendingRemoteFacet = null;
         editor.cancelRemoteAgent();
       }
+      // A clone the form's place question started finishes on its own.
+      detachPlace(form?.place);
       form = null;
       formPanel = null;
       if (dockUnderForm()) return;
@@ -19399,7 +19738,7 @@ editor.on("window_interaction", (args) => {
   const s = orchestratorSessions.get(args.window_id);
   if (!s) return;
   const before = dateBucketOf(lastInteractionMs(s));
-  recordInteraction(s.stableId, s.root);
+  recordInteraction(s.stableId, ownRootKey(s));
   if (dockMode && dockGroupBy() === "date" && before !== "today") refreshOpenDialog();
 });
 
@@ -19878,7 +20217,7 @@ editor.registerCommand("%cmd.jump_back", "%cmd.jump_back_desc", "orchestrator_ju
   terminalBypass: true,
 });
 
-registerHandler("orchestrator_run_agent", () => openForm());
+registerHandler("orchestrator_run_agent", () => openForm({ target: "current" }));
 editor.registerCommand(
   "%cmd.run_agent",
   "%cmd.run_agent_desc",
