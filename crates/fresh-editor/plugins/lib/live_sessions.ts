@@ -726,6 +726,10 @@ export type LivePlan =
       label: string;
       /** Argv for the workspace's terminal; absent means a plain shell. */
       command?: string[];
+      /** What a restore runs instead of `command`: rejoin the conversation,
+       *  or (`relaunch`) start the agent afresh when resuming is off. */
+      resume?: string[];
+      relaunch?: string[];
       /** Why no agent was attached, for the status bar. */
       note?: string;
       /** It stops the copy running elsewhere and continues the session
@@ -815,6 +819,7 @@ export function livePlan(s: LiveSession, env: LivePlanEnv, materialize: boolean)
           root: s.cwd,
           label: s.title,
           command: [env.claude, "--resume", s.id],
+          ...claudeRestore(s.id, env),
         };
       }
       if (s.jobId && s.cwd) {
@@ -834,12 +839,25 @@ export function livePlan(s: LiveSession, env: LivePlanEnv, materialize: boolean)
             ? inPlace(s)
             : { kind: "browser", url: `claude://code/continue?session=${encodeURIComponent(s.desktopId)}` };
         }
-        return { kind: "workspace", root: s.cwd, label: s.title, command: takeoverArgv(s.id, env.claude), takeover: true };
+        // A restore resumes the conversation; the copy was stopped once.
+        return {
+          kind: "workspace",
+          root: s.cwd,
+          label: s.title,
+          command: takeoverArgv(s.id, env.claude),
+          ...claudeRestore(s.id, env),
+          takeover: true,
+        };
       }
       return inPlace(s);
     case "codex-local":
       return inPlace(s);
   }
+}
+
+/** How a workspace opened on Claude conversation `id` comes back. */
+function claudeRestore(id: string, env: LivePlanEnv): { resume: string[]; relaunch: string[] } {
+  return { resume: [env.claude, "--resume", id], relaunch: [env.claude] };
 }
 
 /** Take a Claude session over where it runs: stop the copy running now, if

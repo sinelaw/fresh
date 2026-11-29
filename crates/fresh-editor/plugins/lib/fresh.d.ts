@@ -1667,6 +1667,15 @@ type CreateWindowWithTerminalOptions = {
 	*/
 	resumeRequires?: string;
 	/**
+	* Argv that starts the agent afresh, for when its conversation is not
+	* to be resumed: `terminal.resume_agents` is off, or another terminal
+	* in the workspace would rejoin the same "latest" conversation. It must
+	* not name a session `command` already used (`claude --session-id <id>`
+	* is refused once that conversation exists) nor replay the start
+	* prompt. Omitted, `command` is used.
+	*/
+	relaunch?: Array<string>;
+	/**
 	* Extra environment variables to set in the spawned
 	* terminal's child process, on top of the inherited/activated
 	* env. Applied after the editor's control vars (`TERM`,
@@ -1864,6 +1873,14 @@ type CreateTerminalOptions = {
 	* exception `createWindowWithTerminal` relies on.
 	*/
 	resume?: Array<string>;
+	/**
+	* See `CreateWindowWithTerminalOptions.resumeRequires`.
+	*/
+	resumeRequires?: string;
+	/**
+	* See `CreateWindowWithTerminalOptions.relaunch`.
+	*/
+	relaunch?: Array<string>;
 	/**
 	* When set, the host mints an unforgeable capability token bound
 	* to the TARGET window (the active window, or `windowId` when

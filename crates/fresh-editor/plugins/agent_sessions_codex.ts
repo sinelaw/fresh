@@ -130,8 +130,6 @@ async function scanCodexStore(machine: FreshMachine, ctx: ScanContext): Promise<
       cwd,
       path: entry.path,
       mtime: entry.mtime,
-      // Codex has no id-addressed resume, only `resume --last`, so resuming
-      // this row is exact only when it is the newest in its directory.
       agent: "codex",
       evidence: [{ locator: entry.path, saying: "Codex rollout transcript" }],
     };

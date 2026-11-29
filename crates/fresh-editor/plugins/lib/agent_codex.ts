@@ -1,8 +1,8 @@
 import type { AgentEntry } from "./agent_types.ts";
 
 // OpenAI Codex CLI: resume is a *subcommand*, not a flag — `codex resume
-// --last` rejoins the latest session in the cwd. There's no launch-time
-// session-id to pin, so it's continue-only.
+// --last` rejoins the latest session in the cwd, `codex resume <id>` a known
+// one. There's no launch-time session-id to pin, so it's continue-only.
 //
 // Auto mode: `--full-auto` was REMOVED from the root command (recent Codex
 // rejects `codex --full-auto` outright; it survives only under `codex exec`
@@ -26,7 +26,13 @@ export const CODEX: AgentEntry = {
   id: "codex",
   label: "codex",
   match: /^codex$/,
-  spec: { continue: { resumeArgs: ["resume", "--last"] } },
+  spec: {
+    continue: {
+      resumeArgs: ["resume", "--last"],
+      byId: ["resume", "{id}"],
+      idPattern: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    },
+  },
   auto: [
     "--sandbox",
     "workspace-write",
