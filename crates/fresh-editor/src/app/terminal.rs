@@ -1184,27 +1184,10 @@ impl Window {
             let backing_path = self.terminal_backing_files.get(&old_id).cloned();
             let log_path = self.terminal_log_files.get(&old_id).cloned();
 
-            // Same argv precedence as workspace restore: an agent-resume argv
-            // first (rejoin the conversation), then the launch command, else
-            // the plain interactive shell.
-            let resume_argv = self
-                .terminal_resume_commands
-                .get(&old_id)
-                .filter(|argv| !argv.is_empty() && self.resources.config.terminal.resume_agents)
-                .cloned();
-            let launch_argv = self
-                .terminal_commands
-                .get(&old_id)
-                .filter(|argv| !argv.is_empty())
-                .cloned();
+            let agent_resume = self.terminal_agent_resume.get(&old_id).cloned();
+            let launch_argv = self.terminal_commands.get(&old_id).cloned();
             let ephemeral = self.ephemeral_terminals.contains(&old_id);
             let script_access = self.terminal_has_script_access(old_id);
-            // An agent with no conversation to rejoin is re-run from its
-            // launch command here too, as on restore and on restart.
-            let relaunch = self
-                .terminal_resume_requires
-                .get(&old_id)
-                .is_some_and(|p| self.resume_target_missing(p));
 
             let spawn = RespawnSpec {
                 old_id,
@@ -1213,11 +1196,10 @@ impl Window {
                 cwd,
                 backing_path,
                 log_path,
-                resume_argv,
+                agent_resume,
                 launch_argv,
                 ephemeral,
                 script_access,
-                relaunch,
             };
             match self.respawn_terminal_pty(buffer_id, spawn) {
                 Some(_) => revived += 1,
@@ -1257,13 +1239,12 @@ impl Window {
             return None;
         }
 
-        // An agent with no conversation to resume is run again from its
-        // launch command, while its resume argv is kept for once there is one.
-        let spawn_argv = if spec.relaunch {
-            spec.launch_argv.as_ref().or(spec.resume_argv.as_ref())
-        } else {
-            spec.resume_argv.as_ref().or(spec.launch_argv.as_ref())
-        };
+        let (_, spawn_argv) = self.agent_start(
+            spec.old_id,
+            spec.agent_resume.as_ref(),
+            spec.launch_argv.as_ref(),
+            spec.cwd.as_deref(),
+        );
         let wrapper = match spawn_argv {
             Some(argv) => self.authority().terminal_command(argv),
             None => self.resolved_terminal_wrapper(),
@@ -1315,15 +1296,11 @@ impl Window {
         // values come from the caller's spec rather than the maps, so this is
         // correct even when the exit path already dropped the old entries.
         self.rekey_terminal_script_token(spec.old_id, new_id);
-        // What a resume needs carries over to the reborn terminal.
-        if let Some(path) = self.terminal_resume_requires.remove(&spec.old_id) {
-            self.terminal_resume_requires.insert(new_id, path);
-        }
         if new_id != spec.old_id {
             self.terminal_backing_files.remove(&spec.old_id);
             self.terminal_log_files.remove(&spec.old_id);
             self.terminal_commands.remove(&spec.old_id);
-            self.terminal_resume_commands.remove(&spec.old_id);
+            self.terminal_agent_resume.remove(&spec.old_id);
             self.ephemeral_terminals.remove(&spec.old_id);
         }
         if let Some(p) = spec.backing_path {
@@ -1335,8 +1312,9 @@ impl Window {
         if let Some(c) = spec.launch_argv {
             self.terminal_commands.insert(new_id, c);
         }
-        if let Some(c) = spec.resume_argv {
-            self.terminal_resume_commands.insert(new_id, c);
+        // Kept whatever this start chose, so a later one can still resume.
+        if let Some(r) = spec.agent_resume {
+            self.terminal_agent_resume.insert(new_id, r);
         }
         if spec.ephemeral {
             self.ephemeral_terminals.insert(new_id);
@@ -1384,13 +1362,13 @@ impl Window {
         &mut self,
         terminal_id: TerminalId,
         command: Option<Vec<String>>,
-        resume: Option<Vec<String>>,
+        agent_resume: Option<crate::workspace::AgentResume>,
     ) {
         if let Some(argv) = command {
             self.terminal_commands.insert(terminal_id, argv);
         }
-        if let Some(argv) = resume.filter(|a| !a.is_empty()) {
-            self.terminal_resume_commands.insert(terminal_id, argv);
+        if let Some(record) = agent_resume {
+            self.terminal_agent_resume.insert(terminal_id, record);
         }
     }
 
@@ -1422,15 +1400,7 @@ impl Window {
         // has no dead terminal left to describe.
         let exited = self.exited_terminals.remove(&buffer_id)?;
 
-        // Same gate as workspace restore: `terminal.resume_agents` off means
-        // re-run the launch command instead of rejoining the conversation.
-        let resume_argv = exited
-            .resume
-            .clone()
-            .filter(|argv| !argv.is_empty() && self.resources.config.terminal.resume_agents);
-        let launch_argv = exited.command.clone().filter(|argv| !argv.is_empty());
-        let relaunch = exited.nothing_to_resume;
-
+        // What it runs is decided as on restore (`Window::agent_start`).
         let spec = RespawnSpec {
             old_id: exited.terminal_id,
             cols: exited.cols,
@@ -1438,11 +1408,10 @@ impl Window {
             cwd: exited.cwd.clone(),
             backing_path: exited.backing_path.clone(),
             log_path: exited.log_path.clone(),
-            resume_argv,
-            launch_argv,
+            agent_resume: exited.agent_resume.clone(),
+            launch_argv: exited.command.clone(),
             ephemeral: exited.ephemeral,
             script_access: exited.script_access,
-            relaunch,
         };
         let Some(new_id) = self.respawn_terminal_pty(buffer_id, spec) else {
             // Put the record back so the user can retry the restart.
@@ -1488,7 +1457,7 @@ struct RespawnSpec {
     cwd: Option<PathBuf>,
     backing_path: Option<PathBuf>,
     log_path: Option<PathBuf>,
-    resume_argv: Option<Vec<String>>,
+    agent_resume: Option<crate::workspace::AgentResume>,
     launch_argv: Option<Vec<String>>,
     ephemeral: bool,
     /// Whether the terminal being reborn held a script capability token. The
@@ -1496,11 +1465,6 @@ struct RespawnSpec {
     /// [`Window::remint_terminal_script_env`]) rather than inheriting the dead
     /// one's, which it could not see anyway.
     script_access: bool,
-    /// Run the launch argv even though a resume argv is held: the agent has
-    /// no conversation to rejoin (see `ExitedTerminal::nothing_to_resume`).
-    /// The resume argv is still registered for the reborn terminal, for once
-    /// there is one.
-    relaunch: bool,
 }
 
 impl Editor {

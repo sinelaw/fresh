@@ -7,7 +7,7 @@ import type { AgentEntry } from "./agent_types.ts";
 export const AIDER: AgentEntry = {
   id: "aider",
   label: "aider",
-  match: /^aider$/,
+  match: /^aider(-chat)?$/,
   spec: { continue: { resumeArgs: ["--restore-chat-history"] } },
   auto: ["--yes-always"],
   prompt: { style: "flag", flag: "-m" },

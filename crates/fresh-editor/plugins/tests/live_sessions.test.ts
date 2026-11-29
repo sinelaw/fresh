@@ -178,7 +178,7 @@ const shown = unrepresented([...agents, ...cloud], ["/home/u/fresh/", externalRo
 eq(shown.map((s) => s.key), ["claude-local/5e55", "claude-cloud/session_01"], "unrepresented: sessions already open as a workspace are hidden");
 
 const env: LivePlanEnv = { dataDir: DATA, claude: "claude", codex: "codex", windows: false };
-eq(livePlan(desktop[1], env, true), { kind: "workspace", root: "/home/u/blog", label: "Draft a post", command: ["claude", "--resume", "cli-b"] }, "plan: filing a stopped Desktop session resumes it in its folder");
+eq(livePlan(desktop[1], env, true), { kind: "workspace", root: "/home/u/blog", label: "Draft a post", command: ["claude", "--resume", "cli-b"], resume: ["claude", "--resume", "cli-b"], relaunch: ["claude"] }, "plan: filing a stopped Desktop session resumes it in its folder");
 eq(livePlan(desktop[1], env, false), livePlan(desktop[1], env, true), "plan: Enter on a stopped Desktop session resumes it here too, no browser");
 {
   const ssh = livePlan(desktop[2], env, false);
@@ -186,6 +186,7 @@ eq(livePlan(desktop[1], env, false), livePlan(desktop[1], env, true), "plan: Ent
   eq(livePlan(desktop[2], env, true), ssh, "plan: filing it takes it over the same way");
   const running = livePlan(merged[0], env, false);
   eq(running.kind === "workspace" ? [running.root, running.takeover, running.command!.slice(3)] : running.kind, ["/home/u/site", true, ["sh", "desk1", "claude"]], "plan: a session running in Claude Desktop is taken over here: Desktop's copy stopped, resumed");
+  eq(running.kind === "workspace" ? [running.resume, running.relaunch] : running.kind, [["claude", "--resume", "desk1"], ["claude"]], "plan: a restored takeover resumes, and stops no copy again");
   eq(livePlan(merged[0], { ...env, windows: true }, false), { kind: "browser", url: "claude://code/continue?session=local_a" }, "plan: without a POSIX shell, Desktop's own link (from the menu)");
   eq(livePlan(desktop[2], env, false).kind === "ssh" && livePlan({ ...desktop[2], cwd: "/" }, env, false).kind, "none", "plan: an SSH session with no folder cannot be taken over");
 }

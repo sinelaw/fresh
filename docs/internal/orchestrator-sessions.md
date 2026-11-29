@@ -778,8 +778,10 @@ The New Session form fields (Phases 1–5 **shipped**):
 - **Auto mode** checkbox (local backend, agent-dependent) — appends the agent's
   documented auto / reduced-approval flag to the launch (and resume) argv, e.g.
   `claude --permission-mode auto` (the *safe*-autonomous mode, deliberately not
-  the `--dangerously-skip-permissions` full bypass), `codex --full-auto`,
-  `aider --yes-always`. Hidden for agents with no such flag (opencode gates it
+  the `--dangerously-skip-permissions` full bypass), codex's
+  `--sandbox workspace-write --ask-for-approval on-request` with the automated
+  reviewer, `aider --yes-always`. A setting the user already typed (say
+  `--permission-mode plan`) is not added again. Hidden for agents with no such flag (opencode gates it
   via config) and for a bare terminal.
 - **Start prompt** box (local backend, agent-dependent) — an initial task handed
   to the agent as a launch argument, positional (`claude "…"`, `codex "…"`) or
@@ -793,14 +795,15 @@ Creation is atomic via the host API:
 
 ```ts
 editor.createWindowWithTerminal({ root, label, cwd: root,
-  command: launchArgv, resume: resumeArgv });
+  command: launchArgv, resume: resumeArgv, relaunch, resumeRequires });
 editor.setWindowState("project_path", effectiveProjectPath);
 editor.setWindowState("shared_worktree", sharedWorktree);
 ```
 
 `createWindowWithTerminal` is dispatched into core, which enforces
 **one-session-per-canonical-directory** (reuses an existing window if `root` is
-already open) and persists the `command` / `resume` argv onto the terminal. The
+already open) and persists the `command` argv and the agent-resume record (`resume`, `relaunch`,
+`resumeRequires`) onto the terminal. The
 two `setWindowState` keys land in the window's `session_plugin_state` and are
 read back at boot.
 
@@ -810,36 +813,65 @@ shipped** — today's form is the local worktree/folder flow.
 
 ---
 
-## 8. Agent resume (cross-ref: agent-resume-design.md — Phases 0–3 shipped)
+## 8. Agent resume
 
 Goal: a restored session **rejoins** its agent conversation instead of coming
 back as a bare shell or re-running the launch command. No agent-specific logic
-lives in Rust; the core only substitutes argv and runs it through the authority.
+lives in Rust; the core only stores argv and picks which one to run.
 
-The plugin holds a user-overridable agent registry with two strategies:
+The plugin's agent registry (`plugins/lib/agent_*.ts`) has two strategies:
 
-- **provision** (preferred; Claude): mint a session id at launch
+- **provision** (Claude): mint a session id at launch
   (`claude … --session-id <uuid>`) and resume with it
-  (`claude --resume <uuid>`); `--continue` as the cwd-latest fallback. Trusted by
-  construction — no output capture, no parsing.
-- **continue** (broad default; codex / opencode / aider): resume the most recent
-  session in the cwd, ambiguity broken by per-session config isolation. The
-  rejoin argv is each agent's own: `codex resume --last` (resume is a
-  *subcommand*, not a flag), `opencode --continue`, `aider --restore-chat-history`.
+  (`claude --resume <uuid>`). Trusted by construction: no output capture, no
+  parsing. A command that already picks its session (`--resume <id>`,
+  `--continue`) gets no minted id and resumes by what it names; one that forks
+  it (`--fork-session`) resumes as the newest, since the new id is unknown.
+- **continue** (codex / opencode / aider): resume the most recent session in
+  the cwd: `codex resume --last` (resume is a *subcommand*, not a flag),
+  `opencode --continue`, `aider --restore-chat-history`. A session found on
+  disk rather than launched by Fresh is resumed by its id where the agent
+  takes one (`codex resume <id>`, `opencode --session <id>`).
 
-Auto-mode flags, when the user enabled Auto mode, ride on **both** the launch and
-the resume argv (a resumed session keeps the approval posture the user chose); a
-Start prompt rides on the launch only.
+`plugins/lib/agent_launch.ts` turns a typed command into three argv, unit
+tested in `plugins/tests/agent_launch.test.ts`:
 
-Launch resolution returns a launch argv plus an optional resume argv: the launch
-carries any minted `--session-id`, the resume is the resolved rejoin argv. The
-resume spec is persisted **separately from the launch command**, as an
-agent-resume argv on the terminal's serialized workspace. On restore the order is:
-agent-resume → command → plain shell → backing-file, gated by a
-`terminal.resume_agents` master switch (default on). Resume is **deferred to
-first dive**, so reopening the editor doesn't spend tokens on sessions never
-looked at. Broader registries, remote-backend resume, and per-resume confirmation
-policy are **deferred**.
+- **launch** runs now: the typed command, Auto mode's flags, the minted id,
+  the Start prompt.
+- **resume** rejoins the conversation: the agent, its resume form, then the
+  flags the user typed (less those picking a session) and Auto mode's.
+- **relaunch** starts the agent afresh: the typed flags and Auto mode's,
+  without the minted id or the Start prompt.
+
+The agent is found past a launcher (`env K=V`, `npx -y`, `pnpm dlx`, `bunx`)
+and by package name or Windows executable (`@anthropic-ai/claude-code`,
+`claude.exe`); the launcher rides all three argv. A remote (SSH/Kubernetes)
+agent is not given a minted id, since its restart re-runs the launch argv.
+
+For Claude, `resumeRequires` names the transcript the conversation writes
+(`<config>/projects/*/<id>.jsonl`). The config folder is `CLAUDE_CONFIG_DIR`
+from the command's own `env` prefix, else from the editor's environment; one
+set only by a project environment (direnv) is not seen. It is passed only for a
+folder on this computer.
+
+The core keeps one `AgentResume { argv, requires, relaunch }` per terminal,
+persisted on the terminal's serialized workspace, and makes one decision for
+restore, restart and reconnect (`app/agent_resume.rs`):
+
+- **Launch** the launch command when `requires` is missing and the agent quit
+  before its conversation began (nothing to resume);
+- **Relaunch** when `terminal.resume_agents` is off, or when another live
+  terminal in the same folder would rejoin the same "newest" conversation
+  (two codex terminals in one folder: the first resumes, the second starts
+  afresh);
+- **Resume** otherwise.
+
+A window is restored on its first dive, so reopening the editor doesn't spend
+tokens on sessions never looked at.
+
+Without an agent record the order is the OSC 7577 resume command, then the
+launch command, then a plain shell. A remote workspace restored before it
+reconnects is not judged "nothing to resume".
 
 ---
 
@@ -908,7 +940,6 @@ unless confirmed against code here.
   several fixes shipped, F1/F2/F3 open.*
 - `ORCHESTRATOR_DOCK_NNG_USABILITY_GUIDE.md`, `dock-ux-test-plan.md` — test
   protocol / checklist. *Methodology, not design.*
-- `agent-resume-design.md` — provision/continue strategies. *Phases 0–3 shipped.*
 - `PER_SESSION_BACKENDS_DESIGN.md` — SessionProfile, Live/Dormant, per-session
   trust/env. *Phases 1–4 shipped; warm-background deferred.* (Also see
   `AUTHORITY_DESIGN.md`, `K8S_AUTHORITY_DESIGN.md`.)

@@ -5,13 +5,14 @@ import type { AgentEntry } from "./agent_types.ts";
 export const CLAUDE: AgentEntry = {
   id: "claude",
   label: "claude",
-  match: /^claude$/,
+  match: /^claude(-code)?$/,
   spec: {
     provision: {
       idFlag: "--session-id",
       resumeArgs: ["--resume", "{id}"],
       idFlags: ["--resume", "-r"],
       sessionFlags: ["--continue", "-c", "--from-pr", "--teleport"],
+      forkFlags: ["--fork-session"],
       // `<config>/projects/<cwd, encoded>/<id>.jsonl`, written at the first
       // message — so a run that quit at the trust prompt leaves none. The
       // folder is matched as `*`: Claude shortens a long cwd's name and adds
