@@ -367,10 +367,10 @@
     "pill.branch_detached": "(откачен)",
     "pill.branch_worktree": "(worktree)",
     "pill.on_disk_worktree": "· worktree на диска",
-    "pill.pr_approved": "одобено",
-    "pill.pr_chg_req": "chg-req",
-    "pill.pr_conflicts": "· ✗ конфликт",
-    "pill.pr_draft": "чернова",
+    "pill.pr_approved": " одобено",
+    "pill.pr_chg_req": " поискани промени",
+    "pill.pr_conflicts": " · ✗ конфликт",
+    "pill.pr_draft": " чернова",
     "pill.pr_prefix": "PR ",
     "pill.unknown": "(неизвестно)",
     "place.already_there": "It's already there",
@@ -541,10 +541,10 @@
     "dock.ctx_open_desktop": "Отваряне в Claude Desktop",
     "status.external_desktop": "%{name} е отворено в Claude Desktop",
     "status.external_taking_over": "Поемане на %{name} на %{host}…",
-    "repo.err_remote_taken": "That remote is already the project %{name}, cloned at %{path} on this machine.",
-    "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
-    "pill.pr_merged": " merged",
-    "pill.pr_closed": " closed"
+    "repo.err_remote_taken": "Този адрес вече е проектът %{name}, клониран в %{path} на тази машина.",
+    "repo.added_to_existing": "Този адрес вече е проектът %{name}; клонингът беше добавен към него.",
+    "pill.pr_merged": " слят",
+    "pill.pr_closed": " затворен"
   },
   "cs": {
     "backend.devcontainer": "Devcontainer",
@@ -1088,10 +1088,10 @@
     "dock.ctx_open_desktop": "Otevřít v Claude Desktop",
     "status.external_desktop": "%{name} otevřeno v Claude Desktop",
     "status.external_taking_over": "Přebírání %{name} na %{host}…",
-    "repo.err_remote_taken": "That remote is already the project %{name}, cloned at %{path} on this machine.",
-    "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
-    "pill.pr_merged": " merged",
-    "pill.pr_closed": " closed"
+    "repo.err_remote_taken": "Tato adresa už patří projektu %{name}, naklonovanému v %{path} na tomto počítači.",
+    "repo.added_to_existing": "Tato adresa už patří projektu %{name}; klon byl přidán k němu.",
+    "pill.pr_merged": " sloučeno",
+    "pill.pr_closed": " zavřeno"
   },
   "de": {
     "backend.devcontainer": "Devcontainer",
@@ -1635,10 +1635,10 @@
     "dock.ctx_open_desktop": "In Claude Desktop öffnen",
     "status.external_desktop": "%{name} in Claude Desktop geöffnet",
     "status.external_taking_over": "%{name} auf %{host} wird übernommen…",
-    "repo.err_remote_taken": "That remote is already the project %{name}, cloned at %{path} on this machine.",
-    "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
-    "pill.pr_merged": " merged",
-    "pill.pr_closed": " closed"
+    "repo.err_remote_taken": "Dieses Remote ist bereits das Projekt %{name}, geklont unter %{path} auf diesem Rechner.",
+    "repo.added_to_existing": "Dieses Remote ist bereits das Projekt %{name}; dieser Klon wurde ihm hinzugefügt.",
+    "pill.pr_merged": " gemergt",
+    "pill.pr_closed": " geschlossen"
   },
   "en": {
     "backend.devcontainer": "Devcontainer",
@@ -2729,10 +2729,10 @@
     "dock.ctx_open_desktop": "Abrir en Claude Desktop",
     "status.external_desktop": "%{name} abierto en Claude Desktop",
     "status.external_taking_over": "Tomando el control de %{name} en %{host}…",
-    "repo.err_remote_taken": "That remote is already the project %{name}, cloned at %{path} on this machine.",
-    "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
-    "pill.pr_merged": " merged",
-    "pill.pr_closed": " closed"
+    "repo.err_remote_taken": "Ese remoto ya es el proyecto %{name}, clonado en %{path} en esta máquina.",
+    "repo.added_to_existing": "Ese remoto ya es el proyecto %{name}; este clon se le ha añadido.",
+    "pill.pr_merged": " fusionado",
+    "pill.pr_closed": " cerrado"
   },
   "fr": {
     "backend.devcontainer": "Devcontainer",
@@ -3276,10 +3276,10 @@
     "dock.ctx_open_desktop": "Ouvrir dans Claude Desktop",
     "status.external_desktop": "%{name} ouvert dans Claude Desktop",
     "status.external_taking_over": "Reprise de %{name} sur %{host}…",
-    "repo.err_remote_taken": "That remote is already the project %{name}, cloned at %{path} on this machine.",
-    "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
-    "pill.pr_merged": " merged",
-    "pill.pr_closed": " closed"
+    "repo.err_remote_taken": "Ce dépôt distant est déjà le projet %{name}, cloné dans %{path} sur cette machine.",
+    "repo.added_to_existing": "Ce dépôt distant est déjà le projet %{name} ; ce clone lui a été ajouté.",
+    "pill.pr_merged": " fusionnée",
+    "pill.pr_closed": " fermée"
   },
   "it": {
     "backend.devcontainer": "Devcontainer",
@@ -3823,10 +3823,10 @@
     "dock.ctx_open_desktop": "Apri in Claude Desktop",
     "status.external_desktop": "%{name} aperto in Claude Desktop",
     "status.external_taking_over": "Presa di controllo di %{name} su %{host}…",
-    "repo.err_remote_taken": "That remote is already the project %{name}, cloned at %{path} on this machine.",
-    "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
-    "pill.pr_merged": " merged",
-    "pill.pr_closed": " closed"
+    "repo.err_remote_taken": "Questo remoto è già il progetto %{name}, clonato in %{path} su questa macchina.",
+    "repo.added_to_existing": "Questo remoto è già il progetto %{name}; questo clone gli è stato aggiunto.",
+    "pill.pr_merged": " unita",
+    "pill.pr_closed": " chiusa"
   },
   "ja": {
     "backend.devcontainer": "Devcontainer",
@@ -4370,10 +4370,10 @@
     "dock.ctx_open_desktop": "Claude Desktop で開く",
     "status.external_desktop": "%{name} を Claude Desktop で開きました",
     "status.external_taking_over": "%{host} の %{name} を引き継いでいます…",
-    "repo.err_remote_taken": "That remote is already the project %{name}, cloned at %{path} on this machine.",
-    "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
-    "pill.pr_merged": " merged",
-    "pill.pr_closed": " closed"
+    "repo.err_remote_taken": "このリモートはすでにプロジェクト %{name} です。このマシンでは %{path} にクローンされています。",
+    "repo.added_to_existing": "このリモートはすでにプロジェクト %{name} です。このクローンをそのプロジェクトに追加しました。",
+    "pill.pr_merged": " マージ済み",
+    "pill.pr_closed": " クローズ済み"
   },
   "ko": {
     "backend.devcontainer": "Devcontainer",
@@ -4917,10 +4917,10 @@
     "dock.ctx_open_desktop": "Claude Desktop에서 열기",
     "status.external_desktop": "%{name}을(를) Claude Desktop에서 열었습니다",
     "status.external_taking_over": "%{host}의 %{name} 이어받는 중…",
-    "repo.err_remote_taken": "That remote is already the project %{name}, cloned at %{path} on this machine.",
-    "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
-    "pill.pr_merged": " merged",
-    "pill.pr_closed": " closed"
+    "repo.err_remote_taken": "이 원격은 이미 프로젝트 %{name}이며, 이 컴퓨터의 %{path}에 클론되어 있습니다.",
+    "repo.added_to_existing": "이 원격은 이미 프로젝트 %{name}입니다. 이 클론을 해당 프로젝트에 추가했습니다.",
+    "pill.pr_merged": " 병합됨",
+    "pill.pr_closed": " 닫힘"
   },
   "pt-BR": {
     "backend.devcontainer": "Devcontainer",
@@ -5464,10 +5464,10 @@
     "dock.ctx_open_desktop": "Abrir no Claude Desktop",
     "status.external_desktop": "%{name} aberto no Claude Desktop",
     "status.external_taking_over": "Assumindo %{name} em %{host}…",
-    "repo.err_remote_taken": "That remote is already the project %{name}, cloned at %{path} on this machine.",
-    "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
-    "pill.pr_merged": " merged",
-    "pill.pr_closed": " closed"
+    "repo.err_remote_taken": "Esse remoto já é o projeto %{name}, clonado em %{path} nesta máquina.",
+    "repo.added_to_existing": "Esse remoto já é o projeto %{name}; este clone foi adicionado a ele.",
+    "pill.pr_merged": " mesclado",
+    "pill.pr_closed": " fechado"
   },
   "ru": {
     "backend.devcontainer": "Devcontainer",
@@ -6011,10 +6011,10 @@
     "dock.ctx_open_desktop": "Открыть в Claude Desktop",
     "status.external_desktop": "%{name} открыт в Claude Desktop",
     "status.external_taking_over": "Перехват %{name} на %{host}…",
-    "repo.err_remote_taken": "That remote is already the project %{name}, cloned at %{path} on this machine.",
-    "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
-    "pill.pr_merged": " merged",
-    "pill.pr_closed": " closed"
+    "repo.err_remote_taken": "Этот удалённый репозиторий уже является проектом %{name}, клонированным в %{path} на этой машине.",
+    "repo.added_to_existing": "Этот удалённый репозиторий уже является проектом %{name}; клон добавлен к нему.",
+    "pill.pr_merged": " слит",
+    "pill.pr_closed": " закрыт"
   },
   "th": {
     "backend.devcontainer": "Devcontainer",
@@ -6558,10 +6558,10 @@
     "dock.ctx_open_desktop": "เปิดใน Claude Desktop",
     "status.external_desktop": "เปิด %{name} ใน Claude Desktop แล้ว",
     "status.external_taking_over": "กำลังรับช่วง %{name} บน %{host}…",
-    "repo.err_remote_taken": "That remote is already the project %{name}, cloned at %{path} on this machine.",
-    "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
-    "pill.pr_merged": " merged",
-    "pill.pr_closed": " closed"
+    "repo.err_remote_taken": "รีโมตนี้เป็นโปรเจกต์ %{name} อยู่แล้ว โดยโคลนไว้ที่ %{path} บนเครื่องนี้",
+    "repo.added_to_existing": "รีโมตนี้เป็นโปรเจกต์ %{name} อยู่แล้ว จึงเพิ่มโคลนนี้เข้าไปในโปรเจกต์นั้น",
+    "pill.pr_merged": " รวมแล้ว",
+    "pill.pr_closed": " ปิดแล้ว"
   },
   "uk": {
     "backend.devcontainer": "Devcontainer",
@@ -7105,10 +7105,10 @@
     "dock.ctx_open_desktop": "Відкрити в Claude Desktop",
     "status.external_desktop": "%{name} відкрито в Claude Desktop",
     "status.external_taking_over": "Перехоплення %{name} на %{host}…",
-    "repo.err_remote_taken": "That remote is already the project %{name}, cloned at %{path} on this machine.",
-    "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
-    "pill.pr_merged": " merged",
-    "pill.pr_closed": " closed"
+    "repo.err_remote_taken": "Цей віддалений репозиторій уже є проєктом %{name}, клонованим у %{path} на цій машині.",
+    "repo.added_to_existing": "Цей віддалений репозиторій уже є проєктом %{name}; клон додано до нього.",
+    "pill.pr_merged": " злито",
+    "pill.pr_closed": " закрито"
   },
   "vi": {
     "backend.devcontainer": "Devcontainer",
@@ -7652,10 +7652,10 @@
     "dock.ctx_open_desktop": "Mở trong Claude Desktop",
     "status.external_desktop": "Đã mở %{name} trong Claude Desktop",
     "status.external_taking_over": "Đang tiếp quản %{name} trên %{host}…",
-    "repo.err_remote_taken": "That remote is already the project %{name}, cloned at %{path} on this machine.",
-    "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
-    "pill.pr_merged": " merged",
-    "pill.pr_closed": " closed"
+    "repo.err_remote_taken": "Remote này đã là dự án %{name}, được clone tại %{path} trên máy này.",
+    "repo.added_to_existing": "Remote này đã là dự án %{name}; bản clone này đã được thêm vào dự án đó.",
+    "pill.pr_merged": " đã hợp nhất",
+    "pill.pr_closed": " đã đóng"
   },
   "zh-CN": {
     "backend.devcontainer": "Devcontainer",
@@ -8199,9 +8199,9 @@
     "dock.ctx_open_desktop": "在 Claude Desktop 中打开",
     "status.external_desktop": "已在 Claude Desktop 中打开 %{name}",
     "status.external_taking_over": "正在接管 %{host} 上的 %{name}…",
-    "repo.err_remote_taken": "That remote is already the project %{name}, cloned at %{path} on this machine.",
-    "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
-    "pill.pr_merged": " merged",
-    "pill.pr_closed": " closed"
+    "repo.err_remote_taken": "该远程仓库已是项目 %{name}，在本机克隆于 %{path}。",
+    "repo.added_to_existing": "该远程仓库已是项目 %{name}；已将此克隆添加到该项目。",
+    "pill.pr_merged": " 已合并",
+    "pill.pr_closed": " 已关闭"
   }
 }
