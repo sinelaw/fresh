@@ -33,7 +33,6 @@ use ratatui::buffer::{Buffer, Cell};
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier};
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Weak};
 
 /// Paint the images a terminal pane shows: `draws` are in the pane's cells,
@@ -81,7 +80,7 @@ pub(crate) fn paint_pane_images(
             });
         } else {
             let snapshot = cells_of(&draw)
-                .map(|p| buf.cell(p).map(cell_sig).unwrap_or(0))
+                .map(|p| buf.cell(p).cloned().unwrap_or_default())
                 .collect();
             host.record_painted(PaintedImage { draw, snapshot });
         }
@@ -126,16 +125,6 @@ fn cells_of(draw: &ImageDraw) -> impl Iterator<Item = Position> + '_ {
     let [_, _, cols, rows] = draw.part;
     let (x, y) = (draw.at.0 as u16, draw.at.1 as u16);
     (0..rows).flat_map(move |r| (0..cols).map(move |c| Position::new(x + c, y + r)))
-}
-
-fn cell_sig(cell: &Cell) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    cell.symbol().hash(&mut h);
-    cell.fg.hash(&mut h);
-    cell.bg.hash(&mut h);
-    cell.underline_color.hash(&mut h);
-    cell.modifier.hash(&mut h);
-    h.finish()
 }
 
 fn paint_half_blocks(
@@ -207,7 +196,7 @@ fn visible_pieces(buf: &Buffer, painted: Vec<PaintedImage>) -> Vec<(PieceKey, Im
         let [c0, r0, cols, rows] = draw.part;
         let clear: Vec<bool> = cells_of(&draw)
             .zip(&snapshot)
-            .map(|(p, sig)| buf.cell(p).map(cell_sig) == Some(*sig))
+            .map(|(p, cell)| buf.cell(p) == Some(cell))
             .collect();
         if clear.iter().all(|&v| v) {
             out.push(((base.0, base.1, base.2, 0), draw));
@@ -269,7 +258,7 @@ struct SixelShown {
     size: (u16, u16),
     bytes: Arc<Vec<u8>>,
     /// The cells under it as the frame that drew it left them.
-    sigs: Vec<u64>,
+    cells: Vec<Cell>,
 }
 
 /// What Fresh has put on the outer terminal, kept across frames so each
@@ -619,15 +608,15 @@ impl ImageCompositor {
             let Some(bytes) = image_render::sixel(&draw, cell) else {
                 continue;
             };
-            let sigs = cells_of(&draw)
-                .map(|p| buf.cell(p).map(cell_sig).unwrap_or(0))
+            let cells = cells_of(&draw)
+                .map(|p| buf.cell(p).cloned().unwrap_or_default())
                 .collect();
             now.push(SixelShown {
                 key: *key,
                 at: (draw.at.0 as u16, draw.at.1 as u16),
                 size: (draw.part[2], draw.part[3]),
                 bytes,
-                sigs,
+                cells,
             });
         }
         let same = now.len() == self.sixel_shown.len()
@@ -636,7 +625,7 @@ impl ImageCompositor {
                     && a.at == b.at
                     && a.size == b.size
                     && Arc::ptr_eq(&a.bytes, &b.bytes)
-                    && a.sigs == b.sigs
+                    && a.cells == b.cells
             });
         if same {
             return;
@@ -1080,6 +1069,35 @@ mod tests {
         assert_eq!(sent.matches("a=t,").count(), 2, "{sent}");
         assert!(sent.contains("f=100"), "one of the 95 MiB images: {sent}");
         assert!(sent.contains("f=32"), "the page: {sent}");
+    }
+
+    /// Timing harness, not a check: the occlusion bookkeeping for a page-sized
+    /// image. `cargo test -p fresh-editor --lib occlusion_timing -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn occlusion_timing() {
+        let host = host(GraphicsBackend::Kitty);
+        let mut comp = ImageCompositor::default();
+        let img = image(1197, 720);
+        let rounds = 500;
+        let start = std::time::Instant::now();
+        for _ in 0..rounds {
+            let mut buf = Buffer::empty(Rect::new(0, 0, 140, 45));
+            paint_pane_images(
+                &mut buf,
+                Rect::new(0, 1, 133, 40),
+                vec![draw(img.clone(), (0, 0), (133, 40))],
+                &host,
+                true,
+                None,
+            );
+            comp.collect(&buf, &host);
+            comp.finish_frame(&buf, &host);
+        }
+        println!(
+            "occlusion for a 133x40-cell image: {:?} per frame",
+            start.elapsed() / rounds
+        );
     }
 
     #[test]

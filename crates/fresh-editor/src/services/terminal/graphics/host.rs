@@ -188,9 +188,9 @@ impl Default for HostInner {
 pub struct PaintedImage {
     /// With `at` in frame cells, clipped to the pane.
     pub draw: ImageDraw,
-    /// A signature of each cell it covers (row by row) as the pane left it,
-    /// so the frame can tell which of them something later painted over.
-    pub snapshot: Vec<u64>,
+    /// The cells it covers (row by row) as the pane left them, so the frame
+    /// can tell which of them something later painted over.
+    pub snapshot: Vec<ratatui::buffer::Cell>,
 }
 
 impl std::fmt::Debug for GraphicsHost {
