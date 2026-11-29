@@ -1544,23 +1544,19 @@ impl Editor {
                 .get(&terminal_id)
                 .filter(|argv| !argv.is_empty())
                 .cloned(),
-            resume: window
-                .terminal_resume_commands
-                .get(&terminal_id)
-                .filter(|argv| !argv.is_empty())
-                .cloned(),
+            agent_resume: window.terminal_agent_resume.get(&terminal_id).cloned(),
             ephemeral: window.ephemeral_terminals.contains(&terminal_id),
             script_access: window.terminal_has_script_access(terminal_id),
             title: None,
             auto_title: None,
             held_by_trust: false,
-            resume_requires: window.terminal_resume_requires.get(&terminal_id).cloned(),
             // The launcher named what a conversation leaves behind: the
             // window's own machine says whether it is there. Named nothing,
             // or where it pointed can't be read: a resume, as ever.
             nothing_to_resume: window
-                .terminal_resume_requires
+                .terminal_agent_resume
                 .get(&terminal_id)
+                .and_then(|r| r.requires.as_deref())
                 .is_some_and(|path| window.resume_target_missing(path)),
         }
     }

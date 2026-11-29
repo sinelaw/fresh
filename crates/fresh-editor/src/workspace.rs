@@ -906,6 +906,26 @@ pub struct AgentResume {
     /// quit before one began is restored from its launch command instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requires: Option<PathBuf>,
+    /// Starts the agent afresh, when its conversation is not to be resumed
+    /// (`CreateWindowWithTerminalOptions::relaunch`). Absent in workspaces
+    /// written before this field existed, which re-run the launch command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relaunch: Option<Vec<String>>,
+}
+
+impl AgentResume {
+    /// From a launcher's options; `None` without a resume argv.
+    pub fn from_options(
+        resume: Option<Vec<String>>,
+        requires: Option<String>,
+        relaunch: Option<Vec<String>>,
+    ) -> Option<Self> {
+        Some(Self {
+            argv: resume.filter(|argv| !argv.is_empty())?,
+            requires: requires.filter(|p| !p.is_empty()).map(PathBuf::from),
+            relaunch: relaunch.filter(|argv| !argv.is_empty()),
+        })
+    }
 }
 
 // ============================================================================

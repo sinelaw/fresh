@@ -1403,6 +1403,7 @@ impl Editor {
                 title,
                 resume,
                 resume_requires,
+                relaunch,
                 env,
                 allow_script,
                 adopt_window,
@@ -1414,8 +1415,7 @@ impl Editor {
                     cwd,
                     command,
                     title,
-                    resume,
-                    resume_requires,
+                    crate::workspace::AgentResume::from_options(resume, resume_requires, relaunch),
                     env,
                     allow_script,
                     adopt_window,
@@ -2255,6 +2255,8 @@ impl Editor {
                 command,
                 title,
                 resume,
+                resume_requires,
+                relaunch,
                 env,
                 allow_script,
                 request_id,
@@ -2268,7 +2270,7 @@ impl Editor {
                     window_id,
                     command,
                     title,
-                    resume,
+                    crate::workspace::AgentResume::from_options(resume, resume_requires, relaunch),
                     env,
                     allow_script,
                     request_id,
@@ -5136,8 +5138,7 @@ impl Editor {
         cwd: Option<String>,
         command: Option<Vec<String>>,
         title: Option<String>,
-        resume: Option<Vec<String>>,
-        resume_requires: Option<String>,
+        agent_resume: Option<crate::workspace::AgentResume>,
         env: Option<std::collections::HashMap<String, String>>,
         allow_script: bool,
         adopt_window: Option<fresh_core::WindowId>,
@@ -5205,19 +5206,12 @@ impl Editor {
             command,
             title,
             new_connection,
-            resume,
+            agent_resume,
             env,
             allow_script,
             adopt,
         ) {
             Ok((window_id, terminal_id, buffer_id)) => {
-                if let (Some(path), Some(w)) = (
-                    resume_requires.filter(|p| !p.is_empty()),
-                    self.windows.get_mut(&window_id),
-                ) {
-                    w.terminal_resume_requires
-                        .insert(terminal_id, std::path::PathBuf::from(path));
-                }
                 let api_result = fresh_core::api::SessionWithTerminalResult {
                     window_id: window_id.0,
                     // The durable id is minted with the window, so a caller
@@ -5258,7 +5252,7 @@ impl Editor {
         target_session_id: Option<fresh_core::WindowId>,
         command: Option<Vec<String>>,
         title: Option<String>,
-        resume: Option<Vec<String>>,
+        agent_resume: Option<crate::workspace::AgentResume>,
         env: Option<std::collections::HashMap<String, String>>,
         allow_script: bool,
         request_id: u64,
@@ -5323,7 +5317,7 @@ impl Editor {
             // terminal at all: it vanished on workspace save, and a restart
             // respawned a bare shell instead of the agent.
             if let Ok((terminal_id, _, _)) = &spawned {
-                target.mark_terminal_restorable(*terminal_id, command, resume);
+                target.mark_terminal_restorable(*terminal_id, command, agent_resume);
                 // File the token this terminal's child was handed, so workspace
                 // capture persists the grant and a restore re-mints it.
                 target.record_terminal_script_token(*terminal_id, &terminal_env);

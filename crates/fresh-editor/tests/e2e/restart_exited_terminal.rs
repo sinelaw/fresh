@@ -93,6 +93,8 @@ fn spawn_agent_terminal(harness: &mut EditorTestHarness, launch: &[&str], resume
             command: Some(argv(launch)),
             title: None,
             resume: resume.map(argv),
+            resume_requires: None,
+            relaunch: None,
             env: None,
             allow_script: false,
             request_id: 0,

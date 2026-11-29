@@ -106,6 +106,8 @@ fn new_session_renders_terminal_output_without_keypress() {
             ]),
             title: Some("agent".into()),
             resume: None,
+            resume_requires: None,
+            relaunch: None,
             env: None,
             allow_script: false,
             request_id: 0,

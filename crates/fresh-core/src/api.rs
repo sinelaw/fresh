@@ -4158,6 +4158,9 @@ pub enum PluginCommand {
         /// See `CreateWindowWithTerminalOptions::resume_requires`.
         #[serde(default)]
         resume_requires: Option<String>,
+        /// See `CreateWindowWithTerminalOptions::relaunch`.
+        #[serde(default)]
+        relaunch: Option<Vec<String>>,
         /// Extra env for the spawned terminal; see
         /// `CreateWindowWithTerminalOptions::env`.
         env: Option<std::collections::HashMap<String, String>>,
@@ -6179,6 +6182,12 @@ pub enum PluginCommand {
         /// See `CreateTerminalOptions::resume`.
         #[serde(default)]
         resume: Option<Vec<String>>,
+        /// See `CreateTerminalOptions::resume_requires`.
+        #[serde(default)]
+        resume_requires: Option<String>,
+        /// See `CreateTerminalOptions::relaunch`.
+        #[serde(default)]
+        relaunch: Option<Vec<String>>,
         /// Extra env vars for the spawned child, on top of the
         /// inherited/activated env. See `CreateTerminalOptions::env`.
         /// `None` adds nothing.
@@ -7990,6 +7999,14 @@ pub struct CreateTerminalOptions {
     #[serde(default)]
     #[ts(optional)]
     pub resume: Option<Vec<String>>,
+    /// See `CreateWindowWithTerminalOptions.resumeRequires`.
+    #[serde(default)]
+    #[ts(optional)]
+    pub resume_requires: Option<String>,
+    /// See `CreateWindowWithTerminalOptions.relaunch`.
+    #[serde(default)]
+    #[ts(optional)]
+    pub relaunch: Option<Vec<String>>,
     /// When set, the host mints an unforgeable capability token bound
     /// to the TARGET window (the active window, or `windowId` when
     /// set) and injects it into the spawned terminal as
@@ -8066,6 +8083,15 @@ pub struct CreateWindowWithTerminalOptions {
     #[serde(default)]
     #[ts(optional)]
     pub resume_requires: Option<String>,
+    /// Argv that starts the agent afresh, for when its conversation is not
+    /// to be resumed: `terminal.resume_agents` is off, or another terminal
+    /// in the workspace would rejoin the same "latest" conversation. It must
+    /// not name a session `command` already used (`claude --session-id <id>`
+    /// is refused once that conversation exists) nor replay the start
+    /// prompt. Omitted, `command` is used.
+    #[serde(default)]
+    #[ts(optional)]
+    pub relaunch: Option<Vec<String>>,
     /// Extra environment variables to set in the spawned
     /// terminal's child process, on top of the inherited/activated
     /// env. Applied after the editor's control vars (`TERM`,
