@@ -6,6 +6,8 @@ import { test, expect, useServer, Editor } from "./fixtures.mjs";
 const server = useServer({
   "command.py": "x = 1\n",
   "other.py": "y = 2\n",
+  "resolve.py": "x = 1\n",
+  "complete.py": "x = 1\n",
 }, null, {});
 
 /** Open `name` and wait for its language server. */
@@ -37,4 +39,28 @@ test("a code action's command edits through the language server, opening the fil
   await page.locator(".pane.active .tab", { hasText: "other.py" }).click();
   await ed.expectLines(["# from a command", "y = 2"]);
   expect(server().read("other.py")).toBe("y = 2\n");
+});
+
+test("a lazy code action is resolved before it is applied", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await openPython(ed, "resolve.py");
+  await ed.press("Control+.");
+  await pick(ed, "Add a header");
+  await ed.expectLines(["# header", "x = 1"]);
+  await expect(ed.status).toHaveText("Applied: Add a header (1 change(s))");
+});
+
+test("a completion shows its resolved documentation and makes its import", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await openPython(ed, "complete.py");
+  await ed.press("Control+End");
+  await ed.press("Control+Space");
+  await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText("alpha");
+  await expect(page.locator("#popup")).toHaveText("The alpha item.");
+  await ed.press("ArrowDown");
+  await expect(page.locator("#popup")).toHaveText("The beta item.");
+  await ed.press("ArrowUp", "Enter");
+  await expect(ed.prompt).toBeHidden();
+  await ed.expectLines(["import alpha", "x = 1", "alpha"]);
+  await expect(page.locator("#popup")).toBeHidden();
 });

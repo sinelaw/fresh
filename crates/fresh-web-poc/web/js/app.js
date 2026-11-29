@@ -380,7 +380,7 @@ export function popup(text, at) {
   h.classList.remove("hidden");
 }
 
-function hidePopup() { $("#popup").classList.add("hidden"); }
+export function hidePopup() { $("#popup").classList.add("hidden"); }
 
 // A key as menus show it ("C-S-p": Ctrl+Shift+P): a list of at most one
 // (none for what is not a key's name).
@@ -455,7 +455,8 @@ export class App {
     this.hostName = ws.map((w) => hostText(w.host)).at(0) ?? "";
     this.trusted = ws.some((w) => w.trusted);
     this.lspLanguages = new Set(ws.flatMap((w) => w.lsp));
-    this.lspStatus = noStatus(); // each language's server, as `lsp.status` events say
+    // Each language's server started so far, as `lsp.status` says.
+    this.lspStatus = ws.map((w) => w.servers).at(0) ?? noStatus();
     this.orchestrator = c.orchestrator;
     this.skins = c.skins;
     /** this.editing: Editing */
@@ -1576,7 +1577,8 @@ export class App {
       return;
     }
     if (ev.ev === "lsp.status") {
-      // A language server was stopped, restarted or failed to start.
+      // A language server was stopped, restarted or failed to start, or
+      // said what it offers.
       this.lspStatus = ev.status;
       this.host.emitStatus(ev.status);
       this.updateStatus();
@@ -1651,6 +1653,16 @@ export class App {
 
   // A language server answers for `b`: one is installed for its language
   // and not stopped (`lsp.stop`).
+  // Whether the server of `b`'s language answers `method`, as it said
+  // when it started.
+  /** method lspOffers(b: Buffer, method: String) => Boolean */
+  lspOffers(b, method) {
+    const lang = b.language;
+    if (lang === null || !this.lspAvailable(b)) return false;
+    /** const s: LspState | Undefined */
+    const s = this.lspStatus[lang];
+    return s !== undefined && s.kind === "running" && s.offers.includes(method);
+  }
   /** method lspAvailable(b: Buffer) => Boolean */
   lspAvailable(b) {
     const lang = b.language;

@@ -252,7 +252,8 @@ Operations:
 - `lsp.call` (any request about a document: `{doc, method, params,
   pos}`; or about the workspace, such as `workspace/symbol`: `{language,
   method, params}`, to that language's running server), `lsp.status` (`{language:
-  state}`, each an `LspState`: `{kind: "running"}`, `{kind: "stopped"}` or
+  state}`, each an `LspState`: `{kind: "running", offers}` — `offers`, the
+  methods its capabilities say it answers —, `{kind: "stopped"}` or
   `{kind: "failed", why}`), `lsp.restart` (`{language}`: the server starts again and is
   handed the language's open documents), `lsp.stop` (`{language}`: it
   stays stopped — no file starts it — until restarted; its documents'
@@ -297,7 +298,8 @@ is null for an untitled document saved as a file),
 `doc.reloaded` (`{doc, lost, info}`), `doc.info` (`{doc, info}`, after `doc.set`), `doc.indexing`, `doc.indexed`,
 `lsp.diagnostics`, `term.data`, `term.size`, `term.exit`, `proc.exit`,
 `fs.changed`, `workspace.trusted` (with the available language servers),
-`lsp.status` (`{status}`, after a server was restarted or stopped),
+`lsp.status` (`{status}`, after a server was restarted or stopped, or said
+what it offers; `hello` carries it too, as `servers`),
 `lsp.edited` (`{label, changes, opened}`: a language server edited files;
 `opened`, those opened for it, which the client shows in tabs) —
 to the clients of the workspace they concern; and to every client,

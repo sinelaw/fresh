@@ -15,7 +15,7 @@ import { rpc, failure } from "./rpc.js";
 import { wordAt as wordAtIn } from "./editing.js";
 import { whenSynced, filePath } from "./buffer.js";
 import { byteLen as byteLenOf } from "./utf8.js";
-import { lspOffset as lspOffsetIn, lspPosition as lspPositionIn } from "./app.js";
+import { lspOffset as lspOffsetIn, lspPosition as lspPositionIn, hidePopup } from "./app.js";
 import { found, listOf } from "./maybe.js";
 import { bufferHandle, viewHandle } from "./host.js";
 import { asCommand, asArgCommand } from "./commands.js";
@@ -210,8 +210,9 @@ export const message = (app, text) => app.setStatus(text);
 // server's own words), else the error as written.
 export const errorText = failure;
 export const showError = (app, e) => app.setStatus(errorText(e));
-// `text` in a popup under the caret.
+// `text` in a popup under the caret (until the caret moves, or `closePopup`).
 export const popup = (app, text) => app.popupAtCaret(text);
+export const closePopup = (_app) => { hidePopup(); };
 // Colours: {"--var": css} for the page's colour variables (style.css).
 export const setTheme = (app, vars) => app.applyTheme(vars);
 // Text shown when the pointer rests on a position: f(buffer, pos) -> string|null.
@@ -289,13 +290,17 @@ export const registerGrammar = (app, language, source, extensions) => app.regist
 // ---------------------------------------------------------------- language servers
 
 export const lspAvailable = (app, buffer) => { const b = held(app, buffer); return b !== undefined && app.lspAvailable(b); };
+// Whether `buffer`'s language server answers `method`
+// ("textDocument/documentHighlight"), as its capabilities say.
+export const lspOffers = (app, buffer, method) => { const b = held(app, buffer); return b !== undefined && app.lspOffers(b, method); };
 // A request about `buffer` (at byte `pos` when it is about a position).
 // A request about a buffer is sent once every edit made in it here is
 // sequenced: the server then has the text its positions were taken from.
 const edited = async (app, buffer) => { for (const b of found(held(app, buffer))) for (const f of b.file) await whenSynced(f); };
 export const lspRequest = async (app, buffer, method, params) => { await edited(app, buffer); return rpc("lsp.call", { doc: docOfHeld(app, buffer), method, params, pos: null }); };
 export const lspRequestAt = async (app, buffer, method, params, pos) => { await edited(app, buffer); return rpc("lsp.call", { doc: docOfHeld(app, buffer), method, params, pos }); };
-// A request about the workspace (`workspace/symbol`) to `language`'s server.
+// A request about no document (`workspace/symbol`, `completionItem/resolve`)
+// to `language`'s server.
 export const lspWorkspaceRequest = (_app, language, method, params) => rpc("lsp.call", { language, method, params });
 // LSP (line, character) to a byte offset in a held buffer, and back.
 export const lspOffset = (app, buffer, line, character) => { const b = held(app, buffer); return b !== undefined ? lspOffsetIn(b, line, character) : null; };

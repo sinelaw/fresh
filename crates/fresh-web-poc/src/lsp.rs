@@ -37,6 +37,9 @@ pub type OnRequest = Arc<dyn Fn(&str, &str, &Value) -> Value + Send + Sync>;
 /// link went).
 pub enum ServerEvent<'a> {
     Notification(&'a str, &'a Value),
+    /// What it offers changed ([`Server::offers`]): it answered
+    /// `initialize`.
+    Offers,
     Ended,
 }
 
@@ -60,6 +63,8 @@ pub struct Server {
     /// Its output ended (it exited, or its link went): nothing it was
     /// asked will be answered.
     ended: Arc<AtomicBool>,
+    /// Its capabilities, once it answered `initialize`.
+    capabilities: Arc<Mutex<Option<Value>>>,
     next_id: AtomicI64,
     child: Mutex<Child>,
     authority: Arc<dyn Authority>,
@@ -111,17 +116,20 @@ impl Server {
         let (queue, rx): (Sender<Value>, Receiver<Value>) = channel();
         let pending: Arc<Mutex<HashMap<i64, Sender<Value>>>> = Arc::default();
         let ended = Arc::new(AtomicBool::new(false));
+        let capabilities: Arc<Mutex<Option<Value>>> = Arc::default();
         let server = Arc::new(Server {
             language: language.to_string(),
             queue,
             pending: pending.clone(),
             ended: ended.clone(),
+            capabilities: capabilities.clone(),
             next_id: AtomicI64::new(1),
             child: Mutex::new(child),
             authority: ws.authority.clone(),
             host,
         });
 
+        let on_offers = on_notify.clone();
         // Replies to the server's own requests go out through the writer
         // thread too, so all writes are ordered.
         let replies = server.queue.clone();
@@ -170,6 +178,7 @@ impl Server {
         // The writer: initialize first, then everything queued, in order.
         let root_uri = path_to_file_uri(&ws.root);
         let pending_w = pending;
+        let lang = language.to_string();
         std::thread::spawn(move || {
             let (tx, init_rx) = channel();
             pending_w.lock().unwrap().insert(0, tx);
@@ -187,8 +196,23 @@ impl Server {
                             "synchronization": {"didSave": true},
                             "publishDiagnostics": {"versionSupport": true},
                             "hover": {"contentFormat": ["markdown", "plaintext"]},
-                            "completion": {"completionItem": {"snippetSupport": false}},
+                            "completion": {"completionItem": {
+                                "snippetSupport": false,
+                                "documentationFormat": ["markdown", "plaintext"],
+                                // Filled in when an item is selected or
+                                // accepted (`completionItem/resolve`).
+                                "resolveSupport": {"properties": ["documentation", "additionalTextEdits"]},
+                            }},
                             "definition": {},
+                            "codeAction": {
+                                "codeActionLiteralSupport": {"codeActionKind": {"valueSet": [
+                                    "", "quickfix", "refactor", "refactor.extract", "refactor.inline",
+                                    "refactor.rewrite", "source", "source.organizeImports",
+                                ]}},
+                                "dataSupport": true,
+                                // Filled in when it is applied.
+                                "resolveSupport": {"properties": ["edit"]},
+                            },
                         },
                         "workspace": {
                             "configuration": true,
@@ -202,9 +226,11 @@ impl Server {
             if write_msg(&mut stdin, &init).is_err() {
                 return;
             }
-            if init_rx.recv_timeout(Duration::from_secs(60)).is_err() {
+            let Ok(init) = init_rx.recv_timeout(Duration::from_secs(60)) else {
                 return;
-            }
+            };
+            *capabilities.lock().unwrap() = Some(init["result"]["capabilities"].clone());
+            on_offers(&lang, ServerEvent::Offers);
             let _ = write_msg(
                 &mut stdin,
                 &json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
@@ -222,6 +248,17 @@ impl Server {
         let _ = self
             .queue
             .send(json!({"jsonrpc": "2.0", "method": method, "params": params}));
+    }
+
+    /// The methods it answers, as its capabilities say (none until it
+    /// answered `initialize`), in the order of [`OFFERS`].
+    pub fn offers(&self) -> Vec<&'static str> {
+        self.capabilities
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(offered)
+            .unwrap_or_default()
     }
 
     /// Whether it ended (see `ended`).
@@ -280,6 +317,91 @@ impl Drop for Server {
     }
 }
 
+/// Each method a client may ask about, and where a server's capabilities
+/// say it answers it: the provider (offered when it is `true` or an
+/// object), and for a method that refines another's answer the provider
+/// option that offers it (`completionProvider.resolveProvider`).
+pub const OFFERS: &[(&str, &str, Option<&str>)] = &[
+    ("textDocument/hover", "hoverProvider", None),
+    ("textDocument/completion", "completionProvider", None),
+    (
+        "completionItem/resolve",
+        "completionProvider",
+        Some("resolveProvider"),
+    ),
+    ("textDocument/signatureHelp", "signatureHelpProvider", None),
+    ("textDocument/declaration", "declarationProvider", None),
+    ("textDocument/definition", "definitionProvider", None),
+    (
+        "textDocument/typeDefinition",
+        "typeDefinitionProvider",
+        None,
+    ),
+    (
+        "textDocument/implementation",
+        "implementationProvider",
+        None,
+    ),
+    ("textDocument/references", "referencesProvider", None),
+    (
+        "textDocument/documentHighlight",
+        "documentHighlightProvider",
+        None,
+    ),
+    (
+        "textDocument/documentSymbol",
+        "documentSymbolProvider",
+        None,
+    ),
+    ("textDocument/codeAction", "codeActionProvider", None),
+    (
+        "codeAction/resolve",
+        "codeActionProvider",
+        Some("resolveProvider"),
+    ),
+    (
+        "textDocument/formatting",
+        "documentFormattingProvider",
+        None,
+    ),
+    (
+        "textDocument/rangeFormatting",
+        "documentRangeFormattingProvider",
+        None,
+    ),
+    ("textDocument/rename", "renameProvider", None),
+    (
+        "textDocument/prepareRename",
+        "renameProvider",
+        Some("prepareProvider"),
+    ),
+    ("textDocument/foldingRange", "foldingRangeProvider", None),
+    (
+        "textDocument/selectionRange",
+        "selectionRangeProvider",
+        None,
+    ),
+    ("textDocument/inlayHint", "inlayHintProvider", None),
+    ("workspace/symbol", "workspaceSymbolProvider", None),
+    ("workspace/executeCommand", "executeCommandProvider", None),
+];
+
+/// The methods `caps` (a server's capabilities) offer.
+fn offered(caps: &Value) -> Vec<&'static str> {
+    let on = |v: &Value| v.as_bool().unwrap_or(v.is_object());
+    OFFERS
+        .iter()
+        .filter(|(_, provider, option)| {
+            let p = &caps[provider];
+            match option {
+                None => on(p),
+                Some(o) => p.is_object() && on(&p[o]),
+            }
+        })
+        .map(|(method, ..)| *method)
+        .collect()
+}
+
 /// A language's server in a workspace, once first asked for: running,
 /// stopped by the user, or failed to start (why). A stopped or failed one
 /// stays so (no file of the language starts it) until restarted.
@@ -304,7 +426,7 @@ impl Slot {
     fn state(&self) -> Value {
         match self {
             Slot::Running(s) if s.has_ended() => json!({"kind": "failed", "why": s.ending()}),
-            Slot::Running(_) => json!({"kind": "running"}),
+            Slot::Running(s) => json!({"kind": "running", "offers": s.offers()}),
             Slot::Stopped => json!({"kind": "stopped"}),
             Slot::Failed(why) => json!({"kind": "failed", "why": why}),
         }
@@ -486,5 +608,33 @@ impl Lsp {
             .iter()
             .map(|(k, v)| (k.clone(), v.state()))
             .collect::<serde_json::Map<_, _>>())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_server_offers_is_read_from_its_capabilities() {
+        let caps = json!({
+            "hoverProvider": true,
+            "definitionProvider": {"workDoneProgress": false},
+            "referencesProvider": false,
+            "completionProvider": {"resolveProvider": true},
+            "codeActionProvider": true,
+            "renameProvider": {"prepareProvider": false},
+        });
+        assert_eq!(
+            offered(&caps),
+            [
+                "textDocument/hover",
+                "textDocument/completion",
+                "completionItem/resolve",
+                "textDocument/definition",
+                "textDocument/codeAction",
+                "textDocument/rename",
+            ]
+        );
     }
 }

@@ -276,17 +276,23 @@ export function activate(app) {
       title: "Code actions",
       value: "",
       items: r.map((a) => ({ label: a.title, detail: a.kind ?? "", value: a })),
-      onAccept: ({ value: a }) => {
-        const run = async () => {
-          const edit = a.edit, cmd = a.command;
-          if (edit) await applyWorkspaceEdit(edit);
-          if (cmd) await ask(v, "workspace/executeCommand", { command: cmd.command, arguments: JSON.parse(cmd.arguments) });
-        };
-        run();
-      },
+      onAccept: ({ value: a }) => { applyAction(v, a).catch((e) => { fresh.showError(app, e); }); },
       onChange: (_it) => {},
       onCancel: () => {},
     });
+  };
+  // Apply a code action: its edit, then its command. One the server fills
+  // in lazily (no edit, no command, its `data` kept) is resolved first
+  // (`codeAction/resolve`), as the terminal editor does.
+  /** const applyAction: (ViewHandle, LspAction) => Promise<Undefined> */
+  const applyAction = async (v, given) => {
+    const lazy = given.resolve, lang = v.buffer.language();
+    /** let a: LspAction */
+    let a = given;
+    if (lazy !== null && lang !== null && fresh.lspOffers(app, v.buffer, "codeAction/resolve")) a = await fresh.lspWorkspaceRequest(app, lang, "codeAction/resolve", JSON.parse(lazy));
+    const edit = a.edit, cmd = a.command;
+    if (edit) fresh.message(app, `Applied: ${a.title} (${await applyWorkspaceEdit(edit)} change(s))`);
+    if (cmd) await ask(v, "workspace/executeCommand", { command: cmd.command, arguments: JSON.parse(cmd.arguments) });
   };
 
   const format = async () => {
@@ -308,28 +314,64 @@ export function activate(app) {
     const items = await askAt(v, "textDocument/completion", {}, pos);
     if (!items.length) return fresh.message(app, "No completions");
     const word = wordEnd(v.buffer.text(Math.max(0, v.cursor() - 100), v.cursor()) || "");
+    const lang = v.buffer.language();
+    // Each item as its server fills it in (`completionItem/resolve`: its
+    // documentation, the edits it makes elsewhere), asked once.
+    /** const filled: Map<String, Promise<LspCompletion>> */
+    const filled = new Map();
+    /** const full: (LspCompletion) => Promise<LspCompletion> */
+    const full = (i) => {
+      if (lang === null || !fresh.lspOffers(app, v.buffer, "completionItem/resolve")) return Promise.resolve(i);
+      const known = filled.get(i.resolve);
+      if (known !== undefined) return known;
+      /** const asked: Promise<LspCompletion> */
+      const asked = fresh.lspWorkspaceRequest(app, lang, "completionItem/resolve", JSON.parse(i.resolve)).catch(() => i);
+      filled.set(i.resolve, asked);
+      return asked;
+    };
+    // The selected item's documentation, beside the list.
+    /** let selected: LspCompletion | Null */
+    let selected = null;
+    /** const showDocs: (LspCompletion) => Promise<Undefined> */
+    const showDocs = async (i) => {
+      selected = i;
+      const given = i.documentation;
+      const doc = given !== null ? given : (await full(i)).documentation;
+      if (selected !== i) return;
+      if (doc === null) fresh.closePopup(app);
+      else fresh.popup(app, doc);
+    };
     fresh.pick(app, {
       title: "Complete",
       value: word,
       items: items.slice(0, 500).map((i) => ({ label: i.label, detail: i.detail ?? "", value: i })),
-      onAccept: ({ value: i }) => {
-        const vv = fresh.activeView(app);
-        if (!vv) return;
-        const b = vv.buffer;
-        // The range the server gave, else the word before the cursor.
-        const given = listOf(i.range).flatMap((r) => {
-          const s = fresh.lspOffset(app, b, r.start.line, r.start.character);
-          const e = fresh.lspOffset(app, b, r.end.line, r.end.character);
-          return s !== null && e !== null ? [{ start: s, end: e }] : [];
-        });
-        const before = fresh.byteLen(wordEnd(b.text(Math.max(0, vv.cursor() - 100), vv.cursor()) || ""));
-        const at = given.at(0) ?? { start: vv.cursor() - before, end: vv.cursor() };
-        b.replace(at.start, at.end, i.insert);
-        vv.setCursor(at.start + fresh.byteLen(i.insert), { center: false });
-      },
-      onChange: (_it) => {},
-      onCancel: () => {},
+      onAccept: ({ value: i }) => { selected = null; fresh.closePopup(app); accept(i, full).catch((e) => { fresh.showError(app, e); }); },
+      onChange: ({ value: i }) => { showDocs(i); },
+      onCancel: () => { selected = null; fresh.closePopup(app); },
     });
+  };
+  // Insert completion `i` in the active view, then the edits it makes
+  // elsewhere (an import): those it came with, else those `full` fills in.
+  /** const accept: (
+   *   LspCompletion,
+   *   (LspCompletion) => Promise<LspCompletion>,
+   * ) => Promise<Undefined> */
+  const accept = async (i, full) => {
+    const vv = fresh.activeView(app);
+    if (!vv) return;
+    const b = vv.buffer;
+    // The range the server gave, else the word before the cursor.
+    const given = listOf(i.range).flatMap((r) => {
+      const s = fresh.lspOffset(app, b, r.start.line, r.start.character);
+      const e = fresh.lspOffset(app, b, r.end.line, r.end.character);
+      return s !== null && e !== null ? [{ start: s, end: e }] : [];
+    });
+    const before = fresh.byteLen(wordEnd(b.text(Math.max(0, vv.cursor() - 100), vv.cursor()) || ""));
+    const at = given.at(0) ?? { start: vv.cursor() - before, end: vv.cursor() };
+    b.replace(at.start, at.end, i.insert);
+    vv.setCursor(at.start + fresh.byteLen(i.insert), { center: false });
+    const elsewhere = i.edits.length ? i.edits : (await full(i)).edits;
+    if (elsewhere.length) applyTextEdits(b, elsewhere);
   };
 
   // Hover contents as text: markdown's code fences dropped (the popup is

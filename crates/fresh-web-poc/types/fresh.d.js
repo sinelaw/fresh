@@ -322,9 +322,15 @@
  *   onClose: (() => Undefined) | Null,
  * } */
 
-// A language's server in the workspace: running, stopped by the user, or
-// failed to start (why); stopped and failed stay so until restarted.
-/** type LspState = {kind: "running"} | {kind: "stopped"} | {kind: "failed", why: String} */
+// A language's server in the workspace: running (with the methods it
+// answers, as its capabilities say: none until it has started), stopped by
+// the user, or failed to start (why); stopped and failed stay so until
+// restarted.
+/** type LspState =
+ *   | {kind: "running", offers: String[]}
+ *   | {kind: "stopped"}
+ *   | {kind: "failed", why: String}
+ */
 
 // ---------------------------------------------------------------- panel UI
 //
@@ -698,21 +704,28 @@
 // A command, its arguments as JSON text: the server's own, sent back as
 // they came (workspace/executeCommand).
 /** type LspCommand = {command: String, arguments: String} */
-// codeAction:
+// codeAction, and codeAction/resolve (`resolve`: the action as JSON text
+// when it is to be filled in by codeAction/resolve before it is applied;
+// null: it is complete):
 /** type LspAction = {
  *   title: String,
  *   kind: String | Null,
  *   edit: LspFileEdit[] | Null,
  *   command: LspCommand | Null,
+ *   resolve: String | Null,
  * } */
-// completion:
+// completion, and completionItem/resolve:
 // (`range`: what it replaces, at the version asked about; null: the word
-// before the cursor.)
+// before the cursor. `edits`: what it changes elsewhere, an import.
+// `resolve`: the item as JSON text, which completionItem/resolve takes.)
 /** type LspCompletion = {
  *   label: String,
  *   detail: String | Null,
  *   insert: String,
  *   range: LspRange | Null,
+ *   edits: LspTextEdit[],
+ *   documentation: String | Null,
+ *   resolve: String,
  * } */
 // signatureHelp (the active signature; null for none):
 /** type LspSignature = {label: String, documentation: String | Null} */
@@ -873,6 +886,7 @@
  *   trusted: Boolean,
  *   terminals: TermInfo[],
  *   lsp: String[],
+ *   servers: Dict<LspState>,
  * } */
 
 // A command's argument: what the palette passes after a prefix, a

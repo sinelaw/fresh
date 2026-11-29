@@ -102,11 +102,18 @@ impl Session {
                 let room = room.clone();
                 let docs = docs.clone();
                 let diags = diags.clone();
+                let weak = weak.clone();
                 Arc::new(move |lang, event| match event {
                     lsp::ServerEvent::Notification("textDocument/publishDiagnostics", params) => {
                         publish_diagnostics(&room, &docs, &diags, params)
                     }
                     lsp::ServerEvent::Notification(..) => {}
+                    // Every client learns what it can ask of it.
+                    lsp::ServerEvent::Offers => {
+                        if let Some(s) = weak.upgrade() {
+                            s.lsp_changed();
+                        }
+                    }
                     // Its viewers stop asking it (it stays failed until
                     // restarted; `lsp.status` says why).
                     lsp::ServerEvent::Ended => room.broadcast(&json!({
@@ -207,6 +214,8 @@ impl Session {
             // Finding the servers runs a probe on the host: only once
             // trusted (then sent with `workspace.trusted`).
             "lsp": if trusted { self.lsp.languages() } else { vec![] },
+            // Those started so far, as `lsp.status` reports them.
+            "servers": self.lsp.status(),
         })
     }
 
@@ -1086,8 +1095,8 @@ impl Session {
         self.lsp.status()
     }
 
-    /// Which servers run changed: every client is told, and the
-    /// workspace's status follows (its diagnostics).
+    /// Which servers run, or what one offers, changed: every client is
+    /// told, and the workspace's status follows (its diagnostics).
     fn lsp_changed(&self) {
         self.room
             .broadcast(&json!({"ev": "lsp.status", "status": self.lsp.status()}));
@@ -1926,6 +1935,33 @@ mod tests {
     /// A text edit inserting `text` at the start of a file.
     fn insert_at_start(text: &str) -> Value {
         json!({"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": text})
+    }
+
+    #[test]
+    fn what_a_language_server_offers_reaches_every_client() {
+        let (_dir, orch, s) = app(true);
+        let (_c, mut rx) = client(&orch);
+        let caps = json!({"documentHighlightProvider": null});
+        assert!(s.lsp.start("python", &fake_lsp(caps)).is_some());
+        let ev = event(&mut rx, "lsp.status", Duration::from_secs(10)).unwrap();
+        let offers = &ev["status"]["python"]["offers"];
+        assert!(
+            offers
+                .as_array()
+                .unwrap()
+                .contains(&json!("completionItem/resolve")),
+            "{offers}"
+        );
+        assert!(
+            !offers
+                .as_array()
+                .unwrap()
+                .contains(&json!("textDocument/documentHighlight")),
+            "{offers}"
+        );
+        // A page opened later reads it in `hello`.
+        let hello = orch.hello(&json!({}));
+        assert_eq!(&hello["workspace"]["servers"]["python"]["offers"], offers);
     }
 
     #[test]
