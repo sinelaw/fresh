@@ -1,0 +1,413 @@
+/// <reference path="../lib/fresh.d.ts" />
+
+// Agent state: reading working / needs you / done / idle from a workspace's
+// terminal output, the rules that recognise a question on screen, and the
+// explanation behind "Explain State".
+
+import { raw } from "../lib/widgets.ts";
+import { dockSettings } from "./settings.ts";
+import { type AgentSession, type AgentState, type DetectionRules, type StateExplanation } from "./types.ts";
+import { clampNum } from "./util.ts";
+
+const editor = getEditor();
+
+// =============================================================================
+// Session display helpers
+// =============================================================================
+
+// The detection timings in force: these defaults until a rules file sets
+// its own (`applyDetectionRules`). One object rather than three variables so
+// every reader sees the current values.
+export const timing = {
+  // A session counts as "working" only if its terminal printed something
+  // within this window. Agents are bursty — they pause to think or wait on
+  // the model between chunks — so a few seconds of grace keeps the dot from
+  // flickering idle mid-task. Too long and a finished agent reads as busy;
+  // 5s is a reasonable middle.
+  idleAfterMs: 5000,
+  // An output burst has to last at least this long before a quiet session
+  // counts as "done" (something to review). Shorter bursts are prompt
+  // redraws, a single echoed keystroke, a status line — not work.
+  workMinMs: 1500,
+  // How many trailing terminal lines `sessionState` inspects for a
+  // waiting-on-you prompt. Agents draw their question plus a short menu
+  // (`❯ 1. Yes  2. No`) so a handful of lines is enough.
+  recentLines: 6,
+};
+
+// Lines that mean "the agent is waiting on the user", generic across Claude
+// Code, Codex, Aider, Gemini and a plain shell `read -p`. Matched against the
+// last timing.recentLines lines only, so a question that scrolled off cannot keep a
+// row blocked forever. Agent CLIs redesign their chrome constantly, so this
+// built-in set is replaceable by data — see `loadDetectionRules`.
+export const BUILTIN_BLOCKED_SOURCES: string[] = [
+  "\\(y\\/n\\)|\\[y\\/n\\]|\\(yes\\/no\\)|\\[y\\/N\\]|\\[Y\\/n\\]",
+  "\\bdo you want to\\b",
+  "\\b(proceed|continue|allow|approve|confirm|accept)\\?",
+  "\\bpress (enter|return)\\b",
+  "[❯>]\\s*1[.)]\\s*yes",
+  "\\bdon'?t ask again\\b",
+  "\\bwaiting for (your )?(input|approval|confirmation)\\b",
+  "\\besc(ape)? to cancel\\b",
+  // A selection menu's footer — Claude Code's and Codex's first-run screens
+  // and their pickers end in one ("Enter to confirm · Esc to cancel").
+  "\\benter to (confirm|select|continue)\\b",
+  // Claude Code's first-run screens that end in nothing the rules above
+  // read as a question, though an agent sitting on one waits on the user as
+  // surely as on a permission prompt: the theme picker (its last line is the
+  // syntax-theme hint) and the sign-in method picker.
+  "\\bsyntax theme: .*\\(ctrl\\+t to (disable|enable)\\)",
+  "\\bselect login method\\b",
+];
+
+export const BUILTIN_RULES_VERSION = 2;
+
+let detectionRules: DetectionRules = {
+  version: BUILTIN_RULES_VERSION,
+  source: "built-in",
+  blocked: BUILTIN_BLOCKED_SOURCES,
+};
+
+// The compiled rules and the sources they came from, in lockstep: a rule
+// that does not compile is dropped from both, so an index into one names
+// the same rule in the other (`explain` reports the source).
+let BLOCKED_COMPILED_SOURCES: string[] = [];
+
+let BLOCKED_PATTERNS: RegExp[] = compileBlocked(BUILTIN_BLOCKED_SOURCES);
+
+// Compile rule sources case-insensitively, dropping any that do not parse
+// (one bad rule in a fetched file must not disable detection).
+export function compileBlocked(sources: string[]): RegExp[] {
+  const out: RegExp[] = [];
+  const kept: string[] = [];
+  for (const src of sources) {
+    if (hasNestedQuantifier(src)) {
+      editor.warn(`orchestrator: detection rule can backtrack catastrophically, skipped: ${src}`);
+      continue;
+    }
+    try {
+      out.push(new RegExp(src, "i"));
+      kept.push(src);
+    } catch {
+      editor.warn(`orchestrator: detection rule does not compile, skipped: ${src}`);
+    }
+  }
+  BLOCKED_COMPILED_SOURCES = kept;
+  return out;
+}
+
+export function detectionRulesFile(): string {
+  return editor.pathJoin(editor.getDataDir(), "orchestrator", "detection-rules.json");
+}
+
+export function parseDetectionRules(raw: string): Omit<DetectionRules, "source"> | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+  const p = parsed as Record<string, unknown>;
+  // `Number.isFinite`, not `typeof === "number"`: `1e999` parses as `Infinity`,
+  // beats every on-disk version, and `JSON.stringify` writes it back as
+  // `null` — after which the file never parses again and the plugin silently
+  // re-downloads and re-corrupts it on every start. `NaN` loses every
+  // comparison instead, which is quieter but just as wrong.
+  if (!Number.isFinite(p.version as number) || !Array.isArray(p.blocked)) return null;
+  const blocked = p.blocked.filter((x): x is string => typeof x === "string" && x !== "");
+  if (blocked.length === 0) return null;
+  const num = (v: unknown): number | undefined =>
+    typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined;
+  return {
+    version: p.version as number,
+    blocked,
+    workMinMs: num(p.workMinMs),
+    idleAfterMs: num(p.idleAfterMs),
+    recentLines: num(p.recentLines),
+  };
+}
+
+// Bounds on what a rules file may ask for. The patterns run on the plugin
+// thread against every terminal line of every session, and when
+// `detection_rules_url` is set the file is remote, mutable data — so the host
+// serving it decides what this plugin executes on every render.
+//
+// **Length and count bound volume, not cost.** They are here because a file
+// with ten thousand rules would be slow whatever the rules are. They do
+// nothing about backtracking: `(a+)+$` is six characters, and against thirty
+// `x`s it does not finish. That is what `hasNestedQuantifier` is for, and it
+// is a heuristic, not a proof — it rejects a quantified group that contains a
+// quantifier, which is the shape every published catastrophic pattern takes,
+// and it does not catch ambiguous alternation (`(a|a)+`). JavaScript gives a
+// regex no deadline, so a rule that gets past this and does not terminate
+// hangs the plugin thread.
+export const RULES_MAX_PATTERNS = 64;
+
+export const RULES_MAX_PATTERN_LEN = 200;
+
+// Star height of two or more: a group carrying a quantifier, itself
+// quantified. `(a+)+`, `(a*)*`, `(?:x+y+)+`, `(a?)*`. Scans rather than
+// parses — escapes are skipped, character classes are opaque, and `?` counts
+// as an inner quantifier but not as an outer one, since `(a+)?` is bounded.
+export function hasNestedQuantifier(src: string): boolean {
+  const outer: boolean[] = [];
+  let quantified = false;
+  let inClass = false;
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (c === "\\") {
+      i++;
+      continue;
+    }
+    if (inClass) {
+      if (c === "]") inClass = false;
+      continue;
+    }
+    if (c === "[") {
+      inClass = true;
+      continue;
+    }
+    if (c === "(") {
+      outer.push(quantified);
+      quantified = false;
+      continue;
+    }
+    if (c === ")") {
+      const inner = quantified;
+      quantified = outer.pop() ?? false;
+      const next = src[i + 1];
+      if (inner && (next === "*" || next === "+" || next === "{")) return true;
+      if (next === "*" || next === "+" || next === "?" || next === "{") quantified = true;
+      continue;
+    }
+    if (c === "*" || c === "+" || c === "?" || c === "{") quantified = true;
+  }
+  return false;
+}
+
+// Returns whether the file's own patterns survived the bounds and the
+// compiler. A caller that is about to persist the file needs to know: a file
+// whose every rule is unusable must not be written, or the fallback repeats
+// on every start with nothing to show for it.
+export function applyDetectionRules(rules: DetectionRules): boolean {
+  const dropped = rules.blocked.filter((p) => p.length > RULES_MAX_PATTERN_LEN).length;
+  if (dropped > 0) editor.warn(`orchestrator: ${dropped} detection rule(s) over ${RULES_MAX_PATTERN_LEN} chars, skipped`);
+  let blocked = rules.blocked
+    .filter((p) => p.length <= RULES_MAX_PATTERN_LEN)
+    .slice(0, RULES_MAX_PATTERNS);
+  let patterns = compileBlocked(blocked);
+  // The bounds and the compiler both drop rules; between them they must not
+  // leave nothing detecting, which would read as "no agent ever blocked".
+  const usable = patterns.length > 0;
+  let meta = rules;
+  if (!usable) {
+    editor.warn("orchestrator: no usable detection rule in the file, using the built-ins");
+    blocked = BUILTIN_BLOCKED_SOURCES;
+    patterns = compileBlocked(blocked);
+    // **Say which rules are actually in force.** Keeping the file's version
+    // and source here made `Explain State` and `agent explain --json` report
+    // `v999 (url)` while the built-ins were doing the detecting.
+    meta = { ...rules, version: BUILTIN_RULES_VERSION, source: "built-in" };
+  }
+  detectionRules = { ...meta, blocked };
+  BLOCKED_PATTERNS = patterns;
+  timing.workMinMs = clampNum(rules.workMinMs, 200, 60_000, 1500);
+  timing.idleAfterMs = clampNum(rules.idleAfterMs, 1000, 120_000, 5000);
+  timing.recentLines = Math.floor(clampNum(rules.recentLines, 1, 50, 6));
+  return usable;
+}
+
+// Load the rules file if there is one (else the built-ins), then — when
+// `detection_rules_url` is set — fetch the published set and adopt it if its
+// version is newer than what is on disk. Best-effort throughout: a missing
+// file, a bad download or an unreachable host leaves the current rules.
+// Set when the last load found a rules file it could not use, so a reload
+// from the palette can say so instead of reporting the rules still in
+// force as if the file had been read.
+let detectionRulesProblem: string | null = null;
+
+// The rules file the last load could not use, by name, or null.
+export function rulesFileProblem(): string | null {
+  return detectionRulesProblem;
+}
+
+// Whether a rules download is already running; see `loadDetectionRules`.
+let fetchInFlight = false;
+
+export async function loadDetectionRules(): Promise<DetectionRules> {
+  const path = detectionRulesFile();
+  const raw = editor.readFile(editor.localPath(path));
+  const local = raw ? parseDetectionRules(raw) : null;
+  detectionRulesProblem = null;
+  if (local) applyDetectionRules({ ...local, source: "file" });
+  else if (raw) {
+    detectionRulesProblem = editor.pathBasename(path);
+    editor.warn(`orchestrator: ${path} is not a rules file, using built-in rules`);
+  }
+  const url = (dockSettings().detection_rules_url ?? "").trim();
+  if (url && /^https?:\/\//i.test(url)) {
+    // The editor's own HTTP client, into a scratch file beside the rules;
+    // the file only replaces the rules once it parses and is newer.
+    const scratch = editor.pathJoin(editor.getDataDir(), "orchestrator", "detection-rules.fetched.json");
+    // One fetch at a time. Two in flight — the palette's Reload while the
+    // startup load is still running — write and read the same scratch file
+    // and each can parse the other's half-written download. A unique name per
+    // fetch would fix that too, but there is no delete in the plugin file API,
+    // so the scratch files would accumulate without bound.
+    if (fetchInFlight) return detectionRules;
+    fetchInFlight = true;
+    try {
+      const r = await editor.httpFetch(url, scratch);
+      const fetched = r.exit_code === 0 ? editor.readFile(editor.localPath(scratch)) : null;
+      const remote = fetched ? parseDetectionRules(fetched) : null;
+      if (!remote) {
+        editor.warn(`orchestrator: could not fetch detection rules from ${url}: ${r.stderr || "not a rules file"}`);
+      } else if (remote.version > (local?.version ?? 0)) {
+        // **Apply first, persist only if it worked.** Writing before knowing
+        // whether a single rule survives puts an unusable file on disk, where
+        // it is re-read and re-rejected on every start, with the network no
+        // longer involved.
+        if (applyDetectionRules({ ...remote, source: "url" })) {
+          editor.replaceFile(editor.localPath(path), JSON.stringify(remote, null, 2));
+          editor.info(`orchestrator: detection rules v${remote.version} fetched from ${url}`);
+        } else {
+          editor.warn(`orchestrator: detection rules from ${url} had no usable rule, not saved`);
+        }
+      }
+    } catch (e) {
+      editor.warn(`orchestrator: detection rules fetch failed: ${String(e)}`);
+    } finally {
+      fetchInFlight = false;
+    }
+  } else if (url) {
+    editor.warn(`orchestrator: detection_rules_url must be http(s): ${url}`);
+  }
+  return detectionRules;
+}
+
+// The most recent line of the agent terminal that reads as a question for
+// the user, with the rule that matched it — or null when none does.
+export function agentQuestionMatch(s: AgentSession): { line: string; rule: string; index: number } | null {
+  // The bottom of the screen last, so it is read first: it is where a TUI's
+  // prompt actually is.
+  const lines = [...(s.recentLines ?? []), ...(s.screenTail ?? [])];
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const idx = BLOCKED_PATTERNS.findIndex((re) => re.test(lines[i]));
+    if (idx >= 0) {
+      const rule = BLOCKED_COMPILED_SOURCES[idx] ?? String(BLOCKED_PATTERNS[idx]);
+      return { line: lines[i], rule, index: idx };
+    }
+  }
+  return null;
+}
+
+// The question line alone (the notice's repeat guard keys on it).
+export function agentQuestionLine(s: AgentSession): string | null {
+  return agentQuestionMatch(s)?.line ?? null;
+}
+
+export function agentWaitsForInput(s: AgentSession): boolean {
+  return agentQuestionMatch(s) !== null;
+}
+
+export function explainState(s: AgentSession): StateExplanation {
+  const state = sessionState(s);
+  const age = s.lastOutputAt === null ? null : Date.now() - s.lastOutputAt;
+  const secs = (ms: number): string => `${(ms / 1000).toFixed(1)}s`;
+  const q = agentQuestionMatch(s);
+  const reasons: string[] = [];
+  if (s.discovered) reasons.push("on-disk worktree with no live window");
+  else if (s.pending) reasons.push("workspace still being created");
+  else if (s.oscRunning === true) reasons.push("shell integration marks a command as running (OSC 133/9;4)");
+  else if (age === null && s.terminalId === null) reasons.push("no agent terminal in this window");
+  else if (age === null) reasons.push("the terminal has produced no output yet, or it exited");
+  else {
+    if (s.oscRunning === false) reasons.push("shell integration marks the last command finished");
+    if (age < timing.idleAfterMs && s.oscRunning !== false) {
+      reasons.push(`output ${secs(age)} ago, inside the ${secs(timing.idleAfterMs)} idle window`);
+    } else {
+      reasons.push(`quiet for ${secs(age)} (idle window ${secs(timing.idleAfterMs)})`);
+      if (q) reasons.push(`line ${JSON.stringify(q.line)} matched rule ${q.index + 1}: /${q.rule}/i`);
+      else reasons.push(`none of the last ${timing.recentLines} lines reads as a question`);
+      if (!q) {
+        if (s.workedSinceSeen && s.id !== editor.activeWindow()) {
+          reasons.push(`a burst of output of at least ${secs(timing.workMinMs)} arrived while another window was active and has not been viewed`);
+        } else if (s.workedSinceSeen) {
+          reasons.push("unseen work, but this window is active so it counts as seen");
+        } else {
+          reasons.push("no unseen work since the window was last viewed");
+        }
+      }
+    }
+  }
+  return {
+    state,
+    reasons,
+    question: q?.line ?? null,
+    rule: q ? q.rule : null,
+    outputAgeMs: age,
+    osc: s.oscRunning ?? null,
+    unseenWork: s.workedSinceSeen === true,
+    recentLines: [...(s.recentLines ?? []), ...(s.screenTail ?? [])],
+    rules: { version: detectionRules.version, source: detectionRules.source },
+  };
+}
+
+// Coarse activity for a session, derived from how recently its terminal
+// produced output plus two heuristics over what it printed. This is the
+// single source of truth — the stored `state` field is just a cache of
+// this for persistence/sorting.
+export function sessionState(s: AgentSession): AgentState {
+  // An explicit OSC activity signal (shell integration / progress) is
+  // authoritative over the output-timing heuristic: a command running keeps
+  // the workspace "working" even while it prints nothing.
+  if (s.oscRunning === true) return "working";
+  // No output ever: a window with no agent terminal has nothing to wait
+  // on (idle); one that has a terminal we haven't heard from — or whose
+  // terminal exited — is a blank ("unknown").
+  if (s.lastOutputAt === null) return s.terminalId === null ? "idle" : "unknown";
+  // A finished OSC command flips out of "working" at once rather than
+  // riding out timing.idleAfterMs; otherwise recent output means working.
+  if (s.oscRunning !== false && Date.now() - s.lastOutputAt < timing.idleAfterMs) {
+    return "working";
+  }
+  // Quiet. A question on screen needs the user regardless of anything
+  // else; otherwise unseen work is "done" until they look at it.
+  if (agentWaitsForInput(s)) return "blocked";
+  if (s.workedSinceSeen && s.id !== editor.activeWindow()) return "done";
+  return "idle";
+}
+
+export function noteRecentLine(s: AgentSession, line: string): void {
+  const clean = line
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?/g, "")
+    .replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, "")
+    .replace(/\x1b[()#][\x20-\x7e]/g, "")
+    .replace(/\x1b[\x20-\x7e]/g, "")
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "")
+    .trim();
+  if (clean === "") return;
+  const lines = s.recentLines ?? [];
+  if (lines[lines.length - 1] === clean) return;
+  lines.push(clean);
+  if (lines.length > timing.recentLines) lines.splice(0, lines.length - timing.recentLines);
+  s.recentLines = lines;
+}
+
+// =============================================================================
+// Attention notifications + jump
+//
+// The attention line only helps while the dock is in view, so a workspace
+// that turns `blocked` or `done` while the user is elsewhere is also
+// announced in the status bar — `● ux-3 needs you · F8 to jump` — with an
+// optional bell, and `orchestrator_jump` takes the user there and back.
+// =============================================================================
+
+// Per-terminal last-output / exit stamps, for `runAgent`'s readiness check:
+// a launch has to be judged by *its* terminal, not by whatever else prints in
+// the same window (the shell that ran `fresh --cmd agent start`, say).
+export const terminalOutputAt = new Map<number, number>();
+
+export const terminalExitAt = new Map<number, number>();

@@ -203,58 +203,41 @@ import {
   archivedRepoRoot,
   archivedPathFor,
 } from "./orchestrator/archive.ts";
+import {
+  dockSettings,
+  configuredWorktreeRefreshMs,
+} from "./orchestrator/settings.ts";
+import {
+  timing,
+  rulesFileProblem,
+  loadDetectionRules,
+  agentQuestionMatch,
+  agentQuestionLine,
+  explainState,
+  sessionState,
+  noteRecentLine,
+  terminalOutputAt,
+  terminalExitAt,
+} from "./orchestrator/agent_state.ts";
+import {
+  orchestratorSessions,
+  stableOrderKey,
+  discoveredIdByPath,
+  discoveredIdFor,
+} from "./orchestrator/sessions.ts";
+import {
+  probeHost,
+  windowMachines,
+  holdProbesOff,
+  startProbePolling,
+} from "./orchestrator/probes.ts";
 
 const editor = getEditor();
-
-// =============================================================================
-// Module state — editor-global, survives every dive.
-// =============================================================================
-
-const orchestratorSessions = new Map<number, AgentSession>();
-
-// Permanent display slot for each session, keyed by its canonical root
-// (NOT its id — a discovered worktree keeps its slot when it opens and its
-// negative id is swapped for a live window id). The dock orders rows by
-// this slot ALONE, so the list never reshuffles: a row's position is fixed
-// the first time its root is seen and never depends on the session's label,
-// project, activity state, or which window is currently active. New roots
-// append at the bottom. See `stableOrderKey` / the dock branch of
-// `filterSessions`.
-const rootDisplayOrder = new Map<string, number>();
-let nextRootDisplayOrder = 0;
-function stableOrderKey(s: AgentSession): number {
-  const key = s.orderKey ?? normRoot(s.root);
-  let order = rootDisplayOrder.get(key);
-  if (order === undefined) {
-    order = nextRootDisplayOrder++;
-    rootDisplayOrder.set(key, order);
-  }
-  return order;
-}
 
 // Facet to stamp onto the next born-attached remote window when it surfaces in
 // `reconcileSessions` (via the core `window_created` hook). Set just before
 // `attachRemoteAgent({ window: true })`, consumed by the first new live window.
 let pendingRemoteFacet: AgentSession["remote"] | null = null;
-
-// Stable synthetic ids for discovered (on-disk, not-yet-opened)
-// worktrees, keyed by canonical path. Live windows own the
-// positive id space (editor `WindowId`s); discovered rows take
-// negative ids so the two never collide and the existing
-// `orchestratorSessions.get(id)` call sites keep working. Ids
-// stay stable across rescans so the dialog selection doesn't
-// jump when the worktree set is refreshed. `-1` is reserved as a
-// "no selection" sentinel elsewhere, so allocation starts at `-2`.
-const discoveredIdByPath = new Map<string, number>();
-let nextDiscoveredId = -2;
-function discoveredIdFor(path: string): number {
-  let id = discoveredIdByPath.get(path);
-  if (id === undefined) {
-    id = nextDiscoveredId--;
-    discoveredIdByPath.set(path, id);
-  }
-  return id;
-}
 
 // Only one remote attach may be in flight at a time. The host's
 // `cancelRemoteAgent()` cancels *every* in-flight connect, so
@@ -750,14 +733,6 @@ editor.defineConfigString("detection_rules_url", {
     "URL of a published detection-rules JSON ({version, blocked: [regex…]}). Fetched at startup and by Orchestrator: Reload Detection Rules; adopted when its version is newer than <data dir>/orchestrator/detection-rules.json. Empty = built-in rules (or the local file).",
 });
 
-// Re-read on demand rather than caching the values `defineConfigX`
-// returned at load time: a Settings-UI edit lands in the config snapshot
-// straight away, so the next dock open honours it without a plugin
-// reload or an editor restart.
-function dockSettings(): DockSettings {
-  return (editor.getPluginConfig() ?? {}) as DockSettings;
-}
-
 // Density the dock should open at: the session's own "view" toggle if
 // the user has hit it, otherwise the configured default.
 function configuredDockView(): "card" | "compact" {
@@ -775,13 +750,6 @@ function configuredShowWorktrees(): boolean {
 function configuredHideTrivial(): boolean {
   if (lastHideTrivial !== null) return lastHideTrivial;
   return dockSettings().show_empty_workspaces === false;
-}
-
-// Period of the background worktree re-scan, in ms; 0 = off.
-function configuredWorktreeRefreshMs(): number {
-  const v = dockSettings().worktree_refresh_seconds;
-  const secs = typeof v === "number" && Number.isFinite(v) ? v : 30;
-  return secs > 0 ? Math.round(secs * 1000) : 0;
 }
 
 const FOLDERS_KEY = "orchestrator.dock.folders";
@@ -2985,364 +2953,9 @@ registerHandler("orchestrator_worktree_refresh_tick", () => {
   void refreshDiscoveredWorktrees();
 });
 
-// =============================================================================
-// Session display helpers
-// =============================================================================
-
-// A session counts as "working" only if its terminal printed something
-// within this window. Agents are bursty — they pause to think or wait on
-// the model between chunks — so a few seconds of grace keeps the dot from
-// flickering idle mid-task. Too long and a finished agent reads as busy;
-// 5s is a reasonable middle.
-let IDLE_AFTER_MS = 5000;
-
-// An output burst has to last at least this long before a quiet session
-// counts as "done" (something to review). Shorter bursts are prompt
-// redraws, a single echoed keystroke, a status line — not work.
-let WORK_MIN_MS = 1500;
-
-// How many trailing terminal lines `sessionState` inspects for a
-// waiting-on-you prompt. Agents draw their question plus a short menu
-// (`❯ 1. Yes  2. No`) so a handful of lines is enough.
-let RECENT_LINES = 6;
-
-// Lines that mean "the agent is waiting on the user", generic across Claude
-// Code, Codex, Aider, Gemini and a plain shell `read -p`. Matched against the
-// last RECENT_LINES lines only, so a question that scrolled off cannot keep a
-// row blocked forever. Agent CLIs redesign their chrome constantly, so this
-// built-in set is replaceable by data — see `loadDetectionRules`.
-const BUILTIN_BLOCKED_SOURCES: string[] = [
-  "\\(y\\/n\\)|\\[y\\/n\\]|\\(yes\\/no\\)|\\[y\\/N\\]|\\[Y\\/n\\]",
-  "\\bdo you want to\\b",
-  "\\b(proceed|continue|allow|approve|confirm|accept)\\?",
-  "\\bpress (enter|return)\\b",
-  "[❯>]\\s*1[.)]\\s*yes",
-  "\\bdon'?t ask again\\b",
-  "\\bwaiting for (your )?(input|approval|confirmation)\\b",
-  "\\besc(ape)? to cancel\\b",
-  // A selection menu's footer — Claude Code's and Codex's first-run screens
-  // and their pickers end in one ("Enter to confirm · Esc to cancel").
-  "\\benter to (confirm|select|continue)\\b",
-  // Claude Code's first-run screens that end in nothing the rules above
-  // read as a question, though an agent sitting on one waits on the user as
-  // surely as on a permission prompt: the theme picker (its last line is the
-  // syntax-theme hint) and the sign-in method picker.
-  "\\bsyntax theme: .*\\(ctrl\\+t to (disable|enable)\\)",
-  "\\bselect login method\\b",
-];
-const BUILTIN_RULES_VERSION = 2;
-
-let detectionRules: DetectionRules = {
-  version: BUILTIN_RULES_VERSION,
-  source: "built-in",
-  blocked: BUILTIN_BLOCKED_SOURCES,
-};
-// The compiled rules and the sources they came from, in lockstep: a rule
-// that does not compile is dropped from both, so an index into one names
-// the same rule in the other (`explain` reports the source).
-let BLOCKED_COMPILED_SOURCES: string[] = [];
-let BLOCKED_PATTERNS: RegExp[] = compileBlocked(BUILTIN_BLOCKED_SOURCES);
-
-// Compile rule sources case-insensitively, dropping any that do not parse
-// (one bad rule in a fetched file must not disable detection).
-function compileBlocked(sources: string[]): RegExp[] {
-  const out: RegExp[] = [];
-  const kept: string[] = [];
-  for (const src of sources) {
-    if (hasNestedQuantifier(src)) {
-      editor.warn(`orchestrator: detection rule can backtrack catastrophically, skipped: ${src}`);
-      continue;
-    }
-    try {
-      out.push(new RegExp(src, "i"));
-      kept.push(src);
-    } catch {
-      editor.warn(`orchestrator: detection rule does not compile, skipped: ${src}`);
-    }
-  }
-  BLOCKED_COMPILED_SOURCES = kept;
-  return out;
-}
-
-function detectionRulesFile(): string {
-  return editor.pathJoin(editor.getDataDir(), "orchestrator", "detection-rules.json");
-}
-
-function parseDetectionRules(raw: string): Omit<DetectionRules, "source"> | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return null;
-  }
-  if (!parsed || typeof parsed !== "object") return null;
-  const p = parsed as Record<string, unknown>;
-  // `Number.isFinite`, not `typeof === "number"`: `1e999` parses as `Infinity`,
-  // beats every on-disk version, and `JSON.stringify` writes it back as
-  // `null` — after which the file never parses again and the plugin silently
-  // re-downloads and re-corrupts it on every start. `NaN` loses every
-  // comparison instead, which is quieter but just as wrong.
-  if (!Number.isFinite(p.version as number) || !Array.isArray(p.blocked)) return null;
-  const blocked = p.blocked.filter((x): x is string => typeof x === "string" && x !== "");
-  if (blocked.length === 0) return null;
-  const num = (v: unknown): number | undefined =>
-    typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined;
-  return {
-    version: p.version as number,
-    blocked,
-    workMinMs: num(p.workMinMs),
-    idleAfterMs: num(p.idleAfterMs),
-    recentLines: num(p.recentLines),
-  };
-}
-
-// Bounds on what a rules file may ask for. The patterns run on the plugin
-// thread against every terminal line of every session, and when
-// `detection_rules_url` is set the file is remote, mutable data — so the host
-// serving it decides what this plugin executes on every render.
-//
-// **Length and count bound volume, not cost.** They are here because a file
-// with ten thousand rules would be slow whatever the rules are. They do
-// nothing about backtracking: `(a+)+$` is six characters, and against thirty
-// `x`s it does not finish. That is what `hasNestedQuantifier` is for, and it
-// is a heuristic, not a proof — it rejects a quantified group that contains a
-// quantifier, which is the shape every published catastrophic pattern takes,
-// and it does not catch ambiguous alternation (`(a|a)+`). JavaScript gives a
-// regex no deadline, so a rule that gets past this and does not terminate
-// hangs the plugin thread.
-const RULES_MAX_PATTERNS = 64;
-const RULES_MAX_PATTERN_LEN = 200;
-
-// Star height of two or more: a group carrying a quantifier, itself
-// quantified. `(a+)+`, `(a*)*`, `(?:x+y+)+`, `(a?)*`. Scans rather than
-// parses — escapes are skipped, character classes are opaque, and `?` counts
-// as an inner quantifier but not as an outer one, since `(a+)?` is bounded.
-function hasNestedQuantifier(src: string): boolean {
-  const outer: boolean[] = [];
-  let quantified = false;
-  let inClass = false;
-  for (let i = 0; i < src.length; i++) {
-    const c = src[i];
-    if (c === "\\") {
-      i++;
-      continue;
-    }
-    if (inClass) {
-      if (c === "]") inClass = false;
-      continue;
-    }
-    if (c === "[") {
-      inClass = true;
-      continue;
-    }
-    if (c === "(") {
-      outer.push(quantified);
-      quantified = false;
-      continue;
-    }
-    if (c === ")") {
-      const inner = quantified;
-      quantified = outer.pop() ?? false;
-      const next = src[i + 1];
-      if (inner && (next === "*" || next === "+" || next === "{")) return true;
-      if (next === "*" || next === "+" || next === "?" || next === "{") quantified = true;
-      continue;
-    }
-    if (c === "*" || c === "+" || c === "?" || c === "{") quantified = true;
-  }
-  return false;
-}
-
-// Returns whether the file's own patterns survived the bounds and the
-// compiler. A caller that is about to persist the file needs to know: a file
-// whose every rule is unusable must not be written, or the fallback repeats
-// on every start with nothing to show for it.
-function applyDetectionRules(rules: DetectionRules): boolean {
-  const dropped = rules.blocked.filter((p) => p.length > RULES_MAX_PATTERN_LEN).length;
-  if (dropped > 0) editor.warn(`orchestrator: ${dropped} detection rule(s) over ${RULES_MAX_PATTERN_LEN} chars, skipped`);
-  let blocked = rules.blocked
-    .filter((p) => p.length <= RULES_MAX_PATTERN_LEN)
-    .slice(0, RULES_MAX_PATTERNS);
-  let patterns = compileBlocked(blocked);
-  // The bounds and the compiler both drop rules; between them they must not
-  // leave nothing detecting, which would read as "no agent ever blocked".
-  const usable = patterns.length > 0;
-  let meta = rules;
-  if (!usable) {
-    editor.warn("orchestrator: no usable detection rule in the file, using the built-ins");
-    blocked = BUILTIN_BLOCKED_SOURCES;
-    patterns = compileBlocked(blocked);
-    // **Say which rules are actually in force.** Keeping the file's version
-    // and source here made `Explain State` and `agent explain --json` report
-    // `v999 (url)` while the built-ins were doing the detecting.
-    meta = { ...rules, version: BUILTIN_RULES_VERSION, source: "built-in" };
-  }
-  detectionRules = { ...meta, blocked };
-  BLOCKED_PATTERNS = patterns;
-  WORK_MIN_MS = clampNum(rules.workMinMs, 200, 60_000, 1500);
-  IDLE_AFTER_MS = clampNum(rules.idleAfterMs, 1000, 120_000, 5000);
-  RECENT_LINES = Math.floor(clampNum(rules.recentLines, 1, 50, 6));
-  return usable;
-}
-
-// Load the rules file if there is one (else the built-ins), then — when
-// `detection_rules_url` is set — fetch the published set and adopt it if its
-// version is newer than what is on disk. Best-effort throughout: a missing
-// file, a bad download or an unreachable host leaves the current rules.
-// Set when the last load found a rules file it could not use, so a reload
-// from the palette can say so instead of reporting the rules still in
-// force as if the file had been read.
-let detectionRulesProblem: string | null = null;
-// Whether a rules download is already running; see `loadDetectionRules`.
-let fetchInFlight = false;
-
-async function loadDetectionRules(): Promise<DetectionRules> {
-  const path = detectionRulesFile();
-  const raw = editor.readFile(editor.localPath(path));
-  const local = raw ? parseDetectionRules(raw) : null;
-  detectionRulesProblem = null;
-  if (local) applyDetectionRules({ ...local, source: "file" });
-  else if (raw) {
-    detectionRulesProblem = editor.pathBasename(path);
-    editor.warn(`orchestrator: ${path} is not a rules file, using built-in rules`);
-  }
-  const url = (dockSettings().detection_rules_url ?? "").trim();
-  if (url && /^https?:\/\//i.test(url)) {
-    // The editor's own HTTP client, into a scratch file beside the rules;
-    // the file only replaces the rules once it parses and is newer.
-    const scratch = editor.pathJoin(editor.getDataDir(), "orchestrator", "detection-rules.fetched.json");
-    // One fetch at a time. Two in flight — the palette's Reload while the
-    // startup load is still running — write and read the same scratch file
-    // and each can parse the other's half-written download. A unique name per
-    // fetch would fix that too, but there is no delete in the plugin file API,
-    // so the scratch files would accumulate without bound.
-    if (fetchInFlight) return detectionRules;
-    fetchInFlight = true;
-    try {
-      const r = await editor.httpFetch(url, scratch);
-      const fetched = r.exit_code === 0 ? editor.readFile(editor.localPath(scratch)) : null;
-      const remote = fetched ? parseDetectionRules(fetched) : null;
-      if (!remote) {
-        editor.warn(`orchestrator: could not fetch detection rules from ${url}: ${r.stderr || "not a rules file"}`);
-      } else if (remote.version > (local?.version ?? 0)) {
-        // **Apply first, persist only if it worked.** Writing before knowing
-        // whether a single rule survives puts an unusable file on disk, where
-        // it is re-read and re-rejected on every start, with the network no
-        // longer involved.
-        if (applyDetectionRules({ ...remote, source: "url" })) {
-          editor.replaceFile(editor.localPath(path), JSON.stringify(remote, null, 2));
-          editor.info(`orchestrator: detection rules v${remote.version} fetched from ${url}`);
-        } else {
-          editor.warn(`orchestrator: detection rules from ${url} had no usable rule, not saved`);
-        }
-      }
-    } catch (e) {
-      editor.warn(`orchestrator: detection rules fetch failed: ${String(e)}`);
-    } finally {
-      fetchInFlight = false;
-    }
-  } else if (url) {
-    editor.warn(`orchestrator: detection_rules_url must be http(s): ${url}`);
-  }
-  return detectionRules;
-}
-
-// The most recent line of the agent terminal that reads as a question for
-// the user, with the rule that matched it — or null when none does.
-function agentQuestionMatch(s: AgentSession): { line: string; rule: string; index: number } | null {
-  // The bottom of the screen last, so it is read first: it is where a TUI's
-  // prompt actually is.
-  const lines = [...(s.recentLines ?? []), ...(s.screenTail ?? [])];
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const idx = BLOCKED_PATTERNS.findIndex((re) => re.test(lines[i]));
-    if (idx >= 0) {
-      const rule = BLOCKED_COMPILED_SOURCES[idx] ?? String(BLOCKED_PATTERNS[idx]);
-      return { line: lines[i], rule, index: idx };
-    }
-  }
-  return null;
-}
-
-// The question line alone (the notice's repeat guard keys on it).
-function agentQuestionLine(s: AgentSession): string | null {
-  return agentQuestionMatch(s)?.line ?? null;
-}
-
-function agentWaitsForInput(s: AgentSession): boolean {
-  return agentQuestionMatch(s) !== null;
-}
-
-function explainState(s: AgentSession): StateExplanation {
-  const state = sessionState(s);
-  const age = s.lastOutputAt === null ? null : Date.now() - s.lastOutputAt;
-  const secs = (ms: number): string => `${(ms / 1000).toFixed(1)}s`;
-  const q = agentQuestionMatch(s);
-  const reasons: string[] = [];
-  if (s.discovered) reasons.push("on-disk worktree with no live window");
-  else if (s.pending) reasons.push("workspace still being created");
-  else if (s.oscRunning === true) reasons.push("shell integration marks a command as running (OSC 133/9;4)");
-  else if (age === null && s.terminalId === null) reasons.push("no agent terminal in this window");
-  else if (age === null) reasons.push("the terminal has produced no output yet, or it exited");
-  else {
-    if (s.oscRunning === false) reasons.push("shell integration marks the last command finished");
-    if (age < IDLE_AFTER_MS && s.oscRunning !== false) {
-      reasons.push(`output ${secs(age)} ago, inside the ${secs(IDLE_AFTER_MS)} idle window`);
-    } else {
-      reasons.push(`quiet for ${secs(age)} (idle window ${secs(IDLE_AFTER_MS)})`);
-      if (q) reasons.push(`line ${JSON.stringify(q.line)} matched rule ${q.index + 1}: /${q.rule}/i`);
-      else reasons.push(`none of the last ${RECENT_LINES} lines reads as a question`);
-      if (!q) {
-        if (s.workedSinceSeen && s.id !== editor.activeWindow()) {
-          reasons.push(`a burst of output of at least ${secs(WORK_MIN_MS)} arrived while another window was active and has not been viewed`);
-        } else if (s.workedSinceSeen) {
-          reasons.push("unseen work, but this window is active so it counts as seen");
-        } else {
-          reasons.push("no unseen work since the window was last viewed");
-        }
-      }
-    }
-  }
-  return {
-    state,
-    reasons,
-    question: q?.line ?? null,
-    rule: q ? q.rule : null,
-    outputAgeMs: age,
-    osc: s.oscRunning ?? null,
-    unseenWork: s.workedSinceSeen === true,
-    recentLines: [...(s.recentLines ?? []), ...(s.screenTail ?? [])],
-    rules: { version: detectionRules.version, source: detectionRules.source },
-  };
-}
-
 function explainSummaryLine(s: AgentSession, ex: StateExplanation): string {
   const name = workspaceCustomName(s) || s.hostLabel || s.label;
   return `${STATE_SYMBOL[ex.state].glyph} ${name}: ${ex.state} — ${ex.reasons.join("; ")} (rules v${ex.rules.version}, ${ex.rules.source})`;
-}
-
-// Coarse activity for a session, derived from how recently its terminal
-// produced output plus two heuristics over what it printed. This is the
-// single source of truth — the stored `state` field is just a cache of
-// this for persistence/sorting.
-function sessionState(s: AgentSession): AgentState {
-  // An explicit OSC activity signal (shell integration / progress) is
-  // authoritative over the output-timing heuristic: a command running keeps
-  // the workspace "working" even while it prints nothing.
-  if (s.oscRunning === true) return "working";
-  // No output ever: a window with no agent terminal has nothing to wait
-  // on (idle); one that has a terminal we haven't heard from — or whose
-  // terminal exited — is a blank ("unknown").
-  if (s.lastOutputAt === null) return s.terminalId === null ? "idle" : "unknown";
-  // A finished OSC command flips out of "working" at once rather than
-  // riding out IDLE_AFTER_MS; otherwise recent output means working.
-  if (s.oscRunning !== false && Date.now() - s.lastOutputAt < IDLE_AFTER_MS) {
-    return "working";
-  }
-  // Quiet. A question on screen needs the user regardless of anything
-  // else; otherwise unseen work is "done" until they look at it.
-  if (agentWaitsForInput(s)) return "blocked";
-  if (s.workedSinceSeen && s.id !== editor.activeWindow()) return "done";
-  return "idle";
 }
 
 // How many live sessions currently need the user / have unseen work —
@@ -3362,7 +2975,7 @@ function attentionCounts(ids: Iterable<number>): { blocked: number; done: number
 
 // Record one terminal line for the blocked-prompt heuristic. Blank lines
 // and pure control noise are skipped so a redraw can't push the real
-// question out of the window; the buffer is capped at RECENT_LINES.
+// question out of the window; the buffer is capped at timing.recentLines.
 //
 // Four escape shapes, not one, and the order matters: OSC first (it runs to
 // a BEL or ST and would otherwise be eaten piecemeal), then CSI, then the
@@ -3386,11 +2999,11 @@ function scheduleScreenTail(s: AgentSession): void {
     // Wait for quiet, read, and — when output arrived during the read (its
     // own call found this read pending and left it to us) — wait again.
     for (;;) {
-      while (quietFor() < IDLE_AFTER_MS) {
-        await editor.delay(Math.max(50, IDLE_AFTER_MS - quietFor() + 50));
+      while (quietFor() < timing.idleAfterMs) {
+        await editor.delay(Math.max(50, timing.idleAfterMs - quietFor() + 50));
       }
       screens = await editor.getTerminalScreens(s.id);
-      if (quietFor() >= IDLE_AFTER_MS) break;
+      if (quietFor() >= timing.idleAfterMs) break;
     }
     s.screenTailPending = false;
     if (orchestratorSessions.get(s.id) !== s) return;
@@ -3404,7 +3017,7 @@ function scheduleScreenTail(s: AgentSession): void {
       : screens.filter((sc) => s.terminalTitle && sc.name === s.terminalTitle);
     const tail: string[] = [];
     for (const sc of own) {
-      tail.push(...sc.lines.map((l) => l.trim()).filter((l) => l !== "").slice(-RECENT_LINES));
+      tail.push(...sc.lines.map((l) => l.trim()).filter((l) => l !== "").slice(-timing.recentLines));
     }
     s.screenTail = tail;
     if (agentQuestionMatch(s) && openPanel) refreshOpenDialog();
@@ -3413,38 +3026,6 @@ function scheduleScreenTail(s: AgentSession): void {
     s.screenTailPending = false;
   });
 }
-
-function noteRecentLine(s: AgentSession, line: string): void {
-  const clean = line
-    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?/g, "")
-    .replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, "")
-    .replace(/\x1b[()#][\x20-\x7e]/g, "")
-    .replace(/\x1b[\x20-\x7e]/g, "")
-    // eslint-disable-next-line no-control-regex
-    .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "")
-    .trim();
-  if (clean === "") return;
-  const lines = s.recentLines ?? [];
-  if (lines[lines.length - 1] === clean) return;
-  lines.push(clean);
-  if (lines.length > RECENT_LINES) lines.splice(0, lines.length - RECENT_LINES);
-  s.recentLines = lines;
-}
-
-// =============================================================================
-// Attention notifications + jump
-//
-// The attention line only helps while the dock is in view, so a workspace
-// that turns `blocked` or `done` while the user is elsewhere is also
-// announced in the status bar — `● ux-3 needs you · F8 to jump` — with an
-// optional bell, and `orchestrator_jump` takes the user there and back.
-// =============================================================================
-
-// Per-terminal last-output / exit stamps, for `runAgent`'s readiness check:
-// a launch has to be judged by *its* terminal, not by whatever else prints in
-// the same window (the shell that ran `fresh --cmd agent start`, say).
-const terminalOutputAt = new Map<number, number>();
-const terminalExitAt = new Map<number, number>();
 
 // `runAgent` reads a stamp for the ~15s after a launch, so anything older is
 // dead weight in a long-lived editor.
@@ -4229,485 +3810,12 @@ function syncDockSelectionToActive(): void {
   openPanel.setSelectedIndex("sessions", idx);
 }
 
-// =============================================================================
-// PR probe — opportunistic `gh` integration for the pill's second line
-//
-// Best-effort and non-blocking: each visible session's branch is looked
-// up on GitHub, one `gh api graphql` per repository (see `probePrBatch`);
-// results are cached on the session with a TTL so holding ↑/↓ doesn't fan
-// out a probe per row, and any failure (`gh` missing, not a GitHub remote,
-// unauthenticated, or no PR for the branch) degrades silently to the
-// "no PR" / branch fallback.
-// =============================================================================
-
-const PR_PROBE_TTL_MS = 90_000;
-const prProbesInFlight = new Set<number>();
-// Git is local + cheap, so refresh it more often than the PR (network) probe.
-const GIT_PROBE_TTL_MS = 15_000;
-const gitProbesInFlight = new Set<number>();
-// Ceiling on git probes running at once. Each probe spawns two subprocesses
-// (`git status` + `git diff`), and the poll loop kicks one per *filtered*
-// session every tick — so a dock listing many worktrees would otherwise fan
-// out dozens of concurrent spawns on the same tick (a spawn storm that spiked
-// render latency). A session skipped because the cap is full is retried on the
-// next poll (~5s), comfortably inside the 15s freshness TTL, so nothing goes
-// stale — the bursts just get spread across a few ticks.
-const MAX_CONCURRENT_GIT_PROBES = 6;
-
-// Sessions whose worktree is being moved or removed. Every probe runs with its
-// cwd inside the worktree, and Windows refuses to delete (or rename) a
-// directory a live process is sitting in: a poll-tick `git status` (or, when
-// PR probes ran per worktree, `gh pr view`) in the next row of a bulk Delete failed it with
-// "Permission denied". `holdProbesOff` stops a session's probes from spawning,
-// kills the ones already running, and waits for them to exit before the
-// caller touches the directory.
-const probesHeldOff = new Set<number>();
-const probeProcs = new Map<number, Set<ProcessHandle<CommandResult>>>();
-
-// The machine each window's commands run on: that window's own backend, so a
-// remote workspace is probed on its host whichever window is in front.
-const windowMachines = new WindowMachines(editor);
-
-// Every probe subprocess goes through here, so `holdProbesOff` can find it.
-// A held session spawns nothing: its probe sees a failed command. A session
-// with a window runs on that window's machine; a remote one that is not
-// connected has nothing to run on yet, and a discovered worktree (no window)
-// runs on the active window's.
-async function probeSpawn(s: AgentSession, command: string, args: string[]): Promise<CommandResult> {
-  return probeSpawnFor([s], s.root, command, args);
-}
-
-// One probe on behalf of several sessions, run in `cwd` on the first one's
-// machine: it counts as each one's, so holding any of them off kills it.
-async function probeSpawnFor(
-  members: AgentSession[],
-  cwd: string,
-  command: string,
-  args: string[],
-): Promise<CommandResult> {
-  const failed = { stdout: "", stderr: "", code: -1 };
-  const heldOff = (): boolean => members.some((m) => probesHeldOff.has(m.id));
-  const s = members[0];
-  if (!s || heldOff()) return failed;
-  let handle: ProcessHandle<CommandResult>;
-  if (s.id > 0) {
-    const win = editor.listWindows().find((w) => w.id === s.id);
-    if (!win || (win.remote && !win.remote.connected)) return failed;
-    const machine = await windowMachines.get(s.id).catch(() => null);
-    // The hold may have started while the machine opened.
-    if (!machine || heldOff()) return failed;
-    handle = machine.run(command, args, cwd);
-  } else {
-    handle = editor.runOnTarget(command, args, cwd);
-  }
-  const sets = members.map((m) => {
-    let running = probeProcs.get(m.id);
-    if (!running) {
-      running = new Set();
-      probeProcs.set(m.id, running);
-    }
-    running.add(handle);
-    return [m.id, running] as const;
-  });
-  try {
-    return await handle;
-  } finally {
-    for (const [id, running] of sets) {
-      running.delete(handle);
-      if (running.size === 0 && probeProcs.get(id) === running) probeProcs.delete(id);
-    }
-  }
-}
-
-async function holdProbesOff<T>(id: number, action: () => Promise<T>): Promise<T> {
-  probesHeldOff.add(id);
-  try {
-    const running = [...(probeProcs.get(id) ?? [])];
-    for (const handle of running) void handle.kill();
-    // A killed spawn settles once the child has been reaped, so after this
-    // nothing of the probe's is left in the directory.
-    await Promise.allSettled(running.map((handle) => handle.result));
-    return await action();
-  } finally {
-    probesHeldOff.delete(id);
-  }
-}
-
-// Resolve (and cache) a session's branch. Live sessions don't carry
-// `branch` up front, so ask git in the worktree once.
-async function sessionBranch(s: AgentSession): Promise<string> {
-  if (s.branch) return s.branch;
-  try {
-    const r = await probeSpawn(s, "git", ["rev-parse", "--abbrev-ref", "HEAD"]);
-    if (r.code === 0) {
-      const b = (r.stdout || "").trim();
-      if (b && b !== "HEAD") {
-        s.branch = b;
-        return b;
-      }
-    }
-  } catch (_e) {
-    // ignore — branch stays unknown, probe will report "none"
-  }
-  return s.branch || "";
-}
-
-// Tally a gh `statusCheckRollup` array into pass / fail / pending.
-// Handles both CheckRun (status/conclusion) and StatusContext (state).
-function rollupCounts(
-  rollup: unknown,
-): { pass: number; fail: number; pending: number } {
-  let pass = 0;
-  let fail = 0;
-  let pending = 0;
-  if (Array.isArray(rollup)) {
-    for (const c of rollup as Record<string, unknown>[]) {
-      const status = String(c.status ?? "").toUpperCase();
-      if (status && status !== "COMPLETED") {
-        pending++;
-        continue;
-      }
-      const concl = String(c.conclusion ?? c.state ?? "").toUpperCase();
-      if (["SUCCESS", "NEUTRAL", "SKIPPED"].includes(concl)) pass++;
-      else if (
-        ["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED"]
-          .includes(concl)
-      ) fail++;
-      else pending++;
-    }
-  }
-  return { pass, fail, pending };
-}
-
-// PR probes are batched: one `gh api graphql` per repository (its main
-// checkout, on one machine) looks up every due session's branch at once,
-// instead of a `gh pr view` per session. At most MAX_CONCURRENT_PR_BATCHES
-// run at a time; each completion refills the pool, like the git probes.
-const MAX_CONCURRENT_PR_BATCHES = 2;
-const PR_BATCH_MAX_SESSIONS = 25;
-let prBatchesInFlight = 0;
-
-function prProbeDue(s: AgentSession): boolean {
-  if (prProbesInFlight.has(s.id) || probesHeldOff.has(s.id)) return false;
-  return !s.pr || s.pr.status === "loading" || Date.now() - s.pr.fetchedAt >= PR_PROBE_TTL_MS;
-}
-
-// Sessions whose PRs one query can look up: the same repository checkout,
-// probed from the same machine. `null` when there is nothing to run on.
-function prBatchKey(s: AgentSession): string | null {
-  // A discovered worktree (no window) is probed on the active window's machine.
-  const runsOn = s.id > 0 ? s.id : editor.activeWindow();
-  const win = editor.listWindows().find((w) => w.id === runsOn);
-  if (s.id > 0 && (!win || (win.remote && !win.remote.connected))) return null;
-  const machine = win?.remote ? `${win.remote.kind}:${win.remote.detail}` : "local";
-  return `${machine}\u0000${s.projectPath || s.root}`;
-}
-
-function drainPrProbes(): void {
-  if (!openDialog) return;
-  const groups = new Map<string, AgentSession[]>();
-  for (const id of openDialog.filteredIds) {
-    const s = orchestratorSessions.get(id);
-    if (!s || !prProbeDue(s)) continue;
-    const key = prBatchKey(s);
-    if (key === null) continue;
-    const group = groups.get(key) ?? [];
-    group.push(s);
-    groups.set(key, group);
-  }
-  for (const [key, group] of groups) {
-    for (let i = 0; i < group.length; i += PR_BATCH_MAX_SESSIONS) {
-      if (prBatchesInFlight >= MAX_CONCURRENT_PR_BATCHES) return;
-      void probePrBatch(key, group.slice(i, i + PR_BATCH_MAX_SESSIONS));
-    }
-  }
-}
-
-// One aliased `pullRequests(headRefName:)` per branch, with the fields
-// `gh pr view --json` gave: newest first, so an open one can be preferred.
-function prBatchQuery(branches: number): string {
-  const vars = Array.from({ length: branches }, (_, i) => `$b${i}: String!`).join(", ");
-  const lookups = Array.from(
-    { length: branches },
-    (_, i) =>
-      `p${i}: pullRequests(headRefName: $b${i}, first: 30, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { ...pr } }`,
-  ).join(" ");
-  return `query($owner: String!, $name: String!, ${vars}) { repository(owner: $owner, name: $name) { defaultBranchRef { name } ${lookups} } } ` +
-    "fragment pr on PullRequest { number state isDraft reviewDecision mergeable isCrossRepository " +
-    "comments { totalCount } commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) " +
-    "{ nodes { __typename ... on CheckRun { status conclusion } ... on StatusContext { state } } } } } } } }";
-}
-
-// The PR `gh pr view <branch>` shows: one from this repository's own branch
-// (never a fork's of the same name), open before newest, and only an open
-// one when the branch is the default branch.
-function pickPr(
-  nodes: Record<string, unknown>[],
-  branch: string,
-  defaultBranch: string | undefined,
-): Record<string, unknown> | undefined {
-  const own = nodes.filter(
-    (n) => !n.isCrossRepository && (branch !== defaultBranch || n.state === "OPEN"),
-  );
-  return own.find((n) => n.state === "OPEN") ?? own[0];
-}
-
-// Which repository a checkout's PRs are in, as `gh pr view` works it out
-// (`gh repo view` resolves the same way, `gh repo set-default` included).
-// Kept per checkout for a while; `null` when gh can't tell.
-const PR_REPO_TTL_MS = 10 * 60_000;
-const prRepos = new Map<string, { at: number; repo: { owner: string; name: string } | null }>();
-async function prRepo(
-  key: string,
-  members: AgentSession[],
-  cwd: string,
-): Promise<{ owner: string; name: string } | null> {
-  const known = prRepos.get(key);
-  if (known && Date.now() - known.at < PR_REPO_TTL_MS) return known.repo;
-  const r = await probeSpawnFor(members, cwd, "gh", ["repo", "view", "--json", "owner,name"]);
-  let repo: { owner: string; name: string } | null = null;
-  try {
-    const j = JSON.parse(r.stdout || "{}") as { owner?: { login?: string }; name?: string };
-    if (r.code === 0 && j.owner?.login && j.name) repo = { owner: j.owner.login, name: j.name };
-  } catch (_e) {
-    // Not JSON: no repository.
-  }
-  // A killed run says nothing: asked again next time.
-  if (!members.some((m) => probesHeldOff.has(m.id))) prRepos.set(key, { at: Date.now(), repo });
-  return repo;
-}
-
-function prInfo(n: Record<string, unknown>): PrInfo {
-  const commits = (n.commits as { nodes?: unknown[] } | undefined)?.nodes ?? [];
-  const last = commits[commits.length - 1] as
-    | { commit?: { statusCheckRollup?: { contexts?: { nodes?: unknown[] } } | null } }
-    | undefined;
-  const counts = rollupCounts(last?.commit?.statusCheckRollup?.contexts?.nodes ?? []);
-  const comments = (n.comments as { totalCount?: number } | undefined)?.totalCount;
-  return {
-    number: Number(n.number),
-    state: n.state === "MERGED" ? "merged" : n.state === "CLOSED" ? "closed" : "open",
-    isDraft: Boolean(n.isDraft),
-    reviewDecision: n.reviewDecision ? String(n.reviewDecision) : "",
-    mergeable: n.mergeable ? String(n.mergeable) : undefined,
-    checksPass: counts.pass,
-    checksFail: counts.fail,
-    checksPending: counts.pending,
-    comments: typeof comments === "number" ? comments : 0,
-  };
-}
-
-async function probePrBatch(key: string, members: AgentSession[]): Promise<void> {
-  prBatchesInFlight++;
-  const priors = new Map(members.map((s) => [s.id, s.pr] as const));
-  for (const s of members) {
-    prProbesInFlight.add(s.id);
-    // Keep any prior info visible while re-checking (avoids a flicker
-    // back to the branch fallback on refresh).
-    s.pr = { status: "loading", fetchedAt: s.pr?.fetchedAt ?? 0, info: s.pr?.info };
-  }
-  const found = new Map<number, PrProbe | undefined>();
-  try {
-    const branches = await Promise.all(members.map((s) => sessionBranch(s)));
-    const queried = [...new Set(branches.filter((b) => b))];
-    const cwd = members[0].projectPath || members[0].root;
-    // gh unavailable, or not a GitHub repository: no PRs.
-    const repo = queried.length > 0 ? await prRepo(key, members, cwd) : null;
-    let pulls: Record<string, { nodes?: Record<string, unknown>[] } | null> = {};
-    let defaultBranch: string | undefined;
-    if (repo) {
-      const args = ["api", "graphql", "-f", `owner=${repo.owner}`, "-f", `name=${repo.name}`];
-      queried.forEach((b, i) => args.push("-f", `b${i}=${b}`));
-      args.push("-f", `query=${prBatchQuery(queried.length)}`);
-      const r = await probeSpawnFor(members, cwd, "gh", args);
-      // Read even when gh reports errors: the lookups that worked still count.
-      const j = JSON.parse(r.stdout || "{}") as {
-        data?: { repository?: Record<string, unknown> | null };
-      };
-      const repository = j.data?.repository ?? {};
-      pulls = repository as typeof pulls;
-      defaultBranch = (repository.defaultBranchRef as { name?: string } | null)?.name;
-    }
-    members.forEach((s, i) => {
-      // The checkout moved on while gh answered (see `probeGit`): this PR is
-      // the old branch's, so it is dropped and the next probe asks again.
-      if (s.branch && s.branch !== branches[i]) {
-        found.set(s.id, undefined);
-        return;
-      }
-      const at = branches[i] ? queried.indexOf(branches[i]) : -1;
-      const pr = at >= 0 ? pickPr(pulls[`p${at}`]?.nodes ?? [], branches[i], defaultBranch) : undefined;
-      found.set(
-        s.id,
-        pr
-          ? { status: "ok", fetchedAt: Date.now(), info: prInfo(pr) }
-          : { status: "none", fetchedAt: Date.now() },
-      );
-    });
-  } catch (_e) {
-    // Unparseable output: no PRs, as for a failed run.
-  } finally {
-    // Killed (or never run) for a move/remove: that says nothing about the
-    // PRs, so every session in the batch keeps what was known.
-    const held = members.some((s) => probesHeldOff.has(s.id));
-    for (const s of members) {
-      s.pr = held
-        ? priors.get(s.id)
-        : found.has(s.id)
-        ? found.get(s.id)
-        : { status: "none", fetchedAt: Date.now() };
-      prProbesInFlight.delete(s.id);
-    }
-    prBatchesInFlight--;
-    drainPrProbes();
-    // Surface the freshly-gathered badges (debounced so batches finishing
-    // together collapse into one render).
-    scheduleProbeRefresh();
-  }
-}
-
-// Opportunistic local-git summary for the pill's second line. Two cheap
-// git calls (status + diffstat), throttled like the PR probe.
-// Kick git probes for the open dialog's filtered sessions up to the
-// concurrency cap. `probeGit` self-skips fresh / in-flight sessions, so this
-// only spends slots on sessions that would actually spawn. Called from the
-// poll tick and re-invoked as each probe completes, giving a continuously
-// draining bounded pool: at most MAX_CONCURRENT_GIT_PROBES spawn at once, but
-// freed slots refill immediately, so a large dock still refreshes promptly
-// without a same-tick storm.
-function drainGitProbes(): void {
-  if (!openDialog) return;
-  for (const id of openDialog.filteredIds) {
-    if (gitProbesInFlight.size >= MAX_CONCURRENT_GIT_PROBES) break;
-    const s = orchestratorSessions.get(id);
-    if (s) void probeGit(s);
-  }
-}
-
-async function probeGit(s: AgentSession): Promise<void> {
-  if (gitProbesInFlight.has(s.id) || probesHeldOff.has(s.id)) return;
-  const now = Date.now();
-  if (s.git && s.git.status === "ok" && now - s.git.fetchedAt < GIT_PROBE_TTL_MS) {
-    return;
-  }
-  // Bound concurrent git spawns (see MAX_CONCURRENT_GIT_PROBES). Check this
-  // *after* the freshness gate so an up-to-date session is still a free no-op;
-  // only sessions that would actually spawn count against the cap. `drainGitProbes`
-  // refills the slot this holds as soon as the probe finishes.
-  if (gitProbesInFlight.size >= MAX_CONCURRENT_GIT_PROBES) return;
-  gitProbesInFlight.add(s.id);
-  s.git = { status: "loading", fetchedAt: s.git?.fetchedAt ?? 0, info: s.git?.info };
-  try {
-    const st = await probeSpawn(s, "git", ["status", "--porcelain=v2", "--branch"]);
-    if (st.code !== 0) {
-      // `git status` failed. This is usually transient — an agent holding
-      // `.git/index.lock`, a mid-checkout worktree, etc. — so KEEP the last
-      // known summary instead of blanking it (a genuine non-git dir simply
-      // never had `info`, so this stays empty there). Dropping it made the
-      // card's git segment blink on every failed poll (TUI + web churn).
-      s.git = { status: "ok", fetchedAt: Date.now(), info: s.git?.info };
-      return;
-    }
-    const info = parsePorcelainV2(st.stdout || "");
-    // The checkout is the truth about the branch: after a `git checkout` in
-    // the workspace, the row follows it, and the PR found for the old branch
-    // is dropped so the next PR probe looks up the new one.
-    if (info.branch && info.branch !== s.branch) {
-      if (s.branch) s.pr = undefined;
-      s.branch = info.branch;
-    }
-    // Uncommitted line churn vs HEAD (staged + unstaged). `BIG_FILE_ARGS`
-    // because this runs on the session poll: `--shortstat` prints one line
-    // either way, but without the cap git still diffs a multi-megabyte blob
-    // in full to count it, once per session per tick.
-    const diff = await probeSpawn(s, "git", [...BIG_FILE_ARGS, "diff", "--shortstat", "HEAD"]);
-    if (diff.code === 0) {
-      const ins = (diff.stdout || "").match(/(\d+) insertion/);
-      const del = (diff.stdout || "").match(/(\d+) deletion/);
-      if (ins) info.added = Number(ins[1]);
-      if (del) info.deleted = Number(del[1]);
-    }
-    s.git = { status: "ok", fetchedAt: Date.now(), info };
-  } catch (_e) {
-    // Spawn/parse error (git missing, killed, etc.) — same as above: keep the
-    // last known summary rather than blanking the card on a transient failure.
-    s.git = { status: "ok", fetchedAt: Date.now(), info: s.git?.info };
-  } finally {
-    gitProbesInFlight.delete(s.id);
-    // Refill the slot this probe just freed FIRST, so the pool keeps draining
-    // between polls (preserves throughput under the concurrency cap) and, more
-    // importantly, so the quiescence check in `scheduleProbeRefresh` sees the
-    // newly-started probes — otherwise the last completion of a wave would look
-    // idle while more sessions are still queued, and refresh mid-batch.
-    drainGitProbes();
-    scheduleProbeRefresh();
-  }
-}
-
-// Probe lifecycle: a single low-frequency poll loop, NOT action-driven.
-// It ticks every PROBE_POLL_INTERVAL_MS while a panel is open and kicks
-// the per-session probes, which each self-throttle to their TTL (git
-// 15s, pr 90s) — so a session is hit at most once per TTL regardless of
-// how often the panel re-renders (e.g. a busy agent spamming
-// terminal_output no longer fans out probes). The loop stops itself when
-// the panel closes.
-const PROBE_POLL_INTERVAL_MS = 5_000;
-let probePollActive = false;
-
-function startProbePolling(): void {
-  if (probePollActive) return;
-  probePollActive = true;
-  const tick = (): void => {
-    if (!openPanel || !openDialog) {
-      probePollActive = false;
-      return;
-    }
-    drainPrProbes();
-    // Git probes drain at bounded concurrency (see `drainGitProbes`) rather
-    // than all firing on this tick — each completion refills the freed slot,
-    // so throughput is preserved without the same-tick spawn burst.
-    drainGitProbes();
-    void editor.delay(PROBE_POLL_INTERVAL_MS).then(tick);
-  };
-  tick();
-}
-
-// Coalesce the re-renders triggered by probe completions into ONE atomic
-// update per batch. A poll cycle can re-probe many sessions (git + pr), and
-// they finish at different times — a bounded git pool drains in waves, gh is
-// network-latent. Refreshing per completion trickled a frame each, so the
-// dock visibly repainted several times per cycle (flicker, and any in-flight
-// scroll gesture dropped). Instead we hold the refresh until every probe has
-// settled (`gitProbesInFlight` and `prProbesInFlight` both empty) and then
-// repaint once, so the whole batch of new git/pr summaries lands together.
-// The `finally` blocks call this AFTER re-draining, so a still-queued session
-// keeps the pool non-empty and defers the refresh to the true end of the wave.
-//
-// On top of batching, the probe-driven repaint is RATE-LIMITED: a fresh round
-// starts at most once per `PROBE_REFRESH_MIN_INTERVAL_MS`. Even if waves keep
-// settling back-to-back, the dock never repaints from probes more often than
-// this, which caps any residual churn to a slow, unnoticeable cadence. Only
-// this probe path is throttled — interactive updates call `refreshOpenDialog`
-// directly and stay instant.
-const PROBE_REFRESH_MIN_INTERVAL_MS = 4000;
-let probeRefreshPending = false;
-let lastProbeRefreshAt = 0;
-function scheduleProbeRefresh(): void {
-  // Not yet quiescent — a later completion will call back in and land the one
-  // refresh once the batch fully settles.
-  if (gitProbesInFlight.size > 0 || prProbesInFlight.size > 0) return;
-  if (probeRefreshPending) return;
-  probeRefreshPending = true;
-  // Honour both the coalescing debounce (150ms) and the minimum spacing since
-  // the last probe refresh, whichever is longer.
-  const sinceLast = Date.now() - lastProbeRefreshAt;
-  const wait = Math.max(150, PROBE_REFRESH_MIN_INTERVAL_MS - sinceLast);
-  void editor.delay(wait).then(() => {
-    probeRefreshPending = false;
-    lastProbeRefreshAt = Date.now();
-    if (openPanel) refreshOpenDialog();
-  });
-}
+// The git and PR probes (orchestrator/probes.ts) run over the dock's rows
+// while it is open, and redraw it when a batch of results is in.
+probeHost.visibleIds = () => (openPanel && openDialog ? openDialog.filteredIds : null);
+probeHost.redraw = () => {
+  if (openPanel) refreshOpenDialog();
+};
 
 function openControlRoom(opts: { blurred?: boolean } = {}): void {
   if (openPanel) return;
@@ -15801,7 +14909,7 @@ editor.on("resize", () => {
 // We only claim what the terminal can prove: a session is "working" while
 // it's actively printing, "idle" once it goes quiet. The signal is the
 // timestamp of the last output; `sessionState` buckets it against
-// IDLE_AFTER_MS at render time. We don't poll the process, so this tracks
+// timing.idleAfterMs at render time. We don't poll the process, so this tracks
 // *output*, not liveness — a wedged agent reads idle, same as a finished
 // one, which is the honest limit of what we can see from here.
 //
@@ -15849,7 +14957,7 @@ function scheduleOutputRefresh(now: boolean): void {
 
 function scheduleIdleSweep(): void {
   const token = ++idleSweepToken;
-  void editor.delay(IDLE_AFTER_MS + 100).then(() => {
+  void editor.delay(timing.idleAfterMs + 100).then(() => {
     if (idleSweepToken !== token) return;
     // Quiet is when a session turns blocked or done — announce it.
     sweepAttention();
@@ -15871,7 +14979,7 @@ editor.on("terminal_output", (payload) => {
     // (a resize, the dock toggled): a quiet session stays quiet.
     if (
       Date.now() - layoutChangedAt < ACTIVATION_GRACE_MS &&
-      (s.lastOutputAt === null || Date.now() - s.lastOutputAt >= IDLE_AFTER_MS)
+      (s.lastOutputAt === null || Date.now() - s.lastOutputAt >= timing.idleAfterMs)
     ) {
       return;
     }
@@ -15880,18 +14988,18 @@ editor.on("terminal_output", (payload) => {
     // any non-render reader see a fresh value too.
     const now = Date.now();
     // Burst bookkeeping for the "done" state: a run of output with gaps
-    // shorter than IDLE_AFTER_MS is one burst; once it has lasted
-    // WORK_MIN_MS while the user was looking at another window, there is
+    // shorter than timing.idleAfterMs is one burst; once it has lasted
+    // timing.workMinMs while the user was looking at another window, there is
     // unseen work. Output while the window is active is seen as it
     // happens, so it never arms the flag (and clears a stale one).
     // A quiet session starting to print flips its row to working.
-    const startsWork = s.lastOutputAt === null || now - s.lastOutputAt >= IDLE_AFTER_MS;
+    const startsWork = s.lastOutputAt === null || now - s.lastOutputAt >= timing.idleAfterMs;
     if (startsWork) {
       s.burstStartAt = now;
     }
     if (s.id === editor.activeWindow()) {
       s.workedSinceSeen = false;
-    } else if (now - (s.burstStartAt ?? now) >= WORK_MIN_MS) {
+    } else if (now - (s.burstStartAt ?? now) >= timing.workMinMs) {
       s.workedSinceSeen = true;
     }
     s.lastOutputAt = now;
@@ -15956,7 +15064,7 @@ editor.on("terminal_exit", (payload) => {
   if (s && (s.terminalId === null || s.terminalId === payload.terminal_id)) {
     // A terminal in this session ended — it can't be the source of work
     // anymore. Drop to idle and clear the timestamp so the row reads idle
-    // immediately rather than riding out the IDLE_AFTER_MS tail. If another
+    // immediately rather than riding out the timing.idleAfterMs tail. If another
     // terminal in the same window is still printing, the next
     // `terminal_output` re-marks it working within the debounce window.
     s.lastOutputAt = null;
@@ -16073,7 +15181,7 @@ function buildExplainSpec(s: AgentSession, ex: StateExplanation): WidgetSpec {
     // reflowing would push the close button off the panel — and a progress
     // bar or a table reflowed is a different picture. The row is cut at the
     // border instead, and says so: the head is the part that matched a rule.
-    for (const l of ex.recentLines.slice(-RECENT_LINES)) {
+    for (const l of ex.recentLines.slice(-timing.recentLines)) {
       parts.push(label(`  ${l}`, { style: { ...dim, italic: true }, elide: "tail" }));
     }
   }
@@ -16146,9 +15254,8 @@ editor.registerCommand("%cmd.explain", "%cmd.explain_desc", "orchestrator_explai
 registerHandler("orchestrator_reload_rules", () => {
   void loadDetectionRules().then((r) => {
     const loaded = editor.t("explain.rules_loaded", { version: String(r.version), source: r.source });
-    editor.setStatus(
-      detectionRulesProblem ? editor.t("explain.rules_bad", { path: detectionRulesProblem, loaded }) : loaded,
-    );
+    const bad = rulesFileProblem();
+    editor.setStatus(bad !== null ? editor.t("explain.rules_bad", { path: bad, loaded }) : loaded);
     refreshOpenDialog();
   });
 });
