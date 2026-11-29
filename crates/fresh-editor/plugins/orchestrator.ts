@@ -457,8 +457,7 @@ let remoteInFlightId: number | null = null;
 
 // New-session form state. `null` ⇒ the floating form isn't
 // open. Each field's `value` + `cursor` mirrors what the host
-// renders inside the panel's TextInput widgets; the `submitting`
-// flag debounces double-Enter on the Create button; `lastError`
+// renders inside the panel's TextInput widgets; `lastError`
 // is rendered as a styled error row inside the form when the
 // most recent submit failed (status bar would get clobbered —
 // see MEMORY.md).
@@ -578,7 +577,6 @@ interface NewSessionForm {
   // of looking like a settled answer.
   remoteProbing: boolean;
   remoteProbeToken: number;
-  submitting: boolean;
   lastError: string | null;
   // Resolved canonical project root from the editor's cwd —
   // surfaced as the Project Path placeholder. Empty while the
@@ -6844,16 +6842,15 @@ function buildDockSpec(): WidgetSpec {
   // workspace is unhappy. What it says and what to do about it belong
   // together, on the page, and having them in both places meant reading the
   // same error twice and two sets of Retry / Dismiss buttons.
-  const failureRowCount = 0;
   // Top chrome: the title bar, the action row, the search row while it is
   // open, the attention line when there is one, and the divider.
   const pickRows = dockPickRows();
-  const chromeRows = 3 + searchRow.length + attentionRow.length + pickRows.length + bottomRows + failureRowCount;
+  const chromeRows = 3 + searchRow.length + attentionRow.length + pickRows.length + bottomRows;
   const listRows = Math.max(MIN_LIST_ROWS, innerH - chromeRows);
   openDialog.listVisibleRows = listRows;
   // Rows of chrome above the tree (everything in chromeRows except the
   // bottom hint row) — where the first tree row lands on screen.
-  openDialog.dockTreeTop = chromeRows - bottomRows - failureRowCount;
+  openDialog.dockTreeTop = chromeRows - bottomRows;
 
   const expandedSeed = dockTreeExpandedKeys(dockTree);
 
@@ -6865,7 +6862,7 @@ function buildDockSpec(): WidgetSpec {
   // non-interactive rows so `bottom` always lands on the dock's last
   // rows. Zero when the tree fills or overflows its budget.
   const treeRows = Math.min(listRows, dockTreeContentRows(dockTree, expandedSeed));
-  const padRows = bottomRows + failureRowCount > 0 ? Math.max(0, listRows - treeRows) : 0;
+  const padRows = bottomRows > 0 ? Math.max(0, listRows - treeRows) : 0;
   const bottomPad: WidgetSpec[] = padRows > 0
     ? [raw(Array.from({ length: padRows }, () => ({ text: "" })))]
     : [];
@@ -9809,25 +9806,6 @@ async function nextAutoSessionName(
   return `${base}-${next}`;
 }
 
-// Subtitle splits the static prefix "Project:" from the project
-// path so each gets its own foreground — matching the three-tier
-// (label / label-value / input) palette the design calls for.
-const SUBTITLE_LABEL_STYLE = { fg: "ui.menu_disabled_fg" } as const;
-const SUBTITLE_VALUE_STYLE = { fg: "ui.help_key_fg", bold: true } as const;
-
-// The first input of a backend's body — where the form lands focus on open.
-function firstBodyFieldKey(backend: FormBackend): string {
-  switch (backend) {
-    case "local":
-    case "devcontainer":
-      return "project_path";
-    case "ssh":
-      return "ssh_path";
-    case "kubernetes":
-      return "k8s_workspace";
-  }
-}
-
 // The key of the one Project Path field, whichever backend it roots.
 function pathFieldKey(backend: FormBackend): string {
   switch (backend) {
@@ -10654,19 +10632,6 @@ async function testMachine(m: Machine): Promise<MachineTestResult> {
   return { ok: false, summary: err.replace(/^error: /i, ""), detail: "" };
 }
 
-// Cut by display width, never by code units: a resolved target can be CJK
-// or emoji, and the machines table's columns have to hold.
-function clipToWidth(s: string, cols: number): string {
-  if (cols <= 0) return "";
-  if (editor.stringWidth(s) <= cols) return s;
-  let out = "";
-  for (const ch of s) {
-    if (editor.stringWidth(out + ch) > cols) break;
-    out += ch;
-  }
-  return out;
-}
-
 // How long ago, for the Machines rows: `2m ago`, `3h ago`, `5d ago`.
 function agoText(at: number): string {
   const s = Math.max(0, Math.floor((Date.now() - at) / 1000));
@@ -10775,11 +10740,6 @@ function removeRepository(id: string): void {
 
 function newRepoId(): string {
   return `r-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
-}
-
-// The path a new main clone of `r` goes to.
-function repoCloneTarget(r: Repository): string {
-  return r.cloneNewTo.replace(/<name>/g, r.name);
 }
 
 // `git@github.com:sinelaw/fresh.git` → `fresh`.
@@ -11143,9 +11103,6 @@ function formFolderPath(f: NewSessionForm): string {
 interface MachineDialogState {
   id: string | null;
   kind: MachineKind;
-  // Seeded from a `~/.ssh/config` host that is not saved: the form sets it
-  // up as a machine, so it reads "Set up" and saves with "Add".
-  fromHost: boolean;
   // The hosts `~/.ssh/config` names: a Host that is one of them shows what
   // it resolves to.
   hosts: SshConfigHost[];
@@ -11189,13 +11146,12 @@ let machineDialog: MachineDialogState | null = null;
 let machinePanel: FloatingWidgetPanel | null = null;
 const MACHINE_DIALOG_WIDTH_PCT = 60;
 
-/** Open Add Machine (`existing` null) or Edit Machine. `fromHost` seeds it
- *  from a `~/.ssh/config` entry; `template` from a machine known only by its
- *  address, such as the host of an open window. */
+/** Open Add Machine (`existing` null) or Edit Machine. `template` seeds it
+ *  from a machine known only by its address, such as the host of an open
+ *  window. */
 function openMachineDialog(
   existing: Machine | null,
   returnTo: MachineDialogReturn,
-  fromHost?: SshConfigHost,
   template?: Partial<Machine>,
   onDone?: (savedKey: string | null) => void,
 ): void {
@@ -11203,11 +11159,10 @@ function openMachineDialog(
   const d: MachineDialogState = {
     id: existing?.id ?? null,
     kind: m?.kind ?? "ssh",
-    fromHost: !!fromHost,
     hosts: sshConfigHosts(),
-    lastTest: existing?.lastTest ?? (fromHost ? sshHostTests.get(fromHost.alias) ?? null : null),
+    lastTest: existing?.lastTest ?? null,
     confirmRemove: false,
-    name: fieldOf(m?.name ?? fromHost?.alias ?? ""),
+    name: fieldOf(m?.name ?? ""),
     origReach: m ? (m.kind === "ssh" ? (sshTargetParts(m.target).host || m.target) : m.pod) : "",
     identityPicker: new PathPicker({
       source: browseSource,
@@ -11231,7 +11186,7 @@ function openMachineDialog(
       },
       panel: () => (machineDialog === d ? machinePanel : null),
     }),
-    target: fieldOf(m?.target ?? fromHost?.alias ?? ""),
+    target: fieldOf(m?.target ?? ""),
     identity: fieldOf(m?.identity ?? ""),
     options: fieldOf(m?.options ?? ""),
     context: fieldOf(m?.context ?? ""),
@@ -11253,8 +11208,6 @@ function openMachineDialog(
     labelAlign: "right",
     title: existing
       ? editor.t("machine.form_title", { name: existing.name })
-      : fromHost
-      ? editor.t("machine.setup_title", { name: fromHost.alias })
       : editor.t("machine.add_title"),
     closable: true,
     mode: MACHINE_DIALOG_MODE,
@@ -11362,9 +11315,8 @@ function buildMachineDialogSpec(): WidgetSpec {
   const d = machineDialog!;
   const isNew = d.id === null;
   const children: WidgetSpec[] = [spacer(0)];
-  // Only a new machine picks its kind; an existing one or a config host is
-  // what it is.
-  if (isNew && !d.fromHost) {
+  // Only a new machine picks its kind; an existing one is what it is.
+  if (isNew) {
     children.push(
       radio([editor.t("backend.ssh"), editor.t("backend.kubernetes")], {
         selectedIndex: d.kind === "ssh" ? 0 : 1,
@@ -11433,7 +11385,7 @@ function buildMachineDialogSpec(): WidgetSpec {
     );
     return col(...children);
   }
-  const save = button(editor.t(d.fromHost ? "machine.btn_add" : "machine.btn_save"), {
+  const save = button(editor.t("machine.btn_save"), {
     intent: "primary",
     key: "machine-save",
   });
@@ -12070,7 +12022,6 @@ interface RepoDialogState {
   check: ClonePathCheck | null;
   checking: boolean;
   checkToken: number;
-  cloneConfirm: boolean;
   cloning: { job: CloneJob } | null;
   // The Path field, Browse… and its browser.
   browse: PathPicker;
@@ -12093,10 +12044,6 @@ let repoPanel: FloatingWidgetPanel | null = null;
 
 // The Add Machine dialog opened from here comes back here.
 let repoDialogAfterMachine: RepoDialogState | null = null;
-
-function repoDialogRepo(): Repository | null {
-  return repoDialog ? repoById(repoDialog.repoId) : null;
-}
 
 // The remote the dialog is working with: the saved repository's, or the one
 // being added.
@@ -12141,7 +12088,6 @@ function openRepositoriesDialog(opts: {
     check: null,
     checking: false,
     checkToken: 0,
-    cloneConfirm: false,
     cloning: null,
     browse: new PathPicker({
       source: browseSource,
@@ -12488,7 +12434,7 @@ function addFolderRows(d: RepoDialogState, note: (t: string, s?: Partial<Overlay
 // folder's folder, or nothing (which forgets the machine's). Adding: what
 // the chosen source can take — a clone of the URL, or a folder that is there.
 function repoPathSavable(d: RepoDialogState): boolean {
-  if (d.checking || d.cloning || d.cloneConfirm) return false;
+  if (d.checking || d.cloning) return false;
   const c = d.check;
   if (d.mode === "add") {
     if (d.addFrom === "url") return d.urlCheck.state === "ok" && c?.state === "ok";
@@ -12786,7 +12732,6 @@ async function runRepoClone(): Promise<void> {
   const path = d.path.value.trim();
   if (!remote || !path) return;
   const job = startClone(d.machineKey, remote, path);
-  d.cloneConfirm = false;
   if (!job) {
     d.error = editor.t("repo.err_no_ssh");
     renderRepoDialog();
@@ -12854,7 +12799,6 @@ async function runRepoClone(): Promise<void> {
 async function cancelRepoClone(): Promise<void> {
   const d = repoDialog;
   if (!d) return;
-  d.cloneConfirm = false;
   d.saveAfterClone = false;
   const c = d.cloning;
   d.cloning = null;
@@ -12965,7 +12909,6 @@ function repoDialogShow(repoId: string | null, machineKey: string): void {
   const r = repoById(repoId);
   d.cloneNewTo = fieldOf(r?.cloneNewTo ?? DEFAULT_CLONE_NEW_TO);
   d.path = fieldOf(r?.clones[machineKey] ?? "");
-  d.cloneConfirm = false;
   d.confirmRemove = false;
   detachPlace(d.place);
   d.place = null;
@@ -13167,7 +13110,6 @@ function handleRepoDialogEvent(e: WidgetEvt): void {
     d.error = "";
     if (e.widget_key === "repo_path") {
       d.pathTouched = true;
-      d.cloneConfirm = false;
       scheduleRepoPathCheck();
       renderRepoDialog();
     } else if (e.widget_key === "repo_url") {
@@ -13344,17 +13286,8 @@ let pendingFormPrefill:
 
 interface MachinesRow {
   key: string;
-  machine: Machine | null;
-  // A host `~/.ssh/config` names that is not a saved machine yet, listed so
-  // it can be added in one step. Until it is added nothing else offers it: a
-  // workspace runs only on a saved machine. Fresh does not own the entry
-  // (§5.3): it can be tested and added, not edited or removed here.
-  host?: SshConfigHost;
+  machine: Machine;
 }
-
-// Results of `Test connection` on ssh-config hosts, kept for this run only:
-// the config file is not Fresh's to write a result into.
-const sshHostTests = new Map<string, MachineTest>();
 
 // A saved machine that already stands for a config host (its target is the
 // alias, or what the alias resolves to) hides the config row.
@@ -13374,25 +13307,6 @@ function machinesRows(): MachinesRow[] {
 function unaddedSshHosts(): SshConfigHost[] {
   const saved = loadMachines();
   return sshConfigHosts().filter((h) => !saved.some((m) => machineCoversHost(m, h)));
-}
-
-// The machine a config host stands for, for a test: ssh
-// resolves user, port and identity from the entry, so the alias is the
-// whole target.
-function machineForHost(h: SshConfigHost): Machine {
-  return {
-    id: `host:${h.alias}`,
-    name: h.alias,
-    kind: "ssh",
-    target: h.alias,
-    identity: "",
-    options: "",
-    context: "",
-    namespace: "",
-    pod: "",
-    path: "",
-    lastTest: sshHostTests.get(h.alias) ?? null,
-  };
 }
 
 /** The transport that reaches `m`, or null when its record is too incomplete. */
@@ -13577,34 +13491,29 @@ function machinesCols(rows: MachinesRow[]): MachinesCols {
 }
 
 function machineRowName(r: MachinesRow): string {
-  return r.machine?.name ?? r.host?.alias ?? "";
+  return r.machine.name;
 }
 
 function machineRowAddress(r: MachinesRow): string {
-  return r.host ? sshResolvedTarget(r.host) : r.machine ? machineSummary(r.machine) : "";
+  return machineSummary(r.machine);
 }
 
 // `name  kind  address  state`: the state is the last test's answer, with
-// the workspaces open on it, or `not added` for a config host.
+// the workspaces open on it.
 function machinesRowEntry(r: MachinesRow, cols: MachinesCols): TextPropertyEntry {
   const dim = { fg: "ui.menu_disabled_fg" };
   const pad = (s: string, n: number): string => s + " ".repeat(Math.max(0, n - editor.stringWidth(s)));
-  const m = r.machine ?? machineForHost(r.host!);
-  const state: StyledSegment[] = [];
-  if (r.host) {
-    state.push({ text: editor.t("machine.not_added"), style: { fg: "diagnostic.warning_fg" } });
-  } else {
-    const t = m.lastTest;
-    state.push(
-      t === null
-        ? { text: "—", style: dim }
-        : t.ok
-        ? { text: editor.t("machine.test_ok"), style: { fg: "ui.help_key_fg" } }
-        : { text: `✗ ${agoText(t.at)}`, style: { fg: "diagnostic.error_fg" } },
-    );
-    const n = machineWorkspaceCount(m);
-    if (n > 0) state.push({ text: ` · ${editor.t("machine.workspaces", { n: String(n) })}`, style: dim });
-  }
+  const m = r.machine;
+  const t = m.lastTest;
+  const state: StyledSegment[] = [
+    t === null
+      ? { text: "—", style: dim }
+      : t.ok
+      ? { text: editor.t("machine.test_ok"), style: { fg: "ui.help_key_fg" } }
+      : { text: `✗ ${agoText(t.at)}`, style: { fg: "diagnostic.error_fg" } },
+  ];
+  const n = machineWorkspaceCount(m);
+  if (n > 0) state.push({ text: ` · ${editor.t("machine.workspaces", { n: String(n) })}`, style: dim });
   return styledRow([
     { text: pad(machineRowName(r), cols.name) },
     { text: pad(machineKindTag(m), 5), style: dim },
@@ -13644,10 +13553,9 @@ function buildMachinesSpec(): WidgetSpec {
       spacer(2),
       button(`+ ${editor.t("machine.add")}`, { key: "machines-add" }),
       spacer(3),
-      // Opens the selected row: a saved machine to edit, a config host to
-      // set up. Inert with nothing selected.
+      // Opens the selected machine to edit. Inert with nothing selected.
       withAccel(
-        button(editor.t(sel?.host ? "machine.btn_setup" : "machine.btn_edit_more"), {
+        button(editor.t("machine.btn_edit_more"), {
           key: "machines-open",
           disabled: !sel,
         }),
@@ -13680,14 +13588,12 @@ function machinesSelected(): MachinesRow | null {
   return machinesState ? machinesRows()[machinesState.index] ?? null : null;
 }
 
-// Open the selected row: a config host is set up as a machine, a saved
-// machine is edited.
+// Open the selected machine to edit it.
 function openSelectedMachine(): void {
   const row = machinesSelected();
   if (!row) return;
   closeMachinesDialogKeepDock();
-  if (row.host) openMachineDialog(null, "machines", row.host);
-  else if (row.machine) openMachineDialog(row.machine, "machines");
+  openMachineDialog(row.machine, "machines");
 }
 
 // Enter on the list or a button is the control's own; this is Enter with
@@ -14093,7 +13999,7 @@ function openWorkspaceForm(
   const template: Partial<Machine> = seed.kind === "ssh"
     ? { kind: "ssh", target: seed.target, name: sshTargetParts(seed.target).host }
     : { kind: "kubernetes", namespace: seed.namespace, pod: seed.pod, name: seed.pod };
-  openMachineDialog(null, "form", undefined, template);
+  openMachineDialog(null, "form", template);
 }
 
 function seedFormMachine(): void {
@@ -14190,36 +14096,6 @@ function teachApplies(): boolean {
   return !!form && (form.target === "current" || form.backend === "local");
 }
 
-// "Start prompt": for an agent that takes a launch prompt. Sits right under
-// the agent it is handed to.
-function startPromptFields(): WidgetSpec[] {
-  if (!form) return [];
-  if (!activeAgentEntry()?.prompt) return [];
-  return field(formLabel("form.start_prompt"), form.startPrompt, {
-    key: "start_prompt",
-    // Single-line to stay consistent with the form's keyboard model (Enter
-    // advances focus, Ctrl+Enter submits); the whole prompt is handed to
-    // the agent as one launch argument.
-    placeholder: editor.t("form.start_prompt_placeholder"),
-  });
-}
-
-// "Auto mode" / "Teach the agent the Fresh CLI": the agent's own switches,
-// each shown only for an agent that has the flag or strategy behind it.
-function agentSwitchFields(): WidgetSpec[] {
-  if (!form) return [];
-  const entry = activeAgentEntry();
-  if (!entry) return [];
-  const out: WidgetSpec[] = [];
-  if (entry.auto) {
-    out.push(formToggle(form.autoMode, editor.t("form.auto_mode"), "auto_mode"));
-  }
-  if (entry.systemPrompt && teachApplies()) {
-    out.push(formToggle(form.teachFreshCli, editor.t("form.teach_fresh_cli"), "teach_fresh_cli"));
-  }
-  return out;
-}
-
 // Local backend: Project Path, with the linked-worktree hint under it.
 function localBodyFields(): WidgetSpec[] {
   if (!form) return [];
@@ -14259,49 +14135,6 @@ function formDefaultSessionName(f: NewSessionForm): string {
     return `${sessionNameBaseFor(r.name)}-${n}`;
   }
   return f.defaultSessionName;
-}
-
-// The one line that says what `Create` will actually do to the repository.
-//
-// The hint this replaces read "leave empty to use provided branch", and the
-// code does the opposite: with both branch fields blank, `git worktree add`
-// is given `-b <workspace name>` off the default branch, so a user following
-// the hint silently got a branch they never asked for. Rather than restate
-// the rule in better prose — a rule with three arms, two of which depend on
-// fields above — the form names the branch. A preview cannot drift from the
-// behaviour the way a sentence about it can.
-//
-// `base` is the fork point as the create resolves it: the typed Checkout
-// branch, else the detected default. Blank on a remote host that has not
-// answered yet, where the far side's `git worktree add` picks the fork point
-// and this side would only be guessing.
-// `typedBase` is what the user actually put in "Checkout branch"; `fallback`
-// is the detected default shown there as a placeholder. The two are NOT
-// interchangeable, and conflating them is what this function got wrong first
-// time round: the create has three arms, and which one runs turns on whether
-// Checkout branch was *typed*, not on what the field displays.
-//
-//   new branch set              → cut `newBranch` off the base
-//   new branch blank, base set  → check `base` out; NO new branch is cut
-//   both blank                  → cut `<workspace name>` off the default
-//
-// The middle arm is the one a preview that only looked at "is there a base"
-// described as cutting a branch. It does not: `runLocalCreate` takes its
-// `else if (checkoutBranch)` arm and `createRemoteWorktree` omits `-b`.
-function branchPlanNote(f: NewSessionForm, typedBase: string, fallback: string): string {
-  const named = f.newBranch.value.trim();
-  if (named) {
-    const base = typedBase || fallback;
-    return base
-      ? editor.t("form.branch_plan", { branch: named, base })
-      : editor.t("form.branch_plan_nobase", { branch: named });
-  }
-  if (typedBase) return editor.t("form.branch_plan_checkout", { base: typedBase });
-  const branch = plannedWorkspaceName(f);
-  if (!branch) return "";
-  return fallback
-    ? editor.t("form.branch_plan_default", { branch, base: fallback })
-    : editor.t("form.branch_plan_default_nobase", { branch });
 }
 
 // Git mode: cut a new worktree, or work in the folder as it is. A radio so
@@ -14515,17 +14348,6 @@ function remoteWorktreeFields(f: NewSessionForm): WidgetSpec[] {
   return out;
 }
 
-// The remote worktree group's Tab stops, in the order it renders them. The
-// "checking…" and "not a repository" rows are dim labels rather than
-// controls, so they are no stops at all.
-function remoteWorktreeKeys(f: NewSessionForm): string[] {
-  if (f.remoteProbing) return [];
-  if (f.remoteProbeError) return ["worktree"];
-  if (f.remoteIsGit === false) return [];
-  if (f.remoteIsGit === null) return ["worktree"];
-  return f.createWorktree ? ["worktree", "branch", "new_branch"] : ["worktree"];
-}
-
 /** Put a caller's directory into the slot this backend's Project Path reads
  *  (see `projectPathFields`). Empty is left alone so a session with no
  *  recorded directory falls back to the machine's default. */
@@ -14573,84 +14395,6 @@ function projectPathFields(): WidgetSpec[] {
         note: m?.path ? editor.t("form.machine_path_note") : editor.t("form.k8s_workspace_note"),
       });
   }
-}
-
-// The mode-only tail (§3.8): what has no equivalent elsewhere — the worktree
-// group. Each starts with its own blank row.
-function modeTailFields(f: NewSessionForm): WidgetSpec[] {
-  if (f.target !== "new") return [];
-  if (f.backend === "local") return worktreeFields(f);
-  // A remote workspace gets the same worktree offer a local one does — the
-  // repository is simply on the other side of the connection.
-  if (f.backend === "ssh") {
-    return remoteWorktreeFields(f);
-  }
-  return [];
-}
-
-// The tail's Tab stops, mirroring `modeTailFields` branch for branch. Both
-// backends offer a real worktree group now, and its rows come and go on the
-// same conditions — so the cycle reads the renderer's own state rather than
-// keeping a second opinion about which rows exist.
-function tailFocusKeys(f: NewSessionForm): string[] {
-  if (f.target !== "new") return [];
-  if (f.backend === "local") {
-    if (f.projectPathIsGit === false) return [];
-    return f.createWorktree
-      ? ["worktree", "branch", "new_branch"]
-      : ["worktree", "branch"];
-  }
-  if (f.backend === "ssh") return remoteWorktreeKeys(f);
-  return [];
-}
-
-// While a submit is in flight the dialog is disabled: a read-only summary in
-// place of the fields, only Cancel actionable. It holds until the attach
-// resolves — success closes the dialog, failure flips `submitting` back off
-// and re-renders the editable form with the error.
-function buildConnectingView(): WidgetSpec {
-  if (!form) return col();
-  const dim = { fg: "ui.menu_disabled_fg" } as const;
-  const roRow = (lbl: string, value: string): WidgetSpec =>
-    label(`${lbl}: ${value || "—"}`, { style: dim });
-  const rows: WidgetSpec[] = [];
-  const machine = form.machineId ? machineById(form.machineId) : null;
-  if (form.backend === "ssh") {
-    rows.push(roRow(editor.t("form.ro_run_in"), machine ? machine.name : editor.t("backend.ssh")));
-    rows.push(roRow(editor.t("form.ro_host"), machine ? machine.target : ""));
-    if (form.sshPath.value.trim()) rows.push(roRow(editor.t("form.ro_remote_path"), form.sshPath.value.trim()));
-  } else if (form.backend === "kubernetes") {
-    rows.push(roRow(editor.t("form.ro_run_in"), machine ? machine.name : editor.t("backend.kubernetes")));
-    rows.push(roRow(editor.t("form.ro_pod"), machine ? `${machine.namespace}/${machine.pod}` : ""));
-  } else {
-    rows.push(roRow(
-      editor.t("form.ro_run_in"),
-      form.backend === "devcontainer" ? editor.t("backend.devcontainer") : editor.t("backend.local"),
-    ));
-    rows.push(roRow(editor.t("form.ro_project"), form.projectPath.value.trim() || form.defaultProjectPath));
-  }
-  const name = form.name.value.trim();
-  if (name) rows.push(roRow(editor.t("form.ro_workspace"), name));
-
-  const remote = form.backend === "ssh" || form.backend === "kubernetes";
-  return col(
-    // The "ORCHESTRATOR :: New Workspace" title is native modal-frame
-    // chrome (set on the panel at mount time and kept across the
-    // connecting-state re-render), so no in-body banner is drawn here.
-    ...rows,
-    spacer(0),
-    label(
-      (remote ? editor.t("form.connecting") : editor.t("form.creating_workspace")) +
-        editor.t("form.press_cancel_abort"),
-      { style: NOTE_STYLE },
-    ),
-    spacer(0),
-    endRow(
-      button(editor.t("form.btn_cancel"), { intent: "danger", key: "cancel" }),
-      spacer(2),
-      button(editor.t("form.btn_create"), { intent: "primary", key: "create", disabled: true }),
-    ),
-  );
 }
 
 // Whether the form has enough input to create: the per-backend minimum
@@ -15078,7 +14822,6 @@ function formPlaceHost(f: NewSessionForm): PlaceHost {
 
 function buildFormSpec(): WidgetSpec {
   if (!form) return col();
-  if (form.submitting) return buildConnectingView();
   const f = form;
   const creating = f.target === "new";
   const kids: WidgetSpec[] = [
@@ -15104,18 +14847,6 @@ function buildFormSpec(): WidgetSpec {
   }
   kids.push(...formFooterRows(creating));
   return col(...kids);
-}
-
-// Derive a "my_org/project_name" style label from the current
-// working directory's tail. Orchestrator never opens this dialog
-// outside of a workspace; if the cwd has fewer than two
-// components we fall back to whatever's there.
-function deriveProjectLabel(): string {
-  const cwd = editor.getCwd();
-  const base = editor.pathBasename(cwd);
-  const parent = editor.pathBasename(editor.pathDirname(cwd));
-  if (parent && parent !== base) return `${parent}/${base}`;
-  return base || cwd;
 }
 
 function renderForm(): void {
@@ -15213,7 +14944,6 @@ function openForm(options?: { fromPicker?: boolean; target?: RunAgentTarget }): 
     remoteProbeError: "",
     remoteProbing: false,
     remoteProbeToken: 0,
-    submitting: false,
     lastError: null,
     defaultProjectPath: "",
     projectPathIsGit: null,
@@ -15623,23 +15353,6 @@ function closeCompletion(): void {
   }
 }
 
-/// Split typed Project Path into (parent, basename), list
-/// `parent` via the host's `readDir`, and filter to entries
-/// whose name starts with `basename`. Directories get a
-/// trailing `/` so the user sees the type and Tab keeps
-/// descending. Empty input lists the user's home directory's
-/// top-level entries as a starting point.
-async function fetchPathCompletions(typed: string): Promise<string[]> {
-  // Heuristic for "where to list". `parent` is everything up
-  // to and including the last `/`; `basename` is the unfinished
-  // tail we filter on. `/foo/ba` → parent `/foo/`, basename
-  // `ba`. `bar` (no slash) → parent `.`, basename `bar`. `/`
-  // → parent `/`, basename `""`. Delegates to the sync
-  // `computePathCompletions` so the two paths can't drift —
-  // see `scheduleCompletionRefresh` for the sync use case.
-  return computePathCompletions(typed);
-}
-
 // The branch, remote-branch and tag names of the form's project, read on the
 // machine the project is on: locally for a local form, over ssh for an ssh
 // one. A Kubernetes form has none to offer. `null` when they can't be read.
@@ -15727,14 +15440,6 @@ function dockUnderForm(): boolean {
 // just hand focus back to it instead.
 function cancelForm(): void {
   const wasFromPicker = !!form?.fromPicker;
-  // Cancelling while a remote connect is in flight: tell the host to abort it.
-  // The pending `attachRemoteAgent` promise rejects with "cancelled" (its catch
-  // is a no-op once `form` is null below) and the connect's late result is
-  // discarded host-side, so no window is ever built.
-  if (form?.submitting) {
-    pendingRemoteFacet = null;
-    editor.cancelRemoteAgent();
-  }
   closeForm();
   if (dockUnderForm()) return;
   if (wasFromPicker) {
@@ -18379,7 +18084,7 @@ editor.exportPluginApi("orchestrator", {
   resumeArgv,
   openWorkspaceForm,
   addMachine: (done: (savedKey: string | null) => void) =>
-    openMachineDialog(null, "discover", undefined, undefined, done),
+    openMachineDialog(null, "discover", undefined, done),
   runAgent,
   newWorkspace,
   listWorkspaces,
@@ -19282,12 +18987,6 @@ editor.on("widget_event", (e) => {
       // mirror our own state and (if reached from the picker)
       // bounce back to the picker so Esc is "back", not "out".
       const wasFromPicker = !!form?.fromPicker;
-      // Esc while connecting aborts the in-flight remote attach, same as the
-      // Cancel button: reject the promise and discard the late result host-side.
-      if (form?.submitting) {
-        pendingRemoteFacet = null;
-        editor.cancelRemoteAgent();
-      }
       // A clone the form's place question started finishes on its own.
       detachPlace(form?.place);
       form = null;
