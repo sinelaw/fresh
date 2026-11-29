@@ -526,17 +526,31 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn shared_memory_is_read_and_unlinked() {
-        use std::io::Write;
-        use std::os::fd::FromRawFd;
         let name = format!("/fresh-test-shm-{}", std::process::id());
         let c_name = std::ffi::CString::new(name.clone()).unwrap();
-        // SAFETY: valid name; the descriptor is checked and then owned by
-        // the `File`.
-        let fd = unsafe { libc::shm_open(c_name.as_ptr(), libc::O_CREAT | libc::O_RDWR, 0o600) };
-        assert!(fd >= 0);
-        let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
-        file.write_all(&[1, 2, 3, 4, 5, 6, 7, 8, 9]).unwrap();
-        drop(file);
+        let bytes = [1u8, 2, 3, 4, 5, 6, 7, 8, 9];
+        // Made as a program makes one: sized with ftruncate and filled
+        // through a mapping, which every platform supports (macOS refuses
+        // write(2) on shared memory).
+        // SAFETY: a valid name; the descriptor is checked, sized, mapped for
+        // exactly its size, written within it, unmapped and closed.
+        unsafe {
+            let fd = libc::shm_open(c_name.as_ptr(), libc::O_CREAT | libc::O_RDWR, 0o600);
+            assert!(fd >= 0, "shm_open: {}", std::io::Error::last_os_error());
+            assert_eq!(libc::ftruncate(fd, bytes.len() as libc::off_t), 0);
+            let map = libc::mmap(
+                std::ptr::null_mut(),
+                bytes.len(),
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                fd,
+                0,
+            );
+            assert_ne!(map, libc::MAP_FAILED);
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), map.cast::<u8>(), bytes.len());
+            libc::munmap(map, bytes.len());
+            libc::close(fd);
+        }
 
         let payload = base64::engine::general_purpose::STANDARD.encode(&name);
         let control = "a=t,t=s,f=24,s=1,v=1,O=3,S=3;";
