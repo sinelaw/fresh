@@ -231,6 +231,93 @@ import {
   holdProbesOff,
   startProbePolling,
 } from "./orchestrator/probes.ts";
+import {
+  FOLDER_NODE_PREFIX,
+  SESSION_NODE_PREFIX,
+  loadExpanded,
+  saveExpanded,
+  folderNodeKey,
+  sessionNodeKey,
+  stableIdKey,
+  hasLiveCoTenant,
+  ownRootKey,
+  folderById,
+  childFoldersOf,
+  folderOfSession,
+  createFolder,
+  renameFolder,
+  markSessionActiveToday,
+  sessionLastActiveDay,
+  loadNames,
+  saveNames,
+  customNameFor,
+  workspaceCustomName,
+  sessionShortName,
+  workspaceDisplayName,
+  deleteFolder,
+  assignSessionToFolder,
+  isPinned,
+  setPinned,
+  recordInteraction,
+  lastInteractionMs,
+  dockGroupBy,
+  setDockGroupBy,
+  DATE_BUCKETS,
+  type DateBucket,
+  dateBucketOf,
+} from "./orchestrator/dock_store.ts";
+import {
+  FRESH_CLI_ALLOW_SCRIPT,
+  FRESH_CLI_SYSTEM_PROMPT,
+  agentEntryForCmd,
+  type AgentPreset,
+  agentPresets,
+  resolveAgentLaunch,
+} from "./orchestrator/agents.ts";
+import {
+  type CaptureResult,
+  type AgentOptionInputs,
+  gateAgentOptions,
+  buildLocalSpec,
+  buildSshSpec,
+  buildK8sSpec,
+} from "./orchestrator/create_spec.ts";
+import {
+  type ExternalGroup,
+  EXTERNAL_GROUPS,
+  LIVE_NODE_PREFIX,
+  externalCommands,
+  type ExternalUpdate,
+  externalFolderId,
+  isExternalFolder,
+  externalGroupOf,
+  externalGroupKey,
+  externalGroupName,
+  externalGroupProblems,
+  liveNodeKey,
+  dockExpandedKeys,
+  PINNED_VIEW_ID,
+  VIEW_FOLDER_IDS,
+  isViewFolder,
+  isSyntheticFolder,
+  setFolderKeyExpanded,
+  folderKeyExpanded,
+  dateViewId,
+  applyExternalUpdate,
+  externalFeed,
+  externalUnrepresented,
+  liveByKey,
+  rememberTeleport,
+  EXTERNAL_FOLDERS_KEY,
+  externalFoldersMap,
+  externalFolderOf,
+  teleportedWorkspace,
+  liveTail,
+  liveInfoLines,
+  externalPlan,
+  desktopLink,
+  openLiveOutside,
+} from "./orchestrator/external.ts";
 
 const editor = getEditor();
 
@@ -752,347 +839,6 @@ function configuredHideTrivial(): boolean {
   return dockSettings().show_empty_workspaces === false;
 }
 
-const FOLDERS_KEY = "orchestrator.dock.folders";
-const ASSIGN_KEY = "orchestrator.dock.assignments";
-const EXPANDED_KEY = "orchestrator.dock.expanded";
-const FOLDER_COUNTER_KEY = "orchestrator.dock.folder_counter";
-
-const FOLDER_NODE_PREFIX = "folder:";
-const SESSION_NODE_PREFIX = "session:";
-
-// Lazily-hydrated in-memory caches, written through to global state on
-// every mutation so a later read (or the next launch) sees the change.
-let dockFolders: DockFolder[] | null = null;
-let dockAssign: Record<string, string> | null = null;
-let dockExpanded: Set<string> | null = null;
-
-function loadFolders(): DockFolder[] {
-  if (dockFolders) return dockFolders;
-  const raw = editor.getGlobalState(FOLDERS_KEY);
-  const out: DockFolder[] = [];
-  if (Array.isArray(raw)) {
-    for (const e of raw) {
-      if (e && typeof e === "object") {
-        const rec = e as Record<string, unknown>;
-        const id = rec.id;
-        const name = rec.name;
-        const parent = rec.parent;
-        if (typeof id === "string" && typeof name === "string") {
-          out.push({ id, name, parent: typeof parent === "string" ? parent : null });
-        }
-      }
-    }
-  }
-  dockFolders = out;
-  return out;
-}
-
-function saveFolders(): void {
-  editor.setGlobalState(FOLDERS_KEY, (dockFolders ?? []) as unknown as object);
-}
-
-function loadAssign(): Record<string, string> {
-  if (dockAssign) return dockAssign;
-  const raw = editor.getGlobalState(ASSIGN_KEY);
-  const out: Record<string, string> = {};
-  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-      if (typeof v === "string") out[k] = v;
-    }
-  }
-  dockAssign = out;
-  return out;
-}
-
-function saveAssign(): void {
-  editor.setGlobalState(ASSIGN_KEY, (dockAssign ?? {}) as unknown as object);
-}
-
-function loadExpanded(): Set<string> {
-  if (dockExpanded) return dockExpanded;
-  const raw = editor.getGlobalState(EXPANDED_KEY);
-  const out = new Set<string>();
-  if (Array.isArray(raw)) {
-    for (const v of raw) if (typeof v === "string") out.add(v);
-  }
-  dockExpanded = out;
-  return out;
-}
-
-function saveExpanded(): void {
-  editor.setGlobalState(
-    EXPANDED_KEY,
-    Array.from(dockExpanded ?? new Set<string>()) as unknown as object,
-  );
-}
-
-function allocFolderId(): string {
-  const raw = editor.getGlobalState(FOLDER_COUNTER_KEY);
-  const n = (typeof raw === "number" && raw >= 0 ? Math.floor(raw) : 0) + 1;
-  editor.setGlobalState(FOLDER_COUNTER_KEY, n as unknown as object);
-  return `df${n}`;
-}
-
-function folderNodeKey(id: string): string {
-  return FOLDER_NODE_PREFIX + id;
-}
-function sessionNodeKey(id: number): string {
-  return SESSION_NODE_PREFIX + id;
-}
-
-// Durable store key for a workspace-scoped entry (manual name, folder
-// assignment). Keyed by the host's stable id: co-tenant workspaces (a
-// tab extracted to a new workspace) share one root, so a per-root key
-// would apply the entry to all of them at once. The bare root remains
-// both the legacy key (entries written before stable-id keying) and the
-// only key available for rows without a live window (discovered
-// worktrees).
-function stableIdKey(stableId: string): string {
-  return "id:" + stableId;
-}
-
-// Whether another live workspace co-tenants `s`'s root. When one does, a
-// legacy per-root store entry may still describe *that* workspace, so
-// writers must leave it alone — touching it is the "renaming the
-// extracted workspace renamed the original too" bug, and its
-// move-to-folder twin.
-// A workspace still being created is not one: it only borrows its project's
-// folder until its own exists, and never reads or writes the folder entry.
-function hasLiveCoTenant(s: AgentSession): boolean {
-  const rootKey = normRoot(s.root);
-  return [...orchestratorSessions.values()].some(
-    (o) => o.id !== s.id && !o.discovered && !o.pending && o.id > 0 && normRoot(o.root) === rootKey,
-  );
-}
-
-// The folder (root) key a workspace's own settings may use, or null when that
-// key is not its own. A row with no stable id has only its folder to go by. A
-// workspace with one keeps its settings under it, and the folder entry speaks
-// for it only when nothing else claims that folder: not while it is still
-// being created (the folder is its project's, borrowed until its worktree
-// exists), and not while another live workspace shares the folder (the entry
-// may be that one's). The per-workspace stores read and write the folder key
-// through this, so a pin, a date or an activity day can't cross over.
-function ownRootKey(s: AgentSession): string | null {
-  if (!s.stableId) return normRoot(s.root);
-  return s.pending || hasLiveCoTenant(s) ? null : normRoot(s.root);
-}
-
-function folderById(id: string): DockFolder | undefined {
-  return loadFolders().find((f) => f.id === id);
-}
-
-// Direct child folders of `parent` (null = top level), sorted by name so
-// the tree order is stable and predictable.
-function childFoldersOf(parent: string | null): DockFolder[] {
-  return loadFolders()
-    .filter((f) => (f.parent ?? null) === parent)
-    .sort((a, b) => {
-      const la = a.name.toLowerCase();
-      const lb = b.name.toLowerCase();
-      if (la !== lb) return la < lb ? -1 : 1;
-      return a.id < b.id ? -1 : 1;
-    });
-}
-
-// The folder a live session is filed under, or null when it is unfiled
-// or its folder was deleted out from under it (treated as top level).
-// The session's own stable-id entry wins; an empty string there is an
-// explicit "top level" (recorded when unfiling next to a co-tenant, so
-// the legacy per-root entry can't pull the row back into a folder).
-// Only a session with no entry of its own falls back to the legacy /
-// windowless per-root entry.
-function folderOfSession(id: number): string | null {
-  const s = orchestratorSessions.get(id);
-  if (!s) return null;
-  const assign = loadAssign();
-  const own = s.stableId ? assign[stableIdKey(s.stableId)] : undefined;
-  // A workspace still being created borrows its project's directory as a
-  // root (its own doesn't exist yet), so the root-keyed fallback would file
-  // it wherever the *project's* workspace lives. Its stable id is its own
-  // from birth — that alone speaks for it.
-  const a = own !== undefined
-    ? own
-    : (s.pending && s.stableId ? undefined : assign[normRoot(s.root)]);
-  return a && folderById(a) ? a : null;
-}
-
-function createFolder(name: string, parent: string | null): string {
-  const id = allocFolderId();
-  loadFolders().push({ id, name, parent });
-  saveFolders();
-  // New folders open expanded so their contents are immediately visible.
-  loadExpanded().add(folderNodeKey(id));
-  saveExpanded();
-  return id;
-}
-
-function renameFolder(id: string, name: string): void {
-  const f = folderById(id);
-  if (f) {
-    f.name = name;
-    saveFolders();
-  }
-}
-
-// ── Per-workspace "last active" day — the dock's within-folder sort key ──
-//
-// Within a folder the dock lists the most-recently-active workspaces first,
-// but at DAY granularity so the order is stable through the day and only
-// reshuffles when a workspace crosses a day boundary (a finer key would
-// re-sort — and, since a changed serialized row forces a full panel
-// teardown/rebuild, flicker — on every render; same rationale as
-// `ageString`). We persist the last-active *day number* keyed by canonical
-// root so the recency order survives restarts: the in-memory `lastOutputAt`
-// / `activatedAt` reset each launch and `createdAt` is stamped at reconcile
-// time, so without persistence every workspace would read "active today"
-// after a relaunch and the order would collapse to first-seen.
-const LAST_ACTIVE_KEY = "orchestrator.dock.last_active";
-const MS_PER_DAY = 86_400_000;
-let dockLastActive: Record<string, number> | null = null;
-
-function loadLastActive(): Record<string, number> {
-  if (dockLastActive) return dockLastActive;
-  const raw = editor.getGlobalState(LAST_ACTIVE_KEY);
-  const out: Record<string, number> = {};
-  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-      if (typeof v === "number" && Number.isFinite(v)) out[k] = v;
-    }
-  }
-  dockLastActive = out;
-  return out;
-}
-
-function saveLastActive(): void {
-  editor.setGlobalState(LAST_ACTIVE_KEY, (dockLastActive ?? {}) as unknown as object);
-}
-
-function todayDayNumber(): number {
-  return Math.floor(Date.now() / MS_PER_DAY);
-}
-
-// Record that a session was active "today". Writes through to global state
-// only when the stored day actually advances, so a chatty terminal (this
-// fires on every output batch) persists at most once per session per day
-// rather than thrashing the store on every keystroke.
-function markSessionActiveToday(s: AgentSession): void {
-  // On-disk (discovered) rows have no activity of their own — their recency
-  // is meaningless, so don't record (and they sort oldest, see below).
-  if (s.discovered) return;
-  // Under its stable id, so workspaces sharing a folder keep their own day,
-  // and under the folder when that is its own (a discovered row at the same
-  // folder, or a workspace re-made with a new id, finds it there).
-  const keys = [s.stableId ? stableIdKey(s.stableId) : null, ownRootKey(s)].filter((k): k is string => !!k);
-  const day = todayDayNumber();
-  const store = loadLastActive();
-  if (keys.every((k) => store[k] === day)) return;
-  for (const k of keys) store[k] = day;
-  saveLastActive();
-}
-
-// The most recent day this session was active, at day granularity. Prefer
-// the persisted value — it's the real last-active day, updated on every
-// output / activation — so a workspace last used days ago sorts below one
-// used today even though both are live *now* (`createdAt` is stamped at
-// reconcile time and would otherwise pin every restored session to "today").
-// A session with no persisted day yet (never active this run, no history)
-// falls back to today, so a brand-new workspace still sorts as current. A
-// discovered on-disk row is keyed by the same root as the live session it
-// becomes, so opening it never changes its day — hence never its position.
-function sessionLastActiveDay(s: AgentSession): number {
-  const store = loadLastActive();
-  const key = ownRootKey(s);
-  const stored = (s.stableId ? store[stableIdKey(s.stableId)] : undefined) ?? (key ? store[key] : undefined);
-  if (stored !== undefined) return stored;
-  const liveMs = Math.max(s.lastOutputAt ?? 0, s.activatedAt ?? 0, s.createdAt ?? 0);
-  return liveMs > 0 ? Math.floor(liveMs / MS_PER_DAY) : todayDayNumber();
-}
-
-// ── Workspace names: manual rename + terminal-tracking auto-name ─────────
-//
-// A workspace's display name comes from three sources, most-specific first:
-//   1. a manual rename (persisted per workspace, survives restarts),
-//   2. else, when it has a terminal that reports a title, an auto-name that
-//      tracks that terminal: a constant prefix (the workspace's own name, so
-//      you can still tell which workspace it is) + the changing terminal/
-//      process title (the same string the terminal tab shows),
-//   3. else the host's own label (root basename).
-// Manual rename always wins, so naming a workspace pins it against the
-// auto-name (which would otherwise keep overwriting it as the tab title
-// shifts).
-const WORKSPACE_NAMES_KEY = "orchestrator.dock.names";
-// Separator between the constant workspace prefix and the changing terminal
-// title in an auto-name (e.g. `proj · bash — root@host: ~/proj`).
-const WORKSPACE_AUTONAME_SEP = " \u{b7} ";
-let dockNames: Record<string, string> | null = null;
-
-function loadNames(): Record<string, string> {
-  if (dockNames) return dockNames;
-  const raw = editor.getGlobalState(WORKSPACE_NAMES_KEY);
-  const out: Record<string, string> = {};
-  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-      if (typeof v === "string" && v.length > 0) out[k] = v;
-    }
-  }
-  dockNames = out;
-  return out;
-}
-
-function saveNames(): void {
-  editor.setGlobalState(WORKSPACE_NAMES_KEY, (dockNames ?? {}) as unknown as object);
-}
-
-// The manual name pinned to a workspace, if any: its own stable-id entry
-// first, else the legacy / windowless per-root entry.
-function customNameFor(stableId: string | undefined, root: string): string | undefined {
-  const store = loadNames();
-  if (stableId) {
-    const own = store[stableIdKey(stableId)];
-    if (own) return own;
-  }
-  return store[normRoot(root)];
-}
-
-// The manual name pinned to this session, if any.
-//
-// A workspace that is still being created is rooted at its *project*
-// directory until its worktree exists, which another workspace may already
-// occupy — so the root-keyed fallback would hand it that workspace's name.
-// It has a stable id of its own from birth, so key it by that alone.
-function workspaceCustomName(s: AgentSession): string | undefined {
-  if (s.pending && s.stableId) return loadNames()[stableIdKey(s.stableId)];
-  return customNameFor(s.stableId, s.root);
-}
-
-// The workspace's own name, without the terminal-title suffix a dock row
-// carries.
-//
-// `label` is built for a wide row: with no manual rename and a live terminal it
-// is `<workspace> · <terminal title>`, and a shell's title is routinely its
-// whole `user@host: /long/path`. Beside a row that is useful context; as the
-// only line of a dialog heading it is actively harmful, because the heading
-// truncates and what gets cut is the end — leaving
-// `Delete workspace demo-3 · bash — root@vm: ~/.local/share/…/dem`, which
-// answers everything except the one question the heading exists for: *which
-// workspace*. A manual rename is the user's own name for it and is kept as is.
-function sessionShortName(s: AgentSession): string {
-  return workspaceCustomName(s) || s.hostLabel || editor.pathBasename(s.root) || "";
-}
-
-// Compute the display name for a session from the three sources above.
-function workspaceDisplayName(s: AgentSession): string {
-  const manual = workspaceCustomName(s);
-  if (manual) return manual;
-  const title = (s.terminalTitle ?? "").trim();
-  if (title && !s.discovered) {
-    const prefix = (s.hostLabel || editor.pathBasename(s.root) || "workspace").trim();
-    return prefix + WORKSPACE_AUTONAME_SEP + title;
-  }
-  return s.hostLabel;
-}
-
 // Recompute and store `s.label` from the current sources. Called whenever an
 // input changes: reconcile (host label), terminal output (title), or a
 // manual rename.
@@ -1280,386 +1026,10 @@ function renameWorkspace(s: AgentSession, name: string): void {
   applyResolvedLabel(s);
 }
 
-// Delete a folder. Its child folders and member sessions reparent to the
-// deleted folder's own parent so nothing is orphaned — the subtree
-// bubbles up one level rather than disappearing.
-function deleteFolder(id: string): void {
-  const f = folderById(id);
-  if (!f) return;
-  const parent = f.parent ?? null;
-  const folders = loadFolders();
-  for (const c of folders) {
-    if ((c.parent ?? null) === id) c.parent = parent;
-  }
-  dockFolders = folders.filter((x) => x.id !== id);
-  saveFolders();
-  const assign = loadAssign();
-  for (const [k, v] of Object.entries(assign)) {
-    if (v === id) {
-      if (parent) assign[k] = parent;
-      else delete assign[k];
-    }
-  }
-  saveAssign();
-  loadExpanded().delete(folderNodeKey(id));
-  saveExpanded();
-}
-
-function assignSessionToFolder(id: number, folderId: string | null): void {
-  const s = orchestratorSessions.get(id);
-  if (!s) return;
-  const assign = loadAssign();
-  const rootKey = normRoot(s.root);
-  if (s.stableId) {
-    const idKey = stableIdKey(s.stableId);
-    const coTenant = hasLiveCoTenant(s);
-    if (folderId) assign[idKey] = folderId;
-    // Unfiling next to a co-tenant records an explicit "top level" ("")
-    // rather than deleting the entry — a bare delete would fall back to
-    // the co-tenant's legacy per-root entry and the move wouldn't stick.
-    else if (coTenant) assign[idKey] = "";
-    else delete assign[idKey];
-    // Keep the per-root entry in step when it can only mean this
-    // workspace, so root-keyed lookups (a later discovered row at this
-    // root, a legacy workspace file) agree with the move. A still-being-
-    // created workspace is only borrowing this root, so it never writes it.
-    if (!coTenant && !s.pending) {
-      if (folderId) assign[rootKey] = folderId;
-      else delete assign[rootKey];
-    }
-  } else {
-    if (folderId) assign[rootKey] = folderId;
-    else delete assign[rootKey];
-  }
-  saveAssign();
-}
-
-// =============================================================================
-// External sessions: Claude and Codex sessions open outside this editor
-//
-// The `live_sessions` plugin polls each tool's own listing (another terminal,
-// a `claude --bg` job, Claude or Codex cloud) and hands the answer to
-// `setExternalSessions`. They are drawn as a group of their own at the foot
-// of the dock, not as workspaces: nothing here owns them, so none of the
-// workspace verbs (Stop, Archive, Delete, rename) apply. Opening one — Enter,
-// a click, a menu's Take Over or Fork — *materializes* it: a workspace is
-// created that attaches to it, and from then on it is an ordinary workspace
-// (and drops out of the group, see `unrepresented`). Filing one into a folder
-// does not: the row moves there as it is (`setExternalFolder`).
-//
-// Kept apart from `orchestratorSessions` on purpose: every loop over that map
-// would otherwise have to learn that some of its rows are not workspaces.
-// =============================================================================
-
-// Sessions outside the editor are grouped by product — "Claude", "Codex" —
-// each row saying where it runs. Each header is a `folder` node with a
-// reserved id (`__external:<agent>`), so it folds, counts and rolls up like
-// a folder. `allocFolderId` only mints `df<n>`.
-type ExternalGroup = LiveSession["agent"];
-const EXTERNAL_FOLDER_PREFIX = "__external:";
-const EXTERNAL_GROUPS: ExternalGroup[] = ["claude", "codex"];
-const EXTERNAL_GROUP_NAME: Record<ExternalGroup, string> = { claude: "Claude", codex: "Codex" };
-const LIVE_NODE_PREFIX = "live:";
-// A group starts open, unlike a folder, so what is remembered is the fold:
-// the ids of the folded groups.
-const EXTERNAL_COLLAPSED_KEY = "orchestrator.dock.external_collapsed_groups";
-
-let externalSessions: LiveSession[] = [];
-let externalProblems: string[] = [];
-// What went wrong with each source, so its group can say so.
-let externalProblemsBySource: Partial<Record<LiveSession["source"], string>> = {};
-// The CLIs the feed was configured to run, so a materialized session attaches
-// with the same program the listing came from.
-let externalCommands = { claude: "claude", codex: "codex" };
-// First-seen order, so a poll never reshuffles the group (the dock's rule for
-// workspaces too, see `rootDisplayOrder`).
-const externalOrder = new Map<string, number>();
-let nextExternalOrder = 0;
-
-interface ExternalUpdate {
-  sessions: LiveSession[];
-  problems: string[];
-  problemsBySource?: Partial<Record<LiveSession["source"], string>>;
-  commands?: { claude?: string; codex?: string };
-}
-
-function externalFolderId(group: ExternalGroup): string {
-  return EXTERNAL_FOLDER_PREFIX + group;
-}
-
-function isExternalFolder(id: string | null | undefined): boolean {
-  return typeof id === "string" && id.startsWith(EXTERNAL_FOLDER_PREFIX);
-}
-
-function externalGroupOf(folderId: string): ExternalGroup {
-  return folderId.slice(EXTERNAL_FOLDER_PREFIX.length) as ExternalGroup;
-}
-
-function externalGroupKey(group: ExternalGroup): string {
-  return folderNodeKey(externalFolderId(group));
-}
-
-/** The group a folder-node key names, if it is one of the external sessions groups. */
-function externalGroupOfKey(key: string): ExternalGroup | null {
-  return EXTERNAL_GROUPS.find((g) => externalGroupKey(g) === key) ?? null;
-}
-
-// A product name, not translated.
-function externalGroupName(group: ExternalGroup): string {
-  return EXTERNAL_GROUP_NAME[group];
-}
-
-// What went wrong with a group's sources (a sign-in that expired, a CLI
-// that failed), for its menu.
-function externalGroupProblems(group: ExternalGroup): string[] {
-  return Object.entries(externalProblemsBySource)
-    .filter(([src, msg]) => src.startsWith(`${group}-`) && typeof msg === "string")
-    .map(([, msg]) => msg as string);
-}
-
-function liveNodeKey(key: string): string {
-  return LIVE_NODE_PREFIX + key;
-}
-
-function externalCollapsedSet(): Set<string> {
-  const v = editor.getGlobalState(EXTERNAL_COLLAPSED_KEY);
-  return new Set(Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
-}
-
-function externalCollapsed(group: ExternalGroup): boolean {
-  return externalCollapsedSet().has(group);
-}
-
-function setExternalCollapsed(group: ExternalGroup, collapsed: boolean): void {
-  const set = externalCollapsedSet();
-  if (collapsed) set.add(group);
-  else set.delete(group);
-  editor.setGlobalState(EXTERNAL_COLLAPSED_KEY, [...set]);
-}
-
-// Every expansion the dock's tree is drawn with: the user's open folders,
-// plus the external sessions group and the dock's own groups (Pinned, the
-// date headings) unless they folded them.
-function dockExpandedKeys(): string[] {
-  const keys = Array.from(loadExpanded());
-  for (const g of EXTERNAL_GROUPS) if (!externalCollapsed(g)) keys.push(externalGroupKey(g));
-  const collapsedViews = viewCollapsedSet();
-  for (const id of VIEW_FOLDER_IDS) if (!collapsedViews.has(id)) keys.push(folderNodeKey(id));
-  return keys;
-}
-
-// ── The dock's own groups: Pinned, and the date headings ─────────────────
-//
-// Headings the dock draws itself, not folders a user made: they fold like
-// one (a `folder` node under a reserved `__view:` id, the way the external
-// sessions groups use `__external:`) but have no menu, cannot be renamed or
-// deleted, and are no place to drop a row. Open by default; a fold is
-// remembered per heading.
-const VIEW_FOLDER_PREFIX = "__view:";
-const PINNED_VIEW_ID = VIEW_FOLDER_PREFIX + "pinned";
-const VIEW_COLLAPSED_KEY = "orchestrator.dock.view_collapsed";
-// Every heading the dock can draw, so the expansion set can name them all
-// before the tree that holds them is built.
-const VIEW_FOLDER_IDS: string[] = [PINNED_VIEW_ID];
-
-function isViewFolder(id: string | null | undefined): boolean {
-  return typeof id === "string" && id.startsWith(VIEW_FOLDER_PREFIX);
-}
-
-// A heading the user can't reorganise: an external group or a dock heading.
-function isSyntheticFolder(id: string | null | undefined): boolean {
-  return isExternalFolder(id) || isViewFolder(id);
-}
-
-function viewCollapsedSet(): Set<string> {
-  const v = editor.getGlobalState(VIEW_COLLAPSED_KEY);
-  return new Set(Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
-}
-
-// Open or fold any folder row by its node key — a user folder, an external
-// group or a dock heading, each remembered where it belongs. The one place
-// both the click path and the host's own fold event go through.
-function setFolderKeyExpanded(folderKey: string, expanded: boolean): void {
-  const group = externalGroupOfKey(folderKey);
-  if (group) {
-    setExternalCollapsed(group, !expanded);
-    return;
-  }
-  const id = folderKey.slice(FOLDER_NODE_PREFIX.length);
-  if (isViewFolder(id)) {
-    const set = viewCollapsedSet();
-    if (expanded) set.delete(id);
-    else set.add(id);
-    editor.setGlobalState(VIEW_COLLAPSED_KEY, [...set]);
-    return;
-  }
-  const set = loadExpanded();
-  if (expanded) set.add(folderKey);
-  else set.delete(folderKey);
-  saveExpanded();
-}
-
-function folderKeyExpanded(folderKey: string): boolean {
-  return dockExpandedKeys().includes(folderKey);
-}
-
-// Pinned workspaces: listed under a Pinned heading at the top of the dock,
-// out of whatever folder they are filed in (the filing is kept, and an
-// unpinned row goes back to it). Keyed like a folder assignment — the
-// stable id where there is one, else the root — and a pin made on an
-// on-disk worktree (root only) still holds once it is opened.
-const PINNED_KEY = "orchestrator.dock.pinned";
-let dockPinned: Set<string> | null = null;
-
-function loadPinned(): Set<string> {
-  if (dockPinned) return dockPinned;
-  const raw = editor.getGlobalState(PINNED_KEY);
-  dockPinned = new Set(Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : []);
-  return dockPinned;
-}
-
-function isPinned(s: AgentSession): boolean {
-  const set = loadPinned();
-  const rootKey = ownRootKey(s);
-  return (!!s.stableId && set.has(stableIdKey(s.stableId))) || (!!rootKey && set.has(rootKey));
-}
-
-function setPinned(s: AgentSession, on: boolean): void {
-  const set = loadPinned();
-  const rootKey = ownRootKey(s);
-  if (on) {
-    set.add(s.stableId ? stableIdKey(s.stableId) : normRoot(s.root));
-  } else {
-    if (s.stableId) set.delete(stableIdKey(s.stableId));
-    if (rootKey) set.delete(rootKey);
-  }
-  editor.setGlobalState(PINNED_KEY, [...set] as unknown as object);
-}
-
-// ── Last interaction, and the dock's "By date" grouping ──────────────────
-//
-// When the user last *did* something in a workspace: typed into one of its
-// buffers or its terminal (the host's `window_interaction`), or created it.
-// Switching to a workspace, or an agent printing in it, is not an
-// interaction — a workspace you only glanced at is no more recent for it.
-// Keyed like a pin (stable id, else root), in ms, persisted.
-const INTERACTED_KEY = "orchestrator.dock.last_interaction";
-let dockInteracted: Record<string, number> | null = null;
-
-function loadInteracted(): Record<string, number> {
-  if (dockInteracted) return dockInteracted;
-  const raw = editor.getGlobalState(INTERACTED_KEY);
-  const out: Record<string, number> = {};
-  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-      if (typeof v === "number" && Number.isFinite(v)) out[k] = v;
-    }
-  }
-  dockInteracted = out;
-  return out;
-}
-
-// Written under the root as well as the stable id: a window that is not
-// restored but re-made (the launch window of a fresh editor) comes back with
-// a new stable id, and the root is what still says it is the same workspace.
-// The stable id's own entry wins where both exist, so co-tenants sharing a
-// root keep their own dates.
-// Entries kept: the most recent, so a store that outlives deleted workspaces
-// can't grow without bound. Far more than a dock lists.
-const INTERACTED_MAX = 400;
-
-function recordInteraction(stableId: string | undefined, rootKey: string | null, at = Date.now()): void {
-  const store = loadInteracted();
-  if (stableId) store[stableIdKey(stableId)] = at;
-  if (rootKey) store[rootKey] = at;
-  const keys = Object.keys(store);
-  if (keys.length > INTERACTED_MAX) {
-    keys.sort((a, b) => store[a] - store[b]);
-    for (const k of keys.slice(0, keys.length - INTERACTED_MAX)) delete store[k];
-  }
-  editor.setGlobalState(INTERACTED_KEY, store as unknown as object);
-}
-
-function lastInteractionMs(s: AgentSession): number | null {
-  const store = loadInteracted();
-  const own = s.stableId ? store[stableIdKey(s.stableId)] : undefined;
-  const rootKey = ownRootKey(s);
-  return own ?? (rootKey ? store[rootKey] : undefined) ?? null;
-}
-
-// How the dock arranges workspaces: the user's folders, or headings by
-// when each was last interacted with. Persisted.
-const GROUP_BY_KEY = "orchestrator.dock.group_by";
-type DockGroupBy = "folders" | "date";
-
-function dockGroupBy(): DockGroupBy {
-  return editor.getGlobalState(GROUP_BY_KEY) === "date" ? "date" : "folders";
-}
-
-function setDockGroupBy(g: DockGroupBy): void {
-  editor.setGlobalState(GROUP_BY_KEY, g as unknown as object);
-}
-
-// The date headings, nearest first: Today, This week (since Monday, before
-// today) and Older. Few on purpose — the point is "what am I on now", not a
-// calendar. A heading with no rows (This week, on a Monday) is not drawn.
-const DATE_BUCKETS = ["today", "this_week", "older"] as const;
-type DateBucket = typeof DATE_BUCKETS[number];
-
-function dateViewId(b: DateBucket): string {
-  return VIEW_FOLDER_PREFIX + "date:" + b;
-}
 for (const b of DATE_BUCKETS) VIEW_FOLDER_IDS.push(dateViewId(b));
 
-// Which heading `at` (ms) falls under, on the local calendar as of `now`.
-// Weeks start on Monday. A workspace never worked in is Older (listed after
-// every dated one, see `buildDockTree`).
-function dateBucketOf(at: number | null, now: Date = new Date()): DateBucket {
-  if (at === null) return "older";
-  const y = now.getFullYear();
-  const m = now.getMonth();
-  const d = now.getDate();
-  const sinceMonday = (now.getDay() + 6) % 7;
-  if (at >= new Date(y, m, d).getTime()) return "today";
-  if (at >= new Date(y, m, d - sinceMonday).getTime()) return "this_week";
-  return "older";
-}
-
-// The last answer drawn, so a poll that changed nothing costs no repaint.
-let externalSignature = "";
-
-// The feed's push (published as `setExternalSessions`).
 function setExternalSessions(update: ExternalUpdate): void {
-  externalSessions = Array.isArray(update?.sessions) ? update.sessions : [];
-  externalProblems = Array.isArray(update?.problems) ? update.problems : [];
-  externalProblemsBySource = update?.problemsBySource && typeof update.problemsBySource === "object"
-    ? update.problemsBySource
-    : {};
-  externalCommands = {
-    claude: update?.commands?.claude || "claude",
-    codex: update?.commands?.codex || "codex",
-  };
-  for (const s of externalSessions) {
-    if (!externalOrder.has(s.key)) externalOrder.set(s.key, nextExternalOrder++);
-  }
-  const signature = JSON.stringify([externalSessions, externalProblems, externalProblemsBySource]);
-  if (signature === externalSignature) return;
-  externalSignature = signature;
-  if (openPanel) refreshOpenDialog();
-}
-
-// The feed plugin's side (`live_sessions.ts`), or null when it isn't loaded.
-interface ExternalFeed {
-  refresh(): Promise<void>;
-  snapshot(): ExternalUpdate;
-  claudeCloudEnabled(): boolean;
-  setClaudeCloud(on: boolean): Promise<void>;
-  claudeLocalEnabled(): boolean;
-  setClaudeLocal(on: boolean): Promise<void>;
-}
-
-function externalFeed(): ExternalFeed | null {
-  return editor.getPluginApi("live-sessions") as ExternalFeed | null;
+  if (applyExternalUpdate(update) && openPanel) refreshOpenDialog();
 }
 
 // Ask the feed for a fresh answer (the dock just opened, or the user asked),
@@ -1679,22 +1049,6 @@ function refreshDockSources(): void {
   refreshExternal();
 }
 
-// Sessions open outside this editor that no workspace here stands for, in
-// first-seen order. Only workspaces on this machine can stand for a local
-// session, and one on its host for a session over SSH; a cloud one is
-// matched by the directory it materializes into.
-function externalUnrepresented(): LiveSession[] {
-  const roots: string[] = [];
-  const remoteRoots: { host: string; root: string }[] = [];
-  for (const s of orchestratorSessions.values()) {
-    if (s.id > 0 && !s.remote) roots.push(s.root);
-    // A session taken over on its SSH host is that host's workspace now.
-    if (s.id > 0 && s.remote?.kind === "ssh") remoteRoots.push({ host: s.remote.detail, root: s.root });
-  }
-  return unrepresented(externalSessions, roots, editor.getDataDir(), remoteRoots)
-    .sort((a, b) => (externalOrder.get(a.key) ?? 0) - (externalOrder.get(b.key) ?? 0));
-}
-
 // The group's rows: those, matching the dock's search.
 function externalVisible(): LiveSession[] {
   const needle = (openDialog?.filter.value ?? "").trim().toLowerCase();
@@ -1702,45 +1056,6 @@ function externalVisible(): LiveSession[] {
     needle === "" ||
     `${s.title} ${liveTail(s)} ${s.agent}`.toLowerCase().includes(needle)
   );
-}
-
-function liveByKey(key: string): LiveSession | undefined {
-  return externalSessions.find((s) => s.key === key);
-}
-
-// Teleporting copies a cloud session: the cloud one goes on as it was, so
-// its row stays. Which workspace each copy became is remembered (cloud id →
-// the workspace's durable id), so the row can say where it went and offer
-// to go there rather than make another copy.
-const TELEPORTED_KEY = "orchestrator.teleported";
-
-function teleportedMap(): Record<string, string> {
-  const v = editor.getGlobalState(TELEPORTED_KEY);
-  return v && typeof v === "object" ? { ...(v as Record<string, string>) } : {};
-}
-
-function rememberTeleport(cloudId: string, stableId: string): void {
-  const map = teleportedMap();
-  map[cloudId] = stableId;
-  // Forget copies whose workspace is gone, so the record stays small.
-  const live = new Set([...orchestratorSessions.values()].map((w) => w.stableId).filter(Boolean));
-  for (const [k, v] of Object.entries(map)) if (!live.has(v) && k !== cloudId) delete map[k];
-  editor.setGlobalState(TELEPORTED_KEY, map);
-}
-
-// External sessions filed into a user folder: session key → folder id. Filing
-// only moves the row; the session is not forked or attached.
-const EXTERNAL_FOLDERS_KEY = "orchestrator.external_folders";
-
-function externalFoldersMap(): Record<string, string> {
-  const v = editor.getGlobalState(EXTERNAL_FOLDERS_KEY);
-  return v && typeof v === "object" ? { ...(v as Record<string, string>) } : {};
-}
-
-/** The folder an external session was filed into, while that folder exists. */
-function externalFolderOf(key: string): string | null {
-  const fid = externalFoldersMap()[key];
-  return fid && folderById(fid) ? fid : null;
 }
 
 /** File an external session under a folder, or back into its product's
@@ -1751,36 +1066,6 @@ function setExternalFolder(key: string, folderId: string | null): void {
   else delete map[key];
   editor.setGlobalState(EXTERNAL_FOLDERS_KEY, map);
   refreshDockTree();
-}
-
-/** The workspace a cloud session was teleported into, while it exists. */
-function teleportedWorkspace(s: LiveSession): AgentSession | undefined {
-  if (s.source !== "claude-cloud") return undefined;
-  const stableId = teleportedMap()[s.id];
-  if (!stableId) return undefined;
-  return [...orchestratorSessions.values()].find((w) => w.id > 0 && w.stableId === stableId);
-}
-
-// Where the session is — a card's second line, and search text — or, for a
-// cloud session copied here, which workspace the copy is.
-function liveTail(s: LiveSession): string {
-  const w = teleportedWorkspace(s);
-  return w ? editor.t("dock.live_teleported", { name: w.label }) : liveDetail(s);
-}
-
-// What an external session row is, for the top of its menu: read-only lines.
-function liveInfoLines(s: LiveSession): string[] {
-  const lines = [`${editor.t("dock.live_source")}: ${liveSource(s)}`];
-  const where = liveWhere(s);
-  if (where) lines.push(`${editor.t("dock.live_where")}: ${where}`);
-  if (s.state !== "unknown") {
-    const state = editor.t(`preview.state_${s.state}`);
-    lines.push(`${editor.t("dock.live_state")}: ${s.waitingFor ? `${state} — ${s.waitingFor}` : state}`);
-  }
-  if (s.updatedAt) lines.push(`${editor.t("dock.live_active")}: ${agoText(s.updatedAt)}`);
-  const copy = teleportedWorkspace(s);
-  if (copy) lines.push(editor.t("dock.live_teleported", { name: copy.label }));
-  return lines;
 }
 
 function liveStateEntry(s: LiveSession): Entry {
@@ -1849,30 +1134,6 @@ function teleportLiveSession(key: string): void {
   });
 }
 
-// Open a URL with the platform's opener. Fire-and-forget: only one of the
-// Unix openers exists on a given machine, and the other fails harmlessly.
-function openInBrowser(url: string): void {
-  if (editor.getEnv("OS") === "Windows_NT") {
-    editor.spawnHostProcess("cmd", ["/c", "start", "", url]);
-    return;
-  }
-  editor.spawnHostProcess("xdg-open", [url]);
-  editor.spawnHostProcess("open", [url]);
-}
-
-// What opening `s` does, with this editor's settings.
-// Opening is the only way a row becomes a workspace — filing one into a
-// folder moves the row, and forks nothing — so a row with a page of its own
-// (a Codex Cloud task) opens that page rather than a workspace.
-function externalPlan(s: LiveSession): LivePlan {
-  return livePlan(s, {
-    dataDir: editor.getDataDir(),
-    claude: externalCommands.claude,
-    codex: externalCommands.codex,
-    windows: editor.getEnv("OS") === "Windows_NT",
-  }, false);
-}
-
 // Enter or a click on an external session row. What takes the session over or
 // connects to it here runs at once; anything that would leave the editor —
 // a page in the browser, Claude Desktop — or teleport a cloud session is
@@ -1890,20 +1151,6 @@ function activateLiveRow(key: string, at?: { index: number; col: number; row: nu
     return;
   }
   void openLiveSession(key, { dive: true });
-}
-
-// The link Claude Desktop opens a session of its own with.
-function desktopLink(s: LiveSession): string | null {
-  return s.desktopId ? `claude://code/continue?session=${encodeURIComponent(s.desktopId)}` : null;
-}
-
-// A page or app outside the editor, opened from a menu item.
-function openLiveOutside(s: LiveSession, url: string): void {
-  openInBrowser(url);
-  editor.setStatus(editor.t(
-    url.startsWith("claude://") ? "status.external_desktop" : "status.external_browser",
-    { name: s.title },
-  ));
 }
 
 // Take a session over on the SSH host it runs on (a Claude Desktop session
@@ -6395,82 +5642,9 @@ function formSlot(field: HistoryField): Field | null {
   }
 }
 
-// Whether a workspace's spawned agent gets a capability token at all. Passed to
-// the host as `allowScript` on *every* workspace creation, which mints a
-// `FRESH_CMD_TOKEN` bound to the new window — the token is always present; the
-// "Teach Fresh CLI" toggle only controls whether the agent is *told* about it
-// (the system-prompt injection).
-//
-// The grant is all-or-nothing: a script can call anything the plugin API
-// exposes, so there is no narrower honest setting. What bounds an agent is the
-// window its token is bound to, not a list of verbs.
-const FRESH_CLI_ALLOW_SCRIPT = true;
-
-// Contract injected on launch when "Teach Fresh CLI" is on.
-// Deliberately a pointer, not a manual: it names no API at all, because the
-// editor surface is thousands of lines and moves. It teaches the loop —
-// read the guide, look each call up, then act — and carries only what the
-// guide cannot: the sandbox escape, the queued-mutation trap, and the policy
-// for working in a workspace someone is watching.
-const FRESH_CLI_SYSTEM_PROMPT = [
-  "You are running inside a Fresh editor workspace and can drive it \u2014 arrange panes, open files, show output, start other agents \u2014 by submitting TypeScript to the editor's plugin runtime.",
-  "Always invoke the CLI through $FRESH_BIN: that variable is the exact binary running this workspace, which a `fresh` on PATH may not be.",
-  "",
-  "Learn before you act. Both of these are ordinary local reads \u2014 they work anywhere, including inside a sandbox, and never touch the editor:",
-  "    \"$FRESH_BIN\" --skill                   the verbs, the calling convention, worked examples",
-  "    \"$FRESH_BIN\" --cmd script api <query>  search this build's API by name and description",
-  "Look up every call before you use it. Do not guess names or signatures, and do not read this message as an inventory \u2014 it lists no API. Prefer `script api` over opening the declaration files, which are thousands of lines and will bury your context.",
-  "",
-  "Only `script run` reaches the editor. If it fails saying the control socket cannot be reached, you are sandboxed rather than editor-less \u2014 the socket lives outside the workspace \u2014 so re-run that command outside your sandbox instead of concluding the editor is gone.",
-  "Pipe scripts in on stdin; do not leave scratch .ts files behind in the user's repository.",
-  "Mutations are queued, so a read in the same script sees the state from before them \u2014 await the mutation, or `await editor.flush()`. Inside a script FRESH_WINDOW_ID is a predefined constant naming your window, not an environment variable; prefer calls taking an explicit id over whatever happens to be focused.",
-  "You are changing a workspace a human is watching: prefer reversible moves, do not close or overwrite panes you were not asked to touch, and read back what you changed before reporting success.",
-].join("\n");
-
-// The registry entry a typed command runs, or null for a bare terminal /
-// unknown command. Drives which agent-only controls (Auto mode, Start prompt)
-// the form surfaces.
-function agentEntryForCmd(cmd: string): AgentEntry | null {
-  return findAgent(splitAgentCmd(cmd))?.entry ?? null;
-}
-
 // The agent (if any) the form's current command resolves to.
 function activeAgentEntry(): AgentEntry | null {
   return form ? agentEntryForCmd(form.cmd.value) : null;
-}
-
-// Presets for the New Session "Agent Command" dropdown: the plain shell
-// (default), every registry agent (which a restart will resume), and a
-// "custom…" entry that just hands focus to the free-text field so the user can
-// type any command. Built from the registry so adding an agent surfaces it in
-// the UI automatically. `custom` presets leave the command untouched.
-interface AgentPreset {
-  label: string;
-  cmd: string;
-  key: string;
-  resumes: boolean;
-  custom?: boolean;
-}
-function agentPresets(): AgentPreset[] {
-  const presets: AgentPreset[] = [
-    { label: editor.t("form.agent_terminal"), cmd: "", key: "agent-preset-terminal", resumes: false },
-  ];
-  for (const e of AGENT_REGISTRY) {
-    presets.push({
-      label: e.label ?? e.id,
-      cmd: e.id,
-      key: `agent-preset-${e.id}`,
-      resumes: true,
-    });
-  }
-  presets.push({
-    label: editor.t("form.agent_custom"),
-    cmd: "",
-    key: "agent-preset-custom",
-    resumes: false,
-    custom: true,
-  });
-  return presets;
 }
 
 // Which preset the current command text corresponds to: an exact match on a
@@ -6503,11 +5677,6 @@ function applyAgentPreset(p: AgentPreset): void {
   // it (re-rendering the spec alone won't change an already-mounted input).
   formPanel?.setValue("cmd", form.cmd.value, form.cmd.cursor);
   renderForm();
-}
-
-// `resolveAgentLaunch` with this editor's environment and home folder.
-function resolveAgentLaunch(argv: string[], opts: AgentLaunchOptions) {
-  return resolveAgentArgv(argv, opts, { env: (n) => editor.getEnv(n) || "", home: homeDir() });
 }
 
 /// Slugify a project basename into a git-ref-safe, label-friendly stem
@@ -10945,185 +10114,6 @@ function cancelForm(): void {
   closeForm();
 }
 
-// =============================================================================
-// Non-blocking workspace creation
-//
-// Submitting the New-Workspace form no longer blocks the editor behind a
-// modal "Creating…/Connecting…" view. Instead the form's inputs are captured
-// into a self-contained `CreateSpec`, the form closes, and a synthetic
-// placeholder row appears in the dock — "Creating…" for a local worktree,
-// "Connecting…" for a remote host that may not even be reachable yet. The
-// real work runs in the background; the user is free to switch to any other
-// workspace meanwhile. On success the placeholder is dropped and the real
-// live window takes its place; on failure the row flips to an error state
-// offering retry / dismiss.
-//
-// Remote attaches are *serialised*: the host's `cancelRemoteAgent()` cancels
-// EVERY in-flight connect, so two concurrent background attaches could not be
-// cancelled independently. Remote placeholders therefore run one at a time
-// through `remoteCreateQueue` / `remoteInFlightId`. Local creates have no such
-// constraint and run immediately, in parallel.
-//
-// Still-creating specs are persisted (`savePendingSpecs`) so a quit + restart
-// re-surfaces them as resumable ("paused") rows via `recoverPendingWorkspaces`
-// on the `ready` hook.
-// =============================================================================
-
-type CaptureResult = { ok: true; spec: CreateSpec } | { ok: false; error: string };
-
-// ---------------------------------------------------------------------
-// Spec builders — plain values in, a `CreateSpec` out.
-//
-// These are the single construction path for a workspace create. The
-// dialog reaches them through `captureCreateSpec` (which does nothing but
-// read its fields), and the plugin API's `newWorkspace` reaches them
-// directly with the caller's options. Neither side builds a spec of its
-// own, so a new agent flag or a changed default lands in both at once —
-// the API used to assemble the local spec inline and had already drifted
-// into being a second, near-copy of the local branch below.
-// ---------------------------------------------------------------------
-
-/// Per-agent launch options, gated on what the resolved agent supports.
-/// Shared by every backend so a bare terminal (or a command that isn't a
-/// known agent) never gets stray flags or a prompt appended.
-interface AgentOptionInputs {
-  auto: boolean;
-  prompt: string;
-  teach: boolean;
-}
-
-function gateAgentOptions(
-  cmd: string,
-  o: AgentOptionInputs,
-): { auto: boolean; startPrompt: string; teachFreshCli: boolean } {
-  const entry = agentEntryForCmd(cmd);
-  return {
-    auto: !!entry?.auto && o.auto,
-    startPrompt: entry?.prompt ? o.prompt : "",
-    teachFreshCli: !!entry?.systemPrompt && o.teach,
-  };
-}
-
-// The argv a remote transport runs: the agent command with its auto-mode
-// flag and start prompt folded in (the same resolution the local launch
-// does), for an agent the registry knows; anything else passes through. No
-// session id is pinned: a remote agent's restart re-runs this argv, and the
-// agent refuses an id that is already in use.
-function remoteAgentArgv(cmd: string, o: AgentOptionInputs): string[] {
-  const argv = splitAgentCmd(cmd);
-  const gated = gateAgentOptions(cmd, o);
-  return resolveAgentLaunch(argv, { auto: gated.auto, prompt: gated.startPrompt, pinSession: false }).launch;
-}
-
-interface LocalSpecInputs extends AgentOptionInputs {
-  projectPath: string;
-  /// Explicit workspace name; "" ⇒ auto-generated at create time.
-  name: string;
-  cmd: string;
-  branch: string;
-  newBranch: string;
-  createWorktree: boolean;
-  /// Row label to show while the create runs. "" ⇒ derived from the name /
-  /// the project's basename, which is what the dialog's placeholder shows.
-  displayLabel?: string;
-}
-
-function buildLocalSpec(o: LocalSpecInputs): CreateSpec {
-  return {
-    backend: "local",
-    projectPath: o.projectPath,
-    name: o.name,
-    cmd: o.cmd,
-    ...gateAgentOptions(o.cmd, o),
-    branch: o.branch,
-    newBranch: o.newBranch,
-    createWorktree: o.createWorktree,
-    displayLabel: o.displayLabel ||
-      o.name ||
-      editor.pathBasename(o.projectPath) ||
-      editor.t("dock.pending_default_name"),
-    displayProject: o.projectPath,
-  };
-}
-
-interface SshSpecInputs extends AgentOptionInputs {
-  /// `[user@]host[:port]`, or a pasted `ssh://…`.
-  host: string;
-  name: string;
-  cmd: string;
-  /// Remote directory to root the session at.
-  remotePath: string;
-  /// Identity file passed to ssh.
-  identity: string;
-  /// Extra ssh arguments, already split into argv.
-  extraArgs: string[];
-  /// When set, the create makes this worktree on the remote first and roots
-  /// the session there. See `RemoteWorktreePlan`.
-  worktree?: RemoteWorktreePlan;
-}
-
-function buildSshSpec(o: SshSpecInputs): CaptureResult {
-  // `[user@]host[:port]` (also tolerating a pasted `ssh://…`), through the
-  // one parser that gets this right. The second copy here read the port as
-  // whatever followed the last colon, which for `2001:db8::1` is a host of
-  // `2001:db8:` on port 1 — a destination the user never typed, reported
-  // against a field they cannot fix. The user is optional: a bare `host`
-  // lets ssh resolve it from its own config.
-  const { dest, port: portText } = parseSshTarget(o.host);
-  const port = portText ? parseInt(portText, 10) : null;
-  const at = dest.lastIndexOf("@");
-  const user = at > 0 ? dest.slice(0, at) : undefined;
-  // `parseSshTarget` brackets an IPv6 literal because that is the form `ssh`
-  // takes on a command line; the transport carries the port in a field of its
-  // own, so what it wants here is the bare address.
-  const host = (at >= 0 ? dest.slice(at + 1) : dest).replace(/^\[(.*)\]$/, "$1");
-  if (!host) return { ok: false, error: editor.t("err.ssh_host_required") };
-  const agentArgv = remoteAgentArgv(o.cmd, o);
-  const target = user ? `${user}@${host}` : host;
-  // **The workspace name, not the machine twice.** A remote row renders the
-  // label and then the backend target beside it, so a blank name read
-  // `ssh:testbox  testbox` — naming the machine twice and the workspace never,
-  // leaving two sessions on one host indistinguishable. The fix is upstream of
-  // here: the form now hands over its generated default when the field is left
-  // empty, so `o.name` is populated and the label is the workspace name, with
-  // the machine appearing exactly once, in the row's target segment.
-  //
-  // The label deliberately does *not* also carry the target. Spelling it
-  // `<name> · ssh:<target>` reads well in isolation but puts the machine back
-  // in twice, and the dock is one narrow line: the extra width pushed the
-  // pending status off the end, so a workspace being created showed its name
-  // and host but never what it was doing. `remoteDetailSegs` guards the
-  // duplication; keeping the label short is what leaves room for the status.
-  const label = o.name || `ssh:${target}`;
-  const spec: RemoteAgentSpec = {
-    transport: {
-      kind: "ssh",
-      ...(user ? { user } : {}),
-      host,
-      port,
-      identity_file: o.identity || null,
-      remote_path: o.remotePath || null,
-      ...(o.extraArgs.length > 0 ? { extra_args: o.extraArgs } : {}),
-    },
-    base_env: [],
-    window: true,
-    label,
-    command: agentArgv.length > 0 ? agentArgv : undefined,
-  };
-  return {
-    ok: true,
-    spec: {
-      backend: "ssh",
-      spec,
-      facet: { kind: "ssh", detail: target, state: "starting" },
-      displayLabel: label,
-      displayProject: target,
-      persistCmd: o.cmd,
-      ...(o.worktree ? { remoteWorktree: o.worktree } : {}),
-    },
-  };
-}
-
 /// The worktree plan for the form's current state, or `null` when there is
 /// nothing to make: the toggle is off, the host said it is not a repository,
 /// or this is not an ssh create.
@@ -11146,55 +10136,6 @@ function remoteWorktreePlan(f: NewSessionForm, name: string): RemoteWorktreePlan
     name,
     base: f.branch.value.trim(),
     newBranch: f.newBranch.value.trim(),
-  };
-}
-
-interface K8sSpecInputs extends AgentOptionInputs {
-  /// Named target from `.fresh/k8s.json`; when set, `pod` is still required.
-  target: string;
-  context: string;
-  namespace: string;
-  pod: string;
-  workspace: string;
-  name: string;
-  cmd: string;
-}
-
-function buildK8sSpec(o: K8sSpecInputs): CaptureResult {
-  if (o.target && !o.pod) return { ok: false, error: editor.t("err.k8s_named_target") };
-  if (!o.namespace || !o.pod) {
-    return { ok: false, error: editor.t("err.k8s_ns_pod_required") };
-  }
-  const agentArgv = remoteAgentArgv(o.cmd, o);
-  const detail = `${o.namespace}/${o.pod}`;
-  const label = o.name || `k8s:${detail}`;
-  const spec: RemoteAgentSpec = {
-    transport: {
-      kind: "kubectl-exec",
-      context: o.context || null,
-      namespace: o.namespace,
-      pod: o.pod,
-      container: null,
-      workspace: o.workspace || null,
-    },
-    base_env: [],
-    // Born-attached: a new window beside the local ones (not a global
-    // restart). Core records nothing about us — the orchestrator tracks the
-    // session via the `window_created` hook once the connect succeeds.
-    window: true,
-    label,
-    command: agentArgv.length > 0 ? agentArgv : undefined,
-  };
-  return {
-    ok: true,
-    spec: {
-      backend: "kubernetes",
-      spec,
-      facet: { kind: "kubernetes", detail, state: "starting" },
-      displayLabel: label,
-      displayProject: detail,
-      persistCmd: "",
-    },
   };
 }
 
