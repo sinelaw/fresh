@@ -8000,8 +8000,8 @@ pub struct CreateTerminalOptions {
     #[ts(optional)]
     pub resume: Option<Vec<String>>,
     /// See `CreateWindowWithTerminalOptions.resumeRequires`.
-    #[serde(default)]
-    #[ts(optional)]
+    #[serde(default, rename = "resumeRequires")]
+    #[ts(optional, rename = "resumeRequires")]
     pub resume_requires: Option<String>,
     /// See `CreateWindowWithTerminalOptions.relaunch`.
     #[serde(default)]

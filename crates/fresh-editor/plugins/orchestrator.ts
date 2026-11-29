@@ -47,13 +47,14 @@ import {
 } from "./lib/widgets.ts";
 import { WindowMachines } from "./lib/window_machines.ts";
 import { BIG_FILE_ARGS } from "./lib/git_repo.ts";
+import { AGENT_REGISTRY, type AgentEntry } from "./lib/agent_registry.ts";
 import {
-  AGENT_REGISTRY,
-  agentEntryForBase,
-  namedSession,
-  type AgentEntry,
-  type AgentPromptArg,
-} from "./lib/agent_registry.ts";
+  findAgent,
+  resolveAgentLaunch as resolveAgentArgv,
+  resumeArgvFor,
+  splitAgentCmd,
+  type AgentLaunchOptions,
+} from "./lib/agent_launch.ts";
 import { PathPicker, machinePicker, type BrowseEntry, type BrowseSource } from "./lib/pickers.ts";
 import {
   DISCOVER_ALL_KEY,
@@ -2346,6 +2347,26 @@ async function openLiveSession(key: string, opts: { dive: boolean }): Promise<vo
   if (existing) {
     id = existing.id;
     if (id !== editor.activeWindow()) editor.setActiveWindow(id);
+    // The session's own terminal, beside what that workspace already runs.
+    if (plan.command) {
+      try {
+        await editor.createTerminal({
+          windowId: id,
+          cwd: plan.root,
+          command: plan.command,
+          resume: plan.resume,
+          relaunch: plan.relaunch,
+          title: s.agent,
+          allowScript: FRESH_CLI_ALLOW_SCRIPT,
+          focus: true,
+        });
+      } catch (e) {
+        editor.setStatus(editor.t("status.attach_failed", {
+          error: e instanceof Error ? e.message : String(e),
+        }));
+        return;
+      }
+    }
   } else {
     try {
       // A cloud session's directory is ours to make (under the data dir).
@@ -2355,6 +2376,8 @@ async function openLiveSession(key: string, opts: { dive: boolean }): Promise<vo
         label: plan.label,
         cwd: plan.root,
         command: plan.command,
+        resume: plan.resume,
+        relaunch: plan.relaunch,
         // The tab says which agent, not `sh` (a Codex task runs through one).
         title: plan.command ? s.agent : undefined,
         allowScript: FRESH_CLI_ALLOW_SCRIPT,
@@ -9145,47 +9168,6 @@ function lastNonEmptyLine(s: string): string {
   return lines.length ? lines[lines.length - 1].trim() : "";
 }
 
-/// Split the user's "Agent Command" string into an argv suitable for
-/// `editor.createTerminal({ command })`. Honours single- and
-/// double-quoted segments so `claude --append "hello world"` parses
-/// as three args rather than four. Backslash escaping is intentionally
-/// *not* supported — agent commands are short typed-in strings; if
-/// they need that level of escaping the user should write a wrapper
-/// shell script.
-///
-/// Returns `[]` for an empty or whitespace-only input.
-function splitAgentCmd(s: string): string[] {
-  const out: string[] = [];
-  let cur = "";
-  let quote: '"' | "'" | null = null;
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (quote) {
-      if (c === quote) {
-        quote = null;
-      } else {
-        cur += c;
-      }
-      continue;
-    }
-    if (c === '"' || c === "'") {
-      quote = c;
-      continue;
-    }
-    if (c === " " || c === "\t") {
-      if (cur.length > 0) {
-        out.push(cur);
-        cur = "";
-      }
-      continue;
-    }
-    cur += c;
-  }
-  if (cur.length > 0) out.push(cur);
-  return out;
-}
-
-
 // Whether a workspace's spawned agent gets a capability token at all. Passed to
 // the host as `allowScript` on *every* workspace creation, which mints a
 // `FRESH_CMD_TOKEN` bound to the new window — the token is always present; the
@@ -9218,34 +9200,16 @@ const FRESH_CLI_SYSTEM_PROMPT = [
   "You are changing a workspace a human is watching: prefer reversible moves, do not close or overwrite panes you were not asked to touch, and read back what you changed before reporting success.",
 ].join("\n");
 
-// Fold the contract into an agent's launch prompt, for agents with no
-// append-system-prompt flag. A bare contract with no user prompt would leave
-// the agent with nothing to do, so it is told to acknowledge and wait.
-function combineFreshCliPrompt(contract: string, userPrompt: string): string {
-  if (!userPrompt) {
-    return `${contract}\n\nAcknowledge in one line, then wait for the user's request.`;
-  }
-  return `${contract}\n\n---\n\n${userPrompt}`;
-}
-
-// The registry entry a typed command resolves to (by argv0 basename), or null
-// for a bare terminal / unknown command. Drives which agent-only controls
-// (Auto mode, Start prompt) the form surfaces.
+// The registry entry a typed command runs, or null for a bare terminal /
+// unknown command. Drives which agent-only controls (Auto mode, Start prompt)
+// the form surfaces.
 function agentEntryForCmd(cmd: string): AgentEntry | null {
-  const argv = splitAgentCmd(cmd);
-  if (argv.length === 0) return null;
-  const base = editor.pathBasename(argv[0]) || argv[0];
-  return agentEntryForBase(base);
+  return findAgent(splitAgentCmd(cmd))?.entry ?? null;
 }
 
 // The agent (if any) the form's current command resolves to.
 function activeAgentEntry(): AgentEntry | null {
   return form ? agentEntryForCmd(form.cmd.value) : null;
-}
-
-// Build the argv fragment that hands `prompt` to an agent per its prompt style.
-function agentPromptArgs(spec: AgentPromptArg, prompt: string): string[] {
-  return spec.style === "flag" ? [spec.flag, prompt] : [prompt];
 }
 
 // Presets for the New Session "Agent Command" dropdown: the plain shell
@@ -9314,97 +9278,9 @@ function applyAgentPreset(p: AgentPreset): void {
   renderForm();
 }
 
-// A v4-style unique id for an agent session handle. Not security-sensitive
-// (it just names a conversation), so `Math.random` is fine — we never need
-// unpredictability, only uniqueness within a user's session store.
-function agentSessionUuid(): string {
-  const hex = "0123456789abcdef";
-  let s = "";
-  for (let i = 0; i < 32; i++) {
-    if (i === 8 || i === 12 || i === 16 || i === 20) s += "-";
-    if (i === 12) {
-      s += "4"; // version
-    } else if (i === 16) {
-      s += hex[8 + Math.floor(Math.random() * 4)]; // variant 8–b
-    } else {
-      s += hex[Math.floor(Math.random() * 16)];
-    }
-  }
-  return s;
-}
-
-// Resolve a user's agent argv into the argv to *launch* and the argv to run on
-// *restore* (resume), per the registry. Unknown commands (plain shells, custom
-// agents) pass through unchanged with no resume — i.e. today's behaviour.
-function resolveAgentLaunch(
-  argv: string[],
-  opts?: { auto?: boolean; prompt?: string; systemPrompt?: string },
-): { launch: string[]; resume?: string[]; transcript?: (cwd: string) => string } {
-  if (argv.length === 0) return { launch: argv };
-  const argv0 = argv[0];
-  const base = editor.pathBasename(argv0) || argv0;
-  const entry = agentEntryForBase(base);
-  // Unknown command (a plain shell / custom binary): pass through untouched.
-  // Auto mode and the start prompt are agent-registry features, so there's
-  // nothing to inject here.
-  if (!entry) return { launch: argv };
-
-  // Auto-mode flags ride on *both* launch and resume — a resumed session
-  // keeps the approval posture the user chose. Prompt is launch-only: it seeds
-  // the first turn and must never be replayed when rejoining the conversation.
-  const autoArgs = opts?.auto && entry.auto ? entry.auto : [];
-  const prompt = (opts?.prompt ?? "").trim();
-  // "Teach Fresh CLI" rides launch only — like the start prompt, it seeds the
-  // first turn and must not replay on resume. Flag-style agents (claude) get
-  // it behind their flag; prompt-style agents (codex/opencode) get it in front
-  // of the user's first message, which is why it must stay short.
-  const sysPrompt = (opts?.systemPrompt ?? "").trim();
-  const sysPromptArgs = sysPrompt && entry.systemPrompt?.via === "flag"
-    ? [entry.systemPrompt.flag, sysPrompt]
-    : [];
-  const launchPrompt = sysPrompt && entry.systemPrompt?.via === "prompt"
-    ? combineFreshCliPrompt(sysPrompt, prompt)
-    : prompt;
-  const promptArgs = launchPrompt && entry.prompt
-    ? agentPromptArgs(entry.prompt, launchPrompt)
-    : [];
-  // Flags first (auto + system prompt), then the (trailing) positional prompt
-  // so a positional start-prompt stays last.
-  const withAuto = [...argv, ...autoArgs, ...sysPromptArgs];
-
-  if (entry.spec.provision) {
-    const { idFlag, resumeArgs } = entry.spec.provision;
-    // The command already names its session (an imported `claude --resume
-    // <id>`, a hand-typed `--session-id`): minting another id alongside it is
-    // rejected by the agent, so launch it as given and resume by the id it
-    // names — or, with none (`--continue`), by the agent's continue form.
-    const named = namedSession(argv, entry.spec.provision);
-    if (named) {
-      const resume = named.id
-        ? [argv0, ...resumeArgs.map((a) => a.replace("{id}", named.id!)), ...autoArgs]
-        : entry.spec.continue
-        ? [argv0, ...entry.spec.continue.resumeArgs, ...autoArgs]
-        : undefined;
-      return { launch: [...withAuto, ...promptArgs], resume };
-    }
-    const id = agentSessionUuid();
-    const { transcriptFor, configDir } = entry.spec.provision;
-    return {
-      launch: [...withAuto, idFlag, id, ...promptArgs],
-      resume: [argv0, ...resumeArgs.map((a) => a.replace("{id}", id)), ...autoArgs],
-      // Where the conversation for `id` will be, for the cwd it runs in.
-      transcript: transcriptFor && configDir
-        ? (cwd) => transcriptFor(cwd, id, configDir((n) => editor.getEnv(n) || "", homeDir()))
-        : undefined,
-    };
-  }
-  if (entry.spec.continue) {
-    return {
-      launch: [...withAuto, ...promptArgs],
-      resume: [argv0, ...entry.spec.continue.resumeArgs, ...autoArgs],
-    };
-  }
-  return { launch: [...withAuto, ...promptArgs] };
+// `resolveAgentLaunch` with this editor's environment and home folder.
+function resolveAgentLaunch(argv: string[], opts: AgentLaunchOptions) {
+  return resolveAgentArgv(argv, opts, { env: (n) => editor.getEnv(n) || "", home: homeDir() });
 }
 
 async function spawnCollect(
@@ -13762,22 +13638,11 @@ function applyMachinePick(index: number): void {
   closeCompletion();
 }
 
-/** How `agent` rejoins session `id`, per the agent registry. `exact` is false
- *  for an agent with no id-addressed resume (codex `resume --last` takes the
- *  newest session in the directory), and when no id is known (empty). */
+/** How `agent` rejoins session `id`, per the agent registry. `exact` is
+ *  false when only "the newest in this folder" can be resumed: no id, or one
+ *  the agent can't be handed. */
 function resumeArgv(agent: string, id: string): { argv: string[]; exact: boolean } | null {
-  const entry = agentEntryForCmd(agent);
-  if (!entry) return null;
-  if (entry.spec.provision && id) {
-    return {
-      argv: [agent, ...entry.spec.provision.resumeArgs.map((a) => a.replace("{id}", id))],
-      exact: true,
-    };
-  }
-  if (entry.spec.continue) {
-    return { argv: [agent, ...entry.spec.continue.resumeArgs], exact: false };
-  }
-  return null;
+  return resumeArgvFor(agent, id);
 }
 
 /** Open the New Workspace form on `seed` with `prefill` filled in; how a
@@ -15498,11 +15363,13 @@ function gateAgentOptions(
 
 // The argv a remote transport runs: the agent command with its auto-mode
 // flag and start prompt folded in (the same resolution the local launch
-// does), for an agent the registry knows; anything else passes through.
+// does), for an agent the registry knows; anything else passes through. No
+// session id is pinned: a remote agent's restart re-runs this argv, and the
+// agent refuses an id that is already in use.
 function remoteAgentArgv(cmd: string, o: AgentOptionInputs): string[] {
   const argv = splitAgentCmd(cmd);
   const gated = gateAgentOptions(cmd, o);
-  return resolveAgentLaunch(argv, { auto: gated.auto, prompt: gated.startPrompt }).launch;
+  return resolveAgentLaunch(argv, { auto: gated.auto, prompt: gated.startPrompt, pinSession: false }).launch;
 }
 
 interface LocalSpecInputs extends AgentOptionInputs {
@@ -16342,7 +16209,7 @@ async function runLocalCreate(id: number): Promise<void> {
   const teach = teachEntry?.systemPrompt ?? null;
 
   const argv = splitAgentCmd(cmd);
-  const { launch: launchArgv, resume: resumeArgv, transcript } = resolveAgentLaunch(argv, {
+  const { launch: launchArgv, resume: resumeArgv, relaunch, transcript } = resolveAgentLaunch(argv, {
     auto: spec.auto,
     prompt: spec.startPrompt,
     systemPrompt: teach ? FRESH_CLI_SYSTEM_PROMPT : undefined,
@@ -16365,6 +16232,7 @@ async function runLocalCreate(id: number): Promise<void> {
       command: launchArgv.length > 0 ? launchArgv : undefined,
       title: launchArgv.length > 0 ? launchArgv[0] : undefined,
       resume: resumeArgv,
+      relaunch,
       // Only on this computer: the agent's config folder (and so its
       // transcript) is read from here, and a remote one's is elsewhere.
       resumeRequires: transcript && isLocalDir(root) ? transcript(root) : undefined,
@@ -16925,7 +16793,7 @@ async function launchAgentInCurrentWorkspace(
   // (status-bar "Resume claude", or a workspace restore) instead of relaunching
   // as a brand-new conversation. Dropping it here was why an agent started in
   // the current workspace restarted as a bare shell.
-  const { launch, resume } = resolveAgentLaunch(argv, {
+  const { launch, resume, relaunch, transcript } = resolveAgentLaunch(argv, {
     auto: opts.auto,
     prompt: opts.prompt,
     systemPrompt: teach ? FRESH_CLI_SYSTEM_PROMPT : undefined,
@@ -16936,6 +16804,8 @@ async function launchAgentInCurrentWorkspace(
       cwd,
       command: launch.length > 0 ? launch : undefined,
       resume,
+      relaunch,
+      resumeRequires: transcript && isLocalDir(cwd) ? transcript(cwd) : undefined,
       title: launch.length > 0 ? editor.pathBasename(launch[0]) || launch[0] : undefined,
       // Always mint the capability token bound to THIS window + allowlist, so
       // `fresh --cmd ...` from inside the terminal is authorised — matching the
