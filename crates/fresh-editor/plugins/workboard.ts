@@ -68,16 +68,6 @@ import {
   treeItemKeys,
 } from "./lib/workboard_view.ts";
 
-// The API's registry entry, here in the plugin's own file as well as in the
-// model: `<config_dir>/types/plugins.d.ts` is built from each plugin's own
-// declarations, so without it `getPluginApi("workboard")` reached init.ts
-// untyped.
-declare global {
-  interface FreshPluginRegistry {
-    workboard: WorkboardApi;
-  }
-}
-
 const editor = getEditor();
 
 // ── The Orchestrator's surface, as far as this plugin uses it ──────────────

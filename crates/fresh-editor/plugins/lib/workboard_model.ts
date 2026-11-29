@@ -491,8 +491,12 @@ export interface SinceEntry {
 /** Track when each workspace entered its current state. A workspace seen
  *  for the first time counts from `now`: the plugin cannot know earlier.
  *  One that returns within `FLICKER_MS` to the state it just left resumes
- *  that state's start: a few seconds of `working` from a redraw must not
- *  make an agent that has waited ten minutes the newest in the queue. */
+ *  that state's start — a few seconds of `working` from a redraw must not
+ *  make finished work the newest in the queue — except a return to
+ *  waiting: approve one tool, the agent runs it for a few seconds and asks
+ *  the next, and that is a new question that has waited no time at all.
+ *  Taking the first one's start would put it on top of agents that have
+ *  really waited longer, and send Next Waiting Agent there first. */
 export function trackSince(
   prev: ReadonlyMap<string, SinceEntry>,
   workspaces: readonly WorkspaceLike[],
@@ -505,7 +509,7 @@ export function trackSince(
     const old = prev.get(key);
     if (!old) next.set(key, { state, since: now });
     else if (old.state === state) next.set(key, old);
-    else if (old.left && old.left.state === state && now - old.left.at <= FLICKER_MS) {
+    else if (old.left && old.left.state === state && state !== "blocked" && now - old.left.at <= FLICKER_MS) {
       next.set(key, { state, since: old.left.since });
     } else next.set(key, { state, since: now, left: { state: old.state, since: old.since, at: now } });
   }

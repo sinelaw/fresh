@@ -67,8 +67,16 @@ export function createAgentStateRules(): AgentStateRules {
 // How often the bottom of a printing agent's screen is read. Reading only
 // once output stopped missed an agent that never stops — a blinking cursor
 // or bullet while it waits on you — so it is also read while output flows,
-// this often: each read is one screen snapshot of the window's terminals.
+// this often (plus up to SCREEN_POLL_JITTER_MS, so the reads do not fall in
+// step with a spinner whose period divides the interval and see the same
+// frame every time): each read is one screen snapshot of the window's
+// terminals.
 export const SCREEN_POLL_MS = 2000;
+export const SCREEN_POLL_JITTER_MS = 500;
+
+// How many reads in a row must see the same bottom of the screen before a
+// printing agent counts as sitting on a question.
+const SETTLED_READS = 3;
 
 // How many rows above the matched line are searched for the question's own
 // wording (`screenContext`).
@@ -350,9 +358,12 @@ export function agentQuestionText(rs: AgentStateRules, s: AgentSession): string 
   const context = s.screenTail !== undefined ? (s.screenContext ?? s.screenTail) : questionLines(s);
   const at = context.lastIndexOf(q.line);
   for (let i = at - 1; i >= 0 && i >= at - QUESTION_CONTEXT_LINES; i--) {
-    // A line that asks, not one that offers help: `? for shortcuts` is a
-    // footer, and a lone `?` is a key hint.
-    if (/\w[^?]*\?/.test(context[i])) return context[i];
+    // A divider (`────`, `╌╌╌╌`) closes the prompt's box: what is above it
+    // is earlier output, not this question.
+    if (/^[\s─━═╌╍┄┅┈┉\-_=|│┃╭╮╰╯┌┐└┘]+$/.test(context[i])) break;
+    // A line that asks: a word ending in `?`. Not `? for shortcuts` (a
+    // footer), not a lone `?` (a key hint), not `a ? b : c` (code).
+    if (/\w\?(\s|$|[)\]"'])/.test(context[i])) return context[i];
   }
   return q.line;
 }
@@ -365,6 +376,7 @@ function screenSettledOnQuestion(rs: AgentStateRules, s: AgentSession): boolean 
   return (
     s.screenTail !== undefined &&
     s.screenTailSince !== undefined &&
+    (s.screenTailReads ?? 0) >= SETTLED_READS &&
     Date.now() - s.screenTailSince >= rs.timing.idleAfterMs &&
     agentQuestionMatch(rs, s) !== null
   );
@@ -393,7 +405,9 @@ export function explainState(rs: AgentStateRules, s: AgentSession): StateExplana
   else {
     if (s.oscRunning === false) reasons.push("shell integration marks the last command finished");
     if (age < rs.timing.idleAfterMs && s.oscRunning !== false && screenSettledOnQuestion(rs, s) && q) {
-      reasons.push(`output ${secs(age)} ago, but the bottom of the screen has not changed for ${secs(Date.now() - s.screenTailSince!)}`);
+      reasons.push(
+        `output ${secs(age)} ago, but the bottom of the screen has read the same for ${secs(Date.now() - s.screenTailSince!)} (${s.screenTailReads} reads)`,
+      );
       reasons.push(`line ${JSON.stringify(q.line)} matched rule ${q.index + 1}: /${q.rule}/i`);
     } else if (age < rs.timing.idleAfterMs && s.oscRunning !== false) {
       reasons.push(`output ${secs(age)} ago, inside the ${secs(rs.timing.idleAfterMs)} idle window`);

@@ -103,6 +103,10 @@ export interface AgentSession {
   // permission — so "no output" is not the only sign of an agent at rest:
   // a bottom of the screen that has not changed is another.
   screenTailSince?: number;
+  // How many reads in a row have seen that same `screenTail`. Time alone
+  // is not evidence: one read followed by quiet-by-assumption claimed a
+  // screen "unchanged" that nobody had looked at twice.
+  screenTailReads?: number;
   // `true` once the agent has produced a sustained burst of output
   // (≥ WORK_MIN_MS) while its window was NOT the active one — i.e.
   // there is something the user hasn't seen yet. Cleared on activation.

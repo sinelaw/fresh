@@ -52,16 +52,6 @@ import {
   type WidgetSpec,
 } from "./lib/widgets.ts";
 
-// The API's registry entry, here in the plugin's own file as well as in
-// `lib/discovery.ts`: `<config_dir>/types/plugins.d.ts` is built from each
-// plugin's own declarations, so without it `getPluginApi("agent-discovery")`
-// reached init.ts untyped.
-declare global {
-  interface FreshPluginRegistry {
-    "agent-discovery": AgentDiscoveryApi;
-  }
-}
-
 const editor = getEditor();
 
 // Editor methods need their receiver; the row model takes plain functions.

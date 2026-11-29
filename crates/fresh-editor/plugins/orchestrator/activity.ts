@@ -4,7 +4,7 @@
 // its agent (working, quiet, a question on screen), and when the dock is
 // redrawn for it.
 
-import { type AgentStateRules, QUESTION_CONTEXT_LINES, SCREEN_POLL_MS, idleAfterMs, noteRecentLine, noteTerminalExit, noteTerminalOutput, reapTerminalStamps, recentLineCount, sessionState, workMinMs } from "./agent_state.ts";
+import { type AgentStateRules, QUESTION_CONTEXT_LINES, SCREEN_POLL_JITTER_MS, SCREEN_POLL_MS, idleAfterMs, noteRecentLine, noteTerminalExit, noteTerminalOutput, reapTerminalStamps, recentLineCount, sessionState, workMinMs } from "./agent_state.ts";
 import { type Attention, sweepAttention } from "./attention.ts";
 import { type DockStore, markSessionActiveToday } from "./dock_store.ts";
 import { type PlaceholderPages, applyResolvedLabel } from "./placeholder.ts";
@@ -85,7 +85,7 @@ export function scheduleScreenTail(ac: Activity, s: AgentSession): void {
       if (quietFor() < idle) {
         await editor.delay(Math.max(50, Math.min(wait, idle - quietFor() + 50)));
       }
-      wait = SCREEN_POLL_MS;
+      wait = SCREEN_POLL_MS + Math.floor(Math.random() * SCREEN_POLL_JITTER_MS);
       const screens = await editor.getTerminalScreens(s.id);
       if (getSession(ac.sessions, s.id) !== s) break;
       const before = sessionState(ac.agentState, s);
@@ -117,6 +117,7 @@ function noteScreenTail(ac: Activity, s: AgentSession, screens: TerminalScreen[]
     s.screenTail = undefined;
     s.screenContext = undefined;
     s.screenTailSince = undefined;
+    s.screenTailReads = 0;
     return;
   }
   const lines = recentLineCount(ac.agentState);
@@ -129,6 +130,9 @@ function noteScreenTail(ac: Activity, s: AgentSession, screens: TerminalScreen[]
   }
   if (s.screenTail === undefined || s.screenTail.join("\n") !== tail.join("\n")) {
     s.screenTailSince = Date.now();
+    s.screenTailReads = 1;
+  } else {
+    s.screenTailReads = (s.screenTailReads ?? 0) + 1;
   }
   s.screenTail = tail;
   s.screenContext = context;
@@ -303,6 +307,7 @@ export function onTerminalExit(ac: Activity, payload: HookEventMap["terminal_exi
     s.screenTail = undefined;
     s.screenContext = undefined;
     s.screenTailSince = undefined;
+    s.screenTailReads = 0;
     s.workedSinceSeen = false;
     s.burstStartAt = undefined;
     // The terminal is gone, so any running OSC marker is stale — clear it so
