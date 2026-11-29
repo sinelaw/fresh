@@ -3703,7 +3703,8 @@ impl Editor {
         // readers ask between frames which element a status-bar cell is.
         self.shell_frame_status_bar = shell.status_bar_items.clone();
         ui.lay_out(crate::view::shell::frame::frame_tree(shell), size);
-        tracing::debug!(
+        // Once per frame, so `trace` (#3899).
+        tracing::trace!(
             target: "fresh::keys",
             w = size.w,
             h = size.h,

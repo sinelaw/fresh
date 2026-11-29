@@ -7642,7 +7642,13 @@ where
                 }
                 stdout().execute(crossterm::terminal::EndSynchronizedUpdate)?;
             }
-            tracing::info!(target: "paste_timing", "render: {}ms (paste_pending={})", r0.elapsed().as_millis(), was_paste_pending);
+            // Every frame renders, so only the frame that lands a paste is
+            // worth an `info` line; the rest are `trace` (#3899).
+            if was_paste_pending {
+                tracing::info!(target: "paste_timing", "render: {}ms (paste_pending=true)", r0.elapsed().as_millis());
+            } else {
+                tracing::trace!(target: "paste_timing", "render: {}ms (paste_pending=false)", r0.elapsed().as_millis());
+            }
             // The budget runs from the frame's start: frames come every
             // FRAME_DURATION, not every FRAME_DURATION plus the time one takes
             // to draw (16 + 4 ms capped a terminal program's updates at ~45 a

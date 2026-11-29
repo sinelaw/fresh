@@ -5089,7 +5089,8 @@ impl Window {
         let lsp = &mut self.lsp;
 
         if lsp.try_spawn(&language, file_path.as_deref()) != LspSpawnResult::Spawned {
-            tracing::debug!(
+            // Every edit of a buffer with no server lands here: `trace` (#3899).
+            tracing::trace!(
                 "send_lsp_changes_for_buffer: LSP not running for {} (auto_start disabled)",
                 language
             );
