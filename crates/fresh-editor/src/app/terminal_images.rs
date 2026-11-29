@@ -33,7 +33,6 @@ use ratatui::buffer::{Buffer, Cell};
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier};
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Weak};
 
 /// Paint the images a terminal pane shows: `draws` are in the pane's cells,
@@ -81,7 +80,7 @@ pub(crate) fn paint_pane_images(
             });
         } else {
             let snapshot = cells_of(&draw)
-                .map(|p| buf.cell(p).map(cell_sig).unwrap_or(0))
+                .map(|p| buf.cell(p).cloned().unwrap_or_default())
                 .collect();
             host.record_painted(PaintedImage { draw, snapshot });
         }
@@ -126,16 +125,6 @@ fn cells_of(draw: &ImageDraw) -> impl Iterator<Item = Position> + '_ {
     let [_, _, cols, rows] = draw.part;
     let (x, y) = (draw.at.0 as u16, draw.at.1 as u16);
     (0..rows).flat_map(move |r| (0..cols).map(move |c| Position::new(x + c, y + r)))
-}
-
-fn cell_sig(cell: &Cell) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    cell.symbol().hash(&mut h);
-    cell.fg.hash(&mut h);
-    cell.bg.hash(&mut h);
-    cell.underline_color.hash(&mut h);
-    cell.modifier.hash(&mut h);
-    h.finish()
 }
 
 fn paint_half_blocks(
@@ -207,7 +196,7 @@ fn visible_pieces(buf: &Buffer, painted: Vec<PaintedImage>) -> Vec<(PieceKey, Im
         let [c0, r0, cols, rows] = draw.part;
         let clear: Vec<bool> = cells_of(&draw)
             .zip(&snapshot)
-            .map(|(p, sig)| buf.cell(p).map(cell_sig) == Some(*sig))
+            .map(|(p, cell)| buf.cell(p) == Some(cell))
             .collect();
         if clear.iter().all(|&v| v) {
             out.push(((base.0, base.1, base.2, 0), draw));
@@ -269,7 +258,7 @@ struct SixelShown {
     size: (u16, u16),
     bytes: Arc<Vec<u8>>,
     /// The cells under it as the frame that drew it left them.
-    sigs: Vec<u64>,
+    cells: Vec<Cell>,
 }
 
 /// What Fresh has put on the outer terminal, kept across frames so each
@@ -291,7 +280,18 @@ pub(crate) struct ImageCompositor {
     virtual_shown: HashMap<(u64, u32), String>,
     next_placement_id: u32,
     sixel_shown: Vec<SixelShown>,
+    /// The images the painted panes hold this frame, shown or not.
+    held: Vec<Arc<ImageData>>,
+    /// The images the last frame could have sent ahead but didn't, weakly:
+    /// whether one is ready to go now is read off it when asked
+    /// ([`Self::wants_frame`]), never remembered.
+    ahead: Vec<Weak<ImageData>>,
 }
+
+/// Up to how much of an outer kitty Fresh fills with images sent ahead of
+/// showing them, in pixel bytes (kitty's own quota is 320 MB): an image goes
+/// ahead only if it fits under this with everything already sent.
+const AHEAD_BUDGET: usize = 128 << 20;
 
 impl ImageCompositor {
     /// After the panes and layers are painted, before the frame's colors are
@@ -306,6 +306,30 @@ impl ImageCompositor {
             .partition(|p| kitty && p.draw.placeholder);
         self.virtuals = virtuals.into_iter().map(|p| p.draw).collect();
         self.pieces = visible_pieces(buf, painted);
+        self.held = host.take_held();
+    }
+
+    /// Whether a frame is wanted to send an image ahead of showing it (see
+    /// [`Self::kitty_frame`]), when nothing else asks for one: one the last
+    /// frame left is ready to go now. One still being compressed asks for
+    /// nothing until it is done; the loop's idle wait notices then.
+    pub(crate) fn wants_frame(&self) -> bool {
+        let room = self.ahead_room();
+        self.ahead.iter().filter_map(Weak::upgrade).any(|image| {
+            image.compressed_ready() && !self.is_sent(&image) && image.pixel_bytes() <= room
+        })
+    }
+
+    /// The outer kitty has `image` from Fresh.
+    fn is_sent(&self, image: &ImageData) -> bool {
+        self.kitty_images
+            .get(&image.key())
+            .is_some_and(|known| known.sent)
+    }
+
+    /// How much more may be sent ahead ([`AHEAD_BUDGET`]).
+    fn ahead_room(&self) -> usize {
+        AHEAD_BUDGET.saturating_sub(self.sent_pixel_bytes())
     }
 
     /// The outer terminal forgot everything Fresh drew on it (the screen was
@@ -375,13 +399,13 @@ impl ImageCompositor {
     }
 
     /// The outer kitty's id for `image`, sending it the image first if it
-    /// doesn't have it.
+    /// doesn't have it; and whether it was sent now.
     fn ensure_kitty_image(
         &mut self,
         image: &Arc<ImageData>,
         host: &GraphicsHost,
         out: &mut Vec<u8>,
-    ) -> u32 {
+    ) -> (u32, bool) {
         let id = host.kitty_image_id(image.key());
         let entry = self
             .kitty_images
@@ -391,11 +415,22 @@ impl ImageCompositor {
                 image: Arc::downgrade(image),
                 sent: false,
             });
-        if !entry.sent {
+        let send = !entry.sent;
+        if send {
             out.extend(kitty_transmit(image, id));
             entry.sent = true;
         }
-        id
+        (id, send)
+    }
+
+    /// Pixel bytes of the images the outer kitty has from Fresh.
+    fn sent_pixel_bytes(&self) -> usize {
+        self.kitty_images
+            .values()
+            .filter(|image| image.sent)
+            .filter_map(|image| image.image.upgrade())
+            .map(|image| image.pixel_bytes())
+            .fold(0, usize::saturating_add)
     }
 
     fn kitty_frame(
@@ -407,6 +442,7 @@ impl ImageCompositor {
         out: &mut Vec<u8>,
     ) {
         let mut shown = HashMap::new();
+        let mut transmitted = false;
         for (key, draw) in pieces {
             // The size as the program gave it, so the outer kitty sizes the
             // image as it would have (its own size, one side following the
@@ -430,7 +466,8 @@ impl ImageCompositor {
                 Fit::Height => format!(",r={rows}"),
                 Fit::Stretch | Fit::Contain => format!(",c={cols},r={rows}"),
             };
-            let image_id = self.ensure_kitty_image(&draw.image, host, out);
+            let (image_id, sent) = self.ensure_kitty_image(&draw.image, host, out);
+            transmitted |= sent;
             let mut control = format!(
                 "a=p,q=2,C=1,i={image_id}{size},x={},y={},w={},h={}",
                 src[0], src[1], src[2], src[3]
@@ -476,7 +513,8 @@ impl ImageCompositor {
         // Virtual placements for the placeholder cells the panes painted.
         let mut virtual_shown = HashMap::new();
         for draw in virtuals {
-            let image_id = self.ensure_kitty_image(&draw.image, host, out);
+            let (image_id, sent) = self.ensure_kitty_image(&draw.image, host, out);
+            transmitted |= sent;
             let p = kitty_virtual_placement(draw);
             let [x, y, w, h] = draw.src;
             let command = format!(
@@ -501,6 +539,40 @@ impl ImageCompositor {
         }
         self.virtual_shown = virtual_shown;
 
+        // Images the panes hold but don't show yet, such as a document
+        // viewer's later pages: sent ahead, as the program sent them to a
+        // kitty of its own, so the frame that first shows one doesn't carry
+        // it (a page is half a megabyte compressed). One per frame, in a frame
+        // that sent nothing for what it shows, only if it fits the budget,
+        // and only once its compressed copy is made (started here on a thread
+        // of its own if it isn't): no frame gets a second large write or
+        // compresses a large image.
+        let held = std::mem::take(&mut self.held);
+        let room = self.ahead_room();
+        let mut seen = std::collections::HashSet::new();
+        let candidates: Vec<Arc<ImageData>> = held
+            .into_iter()
+            .filter(|image| seen.insert(image.key()))
+            .filter(|image| !self.is_sent(image) && image.pixel_bytes() <= room)
+            .collect();
+        // Compressed ahead only as far as they fit the budget together.
+        let mut left = room;
+        for image in &candidates {
+            if image.pixel_bytes() <= left {
+                left -= image.pixel_bytes();
+                image.compress_in_background();
+            }
+        }
+        if !transmitted {
+            if let Some(image) = candidates.iter().find(|image| image.compressed_ready()) {
+                self.ensure_kitty_image(image, host, out);
+            }
+        }
+        // Weakly, so an image a program dropped is deleted below as soon as
+        // nothing else holds it.
+        self.ahead = candidates.iter().map(Arc::downgrade).collect();
+        drop(candidates);
+
         // Images no terminal holds any more.
         let gone: Vec<u64> = self
             .kitty_images
@@ -510,10 +582,11 @@ impl ImageCompositor {
             .collect();
         for key in gone {
             host.forget_kitty_image(key);
+            // Deleted whether or not it counts as sent: after a clear it
+            // doesn't, yet the outer kitty may still hold it, and deleting
+            // an id it doesn't have is harmless.
             if let Some(image) = self.kitty_images.remove(&key) {
-                if image.sent {
-                    out.extend(kitty_command(&format!("a=d,d=I,i={},q=2", image.id), &[]));
-                }
+                out.extend(kitty_command(&format!("a=d,d=I,i={},q=2", image.id), &[]));
             }
         }
     }
@@ -540,15 +613,15 @@ impl ImageCompositor {
             let Some(bytes) = image_render::sixel(&draw, cell) else {
                 continue;
             };
-            let sigs = cells_of(&draw)
-                .map(|p| buf.cell(p).map(cell_sig).unwrap_or(0))
+            let cells = cells_of(&draw)
+                .map(|p| buf.cell(p).cloned().unwrap_or_default())
                 .collect();
             now.push(SixelShown {
                 key: *key,
                 at: (draw.at.0 as u16, draw.at.1 as u16),
                 size: (draw.part[2], draw.part[3]),
                 bytes,
-                sigs,
+                cells,
             });
         }
         let same = now.len() == self.sixel_shown.len()
@@ -557,7 +630,7 @@ impl ImageCompositor {
                     && a.at == b.at
                     && a.size == b.size
                     && Arc::ptr_eq(&a.bytes, &b.bytes)
-                    && a.sigs == b.sigs
+                    && a.cells == b.cells
             });
         if same {
             return;
@@ -892,6 +965,152 @@ mod tests {
         comp.area = Some(Rect::new(0, 0, 1, 1));
         let again = frame(&host, &mut comp, &img, |_| {});
         assert!(again.contains("a=t,"), "{again}");
+    }
+
+    /// A frame in which the panes showed nothing but hold `held`.
+    fn held_frame(
+        host: &GraphicsHost,
+        comp: &mut ImageCompositor,
+        held: &[Arc<ImageData>],
+    ) -> String {
+        let buf = Buffer::empty(Rect::new(0, 0, 20, 6));
+        host.record_held(held.to_vec());
+        comp.collect(&buf, host);
+        String::from_utf8_lossy(&comp.finish_frame(&buf, host)).into_owned()
+    }
+
+    #[test]
+    fn held_images_are_sent_ahead_one_a_frame() {
+        let host = host(GraphicsBackend::Kitty);
+        let mut comp = ImageCompositor::default();
+        let pages = [image(4, 4), image(4, 4)];
+        let first = held_frame(&host, &mut comp, &pages);
+        assert_eq!(first.matches("a=t,").count(), 1, "{first}");
+        assert!(first.contains("a=t,q=2,i=1,"), "{first}");
+        assert!(!first.contains("a=p,"), "{first}");
+        assert!(comp.wants_frame());
+        let second = held_frame(&host, &mut comp, &pages);
+        assert_eq!(second.matches("a=t,").count(), 1, "{second}");
+        assert!(second.contains("a=t,q=2,i=2,"), "{second}");
+        assert!(!comp.wants_frame());
+        assert_eq!(held_frame(&host, &mut comp, &pages), "");
+        // Shown later: placed, not sent again.
+        let shown = frame(&host, &mut comp, &pages[0], |_| {});
+        assert!(!shown.contains("a=t,"), "{shown}");
+        assert!(shown.contains("a=p,q=2,C=1,i=1,"), "{shown}");
+        // Dropped by its terminal before it was ever shown: deleted.
+        let [page, other] = pages;
+        drop(other);
+        let gone = held_frame(&host, &mut comp, &[page]);
+        assert!(gone.contains("a=d,d=I,i=2,q=2"), "{gone}");
+    }
+
+    #[test]
+    fn a_frame_that_sends_what_it_shows_sends_nothing_ahead() {
+        let host = host(GraphicsBackend::Kitty);
+        let mut comp = ImageCompositor::default();
+        let (shown, page) = (image(4, 4), image(4, 4));
+        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 6));
+        paint_pane_images(
+            &mut buf,
+            Rect::new(2, 1, 10, 4),
+            vec![draw(shown.clone(), (0, 0), (4, 2))],
+            &host,
+            true,
+            None,
+        );
+        host.record_held(vec![shown.clone(), page.clone()]);
+        comp.collect(&buf, &host);
+        let out = String::from_utf8_lossy(&comp.finish_frame(&buf, &host)).into_owned();
+        assert_eq!(out.matches("a=t,").count(), 1, "{out}");
+        assert!(comp.wants_frame());
+        let next = held_frame(&host, &mut comp, &[shown, page]);
+        assert_eq!(next.matches("a=t,").count(), 1, "{next}");
+        assert!(next.contains("a=t,q=2,i=2,"), "{next}");
+    }
+
+    #[test]
+    fn a_large_image_goes_ahead_once_its_compressed_copy_is_made() {
+        let host = host(GraphicsBackend::Kitty);
+        let mut comp = ImageCompositor::default();
+        // 4 MiB of raw pixels: compressed on a thread of its own, which the
+        // frame starts (nothing started it when the image arrived, as when
+        // it arrived under another backend).
+        let big = image(1024, 1024);
+        assert!(!big.compressed_ready());
+        let first = held_frame(&host, &mut comp, std::slice::from_ref(&big));
+        assert_eq!(first, "", "not compressed in the frame");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !big.compressed_ready() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no compression was started"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(comp.wants_frame(), "ready, so a frame is asked for");
+        let next = held_frame(&host, &mut comp, std::slice::from_ref(&big));
+        assert!(next.contains("a=t,q=2,i=1,"), "{next}");
+        assert!(!comp.wants_frame());
+    }
+
+    #[test]
+    fn only_what_fits_the_budget_goes_ahead() {
+        let host = host(GraphicsBackend::Kitty);
+        let mut comp = ImageCompositor::default();
+        // A PNG's size is what it says, so these weigh what their pixels
+        // would on the outer kitty without being made here.
+        let png = |side: u32| Arc::new(ImageData::new(100, side, side, b"\x89PNG".to_vec()));
+        let huge = png(8192); // 256 MiB: never fits
+        let (big, other) = (png(5000), png(5000)); // ~95 MiB each: one fits
+        let page = image(4, 4);
+        let held = [huge, big, other, page];
+        let mut sent = String::new();
+        for _ in 0..6 {
+            sent.push_str(&held_frame(&host, &mut comp, &held));
+        }
+        assert!(!comp.wants_frame());
+        assert_eq!(sent.matches("a=t,").count(), 2, "{sent}");
+        assert!(sent.contains("f=100"), "one of the 95 MiB images: {sent}");
+        assert!(sent.contains("f=32"), "the page: {sent}");
+    }
+
+    /// Timing harness, not a check: the occlusion bookkeeping for a page-sized
+    /// image. `cargo test -p fresh-editor --lib occlusion_timing -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn occlusion_timing() {
+        let host = host(GraphicsBackend::Kitty);
+        let mut comp = ImageCompositor::default();
+        let img = image(1197, 720);
+        let rounds = 500;
+        let start = std::time::Instant::now();
+        for _ in 0..rounds {
+            let mut buf = Buffer::empty(Rect::new(0, 0, 140, 45));
+            paint_pane_images(
+                &mut buf,
+                Rect::new(0, 1, 133, 40),
+                vec![draw(img.clone(), (0, 0), (133, 40))],
+                &host,
+                true,
+                None,
+            );
+            comp.collect(&buf, &host);
+            comp.finish_frame(&buf, &host);
+        }
+        println!(
+            "occlusion for a 133x40-cell image: {:?} per frame",
+            start.elapsed() / rounds
+        );
+    }
+
+    #[test]
+    fn only_an_outer_kitty_is_sent_images_ahead() {
+        for backend in [GraphicsBackend::Sixel, GraphicsBackend::HalfBlocks] {
+            let host = host(backend);
+            host.record_held(vec![image(4, 4)]);
+            assert!(host.take_held().is_empty(), "{backend:?}");
+        }
     }
     #[test]
     fn sixel_cleanup_leaves_wide_characters_whole() {

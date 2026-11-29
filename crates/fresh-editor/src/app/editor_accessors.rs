@@ -339,10 +339,17 @@ impl Editor {
         #[cfg(feature = "plugins")]
         let macro_replay_deadline = macro_replay_deadline
             .or_else(|| self.holds_keys_for_plugin().then(std::time::Instant::now));
+        // Images held by terminals on screen but not yet sent to the outer
+        // kitty go one a frame, so each one left asks for the next frame.
+        let images_ahead_deadline = self
+            .terminal_images
+            .wants_frame()
+            .then(std::time::Instant::now);
         [
             lsp_progress_deadline,
             anim_deadline,
             macro_replay_deadline,
+            images_ahead_deadline,
             move_preview_deadline,
             paste_deadline,
             wheel_deadline,

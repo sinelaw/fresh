@@ -562,13 +562,13 @@ fn bulk_delete_removes_selected_worktrees() {
 /// Build a repo with `n` linked worktrees `feat-1..feat-n`, plus the
 /// orchestrator plugin installed. Used to overflow the session list so
 /// it grows a scrollbar.
-/// Lets the parked fake `gh`s of [`bulk_delete_kills_probes_parked_in_the_worktrees`]
+/// Lets the parked fake probes of [`bulk_delete_kills_probes_parked_in_the_worktrees`]
 /// exit when the test ends, pass or fail, so none outlive it.
 #[cfg(unix)]
-struct ReleaseParkedGh(PathBuf);
+struct ReleaseParkedProbes(PathBuf);
 
 #[cfg(unix)]
-impl Drop for ReleaseParkedGh {
+impl Drop for ReleaseParkedProbes {
     fn drop(&mut self) {
         #[allow(clippy::let_underscore_must_use)]
         let _ = std::fs::write(&self.0, ""); // best effort: a panic is already being reported
@@ -582,16 +582,17 @@ fn write_executable(path: &Path, body: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// The dock's background probes (`git status`, `gh pr view`) run with their
-/// cwd inside each worktree, and Windows will not delete a directory a live
-/// process is sitting in: a probe still running in the second row of a bulk
-/// Delete failed it with "deleted 1/2; … Permission denied". Delete has to
-/// stop a worktree's probes before it removes the worktree.
+/// The dock's background `git status` probes run with their cwd inside each
+/// worktree, and Windows will not delete a directory a live process is
+/// sitting in: a probe still running in the second row of a bulk Delete
+/// failed it with "deleted 1/2; … Permission denied". Delete has to stop a
+/// worktree's probes before it removes the worktree.
 ///
 /// Unix deletes a process's cwd without complaint, so the Windows rule is put
-/// on `$PATH`: a fake `gh` that parks in its cwd until the test ends, and a
-/// `git` that refuses `worktree remove` on a directory a parked `gh` is still
-/// alive in.
+/// on `$PATH`: a fake `git` whose `status` parks in its cwd until the test
+/// ends, and that refuses `worktree remove` on a directory a parked `status`
+/// is still alive in. (The PR probe runs in the main checkout; its `gh` just
+/// fails here.)
 #[test]
 #[cfg(unix)]
 fn bulk_delete_kills_probes_parked_in_the_worktrees() {
@@ -605,22 +606,22 @@ fn bulk_delete_kills_probes_parked_in_the_worktrees() {
     std::fs::create_dir(&park).unwrap();
     std::fs::create_dir(&bin).unwrap();
     let park_s = park.display();
-    write_executable(
-        &bin.join("gh"),
-        &format!(
-            "#!/bin/sh\n\
-             echo $$ > \"{park_s}/$$.tmp\" && mv \"{park_s}/$$.tmp\" \"{park_s}/$(basename \"$PWD\").pid\"\n\
-             while [ ! -e \"{park_s}/release\" ]; do sleep 0.05; done\n\
-             exit 1\n"
-        ),
-    );
+    // PATH is the process's: only this test's own probes park.
+    let root_s = repo.parent().unwrap().display();
+    write_executable(&bin.join("gh"), "#!/bin/sh\nexit 1\n");
     write_executable(
         &bin.join("git"),
         &format!(
             "#!/bin/sh\n\
+             if [ \"$1\" = status ] && case \"$PWD\" in \"{root_s}\"/*) true;; *) false;; esac; then\n\
+             \x20 echo $$ > \"{park_s}/$$.tmp\" && mv \"{park_s}/$$.tmp\" \"{park_s}/$(basename \"$PWD\").pid\"\n\
+             \x20 while [ ! -e \"{park_s}/release\" ] && [ -d \"{park_s}\" ]; do sleep 0.05; done\n\
+             \x20 exit 1\n\
+             fi\n\
              if [ \"$1\" = -C ] && [ \"$3\" = worktree ] && [ \"$4\" = remove ]; then\n\
              \x20 for target; do :; done\n\
              \x20 pidfile=\"{park_s}/$(basename \"$target\").pid\"\n\
+             \x20 case \"$target\" in \"{root_s}\"/*) ;; *) pidfile=/nonexistent;; esac\n\
              \x20 if [ -e \"$pidfile\" ] && kill -0 \"$(cat \"$pidfile\")\" 2>/dev/null; then\n\
              \x20   echo \"error: failed to delete '$target': Permission denied\" >&2\n\
              \x20   exit 128\n\
@@ -631,7 +632,7 @@ fn bulk_delete_kills_probes_parked_in_the_worktrees() {
         ),
     );
     let _path = crate::common::global_state::pin_path_with_dir_first(&bin);
-    let _release = ReleaseParkedGh(park.join("release"));
+    let _release = ReleaseParkedProbes(park.join("release"));
 
     let mut harness = EditorTestHarness::with_working_dir(160, 50, repo.clone()).unwrap();
     harness.tick_and_render().unwrap();
@@ -645,12 +646,20 @@ fn bulk_delete_kills_probes_parked_in_the_worktrees() {
             s.contains("feature-x") && s.contains("feature-y") && s.contains("· on-disk")
         })
         .unwrap();
-    // Both worktrees have a `gh` probe parked in them.
+    // Both worktrees have a `git status` probe parked in them.
     let parked =
         |wt: &Path| park.join(format!("{}.pid", wt.file_name().unwrap().to_string_lossy()));
     harness
         .wait_until(|_| parked(&wt1).exists() && parked(&wt2).exists())
         .unwrap();
+    let pids: Vec<String> = [&wt1, &wt2]
+        .map(|wt| {
+            std::fs::read_to_string(parked(wt))
+                .unwrap()
+                .trim()
+                .to_string()
+        })
+        .to_vec();
 
     navigate_to_discovered_row(&mut harness);
     harness
@@ -689,6 +698,81 @@ fn bulk_delete_kills_probes_parked_in_the_worktrees() {
                 harness.screen_to_string()
             )
         });
+    // Their probes were stopped, not merely outlived.
+    for pid in pids {
+        // The shell's own `kill`: not every system has the program.
+        let alive = std::process::Command::new("sh")
+            .args(["-c", &format!("kill -0 {pid} 2>/dev/null")])
+            .status()
+            .unwrap();
+        assert!(
+            !alive.success(),
+            "the parked probe {pid} outlived the delete"
+        );
+    }
+}
+
+/// The dock looks up every worktree's PR with one `gh` query per
+/// repository, run in its main checkout, rather than a `gh` per row.
+#[test]
+#[cfg(unix)]
+fn pr_probes_for_a_repository_are_one_query() {
+    let (temp, repo, _wt1, _wt2) = set_up_repo_with_two_worktrees();
+    let bin = temp.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let log = temp.path().join("gh.log");
+    // Logs each call's directory and branches; answers feature-x with PR 101,
+    // feature-y with PR 202, and any other branch with only a fork's PR 303.
+    // PATH is the process's: other tests' editors get no answers from it.
+    let script = r#"#!/bin/sh
+case "$PWD" in "ROOT"/*) ;; *) exit 1;; esac
+if [ "$1" = repo ]; then echo '{"name":"app","owner":{"login":"me"}}'; exit 0; fi
+out=""
+branches=""
+for a; do
+  case "$a" in
+  b[0-9]*=*)
+    i=${a%%=*}; i=${i#b}; br=${a#*=}; branches="$branches $br"
+    case "$br" in feature-x) n=101;; feature-y) n=202;; *) n=;; esac
+    nodes="{\"number\":303,\"state\":\"OPEN\",\"isCrossRepository\":true}"
+    if [ -n "$n" ]; then nodes="{\"number\":$n,\"state\":\"OPEN\",\"isCrossRepository\":false}"; fi
+    out="$out${out:+,}\"p$i\":{\"nodes\":[$nodes]}";;
+  esac
+done
+echo "cwd=$PWD branches=$branches" >> "LOG"
+echo "{\"data\":{\"repository\":{$out}}}"
+"#;
+    write_executable(
+        &bin.join("gh"),
+        &script
+            .replace("LOG", &log.display().to_string())
+            .replace("ROOT", &repo.parent().unwrap().display().to_string()),
+    );
+    let _path = crate::common::global_state::pin_path_with_dir_first(&bin);
+
+    let mut harness = EditorTestHarness::with_working_dir(160, 50, repo.clone()).unwrap();
+    harness.tick_and_render().unwrap();
+    wait_for_command(&mut harness, "Orchestrator: Open");
+    open_orchestrator_dialog(&mut harness);
+    ensure_worktrees_shown(&mut harness);
+    harness
+        .wait_until(|h| {
+            let s = h.screen_to_string();
+            s.contains("#101") && s.contains("#202")
+        })
+        .unwrap();
+    // A fork's PR from a branch of the same name isn't this branch's.
+    assert!(!harness.screen_to_string().contains("#303"));
+    // PATH is the process's, so editors of tests running alongside may log
+    // here too: only lines from this repository's main checkout count.
+    let calls = std::fs::read_to_string(&log).unwrap();
+    let here = format!("cwd={} ", repo.display());
+    assert!(
+        calls
+            .lines()
+            .any(|l| l.starts_with(&here) && l.contains(" feature-x") && l.contains(" feature-y")),
+        "no one query from the main checkout looked up both branches:\n{calls}"
+    );
 }
 
 fn set_up_repo_with_many_worktrees(n: usize) -> (tempfile::TempDir, PathBuf) {

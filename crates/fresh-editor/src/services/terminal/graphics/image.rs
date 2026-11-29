@@ -1,7 +1,12 @@
 //! Images programs transmitted, and the pieces of them a frame draws.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+
+/// Raw data at least this large is compressed on a thread of its own
+/// ([`ImageData::compress_in_background`]); smaller takes well under a
+/// millisecond.
+const COMPRESS_IN_BACKGROUND_BYTES: usize = 1 << 20;
 
 static NEXT_IMAGE_KEY: AtomicU64 = AtomicU64::new(1);
 
@@ -18,6 +23,8 @@ pub struct ImageData {
     decoded: OnceLock<Option<Arc<Rgba>>>,
     /// See [`Self::compressed`].
     compressed: OnceLock<Option<Vec<u8>>>,
+    /// A thread is making the compressed copy ([`Self::compress_in_background`]).
+    compressing: AtomicBool,
     /// Scaled renditions, for backends that draw the pixels themselves.
     pub(crate) renditions: Mutex<Vec<(RenditionKey, Arc<Vec<u8>>)>>,
 }
@@ -60,6 +67,7 @@ impl ImageData {
             bytes,
             decoded: OnceLock::new(),
             compressed: OnceLock::new(),
+            compressing: AtomicBool::new(false),
             renditions: Mutex::new(Vec::new()),
         }
     }
@@ -113,6 +121,43 @@ impl ImageData {
                 (z.len() < self.bytes.len()).then_some(z)
             })
             .as_deref()
+    }
+
+    /// Whether [`Self::compressed`] is already answered, or cheap to
+    /// answer: a PNG, small data, or a copy already made. A large image's
+    /// copy is made by [`Self::compress_in_background`].
+    pub fn compressed_ready(&self) -> bool {
+        self.format == 100
+            || self.bytes.len() < COMPRESS_IN_BACKGROUND_BYTES
+            || self.compressed.get().is_some()
+    }
+
+    /// Make the compressed copy on a thread of its own, unless it is ready
+    /// or being made: compressing a document page takes about 10 ms, too
+    /// long for a frame. The thread holds its own reference; whichever of it
+    /// and a frame asks first makes the copy, and the other gets the same
+    /// one. If no thread can be started, nothing is made here, and a frame
+    /// that shows the image makes it then.
+    pub fn compress_in_background(self: &Arc<Self>) {
+        if self.compressed_ready() || self.compressing.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let image = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("kitty-compress".into())
+            .spawn(move || {
+                image.compressed();
+            });
+        if spawned.is_err() {
+            self.compressing.store(false, Ordering::Release);
+        }
+    }
+
+    /// What the image takes on an outer terminal: its pixels, as RGBA.
+    pub fn pixel_bytes(&self) -> usize {
+        (self.width as usize)
+            .saturating_mul(self.height as usize)
+            .saturating_mul(4)
     }
 
     /// The pixels, decoded once on first use; `None` if they don't decode.

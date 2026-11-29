@@ -53,6 +53,10 @@ pub(crate) struct Place {
     pub cols: u16,
     pub rows: u16,
     pub move_cursor: bool,
+    /// The id of the placement this one replaces (the program placed the
+    /// same `i`, `p` again), if it was the same size on the same screen: it
+    /// is kept when the new one lands exactly where it was.
+    pub previous: Option<u32>,
 }
 
 /// What a handled command asks of the terminal.
@@ -151,6 +155,15 @@ impl KittyGraphics {
     /// Whether the program runs on another machine; see the field.
     pub(crate) fn set_remote(&mut self, remote: bool) {
         self.remote = remote;
+    }
+
+    /// The images the program holds, in the order it sent them.
+    pub(crate) fn held_images(&self) -> Vec<Arc<ImageData>> {
+        let mut held: Vec<&Stored> = self.images.values().collect();
+        held.sort_by_key(|stored| stored.seq);
+        held.into_iter()
+            .map(|stored| Arc::clone(&stored.data))
+            .collect()
     }
 
     /// Whether anything could be on screen.
@@ -283,7 +296,7 @@ impl KittyGraphics {
             Err(e) => return reply(&cmd, Err(e)),
         };
         if self.host.backend() == GraphicsBackend::Kitty {
-            compress_ahead(&image);
+            image.compress_in_background();
         }
 
         // The id the program will know this image by.
@@ -456,9 +469,16 @@ impl KittyGraphics {
             }
         };
 
+        let mut previous = None;
         if cmd.p != 0 {
             // A program's placement id names one placement: placing it again
             // moves it.
+            previous = self
+                .placements
+                .iter()
+                .find(|(_, p)| p.image_id == id && p.program_p == cmd.p)
+                .filter(|(_, p)| p.kind == kind && (p.cols, p.rows) == (cols, rows))
+                .map(|(&pid, _)| pid);
             self.remove_placements(|p| p.image_id == id && p.program_p == cmd.p);
         }
         if self.placements.len() >= MAX_PLACEMENTS {
@@ -497,6 +517,7 @@ impl KittyGraphics {
                 cols,
                 rows,
                 move_cursor: !cmd.no_cursor_move,
+                previous,
             }),
             _ => None,
         })
@@ -558,6 +579,15 @@ impl KittyGraphics {
         };
         let clamp = |v: f64| (v as u32).clamp(1, MAX_PLACEMENT_CELLS) as u16;
         (clamp(cols), clamp(rows))
+    }
+
+    /// The grid marked placement `from` as `to` (see `anchor::anchor`).
+    pub(crate) fn rename_placement(&mut self, from: u32, to: u32) {
+        if from != to && !self.placements.contains_key(&to) {
+            if let Some(placement) = self.placements.remove(&from) {
+                self.placements.insert(to, placement);
+            }
+        }
     }
 
     fn alloc_placement(&mut self) -> u32 {
@@ -884,29 +914,6 @@ struct PlaceholderPiece {
     placement: u32,
     origin: (i32, i32),
     draw: ImageDraw,
-}
-
-/// Raw images at least this large are compressed ahead of time.
-const COMPRESS_AHEAD_BYTES: usize = 1 << 20;
-
-/// Compress a large raw image for the outer kitty now, on a thread of its
-/// own, rather than in the frame that first shows it: a document viewer
-/// sends its pages up front, and compressing one takes about 10 ms. The
-/// thread holds only its own reference to the image; whichever of it and
-/// the frame asks first makes the copy, and the other gets the same one
-/// ([`ImageData::compressed`]). Smaller images take well under a
-/// millisecond, so they are left to the frame.
-fn compress_ahead(image: &Arc<ImageData>) {
-    if image.format == 100 || image.bytes.len() < COMPRESS_AHEAD_BYTES {
-        return;
-    }
-    let image = Arc::clone(image);
-    #[allow(clippy::let_underscore_must_use)]
-    let _ = std::thread::Builder::new()
-        .name("kitty-compress".into())
-        .spawn(move || {
-            image.compressed();
-        });
 }
 
 fn reply(cmd: &Command, result: Result<()>) -> Outcome {

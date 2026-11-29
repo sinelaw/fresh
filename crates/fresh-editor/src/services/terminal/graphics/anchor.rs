@@ -53,13 +53,12 @@ pub(crate) fn marker_chars(placement: u32, dx: u16, dy: u16) -> [char; 5] {
 /// The (placement, column, row) a cell's zero-width characters mark it as.
 pub(crate) fn parse_marker(zerowidth: &[char]) -> Option<(u32, u16, u16)> {
     let at = zerowidth.iter().position(|&c| c == MARK)?;
-    let v: Vec<u32> = zerowidth
-        .get(at + 1..at + 5)?
-        .iter()
-        .map(|&c| (c as u32).wrapping_sub(MARK_BASE))
-        .collect();
-    if v.iter().any(|&x| x > 0xFFFF) {
-        return None;
+    let mut v = [0u32; 4];
+    for (slot, &c) in v.iter_mut().zip(zerowidth.get(at + 1..at + 5)?) {
+        *slot = (c as u32).wrapping_sub(MARK_BASE);
+        if *slot > 0xFFFF {
+            return None;
+        }
     }
     Some(((v[0] << 16) | v[1], v[2] as u16, v[3] as u16))
 }
@@ -74,7 +73,14 @@ pub(crate) fn without_marker(zerowidth: &[char]) -> &[char] {
 
 /// Put `place` in the grid at the cursor: move the cursor past it as the
 /// protocol says (unless it says not to) and mark the cells it covers.
-pub(super) fn anchor<L: EventListener>(term: &mut Term<L>, parser: &mut Processor, place: &Place) {
+/// Returns the placement id the cells carry: `place.previous` when the
+/// placement it replaces sits exactly there, every cell still marked (they
+/// are left as they are), `place.placement` otherwise.
+pub(super) fn anchor<L: EventListener>(
+    term: &mut Term<L>,
+    parser: &mut Processor,
+    place: &Place,
+) -> u32 {
     let start = term.grid().cursor.point;
     let x0 = start.column.0;
     let rows = i32::from(place.rows);
@@ -103,41 +109,54 @@ pub(super) fn anchor<L: EventListener>(term: &mut Term<L>, parser: &mut Processo
     let history = term.grid().history_size() as i32;
     let screen_lines = term.screen_lines() as i32;
     let grid = term.grid_mut();
-    for dy in 0..rows {
-        let line = top + dy;
-        if line < -history || line >= screen_lines {
-            continue;
-        }
-        for dx in 0..usize::from(place.cols) {
-            let col = x0 + dx;
-            if col >= screen_cols {
-                break;
-            }
-            mark_cell(
-                &mut grid[Line(line)][Column(col)],
-                place.placement,
-                dx as u16,
-                dy as u16,
-            );
-        }
+    let on_grid = |line: i32| line >= -history && line < screen_lines;
+    let cells = || {
+        (0..rows)
+            .filter(|&dy| on_grid(top + dy))
+            .flat_map(move |dy| {
+                (0..usize::from(place.cols))
+                    .take_while(move |dx| x0 + dx < screen_cols)
+                    .map(move |dx| (Line(top + dy), Column(x0 + dx), dx as u16, dy as u16))
+            })
+    };
+    // Every cell already marked as this cell of the placement it replaces:
+    // that one is exactly here, none of it elsewhere, so its id is kept.
+    if let Some(previous) = place.previous.filter(|&previous| {
+        cells().all(|(line, col, dx, dy)| {
+            grid[line][col].zerowidth().and_then(parse_marker) == Some((previous, dx, dy))
+        })
+    }) {
+        return previous;
     }
+    for (line, col, dx, dy) in cells() {
+        mark_cell(&mut grid[line][col], place.placement, dx, dy);
+    }
+    place.placement
 }
 
 /// Write the marker of column `dx`, row `dy` of placement `placement` into
 /// a cell's zero-width characters, replacing any marker it had.
 fn mark_cell(cell: &mut Cell, placement: u32, dx: u16, dy: u16) {
-    let text: Vec<char> = cell
-        .zerowidth()
-        .map(|z| without_marker(z).to_vec())
-        .unwrap_or_default();
+    let marker = marker_chars(placement, dx, dy);
+    let zerowidth = cell.zerowidth().unwrap_or(&[]);
+    let text = without_marker(zerowidth);
+    if zerowidth[text.len()..] == marker {
+        return;
+    }
+    // Rebuilt from nothing: the emulator offers no way to drop characters.
+    let text = (!text.is_empty()).then(|| text.to_vec());
     let underline = cell.underline_color();
     let link = cell.hyperlink();
     cell.extra = None;
-    for c in text.into_iter().chain(marker_chars(placement, dx, dy)) {
+    for c in text.into_iter().flatten().chain(marker) {
         cell.push_zerowidth(c);
     }
-    cell.set_underline_color(underline);
-    cell.set_hyperlink(link);
+    if underline.is_some() {
+        cell.set_underline_color(underline);
+    }
+    if link.is_some() {
+        cell.set_hyperlink(link);
+    }
 }
 
 /// Take the markers out of every cell from column `from` on, scrollback
