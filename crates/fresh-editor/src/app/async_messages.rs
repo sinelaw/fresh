@@ -1799,7 +1799,8 @@ impl Editor {
                     Ok(result) => {
                         match result {
                             Ok(()) => {
-                                tracing::info!(
+                                // `trace`: plugin timers land here every tick (#3899).
+                                tracing::trace!(
                                     "Plugin action '{}' executed successfully",
                                     action_name
                                 );
