@@ -1262,10 +1262,12 @@ function stableIdKey(stableId: string): string {
 // writers must leave it alone — touching it is the "renaming the
 // extracted workspace renamed the original too" bug, and its
 // move-to-folder twin.
+// A workspace still being created is not one: it only borrows its project's
+// folder until its own exists, and never reads or writes the folder entry.
 function hasLiveCoTenant(s: AgentSession): boolean {
   const rootKey = normRoot(s.root);
   return [...orchestratorSessions.values()].some(
-    (o) => o.id !== s.id && !o.discovered && o.id > 0 && normRoot(o.root) === rootKey,
+    (o) => o.id !== s.id && !o.discovered && !o.pending && o.id > 0 && normRoot(o.root) === rootKey,
   );
 }
 
@@ -1384,12 +1386,14 @@ function markSessionActiveToday(s: AgentSession): void {
   // On-disk (discovered) rows have no activity of their own — their recency
   // is meaningless, so don't record (and they sort oldest, see below).
   if (s.discovered) return;
-  const key = ownRootKey(s);
-  if (!key) return;
+  // Under its stable id, so workspaces sharing a folder keep their own day,
+  // and under the folder when that is its own (a discovered row at the same
+  // folder, or a workspace re-made with a new id, finds it there).
+  const keys = [s.stableId ? stableIdKey(s.stableId) : null, ownRootKey(s)].filter((k): k is string => !!k);
   const day = todayDayNumber();
   const store = loadLastActive();
-  if (store[key] === day) return;
-  store[key] = day;
+  if (keys.every((k) => store[k] === day)) return;
+  for (const k of keys) store[k] = day;
   saveLastActive();
 }
 
@@ -1403,8 +1407,9 @@ function markSessionActiveToday(s: AgentSession): void {
 // discovered on-disk row is keyed by the same root as the live session it
 // becomes, so opening it never changes its day — hence never its position.
 function sessionLastActiveDay(s: AgentSession): number {
+  const store = loadLastActive();
   const key = ownRootKey(s);
-  const stored = key ? loadLastActive()[key] : undefined;
+  const stored = (s.stableId ? store[stableIdKey(s.stableId)] : undefined) ?? (key ? store[key] : undefined);
   if (stored !== undefined) return stored;
   const liveMs = Math.max(s.lastOutputAt ?? 0, s.activatedAt ?? 0, s.createdAt ?? 0);
   return liveMs > 0 ? Math.floor(liveMs / MS_PER_DAY) : todayDayNumber();
@@ -2967,9 +2972,7 @@ function sessionCardPrimary(id: number): TextPropertyEntry {
       ),
     );
   }
-  return withRowMenuOnHover(
-    cardSplitRow(segs, indicatorColumn(gitLineParts(s).right, stateGlyphEntry(s), s.remote)),
-  );
+  return cardSplitRow(segs, indicatorColumn(gitLineParts(s).right, stateGlyphEntry(s), s.remote));
 }
 
 // Card line 2 (the continuation row): what this workspace *is* on the
@@ -5935,6 +5938,12 @@ async function probePr(s: AgentSession): Promise<void> {
     if (r.code !== 0) {
       // No PR for this branch, or `gh` unavailable / not a GH remote.
       s.pr = { status: "none", fetchedAt: Date.now() };
+      return;
+    }
+    // The checkout moved on while gh answered (see `probeGit`): this PR is
+    // the old branch's, so it is dropped and the next probe asks again.
+    if (s.branch && s.branch !== branch) {
+      s.pr = undefined;
       return;
     }
     const j = JSON.parse(r.stdout || "{}") as Record<string, unknown>;
@@ -10724,14 +10733,9 @@ async function checkClonePath(
     "git rev-parse --show-toplevel 2>/dev/null || echo",
     "git status --porcelain 2>/dev/null | head -1",
   ].join("; ");
-  let r: SpawnResult;
-  if (machineKey === "local") {
-    r = await editor.spawnHostProcess("sh", ["-c", script]);
-  } else {
-    const argv = machineKeySshArgv(machineKey, REMOTE_PROBE_TIMEOUT_S);
-    if (!argv) return { ...none, state: "unreachable", error: editor.t("repo.err_no_ssh") };
-    r = await editor.spawnHostProcess("ssh", [...argv, script]);
-  }
+  const h = machineShell(machineKey, script, REMOTE_PROBE_TIMEOUT_S);
+  if (!h) return { ...none, state: "unreachable", error: editor.t("repo.err_no_ssh") };
+  const r = await h;
   if (r.exit_code !== 0) {
     const err = (r.stderr || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop() || "";
     return { ...none, state: "unreachable", error: err || editor.t("err.connection_failed") };
@@ -10774,11 +10778,13 @@ function shellPathOn(machineKey: string, p: string): string {
   return machineKey === "local" ? shQuote(expandHome(p)) : remoteShellPath(p);
 }
 
-// `sh -c script` on a machine: locally, or over ssh for a saved machine.
+// `sh -c script` on a machine: locally, or over ssh for a saved machine. On
+// a remote, ssh hands its command to the login shell, which may not be a
+// POSIX one (fish, csh), so the script is wrapped in `sh -c` there too.
 function machineShell(machineKey: string, script: string, timeout: number): ProcessHandle<SpawnResult> | null {
   if (machineKey === "local") return editor.spawnHostProcess("sh", ["-c", script]);
   const argv = machineKeySshArgv(machineKey, timeout);
-  return argv ? editor.spawnHostProcess("ssh", [...argv, script]) : null;
+  return argv ? editor.spawnHostProcess("ssh", [...argv, `sh -c ${shQuote(script)}`]) : null;
 }
 
 // A staging folder beside `path`, with a name nothing else uses.
@@ -10813,6 +10819,9 @@ function startClone(machineKey: string, remote: string, path: string): CloneJob 
   const taken = `echo ${shQuote(`fatal: destination path '${path.trim()}' already exists and is not an empty directory.`)} >&2`;
   let current: ProcessHandle<SpawnResult> | null = null;
   let cancelled = false;
+  // Once the clone is moving into place, a cancel waits for it instead: the
+  // move can't be undone halfway, and a finished clone is kept and recorded.
+  let finishing = false;
   const fail = (stderr: string): SpawnResult => ({ stdout: "", stderr, exit_code: -1 });
   // Only the check and the clone can be killed by a cancel; the cleanup and
   // the final move always run to the end.
@@ -10826,9 +10835,11 @@ function startClone(machineKey: string, remote: string, path: string): CloneJob 
     }
   };
   const done = (async (): Promise<SpawnResult> => {
+    // A symlink is refused outright, even to an empty folder: the clone is
+    // moved into place with `rmdir` + `mv`, which would not follow it.
     const pre = await run(machineShell(
       machineKey,
-      `if [ -e ${dest} ] && ! { [ -d ${dest} ] && [ -z "$(ls -A ${dest} 2>/dev/null)" ]; }; then ${taken}; exit 1; fi`,
+      `if [ -L ${dest} ] || { [ -e ${dest} ] && ! { [ -d ${dest} ] && [ -z "$(ls -A ${dest} 2>/dev/null)" ]; }; }; then ${taken}; exit 1; fi`,
       REMOTE_PROBE_TIMEOUT_S,
     ));
     if (cancelled) return fail("cancelled");
@@ -10842,10 +10853,12 @@ function startClone(machineKey: string, remote: string, path: string): CloneJob 
       return cancelled ? fail("cancelled") : cloned;
     }
     // `rmdir` only removes an empty folder, so a target that filled up
-    // meanwhile stays as it is and the clone is dropped instead.
+    // meanwhile stays as it is and the clone is dropped instead; so is one
+    // that can't be moved there.
+    finishing = true;
     return await run(machineShell(
       machineKey,
-      `if [ -e ${dest} ] && ! rmdir ${dest} 2>/dev/null; then ${taken}; rm -rf ${stage}; exit 1; fi; mv ${stage} ${dest}`,
+      `if [ -L ${dest} ] || { [ -e ${dest} ] && ! rmdir ${dest} 2>/dev/null; }; then ${taken}; rm -rf ${stage}; exit 1; fi; mv ${stage} ${dest} || { rm -rf ${stage}; exit 1; }`,
       REMOTE_PROBE_TIMEOUT_S,
     ), false);
   })();
@@ -10855,6 +10868,10 @@ function startClone(machineKey: string, remote: string, path: string): CloneJob 
       return cancelled;
     },
     async cancel(): Promise<void> {
+      if (finishing) {
+        await done;
+        return;
+      }
       cancelled = true;
       const h: ProcessHandle<SpawnResult> | null = current;
       if (h) await h.kill();
@@ -11772,6 +11789,8 @@ async function placeGo(a: PlaceAsk, host: PlaceHost): Promise<void> {
     return;
   }
   const path = a.clonePath.value.trim();
+  // What this machine's clone was when the clone started (Change… replaces it).
+  const before = r.clones[a.machineKey];
   if (a.rememberBase) setCloneBase(a.machineKey, placeParent(path));
   const job = startClone(a.machineKey, r.remote, path);
   if (!job) {
@@ -11788,11 +11807,22 @@ async function placeGo(a: PlaceAsk, host: PlaceHost): Promise<void> {
   a.cloning = null;
   // The project gets its clone on this machine whether or not the question
   // is still on screen; only a question still on screen goes on from here.
-  const record = (): string => {
-    const fresh = repoById(r.id) ?? r;
-    fresh.clones[a.machineKey] = path;
-    upsertRepository(fresh);
-    return fresh.name;
+  // Recorded on the project as it is now, not as it was when the clone
+  // started: a project removed meanwhile is not brought back, and a clone
+  // recorded for this machine meanwhile (somewhere else) is not replaced.
+  const record = (): string | null => {
+    const now = repoById(r.id);
+    if (!now) return r.name;
+    const known = now.clones[a.machineKey];
+    if (known && known !== before && !samePath(a.machineKey, known, path)) {
+      editor.setStatus(editor.t("status.prefix", {
+        msg: editor.t("repo.err_remote_taken", { name: now.name, path: known, machine: machineKeyLabel(a.machineKey) }),
+      }));
+      return null;
+    }
+    now.clones[a.machineKey] = path;
+    upsertRepository(now);
+    return now.name;
   };
   if (a.detached) {
     finishDetachedClone(res, path, a.machineKey, record);
@@ -11803,7 +11833,10 @@ async function placeGo(a: PlaceAsk, host: PlaceHost): Promise<void> {
     host.render();
     return;
   }
-  record();
+  if (record() === null) {
+    host.render();
+    return;
+  }
   host.done(true);
 }
 
@@ -11819,6 +11852,13 @@ async function placeCancel(a: PlaceAsk, host: PlaceHost): Promise<void> {
 // project still gets its clone (see `placeGo`). Only Cancel stops a clone.
 function detachPlace(a: PlaceAsk | null | undefined): void {
   if (a?.cloning) a.detached = true;
+}
+
+// Esc, or the dialog's Done: drop the question, like closing it. A clone it
+// started carries on in the background; the Cancel button is what stops one.
+function dropPlace(a: PlaceAsk, host: PlaceHost): void {
+  detachPlace(a);
+  host.done(false);
 }
 
 // A widget event for the question; true when it was one.
@@ -12633,30 +12673,46 @@ async function runRepoClone(): Promise<void> {
   repoPanel?.setFocusKey("repo_clone_cancel");
   const res = await job.done;
   if (job.cancelled) return;
-  if (repoDialog !== d) {
-    finishDetachedClone(res, add.path, add.machineKey, () => {
-      if (!d.saveAfterClone || !add.name) return add.name || add.path;
-      const added = addProject(add);
-      if ("error" in added) {
-        editor.setStatus(editor.t("status.prefix", { msg: added.error }));
-        return null;
-      }
-      return added.repo.name;
-    });
-    return;
-  }
+  // Done, one way or another. The dialog may be closed, set aside for Add
+  // Machine, or showing something else by now — its fields stay editable
+  // while the clone runs — so the result is recorded from `add`, taken when
+  // the clone started, never from what the dialog shows now.
   d.cloning = null;
+  const here = repoDialog === d && d.mode === "add";
   if (res.exit_code !== 0) {
-    d.error = editor.t("form.clone_failed", { reason: lastErrorLine(res) || String(res.exit_code) });
-  }
-  await recheckRepoPath();
-  const thenSave = d.saveAfterClone;
-  d.saveAfterClone = false;
-  if (thenSave && repoDialog === d && d.check?.state === "ok") {
-    saveRepoDialog();
+    const msg = editor.t("form.clone_failed", { reason: lastErrorLine(res) || String(res.exit_code) });
+    if (!here) {
+      editor.setStatus(editor.t("status.prefix", { msg }));
+      return;
+    }
+    d.error = msg;
+    await recheckRepoPath();
+    repoPanel?.setFocusKey("repo_save");
     return;
   }
-  repoPanel?.setFocusKey("repo_save");
+  d.saveAfterClone = false;
+  const added = addProject(add);
+  if ("error" in added) {
+    if (here) {
+      d.error = added.error;
+      renderRepoDialog();
+    } else {
+      editor.setStatus(editor.t("status.prefix", { msg: added.error }));
+    }
+    return;
+  }
+  editor.setGlobalState(ADD_FROM_KEY, "url");
+  if (here) {
+    showAddedProject(d, added.repo);
+    return;
+  }
+  editor.setStatus(editor.t("repo.cloned_in_background", {
+    name: added.repo.name,
+    path: add.path,
+    machine: machineKeyLabel(add.machineKey),
+  }));
+  renderRepoDialog();
+  renderForm();
 }
 
 async function cancelRepoClone(): Promise<void> {
@@ -12697,7 +12753,7 @@ function addProject(o: ProjectAdd): { repo: Repository } | { error: string } {
   const existing = o.remote ? loadRepositories().find((r) => sameRemote(r.remote, o.remote)) : null;
   const known = existing?.clones[o.machineKey];
   if (existing && known && !samePath(o.machineKey, known, o.path)) {
-    return { error: editor.t("repo.err_remote_taken", { name: existing.name, path: known }) };
+    return { error: editor.t("repo.err_remote_taken", { name: existing.name, path: known, machine: machineKeyLabel(o.machineKey) }) };
   }
   // A name picks a repository in the Project list, so two cannot share one.
   if (!existing && loadRepositories().some((r) => r.name === o.name)) {
@@ -12744,18 +12800,23 @@ function saveRepoDialog(): void {
       renderRepoDialog();
       return;
     }
-    const r = added.repo;
     editor.setGlobalState(ADD_FROM_KEY, d.addFrom);
-    if (d.returnTo === "form" && suspendedForm) {
-      suspendedForm.repoId = r.id;
-      closeRepoDialog();
-      return;
-    }
-    d.mode = "manage";
-    d.repoId = r.id;
-    d.error = "";
-    mountRepoPanel();
+    showAddedProject(d, added.repo);
   }
+}
+
+// After a project is added: back to the form that asked for it, with it
+// picked, or on to the project in the dialog.
+function showAddedProject(d: RepoDialogState, r: Repository): void {
+  if (d.returnTo === "form" && suspendedForm) {
+    suspendedForm.repoId = r.id;
+    closeRepoDialog();
+    return;
+  }
+  d.mode = "manage";
+  d.repoId = r.id;
+  d.error = "";
+  mountRepoPanel();
 }
 
 // Switch the dialog to another repository or machine: the Path shows that
@@ -12824,16 +12885,14 @@ registerHandler("orchestrator_repos_enter", () => {
 registerHandler("orchestrator_repos_escape", () => {
   const d = repoDialog;
   if (!d || !repoPanel) return;
-  // Esc closes a folder browser first, then drops the question.
+  // Esc closes a folder browser first, then drops the question, then closes
+  // the dialog. Like the `[×]`, it never stops a clone: one still running
+  // finishes in the background, and its Cancel button is what stops it.
   if (d.place) {
-    if (!d.place.browse.close()) void placeCancel(d.place, repoPlaceHost(d));
+    if (!d.place.browse.close()) dropPlace(d.place, repoPlaceHost(d));
     return;
   }
   if (d.browse.close()) return;
-  if (d.cloneConfirm || d.cloning) {
-    void cancelRepoClone();
-    return;
-  }
   closeRepoDialog();
 });
 registerHandler("orchestrator_repos_backspace", () => {
@@ -13043,6 +13102,8 @@ function handleRepoDialogEvent(e: WidgetEvt): void {
       saveRepoDialog();
       return;
     case "repo_cancel":
+      // Cancel means stop: a clone this Add started is stopped with it.
+      if (d.cloning) void cancelRepoClone();
       if (d.mode === "add" && d.returnTo !== "form" && loadRepositories().length > 0) {
         d.mode = "manage";
         d.repoId = loadRepositories()[0].id;
@@ -13071,7 +13132,6 @@ function handleRepoDialogEvent(e: WidgetEvt): void {
       return;
     }
     case "repo_done":
-      if (d.place) void placeCancel(d.place, repoPlaceHost(d));
       closeRepoDialog();
       return;
     case "repo_new_here":
@@ -13092,6 +13152,7 @@ function newWorkspaceOnRepo(): void {
     closeRepoDialog();
     return;
   }
+  detachPlace(d.place);
   if (repoPanel) {
     repoPanel.unmount();
     repoPanel = null;
@@ -18123,15 +18184,19 @@ function apiSetDockFilter(
     // `pickProject` re-filters, closes any open dropdown and re-renders; it
     // is a no-op with the dialog closed, which the remembered value covers.
     if (openDialog) pickProject(key);
+    // A dock waiting behind the picker gets it too, for when it comes back.
+    if (dockDialogBehindPicker) dockDialogBehindPicker.projectFilter = lastDockProjectFilter;
   }
   if (typeof options.worktrees === "boolean") {
     lastShowWorktrees = options.worktrees;
     if (openDialog) openDialog.showWorktrees = options.worktrees;
+    if (dockDialogBehindPicker) dockDialogBehindPicker.showWorktrees = options.worktrees;
   }
   if (typeof options.showEmpty === "boolean") {
     // The stored flag is the inverse of the user-facing checkbox.
     lastHideTrivial = !options.showEmpty;
     if (openDialog) openDialog.hideTrivial = !options.showEmpty;
+    if (dockDialogBehindPicker) dockDialogBehindPicker.hideTrivial = !options.showEmpty;
   }
   if (options.scope === "current" || options.scope === "all") {
     lastOpenScope = options.scope;
@@ -18455,8 +18520,9 @@ registerHandler("orchestrator_form_key_escape", () => {
   // An open suggestion list or dropdown took the first Esc already (the
   // focused control answers before this binding); this is the dialog's.
   if (form?.place) {
-    // Esc closes the folder browser first, then drops the question.
-    if (!form.place.browse.close()) void placeCancel(form.place, formPlaceHost(form));
+    // Esc closes the folder browser first, then drops the question (a clone
+    // it started finishes in the background; see `dropPlace`).
+    if (!form.place.browse.close()) dropPlace(form.place, formPlaceHost(form));
     return;
   }
   if (form) cancelForm();
@@ -19086,6 +19152,8 @@ editor.on("widget_event", (e) => {
         pendingRemoteFacet = null;
         editor.cancelRemoteAgent();
       }
+      // A clone the form's place question started finishes on its own.
+      detachPlace(form?.place);
       form = null;
       formPanel = null;
       if (dockUnderForm()) return;
