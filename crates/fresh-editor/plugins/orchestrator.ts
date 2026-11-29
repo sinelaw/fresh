@@ -72,322 +72,139 @@ import {
   type LivePlan,
   type LiveSession,
 } from "./lib/live_sessions.ts";
+import {
+  type AgentState,
+  type CompletionItem,
+  type AgentSession,
+  type RemoteFacet,
+  type CreateSpec,
+  type RemoteWorktreePlan,
+  type PendingCreate,
+  type GitStat,
+  type PrProbe,
+  type PrInfo,
+  type SessionBackend,
+  type FormBackend,
+  type DockSettings,
+  type DockFolder,
+  type DetectionRules,
+  type StateExplanation,
+  type StatusSymbol,
+  type Entry,
+  type LifecycleAction,
+  type ArchivedSession,
+  type ArchiveManifest,
+  type HeadFallback,
+  type WorktreeInfo,
+  type ParsedWorktree,
+  type MachineKind,
+  type MachineTest,
+  type Machine,
+  type Utf8Offset,
+  type Field,
+  type RemoteGitProbe,
+  type MachineTestResult,
+  type Repository,
+  type ClonePathCheck,
+  type CloneJob,
+} from "./orchestrator/types.ts";
+import {
+  normRoot,
+  clampNum,
+  utf8Len,
+  hostCursor,
+  slugify,
+  isSafeMachineId,
+  expandHome,
+  shQuote,
+  agoText,
+  lastErrorLine,
+  samePath,
+  parentDir,
+  homeDir,
+  tildePath,
+  trimmed,
+} from "./orchestrator/util.ts";
+import {
+  parseSshTarget,
+  isHostKeyFailure,
+  type HostKeyOffer,
+  hostKeyOffer,
+  sshFailureHint,
+  type SshConfigHost,
+  isLocalDir,
+  sshConfigHosts,
+  sshResolvedTarget,
+} from "./orchestrator/ssh.ts";
+import {
+  lastNonEmptyLine,
+  spawnCollect,
+  remoteShellPath,
+} from "./orchestrator/shell.ts";
+import {
+  invalidateMachines,
+  loadMachines,
+  machineById,
+  upsertMachine,
+  removeMachine,
+  newMachineId,
+  machineSummary,
+  machineKindTag,
+  probeRemoteGit,
+  createRemoteWorktree,
+  specSshArgv,
+  looksLikeOurRemoteWorktree,
+  remoteWorktreeReachable,
+  removeRemoteWorktree,
+  testMachine,
+  REMOTE_PROBE_TIMEOUT_S,
+  REMOTE_CREATE_TIMEOUT_S,
+} from "./orchestrator/machines.ts";
+import {
+  DEFAULT_CLONE_NEW_TO,
+  invalidateRepositories,
+  loadRepositories,
+  repoById,
+  upsertRepository,
+  removeRepository,
+  repoNameFromRemote,
+  remoteIdentity,
+  sameRemote,
+  repoRemoteLabel,
+  machineOptionKey,
+  machineKeyLabel,
+  cloneMachineKeys,
+  checkClonePath,
+  machineKeySshArgv,
+  startClone,
+  cloneBase,
+  setCloneBase,
+  cloneTarget,
+  placeParent,
+  type ProjectAdd,
+  addProject,
+  type MachineOption,
+} from "./orchestrator/repositories.ts";
+import {
+  isInternalWorktreePath,
+  parsePorcelainV2,
+  worktreeRepoRoot,
+  detectDefaultBranch,
+  detectDefaultBranchWithFallback,
+  resolveCanonicalRepoRoot,
+  pathIsInsideGitWorkTree,
+  classifyWorktree,
+  listLinkedWorktrees,
+} from "./orchestrator/git.ts";
+import {
+  loadArchiveManifest,
+  saveArchiveManifest,
+  scanArchiveManifests,
+  archivedRepoRoot,
+  archivedPathFor,
+} from "./orchestrator/archive.ts";
 
 const editor = getEditor();
-
-// =============================================================================
-// Types
-// =============================================================================
-
-// A session's coarse activity, inferred from its agent terminal and never
-// from the process — so "working" means "printing", and an agent that goes
-// quiet to think reads as idle or blocked until it prints again. `blocked`
-// (a question on screen) and `done` (unseen finished work) are heuristics
-// over the output stream — see `sessionState` — good enough to drive the
-// dock's attention line, never a guarantee. `idle` is a workspace with no
-// agent terminal; `unknown` is one whose terminal has printed nothing yet,
-// which is the difference `agent wait --until` turns on.
-type AgentState = "working" | "blocked" | "done" | "idle" | "unknown";
-
-// One row in the completion popup. `kind: "history"` items
-// render with a leading `↶` marker + italic styling so the user
-// can tell at-a-glance that the row came from their submission
-// history rather than from the live completion source. Sent to
-// the host via `formPanel.setCompletions`; the host renders the
-// marker + style.
-type CompletionItem = { value: string; kind?: "history" };
-
-interface AgentSession {
-  // Editor's stable session id.
-  id: number;
-  // Durable workspace identity (`ws-…`) reported by the host window.
-  // Unlike `root` it distinguishes co-tenant workspaces sharing one
-  // project root (e.g. a tab extracted to a new workspace), so manual
-  // renames are keyed by it. Undefined for rows without a live window
-  // (discovered worktrees, pending placeholders) and for legacy
-  // workspace files that predate stable ids.
-  stableId?: string;
-  // Resolved display name shown in the dock. Computed by
-  // `workspaceDisplayName` from three sources, most-specific first: a
-  // manual rename (`renameWorkspace`, persisted per workspace), else an
-  // auto-name tracking the terminal's tab title (constant workspace
-  // prefix + the terminal/process title), else `hostLabel`.
-  label: string;
-  // The raw label the host reports for this window (root basename for a
-  // fresh session). The stable fallback when there's no manual rename and
-  // no terminal to track — kept separate from `label` so the resolver can
-  // recompute the display name without losing the host's own name.
-  hostLabel: string;
-  // Last-seen terminal tab title (combined foreground process + OSC title,
-  // the same string shown on the terminal's tab). Drives the auto-name
-  // when the workspace hasn't been manually renamed. `undefined` until the
-  // session's terminal reports a non-default title.
-  terminalTitle?: string;
-  // Latest explicit OSC activity signal from the session's terminal (OSC
-  // 133 command markers / OSC 9;4 progress): `true` = a command/task is
-  // running, `false` = it has finished. When set, this is authoritative for
-  // the working/idle indicator (see `sessionState`), so an agent that goes
-  // quiet mid-command still reads "working" and a finished one flips to
-  // idle at once. `undefined`/`null` ⇒ no signal, fall back to output
-  // timing.
-  oscRunning?: boolean | null;
-  // Absolute filesystem root.
-  root: string;
-  // Canonical project root this session belongs to (set at
-  // create time from the Project Path field). Equals `root`
-  // for sessions without an explicit project — the host
-  // normalises at the API boundary so plugins never have to
-  // distinguish `null`/`undefined`/`""`.
-  projectPath: string;
-  // `true` if the session was created with the worktree
-  // checkbox unchecked (shared worktree / non-git path).
-  sharedWorktree: boolean;
-  // The terminal id Orchestrator spawned in this session, if any.
-  terminalId: number | null;
-  // Coarse activity, recomputed from `lastOutputAt` at render time
-  // (see `sessionState`). Not authoritative on its own — the timestamp
-  // is. ("active" — the focused window — is computed separately from
-  // `editor.activeWindow()`.)
-  state: AgentState;
-  // Wall-clock ms of the most recent terminal_output for this session,
-  // or null if it has never produced output (or has no terminal). This
-  // is the real signal; `state` is just `Date.now() - lastOutputAt`
-  // bucketed against IDLE_AFTER_MS.
-  lastOutputAt: number | null;
-  // The last few non-blank lines the agent terminal printed, oldest
-  // first (capped at RECENT_LINES). `sessionState` matches these against
-  // BLOCKED_PATTERNS to tell a "waiting on you" prompt from plain idle.
-  recentLines?: string[];
-  // The bottom of the agent terminal's visible screen (its last
-  // RECENT_LINES non-blank rows), read once it has gone quiet. A full-screen
-  // TUI parks its cursor at the top of its own UI after drawing, so the
-  // cursor row `recentLines` is built from never holds its prompt — this
-  // does. Cleared by new output; `screenTailPending` while a read waits.
-  screenTail?: string[];
-  screenTailPending?: boolean;
-  // `true` once the agent has produced a sustained burst of output
-  // (≥ WORK_MIN_MS) while its window was NOT the active one — i.e.
-  // there is something the user hasn't seen yet. Cleared on activation.
-  workedSinceSeen?: boolean;
-  // Start of the current output burst (ms), for the WORK_MIN_MS check.
-  burstStartAt?: number;
-  // The state `sweepAttention` last saw for this session, so a change
-  // into blocked/done is announced exactly once per transition.
-  notifiedState?: AgentState;
-  // The question line behind the last "needs you" notice for this session.
-  // A blocked state that wobbles (an activation redraw reads as a short
-  // "working") comes back with the same question and is not announced
-  // again; a new question is a new line, and is.
-  announcedPrompt?: string;
-  // Wall-clock ms when orchestrator.new fired createWindow.
-  createdAt: number;
-  // `true` when this row is a worktree discovered on disk (via
-  // `git worktree list`) that has no live editor window yet.
-  // Discovered rows carry a synthetic negative `id`, no
-  // `terminalId`, and dive by *attaching* a new session to
-  // `root` rather than switching to an existing window. They are
-  // dropped from `orchestratorSessions` the moment a real window
-  // is opened at the same `root`.
-  discovered?: boolean;
-  // Branch checked out in this worktree (best-effort, for
-  // display). Set for discovered rows; left undefined for live
-  // sessions where the tab/label already carries the identity.
-  branch?: string;
-  // Opportunistically-gathered GitHub PR summary for this session's
-  // branch (via `gh`), shown on the pill's third line. `undefined`
-  // until first probed; see `PrProbe` for the lifecycle.
-  pr?: PrProbe;
-  // Opportunistically-gathered local git summary (ahead/behind +
-  // working-tree diffstat) for the pill's second line — useful even
-  // before there's a PR. Same lifecycle as `pr`.
-  git?: GitProbe;
-  // Wall-clock ms when this session last became the active window. Used
-  // to suppress the terminal's activation redraw from registering as
-  // agent activity (so selecting a session doesn't flash it `working`).
-  activatedAt?: number;
-  // Optional remote/cloud facet — present only for sessions whose backend is
-  // not local (ssh / kubernetes / devcontainer). Drives the extra state glyph
-  // + label in the dock; absent for local sessions, which render
-  // exactly as before (the design's "backend-opaque" facet — see
-  // K8S_WORKSPACE_UX_DESIGN.md §"Orchestrator integration").
-  remote?: {
-    kind: SessionBackend;
-    // Short human identity for the row (e.g. `deploy@build-01`, `ns/pod`).
-    detail: string;
-    state: "starting" | "running" | "stopped" | "error";
-  };
-  // Present while this workspace is still being built (the non-blocking
-  // New-Workspace flow — see `startPendingWorkspace`). A LOCAL create owns
-  // a real window from the moment it is asked for, so the row is a full
-  // workspace throughout — switchable, renameable, filable, closable — and
-  // `pending` only says that its *contents* are still on their way (the
-  // window renders the host's "being created" page instead of a buffer).
-  // A remote create has no window until its connect resolves, so its row is
-  // still a synthetic placeholder (negative `id`, `terminalId` null). Either
-  // way, success clears `pending` and failure flips `phase` to `"error"`,
-  // leaving retry / dismiss on the row.
-  pending?: PendingCreate;
-  // Overrides the root as this row's dock-order key (see `stableOrderKey`).
-  // Set on a workspace born as a placeholder: its root changes underneath
-  // it when the worktree it was standing in for is finally created, and
-  // without a fixed key the row would jump to the bottom of the dock at
-  // exactly the moment it came alive.
-  orderKey?: string;
-}
-
-// A workspace-create request captured off the (now-closing) New-Workspace
-// form so the background worker — and any later retry — never has to read
-// form state that no longer exists. One variant per submit path.
-type RemoteFacet = NonNullable<AgentSession["remote"]>;
-type CreateSpec =
-  | {
-      backend: "local";
-      // Directory the session roots at (typed value or resolved default).
-      projectPath: string;
-      // Explicit workspace name; "" ⇒ auto-generate at create time.
-      name: string;
-      // Agent command; "" ⇒ a bare terminal.
-      cmd: string;
-      // Enable the agent's auto/reduced-approval mode (adds the agent's
-      // documented flag, e.g. `claude --permission-mode auto`). Only honoured
-      // for a command that resolves to a known agent with an `auto` flag;
-      // ignored for a bare terminal / unknown command.
-      auto: boolean;
-      // Initial prompt to hand the agent at launch (positional or via the
-      // agent's prompt flag). "" ⇒ no prompt. Only applied to a resolved agent
-      // that documents a prompt argument; never replayed on resume.
-      startPrompt: string;
-      // Inject the Fresh CLI system prompt + mint a capability token so the
-      // agent can drive the editor from the shell. Only honoured for a command
-      // that resolves to an agent with a `systemPrompt` strategy.
-      teachFreshCli: boolean;
-      // "Checkout branch": an existing branch/ref to check out (worktree) or
-      // switch to (in-place). "" ⇒ the detected default branch (worktree only).
-      branch: string;
-      // "New branch name": when set, create the worktree on a freshly-cut
-      // branch off the checkout branch (or default). "" ⇒ no new branch.
-      // Ignored in the non-worktree (in-place checkout) path.
-      newBranch: string;
-      // Create a fresh worktree (only honoured when the path is a git tree).
-      createWorktree: boolean;
-      // Row label + project shown on the pending dock row.
-      displayLabel: string;
-      displayProject: string;
-      // Requested by a script (`newWorkspace`), not the dialog: its agent
-      // is not the user's choice, so the dialog does not reopen on it.
-      fromScript?: boolean;
-    }
-  | {
-      backend: "ssh" | "kubernetes";
-      // The host payload handed to `attachRemoteAgent`.
-      spec: RemoteAgentSpec;
-      // Facet stamped on both the born window and the pending placeholder.
-      facet: RemoteFacet;
-      displayLabel: string;
-      displayProject: string;
-      // The command to persist as `orchestrator.last_cmd` on success (ssh
-      // remembers it), or "" to persist nothing.
-      persistCmd: string;
-      // When set, `git worktree add` runs on the remote host before the
-      // attach and the session roots at what it creates, instead of at the
-      // transport's `remote_path`. Carried on the spec rather than resolved
-      // at submit so a retry — or a row restored after a restart — re-runs
-      // the same create rather than a different one.
-      remoteWorktree?: RemoteWorktreePlan;
-    };
-
-interface RemoteWorktreePlan {
-  // ssh argv up to and including the destination; a remote command is
-  // appended to it.
-  ssh: string[];
-  // A path inside the repository, as the user typed it. The repository root
-  // and the remote's `$HOME` are both resolved on the far side: this side
-  // knows neither the remote's `$HOME` nor its repo layout, and a guess at
-  // either is a path that works for one user and silently not for another.
-  path: string;
-  // Worktree directory name under `~/.fresh/worktrees/<repo>/`.
-  name: string;
-  // Existing ref to fork from; "" = whatever the remote has checked out.
-  base: string;
-  // New branch to cut; "" = check `base` out instead.
-  newBranch: string;
-}
-
-interface PendingCreate {
-  // `"creating"` while the background create/connect runs; `"error"` once it
-  // has failed; `"paused"` for a row restored from a previous session that
-  // hasn't been resumed yet. Both `error` and `paused` offer retry / dismiss.
-  phase: "creating" | "error" | "paused";
-  // Human status shown on the row while creating, or the failure reason
-  // when `phase === "error"`. Changed only through `setPendingStatus`, which
-  // keeps the placeholder's page in step; readonly so nothing else can.
-  readonly message: string;
-  // Everything the worker needs to (re-)run the create.
-  spec: CreateSpec;
-  // `true` when the user chose "Create & Visit": once the workspace is real,
-  // focus follows into it (dive) instead of staying put. `false` for "Create
-  // in Background" (and for restored/resumed rows — a relaunch never yanks
-  // focus). Either way the create itself is non-blocking.
-  visit: boolean;
-  // The placeholder window's seed buffer, which this workspace's page is
-  // drawn into (see `renderPlaceholderPage`). Absent only for a row whose
-  // window is gone.
-  bufferId?: number;
-}
-
-// Local git summary + freshness bookkeeping (mirrors `PrProbe`).
-interface GitProbe {
-  status: "loading" | "ok";
-  fetchedAt: number;
-  info?: GitStat;
-}
-
-// Compact working-tree + branch-position summary, from
-// `git status --porcelain=v2 --branch` and `git diff --shortstat HEAD`.
-interface GitStat {
-  branch?: string;
-  // Commits ahead / behind the upstream (or base), when an upstream
-  // is configured.
-  ahead?: number;
-  behind?: number;
-  // Count of dirty paths (staged + unstaged + untracked).
-  dirty?: number;
-  // Uncommitted line churn vs HEAD.
-  added?: number;
-  deleted?: number;
-}
-
-// PR info gathered for a session, plus the freshness bookkeeping that
-// keeps the probe opportunistic (never blocks a render, refreshes on a
-// slow cadence). `status` distinguishes "haven't looked", "looking",
-// "looked, no PR / gh unavailable", and "have a PR".
-interface PrProbe {
-  status: "loading" | "none" | "ok";
-  // Wall-clock ms of the last completed probe (success or "none"),
-  // used to throttle re-probes.
-  fetchedAt: number;
-  info?: PrInfo;
-}
-
-// The subset of `gh pr view --json …` we surface. All optional so a
-// partial/older `gh` still renders what it can.
-interface PrInfo {
-  number: number;
-  // Parsed from gh's "OPEN" | "MERGED" | "CLOSED"; an unknown value reads as
-  // open, which is what gh reports for a PR still in review.
-  state: "open" | "merged" | "closed";
-  isDraft?: boolean;
-  // "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | "".
-  reviewDecision?: string;
-  // gh's MERGEABLE / CONFLICTING / UNKNOWN.
-  mergeable?: string;
-  // Rolled-up CI: counts derived from statusCheckRollup.
-  checksPass?: number;
-  checksFail?: number;
-  checksPending?: number;
-  // Count of (review) comments.
-  comments?: number;
-}
 
 // =============================================================================
 // Module state — editor-global, survives every dive.
@@ -452,22 +269,6 @@ const remoteCreateQueue: number[] = [];
 // none). Dismissing exactly this row must tear the connect down via
 // `cancelRemoteAgent`; a queued row hasn't started one.
 let remoteInFlightId: number | null = null;
-
-// New-session form state. `null` ⇒ the floating form isn't
-// open. Each field's `value` + `cursor` mirrors what the host
-// renders inside the panel's TextInput widgets; `lastError`
-// is rendered as a styled error row inside the form when the
-// most recent submit failed (status bar would get clobbered —
-// see MEMORY.md).
-// Where a new session runs. `local` is today's worktree/folder flow; the
-// other three sit behind the `Authority` seam (SSH remote host, a Kubernetes
-// pod via `kubectl exec`, or a devcontainer). The New Session dialog shows a
-// "Run in:" tab row so the user picks one and the body swaps to its fields.
-type SessionBackend = "local" | "ssh" | "kubernetes" | "devcontainer";
-// Where the New Workspace form can put a session. A devcontainer is a
-// property of a project rather than of where a machine is, so it is its own
-// group in the Machine control rather than one of the hosts (design §5.1).
-type FormBackend = "local" | "ssh" | "kubernetes" | "devcontainer";
 
 interface NewSessionForm {
   // Where the agent lands: a terminal in the CURRENT workspace, or a brand-new
@@ -949,17 +750,6 @@ editor.defineConfigString("detection_rules_url", {
     "URL of a published detection-rules JSON ({version, blocked: [regex…]}). Fetched at startup and by Orchestrator: Reload Detection Rules; adopted when its version is newer than <data dir>/orchestrator/detection-rules.json. Empty = built-in rules (or the local file).",
 });
 
-interface DockSettings {
-  auto_open_dock?: "auto" | "always" | "never";
-  notifications?: "all" | "needs-you" | "off";
-  notify_sound?: boolean;
-  detection_rules_url?: string;
-  default_view?: "card" | "compact";
-  show_all_worktrees?: boolean;
-  worktree_refresh_seconds?: number;
-  show_empty_workspaces?: boolean;
-}
-
 // Re-read on demand rather than caching the values `defineConfigX`
 // returned at load time: a Settings-UI edit lands in the config snapshot
 // straight away, so the next dock open honours it without a plugin
@@ -992,33 +782,6 @@ function configuredWorktreeRefreshMs(): number {
   const v = dockSettings().worktree_refresh_seconds;
   const secs = typeof v === "number" && Number.isFinite(v) ? v : 30;
   return secs > 0 ? Math.round(secs * 1000) : 0;
-}
-
-// =============================================================================
-// Dock folder tree
-//
-// The dock presents sessions in a user-organised hierarchy: arbitrary
-// folders the user creates to group, nest, and arrange their agent
-// sessions and remote connections however they like. Folders and the
-// session→folder assignment are editor-global plugin state (the dock
-// lists every project's sessions, so the organisation is global, not
-// per-project) and persist across restarts.
-//
-// A session is assigned by a durable key, not its numeric window id:
-// the id churns (a discovered on-disk worktree carries a synthetic
-// negative id that becomes a positive window id the moment it is
-// opened) and isn't stable run-to-run. The durable key is the window's
-// stable id when the host reports one (`stableIdKey` — co-tenant
-// workspaces share a root, so a per-root key would file them all
-// together), falling back to the canonical root path for windowless
-// rows and entries written before stable-id keying (§3 of
-// orchestrator-sessions.md).
-// =============================================================================
-
-interface DockFolder {
-  id: string; // stable unique id, e.g. "df3"
-  name: string;
-  parent: string | null; // parent folder id; null = top level
 }
 
 const FOLDERS_KEY = "orchestrator.dock.folders";
@@ -2900,13 +2663,6 @@ interface SessionContent {
 }
 const sessionContentByRoot = new Map<string, SessionContent>();
 
-// Roots from the editor (`WindowInfo.root`) and from workspace files
-// (`working_dir`) are both canonical absolute paths, but normalise a
-// trailing slash so the two always key the same map entry.
-function normRoot(p: string): string {
-  return p.length > 1 && p.endsWith("/") ? p.slice(0, -1) : p;
-}
-
 // Scan `<dataDir>/workspaces/*.json` and summarise each session's open
 // content. Mirrors the host's own `discover_sessions` (which keys on the
 // file's `working_dir`), so a root matches regardless of how the
@@ -2958,7 +2714,6 @@ function scanSessionContent(): void {
     });
   }
 }
-
 
 // =============================================================================
 // Session-list reconciliation
@@ -3124,19 +2879,6 @@ function reconcileSessions(): void {
 
 let discoveryInFlight = false;
 
-function isInternalWorktreePath(path: string): boolean {
-  // The `.archived/` graveyard is orchestrator bookkeeping, not a user
-  // session.
-  //
-  // `.sync-workspace` is kept here although nothing creates one any more: it
-  // was the worktree the removed session-list-on-a-branch mechanism
-  // maintained inside the user's own repository, and anyone who ran a build
-  // that had it still has one registered in `git worktree list`. Dropping the
-  // filter would turn that leftover into a discovered session row — a stray
-  // row appearing out of nowhere on upgrade. It costs one string compare.
-  return path.includes(".sync-workspace") || path.includes("/.archived/");
-}
-
 async function refreshDiscoveredWorktrees(): Promise<void> {
   if (discoveryInFlight) return;
   discoveryInFlight = true;
@@ -3290,16 +3032,6 @@ const BUILTIN_BLOCKED_SOURCES: string[] = [
 ];
 const BUILTIN_RULES_VERSION = 2;
 
-// The rule set in force: where it came from and its version, for
-// `explainState` and the CLI's `agent explain`.
-interface DetectionRules {
-  version: number;
-  source: "built-in" | "file" | "url";
-  blocked: string[];
-  workMinMs?: number;
-  idleAfterMs?: number;
-  recentLines?: number;
-}
 let detectionRules: DetectionRules = {
   version: BUILTIN_RULES_VERSION,
   source: "built-in",
@@ -3421,10 +3153,6 @@ function hasNestedQuantifier(src: string): boolean {
   return false;
 }
 
-function clampNum(v: number | undefined, lo: number, hi: number, dflt: number): number {
-  return Math.min(hi, Math.max(lo, v ?? dflt));
-}
-
 // Returns whether the file's own patterns survived the bounds and the
 // compiler. A caller that is about to persist the file needs to know: a file
 // whose every rule is unusable must not be written, or the fallback repeats
@@ -3542,21 +3270,6 @@ function agentQuestionLine(s: AgentSession): string | null {
 
 function agentWaitsForInput(s: AgentSession): boolean {
   return agentQuestionMatch(s) !== null;
-}
-
-// The decision chain behind a session's state, in plain words, so a wrong
-// badge is a bug report with evidence: what the terminal said, how long
-// ago, which rule fired, which rule set was in force.
-interface StateExplanation {
-  state: AgentState;
-  reasons: string[];
-  question: string | null;
-  rule: string | null;
-  outputAgeMs: number | null;
-  osc: boolean | null;
-  unseenWork: boolean;
-  recentLines: string[];
-  rules: { version: number; source: string };
 }
 
 function explainState(s: AgentSession): StateExplanation {
@@ -3899,31 +3612,6 @@ function jumpBack(): void {
   editor.setActiveWindow(to);
 }
 
-// =============================================================================
-// Status symbol
-//
-// Each live session shows a single status symbol in the row's left margin —
-// before the checkbox and name — so every name lines up in the same column
-// regardless of state. Activity is derived from how recently the session's
-// terminal printed (see `sessionState`):
-//
-//   working : `*` in the warning/progress colour — terminal actively printing
-//   idle    : `✓` in the added/green colour       — quiet / waiting / done
-//
-// `*` is ASCII; `✓` (U+2713) is a single-cell glyph present in essentially
-// every terminal font — both avoid the box-drawing / half-block / emoji
-// glyphs that render unevenly. Colours are theme keys so they track the
-// active theme. On-disk (discovered) rows have no agent process, so they get
-// no symbol (a blank margin) and keep their `· on-disk` tag instead.
-// =============================================================================
-
-interface StatusSymbol {
-  // The single glyph painted in the left margin.
-  glyph: string;
-  // Theme key for the glyph colour, resolved by the host.
-  fg: string;
-}
-
 const STATE_SYMBOL: Record<AgentState, StatusSymbol> = {
   // In progress — amber/warning, an asterisk reads as "busy/spinner".
   working: { glyph: "*", fg: "diagnostic.warning_fg" },
@@ -3937,7 +3625,6 @@ const STATE_SYMBOL: Record<AgentState, StatusSymbol> = {
   // No signal at all (never printed, or the terminal exited).
   unknown: { glyph: "?", fg: "ui.menu_disabled_fg" },
 };
-
 
 // Remote/cloud facet glyphs — a per-backend mark prepended to a session row
 // when it has a `remote` facet (ssh / kubernetes / devcontainer). Local
@@ -4127,23 +3814,6 @@ function dockProjectOptions(): string[] {
   return Array.from(keys).sort();
 }
 
-// =============================================================================
-// Pill (card) rendering — the richer multi-line list item
-//
-// Each session renders as a rounded `labeledSection` card with two
-// content lines:
-//
-//   ╭────────────────────────────────────╮
-//   │ * agent-auth              demo-proj │   line 1: status · name · project
-//   │ #1287 ✓7/8 ●2 approved · merge ok   │   line 2: PR badge (or branch)
-//   ╰────────────────────────────────────╯
-//
-// The host `list` widget lays these out one card per item (selection,
-// scroll, and clicks all in item units) via the `itemSpecs` channel.
-// =============================================================================
-
-type Entry = { text: string; style?: Record<string, unknown> };
-
 // Field icons (Alt-5 style) — a small glyph labels each field so its
 // slot is unambiguous. `BRANCH_ICON` falls back gracefully: it's only
 // decorative, and the branch name follows it.
@@ -4289,12 +3959,6 @@ function ownsWorktree(s: AgentSession): boolean {
     !!s.discovered || (s.projectPath !== s.root && !s.sharedWorktree)
   );
 }
-
-// =============================================================================
-// Lifecycle actions: Stop / Archive / Delete, and their confirmation
-// =============================================================================
-
-type LifecycleAction = "stop" | "archive" | "delete";
 
 // Workspaces an Archive or Delete is running on right now. Their rows say
 // so, and none of the three actions is offered on them until it finishes.
@@ -4900,29 +4564,6 @@ async function probePrBatch(key: string, members: AgentSession[]): Promise<void>
     // together collapse into one render).
     scheduleProbeRefresh();
   }
-}
-
-// Parse `git status --porcelain=v2 --branch` into a GitStat. Counts any
-// non-`#` line as a dirty path (changed/staged/unmerged/untracked).
-function parsePorcelainV2(stdout: string): GitStat {
-  const g: GitStat = {};
-  let dirty = 0;
-  for (const line of (stdout || "").split(/\r?\n/)) {
-    if (line.startsWith("# branch.head ")) {
-      const b = line.slice("# branch.head ".length).trim();
-      if (b && b !== "(detached)") g.branch = b;
-    } else if (line.startsWith("# branch.ab ")) {
-      const m = line.match(/\+(\d+)\s+-(\d+)/);
-      if (m) {
-        g.ahead = Number(m[1]);
-        g.behind = Number(m[2]);
-      }
-    } else if (line && !line.startsWith("#")) {
-      dirty++;
-    }
-  }
-  g.dirty = dirty;
-  return g;
 }
 
 // Opportunistic local-git summary for the pill's second line. Two cheap
@@ -5942,24 +5583,6 @@ function openCreateFolderDialog(
     liveKey: assignLive ?? null,
   };
   mountFolderDialog();
-}
-
-// UTF-8 byte length of a JS (UTF-16) string — text-input cursors are
-// byte offsets host-side.
-function utf8Len(s: string): Utf8Offset {
-  let b = 0;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.codePointAt(i)!;
-    if (c > 0xffff) i++; // surrogate pair consumed both units
-    b += c <= 0x7f ? 1 : c <= 0x7ff ? 2 : c <= 0xffff ? 3 : 4;
-  }
-  return b as Utf8Offset;
-}
-
-// A caret position the host reported for one of its text inputs, which is
-// already in UTF-8 bytes.
-function hostCursor(n: number): Utf8Offset {
-  return n as Utf8Offset;
 }
 
 // Open the folder dialog in rename mode for an existing folder — the
@@ -7027,127 +6650,6 @@ function stopOne(id: number): boolean {
   return true;
 }
 
-// ---------------------------------------------------------------------
-// Archive manifest — `<XDG>/orchestrator/<repo-slug>/archived.json`.
-// Records sessions that have been archived (stopped + worktree moved
-// to `.archived/`). Written by the Archive action, read back by
-// `listArchived` / `unarchiveWorkspace` on the plugin API. No dock UI
-// surfaces archived rows yet; when one does it reads the same two
-// functions rather than re-walking the manifests.
-// ---------------------------------------------------------------------
-
-interface ArchivedSession {
-  label: string;
-  /** Current path of the moved worktree, under `.archived/`. */
-  root: string;
-  /** Path the worktree lived at before archiving. */
-  original_root: string;
-  /** Branch the worktree was on. */
-  branch: string;
-  /** ISO 8601 timestamp of when the session was archived. */
-  archived_at: string;
-  /**
-   * Repo the entry belongs to. The manifest lives under a *slug* of this
-   * path, and slugging is one-way, so without it a reader that found the
-   * file by scanning the data directory cannot name the repo the entry
-   * came from — which `git worktree move` needs to put it back. Absent in
-   * manifests written before this field existed; `archivedRepoRoot`
-   * recovers it from the archived worktree itself in that case.
-   */
-  repo_root?: string;
-}
-
-interface ArchiveManifest {
-  version: number;
-  sessions: ArchivedSession[];
-}
-
-function archiveManifestPath(repoRoot: string): string {
-  return editor.pathJoin(
-    editor.getDataDir(),
-    "orchestrator",
-    slugify(repoRoot),
-    "archived.json",
-  );
-}
-
-function loadArchiveManifest(repoRoot: string): ArchiveManifest {
-  const path = archiveManifestPath(repoRoot);
-  const raw = editor.readFile(editor.localPath(path));
-  if (!raw) return { version: 1, sessions: [] };
-  try {
-    const parsed = JSON.parse(raw);
-    if (
-      parsed && typeof parsed === "object" &&
-      Array.isArray(parsed.sessions)
-    ) {
-      return parsed as ArchiveManifest;
-    }
-  } catch (_) {
-    // Fall through to fresh manifest — bad data shouldn't
-    // brick the dialog.
-  }
-  return { version: 1, sessions: [] };
-}
-
-function saveArchiveManifest(repoRoot: string, m: ArchiveManifest): boolean {
-  const path = archiveManifestPath(repoRoot);
-  const dir = editor.pathDirname(path);
-  if (!editor.createDir(editor.localPath(dir))) return false;
-  return editor.replaceFile(editor.localPath(path), JSON.stringify(m, null, 2));
-}
-
-/// Every archive manifest on this machine, paired with the entries it holds.
-///
-/// The manifests are keyed by a *slug* of the repo root, and slugging is
-/// one-way, so the scan cannot name the repo from the directory name. Newer
-/// entries carry `repo_root`; for older ones the repo is recovered from the
-/// archived worktree itself (`archivedRepoRoot`) at the point it is needed,
-/// which is the one place that needs it.
-function scanArchiveManifests(): { slug: string; manifest: ArchiveManifest }[] {
-  const base = editor.pathJoin(editor.getDataDir(), "orchestrator");
-  const out: { slug: string; manifest: ArchiveManifest }[] = [];
-  let entries: DirEntry[];
-  try {
-    entries = editor.readDir(editor.localPath(base));
-  } catch (_) {
-    return out;
-  }
-  // A machine that has never archived anything has no directory here at all;
-  // both shapes of "nothing to read" have to be tolerated (see
-  // `scanSessionContent`, which reads its directory the same way).
-  if (!entries) return out;
-  for (const e of entries) {
-    // A dot-directory here is orchestrator bookkeeping (the `.archived`
-    // graveyard), not a per-repo state directory.
-    if (!e.is_dir || e.name.startsWith(".")) continue;
-    const path = editor.pathJoin(base, e.name, "archived.json");
-    const raw = editor.readFile(editor.localPath(path));
-    if (!raw) continue;
-    try {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === "object" && Array.isArray(parsed.sessions)) {
-        out.push({ slug: e.name, manifest: parsed as ArchiveManifest });
-      }
-    } catch (_) {
-      // A corrupt manifest hides its own repo's archive rather than
-      // failing the whole listing — same tolerance as `loadArchiveManifest`.
-    }
-  }
-  return out;
-}
-
-/// The repo an archived entry belongs to: the recorded `repo_root` when the
-/// entry has one, else resolved from the archived worktree on disk (a linked
-/// worktree still points at its main checkout, even from the graveyard).
-/// `null` when neither is available — a manifest entry whose directory is
-/// gone, which unarchive cannot act on anyway.
-async function archivedRepoRoot(e: ArchivedSession): Promise<string | null> {
-  if (e.repo_root) return e.repo_root;
-  if (!editor.fileExists(editor.localPath(e.root))) return null;
-  return await resolveCanonicalRepoRoot(e.root);
-}
-
 /// Move an archived worktree back to where it came from and drop its manifest
 /// entry. Reverses `archiveOne`'s graveyard move; an entry archived in place
 /// (`original_root === root`, no move happened) just leaves the manifest, and
@@ -7290,25 +6792,6 @@ async function ensureReplacementWindow(projectPath: string): Promise<boolean> {
   }
 }
 
-// Resolve the *main* repo root a session's worktree belongs to, so
-// `git worktree move/remove` runs from a stable directory (never from
-// inside the tree being moved/removed). Prefers the canonical
-// `projectPath` recorded at create/discovery time, falling back to
-// resolving from the worktree itself.
-async function worktreeRepoRoot(s: AgentSession): Promise<string | null> {
-  // `projectPath` is the canonical repo root when the session is a
-  // worktree of a separate project, and equals `root` otherwise (the
-  // host normalises absence → root). Resolve once; if the canonical
-  // path is unavailable (non-git, etc.), fall back to `root` so the
-  // caller still gets something to dedupe against.
-  const r = await resolveCanonicalRepoRoot(s.projectPath);
-  if (r) return r;
-  if (s.projectPath !== s.root) {
-    return await resolveCanonicalRepoRoot(s.root);
-  }
-  return null;
-}
-
 interface LifecycleResult {
   ok: boolean;
   err?: string;
@@ -7319,55 +6802,6 @@ interface LifecycleResult {
   // to the status bar here, because the batch sets its own summary afterwards
   // and would overwrite anything this wrote.
   note?: string;
-}
-
-// Archive a single session: SIGKILL its processes (archive is a
-// "done with this for now" action — no graceful teardown needed since
-// the worktree stays on disk), close the editor session, move the
-// worktree to the `.archived/` graveyard, and append a manifest
-// entry so Unarchive can reverse it. Handles both live sessions and
-// discovered on-disk worktrees (the latter have no window to close).
-// Does NOT trigger sync — the caller batches one sync per repo after
-// the whole run.
-// Where a workspace's worktree goes when it is archived.
-//
-// **The name is the worktree's own directory, not the row's label.** A
-// workspace's `label` is a *display* string — `workspaceDisplayName` composes
-// it from the workspace name and the terminal's live tab title — so filing
-// one produced directories like `gamma-…-test · bash — root@vm: ~/…`: spaces,
-// a middle dot, an em dash, a colon, and the `/`s of the title's path, which
-// `git worktree move` read as further directory levels and nested the
-// graveyard under (sinelaw/fresh#1971). The basename of `s.root` is the name
-// git already gave the directory, so it is a valid single component by
-// construction and the archived copy keeps the name it had while it was live.
-//
-// The manifest still records `s.label`, which is what the archive listing
-// shows and what `unarchiveWorkspace` matches a human's name against; it
-// resolves the directory from the recorded `root`, never by rebuilding this
-// path, so what the directory is called is this function's business alone.
-//
-// A repeat archive of the same workspace name would land on a directory that
-// is already there — `git worktree move` refuses that — so an occupied name
-// takes the next free `-2`, `-3`, … instead of failing the archive.
-function archivedPathFor(repoRoot: string, s: AgentSession): string {
-  const graveyard = editor.pathJoin(
-    editor.getDataDir(),
-    "orchestrator",
-    slugify(repoRoot),
-    ".archived",
-  );
-  // `s.hostLabel` is NOT a fallback here: it is a display string too (the
-  // reconcile sites write it from the window's own label, and the rename path
-  // overwrites it), so falling back to it would put the very characters this
-  // function exists to keep out of a path back into one. A root with no
-  // basename is a filesystem root, which owns no workspace; the constant is
-  // the honest answer.
-  const name = editor.pathBasename(s.root) || "workspace";
-  let candidate = editor.pathJoin(graveyard, name);
-  for (let n = 2; editor.fileExists(editor.localPath(candidate)); n++) {
-    candidate = editor.pathJoin(graveyard, `${name}-${n}`);
-  }
-  return candidate;
 }
 
 function archiveOne(id: number): Promise<LifecycleResult> {
@@ -7732,24 +7166,12 @@ function toggleShowWorktrees(): void {
   apiSetDockFilter({ worktrees: !openDialog.showWorktrees });
 }
 
-
 // Flip "Show empty/1-file sessions" — reveal/hide the trivial restored
 // shells. `showEmpty` is the inverse of the stored `hideTrivial`, so
 // flipping the flag means passing the *current* `hideTrivial` through.
 function toggleHideTrivial(): void {
   if (!openDialog) return;
   apiSetDockFilter({ showEmpty: openDialog.hideTrivial });
-}
-
-
-// =============================================================================
-// New-session floating form
-// =============================================================================
-
-function slugify(p: string): string {
-  // Drop any leading separator so the slug isn't anchored to the
-  // filesystem root; replace remaining separators with underscores.
-  return p.replace(/^[\\\/]+/, "").replace(/[\\\/]+/g, "_");
 }
 
 // =============================================================================
@@ -7863,11 +7285,6 @@ function formSlot(field: HistoryField): Field | null {
     case "cmd": return form.cmd;
     case "branch": return form.branch;
   }
-}
-
-function lastNonEmptyLine(s: string): string {
-  const lines = (s || "").split(/\r?\n/).filter((l) => l.trim().length > 0);
-  return lines.length ? lines[lines.length - 1].trim() : "";
 }
 
 // Whether a workspace's spawned agent gets a capability token at all. Passed to
@@ -7985,245 +7402,6 @@ function resolveAgentLaunch(argv: string[], opts: AgentLaunchOptions) {
   return resolveAgentArgv(argv, opts, { env: (n) => editor.getEnv(n) || "", home: homeDir() });
 }
 
-async function spawnCollect(
-  command: string,
-  args: string[],
-  cwd: string,
-): Promise<CommandResult> {
-  return await editor.runOnTarget(command, args, cwd);
-}
-
-/// Resolve the origin's default branch as `"origin/<name>"` from
-/// the locally-cached symbolic-ref. Returns `"HEAD"` when there's
-/// no `origin` remote (purely-local repos) or the symbolic ref is
-/// missing — the caller treats that as the silent fallback.
-///
-/// Deliberately does NOT fetch: `refs/remotes/origin/HEAD` is set
-/// at clone time and only changes when the remote renames its
-/// default branch (rare). A network round-trip per dialog open
-/// is too high a cost for that case.
-async function detectDefaultBranch(repoRoot: string): Promise<string> {
-  return (await detectDefaultBranchWithFallback(repoRoot)).ref;
-}
-
-/// Why the default branch is bare `HEAD`: there is no `origin`, or there
-/// is one whose default branch (`refs/remotes/origin/HEAD`) was never set.
-type HeadFallback = "no_origin" | "origin_head_unset";
-
-/// Like `detectDefaultBranch` but also reports why we had to fall back
-/// to bare `HEAD`, if we did. The caller uses that to surface a context
-/// note in the placeholder ("HEAD  (no origin configured)") so the user
-/// isn't confused about why their repo's default isn't being detected.
-async function detectDefaultBranchWithFallback(
-  repoRoot: string,
-): Promise<{ ref: string; fallback: HeadFallback | null }> {
-  const res = await spawnCollect(
-    "git",
-    ["-C", repoRoot, "symbolic-ref", "refs/remotes/origin/HEAD"],
-    repoRoot,
-  );
-  if (res.code === 0) {
-    const trimmed = (res.stdout || "").trim();
-    const prefix = "refs/remotes/";
-    if (trimmed.startsWith(prefix)) {
-      // e.g. "refs/remotes/origin/main" → "origin/main". This is
-      // what the new worktree is forked off, so the user sees the
-      // exact ref name they'd otherwise have to type by hand.
-      return { ref: trimmed.slice(prefix.length), fallback: null };
-    }
-  }
-  // `origin/HEAD` is only set by a clone (or `git remote set-head`), so an
-  // `origin` added by hand has none: say that, not "no origin".
-  const origin = await spawnCollect(
-    "git",
-    ["-C", repoRoot, "remote", "get-url", "origin"],
-    repoRoot,
-  );
-  return { ref: "HEAD", fallback: origin.code === 0 ? "origin_head_unset" : "no_origin" };
-}
-
-/// Resolve a directory to the *main* worktree's root if it's
-/// inside a git working tree. Returns `null` for non-git paths
-/// so the caller can pick the no-git path explicitly.
-async function resolveCanonicalRepoRoot(
-  cwd: string,
-): Promise<string | null> {
-  const top = await spawnCollect(
-    "git",
-    ["rev-parse", "--show-toplevel"],
-    cwd,
-  );
-  if (top.code !== 0) return null;
-  const toplevel = (top.stdout || "").trim();
-  if (!toplevel) return null;
-  // `--git-common-dir` returns the shared `.git` dir even when
-  // we're inside a linked worktree. `dirname(...)` gives the
-  // main worktree's root, which is what we want as the
-  // canonical project identifier.
-  const common = await spawnCollect(
-    "git",
-    ["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    toplevel,
-  );
-  if (common.code === 0) {
-    const parent = editor.pathDirname((common.stdout || "").trim());
-    if (parent) return parent;
-  }
-  return toplevel;
-}
-
-/// Is `path` inside a git working tree? Returns `null` on any
-/// error so the caller can keep its UI in a "in-flight / unknown"
-/// state rather than flipping to a wrong answer.
-async function pathIsInsideGitWorkTree(
-  path: string,
-): Promise<boolean | null> {
-  if (!path) return null;
-  const res = await spawnCollect(
-    "git",
-    ["-C", path, "rev-parse", "--is-inside-work-tree"],
-    path,
-  );
-  if (res.code !== 0) return false; // non-zero = not a repo
-  return (res.stdout || "").trim() === "true";
-}
-
-// =============================================================================
-// Worktree classification & discovery
-//
-// Two distinct git facts drive the "attach to an existing worktree"
-// flows:
-//
-//   * `classifyWorktree(path)` answers "is this path a *linked*
-//     worktree, and if so what repo does it belong to?" — used by
-//     the new-session form to attach (rather than fork) when the
-//     user points Project Path at an existing worktree.
-//   * `listLinkedWorktrees(repoRoot)` enumerates every linked
-//     worktree of a repo (via `git worktree list --porcelain`) —
-//     used to surface on-disk worktrees in the Open dialog without
-//     the user adding them by hand.
-// =============================================================================
-
-interface WorktreeInfo {
-  // `git rev-parse --show-toplevel` for the path.
-  toplevel: string;
-  // Canonical main-worktree root (dirname of `--git-common-dir`).
-  // This is the repo the worktree belongs to, used as the
-  // session's `projectPath` so attached worktrees group under
-  // their repo in the dock.
-  mainRoot: string;
-  // `true` when the path is a *linked* worktree (its per-worktree
-  // git dir differs from the shared common dir), i.e. a tree
-  // created by `git worktree add` rather than the main checkout.
-  isLinked: boolean;
-  // Branch checked out there (`refs/heads/<name>` short form), or
-  // empty when detached.
-  branch: string;
-}
-
-/// Classify `path` as a git worktree. Returns `null` when `path`
-/// is not inside any git work tree (the caller then treats it as a
-/// plain directory / shared root).
-async function classifyWorktree(path: string): Promise<WorktreeInfo | null> {
-  if (!path) return null;
-  const top = await spawnCollect("git", ["-C", path, "rev-parse", "--show-toplevel"], path);
-  if (top.code !== 0) return null;
-  const toplevel = (top.stdout || "").trim();
-  if (!toplevel) return null;
-
-  // The per-worktree git dir vs. the shared common dir: they are
-  // equal for the main worktree and differ for every linked
-  // worktree (`<common>/worktrees/<id>`). That difference is the
-  // canonical "is this a linked worktree?" test.
-  const [gitDir, commonDir] = await Promise.all([
-    spawnCollect("git", ["-C", toplevel, "rev-parse", "--path-format=absolute", "--git-dir"], toplevel),
-    spawnCollect(
-      "git",
-      ["-C", toplevel, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-      toplevel,
-    ),
-  ]);
-  const gd = gitDir.code === 0 ? (gitDir.stdout || "").trim() : "";
-  const cd = commonDir.code === 0 ? (commonDir.stdout || "").trim() : "";
-  const isLinked = gd !== "" && cd !== "" && gd !== cd;
-  const mainRoot = cd ? editor.pathDirname(cd) : toplevel;
-
-  const head = await spawnCollect(
-    "git",
-    ["-C", toplevel, "rev-parse", "--abbrev-ref", "HEAD"],
-    toplevel,
-  );
-  let branch = head.code === 0 ? (head.stdout || "").trim() : "";
-  if (branch === "HEAD") branch = ""; // detached
-
-  return { toplevel, mainRoot, isLinked, branch };
-}
-
-interface ParsedWorktree {
-  path: string;
-  branch: string;
-  detached: boolean;
-  // git still has metadata for the worktree (`.git/worktrees/<id>`) but its
-  // directory is gone — deleted with `rm -rf` rather than
-  // `git worktree remove`. git keeps listing it, with a `prunable` line,
-  // until someone runs `git worktree prune`.
-  prunable: boolean;
-}
-
-/// Parse `git worktree list --porcelain` output. Blocks are
-/// separated by blank lines; the first block is the main worktree,
-/// the rest are linked. Each block has a `worktree <path>` line
-/// plus `branch refs/heads/<name>` or `detached`, and a `prunable
-/// <reason>` line when the worktree's directory no longer exists.
-function parseWorktreePorcelain(stdout: string): ParsedWorktree[] {
-  const out: ParsedWorktree[] = [];
-  let cur: ParsedWorktree | null = null;
-  for (const raw of (stdout || "").split(/\r?\n/)) {
-    const line = raw.trimEnd();
-    if (line.startsWith("worktree ")) {
-      if (cur) out.push(cur);
-      cur = { path: line.slice("worktree ".length), branch: "", detached: false, prunable: false };
-    } else if (cur && line.startsWith("branch ")) {
-      const ref = line.slice("branch ".length);
-      cur.branch = ref.replace(/^refs\/heads\//, "");
-    } else if (cur && line === "detached") {
-      cur.detached = true;
-    } else if (cur && (line === "prunable" || line.startsWith("prunable "))) {
-      cur.prunable = true;
-    } else if (line === "" && cur) {
-      out.push(cur);
-      cur = null;
-    }
-  }
-  if (cur) out.push(cur);
-  return out;
-}
-
-/// Enumerate the *linked* worktrees of `repoRoot` (excludes the
-/// main worktree, which is the repo's own checkout, and prunable
-/// entries, whose directory is already gone). Returns the
-/// parsed entries with the main-repo root resolved so callers can
-/// tag discovered sessions with the right `projectPath`.
-async function listLinkedWorktrees(
-  repoRoot: string,
-): Promise<{ mainRoot: string; worktrees: ParsedWorktree[] } | null> {
-  const res = await spawnCollect(
-    "git",
-    ["-C", repoRoot, "worktree", "list", "--porcelain"],
-    repoRoot,
-  );
-  if (res.code !== 0) return null;
-  const all = parseWorktreePorcelain(res.stdout || "");
-  if (all.length === 0) return null;
-  // The first entry is always the main worktree.
-  const mainRoot = all[0].path;
-  // A prunable entry is a worktree whose directory was deleted without
-  // `git worktree remove`. There is nothing on disk to open, so listing it
-  // would leave a row that lingers until the user runs `git worktree prune`.
-  const worktrees = all.slice(1).filter((wt) => !wt.prunable);
-  return { mainRoot, worktrees };
-}
-
 /// Slugify a project basename into a git-ref-safe, label-friendly stem
 /// for auto session names. git refs forbid spaces, `~^:?*[\` etc., so
 /// collapse anything outside `[A-Za-z0-9._-]` to a dash; the name
@@ -8324,218 +7502,6 @@ function pathFieldKey(backend: FormBackend): string {
   }
 }
 
-// =============================================================================
-// Machines — Fresh's own registry of hosts to run workspaces on (design §5).
-//
-// The registry is Fresh state in the platform data dir; `~/.ssh/config` is
-// read for the host picker and never written, so a host saved here is a Fresh
-// machine and a host there is an ssh host. A machine is tested before it is
-// saved and the result is reported beside the fields that caused it — an
-// error naming neither the cause nor the field is what this dialog avoids.
-// =============================================================================
-
-type MachineKind = "ssh" | "kubernetes";
-
-// The outcome of the last `Test connection`, kept with the machine.
-interface MachineTest {
-  ok: boolean;
-  at: number;
-  summary: string;
-}
-
-interface Machine {
-  id: string;
-  name: string;
-  kind: MachineKind;
-  // ssh: `[user@]host[:port]`, an identity file, extra ssh arguments.
-  target: string;
-  identity: string;
-  options: string;
-  // kubernetes: kubeconfig context, namespace, a pod name or `-l` selector.
-  context: string;
-  namespace: string;
-  pod: string;
-  // Where a workspace on this machine is rooted unless the form says otherwise.
-  path: string;
-  lastTest: MachineTest | null;
-}
-
-// A caret position in a text field, in UTF-8 bytes — the unit the host's
-// text inputs use. Branded so a string's `.length` (UTF-16 code units, wrong
-// for any non-ASCII text) can't be stored as one; `fieldOf` and `utf8Len`
-// make them.
-type Utf8Offset = number & { readonly __utf8Offset: true };
-type Field = { value: string; cursor: Utf8Offset };
-
-// Machines live one JSON file per machine under
-// `<data dir>/orchestrator/machines/<id>.json`, not in a single registry file.
-//
-// **Why a directory.** This is editor-wide state, so every concurrent `fresh`
-// writes it, and a single file made each of those writes a whole-registry
-// rewrite built from a snapshot the process had read earlier. Two sessions
-// adding different machines lost one of them; worse, a connection test
-// finishing in one session rewrote every machine from a list that could be
-// minutes old. With a file per machine a write touches only the machine it is
-// about, so those two sessions no longer collide at all. It also bounds the
-// damage of a bad write to one machine rather than the registry, and makes
-// delete an `unlink` instead of a rewrite-everything-minus-one.
-//
-// It is the shape the rest of the editor already uses, for the same reason —
-// see `DirectoryContext::project_state_dir`: "Using a directory per project —
-// rather than one shared file — keeps concurrent `fresh` processes on
-// different projects from contending over a single file."
-// The state namespace machines live in. The editor owns the on-disk layout;
-// this names entries, not files.
-const MACHINES_NS = "machines";
-
-// Marks the one-time import out of `machinesDir()`. It shares the namespace
-// with the machines themselves and its shape passes `isSafeMachineId`, so
-// `loadMachines` skips it by name rather than relying on `parseMachine`
-// happening to reject the value.
-const MACHINES_IMPORTED_KEY = "_imported";
-
-// Where machines lived before the state store. Read once, by
-// `importLegacyMachines`, and never written again.
-function machinesDir(): string {
-  return editor.pathJoin(editor.getDataDir(), "orchestrator", "machines");
-}
-
-// An id is a path segment, so it has to be one that cannot escape the
-// directory or collide with the temp files `writeMachineFile` makes.
-// `newMachineId` only ever produces `m-<base36>-<base36>`; this is the guard
-// that keeps a hand-edited or future id from being load-bearing on the
-// filesystem.
-function isSafeMachineId(id: string): boolean {
-  return /^[A-Za-z0-9._-]{1,64}$/.test(id) && !id.startsWith(".");
-}
-
-let machinesCache: Machine[] | null = null;
-
-// Forget the in-memory copy so the next read comes off disk.
-//
-// The cache exists because `loadMachines` is called from render paths. It is
-// dropped at the two moments another session's change could matter to this
-// one: opening the Machines dialog, and opening the New Workspace form. That
-// is deliberately not live-watching — a machine added elsewhere while one of
-// those is already on screen still will not appear until it is reopened — but
-// neither is ever opened showing a list this session cached earlier.
-function invalidateMachines(): void {
-  machinesCache = null;
-}
-
-function parseMachine(raw: string): Machine | null {
-  try {
-    const x = JSON.parse(raw) as Partial<Machine>;
-    if (typeof x.id !== "string" || typeof x.name !== "string") return null;
-    if (x.kind !== "ssh" && x.kind !== "kubernetes") return null;
-    return {
-      id: x.id,
-      name: x.name,
-      kind: x.kind,
-      target: x.target ?? "",
-      identity: x.identity ?? "",
-      options: x.options ?? "",
-      context: x.context ?? "",
-      namespace: x.namespace ?? "",
-      pod: x.pod ?? "",
-      path: x.path ?? "",
-      lastTest: x.lastTest ?? null,
-    };
-  } catch {
-    return null;
-  }
-}
-
-// Every saved machine, by name. A file that will not parse is skipped rather
-// than fatal, and now costs only itself: the single-file version had to throw
-// the whole registry away to stay usable.
-function loadMachines(): Machine[] {
-  if (machinesCache) return machinesCache;
-  importLegacyMachines();
-  const out: Machine[] = [];
-  for (const id of editor.stateKeys(MACHINES_NS)) {
-    if (id === MACHINES_IMPORTED_KEY) continue;
-    if (!isSafeMachineId(id)) continue;
-    const raw = editor.stateGet(MACHINES_NS, id);
-    if (!raw) continue;
-    const m = parseMachine(raw);
-    // The key is the id, so an entry whose contents disagree is not one this
-    // code wrote; ignore it rather than serve two identities.
-    if (m && isSafeMachineId(m.id) && m.id === id) out.push(m);
-  }
-  out.sort((a, b) => a.name.localeCompare(b.name));
-  machinesCache = out;
-  return out;
-}
-
-// Copy machines written by the version that kept its own directory into the
-// editor's state store, once.
-//
-// The marker is what makes it once: the old files stay where they are, because
-// a plugin can no longer delete a path it names, and without the marker a
-// machine the user deleted after the import would come back on the next load.
-// The leftovers are inert — nothing reads that directory any more — and a user
-// who wants the disk space back can remove it themselves.
-function importLegacyMachines(): void {
-  if (editor.stateGet(MACHINES_NS, MACHINES_IMPORTED_KEY)) return;
-  for (const e of editor.readDir(editor.localPath(machinesDir()))) {
-    if (!e.is_file || !e.name.endsWith(".json") || e.name.startsWith(".")) continue;
-    const raw = editor.readFile(editor.localPath(editor.pathJoin(machinesDir(), e.name)));
-    if (!raw) continue;
-    const m = parseMachine(raw);
-    if (m && isSafeMachineId(m.id) && `${m.id}.json` === e.name) {
-      editor.stateSet(MACHINES_NS, m.id, raw);
-    }
-  }
-  editor.stateSet(MACHINES_NS, MACHINES_IMPORTED_KEY, "1");
-}
-
-// Write one machine.
-//
-// The editor's state store owns the file: it writes a temp alongside and
-// renames, so a reader sees either the old machine or the new one and never a
-// half-written file. This used to do that dance here, which meant holding
-// `renamePath` — a general "move any path onto any other path" primitive —
-// for the sake of one atomic write.
-function writeMachineFile(m: Machine): boolean {
-  if (!isSafeMachineId(m.id)) return false;
-  return editor.stateSet(MACHINES_NS, m.id, JSON.stringify(m, null, 2));
-}
-
-function machineById(id: string): Machine | null {
-  return loadMachines().find((m) => m.id === id) ?? null;
-}
-
-// Add or replace one machine. Unlike the registry-rewriting version this
-// replaced, it neither reads nor rewrites anybody else's machine, so a
-// concurrent session editing a different one cannot be clobbered.
-function upsertMachine(m: Machine): void {
-  writeMachineFile(m);
-  invalidateMachines();
-}
-
-function removeMachine(id: string): void {
-  if (!isSafeMachineId(id)) return;
-  editor.stateDelete(MACHINES_NS, id);
-  invalidateMachines();
-}
-
-function newMachineId(): string {
-  return `m-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
-}
-
-// The short identity a row shows beside the name: where ssh connects, or
-// which pods kubectl execs into.
-function machineSummary(m: Machine): string {
-  if (m.kind === "ssh") return m.target;
-  const where = `${m.namespace || "?"} / ${m.pod || "?"}`;
-  return m.context ? `${where}  (${m.context})` : where;
-}
-
-function machineKindTag(m: Machine): string {
-  return m.kind === "ssh" ? "ssh" : "k8s";
-}
-
 function machineWorkspaceCount(m: Machine): number {
   let n = 0;
   for (const s of orchestratorSessions.values()) {
@@ -8548,47 +7514,6 @@ function machineWorkspaceCount(m: Machine): number {
     }
   }
   return n;
-}
-
-// `[user@]host[:port]` (or a pasted `ssh://…`) → the part ssh takes as the
-// destination and the port for `-p`.
-//
-// **An IPv6 literal is all colons, so the port cannot be "after the colon".**
-// A greedy `(.+):(\d+)$` reads `::1` as host `:` port `1`, and `2001:db8::1`
-// as host `2001:db8:` port `1` — then reports "could not resolve hostname :",
-// which points the user at the wrong field. A port therefore only counts when
-// what precedes it is bracketed, or contains no colon at all.
-function parseSshTarget(t: string): { dest: string; port: string | null } {
-  const raw = t.trim().replace(/^ssh:\/\//, "").replace(/\/.*$/, "");
-  const at = raw.lastIndexOf("@");
-  const user = at >= 0 ? raw.slice(0, at + 1) : "";
-  const host = at >= 0 ? raw.slice(at + 1) : raw;
-
-  const bracketed = /^\[([^\]]*)\](?::(\d+))?$/.exec(host);
-  if (bracketed) {
-    return { dest: `${user}[${bracketed[1]}]`, port: bracketed[2] ?? null };
-  }
-  const m = /^([^:]*):(\d+)$/.exec(host);
-  return m ? { dest: user + m[1], port: m[2] } : { dest: raw, port: null };
-}
-
-// A leading `~` is the user's, not the shell's: nothing in this plugin runs
-// through a shell — `spawnCollect` and `readDir` exec and syscall directly —
-// so a typed `~/src/repo` reaches `git -C` and `readDir` as a literal tilde
-// and simply fails. Bare `~` counts as well as `~/`.
-function expandHome(p: string): string {
-  if (p === "~") return homeDir() || p;
-  if (!p.startsWith("~/")) return p;
-  const home = homeDir();
-  return home ? `${home}/${p.slice(2)}` : p;
-}
-
-// Quote one argument for a POSIX remote shell. **ssh runs its command
-// through the remote `sh`**, unlike `spawnHostProcess`, which execs — so a
-// path with a space, a quote or a `$` is the remote shell's to mis-split
-// unless it arrives quoted.
-function shQuote(s: string): string {
-  return `'${s.replace(/'/g, "'\\''")}'`;
 }
 
 // The ssh argv for a form's current connection, up to and including the
@@ -8604,250 +7529,6 @@ function shQuote(s: string): string {
 // this one route and cannot disagree about how.
 function formSshArgv(f: NewSessionForm, connectTimeout: number): string[] | null {
   return f.machineId ? machineKeySshArgv(f.machineId, connectTimeout) : null;
-}
-
-interface RemoteGitProbe {
-  // `null` when the host could not be reached or the answer was not
-  // usable — distinct from `false`, which is a host that answered and is
-  // not a repository.
-  isGit: boolean | null;
-  repoRoot: string;
-  defaultBranch: string;
-  error: string;
-}
-
-// **One round trip, not four.** The local form asks git four separate
-// questions per path settle (inside-work-tree, toplevel, default branch,
-// next session name), which is cheap against a local filesystem and four
-// ssh connections against a remote one. This asks once and parses the
-// lines; a host that is slow, down or wants a password costs one timeout
-// rather than four.
-async function probeRemoteGit(argv: string[], path: string): Promise<RemoteGitProbe> {
-  const empty = { isGit: null as boolean | null, repoRoot: "", defaultBranch: "", error: "" };
-  const dir = path.trim();
-  if (!dir) return empty;
-  // **The remote always exits 0, so a non-zero status is ssh's own.** `ssh`
-  // passes the remote command's exit status through, which makes "the path is
-  // not a repository" and "the host could not be reached" the same number —
-  // and the form has to tell them apart, because they send the user to fix
-  // different things. Reading them apart from stderr was a regex over ssh's
-  // prose; swallowing the remote's failures instead makes the status itself
-  // unambiguous: non-zero is the transport, and the answer is on stdout.
-  //
-  // A path that does not exist reads as "not a repository", which is what it
-  // is from here. `symbolic-ref` is allowed to fail (a detached HEAD has no
-  // branch name) without costing the rest.
-  const remote = [
-    // `~/…` expands on the far side (a quoted `~` would not).
-    `cd ${remoteShellPath(dir)} 2>/dev/null || exit 0`,
-    "root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0",
-    'printf "%s\\n" "$root"',
-    "git symbolic-ref --short HEAD 2>/dev/null || true",
-  ].join("; ");
-  const r = await editor.spawnHostProcess("ssh", [...argv, remote]);
-  if (r.exit_code !== 0) {
-    const err = (r.stderr || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop() || "";
-    return { ...empty, error: err || editor.t("err.connection_failed") };
-  }
-  const lines = (r.stdout || "").split(/\r?\n/);
-  const repoRoot = (lines[0] || "").trim();
-  if (!repoRoot) return { ...empty, isGit: false };
-  return { isGit: true, repoRoot, defaultBranch: (lines[1] || "").trim(), error: "" };
-}
-
-// Create the worktree on the remote host and answer with the absolute path
-// it landed at.
-//
-// **The remote resolves its own `$HOME`.** The local flow puts a worktree
-// under the editor's data dir; there is no editor on the far side, so this
-// mirrors the convention at `~/.fresh/worktrees/<repo>/<name>` and lets the
-// remote shell expand it — this side does not know the remote's home, and a
-// guess would be a path that silently works for one user and not another.
-//
-// Idempotent for the same reason the local one is: a worktree left behind by
-// an interrupted attempt is reused rather than re-added, since `git worktree
-// add` onto an existing directory fails and would error the row on retry.
-async function createRemoteWorktree(
-  plan: RemoteWorktreePlan,
-): Promise<{ ok: true; root: string } | { ok: false; error: string }> {
-  // `"$REPO"` and `"$ROOT"` are the remote shell's own variables, so they go
-  // in already quoted for *that* shell rather than through `shQuote`, which
-  // would quote them as literal text. Everything that came from this side is
-  // quoted; the only bare tokens are the ones the remote owns.
-  //
-  // **Both refs empty is a real case, not a degenerate one.** The form only
-  // renders `Checkout branch` and `New branch name` once the remote has said
-  // it is a repository, so a create against a host that never answered — the
-  // one the "unreachable" row deliberately still allows — carries neither.
-  // That leaves bare `git worktree add "$ROOT"`, and git then cuts a branch
-  // named for the worktree directory, which is `plan.name`: the workspace the
-  // user just named. Letting git's own default stand is what makes the
-  // unreachable path work at all; inventing a ref here would be this side
-  // guessing at a repository it could not reach.
-  const add = [
-    "git", "-C", '"$REPO"', "worktree", "add", '"$ROOT"',
-    ...(plan.newBranch ? ["-b", shQuote(plan.newBranch)] : []),
-    ...(plan.base ? [shQuote(plan.base)] : []),
-  ].join(" ");
-  const remote = [
-    `cd ${remoteShellPath(plan.path)} || exit 1`,
-    "REPO=$(git rev-parse --show-toplevel) || exit 1",
-    `ROOT="$HOME"/.fresh/worktrees/"$(basename "$REPO")"/${shQuote(plan.name)}`,
-    `if [ ! -d "$ROOT" ]; then mkdir -p "$(dirname "$ROOT")" && ${add} >&2 || exit 1; fi`,
-    'printf "%s\\n" "$ROOT"',
-  ].join("; ");
-  const r = await editor.spawnHostProcess("ssh", [...plan.ssh, remote]);
-  const root = (r.stdout || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop() || "";
-  if (r.exit_code !== 0 || !root) {
-    const err = (r.stderr || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop() ||
-      editor.t("err.remote_worktree_failed");
-    return { ok: false, error: err };
-  }
-  return { ok: true, root };
-}
-
-// The ssh argv for a captured spec — the same shape `formSshArgv` builds, but
-// from the transport, so a retry or a row restored after a restart does not
-// need the form that made it. `null` for a transport that is not ssh.
-function specSshArgv(spec: RemoteAgentSpec, connectTimeout: number): string[] | null {
-  const t = spec.transport;
-  if (t.kind !== "ssh") return null;
-  const host = t.host?.trim() ?? "";
-  if (!host) return null;
-  return [
-    "-o", "BatchMode=yes",
-    "-o", `ConnectTimeout=${connectTimeout}`,
-    ...(t.port ? ["-p", String(t.port)] : []),
-    ...(t.identity_file ? ["-i", expandHome(t.identity_file)] : []),
-    ...(t.extra_args ?? []),
-    "--",
-    t.user ? `${t.user}@${host}` : host,
-  ];
-}
-
-// === Host-key trust (trust on first use) ====================================
-//
-// ssh refuses a host key it has never seen, and every ssh call the
-// orchestrator makes runs under `BatchMode=yes` — a carrier with piped stdio
-// and a probe behind a dialog both have nowhere to put an interactive prompt.
-// So a host the user has never connected to fails with a bare
-// `Host key verification failed.` and no way forward inside the editor: the
-// remedy is a shell, which is exactly what a workspace dialog exists to save
-// the user. Every other ssh client answers this with a yes/no prompt showing
-// the key's fingerprint. This is that prompt.
-//
-// **Accepting re-runs ssh rather than writing `known_hosts` here.** Which file
-// the line belongs in is the user's config to decide (`UserKnownHostsFile`,
-// possibly several, possibly hashed by `HashKnownHosts`), and reimplementing
-// that lookup would be a second answer to a question ssh already answers.
-// `StrictHostKeyChecking=accept-new` on one throwaway connection makes ssh
-// record it, in the right file, in the right form.
-
-// A scan is a direct TCP dial; it should not outlive the form's own probe.
-const HOSTKEY_SCAN_TIMEOUT_S = 6;
-
-// True when `err` is ssh refusing to continue because it does not trust the
-// host key. Deliberately the one error the trust flow triggers on: a broad
-// `Err(_)` retry would re-run creates that failed for reasons a fingerprint
-// dialog cannot fix.
-function isHostKeyFailure(err: string): boolean {
-  return /host key verification failed/i.test(err);
-}
-
-// What ssh itself resolves for a destination (`ssh -G`), lowercased keyword →
-// value. Read instead of re-parsing `~/.ssh/config` because the file's real
-// grammar — `Match`, `Include`, canonicalisation, system-wide defaults, the
-// first-value-wins rule across all of them — is ssh's to interpret; the
-// plugin's own parser reads only enough to list aliases.
-async function sshEffectiveConfig(argv: string[]): Promise<Map<string, string>> {
-  const out = new Map<string, string>();
-  const r = await editor.spawnHostProcess("ssh", ["-G", ...argv]);
-  if (r.exit_code !== 0) return out;
-  for (const line of (r.stdout || "").split(/\r?\n/)) {
-    const i = line.indexOf(" ");
-    if (i <= 0) continue;
-    const key = line.slice(0, i).toLowerCase();
-    if (!out.has(key)) out.set(key, line.slice(i + 1).trim());
-  }
-  return out;
-}
-
-// The fingerprints of the keys a host presents, as `ssh-keygen -l` renders
-// them (`256 SHA256:… (ED25519)`).
-//
-// Empty is a legitimate answer, not a failure: `ssh-keyscan` dials the address
-// directly, so a host reached through `ProxyJump` / `ProxyCommand` has no
-// fingerprint to show from here. The dialog says so rather than inventing one.
-async function scanHostKeyFingerprints(host: string, port: string): Promise<string[]> {
-  if (!host) return [];
-  const scan = await editor.spawnHostProcess("ssh-keyscan", [
-    "-T", String(HOSTKEY_SCAN_TIMEOUT_S),
-    ...(port ? ["-p", port] : []),
-    "--", host,
-  ]);
-  const keys = (scan.stdout || "")
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l && !l.startsWith("#"));
-  if (keys.length === 0) return [];
-  // `ssh-keygen -l` reads a *file*, and `spawnHostProcess` execs rather than
-  // running a shell, so there is no pipe to hand it — the scan goes through a
-  // staging directory the editor hands out and takes back.
-  const token = editor.scratchCreate("hostkey");
-  if (!token) return [];
-  const dir = editor.scratchPath(token);
-  if (!dir) return [];
-  const tmp = editor.pathJoin(dir, "keys");
-  if (!editor.writeFile(editor.localPath(tmp), `${keys.join("\n")}\n`)) {
-    editor.scratchDiscard(token);
-    return [];
-  }
-  const fp = await editor.spawnHostProcess("ssh-keygen", ["-l", "-f", tmp]);
-  editor.scratchDiscard(token);
-  if (fp.exit_code !== 0) return [];
-  return (fp.stdout || "")
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .map(trimFingerprintComment);
-}
-
-// `ssh-keygen -l` prints `<bits> <fingerprint> <comment> (<TYPE>)`, and for a
-// scanned key the comment is the address — which the dialog already states on
-// its own line. Drop it so the line the user has to *compare* is the
-// fingerprint and nothing else. Anything that does not match the shape is
-// left exactly as ssh-keygen wrote it.
-function trimFingerprintComment(line: string): string {
-  const m = /^(\S+\s+\S+)\s+.*\s(\([^()]*\))$/.exec(line);
-  return m ? `${m[1]} ${m[2]}` : line;
-}
-
-// Everything the trust dialog states about the host being trusted.
-interface HostKeyOffer {
-  // The destination as the user named it (an alias, or `user@host`).
-  target: string;
-  // Where ssh will actually connect, from `ssh -G`.
-  where: string;
-  // `ssh-keygen -l` lines; empty when the key could not be read from here.
-  fingerprints: string[];
-  // The `known_hosts` the accept will write to, for the consequence line.
-  knownHosts: string;
-}
-
-// Gather what the dialog needs to show. Two cheap host processes, run only on
-// the failure path — nothing here happens on a host that is already trusted.
-async function hostKeyOffer(argv: string[], target: string): Promise<HostKeyOffer> {
-  const cfg = await sshEffectiveConfig(argv);
-  const host = cfg.get("hostname") ?? "";
-  const port = cfg.get("port") ?? "";
-  // `UserKnownHostsFile` may name several files; ssh writes the first.
-  const knownHosts = (cfg.get("userknownhostsfile") ?? "").split(/\s+/)[0] ?? "";
-  return {
-    target,
-    where: host ? (port && port !== "22" ? `${host} port ${port}` : host) : target,
-    fingerprints: await scanHostKeyFingerprints(host, port),
-    knownHosts,
-  };
 }
 
 // Put the fingerprint in front of the user and, if they accept, make ssh
@@ -8962,190 +7643,6 @@ function handleHostKeyEvent(e: WidgetEvt): void {
   else if (e.widget_key === "hostkey-cancel") settleHostKey(false, true);
 }
 
-// The directory every remote worktree the orchestrator makes lives under, as
-// `createRemoteWorktree` writes it (`$HOME/.fresh/worktrees/<repo>/<name>`).
-// The `$HOME` prefix is the remote's, so only the tail is matched.
-const REMOTE_WORKTREE_MARKER = "/.fresh/worktrees/";
-
-// Is this session a worktree *we* cut on a remote host — as opposed to a
-// remote directory the user pointed a session at with the worktree toggle off?
-//
-// The distinction is the whole safety of the teardown below: the first is ours
-// to remove, the second is the user's actual project and must never be touched.
-// A local session answers this with `projectPath !== root`, which a remote one
-// cannot — the host records no separate project for it — so the two facts that
-// *are* checkable at delete time stand in, and both must hold: the path is
-// under Fresh's own `~/.fresh/worktrees/`, and git says it is a *linked*
-// worktree rather than a main checkout. Neither alone is enough; together they
-// match only what `createRemoteWorktree` made.
-function looksLikeOurRemoteWorktree(s: AgentSession): boolean {
-  return s.remote?.kind === "ssh" && s.root.includes(REMOTE_WORKTREE_MARKER);
-}
-
-// Can the removal actually reach the host *right now*?
-//
-// **This is a safety check, not an optimisation.** The removal routes through
-// the active authority, and `setActiveWindow` on a dormant remote session
-// installs an empty local shell and starts the connect *afterwards*
-// (`PluginCommand::SetActiveWindow`), so a spawn issued straight after the
-// switch races that connect and is served by the LOCAL spawner instead. It
-// would then run `git worktree remove --force` against a remote absolute path
-// on this machine — a no-op if nothing is there, and a deletion of the user's
-// files if anything is. Only a session the host already reports as connected
-// is safe to act on; everything else is left alone and said out loud.
-function remoteWorktreeReachable(s: AgentSession): boolean {
-  // **Asked of the host, not of our own facet.** `s.remote.state` is a display
-  // badge: a freshly created session keeps the `"starting"` its create stamped
-  // on it and nothing promotes it, so testing it here refused the live
-  // sessions this is meant to allow. `WindowInfo.remote.connected` is the
-  // host's own answer and is recomputed every time it is asked.
-  return editor.listWindows().find((w) => w.id === s.id)?.remote?.connected === true;
-}
-
-// Remove a remote worktree over the session's **own** connection.
-//
-// **This runs while the session's window is still active, and that is the
-// point.** `runOnTarget` runs on the active window's machine, so with the
-// remote window in front the `git` below executes on the far side with no ssh
-// argv to rebuild — the plugin never sees a live session's transport
-// (`WindowInfo.remote` carries a display identity, not an identity file), and
-// reconstructing one would be guessing. It is the exact inverse of
-// `createRemoteWorktree`, which also ran on the far side.
-//
-// `git -C <worktree> worktree remove <worktree>` is deliberate: a worktree can
-// remove itself through its own common dir, so the repository root — which
-// this side does not know — is never needed.
-//
-// Answers `null` on success, or the reason it could not, which the caller
-// reports *without* failing the delete: a host that is down must not leave the
-// user unable to drop the row.
-async function removeRemoteWorktree(s: AgentSession): Promise<string | null> {
-  const linked = await spawnCollect(
-    "git",
-    ["-C", s.root, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
-    s.root,
-  );
-  const lines = (linked.stdout || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  if (linked.code !== 0 || lines.length < 2) {
-    return lastNonEmptyLine(linked.stderr) || editor.t("err.remote_worktree_remove_failed");
-  }
-  // A main checkout has `--git-dir` === `--git-common-dir`; only a linked
-  // worktree has its own. Refusing here is what keeps a user's project safe if
-  // the path check above ever matched something it should not.
-  if (lines[0] === lines[1]) return editor.t("err.remote_not_linked_worktree");
-  const rm = await spawnCollect(
-    "git",
-    // `--force` for the same reason the local path uses it: the confirm step
-    // is where the user chose to discard whatever is uncommitted.
-    ["-C", s.root, "worktree", "remove", "--force", s.root],
-    s.root,
-  );
-  if (rm.code !== 0) {
-    return lastNonEmptyLine(rm.stderr) || editor.t("err.remote_worktree_remove_failed");
-  }
-  return null;
-}
-
-// Why an ssh test failed, said beside the field that caused it.
-function sshFailureHint(err: string): string {
-  if (/permission denied/i.test(err)) return editor.t("machine.hint_denied");
-  if (/could not resolve|name or service not known|nodename nor servname/i.test(err)) {
-    return editor.t("machine.hint_resolve");
-  }
-  if (/connection refused|timed out|no route to host|network is unreachable/i.test(err)) {
-    return editor.t("machine.hint_unreachable");
-  }
-  if (/host key verification failed/i.test(err)) return editor.t("machine.hint_hostkey");
-  return "";
-}
-
-interface MachineTestResult {
-  ok: boolean;
-  summary: string;
-  detail: string;
-}
-
-// Try the connection the machine describes, without touching the editor's
-// authority: ssh in batch mode (no prompts, a short timeout) and read what
-// the box is; kubectl lists the pods the selector matches.
-async function testMachine(m: Machine): Promise<MachineTestResult> {
-  if (m.kind === "ssh") {
-    const { dest, port } = parseSshTarget(m.target);
-    if (!dest) return { ok: false, summary: editor.t("machine.err_target"), detail: "" };
-    const args = [
-      "-o", "BatchMode=yes",
-      "-o", "ConnectTimeout=8",
-      ...(port ? ["-p", port] : []),
-      ...(m.identity.trim() ? ["-i", expandHome(m.identity.trim())] : []),
-      ...(m.options.trim() ? m.options.trim().split(/\s+/) : []),
-      "--",
-      dest,
-      "uname -sr; git --version 2>/dev/null; nproc 2>/dev/null",
-    ];
-    const r = await editor.spawnHostProcess("ssh", args);
-    if (r.exit_code === 0) {
-      const lines = r.stdout.split("\n").map((l) => l.trim()).filter(Boolean);
-      const os = lines[0] ?? "";
-      const git = (lines[1] ?? "").replace(/^git version /, "git ");
-      const cores = lines[2] ? editor.t("machine.cores", { n: lines[2] }) : "";
-      return { ok: true, summary: [os, git, cores].filter(Boolean).join(" · "), detail: "" };
-    }
-    const err = r.stderr
-      .split("\n")
-      .map((l) => l.trim())
-      .filter((l) => l && !/^warning:/i.test(l))
-      .pop() ?? editor.t("machine.err_exit", { code: String(r.exit_code) });
-    // `ssh: connect to host X port N: Connection refused` → the reason; the
-    // target is on the field above and the hint below says what to check.
-    const summary = err
-      .replace(/^ssh: /, "")
-      .replace(/^[^ :]+@[^ :]+: /, "")
-      .replace(/^connect to host \S+ port \d+: /, "")
-      .replace(/\.$/, "");
-    return { ok: false, summary, detail: sshFailureHint(err) };
-  }
-  if (!m.namespace.trim() || !m.pod.trim()) {
-    return { ok: false, summary: editor.t("machine.err_ns_pod"), detail: "" };
-  }
-  const pod = m.pod.trim();
-  // `--` before the operand, as the ssh probe above does before its
-  // destination. Without it a pod field beginning with a hyphen is read by
-  // kubectl as one of its own flags — `--kubeconfig=…` names a different
-  // cluster, `--as` a different identity — and the registry this comes from
-  // is a plain JSON file that the form, the CLI verbs and a text editor all
-  // write. `-l` stays a selector because the field documents it as one.
-  const selector = pod.startsWith("-l");
-  const args = [
-    ...(m.context.trim() ? ["--context", m.context.trim()] : []),
-    "-n", m.namespace.trim(),
-    "get", "pods",
-    ...(selector ? ["-l", pod.slice(2).trim()] : []),
-    "-o", "name",
-    // As for ssh: a test against an unreachable cluster has to come back
-    // with a failure, not sit on `… testing` with nothing to cancel.
-    "--request-timeout=8s",
-    ...(selector ? [] : ["--", pod]),
-  ];
-  const r = await editor.spawnHostProcess("kubectl", args);
-  if (r.exit_code === 0) {
-    const n = r.stdout.split("\n").filter((l) => l.trim()).length;
-    if (n === 0) return { ok: false, summary: editor.t("machine.err_no_pods"), detail: "" };
-    return { ok: true, summary: editor.t("machine.pods_match", { n: String(n) }), detail: "" };
-  }
-  const err = r.stderr.split("\n").map((l) => l.trim()).filter(Boolean).pop() ??
-    editor.t("machine.err_exit", { code: String(r.exit_code) });
-  return { ok: false, summary: err.replace(/^error: /i, ""), detail: "" };
-}
-
-// How long ago, for the Machines rows: `2m ago`, `3h ago`, `5d ago`.
-function agoText(at: number): string {
-  const s = Math.max(0, Math.floor((Date.now() - at) / 1000));
-  if (s < 60) return editor.t("machine.ago_now");
-  if (s < 3600) return editor.t("machine.ago", { t: `${Math.floor(s / 60)}m` });
-  if (s < 86400) return editor.t("machine.ago", { t: `${Math.floor(s / 3600)}h` });
-  return editor.t("machine.ago", { t: `${Math.floor(s / 86400)}d` });
-}
-
 function applyTextChange(slot: Field, payload: unknown): void {
   const p = (payload ?? {}) as Record<string, unknown>;
   if (typeof p.value === "string") slot.value = p.value;
@@ -9154,331 +7651,6 @@ function applyTextChange(slot: Field, payload: unknown): void {
 
 function fieldOf(value: string): Field {
   return { value, cursor: utf8Len(value) };
-}
-
-// =============================================================================
-// Repositories — what a workspace works on, apart from where it runs.
-//
-// A repository is a remote plus, per machine, the **main clone** new worktrees
-// are cut from. It lives in the editor's state store next to machines, one
-// entry per repository, for the same reason machines do (see `MACHINES_NS`).
-// Nothing here searches a machine for clones: a main clone is only ever a path
-// the user typed or browsed to, and Fresh checks that path and no other.
-// =============================================================================
-
-interface Repository {
-  id: string;
-  name: string;
-  // The clone URL. Empty for a local-only repository, which can be pointed at
-  // but never cloned.
-  remote: string;
-  // Where a new main clone goes when one is made; `<name>` is the repository's
-  // name.
-  cloneNewTo: string;
-  // Machine key (see `machineOptionKey`) → that machine's main clone.
-  clones: Record<string, string>;
-  // A plain folder rather than a git repository: no remote, no worktrees —
-  // a workspace opens in the folder itself. Absent means git.
-  kind?: "folder";
-}
-
-const REPOS_NS = "repositories";
-const DEFAULT_CLONE_NEW_TO = "~/src/<name>";
-
-let reposCache: Repository[] | null = null;
-
-function invalidateRepositories(): void {
-  reposCache = null;
-}
-
-function parseRepository(raw: string): Repository | null {
-  try {
-    const x = JSON.parse(raw) as Partial<Repository>;
-    if (typeof x.id !== "string" || typeof x.name !== "string") return null;
-    const clones: Record<string, string> = {};
-    for (const [k, v] of Object.entries(x.clones ?? {})) {
-      if (typeof v === "string" && v) clones[k] = v;
-    }
-    return {
-      id: x.id,
-      name: x.name,
-      remote: typeof x.remote === "string" ? x.remote : "",
-      cloneNewTo: typeof x.cloneNewTo === "string" && x.cloneNewTo ? x.cloneNewTo : DEFAULT_CLONE_NEW_TO,
-      clones,
-      ...(x.kind === "folder" ? { kind: "folder" as const } : {}),
-    };
-  } catch {
-    return null;
-  }
-}
-
-function loadRepositories(): Repository[] {
-  if (reposCache) return reposCache;
-  const out: Repository[] = [];
-  for (const id of editor.stateKeys(REPOS_NS)) {
-    if (!isSafeMachineId(id)) continue;
-    const raw = editor.stateGet(REPOS_NS, id);
-    const r = raw ? parseRepository(raw) : null;
-    if (r && r.id === id) out.push(r);
-  }
-  out.sort((a, b) => a.name.localeCompare(b.name));
-  reposCache = out;
-  return out;
-}
-
-function repoById(id: string | null): Repository | null {
-  if (!id) return null;
-  return loadRepositories().find((r) => r.id === id) ?? null;
-}
-
-function upsertRepository(r: Repository): void {
-  if (!isSafeMachineId(r.id)) return;
-  editor.stateSet(REPOS_NS, r.id, JSON.stringify(r, null, 2));
-  invalidateRepositories();
-}
-
-function removeRepository(id: string): void {
-  if (!isSafeMachineId(id)) return;
-  editor.stateDelete(REPOS_NS, id);
-  invalidateRepositories();
-}
-
-function newRepoId(): string {
-  return `r-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
-}
-
-// `git@github.com:sinelaw/fresh.git` → `fresh`.
-function repoNameFromRemote(url: string): string {
-  const tail = url.trim().replace(/\/+$/, "").split(/[/:]/).pop() ?? "";
-  return tail.replace(/\.git$/, "");
-}
-
-// `github.com/sinelaw/fresh` for any of the ways one remote is spelled (ssh,
-// https, with or without `.git`), so two spellings compare equal.
-function remoteIdentity(url: string): string {
-  let s = url.trim().toLowerCase();
-  s = s.replace(/^[a-z+]+:\/\//, "").replace(/^[^@/]+@/, "");
-  s = s.replace(/^([^/:]+):(?!\d+\/)/, "$1/");
-  s = s.replace(/^([^/:]+):\d+\//, "$1/");
-  return s.replace(/\.git$/, "").replace(/\/+$/, "");
-}
-
-function sameRemote(a: string, b: string): boolean {
-  return !!a.trim() && !!b.trim() && remoteIdentity(a) === remoteIdentity(b);
-}
-
-// The remote as a row shows it: `github.com/sinelaw/fresh`, or `local only`.
-function repoRemoteLabel(r: Repository): string {
-  if (r.remote) return remoteIdentity(r.remote);
-  // Nothing to clone from, so where it is says what it is: the path on this
-  // machine, or `machine:path` elsewhere.
-  const at = cloneMachineKeys()
-    .filter((k) => r.clones[k])
-    .map((k) => (k === "local" ? tildePath(expandHome(r.clones[k])) : `${machineKeyLabel(k)}:${r.clones[k]}`));
-  if (at.length) return at.join(" · ");
-  return r.kind === "folder" ? editor.t("repo.plain_folder") : editor.t("repo.local_only");
-}
-
-// A machine's key in `Repository.clones`: Local or a saved machine. The
-// devcontainer has no clone of its own.
-function machineOptionKey(o: MachineOption | undefined): string | null {
-  if (!o) return null;
-  return o.kind === "local" || o.kind === "machine" ? o.key : null;
-}
-
-function machineKeyLabel(key: string): string {
-  if (key === "local") return editor.t("machine.local");
-  return machineById(key)?.name ?? key;
-}
-
-// Every machine a main clone can live on, in the Machine control's order.
-function cloneMachineKeys(): string[] {
-  return ["local", ...loadMachines().map((m) => m.id)];
-}
-
-// A remote path for a remote shell: `~/x` stays expandable there (quoting the
-// tilde would make it literal), everything else is quoted.
-function remoteShellPath(p: string): string {
-  if (p === "~") return '"$HOME"';
-  if (p.startsWith("~/")) return `"$HOME"/${shQuote(p.slice(2))}`;
-  return shQuote(p);
-}
-
-// How a main-clone path checks out. Only the path given is looked at.
-interface ClonePathCheck {
-  state: "ok" | "missing" | "wrong_remote" | "not_git" | "unreachable" | "empty";
-  branch: string;
-  dirty: boolean;
-  origin: string;
-  error: string;
-  // The clone's top folder, when the path is inside one.
-  top?: string;
-}
-
-// Ask one machine about one path: does it exist, is it a repository, what is
-// its origin and branch. Local runs git directly; a remote asks once over ssh.
-async function checkClonePath(
-  machineKey: string,
-  path: string,
-  remote: string,
-): Promise<ClonePathCheck> {
-  const none: ClonePathCheck = { state: "empty", branch: "", dirty: false, origin: "", error: "" };
-  const p = path.trim();
-  if (!p) return none;
-  const script = [
-    `cd ${machineKey === "local" ? shQuote(expandHome(p)) : remoteShellPath(p)} 2>/dev/null || { echo MISSING; exit 0; }`,
-    "git rev-parse --show-toplevel >/dev/null 2>&1 || { echo NOTGIT; exit 0; }",
-    "echo GIT",
-    "git remote get-url origin 2>/dev/null || echo",
-    "git symbolic-ref --short HEAD 2>/dev/null || echo",
-    "git rev-parse --show-toplevel 2>/dev/null || echo",
-    "git status --porcelain 2>/dev/null | head -1",
-  ].join("; ");
-  const h = machineShell(machineKey, script, REMOTE_PROBE_TIMEOUT_S);
-  if (!h) return { ...none, state: "unreachable", error: editor.t("repo.err_no_ssh") };
-  const r = await h;
-  if (r.exit_code !== 0) {
-    const err = (r.stderr || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop() || "";
-    return { ...none, state: "unreachable", error: err || editor.t("err.connection_failed") };
-  }
-  const lines = (r.stdout || "").split(/\r?\n/);
-  if (lines[0] === "MISSING") return { ...none, state: "missing" };
-  if (lines[0] === "NOTGIT") return { ...none, state: "not_git" };
-  const origin = (lines[1] || "").trim();
-  const out: ClonePathCheck = {
-    state: "ok",
-    branch: (lines[2] || "").trim(),
-    top: (lines[3] || "").trim(),
-    dirty: !!(lines[4] || "").trim(),
-    origin,
-    error: "",
-  };
-  if (remote && !sameRemote(remote, origin)) out.state = "wrong_remote";
-  return out;
-}
-
-// The ssh argv for a saved ssh machine's key.
-function machineKeySshArgv(key: string, timeout: number): string[] | null {
-  const base = ["-o", "BatchMode=yes", "-o", `ConnectTimeout=${timeout}`];
-  const m = machineById(key);
-  if (!m || m.kind !== "ssh") return null;
-  const { dest, port } = parseSshTarget(m.target);
-  if (!dest) return null;
-  return [
-    ...base,
-    ...(port ? ["-p", port] : []),
-    ...(m.identity.trim() ? ["-i", expandHome(m.identity.trim())] : []),
-    ...(m.options.trim() ? m.options.trim().split(/\s+/) : []),
-    "--",
-    dest,
-  ];
-}
-
-// A path quoted for a shell on `machineKey`.
-function shellPathOn(machineKey: string, p: string): string {
-  return machineKey === "local" ? shQuote(expandHome(p)) : remoteShellPath(p);
-}
-
-// `sh -c script` on a machine: locally, or over ssh for a saved machine. On
-// a remote, ssh hands its command to the login shell, which may not be a
-// POSIX one (fish, csh), so the script is wrapped in `sh -c` there too.
-function machineShell(machineKey: string, script: string, timeout: number): ProcessHandle<SpawnResult> | null {
-  if (machineKey === "local") return editor.spawnHostProcess("sh", ["-c", script]);
-  const argv = machineKeySshArgv(machineKey, timeout);
-  return argv ? editor.spawnHostProcess("ssh", [...argv, `sh -c ${shQuote(script)}`]) : null;
-}
-
-// A staging folder beside `path`, with a name nothing else uses.
-function cloneStagingPath(path: string): string {
-  const p = path.trim().replace(/\/+$/, "");
-  const i = p.lastIndexOf("/");
-  const parent = i < 0 ? "." : i === 0 ? "" : p.slice(0, i);
-  return `${parent}/.fresh-clone-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-// A `git clone` in progress. `done` resolves when it has finished, failed or
-// been cancelled; `cancel` stops it and resolves once it has cleaned up.
-interface CloneJob {
-  done: Promise<SpawnResult>;
-  cancel(): Promise<void>;
-  // Whether `cancel` was called: a cancelled clone records nothing.
-  readonly cancelled: boolean;
-}
-
-// Clone `remote` to `path` on a machine.
-//
-// The clone goes into a staging folder beside `path` and is moved into place
-// only when it succeeded, so a failure or a cancel removes only that staging
-// folder. Nothing that was already at `path` is touched: an existing file or
-// non-empty folder fails the clone before it starts, and an empty folder is
-// replaced only by the finished clone.
-function startClone(machineKey: string, remote: string, path: string): CloneJob | null {
-  if (machineKey !== "local" && !machineKeySshArgv(machineKey, REMOTE_CREATE_TIMEOUT_S)) return null;
-  const dest = shellPathOn(machineKey, path.trim());
-  const stagePath = cloneStagingPath(path);
-  const stage = shellPathOn(machineKey, stagePath);
-  const taken = `echo ${shQuote(`fatal: destination path '${path.trim()}' already exists and is not an empty directory.`)} >&2`;
-  let current: ProcessHandle<SpawnResult> | null = null;
-  let cancelled = false;
-  // Once the clone is moving into place, a cancel waits for it instead: the
-  // move can't be undone halfway, and a finished clone is kept and recorded.
-  let finishing = false;
-  const fail = (stderr: string): SpawnResult => ({ stdout: "", stderr, exit_code: -1 });
-  // Only the check and the clone can be killed by a cancel; the cleanup and
-  // the final move always run to the end.
-  const run = async (h: ProcessHandle<SpawnResult> | null, killable = true): Promise<SpawnResult> => {
-    if (!h) return fail(editor.t("repo.err_no_ssh"));
-    if (killable) current = h;
-    try {
-      return await h;
-    } finally {
-      current = null;
-    }
-  };
-  const done = (async (): Promise<SpawnResult> => {
-    // A symlink is refused outright, even to an empty folder: the clone is
-    // moved into place with `rmdir` + `mv`, which would not follow it.
-    const pre = await run(machineShell(
-      machineKey,
-      `if [ -L ${dest} ] || { [ -e ${dest} ] && ! { [ -d ${dest} ] && [ -z "$(ls -A ${dest} 2>/dev/null)" ]; }; }; then ${taken}; exit 1; fi`,
-      REMOTE_PROBE_TIMEOUT_S,
-    ));
-    if (cancelled) return fail("cancelled");
-    if (pre.exit_code !== 0) return pre;
-    // Locally git itself is the process, so a cancel kills the clone.
-    const cloned = await run(machineKey === "local"
-      ? editor.spawnHostProcess("git", ["clone", "--quiet", remote, expandHome(stagePath)])
-      : machineShell(machineKey, `git clone --quiet ${shQuote(remote)} ${stage}`, REMOTE_CREATE_TIMEOUT_S));
-    if (cancelled || cloned.exit_code !== 0) {
-      await run(machineShell(machineKey, `rm -rf ${stage}`, REMOTE_PROBE_TIMEOUT_S), false);
-      return cancelled ? fail("cancelled") : cloned;
-    }
-    // `rmdir` only removes an empty folder, so a target that filled up
-    // meanwhile stays as it is and the clone is dropped instead; so is one
-    // that can't be moved there.
-    finishing = true;
-    return await run(machineShell(
-      machineKey,
-      `if [ -L ${dest} ] || { [ -e ${dest} ] && ! rmdir ${dest} 2>/dev/null; }; then ${taken}; rm -rf ${stage}; exit 1; fi; mv ${stage} ${dest} || { rm -rf ${stage}; exit 1; }`,
-      REMOTE_PROBE_TIMEOUT_S,
-    ), false);
-  })();
-  return {
-    done,
-    get cancelled(): boolean {
-      return cancelled;
-    },
-    async cancel(): Promise<void> {
-      if (finishing) {
-        await done;
-        return;
-      }
-      cancelled = true;
-      const h: ProcessHandle<SpawnResult> | null = current;
-      if (h) await h.kill();
-      await done;
-    },
-  };
 }
 
 // A clone whose dialog closed while it ran reports in the status bar instead.
@@ -9496,11 +7668,6 @@ function finishDetachedClone(res: SpawnResult, path: string, machineKey: string,
   // A dialog open now may be showing that project: show it with its clone.
   renderRepoDialog();
   renderForm();
-}
-
-// The last line a failed git or ssh wrote, as the reason to show.
-function lastErrorLine(r: SpawnResult): string {
-  return (r.stderr || r.stdout || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop() || "";
 }
 
 // ── The form's Project control ───────────────────────────────────────────────
@@ -10142,38 +8309,6 @@ function resumeSuspendedForm(): boolean {
   return true;
 }
 
-// =============================================================================
-// Where a project is on one machine (§4.17)
-// =============================================================================
-//
-// A project remembers one folder per machine. Nobody has to set that up
-// front: the first time a project is used on a machine that has none, Launch
-// asks — clone it there, or name the folder it is already in — and the answer
-// is kept. The advanced per-machine rows in Projects ask the same question.
-//
-// New clones go in a per-machine folder (`~/src` by default), as
-// `<that folder>/<name>`; the question offers to remember a different one.
-
-const CLONE_BASES_KEY = "orchestrator.clone_bases";
-const DEFAULT_CLONE_BASE = "~/src";
-
-function cloneBase(machineKey: string): string {
-  const all = editor.getGlobalState(CLONE_BASES_KEY) as Record<string, string> | undefined;
-  const b = all?.[machineKey];
-  return typeof b === "string" && b.trim() ? b.trim() : DEFAULT_CLONE_BASE;
-}
-
-function setCloneBase(machineKey: string, base: string): void {
-  const all = { ...((editor.getGlobalState(CLONE_BASES_KEY) as Record<string, string> | undefined) ?? {}) };
-  all[machineKey] = base;
-  editor.setGlobalState(CLONE_BASES_KEY, all);
-}
-
-// Where a clone of `r` goes on a machine, unless the user says otherwise.
-function cloneTarget(r: Repository, machineKey: string): string {
-  return `${cloneBase(machineKey).replace(/\/+$/, "")}/${r.name}`;
-}
-
 // What the shared path picker (`lib/pickers.ts`) browses through: a machine's
 // folders, local or over ssh, titled with the machine's name.
 const browseSource: BrowseSource = {
@@ -10250,12 +8385,6 @@ function newPlaceAsk(r: Repository, machineKey: string, how: "clone" | "existing
     error: "",
   };
   return a;
-}
-
-function placeParent(p: string): string {
-  const t = p.trim().replace(/\/+$/, "");
-  const i = t.lastIndexOf("/");
-  return i > 0 ? t.slice(0, i) : t;
 }
 
 // The rows of the question, without its buttons (the host places those).
@@ -10653,17 +8782,6 @@ function urlPathFollowsName(d: RepoDialogState): void {
   scheduleRepoPathCheck();
 }
 
-// Whether two spellings name the same folder on a machine (`~` expanded
-// locally; trailing slashes aside).
-function samePath(machineKey: string, a: string, b: string): boolean {
-  const norm = (x: string) => (machineKey === "local" ? expandHome(x) : x).replace(/\/+$/, "");
-  const [x, y] = [norm(a), norm(b)];
-  if (x === y) return true;
-  // A remote `~/…` cannot be expanded here; the machine answered with the
-  // absolute path, which ends the same way.
-  return machineKey !== "local" && x.startsWith("~/") && y.endsWith(x.slice(1));
-}
-
 // The Add Project switch opens where it was last left.
 const ADD_FROM_KEY = "orchestrator.last_add_from";
 function lastAddFrom(): "url" | "folder" {
@@ -10736,7 +8854,6 @@ function repoMachineOptions(d: RepoDialogState): { key: string; label: string }[
     return { key: k, label: `${r?.clones[k] ? "✓" : "·"} ${name}` };
   });
 }
-
 
 function buildRepoDialogSpec(): WidgetSpec {
   const d = repoDialog;
@@ -10970,7 +9087,6 @@ function repoActionRows(d: RepoDialogState, r: Repository): WidgetSpec[] {
     ),
   ];
 }
-
 
 // Where the project is: one line, and — behind `▹ Machines` — a row per
 // machine to set, change or forget it by hand (§4.11). Nobody needs those
@@ -11213,14 +9329,6 @@ async function listMachineDir(
   };
 }
 
-function parentDir(dir: string): string {
-  const t = dir.replace(/\/+$/, "");
-  if (t === "" || t === "/") return "/";
-  if (t === "~") return expandHome("~").replace(/\/[^/]+$/, "") || "/";
-  const i = t.lastIndexOf("/");
-  return i <= 0 ? "/" : t.slice(0, i);
-}
-
 // Whether Browse can pick a folder that is not a clone: Add Project's
 // Folder source, and a plain-folder project's folder.
 function browsePicksAnyFolder(d: RepoDialogState): boolean {
@@ -11312,45 +9420,6 @@ async function cancelRepoClone(): Promise<void> {
     await c.job.cancel();
     await recheckRepoPath();
   }
-}
-
-
-// ── Save ─────────────────────────────────────────────────────────────────────
-
-// What Add Project saves: a new project, or this machine's clone of one that
-// has the same remote.
-interface ProjectAdd {
-  name: string;
-  remote: string;
-  path: string;
-  machineKey: string;
-  // A folder that is not a repository, added as a plain folder project.
-  plain: boolean;
-  // Make the clone's parent this machine's clone folder.
-  rememberBase: boolean;
-  cloneNewTo: string;
-}
-
-// Record a project. A remote that is already a project adds this machine's
-// clone to that project; it never renames it or moves a clone it already has.
-// The error, when there is one, is the text to show.
-function addProject(o: ProjectAdd): { repo: Repository } | { error: string } {
-  const existing = o.remote ? loadRepositories().find((r) => sameRemote(r.remote, o.remote)) : null;
-  const known = existing?.clones[o.machineKey];
-  if (existing && known && !samePath(o.machineKey, known, o.path)) {
-    return { error: editor.t("repo.err_remote_taken", { name: existing.name, path: known, machine: machineKeyLabel(o.machineKey) }) };
-  }
-  // A name picks a repository in the Project list, so two cannot share one.
-  if (!existing && loadRepositories().some((r) => r.name === o.name)) {
-    return { error: editor.t("repo.err_name_taken", { name: o.name }) };
-  }
-  const r: Repository = existing ?? { id: newRepoId(), name: o.name, remote: o.remote, cloneNewTo: o.cloneNewTo, clones: {} };
-  if (o.plain) r.kind = "folder";
-  r.clones[o.machineKey] = o.path;
-  if (existing) editor.setStatus(editor.t("repo.added_to_existing", { name: existing.name }));
-  if (o.rememberBase) setCloneBase(o.machineKey, placeParent(o.path));
-  upsertRepository(r);
-  return { repo: r };
 }
 
 function saveRepoDialog(): void {
@@ -12164,146 +10233,6 @@ registerHandler("orchestrator_machines", () => {
   openMachinesDialog();
 });
 
-// === `~/.ssh/config` ========================================================
-//
-// Reading it is the whole of Fresh's involvement with the file: it populates
-// the Host picker and is never written to (design §4.4, §5.3). A host saved
-// with Fresh is a Fresh machine; a host here is an ssh host.
-
-interface SshConfigHost {
-  alias: string;
-  hostName?: string;
-  user?: string;
-  port?: string;
-}
-
-// The editor's resolved home, not the process env: a test that redirects the
-// editor's home directory must redirect what `~/.ssh/config` means with it.
-function homeDir(): string {
-  return editor.getHomeDir() || editor.getEnv("HOME") || editor.getEnv("USERPROFILE") || "";
-}
-
-// Whether `p` is a folder on this computer (`fileExists` is true for a file
-// too). A workspace's terminal can only start in one of these.
-function isLocalDir(p: string): boolean {
-  if (!p) return false;
-  const st = editor.fileStat(editor.localPath(p)) as { isDir?: boolean } | null;
-  return !!st?.isDir;
-}
-
-// Expand a leading `~` and resolve a relative path against `~/.ssh`, which
-// is what ssh does for `Include` and identity files.
-function sshPath(p: string): string {
-  const home = homeDir();
-  if (p.startsWith("~/")) return `${home}/${p.slice(2)}`;
-  if (p.startsWith("/") || /^[A-Za-z]:[\\/]/.test(p)) return p;
-  return `${home}/.ssh/${p}`;
-}
-
-// The files a (possibly globbed) `Include` names. One `*`/`?` glob in the
-// last segment is what managed setups use (`config.d/*`); anything fancier
-// is matched as a literal.
-function sshIncludeFiles(pattern: string): string[] {
-  const full = sshPath(pattern);
-  const slash = full.lastIndexOf("/");
-  const dir = slash >= 0 ? full.slice(0, slash) : ".";
-  const leaf = slash >= 0 ? full.slice(slash + 1) : full;
-  if (!/[*?]/.test(leaf)) return editor.fileExists(editor.localPath(full)) ? [full] : [];
-  const re = new RegExp("^" + leaf.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$");
-  try {
-    return editor.readDir(editor.localPath(dir))
-      .filter((e) => !e.is_dir && re.test(e.name))
-      .map((e) => `${dir}/${e.name}`)
-      .sort();
-  } catch {
-    return [];
-  }
-}
-
-// Parse one ssh config file into `hosts`, following `Include`. A `Host`
-// line carries several aliases and every one of them gets the block's
-// settings; patterns (`*`, `?`, `!`) are defaults, not hosts, and are
-// dropped; ssh's first-obtained-value-wins rule is kept per alias.
-// `seen` is every config path already parsed on this walk. The depth cap
-// alone bounds recursion but not work: `Include config.d/*` in a file that
-// the glob itself matches re-reads the whole directory at every level, so a
-// user with twenty files there pays twenty to the eighth. Visiting each file
-// once also makes a diamond include (two files including a third) parse it
-// once, which is what OpenSSH's first-value-wins semantics assume anyway.
-function parseSshConfig(
-  path: string,
-  hosts: SshConfigHost[],
-  depth: number,
-  seen: Set<string>,
-): void {
-  if (depth > 8 || seen.has(path)) return;
-  seen.add(path);
-  // The config lives on this machine even when the active window is a
-  // remote one, hence `localPath`. A missing file reads back as null or
-  // undefined depending on the path form; either way nothing to parse.
-  const text = editor.readFile(editor.localPath(path));
-  if (!text) return;
-  let block: SshConfigHost[] = [];
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim();
-    if (line === "" || line.startsWith("#")) continue;
-    const m = /^(\S+?)(?:\s*=\s*|\s+)(.*)$/.exec(line);
-    if (!m) continue;
-    const key = m[1].toLowerCase();
-    const value = m[2].trim().replace(/^"(.*)"$/, "$1");
-    if (key === "host") {
-      block = [];
-      for (const alias of value.split(/\s+/)) {
-        if (!alias || /[*?!]/.test(alias)) continue;
-        let h = hosts.find((x) => x.alias === alias);
-        if (!h) {
-          h = { alias };
-          hosts.push(h);
-        }
-        block.push(h);
-      }
-      continue;
-    }
-    if (key === "match") {
-      block = [];
-      continue;
-    }
-    if (key === "include") {
-      for (const pat of value.split(/\s+/)) {
-        for (const file of sshIncludeFiles(pat)) parseSshConfig(file, hosts, depth + 1, seen);
-      }
-      continue;
-    }
-    for (const h of block) {
-      if (key === "hostname" && h.hostName === undefined) h.hostName = value;
-      else if (key === "user" && h.user === undefined) h.user = value;
-      else if (key === "port" && h.port === undefined) h.port = value;
-    }
-  }
-}
-
-// Every named host `~/.ssh/config` configures, in file order. Empty when
-// there is no config, so the form falls back to a plain Host field.
-function sshConfigHosts(): SshConfigHost[] {
-  const hosts: SshConfigHost[] = [];
-  const home = homeDir();
-  if (home) parseSshConfig(`${home}/.ssh/config`, hosts, 0, new Set());
-  return hosts;
-}
-
-// What ssh will connect to for a picked host, for the note under the
-// picker: `user@hostname:port`, with the alias standing in for a `HostName`
-// that carries a `%h`-style token ssh expands and we cannot.
-function sshResolvedTarget(h: SshConfigHost): string {
-  const raw = h.hostName && !h.hostName.includes("%") ? h.hostName : h.alias;
-  // An IPv6 literal is bracketed, so the `:port` this appends is still the
-  // port — `::1` and `22` joined bare reads as a host of `::1:22`, which
-  // `parseSshTarget` can only take whole, losing the port.
-  const host = raw.includes(":") && !raw.startsWith("[") ? `[${raw}]` : raw;
-  return (h.user ? `${h.user}@` : "") + host + (h.port ? `:${h.port}` : "");
-}
-
-
 // === The form grid ==========================================================
 //
 // One rule does most of the work: every control shares `FORM_LABEL_W` and the
@@ -12321,13 +10250,6 @@ const FORM_LABEL_W = 16;
 // below reads `FORM_HEIGHT_PCT` rather than approximating it.
 const FORM_WIDTH_PCT = 75;
 const FORM_HEIGHT_PCT = 90;
-
-// How long the form's remote git probe waits for a connection. Short,
-// because it runs while the user is still typing and a dialog that stalls on
-// an unreachable host is worse than one that says it could not tell. The
-// create itself is allowed longer — by then the user has committed.
-const REMOTE_PROBE_TIMEOUT_S = 6;
-const REMOTE_CREATE_TIMEOUT_S = 20;
 
 // Drop the trailing colon some labels carry — the control adds its own.
 function formLabel(key: string): string {
@@ -12398,19 +10320,6 @@ function field(
 // A form toggle: chip-first, indented into the field column.
 function formToggle(checked: boolean, lbl: string, key: string): WidgetSpec {
   return toggle(checked, lbl, { key, labelWidth: FORM_LABEL_W });
-}
-
-// === The Machine control (design §5.1, §3.8) ===============================
-//
-// The form's one host control, in every mode: Local, the saved machines and
-// the devcontainer in this project. A remote runs only on a saved machine;
-// the `+ Add machine…` button under the control is how one is added.
-
-interface MachineOption {
-  key: string;
-  label: string;
-  kind: "local" | "machine" | "devcontainer";
-  machine?: Machine;
 }
 
 function machineOptions(): MachineOption[] {
@@ -13175,13 +11084,6 @@ function repoWhereRows(f: NewSessionForm, r: Repository): WidgetSpec[] {
     label(`${formLabel(r.kind === "folder" ? "repo.folder" : "form.main_clone").padStart(FORM_LABEL_W)}: ${tildePath(clone)}`),
     fieldColumnRow(actionButton(editor.t("form.change_clone"), "change_clone")),
   ];
-}
-
-// A path under the home directory as `~/…`, the way it is usually typed.
-function tildePath(p: string): string {
-  const home = homeDir();
-  if (home && (p === home || p.startsWith(home + "/"))) return "~" + p.slice(home.length);
-  return p;
 }
 
 // A git folder that belongs to a known repository says so, and offers to make
@@ -15925,10 +13827,6 @@ function currentWorkspaceIds(): WorkspaceIds {
     windowId: id,
     root: info?.root ?? editor.getCwd(),
   };
-}
-
-function trimmed(value: string | undefined): string {
-  return typeof value === "string" ? value.trim() : "";
 }
 
 /// Yield once, so the caller's `await` is attached before anything below can

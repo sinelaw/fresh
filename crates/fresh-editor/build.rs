@@ -282,7 +282,8 @@ fn is_plugin_source(name: &str) -> bool {
 /// is extracted, which names the directory it is extracted to. Left out:
 /// `tests/` and `examples/`, which nothing reads at run time, and, when the
 /// plugins were compiled (their JavaScript, in `precompiled`, is extracted
-/// instead), their TypeScript and the `lib/` modules it bundles.
+/// instead), their TypeScript and the modules it bundles: `lib/`, and a
+/// plugin's own folder (`orchestrator/` beside `orchestrator.ts`).
 /// `lib/fresh.d.ts` stays: user plugins and `init.ts` get their types from it.
 #[cfg(feature = "embed-plugins")]
 fn stage_embedded_plugins(precompiled: Option<&Path>) {
@@ -304,6 +305,11 @@ fn stage_embedded_plugins(precompiled: Option<&Path>) {
         match rel.parent().and_then(|p| p.to_str()) {
             Some("") => is_plugin_source(name),
             Some("lib") => name.ends_with(".ts") && !name.ends_with(".d.ts"),
+            // A plugin's own modules (`orchestrator/` beside `orchestrator.ts`)
+            // are bundled into its JavaScript, as `lib/` is.
+            Some(dir) => {
+                is_plugin_source(name) && Path::new("plugins").join(format!("{dir}.ts")).is_file()
+            }
             _ => false,
         }
     };

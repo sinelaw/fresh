@@ -108,6 +108,26 @@ pub fn copy_plugin(plugins_dir: &Path, plugin_name: &str) {
                 .unwrap_or_else(|e| panic!("Failed to copy {plugin_name}.{sidecar}: {e}"));
         }
     }
+
+    // A plugin split into modules keeps them in a folder of its own name
+    // (`plugins/orchestrator/` next to `orchestrator.ts`).
+    let modules = source_dir.join(plugin_name);
+    if modules.is_dir() {
+        copy_dir(&modules, &plugins_dir.join(plugin_name));
+    }
+}
+
+fn copy_dir(src: &Path, dst: &Path) {
+    fs::create_dir_all(dst).unwrap();
+    for entry in fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        let target = dst.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).unwrap();
+        }
+    }
 }
 
 /// Copy the plugins/lib directory (contains TypeScript declarations like fresh.d.ts)
