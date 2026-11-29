@@ -236,6 +236,25 @@ fn a_reported_program_is_resumed_and_the_shell_returns_after_it() {
     harness.wait_for_screen_contains("SHELL-START-2").unwrap();
     run_in_terminal(&mut harness, "echo BACK$((1+2))");
     harness.wait_for_screen_contains("BACK3").unwrap();
+
+    // The quit is saved at once: an editor killed now (dropped without
+    // `shutdown`) comes back with the shell, not the program.
+    drop(harness);
+    let mut harness = fx.harness(true);
+    harness.startup(true, &[]).unwrap();
+    harness.render().unwrap();
+    let resumed = resumed_marker(&fx.elsewhere, 3);
+    harness
+        .wait_until(|h| {
+            let s = h.screen_to_string();
+            s.contains(&resumed) || s.contains("SHELL-START-3")
+        })
+        .unwrap();
+    let screen = harness.screen_to_string();
+    assert!(
+        !screen.contains(&resumed),
+        "a program quit after being resumed must not come back.\nScreen:\n{screen}"
+    );
 }
 
 #[test]
