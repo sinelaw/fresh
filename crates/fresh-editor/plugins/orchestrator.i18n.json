@@ -540,7 +540,11 @@
     "dock.ctx_take_over": "Поемане тук",
     "dock.ctx_open_desktop": "Отваряне в Claude Desktop",
     "status.external_desktop": "%{name} е отворено в Claude Desktop",
-    "status.external_taking_over": "Поемане на %{name} на %{host}…"
+    "status.external_taking_over": "Поемане на %{name} на %{host}…",
+    "repo.err_remote_taken": "That remote is already the project %{name}, cloned at %{path} on this machine.",
+    "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
+    "pill.pr_merged": " merged",
+    "pill.pr_closed": " closed"
   },
   "cs": {
     "backend.devcontainer": "Devcontainer",
@@ -1083,7 +1087,11 @@
     "dock.ctx_take_over": "Převzít sem",
     "dock.ctx_open_desktop": "Otevřít v Claude Desktop",
     "status.external_desktop": "%{name} otevřeno v Claude Desktop",
-    "status.external_taking_over": "Přebírání %{name} na %{host}…"
+    "status.external_taking_over": "Přebírání %{name} na %{host}…",
+    "repo.err_remote_taken": "That remote is already the project %{name}, cloned at %{path} on this machine.",
+    "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
+    "pill.pr_merged": " merged",
+    "pill.pr_closed": " closed"
   },
   "de": {
     "backend.devcontainer": "Devcontainer",
@@ -1626,7 +1634,11 @@
     "dock.ctx_take_over": "Hier übernehmen",
     "dock.ctx_open_desktop": "In Claude Desktop öffnen",
     "status.external_desktop": "%{name} in Claude Desktop geöffnet",
-    "status.external_taking_over": "%{name} auf %{host} wird übernommen…"
+    "status.external_taking_over": "%{name} auf %{host} wird übernommen…",
+    "repo.err_remote_taken": "That remote is already the project %{name}, cloned at %{path} on this machine.",
+    "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
+    "pill.pr_merged": " merged",
+    "pill.pr_closed": " closed"
   },
   "en": {
     "backend.devcontainer": "Devcontainer",
@@ -2169,7 +2181,11 @@
     "dock.ctx_take_over": "Take Over Here",
     "dock.ctx_open_desktop": "Open in Claude Desktop",
     "status.external_desktop": "Opened %{name} in Claude Desktop",
-    "status.external_taking_over": "Taking over %{name} on %{host}…"
+    "status.external_taking_over": "Taking over %{name} on %{host}…",
+    "repo.err_remote_taken": "That remote is already the project %{name}, cloned at %{path} on this machine.",
+    "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
+    "pill.pr_merged": " merged",
+    "pill.pr_closed": " closed"
   },
   "es": {
     "backend.devcontainer": "Devcontainer",
@@ -2712,7 +2728,11 @@
     "dock.ctx_take_over": "Tomar el control aquí",
     "dock.ctx_open_desktop": "Abrir en Claude Desktop",
     "status.external_desktop": "%{name} abierto en Claude Desktop",
-    "status.external_taking_over": "Tomando el control de %{name} en %{host}…"
+    "status.external_taking_over": "Tomando el control de %{name} en %{host}…",
+    "repo.err_remote_taken": "That remote is already the project %{name}, cloned at %{path} on this machine.",
+    "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
+    "pill.pr_merged": " merged",
+    "pill.pr_closed": " closed"
   },
   "fr": {
     "backend.devcontainer": "Devcontainer",
@@ -3255,7 +3275,11 @@
     "dock.ctx_take_over": "Reprendre ici",
     "dock.ctx_open_desktop": "Ouvrir dans Claude Desktop",
     "status.external_desktop": "%{name} ouvert dans Claude Desktop",
-    "status.external_taking_over": "Reprise de %{name} sur %{host}…"
+    "status.external_taking_over": "Reprise de %{name} sur %{host}…",
+    "repo.err_remote_taken": "That remote is already the project %{name}, cloned at %{path} on this machine.",
+    "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
+    "pill.pr_merged": " merged",
+    "pill.pr_closed": " closed"
   },
   "it": {
     "backend.devcontainer": "Devcontainer",
@@ -3798,7 +3822,11 @@
     "dock.ctx_take_over": "Prendi il controllo qui",
     "dock.ctx_open_desktop": "Apri in Claude Desktop",
     "status.external_desktop": "%{name} aperto in Claude Desktop",
-    "status.external_taking_over": "Presa di controllo di %{name} su %{host}…"
+    "status.external_taking_over": "Presa di controllo di %{name} su %{host}…",
+    "repo.err_remote_taken": "That remote is already the project %{name}, cloned at %{path} on this machine.",
+    "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
+    "pill.pr_merged": " merged",
+    "pill.pr_closed": " closed"
   },
   "ja": {
     "backend.devcontainer": "Devcontainer",
@@ -4341,7 +4369,11 @@
     "dock.ctx_take_over": "ここで引き継ぐ",
     "dock.ctx_open_desktop": "Claude Desktop で開く",
     "status.external_desktop": "%{name} を Claude Desktop で開きました",
-    "status.external_taking_over": "%{host} の %{name} を引き継いでいます…"
+    "status.external_taking_over": "%{host} の %{name} を引き継いでいます…",
+    "repo.err_remote_taken": "That remote is already the project %{name}, cloned at %{path} on this machine.",
+    "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
+    "pill.pr_merged": " merged",
+    "pill.pr_closed": " closed"
   },
   "ko": {
     "backend.devcontainer": "Devcontainer",
@@ -4884,7 +4916,11 @@
     "dock.ctx_take_over": "여기서 이어받기",
     "dock.ctx_open_desktop": "Claude Desktop에서 열기",
     "status.external_desktop": "%{name}을(를) Claude Desktop에서 열었습니다",
-    "status.external_taking_over": "%{host}의 %{name} 이어받는 중…"
+    "status.external_taking_over": "%{host}의 %{name} 이어받는 중…",
+    "repo.err_remote_taken": "That remote is already the project %{name}, cloned at %{path} on this machine.",
+    "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
+    "pill.pr_merged": " merged",
+    "pill.pr_closed": " closed"
   },
   "pt-BR": {
     "backend.devcontainer": "Devcontainer",
@@ -5427,7 +5463,11 @@
     "dock.ctx_take_over": "Assumir aqui",
     "dock.ctx_open_desktop": "Abrir no Claude Desktop",
     "status.external_desktop": "%{name} aberto no Claude Desktop",
-    "status.external_taking_over": "Assumindo %{name} em %{host}…"
+    "status.external_taking_over": "Assumindo %{name} em %{host}…",
+    "repo.err_remote_taken": "That remote is already the project %{name}, cloned at %{path} on this machine.",
+    "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
+    "pill.pr_merged": " merged",
+    "pill.pr_closed": " closed"
   },
   "ru": {
     "backend.devcontainer": "Devcontainer",
@@ -5970,7 +6010,11 @@
     "dock.ctx_take_over": "Перехватить сюда",
     "dock.ctx_open_desktop": "Открыть в Claude Desktop",
     "status.external_desktop": "%{name} открыт в Claude Desktop",
-    "status.external_taking_over": "Перехват %{name} на %{host}…"
+    "status.external_taking_over": "Перехват %{name} на %{host}…",
+    "repo.err_remote_taken": "That remote is already the project %{name}, cloned at %{path} on this machine.",
+    "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
+    "pill.pr_merged": " merged",
+    "pill.pr_closed": " closed"
   },
   "th": {
     "backend.devcontainer": "Devcontainer",
@@ -6513,7 +6557,11 @@
     "dock.ctx_take_over": "รับช่วงต่อที่นี่",
     "dock.ctx_open_desktop": "เปิดใน Claude Desktop",
     "status.external_desktop": "เปิด %{name} ใน Claude Desktop แล้ว",
-    "status.external_taking_over": "กำลังรับช่วง %{name} บน %{host}…"
+    "status.external_taking_over": "กำลังรับช่วง %{name} บน %{host}…",
+    "repo.err_remote_taken": "That remote is already the project %{name}, cloned at %{path} on this machine.",
+    "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
+    "pill.pr_merged": " merged",
+    "pill.pr_closed": " closed"
   },
   "uk": {
     "backend.devcontainer": "Devcontainer",
@@ -7056,7 +7104,11 @@
     "dock.ctx_take_over": "Перехопити сюди",
     "dock.ctx_open_desktop": "Відкрити в Claude Desktop",
     "status.external_desktop": "%{name} відкрито в Claude Desktop",
-    "status.external_taking_over": "Перехоплення %{name} на %{host}…"
+    "status.external_taking_over": "Перехоплення %{name} на %{host}…",
+    "repo.err_remote_taken": "That remote is already the project %{name}, cloned at %{path} on this machine.",
+    "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
+    "pill.pr_merged": " merged",
+    "pill.pr_closed": " closed"
   },
   "vi": {
     "backend.devcontainer": "Devcontainer",
@@ -7599,7 +7651,11 @@
     "dock.ctx_take_over": "Tiếp quản tại đây",
     "dock.ctx_open_desktop": "Mở trong Claude Desktop",
     "status.external_desktop": "Đã mở %{name} trong Claude Desktop",
-    "status.external_taking_over": "Đang tiếp quản %{name} trên %{host}…"
+    "status.external_taking_over": "Đang tiếp quản %{name} trên %{host}…",
+    "repo.err_remote_taken": "That remote is already the project %{name}, cloned at %{path} on this machine.",
+    "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
+    "pill.pr_merged": " merged",
+    "pill.pr_closed": " closed"
   },
   "zh-CN": {
     "backend.devcontainer": "Devcontainer",
@@ -8142,6 +8198,10 @@
     "dock.ctx_take_over": "在此接管",
     "dock.ctx_open_desktop": "在 Claude Desktop 中打开",
     "status.external_desktop": "已在 Claude Desktop 中打开 %{name}",
-    "status.external_taking_over": "正在接管 %{host} 上的 %{name}…"
+    "status.external_taking_over": "正在接管 %{host} 上的 %{name}…",
+    "repo.err_remote_taken": "That remote is already the project %{name}, cloned at %{path} on this machine.",
+    "repo.added_to_existing": "That remote is already the project %{name}; this clone was added to it.",
+    "pill.pr_merged": " merged",
+    "pill.pr_closed": " closed"
   }
 }

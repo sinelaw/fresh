@@ -229,7 +229,18 @@ registerHandler("probe_script_agent", async function () {
     }
 });
 
+// A script's agent in the current workspace, without waiting for it.
+registerHandler("probe_script_run_agent", async function () {
+    try {
+        await orch().runAgent({ agent: "bash", wait: false });
+        editor.setStatus("PROBE_RUN_OK");
+    } catch (e: any) {
+        editor.setStatus("PROBE_RUN_FAILED " + e.message);
+    }
+});
+
 editor.registerCommand("Probe Failed Create", "", "probe_failed_create", null);
+editor.registerCommand("Probe Script Run Agent", "", "probe_script_run_agent", null);
 editor.registerCommand("Probe Script Agent", "", "probe_script_agent", null);
 editor.registerCommand("Probe Ssh No Host", "", "probe_ssh_no_host", null);
 editor.registerCommand("Probe Ssh IPv6", "", "probe_ssh_ipv6", null);
@@ -734,6 +745,39 @@ fn a_scripts_agent_is_not_the_dialogs_next_default() {
     h.wait_until(|h| h.screen_to_string().contains("PROBE_AGENT_"))
         .unwrap();
     h.assert_screen_contains("PROBE_AGENT_OK");
+
+    run_command(&mut h, "Orchestrator: New Workspace");
+    h.wait_until(|h| {
+        h.screen_to_string()
+            .contains(crate::common::launch_form::FORM_TITLE)
+    })
+    .unwrap();
+    h.assert_screen_contains("Choose an agent");
+}
+
+/// The same holds for `runAgent`, which launches through the dialog's own
+/// current-workspace path: that path used to save the command as the
+/// dialog's next default, so a script's agent became the user's.
+#[test]
+fn a_scripts_run_agent_is_not_the_dialogs_next_default() {
+    if portable_pty::native_pty_system()
+        .openpty(portable_pty::PtySize {
+            rows: 1,
+            cols: 1,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .is_err()
+    {
+        eprintln!("Skipping: PTY not available");
+        return;
+    }
+    let (_tmp, mut h) = harness();
+
+    run_command(&mut h, "Probe Script Run Agent");
+    h.wait_until(|h| h.screen_to_string().contains("PROBE_RUN_"))
+        .unwrap();
+    h.assert_screen_contains("PROBE_RUN_OK");
 
     run_command(&mut h, "Orchestrator: New Workspace");
     h.wait_until(|h| {
