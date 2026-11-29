@@ -19894,6 +19894,31 @@ editor.on("resize", () => {
 // because it covers the *most recent* output across all sessions, the
 // sweep recomputes (and idles) every quiet session at once.
 let idleSweepToken = 0;
+// Output arrives dozens of times a second and each refresh rebuilds the
+// whole dock: the first after a quiet spell goes at once, the rest at most
+// every OUTPUT_REFRESH_MIN_INTERVAL_MS.
+const OUTPUT_REFRESH_MIN_INTERVAL_MS = 250;
+let outputRefreshPending = false;
+let lastOutputRefreshAt = 0;
+function scheduleOutputRefresh(): void {
+  if (outputRefreshPending) return;
+  const run = (): void => {
+    lastOutputRefreshAt = Date.now();
+    sweepAttention();
+    refreshOpenDialog();
+  };
+  const wait = OUTPUT_REFRESH_MIN_INTERVAL_MS - (Date.now() - lastOutputRefreshAt);
+  if (wait <= 0) {
+    run();
+    return;
+  }
+  outputRefreshPending = true;
+  void editor.delay(wait).then(() => {
+    outputRefreshPending = false;
+    run();
+  });
+}
+
 function scheduleIdleSweep(): void {
   const token = ++idleSweepToken;
   void editor.delay(IDLE_AFTER_MS + 100).then(() => {
@@ -19979,8 +20004,7 @@ editor.on("terminal_output", (payload) => {
       s.terminalTitle = title;
       applyResolvedLabel(s);
     }
-    sweepAttention();
-    refreshOpenDialog();
+    scheduleOutputRefresh();
     // Ensure the row flips back to idle once output stops, even if no
     // further event arrives to trigger a render.
     scheduleIdleSweep();
