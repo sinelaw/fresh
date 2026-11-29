@@ -6129,15 +6129,27 @@ fn run_attach(
     // `emergency_cleanup` below puts stderr back.
     fresh::services::stderr_redirect::redirect_to_log();
 
-    let resume_command = attach_resume_command(
-        session_name,
-        orchestrator_mode,
-        &ssh_url,
-        locale,
-        config,
-        &working_dir,
-    )
-    .filter(|_| resume_in_terminal_enabled(config, &working_dir));
+    let resume_command = {
+        use fresh::services::program_resume::{launch, own_program};
+        let flags = launch::Flags {
+            config,
+            locale,
+            ..launch::Flags::default()
+        };
+        // An SSH daemon would have to be reconnected to.
+        (ssh_url.is_none() && launch::enabled(config, &working_dir))
+            .then(own_program)
+            .flatten()
+            .and_then(|program| {
+                launch::attach(
+                    program,
+                    flags,
+                    session_name,
+                    orchestrator_mode,
+                    &working_dir,
+                )
+            })
+    };
     if let Some(cmd) = resume_command {
         fresh::services::program_resume::report_resume(cmd);
     }
@@ -6202,40 +6214,8 @@ fn run_attach(
     Ok(())
 }
 
-/// The flags that must survive a resume.
-fn resume_flags(
-    config: Option<&Path>,
-    locale: Option<&str>,
-    no_plugins: bool,
-    no_init: bool,
-    safe: bool,
-) -> Option<Vec<String>> {
-    let mut flags = Vec::new();
-    if let Some(config) = config {
-        let config = std::path::absolute(config).ok()?;
-        flags.push("--config".to_string());
-        flags.push(config.to_str()?.to_string());
-    }
-    if let Some(locale) = locale {
-        flags.push("--locale".to_string());
-        flags.push(locale.to_string());
-    }
-    if safe {
-        flags.push("--safe".to_string());
-    } else {
-        if no_plugins {
-            flags.push("--no-plugins".to_string());
-        }
-        if no_init {
-            flags.push("--no-init".to_string());
-        }
-    }
-    Some(flags)
-}
-
-/// OSC 7577 resume command for a direct launch. `--restore` so it works even
-/// with `restore_previous_session` off. `None` for stdin, SSH (would prompt)
-/// and `--no-restore`.
+/// The OSC 7577 resume command for a direct launch: `None` for stdin, SSH
+/// (would prompt) and `--no-restore`.
 fn direct_resume_command(
     args: &Args,
     file_launch: bool,
@@ -6244,88 +6224,36 @@ fn direct_resume_command(
     file_locations: &[FileLocation],
     reading_stdin: bool,
 ) -> Option<fresh::services::program_resume::ResumeCommand> {
-    if reading_stdin
-        || extract_ssh_url_from_files(&args.files)
-            .ok()
-            .flatten()
-            .is_some()
-    {
+    use fresh::services::program_resume::{launch, own_program};
+    let remote = extract_ssh_url_from_files(&args.files)
+        .ok()
+        .flatten()
+        .is_some();
+    if reading_stdin || remote {
         return None;
     }
+    let files: Vec<PathBuf> = file_locations.iter().map(|l| l.path.clone()).collect();
+    let kind = match &args.diff {
+        Some((left, right)) => launch::Direct::Diff(left, right),
+        None if file_launch => launch::Direct::Files {
+            simple: args.simple,
+            files: &files,
+        },
+        None if workspace_enabled => launch::Direct::Workspace,
+        None => return None,
+    };
     let cwd = match working_dir {
-        Some(dir) => std::path::absolute(dir).ok()?,
+        Some(dir) => dir.to_path_buf(),
         None => std::env::current_dir().ok()?,
     };
-    let mut argv = vec![fresh::services::program_resume::own_program()?];
-    argv.extend(resume_flags(
-        args.config.as_deref(),
-        args.locale.as_deref(),
-        args.no_plugins,
-        args.no_init,
-        args.safe,
-    )?);
-    if let Some((left, right)) = &args.diff {
-        argv.push("--diff".to_string());
-        argv.push(left.to_str()?.to_string());
-        argv.push(right.to_str()?.to_string());
-    } else if file_launch {
-        if args.simple {
-            argv.push("--simple".to_string());
-        }
-        for loc in file_locations {
-            argv.push(std::path::absolute(&loc.path).ok()?.to_str()?.to_string());
-        }
-    } else if workspace_enabled {
-        argv.push("--restore".to_string());
-    } else {
-        return None;
-    }
-    Some(fresh::services::program_resume::ResumeCommand {
-        argv,
-        cwd: Some(cwd),
-    })
-}
-
-/// A daemon client builds no editor, so it reads the config itself. An
-/// unreadable config means the default (on).
-fn resume_in_terminal_enabled(config_path: Option<&Path>, working_dir: &Path) -> bool {
-    let config = match config_path {
-        Some(path) => config::Config::load_from_file(path).ok(),
-        None => fresh::config_io::DirectoryContext::from_system()
-            .ok()
-            .map(|dir_context| config::Config::load_with_layers(&dir_context, working_dir)),
+    let flags = launch::Flags {
+        config: args.config.as_deref(),
+        locale: args.locale.as_deref(),
+        no_plugins: args.no_plugins,
+        no_init: args.no_init,
+        safe: args.safe,
     };
-    config.is_none_or(|c| c.editor.resume_in_terminal)
-}
-
-/// OSC 7577 resume command for a daemon client: rejoins the daemon if it
-/// outlived the terminal, else starts one. `None` for an SSH daemon.
-fn attach_resume_command(
-    session_name: Option<&str>,
-    orchestrator_mode: bool,
-    ssh_url: &Option<String>,
-    locale: Option<&str>,
-    config: Option<&Path>,
-    working_dir: &Path,
-) -> Option<fresh::services::program_resume::ResumeCommand> {
-    if ssh_url.is_some() {
-        return None;
-    }
-    let mut argv = vec![fresh::services::program_resume::own_program()?];
-    let flags = resume_flags(config, locale, false, false, false)?;
-    // A bare `fresh` is what auto-attaches; any flag makes it an ordinary
-    // launch, so with flags the shared daemon is reached as `fresh -a`.
-    if !(orchestrator_mode && flags.is_empty()) {
-        argv.extend(flags);
-        argv.push("-a".to_string());
-        if let Some(name) = session_name.filter(|_| !orchestrator_mode) {
-            argv.push(name.to_string());
-        }
-    }
-    Some(fresh::services::program_resume::ResumeCommand {
-        argv,
-        cwd: Some(working_dir.to_path_buf()),
-    })
+    launch::direct(own_program()?, flags, kind, &cwd)
 }
 
 /// Print deprecation warnings for old CLI flags

@@ -12,6 +12,8 @@
 //! `mac` is `sha256(<body> ":" <token>)` with the pane's `OSC7577_TOKEN`, so
 //! output that merely prints the sequence can't plant a command.
 
+pub mod launch;
+
 use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, STANDARD};
 use base64::engine::DecodePaddingMode;
 use base64::Engine as _;

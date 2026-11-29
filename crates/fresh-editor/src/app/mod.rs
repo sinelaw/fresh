@@ -84,6 +84,7 @@ pub(crate) mod plugin_timers;
 mod popup_actions;
 mod popup_dialogs;
 mod popup_overlay_actions;
+mod program_resume;
 mod prompt_actions;
 mod prompt_lifecycle;
 mod recovery_actions;

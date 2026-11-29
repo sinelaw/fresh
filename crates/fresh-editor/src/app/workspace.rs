@@ -32,7 +32,6 @@ use crate::state::EditorState;
 use crate::model::event::{BufferId, LeafId, SplitDirection, SplitId};
 use crate::services::terminal::TerminalId;
 
-const PROGRAM_RESUME_POLL: std::time::Duration = std::time::Duration::from_secs(1);
 use crate::state::ViewMode;
 use crate::view::split::{SplitNode, SplitViewState};
 use crate::workspace::{
@@ -845,36 +844,6 @@ impl Editor {
     /// while its on-disk file is authoritative) or one without a split layout
     /// yet. Best-effort — a failed write is logged and swallowed so a checkpoint
     /// never disrupts the interactive action that triggered it.
-    /// Saves windows whose terminals' OSC 7577 records changed, as the spec
-    /// asks: a killed editor never saves at quit. The poll interval also
-    /// limits writes from a program that reports on every keystroke.
-    pub(crate) fn check_program_resume_records(&mut self) {
-        let now = self.time_source().now();
-        let mut changed = Vec::new();
-        for (&id, window) in self.windows.iter_mut() {
-            if window
-                .program_resume_polled_at
-                .is_some_and(|at| now.saturating_duration_since(at) < PROGRAM_RESUME_POLL)
-            {
-                continue;
-            }
-            window.program_resume_polled_at = Some(now);
-            let mut any = false;
-            for terminal_id in window.terminal_manager.terminal_ids() {
-                if let Some(handle) = window.terminal_manager.get(terminal_id) {
-                    // No short-circuit: polling clears each terminal's flag.
-                    any |= handle.poll_program_resume(now);
-                }
-            }
-            if any {
-                changed.push(id);
-            }
-        }
-        for id in changed {
-            self.checkpoint_window_workspace(id);
-        }
-    }
-
     pub(crate) fn checkpoint_window_workspace(&mut self, id: fresh_core::WindowId) {
         let savable = self
             .windows
@@ -1162,17 +1131,11 @@ impl crate::app::window::Window {
                     && self.resources.config.terminal.resume_agents
                     && !nothing_to_resume
             });
-        // An OSC 7577 report beats the launch command, but not an
-        // agent-resume spec: `resume_agents` off must not be bypassed by the
-        // agent's own report.
-        let mut program_resume = if terminal.agent_resume.is_none() {
-            self.program_resume_to_run(terminal)
-        } else {
-            None
-        };
+        // An OSC 7577 report beats the launch command.
+        let mut program_resume = self.program_resume_plan(terminal);
         let launch_argv = terminal.command.as_ref().filter(|argv| !argv.is_empty());
         let spawn_argv = resume_argv
-            .or(program_resume.map(|r| &r.command.argv))
+            .or(program_resume.as_ref().map(|p| p.argv()))
             .or(launch_argv);
         // A terminal saved with the script grant comes back holding it: mint a
         // token bound to *this* (restored) window and stamp it into the child's
@@ -1190,15 +1153,8 @@ impl crate::app::window::Window {
             Some(dir) if !dir.is_dir() => Some(self.root.clone()),
             other => other.cloned(),
         };
-        // Never the terminal's saved directory: it can come from OSC 7,
-        // which the spec keeps out of a resume without an opt-in.
-        let cwd = match program_resume {
-            Some(r) => r
-                .command
-                .cwd
-                .clone()
-                .or_else(|| r.owner_cwd.clone().filter(|dir| dir.is_dir()))
-                .or_else(|| Some(self.root.clone())),
+        let cwd = match &program_resume {
+            Some(plan) => Some(plan.cwd.clone()),
             None => default_cwd.clone(),
         };
         let spawned = self.spawn_restored_terminal(
@@ -1217,7 +1173,7 @@ impl crate::app::window::Window {
                 tracing::warn!(
                     "Terminal {}: could not resume {:?} ({}); starting it as before",
                     terminal.terminal_index,
-                    program_resume.map(|r| &r.command.argv),
+                    program_resume.as_ref().map(|p| p.argv()),
                     e
                 );
                 program_resume = None;
@@ -1261,20 +1217,8 @@ impl crate::app::window::Window {
             self.terminal_backing_files.remove(&predicted_id);
         }
 
-        // The spec hands the record to the process just started.
-        if let (Some(resume), Some(handle)) =
-            (program_resume, self.terminal_manager.get(terminal_id))
-        {
-            handle.adopt_program_resume(resume.clone());
-        }
-        // Only a plain shell gets its shell back (see `handle_terminal_exited`).
-        if program_resume.is_some() && launch_argv.is_none() {
-            tracing::info!(
-                "Terminal {} resumed its program via OSC 7577: {:?}",
-                terminal.terminal_index,
-                program_resume.map(|r| &r.command.argv)
-            );
-            self.program_resumed_terminals.insert(terminal_id);
+        if let Some(plan) = &program_resume {
+            self.program_resumed(terminal_id, plan, launch_argv.is_none());
         }
 
         // Carry the restore markers forward (even the empty-vec plain-shell
@@ -1303,43 +1247,6 @@ impl crate::app::window::Window {
         self.load_terminal_backing_file_as_buffer(buffer_id, &backing_path);
 
         Some(buffer_id)
-    }
-
-    /// Root needs an explicit opt-in and a vanished reported `cwd` cancels the
-    /// resume (both spec rules). The report came from a local PTY, so it
-    /// means nothing in a container or remote backend.
-    fn program_resume_to_run<'t>(
-        &self,
-        terminal: &'t SerializedTerminalWorkspace,
-    ) -> Option<&'t crate::services::program_resume::ResumeRecord> {
-        let record = terminal.program_resume.as_ref()?;
-        let resume = &record.command;
-        if !self.resources.config.terminal.resume_programs || resume.argv.is_empty() {
-            return None;
-        }
-        #[cfg(unix)]
-        // SAFETY: `geteuid` has no preconditions and cannot fail.
-        if unsafe { libc::geteuid() } == 0
-            && !self.resources.config.terminal.resume_programs_as_root
-        {
-            tracing::info!(
-                "Not resuming a terminal's program: running as root \
-                 (terminal.resume_programs_as_root is off)"
-            );
-            return None;
-        }
-        if resume.cwd.as_ref().is_some_and(|dir| !dir.is_dir()) {
-            tracing::info!(
-                "Not resuming {:?}: its directory {:?} is gone",
-                resume.argv,
-                resume.cwd
-            );
-            return None;
-        }
-        if self.authority().terminal_command(&resume.argv).manages_cwd {
-            return None;
-        }
-        Some(record)
     }
 
     /// Spawn the PTY for a restored terminal: `argv` through the workspace's
