@@ -180,9 +180,8 @@ impl KittyGraphics {
         }
         let (cmd, payload) = Command::parse(raw);
 
-        // A continuation chunk carries no action.
         if let Some(pending) = self.pending.as_mut() {
-            if cmd.action.is_none() {
+            if continues_upload(&cmd) {
                 if pending.data.len() + payload.len() > MAX_TRANSMISSION_BYTES {
                     pending.too_big = true;
                     pending.data = Payload::default();
@@ -209,8 +208,11 @@ impl KittyGraphics {
                 }
                 return self.complete(first, data, grid);
             }
-            // Anything else aborts the upload.
-            self.pending = None;
+            // Anything else aborts the upload, but a feature query, which
+            // transmits nothing, leaves it be (as in kitty).
+            if cmd.feature.is_none() {
+                self.pending = None;
+            }
         }
 
         if cmd.i != 0 && cmd.number != 0 {
@@ -254,7 +256,7 @@ impl KittyGraphics {
             return None;
         }
         let (cmd, _) = Command::parse(head);
-        if cmd.action.is_none() {
+        if continues_upload(&cmd) {
             if let Some(pending) = self.pending.as_mut() {
                 // A chunk of the upload in progress: the upload fails, and is
                 // answered (for the image it is of) when its last chunk is in.
@@ -916,6 +918,14 @@ struct PlaceholderPiece {
     draw: ImageDraw,
 }
 
+/// Whether a command arriving during a chunked upload is its next chunk: one
+/// that transmits directly. Continuations need only `m` (and `q`), but
+/// programs repeat more: `kitten icat` sends `a=T` again. A query is never
+/// one: it is answered as itself, under its own id.
+fn continues_upload(cmd: &Command) -> bool {
+    matches!(cmd.action, None | Some(b't' | b'T')) && matches!(cmd.medium, None | Some(b'd'))
+}
+
 fn reply(cmd: &Command, result: Result<()>) -> Outcome {
     Outcome {
         reply: reply_text(cmd, &result),
@@ -1080,6 +1090,44 @@ mod tests {
         let out = k.handle(b"m=0;UG", &screen());
         assert_eq!(out.reply.as_deref(), Some("\x1b_Gi=9;OK\x1b\\"));
         assert_eq!(k.images[&9].data.bytes, [1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn a_continuation_that_repeats_its_action_still_continues() {
+        // `kitten icat` repeats `a=T` (and `q`) on every chunk after the first.
+        let mut k = graphics();
+        k.handle(b"a=T,f=24,s=2,v=1,i=9,m=1,C=1;AQID", &screen());
+        let out = k.handle(b"a=T,q=2,m=0;BAUG", &screen());
+        assert_eq!(out.reply, None, "q=2 on the last chunk");
+        assert_eq!(k.images[&9].data.bytes, [1, 2, 3, 4, 5, 6]);
+        assert!(out.place.is_some(), "a=T places it");
+        // Any other action still cancels the upload.
+        k.handle(b"a=t,f=24,s=2,v=1,i=8,m=1;AQID", &screen());
+        k.handle(b"a=d,d=a", &screen());
+        assert!(k.pending.is_none());
+    }
+
+    #[test]
+    fn a_query_during_an_upload_is_answered_as_itself() {
+        // A feature query transmits nothing: answered, and the upload goes on.
+        let mut k = graphics();
+        k.handle(b"a=T,f=24,s=2,v=1,i=9,m=1;AQID", &screen());
+        let out = k.handle(b"a=q,i=31,e=t", &screen());
+        assert!(
+            out.reply
+                .as_deref()
+                .is_some_and(|r| r.starts_with("\x1b_Gi=31,e=t")),
+            "{:?}",
+            out.reply
+        );
+        let out = k.handle(b"m=0;BAUG", &screen());
+        assert_eq!(out.reply.as_deref(), Some("\x1b_Gi=9;OK\x1b\\"));
+        // Any other query (a program's support check after one was cut off
+        // mid-upload) drops the stale upload and is answered under its own id.
+        k.handle(b"a=T,f=24,s=2,v=1,i=8,m=1;AQID", &screen());
+        let out = k.handle(b"a=q,i=32,s=1,v=1,f=24;AAAA", &screen());
+        assert_eq!(out.reply.as_deref(), Some("\x1b_Gi=32;OK\x1b\\"));
+        assert!(k.pending.is_none());
     }
 
     #[test]

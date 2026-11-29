@@ -15,7 +15,7 @@ pub(super) type Result<T> = std::result::Result<T, String>;
 /// letters to their protocol defaults.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Command {
-    /// `a`; `None` when absent (a continuation chunk).
+    /// `a`; `None` when absent, as on a continuation chunk.
     pub(super) action: Option<u8>,
     pub(super) medium: Option<u8>,
     pub(super) format: Option<u32>,
@@ -372,9 +372,7 @@ fn readable_path(real: &std::path::Path) -> bool {
 /// checked on the open descriptor: a FIFO swapped in after the path was
 /// checked must not stall the terminal (the read happens with it locked).
 fn read_image_file(cmd: &Command, payload: &[u8]) -> Option<Vec<u8>> {
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(payload)
-        .ok()?;
+    let decoded = NAME_BASE64.decode(payload).ok()?;
     let path = std::path::PathBuf::from(String::from_utf8(decoded).ok()?);
     let real = std::fs::canonicalize(&path).ok()?;
     if !readable_path(&real) {
@@ -406,6 +404,14 @@ fn read_image_file(cmd: &Command, payload: &[u8]) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+/// How a file path or shared memory name is decoded: padded or not, as
+/// kitty takes it (`kitten icat` leaves the padding off).
+const NAME_BASE64: base64::engine::GeneralPurpose = base64::engine::GeneralPurpose::new(
+    &base64::alphabet::STANDARD,
+    base64::engine::GeneralPurposeConfig::new()
+        .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent),
+);
+
 /// Read the POSIX shared memory object a `t=s` transmission names, and
 /// unlink it, as the protocol says the terminal does. The name is passed to
 /// `shm_open` as given; the object is opened without blocking
@@ -415,7 +421,7 @@ fn read_image_file(cmd: &Command, payload: &[u8]) -> Option<Vec<u8>> {
 fn read_shared_memory(cmd: &Command, payload: &[u8]) -> Result<Vec<u8>> {
     use std::os::fd::FromRawFd;
     let os_error = |what: &str| format!("{what}: {}", std::io::Error::last_os_error());
-    let name = base64::engine::general_purpose::STANDARD
+    let name = NAME_BASE64
         .decode(payload)
         .map_err(|e| format!("name is not base64: {e}"))?;
     let name = std::ffi::CString::new(name).map_err(|_| "name holds a NUL".to_string())?;
@@ -566,7 +572,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn shared_memory_is_read_and_unlinked() {
-        let name = format!("/fresh-test-shm-{}", std::process::id());
+        // Sent unpadded, as `kitten icat` does: a name whose base64 has padding.
+        let mut name = format!("/fresh-test-shm-{}", std::process::id());
+        while name.len() % 3 == 0 {
+            name.push('x');
+        }
         let c_name = std::ffi::CString::new(name.clone()).unwrap();
         let bytes = [1u8, 2, 3, 4, 5, 6, 7, 8, 9];
         // Made as a program makes one: sized with ftruncate and filled
@@ -592,7 +602,7 @@ mod tests {
             libc::close(fd);
         }
 
-        let payload = base64::engine::general_purpose::STANDARD.encode(&name);
+        let payload = base64::engine::general_purpose::STANDARD_NO_PAD.encode(&name);
         let control = "a=t,t=s,f=24,s=1,v=1,O=3,S=3;";
         let raw = format!("{control}{payload}");
         let (cmd, payload) = Command::parse(raw.as_bytes());
@@ -624,7 +634,12 @@ mod tests {
     fn a_small_part_of_a_large_file_can_be_read() {
         use std::io::{Seek, SeekFrom, Write};
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("frames.raw");
+        // A path whose base64 is padded, so there is padding to leave off.
+        let mut file_name = String::from("frames.raw");
+        while dir.path().join(&file_name).to_str().unwrap().len() % 3 == 0 {
+            file_name.insert(0, 'x');
+        }
+        let path = dir.path().join(file_name);
         let mut file = std::fs::File::create(&path).unwrap();
         // Larger than the read limit (sparse, so cheap), three bytes at 1000.
         file.set_len(MAX_FILE_BYTES + 1).unwrap();
@@ -633,6 +648,11 @@ mod tests {
         drop(file);
         let name = base64::engine::general_purpose::STANDARD.encode(path.to_str().unwrap());
         let raw = format!("a=t,t=f,f=24,s=1,v=1,O=1000,S=3;{name}");
+        let (cmd, payload) = Command::parse(raw.as_bytes());
+        assert_eq!(load(&cmd, payload, true).unwrap().bytes, [7, 8, 9]);
+        // The name without its padding, as `kitten icat` sends it.
+        let unpadded = name.trim_end_matches('=');
+        let raw = format!("a=t,t=f,f=24,s=1,v=1,O=1000,S=3;{unpadded}");
         let (cmd, payload) = Command::parse(raw.as_bytes());
         assert_eq!(load(&cmd, payload, true).unwrap().bytes, [7, 8, 9]);
         // All of it is still too much.
