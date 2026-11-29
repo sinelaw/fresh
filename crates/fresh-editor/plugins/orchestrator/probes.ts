@@ -20,13 +20,14 @@ import { type AgentSession, type PrInfo, type PrProbe } from "./types.ts";
 
 const editor = getEditor();
 
-// What the probes need from the dock, filled in by `orchestrator.ts`: the
-// rows it lists (null while it is closed; the probes run only while it is
-// open), and a redraw once a batch of results is in.
-export const probeHost = {
-  visibleIds: (): readonly number[] | null => null,
-  redraw: (): void => {},
-};
+// The dock as the probes see it, handed to `startProbePolling` and passed
+// down to every probe it starts: the rows it lists (null once it has closed;
+// the probes run only while it is open), and a redraw once a batch of
+// results is in.
+export interface DockView {
+  rows(): readonly number[] | null;
+  redraw(): void;
+}
 
 export const PR_PROBE_TTL_MS = 90_000;
 
@@ -198,8 +199,8 @@ export function prBatchKey(s: AgentSession): string | null {
   return `${machine}\u0000${s.projectPath || s.root}`;
 }
 
-export function drainPrProbes(): void {
-  const ids = probeHost.visibleIds();
+export function drainPrProbes(dock: DockView): void {
+  const ids = dock.rows();
   if (!ids) return;
   const groups = new Map<string, AgentSession[]>();
   for (const id of ids) {
@@ -214,7 +215,7 @@ export function drainPrProbes(): void {
   for (const [key, group] of groups) {
     for (let i = 0; i < group.length; i += PR_BATCH_MAX_SESSIONS) {
       if (prBatchesInFlight >= MAX_CONCURRENT_PR_BATCHES) return;
-      void probePrBatch(key, group.slice(i, i + PR_BATCH_MAX_SESSIONS));
+      void probePrBatch(key, group.slice(i, i + PR_BATCH_MAX_SESSIONS), dock);
     }
   }
 }
@@ -295,7 +296,7 @@ export function prInfo(n: Record<string, unknown>): PrInfo {
   };
 }
 
-export async function probePrBatch(key: string, members: AgentSession[]): Promise<void> {
+export async function probePrBatch(key: string, members: AgentSession[], dock: DockView): Promise<void> {
   prBatchesInFlight++;
   const priors = new Map(members.map((s) => [s.id, s.pr] as const));
   for (const s of members) {
@@ -357,10 +358,10 @@ export async function probePrBatch(key: string, members: AgentSession[]): Promis
       prProbesInFlight.delete(s.id);
     }
     prBatchesInFlight--;
-    drainPrProbes();
+    drainPrProbes(dock);
     // Surface the freshly-gathered badges (debounced so batches finishing
     // together collapse into one render).
-    scheduleProbeRefresh();
+    scheduleProbeRefresh(dock);
   }
 }
 
@@ -373,17 +374,17 @@ export async function probePrBatch(key: string, members: AgentSession[]): Promis
 // draining bounded pool: at most MAX_CONCURRENT_GIT_PROBES spawn at once, but
 // freed slots refill immediately, so a large dock still refreshes promptly
 // without a same-tick storm.
-export function drainGitProbes(): void {
-  const ids = probeHost.visibleIds();
+export function drainGitProbes(dock: DockView): void {
+  const ids = dock.rows();
   if (!ids) return;
   for (const id of ids) {
     if (gitProbesInFlight.size >= MAX_CONCURRENT_GIT_PROBES) break;
     const s = orchestratorSessions.get(id);
-    if (s) void probeGit(s);
+    if (s) void probeGit(s, dock);
   }
 }
 
-export async function probeGit(s: AgentSession): Promise<void> {
+export async function probeGit(s: AgentSession, dock: DockView): Promise<void> {
   if (gitProbesInFlight.has(s.id) || probesHeldOff.has(s.id)) return;
   const now = Date.now();
   if (s.git && s.git.status === "ok" && now - s.git.fetchedAt < GIT_PROBE_TTL_MS) {
@@ -438,8 +439,8 @@ export async function probeGit(s: AgentSession): Promise<void> {
     // importantly, so the quiescence check in `scheduleProbeRefresh` sees the
     // newly-started probes — otherwise the last completion of a wave would look
     // idle while more sessions are still queued, and refresh mid-batch.
-    drainGitProbes();
-    scheduleProbeRefresh();
+    drainGitProbes(dock);
+    scheduleProbeRefresh(dock);
   }
 }
 
@@ -454,19 +455,19 @@ export const PROBE_POLL_INTERVAL_MS = 5_000;
 
 let probePollActive = false;
 
-export function startProbePolling(): void {
+export function startProbePolling(dock: DockView): void {
   if (probePollActive) return;
   probePollActive = true;
   const tick = (): void => {
-    if (!probeHost.visibleIds()) {
+    if (!dock.rows()) {
       probePollActive = false;
       return;
     }
-    drainPrProbes();
+    drainPrProbes(dock);
     // Git probes drain at bounded concurrency (see `drainGitProbes`) rather
     // than all firing on this tick — each completion refills the freed slot,
     // so throughput is preserved without the same-tick spawn burst.
-    drainGitProbes();
+    drainGitProbes(dock);
     void editor.delay(PROBE_POLL_INTERVAL_MS).then(tick);
   };
   tick();
@@ -495,7 +496,7 @@ let probeRefreshPending = false;
 
 let lastProbeRefreshAt = 0;
 
-export function scheduleProbeRefresh(): void {
+export function scheduleProbeRefresh(dock: DockView): void {
   // Not yet quiescent — a later completion will call back in and land the one
   // refresh once the batch fully settles.
   if (gitProbesInFlight.size > 0 || prProbesInFlight.size > 0) return;
@@ -508,6 +509,6 @@ export function scheduleProbeRefresh(): void {
   void editor.delay(wait).then(() => {
     probeRefreshPending = false;
     lastProbeRefreshAt = Date.now();
-    probeHost.redraw();
+    dock.redraw();
   });
 }

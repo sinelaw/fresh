@@ -40,10 +40,11 @@
 //   form_widgets.ts     the rows every dialog is built from
 //   settings.ts, shell.ts, util.ts   small helpers
 //
-// A module never imports this file. Where one needs something only this file
-// has (the dock's rows, a redraw, the form), it declares a `…Host` object of
-// functions that this file fills in: `probeHost`, `machineDialogHost`,
-// `projectsHost`.
+// A module never imports this file. When one needs something only this file
+// has (the dock's rows, a redraw, the form), the caller passes it in: the
+// probes take a `DockView` when polling starts, the Machine dialog an
+// `onClose`, the Projects dialog a `FormLink`, the "where is it?" question a
+// `PlaceHost`. Nothing is set from outside a module after it loads.
 
 import {
   activate,
@@ -261,7 +262,7 @@ import {
   discoveredIdFor,
 } from "./orchestrator/sessions.ts";
 import {
-  probeHost,
+  type DockView,
   windowMachines,
   holdProbesOff,
   startProbePolling,
@@ -380,7 +381,6 @@ import {
 } from "./orchestrator/form_widgets.ts";
 import {
   openMachineDialog,
-  machineDialogHost,
   renderMachineDialog,
   routeMachineDialogEvent,
 } from "./orchestrator/machine_dialog.ts";
@@ -400,7 +400,8 @@ import {
   routeExplainEvent,
 } from "./orchestrator/explain.ts";
 import {
-  projectsHost,
+  type FormLink,
+  renderRepoDialog,
   type PlaceAsk,
   type PlaceHost,
   newPlaceAsk,
@@ -3152,13 +3153,22 @@ function setDialogError(msg: string): void {
   editor.setStatus(editor.t("status.prefix", { msg }));
 }
 
+// The dock as the git and PR probes (orchestrator/probes.ts) see it: the
+// rows it lists while it is open, and its redraw.
+const dockForProbes: DockView = {
+  rows: () => (openPanel && openDialog ? openDialog.filteredIds : null),
+  redraw: () => {
+    if (openPanel) refreshOpenDialog();
+  },
+};
+
 function refreshOpenDialog(): void {
   if (!openPanel || !openDialog) return;
   openDialog.filteredIds = filterSessions(openDialog.filter.value);
   // Ensure the background probe poll is running (idempotent; it stops
   // itself when the panel closes). PR/git info is gathered on that
   // loop's own cadence, never synchronously from this refresh.
-  startProbePolling();
+  startProbePolling(dockForProbes);
   // Clamp the selection into range so a fresh filter or a
   // session vanishing under us doesn't leave us pointing past
   // the end of the list.
@@ -3216,13 +3226,6 @@ function syncDockSelectionToActive(): void {
   openDialog.dockSelKey = activeKey;
   openPanel.setSelectedIndex("sessions", idx);
 }
-
-// The git and PR probes (orchestrator/probes.ts) run over the dock's rows
-// while it is open, and redraw it when a batch of results is in.
-probeHost.visibleIds = () => (openPanel && openDialog ? openDialog.filteredIds : null);
-probeHost.redraw = () => {
-  if (openPanel) refreshOpenDialog();
-};
 
 function openControlRoom(opts: { blurred?: boolean } = {}): void {
   if (openPanel) return;
@@ -6063,38 +6066,22 @@ function formFolderPath(f: NewSessionForm): string {
   return expandHome(f.projectPath.value.trim() || f.defaultProjectPath || localProjectDefault());
 }
 
-// Back from the Machine dialog (orchestrator/machine_dialog.ts) to whatever
-// opened it.
-machineDialogHost.afterClose = (returnTo, savedKey, onDone) => {
-  if (returnTo === "machines") {
-    openMachinesDialog();
+// Back from Add Machine to the New Workspace form, on the machine just saved
+// (or on whatever it was on, after a cancel): the form as it was, when it was
+// set aside rather than closed.
+function backToFormFromMachine(savedKey: string | null): void {
+  if (savedKey !== null) pendingFormMachine = { kind: "option", key: savedKey };
+  if (resumeSuspendedForm()) return;
+  // A rejoin whose machine had to be added first, then was not: opening the
+  // form anyway would put the session on whatever machine was last used.
+  // Nothing is launched.
+  if (savedKey === null && pendingFormPrefill) {
+    pendingFormPrefill = null;
     return;
   }
-  if (returnTo === "repos") {
-    resumeRepoDialogAfterMachine(savedKey);
-    return;
-  }
-  if (returnTo === "discover" && onDone) {
-    onDone(savedKey);
-    return;
-  }
-  if (returnTo === "form") {
-    // Back to the New Workspace form, on the machine just saved (or on
-    // whatever it was on, after a cancel) — the form as it was, when it was
-    // set aside rather than closed.
-    if (savedKey !== null) pendingFormMachine = { kind: "option", key: savedKey };
-    if (resumeSuspendedForm()) return;
-    // A rejoin whose machine had to be added first, then was not: opening
-    // the form anyway would put the session on whatever machine was last
-    // used. Nothing is launched.
-    if (savedKey === null && pendingFormPrefill) {
-      pendingFormPrefill = null;
-      return;
-    }
-    dockBlurred = true;
-    openForm();
-  }
-};
+  dockBlurred = true;
+  openForm();
+}
 
 // --- The launch form, set aside while another dialog runs -------------------
 //
@@ -6132,40 +6119,52 @@ function resumeSuspendedForm(): boolean {
   return true;
 }
 
-// The form's side of the Projects dialog (orchestrator/projects_dialog.ts).
-projectsHost.pointSetAsideForm = (repoId, machineKey) => {
-  if (!suspendedForm) return false;
-  suspendedForm.repoId = repoId;
-  if (machineKey !== null) pendingFormMachine = { kind: "option", key: machineKey };
-  return true;
-};
-projectsHost.resumeForm = () => {
-  resumeSuspendedForm();
-};
-projectsHost.redrawForm = renderForm;
-projectsHost.openFormOn = (repoId, machineKey) => {
-  pendingFormRepo = repoId;
-  pendingFormMachine = { kind: "option", key: machineKey };
-  dockBlurred = true;
-  openForm();
+// =============================================================================
+// The Projects dialog (orchestrator/projects_dialog.ts), as opened from the
+// palette and from the form, and what it may do with the form.
+// =============================================================================
+
+// The form as a Projects dialog opened from the palette may use it.
+const formLink: FormLink = {
+  openOn: (repoId, machineKey) => {
+    pendingFormRepo = repoId;
+    pendingFormMachine = { kind: "option", key: machineKey };
+    dockBlurred = true;
+    openForm();
+  },
+  redraw: () => renderForm(),
 };
 
-// =============================================================================
-// The Projects dialog opened from the form, which comes back to the form
-// (the dialog itself is orchestrator/projects_dialog.ts).
-// =============================================================================
+// The same for a dialog opened from the form, which is set aside until the
+// dialog closes.
+const setAsideFormLink: FormLink = {
+  ...formLink,
+  setAside: {
+    point: (repoId, machineKey) => {
+      if (!suspendedForm) return false;
+      suspendedForm.repoId = repoId;
+      if (machineKey !== null) pendingFormMachine = { kind: "option", key: machineKey };
+      return true;
+    },
+    resume: () => {
+      resumeSuspendedForm();
+    },
+  },
+};
+
+registerHandler("orchestrator_repositories", () => openRepositoriesDialog({ form: formLink }));
 
 // Opened from the launch form: keep the form, come back to it.
 function openRepositoriesFromForm(repoId: string | null, machineKey: string | null): void {
   suspendForm();
-  openRepositoriesDialog({ repoId, machineKey, returnTo: "form" });
+  openRepositoriesDialog({ repoId, machineKey, form: setAsideFormLink });
 }
 
 // `Save as project` on the form's folder: Add Project on that machine and
 // folder, as a folder.
 function openAddRepositoryFromForm(path: string, machineKey: string | null): void {
   suspendForm();
-  openRepositoriesDialog({ machineKey, returnTo: "form", add: { from: "folder", path } });
+  openRepositoriesDialog({ machineKey, form: setAsideFormLink, add: { from: "folder", path } });
 }
 
 /** A machine picked for the next form to open on. `undefined` = nobody
@@ -6276,7 +6275,7 @@ function openWorkspaceForm(
   const template: Partial<Machine> = seed.kind === "ssh"
     ? { kind: "ssh", target: seed.target, name: sshTargetParts(seed.target).host }
     : { kind: "kubernetes", namespace: seed.namespace, pod: seed.pod, name: seed.pod };
-  openMachineDialog(null, "form", template);
+  openMachineDialog(null, backToFormFromMachine, template);
 }
 
 function seedFormMachine(): void {
@@ -7027,6 +7026,10 @@ function formPlaceHost(f: NewSessionForm): PlaceHost {
     panel: () => (form === f ? formPanel : null),
     render: () => {
       if (form !== f) return;
+      renderForm();
+    },
+    landed: () => {
+      renderRepoDialog();
       renderForm();
     },
     done: (saved) => {
@@ -10078,8 +10081,7 @@ editor.exportPluginApi("orchestrator", {
   scanTargets,
   resumeArgv,
   openWorkspaceForm,
-  addMachine: (done: (savedKey: string | null) => void) =>
-    openMachineDialog(null, "discover", undefined, done),
+  addMachine: (done: (savedKey: string | null) => void) => openMachineDialog(null, done),
   runAgent,
   newWorkspace,
   listWorkspaces,
@@ -10895,7 +10897,7 @@ editor.on("widget_event", (e) => {
       } else if (e.widget_key === "form_add_machine") {
         // Set the form aside; Save brings it back on the new machine.
         suspendForm();
-        openMachineDialog(null, "form");
+        openMachineDialog(null, backToFormFromMachine);
       } else if (e.widget_key === "cancel") {
         cancelForm();
       }

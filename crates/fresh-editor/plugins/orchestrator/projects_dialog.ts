@@ -19,8 +19,15 @@ const editor = getEditor();
 
 // A clone whose dialog closed while it ran reports in the status bar instead.
 // On success `record` saves what the clone was for and returns the project's
-// name for the message, or null when it already reported a problem.
-export function finishDetachedClone(res: SpawnResult, path: string, machineKey: string, record: () => string | null): void {
+// name for the message, or null when it already reported a problem; then
+// `landed` redraws what may be showing the project now.
+export function finishDetachedClone(
+  res: SpawnResult,
+  path: string,
+  machineKey: string,
+  record: () => string | null,
+  landed: () => void,
+): void {
   if (res.exit_code !== 0) {
     const reason = lastErrorLine(res) || String(res.exit_code);
     editor.setStatus(editor.t("status.prefix", { msg: editor.t("form.clone_failed", { reason }) }));
@@ -29,24 +36,26 @@ export function finishDetachedClone(res: SpawnResult, path: string, machineKey: 
   const name = record();
   if (name === null) return;
   editor.setStatus(editor.t("repo.cloned_in_background", { name, path, machine: machineKeyLabel(machineKey) }));
-  // A dialog open now may be showing that project: show it with its clone.
-  renderRepoDialog();
-  projectsHost.redrawForm();
+  landed();
 }
 
-// What the Projects dialog and the "where is it?" question need from the New
-// Workspace form, filled in by `orchestrator.ts`.
-export const projectsHost = {
-  // Point the form set aside for this dialog at a project (and machine, when
-  // given). False when no form was set aside.
-  pointSetAsideForm: (_repoId: string, _machineKey: string | null): boolean => false,
-  // Bring the set-aside form back.
-  resumeForm: (): void => {},
-  // Redraw the form if one is open (a clone it shows may have finished).
-  redrawForm: (): void => {},
-  // Open the New Workspace form on a project and machine.
-  openFormOn: (_repoId: string, _machineKey: string): void => {},
-};
+// What the Projects dialog may do with the New Workspace form. Whoever opens
+// the dialog hands it in, and the dialog keeps it for as long as it is open.
+export interface FormLink {
+  // Open the form on a project and machine (`⏎ New workspace here`).
+  openOn(repoId: string, machineKey: string): void;
+  // Redraw the form if one is open: a clone it shows may have finished.
+  redraw(): void;
+  // Only when the dialog was opened from the form, which was set aside and
+  // waits for it to close.
+  setAside?: {
+    // Point that form at a project (and machine, when given). False when
+    // the form is gone.
+    point(repoId: string, machineKey: string | null): boolean;
+    // Bring it back.
+    resume(): void;
+  };
+}
 
 // The question itself.
 export interface PlaceAsk {
@@ -75,6 +84,9 @@ export interface PlaceHost {
   render(): void;
   // The answer was saved (true), or the question was dropped (false).
   done(saved: boolean): void;
+  // A clone the question started finished after the question closed: redraw
+  // whatever may be showing the project now.
+  landed(): void;
 }
 
 export function newPlaceAsk(r: Repository, machineKey: string, how: "clone" | "existing" | undefined, host: PlaceHost): PlaceAsk {
@@ -277,7 +289,7 @@ export async function placeGo(a: PlaceAsk, host: PlaceHost): Promise<void> {
     return now.name;
   };
   if (a.detached) {
-    finishDetachedClone(res, path, a.machineKey, record);
+    finishDetachedClone(res, path, a.machineKey, record, () => host.landed());
     return;
   }
   if (res.exit_code !== 0) {
@@ -351,8 +363,8 @@ export function handlePlaceEvent(a: PlaceAsk, host: PlaceHost, e: WidgetEvt): bo
 }
 
 export interface RepoDialogState {
-  // Back to the launch form when done (its state is `suspendedForm`).
-  returnTo: "form" | null;
+  // The New Workspace form, as this dialog may use it.
+  form: FormLink;
   // "add": the Add Repository shape; "manage": the list and one repository.
   mode: "manage" | "add";
   repoId: string | null;
@@ -420,7 +432,7 @@ export function repoDialogRemote(d: RepoDialogState): string {
 export function openRepositoriesDialog(opts: {
   repoId?: string | null;
   machineKey?: string | null;
-  returnTo?: "form" | null;
+  form: FormLink;
   add?: { from: "url" | "folder"; path: string } | null;
 }): void {
   invalidateRepositories();
@@ -430,7 +442,7 @@ export function openRepositoriesDialog(opts: {
   const machineKey = opts.machineKey ?? "local";
   const add = opts.add ?? (repos.length === 0 ? { from: lastAddFrom(), path: "" } : null);
   const d: RepoDialogState = {
-    returnTo: opts.returnTo ?? null,
+    form: opts.form,
     mode: add ? "add" : "manage",
     repoId: add ? null : repoId,
     url: fieldOf(""),
@@ -486,7 +498,7 @@ export function openRepositoriesDialog(opts: {
   repoDialog = d;
   // From New Workspace's `Change…`: that machine's row, asking.
   const r = repoById(repoId);
-  if (!add && opts.returnTo === "form" && r && opts.machineKey) {
+  if (!add && opts.form.setAside && r && opts.machineKey) {
     repoDialog.machinesOpen = true;
     repoDialog.place = newPlaceAsk(r, opts.machineKey, "existing", repoPlaceHost(repoDialog));
   }
@@ -554,7 +566,7 @@ export function closeRepoDialog(): void {
     repoPanel = null;
   }
   repoDialog = null;
-  if (d?.returnTo === "form") projectsHost.resumeForm();
+  d?.form.setAside?.resume();
 }
 
 // Each machine a main clone can live on, marked with this repository's state
@@ -862,6 +874,10 @@ export function repoPlaceHost(d: RepoDialogState): PlaceHost {
       renderRepoDialog();
       if (k) repoPanel?.setFocusKey(repoById(d.repoId)?.clones[k] ? `repo_m_change:${k}` : `repo_m_pick:${k}`);
     },
+    landed: () => {
+      renderRepoDialog();
+      d.form.redraw();
+    },
   };
 }
 
@@ -887,7 +903,7 @@ export function repoFooterRow(d: RepoDialogState): WidgetSpec {
   }
   // Managing saves per row, so the footer only leaves: back to the form that
   // opened it, or out.
-  const done = d.returnTo === "form" ? editor.t("repo.back_to_form_btn") : editor.t("repo.done");
+  const done = d.form.setAside ? editor.t("repo.back_to_form_btn") : editor.t("repo.done");
   return endRow(button(`  ${done}  `, { intent: "primary", key: "repo_done" }), spacer(3));
 }
 
@@ -1074,7 +1090,7 @@ export async function runRepoClone(): Promise<void> {
     machine: machineKeyLabel(add.machineKey),
   }));
   renderRepoDialog();
-  projectsHost.redrawForm();
+  d.form.redraw();
 }
 
 export async function cancelRepoClone(): Promise<void> {
@@ -1130,7 +1146,7 @@ export function saveRepoDialog(): void {
 // After a project is added: back to the form that asked for it, with it
 // picked, or on to the project in the dialog.
 export function showAddedProject(d: RepoDialogState, r: Repository): void {
-  if (d.returnTo === "form" && projectsHost.pointSetAsideForm(r.id, null)) {
+  if (d.form.setAside?.point(r.id, null)) {
     closeRepoDialog();
     return;
   }
@@ -1406,7 +1422,7 @@ export function handleRepoDialogEvent(e: WidgetEvt): void {
         repoPanel = null;
       }
       repoDialog = null;
-      openMachineDialog(null, "repos");
+      openMachineDialog(null, resumeRepoDialogAfterMachine);
       return;
     case "repo_clone_add":
       // The button's label already says it clones: no second question.
@@ -1427,7 +1443,7 @@ export function handleRepoDialogEvent(e: WidgetEvt): void {
     case "repo_cancel":
       // Cancel means stop: a clone this Add started is stopped with it.
       if (d.cloning) void cancelRepoClone();
-      if (d.mode === "add" && d.returnTo !== "form" && loadRepositories().length > 0) {
+      if (d.mode === "add" && !d.form.setAside && loadRepositories().length > 0) {
         d.mode = "manage";
         d.repoId = loadRepositories()[0].id;
         repoDialogShow(d.repoId, d.machineKey);
@@ -1476,7 +1492,7 @@ export function newWorkspaceOnRepo(): void {
   if (!d || !d.repoId) return;
   const repoId = d.repoId;
   const key = d.machineKey;
-  if (d.returnTo === "form" && projectsHost.pointSetAsideForm(repoId, key)) {
+  if (d.form.setAside?.point(repoId, key)) {
     closeRepoDialog();
     return;
   }
@@ -1486,7 +1502,7 @@ export function newWorkspaceOnRepo(): void {
     repoPanel = null;
   }
   repoDialog = null;
-  projectsHost.openFormOn(repoId, key);
+  d.form.openOn(repoId, key);
 }
 
 // Back from Add Machine (opened by `+ Add machine…`): the dialog as it was,
@@ -1506,4 +1522,3 @@ export function resumeRepoDialogAfterMachine(savedKey: string | null): void {
   void recheckRepoPath();
 }
 
-registerHandler("orchestrator_repositories", () => openRepositoriesDialog({}));

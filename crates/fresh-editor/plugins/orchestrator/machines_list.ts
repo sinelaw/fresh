@@ -306,7 +306,7 @@ export function openSelectedMachine(): void {
   const row = machinesSelected();
   if (!row) return;
   closeMachinesDialogKeepDock();
-  openMachineDialog(row.machine, "machines");
+  openMachineDialog(row.machine, () => openMachinesDialog());
 }
 
 // Enter on the list or a button is the control's own; this is Enter with
@@ -348,7 +348,7 @@ export function handleMachinesEvent(e: WidgetEvt): void {
   switch (e.widget_key) {
     case "machines-add":
       closeMachinesDialogKeepDock();
-      openMachineDialog(null, "machines");
+      openMachineDialog(null, () => openMachinesDialog());
       return;
     case "machines-open":
       openSelectedMachine();

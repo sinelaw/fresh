@@ -45,17 +45,13 @@ export interface MachineDialogState {
   // its result stale.
   testToken: number;
   error: string;
-  returnTo: MachineDialogReturn;
-  // The machine Save wrote, for a dialog that goes back to a picker.
+  // The machine Save wrote.
   savedKey?: string;
-  // Where a `"discover"` return goes: the Import sessions dialog, handed the
-  // machine saved (null after a cancel).
-  onDone?: (savedKey: string | null) => void;
+  // What happens once the dialog closes, from whoever opened it: back to the
+  // Machines list, the Projects dialog, the New Workspace form or the Import
+  // sessions dialog, handed the machine saved (null after a cancel).
+  onClose: (savedKey: string | null) => void;
 }
-
-// Where the Add / Edit Machine dialog goes when it closes: the list or picker
-// that opened it.
-export type MachineDialogReturn = "machines" | "form" | "repos" | "discover" | null;
 
 export const MACHINE_DIALOG_MODE = "orchestrator-machine-dialog";
 
@@ -65,14 +61,13 @@ let machinePanel: FloatingWidgetPanel | null = null;
 
 export const MACHINE_DIALOG_WIDTH_PCT = 60;
 
-/** Open Add Machine (`existing` null) or Edit Machine. `template` seeds it
- *  from a machine known only by its address, such as the host of an open
- *  window. */
+/** Open Add Machine (`existing` null) or Edit Machine. `onClose` runs once it
+ *  closes, with the machine saved or null. `template` seeds it from a machine
+ *  known only by its address, such as the host of an open window. */
 export function openMachineDialog(
   existing: Machine | null,
-  returnTo: MachineDialogReturn,
+  onClose: (savedKey: string | null) => void,
   template?: Partial<Machine>,
-  onDone?: (savedKey: string | null) => void,
 ): void {
   const m = existing ?? (template ? { ...blankMachine(), ...template } : null);
   const d: MachineDialogState = {
@@ -115,8 +110,7 @@ export function openMachineDialog(
     test: { state: "idle", summary: "", detail: "" },
     testToken: 0,
     error: "",
-    returnTo,
-    onDone,
+    onClose,
   };
   machineDialog = d;
   machinePanel = new FloatingWidgetPanel();
@@ -160,28 +154,14 @@ export function blankMachine(): Machine {
 }
 
 export function closeMachineDialog(reopen: boolean): void {
-  const returnTo = machineDialog?.returnTo ?? null;
-  const savedKey = machineDialog?.savedKey ?? null;
-  const onDone = machineDialog?.onDone;
+  const d = machineDialog;
   if (machinePanel) {
     machinePanel.unmount();
     machinePanel = null;
   }
   machineDialog = null;
-  if (reopen) machineDialogHost.afterClose(returnTo, savedKey, onDone);
+  if (reopen && d) d.onClose(d.savedKey ?? null);
 }
-
-// Where the dialog goes back to once it closes, which `orchestrator.ts`
-// fills in: the Machines list, the Projects dialog, the discovery flow, or
-// the New Workspace form. `savedKey` is the machine saved, or null after a
-// cancel.
-export const machineDialogHost = {
-  afterClose: (
-    _returnTo: MachineDialogReturn | null,
-    _savedKey: string | null,
-    _onDone: ((savedKey: string | null) => void) | undefined,
-  ): void => {},
-};
 
 // A machine is named by what it reaches: the ssh host (a config alias as
 // written, else the host of `user@host:port`), or the pod. An existing
