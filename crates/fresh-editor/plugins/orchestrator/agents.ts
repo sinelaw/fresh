@@ -3,7 +3,7 @@
 // Agents a workspace can start: the presets the form offers, the argv each
 // launches with, and the system prompt that teaches an agent the fresh CLI.
 
-import { type AgentLaunchOptions, findAgent, resolveAgentLaunch as resolveAgentArgv, splitAgentCmd } from "../lib/agent_launch.ts";
+import { type AgentLaunchOptions, findAgent, resolveAgentLaunch as resolveAgentArgv, resumeArgvFor, splitAgentCmd } from "../lib/agent_launch.ts";
 import { AGENT_REGISTRY, type AgentEntry } from "../lib/agent_registry.ts";
 import { homeDir } from "./util.ts";
 
@@ -86,4 +86,11 @@ export function agentPresets(): AgentPreset[] {
 // `resolveAgentLaunch` with this editor's environment and home folder.
 export function resolveAgentLaunch(argv: string[], opts: AgentLaunchOptions) {
   return resolveAgentArgv(argv, opts, { env: (n) => editor.getEnv(n) || "", home: homeDir() });
+}
+
+/** How `agent` rejoins session `id`, per the agent registry. `exact` is
+ *  false when only "the newest in this folder" can be resumed: no id, or one
+ *  the agent can't be handed. */
+export function resumeArgv(agent: string, id: string): { argv: string[]; exact: boolean } | null {
+  return resumeArgvFor(agent, id);
 }

@@ -539,11 +539,28 @@ export interface CloneJob {
   readonly cancelled: boolean;
 }
 
-// The dock as the modules see it, passed down by whoever calls them: the
-// rows it lists (null while it is closed), and a redraw. The probes run over
-// its rows while it is open; Archive and Delete redraw it as they go and
-// pick the next workspace to show from its rows.
+// The dock as the modules see it. orchestrator.ts makes the one there is and
+// hands it to the modules that use it. Every operation is a no-op while the
+// dock is closed, except `showUnfocused`, which opens it.
 export interface DockView {
+  // The rows it lists, in order; null while it is closed.
   rows(): readonly number[] | null;
+  // Its width in columns; 0 while it is closed.
+  cols(): number;
   redraw(): void;
+  // Highlight a workspace's row.
+  select(id: number): void;
+  // Redraw it with the active window's row highlighted.
+  followActive(): void;
+  // Open it if it is closed, without taking the keyboard from the editor.
+  showUnfocused(): void;
+  // Give the keyboard back to the editor.
+  blur(): void;
+}
+
+// The New Workspace form as the modules see it, made by orchestrator.ts like
+// `DockView`.
+export interface FormView {
+  // Close it if it is open.
+  close(): void;
 }
