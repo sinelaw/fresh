@@ -1,7 +1,7 @@
 // What plugins hold of the application (the API itself is api.js): handles
 // on buffers and views, a buffer's decoration sets, and the plugins' event
-// handlers, on four channels: plain events, buffer events (with the ops of a
-// change), view events and the language servers' status.
+// handlers, on three channels: plain events, buffer events (with the ops of
+// a change) and the language servers' status.
 
 import { filePath } from "./buffer.js";
 import { insOp, delOp } from "./ot.js";
@@ -92,10 +92,10 @@ export function viewHandle(app, v) {
 function noPlain() { return new Map(); }
 /** function noBufferHandlers() => Map<String, ((BufferHandle, BufferChange) => Undefined)[]> */
 function noBufferHandlers() { return new Map(); }
-/** function noViewHandlers() => Map<String, ((ViewHandle) => Undefined)[]> */
-function noViewHandlers() { return new Map(); }
 /** function noStatusHandlers() => ((Dict<LspState>) => Undefined)[] */
 function noStatusHandlers() { return []; }
+/** function noRefreshHandlers() => ((String, String) => Undefined)[] */
+function noRefreshHandlers() { return []; }
 
 export class Host {
   // `report(text)`: a failure for the user (a handler that threw).
@@ -103,8 +103,8 @@ export class Host {
     this.report = report;
     this.plain = noPlain();
     this.bufferEvents = noBufferHandlers();
-    this.viewEvents = noViewHandlers();
     this.statusHandlers = noStatusHandlers();
+    this.refreshHandlers = noRefreshHandlers();
   }
 
   // A handler that threw is reported; the others still run.
@@ -112,8 +112,8 @@ export class Host {
 
   on(event, f) { this.plain.set(event, [...(this.plain.get(event) ?? []), f]); }
   onBuffer(event, f) { this.bufferEvents.set(event, [...(this.bufferEvents.get(event) ?? []), f]); }
-  onView(event, f) { this.viewEvents.set(event, [...(this.viewEvents.get(event) ?? []), f]); }
   onStatus(f) { this.statusHandlers = [...this.statusHandlers, f]; }
+  onRefresh(f) { this.refreshHandlers = [...this.refreshHandlers, f]; }
 
   emit(event) {
     for (const f of this.plain.get(event) ?? []) {
@@ -126,14 +126,15 @@ export class Host {
       try { f(b, change); } catch (e) { this.failed(event, String(e)); }
     }
   }
-  emitView(event, v) {
-    for (const f of this.viewEvents.get(event) ?? []) {
-      try { f(v); } catch (e) { this.failed(event, String(e)); }
-    }
-  }
   emitStatus(status) {
     for (const f of this.statusHandlers) {
       try { f(status); } catch (e) { this.failed("lsp.status", String(e)); }
+    }
+  }
+  // A language's server asks for `what` of its documents again.
+  emitRefresh(language, what) {
+    for (const f of this.refreshHandlers) {
+      try { f(language, what); } catch (e) { this.failed("lsp.refresh", String(e)); }
     }
   }
 }

@@ -32,10 +32,6 @@ function across(blocks, line, from, to) {
   return line + off;
 }
 
-// A whole buffer's lines, without the empty one after a final newline.
-/** function held(L: HeldLines) => String[] */
-function held(L) { return L.lines[L.lines.length - 1] === "" ? L.lines.slice(0, -1) : L.lines; }
-
 export function activate(app) {
   /** let pair: Pair | Null */
   let pair = null;
@@ -63,7 +59,7 @@ export function activate(app) {
     if (!now || !a || !b || !A || !B) return;
     const da = a.decorations("compare"), db = b.decorations("compare");
     da.clear(); db.clear();
-    const found = changeBlocks(held(A), held(B));
+    const found = changeBlocks(fresh.textLines(A), fresh.textLines(B));
     const blocks = found || [];
     pair = { a: now.a, b: now.b, blocks, unlink: now.unlink };
     for (const k of blocks) {
@@ -71,8 +67,7 @@ export function activate(app) {
       markLines(db, B, k.b, k.ins, "editor.diff_add_bg", "+", "git.added");
     }
     a.render(); b.render();
-    const n = blocks.length;
-    fresh.message(app, found ? `${n} difference${n === 1 ? "" : "s"}` : "Too many differences to compare");
+    fresh.message(app, found ? fresh.plural(blocks.length, "difference") : "Too many differences to compare");
   };
   const blocksNow = () => { const now = pair; return now ? now.blocks : []; };
   const open = (a, b) => {

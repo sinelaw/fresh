@@ -1075,7 +1075,6 @@ mod tests {
     #[test]
     fn clear_deletes_every_marker_it_created() {
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(1000);
         let mut mgr = OverlayManager::new();
         for i in 0..10 {
             mgr.add(Overlay::new(
@@ -1113,7 +1112,6 @@ mod tests {
     #[test]
     fn test_clear_namespace_leaves_indexes_consistent() {
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(10_000);
         let mut mgr = OverlayManager::new();
         let bulk = OverlayNamespace("bulk".to_string());
         let scratch = OverlayNamespace("scratch".to_string());
@@ -1197,7 +1195,6 @@ mod tests {
     #[test]
     fn test_query_viewport_finds_every_overlap_shape() {
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(100_000);
         let mut mgr = OverlayManager::new();
         let face = || OverlayFace::Background { color: Color::Red };
 
@@ -1251,7 +1248,6 @@ mod tests {
     #[test]
     fn test_query_viewport_keeps_overlay_spanning_the_viewport() {
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(1000);
         let mut manager = OverlayManager::new();
 
         // Overlay 100..900; the viewport 400..500 sits entirely inside it.
@@ -1276,7 +1272,6 @@ mod tests {
     #[test]
     fn test_query_viewport_boundaries() {
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(1000);
         let mut manager = OverlayManager::new();
         manager.add(Overlay::new(
             &mut marker_list,
@@ -1296,7 +1291,6 @@ mod tests {
     #[test]
     fn test_overlay_creation_with_markers() {
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(100);
 
         let overlay = Overlay::new(
             &mut marker_list,
@@ -1312,7 +1306,6 @@ mod tests {
     #[test]
     fn test_overlay_adjusts_with_insert() {
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(100);
 
         let overlay = Overlay::new(
             &mut marker_list,
@@ -1330,7 +1323,6 @@ mod tests {
     #[test]
     fn test_overlay_adjusts_with_delete() {
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(100);
 
         let overlay = Overlay::new(
             &mut marker_list,
@@ -1348,7 +1340,6 @@ mod tests {
     #[test]
     fn test_overlay_manager_add_remove() {
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(100);
         let mut manager = OverlayManager::new();
 
         let overlay = Overlay::new(
@@ -1367,7 +1358,6 @@ mod tests {
     #[test]
     fn test_overlay_namespace_clear() {
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(100);
         let mut manager = OverlayManager::new();
 
         let ns = OverlayNamespace::from_string("todo".to_string());
@@ -1407,7 +1397,6 @@ mod tests {
     #[test]
     fn test_overlay_priority_sorting() {
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(100);
         let mut manager = OverlayManager::new();
 
         manager.add(Overlay::with_priority(
@@ -1442,7 +1431,6 @@ mod tests {
     #[test]
     fn test_overlay_contains_and_overlaps() {
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(100);
 
         let overlay = Overlay::new(
             &mut marker_list,
@@ -1469,7 +1457,6 @@ mod tests {
     #[test]
     fn test_replace_empty_range_evicts_collapsed_overlays() {
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(30);
         let mut manager = OverlayManager::new();
 
         let ns = OverlayNamespace::from_string("search".to_string());
@@ -1485,7 +1472,6 @@ mod tests {
 
         // Delete the whole buffer: every overlay collapses onto offset 0.
         marker_list.adjust_for_delete(0, 30);
-        marker_list.set_buffer_size(0);
 
         // No text left, so the span the caller re-evaluates is empty too.
         manager.replace_range_in_namespace(&ns, &(0..0), Vec::new(), &mut marker_list);
@@ -1503,7 +1489,6 @@ mod tests {
     #[test]
     fn test_replace_empty_range_keeps_healthy_overlays() {
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(100);
         let mut manager = OverlayManager::new();
 
         let ns = OverlayNamespace::from_string("search".to_string());
@@ -1527,7 +1512,6 @@ mod tests {
     #[test]
     fn test_overlay_remove_in_range_keeps_only_disjoint() {
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(200);
         let mut manager = OverlayManager::new();
 
         manager.add(Overlay::new(
@@ -1569,7 +1553,6 @@ mod tests {
     #[test]
     fn test_overlay_remove_in_range_deletes_markers() {
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(100);
         let mut manager = OverlayManager::new();
 
         let overlay = Overlay::new(
@@ -1592,7 +1575,6 @@ mod tests {
     fn test_overlay_remove_in_range_endpoint_semantics() {
         // Touching at a single endpoint must NOT remove (start == range.end or end == range.start).
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(100);
         let mut manager = OverlayManager::new();
 
         manager.add(Overlay::new(
@@ -1624,7 +1606,6 @@ mod tests {
         const OVERLAYS_PER_LINE: usize = 5;
 
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(LINES * LINE_BYTES);
         let mut manager = OverlayManager::new();
 
         let overlay_byte = |line: usize, k: usize| -> usize {
@@ -1754,7 +1735,6 @@ mod tests {
             #[test]
             fn prop_marker_index_consistent(ops in prop::collection::vec(arb_op(), 0..30)) {
                 let mut marker_list = MarkerList::new();
-                marker_list.set_buffer_size(BUFFER_SIZE);
                 let mut manager = OverlayManager::new();
 
                 for op in ops {

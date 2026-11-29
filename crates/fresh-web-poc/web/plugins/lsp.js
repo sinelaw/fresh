@@ -3,18 +3,25 @@
 // questions about the active document and shows the answers.
 //
 //   F12 / Ctrl+click   go to definition        Shift+F12  find references
+//   Ctrl+F12           go to implementation    (and LSP: Go to Declaration,
+//                                               Go to Type Definition)
 //   Ctrl+Space         completion (also after ".")
 //   Ctrl+K / hover     hover information       F2         rename symbol
 //   Ctrl+.             code actions            Shift+Alt+F format document
+//                                              (the selection, when there
+//                                              is one: Format Selection)
 //   Ctrl+Shift+O       document symbols        Ctrl+Shift+M diagnostics panel
 //   ( and ,            signature help
 //
 // The palette's `@` lists the file's symbols, its `%` the workspace's
 // (`workspace/symbol`, asked of every running server). Inlay hints
 // (`textDocument/inlayHint`) are drawn as inline decorations, asked again
-// after edits; LSP: Toggle Inlay Hints. LSP: Restart Server and Stop
-// Server act on the active file's language (Show Status offers them for
-// each).
+// after edits; LSP: Toggle Inlay Hints. Where the server offers them, the
+// symbol at the cursor's occurrences (`documentHighlight`), semantic
+// tokens and code lenses (LSP: Run Code Lens…) are drawn too, each asked
+// again when the server refreshes it. What a server offers comes with its
+// status (`fresh.lspOffers`). LSP: Restart Server and Stop Server act on
+// the active file's language (Show Status offers them for each).
 
 import * as fresh from "../js/api.js";
 import { insOp, delOp, found, listOf } from "../js/api.js";
@@ -77,15 +84,31 @@ export function activate(app) {
 
   // ---------------------------------------------------------------- navigation
 
-  const definition = async () => {
+  // Go where the server says the symbol under the cursor has `what` (its
+  // definition, declaration, type definition, implementation): there, or a
+  // list of the places when it names several (`title`).
+  /** const goTo: (String, String, String) => Promise<Undefined> */
+  const goTo = async (method, what, title) => {
     const v = active();
     if (!v) return;
     /** const r: LspLocation[] */
-    const r = await ask(v, "textDocument/definition", {});
-    if (!r.length) return fresh.message(app, "No definition found");
+    const r = await ask(v, method, {});
+    if (!r.length) return fresh.message(app, `No ${what} found`);
     if (r.length === 1) { await goto(r[0].path, r[0].range, null); return; }
-    fresh.pick(app, { title: "Definitions", value: "", items: r.map((l) => ({ label: `${rel(l.path)}:${l.range.start.line + 1}`, detail: "", value: l })), onAccept: (it) => { goto(it.value.path, it.value.range, null); }, onChange: (_it) => {}, onCancel: () => {} });
+    fresh.pick(app, { title, value: "", items: r.map((l) => ({ label: `${rel(l.path)}:${l.range.start.line + 1}`, detail: "", value: l })), onAccept: (it) => { goto(it.value.path, it.value.range, null); }, onChange: (_it) => {}, onCancel: () => {} });
   };
+  const definition = () => goTo("textDocument/definition", "definition", "Definitions");
+  // The same, for a method not every server answers (`command`: what the
+  // user asked for, when it does not).
+  /** const goToOffered: (String, String, String, String) => Promise<Undefined> */
+  const goToOffered = async (method, what, title, command) => {
+    const v = active();
+    if (v !== null && !fresh.lspOffers(app, v.buffer, method)) return fresh.message(app, `${command} is not supported by the language server`);
+    await goTo(method, what, title);
+  };
+  const declaration = () => goToOffered("textDocument/declaration", "declaration", "Declarations", "Go to Declaration");
+  const typeDefinition = () => goToOffered("textDocument/typeDefinition", "type definition", "Type definitions", "Go to Type Definition");
+  const implementation = () => goToOffered("textDocument/implementation", "implementation", "Implementations", "Go to Implementation");
 
   const references = async () => {
     const v = active();
@@ -237,22 +260,46 @@ export function activate(app) {
     return resolved.length;
   };
 
-  // The identifier characters that end `s`, and that start it.
+  // The identifier characters that end `s`.
   const wordEnd = (s) => s.slice(s.search(/[\w$]*$/));
+  // The identifier characters that start `s`.
   const wordStart = (s) => s.slice(0, s.search(/[^\w$]|$/));
-  // The identifier around the cursor.
+  // The identifier around the cursor, as a rename starts from (empty:
+  // none). An identifier, not a word: `$el` is one.
   /** const currentWord: (ViewHandle) => String */
   const currentWord = (v) => {
-    const b = v.buffer;
-    const left = b.text(Math.max(0, v.cursor() - 100), v.cursor()) || "";
-    const right = b.text(v.cursor(), Math.min(b.length(), v.cursor() + 100)) || "";
-    return wordEnd(left) + wordStart(right);
+    const p = v.cursor();
+    return wordEnd(v.buffer.text(Math.max(0, p - 100), p) || "") + wordStart(v.buffer.text(p, p + 100) || "");
   };
 
+  // What a server's prepareRename names: its placeholder, else the text of
+  // its range (none: neither, the client's word stands).
+  /** const renamedText: (ViewHandle, LspRenameAt) => String[] */
+  const renamedText = (v, at) => {
+    const named = at.placeholder, r = at.range;
+    if (named !== null) return [named];
+    if (r === null) return [];
+    const s = fresh.lspOffset(app, v.buffer, r.start.line, r.start.character), e = fresh.lspOffset(app, v.buffer, r.end.line, r.end.character);
+    return s !== null && e !== null ? listOf(v.buffer.text(s, e)) : [];
+  };
+  // Rename the symbol at the cursor. A server that checks the place first
+  // (`textDocument/prepareRename`) is asked, as the terminal editor does:
+  // it may refuse, and names what is renamed.
   const rename = async () => {
     const v = active();
     if (!v) return;
-    const name = await fresh.input(app, { title: "Rename to", value: currentWord(v), hint: "", select: true });
+    /** let from: String */
+    let from = currentWord(v);
+    if (fresh.lspOffers(app, v.buffer, "textDocument/prepareRename")) {
+      /** let at: LspRenameAt | Null */
+      let at = null;
+      try { at = await ask(v, "textDocument/prepareRename", {}); } catch (e) { return fresh.message(app, `Cannot rename: ${fresh.errorText(e)}`); }
+      /** const checked: LspRenameAt | Null */
+      const checked = at;
+      if (checked === null) return fresh.message(app, "Cannot rename at this position");
+      for (const t of renamedText(v, checked)) from = t;
+    }
+    const name = await fresh.input(app, { title: "Rename to", value: from, hint: "", select: true });
     if (!name) return;
     /** const r: LspFileEdit[] */
     const r = await ask(v, "textDocument/rename", { newName: name });
@@ -276,26 +323,55 @@ export function activate(app) {
       title: "Code actions",
       value: "",
       items: r.map((a) => ({ label: a.title, detail: a.kind ?? "", value: a })),
-      onAccept: ({ value: a }) => {
-        const run = async () => {
-          const edit = a.edit, cmd = a.command;
-          if (edit) await applyWorkspaceEdit(edit);
-          if (cmd) await ask(v, "workspace/executeCommand", { command: cmd.command, arguments: JSON.parse(cmd.arguments) });
-        };
-        run();
-      },
+      onAccept: ({ value: a }) => { applyAction(v, a).catch((e) => { fresh.showError(app, e); }); },
       onChange: (_it) => {},
       onCancel: () => {},
     });
   };
+  // Apply a code action: its edit, then its command. One the server fills
+  // in lazily (no edit, no command, its `data` kept) is resolved first
+  // (`codeAction/resolve`), as the terminal editor does.
+  /** const applyAction: (ViewHandle, LspAction) => Promise<Undefined> */
+  const applyAction = async (v, given) => {
+    const lazy = given.resolve, lang = v.buffer.language();
+    /** let a: LspAction */
+    let a = given;
+    if (lazy !== null && lang !== null && fresh.lspOffers(app, v.buffer, "codeAction/resolve")) a = await fresh.lspWorkspaceRequest(app, lang, "codeAction/resolve", JSON.parse(lazy));
+    const edit = a.edit, cmd = a.command;
+    if (edit) fresh.message(app, `Applied: ${a.title} (${await applyWorkspaceEdit(edit)} change(s))`);
+    if (cmd) await ask(v, "workspace/executeCommand", { command: cmd.command, arguments: JSON.parse(cmd.arguments) });
+  };
 
+  /** const FORMAT: {tabSize: Number, insertSpaces: Boolean} */
+  const FORMAT = { tabSize: 4, insertSpaces: true };
+  // Format the document; with a selection, only it when the server
+  // formats ranges (as the terminal editor's Format Buffer does).
   const format = async () => {
     const v = active();
     if (!v) return;
+    const sel = v.selection();
+    if (sel !== null && fresh.lspOffers(app, v.buffer, "textDocument/rangeFormatting")) return formatRange(v, sel);
     /** const r: LspTextEdit[] */
-    const r = await ask(v, "textDocument/formatting", { options: { tabSize: 4, insertSpaces: true } });
+    const r = await ask(v, "textDocument/formatting", { options: FORMAT });
     if (!r.length) return fresh.message(app, "Already formatted (or the server does not format)");
     fresh.message(app, `Formatted: ${applyTextEdits(v.buffer, r)} edit(s)`);
+  };
+  const formatSelection = async () => {
+    const v = active();
+    if (!v) return;
+    const sel = v.selection();
+    if (sel === null) return fresh.message(app, "No selection to format");
+    if (!fresh.lspOffers(app, v.buffer, "textDocument/rangeFormatting")) return fresh.message(app, "Format Selection is not supported by the language server");
+    await formatRange(v, sel);
+  };
+  // Format bytes [sel.start, sel.end) (`textDocument/rangeFormatting`).
+  /** const formatRange: (ViewHandle, {start: Number, end: Number}) => Promise<Undefined> */
+  const formatRange = async (v, sel) => {
+    const toPos = (p) => fresh.lspPosition(app, v.buffer, p);
+    /** const r: LspTextEdit[] */
+    const r = await ask(v, "textDocument/rangeFormatting", { range: { start: toPos(sel.start), end: toPos(sel.end) }, options: FORMAT });
+    if (!r.length) return fresh.message(app, "The selection is already formatted");
+    fresh.message(app, `Formatted the selection: ${applyTextEdits(v.buffer, r)} edit(s)`);
   };
 
   // ---------------------------------------------------------------- completion, hover, signatures
@@ -308,28 +384,64 @@ export function activate(app) {
     const items = await askAt(v, "textDocument/completion", {}, pos);
     if (!items.length) return fresh.message(app, "No completions");
     const word = wordEnd(v.buffer.text(Math.max(0, v.cursor() - 100), v.cursor()) || "");
+    const lang = v.buffer.language();
+    // Each item as its server fills it in (`completionItem/resolve`: its
+    // documentation, the edits it makes elsewhere), asked once.
+    /** const filled: Map<String, Promise<LspCompletion>> */
+    const filled = new Map();
+    /** const full: (LspCompletion) => Promise<LspCompletion> */
+    const full = (i) => {
+      if (lang === null || !fresh.lspOffers(app, v.buffer, "completionItem/resolve")) return Promise.resolve(i);
+      const known = filled.get(i.resolve);
+      if (known !== undefined) return known;
+      /** const asked: Promise<LspCompletion> */
+      const asked = fresh.lspWorkspaceRequest(app, lang, "completionItem/resolve", JSON.parse(i.resolve)).catch(() => i);
+      filled.set(i.resolve, asked);
+      return asked;
+    };
+    // The selected item's documentation, beside the list.
+    /** let selected: LspCompletion | Null */
+    let selected = null;
+    /** const showDocs: (LspCompletion) => Promise<Undefined> */
+    const showDocs = async (i) => {
+      selected = i;
+      const given = i.documentation;
+      const doc = given !== null ? given : (await full(i)).documentation;
+      if (selected !== i) return;
+      if (doc === null) fresh.closePopup(app);
+      else fresh.popup(app, doc);
+    };
     fresh.pick(app, {
       title: "Complete",
       value: word,
       items: items.slice(0, 500).map((i) => ({ label: i.label, detail: i.detail ?? "", value: i })),
-      onAccept: ({ value: i }) => {
-        const vv = fresh.activeView(app);
-        if (!vv) return;
-        const b = vv.buffer;
-        // The range the server gave, else the word before the cursor.
-        const given = listOf(i.range).flatMap((r) => {
-          const s = fresh.lspOffset(app, b, r.start.line, r.start.character);
-          const e = fresh.lspOffset(app, b, r.end.line, r.end.character);
-          return s !== null && e !== null ? [{ start: s, end: e }] : [];
-        });
-        const before = fresh.byteLen(wordEnd(b.text(Math.max(0, vv.cursor() - 100), vv.cursor()) || ""));
-        const at = given.at(0) ?? { start: vv.cursor() - before, end: vv.cursor() };
-        b.replace(at.start, at.end, i.insert);
-        vv.setCursor(at.start + fresh.byteLen(i.insert), { center: false });
-      },
-      onChange: (_it) => {},
-      onCancel: () => {},
+      onAccept: ({ value: i }) => { selected = null; fresh.closePopup(app); accept(i, full).catch((e) => { fresh.showError(app, e); }); },
+      onChange: ({ value: i }) => { showDocs(i); },
+      onCancel: () => { selected = null; fresh.closePopup(app); },
     });
+  };
+  // Insert completion `i` in the active view, then the edits it makes
+  // elsewhere (an import): those it came with, else those `full` fills in.
+  /** const accept: (
+   *   LspCompletion,
+   *   (LspCompletion) => Promise<LspCompletion>,
+   * ) => Promise<Undefined> */
+  const accept = async (i, full) => {
+    const vv = fresh.activeView(app);
+    if (!vv) return;
+    const b = vv.buffer;
+    // The range the server gave, else the word before the cursor.
+    const given = listOf(i.range).flatMap((r) => {
+      const s = fresh.lspOffset(app, b, r.start.line, r.start.character);
+      const e = fresh.lspOffset(app, b, r.end.line, r.end.character);
+      return s !== null && e !== null ? [{ start: s, end: e }] : [];
+    });
+    const before = fresh.byteLen(wordEnd(b.text(Math.max(0, vv.cursor() - 100), vv.cursor()) || ""));
+    const at = given.at(0) ?? { start: vv.cursor() - before, end: vv.cursor() };
+    b.replace(at.start, at.end, i.insert);
+    vv.setCursor(at.start + fresh.byteLen(i.insert), { center: false });
+    const elsewhere = i.edits.length ? i.edits : (await full(i)).edits;
+    if (elsewhere.length) applyTextEdits(b, elsewhere);
   };
 
   // Hover contents as text: markdown's code fences dropped (the popup is
@@ -502,7 +614,47 @@ export function activate(app) {
     running = statusOf(s);
     const b = fresh.activeBuffer(app);
     showStatus(b);
-    for (const x of fresh.buffers(app)) refreshHints(x);
+    for (const x of fresh.buffers(app)) { refreshHints(x); refreshTokens(x); refreshLenses(x); }
+  });
+
+  // ---------------------------------------------------------------- the symbol's occurrences
+
+  // Where the server highlights a symbol's occurrences
+  // (`textDocument/documentHighlight`), those of the one at the cursor are
+  // its answer, asked once the cursor rests; the view highlights the word's
+  // textual occurrences where it does not (view.js).
+  /** const SYMBOL: Style */
+  const SYMBOL = { fg: null, bg: "editor.occurrence_bg", bold: false, italic: false, underline: false, strike: false, mono: false, extendToLineEnd: false };
+  const highlightLater = fresh.debouncer();
+  /** const highlightSymbol: (ViewHandle) => Promise<Undefined> */
+  const highlightSymbol = async (v) => {
+    const b = v.buffer;
+    const deco = b.decorations("symbol");
+    const on = fresh.settings(app).flags.highlight_occurrences === true && fresh.lspOffers(app, b, "textDocument/documentHighlight");
+    // A selection's occurrences are the view's.
+    if (!on || v.selection() !== null) { deco.clear(); b.render(); return; }
+    const pos = v.cursor(), len = b.length();
+    /** let found: LspHighlight[] */
+    let found = [];
+    try { found = await ask(v, "textDocument/documentHighlight", {}); } catch { return; }
+    // Moved or edited meanwhile: the next answer draws.
+    if (v.cursor() !== pos || b.length() !== len) return;
+    deco.clear();
+    for (const h of found) {
+      const s = fresh.lspOffset(app, b, h.range.start.line, h.range.start.character), e = fresh.lspOffset(app, b, h.range.end.line, h.range.end.character);
+      if (s !== null && e !== null && e > s) deco.overlay(s, e, SYMBOL, { when: "always", mark: false, above: false });
+    }
+    b.render();
+  };
+  fresh.onBuffer(app, "cursor.moved", (buffer) => {
+    if (!fresh.lspOffers(app, buffer, "textDocument/documentHighlight")) return;
+    for (const v of listOf(fresh.activeView(app))) {
+      if (v.buffer.id !== buffer.id) continue;
+      // Off the occurrences drawn: they go now, not when the answer comes.
+      const deco = buffer.decorations("symbol"), at = v.cursor();
+      if (!deco.overlays().some((r) => at >= r.start && at <= r.end)) { deco.clear(); buffer.render(); }
+      highlightLater(String(buffer.id), 250, () => { highlightSymbol(v); });
+    }
   });
 
   // ---------------------------------------------------------------- inlay hints
@@ -544,27 +696,146 @@ export function activate(app) {
     for (const b of fresh.buffers(app)) refreshHints(b);
     fresh.message(app, `Inlay hints: ${fresh.settings(app).flags.inlay_hints === true ? "on" : "off"}`);
   };
+  // ---------------------------------------------------------------- semantic tokens
+
+  // Where the server colours what it knows of the code
+  // (`textDocument/semanticTokens/full`), its tokens are drawn over the
+  // grammar's colours, in the theme's syntax colours as the terminal
+  // editor maps them, asked for the whole document once its text has
+  // settled after an edit. An answer to an older text is dropped.
+  /** const TOKEN_KEYS: Map<String, String> */
+  const TOKEN_KEYS = new Map([
+    ["keyword", "syntax.keyword"], ["modifier", "syntax.keyword"],
+    ["function", "syntax.function"], ["method", "syntax.function"], ["macro", "syntax.function"], ["decorator", "syntax.function"],
+    ["type", "syntax.type"], ["class", "syntax.type"], ["interface", "syntax.type"], ["struct", "syntax.type"],
+    ["typeParameter", "syntax.type"], ["namespace", "syntax.type"], ["enum", "syntax.type"],
+    ["number", "syntax.constant"], ["string", "syntax.string"], ["regexp", "syntax.string"],
+    ["operator", "syntax.operator"], ["comment", "syntax.comment"],
+  ]);
+  // A token's colour: deprecated in the warnings' colour, else its type's
+  // (a variable's, for the rest).
+  /** const tokenStyle: (LspToken) => Style */
+  const tokenStyle = (t) => {
+    const fg = t.modifiers.includes("deprecated") ? "diagnostic.warning" : TOKEN_KEYS.get(t.type) ?? "syntax.variable";
+    return { fg, bg: null, bold: false, italic: false, underline: false, strike: false, mono: false, extendToLineEnd: false };
+  };
+  /** const refreshTokens: (BufferHandle) => Promise<Undefined> */
+  const refreshTokens = async (b) => {
+    const deco = b.decorations("semantic");
+    if (!fresh.lspOffers(app, b, "textDocument/semanticTokens/full") || !b.whole()) { deco.clear(); b.render(); return; }
+    const len = b.length(), text0 = b.text(0, Math.min(len, 64));
+    /** let tokens: LspToken[] */
+    let tokens = [];
+    try { tokens = await fresh.lspRequest(app, b, "textDocument/semanticTokens/full", {}); } catch { return; }
+    if (b.length() !== len || b.text(0, Math.min(len, 64)) !== text0) return;
+    deco.clear();
+    for (const t of tokens) {
+      const s = fresh.lspOffset(app, b, t.line, t.character), e = fresh.lspOffset(app, b, t.line, t.character + t.length);
+      if (s !== null && e !== null && e > s) deco.overlay(s, e, tokenStyle(t), { when: "always", mark: false, above: false });
+    }
+    b.render();
+  };
+  fresh.onBuffer(app, "buffer.changed", (buffer) => {
+    if (fresh.lspOffers(app, buffer, "textDocument/semanticTokens/full")) later(`tokens:${buffer.id}`, 500, () => { refreshTokens(buffer); });
+  });
+  fresh.onBuffer(app, "buffer.activated", (buffer) => { refreshTokens(buffer); });
+
+  // ---------------------------------------------------------------- code lenses
+
+  // Where the server offers code lenses (`textDocument/codeLens`: "3
+  // references", "Run test"), each line's are drawn in a row above it, in
+  // the inlay hints' colour, those it fills in lazily resolved
+  // (`codeLens/resolve`); asked for the whole document once its text has
+  // settled after an edit. LSP: Run Code Lens… runs one: those of the
+  // cursor's line, else the file's.
+  /** const LENS: Style */
+  const LENS = { fg: "editor.line_number_fg", bg: null, bold: false, italic: false, underline: false, strike: false, mono: false, extendToLineEnd: false };
+  // Each buffer's lenses, as last drawn.
+  /** const lensesOf: Map<Number, LspLens[]> */
+  const lensesOf = new Map();
+  /** const refreshLenses: (BufferHandle) => Promise<Undefined> */
+  const refreshLenses = async (b) => {
+    const deco = b.decorations("lens");
+    const lang = b.language();
+    if (lang === null || !fresh.lspOffers(app, b, "textDocument/codeLens") || !b.whole()) { deco.clear(); lensesOf.delete(b.id); b.render(); return; }
+    const L = b.lines();
+    if (!L) return;
+    const len = b.length(), text0 = b.text(0, Math.min(len, 64));
+    /** let given: LspLens[] */
+    let given = [];
+    try { given = await fresh.lspRequest(app, b, "textDocument/codeLens", {}); } catch { return; }
+    const resolves = fresh.lspOffers(app, b, "codeLens/resolve");
+    /** const lenses: LspLens[] */
+    const lenses = await Promise.all(given.map((l) => (l.command !== null || !resolves ? Promise.resolve(l) : fresh.lspWorkspaceRequest(app, lang, "codeLens/resolve", JSON.parse(l.resolve)).catch(() => l))));
+    if (b.length() !== len || b.text(0, Math.min(len, 64)) !== text0) return;
+    deco.clear();
+    lensesOf.set(b.id, lenses);
+    // Each line's titles, in a row above it, indented as the line is.
+    /** const rows: Map<Number, String[]> */
+    const rows = new Map();
+    for (const l of lenses) for (const t of listOf(l.title)) rows.set(l.range.start.line, [...(rows.get(l.range.start.line) ?? []), t]);
+    for (const [line, titles] of rows) {
+      for (const i of fresh.heldIndex(L, line)) {
+        const indent = (/^\s*/.exec(L.lines[i]) ?? [""])[0];
+        deco.line(L.starts[i], { text: indent + titles.join(" | "), style: LENS, above: true, order: 0, when: "always" });
+      }
+    }
+    b.render();
+  };
+  fresh.onBuffer(app, "buffer.changed", (buffer) => {
+    if (fresh.lspOffers(app, buffer, "textDocument/codeLens")) later(`lenses:${buffer.id}`, 500, () => { refreshLenses(buffer); });
+  });
+  fresh.onBuffer(app, "buffer.activated", (buffer) => { refreshLenses(buffer); });
+  const runLens = () => {
+    const v = active();
+    if (!v) return;
+    /** const runnable: {lens: LspLens, command: LspCommand}[] */
+    const runnable = (lensesOf.get(v.buffer.id) ?? []).flatMap((l) => {
+      const c = l.command;
+      return c !== null ? [{ lens: l, command: c }] : [];
+    });
+    if (!runnable.length) return fresh.message(app, "No code lenses in this file");
+    const at = fresh.lspPosition(app, v.buffer, v.cursor());
+    const here = runnable.filter((r) => at !== null && r.lens.range.start.line === at.line);
+    const shown = here.length ? here : runnable;
+    fresh.pick(app, {
+      title: "Code lenses",
+      value: "",
+      items: shown.map((r) => ({ label: r.lens.title ?? r.command.command, detail: `line ${r.lens.range.start.line + 1}`, value: r.command })),
+      onAccept: ({ value: c }) => { ask(v, "workspace/executeCommand", { command: c.command, arguments: JSON.parse(c.arguments) }).catch((e) => { fresh.showError(app, e); }); },
+      onChange: (_it) => {},
+      onCancel: () => {},
+    });
+  };
+
+  // The server learned more (another file changed): its documents' hints,
+  // tokens or lenses are asked again.
+  fresh.onLspRefresh(app, (language, what) => {
+    for (const b of fresh.buffers(app)) {
+      if (b.language() !== language) continue;
+      if (what === "inlayHint") refreshHints(b);
+      if (what === "semanticTokens") refreshTokens(b);
+      if (what === "codeLens") refreshLenses(b);
+    }
+  });
   // Trusting the workspace starts its language servers.
-  fresh.on(app, "workspace.trusted", () => { const b = fresh.activeBuffer(app); showStatus(b); if (b) { refreshFolds(b); refreshHints(b); } });
+  fresh.on(app, "workspace.trusted", () => { const b = fresh.activeBuffer(app); showStatus(b); if (b) { refreshFolds(b); refreshHints(b); refreshTokens(b); refreshLenses(b); } });
   fresh.onBuffer(app, "buffer.saved", (buffer) => refreshFolds(buffer));
 
-  // A command, and its key ("" for none).
-  // A failure (a refused request) shows the server's reason.
-  /** const reg: (String, String, () => Promise<Undefined>, String) => Undefined */
-  const reg = (id, title, run, key) => {
-    fresh.register(app, id, { title, hidden: false, run: () => { run().catch((e) => fresh.showError(app, e)); } });
-    if (key) fresh.bindKey(app, key, id);
-  };
-  reg("lsp.definition", "LSP: Go to Definition", async () => { await definition(); }, "F12");
-  reg("lsp.references", "LSP: Find References", async () => { await references(); }, "S-F12");
-  reg("lsp.completion", "LSP: Completion", async () => { for (const v of listOf(active())) await completion(v.cursor()); }, "C-Space");
-  reg("lsp.hover", "LSP: Hover", async () => { await hover(); }, "C-k");
-  reg("lsp.rename", "LSP: Rename Symbol", async () => { await rename(); }, "F2");
-  reg("lsp.codeActions", "LSP: Code Actions", async () => { await codeActions(); }, "C-.");
-  reg("lsp.format", "LSP: Format Document", async () => { await format(); }, "M-S-f");
-  reg("lsp.symbols", "Go to Symbol in File…", async () => { await symbols(); }, "C-S-o");
-  reg("lsp.signatureHelp", "LSP: Signature Help", async () => { for (const v of listOf(active())) await signatureHelp(v.cursor()); }, "C-S-Space");
-  reg("lsp.diagnostics", "Diagnostics: Show Panel", async () => { diagnosticsPanel(); }, "C-S-m");
+  fresh.registerKeyed(app, "lsp.definition", "F12", { title: "LSP: Go to Definition", hidden: false, run: definition });
+  fresh.registerKeyed(app, "lsp.implementation", "C-F12", { title: "LSP: Go to Implementation", hidden: false, run: implementation });
+  fresh.register(app, "lsp.declaration", { title: "LSP: Go to Declaration", hidden: false, run: declaration });
+  fresh.register(app, "lsp.typeDefinition", { title: "LSP: Go to Type Definition", hidden: false, run: typeDefinition });
+  fresh.registerKeyed(app, "lsp.references", "S-F12", { title: "LSP: Find References", hidden: false, run: references });
+  fresh.registerKeyed(app, "lsp.completion", "C-Space", { title: "LSP: Completion", hidden: false, run: async () => { for (const v of listOf(active())) await completion(v.cursor()); } });
+  fresh.registerKeyed(app, "lsp.hover", "C-k", { title: "LSP: Hover", hidden: false, run: hover });
+  fresh.registerKeyed(app, "lsp.rename", "F2", { title: "LSP: Rename Symbol", hidden: false, run: rename });
+  fresh.registerKeyed(app, "lsp.codeActions", "C-.", { title: "LSP: Code Actions", hidden: false, run: codeActions });
+  fresh.registerKeyed(app, "lsp.format", "M-S-f", { title: "LSP: Format Document", hidden: false, run: format });
+  fresh.register(app, "lsp.formatSelection", { title: "LSP: Format Selection", hidden: false, run: formatSelection });
+  fresh.registerKeyed(app, "lsp.symbols", "C-S-o", { title: "Go to Symbol in File…", hidden: false, run: symbols });
+  fresh.registerKeyed(app, "lsp.signatureHelp", "C-S-Space", { title: "LSP: Signature Help", hidden: false, run: async () => { for (const v of listOf(active())) await signatureHelp(v.cursor()); } });
+  fresh.registerKeyed(app, "lsp.diagnostics", "C-S-m", { title: "Diagnostics: Show Panel", hidden: false, run: diagnosticsPanel });
   // The next (previous) diagnostic after (before) the cursor, round the
   // end of the file; its message in the status bar.
   const stepDiagnostic = async (dir) => {
@@ -578,11 +849,12 @@ export function activate(app) {
     await v.setCursor(d.start, { center: true });
     fresh.message(app, `${SEV[d.severity] || "error"}: ${d.message.split("\n")[0]}`);
   };
-  reg("lsp.nextDiagnostic", "Go to Next Problem", async () => { await stepDiagnostic(1); }, "F8");
-  reg("lsp.prevDiagnostic", "Go to Previous Problem", async () => { await stepDiagnostic(-1); }, "S-F8");
-  reg("lsp.status", "LSP: Show Status", async () => { await lspStatus(); }, "");
-  reg("lsp.workspaceSymbols", "Go to Symbol in Workspace…", async () => { await workspaceSymbols(); }, "");
-  reg("lsp.restart", "LSP: Start/Restart Server", async () => { activeServerOp("restart"); }, "");
-  reg("lsp.stop", "LSP: Stop Server", async () => { activeServerOp("stop"); }, "");
-  reg("lsp.toggleInlayHints", "LSP: Toggle Inlay Hints", async () => { toggleHints(); }, "");
+  fresh.registerKeyed(app, "lsp.nextDiagnostic", "F8", { title: "Go to Next Problem", hidden: false, run: async () => { await stepDiagnostic(1); } });
+  fresh.registerKeyed(app, "lsp.prevDiagnostic", "S-F8", { title: "Go to Previous Problem", hidden: false, run: async () => { await stepDiagnostic(-1); } });
+  fresh.register(app, "lsp.status", { title: "LSP: Show Status", hidden: false, run: lspStatus });
+  fresh.register(app, "lsp.workspaceSymbols", { title: "Go to Symbol in Workspace…", hidden: false, run: workspaceSymbols });
+  fresh.register(app, "lsp.restart", { title: "LSP: Start/Restart Server", hidden: false, run: () => activeServerOp("restart") });
+  fresh.register(app, "lsp.stop", { title: "LSP: Stop Server", hidden: false, run: () => activeServerOp("stop") });
+  fresh.register(app, "lsp.codeLens", { title: "LSP: Run Code Lens…", hidden: false, run: runLens });
+  fresh.register(app, "lsp.toggleInlayHints", { title: "LSP: Toggle Inlay Hints", hidden: false, run: toggleHints });
 }

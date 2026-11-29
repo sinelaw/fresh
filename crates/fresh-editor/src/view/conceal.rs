@@ -528,7 +528,6 @@ mod tests {
     #[test]
     fn a_conceal_scoped_to_its_line_stays_off_while_the_line_is_typed_on() {
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(4);
         let mut manager = ConcealManager::new();
 
         // `# a`: conceal `# `, scoped to the line and one byte past it — the
@@ -583,7 +582,6 @@ mod tests {
     #[test]
     fn test_conceal_remove_in_range_keeps_only_disjoint() {
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(200);
         let mut manager = ConcealManager::new();
 
         manager.add(&mut marker_list, ns(), 0..5, None);
@@ -604,7 +602,6 @@ mod tests {
     #[test]
     fn test_conceal_remove_in_range_deletes_markers_and_bumps_version() {
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(100);
         let mut manager = ConcealManager::new();
 
         manager.add(&mut marker_list, ns(), 10..20, None);
@@ -618,7 +615,6 @@ mod tests {
     #[test]
     fn test_conceal_remove_in_range_no_match_keeps_version() {
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(100);
         let mut manager = ConcealManager::new();
 
         manager.add(&mut marker_list, ns(), 10..20, None);
@@ -632,7 +628,6 @@ mod tests {
     #[test]
     fn test_conceal_remove_in_range_endpoint_semantics() {
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(100);
         let mut manager = ConcealManager::new();
 
         manager.add(&mut marker_list, ns(), 10..20, None);
@@ -652,7 +647,6 @@ mod tests {
     #[test]
     fn test_remove_in_range_for_namespace_only_touches_that_namespace() {
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(200);
         let mut manager = ConcealManager::new();
 
         // Two plugins conceal overlapping bytes in the same range, plus an
@@ -676,7 +670,6 @@ mod tests {
     #[test]
     fn test_remove_in_range_for_namespace_version_and_endpoints() {
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(100);
         let mut manager = ConcealManager::new();
 
         manager.add(&mut marker_list, ns_named("md"), 10..20, None);
@@ -713,7 +706,6 @@ mod tests {
         const CONCEALS_PER_LINE: usize = 5;
 
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(LINES * LINE_BYTES);
         let mut manager = ConcealManager::new();
 
         let conceal_byte = |line: usize, k: usize| -> usize {
@@ -807,7 +799,6 @@ mod tests {
             #[test]
             fn prop_marker_index_consistent(ops in prop::collection::vec(arb_op(), 0..40)) {
                 let mut marker_list = MarkerList::new();
-                marker_list.set_buffer_size(BUFFER_SIZE);
                 let mut manager = ConcealManager::new();
 
                 for op in ops {

@@ -6,22 +6,21 @@ import * as fresh from "../js/api.js";
 import * as ui from "../js/ui.js";
 
 export function activate(app) {
-  // The command whose new key is being recorded ("" when none).
+  // The search typed, and the selected row.
   let query = "", selected = 0;
   // The command whose new key is being recorded, if any.
   /** let recording: String | Null */
   let recording = null;
   const rows = () => {
-    const km = fresh.keymap(app);
+    const byCmd = fresh.keysByCommand(app);
     const user = fresh.userKeys(app);
-    const byCmd = new Map();
-    km.forEach((c, k) => { byCmd.set(c, [...(byCmd.get(c) ?? []), k]); });
+    const keysOf = (id) => byCmd.get(id) ?? [];
     const q = query.toLowerCase();
     const all /*: CommandInfo[] */ = fresh.commands(app);
     return all
-      .filter((c) => !q || c.title.toLowerCase().includes(q) || c.id.includes(q) || (byCmd.get(c.id) || []).some((k) => k.toLowerCase().includes(q)))
+      .filter((c) => !q || c.title.toLowerCase().includes(q) || c.id.includes(q) || keysOf(c.id).some((k) => k.toLowerCase().includes(q)))
       .sort((a, b) => a.title.localeCompare(b.title))
-      .map((c) => ({ ...c, keys: byCmd.get(c.id) || [], custom: (byCmd.get(c.id) || []).some((k) => user.get(k) === c.id) }));
+      .map((c) => ({ ...c, keys: keysOf(c.id), custom: keysOf(c.id).some((k) => user.get(k) === c.id) }));
   };
   const record = async (row) => {
     if (!row) return;

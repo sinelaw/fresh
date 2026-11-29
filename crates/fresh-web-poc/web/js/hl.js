@@ -25,11 +25,12 @@
 import { listOf, found } from "./maybe.js";
 import { baseName } from "./paths.js";
 import { byteLen } from "./utf8.js";
-import { encodeFields, wordField, textField } from "./wasm.js";
-import { THEME } from "./highlight.js";
+import { Wasm, encodeFields, wordField, textField, withBytes, withText } from "./wasm.js";
+import { THEME, themed } from "./highlight.js";
+import { coloured } from "./paint.js";
 import { bracketsIn } from "./brackets.js";
-import { errorNews, filePath } from "./buffer.js";
-import { failure } from "./rpc.js";
+import { Lines, errorNews, filePath } from "./buffer.js";
+import { failure, onFailure } from "./rpc.js";
 
 // The categories brackets inside do not count.
 const LITERAL = ["syntax.string", "syntax.comment"];
@@ -40,6 +41,8 @@ const SLICE_BYTES = 32 * 1024;
 // `b`: the category whose background it sits on, when not its own (a
 // source token in a diff's added or removed row).
 /** type Run = {s: Number, e: Number, c: Number, b: Number | Null} */
+/** function runOf(s: Number, e: Number, c: Number, b: Number | Null) => Run */
+function runOf(s, e, c, b) { return { s, e, c, b }; }
 // What the page knows of a line's colours: exact (parsed from the true
 // state), provisional (parsed from a guessed state, until the background
 // pass reaches it), or carried (moved through an edit not yet answered).
@@ -117,8 +120,6 @@ function plainAt(exact) { return { kind: "plain", exact }; }
 
 // ---------------------------------------------------------------- the module
 
-const enc = new TextEncoder();
-
 // A line of `hl_take`'s answer.
 /** type TakenLine = {line: Number, exact: Boolean, roles: LineRoles, runs: Run[]} */
 
@@ -129,39 +130,38 @@ class Engine {
     this.w = wasm;
     this.x = wasm.x;
   }
-  init(packdump) { this.w.withBytes(packdump, (p, n) => this.w.check(this.x.hl_init(p, n))); }
+  init(packdump) { withBytes(this.w, packdump, (p, n) => this.w.check(this.x.hl_init(p, n))); }
+  /** method categories() => String[] */
   categories() { return JSON.parse(this.w.str(this.x.hl_categories() >>> 0)); }
   open(doc, syntax, text) {
-    this.w.withBytes(enc.encode(syntax), (sp, sn) => this.w.withBytes(enc.encode(text), (tp, tn) => this.w.check(this.x.hl_open(doc, sp, sn, tp, tn))));
+    withText(this.w, syntax, (sp, sn) => withText(this.w, text, (tp, tn) => this.w.check(this.x.hl_open(doc, sp, sn, tp, tn))));
   }
   // Open `doc` plain, coloured only in the regions declared over it.
-  openDeclared(doc, text) { this.w.withBytes(enc.encode(text), (p, n) => this.w.check(this.x.hl_open_declared(doc, p, n))); }
+  openDeclared(doc, text) { withText(this.w, text, (p, n) => this.w.check(this.x.hl_open_declared(doc, p, n))); }
   // Declare `doc`'s regions: what became of each, in order.
   /** method regions(doc: Number, regions: SyntaxRegion[]) => RegionStatus[] */
   regions(doc, regions) {
-    const words = this.w.withBytes(encodeFields(regionFields(regions)), (p, n) => this.w.words(this.x.hl_regions(doc, p, n)));
+    const words = withBytes(this.w, encodeFields(regionFields(regions)), (p, n) => this.w.words(this.x.hl_regions(doc, p, n)));
     return [...words].map(regionStatus);
   }
   close(doc) { this.w.check(this.x.hl_close(doc)); }
-  edit(doc, at, removed, text) { this.w.withBytes(enc.encode(text), (p, n) => this.w.check(this.x.hl_edit(doc, at, removed, p, n))); }
+  edit(doc, at, removed, text) { withText(this.w, text, (p, n) => this.w.check(this.x.hl_edit(doc, at, removed, p, n))); }
   want(doc, from, to) { this.w.check(this.x.hl_want(doc, from, to)); }
   // Parse up to `budget` bytes: whether work remains. A grammar that failed
   // closes its document (take then fails for it).
   work(budget) { return this.x.hl_work(budget) === 1; }
   // The lines whose runs or roles changed since the last take.
   take(doc) {
-    const ptr = this.x.hl_take(doc) >>> 0;
-    if (ptr === 0) throw this.w.failed();
-    const w = (k) => this.w.u32(ptr + 4 * k);
+    const w = this.w.words(this.x.hl_take(doc));
     /** const out: TakenLine[] */
     const out = [];
-    let i = 2;
-    for (let k = 0; k < w(1); k++) {
-      const line = w(i), flags = w(i + 1), n = w(i + 2);
+    let i = 1;
+    for (let k = 0; k < w[0]; k++) {
+      const line = w[i], flags = w[i + 1], n = w[i + 2];
       i += 3;
       /** const runs: Run[] */
       const runs = [];
-      for (let r = 0; r < n; r++, i += 4) runs.push({ s: w(i), e: w(i) + w(i + 1), c: w(i + 2), b: backgroundOf(w(i + 3)) });
+      for (let r = 0; r < n; r++, i += 4) runs.push(runOf(w[i], w[i] + w[i + 1], w[i + 2], backgroundOf(w[i + 3])));
       out.push({ line, exact: (flags & LINE_EXACT) !== 0, roles: rolesOfFlags(flags), runs });
     }
     return out;
@@ -219,6 +219,17 @@ function failedAnswer(ticket, why) { return { kind: "failed", ticket, why }; }
 // grammar its language or extension matches), or in the regions its plugin
 // declared (as the page has moved them through edits since).
 /** type DocHost = {kind: "grammar"} | {kind: "declared", regions: SyntaxRegion[]} */
+// A buffer the engine colours: its colours, the version of its text the
+// engine has, whether the engine has it open, what colours it, and the
+// unfollow of its text changes.
+/** type HlDoc = {
+ *   buf: Buffer,
+ *   colours: Colours,
+ *   applied: Number,
+ *   open: Boolean,
+ *   host: DocHost,
+ *   unfollow: () => Undefined,
+ * } */
 /** const BY_GRAMMAR: DocHost */
 const BY_GRAMMAR = { kind: "grammar" };
 /** function declaredHost(regions: SyntaxRegion[]) => DocHost */
@@ -243,7 +254,9 @@ function linesChange(version, line, removed, added) { return { kind: "lines", ve
 // The colours the page has for one buffer's held lines.
 export class Colours {
   constructor(categories) {
-    this.keys = categories; // theme key by category index
+    // The theme key of each category, by its index.
+    /** this.keys: String[] */
+    this.keys = categories;
     /** this.lines: LineColours[] */
     this.lines = [];
     /** this.lens: Number[] */
@@ -257,6 +270,7 @@ export class Colours {
   }
 
   // The held text replaced (none: not held): nothing is known of it yet.
+  /** method reset(version: Number, L: Lines | Null) => Undefined */
   reset(version, L) {
     this.lines = L === null ? [] : L.lens.map(() => UNKNOWN);
     this.lens = L === null ? [] : [...L.lens];
@@ -267,6 +281,10 @@ export class Colours {
 
   // An edit to the held text (`L`, as it is after it): carry the colours
   // through it.
+  /** method edit(
+   *   c: {kind: "edit", version: Number, at: Number, removed: Number, text: String},
+   *   L: Lines,
+   * ) => Undefined */
   edit(c, L) {
     const line = L.indexOf(L.start + c.at);
     const col = c.at - (L.starts[line] - L.start);
@@ -277,9 +295,9 @@ export class Colours {
     const added = segs.length - 1;
     const first = this.lines[line] ?? UNKNOWN, last = this.lines[line + k] ?? UNKNOWN;
     const cat = categoryBefore(first, col);
-    const typed = (s, len) => (cat === null || len === 0 ? [] : [{ s, e: s + len, c: cat, b: null }]);
-    const head = runsOf(first).flatMap((r) => (r.s < col ? [{ s: r.s, e: Math.min(r.e, col), c: r.c, b: r.b }] : []));
-    const tail = (shift) => runsOf(last).flatMap((r) => (r.e > endCol ? [{ s: Math.max(r.s, endCol) + shift, e: r.e + shift, c: r.c, b: r.b }] : []));
+    const typed = (s, len) => (cat === null || len === 0 ? [] : [runOf(s, s + len, cat, null)]);
+    const head = runsOf(first).flatMap((r) => (r.s < col ? [runOf(r.s, Math.min(r.e, col), r.c, r.b)] : []));
+    const tail = (shift) => runsOf(last).flatMap((r) => (r.e > endCol ? [runOf(Math.max(r.s, endCol) + shift, r.e + shift, r.c, r.b)] : []));
     const known = first.state !== "unknown" && last.state !== "unknown";
     /** const made: LineColours[] */
     const made = [];
@@ -302,6 +320,7 @@ export class Colours {
   // The engine's answer for `lines` at `version`: each line moved through
   // the changes made since (dropped when one of them touched it: the
   // engine answers it again).
+  /** method apply(version: Number, lines: TakenLine[]) => Undefined */
   apply(version, lines) {
     const after = this.pending.filter((p) => p.version > version);
     this.pending = after;
@@ -400,7 +419,7 @@ function moved(li, changes) {
 // lines `L` convert them), in order.
 /** function utf16Runs(runs: Run[], L: Lines, li: Number) => Run[] */
 function utf16Runs(runs, L, li) {
-  return [...runs].sort((x, y) => x.s - y.s).map((r) => ({ s: L.idxAt(li, r.s), e: L.idxAt(li, r.e), c: r.c, b: r.b }));
+  return [...runs].sort((x, y) => x.s - y.s).map((r) => runOf(L.idxAt(li, r.s), L.idxAt(li, r.e), r.c, r.b));
 }
 // The bytes of a line the engine colours (fresh-highlight's
 // MAX_LINE_BYTES); past them a line is plain text.
@@ -423,12 +442,11 @@ function styleOf(key, under) {
   const hit = styles.get(id);
   if (hit !== undefined) return hit;
   const fill = (k) => k.startsWith("editor.");
-  /** const fg: String */
-  const fg = fill(key) ? "" : THEME[key] ?? "";
+  /** const fg: String | Null */
+  const fg = fill(key) ? null : themed(key);
   /** const bgKey: String[] */
   const bgKey = [...listOf(under), key].filter(fill);
-  const bg = bgKey.map((k) => THEME[k] ?? "").at(0) ?? "";
-  const st = Object.freeze({ fg, bg, bold: false, italic: false, underline: false, strike: false, mono: false, markup: false, wavy: "" });
+  const st = coloured(fg, bgKey.map(themed).at(0) ?? null);
   styles.set(id, st);
   return st;
 }
@@ -436,20 +454,28 @@ function styleOf(key, under) {
 // What the editor's features read of a buffer's syntax, over its held
 // lines `L`: its colours (a list of at most one), or plain text without.
 export class LineSyntax {
-  constructor(colours, L) { this.colours = colours; this.L = L; }
+  constructor(colours, L) {
+    /** this.colours: Colours[] */
+    this.colours = colours;
+    /** this.L: Lines */
+    this.L = L;
+  }
   // Bumped whenever what it answers may change.
   get gen() { return this.colours.map((c) => c.gen).at(0) ?? 0; }
   // Line `li`'s spans: its colours' own (not a copy: a layout asks for
   // them at every cell).
+  /** method spans(li: Number) => Span[] */
   spans(li) {
     for (const c of this.colours) return c.spans(li, this.L);
     return [];
   }
+  /** method brackets(li: Number) => Bracket[] */
   brackets(li) {
     for (const c of this.colours) return c.brackets(li, this.L);
     return bracketsIn(this.L.lines[li], [], colouredUnits(this.L, li));
   }
   // Line `li`'s UTF-16 ranges coloured as one of `keys`.
+  /** method ranges(li: Number, keys: String[]) => {s: Number, e: Number}[] */
   ranges(li, keys) { return this.colours.flatMap((c) => c.rangesOf(li, this.L, keys)); }
   // The roles of held lines [from, to): what is known now (unknown for
   // every line of a buffer with no colours).
@@ -459,6 +485,7 @@ export class LineSyntax {
     return this.L.lines.slice(from, to).map(() => UNKNOWN_ROLES);
   }
   // The category at byte `p`.
+  /** method categoryAt(p: Number) => CategoryAt */
   categoryAt(p) {
     const li = this.L.indexOf(p);
     for (const c of this.colours) if (li >= 0) return c.categoryAt(li, p - this.L.starts[li]);
@@ -466,8 +493,12 @@ export class LineSyntax {
   }
 }
 
-// The runs of bytes [start, end) of buffer `b` in byte offsets, with their
-// theme keys, and the version they are for.
+// The runs of bytes [start, end) of a buffer in byte offsets, with their
+// theme keys, and the buffer version they are for.
+/** type SyntaxRuns = {version: Number, runs: {start: Number, end: Number, key: String}[]} */
+
+// The runs of bytes [start, end) of buffer `b`.
+/** function runsIn(b: Buffer, colours: Colours, start: Number, end: Number) => SyntaxRuns */
 function runsIn(b, colours, start, end) {
   const L = b.held;
   const out = [];
@@ -522,14 +553,18 @@ function extensionOf(path) {
 // buffer's colours changed; `log(text)` notes what the engine did not take.
 export class Highlighting {
   constructor(engine, packdump, onColours, log) {
+    /** this.engine: Engine */
     this.engine = engine;
     this.keys = engine.categories();
     // The server's grammar set: plugin grammars are built onto it.
+    /** this.packdump: Uint8Array */
     this.packdump = packdump;
     // The plugins' grammars in the set the engine has, in order (grammars.js).
     /** this.grammars: Grammar[] */
     this.grammars = [];
+    /** this.onColours: (Buffer) => Undefined */
     this.onColours = onColours;
+    /** this.log: (String) => Undefined */
     this.log = log;
     /** this.queue: ToEngine[] */
     this.queue = [];
@@ -540,27 +575,18 @@ export class Highlighting {
     /** this.tickets: Map<Number, (FromEngine) => Undefined> */
     this.tickets = new Map();
     this.nextTicket = 1;
-    this.docs = new Map(); // buffer id → {buf, colours, applied, open, host, unfollow}
-    // Who waits for a range to be exact: {doc, from, to, resolve}.
+    // The buffers it colours, by buffer id.
+    /** this.docs: Map<Number, HlDoc> */
+    this.docs = new Map();
+    // Who waits for lines [from, to) of buffer `doc` to be exact.
+    /** this.waiting: {doc: Number, from: Number, to: Number, resolve: () => Undefined}[] */
     this.waiting = [];
     this.scheduled = false;
     // Slices run as separate tasks, so input and drawing go between them.
+    /** this.channel: MessageChannel<Null> */
     this.channel = new MessageChannel();
   }
   tick() { this.channel.port2.postMessage(null); }
-
-  // Start the engine in module `wasm` (wasm.js) with the grammars the
-  // server serves.
-  static async load(wasm, onColours, log) {
-    const r = await fetch("/hl/syntaxes.packdump");
-    if (!r.ok) throw new Error(`highlighting: the server did not serve the grammars (${r.status})`);
-    const packdump = new Uint8Array(await r.arrayBuffer());
-    const engine = new Engine(wasm);
-    engine.init(packdump);
-    const h = new Highlighting(engine, packdump, onColours, log);
-    h.channel.port1.onmessage = () => { h.slice(); };
-    return h;
-  }
 
   // Colour buffer `b` (its `syntax`, none: plain text) from now on. Returns
   // its colours.
@@ -583,6 +609,7 @@ export class Highlighting {
     return colours;
   }
   // Buffer `b`'s syntax changed: parse it again.
+  /** method resyntax(b: Buffer) => Undefined */
   resyntax(b) { for (const d of found(this.docs.get(b.id))) this.reopen(d); }
   // Start `d`'s buffer afresh: its held text, in its grammar (plain text
   // without one) or in the regions declared over it.
@@ -590,17 +617,19 @@ export class Highlighting {
     this.restart(d);
     for (const regions of regionsOf(d.host)) {
       if (!d.open || regions.length === 0) continue;
-      this.sendRegions(d, regions).catch((e) => { this.log(`${d.buf.name}: its syntax regions were not declared again (${failure(e)})`); });
+      onFailure(this.sendRegions(d, regions), (why) => { this.log(`${d.buf.name}: its syntax regions were not declared again (${why})`); });
     }
   }
   // Open `d`'s buffer afresh in the engine, without its regions.
+  /** method restart(d: HlDoc) => Undefined */
   restart(d) {
     const b = d.buf;
     d.colours.reset(b.textGen, b.text);
     this.close(d);
+    const host = d.host;
     for (const L of listOf(b.text)) {
       const text = L.lines.join("\n");
-      if (d.host.kind === "declared") {
+      if (host.kind === "declared") {
         this.post(declaredMsg(b.id, b.textGen, text));
         d.open = true;
       } else {
@@ -631,6 +660,7 @@ export class Highlighting {
       this.close(d);
     }
   }
+  /** method colours(b: Buffer) => Colours[] */
   colours(b) { return found(this.docs.get(b.id)).map((d) => d.colours); }
   // Lines [from, to) of `b` are about to be drawn.
   want(b, from, to) { for (const d of found(this.docs.get(b.id))) if (d.open) this.post(wantMsg(b.id, from, to)); }
@@ -654,7 +684,7 @@ export class Highlighting {
     else this.restart(d);
     return this.sendRegions(d, declared);
   }
-  /** method sendRegions(d: {buf: Buffer}, regions: SyntaxRegion[]) => Promise<RegionStatus[]> */
+  /** method sendRegions(d: HlDoc, regions: SyntaxRegion[]) => Promise<RegionStatus[]> */
   sendRegions(d, regions) {
     return new Promise((resolve, reject) => {
       const ticket = this.ticket((a) => {
@@ -696,6 +726,7 @@ export class Highlighting {
   // The colours of bytes [start, end) of `b`'s held text once they are
   // exact for its text as it is then: {version, runs: [{start, end, key}]}
   // in byte offsets. Rejects when `b` is not coloured or not held there.
+  /** method exactly(b: Buffer, start: Number, end: Number) => Promise<SyntaxRuns> */
   exactly(b, start, end) {
     const d = this.docs.get(b.id);
     if (d === undefined || !d.open) return Promise.reject(new Error(`${b.name} has no syntax colours`));
@@ -708,6 +739,7 @@ export class Highlighting {
     });
   }
   // Answer whoever waits on a range that is now exact.
+  /** method answer() => Undefined */
   answer() {
     const still = [];
     for (const w of this.waiting) {
@@ -736,7 +768,7 @@ export class Highlighting {
         if (lines.length === 0) continue;
         d.colours.apply(d.applied, lines);
         this.onColours(d.buf);
-      } catch (e) { this.refused(d, e); }
+      } catch (e) { this.refused(d, failure(e)); }
     }
     this.answer();
     const answers = this.answers;
@@ -765,15 +797,34 @@ export class Highlighting {
       else if (m.kind === "edit") { this.engine.edit(m.doc, m.at, m.removed, m.text); for (const x of found(d)) x.applied = m.version; }
       else if (m.kind === "close") { this.engine.close(m.doc); for (const x of found(d)) x.applied = m.version; }
       else this.engine.want(m.doc, m.from, m.to);
-    } catch (e) { for (const x of found(d)) this.refused(x, e); }
+    } catch (e) { for (const x of found(d)) this.refused(x, failure(e)); }
   }
   // The engine refused `d`'s buffer (an unknown syntax, an edit it cannot
   // place, a grammar that failed): it shows plain text from now on, and
   // says why.
-  refused(d, e) {
+  /** method refused(d: HlDoc, why: String) => Undefined */
+  refused(d, why) {
     d.open = false;
     this.detach(d.buf);
-    d.buf.emit(errorNews(`${d.buf.name}: no syntax colours (${failure(e)})`));
+    d.buf.emit(errorNews(`${d.buf.name}: no syntax colours (${why})`));
     this.onColours(d.buf);
   }
+}
+
+// Start the engine in module `wasm` (wasm.js) with the grammars the server
+// serves.
+/** function loadHighlighting(
+ *   wasm: Wasm,
+ *   onColours: (Buffer) => Undefined,
+ *   log: (String) => Undefined,
+ * ) => Promise<Highlighting> */
+export async function loadHighlighting(wasm, onColours, log) {
+  const r = await fetch("/hl/syntaxes.packdump");
+  if (!r.ok) throw new Error(`highlighting: the server did not serve the grammars (${r.status})`);
+  const packdump = new Uint8Array(await r.arrayBuffer());
+  const engine = new Engine(wasm);
+  engine.init(packdump);
+  const h = new Highlighting(engine, packdump, onColours, log);
+  h.channel.port1.onmessage = (_e) => { h.slice(); };
+  return h;
 }

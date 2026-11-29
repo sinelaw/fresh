@@ -12,7 +12,7 @@
 //! columns); files are paths (a location outside the file system is
 //! dropped).
 
-use crate::lsp;
+use fresh_core::file_uri::file_uri_to_path;
 use serde_json::{json, Value};
 
 /// `r`, the server's answer to `method`, in its one shape.
@@ -30,7 +30,7 @@ pub fn plain(method: &str, r: Value) -> Value {
         "workspace/symbol" => list(r).iter().filter_map(workspace_symbol).collect(),
         // the contents as Markdown text, or null
         "textDocument/hover" => hover_text(&r["contents"]),
-        // [{label, detail, insert}]
+        // [{label, detail, insert, range, edits, documentation, resolve}]
         "textDocument/completion" => {
             let items = if r["items"].is_array() {
                 r["items"].clone()
@@ -39,10 +39,22 @@ pub fn plain(method: &str, r: Value) -> Value {
             };
             list(items).iter().map(completion).collect()
         }
-        // [{title, kind, edit: [FileEdit] | null, command: {command, arguments} | null}]
+        // the item filled in, in the same shape
+        "completionItem/resolve" => completion(&r),
+        // [{title, kind, edit: [FileEdit] | null, command: {command, arguments} | null, resolve}]
         "textDocument/codeAction" => list(r).iter().map(code_action).collect(),
+        // the action filled in, in the same shape
+        "codeAction/resolve" => code_action(&r),
         // [FileEdit]: {path, edits: [{range, newText}]}
         "textDocument/rename" => workspace_edit(&r),
+        // {range, placeholder} (either null: the client's own word), or
+        // null: nothing to rename there
+        "textDocument/prepareRename" => prepare_rename(&r),
+        // [{range, kind}]: kind 1 text, 2 read, 3 write
+        "textDocument/documentHighlight" => list(r)
+            .iter()
+            .map(|h| json!({"range": range(&h["range"]), "kind": h["kind"].as_u64().unwrap_or(1)}))
+            .collect(),
         // [{range, newText}]
         "textDocument/formatting" | "textDocument/rangeFormatting" => {
             list(r).iter().map(text_edit).collect()
@@ -51,6 +63,10 @@ pub fn plain(method: &str, r: Value) -> Value {
         "textDocument/signatureHelp" => signature(&r),
         // [{position, label, paddingLeft, paddingRight}]
         "textDocument/inlayHint" => list(r).iter().map(inlay_hint).collect(),
+        // [{range, title, command, resolve}]
+        "textDocument/codeLens" => list(r).iter().map(code_lens).collect(),
+        // the lens filled in, in the same shape
+        "codeLens/resolve" => code_lens(&r),
         // [{start, end}]: document lines
         "textDocument/foldingRange" => list(r)
             .iter()
@@ -60,6 +76,48 @@ pub fn plain(method: &str, r: Value) -> Value {
         "textDocument/selectionRange" => list(r).iter().map(selection_ranges).collect(),
         _ => r,
     }
+}
+
+/// Semantic tokens (`{data}`: five numbers a token — its line and start
+/// relative to the token before, its length, type and modifier bits) as
+/// `[{line, character, length, type, modifiers}]`, the type and modifiers
+/// named by the server's `legend` (a type it does not name is left out).
+pub fn semantic_tokens(r: &Value, legend: &Value) -> Value {
+    let names = |k: &str| -> Vec<&str> {
+        legend[k]
+            .as_array()
+            .map(|a| a.iter().map(|t| t.as_str().unwrap_or_default()).collect())
+            .unwrap_or_default()
+    };
+    let (types, modifiers) = (names("tokenTypes"), names("tokenModifiers"));
+    let data: Vec<u64> = r["data"]
+        .as_array()
+        .map(|a| a.iter().map(|n| n.as_u64().unwrap_or(0)).collect())
+        .unwrap_or_default();
+    let (mut line, mut character) = (0, 0);
+    let mut out = vec![];
+    for t in data.chunks_exact(5) {
+        let &[dl, dc, length, ty, bits] = t else {
+            continue;
+        };
+        if dl > 0 {
+            line += dl;
+            character = dc;
+        } else {
+            character += dc;
+        }
+        let Some(ty) = types.get(ty as usize) else {
+            continue;
+        };
+        let mods: Vec<&str> = modifiers
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i < 64 && bits & (1 << i) != 0)
+            .map(|(_, m)| *m)
+            .collect();
+        out.push(json!({"line": line, "character": character, "length": length, "type": ty, "modifiers": mods}));
+    }
+    Value::Array(out)
 }
 
 /// One item, a list of them, or none, as a list.
@@ -87,7 +145,11 @@ fn range(v: &Value) -> Value {
 
 /// A `file://` URI as a path.
 fn path(uri: &Value) -> Option<String> {
-    Some(lsp::path_of(uri.as_str()?)?.to_string_lossy().into_owned())
+    Some(
+        file_uri_to_path(uri.as_str()?)?
+            .to_string_lossy()
+            .into_owned(),
+    )
 }
 
 /// A `Location` or a `LocationLink` as `{path, range}`.
@@ -148,10 +210,20 @@ fn hover_text(c: &Value) -> Value {
     }
 }
 
+/// Documentation (a string or a `MarkupContent`) as text, or null.
+fn documentation(d: &Value) -> Value {
+    match d {
+        Value::String(t) => json!(t),
+        o => text_or_null(&o["value"]),
+    }
+}
+
 /// A completion item: its label, detail, the text it inserts, and the
 /// range it replaces: a `TextEdit`'s, or an `InsertReplaceEdit`'s
 /// `replace` (null: none given, the client replaces the word before the
-/// cursor, as the protocol says).
+/// cursor, as the protocol says); the edits it makes elsewhere (an
+/// import), its documentation, and the item as the server gave it (JSON
+/// text), which `completionItem/resolve` takes back to fill in.
 fn completion(i: &Value) -> Value {
     let label = i["label"].as_str().unwrap_or_default();
     let edit = &i["textEdit"];
@@ -164,7 +236,12 @@ fn completion(i: &Value) -> Value {
         .find(|r| r["start"].is_object() && r["end"].is_object())
         .cloned()
         .unwrap_or(Value::Null);
-    json!({"label": label, "detail": text_or_null(&i["detail"]), "insert": insert, "range": replaces})
+    json!({
+        "label": label, "detail": text_or_null(&i["detail"]), "insert": insert, "range": replaces,
+        "edits": list(i["additionalTextEdits"].clone()).iter().map(text_edit).collect::<Vec<_>>(),
+        "documentation": documentation(&i["documentation"]),
+        "resolve": i.to_string(),
+    })
 }
 
 /// A `Command` as `{command, arguments}`, its arguments as JSON text (the
@@ -178,14 +255,32 @@ fn command(c: &Value) -> Value {
     json!({"command": c["command"], "arguments": args.to_string()})
 }
 
-/// A `CodeAction` or a bare `Command`.
+/// A `CodeAction` or a bare `Command`. `resolve`: the action as JSON
+/// text, when it is to be filled in by `codeAction/resolve` before it is
+/// applied (it has `data`, and neither an edit nor a command, as the
+/// terminal editor decides); null when it is complete.
 fn code_action(a: &Value) -> Value {
     let bare = a["command"].is_string();
+    let lazy = !a["data"].is_null() && a["edit"].is_null() && a["command"].is_null();
     json!({
+        "resolve": if lazy { json!(a.to_string()) } else { Value::Null },
         "title": a["title"].as_str().unwrap_or_default(),
         "kind": text_or_null(&a["kind"]),
         "edit": if a["edit"].is_object() { workspace_edit(&a["edit"]) } else { Value::Null },
         "command": if bare { command(a) } else if a["command"].is_object() { command(&a["command"]) } else { Value::Null },
+    })
+}
+
+/// A code lens: its range, its command's title and the command (both
+/// null until it is resolved), and the lens as JSON text, which
+/// `codeLens/resolve` takes back to fill in.
+fn code_lens(l: &Value) -> Value {
+    let c = &l["command"];
+    json!({
+        "range": range(&l["range"]),
+        "title": text_or_null(&c["title"]),
+        "command": if c.is_object() { command(c) } else { Value::Null },
+        "resolve": l.to_string(),
     })
 }
 
@@ -224,17 +319,28 @@ fn workspace_edit(e: &Value) -> Value {
         .collect()
 }
 
+/// A `Range`, a `{range, placeholder}` or a `{defaultBehavior}`.
+fn prepare_rename(r: &Value) -> Value {
+    if r.is_null() {
+        return Value::Null;
+    }
+    let at = if r["start"].is_object() {
+        r
+    } else {
+        &r["range"]
+    };
+    json!({
+        "range": if at["start"].is_object() { range(at) } else { Value::Null },
+        "placeholder": text_or_null(&r["placeholder"]),
+    })
+}
+
 fn signature(r: &Value) -> Value {
     let active = r["activeSignature"].as_u64().unwrap_or(0) as usize;
     let Some(s) = r["signatures"].get(active) else {
         return Value::Null;
     };
-    let doc = &s["documentation"];
-    let documentation = match doc {
-        Value::String(t) => json!(t),
-        o => text_or_null(&o["value"]),
-    };
-    json!({"label": s["label"].as_str().unwrap_or_default(), "documentation": documentation})
+    json!({"label": s["label"].as_str().unwrap_or_default(), "documentation": documentation(&s["documentation"])})
 }
 
 fn inlay_hint(h: &Value) -> Value {
@@ -301,6 +407,23 @@ mod tests {
     }
 
     #[test]
+    fn semantic_tokens_are_placed_and_named() {
+        let legend = json!({"tokenTypes": ["function", "variable"], "tokenModifiers": ["declaration", "deprecated"]});
+        // f at 1:4 (a declaration), x at 1:10 (deprecated), y at 3:2, then
+        // a type the legend does not name.
+        let r = json!({"data": [1, 4, 1, 0, 1, 0, 6, 1, 1, 2, 2, 2, 1, 1, 0, 0, 3, 1, 9, 0]});
+        assert_eq!(
+            semantic_tokens(&r, &legend),
+            json!([
+                {"line": 1, "character": 4, "length": 1, "type": "function", "modifiers": ["declaration"]},
+                {"line": 1, "character": 10, "length": 1, "type": "variable", "modifiers": ["deprecated"]},
+                {"line": 3, "character": 2, "length": 1, "type": "variable", "modifiers": []},
+            ])
+        );
+        assert_eq!(semantic_tokens(&Value::Null, &legend), json!([]));
+    }
+
+    #[test]
     fn hover_is_text_or_null() {
         assert_eq!(
             plain(
@@ -328,9 +451,26 @@ mod tests {
         assert_eq!(
             plain("textDocument/codeAction", r),
             json!([
-                {"title": "Run", "kind": null, "edit": null, "command": {"command": "x.run", "arguments": "[1]"}},
-                {"title": "Fix", "kind": "quickfix", "edit": [{"path": "/a.rs", "edits": [{"range": R(0), "newText": "y"}]}], "command": null},
+                {"title": "Run", "kind": null, "edit": null, "command": {"command": "x.run", "arguments": "[1]"}, "resolve": null},
+                {"title": "Fix", "kind": "quickfix", "edit": [{"path": "/a.rs", "edits": [{"range": R(0), "newText": "y"}]}], "command": null, "resolve": null},
             ])
+        );
+        let lens = json!({"range": R(2), "command": {"title": "2 references", "command": "show", "arguments": [1]}});
+        assert_eq!(
+            plain(
+                "textDocument/codeLens",
+                json!([lens, {"range": R(3), "data": 1}])
+            ),
+            json!([
+                {"range": R(2), "title": "2 references", "command": {"command": "show", "arguments": "[1]"}, "resolve": lens.to_string()},
+                {"range": R(3), "title": null, "command": null, "resolve": json!({"range": R(3), "data": 1}).to_string()},
+            ])
+        );
+        // Lazy: filled in by `codeAction/resolve`.
+        let lazy = json!({"title": "Import", "data": 7});
+        assert_eq!(
+            plain("textDocument/codeAction", json!([lazy]))[0]["resolve"],
+            json!(lazy.to_string())
         );
         let rename = json!({"documentChanges": [{"textDocument": {"uri": "file:///a.rs", "version": 1}, "edits": [{"range": R(1), "newText": "z"}]}, {"kind": "create", "uri": "file:///n.rs"}]});
         assert_eq!(
@@ -338,22 +478,51 @@ mod tests {
             json!([{"path": "/a.rs", "edits": [{"range": R(1), "newText": "z"}]}])
         );
         assert_eq!(plain("textDocument/rename", Value::Null), json!([]));
+        for (answer, plained) in [
+            (Value::Null, Value::Null),
+            (R(1), json!({"range": R(1), "placeholder": null})),
+            (
+                json!({"range": R(2), "placeholder": "x"}),
+                json!({"range": R(2), "placeholder": "x"}),
+            ),
+            (
+                json!({"defaultBehavior": true}),
+                json!({"range": null, "placeholder": null}),
+            ),
+        ] {
+            assert_eq!(plain("textDocument/prepareRename", answer), plained);
+        }
+        assert_eq!(
+            plain(
+                "textDocument/documentHighlight",
+                json!([{"range": R(1)}, {"range": R(2), "kind": 3}])
+            ),
+            json!([{"range": R(1), "kind": 1}, {"range": R(2), "kind": 3}])
+        );
     }
 
     #[test]
     fn completion_hints_folds_and_selections() {
-        let c = json!({"isIncomplete": false, "items": [
-            {"label": "len", "detail": "fn", "textEdit": {"newText": "len()", "range": R(1)}},
-            {"label": "is", "textEdit": {"newText": "is_empty", "insert": R(2), "replace": R(3)}},
-            {"label": "x"},
-        ]});
+        let items = [
+            json!({"label": "len", "detail": "fn", "textEdit": {"newText": "len()", "range": R(1)}}),
+            json!({"label": "is", "textEdit": {"newText": "is_empty", "insert": R(2), "replace": R(3)},
+                   "documentation": {"kind": "markdown", "value": "Empty?"},
+                   "additionalTextEdits": [{"range": R(0), "newText": "use x;\n"}]}),
+            json!({"label": "x"}),
+        ];
+        let c = json!({"isIncomplete": false, "items": items});
+        let raw = |i: usize| json!(items[i].to_string());
         assert_eq!(
             plain("textDocument/completion", c),
             json!([
-                {"label": "len", "detail": "fn", "insert": "len()", "range": R(1)},
-                {"label": "is", "detail": null, "insert": "is_empty", "range": R(3)},
-                {"label": "x", "detail": null, "insert": "x", "range": null},
+                {"label": "len", "detail": "fn", "insert": "len()", "range": R(1), "edits": [], "documentation": null, "resolve": raw(0)},
+                {"label": "is", "detail": null, "insert": "is_empty", "range": R(3), "edits": [{"range": R(0), "newText": "use x;\n"}], "documentation": "Empty?", "resolve": raw(1)},
+                {"label": "x", "detail": null, "insert": "x", "range": null, "edits": [], "documentation": null, "resolve": raw(2)},
             ])
+        );
+        assert_eq!(
+            plain("completionItem/resolve", items[2].clone())["label"],
+            "x"
         );
         let h = json!([{"position": {"line": 0, "character": 1}, "label": [{"value": ": "}, {"value": "i32"}], "paddingLeft": true}]);
         assert_eq!(

@@ -21,6 +21,14 @@ import { some, none, found, listOf } from "./maybe.js";
  *   run: (() => Undefined) | Null,
  * ) => PaletteItem */
 function paletteItem(label, detail, run) { return { label, detail, run, preview: null }; }
+// A row that runs `preview` as it is selected.
+/** function previewingItem(
+ *   label: String,
+ *   detail: String | Null,
+ *   run: () => Undefined,
+ *   preview: () => Undefined,
+ * ) => PaletteItem */
+function previewingItem(label, detail, run, preview) { return { label, detail, run, preview }; }
 
 // What the prompt shows and does: its label, first text and hint; where
 // its rows come from as the text changes (none: it asks for text); and
@@ -88,9 +96,7 @@ function matching(items, q) {
   return hits.map((it, i) => ({ lead: lead(it), i, it })).sort((a, b) => a.lead - b.lead || a.i - b.i).map((x) => x.it);
 }
 
-// `path` from `root` (as it is if not under it).
-
-
+// The longest string every one of `list` starts with.
 /** function commonPrefix(list: String[]) => String */
 function commonPrefix(list) {
   let p = list.at(0) ?? "";
@@ -100,6 +106,17 @@ function commonPrefix(list) {
 
 // The most rows the palette shows (the rest are narrowed to by typing).
 const ROWS_SHOWN = 300;
+
+// The prompt that picks from `o`'s list. Enter with nothing left to pick
+// is a cancel.
+/** function pickSpec<T>(o: PickOptions<T>) => PromptSpec */
+function pickSpec(o) {
+  const rows = o.items.map((it) => previewingItem(it.label, it.detail, () => { o.onAccept(it); }, () => { o.onChange(it); }));
+  return promptSpec(o.title, o.value, "", async (q) => matching(rows, q), (_q) => {},
+    (it) => { previewed(it); },
+    (it, _q) => { if (!ran(it)) o.onCancel(); },
+    () => { o.onCancel(); });
+}
 
 export class Palette {
   // `editor` (main.js): where the active view is (to put it back), and the
@@ -209,15 +226,12 @@ export class Palette {
     else this.editor.open(path);
   }
 
-  // Pick from a list (`o`: a PickOptions, types/fresh.d.js). Enter with
-  // nothing left to pick is a cancel.
-  open(o) {
-    const rows = o.items.map((it) => ({ label: it.label, detail: it.detail, run: () => { o.onAccept(it); }, preview: () => { o.onChange(it); } }));
-    this.show(promptSpec(o.title, o.value, "", async (q) => matching(rows, q), (_q) => {},
-      (it) => { previewed(it); },
-      (it, _q) => { if (!ran(it)) o.onCancel(); },
-      () => { o.onCancel(); }));
-  }
+  // Pick a value from a list (`o`: a PickOptions, types/fresh.d.js).
+  /** method open(o: PickOptions<String>) => Undefined */
+  open(o) { this.show(pickSpec(o)); }
+  // Pick an action from a list: each item's value is what choosing it does.
+  /** method openActions(o: PickOptions<() => Undefined>) => Undefined */
+  openActions(o) { this.show(pickSpec(o)); }
 
   // Pick a file of the workspace, found on the server as it is typed
   // (`title` asking for it): resolves with its path (a list of at most one:
@@ -233,6 +247,7 @@ export class Palette {
 
   // Ask for text (`o`: an AskOptions): resolves with it, or null when
   // cancelled.
+  /** method ask(o: AskOptions) => Promise<String | Null> */
   ask(o) {
     return new Promise((resolve) => {
       this.show(promptSpec(o.title, o.value, o.hint, async (_q) => noItems(), (_q) => {}, (_it) => {}, (_it, q) => { resolve(some(q)); }, () => { resolve(none()); }));

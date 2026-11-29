@@ -15,7 +15,7 @@
 // virtualised (any number of items) and keyboard-navigable.
 
 import { $, setClass, escapeHtml, within } from "./dom.js";
-import { listOf, found } from "./maybe.js";
+import { listOf, found, some, none } from "./maybe.js";
 import { color } from "./highlight.js";
 import { makeMenu, menuSpec } from "./menu.js";
 
@@ -156,7 +156,9 @@ export class UIKit {
 
   // A PanelOptions (types/fresh.d.js): place "bottom" | "sidebar" | "left"
   // (a column before the sidebar) | "right" | "bar" | "dialog".
-  panel({ id, title, place, onClose }) {
+  /** method panel(o: PanelOptions) => Panel */
+  panel(o) {
+    const { id, title, place, onClose } = o;
     const had = this.panels.get(id);
     if (had !== undefined) { had.show(); return had; }
     const p = new Panel(this, id, title, place, onClose);
@@ -166,9 +168,11 @@ export class UIKit {
     return p;
   }
 
-  // The panel `id` if it is on screen, else undefined (never makes one).
+  // The panel `id` if it is on screen (none: it is not; this never makes
+  // one).
   shown(id) {
-    return this.panels.get(id);
+    const p = this.panels.get(id);
+    return p === undefined ? none() : some(p);
   }
 
   // A context menu of MenuItems (menu.js) at {x, y}; it has the keyboard
@@ -265,6 +269,7 @@ class Panel {
     this.id = id;
     this.title = title;
     this.place = place;
+    /** this.onClose: (() => Undefined) | Null */
     this.onClose = onClose;
     // Per-key control state: a list's selection and scroll, how the arrow
     // keys move it, and a tree's expanded nodes.
@@ -334,12 +339,14 @@ class Panel {
     if (this.place === "left" && !this.kit.left.children.length) this.kit.left.classList.add("hidden");
     if (this.place === "right" && !this.kit.right.children.length) this.kit.right.classList.add("hidden");
     if (this.place === "bar" && !this.kit.bar.children.length) this.kit.bar.classList.add("hidden");
-    this.onClose?.();
+    for (const f of listOf(this.onClose)) f();
     this.kit.editor.focus();
     this.kit.editor.redraw();
   }
 
   get open() { return this.kit.panels.get(this.id) === this; }
+  // Open, and in no hidden part of the page (a hidden sidebar).
+  get visible() { return this.open && this.el.closest(".hidden") === null; }
 
   // Buttons in the panel's head, before its close: [{icon, title, run}].
   actions(list) {
@@ -754,7 +761,7 @@ function inline(t) {
 // A list being read: its tag ("ul", "ol") and its items so far.
 /** type MdList = {tag: String, items: String[]} */
 /** function markdownHtml(text: String) => String */
-export function markdownHtml(text) {
+function markdownHtml(text) {
   /** const out: String[] */
   const out = [];
   const lines = text.replace(/\r\n?/g, "\n").split("\n");

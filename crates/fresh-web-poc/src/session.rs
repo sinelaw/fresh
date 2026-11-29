@@ -21,8 +21,9 @@ use crate::hub::{Hub, Room};
 use crate::languages;
 use crate::orchestrator::{now_ms, Meta, Record};
 use crate::workspace::{self, Workspace};
-use crate::{lsp, lsp_shapes, ot, process, terminal};
+use crate::{lsp, lsp_edit, lsp_shapes, ot, process, terminal};
 use anyhow::Result;
+use fresh_core::file_uri::{file_uri_to_path, path_to_file_uri};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -32,6 +33,10 @@ use std::time::Duration;
 
 /// How often a session's status is looked at.
 const STATUS_EVERY: Duration = Duration::from_millis(1000);
+
+/// How long a document's text rests after an edit before its diagnostics
+/// are pulled from a server that is asked for them.
+const PULL_AFTER: Duration = Duration::from_millis(400);
 
 pub fn arg<'a>(m: &'a Value, k: &str) -> Result<&'a Value> {
     m.get(k)
@@ -64,6 +69,8 @@ struct Seen {
 
 pub struct Session {
     pub id: u64,
+    /// Itself, for the work it hands to other threads.
+    me: std::sync::Weak<Session>,
     pub ws: Arc<Workspace>,
     hub: Arc<Hub>,
     room: Room,
@@ -96,39 +103,59 @@ impl Session {
         let room = Room::new(hub.clone(), id);
         let docs: Arc<Mutex<Docs>> = Arc::default();
         let diags: DiagCounts = Arc::default();
-        let on_notify: lsp::OnNotify = {
-            let room = room.clone();
-            let docs = docs.clone();
-            let diags = diags.clone();
-            Arc::new(move |lang, event| match event {
-                lsp::ServerEvent::Notification("textDocument/publishDiagnostics", params) => {
-                    publish_diagnostics(&room, &docs, &diags, params)
-                }
-                lsp::ServerEvent::Notification(..) => {}
-                // Its viewers stop asking it (it stays failed until
-                // restarted; `lsp.status` says why).
-                lsp::ServerEvent::Ended => room.broadcast(&json!({
-                    "ev": "lsp.ended", "language": lang,
-                    "why": format!("the {lang} language server ended"),
-                })),
-            })
-        };
-        let session = Arc::new(Session {
-            id,
-            lsp: lsp::Lsp::new(ws.clone(), on_notify),
-            ws: ws.clone(),
-            hub,
-            room: room.clone(),
-            docs,
-            terms: terminal::Terms::default(),
-            procs: process::Procs::default(),
-            watches: process::Watches::default(),
-            trusted: AtomicBool::new(trusted),
-            diags,
-            attention: Mutex::new(None),
-            seen: Mutex::default(),
-            meta: Mutex::new(meta),
-            cpu: crate::skins::CpuSample::default(),
+        let session = Arc::new_cyclic(|weak: &std::sync::Weak<Session>| {
+            let on_notify: lsp::OnNotify = {
+                let room = room.clone();
+                let docs = docs.clone();
+                let diags = diags.clone();
+                let weak = weak.clone();
+                Arc::new(move |lang, event| match event {
+                    lsp::ServerEvent::Notification("textDocument/publishDiagnostics", params) => {
+                        publish_diagnostics(&room, &docs, &diags, params)
+                    }
+                    lsp::ServerEvent::Notification(..) => {}
+                    // Every client learns what it can ask of it; documents
+                    // opened before it could be asked for their
+                    // diagnostics are.
+                    lsp::ServerEvent::Offers => {
+                        if let Some(s) = weak.upgrade() {
+                            s.lsp_changed();
+                            s.pull_language(lang);
+                        }
+                    }
+                    // Its viewers stop asking it (it stays failed until
+                    // restarted; `lsp.status` says why).
+                    lsp::ServerEvent::Ended => room.broadcast(&json!({
+                        "ev": "lsp.ended", "language": lang,
+                        "why": format!("the {lang} language server ended"),
+                    })),
+                })
+            };
+            let on_request: lsp::OnRequest = {
+                let weak = weak.clone();
+                Arc::new(move |lang, method, params| match weak.upgrade() {
+                    Some(s) => s.server_request(lang, method, params),
+                    None => Value::Null,
+                })
+            };
+            Session {
+                id,
+                me: weak.clone(),
+                lsp: lsp::Lsp::new(ws.clone(), on_notify, on_request),
+                ws: ws.clone(),
+                hub,
+                room: room.clone(),
+                docs,
+                terms: terminal::Terms::default(),
+                procs: process::Procs::default(),
+                watches: process::Watches::default(),
+                trusted: AtomicBool::new(trusted),
+                diags,
+                attention: Mutex::new(None),
+                seen: Mutex::default(),
+                meta: Mutex::new(meta),
+                cpu: crate::skins::CpuSample::default(),
+            }
         });
         session.watches.start(room, ws);
         Session::follow_disk(&session);
@@ -197,6 +224,8 @@ impl Session {
             // Finding the servers runs a probe on the host: only once
             // trusted (then sent with `workspace.trusted`).
             "lsp": if trusted { self.lsp.languages() } else { vec![] },
+            // Those started so far, as `lsp.status` reports them.
+            "servers": self.lsp.status(),
         })
     }
 
@@ -344,15 +373,17 @@ impl Session {
             "fs.stat" => ws.stat(&ws.resolve(s(m, "path")?)),
             "fs.read" => json!({ "text": ws.read_file(&ws.resolve(s(m, "path")?), 16 << 20)? }),
             "fs.write" => {
-                ws.write_file(&ws.resolve(s(m, "path")?), s(m, "text")?)?;
+                let p = ws.resolve(s(m, "path")?);
+                let change = self.change_to(&p);
+                ws.write_file(&p, s(m, "text")?)?;
+                self.files_changed(&[(p, change)]);
                 json!({})
             }
             "fs.find" => json!({ "files": ws.find_files(s(m, "query")?, 100)? }),
             "fs.create" => {
-                ws.create(
-                    &ws.resolve(s(m, "path")?),
-                    m.get("dir").and_then(Value::as_bool).unwrap_or(false),
-                )?;
+                let p = ws.resolve(s(m, "path")?);
+                ws.create(&p, m.get("dir").and_then(Value::as_bool).unwrap_or(false))?;
+                self.files_changed(&[(p, lsp::FileChange::Created)]);
                 json!({})
             }
             "fs.rename" => {
@@ -366,6 +397,7 @@ impl Session {
             }
             "fs.copy" => {
                 let to = ws.copy(&ws.resolve(s(m, "from")?), &ws.resolve(s(m, "to")?))?;
+                self.files_changed(&[(to.clone(), lsp::FileChange::Created)]);
                 json!({ "path": to.to_string_lossy() })
             }
             "search.project" => ws.search(
@@ -464,25 +496,9 @@ impl Session {
             "doc.formats" => json!({
                 "languages": languages::catalog(),
                 "encodings": docs::Encoding::all().iter().map(|e| json!({"name": e.display_name(), "description": e.description()})).collect::<Vec<_>>(),
-                "line_endings": ["LF", "CRLF", "CR"],
+                "line_endings": docs::LINE_ENDINGS.map(|l| l.display_name()),
             }),
             "doc.set" => self.set_format(m)?,
-            "doc.lines" => {
-                let count = m.get("count").and_then(Value::as_u64).unwrap_or(200) as usize;
-                self.docs
-                    .lock()
-                    .unwrap()
-                    .get(u(m, "doc")?)?
-                    .lines_forward(u(m, "from")? as usize, count)?
-            }
-            "doc.lines_before" => {
-                let count = m.get("count").and_then(Value::as_u64).unwrap_or(200) as usize;
-                self.docs
-                    .lock()
-                    .unwrap()
-                    .get(u(m, "doc")?)?
-                    .lines_backward(u(m, "before")? as usize, count)?
-            }
             "doc.window" => {
                 // Lines before and after `around` in one read, so both halves
                 // are of one version, at most `bytes` on either side.
@@ -527,12 +543,20 @@ impl Session {
                 let mut docs = self.docs.lock().unwrap();
                 let d = docs.get(u(m, "doc")?)?;
                 let force = m.get("force").and_then(Value::as_bool).unwrap_or(false);
+                let change = if d.disk.is_some() {
+                    lsp::FileChange::Changed
+                } else {
+                    lsp::FileChange::Created
+                };
                 d.save(&ws.recovery_dir(), force)?;
+                if let Some(p) = d.origin.path() {
+                    self.files_changed(&[(p.to_path_buf(), change)]);
+                }
                 let info = d.info();
-                if let Some(server) = d.language_id().and_then(|l| self.lsp.running(l)) {
+                if let Some((server, uri)) = self.lsp_of(d) {
                     server.notify(
                         "textDocument/didSave",
-                        json!({"textDocument": {"uri": d.uri()}}),
+                        json!({"textDocument": {"uri": uri}}),
                     );
                 }
                 let ev = json!({"ev": "doc.saved", "doc": d.id, "info": info});
@@ -589,7 +613,6 @@ impl Session {
             }
             "proc.kill" => json!({ "killed": self.procs.kill(u(m, "proc")?) }),
 
-            "lsp.hover" | "lsp.definition" | "lsp.completion" => self.lsp_request(op, m)?,
             "lsp.call" => self.lsp_call(m)?,
             "lsp.status" => self.lsp.status(),
             "lsp.restart" => self.lsp_restart(s(m, "language")?)?,
@@ -597,6 +620,28 @@ impl Session {
 
             _ => fail!(UnknownOp, "unknown op {op}"),
         })
+    }
+
+    /// Tell the language servers that watch files (`workspace/
+    /// didChangeWatchedFiles`) of `changes` the workspace made to them or saw
+    /// on disk. Changes made outside the editor to files that are not open
+    /// are not seen: the host is not watched.
+    fn files_changed(&self, changes: &[(PathBuf, lsp::FileChange)]) {
+        if changes.is_empty() || !self.trusted() {
+            return;
+        }
+        for server in self.lsp.all_running() {
+            server.files_changed(changes);
+        }
+    }
+
+    /// What writing `p` is to it: a change, or its creation.
+    fn change_to(&self, p: &Path) -> lsp::FileChange {
+        if self.ws.signature(p).is_some() {
+            lsp::FileChange::Changed
+        } else {
+            lsp::FileChange::Created
+        }
     }
 
     /// The user typed into one of its files or terminals.
@@ -641,10 +686,10 @@ impl Session {
     /// server; returns the primitives as applied, for [`Self::broadcast_ops`].
     fn sequence(&self, d: &mut docs::Doc, base: u64, prims: Vec<ot::Prim>) -> Result<Vec<Value>> {
         let server = (!d.buffer.is_large_file())
-            .then(|| d.language_id().and_then(|l| self.lsp.running(l)))
+            .then(|| self.lsp_of(d))
             .flatten();
         let applied = d.edit(base, prims, server.is_some())?;
-        if let Some(server) = server {
+        if let Some((server, uri)) = server {
             let changes: Vec<Value> = applied
                 .iter()
                 .filter_map(|a| a.lsp.as_ref())
@@ -654,8 +699,11 @@ impl Session {
                 .collect();
             server.notify(
                 "textDocument/didChange",
-                json!({"textDocument": {"uri": d.uri(), "version": d.version}, "contentChanges": changes}),
+                json!({"textDocument": {"uri": uri, "version": d.version}, "contentChanges": changes}),
             );
+            if server.offers_method("textDocument/diagnostic") {
+                self.pull_soon(d.id, d.version);
+            }
         }
         Ok(applied
             .iter()
@@ -752,6 +800,14 @@ impl Session {
         now: Option<(u64, u64)>,
         fresh: Option<Result<docs::Buffer>>,
     ) {
+        if let Some(p) = d.origin.path() {
+            let change = if now.is_some() {
+                lsp::FileChange::Changed
+            } else {
+                lsp::FileChange::Deleted
+            };
+            self.files_changed(&[(p.to_path_buf(), change)]);
+        }
         if now.is_none() {
             d.disk = None;
             d.reported = None;
@@ -915,7 +971,11 @@ impl Session {
             );
         }
         self.lsp_close(docs.get(id)?);
+        let change = self.change_to(&path);
         let saved = docs.save_as(id, &path, &self.ws.recovery_dir(), overwrite);
+        if saved.is_ok() {
+            self.files_changed(&[(path.clone(), change)]);
+        }
         let d = docs.get(id)?;
         if self.trusted() {
             self.lsp_open(d)?;
@@ -946,12 +1006,25 @@ impl Session {
         }
         self.ws.rename(from, to)?;
         let trusted = self.trusted();
+        let mut changes = vec![
+            (from.to_path_buf(), lsp::FileChange::Deleted),
+            (to.to_path_buf(), lsp::FileChange::Created),
+        ];
         for moved in docs.renamed(from, to) {
             let d = docs.get(moved.id)?;
-            if let Some(server) = moved.language.as_deref().and_then(|l| self.lsp.running(l)) {
+            if moved.path != from {
+                changes.push((moved.path.clone(), lsp::FileChange::Deleted));
+                changes.extend(
+                    d.origin
+                        .path()
+                        .map(|p| (p.to_path_buf(), lsp::FileChange::Created)),
+                );
+            }
+            let server = moved.language.as_deref().and_then(|l| self.lsp.running(l));
+            if let Some((server, uri)) = server.zip(path_to_file_uri(&moved.path)) {
                 server.notify(
                     "textDocument/didClose",
-                    json!({"textDocument": {"uri": lsp::uri_of(&moved.path)}}),
+                    json!({"textDocument": {"uri": uri}}),
                 );
             }
             if trusted {
@@ -962,6 +1035,7 @@ impl Session {
                 self.room.send(*c, &ev);
             }
         }
+        self.files_changed(&changes);
         Ok(())
     }
 
@@ -973,13 +1047,25 @@ impl Session {
         let mut docs = self.docs.lock().unwrap();
         Self::refuse_lazy(&mut docs, path, "deleted")?;
         let removed = self.ws.remove(path);
+        let mut changes: Vec<_> = removed
+            .is_ok()
+            .then(|| (path.to_path_buf(), lsp::FileChange::Deleted))
+            .into_iter()
+            .collect();
         for id in docs.deleted(path) {
             let d = docs.get(id)?;
+            changes.extend(
+                d.origin
+                    .path()
+                    .filter(|p| *p != path)
+                    .map(|p| (p.to_path_buf(), lsp::FileChange::Deleted)),
+            );
             let ev = json!({"ev": "doc.deleted", "doc": id, "info": d.info()});
             for c in &d.clients {
                 self.room.send(*c, &ev);
             }
         }
+        self.files_changed(&changes);
         removed
     }
 
@@ -1005,7 +1091,7 @@ impl Session {
         if d.buffer.is_large_file() {
             return Ok(());
         }
-        let Some(lang) = d.language_id().map(String::from) else {
+        let (Some(lang), Some(uri)) = (d.language_id().map(String::from), d.uri()) else {
             return Ok(());
         };
         if let Some(server) = self.lsp.server(&lang) {
@@ -1013,21 +1099,29 @@ impl Session {
             server.notify(
                 "textDocument/didOpen",
                 json!({"textDocument": {
-                    "uri": d.uri(), "languageId": lang,
+                    "uri": uri, "languageId": lang,
                     "version": d.version, "text": text,
                 }}),
             );
+            self.pull_from(server, uri, d.version);
         }
         Ok(())
     }
 
     fn lsp_close(&self, d: &docs::Doc) {
-        if let Some(server) = d.language_id().and_then(|l| self.lsp.running(l)) {
+        if let Some((server, uri)) = self.lsp_of(d) {
             server.notify(
                 "textDocument/didClose",
-                json!({"textDocument": {"uri": d.uri()}}),
+                json!({"textDocument": {"uri": uri}}),
             );
         }
+    }
+
+    /// The running language server of `d`'s language and the URI it knows
+    /// `d` by.
+    fn lsp_of(&self, d: &docs::Doc) -> Option<(Arc<lsp::Server>, String)> {
+        let server = d.language_id().and_then(|l| self.lsp.running(l))?;
+        Some((server, d.uri()?))
     }
 
     /// Start `language`'s server again (`lsp.restart`): the running one is
@@ -1085,12 +1179,202 @@ impl Session {
         self.lsp.status()
     }
 
-    /// Which servers run changed: every client is told, and the
-    /// workspace's status follows (its diagnostics).
+    /// Which servers run, or what one offers, changed: every client is
+    /// told, and the workspace's status follows (its diagnostics).
     fn lsp_changed(&self) {
         self.room
             .broadcast(&json!({"ev": "lsp.status", "status": self.lsp.status()}));
         self.publish_status();
+    }
+
+    /// What `language`'s server asks of the workspace, answered: an edit to
+    /// apply (`workspace/applyEdit`); to ask again what it said of the open
+    /// documents — their diagnostics, pulled here again, or their inlay
+    /// hints, semantic tokens or code lenses, which every client asks again
+    /// (`lsp.refresh`). Anything else is acknowledged.
+    fn server_request(&self, language: &str, method: &str, params: &Value) -> Value {
+        match method {
+            "workspace/applyEdit" => match self.apply_edit(params) {
+                Ok(()) => json!({"applied": true}),
+                Err(e) => json!({"applied": false, "failureReason": e.to_string()}),
+            },
+            "workspace/diagnostic/refresh" => {
+                self.pull_language(language);
+                Value::Null
+            }
+            "workspace/inlayHint/refresh"
+            | "workspace/semanticTokens/refresh"
+            | "workspace/codeLens/refresh" => {
+                let what = match method {
+                    "workspace/inlayHint/refresh" => "inlayHint",
+                    "workspace/semanticTokens/refresh" => "semanticTokens",
+                    _ => "codeLens",
+                };
+                self.room
+                    .broadcast(&json!({"ev": "lsp.refresh", "language": language, "what": what}));
+                Value::Null
+            }
+            _ => Value::Null,
+        }
+    }
+
+    /// Pull the diagnostics of `language`'s open documents (see
+    /// [`Self::pull`]).
+    fn pull_language(&self, language: &str) {
+        let ids: Vec<u64> = {
+            let docs = self.docs.lock().unwrap();
+            docs.docs
+                .values()
+                .filter(|d| d.language_id() == Some(language))
+                .map(|d| d.id)
+                .collect()
+        };
+        for id in ids {
+            self.pull(id);
+        }
+    }
+
+    /// Ask document `id`'s server for its diagnostics
+    /// (`textDocument/diagnostic`), when it is one that is asked for them
+    /// rather than (or as well as) publishing them; a full report is
+    /// handled as a published one, tagged with the version asked about.
+    /// Asked on its own thread; nothing to do for a server that does not
+    /// offer it.
+    fn pull(&self, id: u64) {
+        let asked = {
+            let mut docs = self.docs.lock().unwrap();
+            docs.get(id)
+                .ok()
+                .and_then(|d| Some((self.lsp_of(d)?, d.version)))
+        };
+        if let Some(((server, uri), version)) = asked {
+            self.pull_from(server, uri, version);
+        }
+    }
+
+    /// Pull the diagnostics of `uri`, at `version`, from `server` (see
+    /// [`Self::pull`]).
+    fn pull_from(&self, server: Arc<lsp::Server>, uri: String, version: u64) {
+        if !server.offers_method("textDocument/diagnostic") {
+            return;
+        }
+        let me = self.me.clone();
+        std::thread::spawn(move || {
+            let params = json!({"textDocument": {"uri": uri}});
+            let Ok(report) =
+                server.request("textDocument/diagnostic", params, Duration::from_secs(20))
+            else {
+                return;
+            };
+            let Some(s) = me.upgrade() else { return };
+            // An unchanged report keeps the last one; related documents
+            // carry no version (they are not the one asked about).
+            let mut reports = vec![(json!(uri), json!(version), &report)];
+            for (other, r) in report["relatedDocuments"].as_object().into_iter().flatten() {
+                reports.push((json!(other), Value::Null, r));
+            }
+            for (uri, version, r) in reports {
+                if r["kind"] == "full" {
+                    let params = json!({"uri": uri, "version": version, "diagnostics": r["items"]});
+                    publish_diagnostics(&s.room, &s.docs, &s.diags, &params);
+                }
+            }
+        });
+    }
+
+    /// Pull document `id`'s diagnostics once its text has rested at
+    /// `version` for [`PULL_AFTER`] (a later edit pulls them instead).
+    fn pull_soon(&self, id: u64, version: u64) {
+        let me = self.me.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(PULL_AFTER);
+            let Some(s) = me.upgrade() else { return };
+            let rested = s
+                .docs
+                .lock()
+                .unwrap()
+                .get(id)
+                .is_ok_and(|d| d.version == version);
+            if rested {
+                s.pull(id);
+            }
+        });
+    }
+
+    /// Apply a language server's `WorkspaceEdit` (`{label, edit}`) to the
+    /// documents of its files, all of it or none: every file's edits are
+    /// resolved (a stale version, an edit off its text, a huge file refuse
+    /// the whole) before any is made. An open document is edited through its
+    /// log, as an edit from the server, so every client sees it; a file not
+    /// open is opened for it, held by no client, and left unsaved, as the
+    /// terminal editor opens it in a buffer. Every client is told
+    /// (`lsp.edited`), with the files opened for it, which it shows.
+    fn apply_edit(&self, params: &Value) -> Result<()> {
+        let files =
+            lsp_edit::file_edits(&params["edit"]).map_err(|why| err(Code::BadRequest, why))?;
+        let mut docs = self.docs.lock().unwrap();
+        // The documents loaded for it: released if it is not made.
+        let mut loaded = vec![];
+        let resolved: Result<Vec<(u64, Vec<ot::Prim>)>> = files
+            .iter()
+            .map(|f| {
+                let id = match docs.by_uri(&f.uri) {
+                    Some(id) => id,
+                    None => {
+                        let Some(path) = file_uri_to_path(&f.uri) else {
+                            fail!(NotFound, "{} is not a file", f.uri);
+                        };
+                        let (id, new) = docs.load(&path, self.ws.fs())?;
+                        if new {
+                            loaded.push(id);
+                        }
+                        id
+                    }
+                };
+                let d = docs.get(id)?;
+                if d.buffer.is_large_file() {
+                    fail!(
+                        BadRequest,
+                        "{} is open as a large file, which language servers do not see",
+                        d.display()
+                    );
+                }
+                if f.version
+                    .is_some_and(|v| loaded.contains(&id) || v != d.version)
+                {
+                    fail!(
+                        BadRequest,
+                        "{} changed since the language server computed its edit",
+                        d.display()
+                    );
+                }
+                let prims =
+                    lsp_edit::prims(d, &f.edits).map_err(|why| err(Code::BadRequest, why))?;
+                Ok((id, prims))
+            })
+            .collect();
+        let resolved = resolved.inspect_err(|_| {
+            for id in &loaded {
+                docs.release(*id);
+            }
+        })?;
+        let mut opened = vec![];
+        for (id, prims) in resolved {
+            let d = docs.get(id)?;
+            if loaded.contains(&id) {
+                self.lsp_open(d)?;
+                opened.extend(d.origin.path().map(|p| p.to_string_lossy().into_owned()));
+            }
+            if !prims.is_empty() {
+                let ops = self.sequence(d, d.version, prims)?;
+                self.broadcast_ops(d, 0, ops);
+            }
+        }
+        let changes: usize = files.iter().map(|f| f.edits.len()).sum();
+        self.room.broadcast(&json!({
+            "ev": "lsp.edited", "label": params["label"].as_str(), "changes": changes, "opened": opened,
+        }));
+        Ok(())
     }
 
     /// Any request about a document, by method: the server fills in the
@@ -1112,21 +1396,18 @@ impl Session {
                 )
             })?;
             let r = server.request(&method, params, Duration::from_secs(20))?;
-            return Ok(lsp_shapes::plain(&method, r));
+            return Ok(plain(&server, &method, r));
         }
         let server = {
             let mut docs = self.docs.lock().unwrap();
             let d = docs.get(u(m, "doc")?)?;
-            let server = d
-                .language_id()
-                .and_then(|l| self.lsp.running(l))
-                .ok_or_else(|| {
-                    err(
-                        Code::NoLanguageServer,
-                        "no language server for this document",
-                    )
-                })?;
-            params["textDocument"] = json!({"uri": d.uri()});
+            let (server, uri) = self.lsp_of(d).ok_or_else(|| {
+                err(
+                    Code::NoLanguageServer,
+                    "no language server for this document",
+                )
+            })?;
+            params["textDocument"] = json!({"uri": uri});
             if let Some(p) = m.get("pos").and_then(Value::as_u64) {
                 let (l, c) = d.buffer.position_to_lsp_position(p as usize);
                 params["position"] = json!({"line": l, "character": c});
@@ -1134,89 +1415,7 @@ impl Session {
             server
         };
         let r = server.request(&method, params, Duration::from_secs(20))?;
-        Ok(lsp_shapes::plain(&method, r))
-    }
-
-    fn lsp_request(&self, op: &str, m: &Value) -> Result<Value> {
-        let (server, uri, line, character) = {
-            let mut docs = self.docs.lock().unwrap();
-            let d = docs.get(u(m, "doc")?)?;
-            let server = d
-                .language_id()
-                .and_then(|l| self.lsp.running(l))
-                .ok_or_else(|| {
-                    err(
-                        Code::NoLanguageServer,
-                        "no language server for this document",
-                    )
-                })?;
-            let (l, c) = d.buffer.position_to_lsp_position(u(m, "pos")? as usize);
-            (server, d.uri(), l, c)
-        };
-        let params = json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": character}});
-        let method = match op {
-            "lsp.hover" => "textDocument/hover",
-            "lsp.definition" => "textDocument/definition",
-            _ => "textDocument/completion",
-        };
-        let r = server.request(method, params, Duration::from_secs(15))?;
-        Ok(match op {
-            "lsp.hover" => {
-                let c = &r["contents"];
-                let text = if let Some(s) = c.as_str() {
-                    s.to_string()
-                } else if let Some(v) = c.get("value").and_then(Value::as_str) {
-                    v.to_string()
-                } else if let Some(a) = c.as_array() {
-                    a.iter()
-                        .map(|x| x.as_str().or(x["value"].as_str()).unwrap_or("").to_string())
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                } else {
-                    String::new()
-                };
-                json!({ "text": text })
-            }
-            "lsp.definition" => {
-                let list = match &r {
-                    Value::Array(a) => a.clone(),
-                    Value::Null => vec![],
-                    other => vec![other.clone()],
-                };
-                let locs: Vec<Value> = list
-                    .iter()
-                    .filter_map(|l| {
-                        let uri = l["uri"].as_str().or(l["targetUri"].as_str())?;
-                        let range = if l["range"].is_object() { &l["range"] } else { &l["targetSelectionRange"] };
-                        Some(json!({
-                            "path": lsp::path_of(uri)?.to_string_lossy(),
-                            "line": range["start"]["line"], "character": range["start"]["character"],
-                        }))
-                    })
-                    .collect();
-                json!({ "locations": locs })
-            }
-            _ => {
-                let items = r.get("items").cloned().unwrap_or(r.clone());
-                let items: Vec<Value> = items
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .take(100)
-                    .map(|i| {
-                        let insert = i["textEdit"]["newText"]
-                            .as_str()
-                            .or(i["insertText"].as_str())
-                            .or(i["label"].as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        json!({"label": i["label"], "detail": i["detail"], "insert": insert})
-                    })
-                    .collect();
-                json!({ "items": items })
-            }
-        })
+        Ok(plain(&server, &method, r))
     }
 
     /// The workspace is closed, or the server is exiting: stop every
@@ -1235,6 +1434,15 @@ impl Session {
         for d in closed {
             self.lsp_close(&d);
         }
+    }
+}
+
+/// `server`'s answer `r` to `method`, in its one shape (`lsp_shapes`):
+/// semantic tokens are read with the server's legend.
+fn plain(server: &lsp::Server, method: &str, r: Value) -> Value {
+    match method {
+        "textDocument/semanticTokens/full" => lsp_shapes::semantic_tokens(&r, &server.legend()),
+        _ => lsp_shapes::plain(method, r),
     }
 }
 
@@ -1410,9 +1618,7 @@ mod tests {
     /// A client of the first workspace with its event stream open, as after
     /// `GET /events`.
     pub fn client(orch: &Orchestrator) -> (u64, tokio::sync::mpsc::UnboundedReceiver<String>) {
-        let id = orch.dispatch(0, "hello", &json!({})).unwrap()["client"]
-            .as_u64()
-            .unwrap();
+        let id = orch.hello(&json!({}))["client"].as_u64().unwrap();
         (id, orch.hub.take_stream(id).unwrap())
     }
 
@@ -1441,7 +1647,7 @@ mod tests {
         let (dir, orch, s) = app(false);
         std::fs::write(dir.path().join("a.py"), "x = 1\n").unwrap();
         let (c, mut rx) = client(&orch);
-        let hello = orch.dispatch(0, "hello", &json!({})).unwrap();
+        let hello = orch.hello(&json!({}));
         assert_eq!(hello["workspace"]["trusted"], false);
         assert_eq!(
             hello["workspace"]["lsp"],
@@ -1460,7 +1666,6 @@ mod tests {
                 "lsp.call",
                 json!({"doc": 1, "method": "textDocument/hover"}),
             ),
-            ("lsp.hover", json!({"doc": 1, "pos": 0})),
         ] {
             let e = orch.dispatch(c, op, &m).unwrap_err();
             assert_eq!(code_of(&e), Code::Untrusted, "{op}: {e}");
@@ -1480,6 +1685,30 @@ mod tests {
             (exit["proc"].clone(), exit["stdout"].clone()),
             (p, json!("ran\n"))
         );
+    }
+
+    #[test]
+    fn a_process_can_be_killed() {
+        let (_dir, orch, _s) = app(true);
+        let (c, mut rx) = client(&orch);
+        let p = orch
+            .dispatch(c, "proc.run", &json!({"program": "sleep", "args": ["30"]}))
+            .unwrap()["proc"]
+            .clone();
+        let kill = |p: &Value| {
+            orch.dispatch(c, "proc.kill", &json!({ "proc": p }))
+                .unwrap()
+        };
+        assert_eq!(kill(&p), json!({"killed": true}));
+        // It ends with no code: a signal ended it.
+        let exit = event(&mut rx, "proc.exit", Duration::from_secs(10)).unwrap();
+        assert_eq!(
+            (exit["proc"].clone(), exit["code"].clone()),
+            (p.clone(), Value::Null)
+        );
+        // Killed again, or one never started: it was not running.
+        assert_eq!(kill(&p), json!({"killed": false}));
+        assert_eq!(kill(&json!(999)), json!({"killed": false}));
     }
 
     #[test]
@@ -1593,9 +1822,9 @@ mod tests {
         let status = orch
             .dispatch(c, "lsp.stop", &json!({"language": "python"}))
             .unwrap();
-        assert_eq!(status["python"], false);
+        assert_eq!(status["python"], json!({"kind": "stopped"}));
         let ev = event(&mut rx, "lsp.status", Duration::from_secs(1)).unwrap();
-        assert_eq!(ev["status"]["python"], false);
+        assert_eq!(ev["status"]["python"], json!({"kind": "stopped"}));
         // Stopped: no file of the language starts it, and requests about
         // the workspace find none.
         assert!(s.lsp.server("python").is_none());
@@ -1877,6 +2106,318 @@ mod tests {
         assert_eq!(ev["info"]["modified"], true);
     }
 
+    /// The fake language server (testdata/fake-lsp.py), with `caps` over
+    /// its capabilities.
+    fn fake_lsp(caps: Value) -> Vec<String> {
+        vec![
+            "python3".into(),
+            concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/fake-lsp.py").into(),
+            caps.to_string(),
+        ]
+    }
+
+    /// Ask the fake python server to run `command` with `arguments`.
+    fn fake_command(orch: &Orchestrator, c: u64, command: &str, arguments: Value) -> Value {
+        orch.dispatch(
+            c,
+            "lsp.call",
+            &json!({"language": "python", "method": "workspace/executeCommand",
+                    "params": {"command": command, "arguments": arguments}}),
+        )
+        .unwrap()
+    }
+
+    /// A text edit inserting `text` at the start of a file.
+    fn insert_at_start(text: &str) -> Value {
+        json!({"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": text})
+    }
+
+    #[test]
+    fn what_a_language_server_offers_reaches_every_client() {
+        let (_dir, orch, s) = app(true);
+        let (_c, mut rx) = client(&orch);
+        let caps = json!({"documentHighlightProvider": null});
+        assert!(s.lsp.start("python", &fake_lsp(caps)).is_some());
+        let ev = event(&mut rx, "lsp.status", Duration::from_secs(10)).unwrap();
+        let offers = &ev["status"]["python"]["offers"];
+        assert!(
+            offers
+                .as_array()
+                .unwrap()
+                .contains(&json!("completionItem/resolve")),
+            "{offers}"
+        );
+        assert!(
+            !offers
+                .as_array()
+                .unwrap()
+                .contains(&json!("textDocument/documentHighlight")),
+            "{offers}"
+        );
+        // A page opened later reads it in `hello`.
+        let hello = orch.hello(&json!({}));
+        assert_eq!(&hello["workspace"]["servers"]["python"]["offers"], offers);
+        // Registered later: offered from then on, until unregistered.
+        let offered = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>| {
+            let ev = event(rx, "lsp.status", Duration::from_secs(5)).unwrap();
+            ev["status"]["python"]["offers"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("textDocument/documentHighlight"))
+        };
+        let (c, mut rx) = client(&orch);
+        let reg =
+            json!({"registrations": [{"id": "h", "method": "textDocument/documentHighlight"}]});
+        fake_command(
+            &orch,
+            c,
+            "fake.request",
+            json!(["client/registerCapability", reg]),
+        );
+        assert!(offered(&mut rx));
+        let unreg =
+            json!({"unregisterations": [{"id": "h", "method": "textDocument/documentHighlight"}]});
+        fake_command(
+            &orch,
+            c,
+            "fake.request",
+            json!(["client/unregisterCapability", unreg]),
+        );
+        assert!(!offered(&mut rx));
+    }
+
+    #[test]
+    fn language_servers_hear_of_the_files_the_workspace_changes() {
+        let (_dir, orch, s) = app(true);
+        let root = s.ws.root.clone();
+        std::fs::write(root.join("a.py"), "x\n").unwrap();
+        std::fs::create_dir(root.join("conf")).unwrap();
+        assert!(s.lsp.start("python", &fake_lsp(json!({}))).is_some());
+        let (c, _rx) = client(&orch);
+        let uri = |f: &str| path_to_file_uri(&root.join(f)).unwrap();
+        let watchers = json!({"watchers": [
+            {"globPattern": "**/*.py"},
+            {"globPattern": {"baseUri": uri("conf"), "pattern": "*.toml"}, "kind": 4},
+        ]});
+        let reg = json!({"registrations": [{"id": "w", "method": "workspace/didChangeWatchedFiles", "registerOptions": watchers}]});
+        fake_command(
+            &orch,
+            c,
+            "fake.request",
+            json!(["client/registerCapability", reg]),
+        );
+        let op = |op: &str, m: Value| orch.dispatch(c, op, &m).unwrap();
+        op("fs.write", json!({"path": "n.py", "text": "1\n"}));
+        op("fs.write", json!({"path": "n.py", "text": "2\n"}));
+        op("fs.write", json!({"path": "x.txt", "text": ""}));
+        op("fs.write", json!({"path": "conf/a.toml", "text": ""}));
+        op("fs.rename", json!({"from": "n.py", "to": "m.py"}));
+        op("fs.delete", json!({"path": "conf/a.toml"}));
+        let a = op("doc.open", json!({"path": "a.py"}))["doc"].clone();
+        op(
+            "doc.edit",
+            json!({"doc": a, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": "y"}]}),
+        );
+        op("doc.save", json!({"doc": a}));
+        let told = fake_command(
+            &orch,
+            c,
+            "fake.received",
+            json!(["workspace/didChangeWatchedFiles"]),
+        );
+        let changes: Vec<(String, u64)> = told
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|p| p["changes"].as_array().unwrap().clone())
+            .map(|e| {
+                (
+                    e["uri"].as_str().unwrap().to_string(),
+                    e["type"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            changes,
+            [
+                (uri("n.py"), 1),
+                (uri("n.py"), 2),
+                (uri("n.py"), 3),
+                (uri("m.py"), 1),
+                (uri("conf/a.toml"), 3),
+                (uri("a.py"), 2),
+            ]
+        );
+    }
+
+    #[test]
+    fn diagnostics_are_pulled_from_a_server_that_is_asked_for_them() {
+        let (dir, orch, s) = app(true);
+        std::fs::write(dir.path().join("a.py"), "x = bad\n").unwrap();
+        assert!(s.lsp.start("python", &fake_lsp(json!({}))).is_some());
+        let (c, mut rx) = client(&orch);
+        let a = orch
+            .dispatch(c, "doc.open", &json!({"path": "a.py"}))
+            .unwrap()["doc"]
+            .as_u64()
+            .unwrap();
+        // Waits for a report of `expected` (a report may come twice: asked
+        // as the document opened and as the server said it offers pulls).
+        let expect = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>, expected: &[&str]| {
+            let end = Instant::now() + Duration::from_secs(10);
+            let mut last = vec![];
+            while Instant::now() < end {
+                let Some(ev) = event(rx, "lsp.diagnostics", end - Instant::now()) else {
+                    break;
+                };
+                assert_eq!(ev["doc"], a);
+                last = ev["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|i| i["message"].as_str().unwrap().to_string())
+                    .collect::<Vec<_>>();
+                if last == expected {
+                    return;
+                }
+            }
+            panic!("no report of {expected:?}; the last: {last:?}");
+        };
+        // Pulled once it is open (and the server has started).
+        expect(&mut rx, &["bad on line 1"]);
+        // Pulled again once an edit rests.
+        orch.dispatch(
+            c,
+            "doc.edit",
+            &json!({"doc": a, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": "bad\n"}]}),
+        )
+        .unwrap();
+        expect(&mut rx, &["bad on line 1", "bad on line 2"]);
+        // And when the server asks for it; its inlay hints are the
+        // clients' to ask again.
+        fake_command(
+            &orch,
+            c,
+            "fake.request",
+            json!(["workspace/diagnostic/refresh"]),
+        );
+        expect(&mut rx, &["bad on line 1", "bad on line 2"]);
+        fake_command(
+            &orch,
+            c,
+            "fake.request",
+            json!(["workspace/inlayHint/refresh"]),
+        );
+        let ev = event(&mut rx, "lsp.refresh", Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            (ev["language"].clone(), ev["what"].clone()),
+            (json!("python"), json!("inlayHint"))
+        );
+    }
+
+    #[test]
+    fn a_language_server_edits_open_and_unopened_files() {
+        let (dir, orch, s) = app(true);
+        let root = dir.path().canonicalize().unwrap();
+        for (f, t) in [("a.py", "x = 1\n"), ("b.py", "y = 2\n"), ("c.py", "z\n")] {
+            std::fs::write(root.join(f), t).unwrap();
+        }
+        let uri = |f: &str| path_to_file_uri(&root.join(f)).unwrap();
+        assert!(s.lsp.start("python", &fake_lsp(json!({}))).is_some());
+        let (c, mut rx) = client(&orch);
+        let a = orch
+            .dispatch(c, "doc.open", &json!({"path": "a.py"}))
+            .unwrap()["doc"]
+            .as_u64()
+            .unwrap();
+        let text = |id: u64| s.docs.lock().unwrap().get(id).unwrap().full_text().unwrap();
+        let apply = |edit: Value| {
+            fake_command(
+                &orch,
+                c,
+                "fake.apply",
+                json!([{"label": "Header", "edit": edit}]),
+            )
+        };
+
+        // An open document is edited through its log; a file not open is
+        // opened for it, unsaved, and the language server is told of both.
+        let r = apply(json!({"changes": {
+            uri("a.py"): [insert_at_start("# a\n")],
+            uri("b.py"): [insert_at_start("# b\n")],
+        }}));
+        assert_eq!(r, json!({"applied": true}));
+        let ops = event(&mut rx, "doc.ops", Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            (ops["doc"].clone(), ops["client"].clone()),
+            (json!(a), json!(0))
+        );
+        let ev = event(&mut rx, "lsp.edited", Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            (
+                ev["label"].clone(),
+                ev["changes"].clone(),
+                ev["opened"].clone()
+            ),
+            (json!("Header"), json!(2), json!([root.join("b.py")]))
+        );
+        assert_eq!(text(a), "# a\nx = 1\n");
+        let b = s.docs.lock().unwrap().by_path(&root.join("b.py")).unwrap();
+        {
+            let mut docs = s.docs.lock().unwrap();
+            let d = docs.get(b).unwrap();
+            assert!(d.clients.is_empty() && d.buffer.is_modified());
+        }
+        assert_eq!(text(b), "# b\ny = 2\n");
+        assert_eq!(
+            fake_command(&orch, c, "fake.text", json!([uri("b.py")])),
+            json!("# b\ny = 2\n")
+        );
+        assert_eq!(
+            fake_command(&orch, c, "fake.text", json!([uri("a.py")])),
+            json!("# a\nx = 1\n")
+        );
+        let joined = orch
+            .dispatch(c, "doc.open", &json!({"path": "b.py"}))
+            .unwrap();
+        assert_eq!(
+            (joined["doc"].as_u64(), joined["modified"].clone()),
+            (Some(b), json!(true))
+        );
+
+        // Refused whole: nothing changes, and a file opened for it goes.
+        let refused = |edit: Value, why: &str| {
+            let r = apply(edit);
+            assert_eq!(r["applied"], false, "{r}");
+            assert!(r["failureReason"].as_str().unwrap().contains(why), "{r}");
+        };
+        refused(
+            json!({"documentChanges": [
+                {"textDocument": {"uri": uri("c.py"), "version": null}, "edits": [insert_at_start("# c\n")]},
+                {"textDocument": {"uri": uri("a.py"), "version": 99}, "edits": [insert_at_start("# stale\n")]},
+            ]}),
+            "changed since",
+        );
+        let overlap = json!({"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 3}}, "newText": "q"});
+        refused(
+            json!({"changes": {uri("a.py"): [overlap.clone(), overlap]}}),
+            "overlap",
+        );
+        refused(
+            json!({"documentChanges": [{"kind": "delete", "uri": uri("a.py")}]}),
+            "delete",
+        );
+        assert_eq!(text(a), "# a\nx = 1\n");
+        assert!(s.docs.lock().unwrap().by_path(&root.join("c.py")).is_none());
+        // A versioned edit of the version the server was sent is made.
+        let v = s.docs.lock().unwrap().get(a).unwrap().version;
+        let r = apply(json!({"documentChanges": [
+            {"textDocument": {"uri": uri("a.py"), "version": v}, "edits": [insert_at_start("#")]},
+        ]}));
+        assert_eq!(r, json!({"applied": true}));
+        assert_eq!(text(a), "## a\nx = 1\n");
+    }
+
     #[test]
     fn a_large_file_is_indexed_in_the_background() {
         let dir = tempfile::tempdir().unwrap();
@@ -1907,12 +2448,12 @@ mod tests {
         let mut g = docs.lock().unwrap();
         let d = g.get(id).unwrap();
         assert_eq!(d.buffer.line_count(), Some(n + 3));
-        let w = d.lines_forward(14 * 100 + 3, 1).unwrap();
+        let w = d.window(14 * 100 + 3, 0, 1, usize::MAX).unwrap();
         assert_eq!(
             (w["first_line"].clone(), w["text"].clone()),
             (json!(100), json!("line 00000100\n"))
         );
-        let w = d.lines_forward(14 * 700_000 + 4, 1).unwrap();
+        let w = d.window(14 * 700_000 + 4, 0, 1, usize::MAX).unwrap();
         assert_eq!(
             (w["first_line"].clone(), w["text"].clone()),
             (json!(700_002), json!("line 00700000\n"))

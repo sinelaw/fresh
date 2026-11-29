@@ -4,16 +4,17 @@
 import { listOf, found, some } from "./maybe.js";
 
 import { setClass, escapeHtml } from "./dom.js";
-import { layoutOf, measuring, layoutKey, rowsFrom, blockRows, blockOf, ignoreMark, applies, cursorIn, columnIn, byteAtColumn, rowEndOf } from "./layout.js";
+import { layoutOf, measuring, layoutKey, rowsFrom, blockRows, blockOf, ignoreMark, applies, revealed, columnIn, byteAtColumn, rowEndOf } from "./layout.js";
 import { RowIndex, rowStart, settledTop, rowsDown, rowsUp, columnStart, columnOf, fractionOf, topAtFraction } from "./rows.js";
 import { byteLen } from "./utf8.js";
-import { clustersAround } from "./clusters.js";
+import { clustersAround, widthFrom, wordCharAt, isPrintable, TAB } from "./clusters.js";
 import { shiftPos } from "./ot.js";
 import { ENSURE_AFTER, terminalOf, filePath } from "./buffer.js";
-import { color, THEME } from "./highlight.js";
+import { color, themed } from "./highlight.js";
 import { OPEN, balanceOf } from "./brackets.js";
-import { EMPTY, synAt, cssFor, styleKey, restyler, withWavy } from "./paint.js";
-import { DocView, hiding } from "./doc.js";
+import { EMPTY, synAt, cssFor, styleKey, restyler, withWavy, plainStyle } from "./paint.js";
+import { DocView, hiding, hiddenBy } from "./doc.js";
+import { LineSyntax } from "./hl.js";
 import { poolOf, take, sameDrawn } from "./pool.js";
 
 
@@ -22,10 +23,10 @@ let nextPaneId = 1;
 // What a view draws over the text's own style: a bracket in the colour of
 // its depth, the occurrences of the word at the cursor, the bracket pair at
 // the cursor, the selection.
-const RAINBOW = [1, 2, 3, 4, 5, 6].map((n) => restyler({ fg: `editor.bracket_rainbow_${n}`, bg: null, bold: false, italic: false, underline: false, strike: false, mono: false, extendToLineEnd: false }));
-const OCCURRENCE = restyler({ fg: null, bg: "editor.occurrence_bg", bold: false, italic: false, underline: false, strike: false, mono: false, extendToLineEnd: false });
-const BRACKET = restyler({ fg: "editor.bracket_match_fg", bg: null, bold: true, italic: false, underline: true, strike: false, mono: false, extendToLineEnd: false });
-const SELECTED = restyler({ fg: null, bg: "editor.selection_bg", bold: false, italic: false, underline: false, strike: false, mono: false, extendToLineEnd: false });
+const RAINBOW = [1, 2, 3, 4, 5, 6].map((n) => restyler(plainStyle(`editor.bracket_rainbow_${n}`, null)));
+const OCCURRENCE = restyler(plainStyle(null, "editor.occurrence_bg"));
+const BRACKET = restyler({ ...plainStyle("editor.bracket_match_fg", null), bold: true, underline: true });
+const SELECTED = restyler(plainStyle(null, "editor.selection_bg"));
 // Each buffer's bracket depth at every line start, for what its syntax
 // says (`syn`: its text and colours as of `syn.gen`).
 const depthCache = new WeakMap();
@@ -60,8 +61,8 @@ function remember(memo, key, make) {
 function noFoldSpans() { return []; }
 /** function noMarks() => Map<Number, Mark> */
 function noMarks() { return new Map(); }
-// A diagnostic's theme key by severity (1 error … 4 hint).
-// The theme key of a diagnostic's severity (an unknown one: an error's).
+// The theme key of a diagnostic's severity (1 error … 4 hint; an unknown
+// one: an error's).
 /** function diagKey(severity: Number) => String */
 function diagKey(severity) { return ["diagnostic.error", "diagnostic.warning", "diagnostic.info", "diagnostic.hint"].at(severity - 1) ?? "diagnostic.error"; }
 
@@ -77,7 +78,7 @@ function rowHtml(cls, fill, cells, col0) {
   const runs = [];
   for (const c of cells) {
     const key = c.style === EMPTY ? "" : styleKey(c.style);
-    const html = PRINTABLE.test(c.ch) ? escapeHtml(c.ch) : `<span class="cl w${Math.min(c.w, 2)}">${escapeHtml(c.ch)}</span>`;
+    const html = isPrintable(c.ch) ? escapeHtml(c.ch) : `<span class="cl w${Math.min(c.w, 2)}">${escapeHtml(c.ch)}</span>`;
     const last = runs.at(-1);
     if (last !== undefined && last.key === key) last.html += html;
     else runs.push({ key, style: c.style, html });
@@ -86,10 +87,6 @@ function rowHtml(cls, fill, cells, col0) {
   const css = [fill === null ? "" : `background:${fill}`, col0 > 0 ? `margin-left:calc(${col0} * var(--cw))` : ""].filter((x) => x !== "").join(";");
   return `<div class="${cls}"${css === "" ? "" : ` style="${css}"`}>${cells.length > 0 ? spans : "\u200b"}</div>`;
 }
-// One printable ASCII character: a cell the editor's font draws one
-// column wide.
-const PRINTABLE = /^[\x20-\x7e]$/;
-
 // No screen place.
 /** function noXY() => XY[] */
 function noXY() { return []; }
@@ -172,7 +169,10 @@ function viewOptions(lineNumbers) { return { composeWidth: null, wrap: false, li
 // One buffer as shown in one pane.
 export class View {
   constructor(pane, buf) {
+    // The pane it is shown in, and its buffer.
+    /** this.pane: Pane */
     this.pane = pane;
+    /** this.buf: Buffer */
     this.buf = buf;
     // The scroll position: the byte where the top row starts (any byte of
     // a line: a row of a wrapped line starts inside it), and (in a compose
@@ -195,9 +195,11 @@ export class View {
     this.preview = false; // the split's preview tab: the next preview replaces it
     // The selections Expand Selection grew from (Shrink goes back), while
     // the cursors are as it left them (`key`): none at first.
+    /** this.expansions: {stack: Cursor[][], key: String} */
     this.expansions = { stack: [], key: "" };
     // The rectangle the cursors are (Alt+Shift+arrows grow it), while they
     // are as it left them: a list of at most one.
+    /** this.block: {anchor: {line: Number, col: Number}, head: {line: Number, col: Number}, key: String}[] */
     this.block = [];
   }
   get primary() { return this.cursors[0]; }
@@ -211,6 +213,7 @@ export class View {
   // The primary cursor alone (the others dropped).
   keepPrimary() { this.cursors = [this.primary]; }
   // A preview tab made a tab of its own: whether it was a preview.
+  /** method keepOpen() => Boolean */
   keepOpen() {
     const was = this.preview;
     this.preview = false;
@@ -253,11 +256,43 @@ export function copyTab(v, to, index) {
   to.views.splice(Math.min(index, to.views.length), 0, nv);
 }
 
+// What a pane asks of the editor it is in (main.js): focus, the settings
+// and cell size, the editing a click or drag does, and the tab, menu, hover
+// and scroll events it passes on.
+/** type PaneEditor = {
+ *   isActive: (Pane) => Boolean,
+ *   focus: (Pane) => Undefined,
+ *   drive: (Pane) => Undefined,
+ *   settings: () => Settings,
+ *   metrics: () => {cw: Number, lh: Number},
+ *   shown: (Pane, View) => Undefined,
+ *   dropIfUnshown: (Buffer) => Undefined,
+ *   updateStatus: () => Undefined,
+ *   syncScroll: (Pane, View) => Undefined,
+ *   scrollTo: (Pane, Number) => Undefined,
+ *   hover: (Pane, Number | Null, Number, Number) => Undefined,
+ *   editorMenu: (Pane, Point) => Undefined,
+ *   tabMenu: (Pane, View, Point) => Undefined,
+ *   tabPress: (DomEvent<El>, Pane, View) => Undefined,
+ *   closeTab: (Pane, View) => Undefined,
+ *   run: (String) => Undefined,
+ *   place: (Pane, Number, Boolean) => Undefined,
+ *   selectWord: (Pane) => Undefined,
+ *   selectLine: (Pane) => Undefined,
+ *   setBlock: (Pane, Corner, Corner) => Undefined,
+ *   toggleFold: (Pane, Number) => Undefined,
+ *   mountTerminal: (Number, El) => Undefined,
+ *   wordAt: (Buffer, Number) => Range | Null,
+ *   lspOffers: (Buffer, String) => Boolean,
+ *   bracketPair: (Buffer, Number) => {at: Number, match: Number} | Null,
+ *   syntaxOf: (Buffer) => LineSyntax,
+ *   wantColours: (Buffer, Number, Number) => Undefined,
+ * } */
+
 export class Pane {
-  // `editor` (main.js): what a pane asks of the editor it is in — focus,
-  // the settings and cell size, the editing a click or drag does, and the
-  // tab, menu, hover and scroll events it passes on.
+  /** method constructor(editor: PaneEditor) => Undefined */
   constructor(editor) {
+    /** this.editor: PaneEditor */
     this.editor = editor;
     this.id = nextPaneId++;
     this.views = []; // tabs
@@ -286,7 +321,6 @@ export class Pane {
     this.rowsDrawn = [];
     this.gutterDrawn = [];
     this.drawn = { rulers: "", carets: "", cw: 0 };
-    this.lastWidth = new Map();
     // Sizes come from a ResizeObserver, never read while drawing: reading
     // layout after writing rows would force a synchronous reflow.
     this.size = { w: 0, h: 0, sb: 0 };
@@ -460,6 +494,7 @@ export class Pane {
 
   // ---------------------------------------------------------------- render
 
+  /** method layoutOpts(v: View, width: Number) => LayoutOptions */
   layoutOpts(v, width) {
     const buf = v.buf;
     const L = buf.held;
@@ -473,7 +508,11 @@ export class Pane {
     // where the layout reaches it (the interval index makes that cost what
     // the stretch has), in order of precedence: overlays, occurrences,
     // diagnostics, selection, then the overlays drawn above the selection.
-    const w = s.flags.highlight_occurrences === true ? v.selection() ?? this.editor.wordAt(buf, v.primary.pos) : null;
+    // A selection's text, else the word at the cursor: where the language
+    // server highlights the symbol there (`textDocument/documentHighlight`,
+    // web/plugins/lsp.js) its answer does instead.
+    const symbolic = this.editor.lspOffers(buf, "textDocument/documentHighlight");
+    const w = s.flags.highlight_occurrences === true ? v.selection() ?? (symbolic ? null : this.editor.wordAt(buf, v.primary.pos)) : null;
     const t /*: String | Null */ = w !== null ? buf.textRange(w.start, w.end) : null;
     /** const occ: String | Null */
     const occ = t !== null && t.length >= 2 && !t.includes("\n") ? t : null;
@@ -516,14 +555,14 @@ export class Pane {
         const from = Math.max(0, i0 - 1), part = text.slice(from, Math.min(text.length, i1 + word.length + 1));
         for (let k = part.indexOf(word, i0 - from); k >= 0 && from + k < i1; k = part.indexOf(word, k + word.length)) {
           const at = from + k;
-          if ((at === 0 || !/\w/.test(text.charAt(at - 1))) && !/\w/.test(text.charAt(at + word.length))) {
+          if (!wordCharAt(text, at - 1) && !wordCharAt(text, at + word.length)) {
             const st0 = L.posAt(li, at);
             out.push({ s: st0, e: st0 + byteLen(word), f: OCCURRENCE });
           }
         }
       }
       if (brackets) for (const x of [brackets.at, brackets.match]) if (x >= ls && x < le) out.push({ s: x, e: x + 1, f: BRACKET });
-      for (const g of buf.decor.diagsIn(ls, le)) { const wavy = THEME[diagKey(g.severity)] ?? ""; out.push({ s: g.start, e: Math.max(g.end, g.start + 1), f: (st) => withWavy(st, wavy) }); }
+      for (const g of buf.decor.diagsIn(ls, le)) { const wavy = themed(diagKey(g.severity)); out.push({ s: g.start, e: Math.max(g.end, g.start + 1), f: (st) => withWavy(st, wavy) }); }
       for (const x of sels) if (x.start < le && x.end > ls) out.push({ s: x.start, e: x.end, f: SELECTED });
       out.push(...above);
       stretches.set(key, out);
@@ -541,17 +580,16 @@ export class Pane {
       mode: v.mode,
       wrap: v.opts.wrap,
       width,
-      tab: 4,
+      tab: TAB,
       cursors: v.cursors.map((c) => c.pos),
       folds: v.folds,
       whitespace: s.flags.show_whitespace === true,
       // The background an overlay at `b` carries to the row's end, else
       // the syntax's row fill there (a diff's added or removed line).
       extendAt: (b) => {
-        const o = buf.decor.overlaysIn(b, b + 1).find((x) => x.style.extendToLineEnd && x.style.bg !== null);
-        if (o !== undefined) return color(o.style.bg);
+        for (const o of found(buf.decor.overlaysIn(b, b + 1).find((x) => x.style.extendToLineEnd && x.style.bg !== null))) return color(o.style.bg);
         const li = L.indexOf(b);
-        return li < 0 ? null : synFor(li).map((x) => x.style.bg).find((bg) => bg !== "") ?? null;
+        return li < 0 ? null : synFor(li).map((x) => x.style.bg).find((bg) => bg !== null) ?? null;
       },
       decoStyle,
       // The style at byte `b`, the `idx`th UTF-16 unit of line `li`.
@@ -681,7 +719,8 @@ export class Pane {
     const dline = new Map();
     const drawnLines = rows.flatMap((r) => (r.kind === "text" ? listOf(r.lineIdx) : []));
     /** const drawnSpan: Range[] */
-    const drawnSpan = drawnLines.length === 0 ? [] : [{ start: L.starts[Math.min(...drawnLines)], end: L.lineEnd(Math.max(...drawnLines)) + 1 }];
+    // (Rows run down the screen, so their lines ascend.)
+    const drawnSpan = drawnLines.length === 0 ? [] : [{ start: L.starts[drawnLines[0]], end: L.lineEnd(drawnLines[drawnLines.length - 1]) + 1 }];
     for (const r of drawnSpan) {
       for (const m of buf.decor.guttersIn(r.start, r.end)) { const i = L.indexOf(m.start); if (i >= 0) marks.set(i, m); }
       for (const d of buf.decor.diagsIn(r.start, r.end)) {
@@ -711,11 +750,12 @@ export class Pane {
         lastLine = li;
         const m = marks.get(li);
         const sev = dline.get(li);
-        const mark = folded.has(li) ? "▸" : sev ? (sev === 1 ? "●" : "▲") : m !== undefined ? m.glyph : " ";
-        const mcol = sev ? THEME[sev === 1 ? "diagnostic.error" : "diagnostic.warning"] ?? "" : m !== undefined ? color(m.color) ?? "" : "";
-        const num = g.nums && L.firstLine !== null ? String(L.firstLine + li + 1).padStart(g.digits) + " " : "";
-        const title = m !== undefined && !sev && m.title ? ` title="${escapeHtml(m.title)}"` : "";
-        ghtml = `<div class="row${current ? " current" : ""}" data-line="${li}"${title}>${num}<span class="mark"${mcol ? ` style="color:${mcol}"` : ""}>${escapeHtml(mark)}</span></div>`;
+        const mark = folded.has(li) ? "▸" : sev !== undefined ? (sev === 1 ? "●" : "▲") : m !== undefined ? m.glyph : " ";
+        /** const mcol: String | Null */
+        const mcol = sev !== undefined ? themed(diagKey(sev)) : m !== undefined ? color(m.color) : null;
+        const num = g.nums ? listOf(L.firstLine).map((f) => String(f + li + 1).padStart(g.digits) + " ").at(0) ?? "" : "";
+        const title = m !== undefined && sev === undefined && m.title !== "" ? ` title="${escapeHtml(m.title)}"` : "";
+        ghtml = `<div class="row${current ? " current" : ""}" data-line="${li}"${title}>${num}<span class="mark"${mcol !== null ? ` style="color:${mcol}"` : ""}>${escapeHtml(mark)}</span></div>`;
       }
       gutEls.push(take(gutPool, ghtml));
     }
@@ -732,21 +772,19 @@ export class Pane {
         const lead = /^[ \t]*/.exec(L.lines[li]);
         const m = lead ? lead[0] : "";
         if (m.length === L.lines[li].length) return -1;
-        let w = 0;
-        for (const ch of m) w = ch === "\t" ? w + 4 - (w % 4) : w + 1;
-        return w;
+        return widthFrom(m, 0, TAB);
       };
       let next = -1;
       const ind = rows.map(() => 0);
       for (let r = rows.length - 1; r >= 0; r--) {
         const row = rows[r];
         if (row.kind !== "text") { ind[r] = next < 0 ? 0 : next; continue; }
-        const w = indentOf(row.lineIdx);
+        const w = listOf(row.lineIdx).map(indentOf).at(0) ?? -1;
         ind[r] = w < 0 ? Math.max(0, next) : w;
         if (w >= 0) next = w;
       }
       rows.forEach((row, r) => {
-        for (let c = 0; c < ind[r]; c += 4) guides += `<div class="guide" style="left:${c * cw}px;top:${r * lh}px;height:${lh}px"></div>`;
+        for (let c = 0; c < ind[r]; c += TAB) guides += `<div class="guide" style="left:${c * cw}px;top:${r * lh}px;height:${lh}px"></div>`;
       });
     }
     if (this.drawn.rulers !== guides) { this.rulersEl.innerHTML = guides; this.drawn.rulers = guides; }
@@ -783,10 +821,6 @@ export class Pane {
   finishRender(v, g) {
     this.renderScrollbar(v, g);
     this.editor.syncScroll(this, v);
-    if (this.lastWidth.get(v) !== g.width) {
-      this.lastWidth.set(v, g.width);
-      this.editor.resized(v);
-    }
     this.editor.updateStatus();
   }
 
@@ -856,7 +890,7 @@ export class Pane {
     const marks = d.marksIn(0, b.len + 1);
     for (const m of marks.gutters) put(0, m.start, 1, color(m.color));
     for (const o of marks.overlays) { const bg = o.style.bg; if (bg !== null) put(1, o.start, 1, color(bg)); }
-    for (const g of marks.diags) put(2, g.start, g.severity, THEME[diagKey(g.severity)] ?? null);
+    for (const g of marks.diags) put(2, g.start, g.severity, themed(diagKey(g.severity)));
     const els = [];
     lanes.forEach((m, lane) => {
       m.forEach((mark, y) => {
@@ -897,21 +931,21 @@ export class Pane {
   // (none: the line shows).
   foldHiding(v, li) {
     if (v.mode === "compose") return hiding(v, li);
-    return v.folds.filter((f) => li > f.start && li <= f.end).slice(0, 1).map((f) => ({ fold: f, keep: f.start }));
+    return hiddenBy(v.folds, v.folds.map((f) => f.start), li);
   }
 
   // Where a caret can stand at or beyond `p` (in direction `dir`): not on
   // a line a fold hides, nor inside text a conceal hides (one revealed by a
   // caret at `p` shows).
   settle(v, p, dir) {
-    const L = v.buf.text;
-    if (L !== null) {
+    for (const L of listOf(v.buf.text)) {
       for (const h of this.foldHiding(v, L.indexOf(p))) p = dir < 0 || h.fold.end + 1 >= L.count ? L.lineEnd(h.keep) : L.starts[h.fold.end + 1];
     }
     for (let guard = 0; guard < 64; guard++) {
-      const c = v.buf.decor.concealsIn(p, p + 1).find((c) => c.start < p && p < c.end && applies(c, v.mode) && !(c.reveal && cursorIn([p], c.reveal)));
-      if (!c) return p;
-      p = dir < 0 ? c.start : c.end;
+      const at = p;
+      const hit = found(v.buf.decor.concealsIn(at, at + 1).find((c) => c.start < at && at < c.end && applies(c, v.mode) && !revealed(c, [at])));
+      if (hit.length === 0) return p;
+      p = dir < 0 ? hit[0].start : hit[0].end;
     }
     return p;
   }
@@ -948,6 +982,7 @@ export class Pane {
 
   // The text row of view `v` (layout `x`) starting at byte `top` (without
   // wrapping: its line's row, drawn from near column `col`).
+  /** method textRowAt(v: View, x: Layout, top: Number, col: Number) => Row */
   textRowAt(v, x, top, col) {
     const L = x.L;
     const li = blockOf(x, L.indexOf(top));
@@ -1148,6 +1183,7 @@ export class Pane {
   // The screen line and column at client point (x, y), for a block's
   // corner: {line, col} (the column may be past the line's end); none
   // off the text.
+  /** method cornerFromPoint(v: View, x: Number, y: Number) => Corner[] */
   cornerFromPoint(v, x, y) {
     const L = v.buf.text;
     const p = this.posFromPoint(x, y);

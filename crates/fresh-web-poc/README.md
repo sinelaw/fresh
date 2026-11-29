@@ -139,7 +139,25 @@ lines matches the editor's detection rules: `[y/n]`, "Do you want to…",
 "Esc to cancel", …), `done` (quiet after at least 1.5 s of output nobody
 has looked at), `idle`, `unknown` (no output yet), `exited`. **Language servers** (`src/lsp.rs`): one per
 language, kept in sync from the edit log; requests are routed in, and
-diagnostics go out as data tagged with the version they describe.
+diagnostics go out as data tagged with the version they describe. What a
+server asks of the workspace is answered there: an edit it applies
+(`workspace/applyEdit`, `src/lsp_edit.rs`) is made to the documents whole
+or not at all — an open one through its log, as an edit from the server; a
+file not open is opened for it and left unsaved. What a server registers
+(`client/registerCapability`) adds to what it offers. A server that is
+asked for diagnostics (`textDocument/diagnostic`) is asked for each open
+document when it opens, once its edits rest, and when the server asks
+(`workspace/diagnostic/refresh`); a full report is handled as a published
+one. A server asking for its inlay hints again
+(`workspace/inlayHint/refresh`, and the same for semantic tokens and code
+lenses) has
+every client ask (`lsp.refresh`). Semantic tokens are answered decoded
+with the server's legend (`{line, character, length, type, modifiers}`).
+A server that registered file watchers (`workspace/didChangeWatchedFiles`)
+is told of the files they match that the workspace creates, writes,
+renames or deletes (`fs.*`, saves), and of the changes it sees on disk to
+open documents' files; other changes made outside the editor are not seen
+(the host's tree is not watched).
 **Ignore rules** (`Ignores` in `src/workspace.rs`) are git's:
 `.git/info/exclude`, the root's `.gitignore` and every nested `.gitignore`,
 a deeper file deciding over a shallower one, and nothing inside an ignored
@@ -180,7 +198,7 @@ Operations:
 
 - `hello`, `workspace.trust`, `workspace.seen` (the user has seen what
   needed attention)
-- `workspace.list` (`{workspaces, folders}`), `workspace.open` (`{root, host, trusted, agent, worktree, name, folder}`; `host`
+- `workspace.open` (`{root, host, trusted, agent, worktree, name, folder}`; `host`
   is `{kind: "local"}`, `{kind: "ssh", target, identity, options}` (an
   identity file and more `ssh` arguments, both optional), `{kind: "container", id}`
   or `{kind: "agent"}`; `~` is the home folder on that host; a folder
@@ -204,11 +222,13 @@ Operations:
   the user declared, kept with the registry, then each `Host` alias in
   `~/.ssh/config` on the server's machine (not a pattern; `Include`s
   followed), which needs no declaring and is reached by its alias.
-  `machine.list` (`{machines}`, each `{name, host, ssh_config}`; `hello`
-  answers them too), `machine.add` (`{name, host}`: the host is reached
-  first, so one that cannot be is refused; without a name it is called by
-  its host; a name already declared is redeclared), `machine.remove`
-  (`{name}`), and
+  `hello` answers them, and so does `machine.list` (`{machines}`, each
+  `{name, host, ssh_config}`; New Workspace asks again as it opens, since
+  another client may have changed them), `machine.add` (`{name, host}`:
+  the host is reached first, so one that cannot be is refused; without a
+  name it is called by its host; a name already declared is redeclared;
+  answers `{machines}`), `machine.remove` (`{name}`: a declared machine
+  is forgotten; workspaces open on it stay open; answers `{machines}`), and
   `machine.browse` (`{host, path}`: the folders in `path` on that host,
   through its authority, for choosing a workspace's folder; `""`, `~` and
   `~/…` start at the home folder there; answers `{path, parent, home,
@@ -220,7 +240,7 @@ Operations:
   `search.project`
 - `doc.new` (an untitled document), `doc.open` (`{path}`, or `{untitled:
   N}` to join an untitled document the server keeps), `doc.close`
-  (`discard` to give up unsaved edits; answers `{dropped, others}`), `doc.info`, `doc.lines`, `doc.lines_before`,
+  (`discard` to give up unsaved edits; answers `{dropped, others}`), `doc.info`,
   `doc.window` (`{around, before, after, bytes}`: lines around a byte, at
   most `bytes` on either side; a window of a huge line starts or ends inside
   it, on a character boundary, and says so with `head_cut` / `tail_cut`),
@@ -239,12 +259,16 @@ Operations:
   it up again when the server restarts), `term.input`, `term.resize`,
   `term.attach` (the replay, and `{name, command, agent, title, state}`),
   `term.close`
-- `proc.run`, `proc.kill`
+- `proc.run` (`{program, args, cwd}`: answers `{proc}`; `proc.exit`
+  says how it ended), `proc.kill` (`{proc}`: the process and its process
+  group are stopped on the host; answers `{killed}`, whether it was
+  running)
 - `lsp.call` (any request about a document: `{doc, method, params,
   pos}`; or about the workspace, such as `workspace/symbol`: `{language,
-  method, params}`, to that language's running server), `lsp.hover`,
-  `lsp.definition`, `lsp.completion`, `lsp.status` (`{language:
-  running}`), `lsp.restart` (`{language}`: the server starts again and is
+  method, params}`, to that language's running server), `lsp.status` (`{language:
+  state}`, each an `LspState`: `{kind: "running", offers}` — `offers`, the
+  methods its capabilities say it answers —, `{kind: "stopped"}` or
+  `{kind: "failed", why}`), `lsp.restart` (`{language}`: the server starts again and is
   handed the language's open documents), `lsp.stop` (`{language}`: it
   stays stopped — no file starts it — until restarted; its documents'
   diagnostics are cleared)
@@ -288,7 +312,12 @@ is null for an untitled document saved as a file),
 `doc.reloaded` (`{doc, lost, info}`), `doc.info` (`{doc, info}`, after `doc.set`), `doc.indexing`, `doc.indexed`,
 `lsp.diagnostics`, `term.data`, `term.size`, `term.exit`, `proc.exit`,
 `fs.changed`, `workspace.trusted` (with the available language servers),
-`lsp.status` (`{status}`, after a server was restarted or stopped) —
+`lsp.status` (`{status}`, after a server was restarted or stopped, or said
+what it offers; `hello` carries it too, as `servers`),
+`lsp.edited` (`{label, changes, opened}`: a language server edited files;
+`opened`, those opened for it, which the client shows in tabs),
+`lsp.refresh` (`{language, what}`: ask that language's server for `what`,
+`inlayHint`, `semanticTokens` or `codeLens`, of its documents again) —
 to the clients of the workspace they concern; and to every client,
 `workspace.added` (`{workspace}`), `workspace.removed` (`{workspace: id}`),
 `workspace.changed` (`{workspace}`: its name, folder, pin, or a retry),
@@ -381,7 +410,7 @@ in the binary by the core crate): `theme.list` names them and `theme.get`
 returns one fully resolved by the editor's loader. `web/plugins/themes.js`
 maps a theme's keys onto every variable (`themeVars`), so each theme styles
 the whole UI; `Select Theme…` previews live and the choice is remembered in
-the browser. A plugin sets them with `fresh.ui.theme({"--bg": ...})`; a
+the browser. A plugin sets them with `fresh.setTheme(app, {"--bg": ...})`; a
 skin overrides them in its stylesheet (see Skins).
 
 | Variable | What it colours |
@@ -492,7 +521,7 @@ A skin is CSS against the client's stable structure. `<html>` carries
 | `#prompt` | the palette and prompts: `.bar` (`.label`, `input`), `.list` (`.item`, `.item.sel`, `.d` its detail), `.hint` |
 | `#popup`, `.ctxmenu` | hover and other pop-ups; every menu — the menu bar's, their submenus and the context menus: `.menu-item` rows (`.check`, `.label`, `.keys`; `.hi` highlighted, `.sub`, `.disabled`), `hr` separators, `.checks` on a menu with a check column |
 | `.panel` | a plugin panel: `.panel-head` (`.t`, `.panel-actions` > `.panel-action` buttons, `.x`), `.panel-body`; placed as `.panel-sidebar`, `.panel-right`, `.panel-bar`, `.panel-dialog` (over a `.backdrop`) |
-| `.ui-*` | the panel kit: `.ui-list` / `.ui-list-row` (`.sel`, `.header`; a tree's pinned ancestor rows `.sticky`, the innermost `.last`; while a row is dragged the list is `.dragging` and its landing row (or the list) `.drop-target`), `.ui-tree-row`, `.ui-input`, `.ui-button` (`.primary`), `.ui-toggle` (`.on`), `.ui-select`, `.ui-badge`, `.ui-table`, `.ui-markdown` |
+| `.ui-*` | the panel kit: `.ui-list` / `.ui-list-row` (`.sel`, `.header`; a tree's pinned ancestor rows `.sticky`, the innermost `.last`; while a row is dragged the list is `.dragging` and its landing row (or the list) `.drop-target`), `.ui-tree-row`, `.ui-input`, `.ui-button` (`.primary`), `.ui-toggle` (`.on`), `.ui-select`, `.ui-markdown` |
 
 **Colours.** The theme sets its variables (the table above) on `<html>`. A
 skin overrides any of them on `body` or on a part — the parts below inherit
@@ -560,10 +589,11 @@ diagnostics, colours, syntax spans, and the plugin API's records).
 
 `ot.js`, `rpc.js`'s functions, `diff.js` and `highlight.js`
 are typed. The client keeps to what inty takes by design: no class
-inheritance (a `Buffer` holds its kind's source), no rest parameters (`h`
-takes its children as one array), no setters or dynamic import, and a
-constructor only sets fields (whatever needs `this`, such as event
-listeners, is set up by a `listen()` its creator calls).
+inheritance (a `Buffer` holds its kind's source), no rest parameters
+(`ui.row` and `ui.col` take their children as one array), no setters or
+dynamic import, and a constructor only sets fields (whatever needs
+`this`, such as event listeners, is set up by a `listen()` its creator
+calls).
 
 inty's records are closed: a key left out of an object literal is not in
 its type, so an option bag whose callers each pass some of its keys does
@@ -584,9 +614,10 @@ not check. So a record lists every field, at every place one is made:
   type, not the record's. Write the record out, or use a function that
   does (`restyler`, `withWavy` in `paint.js`).
 - An option record has no default (`opts = {}`): every caller passes one
-  (`{ center: false }`). A helper's trailing argument is passed too, as its
-  "none" value where it has one (`reg(id, title, run, "")`: no key) —
-  inty counts one left out as an arity error.
+  (`{ center: false }`). A function's trailing argument is passed too
+  (`null` where it may have none) — inty counts one left out as an arity
+  error; a function with a different arity has a name of its own
+  (`register`, `registerKeyed`).
 - A class's fields are all set in its constructor, at their defaults.
 
 The records so far: decorations (`Style`, `OverlayOptions`,
@@ -594,13 +625,12 @@ The records so far: decorations (`Style`, `OverlayOptions`,
 `GutterOptions`), a drawn style (`Drawn`, in `paint.js`), navigation
 (`OpenOptions`, `CursorOptions`), panels (`PanelOptions`) and virtual
 buffers (`Entry`, `VirtualOptions`). Command specs are `{title, hidden,
-run}`. What does not check yet: the UI kit's `h()` trees (a node's props
-differ by its type, and a tree's children are one array), a language
-server request's params (a record per method through one function), menu
-item lists (`null` separators among items whose `run`s return different
-types), pick items whose `value` may be `null`, and what inty's own limits
-leave (a value narrowed from `null` or `undefined`, a key known only at
-run time, DOM declarations it lacks).
+run}`; panel UI trees (`UINode`) and menu items (`MenuItem`) are unions
+of a record per kind. What does not check yet: a language server
+request's params (a record per method through one function), pick items
+whose `value` may be `null`, and what inty's own limits leave (a value
+narrowed from `null` or `undefined`, a key known only at run time, DOM
+declarations it lacks).
 
 ## Limits
 

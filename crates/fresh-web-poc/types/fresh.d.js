@@ -14,24 +14,51 @@
 // CSS colour, a colour name, "Indexed:N", or [r, g, b].
 /** type Color = String | Number[] */
 
-// A syntax span of a line (highlight.js), in UTF-16 indices; `k` is a theme
-// key.
-/** type Highlight = {s: Number, e: Number, k: String, bold: Boolean, italic: Boolean} */
-
-// A style as drawn: CSS colours ("" for none) and attributes. `mono` is
+// A style as drawn: CSS colours (null for none) and attributes. `mono` is
 // inline code in a document; `markup` revealed Markdown source, drawn dim;
-// `wavy` a diagnostic's underline colour ("" for none).
+// `wavy` a diagnostic's underline colour.
 /** type Drawn = {
- *   fg: String,
- *   bg: String,
+ *   fg: String | Null,
+ *   bg: String | Null,
  *   bold: Boolean,
  *   italic: Boolean,
  *   underline: Boolean,
  *   strike: Boolean,
  *   mono: Boolean,
  *   markup: Boolean,
- *   wavy: String,
+ *   wavy: String | Null,
  * } */
+
+// A marker where it is now (markers.js): its id and its range in bytes.
+/** type PlacedMarker = {id: Number, start: Number, end: Number} */
+
+// A bracket on a line (brackets.js): its UTF-16 index and character.
+/** type Bracket = {k: Number, c: String} */
+
+// What a view's layout is made with (view.js `layoutOpts`; layout.js,
+// doc.js): the view's mode, wrapping and width, tab stop, carets (bytes),
+// folds (line ranges) and whitespace setting, a line's syntax spans, the
+// decorated style at a byte, and the background an overlay or the syntax
+// carries to a row's end at a byte (none: no fill).
+/** type LayoutOptions = {
+ *   syntax: (Number) => Span[],
+ *   mode: String,
+ *   wrap: Boolean,
+ *   width: Number,
+ *   tab: Number,
+ *   cursors: Number[],
+ *   folds: Range[],
+ *   whitespace: Boolean,
+ *   extendAt: (Number) => String | Null,
+ *   decoStyle: (Number, Number, Number, Drawn) => Drawn,
+ *   styleAt: (Number, Number, Number) => Drawn,
+ *   styleAtByte: (Number) => Drawn,
+ * } */
+
+// A drawn cell of a row (layout.js): its text (one cluster, or a tab),
+// the byte it stands for (none: text that is not the buffer's), its style
+// and columns.
+/** type Cell = {ch: String, src: Number | Null, style: Drawn, w: Number} */
 
 // A syntax span of a line: UTF-16 [s, e) and its finished style.
 /** type Span = {s: Number, e: Number, style: Drawn} */
@@ -78,7 +105,7 @@
 /** type GrammarSource = {name: String, source: String} */
 // What the grammar worker is told (grammar-worker.js), and answers.
 /** type ToGrammarWorker =
- *   | {kind: "start", module: WasmModule, packdump: Uint8Array}
+ *   | {kind: "start", module: WebAssemblyModule, packdump: Uint8Array}
  *   | {kind: "build", id: Number, grammars: GrammarSource[]} */
 /** type FromGrammarWorker =
  *   | {kind: "built", id: Number, packdump: Uint8Array}
@@ -233,7 +260,7 @@
 
 // ---------------------------------------------------------------- navigation
 
-// Where a file opens (`fresh.buffers.open`): at `line` (1-based; null: where
+// Where a file opens (`fresh.open`): at `line` (1-based; null: where
 // its view is) and `column` (UTF-16, 1-based), in `place` ("tab", "split"
 // or "right"), as the split's preview tab (`preview` true), in a tab of its
 // own (false) or as it is shown already (null); `focus: false` leaves the
@@ -285,7 +312,7 @@
 
 // ---------------------------------------------------------------- panels
 
-// A panel (`fresh.ui.panel`) in `place`: "bottom" (the dock), "sidebar",
+// A panel (`fresh.panel`) in `place`: "bottom" (the dock), "sidebar",
 // "left" (a column before the sidebar), "right", "bar" (above the editor)
 // or "dialog"; `onClose` runs when it is closed.
 /** type PanelOptions = {
@@ -295,9 +322,15 @@
  *   onClose: (() => Undefined) | Null,
  * } */
 
-// A language's server in the workspace: running, stopped by the user, or
-// failed to start (why); stopped and failed stay so until restarted.
-/** type LspState = {kind: "running"} | {kind: "stopped"} | {kind: "failed", why: String} */
+// A language's server in the workspace: running (with the methods it
+// answers, as its capabilities say: none until it has started), stopped by
+// the user, or failed to start (why); stopped and failed stay so until
+// restarted.
+/** type LspState =
+ *   | {kind: "running", offers: String[]}
+ *   | {kind: "stopped"}
+ *   | {kind: "failed", why: String}
+ */
 
 // ---------------------------------------------------------------- panel UI
 //
@@ -479,20 +512,6 @@
 // and its panes redrawn (the dock took or gave room).
 /** type UIKitEditor = {focus: () => Undefined, redraw: () => Undefined} */
 
-// A button in a panel's head: its icon, tooltip and what it does.
-/** type PanelAction = {icon: String, title: String, run: () => Undefined} */
-// A panel (`fresh.ui.panel`): `render` shows a tree of elements in it;
-// `focus` gives the keyboard to the control keyed `key`, `focusFirst` to
-// its first control; `open` while it is on screen.
-/** type UIPanel = {
- *   render: (UINode) => Undefined,
- *   focus: (String) => Undefined,
- *   focusFirst: () => Undefined,
- *   actions: (PanelAction[]) => Undefined,
- *   close: () => Undefined,
- *   show: () => Undefined,
- *   open: Boolean,
- * } */
 
 // ---------------------------------------------------------------- buffers
 
@@ -500,8 +519,8 @@
 // back with `propsAt`), `style` overlays it.
 /** type Entry = {text: String, props: Dict<String>, style: Style | Null} */
 
-// A virtual buffer (`fresh.buffers.createVirtual`): `mode` names the keys
-// that apply in it (`fresh.modes.define`), `keep` keeps it while no view
+// A virtual buffer (`fresh.createVirtual`): `mode` names the keys
+// that apply in it (`fresh.defineMode`), `keep` keeps it while no view
 // shows it, `place` shows it ("tab", "split" or "right"; null: not shown).
 /** type VirtualOptions = {
  *   name: String,
@@ -535,7 +554,8 @@
  *   overlays: () => Range[],
  * } */
 
-// A buffer: `path()` is "" while untitled; `whole()`: its whole text is
+// A buffer: `path()` is its file's path (a list of at most one: none
+// while untitled, or for a plugin's buffer); `whole()`: its whole text is
 // held (an ordinary file, or a virtual buffer); `text(start, end)` is null
 // where the text is not held; `lines()` the held lines; `propsAt(pos)` a
 // virtual buffer's entries' props there; `setFoldRanges` the foldable
@@ -585,6 +605,15 @@
 // What a buffer event says of a change: its ops ("buffer.changed"), and
 // whether it was made here.
 /** type BufferChange = {ops: Op[], local: Boolean} */
+
+// A process's exit (`proc.exit`): its code (none when a signal ended it,
+// or it was killed) and output.
+/** type ProcResult = {code: Number | Null, stdout: String, stderr: String} */
+// A process started on the workspace's host (`startProcess`): its id, its
+// result once it exits, and `kill`, which stops it and its process group
+// there: whether it was still running (its result then comes, without a
+// code).
+/** type ProcessHandle = {id: Number, result: Promise<ProcResult>, kill: () => Promise<Boolean>} */
 
 // ---------------------------------------------------------------- protocol
 
@@ -675,21 +704,49 @@
 // A command, its arguments as JSON text: the server's own, sent back as
 // they came (workspace/executeCommand).
 /** type LspCommand = {command: String, arguments: String} */
-// codeAction:
+// codeAction, and codeAction/resolve (`resolve`: the action as JSON text
+// when it is to be filled in by codeAction/resolve before it is applied;
+// null: it is complete):
 /** type LspAction = {
  *   title: String,
  *   kind: String | Null,
  *   edit: LspFileEdit[] | Null,
  *   command: LspCommand | Null,
+ *   resolve: String | Null,
  * } */
-// completion:
+// completion, and completionItem/resolve:
 // (`range`: what it replaces, at the version asked about; null: the word
-// before the cursor.)
+// before the cursor. `edits`: what it changes elsewhere, an import.
+// `resolve`: the item as JSON text, which completionItem/resolve takes.)
 /** type LspCompletion = {
  *   label: String,
  *   detail: String | Null,
  *   insert: String,
  *   range: LspRange | Null,
+ *   edits: LspTextEdit[],
+ *   documentation: String | Null,
+ *   resolve: String,
+ * } */
+// documentHighlight (kind: 1 text, 2 read, 3 write):
+/** type LspHighlight = {range: LspRange, kind: Number} */
+// prepareRename (null: nothing to rename there; either field null: the
+// client's own idea of the word at the cursor):
+/** type LspRenameAt = {range: LspRange | Null, placeholder: String | Null} */
+// codeLens, and codeLens/resolve (`title` and `command` null until it is
+// resolved; `resolve`: the lens as JSON text, which codeLens/resolve takes):
+/** type LspLens = {
+ *   range: LspRange,
+ *   title: String | Null,
+ *   command: LspCommand | Null,
+ *   resolve: String,
+ * } */
+// semanticTokens/full (its legend's names; positions UTF-16, on one line):
+/** type LspToken = {
+ *   line: Number,
+ *   character: Number,
+ *   length: Number,
+ *   type: String,
+ *   modifiers: String[],
  * } */
 // signatureHelp (the active signature; null for none):
 /** type LspSignature = {label: String, documentation: String | Null} */
@@ -742,7 +799,6 @@
  *   scale: Number | Null,
  *   furniture: String | Null,
  *   theme: String | Null,
- *   keys: String,
  *   source: String,
  * } */
 
@@ -840,6 +896,20 @@
  *   error: String | Null,
  * } */
 
+// The workspace a page views, as `hello` answers with it: its terminals,
+// whether it is trusted, and the languages whose servers it has (none
+// until it is trusted).
+/** type WorkspaceHello = {
+ *   id: Number,
+ *   name: String,
+ *   root: String,
+ *   host: HostSpec,
+ *   trusted: Boolean,
+ *   terminals: TermInfo[],
+ *   lsp: String[],
+ *   servers: Dict<LspState>,
+ * } */
+
 // A command's argument: what the palette passes after a prefix, a
 // plugin's own (a theme's key); none for most.
 /** type CommandArg = String | Undefined */
@@ -853,9 +923,9 @@
  * } */
 // A command as the plugin API lists it.
 /** type CommandInfo = {id: String, title: String, source: String, hidden: Boolean} */
-// The palette's rows for commands (`key`: its keys, "" for none) and open
-// buffers (`stored`: the server keeps it; `path` "" for none).
-// (`keys`: the keys bound to it, none for most.)
+// The palette's rows for commands (`keys`: the keys bound to it, none for
+// most) and open buffers (`stored`: the server keeps it; `path`: its
+// file's, a list of at most one: none while untitled).
 /** type PaletteCommand = {title: String, keys: String[], source: String, run: () => Undefined} */
 /** type PaletteBuffer = {
  *   name: String,
@@ -895,7 +965,7 @@
  *   title: (String) => String | Null,
  *   keyLabel: (String) => String[],
  *   run: (String) => Undefined,
- *   isOn: ("setting" | "state" | "read", String) => Boolean,
+ *   isOn: ("setting" | "state", String) => Boolean,
  *   focus: () => Undefined,
  * } */
 // What terminals ask of the editor (terminal.js): to take a key pressed
@@ -943,6 +1013,13 @@
  *   lines: Number | Null,
  *   modified: Boolean,
  * } */
+// A document's diagnostics, at the version they describe.
+/** type LspDiagnostics = {
+ *   ev: "lsp.diagnostics",
+ *   doc: Number,
+ *   version: Number,
+ *   items: Diagnostic[],
+ * } */
 /** type ServerEvent =
  *   | DocOps
  *   | {ev: "doc.saved", doc: Number, info: DocInfo}
@@ -953,6 +1030,8 @@
  *   | {ev: "doc.changed_on_disk", doc: Number}
  *   | {ev: "lsp.status", status: Dict<LspState>}
  *   | {ev: "lsp.ended", language: String, why: String}
+ *   | {ev: "lsp.edited", label: String | Null, changes: Number, opened: String[]}
+ *   | {ev: "lsp.refresh", language: String, what: String}
  *   | {ev: "workspace.added", workspace: WorkspaceEntry}
  *   | {ev: "workspace.changed", workspace: WorkspaceEntry}
  *   | {ev: "workspace.removed", workspace: Number}
@@ -961,7 +1040,7 @@
  *   | {ev: "doc.indexing", doc: Number, done: Number, total: Number}
  *   | {ev: "doc.indexed", doc: Number, lines: Number, version: Number}
  *   | {ev: "doc.index_failed", doc: Number, why: String}
- *   | {ev: "lsp.diagnostics", doc: Number, version: Number, items: Diagnostic[]}
+ *   | LspDiagnostics
  *   | TermEvent
  *   | {ev: "proc.exit", proc: Number, code: Number | Null, stdout: String, stderr: String}
  *   | {ev: "fs.changed", watch: Number, path: String}

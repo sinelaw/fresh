@@ -6,13 +6,15 @@
 
 import { listOf, found, some, none } from "./maybe.js";
 import { insOp, delOp } from "./ot.js";
-import { byteLen } from "./utf8.js";
-import { sel, cursorAt, selecting } from "./view.js";
+import { byteLen, isLow } from "./utf8.js";
+import { plural } from "./words.js";
+import { View, Pane, sel, cursorAt, selecting } from "./view.js";
 import { rpc } from "./rpc.js";
-import { clustersOf, clustersAround, unitsOf, widthOf } from "./clusters.js";
+import { clustersOf, clustersAround, unitsOf, widthOf, widthFrom, wordCharAt, TAB } from "./clusters.js";
 import { crBefore } from "./layout.js";
 import { foldRange as docFoldRange } from "./doc.js";
 import { CLOSE, partnerOf, openerBefore } from "./brackets.js";
+import { LineSyntax } from "./hl.js";
 
 const PAIRS = new Map([["(", ")"], ["[", "]"], ["{", "}"], ['"', '"'], ["'", "'"], ["`", "`"]]);
 const INDENT = "    ";
@@ -25,21 +27,11 @@ function noFold() { return []; }
 /** const NO_RANGES: Range[][] | Null */
 const NO_RANGES = null;
 
-const TAB = 4;
-
 // The screen column of UTF-16 index `idx` in `line` (tabs to the next stop,
 // each cluster as wide as it is drawn), and the index of the cluster at or
 // before column `col`.
 /** function colOf(line: String, idx: Number) => Number */
-function colOf(line, idx) {
-  const c = clustersOf(line);
-  let col = 0, i = 0;
-  for (let k = 0; k < c.n && i < idx; k++) {
-    col += line.charCodeAt(i) === 9 ? TAB - (col % TAB) : widthOf(c, k);
-    i += unitsOf(c, k);
-  }
-  return col;
-}
+function colOf(line, idx) { return widthFrom(line.slice(0, idx), 0, TAB); }
 /** function idxAt(line: String, col: Number) => Number */
 function idxAt(line, col) {
   const c = clustersOf(line);
@@ -51,13 +43,6 @@ function idxAt(line, col) {
     i += unitsOf(c, k);
   }
   return i;
-}
-// The cluster boundary at or before UTF-16 index `i` of `line`.
-/** function clusterAt(line: String, i: Number) => Number */
-function clusterAt(line, i) {
-  const at = Math.min(i, line.length);
-  const around = clustersAround(line, at);
-  return around.on ? at : around.prev;
 }
 
 // The line holding a position: its index among the held lines, its start
@@ -216,7 +201,7 @@ function charAtPos(b, p) {
 }
 
 /** function isWord(c: String | Null) => Boolean */
-function isWord(c) { return listOf(c).some((x) => /[\p{L}\p{N}_]/u.test(x)); }
+function isWord(c) { return listOf(c).some((x) => wordCharAt(x, 0)); }
 // A character's length in bytes (none: 0).
 /** function lenOf(c: String | Null) => Number */
 function lenOf(c) { return listOf(c).map(byteLen).at(0) ?? 0; }
@@ -232,21 +217,23 @@ function openerAt(syn, b, p) {
 
 export function shrinkSelection(pane) {
   const v = pane.view;
-  const key = v.cursors.map((c) => `${c.anchor}:${c.pos}`).join();
-  const prev = v.expansions.key === key ? v.expansions.stack.pop() : undefined;
+  const prev = v.expansions.key === cursorsKey(v.cursors) ? v.expansions.stack.pop() : undefined;
   if (prev !== undefined) {
     v.cursors = prev.map((c) => selecting(c.pos, c.anchor));
-    v.expansions.key = v.cursors.map((c) => `${c.anchor}:${c.pos}`).join();
+    v.expansions.key = cursorsKey(v.cursors);
   } else for (const c of v.cursors) c.anchor = none();
   pane.reveal(false);
   pane.scheduleRender();
 }
 
-function blockKey(v) { return v.cursors.map((c) => `${c.anchor}:${c.pos}`).join(); }
+// What identifies a set of cursors (a selection grown, a block selection
+// made, is continued only while they are unchanged).
+/** function cursorsKey(cs: Cursor[]) => String */
+function cursorsKey(cs) { return cs.map((c) => `${c.anchor}:${c.pos}`).join(); }
 
 // Where a position is as a block's corner: {line, col}.
 function cornerAt(b, p) {
-  const L = b.text;
+  const L = b.held;
   const li = L.indexOf(p);
   return { line: li, col: colOf(L.lines[li], L.idxOf(li, p)) };
 }
@@ -295,15 +282,11 @@ export function addCursorVertical(pane, dir) {
   const j = ln.i + dir;
   if (j < 0 || j >= L.count) return;
   const col = L.idxOf(ln.i, edge.pos);
-  v.cursors.push(cursorAt(L.posAt(j, clusterAt(L.lines[j], L.idxFrom(j, col)))));
+  v.cursors.push(cursorAt(L.posAt(j, onCluster(L.lines[j], L.idxFrom(j, col), -1))));
   v.normalize();
   pane.scheduleRender();
 }
 
-// Characters of words: letters (with their marks), digits and `_`.
-const WORD = /[\p{L}\p{N}\p{M}_]/u;
-/** function wordChar(text: String, i: Number) => Boolean */
-function wordChar(text, i) { return WORD.test(String.fromCodePoint(text.codePointAt(i) ?? 0)); }
 // Where a run of characters that are (`word`) or are not words, from
 // UTF-16 index `i` of `text` in direction `dir`, ends, at most `max` units
 // on.
@@ -312,19 +295,17 @@ function runEnd(text, i, dir, word, max) {
   let k = i;
   while (Math.abs(k - i) < max) {
     if (dir > 0) {
-      if (k >= text.length || wordChar(text, k) !== word) return k;
+      if (k >= text.length || wordCharAt(text, k) !== word) return k;
       k += (text.codePointAt(k) ?? 0) > 0xffff ? 2 : 1;
     } else {
       if (k <= 0) return k;
-      const at = k >= 2 && isLowUnit(text.charCodeAt(k - 1)) ? k - 2 : k - 1;
-      if (wordChar(text, at) !== word) return k;
+      const at = k >= 2 && isLow(text.charCodeAt(k - 1)) ? k - 2 : k - 1;
+      if (wordCharAt(text, at) !== word) return k;
       k = at;
     }
   }
   return k;
 }
-/** function isLowUnit(u: Number) => Boolean */
-function isLowUnit(u) { return u >= 0xdc00 && u < 0xe000; }
 // UTF-16 index `i` of `text` on a cluster boundary: `i`, or the boundary
 // before it (`dir` < 0) or after it.
 /** function onCluster(text: String, i: Number, dir: Number) => Number */
@@ -352,6 +333,7 @@ function wordEdge(b, p, dir) {
 // The word at byte `p` of buffer `b` ({start, end}; none: not in or next
 // to a word), looked for at most `max` UTF-16 units either side (a word
 // reaching further: none).
+/** function wordAt(b: Buffer, p: Number, max: Number) => Range | Null */
 export function wordAt(b, p, max) {
   for (const ln of linesAt(b, p)) {
     const L = b.held;
@@ -381,7 +363,7 @@ export function setBlock(pane, anchor, head) {
     const at = (col) => L.posAt(k, idxAt(line, col));
     return selecting(at(head.col), at(anchor.col));
   });
-  v.block = [{ anchor, head, key: blockKey(v) }];
+  v.block = [{ anchor, head, key: cursorsKey(v.cursors) }];
   pane.reveal(false);
   pane.scheduleRender();
 }
@@ -433,8 +415,7 @@ export function bracketPair(syn, b, p) {
     const k = L.idxOf(li, p);
     for (const [at, i] of [[p, k], [p - 1, k - 1]]) {
       if (i < 0) continue;
-      const match = partnerOf((n) => syn.brackets(n), L, li, i);
-      if (match !== null) return { at, match };
+      for (const match of listOf(partnerOf((n) => syn.brackets(n), L, li, i))) return { at, match };
     }
   }
   return null;
@@ -513,7 +494,7 @@ export function blockSelect(pane, dl, dc) {
     // The rectangle kept for this view's cursors, else one at the primary.
     let anchor = cornerAt(v.buf, v.primary.pos);
     let head = { ...anchor };
-    for (const k of v.block.filter((x) => x.key === blockKey(v)).slice(0, 1)) { anchor = k.anchor; head = { ...k.head }; }
+    for (const k of v.block.filter((x) => x.key === cursorsKey(v.cursors)).slice(0, 1)) { anchor = k.anchor; head = { ...k.head }; }
     head.line = Math.max(0, Math.min(L.count - 1, head.line + dl));
     head.col = Math.max(0, head.col + dc);
     setBlock(pane, anchor, head);
@@ -539,18 +520,50 @@ export function toggleFold(pane) {
   }
 }
 
+// The byte offsets of the non-overlapping `needle`s in the held text of `L`,
+// in order.
+/** function occurrences(L: Lines, needle: String) => Number[] */
+function occurrences(L, needle) {
+  /** const out: Number[] */
+  const out = [];
+  for (const text of listOf(L.text(L.start, L.heldEnd()))) {
+    let pos = L.start;
+    let last = 0;
+    for (let k = text.indexOf(needle); needle.length > 0 && k >= 0; k = text.indexOf(needle, k + needle.length)) {
+      pos += byteLen(text.slice(last, k));
+      last = k;
+      out.push(pos);
+    }
+  }
+  return out;
+}
+
+// What editing asks of the editor (main.js): say something in the status
+// bar, apply an edit (`typing`: "start", "continue" or "none"), tell it a
+// cursor moved (from `old`), the auto-close setting, whether a language
+// server serves a buffer, a buffer's syntax, and positions as a language
+// server counts them.
+/** type EditingEditor = {
+ *   say: (String) => Undefined,
+ *   edit: (Buffer, Op[], String) => Undefined,
+ *   moved: (View, Number) => Undefined,
+ *   autoClose: () => Boolean,
+ *   lspAvailable: (Buffer) => Boolean,
+ *   syntaxOf: (Buffer) => LineSyntax,
+ *   lspPosition: (Buffer, Number) => LspPos | Null,
+ *   lspOffset: (Buffer, Number, Number) => Number | Null,
+ * } */
+
 export class Editing {
-  // `editor` (main.js): say something in the status bar, apply an edit
-  // (as typed, or not), tell it a cursor moved, the auto-close setting, and
-  // a buffer's language server positions.
+  /** method constructor(editor: EditingEditor) => Undefined */
   constructor(editor) {
+    /** this.editor: EditingEditor */
     this.editor = editor;
     // The view and carets a run of typing left (the next keystroke there
     // continues it, for undo): a list of at most one.
+    /** this.typed: {v: View, carets: String}[] */
     this.typed = [];
   }
-
-  // ---------------------------------------------------------------- text queries
 
   // ---------------------------------------------------------------- the core
 
@@ -591,6 +604,7 @@ export class Editing {
   }
 
   // Move every cursor with `fn(cursor) -> position`.
+  /** method move(pane: Pane, fn: (Cursor) => Number, extend: Boolean) => Undefined */
   move(pane, fn, extend) {
     const v = pane.view;
     const old = v.primary.pos;
@@ -609,6 +623,7 @@ export class Editing {
   }
 
   // Put the primary cursor at `p` (one cursor), extending its selection.
+  /** method place(pane: Pane, p: Number, extend: Boolean) => Undefined */
   place(pane, p, extend) {
     const v = pane.view;
     const c = v.primary;
@@ -628,6 +643,7 @@ export class Editing {
   // A language server's selection ranges for each cursor ([[{start,
   // end}], ...] innermost first), or null when there is none or it has no
   // answer.
+  /** method lspSelectionRanges(v: View) => Promise<Range[][] | Null> */
   async lspSelectionRanges(v) {
     const b = v.buf;
     if (!this.editor.lspAvailable(b)) return NO_RANGES;
@@ -643,17 +659,22 @@ export class Editing {
         const end = this.editor.lspOffset(b, x.end.line, x.end.character);
         return start != null && end != null ? [{ start, end }] : [];
       }));
-    } catch { return NO_RANGES; }
+    } catch {
+      // The server could not answer: the text's structure stands in.
+      return NO_RANGES;
+    }
   }
 
   // Expand each cursor's selection to the next range that holds it: the
   // language server's selection ranges where it gives them, else the text's
   // structure (`structureAround`). Shrink goes back the way it came.
+  /** method expandSelection(pane: Pane) => Promise<Undefined> */
   async expandSelection(pane) {
     const v = pane.view;
     const b = v.buf;
-    if (!b.text) return;
-    const before = v.cursors.map((c) => ({ pos: c.pos, anchor: c.anchor }));
+    if (b.text === null) return;
+    /** const before: Cursor[] */
+    const before = v.cursors.map((c) => ({ pos: c.pos, anchor: c.anchor, goalX: c.goalX }));
     const lsp = await this.lspSelectionRanges(v);
     if (!pane.shown.includes(v)) return;
     let grew = false;
@@ -670,10 +691,9 @@ export class Editing {
       }
     });
     if (!grew) return;
-    const key = (cs) => cs.map((c) => `${c.anchor}:${c.pos}`).join();
-    if (v.expansions.key !== key(before)) v.expansions = { stack: [], key: "" };
+    if (v.expansions.key !== cursorsKey(before)) v.expansions = { stack: [], key: "" };
     v.expansions.stack.push(before);
-    v.expansions.key = key(v.cursors);
+    v.expansions.key = cursorsKey(v.cursors);
     v.normalize();
     pane.reveal(false);
     pane.scheduleRender();
@@ -688,15 +708,15 @@ export class Editing {
     this.replace(pane, (c) => {
       if (sel(c)) return KEEP;
       const ln = lineAt(b, c.pos);
+      const text = ln.text;
       const i = b.held.idxOf(ln.i, c.pos);
-      const chars = [...ln.text];
-      // The character index of the caret.
-      const ci = [...ln.text.slice(0, i)].length;
-      const at = ci >= chars.length ? ci - 1 : ci;
-      if (at < 1 || chars.length < 2) return KEEP;
-      const start = ln.start + byteLen(chars.slice(0, at - 1).join(""));
-      const text = chars[at] + chars[at - 1];
-      return put(start, start + byteLen(text), text);
+      // The characters (clusters) either side of the caret: at a line's
+      // end, the last two.
+      const mid = onCluster(text, i, -1) === text.length ? clustersAround(text, text.length).prev : onCluster(text, i, -1);
+      const around = clustersAround(text, mid);
+      if (around.prev === mid || around.next === mid) return KEEP;
+      const swapped = text.slice(mid, around.next) + text.slice(around.prev, mid);
+      return put(b.held.posAt(ln.i, around.prev), b.held.posAt(ln.i, around.next), swapped);
     });
   }
 
@@ -714,12 +734,9 @@ export class Editing {
     });
   }
 
-  // ---------------------------------------------------------------- block selection
-
-  // ---------------------------------------------------------------- folding
-
   // ---------------------------------------------------------------- motion
 
+  /** method left(pane: Pane, extend: Boolean, word: Boolean) => Undefined */
   left(pane, extend, word) {
     const b = pane.view.buf;
     this.move(pane, (c) => {
@@ -727,6 +744,7 @@ export class Editing {
       return word ? wordEdge(b, c.pos, -1) : c.pos - lenOf(charBefore(b, c.pos));
     }, extend);
   }
+  /** method right(pane: Pane, extend: Boolean, word: Boolean) => Undefined */
   right(pane, extend, word) {
     const b = pane.view.buf;
     this.move(pane, (c) => {
@@ -769,7 +787,7 @@ export class Editing {
       const j = ln.i + dir;
       if (j < 0 || j >= L.count) return c.pos;
       const col = L.idxOf(ln.i, c.pos);
-      return L.posAt(j, clusterAt(L.lines[j], L.idxFrom(j, col)));
+      return L.posAt(j, onCluster(L.lines[j], L.idxFrom(j, col), -1));
     }, extend);
   }
   paragraph(pane, dir, extend) {
@@ -864,6 +882,7 @@ export class Editing {
     });
   }
 
+  /** method backspace(pane: Pane, word: Boolean) => Undefined */
   backspace(pane, word) {
     const b = pane.view.buf;
     this.replace(pane, (c) => {
@@ -875,7 +894,7 @@ export class Editing {
       const before = ln.text.slice(0, b.held.idxOf(ln.i, c.pos));
       // In leading whitespace, remove one indent level.
       if (before.length > 0 && /^ +$/.test(before)) {
-        const n = before.length % 4 === 0 ? 4 : before.length % 4;
+        const n = before.length % INDENT.length === 0 ? INDENT.length : before.length % INDENT.length;
         return put(c.pos - n, c.pos, "");
       }
       const prev = charBefore(b, c.pos), next = charAtPos(b, c.pos);
@@ -884,6 +903,7 @@ export class Editing {
     });
   }
 
+  /** method del(pane: Pane, word: Boolean) => Undefined */
   del(pane, word) {
     const b = pane.view.buf;
     this.replace(pane, (c) => {
@@ -946,6 +966,7 @@ export class Editing {
 
   // Each cursor's selection (or the word at it) through `f`, still
   // selected afterwards.
+  /** method transform(pane: Pane, f: (String) => String) => Undefined */
   transform(pane, f) {
     const b = pane.view.buf;
     for (const held of this.held(b, pane.view.cursors, (c) => sel(c) ?? wordAt(b, c.pos, Infinity))) {
@@ -973,6 +994,7 @@ export class Editing {
   }
 
   // Remove the spaces and tabs at the end of every line (a file held whole).
+  /** method trimTrailing(pane: Pane) => Undefined */
   trimTrailing(pane) {
     const b = pane.view.buf;
     const L = b.held;
@@ -984,10 +1006,11 @@ export class Editing {
       if (kept.length < line.length) ops.push(delOp(L.starts[i] + byteLen(kept), byteLen(line) - byteLen(kept)));
     }
     if (ops.length > 0) this.editor.edit(b, ops, "none");
-    this.editor.say(ops.length > 0 ? `Trimmed ${ops.length} line${ops.length === 1 ? "" : "s"}` : "No trailing whitespace");
+    this.editor.say(ops.length > 0 ? `Trimmed ${plural(ops.length, "line")}` : "No trailing whitespace");
     pane.scheduleRender();
   }
 
+  /** method moveLines(pane: Pane, dir: Number) => Undefined */
   moveLines(pane, dir) {
     const v = pane.view;
     const b = v.buf;
@@ -1016,6 +1039,7 @@ export class Editing {
 
   // Comment the lines the cursors are on with the language's line comment,
   // or uncomment them when they all are.
+  /** method toggleComment(pane: Pane) => Undefined */
   toggleComment(pane) {
     const b0 = pane.view.buf;
     for (const prefix of listOf(b0.comment)) { this.toggleLineComment(pane, prefix); return; }
@@ -1052,23 +1076,18 @@ export class Editing {
     const b = v.buf;
     const prim = v.cursors[v.cursors.length - 1];
     const s = sel(v.cursors[0]);
-    if (!s) {
-      const w = wordAt(b, v.primary.pos, Infinity);
-      for (const x of listOf(w)) { v.primary.anchor = some(x.start); v.primary.pos = x.end; }
-      pane.scheduleRender();
-      return;
-    }
+    if (!s) return selectWord(pane);
     for (const needle of listOf(b.textRange(s.start, s.end))) this.selectNext(pane, needle, sel(prim) ?? s);
   }
 
   // A cursor added selecting the next `needle` after `lastSel`.
+  /** method selectNext(pane: Pane, needle: String, lastSel: Range) => Undefined */
   selectNext(pane, needle, lastSel) {
     const v = pane.view;
-    const L = v.buf.held;
-    const found = nextIn(L, needle, lastSel.end);
-    const wrapped = found.length > 0 ? found : nextIn(L, needle, L.start);
-    if (wrapped.length === 0) return;
-    const start = wrapped[0];
+    const all = occurrences(v.buf.held, needle);
+    const after = all.find((p) => p >= lastSel.end) ?? all.at(0);
+    if (after === undefined) return;
+    const start = after;
     if (v.cursors.some((c) => Math.min(c.pos, c.anchor ?? c.pos) === start)) { this.editor.say("All occurrences selected"); return; }
     v.cursors.push(selecting(start + byteLen(needle), start));
     v.normalize();
@@ -1086,17 +1105,16 @@ export class Editing {
   }
 
   // Every `needle` selected, the one at `from` first.
+  /** method selectAll(pane: Pane, needle: String, from: Number) => Undefined */
   selectAll(pane, needle, from) {
     const v = pane.view;
-    const L = v.buf.held;
-    const out = [];
     const n = byteLen(needle);
-    for (let at = nextIn(L, needle, L.start); at.length > 0; at = nextIn(L, needle, at[0] + n)) out.push(selecting(at[0] + n, at[0]));
+    const out = occurrences(v.buf.held, needle).map((at) => selecting(at + n, at));
     if (out.length === 0) return;
     const first = out.findIndex((c) => c.anchor === from);
     if (first > 0) out.unshift(out.splice(first, 1)[0]);
     v.cursors = out;
-    this.editor.say(`${out.length} occurrences selected`);
+    this.editor.say(`${plural(out.length, "occurrence")} selected`);
     pane.scheduleRender();
   }
 }

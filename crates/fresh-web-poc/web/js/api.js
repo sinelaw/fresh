@@ -5,23 +5,24 @@
 // client's own features (search, git, the language-server panels,
 // markdown compose, the explorer…) are written against this API.
 //
-// Events come on four channels: `on` (no payload: "app.ready", "escape",
-// "workspace.trusted"), `onBuffer` ("buffer.opened", "buffer.closed",
-// "buffer.changed" with its ops, "buffer.saved", "buffer.activated",
-// "buffer.info", "buffer.renamed", "buffer.deleted",
-// "diagnostics.changed"), `onView` ("cursor.moved", "view.resized") and
-// `onLspStatus`.
+// Events come on three channels: `on` (no payload: "app.ready", "escape",
+// "workspace.trusted"), `onBuffer` ("buffer.changed" with its ops —
+// `onBufferChanged` —, "buffer.saved", "buffer.activated", "buffer.info",
+// "cursor.moved" (a view's cursor), "diagnostics.changed", and
+// "buffer.colours" — `onColours`), `onLspStatus` and `onLspRefresh`.
 
 import { rpc, failure } from "./rpc.js";
+import { wordAt as wordAtIn } from "./editing.js";
 import { whenSynced, filePath } from "./buffer.js";
 import { byteLen as byteLenOf } from "./utf8.js";
-import { lspOffset as lspOffsetIn, lspPosition as lspPositionIn } from "./app.js";
+import { lspOffset as lspOffsetIn, lspPosition as lspPositionIn, hidePopup } from "./app.js";
 import { found, listOf } from "./maybe.js";
 import { bufferHandle, viewHandle } from "./host.js";
 import { asCommand, asArgCommand } from "./commands.js";
 export { insOp, delOp } from "./ot.js";
 export { byteLen } from "./utf8.js";
 export { baseName, parentOf, under, shownFrom } from "./paths.js";
+export { plural } from "./words.js";
 
 // The held line holding byte `pos` of held lines `L`: its index (a list
 // of at most one: none when `pos` is not held).
@@ -65,6 +66,11 @@ export function heldIndex(L, line) {
 export { listOf, found } from "./maybe.js";
 export { textWidth } from "./clusters.js";
 
+// A whole buffer's held lines (HeldLines) as the file's lines: without the
+// empty one after a final newline.
+/** function textLines(L: HeldLines) => String[] */
+export function textLines(L) { return L.lines[L.lines.length - 1] === "" ? L.lines.slice(0, -1) : L.lines; }
+
 // The application's buffer a handle is of (none once it is closed).
 const held = (app, buffer) => app.buffers.get(buffer.id);
 // The server document of the buffer a handle names (none: it is gone, or
@@ -80,13 +86,24 @@ export const trusted = (app) => app.trusted;
 export const settings = (app) => app.settings;
 // Remember a change a plugin made to the settings (in the browser) and redraw.
 export const saveSettings = (app) => app.saveSettings();
+// A plugin's own values this browser remembers, by key (store.js):
+// `recall(key)` is what was remembered (null: nothing), `remember(key,
+// value)` keeps it.
+export { read as recall, write as remember } from "./store.js";
 
 // ---------------------------------------------------------------- commands and keys
 
 // `spec`: {title, hidden, run}; a hidden command is left out of the
 // palette. The command's source is the first part of its id ("git.log").
+// A command's failure (a promise it returns that rejects, or what it
+// throws) is reported by `run`.
 export const register = (app, id, spec) => {
   app.commands.set(id, { title: spec.title, run: asCommand(spec.run), source: id.split(".")[0], hidden: spec.hidden });
+};
+// The same, bound to `key` ("C-S-g").
+export const registerKeyed = (app, id, key, spec) => {
+  register(app, id, spec);
+  app.bindKey(key, id);
 };
 // A command whose action takes its argument (`runWith`'s).
 export const registerWith = (app, id, spec) => {
@@ -97,18 +114,20 @@ export const run = (app, id) => app.run(id, undefined);
 export const runWith = (app, id, arg) => app.run(id, arg);
 export const commands = (app) => [...app.commands].map(([id, c]) => ({ id, title: c.title, source: c.source, hidden: c.hidden }));
 export const bindKey = (app, key, command) => app.bindKey(key, command);
+// The keys bound to a command (none for most), in the keymap's order.
 export const keyFor = (app, command) => app.keyFor(command);
-// The first key for a command as people write it ("Ctrl+Shift+K").
+// The first key for a command as people write it ("Ctrl+Shift+K"): a list
+// of at most one.
 export const keyLabel = (app, command) => app.keyLabel(command);
 // The effective keymap: a Map of key -> command.
-export const keymap = (app) => app.keymap();
+export const keymap = (app) => new Map(app.keymap());
+// The same the other way: a Map of command -> its keys (the browser's
+// clipboard keys among them, unless the keymap takes them).
+export const keysByCommand = (app) => new Map(app.keysByCommand());
 // The user's own bindings (saved in the browser), over the defaults.
 export const userKeys = (app) => new Map(Object.entries(app.userKeys));
-export const setUserKey = (app, key, command) => {
-  const others = Object.entries(app.userKeys).filter(([k]) => k !== key);
-  app.userKeys = Object.fromEntries(command ? [...others, [key, command]] : others);
-  app.saveKeys();
-};
+// Bind a key for the user (null: unbind it).
+export const setUserKey = (app, key, command) => { app.setUserKey(key, command); };
 // The next key pressed, as the keymap names it.
 export const captureKey = (app) => app.captureKey();
 // Keys for a buffer kind: defineMode(app, "welcome", [{ key: "Enter",
@@ -120,6 +139,10 @@ export const addMenuItem = (app, menu, row) => app.menubar.add(menu, row);
 export { cmd as menuCommand, SEP as MENU_BAR_SEPARATOR } from "./menubar.js";
 // A toggle row at the end of a menu bar menu, checked while `read()` is true.
 export const addMenuToggle = (app, menu, command, label, read) => app.menubar.addToggle(menu, command, label, read);
+// The menu bar's rows of a plugin's toggle command (the built-in menus
+// list some: "explorer.toggle", "markdown.toggleCompose") are checked
+// while `read()` is true.
+export const setMenuCheck = (app, command, read) => app.menubar.setCheck(command, read);
 // A context menu's items (fresh.menu): an action, one with its keys, check
 // and state given, or a separator.
 export { action as menuAction, actionOf as menuActionOf, SEPARATOR as MENU_SEPARATOR } from "./menu.js";
@@ -132,8 +155,10 @@ export const on = (app, event, f) => app.host.on(event, () => { f(); });
 export const onBuffer = (app, event, f) => app.host.onBuffer(event, (b, _change) => { f(b); });
 // "buffer.changed" with what changed: its ops, and whether it was typed here.
 export const onBufferChanged = (app, f) => app.host.onBuffer("buffer.changed", (b, change) => { f(b, change); });
-export const onView = (app, event, f) => app.host.onView(event, (v) => { f(v); });
 export const onLspStatus = (app, f) => app.host.onStatus((status) => { f(status); });
+// A language's server asks for what it said of its documents again:
+// f(language, what), `what` a feature ("inlayHint").
+export const onLspRefresh = (app, f) => app.host.onRefresh((language, what) => { f(language, what); });
 
 // ---------------------------------------------------------------- buffers and views
 
@@ -149,6 +174,9 @@ export const load = async (app, path) => bufferHandle(app, await app.loadFile(pa
 export const createVirtual = (app, o) => bufferHandle(app, app.createVirtual(o));
 export const show = (app, buffer, place) => { const b = held(app, buffer); if (b !== undefined) app.showBuffer(b, place, { preview: null, focus: true }); };
 export const closeBuffer = async (app, buffer) => { const b = held(app, buffer); if (b !== undefined) await app.closeBuffer(b); };
+// The word (letters, digits, `_`, by grapheme) at byte `pos` of a held
+// buffer: its bytes (none: not in or next to a word, or not held).
+export const wordAt = (app, buffer, pos) => { const b = held(app, buffer); return b === undefined ? null : wordAtIn(b, pos, Infinity); };
 export const activeView = (app) => { const v = app.view(); return v ? viewHandle(app, v) : null; };
 export const views = (app) => app.panes().flatMap((p) => p.views).map((v) => viewHandle(app, v));
 // Scroll two buffers' views together through a line mapping: aToB(line of
@@ -163,16 +191,17 @@ export const linkScroll = (app, a, b, aToB, bToA) => {
 
 // A PanelOptions (types/fresh.d.js).
 export const panel = (app, o) => app.ui.panel(o);
-// The panel `id` if it is on screen, else undefined.
+// The panel `id` if it is on screen (none: it is not).
 export const shown = (app, id) => app.ui.shown(id);
-// A context menu: items [{label, run}] (null: separator) at {x, y}.
+// A context menu of MenuItems (types/fresh.d.js: `menuAction`,
+// `menuActionOf`, `MENU_SEPARATOR`) at {x, y}.
 export const menu = (app, items, at) => app.ui.menu(items, at);
-// Pick from a list: {title, items: [{label, detail, value}], onAccept, onChange}.
+// Pick from a list: a PickOptions (types/fresh.d.js).
 export const pick = (app, o) => app.prompt.open(o);
 // Pick a file of the workspace, searched as it is typed: its path (a list
 // of at most one: none when given up).
 export const pickFile = (app, title) => app.prompt.pickFile(title);
-// Ask for text: {title, value} -> Promise<string|null>.
+// Ask for text (an AskOptions): resolves with it (none: given up).
 export const input = (app, o) => app.prompt.ask(o);
 // Ask yes or no: (title, yes label) -> Promise<boolean>.
 export const confirm = (app, title, yes) => app.confirm(title, yes);
@@ -184,8 +213,9 @@ export const message = (app, text) => app.setStatus(text);
 // server's own words), else the error as written.
 export const errorText = failure;
 export const showError = (app, e) => app.setStatus(errorText(e));
-// `text` in a popup under the caret.
+// `text` in a popup under the caret (until the caret moves, or `closePopup`).
 export const popup = (app, text) => app.popupAtCaret(text);
+export const closePopup = (_app) => { hidePopup(); };
 // Colours: {"--var": css} for the page's colour variables (style.css).
 export const setTheme = (app, vars) => app.applyTheme(vars);
 // Text shown when the pointer rests on a position: f(buffer, pos) -> string|null.
@@ -193,7 +223,12 @@ export const hoverProvider = (app, f) => app.hoverProvide((b, p) => f(bufferHand
 
 // ---------------------------------------------------------------- the workspace's host
 
+// A process run to its end (`opts`: {cwd}): its {code, stdout, stderr}.
 export const runProcess = (app, program, args, opts) => app.runProcess(program, args, opts);
+// A process started: a handle with its `id`, its `result` once it exits,
+// and `kill()` (whether it was still running), as the terminal editor's
+// process handles have.
+export const startProcess = (app, program, args, opts) => app.startProcess(program, args, opts);
 export const watch = (app, path, f) => app.watch(path, f);
 export const read = async (_app, path) => (await rpc("fs.read", { path })).text;
 export const write = (_app, path, text) => rpc("fs.write", { path, text });
@@ -258,13 +293,17 @@ export const registerGrammar = (app, language, source, extensions) => app.regist
 // ---------------------------------------------------------------- language servers
 
 export const lspAvailable = (app, buffer) => { const b = held(app, buffer); return b !== undefined && app.lspAvailable(b); };
+// Whether `buffer`'s language server answers `method`
+// ("textDocument/documentHighlight"), as its capabilities say.
+export const lspOffers = (app, buffer, method) => { const b = held(app, buffer); return b !== undefined && app.lspOffers(b, method); };
 // A request about `buffer` (at byte `pos` when it is about a position).
 // A request about a buffer is sent once every edit made in it here is
 // sequenced: the server then has the text its positions were taken from.
 const edited = async (app, buffer) => { for (const b of found(held(app, buffer))) for (const f of b.file) await whenSynced(f); };
 export const lspRequest = async (app, buffer, method, params) => { await edited(app, buffer); return rpc("lsp.call", { doc: docOfHeld(app, buffer), method, params, pos: null }); };
 export const lspRequestAt = async (app, buffer, method, params, pos) => { await edited(app, buffer); return rpc("lsp.call", { doc: docOfHeld(app, buffer), method, params, pos }); };
-// A request about the workspace (`workspace/symbol`) to `language`'s server.
+// A request about no document (`workspace/symbol`, `completionItem/resolve`)
+// to `language`'s server.
 export const lspWorkspaceRequest = (_app, language, method, params) => rpc("lsp.call", { language, method, params });
 // LSP (line, character) to a byte offset in a held buffer, and back.
 export const lspOffset = (app, buffer, line, character) => { const b = held(app, buffer); return b !== undefined ? lspOffsetIn(b, line, character) : null; };

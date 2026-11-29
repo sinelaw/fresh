@@ -20,7 +20,7 @@
  * } */
 
 /** const AGENTS: Agent[] */
-export const AGENTS = [
+const AGENTS = [
   { id: "claude", label: "Claude Code", command: "claude", prompt: { style: "positional", flag: "" }, auto: ["--permission-mode", "auto"], resume: ["--continue"] },
   {
     id: "codex", label: "Codex", command: "codex", prompt: { style: "positional", flag: "" }, resume: ["resume", "--last"],
@@ -45,7 +45,7 @@ export function agentById(id) {
 
 // A word for a POSIX shell, quoted when it needs to be.
 /** function shQuote(s: String) => String */
-export function shQuote(s) {
+function shQuote(s) {
   return /^[A-Za-z0-9_\-./=:@%+,]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`;
 }
 

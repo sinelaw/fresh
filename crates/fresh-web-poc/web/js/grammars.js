@@ -11,7 +11,7 @@
 import { found } from "./maybe.js";
 
 // What travels to the worker and back (grammar-worker.js).
-/** function startMsg(module: WasmModule, packdump: Uint8Array) => ToGrammarWorker */
+/** function startMsg(module: WebAssemblyModule, packdump: Uint8Array) => ToGrammarWorker */
 function startMsg(module, packdump) { return { kind: "start", module, packdump }; }
 /** function buildMsg(id: Number, grammars: GrammarSource[]) => ToGrammarWorker */
 function buildMsg(id, grammars) { return { kind: "build", id, grammars }; }
@@ -51,7 +51,11 @@ export class Grammars {
   // Add (or replace) the grammar for `language`, for files with
   // `extensions`: resolves once buffers are coloured with it, rejects with
   // why it did not build.
-  /** method register(language: String, source: String, extensions: String[]) => Promise<Undefined> */
+  /** method register(
+   *   language: String,
+   *   source: String,
+   *   extensions: String[],
+   * ) => Promise<Undefined> */
   register(language, source, extensions) {
     const g = grammar(language, source, extensions);
     const run = this.turn.then(async () => {

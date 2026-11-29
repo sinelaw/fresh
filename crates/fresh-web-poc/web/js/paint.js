@@ -4,8 +4,17 @@
 
 import { color } from "./highlight.js";
 
+// A drawn style of colours `fg` and `bg` (CSS) and no attributes.
+/** function coloured(fg: String | Null, bg: String | Null) => Drawn */
+export function coloured(fg, bg) {
+  return Object.freeze({ fg, bg, bold: false, italic: false, underline: false, strike: false, mono: false, markup: false, wavy: null });
+}
 /** const EMPTY: Drawn */
-export const EMPTY = Object.freeze({ fg: "", bg: "", bold: false, italic: false, underline: false, strike: false, mono: false, markup: false, wavy: "" });
+export const EMPTY = coloured(null, null);
+// A decoration's Style of colours `fg` and `bg` (theme keys) and no
+// attributes.
+/** function plainStyle(fg: Color | Null, bg: Color | Null) => Style */
+export function plainStyle(fg, bg) { return { fg, bg, bold: false, italic: false, underline: false, strike: false, mono: false, extendToLineEnd: false }; }
 // The style of UTF-16 index `idx` among a line's syntax spans (in order,
 // apart).
 /** function synAt(spans: Span[], idx: Number) => Drawn */
@@ -22,17 +31,13 @@ export function synAt(spans, idx) {
 }
 
 
-// Theme keys and names resolve through the theme; CSS colours pass.
-/** const css: (Color | Null) => String | Null */
-export const css = (x) => (typeof x === "string" && /^(#|rgb|var\()/.test(x) ? x : color(x));
-
 // A decoration's Style (types/fresh.d.js) over a drawn style: its colours
 // where it has them, resolved, and the attributes it turns on.
 /** function restyler(y: Style) => (Drawn) => Drawn */
 export function restyler(y) {
   const fg = color(y.fg), bg = color(y.bg);
   return (st) => ({
-    fg: fg || st.fg, bg: bg || st.bg,
+    fg: fg ?? st.fg, bg: bg ?? st.bg,
     bold: y.bold || st.bold, italic: y.italic || st.italic, underline: y.underline || st.underline, strike: y.strike || st.strike, mono: y.mono || st.mono,
     markup: st.markup, wavy: st.wavy,
   });
@@ -42,23 +47,20 @@ export function restyler(y) {
 /** function drawnOf(s: Style) => Drawn */
 export function drawnOf(s) {
   return {
-    fg: css(s.fg) || "", bg: css(s.bg) || "",
+    fg: color(s.fg), bg: color(s.bg),
     bold: s.bold, italic: s.italic, underline: s.underline, strike: s.strike, mono: s.mono,
-    markup: false, wavy: "",
+    markup: false, wavy: null,
   };
 }
 // A drawn style with a diagnostic's wavy underline; as revealed markup.
-/** function withWavy(st: Drawn, wavy: String) => Drawn */
-export function withWavy(st, wavy) {
-  return { fg: st.fg, bg: st.bg, bold: st.bold, italic: st.italic, underline: st.underline, strike: st.strike, mono: st.mono, markup: st.markup, wavy };
-}
+/** function withWavy(st: Drawn, wavy: String | Null) => Drawn */
+export function withWavy(st, wavy) { return { ...st, wavy }; }
 /** function asMarkup(st: Drawn) => Drawn */
-export function asMarkup(st) {
-  return { fg: st.fg, bg: st.bg, bold: st.bold, italic: st.italic, underline: st.underline, strike: st.strike, mono: st.mono, markup: true, wavy: st.wavy };
-}
+export function asMarkup(st) { return { ...st, markup: true }; }
 
+/** function styleKey(s: Drawn) => String */
 export function styleKey(s) {
-  return `${s.fg || ""}|${s.bg || ""}|${s.bold ? 1 : 0}${s.italic ? 1 : 0}${s.underline ? 1 : 0}${s.strike ? 1 : 0}${s.mono ? 1 : 0}${s.markup ? 1 : 0}|${s.wavy || ""}`;
+  return `${s.fg ?? ""}|${s.bg ?? ""}|${s.bold ? 1 : 0}${s.italic ? 1 : 0}${s.underline ? 1 : 0}${s.strike ? 1 : 0}${s.mono ? 1 : 0}${s.markup ? 1 : 0}|${s.wavy ?? ""}`;
 }
 
 // The inline CSS for a style, cached by its key. `mono` is inline code in a
@@ -66,18 +68,21 @@ export function styleKey(s) {
 /** const cssCache: Map<String, String> */
 const cssCache = new Map();
 // The inline CSS for a style.
+/** function cssOf(st: Drawn) => String */
 export function cssOf(st) { return cssFor(st, styleKey(st)); }
+/** function cssFor(st: Drawn, key: String) => String */
 export function cssFor(st, key) {
   const hit = cssCache.get(key);
   if (hit !== undefined) return hit;
   const lines = [st.underline ? "underline" : "", st.strike ? "line-through" : ""].filter((x) => x !== "");
+  const decoration = st.wavy !== null ? `text-decoration:underline wavy ${st.wavy};` : lines.length ? `text-decoration:${lines.join(" ")};` : "";
   const c = [
-    st.markup ? "color:var(--faint);" : st.fg ? `color:${css(st.fg)};` : "",
+    st.markup ? "color:var(--faint);" : st.fg !== null ? `color:${st.fg};` : "",
     st.mono ? "font-family:var(--mono);font-size:.88em;background:var(--code-bg);border-radius:3px;" : "",
-    st.bg ? `background:${css(st.bg)};` : "",
+    st.bg !== null ? `background:${st.bg};` : "",
     st.bold ? "font-weight:bold;" : "",
     st.italic ? "font-style:italic;" : "",
-    st.wavy ? `text-decoration:underline wavy ${st.wavy};` : lines.length ? `text-decoration:${lines.join(" ")};` : "",
+    decoration,
   ].join("");
   cssCache.set(key, c);
   return c;

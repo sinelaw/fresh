@@ -4,8 +4,7 @@ use std::collections::HashMap;
 use std::mem;
 use std::rc::{Rc, Weak};
 
-/// Use a simple u64 for marker IDs
-pub type MarkerId = u64;
+use crate::marker::MarkerId;
 
 // ---
 // 1. Core Data Structures and Pointers
@@ -17,18 +16,10 @@ pub struct Interval {
     pub end: u64,
 }
 
-/// Type of marker
-#[derive(Debug, Clone, PartialEq)]
-pub enum MarkerType {
-    /// Regular position marker (for overlays, cursors, etc.)
-    Position,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct Marker {
     pub id: MarkerId,
     pub interval: Interval,
-    pub marker_type: MarkerType,
     /// Insertion gravity at the marker's exact position.
     /// - `true` (right gravity, default): text inserted exactly at the marker
     ///   position pushes the marker forward (the marker moves after the text).
@@ -118,7 +109,7 @@ impl Node {
     }
 
     /// The tree's key: position, then `order`, then id.
-    fn key(&self) -> (u64, i64, u64) {
+    fn key(&self) -> (u64, i64, MarkerId) {
         (
             self.marker.interval.start,
             self.marker.order,
@@ -207,14 +198,14 @@ impl IntervalTree {
 
     /// Inserts a new marker interval. Performance: O(log n)
     pub fn insert(&mut self, start: u64, end: u64) -> MarkerId {
-        self.insert_with_type(start, end, MarkerType::Position)
+        self.insert_full(start, end, true, true, 0)
     }
 
     /// Inserts a new left-gravity marker interval: text inserted exactly at the
     /// marker's position leaves it in place rather than pushing it forward.
     /// Performance: O(log n)
     pub fn insert_left_gravity(&mut self, start: u64, end: u64) -> MarkerId {
-        self.insert_full(start, end, MarkerType::Position, false, false, 0)
+        self.insert_full(start, end, false, false, 0)
     }
 
     /// Inserts a marker whose start and end each have their own gravity
@@ -227,14 +218,7 @@ impl IntervalTree {
         start_right_gravity: bool,
         end_right_gravity: bool,
     ) -> MarkerId {
-        self.insert_full(
-            start,
-            end,
-            MarkerType::Position,
-            start_right_gravity,
-            end_right_gravity,
-            0,
-        )
+        self.insert_full(start, end, start_right_gravity, end_right_gravity, 0)
     }
 
     /// Insert `marker` under its own ID (for set_position).
@@ -242,25 +226,20 @@ impl IntervalTree {
     fn insert_with_id(&mut self, marker: Marker) {
         let id = marker.id;
         debug_assert!(
-            id < self.next_id,
-            "insert_with_id: id {} must be < next_id {}",
+            id.0 < self.next_id,
+            "insert_with_id: id {:?} must be < next_id {}",
             id,
             self.next_id
         );
         debug_assert!(
             !self.marker_map.contains_key(&id),
-            "insert_with_id: id {} already in use",
+            "insert_with_id: id {:?} already in use",
             id
         );
 
         let new_node = Node::new(marker, Weak::new());
         self.root = Self::insert_recursive(self.root.take(), new_node.clone());
         self.marker_map.insert(id, new_node);
-    }
-
-    /// Insert a marker with a specific type (right gravity).
-    pub fn insert_with_type(&mut self, start: u64, end: u64, marker_type: MarkerType) -> MarkerId {
-        self.insert_full(start, end, marker_type, true, true, 0)
     }
 
     /// Inserts a marker placed among the markers at its position by `order`
@@ -274,32 +253,23 @@ impl IntervalTree {
         order: i64,
         right_gravity: bool,
     ) -> MarkerId {
-        self.insert_full(
-            start,
-            end,
-            MarkerType::Position,
-            right_gravity,
-            right_gravity,
-            order,
-        )
+        self.insert_full(start, end, right_gravity, right_gravity, order)
     }
 
-    /// Insert a marker with a specific type and gravity.
+    /// Insert a marker with the given gravity and order.
     fn insert_full(
         &mut self,
         start: u64,
         end: u64,
-        marker_type: MarkerType,
         right_gravity: bool,
         end_right_gravity: bool,
         order: i64,
     ) -> MarkerId {
-        let id = self.next_id;
+        let id = MarkerId(self.next_id);
         self.next_id += 1;
         let marker = Marker {
             id,
             interval: Interval { start, end },
-            marker_type,
             right_gravity,
             end_right_gravity,
             order,
@@ -356,13 +326,12 @@ impl IntervalTree {
 
         let mut ids = Vec::with_capacity(intervals.len());
         for &(start, end) in intervals {
-            let id = self.next_id;
+            let id = MarkerId(self.next_id);
             self.next_id += 1;
             let node = Node::new(
                 Marker {
                     id,
                     interval: Interval { start, end },
-                    marker_type: MarkerType::Position,
                     right_gravity: true,
                     end_right_gravity: true,
                     order: 0,
@@ -1274,7 +1243,7 @@ mod tests {
     /// Helper to get position and unwrap, or panic with a clear message.
     fn get_pos(tree: &IntervalTree, id: MarkerId) -> (u64, u64) {
         tree.get_position(id)
-            .unwrap_or_else(|| panic!("Marker ID {} not found.", id))
+            .unwrap_or_else(|| panic!("Marker ID {:?} not found.", id))
     }
 
     // --- Insertion gravity (issue #2053) ---
@@ -1954,7 +1923,7 @@ mod tests {
                             prop_assert_eq!(
                                 actual,
                                 Some(*expected),
-                                "marker {} expected at {} but tree says {:?}",
+                                "marker {:?} expected at {} but tree says {:?}",
                                 id,
                                 expected,
                                 actual
@@ -1968,7 +1937,7 @@ mod tests {
                     for w in dump.windows(2) {
                         prop_assert!(
                             w[0].1 <= w[1].1,
-                            "BST position order violated: id {}@{} before id {}@{}",
+                            "BST position order violated: id {:?}@{} before id {:?}@{}",
                             w[0].0, w[0].1, w[1].0, w[1].1
                         );
                     }
@@ -2114,7 +2083,7 @@ mod tests {
                     prop_assert_eq!(
                         bulk.get_position(*id),
                         sequential.get_position(*id),
-                        "point marker {} diverged from the sequential tree after edits {:?}",
+                        "point marker {:?} diverged from the sequential tree after edits {:?}",
                         id,
                         edits
                     );
@@ -2127,7 +2096,7 @@ mod tests {
                 for w in bulk_dump.windows(2) {
                     prop_assert!(
                         w[0].1 <= w[1].1,
-                        "BST position order violated: id {}@{} before id {}@{}",
+                        "BST position order violated: id {:?}@{} before id {:?}@{}",
                         w[0].0, w[0].1, w[1].0, w[1].1
                     );
                 }
@@ -2148,7 +2117,7 @@ mod tests {
                 for (id, (start, len)) in bulk_ids.iter().zip(&batch) {
                     prop_assert!(
                         bulk.get_position(*id).is_some(),
-                        "marker {} ({}..{}) vanished from the bulk-built tree",
+                        "marker {:?} ({}..{}) vanished from the bulk-built tree",
                         id, start, start + len
                     );
                 }
@@ -2211,7 +2180,7 @@ mod tests {
                     prop_assert_eq!(
                         batched.get_position(id),
                         Some(shadow),
-                        "marker {} diverged from the shadow for edits {:?}",
+                        "marker {:?} diverged from the shadow for edits {:?}",
                         id,
                         edits
                     );
@@ -2219,7 +2188,7 @@ mod tests {
                         prop_assert_eq!(
                             batched.get_position(id),
                             sequential.get_position(id),
-                            "point marker {} diverged from the per-edit path for edits {:?}",
+                            "point marker {:?} diverged from the per-edit path for edits {:?}",
                             id,
                             edits
                         );
@@ -2232,7 +2201,7 @@ mod tests {
                 for w in dump.windows(2) {
                     prop_assert!(
                         w[0].1 <= w[1].1,
-                        "BST position order violated: id {}@{} before id {}@{}",
+                        "BST position order violated: id {:?}@{} before id {:?}@{}",
                         w[0].0, w[0].1, w[1].0, w[1].1
                     );
                 }

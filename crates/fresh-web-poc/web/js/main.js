@@ -38,14 +38,24 @@ function cannotStart(why) {
 }
 
 async function main() {
-  /** let wasm: Wasm */
-  let wasm;
-  try { wasm = await loadWasm(); } catch (e) { cannotStart(`its WebAssembly module did not load (${failure(e)}).`); return; }
+  // The module, or why it did not load (a list of at most one).
+  /** const loaded: Wasm[] */
+  const loaded = await loadWasm()
+    .then((w) => [w])
+    .catch((e) => {
+      cannotStart(`its WebAssembly module did not load (${failure(e)}).`);
+      return [];
+    });
+  if (loaded.length === 0) return;
+  const wasm = loaded[0];
   useClusters(wasm);
   // The workspace this page views: `?ws=<id>`, or the server's first. None
   // when it was closed (or none is open): the page is then the
   // orchestrator's dock alone.
   const params = new URLSearchParams(location.search);
+  // A query parameter of the page (none: not given).
+  /** const queryParam: (String) => String | Null */
+  const queryParam = (name) => params.get(name);
   const asked = params.get("ws");
   const hello = await rpc("hello", { workspace: asked === null ? null : Number(asked) });
   session.client = hello.client;
@@ -98,15 +108,22 @@ async function main() {
   };
   // The palette: where the active view is (to put it back after a
   // preview), go to a line, and the commands, buffers and files it lists.
+  // Open `path` in a tab at `line` (null: where its view is) and `column`.
+  /** const openInTab: (String, Number | Null, Number) => Undefined */
+  const openInTab = (path, line, column) => {
+    /** const at: OpenOptions */
+    const at = { line, column, place: "tab", preview: null, focus: true };
+    app.openFile(path, at);
+  };
   const paletteEditor /*: PaletteEditor */ = {
     here: () => app.here(),
     goto: (line) => { app.gotoLine(line, 0, false); },
     commands: () => [...app.commands].filter(([, c]) => !c.hidden).map(([id, c]) => ({ title: c.title, keys: app.keyFor(id), source: c.source, run: () => { app.run(id, undefined); } })),
-    buffers: () => [...app.buffers.values()].map((b) => ({ name: b.name, path: filePath(b.origin), modified: b.modified, stored: b.doc !== null, show: () => { app.showBuffer(b, "tab", { preview: null, focus: true }); } })),
+    buffers: () => [...app.buffers.values()].map((b) => ({ name: b.name, path: filePath(b.origin), modified: b.modified, stored: b.doc !== null, show: () => { app.showInTab(b); } })),
     root: () => app.root,
     recent: () => app.recentFiles(),
-    open: (path) => { app.openFile(path, { line: null, column: 1, place: "tab", preview: null, focus: true }); },
-    openAt: (path, line, column) => { app.openFile(path, { line, column, place: "tab", preview: null, focus: true }); },
+    open: (path) => { openInTab(path, null, 1); },
+    openAt: (path, line, column) => { openInTab(path, line, column); },
     focus: () => { app.focusPane(app.activePane); },
   };
   // The panel kit: give the keyboard back, and redraw the panes when the
@@ -126,7 +143,6 @@ async function main() {
     metrics: () => app.metrics,
     shown: (pane, v) => { app.onViewShown(pane, v); },
     dropIfUnshown: (buf) => { app.dropIfUnshown(buf); },
-    resized: (v) => { app.viewEvent("view.resized", v); },
     updateStatus: () => { app.updateStatus(); },
     syncScroll: (pane, v) => { app.syncScroll(pane, v); },
     scrollTo: (pane, f) => { scrollToFraction(pane, f); },
@@ -143,6 +159,7 @@ async function main() {
     toggleFold: (pane, line) => { toggleFoldAt(pane, line); },
     mountTerminal: (id, box) => { app.terminals.mount(id, box); },
     wordAt: (buf, pos) => wordAt(buf, pos, OCCURRENCE_MAX),
+    lspOffers: (buf, method) => app.lspOffers(buf, method),
     bracketPair: (buf, pos) => bracketPair(app.syntaxOf(buf), buf, pos),
     syntaxOf: (buf) => app.syntaxOf(buf),
     wantColours: (buf, from, to) => { for (const hl of app.hl) hl.want(buf, from, to); },
@@ -170,7 +187,7 @@ async function main() {
     closed: () => { app.workspace = none(); },
     say: (text) => { app.setStatus(text); },
     focus: () => { app.focusPane(app.activePane); },
-    pick: (o) => { app.prompt.open(o); },
+    pick: (o) => { app.prompt.openActions(o); },
     ask: (o) => app.prompt.ask(o),
     confirm: (title, yes) => app.confirm(title, yes),
     bindKey: (key, id) => { app.bindKey(key, id); },
@@ -188,7 +205,7 @@ async function main() {
     userKeys: loadUserKeys(),
     session: new Session(),
     workspace: ws,
-    params,
+    params: { get: queryParam },
     orchestrator: new Orchestrator(orchestratorEditor, hello.workspaces, hello.folders, hello.machines),
     skins: new Skins(skinsEditor, ws === null ? null : ws.id),
     editing: new Editing(editingEditor),

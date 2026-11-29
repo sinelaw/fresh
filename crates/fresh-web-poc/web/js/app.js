@@ -4,14 +4,15 @@
 // own (explorer, search, git, language-server panels, markdown, tours,
 // keybindings, themes) are plugins in `web/plugins/`.
 
-import { rpc, attempt, clientId, connectEvents, failure } from "./rpc.js";
+import { rpc, attempt, clientId, connectEvents, failure, onFailure } from "./rpc.js";
 import { shiftRange } from "./decor.js";
 import { byteLen, codePoints } from "./utf8.js";
-import { shownFrom } from "./paths.js";
+import { shownFrom, baseName } from "./paths.js";
+import { plural } from "./words.js";
 import { hostText } from "./hosts.js";
 import { fileBuffer, virtualBuffer, terminalBuffer, terminalOf, ENSURE_AFTER, synced, whenSynced, opsSince, filePath, untitledNumber } from "./buffer.js";
-import { Pane, copyTab, cursorAt, selecting, sel } from "./view.js";
-import { put, KEEP, heldTexts, lineAt, addCursorVertical, shrinkSelection, unfoldAll, selectLine, foldAll, blockSelect, toggleFold } from "./editing.js";
+import { Pane, View, copyTab, cursorAt, selecting, sel } from "./view.js";
+import { Editing, put, KEEP, heldTexts, lineAt, addCursorVertical, shrinkSelection, unfoldAll, selectLine, foldAll, blockSelect, toggleFold } from "./editing.js";
 import { THEME } from "./highlight.js";
 import { sash, clamp } from "./sash.js";
 
@@ -19,17 +20,17 @@ import { $, setClass } from "./dom.js";
 
 import { asCommand, asArgCommand } from "./commands.js";
 import { listOf, found, some, none } from "./maybe.js";
-import { bufferHandle, viewHandle } from "./host.js";
+import { bufferHandle } from "./host.js";
 import { action, actionOf, SEPARATOR } from "./menu.js";
-import { rowOf, SEP } from "./menubar.js";
-import { Highlighting, LineSyntax } from "./hl.js";
+import { cmd as menuRow, SEP } from "./menubar.js";
+import { Highlighting, LineSyntax, loadHighlighting } from "./hl.js";
+import { Session } from "./session.js";
+import { Terminals } from "./terminal.js";
 import { Grammars } from "./grammars.js";
+import { read, write } from "./store.js";
 
-// The clipboard's keys are the browser's own (not in the keymap); menus
-// show them.
 // What a copy says when a selection reaches past the held text.
 const UNHELD_COPY = "The selection reaches past the loaded part of the file: nothing copied";
-const CLIPBOARD_KEYS = new Map([["edit.cut", "Ctrl+X"], ["edit.copy", "Ctrl+C"], ["edit.paste", "Ctrl+V"]]);
 
 // The settings that are on or off, by name (menus check them, commands
 // toggle them).
@@ -39,21 +40,18 @@ const DEFAULT_FLAGS = {
   show_indent_guides: true, preview_tabs: true, inlay_hints: true, highlight_brackets: true, rainbow_brackets: true, scroll_sync: false,
 };
 /** const DEFAULT_SETTINGS: Settings */
-export const DEFAULT_SETTINGS = { flags: DEFAULT_FLAGS, auto_save_seconds: 30, rulers: [], page_width: 80, keymap: "default", theme: "dark", zoom: 1 };
-// The settings' storage key (it names their shape: settings kept in
-// another shape are left alone).
+const DEFAULT_SETTINGS = { flags: DEFAULT_FLAGS, auto_save_seconds: 30, rulers: [], page_width: 80, keymap: "default", theme: "dark", zoom: 1 };
+// The settings' and the user's key bindings' storage keys (each names its
+// shape: what is kept in another shape is left alone).
 const SETTINGS_KEY = "fresh-poc:settings2";
+const KEYS_KEY = "fresh-poc:keys";
 
 // The settings and the user's own key bindings this browser remembers.
 /** function loadSettings() => Settings */
 export function loadSettings() {
-  for (const k of kept(SETTINGS_KEY)) return { ...DEFAULT_SETTINGS, ...k, flags: flagsFrom(k.flags ?? DEFAULT_FLAGS) };
-  return DEFAULT_SETTINGS;
-}
-// What this browser kept under `key`, parsed (a list of at most one: none
-// when nothing was kept, or it cannot be read).
-function kept(key) {
-  try { const t = localStorage.getItem(key); return t === null ? [] : [JSON.parse(t)]; } catch { return []; }
+  /** const k: Settings | Null */
+  const k = read(SETTINGS_KEY);
+  return k === null ? DEFAULT_SETTINGS : { ...DEFAULT_SETTINGS, ...k, flags: flagsFrom(k.flags ?? {}) };
 }
 // The flags kept, each one not kept at its default.
 /** function flagsFrom(kept: Dict<Boolean>) => Dict<Boolean> */
@@ -65,10 +63,9 @@ function flagsFrom(kept) {
 }
 /** function loadUserKeys() => Dict<String> */
 export function loadUserKeys() {
-  /** let keys: Dict<String> */
-  let keys = {};
-  try { keys = JSON.parse(localStorage.getItem("fresh-poc:keys") ?? "{}"); } catch {}
-  return keys;
+  /** const keys: Dict<String> | Null */
+  const keys = read(KEYS_KEY);
+  return keys ?? {};
 }
 
 // The application: built by main.js from its parts (each made before it,
@@ -125,30 +122,26 @@ function savedPane(tabs, active) { return { kind: "pane", tabs, active }; }
 /** function savedSplit(dir: String, ratio: Number, a: SavedNode, b: SavedNode) => SavedNode */
 function savedSplit(dir, ratio, a, b) { return { kind: "split", dir, ratio, a, b }; }
 
-// A language server's (line, character) as a byte in the held lines (a
-// list of at most one), and back: byte `pos` on held line `i` (none: -1).
-/** function offsetIn(held: Lines[], line: Number, character: Number) => Number | Null */
-function offsetIn(held, line, character) {
-  for (const L of held) {
-    const first = L.firstLine;
-    if (first === null) return null;
-    const i = line - first;
-    if (i < 0 || i >= L.lines.length) return null;
-    return L.posAt(i, L.idxFrom(i, character));
-  }
-  return null;
+// A language server's (line, character) as a byte offset in held lines
+// `L`, and back: byte `pos` on held line `i`. None where the lines are not
+// held, or their place in the file is not known yet.
+/** function offsetIn(L: Lines, line: Number, character: Number) => Number | Null */
+function offsetIn(L, line, character) {
+  const first = L.firstLine;
+  const i = first === null ? -1 : line - first;
+  return i < 0 || i >= L.lines.length ? none() : some(L.posAt(i, L.idxFrom(i, character)));
 }
-// (none also when the lines' place in the file is not known yet).
 /** function positionIn(L: Lines, i: Number, pos: Number) => LspPos | Null */
 function positionIn(L, i, pos) {
   const first = L.firstLine;
-  if (i < 0 || first === null) return null;
-  return { line: first + i, character: L.idxOf(i, pos) };
+  return i < 0 || first === null ? none() : some({ line: first + i, character: L.idxOf(i, pos) });
 }
 
-// A process's exit: its code and output.
-// (`code`: none when a signal ended it, or it was stopped.)
-/** type ProcResult = {code: Number | Null, stdout: String, stderr: String} */
+// A line of the log as a virtual buffer's entry.
+/** function logEntry(line: String) => Entry */
+function logEntry(line) { return { text: line + "\n", props: {}, style: null }; }
+
+// A process's exit (types/fresh.d.js ProcResult).
 /** function procResult(code: Number | Null, stdout: String, stderr: String) => ProcResult */
 function procResult(code, stdout, stderr) { return { code, stdout, stderr }; }
 // A part's item in the status bar.
@@ -197,6 +190,67 @@ const FIELD_KEYS = new Set(["C-a", "C-c", "C-v", "C-x", "C-z", "C-S-z", "C-y", "
 // Line endings, as the pickers say them.
 const LINE_ENDINGS = new Map([["LF", "LF — Unix, macOS"], ["CRLF", "CRLF — Windows"], ["CR", "CR — classic Mac"]]);
 
+// The default keymap, key -> command (the menu bar's titles open with
+// Alt and their letter), and the Emacs keys over it when chosen.
+/** const DEFAULT_KEYS: Dict<String> */
+const DEFAULT_KEYS = {
+  "C-s": "file.save", "C-n": "file.new", "C-M-s": "file.saveAll", "C-M-t": "skin.next", "C-z": "edit.undo", "C-y": "edit.redo", "C-S-z": "edit.redo",
+  "C-p": "palette.commands", "C-S-p": "palette.commands", F1: "palette.commands", "C-o": "palette.files", "C-'": "palette.files", "C-;": "palette.buffers", "C-g": "palette.line",
+  "C-`": "terminal.toggle", "C-\\": "view.splitRight", "C-w": "view.closeTab", "C-Tab": "view.nextTab", "C-S-Tab": "view.prevTab", "C-PageDown": "view.nextTab", "C-PageUp": "view.prevTab",
+  "M-Left": "go.back", "M-Right": "go.forward", "M-z": "view.toggleWrap",
+  Left: "cursor.left", Right: "cursor.right", Up: "cursor.up", Down: "cursor.down",
+  "S-Left": "select.left", "S-Right": "select.right", "S-Up": "select.up", "S-Down": "select.down",
+  "C-Left": "cursor.wordLeft", "C-Right": "cursor.wordRight", "C-S-Left": "select.wordLeft", "C-S-Right": "select.wordRight",
+  Home: "cursor.home", End: "cursor.end", "S-Home": "select.home", "S-End": "select.end",
+  "C-Home": "cursor.docStart", "C-End": "cursor.docEnd", "C-S-Home": "select.docStart", "C-S-End": "select.docEnd",
+  PageUp: "cursor.pageUp", PageDown: "cursor.pageDown", "S-PageUp": "select.pageUp", "S-PageDown": "select.pageDown",
+  "C-Up": "view.scrollUp", "C-Down": "view.scrollDown", "C-S-Up": "select.paragraphUp", "C-S-Down": "select.paragraphDown",
+  Enter: "edit.newline", Backspace: "edit.backspace", "C-Backspace": "edit.deleteWordBack", Delete: "edit.delete", "C-Delete": "edit.deleteWordForward",
+  Tab: "edit.indent", "S-Tab": "edit.dedent", Esc: "edit.escape",
+  "C-a": "select.all", "C-l": "select.line", "C-S-k": "edit.deleteLine", "C-S-d": "edit.duplicateLine", "M-Up": "edit.moveLineUp", "M-Down": "edit.moveLineDown",
+  "M-u": "edit.upperCase", "M-l": "edit.lowerCase", "C-t": "edit.transposeChars",
+  "M-S-Up": "select.blockUp", "M-S-Down": "select.blockDown", "M-S-Left": "select.blockLeft", "M-S-Right": "select.blockRight",
+  "C-M-Right": "select.expand", "C-M-Left": "select.shrink",
+  "C-/": "edit.toggleComment", "C-d": "select.nextOccurrence", "C-S-l": "select.allOccurrences", "C-M-Up": "cursor.addAbove", "C-M-Down": "cursor.addBelow",
+  "C-]": "cursor.matchingBracket", "C-{": "fold.toggle", "C-}": "fold.toggle",
+  "F4": "macro.playLast", "F5": "macro.stop", "C-=": "view.zoomIn", "C-+": "view.zoomIn", "C--": "view.zoomOut", "C-0": "view.zoomReset",
+  F10: "menu.open", "M-f": "menu.file", "M-e": "menu.edit", "M-v": "menu.view", "M-s": "menu.selection", "M-g": "menu.go", "M-x": "menu.explorer", "M-h": "menu.help",
+};
+/** const EMACS_KEYS: Dict<String> */
+const EMACS_KEYS = {
+  "C-f": "cursor.right", "C-b": "cursor.left", "C-n": "cursor.down", "C-p": "cursor.up", "C-a": "cursor.home", "C-e": "cursor.end",
+  "M-f": "cursor.wordRight", "M-b": "cursor.wordLeft", "M-<": "cursor.docStart", "M->": "cursor.docEnd", "C-v": "cursor.pageDown", "M-v": "cursor.pageUp",
+  "C-d": "edit.delete", "M-d": "edit.deleteWordForward", "C-k": "edit.killLine", "C-y": "edit.yank", "C-w": "edit.killRegion", "M-w": "edit.copyRegion",
+  "C-/": "edit.undo", "C-_": "edit.undo", "C-g": "edit.escape", "M-x": "palette.commands", "C-Space": "edit.setMark", "M-g": "palette.line",
+  "M-}": "cursor.paragraphDown", "M-{": "cursor.paragraphUp", "C-s": "search.find", "C-r": "search.findPrevious", "M-%": "search.replace",
+};
+// The clipboard's keys are the browser's own (its copy, cut and paste
+// events do the work): not in the keymap, but shown as the commands' keys
+// unless the keymap binds them to something else.
+/** const CLIPBOARD_KEYS: Dict<String> */
+const CLIPBOARD_KEYS = { "C-x": "edit.cut", "C-c": "edit.copy", "C-v": "edit.paste" };
+// The effective keymap, key -> command: the defaults, the plugins', the
+// Emacs keys when chosen (`keymap`), then the user's own.
+/** function keymapOf(
+ *   keymap: String,
+ *   plugins: Map<String, String>,
+ *   user: Dict<String>,
+ * ) => Map<String, String> */
+function keymapOf(keymap, plugins, user) {
+  return new Map([...Object.entries(DEFAULT_KEYS), ...plugins, ...Object.entries(keymap === "emacs" ? EMACS_KEYS : {}), ...Object.entries(user)]);
+}
+// A keymap both ways: key -> command (what a key runs), and command -> its
+// keys, in the keymap's order (what menus, the palette and the keybinding
+// editor show), the clipboard's among them.
+/** type Bindings = {byKey: Map<String, String>, byCommand: Map<String, String[]>} */
+/** function bindingsOf(byKey: Map<String, String>) => Bindings */
+function bindingsOf(byKey) {
+  /** const byCommand: Map<String, String[]> */
+  const byCommand = new Map();
+  for (const [k, c] of new Map([...Object.entries(CLIPBOARD_KEYS), ...byKey])) byCommand.set(c, [...(byCommand.get(c) ?? []), k]);
+  return { byKey, byCommand };
+}
+
 // Keys the keymap names its own way.
 const KEY_NAMES = new Map([["ArrowUp", "Up"], ["ArrowDown", "Down"], ["ArrowLeft", "Left"], ["ArrowRight", "Right"], [" ", "Space"], ["Escape", "Esc"]]);
 
@@ -207,8 +261,25 @@ const MODIFIERS = new Map([["C", "Ctrl"], ["M", "Alt"], ["S", "Shift"]]);
 /** function deferred<T>() => Deferred<T> */
 function deferred() {
   let settle = (_p) => {};
-  const promise = new Promise((resolve) => { settle = (p) => { resolve(p); }; });
+  const promise = new Promise((resolve, reject) => { settle = (p) => { p.then(resolve).catch(reject); }; });
   return { promise, settle };
+}
+
+// Pick one of `choices` through `open` (the palette's): the current one
+// (none: no choice is) is marked and first selected. Resolves with the
+// value picked (a list of at most one: none when given up).
+/** function pickAmong<T>(
+ *   open: (PickOptions<T>) => Undefined,
+ *   title: String,
+ *   choices: PickItem<T>[],
+ *   current: T | Null,
+ * ) => Promise<T[]> */
+function pickAmong(open, title, choices, current) {
+  const items = choices.map((c) => (c.value === current ? { label: c.label, detail: c.detail ? `${c.detail} · current` : "current", value: c.value } : c));
+  const i = Math.max(0, items.findIndex((c) => c.value === current));
+  return new Promise((resolve) => {
+    open({ title, value: "", items: [...items.slice(i), ...items.slice(0, i)], onAccept: (it) => { resolve([it.value]); }, onChange: (_it) => {}, onCancel: () => { resolve([]); } });
+  });
 }
 
 // What the log says of a declared region the engine did not colour.
@@ -231,8 +302,6 @@ function spot(remember, restore) { return { remember, restore }; }
 
 // A tab's key, to find it again (a list of at most one).
 function tabKeys(b) { return tabRef(b).map(refKey); }
-// A list's first string (none: it is empty).
-/** function firstOf(xs: String[]) => String | Null */
 // What a copy takes from view `v` (a list of at most one: none when a
 // selection reaches past the held text): its selections in document
 // order, joined by newlines as paste hands them out, or with nothing
@@ -241,7 +310,8 @@ function copyText(v) {
   if (v.selections().length === 0) return [lineAt(v.buf, v.primary.pos).text + "\n"];
   return heldTexts(v.buf, v.cursors, sel).map((held) => [...held.values()].sort((x, y) => x.start - y.start).map((h) => h.text).join("\n"));
 }
-
+// A list's first string (none: it is empty).
+/** function firstOf(xs: String[]) => String | Null */
 function firstOf(xs) { return xs.length > 0 ? some(xs[0]) : none(); }
 
 // What a tab shows, to restore it: a file, an untitled document or a
@@ -278,16 +348,21 @@ export async function scrollToFraction(pane, f) {
 }
 
 // A language server's (line, UTF-16 column) as a byte offset in a held buffer.
-export function lspOffset(b, line, character) { return offsetIn(listOf(b.text), line, character); }
+/** function lspOffset(b: Buffer, line: Number, character: Number) => Number | Null */
+export function lspOffset(b, line, character) {
+  const L = b.text;
+  return L === null ? null : offsetIn(L, line, character);
+}
 
 // Byte `pos` as a language server's (line, UTF-16 column), when held.
+/** function lspPosition(b: Buffer, pos: Number) => LspPos | Null */
 export function lspPosition(b, pos) {
   const L = b.text;
   return L === null ? null : positionIn(L, L.indexOf(pos), pos);
 }
 
 /** function keyName(e: DomEvent<El>) => String */
-export function keyName(e) {
+function keyName(e) {
   let k = found(KEY_NAMES.get(e.key)).at(0) ?? e.key;
   // A digit is named by its key, shifted or not (Shift+1 is "S-1", not "!").
   if (/^Digit\d$/.test(e.code)) k = e.code.slice(5);
@@ -321,6 +396,10 @@ export class App {
   constructor(c) {
     this.buffers = new Map();
     this.docs = new Map();
+    // Diagnostics of documents being opened, by document (see
+    // `placeDiagnostics`).
+    /** this.earlyDiagnostics: Map<Number, LspDiagnostics> */
+    this.earlyDiagnostics = new Map();
     this.commands = noCommands(); // by id
     this.navSeq = 0; // the latest navigation (gotoLine)
     this.hoverTimer = 0; // the hover asked for, after a pause
@@ -330,8 +409,8 @@ export class App {
     // between tabs, and the command palette's keys a shell does not use.
     this.terminalKeys = new Set(["C-`", "C-Tab", "C-S-Tab", "C-PageDown", "C-PageUp", "F1", "C-S-p"]);
     this.statusItems = noFacts();
-    // Processes run (`runProcess`): the callers waiting for their exit,
-    // and exits that came before the request was answered.
+    // Processes started (`startProcess`): the results waiting for their
+    // exit, and exits that came before the request was answered.
     this.waiting = noWaiting();
     this.exited = noExits();
     this.watches = new Map();
@@ -363,23 +442,32 @@ export class App {
     const settings /*: Settings */ = c.settings;
     this.settings = settings;
     this.userKeys = c.userKeys;
+    /** this.bindings: Bindings */
+    this.bindings = bindingsOf(keymapOf(settings.keymap, this.keys, this.userKeys));
     // What this browser remembers of the workspace (session.js).
+    /** this.session: Session */
     this.session = c.session;
     // The workspace this page views (null: none is open, the page is the
     // orchestrator's dock alone), and the URL's parameters.
+    /** this.workspace: WorkspaceHello | Null */
     this.workspace = c.workspace;
+    // The page's query (`?ws=…&open=…`).
+    /** this.params: {get: (String) => String | Null} */
     this.params = c.params;
     const ws = listOf(c.workspace);
     this.root = ws.map((w) => w.root).at(0) ?? "";
     this.hostName = ws.map((w) => hostText(w.host)).at(0) ?? "";
     this.trusted = ws.some((w) => w.trusted);
     this.lspLanguages = new Set(ws.flatMap((w) => w.lsp));
-    this.lspStatus = noStatus(); // each language's server, as `lsp.status` events say
+    // Each language's server started so far, as `lsp.status` says.
+    this.lspStatus = ws.map((w) => w.servers).at(0) ?? noStatus();
     this.orchestrator = c.orchestrator;
     this.skins = c.skins;
+    /** this.editing: Editing */
     this.editing = c.editing;
     this.ui = c.ui;
     this.prompt = c.prompt;
+    /** this.terminals: Terminals */
     this.terminals = c.terminals;
     this.host = c.host;
     this.macros = c.macros;
@@ -402,7 +490,7 @@ export class App {
     // The workspace's name heads the page (the orchestrator keeps it).
     if (ws) this.orchestrator.renderTitle();
     else { document.title = "Workspaces — Fresh"; $("#ws-name").textContent = "No workspace"; }
-    $("#ws-name").title = "Workspaces (Alt+O)";
+    this.showKeys();
     connectEvents((ev) => { this.onEvent(ev); });
     if (ws) this.session.open(hostText(ws.host), ws.root);
     this.installSashes();
@@ -418,13 +506,13 @@ export class App {
     this.relayout();
     new ResizeObserver(() => { this.renderAll(); }).observe($("#editor-area"));
     setInterval(() => { this.autoSave(); }, 1000);
-    this.engineLoad.settle(Highlighting.load(this.wasm, (b) => { this.coloursChanged(b); }, (text) => { this.note(text); }).then((hl) => {
+    this.engineLoad.settle(loadHighlighting(this.wasm, (b) => { this.coloursChanged(b); }, (text) => { this.note(text); }).then((hl) => {
       this.hl = [hl];
       for (const b of this.buffers.values()) if (terminalOf(b.source).length === 0) hl.attach(b);
       this.renderAll();
       return hl;
     }));
-    this.highlighting.catch((e) => { this.report(`syntax highlighting: ${failure(e)}`); });
+    onFailure(this.highlighting, (why) => { this.report(`syntax highlighting: ${why}`); });
     if (!ws) return;
     // The plugins ([{name, activate}], see plugins/index.js), in order; one
     // that throws is reported and the rest still load.
@@ -487,9 +575,6 @@ export class App {
     if (this.restoring) return;
     this.session.setLayout(this.layoutSnapshot());
   }
-  // What a tab shows, as the remembered layout names it: a file by its
-  // path, an untitled document by its number, a terminal by its id (a
-  // list of at most one: a plugin's buffer is not remembered).
   // Put the remembered layout back: the splits, then each split's
   // documents (one that cannot be opened any more is left out — an
   // untitled one is there only while the server keeps it for its unsaved
@@ -499,6 +584,7 @@ export class App {
     if (s === null) return;
     if (s.sidebar) $("#sidebar").classList.remove("hidden"); else $("#sidebar").classList.add("hidden");
     const specs = [];
+    /** const build: (SavedNode) => Layout<Pane> */
     const build = (n) => {
       if (n.kind === "pane") { const pane = new Pane(this.paneEditor); pane.listen(); specs.push({ pane, tabs: n.tabs, active: n.active }); return leaf(pane); }
       return fork(n.dir === "v" ? "v" : "h", clamp(n.ratio || 0.5, 0.05, 0.95), build(n.a), build(n.b));
@@ -524,6 +610,7 @@ export class App {
 
   // A remembered tab's buffer (a list of at most one: none when it cannot
   // be opened any more).
+  /** method loadTab(t: SavedTab) => Promise<Buffer[]> */
   async loadTab(t) {
     const ref = t.ref;
     try {
@@ -746,15 +833,16 @@ export class App {
     const showing = panesOf(this.layoutTree).filter((x) => x.shown.some((v) => terminalOf(v.buf.source).length > 0)).at(-1);
     if (showing !== undefined) { this.focusPane(showing); return; }
     const hidden = this.terminals.ids().filter((id) => this.terminalViews(id).length === 0);
-    let id = hidden.at(0);
-    if (id === undefined) {
-      try { id = await this.terminals.create(null, null, null); } catch (e) { this.setStatus(`No terminal: ${failure(e)}`); return; }
+    let ids = hidden;
+    if (ids.length === 0) {
+      try { ids = [await this.terminals.create(null, null, null)]; } catch (e) { this.setStatus(`No terminal: ${failure(e)}`); return; }
     }
-    this.showTerminal(id, this.terminalPane());
-    for (const other of hidden.slice(1)) this.terminalPane().show(this.terminalBuffer(other), false);
+    for (const id of ids.slice(0, 1)) this.showTerminal(id, this.terminalPane());
+    for (const other of ids.slice(1)) this.terminalPane().show(this.terminalBuffer(other), false);
   }
   // A terminal running `command` (an agent; `resume` takes it up again
   // later), in a tab of the active split.
+  /** method runInTerminal(command: String, resume: String | Null) => Promise<Undefined> */
   async runInTerminal(command, resume) {
     this.showTerminal(await this.terminals.create(null, command, resume), this.activePane);
   }
@@ -848,14 +936,14 @@ export class App {
     for (const hl of this.hl) hl.detach(b);
     for (const doc of listOf(b.doc)) {
       this.docs.delete(doc);
+      this.earlyDiagnostics.delete(doc);
       const discard = b.discard;
       rpc("doc.close", { doc, discard }).then((r) => {
         if (!discard) return;
         if (r.dropped) this.setStatus(`Discarded the changes to ${b.name}`);
-        else if (r.others) this.setStatus(`${b.name} is open in ${r.others} other window${r.others === 1 ? "" : "s"}; its unsaved changes stay there`);
+        else if (r.others) this.setStatus(`${b.name} is open in ${plural(r.others, "other window")}; its unsaved changes stay there`);
       }).catch((e) => { this.report(failure(e)); });
     }
-    this.bufferEvent("buffer.closed", b, [], false);
   }
   async closeBuffer(b) {
     for (const p of panesOf(this.layoutTree)) for (const v of [...p.views]) if (v.buf === b && !(await this.closeTab(p, v))) return false;
@@ -880,10 +968,19 @@ export class App {
     }
     this.updateStatus();
   }
+  // Show a buffer in a tab of the active pane, and focus it.
+  /** method showInTab(b: Buffer) => View[] */
+  showInTab(b) { return this.showBuffer(b, "tab", { preview: null, focus: true }); }
   // Show a buffer: in the active pane ("tab"), a new split below ("split")
   // or to the right ("right").
   // `preview` and `focus` as for `openFile`; preview tabs are a setting.
-  showBuffer(b, place, { preview, focus }) {
+  /** method showBuffer(
+   *   b: Buffer,
+   *   place: String,
+   *   o: {preview: Boolean | Null, focus: Boolean},
+   * ) => View[] */
+  showBuffer(b, place, o) {
+    const { preview, focus } = o;
     if (place === "split" || place === "right") {
       // A split beside this one that shows it already, else a new one.
       const existing = panesOf(this.layoutTree).filter((p) => p !== this.activePane && p.shown.some((v) => v.buf === b));
@@ -1049,12 +1146,12 @@ export class App {
     // A command's row, its title without its group ("Edit: ").
     const row = (id) => {
       const c = this.commands.get(id);
-      return rowOf(id, c ? c.title.replace(/^(Edit|LSP|File|View): /, "") : null, CLIPBOARD_KEYS.get(id) ?? null, null);
+      return menuRow(id, c ? c.title.replace(/^(Edit|LSP|File|View): /, "") : null);
     };
     this.ui.menu(this.menubar.resolve([
       ...["edit.cut", "edit.copy", "edit.paste"].map(row),
       SEP,
-      ...(lsp ? [...["lsp.definition", "lsp.references", "lsp.rename", "lsp.codeActions", "lsp.hover"].map(row), SEP, row("lsp.format")] : []),
+      ...(lsp ? [...["lsp.definition", "lsp.implementation", "lsp.references", "lsp.rename", "lsp.codeActions", "lsp.hover"].map(row), SEP, row("lsp.format")] : []),
       ...["edit.toggleComment", "edit.duplicateLine", "edit.deleteLine"].map(row),
       SEP,
       ...["select.all", "select.allOccurrences"].map(row),
@@ -1083,6 +1180,17 @@ export class App {
     if (open) return open;
     return this.adoptDoc(await rpc("doc.open", { path: abs }));
   }
+  // A file in a tab of the active split behind the one shown (the
+  // tab it has there, if it has one).
+  /** method openBehind(path: String) => Promise<Undefined> */
+  async openBehind(path) {
+    const b = await this.loadFile(path);
+    const pane = this.activePane;
+    if (pane.views.some((v) => v.buf === b)) return;
+    pane.newTab(b, false);
+    pane.renderTabs();
+    this.rememberLayout();
+  }
   // The buffer for an untitled document the server keeps (the page was
   // reloaded with its unsaved text).
   async loadUntitled(n) {
@@ -1094,8 +1202,23 @@ export class App {
   // named Untitled-N, until it is saved as one.
   async newUntitled() {
     const b = await this.adoptDoc(await rpc("doc.new", {}));
-    this.showBuffer(b, "tab", { preview: null, focus: true });
+    this.showInTab(b);
     return b;
+  }
+  // A document's diagnostics (`lsp.diagnostics`), anchored at the version
+  // they describe, then carried through every edit applied since, ours
+  // included. Diagnostics older than the log kept here can't be placed: the
+  // next ones replace them.
+  /** method placeDiagnostics(b: Buffer, ev: LspDiagnostics) => Undefined */
+  placeDiagnostics(b, ev) {
+    const since = b.file.flatMap((f) => opsSince(f, ev.version));
+    if (since.length === 0) return;
+    const items = ev.items.map((d) => ({ ...d }));
+    for (const ops of since) for (const op of ops) for (const d of items) shiftRange(d, op);
+    b.decor.setDiagnostics(items);
+    this.renderBuffer(b.id);
+    this.bufferEvent("diagnostics.changed", b, [], false);
+    this.updateStatus();
   }
   // The buffer of an opened document ({doc, path, ...} from the server).
   async adoptDoc(info) {
@@ -1104,9 +1227,12 @@ export class App {
     const b = fileBuffer(info, this.wasm);
     this.buffers.set(b.id, b);
     this.docs.set(info.doc, b);
+    for (const ev of found(this.earlyDiagnostics.get(info.doc))) {
+      this.earlyDiagnostics.delete(info.doc);
+      this.placeDiagnostics(b, ev);
+    }
     this.watchBuffer(b);
     await b.ensure(0, ENSURE_AFTER);
-    this.bufferEvent("buffer.opened", b, [], false);
     return b;
   }
 
@@ -1115,6 +1241,7 @@ export class App {
   // in a tab of its own (`preview` false) keeps a preview tab showing it.
   // Files open in the order they were asked for (a click's preview, then
   // the double-click's keep).
+  /** method openFile(path: String, at: OpenOptions) => Promise<View[]> */
   async openFile(path, at) {
     const { line, column, place, preview, focus } = at;
     const turn = this.opening;
@@ -1139,18 +1266,21 @@ export class App {
   }
 
   // A virtual buffer (`o`: VirtualOptions, types/fresh.d.js).
+  /** method createVirtual(o: VirtualOptions) => Buffer */
   createVirtual(o) {
     const b = virtualBuffer(o.name, o.entries, o.mode, o.readOnly, this.wasm);
-    b.language = o.language || null;
+    b.language = o.language;
     // Its colours: the grammar the catalog has for its language.
-    for (const lang of listOf(b.language)) {
-      this.docFormats().then((f) => { b.setSyntax(f.languages.find((l) => l.language === lang)?.syntax ?? null); }, (e) => { this.report(`${b.name}: ${failure(e)}`); });
+    for (const lang of listOf(o.language)) {
+      this.docFormats()
+        .then((f) => { b.setSyntax(f.languages.filter((l) => l.language === lang).map((l) => l.syntax).at(0) ?? null); })
+        .catch((e) => { this.report(`${b.name}: ${failure(e)}`); });
     }
     b.keep = o.keep;
     this.buffers.set(b.id, b);
     this.watchBuffer(b);
-    if (o.place) {
-      for (const v of this.showBuffer(b, o.place, { preview: null, focus: true })) if (!o.lineNumbers) v.opts.lineNumbers = false;
+    for (const place of listOf(o.place)) {
+      for (const v of this.showBuffer(b, place, { preview: null, focus: true })) if (!o.lineNumbers) v.opts.lineNumbers = false;
     }
     return b;
   }
@@ -1171,9 +1301,7 @@ export class App {
     if (name === "readOnly") return v.some((x) => x.buf.readOnly);
     if (name === "lineNumbers") return v.some((x) => x.opts.lineNumbers);
     if (name === "wrap") return v.some((x) => x.opts.wrap);
-    if (name === "compose") return v.some((x) => x.mode === "compose");
     if (name === "orchestrator") return this.orchestrator.dockOpen();
-    if (name === "explorer") return !$("#sidebar").classList.contains("hidden");
     if (name === "terminal") return panesOf(this.layoutTree).some((p) => p.shown.some((x) => terminalOf(x.buf.source).length > 0));
     if (name === "keymapDefault") return this.settings.keymap !== "emacs";
     if (name === "keymapEmacs") return this.settings.keymap === "emacs";
@@ -1190,9 +1318,8 @@ export class App {
   async useTheme(key) { if (this.commands.has("theme.use")) await this.run("theme.use", key); }
 
   // Buffer `b`'s event to the plugins (`ops`: what changed, `local`: made
-  // here), and a view's.
+  // here).
   bufferEvent(event, b, ops, local) { this.host.emitBuffer(event, bufferHandle(this, b), { ops, local }); }
-  viewEvent(event, v) { this.host.emitView(event, viewHandle(this, v)); }
 
   afterEdit(b, op, local) {
     // Editing a preview tab's file keeps it.
@@ -1287,10 +1414,12 @@ export class App {
     }
   }
 
-  cursorMoved(v, old) {
-    this.viewEvent("cursor.moved", v);
+  // A view's cursor moved: the popup goes, the status bar follows, and
+  // plugins hear of it ("cursor.moved").
+  cursorMoved(v, _old) {
     hidePopup();
     this.updateStatus();
+    this.bufferEvent("cursor.moved", v.buf, [], false);
   }
 
   // Move a view's cursor to `pos`, loading the text there first.
@@ -1365,7 +1494,7 @@ export class App {
     // passed over.
     if (!this.buffers.has(e.buf.id) || here.some((v) => v.buf === e.buf && v.primary.pos === e.pos)) { await this.historyStep(dir); return; }
     for (const v of here) to.push({ buf: v.buf, pos: v.primary.pos });
-    for (const nv of this.showBuffer(e.buf, "tab", { preview: null, focus: true })) await this.moveTo(nv, Math.min(e.pos, e.buf.len), { center: true, extend: false, history: false });
+    for (const nv of this.showInTab(e.buf)) await this.moveTo(nv, Math.min(e.pos, e.buf.len), { center: true, extend: false, history: false });
   }
 
   // ------------------------------------------------------------- server events
@@ -1411,7 +1540,6 @@ export class App {
       b.setInfo(ev.info);
       this.renderAll();
       this.updateStatus();
-      this.bufferEvent("buffer.renamed", b, [], false);
       return;
     }
     if (ev.ev === "doc.info") {
@@ -1447,23 +1575,14 @@ export class App {
       b.setInfo(ev.info);
       this.renderAll();
       this.setStatus(`${b.name} was deleted; its text is kept unsaved (save to write it again)`);
-      this.bufferEvent("buffer.deleted", b, [], false);
       return;
     }
     if (ev.ev === "lsp.diagnostics") {
       const b = this.docs.get(ev.doc);
-      if (!b) return;
-      // Anchored at the version they describe, then carried through every
-      // edit applied since, ours included. Diagnostics older than the log
-      // kept here can't be placed: the next ones replace them.
-      const since = b.file.flatMap((f) => opsSince(f, ev.version));
-      if (since.length === 0) return;
-      const items = ev.items.map((d) => ({ ...d }));
-      for (const ops of since) for (const op of ops) for (const d of items) shiftRange(d, op);
-      b.decor.setDiagnostics(items);
-      this.renderBuffer(b.id);
-      this.bufferEvent("diagnostics.changed", b, [], false);
-      this.updateStatus();
+      // A document this page is still opening (they can come before the
+      // answer to `doc.open`): kept until it is adopted.
+      if (b === undefined) this.earlyDiagnostics.set(ev.doc, ev);
+      else this.placeDiagnostics(b, ev);
       return;
     }
     if (ev.ev === "term.data") { this.terminals.onEvent(ev); return; }
@@ -1476,7 +1595,8 @@ export class App {
       return;
     }
     if (ev.ev === "lsp.status") {
-      // A language server was stopped, restarted or failed to start.
+      // A language server was stopped, restarted or failed to start, or
+      // said what it offers.
       this.lspStatus = ev.status;
       this.host.emitStatus(ev.status);
       this.updateStatus();
@@ -1488,6 +1608,15 @@ export class App {
       this.lspStatus[ev.language] = failedServer(ev.why);
       this.host.emitStatus(this.lspStatus);
       this.updateStatus();
+      return;
+    }
+    if (ev.ev === "lsp.refresh") { this.host.emitRefresh(ev.language, ev.what); return; }
+    if (ev.ev === "lsp.edited") {
+      // A language server edited files (running a command, typically a
+      // code action's): those that were not open are opened, unsaved, in
+      // tabs behind the one shown, as the terminal editor opens them.
+      for (const p of ev.opened) this.openBehind(p).catch((e) => { this.setStatus(failure(e)); });
+      for (const l of listOf(ev.label)) this.setStatus(`Applied: ${l} (${ev.changes} change(s))`);
       return;
     }
     if (ev.ev === "workspace.trusted") {
@@ -1508,13 +1637,32 @@ export class App {
     if (ev.ev === "orchestrator.folders") { this.orchestrator.foldersChanged(ev.folders); return; }
   }
 
-  // A process on the workspace's host; resolves with {code, stdout, stderr}.
-  async runProcess(program /*: String */, args /*: String[] */, opts /*: {cwd: String} */) {
+  // A process started on the workspace's host: its handle, to wait for its
+  // result or kill it (types/fresh.d.js ProcessHandle).
+  /** method startProcess(
+   *   program: String,
+   *   args: String[],
+   *   opts: {cwd: String},
+   * ) => Promise<ProcessHandle> */
+  async startProcess(program, args, opts) {
     const { proc } = await rpc("proc.run", { program, args, cwd: opts.cwd });
+    return { id: proc, result: this.exitOf(proc), kill: async () => (await rpc("proc.kill", { proc })).killed };
+  }
+  // Process `proc`'s result: the one that came before its start was
+  // answered, else the one to come.
+  /** method exitOf(proc: Number) => Promise<ProcResult> */
+  exitOf(proc) {
     const early = this.exited.get(proc);
-    if (early !== undefined) { this.exited.delete(proc); return early; }
+    if (early !== undefined) { this.exited.delete(proc); return Promise.resolve(early); }
     return new Promise((resolve) => { this.waiting.set(proc, resolve); });
   }
+  // A process on the workspace's host, run to its end: its result.
+  /** method runProcess(
+   *   program: String,
+   *   args: String[],
+   *   opts: {cwd: String},
+   * ) => Promise<ProcResult> */
+  async runProcess(program, args, opts) { return (await this.startProcess(program, args, opts)).result; }
 
   async watch(path, f) {
     const { watch } = await rpc("fs.watch", { path });
@@ -1524,6 +1672,17 @@ export class App {
 
   // A language server answers for `b`: one is installed for its language
   // and not stopped (`lsp.stop`).
+  // Whether the server of `b`'s language answers `method`, as it said
+  // when it started.
+  /** method lspOffers(b: Buffer, method: String) => Boolean */
+  lspOffers(b, method) {
+    const lang = b.language;
+    if (lang === null || !this.lspAvailable(b)) return false;
+    /** const s: LspState | Undefined */
+    const s = this.lspStatus[lang];
+    return s !== undefined && s.kind === "running" && s.offers.includes(method);
+  }
+  /** method lspAvailable(b: Buffer) => Boolean */
   lspAvailable(b) {
     const lang = b.language;
     return b.doc !== null && lang !== null && !b.large && this.lspLanguages.has(lang) && serverUp(this.lspStatus[lang]);
@@ -1624,7 +1783,10 @@ export class App {
     for (const cmd of found(this.keymap().get(k))) { e.preventDefault(); this.run(cmd, undefined); }
   }
 
-  bindKey(key, command) { this.keys.set(key, command); }
+  bindKey(key, command) {
+    this.keys.set(key, command);
+    this.rebind();
+  }
 
   // Resolve with the next key pressed, as the keymap names it.
   captureKey() {
@@ -1647,62 +1809,44 @@ export class App {
     this.terminals.applyTheme();
   }
 
-  // The effective keymap, key -> command: the defaults, the plugins', the
-  // Emacs keys when chosen, then the user's own.
-  keymap() {
-    /** const base: Dict<String> */
-    const base = {
-      "C-s": "file.save", "C-n": "file.new", "C-M-s": "file.saveAll", "C-M-t": "skin.next", "C-z": "edit.undo", "C-y": "edit.redo", "C-S-z": "edit.redo",
-      "C-p": "palette.commands", "C-S-p": "palette.commands", F1: "palette.commands", "C-o": "palette.files", "C-'": "palette.files", "C-;": "palette.buffers", "C-g": "palette.line",
-      "C-`": "terminal.toggle", "C-\\": "view.splitRight", "C-w": "view.closeTab", "C-Tab": "view.nextTab", "C-S-Tab": "view.prevTab", "C-PageDown": "view.nextTab", "C-PageUp": "view.prevTab",
-      "M-Left": "go.back", "M-Right": "go.forward", "M-z": "view.toggleWrap",
-      Left: "cursor.left", Right: "cursor.right", Up: "cursor.up", Down: "cursor.down",
-      "S-Left": "select.left", "S-Right": "select.right", "S-Up": "select.up", "S-Down": "select.down",
-      "C-Left": "cursor.wordLeft", "C-Right": "cursor.wordRight", "C-S-Left": "select.wordLeft", "C-S-Right": "select.wordRight",
-      Home: "cursor.home", End: "cursor.end", "S-Home": "select.home", "S-End": "select.end",
-      "C-Home": "cursor.docStart", "C-End": "cursor.docEnd", "C-S-Home": "select.docStart", "C-S-End": "select.docEnd",
-      PageUp: "cursor.pageUp", PageDown: "cursor.pageDown", "S-PageUp": "select.pageUp", "S-PageDown": "select.pageDown",
-      "C-Up": "view.scrollUp", "C-Down": "view.scrollDown", "C-S-Up": "select.paragraphUp", "C-S-Down": "select.paragraphDown",
-      Enter: "edit.newline", Backspace: "edit.backspace", "C-Backspace": "edit.deleteWordBack", Delete: "edit.delete", "C-Delete": "edit.deleteWordForward",
-      Tab: "edit.indent", "S-Tab": "edit.dedent", Esc: "edit.escape",
-      "C-a": "select.all", "C-l": "select.line", "C-S-k": "edit.deleteLine", "C-S-d": "edit.duplicateLine", "M-Up": "edit.moveLineUp", "M-Down": "edit.moveLineDown",
-      "M-u": "edit.upperCase", "M-l": "edit.lowerCase", "C-t": "edit.transposeChars",
-      "M-S-Up": "select.blockUp", "M-S-Down": "select.blockDown", "M-S-Left": "select.blockLeft", "M-S-Right": "select.blockRight",
-      "C-M-Right": "select.expand", "C-M-Left": "select.shrink",
-      "C-/": "edit.toggleComment", "C-d": "select.nextOccurrence", "C-S-l": "select.allOccurrences", "C-M-Up": "cursor.addAbove", "C-M-Down": "cursor.addBelow",
-      "C-]": "cursor.matchingBracket", "C-{": "fold.toggle", "C-}": "fold.toggle",
-      "F4": "macro.playLast", "F5": "macro.stop", "C-=": "view.zoomIn", "C-+": "view.zoomIn", "C--": "view.zoomOut", "C-0": "view.zoomReset",
-      F10: "menu.open", "M-f": "menu.file", "M-e": "menu.edit", "M-v": "menu.view", "M-s": "menu.selection", "M-g": "menu.go", "M-x": "menu.explorer", "M-h": "menu.help",
-    };
-    /** const emacs: Dict<String> */
-    const emacs = this.settings.keymap === "emacs" ? {
-      "C-f": "cursor.right", "C-b": "cursor.left", "C-n": "cursor.down", "C-p": "cursor.up", "C-a": "cursor.home", "C-e": "cursor.end",
-      "M-f": "cursor.wordRight", "M-b": "cursor.wordLeft", "M-<": "cursor.docStart", "M->": "cursor.docEnd", "C-v": "cursor.pageDown", "M-v": "cursor.pageUp",
-      "C-d": "edit.delete", "M-d": "edit.deleteWordForward", "C-k": "edit.killLine", "C-y": "edit.yank", "C-w": "edit.killRegion", "M-w": "edit.copyRegion",
-      "C-/": "edit.undo", "C-_": "edit.undo", "C-g": "edit.escape", "M-x": "palette.commands", "C-Space": "edit.setMark", "M-g": "palette.line",
-      "M-}": "cursor.paragraphDown", "M-{": "cursor.paragraphUp", "C-s": "search.find", "C-r": "search.findPrevious", "M-%": "search.replace",
-    } : {};
-    return new Map([...Object.entries(base), ...this.keys, ...Object.entries(emacs), ...Object.entries(this.userKeys)]);
-  }
-
-  // The keys bound to command `id`, as the keymap names them.
+  // The keymap, key -> command, and each command's keys (Bindings).
+  keymap() { return this.bindings.byKey; }
+  keysByCommand() { return this.bindings.byCommand; }
   // The keys bound to command `id` (none for most).
-  keyFor(id) {
-    /** const keys: String[] */
-    const keys = [];
-    this.keymap().forEach((c, k) => { if (c === id) keys.push(k); });
-    return keys;
-  }
-
-  // The first key for command `id` as people write it ("Ctrl+Shift+K"),
-  // or "".
+  keyFor(id) { return this.bindings.byCommand.get(id) ?? []; }
+  // The first key for command `id` as people write it ("Ctrl+Shift+K"): a
+  // list of at most one.
   keyLabel(id) { return this.keyFor(id).slice(0, 1).flatMap(keyText); }
+  // `what`, with command `id`'s key when it has one: "Go to Line (Ctrl+G)".
+  titled(what, id) { return this.keyLabel(id).map((k) => `${what} (${k})`).at(0) ?? what; }
+  // The keymap changed (a plugin's key, the user's, the Emacs keys): make
+  // it again, and what the top bar says of the keys.
+  rebind() {
+    this.bindings = bindingsOf(keymapOf(this.settings.keymap, this.keys, this.userKeys));
+    this.showKeys();
+    this.menubar.render();
+  }
+  // What the top bar says of the keys: its hint, and the tooltips of the
+  // workspace's name and the skin button.
+  showKeys() {
+    const said = (id, what) => this.keyLabel(id).map((k) => `${k} ${what}`);
+    $("#topbar .hint").textContent = [...said("palette.commands", "commands"), ...said("palette.files", "files"), ...said("terminal.toggle", "terminal")].join(" · ");
+    $("#ws-name").title = this.titled("Workspaces", "orchestrator.focus");
+    $("#skin-btn").title = this.keyLabel("skin.next").map((k) => `Select Skin… (${k}: next skin)`).at(0) ?? "Select Skin…";
+  }
+  // Bind `key` to `command` for this user (null: unbind it), kept in the
+  // browser.
+  setUserKey(key, command) {
+    const others = Object.entries(this.userKeys).filter(([k]) => k !== key);
+    this.userKeys = Object.fromEntries(command === null ? others : [...others, [key, command]]);
+    write(KEYS_KEY, this.userKeys);
+    this.rebind();
+  }
 
   // Run command `id`, with its one optional argument (a theme name for
-  // `theme.use`, …).
-  // `id`, with its one optional argument (a theme name for `theme.use`, …).
-  // Resolves when it is done. A macro being recorded takes it (not the
-  // commands it runs itself).
+  // `theme.use`, …). Resolves when it is done; a failure is reported. A
+  // macro being recorded takes it (not the commands it runs itself).
+  /** method run(id: String, arg: CommandArg) => Promise<Undefined> */
   run(id, arg) {
     const c = this.commands.get(id);
     if (c === undefined) { this.setStatus(`No command “${id}”`); return Promise.resolve(undefined); }
@@ -1832,7 +1976,7 @@ export class App {
       this.prompt.open({
         title: "Open Recent",
         value: "",
-        items: list.map((p) => ({ label: rel(p), detail: p.split("/").pop() ?? "", value: p })),
+        items: list.map((p) => ({ label: rel(p), detail: baseName(p), value: p })),
         onAccept: (it) => { this.openFile(it.value, { line: null, column: 1, place: "tab", preview: null, focus: true }); },
         onChange: (_it) => {},
         onCancel: () => {},
@@ -1876,7 +2020,7 @@ export class App {
       await rpc("workspace.trust", {});
     });
     cmd("help.log", "Show Log", () => this.createVirtual({
-      name: "*Log*", entries: this.log.map((l) => ({ text: l + "\n", props: {}, style: null })),
+      name: "*Log*", entries: this.log.map(logEntry),
       mode: null, readOnly: true, language: null, keep: false, place: "tab", lineNumbers: true,
     }));
 
@@ -1974,32 +2118,24 @@ export class App {
   // The active view's buffer, when it is a document's (a list of at most
   // one).
   activeFile() { return this.activePane.shown.filter((v) => v.buf.doc !== null).map((v) => v.buf); }
-  // Pick one of `choices` ({label, detail, value}): the current one is
-  // marked and first selected. Resolves with the value picked (a list of at
-  // most one: none when given up).
-  pickFor(title, choices, current) {
-    const items = choices.map((c) => (c.value === current ? { label: c.label, detail: c.detail ? `${c.detail} · current` : "current", value: c.value } : c));
-    const i = Math.max(0, items.findIndex((c) => c.value === current));
-    return new Promise((resolve) => {
-      this.prompt.open({ title, value: "", items: [...items.slice(i), ...items.slice(0, i)], onAccept: (it) => { resolve([it.value]); }, onChange: (_it) => {}, onCancel: () => { resolve([]); } });
-    });
-  }
   async pickLanguage() {
-    const b = this.activeFile().at(0);
-    if (b === undefined) { this.setStatus("Not a file"); return; }
+    const files = this.activeFile();
+    if (files.length === 0) { this.setStatus("Not a file"); return; }
+    const b = files[0];
     const f = await this.docFormats();
-    const choices = [{ label: "plain text", detail: "", value: "" }, ...f.languages.map((l) => ({ label: l.name, detail: l.language, value: l.language }))];
-    for (const lang of await this.pickFor("Language", choices, b.language ?? "")) {
-      const o = await attempt("doc.set", { doc: b.doc, language: lang === "" ? null : lang });
+    const choices = [{ label: "plain text", detail: "", value: none() }, ...f.languages.map((l) => ({ label: l.name, detail: l.language, value: some(l.language) }))];
+    for (const language of await pickAmong((o) => { this.prompt.open(o); }, "Language", choices, b.language)) {
+      const o = await attempt("doc.set", { doc: b.doc, language });
       if (o.kind === "refused") this.setStatus(o.detail);
     }
   }
   async pickLineEnding() {
-    const b = this.activeFile().at(0);
-    if (b === undefined) { this.setStatus("Not a file"); return; }
+    const files = this.activeFile();
+    if (files.length === 0) { this.setStatus("Not a file"); return; }
+    const b = files[0];
     const f = await this.docFormats();
     const choices = f.line_endings.map((l) => ({ label: LINE_ENDINGS.get(l) ?? l, detail: "", value: l }));
-    for (const le of await this.pickFor("Line ending (saving converts the file)", choices, b.lineEnding ?? "")) {
+    for (const le of await pickAmong((o) => { this.prompt.open(o); }, "Line ending (saving converts the file)", choices, b.lineEnding)) {
       if (le === b.lineEnding) continue;
       const o = await attempt("doc.set", { doc: b.doc, line_ending: le });
       this.setStatus(o.kind === "refused" ? o.detail : `${b.name} is saved with ${le} line endings`);
@@ -2008,11 +2144,12 @@ export class App {
   // An encoding, then what to do with it: read the file again in it, or
   // write the file in it on the next save.
   async pickEncoding() {
-    const b = this.activeFile().at(0);
-    if (b === undefined) { this.setStatus("Not a file"); return; }
+    const files = this.activeFile();
+    if (files.length === 0) { this.setStatus("Not a file"); return; }
+    const b = files[0];
     const f = await this.docFormats();
     const choices = f.encodings.map((e) => ({ label: e.name, detail: e.description, value: e.name }));
-    for (const enc of await this.pickFor("Encoding", choices, b.encoding ?? "")) {
+    for (const enc of await pickAmong((o) => { this.prompt.open(o); }, "Encoding", choices, b.encoding)) {
       const how = await this.choose(`${b.name} in ${enc}`, [
         ...(b.large ? [] : [{ label: `Reopen with ${enc} (read the file again in it)`, value: "reopen" }]),
         { label: `Save with ${enc} (the next save writes it)`, value: "save" },
@@ -2053,19 +2190,18 @@ export class App {
   // The views of buffer `b`, in every split.
   viewsOf(b) { return panesOf(this.layoutTree).flatMap((p) => p.views.filter((v) => v.buf === b)); }
 
+  /** method afterUndo(v: View, ops: Op[]) => Undefined */
   afterUndo(v, ops) {
-    const last = ops.at(-1);
-    if (last === undefined) return;
-    v.keepPrimary();
-    this.editing.place(v.pane, last.t === "ins" ? last.pos + byteLen(last.text) : last.pos, false);
+    for (const last of found(ops.at(-1))) {
+      v.keepPrimary();
+      this.editing.place(v.pane, last.t === "ins" ? last.pos + byteLen(last.text) : last.pos, false);
+    }
   }
 
   saveSettings() {
-    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.settings)); } catch {}
+    write(SETTINGS_KEY, this.settings);
+    this.rebind();
     this.renderAll();
-  }
-  saveKeys() {
-    try { localStorage.setItem("fresh-poc:keys", JSON.stringify(this.userKeys)); } catch {}
   }
   cycleTab(d) {
     const p = this.activePane;
@@ -2140,7 +2276,7 @@ export class App {
     // A fact, its tooltip and what clicking it does (none: not clickable).
     const add = (text, title, run) => { items.push(statusFactOf(text, title, run)); };
     const cmd = (id) => () => { this.run(id, undefined); };
-    const titled = (what, id) => this.keyLabel(id).map((k) => `${what} (${k})`).at(0) ?? what;
+    const titled = (what, id) => this.titled(what, id);
     // A document's facts (a terminal's tab has none).
     for (const v of listOf(this.view()).filter((x) => terminalOf(x.buf.source).length === 0)) {
       const b = v.buf;

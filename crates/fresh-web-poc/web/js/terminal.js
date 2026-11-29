@@ -162,6 +162,7 @@ export class Terminals {
 
   // Terminals the server already runs (from another client, or before a
   // reload) are attached as they are.
+  /** method adopt(terms: TermInfo[]) => Promise<Undefined> */
   async adopt(terms) {
     for (const t of terms) await this.add(t.id);
   }
@@ -193,6 +194,11 @@ export class Terminals {
 
   // A new terminal: the shell, or `command` in it (an agent session;
   // `resume` takes it up again later), named `name` (null: its own).
+  /** method create(
+   *   name: String | Null,
+   *   command: String | Null,
+   *   resume: String | Null,
+   * ) => Promise<Number> */
   async create(name, command, resume) {
     const id = (await rpc("term.open", { cols: 100, rows: 24, name, command, resume })).term;
     await this.add(id);
@@ -243,7 +249,8 @@ export class Terminals {
     for (const t of this.terms.values()) { Object.assign(t.xt.options, f); t.refit(); }
   }
 
-  onEvent(ev /*: TermEvent */) {
+  /** method onEvent(ev: TermEvent) => Undefined */
+  onEvent(ev) {
     const ed /*: TerminalsEditor */ = this.editor;
     if (ev.ev === "term.data") {
       const t = found(this.terms.get(ev.term));

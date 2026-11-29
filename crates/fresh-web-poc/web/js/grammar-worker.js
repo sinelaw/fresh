@@ -9,7 +9,7 @@
 // then `build`s, answered in order by `built` (the set, transferred) or
 // `failed` (why: every grammar that did not parse, by name).
 
-import { instantiate, encodeFields, wordField, textField } from "./wasm.js";
+import { instantiate, encodeFields, wordField, textField, withBytes } from "./wasm.js";
 
 // Its answers (FromGrammarWorker, types/fresh.d.js).
 /** function builtMsg(id: Number, packdump: Uint8Array) => FromGrammarWorker */
@@ -30,10 +30,14 @@ function sourcesOf(grammars) {
 
 /** function build(wasm: Wasm, packdump: Uint8Array, grammars: GrammarSource[]) => Uint8Array */
 function build(wasm, packdump, grammars) {
-  return wasm.withBytes(packdump, (pp, pn) => wasm.withBytes(sourcesOf(grammars), (sp, sn) => wasm.framed(wasm.x.hl_build(pp, pn, sp, sn))));
+  return withBytes(wasm, packdump, (pp, pn) => withBytes(wasm, sourcesOf(grammars), (sp, sn) => wasm.framed(wasm.x.hl_build(pp, pn, sp, sn))));
 }
 
-self.onmessage = (e) => {
+// The worker's own scope, named once with the messages it takes and gives.
+/** const scope: WorkerScope<ToGrammarWorker, FromGrammarWorker> */
+const scope = self;
+
+scope.onmessage = (e) => {
   /** const m: ToGrammarWorker */
   const m = e.data;
   if (m.kind === "start") {
@@ -45,9 +49,9 @@ self.onmessage = (e) => {
   for (const s of started) {
     s.then((w) => {
       const set = build(w.wasm, w.packdump, grammars);
-      self.postMessage(builtMsg(id, set), [set.buffer]);
-    }).catch((err) => { self.postMessage(failedMsg(id, err instanceof Error ? err.message : String(err)), []); });
+      scope.postMessage(builtMsg(id, set), [set.buffer]);
+    }).catch((err) => { scope.postMessage(failedMsg(id, err instanceof Error ? err.message : String(err)), []); });
     return;
   }
-  self.postMessage(failedMsg(id, "the grammar worker was not started"), []);
+  scope.postMessage(failedMsg(id, "the grammar worker was not started"), []);
 };

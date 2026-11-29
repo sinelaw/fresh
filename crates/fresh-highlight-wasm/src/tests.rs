@@ -1,6 +1,12 @@
 //! The `hl_*` calls through their C ABI, as the web client makes them.
 
 use super::*;
+use syntect::parsing::SyntaxSet;
+
+/// A test's length as a word.
+fn word(n: usize) -> u32 {
+    super::word(n).unwrap()
+}
 
 const TINY: &str = "\
 %YAML 1.2
@@ -91,8 +97,8 @@ fn take(doc: u32) -> Vec<(u32, u32, Vec<[u32; 4]>)> {
     while hl_work(1 << 16) == WORK_MORE {}
     let ptr = hl_take(doc);
     assert!(!ptr.is_null(), "{}", error());
-    // SAFETY: hl_take answers `[total_words, …]`.
-    let words = unsafe { std::slice::from_raw_parts(ptr, *ptr as usize) };
+    // SAFETY: hl_take answers `[n u32]` then `n` words.
+    let words = unsafe { std::slice::from_raw_parts(ptr, 1 + *ptr as usize) };
     let mut at = 2;
     (0..words[1])
         .map(|_| {

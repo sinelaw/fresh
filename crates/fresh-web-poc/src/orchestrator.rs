@@ -191,7 +191,7 @@ impl Store {
         let home = PathBuf::from(fs.home_dir()?);
         Ok(Store {
             fs,
-            path: home.join(format!(".local/share/fresh-poc/orchestrator-{port}.json")),
+            path: workspace::data_dir(&home).join(format!("orchestrator-{port}.json")),
         })
     }
 
@@ -448,6 +448,8 @@ impl Orchestrator {
         Ok(self.all_machines())
     }
 
+    /// Forget declared machine `name` (a host of `~/.ssh/config` stays,
+    /// undeclared); every machine to choose from after.
     fn remove_machine(&self, name: &str) -> Vec<Machine> {
         self.machines.lock().unwrap().retain(|m| m.name != name);
         self.save();
@@ -578,12 +580,10 @@ impl Orchestrator {
         let authority = authority::connect(&o.host, self.slow)
             .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
         let fs = authority.fs();
-        let given = match o.root.strip_prefix("~") {
-            Some(rest) if rest.is_empty() || rest.starts_with('/') => {
-                PathBuf::from(fs.home_dir()?).join(rest.trim_start_matches('/'))
-            }
-            _ => PathBuf::from(o.root),
-        };
+        if o.root.trim().is_empty() {
+            fail!(BadRequest, "no folder to open");
+        }
+        let given = under_home(&PathBuf::from(fs.home_dir()?), o.root);
         let mut root: PathBuf = fs
             .canonicalize(workspace::host(&given).as_host_path())
             .map(PathBuf::from)
@@ -903,8 +903,10 @@ impl Orchestrator {
                 .filter(|c| !c.trim().is_empty())
         };
         Ok(match op {
-            "workspace.list" => json!({ "workspaces": self.list(), "folders": self.folders() }),
-            "machine.list" => json!({ "machines": self.all_machines() }),
+            "machine.list" => {
+                self.known(client)?;
+                json!({ "machines": self.all_machines() })
+            }
             "machine.add" => {
                 self.known(client)?;
                 let machine: Machine = serde_json::from_value(m.clone())
@@ -1070,8 +1072,8 @@ fn make_worktree(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "repo".into());
-    let dir = PathBuf::from(fs.home_dir()?)
-        .join(".local/share/fresh-poc/worktrees")
+    let dir = workspace::data_dir(&PathBuf::from(fs.home_dir()?))
+        .join("worktrees")
         .join(&repo_name);
     let exists = |p: &Path| fs.exists(workspace::host(p).as_host_path());
     let branch = match plan.branch {
@@ -1444,6 +1446,53 @@ mod tests {
             fs: Arc::new(fresh_editor_core::model::filesystem::StdFileSystem),
             path: dir.join("orchestrator.json"),
         })
+    }
+
+    #[test]
+    fn declared_machines_are_listed_and_removed() {
+        let (state, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let ssh = |target: &str| json!({"kind": "ssh", "target": target});
+        std::fs::write(
+            state.path().join("orchestrator.json"),
+            json!({"machines": [
+                {"name": "build", "host": ssh("build.invalid")},
+                {"name": "gpu", "host": ssh("gpu.invalid")},
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        // The declared ones (the server's own ~/.ssh/config hosts follow).
+        let declared = |r: Value| -> Vec<String> {
+            r["machines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["ssh_config"] == false)
+                .map(|m| m["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        {
+            let orch = Orchestrator::new(false, store(state.path()));
+            orch.restore().unwrap();
+            let (c, _rx) = client(&orch, open(&orch, root.path(), true).id);
+            let list = orch.dispatch(c, "machine.list", &json!({})).unwrap();
+            assert_eq!(declared(list), ["build", "gpu"]);
+            let left = orch
+                .dispatch(c, "machine.remove", &json!({"name": "build"}))
+                .unwrap();
+            assert_eq!(declared(left), ["gpu"]);
+            // One not declared: nothing changes.
+            let left = orch
+                .dispatch(c, "machine.remove", &json!({"name": "nope"}))
+                .unwrap();
+            assert_eq!(declared(left), ["gpu"]);
+            orch.shutdown();
+        }
+        let orch = Orchestrator::new(false, store(state.path()));
+        orch.restore().unwrap();
+        let names: Vec<String> = orch.machines().into_iter().map(|m| m.name).collect();
+        assert_eq!(names, ["gpu"], "the removal was kept");
+        orch.shutdown();
     }
 
     #[test]

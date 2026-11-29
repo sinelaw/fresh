@@ -5,9 +5,10 @@
 // `fresh.addMenuItem(app, menu, row)` (api.js).
 //
 // The mouse: a title opens its menu, moving onto another title switches to
-// it. The keyboard: F10 opens the first menu, Alt+F / E / V / S / G / X / H
-// the one with that letter (LSP has none: Alt+L is lowercase); Left and Right past a menu's edge move to
-// the next title's.
+// it. The keyboard: F10 opens the first menu, and each menu has a command
+// that opens it (`menu.file`, …), which the keymap binds (app.js: Alt and
+// the title's letter); Left and Right past a menu's edge move to the next
+// title's.
 
 import { makeMenu, menuSpec, actionOf, submenu, SEPARATOR } from "./menu.js";
 
@@ -22,23 +23,17 @@ import { listOf } from "./maybe.js";
 // each by its name.
 /** type Check = {kind: "setting" | "state" | "read", name: String} */
 /** type MenuRow =
- *   | {kind: "command", command: String, label: String | Null, keys: String | Null, checked: Check | Null}
+ *   | {kind: "command", command: String, label: String | Null, checked: Check | Null}
  *   | {kind: "submenu", label: String, items: MenuRow[]}
  *   | {kind: "separator"} */
-/** function rowOf(
- *   command: String,
- *   label: String | Null,
- *   keys: String | Null,
- *   checked: Check | Null,
- * ) => MenuRow */
-export function rowOf(command, label, keys, checked) { return { kind: "command", command, label, keys, checked }; }
+/** function rowOf(command: String, label: String | Null, checked: Check | Null) => MenuRow */
+function rowOf(command, label, checked) { return { kind: "command", command, label, checked }; }
 /** function cmd(command: String, label: String | Null) => MenuRow */
-export function cmd(command, label) { return rowOf(command, label, null, null); }
-/** function keyed(command: String, label: String, keys: String) => MenuRow */
-function keyed(command, label, keys) { return rowOf(command, label, keys, null); }
+export function cmd(command, label) { return rowOf(command, label, null); }
 /** function check(command: String, label: String, checked: Check) => MenuRow */
-function check(command, label, checked) { return rowOf(command, label, null, checked); }
-// A plugin's toggle row: checked by the reader registered for its command.
+function check(command, label, checked) { return rowOf(command, label, checked); }
+// A plugin's toggle row: checked by the reader its plugin registers for
+// its command (MenuBar.setCheck).
 /** function toggle(command: String, label: String) => MenuRow */
 function toggle(command, label) { return check(command, label, { kind: "read", name: command }); }
 /** function sub(label: String, items: MenuRow[]) => MenuRow */
@@ -50,26 +45,23 @@ function setting(key) { return { kind: "setting", name: key }; }
 /** function state(name: String) => Check */
 function state(name) { return { kind: "state", name }; }
 
-// A menu bar menu: its title, its Alt+letter (null: none) and its rows.
-/** type MenuDef = {label: String, key: String | Null, items: MenuRow[]} */
-/** function menuOf(label: String, key: String | Null, items: MenuRow[]) => MenuDef */
-function menuOf(label, key, items) { return { label, key, items }; }
+// A menu bar menu: its title and its rows.
+/** type MenuDef = {label: String, items: MenuRow[]} */
+/** function menuOf(label: String, items: MenuRow[]) => MenuDef */
+function menuOf(label, items) { return { label, items }; }
+// The command that opens menu `m` ("menu.file").
+/** function openerOf(m: MenuDef) => String */
+function openerOf(m) { return `menu.${m.label.toLowerCase()}`; }
 // The rows of menu `i`.
 /** function rowsOf(menus: MenuDef[], i: Number) => MenuRow[] */
 function rowsOf(menus, i) { return menus[i].items; }
-// A menu's title's tooltip: its name and its key.
-/** function titleOf(m: MenuDef) => String */
-function titleOf(m) {
-  const key = m.key;
-  return key ? `${m.label} (Alt+${key.toUpperCase()})` : m.label;
-}
 // The menus with `row` at the end of menu `label` (a new menu when there
 // is none by that name).
 /** function withRow(menus: MenuDef[], label: String, row: MenuRow) => MenuDef[] */
 function withRow(menus, label, row) {
   return menus.some((m) => m.label === label)
-    ? menus.map((m) => (m.label === label ? menuOf(m.label, m.key, [...m.items, row]) : m))
-    : [...menus, menuOf(label, null, [row])];
+    ? menus.map((m) => (m.label === label ? menuOf(m.label, [...m.items, row]) : m))
+    : [...menus, menuOf(label, [row])];
 }
 // A submenu row's rows (null for another row).
 /** function subRows(r: MenuRow) => MenuRow[] | Null */
@@ -78,14 +70,13 @@ function subRows(r) { return r.kind === "submenu" ? r.items : null; }
 /** function commandRow(r: MenuRow) => {
  *   command: String,
  *   label: String | Null,
- *   keys: String | Null,
  *   checked: Check | Null,
  * } | Null */
-function commandRow(r) { return r.kind === "command" ? { command: r.command, label: r.label, keys: r.keys, checked: r.checked } : null; }
+function commandRow(r) { return r.kind === "command" ? { command: r.command, label: r.label, checked: r.checked } : null; }
 /** function subLabel(r: MenuRow) => String */
 function subLabel(r) { return r.kind === "submenu" ? r.label : ""; }
-export const MENUS = [
-  menuOf("File", "f", [
+const MENUS = [
+  menuOf("File", [
     cmd("file.new", "New File"),
     cmd("palette.files", "Open File…"),
     cmd("file.recent", "Open Recent…"),
@@ -109,13 +100,13 @@ export const MENUS = [
     cmd("orchestrator.agent", "Run Agent…"),
     cmd("orchestrator.close", "Close Workspace"),
   ]),
-  menuOf("Edit", "e", [
+  menuOf("Edit", [
     cmd("edit.undo", "Undo"),
     cmd("edit.redo", "Redo"),
     SEP,
-    keyed("edit.cut", "Cut", "Ctrl+X"),
-    keyed("edit.copy", "Copy", "Ctrl+C"),
-    keyed("edit.paste", "Paste", "Ctrl+V"),
+    cmd("edit.cut", "Cut"),
+    cmd("edit.copy", "Copy"),
+    cmd("edit.paste", "Paste"),
     SEP,
     cmd("search.find", "Find…"),
     cmd("search.replace", "Replace…"),
@@ -131,6 +122,7 @@ export const MENUS = [
     cmd("edit.moveLineDown", "Move Line Down"),
     cmd("edit.toggleComment", "Toggle Comment"),
     cmd("lsp.format", "Format Document"),
+    cmd("lsp.formatSelection", "Format Selection"),
     sub("Transform", [
       cmd("edit.upperCase", "Uppercase"), cmd("edit.lowerCase", "Lowercase"),
       cmd("edit.sortLines", "Sort Lines"), cmd("edit.trimTrailing", "Trim Trailing Whitespace"),
@@ -149,11 +141,11 @@ export const MENUS = [
     ]),
     cmd("keys.editor", "Keyboard Shortcuts"),
   ]),
-  menuOf("View", "v", [
+  menuOf("View", [
     check("orchestrator.dock", "Orchestrator Dock", state("orchestrator")),
     cmd("palette.commands", "Command Palette…"),
     SEP,
-    check("explorer.toggle", "File Explorer", state("explorer")),
+    toggle("explorer.toggle", "File Explorer"),
     check("terminal.toggle", "Terminal", state("terminal")),
     cmd("lsp.diagnostics", "Diagnostics"),
     cmd("markdown.contents", "Markdown Contents"),
@@ -167,7 +159,7 @@ export const MENUS = [
     check("view.toggleBrackets", "Matching Brackets", setting("highlight_brackets")),
     check("view.toggleRainbow", "Rainbow Brackets", setting("rainbow_brackets")),
     check("view.toggleScrollSync", "Scroll Sync", setting("scroll_sync")),
-    check("markdown.toggleCompose", "Markdown Compose", state("compose")),
+    toggle("markdown.toggleCompose", "Markdown Compose"),
     sub("Rulers", [cmd("view.addRuler", null), cmd("view.removeRulers", null)]),
     sub("Folding", [cmd("fold.toggle", "Toggle Fold"), cmd("fold.all", "Fold All"), cmd("fold.none", "Unfold All")]),
     SEP,
@@ -201,7 +193,7 @@ export const MENUS = [
     sub("Compare", [cmd("compare.files", "Compare Files…"), cmd("compare.next", "Next Difference"), cmd("compare.prev", "Previous Difference")]),
     sub("Code Tour", [cmd("tour.open", "Open…"), cmd("tour.next", "Next Step"), cmd("tour.prev", "Previous Step")]),
   ]),
-  menuOf("Selection", "s", [
+  menuOf("Selection", [
     cmd("select.all", "Select All"),
     cmd("select.line", "Select Line"),
     cmd("select.expand", "Expand Selection"),
@@ -219,7 +211,7 @@ export const MENUS = [
     cmd("search.findSelectionPrevious", "Find Selection Previous"),
     cmd("edit.escape", "Single Cursor"),
   ]),
-  menuOf("Go", "g", [
+  menuOf("Go", [
     cmd("go.back", "Back"),
     cmd("go.forward", "Forward"),
     SEP,
@@ -230,6 +222,9 @@ export const MENUS = [
     cmd("lsp.workspaceSymbols", "Go to Symbol in Workspace…"),
     SEP,
     cmd("lsp.definition", "Go to Definition"),
+    cmd("lsp.declaration", "Go to Declaration"),
+    cmd("lsp.typeDefinition", "Go to Type Definition"),
+    cmd("lsp.implementation", "Go to Implementation"),
     cmd("lsp.references", "Find References"),
     cmd("lsp.nextDiagnostic", "Next Problem"),
     cmd("lsp.prevDiagnostic", "Previous Problem"),
@@ -243,15 +238,20 @@ export const MENUS = [
     cmd("view.nextTab", "Next Tab"),
     cmd("view.prevTab", "Previous Tab"),
   ]),
-  menuOf("LSP", null, [
+  menuOf("LSP", [
     cmd("lsp.hover", "Show Hover"),
     cmd("lsp.definition", "Go to Definition"),
+    cmd("lsp.declaration", "Go to Declaration"),
+    cmd("lsp.typeDefinition", "Go to Type Definition"),
+    cmd("lsp.implementation", "Go to Implementation"),
     cmd("lsp.references", "Find References"),
     cmd("lsp.rename", "Rename Symbol…"),
     cmd("lsp.completion", "Completion"),
     cmd("lsp.signatureHelp", "Signature Help"),
     cmd("lsp.codeActions", "Code Actions…"),
+    cmd("lsp.codeLens", "Run Code Lens…"),
     cmd("lsp.format", "Format Document"),
+    cmd("lsp.formatSelection", "Format Selection"),
     cmd("lsp.symbols", "Go to Symbol in File…"),
     cmd("lsp.workspaceSymbols", "Go to Symbol in Workspace…"),
     cmd("lsp.diagnostics", "Diagnostics"),
@@ -261,9 +261,9 @@ export const MENUS = [
     cmd("lsp.restart", "Restart Server"),
     cmd("lsp.stop", "Stop Server"),
   ]),
-  menuOf("Explorer", "x", [
+  menuOf("Explorer", [
     cmd("explorer.focus", "Focus Explorer"),
-    check("explorer.toggle", "Show Explorer", state("explorer")),
+    toggle("explorer.toggle", "Show Explorer"),
     SEP,
     cmd("explorer.newFile", "New File…"),
     cmd("explorer.newFolder", "New Folder…"),
@@ -274,7 +274,7 @@ export const MENUS = [
     cmd("explorer.collapseAll", "Collapse All"),
     cmd("explorer.refresh", "Refresh"),
   ]),
-  menuOf("Help", "h", [
+  menuOf("Help", [
     cmd("help.welcome", "Welcome"),
     cmd("keys.editor", "Keyboard Shortcuts"),
     cmd("palette.commands", "All Commands…"),
@@ -296,7 +296,7 @@ export class MenuBar {
   constructor(editor) {
     this.editor = editor;
     this.host = $("#menubar");
-    this.menus = MENUS.map((m) => menuOf(m.label, m.key, [...m.items]));
+    this.menus = MENUS.map((m) => menuOf(m.label, [...m.items]));
     // The menu open, and its title's index: a list of at most one.
     this.opened = [];
     this.readers = noReaders(); // a plugin toggle's reader, by its command
@@ -324,37 +324,41 @@ export class MenuBar {
     });
   }
 
-  // The commands that open the menus (bound to F10 and Alt+letter in the
-  // keymap), for the editor to register.
+  // The commands that open the menus (the keymap binds them), for the
+  // editor to register.
   commands() {
     return [
       { id: "menu.open", title: "Open the Menu Bar", run: () => { this.show(0, true); } },
-      ...this.menus.map((m, i) => ({ id: `menu.${m.label.toLowerCase()}`, title: `Open the ${m.label} Menu`, run: () => { this.show(i, true); } })),
+      ...this.menus.map((m, i) => ({ id: openerOf(m), title: `Open the ${m.label} Menu`, run: () => { this.show(i, true); } })),
     ];
   }
 
   render() {
+    const ed /*: MenuEditor */ = this.editor;
     this.host.replaceChildren(...this.menus.map((m, i) => {
       const b = document.createElement("button");
       b.className = "mtop" + (this.isOpen(i) ? " open" : "");
       b.dataset.i = String(i);
       b.tabIndex = -1;
       b.textContent = m.label;
-      b.title = titleOf(m);
+      b.title = ed.keyLabel(openerOf(m)).map((k) => `${m.label} (${k})`).at(0) ?? m.label;
       b.setAttribute("aria-haspopup", "true");
       b.setAttribute("aria-expanded", String(this.isOpen(i)));
       return b;
     }));
   }
 
-  // A plugin's row at the end of menu `label` (a new menu when there is
-  // none by that name).
   // A plugin's toggle row at the end of menu `label`, checked while
   // `read()` is true.
   addToggle(label, command, title, read) {
-    this.readers.set(command, read);
+    this.setCheck(command, read);
     this.add(label, toggle(command, title));
   }
+  // The rows of command `command` are checked while `read()` is true (a
+  // plugin's toggle rows).
+  setCheck(command, read) { this.readers.set(command, read); }
+  // A plugin's row at the end of menu `label` (a new menu when there is
+  // none by that name).
   add(label, row) {
     this.menus = withRow(this.menus, label, row);
     this.render();
@@ -382,7 +386,7 @@ export class MenuBar {
       if (titles.length === 0) continue;
       const title = titles[0];
       const checked = row.checked;
-      out.push(actionOf(row.label ?? title, row.keys ?? (ed.keyLabel(command).at(0) ?? null), checked !== null ? this.isChecked(checked) : null, false, () => { ed.run(command); }));
+      out.push(actionOf(row.label ?? title, ed.keyLabel(command).at(0) ?? null, checked !== null ? this.isChecked(checked) : null, false, () => { ed.run(command); }));
     }
     return lastIsRow() || !out.length ? out : out.slice(0, -1);
   }
@@ -390,7 +394,9 @@ export class MenuBar {
   // Whether a toggle's check is on now.
   isChecked(c) {
     const ed /*: MenuEditor */ = this.editor;
-    return c.kind === "read" ? readOf(this.readers.get(c.name)) : ed.isOn(c.kind, c.name);
+    if (c.kind === "setting") return ed.isOn("setting", c.name);
+    if (c.kind === "state") return ed.isOn("state", c.name);
+    return readOf(this.readers.get(c.name));
   }
 
   isOpen(i) { return this.opened.some((o) => o.i === i); }

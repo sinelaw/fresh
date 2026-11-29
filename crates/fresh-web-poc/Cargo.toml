@@ -14,6 +14,7 @@ name = "fresh-poc"
 path = "src/main.rs"
 
 [dependencies]
+fresh-core.workspace = true
 fresh-editor-core = { workspace = true, features = ["runtime"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -25,6 +26,7 @@ futures-util = "0.3"
 portable-pty = "0.9"
 base64 = "0.22"
 ignore = "0.4"
+globset = "0.4"
 regex = "1"
 similar = "2"
 

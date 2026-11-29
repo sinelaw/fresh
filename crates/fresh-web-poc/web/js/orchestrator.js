@@ -41,6 +41,7 @@ import { $ } from "./dom.js";
 import { listOf, found, some, none } from "./maybe.js";
 import { asCommand } from "./commands.js";
 import { action, actionOf, SEPARATOR } from "./menu.js";
+import { read, write, readTab, writeTab } from "./store.js";
 
 // What a dock row is: a group (pinned, a day), a folder, a workspace, or
 // one being made (by its key among those being made).
@@ -58,6 +59,22 @@ function folderData(path) { return { kind: "folder", path }; }
 function wsData(w) { return { kind: "ws", w }; }
 /** function pendingData(key: Number) => DockRow */
 function pendingData(key) { return { kind: "pending", key }; }
+// A row's workspace, the key of a row being made, a folder row's path
+// (each a list of at most one: none for another row).
+/** function workspaceOf(d: DockRow) => WorkspaceEntry[] */
+function workspaceOf(d) { return d.kind === "ws" ? [d.w] : []; }
+/** function pendingOf(d: DockRow) => Number[] */
+function pendingOf(d) { return d.kind === "pending" ? [d.key] : []; }
+/** function folderOf(d: DockRow) => String[] */
+function folderOf(d) { return d.kind === "folder" ? [d.path] : []; }
+// A panel's options (PanelOptions, types/fresh.d.js).
+/** function panelOf(
+ *   id: String,
+ *   title: String,
+ *   place: String,
+ *   onClose: (() => Undefined) | Null,
+ * ) => PanelOptions */
+function panelOf(id, title, place, onClose) { return { id, title, place, onClose }; }
 
 // The start of today and of this week (Monday), in ms.
 /** function dayStarts() => {day: Number, week: Number} */
@@ -71,9 +88,7 @@ const STORE = "fresh-poc:orchestrator";
 const JUMPED = "fresh-poc:orchestrator:jumped-from";
 // The workspace jumped from last (`jump`), if this page remembers one.
 /** function jumpedFrom() => Number | Null */
-function jumpedFrom() {
-  try { const s = sessionStorage.getItem(JUMPED); return s === null ? null : Number(s); } catch { return null; }
-}
+function jumpedFrom() { return readTab(JUMPED); }
 // What a New Workspace folder is, as the machine's git says: being asked
 // about, not there, a folder outside git, in a git work tree (its top), or
 // not known (the machine could not be asked: why).
@@ -100,7 +115,7 @@ function whereOf(r) {
 const MARKS = new Map([["failed", "!"], ["pending", "…"], ...TERM_MARKS]);
 // A state's mark (a state this client does not know reads as unknown).
 /** function markOf(state: String) => String */
-export function markOf(state) { return MARKS.get(state) ?? "?"; }
+function markOf(state) { return MARKS.get(state) ?? "?"; }
 // The order a workspace's terminals decide its state in.
 const RANK = ["waiting", "done", "working", "idle", "unknown", "exited"];
 // A remote host's mark beside the state.
@@ -108,7 +123,7 @@ const HOST_MARK = new Map([["ssh", "⇅"], ["container", "⬢"], ["agent", "⧉"
 
 // A workspace's state: failed, else what its terminals say.
 /** function stateOf(w: WorkspaceEntry) => String */
-export function stateOf(w) {
+function stateOf(w) {
   if (w.error !== null) return "failed";
   const terms = listOf(w.status).flatMap((s) => s.terminals).map((t) => t.state);
   let best = terms.length > 0 ? "exited" : "idle";
@@ -126,7 +141,7 @@ function branchOf(w) { return listOf(w.status).flatMap((s) => listOf(s.branch)).
 
 // Its name: the user's, else its agent's terminal title, else its folder's.
 /** function displayName(w: WorkspaceEntry) => String */
-export function displayName(w) {
+function displayName(w) {
   const agent = listOf(w.status).flatMap((s) => s.terminals).filter((t) => t.agent && t.title !== "").map((t) => t.title);
   return listOf(w.label).filter((l) => l !== "").at(0) ?? agent.at(0) ?? w.name;
 }
@@ -176,6 +191,19 @@ function hostsIn(machines, choice) {
   if (choice.kind === "adding") return [];
   const name = choice.name;
   return machines.filter((x) => x.name === name).map((m) => m.host);
+}
+// The choice once the machines changed: a declared one no longer there
+// is this machine.
+/** function stillThere(machines: Machine[], c: MachineChoice) => MachineChoice */
+function stillThere(machines, c) { return c.kind === "declared" ? chosenOf(machines, [c.name]) : c; }
+// The declared machine a choice names, to remove (a list of at most one:
+// none for this machine, one being added, or a host of ~/.ssh/config,
+// which is not declared).
+/** function removableIn(machines: Machine[], c: MachineChoice) => String[] */
+function removableIn(machines, c) {
+  if (c.kind !== "declared") return [];
+  const name = c.name;
+  return machines.some((m) => m.name === name && !m.ssh_config) ? [name] : [];
 }
 // The machine choices: this machine, the declared ones, the hosts in
 // ~/.ssh/config (they need no declaring) and (`withAdd`) "Add…", which
@@ -310,7 +338,7 @@ export class Orchestrator {
   // Commands, keys, and seeing attention when this page is looked at
   // (once, after `new`).
   listen() {
-    try { Object.assign(this.prefs, JSON.parse(localStorage.getItem(STORE) || "{}") || {}); } catch {}
+    for (const kept of listOf(read(STORE))) Object.assign(this.prefs, kept);
     this.editor.bindKey("M-o", "orchestrator.focus");
     this.editor.bindKey("C-M-o", "orchestrator.switch");
     // From an agent's terminal too.
@@ -350,7 +378,7 @@ export class Orchestrator {
   has(id) { return this.list.some((w) => w.id === id); }
 
   savePrefs() {
-    try { localStorage.setItem(STORE, JSON.stringify(this.prefs)); } catch {}
+    write(STORE, this.prefs);
   }
 
   // ----------------------------------------------------------- events
@@ -403,8 +431,9 @@ export class Orchestrator {
     if (!pageLooked()) return;
     for (const s of workspaceIn(this.list, this.current).flatMap((w) => listOf(w.status))) {
       const done = s.terminals.some((t) => t.state === "done");
-      if (!s.attention && !done) return;
-      if (s.attention) this.editor.say(s.attention);
+      const attention = listOf(s.attention);
+      if (attention.length === 0 && !done) return;
+      for (const why of attention) this.editor.say(why);
       rpc("workspace.seen", {}).catch((_e) => {});
     }
   }
@@ -438,7 +467,7 @@ export class Orchestrator {
 
   jump() {
     for (const w of this.needing().slice(0, 1)) {
-      try { sessionStorage.setItem(JUMPED, String(this.current)); } catch {}
+      writeTab(JUMPED, this.current);
       this.switchTo(w.id);
       return;
     }
@@ -448,7 +477,7 @@ export class Orchestrator {
   jumpBack() {
     const id = jumpedFrom();
     if (id === null || !this.has(id) || id === this.current) { this.editor.say("No workspace to jump back to"); return; }
-    try { sessionStorage.setItem(JUMPED, String(this.current)); } catch {}
+    writeTab(JUMPED, this.current);
     this.switchTo(id);
   }
 
@@ -469,9 +498,9 @@ export class Orchestrator {
       items: this.list.filter((w) => w.status !== null).map((w) => ({
         label: `${markOf(stateOf(w))} ${displayName(w)}${w.id === this.current ? " (this one)" : ""}`,
         detail: [w.folder, hostText(w.host), branchOf(w), attentionOf(w)].filter((x) => x !== "").join(" · "),
-        value: w.id,
+        value: () => { this.switchTo(w.id); },
       })),
-      onAccept: (it) => { this.switchTo(it.value); },
+      onAccept: (it) => { it.value(); },
       onChange: (_it) => {},
       onCancel: () => {},
     });
@@ -481,7 +510,7 @@ export class Orchestrator {
 
   // The dock's panel, opened.
   openDock() {
-    const panel = this.editor.panel({ id: "orchestrator", title: "Orchestrator", place: "left", onClose: () => this.dockClosed() });
+    const panel = this.editor.panel(panelOf("orchestrator", "Orchestrator", "left", () => this.dockClosed()));
     if (!this.prefs.dock) { this.prefs.dock = true; this.savePrefs(); }
     this.renderDock();
     return panel;
@@ -493,20 +522,27 @@ export class Orchestrator {
   }
 
   // Whether the dock is on screen.
-  dockOpen() { const p = this.editor.shown("orchestrator"); return p !== undefined && p.open; }
+  dockOpen() {
+    /** const p: Panel | Null */
+    const p = this.editor.shown("orchestrator");
+    return p !== null && p.open;
+  }
 
   toggleDock() {
+    /** const p: Panel | Null */
     const p = this.editor.shown("orchestrator");
-    if (p !== undefined && p.open) p.close();
+    if (p !== null && p.open) p.close();
     else this.openDock().focus("dock");
   }
 
   // Alt+O: the keyboard to the dock (opening it), and back to the editor.
   focusDock() {
+    /** const p: Panel | Null */
     const p = this.editor.shown("orchestrator");
-    const open = p !== undefined && p.open;
-    if (p !== undefined && open && p.el.contains(document.activeElement)) { this.editor.focus(); return; }
-    (p !== undefined && open ? p : this.openDock()).focus("dock");
+    const open = p !== null && p.open;
+    const active = document.activeElement;
+    if (p !== null && open && active !== null && p.el.contains(active)) { this.editor.focus(); return; }
+    (p !== null && open ? p : this.openDock()).focus("dock");
   }
 
   setGroup(g) {
@@ -580,8 +616,9 @@ export class Orchestrator {
   }
 
   renderDock() {
+    /** const panel: Panel | Null */
     const panel = this.editor.shown("orchestrator");
-    if (panel === undefined || !panel.open) return;
+    if (panel === null || !panel.open) return;
     const others = this.needing();
     const waiting = others.filter((w) => stateOf(w) === "waiting").length, done = others.length - waiting;
     const total = this.list.length, shown = this.list.filter((w) => this.matches(w)).length;
@@ -616,41 +653,46 @@ export class Orchestrator {
           if (e.key === "/") { e.preventDefault(); panel.focus("q"); return; }
           for (const d of sel) {
             if (e.key === "F2" || e.key === "ContextMenu") { e.preventDefault(); this.editor.menu(this.rowMenu(d), belowSelected(e.currentTarget)); }
-            else if (d.kind === "ws" && e.key === "Delete") { e.preventDefault(); this.close(d.w, false); }
+            else if (e.key === "Delete") for (const w of workspaceOf(d)) { e.preventDefault(); this.close(w, false); }
           }
         },
       }),
     ]));
   }
 
+  // A dock row activated: a workspace switches to it (or retries opening
+  // it), a failed one being made is launched again.
   activate(d) {
-    if (d.kind === "ws") { const w = d.w; if (w.error !== null) this.retry(w); else this.switchTo(w.id); return; }
-    if (d.kind !== "pending") return;
-    const key = d.key;
-    const p = this.pending.find((x) => x.key === key);
-    if (p !== undefined && p.error !== "") this.launch(p, true);
+    for (const w of workspaceOf(d)) { if (w.error !== null) this.retry(w); else this.switchTo(w.id); }
+    for (const key of pendingOf(d)) {
+      const p = this.pending.find((x) => x.key === key);
+      if (p !== undefined && p.error !== "") this.launch(p, true);
+    }
   }
 
   // A dock row's menu.
   rowMenu(d) {
-    if (d.kind === "pending") {
-      const key = d.key;
-      const p = this.pending.find((x) => x.key === key);
-      if (p === undefined) return [];
-      return p.error !== ""
-        ? [action("Retry", null, () => this.launch(p, true)), action("Dismiss", null, () => this.dropPending(p))]
-        : [actionOf("Creating…", null, null, true, () => {})];
-    }
-    if (d.kind === "folder") {
-      const path = d.path;
+    for (const key of pendingOf(d)) return this.pendingMenu(key);
+    for (const path of folderOf(d)) {
       return [
         action("New Subfolder…", null, () => this.newFolder(path)),
         action("Rename…", null, () => this.renameFolder(path)),
         action("Delete Folder", null, () => this.deleteFolder(path)),
       ];
     }
-    if (d.kind !== "ws") return [action("New Folder…", null, () => this.newFolder(""))];
-    const w = d.w;
+    for (const w of workspaceOf(d)) return this.wsMenu(w);
+    return [action("New Folder…", null, () => this.newFolder(""))];
+  }
+  // The menu of a workspace being made (by its key).
+  pendingMenu(key) {
+    const p = this.pending.find((x) => x.key === key);
+    if (p === undefined) return [];
+    return p.error !== ""
+      ? [action("Retry", null, () => this.launch(p, true)), action("Dismiss", null, () => this.dropPending(p))]
+      : [actionOf("Creating…", null, null, true, () => {})];
+  }
+  // A workspace's row's menu.
+  wsMenu(w) {
     if (w.error !== null) {
       return [action("Retry", null, () => this.retry(w)), action("Rename…", null, () => this.rename(w)), action("Move to Folder…", null, () => this.move(w)), SEPARATOR, action("Dismiss", null, () => this.dismiss(w))];
     }
@@ -688,29 +730,27 @@ export class Orchestrator {
   // ----------------------------------------------------------- acting
 
   async rename(w) {
+    /** const name: String | Null */
     const name = await this.editor.ask({ title: "Workspace name", value: displayName(w), hint: "Empty: named after its agent's terminal, or its folder", select: true });
     if (name !== null) await changeWorkspace((t) => { this.editor.say(t); }, { workspace: w.id, name });
   }
 
   move(w) {
-    // A folder, or a new one.
-    const to = (folder, create) => ({ folder, create });
+    // Into a folder (the top level: ""), or a new one.
+    const into = async (folder) => { if (folder !== null) await changeWorkspace((t) => { this.editor.say(t); }, { workspace: w.id, folder }); };
+    const to = (folder) => () => { into(folder); };
     const items = [
-      { label: "Top level", detail: "", value: to("", false) },
-      ...this.folders.map((f) => ({ label: f, detail: "", value: to(f, false) })),
-      { label: "New folder…", detail: "", value: to("", true) },
+      { label: "Top level", detail: "", value: to("") },
+      ...this.folders.map((f) => ({ label: f, detail: "", value: to(f) })),
+      { label: "New folder…", detail: "", value: () => { this.newFolder("").then(into); } },
     ];
+    // (Each item's value is what choosing it does: the picks here share
+    // one type.)
     this.editor.pick({
       title: `Move ${displayName(w)} to`,
       value: "",
       items,
-      onAccept: (it) => {
-        const go = async () => {
-          const folder = it.value.create ? await this.newFolder("") : it.value.folder;
-          if (folder !== null) await changeWorkspace((t) => { this.editor.say(t); }, { workspace: w.id, folder });
-        };
-        go();
-      },
+      onAccept: (it) => { it.value(); },
       onChange: (_it) => {},
       onCancel: () => {},
     });
@@ -729,6 +769,7 @@ export class Orchestrator {
   }
 
   async renameFolder(path) {
+    /** const name: String | Null */
     const name = await this.editor.ask({ title: `Rename folder ${path}`, value: baseName(path), hint: "", select: true });
     if (!name || !name.trim()) return;
     const to = folderParent(path) ? `${folderParent(path)}/${name.trim()}` : name.trim();
@@ -747,7 +788,7 @@ export class Orchestrator {
 
   async dismiss(w) {
     if (!(await this.editor.confirm(`Forget ${displayName(w)}? Its folder stays where it is.`, "Dismiss"))) return;
-    await rpc("workspace.close", { workspace: w.id }).catch((e) => this.editor.say(failure(e)));
+    try { await rpc("workspace.close", { workspace: w.id }); } catch (e) { this.editor.say(failure(e)); }
   }
 
   // Close a workspace: its terminals and agents stop. Unsaved documents
@@ -778,8 +819,8 @@ export class Orchestrator {
     this.editor.pick({
       title: "Run agent",
       value: "",
-      items: AGENT_CHOICES.filter((c) => c.value !== "terminal").map((c) => ({ label: c.label, detail: "", value: c.value })),
-      onAccept: (it) => { this.runAgent(it.value); },
+      items: AGENT_CHOICES.filter((c) => c.value !== "terminal").map((c) => ({ label: c.label, detail: "", value: () => { this.runAgent(c.value); } })),
+      onAccept: (it) => { it.value(); },
       onChange: (_it) => {},
       onCancel: () => {},
     });
@@ -789,8 +830,10 @@ export class Orchestrator {
   // for its task (and a custom agent's command).
   async runAgent(choice) {
     const agent = listOf(agentById(choice));
+    /** const custom: String | Null */
     const custom = choice === "custom" ? await this.editor.ask({ title: "Command", value: this.prefs.custom, hint: "Runs in a terminal in the workspace's root, in your login shell", select: true }) : "";
     if (custom === null) return;
+    /** const prompt: String | Null */
     const prompt = agent.length > 0 ? await this.editor.ask({ title: `${agent[0].label}: the task (optional)`, value: "", hint: "", select: true }) : "";
     if (prompt === null) return;
     for (const command of listOf(commandFor(choice, this.prefs.auto, prompt, custom))) {
@@ -808,7 +851,7 @@ export class Orchestrator {
   // Working, Parked. Board: Backlog, Needs me, Working, Review. Tab or 1–2
   // switch the lens, Enter opens, n goes to the next one that needs you.
   workboard() {
-    const panel = this.editor.panel({ id: "workboard", title: "Workboard", place: "dialog", onClose: null });
+    const panel = this.editor.panel(panelOf("workboard", "Workboard", "dialog", null));
     // Where each workspace goes, from its state; idle with unsaved files
     // is work to review.
     const column = (w) => {
@@ -918,7 +961,7 @@ export class Orchestrator {
   // resume it in its folder.
   importSessions() {
     const st = { machine: this.machineChoice(this.prefs.machine), sessions: null, error: "", busy: false };
-    const panel = this.editor.panel({ id: "orchestrator-import", title: "Import Sessions", place: "dialog", onClose: null });
+    const panel = this.editor.panel(panelOf("orchestrator-import", "Import Sessions", "dialog", null));
     const scan = async () => {
       st.busy = true;
       st.error = "";
@@ -1041,7 +1084,7 @@ export class Orchestrator {
     // loaded as they are opened; the text box filters them by name, or (a
     // path, absolute or from ~) moves `base` there.
     const browse = { shown: false, base: "", text: "", dirs: new Map(), open: new Set(), sel: "", error: "", timer: 0 };
-    const panel = this.editor.panel({ id: "orchestrator-new", title: "New Workspace", place: "dialog", onClose: null });
+    const panel = this.editor.panel(panelOf("orchestrator-new", "New Workspace", "dialog", null));
     const worktree = () => f.git === "worktree" && where.kind === "repo";
     const go = async (background) => {
       if (f.busy || f.machine.kind === "adding" || !f.root.trim() || where.kind === "missing") return;
@@ -1113,6 +1156,29 @@ export class Orchestrator {
       } catch (e) { add.error = failure(e); }
       add.busy = false;
       render();
+    };
+    // The machines changed (as `machine.list` or `.remove` answered): a
+    // choice of one no longer there is this machine.
+    /** const machinesAre: (Machine[]) => Undefined */
+    const machinesAre = (machines) => {
+      this.machines = machines;
+      const was = f.machine;
+      f.machine = stillThere(machines, was);
+      add.back = stillThere(machines, add.back);
+      render();
+      if (!sameMachine(was, f.machine)) checkGit();
+    };
+    // The machines as the server has them now: another client may have
+    // declared one, or removed one, since this one was told.
+    const reread = async () => {
+      try { machinesAre((await rpc("machine.list", {})).machines); } catch (e) { f.error = failure(e); render(); }
+    };
+    // Forget declared machine `name`, once the user confirms (workspaces
+    // open on it stay open).
+    const removeMachine = async (name) => {
+      if (!(await this.editor.confirm(`Remove machine ${name}? Workspaces open on it stay open.`, "Remove Machine"))) { panel.focus("machine"); return; }
+      try { machinesAre((await rpc("machine.remove", { name })).machines); } catch (e) { f.error = failure(e); render(); }
+      panel.focus("machine");
     };
     // Load the folders in `path` on the chosen machine; with `asBase`, the
     // browser starts there.
@@ -1249,6 +1315,7 @@ export class Orchestrator {
         ui.row({ ...ui.BOX, class: "orch-opts" }, [
           labelled("Agent", agentSelect(f.agent, (v) => { f.agent = v; render(); })),
           labelled("Machine", this.machineSelect("machine", f.machine, true, machineChanged)),
+          ...removableIn(this.machines, f.machine).map((name) => ui.button({ ...ui.BUTTON, title: `Remove ${name} from the machines`, onClick: () => { removeMachine(name); } }, "Remove…")),
           ...(adding ? [] : [ui.checkbox({
             ...ui.CHECKBOX,
             key: "worktree",
@@ -1283,6 +1350,7 @@ export class Orchestrator {
     };
     render();
     checkGit();
+    reread();
     panel.focus(f.machine.kind === "adding" ? "add-target" : "prompt");
   }
 }

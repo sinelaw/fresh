@@ -556,7 +556,6 @@ mod tests {
         )
         .unwrap();
         let mut ml = MarkerList::new();
-        ml.set_buffer_size(100);
         // The face and key `diagnostic_to_overlay` gives an error.
         let error = Overlay::new(
             &mut ml,
@@ -582,7 +581,6 @@ mod tests {
         theme.set_modifier_key("editor.bracket_match_fg", Modifier::BOLD);
         theme.set_modifier_key("editor.fg", Modifier::ITALIC);
         let mut ml = MarkerList::new();
-        ml.set_buffer_size(100);
         let bracket = Overlay::new(
             &mut ml,
             0..10,
@@ -603,7 +601,6 @@ mod tests {
         theme.set_modifier_key("search.match_fg", Modifier::BOLD);
         theme.set_modifier_key("search.match_bg", Modifier::UNDERLINED);
         let mut ml = MarkerList::new();
-        ml.set_buffer_size(100);
         let o = themed_overlay(&mut ml, "search.match_fg", "search.match_bg", false);
         let out = run(&theme, &o, Some(theme.syntax_keyword));
         assert!(out
@@ -709,7 +706,6 @@ mod tests {
     fn selection_paints_over_ordinary_overlay() {
         let theme = Theme::load_builtin(crate::view::theme::THEME_DARK).unwrap();
         let mut ml = MarkerList::new();
-        ml.set_buffer_size(100);
         let o = Overlay::new(
             &mut ml,
             0..10,
@@ -728,7 +724,6 @@ mod tests {
     fn above_selection_overlay_keeps_its_bg_on_selected_text() {
         let theme = Theme::load_builtin(crate::view::theme::THEME_DARK).unwrap();
         let mut ml = MarkerList::new();
-        ml.set_buffer_size(100);
         let o = Overlay::new(
             &mut ml,
             0..10,
@@ -752,7 +747,6 @@ mod tests {
         theme.selection_bg = Color::Reset;
         theme.selection_modifier = Modifier::REVERSED;
         let mut ml = MarkerList::new();
-        ml.set_buffer_size(100);
         let o = Overlay::new(
             &mut ml,
             0..10,
@@ -774,7 +768,6 @@ mod tests {
         // Red keyword on Green diff-add bg: no collision → keep Red.
         let theme = Theme::load_builtin(THEME_TERMINAL).unwrap();
         let mut ml = MarkerList::new();
-        ml.set_buffer_size(100);
         let o = diff_add(&mut ml);
 
         let out = run(&theme, &o, Some(Color::Red));
@@ -790,7 +783,6 @@ mod tests {
 
         let theme = Theme::load_builtin(THEME_TERMINAL).unwrap();
         let mut ml = MarkerList::new();
-        ml.set_buffer_size(100);
         let o = diff_add(&mut ml);
         let hint_style = ViewTokenStyle {
             fg: fresh_core::api::TokenColor::from_ratatui(Color::Green),
@@ -813,7 +805,6 @@ mod tests {
         // rely on.
         let theme = Theme::load_builtin(THEME_TERMINAL).unwrap();
         let mut ml = MarkerList::new();
-        ml.set_buffer_size(100);
         let o = themed_overlay(&mut ml, "search.match_fg", "search.match_bg", false);
 
         let out = run(&theme, &o, Some(Color::Blue));
@@ -831,7 +822,6 @@ mod tests {
 
         let theme = Theme::load_builtin(THEME_TERMINAL).unwrap();
         let mut ml = MarkerList::new();
-        ml.set_buffer_size(100);
         let o = themed_overlay(&mut ml, "search.match_fg", "search.match_bg", false);
         let hint_style = ViewTokenStyle {
             fg: fresh_core::api::TokenColor::from_ratatui(Color::Blue),
@@ -868,7 +858,6 @@ mod tests {
 
         let theme = Theme::load_builtin(crate::view::theme::THEME_DARK).unwrap();
         let mut ml = MarkerList::new();
-        ml.set_buffer_size(100);
         let o = occurrence_overlay(&mut ml);
 
         let hl = painted_rgb(theme.semantic_highlight_bg, ColorCapability::TrueColor).unwrap();
@@ -910,7 +899,6 @@ mod tests {
     fn legible_fg_is_untouched_over_the_occurrence_highlight() {
         let theme = Theme::load_builtin(crate::view::theme::THEME_DARK).unwrap();
         let mut ml = MarkerList::new();
-        ml.set_buffer_size(100);
         let o = occurrence_overlay(&mut ml);
 
         // editor.fg is a near-white; it clears the bar on the highlight.
@@ -931,7 +919,6 @@ mod tests {
         // own default fg on the diff bg.
         let theme = Theme::load_builtin(THEME_TERMINAL).unwrap();
         let mut ml = MarkerList::new();
-        ml.set_buffer_size(100);
         let o = diff_add(&mut ml);
 
         let out = run(&theme, &o, None);

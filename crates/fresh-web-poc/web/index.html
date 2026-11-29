@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Fresh</title>
+<!-- No icon: the browser would otherwise ask for /favicon.ico, which there is none of. -->
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="vendor/xterm.css">
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="frame.css">
@@ -13,7 +15,7 @@
 <body>
 <div id="device" aria-hidden="true"></div>
 <div id="app">
-  <header id="topbar"><span class="brand">Fresh</span><nav id="menubar" role="menubar"></nav><span id="ws-name"></span><span class="hint">Ctrl+P commands · Ctrl+O files · Ctrl+` terminal</span><button id="skin-btn" title="Select Skin… (Ctrl+Alt+T: next skin)"></button></header>
+  <header id="topbar"><span class="brand">Fresh</span><nav id="menubar" role="menubar"></nav><span id="ws-name"></span><span class="hint"></span><button id="skin-btn"></button></header>
   <div id="main">
     <aside id="left-dock" class="hidden"></aside><div class="sash" data-sash="left"></div>
     <aside id="sidebar"><div id="side-panels"></div></aside><div class="sash" data-sash="sidebar"></div>

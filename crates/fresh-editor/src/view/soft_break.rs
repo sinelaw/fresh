@@ -466,7 +466,6 @@ mod tests {
     #[test]
     fn test_soft_break_remove_in_range_keeps_only_outside() {
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(200);
         let mut manager = SoftBreakManager::new();
 
         manager.add(&mut marker_list, ns(), 5, 0);
@@ -501,7 +500,6 @@ mod tests {
     #[test]
     fn test_soft_break_prefix_widens_a_too_narrow_indent() {
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(100);
         let mut manager = SoftBreakManager::new();
 
         manager.add_full(&mut marker_list, ns(), 10, 1, None, Some(prefix("▌ ")));
@@ -515,7 +513,6 @@ mod tests {
     #[test]
     fn test_soft_break_prefix_narrower_than_indent_keeps_the_indent() {
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(100);
         let mut manager = SoftBreakManager::new();
 
         manager.add_full(&mut marker_list, ns(), 10, 6, None, Some(prefix("▌ ")));
@@ -531,7 +528,6 @@ mod tests {
     #[test]
     fn test_soft_break_queries_agree_on_indent() {
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(100);
         let mut manager = SoftBreakManager::new();
 
         manager.add_full(&mut marker_list, ns(), 10, 1, None, Some(prefix("▌ ")));
@@ -553,7 +549,6 @@ mod tests {
     fn test_soft_break_remove_in_range_endpoint_semantics() {
         // Half-open: pos == start removed, pos == end kept.
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(100);
         let mut manager = SoftBreakManager::new();
 
         manager.add(&mut marker_list, ns(), 10, 0);
@@ -571,7 +566,6 @@ mod tests {
     #[test]
     fn test_soft_break_remove_in_range_bumps_version_only_on_change() {
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(100);
         let mut manager = SoftBreakManager::new();
 
         manager.add(&mut marker_list, ns(), 10, 0);
@@ -600,7 +594,6 @@ mod tests {
         const BREAKS_PER_LINE: usize = 5;
 
         let mut marker_list = MarkerList::new();
-        marker_list.set_buffer_size(LINES * LINE_BYTES);
         let mut manager = SoftBreakManager::new();
 
         let break_byte = |line: usize, k: usize| -> usize {
@@ -677,7 +670,6 @@ mod tests {
             #[test]
             fn prop_marker_index_consistent(ops in prop::collection::vec(arb_op(), 0..40)) {
                 let mut marker_list = MarkerList::new();
-                marker_list.set_buffer_size(BUFFER_SIZE);
                 let mut manager = SoftBreakManager::new();
 
                 for op in ops {

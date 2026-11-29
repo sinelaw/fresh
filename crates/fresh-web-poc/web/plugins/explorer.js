@@ -83,10 +83,9 @@ function cutClip(paths) { return { kind: "cut", paths }; }
 const SHOW = "fresh-poc:explorer";
 /** function savedShow() => Show */
 function savedShow() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(SHOW) || "{}");
-    return { hidden: saved.hidden === true, ignored: saved.ignored === true };
-  } catch { return { hidden: false, ignored: false }; }
+  /** const saved: Show | Null */
+  const saved = fresh.recall(SHOW);
+  return saved ?? { hidden: false, ignored: false };
 }
 
 export function activate(app) {
@@ -102,7 +101,18 @@ export function activate(app) {
   /** let show: Show */
   let show = savedShow();
   const visible = (e) => (show.hidden || !e.name.startsWith(".")) && (show.ignored || !e.ignored);
-  const panel = fresh.panel(app, { id: "explorer", title: "Explorer", place: "sidebar", onClose: null });
+  // The explorer's panel, made again when it is reopened after a close.
+  const makePanel = () => {
+    const p = fresh.panel(app, { id: "explorer", title: "Explorer", place: "sidebar", onClose: null });
+    p.actions([
+      { icon: "+", title: "New File…", run: () => ops.newFile(dirOf(root, current())) },
+      { icon: "⊞", title: "New Folder…", run: () => ops.newFolder(dirOf(root, current())) },
+      { icon: "⟳", title: "Refresh", run: () => refresh() },
+      { icon: "⊟", title: "Collapse All", run: () => fresh.run(app, "explorer.collapseAll") },
+    ]);
+    return p;
+  };
+  let panel = makePanel();
 
   const load = async (dir) => {
     // A folder that can't be listed shows nothing in it, and says why.
@@ -354,7 +364,15 @@ export function activate(app) {
   fresh.onBuffer(app, "buffer.activated", (buffer) => { for (const p of buffer.path()) reveal(p); });
   fresh.onBuffer(app, "buffer.saved", (_b) => { refresh(); });
   fresh.register(app, "explorer.focus", { title: "Explorer: Focus", hidden: false, run: () => panel.focus("tree") });
-  fresh.register(app, "explorer.toggle", { title: "View: Toggle File Explorer", hidden: false, run: () => fresh.run(app, "view.toggleSidebar") });
+  // Hide the explorer when it shows; else show it (in the sidebar, which
+  // is shown too).
+  fresh.register(app, "explorer.toggle", { title: "View: Toggle File Explorer", hidden: false, run: () => {
+    if (panel.visible) { panel.close(); return; }
+    panel = makePanel();
+    fresh.run(app, "view.showSidebar");
+    render();
+  } });
+  fresh.setMenuCheck(app, "explorer.toggle", () => panel.visible);
   fresh.register(app, "explorer.newFile", { title: "Explorer: New File…", hidden: false, run: () => ops.newFile(root) });
   fresh.register(app, "explorer.refresh", { title: "Explorer: Refresh", hidden: false, run: refresh });
   // The same on the explorer's selected row (the menu bar's Explorer menu).
@@ -371,7 +389,7 @@ export function activate(app) {
   } });
   const setShow = (next) => {
     show = next;
-    try { localStorage.setItem(SHOW, JSON.stringify(show)); } catch {}
+    fresh.remember(SHOW, show);
     render();
   };
   fresh.register(app, "explorer.toggleHidden", { title: "Explorer: Toggle Hidden Files", hidden: false, run: () => setShow({ hidden: !show.hidden, ignored: show.ignored }) });
@@ -379,12 +397,6 @@ export function activate(app) {
   fresh.addMenuItem(app, "Explorer", fresh.MENU_BAR_SEPARATOR);
   fresh.addMenuToggle(app, "Explorer", "explorer.toggleHidden", "Show Hidden Files", () => show.hidden);
   fresh.addMenuToggle(app, "Explorer", "explorer.toggleIgnored", "Show Gitignored Files", () => show.ignored);
-  panel.actions([
-    { icon: "+", title: "New File…", run: () => ops.newFile(dirOf(root, current())) },
-    { icon: "⊞", title: "New Folder…", run: () => ops.newFolder(dirOf(root, current())) },
-    { icon: "⟳", title: "Refresh", run: refresh },
-    { icon: "⊟", title: "Collapse All", run: () => fresh.run(app, "explorer.collapseAll") },
-  ]);
   fresh.register(app, "explorer.collapseAll", { title: "Explorer: Collapse All", hidden: false, run: () => { for (const d of [...open]) if (d !== root) collapse(d); render(); } });
   fresh.bindKey(app, "C-e", "explorer.focus");
   fresh.bindKey(app, "C-b", "explorer.toggle");

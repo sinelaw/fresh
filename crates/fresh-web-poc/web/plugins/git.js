@@ -11,7 +11,7 @@
 
 import { diffLines, mapLines, unifiedDiff } from "../js/diff.js";
 import * as fresh from "../js/api.js";
-import { found } from "../js/api.js";
+import { found, listOf } from "../js/api.js";
 import * as ui from "../js/ui.js";
 
 // A line's blame, at the row's end.
@@ -119,9 +119,6 @@ export function activate(app) {
 
   // ---------------------------------------------------------------- gutter
 
-  // A whole buffer's lines, without the empty one after a final newline.
-  /** const held: (HeldLines) => String[] */
-  const held = (L) => (L.lines[L.lines.length - 1] === "" ? L.lines.slice(0, -1) : L.lines);
   // The file at HEAD: its lines, not in HEAD, or git could not say (not
   // kept: asked again next time).
   /** const baseline: ({path: String, rel: String}) => Promise<Baseline> */
@@ -158,7 +155,7 @@ export function activate(app) {
     d.clear();
     if (base.kind === "unknown" && !told.has(f.path)) { told.add(f.path); fresh.message(app, `git: no changes shown for ${f.rel}: ${base.why}`); }
     if (base.kind !== "lines" || L === null) { b.render(); return; }
-    const edits = diffLines(base.lines, held(L));
+    const edits = diffLines(base.lines, fresh.textLines(L));
     if (!edits) { b.render(); return; }
     // An inserted line where a line was also deleted is a modified line.
     const added = new Set(), deletedAt = new Set();
@@ -212,13 +209,13 @@ export function activate(app) {
     if (L === null || !b.whole()) { fresh.message(app, "Blame needs the whole file"); return; }
     // Blame describes the file on disk; the buffer's lines map onto it.
     const disk = (await fresh.read(app, f.path)).replace(/\n$/, "").split("\n");
-    const map = mapLines(disk, held(L));
+    const map = mapLines(disk, fresh.textLines(L));
     const info = parseBlame(r.stdout);
     /** const byLine: Map<Number, Blamed> */
     const byLine = new Map();
     for (const x of info) byLine.set(x.line, x);
     d.clear();
-    held(L).forEach((text, i) => {
+    fresh.textLines(L).forEach((text, i) => {
       // The line on disk it is (none: changed since), and its blame.
       const onDisk = map === null ? [i] : found(map.get(i));
       const x = onDisk.flatMap((k) => found(byLine.get(k)));
@@ -231,6 +228,8 @@ export function activate(app) {
 
   // ---------------------------------------------------------------- log and diffs
 
+  // A diff in a tab. Its language is the diff grammar's, which colours each
+  // file's hunks in that file's language (from its `diff --git` header).
   const showDiff = (name, text) => fresh.createVirtual(app, {
     name, entries: [{ text, props: {}, style: null }],
     mode: null, readOnly: true, language: "diff", keep: false, place: "tab", lineNumbers: false,
@@ -271,20 +270,17 @@ export function activate(app) {
     const base = await baseline(f);
     if (base.kind === "untracked") { fresh.message(app, "Not in HEAD"); return; }
     if (base.kind === "unknown") { fresh.message(app, `git: ${base.why}`); return; }
-    const text = unifiedDiff(base.lines, held(L), `a/${file}`, `b/${file}`);
+    const text = unifiedDiff(base.lines, fresh.textLines(L), `a/${file}`, `b/${file}`);
     if (text === null) { fresh.message(app, "Too many changes to diff here"); return; }
     if (!text) { fresh.message(app, "No changes against HEAD"); return; }
-    showDiff(`diff ${b.name()}`, text);
+    showDiff(`diff ${b.name()}`, `diff --git a/${file} b/${file}\n${text}`);
   };
 
-  // A command, and its key ("" for none).
-  /** const reg: (String, String, () => Undefined, String) => Undefined */
-  const reg = (id, title, run, key) => { fresh.register(app, id, { title, hidden: false, run }); if (key) fresh.bindKey(app, key, id); };
-  reg("git.log", "Git: Log", () => { log([]); }, "C-S-g");
-  reg("git.logFile", "Git: Log of Current File", () => { const b = fresh.activeBuffer(app); if (b !== null) log(fileOf(b).map((f) => f.rel)); }, "");
-  reg("git.blame", "Git: Toggle Blame", () => { blame(); }, "");
-  reg("git.diffFile", "Git: Diff Current File", () => { diffFile(); }, "");
-  reg("git.nextChange", "Git: Next Change", () => { step(1); }, "M-F5");
-  reg("git.prevChange", "Git: Previous Change", () => { step(-1); }, "M-S-F5");
-  reg("git.refresh", "Git: Refresh", () => { baselines.clear(); const b = fresh.activeBuffer(app); if (b) markGutter(b); refreshBranch(); }, "");
+  fresh.registerKeyed(app, "git.log", "C-S-g", { title: "Git: Log", hidden: false, run: () => log([]) });
+  fresh.register(app, "git.logFile", { title: "Git: Log of Current File", hidden: false, run: async () => { for (const b of listOf(fresh.activeBuffer(app))) await log(fileOf(b).map((f) => f.rel)); } });
+  fresh.register(app, "git.blame", { title: "Git: Toggle Blame", hidden: false, run: blame });
+  fresh.register(app, "git.diffFile", { title: "Git: Diff Current File", hidden: false, run: diffFile });
+  fresh.registerKeyed(app, "git.nextChange", "M-F5", { title: "Git: Next Change", hidden: false, run: () => { step(1); } });
+  fresh.registerKeyed(app, "git.prevChange", "M-S-F5", { title: "Git: Previous Change", hidden: false, run: () => { step(-1); } });
+  fresh.register(app, "git.refresh", { title: "Git: Refresh", hidden: false, run: async () => { baselines.clear(); for (const b of listOf(fresh.activeBuffer(app))) await markGutter(b); await refreshBranch(); } });
 }

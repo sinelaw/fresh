@@ -40,53 +40,75 @@ const enc = new TextEncoder();
  * } */
 export class Wasm {
   // `module`: the compiled module `exports` are an instance's of.
+  /** method constructor(exports: WasmExports, module: WebAssemblyModule) => Undefined */
   constructor(exports, module) {
     /** this.x: WasmExports */
     this.x = exports;
-    /** this.module: WasmModule */
+    /** this.module: WebAssemblyModule */
     this.module = module;
   }
   // `n` bytes of the module's memory from `ptr`.
+  /** method bytesAt(ptr: Number, n: Number) => Uint8Array */
   bytesAt(ptr, n) { return new Uint8Array(this.x.memory.buffer).subarray(ptr, ptr + n); }
   // The little-endian u32 at byte `ptr` of the module's memory.
+  /** method u32(ptr: Number) => Number */
   u32(ptr) {
     const b = this.bytesAt(ptr, 4);
     return (b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24)) >>> 0;
   }
   // A [len u32][utf8] string at `ptr`.
   /** method str(ptr: Number) => String */
-  str(ptr) {
-    const n = this.u32(ptr);
-    return dec.decode(this.bytesAt(ptr + 4, n));
-  }
+  str(ptr) { return dec.decode(this.framed(ptr)); }
   // What the last failed call says.
+  /** method failed() => Error */
   failed() { return new Error(this.str(this.x.hl_error() >>> 0)); }
   // A call's code: throws what failed.
+  /** method check(code: Number) => Undefined */
   check(code) { if (code !== 0) throw this.failed(); }
   // A call's [n u32][n words] answer at `ptr` (0: it failed, thrown), as
   // its words.
   /** method words(ptr: Number) => Uint32Array */
   words(ptr) {
-    const at = ptr >>> 0;
-    if (at === 0) throw this.failed();
-    const n = this.u32(at);
+    const at = this.answer(ptr);
     // The answer buffer is u32-aligned in the module's memory.
-    return new Uint32Array(this.x.memory.buffer, at + 4, n).slice();
+    return new Uint32Array(this.x.memory.buffer, at + 4, this.u32(at)).slice();
   }
   // A [len u32][bytes] answer at `ptr` (0: it failed, thrown), copied out.
   /** method framed(ptr: Number) => Uint8Array */
   framed(ptr) {
-    const at = ptr >>> 0;
-    if (at === 0) throw this.failed();
+    const at = this.answer(ptr);
     return this.bytesAt(at + 4, this.u32(at)).slice();
   }
-  // `f(ptr, len)` with `bytes` copied into the module's memory.
-  withBytes(bytes, f) {
-    const p = this.x.hl_alloc(bytes.length) >>> 0;
-    if (p === 0) throw this.failed();
-    this.bytesAt(p, bytes.length).set(bytes);
-    try { return f(p, bytes.length); } finally { this.x.hl_free(p, bytes.length); }
+  // An answer's address (0: the call failed, thrown).
+  /** method answer(ptr: Number) => Number */
+  answer(ptr) {
+    const at = ptr >>> 0;
+    if (at === 0) throw this.failed();
+    return at;
   }
+}
+
+// `f(ptr)` with `n` bytes of module `w`'s memory to fill.
+/** function withSpace<T>(w: Wasm, n: Number, f: (Number) => T) => T */
+function withSpace(w, n, f) {
+  const p = w.x.hl_alloc(n) >>> 0;
+  if (p === 0) throw w.failed();
+  try { return f(p); } finally { w.x.hl_free(p, n); }
+}
+// `f(ptr, len)` with `bytes` copied into module `w`'s memory.
+/** function withBytes<T>(w: Wasm, bytes: Uint8Array, f: (Number, Number) => T) => T */
+export function withBytes(w, bytes, f) {
+  return withSpace(w, bytes.length, (p) => {
+    w.bytesAt(p, bytes.length).set(bytes);
+    return f(p, bytes.length);
+  });
+}
+// `f(ptr, len)` with `text`'s UTF-8 written into module `w`'s memory.
+/** function withText<T>(w: Wasm, text: String, f: (Number, Number) => T) => T */
+export function withText(w, text, f) {
+  // UTF-16 to UTF-8 is at most three bytes a unit.
+  const cap = 3 * text.length;
+  return withSpace(w, cap, (p) => f(p, enc.encodeInto(text, w.bytesAt(p, cap)).written));
 }
 
 // A list argument's parts (`hl_regions`, `hl_build`): a u32 word, or a
@@ -128,7 +150,7 @@ export async function loadWasm() {
   return new Wasm(instance.exports, module);
 }
 // A new instance of a compiled module.
-/** function instantiate(module: WasmModule) => Promise<Wasm> */
+/** function instantiate(module: WebAssemblyModule) => Promise<Wasm> */
 export async function instantiate(module) {
   const instance = await WebAssembly.instantiate(module, {});
   return new Wasm(instance.exports, module);

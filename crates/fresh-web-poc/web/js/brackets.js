@@ -11,8 +11,6 @@ export const CLOSE = new Map([[")", "("], ["]", "["], ["}", "{"]]);
 // How many lines a bracket's partner is looked for in.
 const SCAN_LINES = 5000;
 
-// A bracket on a line: its UTF-16 index and character.
-/** type Bracket = {k: Number, c: String} */
 /** function bracket(k: Number, c: String) => Bracket */
 function bracket(k, c) { return { k, c }; }
 

@@ -24,12 +24,13 @@
 // conceals covering its newlines join onto it.
 
 import { listOf } from "./maybe.js";
-import { EMPTY, restyler, drawnOf } from "./paint.js";
-import { clustersIn, unitsOf, bytesOf, widthOf, widthFrom, textWidth } from "./clusters.js";
+import { Lines } from "./buffer.js";
+import { EMPTY, restyler, drawnOf, plainStyle } from "./paint.js";
+import { clustersIn, unitsOf, bytesOf, widthOf, widthFrom, textWidth, TAB } from "./clusters.js";
 
 // A folded line's marker; a shown tab or space.
-const FOLD_MARK = drawnOf({ fg: "editor.line_number_fg", bg: null, bold: false, italic: false, underline: false, strike: false, mono: false, extendToLineEnd: false });
-const WHITESPACE = restyler({ fg: "editor.whitespace_indicator_fg", bg: null, bold: false, italic: false, underline: false, strike: false, mono: false, extendToLineEnd: false });
+const FOLD_MARK = drawnOf(plainStyle("editor.line_number_fg", null));
+const WHITESPACE = restyler(plainStyle("editor.whitespace_indicator_fg", null));
 
 // UTF-16 units of a line read for clusters at a time.
 const SLICE_UNITS = 4096;
@@ -39,7 +40,6 @@ export const cursorIn = (cursors, r) => cursors.some((c) => c >= r.start && c < 
 
 // A row's cell: its cluster, the byte it shows (none: text that is not the
 // buffer's), its style and its width in columns.
-/** type Cell = {ch: String, src: Number | Null, style: Drawn, w: Number} */
 // A row: of source text ("text": its block's first line, whether it
 // continues a wrapped line, the byte where its line ends when it does
 // (none: it wraps, a conceal runs on, or it is cut short), the background
@@ -69,7 +69,7 @@ function textRow(lineIdx, cont, start, col0) { return { kind: "text", cells: [],
 function virtualRow() { return { kind: "virtual", cells: [], col0: 0, col: 0, lineIdx: null, cont: false, eol: null, fill: null, edge: [], start: null, end: null }; }
 // Whether a conceal is revealed (a cursor is in its `reveal` range).
 /** function revealed(c: Conceal, cursors: Number[]) => Boolean */
-function revealed(c, cursors) { const rv = c.reveal; return rv !== null && cursorIn(cursors, rv); }
+export function revealed(c, cursors) { const rv = c.reveal; return rv !== null && cursorIn(cursors, rv); }
 
 // Decorations by position, typed.
 /** function noConceals() => Map<Number, Conceal> */
@@ -106,7 +106,7 @@ export function measuring(x) {
 /** function layoutKey(x: Layout, gen: Number) => String */
 export function layoutKey(x, gen) {
   const o = x.o;
-  return `${o.mode}:${o.wrap ? o.width : "-"}:${o.tab}:${gen}`;
+  return `${o.mode}:${o.wrap ? String(o.width) : "-"}:${o.tab}:${gen}`;
 }
 
 // Line `li`'s active decorations, gathered when a layout first reaches it.
@@ -359,7 +359,7 @@ function putCells(r, text, src, style) {
   for (let k = 0; k < c.n; k++) {
     const u = unitsOf(c, k);
     const ch = text.slice(i, i + u);
-    const w = ch === "\t" ? 4 - (r.col % 4) : widthOf(c, k);
+    const w = ch === "\t" ? TAB - (r.col % TAB) : widthOf(c, k);
     r.cells.push({ ch, src, style, w });
     r.col += w;
     i += u;
@@ -369,7 +369,7 @@ function putCells(r, text, src, style) {
 /** function finishRow(r: Row, width: Number) => Undefined */
 function finishRow(r, width) {
   for (const { text: v } of r.edge) {
-    const pad = width - r.col - widthFrom(v.text, r.col, 4);
+    const pad = width - r.col - widthFrom(v.text, r.col, TAB);
     if (pad > 0) putCells(r, " ".repeat(pad), null, EMPTY);
     putCells(r, v.text, null, drawnOf(v.style));
   }
@@ -417,7 +417,8 @@ export function ignoreMark(_col, _b) {}
 export function columnIn(r, p) {
   let col = r.col0;
   for (const c of r.cells) {
-    if (c.src !== null && c.src >= p) return col;
+    const src = c.src;
+    if (src !== null && src >= p) return col;
     col += c.w;
   }
   return col;
