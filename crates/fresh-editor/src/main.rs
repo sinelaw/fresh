@@ -7585,11 +7585,20 @@ where
             needs_render = true;
         }
 
-        if needs_render
+        let frame_due = needs_render
             && last_render.elapsed() >= FRAME_DURATION
             && !editor.should_suppress_render()
-            && !editor.holds_launch_frames()
-        {
+            && !editor.holds_launch_frames();
+        // Input that has already arrived goes into the frame about to be
+        // drawn: it is handled first (below), and the frame drawn on the next
+        // pass. Frames are paced from their start, so one that takes longer
+        // than the budget is followed straight by the next, and without this
+        // only one event would be handled between them. Input that keeps
+        // coming holds the frame back by one frame at most.
+        if frame_due && pending_event.is_none() && last_render.elapsed() < 2 * FRAME_DURATION {
+            pending_event = poll_event(Duration::ZERO, false)?;
+        }
+        if frame_due && pending_event.is_none() {
             let r0 = Instant::now();
             last_render_started = r0;
             let was_paste_pending = editor.is_paste_pending();
@@ -7621,7 +7630,11 @@ where
                 stdout().execute(crossterm::terminal::EndSynchronizedUpdate)?;
             }
             tracing::info!(target: "paste_timing", "render: {}ms (paste_pending={})", r0.elapsed().as_millis(), was_paste_pending);
-            last_render = Instant::now();
+            // The budget runs from the frame's start: frames come every
+            // FRAME_DURATION, not every FRAME_DURATION plus the time one takes
+            // to draw (16 + 4 ms capped a terminal program's updates at ~45 a
+            // second where it made 55).
+            last_render = r0;
             needs_render = false;
         }
 

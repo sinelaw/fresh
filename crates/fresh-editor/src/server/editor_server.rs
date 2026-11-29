@@ -663,8 +663,11 @@ impl EditorServer {
             // read by the web push below.)
             #[cfg_attr(not(feature = "web"), allow(unused_variables))]
             let drew_frame = if needs_render && last_render.elapsed() >= FRAME_DURATION {
-                let drew = self.render_and_broadcast()?;
+                // The budget runs from the frame's start, as in the
+                // in-process loop: a frame every FRAME_DURATION, not every
+                // FRAME_DURATION plus the time one takes.
                 last_render = Instant::now();
+                let drew = self.render_and_broadcast()?;
                 needs_render = false;
                 drew
             } else {
