@@ -6,7 +6,7 @@
 
 import { label, raw } from "../lib/widgets.ts";
 import { type Creator, claimPendingRemoteFacet, settleDismissed } from "./create.ts";
-import { type DockStore, customNameFor } from "./dock_store.ts";
+import { type DockStore, customNameFor, workspaceCustomName } from "./dock_store.ts";
 import { isInternalWorktreePath, listLinkedWorktrees, resolveCanonicalRepoRoot } from "./git.ts";
 import { type PlaceholderPages, applyResolvedLabel } from "./placeholder.ts";
 import { type Sessions, allSessions, discoveredIdFor, dropSession, forgetDiscoveredId, getSession, isClosing, putSession, sessionEntries, sessionIds, settleClosing } from "./sessions.ts";
@@ -357,4 +357,33 @@ export function syncWorktreeRefreshTimer(sy: SessionSync): void {
   if (want > 0) {
     sy.worktreeRefreshTimer = editor.setInterval(want, "orchestrator_worktree_refresh_tick");
   }
+}
+
+/// Resolve the `workspaceId | windowId` pair every workspace verb takes to a
+/// live session, or `null` when nothing matches.
+///
+/// Reconciles first for the same reason `listWorkspaces` does: a workspace
+/// created moments ago is only in the model once the host's window list has
+/// been folded in, and a caller acting on an id it was just handed should not
+/// have to sleep first.
+export function resolveWorkspace(sy: SessionSync, target: string | number): AgentSession | null {
+  reconcileSessions(sy);
+  // Match on either identity. `workspaceId` (the host's `stable_id`) is the
+  // one worth recording; `windowId` is accepted because it is right there in
+  // the same summary and a caller reaching for it is not wrong to.
+  if (typeof target === "number") return getSession(sy.sessions, target) ?? null;
+  if (!target) return null;
+  const windows = editor.listWindows();
+  for (const session of allSessions(sy.sessions)) {
+    const stable = windows.find((w) => w.id === session.id)?.stable_id;
+    if (stable === target) return session;
+  }
+  // A CLI caller may only have the dock's name or the window number.
+  if (/^-?\d+$/.test(target)) return getSession(sy.sessions, Number(target)) ?? null;
+  for (const session of allSessions(sy.sessions)) {
+    if (session.label === target || session.hostLabel === target || workspaceCustomName(sy.dockStore, session) === target) {
+      return session;
+    }
+  }
+  return null;
 }
