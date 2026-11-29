@@ -20,6 +20,7 @@ mod docs;
 mod hub;
 mod languages;
 mod lsp;
+mod lsp_edit;
 mod lsp_shapes;
 mod orchestrator;
 mod ot;

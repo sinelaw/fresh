@@ -9,7 +9,7 @@
 
 import { test as base, expect } from "@playwright/test";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -54,9 +54,11 @@ function freePort() {
  * content), with a HOME of its own (the server keeps its registry there;
  * `registry`, when given, is the one it finds kept: `{machines}` declares
  * machines). The project is a git repository with everything committed, so
- * the git plugin has nothing to say about it.
+ * the git plugin has nothing to say about it. `fakeLsp`, when given, is
+ * the capabilities (over its defaults) of testdata/fake-lsp.py, which then
+ * is the host's python language server.
  */
-export async function startServer(files = {}, registry = null) {
+export async function startServer(files = {}, registry = null, fakeLsp = null) {
   const bin = binary();
   if (!existsSync(bin)) throw new Error(`${bin} not found: run \`cargo build -p fresh-web-poc\` (or set FRESH_POC)`);
   const root = mkdtempSync(join(tmpdir(), "fresh-poc-e2e-"));
@@ -78,6 +80,15 @@ export async function startServer(files = {}, registry = null) {
     GIT_CONFIG_NOSYSTEM: "1",
   };
   delete env.FRESH_POC_WEB;
+  if (fakeLsp !== null) {
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    const script = resolve(dirname(fileURLToPath(import.meta.url)), "../testdata/fake-lsp.py");
+    const quote = (s) => `'${s.replace(/'/g, "'\\''")}'`;
+    writeFileSync(join(bin, "pyright-langserver"), `#!/bin/sh\nexec python3 ${quote(script)} ${quote(JSON.stringify(fakeLsp))}\n`);
+    chmodSync(join(bin, "pyright-langserver"), 0o755);
+    env.PATH = `${bin}:${env.PATH}`;
+  }
   const git = (...args) => spawnSync("git", ["-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: project, env, stdio: "ignore" });
   git("init", "-q");
   git("add", "-A");
@@ -119,12 +130,12 @@ export async function startServer(files = {}, registry = null) {
   };
 }
 
-/** One server for the tests of the spec file that calls this (`files` and
- * `registry` as `startServer` takes them). */
-export function useServer(files = {}, registry = null) {
+/** One server for the tests of the spec file that calls this (`files`,
+ * `registry` and `fakeLsp` as `startServer` takes them). */
+export function useServer(files = {}, registry = null, fakeLsp = null) {
   /** @type {{server: Awaited<ReturnType<typeof startServer>> | null}} */
   const held = { server: null };
-  test.beforeAll(async () => { held.server = await startServer(files, registry); });
+  test.beforeAll(async () => { held.server = await startServer(files, registry, fakeLsp); });
   test.afterAll(async () => { await held.server?.stop(); held.server = null; });
   return () => {
     if (held.server === null) throw new Error("no server");

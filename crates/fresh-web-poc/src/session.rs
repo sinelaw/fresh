@@ -21,9 +21,9 @@ use crate::hub::{Hub, Room};
 use crate::languages;
 use crate::orchestrator::{now_ms, Meta, Record};
 use crate::workspace::{self, Workspace};
-use crate::{lsp, lsp_shapes, ot, process, terminal};
+use crate::{lsp, lsp_edit, lsp_shapes, ot, process, terminal};
 use anyhow::Result;
-use fresh_core::file_uri::path_to_file_uri;
+use fresh_core::file_uri::{file_uri_to_path, path_to_file_uri};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -97,39 +97,48 @@ impl Session {
         let room = Room::new(hub.clone(), id);
         let docs: Arc<Mutex<Docs>> = Arc::default();
         let diags: DiagCounts = Arc::default();
-        let on_notify: lsp::OnNotify = {
-            let room = room.clone();
-            let docs = docs.clone();
-            let diags = diags.clone();
-            Arc::new(move |lang, event| match event {
-                lsp::ServerEvent::Notification("textDocument/publishDiagnostics", params) => {
-                    publish_diagnostics(&room, &docs, &diags, params)
-                }
-                lsp::ServerEvent::Notification(..) => {}
-                // Its viewers stop asking it (it stays failed until
-                // restarted; `lsp.status` says why).
-                lsp::ServerEvent::Ended => room.broadcast(&json!({
-                    "ev": "lsp.ended", "language": lang,
-                    "why": format!("the {lang} language server ended"),
-                })),
-            })
-        };
-        let session = Arc::new(Session {
-            id,
-            lsp: lsp::Lsp::new(ws.clone(), on_notify),
-            ws: ws.clone(),
-            hub,
-            room: room.clone(),
-            docs,
-            terms: terminal::Terms::default(),
-            procs: process::Procs::default(),
-            watches: process::Watches::default(),
-            trusted: AtomicBool::new(trusted),
-            diags,
-            attention: Mutex::new(None),
-            seen: Mutex::default(),
-            meta: Mutex::new(meta),
-            cpu: crate::skins::CpuSample::default(),
+        let session = Arc::new_cyclic(|weak: &std::sync::Weak<Session>| {
+            let on_notify: lsp::OnNotify = {
+                let room = room.clone();
+                let docs = docs.clone();
+                let diags = diags.clone();
+                Arc::new(move |lang, event| match event {
+                    lsp::ServerEvent::Notification("textDocument/publishDiagnostics", params) => {
+                        publish_diagnostics(&room, &docs, &diags, params)
+                    }
+                    lsp::ServerEvent::Notification(..) => {}
+                    // Its viewers stop asking it (it stays failed until
+                    // restarted; `lsp.status` says why).
+                    lsp::ServerEvent::Ended => room.broadcast(&json!({
+                        "ev": "lsp.ended", "language": lang,
+                        "why": format!("the {lang} language server ended"),
+                    })),
+                })
+            };
+            let on_request: lsp::OnRequest = {
+                let weak = weak.clone();
+                Arc::new(move |_lang, method, params| match weak.upgrade() {
+                    Some(s) => s.server_request(method, params),
+                    None => Value::Null,
+                })
+            };
+            Session {
+                id,
+                lsp: lsp::Lsp::new(ws.clone(), on_notify, on_request),
+                ws: ws.clone(),
+                hub,
+                room: room.clone(),
+                docs,
+                terms: terminal::Terms::default(),
+                procs: process::Procs::default(),
+                watches: process::Watches::default(),
+                trusted: AtomicBool::new(trusted),
+                diags,
+                attention: Mutex::new(None),
+                seen: Mutex::default(),
+                meta: Mutex::new(meta),
+                cpu: crate::skins::CpuSample::default(),
+            }
         });
         session.watches.start(room, ws);
         Session::follow_disk(&session);
@@ -1085,6 +1094,94 @@ impl Session {
         self.publish_status();
     }
 
+    /// What a language server asks of the workspace, answered: an edit to
+    /// apply (`workspace/applyEdit`); anything else is acknowledged.
+    fn server_request(&self, method: &str, params: &Value) -> Value {
+        match method {
+            "workspace/applyEdit" => match self.apply_edit(params) {
+                Ok(()) => json!({"applied": true}),
+                Err(e) => json!({"applied": false, "failureReason": e.to_string()}),
+            },
+            _ => Value::Null,
+        }
+    }
+
+    /// Apply a language server's `WorkspaceEdit` (`{label, edit}`) to the
+    /// documents of its files, all of it or none: every file's edits are
+    /// resolved (a stale version, an edit off its text, a huge file refuse
+    /// the whole) before any is made. An open document is edited through its
+    /// log, as an edit from the server, so every client sees it; a file not
+    /// open is opened for it, held by no client, and left unsaved, as the
+    /// terminal editor opens it in a buffer. Every client is told
+    /// (`lsp.edited`), with the files opened for it, which it shows.
+    fn apply_edit(&self, params: &Value) -> Result<()> {
+        let files =
+            lsp_edit::file_edits(&params["edit"]).map_err(|why| err(Code::BadRequest, why))?;
+        let mut docs = self.docs.lock().unwrap();
+        // The documents loaded for it: released if it is not made.
+        let mut loaded = vec![];
+        let resolved: Result<Vec<(u64, Vec<ot::Prim>)>> = files
+            .iter()
+            .map(|f| {
+                let id = match docs.by_uri(&f.uri) {
+                    Some(id) => id,
+                    None => {
+                        let Some(path) = file_uri_to_path(&f.uri) else {
+                            fail!(NotFound, "{} is not a file", f.uri);
+                        };
+                        let (id, new) = docs.load(&path, self.ws.fs())?;
+                        if new {
+                            loaded.push(id);
+                        }
+                        id
+                    }
+                };
+                let d = docs.get(id)?;
+                if d.buffer.is_large_file() {
+                    fail!(
+                        BadRequest,
+                        "{} is open as a large file, which language servers do not see",
+                        d.display()
+                    );
+                }
+                if f.version
+                    .is_some_and(|v| loaded.contains(&id) || v != d.version)
+                {
+                    fail!(
+                        BadRequest,
+                        "{} changed since the language server computed its edit",
+                        d.display()
+                    );
+                }
+                let prims =
+                    lsp_edit::prims(d, &f.edits).map_err(|why| err(Code::BadRequest, why))?;
+                Ok((id, prims))
+            })
+            .collect();
+        let resolved = resolved.inspect_err(|_| {
+            for id in &loaded {
+                docs.release(*id);
+            }
+        })?;
+        let mut opened = vec![];
+        for (id, prims) in resolved {
+            let d = docs.get(id)?;
+            if loaded.contains(&id) {
+                self.lsp_open(d)?;
+                opened.extend(d.origin.path().map(|p| p.to_string_lossy().into_owned()));
+            }
+            if !prims.is_empty() {
+                let ops = self.sequence(d, d.version, prims)?;
+                self.broadcast_ops(d, 0, ops);
+            }
+        }
+        let changes: usize = files.iter().map(|f| f.edits.len()).sum();
+        self.room.broadcast(&json!({
+            "ev": "lsp.edited", "label": params["label"].as_str(), "changes": changes, "opened": opened,
+        }));
+        Ok(())
+    }
+
     /// Any request about a document, by method: the server fills in the
     /// document (and the position, given `pos` as a byte offset) and returns
     /// the language server's result as it came. Positions in it are the
@@ -1803,6 +1900,135 @@ mod tests {
         s.check_disk();
         let ev = event(&mut rx, "doc.deleted", Duration::from_secs(1)).unwrap();
         assert_eq!(ev["info"]["modified"], true);
+    }
+
+    /// The fake language server (testdata/fake-lsp.py), with `caps` over
+    /// its capabilities.
+    fn fake_lsp(caps: Value) -> Vec<String> {
+        vec![
+            "python3".into(),
+            concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/fake-lsp.py").into(),
+            caps.to_string(),
+        ]
+    }
+
+    /// Ask the fake python server to run `command` with `arguments`.
+    fn fake_command(orch: &Orchestrator, c: u64, command: &str, arguments: Value) -> Value {
+        orch.dispatch(
+            c,
+            "lsp.call",
+            &json!({"language": "python", "method": "workspace/executeCommand",
+                    "params": {"command": command, "arguments": arguments}}),
+        )
+        .unwrap()
+    }
+
+    /// A text edit inserting `text` at the start of a file.
+    fn insert_at_start(text: &str) -> Value {
+        json!({"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": text})
+    }
+
+    #[test]
+    fn a_language_server_edits_open_and_unopened_files() {
+        let (dir, orch, s) = app(true);
+        let root = dir.path().canonicalize().unwrap();
+        for (f, t) in [("a.py", "x = 1\n"), ("b.py", "y = 2\n"), ("c.py", "z\n")] {
+            std::fs::write(root.join(f), t).unwrap();
+        }
+        let uri = |f: &str| path_to_file_uri(&root.join(f)).unwrap();
+        assert!(s.lsp.start("python", &fake_lsp(json!({}))).is_some());
+        let (c, mut rx) = client(&orch);
+        let a = orch
+            .dispatch(c, "doc.open", &json!({"path": "a.py"}))
+            .unwrap()["doc"]
+            .as_u64()
+            .unwrap();
+        let text = |id: u64| s.docs.lock().unwrap().get(id).unwrap().full_text().unwrap();
+        let apply = |edit: Value| {
+            fake_command(
+                &orch,
+                c,
+                "fake.apply",
+                json!([{"label": "Header", "edit": edit}]),
+            )
+        };
+
+        // An open document is edited through its log; a file not open is
+        // opened for it, unsaved, and the language server is told of both.
+        let r = apply(json!({"changes": {
+            uri("a.py"): [insert_at_start("# a\n")],
+            uri("b.py"): [insert_at_start("# b\n")],
+        }}));
+        assert_eq!(r, json!({"applied": true}));
+        let ops = event(&mut rx, "doc.ops", Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            (ops["doc"].clone(), ops["client"].clone()),
+            (json!(a), json!(0))
+        );
+        let ev = event(&mut rx, "lsp.edited", Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            (
+                ev["label"].clone(),
+                ev["changes"].clone(),
+                ev["opened"].clone()
+            ),
+            (json!("Header"), json!(2), json!([root.join("b.py")]))
+        );
+        assert_eq!(text(a), "# a\nx = 1\n");
+        let b = s.docs.lock().unwrap().by_path(&root.join("b.py")).unwrap();
+        {
+            let mut docs = s.docs.lock().unwrap();
+            let d = docs.get(b).unwrap();
+            assert!(d.clients.is_empty() && d.buffer.is_modified());
+        }
+        assert_eq!(text(b), "# b\ny = 2\n");
+        assert_eq!(
+            fake_command(&orch, c, "fake.text", json!([uri("b.py")])),
+            json!("# b\ny = 2\n")
+        );
+        assert_eq!(
+            fake_command(&orch, c, "fake.text", json!([uri("a.py")])),
+            json!("# a\nx = 1\n")
+        );
+        let joined = orch
+            .dispatch(c, "doc.open", &json!({"path": "b.py"}))
+            .unwrap();
+        assert_eq!(
+            (joined["doc"].as_u64(), joined["modified"].clone()),
+            (Some(b), json!(true))
+        );
+
+        // Refused whole: nothing changes, and a file opened for it goes.
+        let refused = |edit: Value, why: &str| {
+            let r = apply(edit);
+            assert_eq!(r["applied"], false, "{r}");
+            assert!(r["failureReason"].as_str().unwrap().contains(why), "{r}");
+        };
+        refused(
+            json!({"documentChanges": [
+                {"textDocument": {"uri": uri("c.py"), "version": null}, "edits": [insert_at_start("# c\n")]},
+                {"textDocument": {"uri": uri("a.py"), "version": 99}, "edits": [insert_at_start("# stale\n")]},
+            ]}),
+            "changed since",
+        );
+        let overlap = json!({"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 3}}, "newText": "q"});
+        refused(
+            json!({"changes": {uri("a.py"): [overlap.clone(), overlap]}}),
+            "overlap",
+        );
+        refused(
+            json!({"documentChanges": [{"kind": "delete", "uri": uri("a.py")}]}),
+            "delete",
+        );
+        assert_eq!(text(a), "# a\nx = 1\n");
+        assert!(s.docs.lock().unwrap().by_path(&root.join("c.py")).is_none());
+        // A versioned edit of the version the server was sent is made.
+        let v = s.docs.lock().unwrap().get(a).unwrap().version;
+        let r = apply(json!({"documentChanges": [
+            {"textDocument": {"uri": uri("a.py"), "version": v}, "edits": [insert_at_start("#")]},
+        ]}));
+        assert_eq!(r, json!({"applied": true}));
+        assert_eq!(text(a), "## a\nx = 1\n");
     }
 
     #[test]

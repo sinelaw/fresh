@@ -7,7 +7,9 @@
 //! (hover, definition, completion) are routed in and their replies routed
 //! back to whoever asked. Diagnostics are broadcast as plain data tagged with
 //! the document version they describe; each client anchors them in its own
-//! marker trees. The server keeps no annotations itself.
+//! marker trees. The server keeps no annotations itself. What a language
+//! server asks of the workspace (`workspace/applyEdit`) is answered by the
+//! workspace's handler.
 
 use crate::authority::{Authority, HostProc};
 use crate::workspace::Workspace;
@@ -24,6 +26,11 @@ use std::time::Duration;
 
 /// Called with every notification a server sends (`method`, `params`).
 pub type OnNotify = Arc<dyn Fn(&str, ServerEvent) + Send + Sync>;
+
+/// Called with every request a server makes of the workspace (`language`,
+/// `method`, `params`); returns the result it is answered with. Runs on the
+/// thread reading the server, so the server's next messages wait for it.
+pub type OnRequest = Arc<dyn Fn(&str, &str, &Value) -> Value + Send + Sync>;
 
 /// What a language's server tells the workspace unasked: a notification
 /// (its method and params), or that its output ended (it exited, or its
@@ -91,6 +98,7 @@ impl Server {
         cmd: &[String],
         ws: &Workspace,
         on_notify: OnNotify,
+        on_request: OnRequest,
     ) -> Result<Arc<Self>> {
         let (mut command, host) = ws.authority.command(&cmd[0], &cmd[1..], &ws.root);
         let mut child = command
@@ -133,7 +141,8 @@ impl Server {
                         }
                     }
                     (Some(m), Some(id)) => {
-                        // A request from the server: answer with defaults.
+                        // A request from the server: its settings are the
+                        // defaults; the rest is the workspace's to answer.
                         let result = if m == "workspace/configuration" {
                             let n = msg["params"]["items"]
                                 .as_array()
@@ -141,7 +150,7 @@ impl Server {
                                 .unwrap_or(0);
                             Value::Array(vec![Value::Null; n])
                         } else {
-                            Value::Null
+                            on_request(&lang, m, &msg["params"])
                         };
                         let _ = replies.send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
                     }
@@ -181,7 +190,12 @@ impl Server {
                             "completion": {"completionItem": {"snippetSupport": false}},
                             "definition": {},
                         },
-                        "workspace": {"configuration": true, "workspaceFolders": true},
+                        "workspace": {
+                            "configuration": true,
+                            "workspaceFolders": true,
+                            "applyEdit": true,
+                            "workspaceEdit": {"documentChanges": true, "failureHandling": "transactional"},
+                        },
                     },
                 },
             });
@@ -306,6 +320,7 @@ pub struct Lsp {
     /// with one command, the first time it is asked.
     installed: OnceLock<HashSet<String>>,
     on_notify: OnNotify,
+    on_request: OnRequest,
 }
 
 /// The languages a server is configured for, in the order reported.
@@ -333,12 +348,13 @@ fn probe_script(programs: &[String]) -> String {
 }
 
 impl Lsp {
-    pub fn new(ws: Arc<Workspace>, on_notify: OnNotify) -> Self {
+    pub fn new(ws: Arc<Workspace>, on_notify: OnNotify, on_request: OnRequest) -> Self {
         Lsp {
             ws,
             servers: Mutex::default(),
             installed: OnceLock::new(),
             on_notify,
+            on_request,
         }
     }
 
@@ -394,23 +410,37 @@ impl Lsp {
         command_for(language).is_some_and(|cmd| self.installed().contains(&cmd[0]))
     }
 
-    /// The server for `language`, starting it if it is installed.
+    /// The server for `language`, starting it if it is installed. One
+    /// asked for before (running, stopped or failed) stays as it is; the
+    /// host is looked at only to start one.
     pub fn server(&self, language: &str) -> Option<Arc<Server>> {
-        if !self.available(language) {
-            return None;
+        let known = self.servers.lock().unwrap().get(language).cloned();
+        match known {
+            Some(slot) => slot.running(),
+            None if self.available(language) => self.start(language, &command_for(language)?),
+            None => None,
         }
+    }
+
+    /// Start `language`'s server as `cmd` (unless one was asked for
+    /// meanwhile): the new one, or `None` when it did not start (its status
+    /// says why).
+    pub fn start(&self, language: &str, cmd: &[String]) -> Option<Arc<Server>> {
         let mut m = self.servers.lock().unwrap();
-        if let Some(s) = m.get(language) {
-            return s.running();
-        }
-        let cmd = command_for(language)?;
-        let slot = match Server::start(language, &cmd, &self.ws, self.on_notify.clone()) {
-            Ok(s) => Slot::Running(s),
-            Err(e) => Slot::Failed(format!("{}: {e}", cmd.join(" "))),
-        };
-        let s = slot.running();
-        m.insert(language.to_string(), slot);
-        s
+        m.entry(language.to_string())
+            .or_insert_with(|| {
+                match Server::start(
+                    language,
+                    cmd,
+                    &self.ws,
+                    self.on_notify.clone(),
+                    self.on_request.clone(),
+                ) {
+                    Ok(s) => Slot::Running(s),
+                    Err(e) => Slot::Failed(format!("{}: {e}", cmd.join(" "))),
+                }
+            })
+            .running()
     }
 
     /// Stop `language`'s server; it stays stopped (no file of the

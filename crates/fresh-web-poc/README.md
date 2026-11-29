@@ -139,7 +139,11 @@ lines matches the editor's detection rules: `[y/n]`, "Do you want to…",
 "Esc to cancel", …), `done` (quiet after at least 1.5 s of output nobody
 has looked at), `idle`, `unknown` (no output yet), `exited`. **Language servers** (`src/lsp.rs`): one per
 language, kept in sync from the edit log; requests are routed in, and
-diagnostics go out as data tagged with the version they describe.
+diagnostics go out as data tagged with the version they describe. What a
+server asks of the workspace is answered there: an edit it applies
+(`workspace/applyEdit`, `src/lsp_edit.rs`) is made to the documents whole
+or not at all — an open one through its log, as an edit from the server; a
+file not open is opened for it and left unsaved.
 **Ignore rules** (`Ignores` in `src/workspace.rs`) are git's:
 `.git/info/exclude`, the root's `.gitignore` and every nested `.gitignore`,
 a deeper file deciding over a shallower one, and nothing inside an ignored
@@ -293,7 +297,9 @@ is null for an untitled document saved as a file),
 `doc.reloaded` (`{doc, lost, info}`), `doc.info` (`{doc, info}`, after `doc.set`), `doc.indexing`, `doc.indexed`,
 `lsp.diagnostics`, `term.data`, `term.size`, `term.exit`, `proc.exit`,
 `fs.changed`, `workspace.trusted` (with the available language servers),
-`lsp.status` (`{status}`, after a server was restarted or stopped) —
+`lsp.status` (`{status}`, after a server was restarted or stopped),
+`lsp.edited` (`{label, changes, opened}`: a language server edited files;
+`opened`, those opened for it, which the client shows in tabs) —
 to the clients of the workspace they concern; and to every client,
 `workspace.added` (`{workspace}`), `workspace.removed` (`{workspace: id}`),
 `workspace.changed` (`{workspace}`: its name, folder, pin, or a retry),

@@ -1174,6 +1174,17 @@ export class App {
     if (open) return open;
     return this.adoptDoc(await rpc("doc.open", { path: abs }));
   }
+  // A file in a tab of the active split behind the one shown (the
+  // tab it has there, if it has one).
+  /** method openBehind(path: String) => Promise<Undefined> */
+  async openBehind(path) {
+    const b = await this.loadFile(path);
+    const pane = this.activePane;
+    if (pane.views.some((v) => v.buf === b)) return;
+    pane.newTab(b, false);
+    pane.renderTabs();
+    this.rememberLayout();
+  }
   // The buffer for an untitled document the server keeps (the page was
   // reloaded with its unsaved text).
   async loadUntitled(n) {
@@ -1577,6 +1588,14 @@ export class App {
       this.lspStatus[ev.language] = failedServer(ev.why);
       this.host.emitStatus(this.lspStatus);
       this.updateStatus();
+      return;
+    }
+    if (ev.ev === "lsp.edited") {
+      // A language server edited files (running a command, typically a
+      // code action's): those that were not open are opened, unsaved, in
+      // tabs behind the one shown, as the terminal editor opens them.
+      for (const p of ev.opened) this.openBehind(p).catch((e) => { this.setStatus(failure(e)); });
+      for (const l of listOf(ev.label)) this.setStatus(`Applied: ${l} (${ev.changes} change(s))`);
       return;
     }
     if (ev.ev === "workspace.trusted") {

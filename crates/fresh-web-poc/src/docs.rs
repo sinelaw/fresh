@@ -567,13 +567,22 @@ impl Docs {
     /// Open `path` for `client`, or join the document already open for it.
     /// Returns the id and whether it was newly opened.
     pub fn open(&mut self, client: u64, path: &Path, fs: Fs) -> Result<(u64, bool)> {
+        let (id, new) = self.load(path, fs)?;
+        self.get(id)?.clients.insert(client);
+        Ok((id, new))
+    }
+
+    /// The document of `path`: the one open, or the file loaded now, held
+    /// by no client (the server edits it for a language server; it stays
+    /// while it has unsaved changes, see [`Self::release`]). Returns the id
+    /// and whether it was newly loaded.
+    pub fn load(&mut self, path: &Path, fs: Fs) -> Result<(u64, bool)> {
         let path = fs
             .canonicalize(host(path).as_host_path())
             .map(PathBuf::from)
             .unwrap_or_else(|_| path.to_path_buf());
         if let Some(&id) = self.by_path.get(&path) {
-            if let Some(d) = self.docs.get_mut(&id) {
-                d.clients.insert(client);
+            if self.docs.contains_key(&id) {
                 return Ok((id, false));
             }
         }
@@ -599,8 +608,6 @@ impl Docs {
         }
         self.next_id += 1;
         let id = self.next_id;
-        let mut clients = HashSet::new();
-        clients.insert(client);
         let language = languages::of_path(&path, buffer.first_line_lossy().as_deref());
         self.docs.insert(
             id,
@@ -611,7 +618,7 @@ impl Docs {
                 buffer,
                 version: 0,
                 log: VecDeque::new(),
-                clients,
+                clients: HashSet::new(),
                 readonly,
                 disk,
                 reported: None,
@@ -718,16 +725,27 @@ impl Docs {
     /// reads it from disk. While other clients hold the document its
     /// changes are theirs too and stay. Returns the document when it went.
     pub fn close(&mut self, client: u64, id: u64, discard: bool) -> Option<Doc> {
-        let d = self.docs.get_mut(&id)?;
-        d.clients.remove(&client);
-        if d.clients.is_empty() && (discard || !d.buffer.is_modified()) {
-            let d = self.docs.remove(&id)?;
-            if let Some(p) = d.origin.path() {
-                self.by_path.remove(p);
-            }
-            return Some(d);
+        self.docs.get_mut(&id)?.clients.remove(&client);
+        self.drop_unheld(id, discard)
+    }
+
+    /// Drop `id` when no client holds it and it has nothing unsaved: a
+    /// document loaded for an edit that was not made. Returns it when it
+    /// went.
+    pub fn release(&mut self, id: u64) -> Option<Doc> {
+        self.drop_unheld(id, false)
+    }
+
+    fn drop_unheld(&mut self, id: u64, discard: bool) -> Option<Doc> {
+        let d = self.docs.get(&id)?;
+        if !d.clients.is_empty() || (d.buffer.is_modified() && !discard) {
+            return None;
         }
-        None
+        let d = self.docs.remove(&id)?;
+        if let Some(p) = d.origin.path() {
+            self.by_path.remove(p);
+        }
+        Some(d)
     }
 
     /// The documents of `path` or of files under it, in id order.
