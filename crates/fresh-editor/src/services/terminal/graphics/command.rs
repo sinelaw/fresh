@@ -280,7 +280,10 @@ pub(super) fn load_payload(
         b'f' | b't' => {
             read_image_file(cmd, &payload.bytes).ok_or("EBADF:Failed to read image file")?
         }
-        b's' => read_shared_memory(cmd, &payload.bytes).ok_or("EBADF:Failed to read image file")?,
+        b's' => read_shared_memory(cmd, &payload.bytes).map_err(|why| {
+            tracing::debug!("terminal image: shared memory not read: {why}");
+            "EBADF:Failed to read image file".to_string()
+        })?,
         _ => return Err("EBADF:Failed to read image file".into()),
     };
     if bytes.is_empty() {
@@ -409,17 +412,18 @@ fn read_image_file(cmd: &Command, payload: &[u8]) -> Option<Vec<u8>> {
 /// `/dev/shm` must not stall the terminal), checked to be a shared memory
 /// object ([`is_shared_memory_object`]) and read ([`read_object`]).
 #[cfg(unix)]
-fn read_shared_memory(cmd: &Command, payload: &[u8]) -> Option<Vec<u8>> {
+fn read_shared_memory(cmd: &Command, payload: &[u8]) -> Result<Vec<u8>> {
     use std::os::fd::FromRawFd;
+    let os_error = |what: &str| format!("{what}: {}", std::io::Error::last_os_error());
     let name = base64::engine::general_purpose::STANDARD
         .decode(payload)
-        .ok()?;
-    let name = std::ffi::CString::new(name).ok()?;
+        .map_err(|e| format!("name is not base64: {e}"))?;
+    let name = std::ffi::CString::new(name).map_err(|_| "name holds a NUL".to_string())?;
     // SAFETY: `name` is a valid NUL-terminated string; the result is
     // checked before use.
     let fd = unsafe { libc::shm_open(name.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK, 0) };
     if fd < 0 {
-        return None;
+        return Err(os_error("shm_open"));
     }
     // SAFETY: `fd` was just opened and nothing else owns it; the `File`
     // closes it.
@@ -427,10 +431,16 @@ fn read_shared_memory(cmd: &Command, payload: &[u8]) -> Option<Vec<u8>> {
     // The open descriptor keeps the object readable after its name goes.
     // SAFETY: as for `shm_open`.
     unsafe { libc::shm_unlink(name.as_ptr()) };
-    let meta = file.metadata().ok()?;
+    let meta = file.metadata().map_err(|e| format!("fstat: {e}"))?;
     let len = meta.len();
-    if !is_shared_memory_object(&meta) || len == 0 {
-        return None;
+    if !is_shared_memory_object(&meta) {
+        return Err(format!(
+            "not a shared memory object: {:?}",
+            meta.file_type()
+        ));
+    }
+    if len == 0 {
+        return Err("the object is empty".into());
     }
     let offset = u64::from(cmd.offset).min(len);
     let end = if cmd.size != 0 {
@@ -440,7 +450,7 @@ fn read_shared_memory(cmd: &Command, payload: &[u8]) -> Option<Vec<u8>> {
     };
     // What is read is limited, not the object: a part of a large one is fine.
     if end - offset > MAX_FILE_BYTES {
-        return None;
+        return Err(format!("{} bytes is too much to read", end - offset));
     }
     read_object(&file, offset, end, len)
 }
@@ -466,18 +476,19 @@ fn is_shared_memory_object(_meta: &std::fs::Metadata) -> bool {
 /// program shrank the object while it was being copied, and a short read
 /// is just an error.
 #[cfg(all(unix, not(target_os = "macos")))]
-fn read_object(file: &std::fs::File, offset: u64, end: u64, _len: u64) -> Option<Vec<u8>> {
+fn read_object(file: &std::fs::File, offset: u64, end: u64, _len: u64) -> Result<Vec<u8>> {
     use std::os::unix::fs::FileExt;
     let mut bytes = vec![0; (end - offset) as usize];
-    file.read_exact_at(&mut bytes, offset).ok()?;
-    Some(bytes)
+    file.read_exact_at(&mut bytes, offset)
+        .map_err(|e| format!("pread: {e}"))?;
+    Ok(bytes)
 }
 
 /// The same on macOS, whose shared memory objects can't be `read`, only
 /// mapped. They can't be resized once sized either, so the mapping can't
 /// fault.
 #[cfg(target_os = "macos")]
-fn read_object(file: &std::fs::File, offset: u64, end: u64, len: u64) -> Option<Vec<u8>> {
+fn read_object(file: &std::fs::File, offset: u64, end: u64, len: u64) -> Result<Vec<u8>> {
     use std::os::fd::AsRawFd;
     // SAFETY: a read-only shared mapping of `len` bytes of an object of at
     // least that size; it is copied out and unmapped before returning.
@@ -491,18 +502,21 @@ fn read_object(file: &std::fs::File, offset: u64, end: u64, len: u64) -> Option<
             0,
         );
         if map == libc::MAP_FAILED {
-            return None;
+            return Err(format!(
+                "mmap of {len} bytes: {}",
+                std::io::Error::last_os_error()
+            ));
         }
         let all = std::slice::from_raw_parts(map as *const u8, len as usize);
         let bytes = all[offset as usize..end as usize].to_vec();
         libc::munmap(map, len as usize);
-        Some(bytes)
+        Ok(bytes)
     }
 }
 
 #[cfg(not(unix))]
-fn read_shared_memory(_cmd: &Command, _payload: &[u8]) -> Option<Vec<u8>> {
-    None
+fn read_shared_memory(_cmd: &Command, _payload: &[u8]) -> Result<Vec<u8>> {
+    Err("shared memory is not supported on this platform".into())
 }
 
 fn is_deletable_temp_file(path: &std::path::Path) -> bool {
@@ -572,10 +586,15 @@ mod tests {
         let control = "a=t,t=s,f=24,s=1,v=1,O=3,S=3;";
         let raw = format!("{control}{payload}");
         let (cmd, payload) = Command::parse(raw.as_bytes());
-        let image = load(&cmd, payload, true).expect("shared memory loads");
-        assert_eq!(image.bytes, [4, 5, 6]);
-        // Unlinked: a second read finds nothing.
-        assert!(load(&cmd, payload, true).is_err());
+        // Read directly, so a failure says which step failed and why.
+        let bytes = read_shared_memory(&cmd, payload)
+            .unwrap_or_else(|why| panic!("shared memory is read: {why}"));
+        assert_eq!(bytes, [4, 5, 6]);
+        // Unlinked: a second transmission naming it finds nothing.
+        assert_eq!(
+            load(&cmd, payload, true).err().as_deref(),
+            Some("EBADF:Failed to read image file")
+        );
     }
     #[cfg(unix)]
     #[test]
