@@ -53,6 +53,20 @@ pub struct Cursor {
     /// missing newlines. Not carried by MoveCursor events — transient view
     /// state like `block_anchor`.
     pub virtual_lines_below: usize,
+
+    /// The position at which this cursor is drawn at the end of the visual
+    /// row above, rather than at the start of the row it opens.
+    ///
+    /// A soft wrap that breaks inside a run with no whitespace in it — CJK
+    /// text, `wrap_mode: "char"`, a token longer than the row — leaves the
+    /// position just past the row's last character equal to the first byte of
+    /// the row below. One byte, two places on screen: `End` means the first,
+    /// everything else the second. `End` sets this to tell them apart.
+    ///
+    /// Only meaningful while `position` is still this value (see
+    /// [`Self::at_wrap_end`]): a move or an edit leaves it. Not carried by
+    /// MoveCursor events — transient view state like `virtual_lines_below`.
+    pub wrap_end_at: Option<usize>,
 }
 
 impl Cursor {
@@ -66,6 +80,7 @@ impl Cursor {
             block_anchor: None,
             deselect_on_move: true, // Default: movement clears selection
             virtual_lines_below: 0,
+            wrap_end_at: None,
         }
     }
 
@@ -79,7 +94,15 @@ impl Cursor {
             block_anchor: None,
             deselect_on_move: true, // Default: movement clears selection
             virtual_lines_below: 0,
+            wrap_end_at: None,
         }
+    }
+
+    /// Whether the cursor is drawn at the end of the row above its byte: it
+    /// is where `End` left it on a row wrapped inside a run (see
+    /// [`Self::wrap_end_at`]).
+    pub fn at_wrap_end(&self) -> bool {
+        self.wrap_end_at == Some(self.position)
     }
 
     /// Is the cursor collapsed (no selection)?
