@@ -1,7 +1,7 @@
 //! Regression coverage for the "Orchestrator new session shows
 //! empty buffer until a key is pressed" bug.
 //!
-//! User-facing flow (`Orchestrator: Open` → `Alt+N` → fill `Agent
+//! User-facing flow (`Orchestrator: New Workspace` → fill `Agent
 //! Command` with `python3` → submit) opens the new session's tab
 //! on a terminal buffer, but the content area paints blank. Any
 //! printable keystroke (e.g. `a`) makes the live grid appear.

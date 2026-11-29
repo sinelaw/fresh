@@ -10,7 +10,7 @@ The **dock** is the column on the left that lists your workspaces. Pick one to s
 
 ## The dock
 
-Open or close it from **View → Orchestrator Dock**, with **Orchestrator: Toggle Dock**, or with the dock's `×`. `Alt+O` moves the keyboard into the dock and back out again, opening it if it is hidden. In the dock, `↑` and `↓` switch workspaces as you move.
+Open or close it from **View → Orchestrator Dock**, with **Orchestrator: Toggle Dock**, or with the dock's `×`. **Orchestrator: Open** opens it with the keyboard in its search, to find a workspace by name. `Alt+O` moves the keyboard into the dock and back out again, opening it if it is hidden. In the dock, `↑` and `↓` switch workspaces as you move.
 
 Each row shows the workspace's state at its right edge, in one column down the dock, so you can tell at a glance where you are needed. A remote workspace's machine (`⇅` SSH, `⎈` Kubernetes, `⬢` dev container) is shown just to its left, with the git summary (`↑2 +14`) before both:
 

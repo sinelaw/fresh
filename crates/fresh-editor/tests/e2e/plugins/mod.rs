@@ -62,7 +62,6 @@ pub mod orchestrator_discover_sessions;
 pub mod orchestrator_machines;
 pub mod orchestrator_new_dialog;
 pub mod orchestrator_new_session_renders;
-pub mod orchestrator_open_cross_project;
 pub mod orchestrator_plugin_api;
 pub mod package_manager;
 pub mod plugin;
