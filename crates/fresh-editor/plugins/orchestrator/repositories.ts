@@ -12,7 +12,7 @@
 
 import { type BrowseEntry, type BrowseSource } from "../lib/pickers.ts";
 import { raw } from "../lib/widgets.ts";
-import { REMOTE_CREATE_TIMEOUT_S, REMOTE_PROBE_TIMEOUT_S, loadMachines, machineById } from "./machines.ts";
+import { type Machines, REMOTE_CREATE_TIMEOUT_S, REMOTE_PROBE_TIMEOUT_S, loadMachines, machineById } from "./machines.ts";
 import { remoteShellPath } from "./shell.ts";
 import { parseSshTarget } from "./ssh.ts";
 import { type CloneJob, type ClonePathCheck, type Machine, type Repository } from "./types.ts";
@@ -20,17 +20,30 @@ import { expandHome, isSafeMachineId, lastErrorLine, parentDir, samePath, shQuot
 
 const editor = getEditor();
 
-export const REPOS_NS = "repositories";
+// The project registry as read from disk, and the machines its clones are
+// on. Make one with `createProjects`; only this module reads or changes its
+// fields.
+export interface Projects {
+  machines: Machines;
+  cache: Repository[] | null;
+}
+
+export function createProjects(machines: Machines): Projects {
+  return {
+    machines,
+    cache: null,
+  };
+}
+
+const REPOS_NS = "repositories";
 
 export const DEFAULT_CLONE_NEW_TO = "~/src/<name>";
 
-let reposCache: Repository[] | null = null;
-
-export function invalidateRepositories(): void {
-  reposCache = null;
+export function invalidateRepositories(px: Projects): void {
+  px.cache = null;
 }
 
-export function parseRepository(raw: string): Repository | null {
+function parseRepository(raw: string): Repository | null {
   try {
     const x = JSON.parse(raw) as Partial<Repository>;
     if (typeof x.id !== "string" || typeof x.name !== "string") return null;
@@ -51,8 +64,8 @@ export function parseRepository(raw: string): Repository | null {
   }
 }
 
-export function loadRepositories(): Repository[] {
-  if (reposCache) return reposCache;
+export function loadRepositories(px: Projects): Repository[] {
+  if (px.cache) return px.cache;
   const out: Repository[] = [];
   for (const id of editor.stateKeys(REPOS_NS)) {
     if (!isSafeMachineId(id)) continue;
@@ -61,28 +74,28 @@ export function loadRepositories(): Repository[] {
     if (r && r.id === id) out.push(r);
   }
   out.sort((a, b) => a.name.localeCompare(b.name));
-  reposCache = out;
+  px.cache = out;
   return out;
 }
 
-export function repoById(id: string | null): Repository | null {
+export function repoById(px: Projects, id: string | null): Repository | null {
   if (!id) return null;
-  return loadRepositories().find((r) => r.id === id) ?? null;
+  return loadRepositories(px).find((r) => r.id === id) ?? null;
 }
 
-export function upsertRepository(r: Repository): void {
+export function upsertRepository(px: Projects, r: Repository): void {
   if (!isSafeMachineId(r.id)) return;
   editor.stateSet(REPOS_NS, r.id, JSON.stringify(r, null, 2));
-  invalidateRepositories();
+  invalidateRepositories(px);
 }
 
-export function removeRepository(id: string): void {
+export function removeRepository(px: Projects, id: string): void {
   if (!isSafeMachineId(id)) return;
   editor.stateDelete(REPOS_NS, id);
-  invalidateRepositories();
+  invalidateRepositories(px);
 }
 
-export function newRepoId(): string {
+function newRepoId(): string {
   return `r-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
 }
 
@@ -107,13 +120,13 @@ export function sameRemote(a: string, b: string): boolean {
 }
 
 // The remote as a row shows it: `github.com/sinelaw/fresh`, or `local only`.
-export function repoRemoteLabel(r: Repository): string {
+export function repoRemoteLabel(px: Projects, r: Repository): string {
   if (r.remote) return remoteIdentity(r.remote);
   // Nothing to clone from, so where it is says what it is: the path on this
   // machine, or `machine:path` elsewhere.
-  const at = cloneMachineKeys()
+  const at = cloneMachineKeys(px)
     .filter((k) => r.clones[k])
-    .map((k) => (k === "local" ? tildePath(expandHome(r.clones[k])) : `${machineKeyLabel(k)}:${r.clones[k]}`));
+    .map((k) => (k === "local" ? tildePath(expandHome(r.clones[k])) : `${machineKeyLabel(px, k)}:${r.clones[k]}`));
   if (at.length) return at.join(" · ");
   return r.kind === "folder" ? editor.t("repo.plain_folder") : editor.t("repo.local_only");
 }
@@ -125,19 +138,19 @@ export function machineOptionKey(o: MachineOption | undefined): string | null {
   return o.kind === "local" || o.kind === "machine" ? o.key : null;
 }
 
-export function machineKeyLabel(key: string): string {
+export function machineKeyLabel(px: Projects, key: string): string {
   if (key === "local") return editor.t("machine.local");
-  return machineById(key)?.name ?? key;
+  return machineById(px.machines, key)?.name ?? key;
 }
 
 // Every machine a main clone can live on, in the Machine control's order.
-export function cloneMachineKeys(): string[] {
-  return ["local", ...loadMachines().map((m) => m.id)];
+export function cloneMachineKeys(px: Projects): string[] {
+  return ["local", ...loadMachines(px.machines).map((m) => m.id)];
 }
 
 // Ask one machine about one path: does it exist, is it a repository, what is
 // its origin and branch. Local runs git directly; a remote asks once over ssh.
-export async function checkClonePath(
+export async function checkClonePath(px: Projects, 
   machineKey: string,
   path: string,
   remote: string,
@@ -154,7 +167,7 @@ export async function checkClonePath(
     "git rev-parse --show-toplevel 2>/dev/null || echo",
     "git status --porcelain 2>/dev/null | head -1",
   ].join("; ");
-  const h = machineShell(machineKey, script, REMOTE_PROBE_TIMEOUT_S);
+  const h = machineShell(px, machineKey, script, REMOTE_PROBE_TIMEOUT_S);
   if (!h) return { ...none, state: "unreachable", error: editor.t("repo.err_no_ssh") };
   const r = await h;
   if (r.exit_code !== 0) {
@@ -178,9 +191,9 @@ export async function checkClonePath(
 }
 
 // The ssh argv for a saved ssh machine's key.
-export function machineKeySshArgv(key: string, timeout: number): string[] | null {
+export function machineKeySshArgv(px: Projects, key: string, timeout: number): string[] | null {
   const base = ["-o", "BatchMode=yes", "-o", `ConnectTimeout=${timeout}`];
-  const m = machineById(key);
+  const m = machineById(px.machines, key);
   if (!m || m.kind !== "ssh") return null;
   const { dest, port } = parseSshTarget(m.target);
   if (!dest) return null;
@@ -195,21 +208,21 @@ export function machineKeySshArgv(key: string, timeout: number): string[] | null
 }
 
 // A path quoted for a shell on `machineKey`.
-export function shellPathOn(machineKey: string, p: string): string {
+function shellPathOn(machineKey: string, p: string): string {
   return machineKey === "local" ? shQuote(expandHome(p)) : remoteShellPath(p);
 }
 
 // `sh -c script` on a machine: locally, or over ssh for a saved machine. On
 // a remote, ssh hands its command to the login shell, which may not be a
 // POSIX one (fish, csh), so the script is wrapped in `sh -c` there too.
-export function machineShell(machineKey: string, script: string, timeout: number): ProcessHandle<SpawnResult> | null {
+function machineShell(px: Projects, machineKey: string, script: string, timeout: number): ProcessHandle<SpawnResult> | null {
   if (machineKey === "local") return editor.spawnHostProcess("sh", ["-c", script]);
-  const argv = machineKeySshArgv(machineKey, timeout);
+  const argv = machineKeySshArgv(px, machineKey, timeout);
   return argv ? editor.spawnHostProcess("ssh", [...argv, `sh -c ${shQuote(script)}`]) : null;
 }
 
 // A staging folder beside `path`, with a name nothing else uses.
-export function cloneStagingPath(path: string): string {
+function cloneStagingPath(path: string): string {
   const p = path.trim().replace(/\/+$/, "");
   const i = p.lastIndexOf("/");
   const parent = i < 0 ? "." : i === 0 ? "" : p.slice(0, i);
@@ -223,8 +236,8 @@ export function cloneStagingPath(path: string): string {
 // folder. Nothing that was already at `path` is touched: an existing file or
 // non-empty folder fails the clone before it starts, and an empty folder is
 // replaced only by the finished clone.
-export function startClone(machineKey: string, remote: string, path: string): CloneJob | null {
-  if (machineKey !== "local" && !machineKeySshArgv(machineKey, REMOTE_CREATE_TIMEOUT_S)) return null;
+export function startClone(px: Projects, machineKey: string, remote: string, path: string): CloneJob | null {
+  if (machineKey !== "local" && !machineKeySshArgv(px, machineKey, REMOTE_CREATE_TIMEOUT_S)) return null;
   const dest = shellPathOn(machineKey, path.trim());
   const stagePath = cloneStagingPath(path);
   const stage = shellPathOn(machineKey, stagePath);
@@ -249,7 +262,7 @@ export function startClone(machineKey: string, remote: string, path: string): Cl
   const done = (async (): Promise<SpawnResult> => {
     // A symlink is refused outright, even to an empty folder: the clone is
     // moved into place with `rmdir` + `mv`, which would not follow it.
-    const pre = await run(machineShell(
+    const pre = await run(machineShell(px, 
       machineKey,
       `if [ -L ${dest} ] || { [ -e ${dest} ] && ! { [ -d ${dest} ] && [ -z "$(ls -A ${dest} 2>/dev/null)" ]; }; }; then ${taken}; exit 1; fi`,
       REMOTE_PROBE_TIMEOUT_S,
@@ -259,16 +272,16 @@ export function startClone(machineKey: string, remote: string, path: string): Cl
     // Locally git itself is the process, so a cancel kills the clone.
     const cloned = await run(machineKey === "local"
       ? editor.spawnHostProcess("git", ["clone", "--quiet", remote, expandHome(stagePath)])
-      : machineShell(machineKey, `git clone --quiet ${shQuote(remote)} ${stage}`, REMOTE_CREATE_TIMEOUT_S));
+      : machineShell(px, machineKey, `git clone --quiet ${shQuote(remote)} ${stage}`, REMOTE_CREATE_TIMEOUT_S));
     if (cancelled || cloned.exit_code !== 0) {
-      await run(machineShell(machineKey, `rm -rf ${stage}`, REMOTE_PROBE_TIMEOUT_S), false);
+      await run(machineShell(px, machineKey, `rm -rf ${stage}`, REMOTE_PROBE_TIMEOUT_S), false);
       return cancelled ? fail("cancelled") : cloned;
     }
     // `rmdir` only removes an empty folder, so a target that filled up
     // meanwhile stays as it is and the clone is dropped instead; so is one
     // that can't be moved there.
     finishing = true;
-    return await run(machineShell(
+    return await run(machineShell(px, 
       machineKey,
       `if [ -L ${dest} ] || { [ -e ${dest} ] && ! rmdir ${dest} 2>/dev/null; }; then ${taken}; rm -rf ${stage}; exit 1; fi; mv ${stage} ${dest} || { rm -rf ${stage}; exit 1; }`,
       REMOTE_PROBE_TIMEOUT_S,
@@ -301,9 +314,9 @@ export function startClone(machineKey: string, remote: string, path: string): Cl
 // New clones go in a per-machine folder (`~/src` by default), as
 // `<that folder>/<name>`; the question offers to remember a different one.
 
-export const CLONE_BASES_KEY = "orchestrator.clone_bases";
+const CLONE_BASES_KEY = "orchestrator.clone_bases";
 
-export const DEFAULT_CLONE_BASE = "~/src";
+const DEFAULT_CLONE_BASE = "~/src";
 
 export function cloneBase(machineKey: string): string {
   const all = editor.getGlobalState(CLONE_BASES_KEY) as Record<string, string> | undefined;
@@ -347,14 +360,14 @@ export interface ProjectAdd {
 // Record a project. A remote that is already a project adds this machine's
 // clone to that project; it never renames it or moves a clone it already has.
 // The error, when there is one, is the text to show.
-export function addProject(o: ProjectAdd): { repo: Repository } | { error: string } {
-  const existing = o.remote ? loadRepositories().find((r) => sameRemote(r.remote, o.remote)) : null;
+export function addProject(px: Projects, o: ProjectAdd): { repo: Repository } | { error: string } {
+  const existing = o.remote ? loadRepositories(px).find((r) => sameRemote(r.remote, o.remote)) : null;
   const known = existing?.clones[o.machineKey];
   if (existing && known && !samePath(o.machineKey, known, o.path)) {
-    return { error: editor.t("repo.err_remote_taken", { name: existing.name, path: known, machine: machineKeyLabel(o.machineKey) }) };
+    return { error: editor.t("repo.err_remote_taken", { name: existing.name, path: known, machine: machineKeyLabel(px, o.machineKey) }) };
   }
   // A name picks a repository in the Project list, so two cannot share one.
-  if (!existing && loadRepositories().some((r) => r.name === o.name)) {
+  if (!existing && loadRepositories(px).some((r) => r.name === o.name)) {
     return { error: editor.t("repo.err_name_taken", { name: o.name }) };
   }
   const r: Repository = existing ?? { id: newRepoId(), name: o.name, remote: o.remote, cloneNewTo: o.cloneNewTo, clones: {} };
@@ -362,7 +375,7 @@ export function addProject(o: ProjectAdd): { repo: Repository } | { error: strin
   r.clones[o.machineKey] = o.path;
   if (existing) editor.setStatus(editor.t("repo.added_to_existing", { name: existing.name }));
   if (o.rememberBase) setCloneBase(o.machineKey, placeParent(o.path));
-  upsertRepository(r);
+  upsertRepository(px, r);
   return { repo: r };
 }
 
@@ -381,21 +394,23 @@ export interface MachineOption {
 
 // What the shared path picker (`lib/pickers.ts`) browses through: a machine's
 // folders, local or over ssh, titled with the machine's name.
-export const browseSource: BrowseSource = {
-  list: (machineKey, dir, files) => listMachineDir(machineKey, dir, files),
-  parentDir: (dir) => parentDir(dir),
-  title: (machineKey, dir) =>
-    `${machineKeyLabel(machineKey)} : ${machineKey === "local" ? tildePath(expandHome(dir)) : dir}`,
-  t: (key) => editor.t(key),
-};
+export function browseSource(px: Projects): BrowseSource {
+  return {
+    list: (machineKey, dir, files) => listMachineDir(px, machineKey, dir, files),
+    parentDir: (dir) => parentDir(dir),
+    title: (machineKey, dir) =>
+      `${machineKeyLabel(px, machineKey)} : ${machineKey === "local" ? tildePath(expandHome(dir)) : dir}`,
+    t: (key) => editor.t(key),
+  };
+}
 
-export type RepoBrowseEntry = BrowseEntry;
+type RepoBrowseEntry = BrowseEntry;
 
 // ── Browse… ──────────────────────────────────────────────────────────────────
 
 // The folders of `dir` on the dialog's machine, with a `git` tag on those that
 // hold a `.git`. Local reads the directory; a remote lists it over ssh.
-export async function listMachineDir(
+async function listMachineDir(px: Projects, 
   machineKey: string,
   dir: string,
   files = false,
@@ -427,7 +442,7 @@ export async function listMachineDir(
     `cd ${remoteShellPath(dir)} 2>/dev/null || { echo NODIR; exit 0; }`,
     'for d in */; do [ -d "$d" ] || continue; n=${d%/}; if [ -e "$n/.git" ]; then echo "G $n"; else echo "D $n"; fi; done',
   ].join("; ");
-  const argv = machineKeySshArgv(machineKey, REMOTE_PROBE_TIMEOUT_S);
+  const argv = machineKeySshArgv(px, machineKey, REMOTE_PROBE_TIMEOUT_S);
   if (!argv) return { entries: [], error: editor.t("repo.err_no_ssh") };
   const r = await editor.spawnHostProcess("ssh", [...argv, script]);
   if (r.exit_code !== 0) return { entries: [], error: lastErrorLine(r) || editor.t("err.connection_failed") };

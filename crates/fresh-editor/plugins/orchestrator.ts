@@ -104,320 +104,334 @@ import {
   type LiveSession,
 } from "./lib/live_sessions.ts";
 import {
-  type AgentState,
-  type CompletionItem,
-  type AgentSession,
-  type RemoteFacet,
-  type CreateSpec,
-  type RemoteWorktreePlan,
-  type PendingCreate,
-  type GitStat,
-  type PrProbe,
-  type PrInfo,
-  type SessionBackend,
-  type FormBackend,
-  type DockSettings,
-  type DockFolder,
-  type DetectionRules,
-  type StateExplanation,
-  type StatusSymbol,
-  type Entry,
-  type LifecycleAction,
-  type ArchivedSession,
-  type ArchiveManifest,
-  type HeadFallback,
-  type WorktreeInfo,
-  type ParsedWorktree,
-  type MachineKind,
-  type MachineTest,
-  type Machine,
-  type Utf8Offset,
-  type Field,
-  type RemoteGitProbe,
-  type MachineTestResult,
-  type Repository,
-  type ClonePathCheck,
-  type CloneJob,
-} from "./orchestrator/types.ts";
-import {
-  normRoot,
-  clampNum,
-  utf8Len,
-  hostCursor,
-  slugify,
-  isSafeMachineId,
-  expandHome,
-  shQuote,
-  agoText,
-  lastErrorLine,
-  samePath,
-  parentDir,
-  homeDir,
-  tildePath,
-  trimmed,
-} from "./orchestrator/util.ts";
-import {
-  parseSshTarget,
-  isHostKeyFailure,
-  type HostKeyOffer,
-  hostKeyOffer,
-  sshFailureHint,
-  type SshConfigHost,
-  isLocalDir,
-  sshConfigHosts,
-  sshResolvedTarget,
-} from "./orchestrator/ssh.ts";
-import {
-  lastNonEmptyLine,
-  spawnCollect,
-  remoteShellPath,
-} from "./orchestrator/shell.ts";
-import {
-  invalidateMachines,
-  loadMachines,
-  machineById,
-  upsertMachine,
-  removeMachine,
-  newMachineId,
-  machineSummary,
-  machineKindTag,
-  probeRemoteGit,
-  createRemoteWorktree,
-  specSshArgv,
-  looksLikeOurRemoteWorktree,
-  remoteWorktreeReachable,
-  removeRemoteWorktree,
-  testMachine,
-  REMOTE_PROBE_TIMEOUT_S,
-  REMOTE_CREATE_TIMEOUT_S,
-  machineWorkspaceCount,
-  unaddedSshHosts,
-  sshTargetParts,
-} from "./orchestrator/machines.ts";
-import {
-  DEFAULT_CLONE_NEW_TO,
-  invalidateRepositories,
-  loadRepositories,
-  repoById,
-  upsertRepository,
-  removeRepository,
-  repoNameFromRemote,
-  remoteIdentity,
-  sameRemote,
-  repoRemoteLabel,
-  machineOptionKey,
-  machineKeyLabel,
-  cloneMachineKeys,
-  checkClonePath,
-  machineKeySshArgv,
-  startClone,
-  cloneBase,
-  setCloneBase,
-  cloneTarget,
-  placeParent,
-  type ProjectAdd,
-  addProject,
-  type MachineOption,
-  browseSource,
-} from "./orchestrator/repositories.ts";
-import {
-  isInternalWorktreePath,
-  parsePorcelainV2,
-  worktreeRepoRoot,
-  detectDefaultBranch,
-  detectDefaultBranchWithFallback,
-  resolveCanonicalRepoRoot,
-  pathIsInsideGitWorkTree,
-  classifyWorktree,
-  listLinkedWorktrees,
-} from "./orchestrator/git.ts";
-import {
-  loadArchiveManifest,
-  saveArchiveManifest,
-  scanArchiveManifests,
-  archivedRepoRoot,
-  archivedPathFor,
-} from "./orchestrator/archive.ts";
-import {
-  dockSettings,
-  configuredWorktreeRefreshMs,
-} from "./orchestrator/settings.ts";
-import {
-  timing,
-  rulesFileProblem,
-  loadDetectionRules,
-  agentQuestionMatch,
-  agentQuestionLine,
-  explainState,
-  sessionState,
-  noteRecentLine,
-  terminalOutputAt,
-  terminalExitAt,
   STATE_SYMBOL,
+  agentQuestionLine,
+  agentQuestionMatch,
+  createAgentStateRules,
+  explainState,
+  idleAfterMs,
+  loadDetectionRules,
+  noteRecentLine,
+  noteTerminalExit,
+  noteTerminalOutput,
+  reapTerminalStamps,
+  recentLineCount,
+  rulesFileProblem,
+  sessionState,
+  terminalExitTime,
+  terminalOutputTime,
+  workMinMs,
 } from "./orchestrator/agent_state.ts";
 import {
-  orchestratorSessions,
-  stableOrderKey,
-  discoveredIdByPath,
-  discoveredIdFor,
-} from "./orchestrator/sessions.ts";
-import {
-  type DockView,
-  windowMachines,
-  holdProbesOff,
-  startProbePolling,
-} from "./orchestrator/probes.ts";
-import {
-  FOLDER_NODE_PREFIX,
-  SESSION_NODE_PREFIX,
-  loadExpanded,
-  saveExpanded,
-  folderNodeKey,
-  sessionNodeKey,
-  stableIdKey,
-  hasLiveCoTenant,
-  ownRootKey,
-  folderById,
-  childFoldersOf,
-  folderOfSession,
-  createFolder,
-  renameFolder,
-  markSessionActiveToday,
-  sessionLastActiveDay,
-  loadNames,
-  saveNames,
-  customNameFor,
-  workspaceCustomName,
-  sessionShortName,
-  workspaceDisplayName,
-  deleteFolder,
-  assignSessionToFolder,
-  isPinned,
-  setPinned,
-  recordInteraction,
-  lastInteractionMs,
-  dockGroupBy,
-  setDockGroupBy,
-  DATE_BUCKETS,
-  type DateBucket,
-  dateBucketOf,
-} from "./orchestrator/dock_store.ts";
-import {
+  type AgentPreset,
   FRESH_CLI_ALLOW_SCRIPT,
   FRESH_CLI_SYSTEM_PROMPT,
   agentEntryForCmd,
-  type AgentPreset,
   agentPresets,
   resolveAgentLaunch,
 } from "./orchestrator/agents.ts";
 import {
-  type CaptureResult,
+  archivedPathFor,
+  archivedRepoRoot,
+  loadArchiveManifest,
+  saveArchiveManifest,
+  scanArchiveManifests,
+} from "./orchestrator/archive.ts";
+import {
   type AgentOptionInputs,
-  gateAgentOptions,
+  type CaptureResult,
+  buildK8sSpec,
   buildLocalSpec,
   buildSshSpec,
-  buildK8sSpec,
+  gateAgentOptions,
 } from "./orchestrator/create_spec.ts";
 import {
-  type ExternalGroup,
+  DATE_BUCKETS,
+  type DateBucket,
+  FOLDER_NODE_PREFIX,
+  SESSION_NODE_PREFIX,
+  assignSessionToFolder,
+  childFoldersOf,
+  createDockStore,
+  createFolder,
+  customNameFor,
+  dateBucketOf,
+  deleteFolder,
+  dockGroupBy,
+  folderById,
+  folderNodeKey,
+  folderOfSession,
+  hasLiveCoTenant,
+  isPinned,
+  lastInteractionMs,
+  loadNames,
+  markSessionActiveToday,
+  ownRootKey,
+  recordInteraction,
+  renameFolder,
+  saveNames,
+  sessionLastActiveDay,
+  sessionNodeKey,
+  sessionShortName,
+  setDockGroupBy,
+  setPinned,
+  stableIdKey,
+  workspaceCustomName,
+  workspaceDisplayName,
+} from "./orchestrator/dock_store.ts";
+import {
+  createExplainPopup,
+  openExplainPopup,
+  registerExplain,
+  renderExplainPopup,
+  routeExplainEvent,
+} from "./orchestrator/explain.ts";
+import {
+  EXTERNAL_FOLDERS_KEY,
   EXTERNAL_GROUPS,
-  LIVE_NODE_PREFIX,
-  externalCommands,
+  type ExternalGroup,
   type ExternalUpdate,
-  externalFolderId,
-  isExternalFolder,
-  externalGroupOf,
-  externalGroupKey,
-  externalGroupName,
-  externalGroupProblems,
-  liveNodeKey,
-  dockExpandedKeys,
+  LIVE_NODE_PREFIX,
   PINNED_VIEW_ID,
   VIEW_FOLDER_IDS,
-  isViewFolder,
-  isSyntheticFolder,
-  setFolderKeyExpanded,
-  folderKeyExpanded,
-  dateViewId,
   applyExternalUpdate,
-  externalFeed,
-  externalUnrepresented,
-  liveByKey,
-  rememberTeleport,
-  EXTERNAL_FOLDERS_KEY,
-  externalFoldersMap,
-  externalFolderOf,
-  teleportedWorkspace,
-  liveTail,
-  liveInfoLines,
-  externalPlan,
+  createExternalSessions,
+  dateViewId,
   desktopLink,
+  dockExpandedKeys,
+  externalCommand,
+  externalFeed,
+  externalFolderId,
+  externalFolderOf,
+  externalFoldersMap,
+  externalGroupKey,
+  externalGroupName,
+  externalGroupOf,
+  externalGroupProblems,
+  externalPlan,
+  externalUnrepresented,
+  folderKeyExpanded,
+  isExternalFolder,
+  isSyntheticFolder,
+  isViewFolder,
+  liveByKey,
+  liveInfoLines,
+  liveNodeKey,
+  liveTail,
   openLiveOutside,
+  rememberTeleport,
+  setFolderKeyExpanded,
+  teleportedWorkspace,
 } from "./orchestrator/external.ts";
 import {
-  applyTextChange,
-  fieldOf,
+  FORM_HEIGHT_PCT,
   FORM_LABEL_W,
   FORM_WIDTH_PCT,
-  FORM_HEIGHT_PCT,
-  formLabel,
-  splitLabel,
-  noteText,
-  splitPlaceholder,
   NOTE_STYLE,
-  withAccel,
-  fieldNote,
-  field,
-  formToggle,
   SECTION_STYLE,
   WARN_STYLE,
+  actionButton,
+  field,
+  fieldColumnRow,
+  fieldNote,
+  fieldOf,
+  footerRule,
+  formLabel,
   formRoomy,
   gap,
-  footerRule,
-  sectionHeader,
-  fieldColumnRow,
-  actionButton,
   isListEvent,
+  noteText,
+  sectionHeader,
+  splitPlaceholder,
+  withAccel,
 } from "./orchestrator/form_widgets.ts";
 import {
+  classifyWorktree,
+  detectDefaultBranch,
+  detectDefaultBranchWithFallback,
+  isInternalWorktreePath,
+  listLinkedWorktrees,
+  pathIsInsideGitWorkTree,
+  resolveCanonicalRepoRoot,
+  worktreeRepoRoot,
+} from "./orchestrator/git.ts";
+import {
+  createHostKeyQuestion,
+  offerHostKeyTrust,
+  registerHostKey,
+  routeHostKeyEvent,
+} from "./orchestrator/hostkey.ts";
+import {
+  createMachineDialog,
   openMachineDialog,
+  registerMachineDialog,
   renderMachineDialog,
   routeMachineDialogEvent,
 } from "./orchestrator/machine_dialog.ts";
 import {
-  scanTargets,
+  REMOTE_CREATE_TIMEOUT_S,
+  REMOTE_PROBE_TIMEOUT_S,
+  createMachines,
+  createRemoteWorktree,
+  invalidateMachines,
+  loadMachines,
+  looksLikeOurRemoteWorktree,
+  machineById,
+  machineKindTag,
+  machineSummary,
+  probeRemoteGit,
+  remoteWorktreeReachable,
+  removeRemoteWorktree,
+  specSshArgv,
+  sshTargetParts,
+} from "./orchestrator/machines.ts";
+import {
+  createMachinesList,
   openMachinesDialog,
+  registerMachinesList,
   renderMachinesDialog,
   routeMachinesEvent,
+  scanTargets,
 } from "./orchestrator/machines_list.ts";
 import {
-  offerHostKeyTrust,
-  routeHostKeyEvent,
-} from "./orchestrator/hostkey.ts";
-import {
-  renderExplainPopup,
-  openExplainPopup,
-  routeExplainEvent,
-} from "./orchestrator/explain.ts";
+  type DockView,
+  createProbes,
+  forgetWindowMachine,
+  holdProbesOff,
+  startProbePolling,
+} from "./orchestrator/probes.ts";
 import {
   type FormLink,
-  renderRepoDialog,
   type PlaceAsk,
   type PlaceHost,
-  newPlaceAsk,
-  placeAskRows,
-  placeReady,
-  placeGoLabel,
-  placeGo,
+  createProjectsDialog,
   detachPlace,
   dropPlace,
   handlePlaceEvent,
+  newPlaceAsk,
   openRepositoriesDialog,
+  placeAskRows,
+  placeGo,
+  placeGoLabel,
+  placeReady,
+  registerProjectsDialog,
+  renderRepoDialog,
   routeRepoDialogEvent,
-  resumeRepoDialogAfterMachine,
 } from "./orchestrator/projects_dialog.ts";
+import {
+  type MachineOption,
+  cloneTarget,
+  createProjects,
+  invalidateRepositories,
+  loadRepositories,
+  machineKeyLabel,
+  machineKeySshArgv,
+  machineOptionKey,
+  repoById,
+  sameRemote,
+  upsertRepository,
+} from "./orchestrator/repositories.ts";
+import {
+  allSessions,
+  createSessions,
+  discoveredIdFor,
+  dropSession,
+  forgetDiscoveredId,
+  getSession,
+  hasSession,
+  knownDiscoveredId,
+  putSession,
+  sessionEntries,
+  sessionIds,
+  stableOrderKey,
+} from "./orchestrator/sessions.ts";
+import {
+  configuredWorktreeRefreshMs,
+  dockSettings,
+} from "./orchestrator/settings.ts";
+import {
+  lastNonEmptyLine,
+  remoteShellPath,
+  spawnCollect,
+} from "./orchestrator/shell.ts";
+import {
+  isHostKeyFailure,
+  isLocalDir,
+} from "./orchestrator/ssh.ts";
+import {
+  type AgentSession,
+  type AgentState,
+  type ArchivedSession,
+  type CompletionItem,
+  type CreateSpec,
+  type DockFolder,
+  type Entry,
+  type Field,
+  type FormBackend,
+  type HeadFallback,
+  type LifecycleAction,
+  type Machine,
+  type PendingCreate,
+  type RemoteFacet,
+  type RemoteWorktreePlan,
+  type Repository,
+  type SessionBackend,
+  type StateExplanation,
+} from "./orchestrator/types.ts";
+import {
+  expandHome,
+  homeDir,
+  hostCursor,
+  normRoot,
+  shQuote,
+  slugify,
+  tildePath,
+  trimmed,
+  utf8Len,
+} from "./orchestrator/util.ts";
 
 const editor = getEditor();
+
+// What the orchestrator's modules keep, one field per module. Each field is
+// made by that module's `create…` and only ever handed to that module's
+// functions, which are the only code that reads or changes it.
+function createContext() {
+  const sessions = createSessions();
+  const machines = createMachines(sessions);
+  const projects = createProjects(machines);
+  const dockStore = createDockStore(sessions);
+  const external = createExternalSessions(sessions, dockStore);
+  const agentState = createAgentStateRules();
+  const probes = createProbes(sessions);
+  const explain = createExplainPopup(agentState, dockStore);
+  const hostKey = createHostKeyQuestion();
+  const machineDialog = createMachineDialog(machines, projects);
+  const machinesList = createMachinesList(machines, sessions, machineDialog);
+  const projectsDialog = createProjectsDialog(projects, machines, machineDialog);
+  return {
+    sessions,
+    machines,
+    projects,
+    dockStore,
+    external,
+    agentState,
+    probes,
+    explain,
+    hostKey,
+    machineDialog,
+    machinesList,
+    projectsDialog,
+  };
+}
+
+const ctx = createContext();
+
+// The modes and keys of the dialogs the modules own.
+registerExplain(ctx.explain);
+registerHostKey();
+registerMachineDialog(ctx.machineDialog);
+registerMachinesList(ctx.machinesList);
+registerProjectsDialog(ctx.projectsDialog);
 
 // =============================================================================
 // Module state — editor-global, survives every dive.
@@ -950,7 +964,7 @@ function configuredHideTrivial(): boolean {
 // input changes: reconcile (host label), terminal output (title), or a
 // manual rename.
 function applyResolvedLabel(s: AgentSession): void {
-  s.label = workspaceDisplayName(s);
+  s.label = workspaceDisplayName(ctx.dockStore, s);
   // A workspace still being built shows this name on its own page too, so
   // renaming it while it runs renames what the user is looking at — not
   // just the dock row.
@@ -1107,7 +1121,7 @@ function dropPlaceholderPage(id: number): void {
 // over again.
 function renameWorkspace(s: AgentSession, name: string): void {
   const rootKey = normRoot(s.root);
-  const store = loadNames();
+  const store = loadNames(ctx.dockStore);
   const trimmed = name.trim();
   if (s.stableId) {
     const idKey = stableIdKey(s.stableId);
@@ -1121,7 +1135,7 @@ function renameWorkspace(s: AgentSession, name: string): void {
     // "renaming the extracted workspace renamed the original too" bug.
     // A still-being-created workspace is borrowing its project's root the
     // same way, so it never writes the root entry either.
-    if (!hasLiveCoTenant(s) && !s.pending) {
+    if (!hasLiveCoTenant(ctx.dockStore, s) && !s.pending) {
       if (trimmed) store[rootKey] = trimmed;
       else delete store[rootKey];
     }
@@ -1129,7 +1143,7 @@ function renameWorkspace(s: AgentSession, name: string): void {
     if (trimmed) store[rootKey] = trimmed;
     else delete store[rootKey];
   }
-  saveNames();
+  saveNames(ctx.dockStore);
   applyResolvedLabel(s);
 }
 
@@ -1154,7 +1168,7 @@ for (const b of DATE_BUCKETS) VIEW_FOLDER_IDS.push(dateViewId(b));
 // =============================================================================
 
 function setExternalSessions(update: ExternalUpdate): void {
-  if (applyExternalUpdate(update) && openPanel) refreshOpenDialog();
+  if (applyExternalUpdate(ctx.external, update) && openPanel) refreshOpenDialog();
 }
 
 // Ask the feed for a fresh answer (the dock just opened, or the user asked),
@@ -1177,9 +1191,9 @@ function refreshDockSources(): void {
 // The group's rows: those, matching the dock's search.
 function externalVisible(): LiveSession[] {
   const needle = (openDialog?.filter.value ?? "").trim().toLowerCase();
-  return externalUnrepresented().filter((s) =>
+  return externalUnrepresented(ctx.external).filter((s) =>
     needle === "" ||
-    `${s.title} ${liveTail(s)} ${s.agent}`.toLowerCase().includes(needle)
+    `${s.title} ${liveTail(ctx.external, s)} ${s.agent}`.toLowerCase().includes(needle)
   );
 }
 
@@ -1217,7 +1231,7 @@ function liveCardPrimary(s: LiveSession): TextPropertyEntry {
 
 function liveCardExtraLines(s: LiveSession): TextPropertyEntry[] {
   return [
-    cardSplitRow([{ text: "  " + liveTail(s), style: { fg: "ui.menu_disabled_fg", italic: true } }], []),
+    cardSplitRow([{ text: "  " + liveTail(ctx.external, s), style: { fg: "ui.menu_disabled_fg", italic: true } }], []),
   ];
 }
 
@@ -1242,17 +1256,17 @@ function externalGroupEntry(group: ExternalGroup, live: LiveSession[]): TextProp
 // worktree (the teleport checks the session's branch out), pointed at a
 // workspace of the same repository when one is open.
 function teleportLiveSession(key: string): void {
-  const s = liveByKey(key);
+  const s = liveByKey(ctx.external, key);
   if (!s) return;
   const repoName = s.repo ? liveBaseName(s.repo) : undefined;
   const match = repoName
-    ? [...orchestratorSessions.values()].find((w) =>
+    ? [...allSessions(ctx.sessions)].find((w) =>
       w.id > 0 && !w.remote && liveBaseName(w.projectPath) === repoName
     )
     : undefined;
   openWorkspaceForm({ kind: "option", key: "local" }, {
     projectPath: match?.projectPath ?? "",
-    cmd: `${externalCommands.claude} --teleport ${s.id}`,
+    cmd: `${externalCommand(ctx.external, "claude")} --teleport ${s.id}`,
     label: s.title,
     teleportOf: s.id,
     createWorktree: true,
@@ -1266,9 +1280,9 @@ function teleportLiveSession(key: string): void {
 // `at` is where a click landed, so the menu opens at the pointer; Enter has
 // none and opens it at the row.
 function activateLiveRow(key: string, at?: { index: number; col: number; row: number }): void {
-  const s = liveByKey(key);
+  const s = liveByKey(ctx.external, key);
   if (!s) return;
-  const plan = externalPlan(s);
+  const plan = externalPlan(ctx.external, s);
   if (plan.kind === "browser" || plan.kind === "teleport") {
     // One row below the click, so the row stays in sight above its menu.
     if (at) openDockContextMenu(at.index, at.col, at.row + 1);
@@ -1311,9 +1325,9 @@ async function takeOverOnHost(
 // Open an external session row as a workspace here, or its page where it has
 // no other way in (a Codex Cloud task). `dive` hands the keyboard to it.
 async function openLiveSession(key: string, opts: { dive: boolean }): Promise<void> {
-  const s = liveByKey(key);
+  const s = liveByKey(ctx.external, key);
   if (!s) return;
-  const plan: LivePlan = externalPlan(s);
+  const plan: LivePlan = externalPlan(ctx.external, s);
   if (plan.kind === "none") {
     editor.setStatus(editor.t("status.external_cannot_open", { name: s.title, why: plan.why }));
     return;
@@ -1334,7 +1348,7 @@ async function openLiveSession(key: string, opts: { dive: boolean }): Promise<vo
   let id: number;
   // One workspace per directory: a session whose directory is already open
   // (a second session in the same checkout) joins that workspace.
-  const existing = [...orchestratorSessions.values()].find(
+  const existing = [...allSessions(ctx.sessions)].find(
     (w) => w.id > 0 && !w.remote && liveNormPath(w.root) === liveNormPath(plan.root),
   );
   if (existing) {
@@ -1379,10 +1393,10 @@ async function openLiveSession(key: string, opts: { dive: boolean }): Promise<vo
       // Not a worktree this editor made: nothing to remove on Delete.
       editor.setWindowState("project_path", plan.root, id);
       editor.setWindowState("shared_worktree", true, id);
-      orchestratorSessions.set(id, {
+      putSession(ctx.sessions, id, {
         id,
         stableId: result.stableId || undefined,
-        label: customNameFor(result.stableId || undefined, plan.root) ?? plan.label,
+        label: customNameFor(ctx.dockStore, result.stableId || undefined, plan.root) ?? plan.label,
         hostLabel: plan.label,
         root: plan.root,
         projectPath: plan.root,
@@ -1461,7 +1475,7 @@ function workspaceFolderMissing(s: AgentSession): boolean {
 
 /// Say why the workspace just switched to is empty, when its folder is gone.
 function noteMissingFolder(id: number): void {
-  const s = orchestratorSessions.get(id);
+  const s = getSession(ctx.sessions, id);
   if (s && workspaceFolderMissing(s)) {
     editor.setStatus(`${s.root}: ${editor.t("form.folder_missing")}`);
   }
@@ -1475,15 +1489,15 @@ function buildDockTreeRows(filtered: number[]): DockTree {
   // Pinned workspaces leave their folder for the Pinned heading at the top.
   const pinned = openPanel !== null
     ? filtered.filter((id) => {
-      const s = orchestratorSessions.get(id);
-      return !!s && isPinned(s);
+      const s = getSession(ctx.sessions, id);
+      return !!s && isPinned(ctx.dockStore, s);
     })
     : [];
   const pinnedSet = new Set(pinned);
   const membersByFolder = new Map<string | null, number[]>();
   for (const id of filtered) {
     if (pinnedSet.has(id)) continue;
-    const fid = folderOfSession(id);
+    const fid = folderOfSession(ctx.dockStore, id);
     const arr = membersByFolder.get(fid) ?? [];
     arr.push(id);
     membersByFolder.set(fid, arr);
@@ -1498,27 +1512,27 @@ function buildDockTreeRows(filtered: number[]): DockTree {
   const liveByFolder = new Map<string, LiveSession[]>();
   const liveUnfiled: LiveSession[] = [];
   for (const s of allLive) {
-    const fid = byDate ? null : externalFolderOf(s.key);
+    const fid = byDate ? null : externalFolderOf(ctx.external, s.key);
     if (fid) liveByFolder.set(fid, [...(liveByFolder.get(fid) ?? []), s]);
     else liveUnfiled.push(s);
   }
   const countRec = (fid: string): number => {
     let n = (membersByFolder.get(fid) ?? []).length + (liveByFolder.get(fid)?.length ?? 0);
-    for (const c of childFoldersOf(fid)) n += countRec(c.id);
+    for (const c of childFoldersOf(ctx.dockStore, fid)) n += countRec(c.id);
     return n;
   };
   // Every session under a folder, recursively — for the attention
   // roll-up (`●2 ✓1`) on the folder row.
   const membersRec = (fid: string): number[] => {
     const out = [...(membersByFolder.get(fid) ?? [])];
-    for (const c of childFoldersOf(fid)) out.push(...membersRec(c.id));
+    for (const c of childFoldersOf(ctx.dockStore, fid)) out.push(...membersRec(c.id));
     return out;
   };
   // …and the external sessions filed under it, counted by their own state,
   // so a collapsed folder can't hide one of those that needs you either.
   const liveRec = (fid: string): LiveSession[] => {
     const out = [...(liveByFolder.get(fid) ?? [])];
-    for (const c of childFoldersOf(fid)) out.push(...liveRec(c.id));
+    for (const c of childFoldersOf(ctx.dockStore, fid)) out.push(...liveRec(c.id));
     return out;
   };
   const rollupRec = (fid: string): { blocked: number; done: number } => {
@@ -1535,7 +1549,7 @@ function buildDockTreeRows(filtered: number[]): DockTree {
   // A drop being previewed keeps its folder lit until the row lands.
   const dropKey = dockDropTargetKey() ?? pendingDockDrop?.landKey ?? null;
   const liftedGroup = lifted?.startsWith(LIVE_NODE_PREFIX)
-    ? liveByKey(lifted.slice(LIVE_NODE_PREFIX.length))?.agent ?? null
+    ? liveByKey(ctx.external, lifted.slice(LIVE_NODE_PREFIX.length))?.agent ?? null
     : null;
 
   const emitFolder = (f: DockFolder, depth: number): void => {
@@ -1594,7 +1608,7 @@ function buildDockTreeRows(filtered: number[]): DockTree {
     model.push({ kind: "live", liveKey: s.key });
   };
   const walk = (parent: string | null, depth: number): void => {
-    for (const f of childFoldersOf(parent)) {
+    for (const f of childFoldersOf(ctx.dockStore, parent)) {
       if (searching && countRec(f.id) === 0) continue;
       emitFolder(f, depth);
       walk(f.id, depth + 1);
@@ -1621,9 +1635,9 @@ function buildDockTreeRows(filtered: number[]): DockTree {
     const now = new Date();
     for (const id of filtered) {
       if (pinnedSet.has(id)) continue;
-      const s = orchestratorSessions.get(id);
+      const s = getSession(ctx.sessions, id);
       if (!s) continue;
-      const at = lastInteractionMs(s);
+      const at = lastInteractionMs(ctx.dockStore, s);
       const b = dateBucketOf(at, now);
       byBucket.set(b, [...(byBucket.get(b) ?? []), { id, at }]);
     }
@@ -1652,7 +1666,7 @@ function buildDockTreeRows(filtered: number[]): DockTree {
     // A group whose source failed (a sign-in that expired) stays, empty, so
     // its menu can say what went wrong; and while one of its sessions is
     // dragged from a folder, so the way home has a row to light.
-    if (live.length === 0 && externalGroupProblems(group).length === 0 && liftedGroup !== group) {
+    if (live.length === 0 && externalGroupProblems(ctx.external, group).length === 0 && liftedGroup !== group) {
       continue;
     }
     const plainHeader = externalGroupEntry(group, live);
@@ -1768,7 +1782,7 @@ function sessionNameSegs(s: AgentSession): Entry[] {
 // line — the tree owns indentation and the disclosure column. The branch is deliberately dropped in this density
 // (it's the "compact" trade — card view carries it on its second line).
 function sessionNodeEntry(id: number): TextPropertyEntry {
-  const s = orchestratorSessions.get(id);
+  const s = getSession(ctx.sessions, id);
   if (!s) return styledRow([{ text: editor.t("pill.unknown") }]);
   // The state and location are on the right (see `indicatorColumn`).
   const segs: Entry[] = [];
@@ -1826,7 +1840,7 @@ function withRowMenuOnHover(row: TextPropertyEntry): TextPropertyEntry {
 let dockRemoteThisBuild: boolean | null = null;
 function dockHasRemote(): boolean {
   if (dockRemoteThisBuild !== null) return dockRemoteThisBuild;
-  for (const s of orchestratorSessions.values()) if (s.remote) return true;
+  for (const s of allSessions(ctx.sessions)) if (s.remote) return true;
   return false;
 }
 
@@ -1906,7 +1920,7 @@ function cardSplitRow(left: Entry[], right: Entry[]): TextPropertyEntry {
 // Distinct from the compact `sessionNodeEntry`, which trails the git
 // summary on the single line it has.
 function sessionCardPrimary(id: number): TextPropertyEntry {
-  const s = orchestratorSessions.get(id);
+  const s = getSession(ctx.sessions, id);
   if (!s) return styledRow([{ text: editor.t("pill.unknown") }]);
   // The state and location are on the right (see `indicatorColumn`).
   const segs: Entry[] = [];
@@ -1938,7 +1952,7 @@ function sessionCardPrimary(id: number): TextPropertyEntry {
 // project it belongs to — and its PR badge (or the on-disk tag) flush
 // right.
 function sessionCardExtraLines(id: number): TextPropertyEntry[] {
-  const s = orchestratorSessions.get(id);
+  const s = getSession(ctx.sessions, id);
   if (!s) return [];
   // A being-created placeholder spends the row on its status message
   // (the retry affordance sits on line 1).
@@ -2109,10 +2123,10 @@ function reconcileSessions(): void {
     // host snapshot until the deferred close lands. Keep it out of the
     // model rather than re-adding the row the user just deleted.
     if (closingWindowIds.has(s.id)) {
-      orchestratorSessions.delete(s.id);
+      dropSession(ctx.sessions, s.id);
       continue;
     }
-    const existing = orchestratorSessions.get(s.id);
+    const existing = getSession(ctx.sessions, s.id);
     if (!existing) {
       // A born-attached remote window (created by core after
       // `attachRemoteAgent({ window: true })`) surfaces here for the first
@@ -2124,10 +2138,10 @@ function reconcileSessions(): void {
           ? pendingRemoteFacet
           : undefined;
       if (remote) pendingRemoteFacet = null;
-      orchestratorSessions.set(s.id, {
+      putSession(ctx.sessions, s.id, {
         id: s.id,
         stableId: s.stable_id || undefined,
-        label: customNameFor(s.stable_id || undefined, s.root) ?? s.label,
+        label: customNameFor(ctx.dockStore, s.stable_id || undefined, s.root) ?? s.label,
         hostLabel: s.label,
         root: s.root,
         projectPath: s.project_path,
@@ -2177,11 +2191,11 @@ function reconcileSessions(): void {
   // worktrees (negative ids) are NOT backed by a window and must
   // survive this sweep — they're pruned separately, against the
   // on-disk worktree set, by `refreshDiscoveredWorktrees`.
-  for (const id of orchestratorSessions.keys()) {
+  for (const id of sessionIds(ctx.sessions)) {
     if (id > 0 && !seen.has(id)) {
       // A placeholder's window closed under it: its create is over.
-      if (orchestratorSessions.get(id)?.pending) settleDismissed(id);
-      orchestratorSessions.delete(id);
+      if (getSession(ctx.sessions, id)?.pending) settleDismissed(id);
+      dropSession(ctx.sessions, id);
     }
   }
   // Retire tombstones whose window the host has now actually closed: a
@@ -2196,11 +2210,11 @@ function reconcileSessions(): void {
   // as a discovered row. Drop any discovered entry whose root a live
   // session already occupies.
   const liveRoots = new Set<string>();
-  for (const s of orchestratorSessions.values()) {
+  for (const s of allSessions(ctx.sessions)) {
     if (!s.discovered) liveRoots.add(s.root);
   }
-  for (const [id, s] of orchestratorSessions) {
-    if (s.discovered && liveRoots.has(s.root)) orchestratorSessions.delete(id);
+  for (const [id, s] of sessionEntries(ctx.sessions)) {
+    if (s.discovered && liveRoots.has(s.root)) dropSession(ctx.sessions, id);
   }
 }
 
@@ -2229,7 +2243,7 @@ async function refreshDiscoveredWorktrees(): Promise<void> {
     //     cwd. Resolve each to its canonical main repo root and
     //     dedupe so a repo with N open worktrees is scanned once.
     const candidates = new Set<string>([editor.getCwd()]);
-    for (const s of orchestratorSessions.values()) {
+    for (const s of allSessions(ctx.sessions)) {
       if (!s.discovered) candidates.add(s.root);
     }
     const mainRoots = new Set<string>();
@@ -2241,7 +2255,7 @@ async function refreshDiscoveredWorktrees(): Promise<void> {
     // (2) Roots already occupied by a live session — discovered rows
     //     for these would be duplicates.
     const liveRoots = new Set<string>();
-    for (const s of orchestratorSessions.values()) {
+    for (const s of allSessions(ctx.sessions)) {
       if (!s.discovered) liveRoots.add(s.root);
     }
 
@@ -2255,9 +2269,9 @@ async function refreshDiscoveredWorktrees(): Promise<void> {
         if (liveRoots.has(wt.path)) continue;
         if (isInternalWorktreePath(wt.path)) continue;
         foundPaths.add(wt.path);
-        const id = discoveredIdFor(wt.path);
+        const id = discoveredIdFor(ctx.sessions, wt.path);
         const label = wt.branch || editor.pathBasename(wt.path);
-        const existing = orchestratorSessions.get(id);
+        const existing = getSession(ctx.sessions, id);
         if (existing) {
           existing.hostLabel = label;
           applyResolvedLabel(existing);
@@ -2265,9 +2279,9 @@ async function refreshDiscoveredWorktrees(): Promise<void> {
           existing.projectPath = listed.mainRoot;
           existing.branch = wt.branch;
         } else {
-          orchestratorSessions.set(id, {
+          putSession(ctx.sessions, id, {
             id,
-            label: customNameFor(undefined, wt.path) ?? label,
+            label: customNameFor(ctx.dockStore, undefined, wt.path) ?? label,
             hostLabel: label,
             root: wt.path,
             projectPath: listed.mainRoot,
@@ -2287,10 +2301,10 @@ async function refreshDiscoveredWorktrees(): Promise<void> {
 
     // (4) Prune discovered rows that vanished from disk (or got
     //     opened, picked up by the liveRoots check above).
-    for (const [id, s] of orchestratorSessions) {
+    for (const [id, s] of sessionEntries(ctx.sessions)) {
       if (s.discovered && !foundPaths.has(s.root)) {
-        orchestratorSessions.delete(id);
-        discoveredIdByPath.delete(s.root);
+        dropSession(ctx.sessions, id);
+        forgetDiscoveredId(ctx.sessions, s.root);
       }
     }
   } finally {
@@ -2330,7 +2344,7 @@ registerHandler("orchestrator_worktree_refresh_tick", () => {
 // =============================================================================
 
 function explainSummaryLine(s: AgentSession, ex: StateExplanation): string {
-  const name = workspaceCustomName(s) || s.hostLabel || s.label;
+  const name = workspaceCustomName(ctx.dockStore, s) || s.hostLabel || s.label;
   return `${STATE_SYMBOL[ex.state].glyph} ${name}: ${ex.state} — ${ex.reasons.join("; ")} (rules v${ex.rules.version}, ${ex.rules.source})`;
 }
 
@@ -2340,9 +2354,9 @@ function attentionCounts(ids: Iterable<number>): { blocked: number; done: number
   let blocked = 0;
   let done = 0;
   for (const id of ids) {
-    const s = orchestratorSessions.get(id);
+    const s = getSession(ctx.sessions, id);
     if (!s || s.discovered || s.pending) continue;
-    const st = sessionState(s);
+    const st = sessionState(ctx.agentState, s);
     if (st === "blocked") blocked++;
     else if (st === "done") done++;
   }
@@ -2351,7 +2365,7 @@ function attentionCounts(ids: Iterable<number>): { blocked: number; done: number
 
 // Record one terminal line for the blocked-prompt heuristic. Blank lines
 // and pure control noise are skipped so a redraw can't push the real
-// question out of the window; the buffer is capped at timing.recentLines.
+// question out of the window; the buffer is capped at recentLineCount().
 //
 // Four escape shapes, not one, and the order matters: OSC first (it runs to
 // a BEL or ST and would otherwise be eaten piecemeal), then CSI, then the
@@ -2375,14 +2389,14 @@ function scheduleScreenTail(s: AgentSession): void {
     // Wait for quiet, read, and — when output arrived during the read (its
     // own call found this read pending and left it to us) — wait again.
     for (;;) {
-      while (quietFor() < timing.idleAfterMs) {
-        await editor.delay(Math.max(50, timing.idleAfterMs - quietFor() + 50));
+      while (quietFor() < idleAfterMs(ctx.agentState)) {
+        await editor.delay(Math.max(50, idleAfterMs(ctx.agentState) - quietFor() + 50));
       }
       screens = await editor.getTerminalScreens(s.id);
-      if (quietFor() >= timing.idleAfterMs) break;
+      if (quietFor() >= idleAfterMs(ctx.agentState)) break;
     }
     s.screenTailPending = false;
-    if (orchestratorSessions.get(s.id) !== s) return;
+    if (getSession(ctx.sessions, s.id) !== s) return;
     // The agent's own terminal: the window's only one, or the one its tab
     // names after the agent. With several and none named for it, there is no
     // telling which is the agent's, and a side shell's `[y/N]` must not mark
@@ -2393,10 +2407,10 @@ function scheduleScreenTail(s: AgentSession): void {
       : screens.filter((sc) => s.terminalTitle && sc.name === s.terminalTitle);
     const tail: string[] = [];
     for (const sc of own) {
-      tail.push(...sc.lines.map((l) => l.trim()).filter((l) => l !== "").slice(-timing.recentLines));
+      tail.push(...sc.lines.map((l) => l.trim()).filter((l) => l !== "").slice(-recentLineCount(ctx.agentState)));
     }
     s.screenTail = tail;
-    if (agentQuestionMatch(s) && openPanel) refreshOpenDialog();
+    if (agentQuestionMatch(ctx.agentState, s) && openPanel) refreshOpenDialog();
   };
   void run().catch(() => {
     s.screenTailPending = false;
@@ -2411,17 +2425,6 @@ function scheduleScreenTail(s: AgentSession): void {
 // announced in the status bar — `● ux-3 needs you · F8 to jump` — with an
 // optional bell, and `orchestrator_jump` takes the user there and back.
 // =============================================================================
-
-// `runAgent` reads a stamp for the ~15s after a launch, so anything older is
-// dead weight in a long-lived editor.
-const TERMINAL_STAMP_TTL_MS = 60_000;
-
-function reapTerminalStamps(): void {
-  const cutoff = Date.now() - TERMINAL_STAMP_TTL_MS;
-  for (const m of [terminalOutputAt, terminalExitAt]) {
-    for (const [id, at] of [...m]) if (at < cutoff) m.delete(id);
-  }
-}
 
 // Where "Jump Back" returns to: the window the first jump of a chain left.
 let jumpReturnId: number | null = null;
@@ -2464,7 +2467,7 @@ function noticeText(s: AgentSession, st: AgentState): string {
   // The status bar's message slot is short, so: the workspace's own name
   // (rename or host label, not the `name · title` dock row), and the jump
   // key only when one is bound — the palette command is always there.
-  const name = workspaceCustomName(s) || s.hostLabel || s.label;
+  const name = workspaceCustomName(ctx.dockStore, s) || s.hostLabel || s.label;
   const body =
     st === "blocked"
       ? editor.t("notify.needs_you", { name })
@@ -2488,9 +2491,9 @@ function sweepAttention(): void {
   // same window); the status bar holds one line, so a needs-you wins over
   // a finished, and the bell rings once.
   let announce: { s: AgentSession; st: AgentState } | null = null;
-  for (const s of orchestratorSessions.values()) {
+  for (const s of allSessions(ctx.sessions)) {
     if (s.discovered || s.pending) continue;
-    const st = sessionState(s);
+    const st = sessionState(ctx.agentState, s);
     if (st === s.notifiedState) continue;
     s.notifiedState = st;
     if (s.id === active) continue;
@@ -2499,7 +2502,7 @@ function sweepAttention(): void {
     if (st === "blocked") {
       // `done` can't repeat without a fresh burst (activation clears it);
       // `blocked` can, so it is keyed on the question itself.
-      const prompt = agentQuestionLine(s) ?? "";
+      const prompt = agentQuestionLine(ctx.agentState, s) ?? "";
       if (prompt === s.announcedPrompt) continue;
       s.announcedPrompt = prompt;
     }
@@ -2511,8 +2514,8 @@ function sweepAttention(): void {
     if (settings.notify_sound) ringBell();
   }
   if (lastNotice) {
-    const s = orchestratorSessions.get(lastNotice.id);
-    if (!s || s.id === active || sessionState(s) !== lastNotice.state) {
+    const s = getSession(ctx.sessions, lastNotice.id);
+    if (!s || s.id === active || sessionState(ctx.agentState, s) !== lastNotice.state) {
       if (lastNotice.windowId === active) clearNoticeHere();
       lastNotice = null;
     }
@@ -2526,13 +2529,13 @@ function attentionTarget(): number | null {
   // A create that failed waits on the user (retry or dismiss) just as a
   // blocked agent does, and the Workboard's beacon counts it as waiting.
   const failed = (s: AgentSession): boolean => s.pending?.phase === "error";
-  const live = [...orchestratorSessions.values()].filter(
+  const live = [...allSessions(ctx.sessions)].filter(
     (s) =>
       !s.discovered && (!s.pending || failed(s)) && s.id > 0 && s.id !== active &&
       !jumpVisited.has(s.id),
   );
   const pick = (st: AgentState): number | null =>
-    live.find((s) => (failed(s) ? "blocked" : sessionState(s)) === st)?.id ?? null;
+    live.find((s) => (failed(s) ? "blocked" : sessionState(ctx.agentState, s)) === st)?.id ?? null;
   return pick("blocked") ?? pick("done");
 }
 
@@ -2568,7 +2571,7 @@ function jumpToAttention(): void {
 
 function jumpBack(): void {
   jumpVisited.clear();
-  if (jumpReturnId === null || !orchestratorSessions.has(jumpReturnId)) {
+  if (jumpReturnId === null || !hasSession(ctx.sessions, jumpReturnId)) {
     jumpReturnId = null;
     editor.setStatus(editor.t("notify.no_return"));
     return;
@@ -2660,16 +2663,16 @@ function filterSessions(needle: string): number[] {
   reconcileSessions();
   const showWorktrees = openDialog?.showWorktrees ?? false;
   const hideTrivial = openDialog?.hideTrivial ?? false;
-  let allIds = Array.from(orchestratorSessions.keys());
+  let allIds = Array.from(sessionIds(ctx.sessions));
   // Lock in each session's permanent display slot up front, in Map
   // insertion (first-seen) order, before any filtering or sorting. This
   // fixes the dock's row order the first time a session appears so it never
   // reshuffles afterward (see `stableOrderKey`).
-  for (const id of allIds) stableOrderKey(orchestratorSessions.get(id)!);
+  for (const id of allIds) stableOrderKey(ctx.sessions, getSession(ctx.sessions, id)!);
   // "Show all worktrees" is opt-in: by default the discovered on-disk
   // worktree rows are filtered out.
   if (!showWorktrees) {
-    allIds = allIds.filter((id) => !orchestratorSessions.get(id)!.discovered);
+    allIds = allIds.filter((id) => !getSession(ctx.sessions, id)!.discovered);
   }
   // "Hide empty/1-file sessions": drop the restored shells that hold no
   // real work. The active session is always kept (you must be able to
@@ -2679,7 +2682,7 @@ function filterSessions(needle: string): number[] {
   if (hideTrivial) {
     const activeId = editor.activeWindow();
     allIds = allIds.filter((id) => {
-      const s = orchestratorSessions.get(id)!;
+      const s = getSession(ctx.sessions, id)!;
       // Keep: the active session (you must see where you are), discovered
       // worktree rows (their own toggle governs them), and any remote
       // (SSH / k8s) session. A remote session is a live connection, never an
@@ -2702,7 +2705,7 @@ function filterSessions(needle: string): number[] {
     // A being-created placeholder is always shown (its project isn't
     // meaningful until it resolves) so the user sees it appear.
     allIds = allIds.filter((id) => {
-      const s = orchestratorSessions.get(id)!;
+      const s = getSession(ctx.sessions, id)!;
       return !!s.pending || projectKeyOf(s) === want;
     });
   }
@@ -2723,12 +2726,12 @@ function filterSessions(needle: string): number[] {
     // order) is applied later in `buildDockTree`; this only orders sessions
     // *within* a group.
     return allIds.slice().sort((a, b) => {
-      const sa = orchestratorSessions.get(a)!;
-      const sb = orchestratorSessions.get(b)!;
-      const da = sessionLastActiveDay(sa);
-      const db = sessionLastActiveDay(sb);
+      const sa = getSession(ctx.sessions, a)!;
+      const sb = getSession(ctx.sessions, b)!;
+      const da = sessionLastActiveDay(ctx.dockStore, sa);
+      const db = sessionLastActiveDay(ctx.dockStore, sb);
       if (da !== db) return db - da;
-      return stableOrderKey(sa) - stableOrderKey(sb);
+      return stableOrderKey(ctx.sessions, sa) - stableOrderKey(ctx.sessions, sb);
     });
   }
 
@@ -2736,7 +2739,7 @@ function filterSessions(needle: string): number[] {
   type Scored = { id: number; score: number; len: number };
   const matches: Scored[] = [];
   for (const id of allIds) {
-    const s = orchestratorSessions.get(id)!;
+    const s = getSession(ctx.sessions, id)!;
     const label = s.label.toLowerCase();
     const root = s.root.toLowerCase();
     if (label.startsWith(n)) {
@@ -2755,8 +2758,8 @@ function filterSessions(needle: string): number[] {
   matches.sort(
     (a, b) =>
       a.score - b.score ||
-      isWorktree(orchestratorSessions.get(a.id)!) -
-        isWorktree(orchestratorSessions.get(b.id)!) ||
+      isWorktree(getSession(ctx.sessions, a.id)!) -
+        isWorktree(getSession(ctx.sessions, b.id)!) ||
       a.len - b.len ||
       a.id - b.id,
   );
@@ -2773,7 +2776,7 @@ function dockProjectOptions(): string[] {
   const hideTrivial = openDialog?.hideTrivial ?? false;
   const activeId = editor.activeWindow();
   const keys = new Set<string>();
-  for (const [id, s] of orchestratorSessions) {
+  for (const [id, s] of sessionEntries(ctx.sessions)) {
     if (!showWorktrees && s.discovered) continue;
     if (hideTrivial && !s.discovered && id !== activeId && !s.remote) {
       const c = sessionContentByRoot.get(normRoot(s.root));
@@ -2912,7 +2915,7 @@ function stateGlyphEntry(s: AgentSession): Entry {
   if (s.discovered) {
     return { text: ON_DISK_GLYPH + " ", style: { fg: "ui.menu_disabled_fg" } };
   }
-  const sym = STATE_SYMBOL[sessionState(s)];
+  const sym = STATE_SYMBOL[sessionState(ctx.agentState, s)];
   return { text: sym.glyph + " ", style: { fg: sym.fg, bold: true } };
 }
 
@@ -2959,7 +2962,7 @@ const busyRows = new Map<number, "archive" | "delete">();
 // that own their worktree outright (not shared with siblings or the
 // project root).
 function actionEligible(action: LifecycleAction, id: number): boolean {
-  const s = orchestratorSessions.get(id);
+  const s = getSession(ctx.sessions, id);
   if (!s || busyRows.has(id)) return false;
   // Stop kills the agent process group — only meaningful for a live
   // session that actually spawned one (never the launch session, which
@@ -2995,7 +2998,7 @@ let confirmRemoveWorktree = true;
 // any target has one.
 function confirmTouchesWorktree(ids: number[]): boolean {
   return ids.some((id) => {
-    const s = orchestratorSessions.get(id);
+    const s = getSession(ctx.sessions, id);
     return !!s && hasRemovableWorktree(s);
   });
 }
@@ -3007,7 +3010,7 @@ function confirmTouchesWorktree(ids: number[]): boolean {
 // put and why, instead.
 function confirmHasUnreachableRemote(ids: number[]): boolean {
   return ids.some((id) => {
-    const s = orchestratorSessions.get(id);
+    const s = getSession(ctx.sessions, id);
     return !!s && looksLikeOurRemoteWorktree(s) && !remoteWorktreeReachable(s);
   });
 }
@@ -3082,12 +3085,12 @@ function buildConfirmBody(
 ): WidgetSpec {
   const { action, ids } = confirm;
   const cap = capAction(action);
-  const existing = ids.filter((id) => orchestratorSessions.has(id));
-  const ss = existing[0] !== undefined ? orchestratorSessions.get(existing[0]) : undefined;
+  const existing = ids.filter((id) => hasSession(ctx.sessions, id));
+  const ss = existing[0] !== undefined ? getSession(ctx.sessions, existing[0]) : undefined;
   const entries: TextPropertyEntry[] = [
     styledRow([
       {
-        text: editor.t("confirm.single_header", { cap, name: ss ? sessionShortName(ss) : "" }),
+        text: editor.t("confirm.single_header", { cap, name: ss ? sessionShortName(ctx.dockStore, ss) : "" }),
         style: { bold: true },
       },
     ]),
@@ -3168,7 +3171,7 @@ function refreshOpenDialog(): void {
   // Ensure the background probe poll is running (idempotent; it stops
   // itself when the panel closes). PR/git info is gathered on that
   // loop's own cadence, never synchronously from this refresh.
-  startProbePolling(dockForProbes);
+  startProbePolling(ctx.probes, dockForProbes);
   // Clamp the selection into range so a fresh filter or a
   // session vanishing under us doesn't leave us pointing past
   // the end of the list.
@@ -3647,7 +3650,7 @@ function buildDockSpec(): WidgetSpec {
   const innerH = Math.max(8, screen.height > 0 ? screen.height : 30);
   // §2.3 attention line: `● 2 need you · ✓ 1 done`, only when there is
   // something to say — a dock with nothing pending stays as tall as before.
-  const att = attentionCounts(orchestratorSessions.keys());
+  const att = attentionCounts(sessionIds(ctx.sessions));
   const attentionRow: WidgetSpec[] = att.blocked > 0 || att.done > 0 ? [dockAttentionRow(att)] : [];
   // A failed workspace is reported on its own page — the one the user is
   // looking at, since creating it takes them there — not a second time here.
@@ -3767,7 +3770,7 @@ function dockTreeContentRows(t: DockTree, expandedKeys: string[]): number {
 function dockTreeExpandedKeys(t: DockTree): string[] {
   const searching = (openDialog?.filter.value ?? "") !== "";
   if (searching) return t.keys.filter((k) => k.startsWith(FOLDER_NODE_PREFIX));
-  return dockExpandedKeys();
+  return dockExpandedKeys(ctx.external);
 }
 
 // The header's Menu offers its options as `MenuOption`s, grouped below. The
@@ -4000,7 +4003,7 @@ function runDockMenuOption(optKey: string): void {
   }
   if (optKey === "main:machines") {
     closeDockMenu();
-    openMachinesDialog();
+    openMachinesDialog(ctx.machinesList);
     return;
   }
   if (optKey === "main:discover") {
@@ -4085,7 +4088,7 @@ function openCreateFolderDialog(
   const candidate = typeof assignSession === "number"
     ? assignSession
     : editor.activeWindow();
-  const sessionId = assignLive === undefined && candidate > 0 && orchestratorSessions.has(candidate)
+  const sessionId = assignLive === undefined && candidate > 0 && hasSession(ctx.sessions, candidate)
     ? candidate
     : null;
   createFolderDialog = {
@@ -4107,7 +4110,7 @@ function openCreateFolderDialog(
 // same centered dialog as "New Folder" (per-issue: rename used to drop
 // into the bottom minibuffer prompt, inconsistent with create).
 function openRenameFolderDialog(id: string): void {
-  const f = folderById(id);
+  const f = folderById(ctx.dockStore, id);
   if (!f) return;
   createFolderDialog = {
     // Pre-fill the current name with the cursor at its end so the user
@@ -4128,11 +4131,11 @@ function openRenameFolderDialog(id: string): void {
 // emptied-out name clears the manual rename and restores the auto-name /
 // host label.
 function openRenameWorkspaceDialog(id: number): void {
-  const s = orchestratorSessions.get(id);
+  const s = getSession(ctx.sessions, id);
   if (!s) return;
   // Seed with the manual name if one exists, else the plain host label
   // (root basename) — a cleaner starting point than the long auto-name.
-  const current = workspaceCustomName(s) ?? s.hostLabel;
+  const current = workspaceCustomName(ctx.dockStore, s) ?? s.hostLabel;
   createFolderDialog = {
     name: fieldOf(current),
     organizeCurrent: false,
@@ -4182,8 +4185,8 @@ function buildCreateFolderSpec(): WidgetSpec {
   const d = createFolderDialog!;
   const renamingSession = d.renameSessionId !== null;
   const renaming = d.renameId !== null || renamingSession;
-  const sess = d.sessionId != null ? orchestratorSessions.get(d.sessionId) : undefined;
-  const organizeName = sess?.label ?? (d.liveKey ? liveByKey(d.liveKey)?.title : undefined);
+  const sess = d.sessionId != null ? getSession(ctx.sessions, d.sessionId) : undefined;
+  const organizeName = sess?.label ?? (d.liveKey ? liveByKey(ctx.external, d.liveKey)?.title : undefined);
   const promptLabel = renamingSession
     ? editor.t("dock.rename_workspace_prompt")
     : editor.t("dock.new_folder_prompt");
@@ -4292,7 +4295,7 @@ function closeCreateFolderDialog(): void {
 // host-owned tree state.
 function toggleDockFolderExpansion(folderKey: string): void {
   if (!openPanel) return;
-  setFolderKeyExpanded(folderKey, !folderKeyExpanded(folderKey));
+  setFolderKeyExpanded(ctx.external, folderKey, !folderKeyExpanded(ctx.external, folderKey));
   // Through the reconciler: while a search holds every folder open, the
   // flip is remembered for later rather than drawn.
   applyDockExpansion();
@@ -4309,7 +4312,7 @@ function applyDockExpansion(): void {
   const searching = openDialog.filter.value !== "";
   const keys = searching
     ? openDialog.dockKeys.filter((k) => k.startsWith(FOLDER_NODE_PREFIX))
-    : dockExpandedKeys();
+    : dockExpandedKeys(ctx.external);
   openPanel.setExpandedKeys("sessions", keys);
 }
 
@@ -4328,7 +4331,7 @@ function applyDockExpansion(): void {
 // discovered on-disk worktree has no live window, so attach a fresh
 // session to it instead — mirrors the dock's Enter (`dock_activate`).
 function dockMenuVisit(id: number): void {
-  const s = orchestratorSessions.get(id);
+  const s = getSession(ctx.sessions, id);
   if (!s) return;
   if (s.discovered) {
     // Visit "dives in" (like the live path below, which blurs to the
@@ -4364,21 +4367,21 @@ function buildDockMenuSpec(state: DockMenuState): WidgetSpec {
     return contextMenuSpec(
       externalGroupName(group),
       [{ label: editor.t("dock.ctx_refresh"), key: "ctx-external-refresh", intent: "primary" }],
-      externalGroupProblems(group),
+      externalGroupProblems(ctx.external, group),
     );
   }
   // An external session row: open it (attach, or its folder), file it into a
   // folder (the row moves there; nothing opens), or open its page on the web.
   if (state.target.kind === "live") {
-    const s = liveByKey(state.target.key);
+    const s = liveByKey(ctx.external, state.target.key);
     // What opening it here does comes first (none when it only opens
     // outside the editor); then the places outside it, each named: this
     // menu is also what a click on such a row opens.
     const items: { label: string; key: string; intent?: "primary" | "danger" }[] = [];
-    const plan = s ? externalPlan(s) : null;
+    const plan = s ? externalPlan(ctx.external, s) : null;
     // Already copied here: going to that copy comes first; another teleport
     // (a second copy) is still there, below it.
-    const copy = s ? teleportedWorkspace(s) : undefined;
+    const copy = s ? teleportedWorkspace(ctx.external, s) : undefined;
     if (copy) {
       items.push({ label: editor.t("dock.ctx_goto_workspace", { name: copy.label }), key: "ctx-live-goto", intent: "primary" });
     }
@@ -4400,12 +4403,12 @@ function buildDockMenuSpec(state: DockMenuState): WidgetSpec {
       items.push({ label: editor.t("dock.ctx_open_browser"), key: "ctx-live-browser", ...(items.length ? {} : { intent: "primary" as const }) });
     }
     if (dockGroupBy() !== "date") items.push({ label: editor.t("dock.ctx_move"), key: "ctx-live-move" });
-    return contextMenuSpec(s ? s.title : state.target.key, items, [], s ? liveInfoLines(s) : []);
+    return contextMenuSpec(s ? s.title : state.target.key, items, [], s ? liveInfoLines(ctx.external, s) : []);
   }
   // A folder's context menu: organise actions (Rename / New Subfolder /
   // Delete Folder).
   if (state.target.kind === "folder") {
-    const f = folderById(state.target.id);
+    const f = folderById(ctx.dockStore, state.target.id);
     const label = f?.name ?? `[${state.target.id}]`;
     return contextMenuSpec(label, [
       { label: editor.t("dock.ctx_rename"), key: "ctx-rename", intent: "primary" },
@@ -4415,7 +4418,7 @@ function buildDockMenuSpec(state: DockMenuState): WidgetSpec {
     ]);
   }
   const sid = state.target.id;
-  const s = orchestratorSessions.get(sid);
+  const s = getSession(ctx.sessions, sid);
   const label = s?.label ?? `[${sid}]`;
   // A workspace whose build hasn't finished is still a workspace: it can be
   // visited, renamed, filed into a folder and thrown away exactly like a
@@ -4444,7 +4447,7 @@ function buildDockMenuSpec(state: DockMenuState): WidgetSpec {
       { label: editor.t("dock.ctx_rename"), key: "ctx-rename-session" },
       // By date there are no folders on screen to pick from.
       ...(dockGroupBy() === "date" ? [] : [{ label: editor.t("dock.ctx_move"), key: "ctx-move" }]),
-      { label: editor.t(s && isPinned(s) ? "dock.ctx_unpin" : "dock.ctx_pin"), key: "ctx-pin" },
+      { label: editor.t(s && isPinned(ctx.dockStore, s) ? "dock.ctx_unpin" : "dock.ctx_pin"), key: "ctx-pin" },
       // Re-scans the whole list, not just this row: a worktree added or
       // removed outside the editor shows up (or goes) without reopening the
       // dock.
@@ -4651,8 +4654,8 @@ function dropFolderFor(row: DockNode, to: DockNode): string | null | undefined {
   // a folder the user can't see.
   if (to.kind !== "folder" && dockGroupBy() === "date") return undefined;
   if (to.kind === "session") {
-    const target = orchestratorSessions.get(to.sessionId);
-    if (target && isPinned(target)) return undefined;
+    const target = getSession(ctx.sessions, to.sessionId);
+    if (target && isPinned(ctx.dockStore, target)) return undefined;
   }
   switch (to.kind) {
     case "folder":
@@ -4661,9 +4664,9 @@ function dropFolderFor(row: DockNode, to: DockNode): string | null | undefined {
       if (!isExternalFolder(to.folderId)) return to.folderId;
       return external ? null : undefined;
     case "session":
-      return folderOfSession(to.sessionId);
+      return folderOfSession(ctx.dockStore, to.sessionId);
     case "live": {
-      const f = externalFolderOf(to.liveKey);
+      const f = externalFolderOf(ctx.external, to.liveKey);
       return f !== null || external ? f : undefined;
     }
   }
@@ -4696,7 +4699,7 @@ function dockDropTargetKey(): string | null {
   if (folderId === undefined) return null;
   if (folderId !== null) return folderNodeKey(folderId);
   if (from.kind !== "live") return null;
-  const s = liveByKey(from.liveKey);
+  const s = liveByKey(ctx.external, from.liveKey);
   return s ? externalGroupKey(s.agent) : null;
 }
 
@@ -4754,17 +4757,17 @@ function dockMoveFor(fromKey: string, toKey: string): { landKey: string | null; 
   if (!from || !to || from.kind === "folder") return null;
   const folderId = dropFolderFor(from, to);
   if (folderId === undefined) return null;
-  const current = from.kind === "session" ? folderOfSession(from.sessionId) : externalFolderOf(from.liveKey);
+  const current = from.kind === "session" ? folderOfSession(ctx.dockStore, from.sessionId) : externalFolderOf(ctx.external, from.liveKey);
   const label = from.kind === "session"
-    ? orchestratorSessions.get(from.sessionId)?.label
-    : liveByKey(from.liveKey)?.title;
+    ? getSession(ctx.sessions, from.sessionId)?.label
+    : liveByKey(ctx.external, from.liveKey)?.title;
   if (folderId === current || !label) return null;
   // The folder, or for an external session sent home, its product's group. A
   // workspace's top level has no row; it opens at the top of the tree, where
   // unfiled workspaces are listed.
   if (folderId !== null) return { landKey: folderNodeKey(folderId), label };
   if (from.kind !== "live") return { landKey: null, label };
-  const s = liveByKey(from.liveKey);
+  const s = liveByKey(ctx.external, from.liveKey);
   return { landKey: s ? externalGroupKey(s.agent) : null, label };
 }
 
@@ -4881,22 +4884,22 @@ function openMoveToFolderForCurrent(): void {
   // An external session row is filed as it is: the row moves, nothing opens.
   if (selKey?.startsWith(LIVE_NODE_PREFIX)) {
     const key = selKey.slice(LIVE_NODE_PREFIX.length);
-    startMovePick({ kind: "live", key, name: liveByKey(key)?.title ?? key });
+    startMovePick({ kind: "live", key, name: liveByKey(ctx.external, key)?.title ?? key });
     return;
   }
   if (selKey?.startsWith(SESSION_NODE_PREFIX)) {
     const sel = Number(selKey.slice(SESSION_NODE_PREFIX.length));
-    if (orchestratorSessions.has(sel)) id = sel;
+    if (hasSession(ctx.sessions, sel)) id = sel;
   }
   if (id === null) {
     const active = editor.activeWindow();
-    if (orchestratorSessions.has(active)) id = active;
+    if (hasSession(ctx.sessions, active)) id = active;
   }
   if (id === null) return;
   // Highlight the targeted workspace; the pick gives the dock the keyboard,
   // so ↑↓ and Enter on a folder work at once.
   openDialog.dockSelKey = sessionNodeKey(id);
-  startMovePick({ kind: "session", id, name: orchestratorSessions.get(id)?.label ?? String(id) });
+  startMovePick({ kind: "session", id, name: getSession(ctx.sessions, id)?.label ?? String(id) });
 }
 registerHandler("orchestrator_move", openMoveToFolderForCurrent);
 
@@ -4954,7 +4957,7 @@ function scheduleDockSwitch(fromEdge: "top" | "bottom" | null): void {
     if (!openDialog || !openPanel || dockBlurred) return;
     const id = dockSelectedSessionId();
     if (typeof id !== "number") return;
-    const sess = orchestratorSessions.get(id);
+    const sess = getSession(ctx.sessions, id);
     // A being-created workspace switches like any other — its window exists
     // and shows the build's progress. Only a *windowless* placeholder (a
     // remote create, whose window is born by the connect) has nothing to
@@ -5047,7 +5050,7 @@ function diveDockSelectionFromClick(fromEdge: "top" | "bottom" | null): void {
   dockSwitchToken++;
   const id = dockSelectedSessionId();
   if (typeof id !== "number") return;
-  const act = rowActivation(orchestratorSessions.get(id));
+  const act = rowActivation(getSession(ctx.sessions, id));
   if (act.kind === "inert") return;
   if (act.kind === "attach") {
     // A discovered (on-disk) worktree has no live window — attach a fresh
@@ -5154,7 +5157,7 @@ let lastDockMode = configuredDockMode();
 // for ids it can't stop (base session, discovered worktrees with no
 // live window).
 function stopOne(id: number): boolean {
-  const s = orchestratorSessions.get(id);
+  const s = getSession(ctx.sessions, id);
   if (!s || id <= 0 || s.discovered || s.terminalId === null) return false;
   editor.signalWindow(id, "SIGTERM");
   // SIGKILL fallback for agents that ignore SIGTERM. The host's
@@ -5239,7 +5242,7 @@ function pickNextActiveSession(excludeId: number): number {
     );
     if (typeof inFilter === "number") return inFilter;
   }
-  for (const sid of orchestratorSessions.keys()) {
+  for (const sid of sessionIds(ctx.sessions)) {
     if (sid !== excludeId && sid > 0) return sid;
   }
   // No other live window. Callers guard against closing the last
@@ -5254,7 +5257,7 @@ function pickNextActiveSession(excludeId: number): number {
 // replacement first (see `ensureReplacementWindow`).
 function liveWindowCount(): number {
   let n = 0;
-  for (const s of orchestratorSessions.values()) {
+  for (const s of allSessions(ctx.sessions)) {
     if (s.id > 0) n += 1;
   }
   return n;
@@ -5286,7 +5289,7 @@ async function ensureReplacementWindow(projectPath: string): Promise<boolean> {
     // `createWindowWithTerminal` fires `window_created`, which reconciles
     // the new window into the model; set it eagerly too so the immediate
     // close-and-switch below sees a second live window.
-    orchestratorSessions.set(result.windowId, {
+    putSession(ctx.sessions, result.windowId, {
       id: result.windowId,
       stableId: result.stableId || undefined,
       label,
@@ -5323,11 +5326,11 @@ interface LifecycleResult {
 }
 
 function archiveOne(id: number): Promise<LifecycleResult> {
-  return holdProbesOff(id, () => archiveOneNow(id));
+  return holdProbesOff(ctx.probes, id, () => archiveOneNow(id));
 }
 
 async function archiveOneNow(id: number): Promise<LifecycleResult> {
-  const s = orchestratorSessions.get(id);
+  const s = getSession(ctx.sessions, id);
   if (!s) return { ok: false, err: editor.t("err.workspace_gone") };
   const removable = ownsWorktree(s);
 
@@ -5386,8 +5389,8 @@ async function archiveOneNow(id: number): Promise<LifecycleResult> {
     // A discovered row has no window_closed hook to drop it — remove it
     // from the model directly.
     if (s.discovered) {
-      orchestratorSessions.delete(id);
-      discoveredIdByPath.delete(s.root);
+      dropSession(ctx.sessions, id);
+      forgetDiscoveredId(ctx.sessions, s.root);
     }
     // The worktree moved to the graveyard, so the original root is gone;
     // forget its now-dangling persisted workspace explicitly rather than
@@ -5412,7 +5415,7 @@ async function archiveOneNow(id: number): Promise<LifecycleResult> {
     repo_root: repoRoot,
   });
   saveArchiveManifest(repoRoot, manifest);
-  orchestratorSessions.delete(id);
+  dropSession(ctx.sessions, id);
   // In-place archive leaves the directory on disk, so its persisted
   // workspace must be forgotten too — otherwise discovery re-adds it as a
   // live session on the next launch, double-listed with its archive entry.
@@ -5437,11 +5440,11 @@ function deleteOne(
   // choice cannot leak out of the dialog that asked for it.
   removeWorktree = true,
 ): Promise<LifecycleResult> {
-  return holdProbesOff(id, () => deleteOneNow(id, removeWorktree));
+  return holdProbesOff(ctx.probes, id, () => deleteOneNow(id, removeWorktree));
 }
 
 async function deleteOneNow(id: number, removeWorktree: boolean): Promise<LifecycleResult> {
-  const s = orchestratorSessions.get(id);
+  const s = getSession(ctx.sessions, id);
   if (!s) return { ok: false, err: editor.t("err.workspace_gone") };
   const removable = ownsWorktree(s);
 
@@ -5461,7 +5464,7 @@ async function deleteOneNow(id: number, removeWorktree: boolean): Promise<Lifecy
     } else {
       if (id !== editor.activeWindow()) editor.setActiveWindow(id);
       remoteLeftBehind = await removeRemoteWorktree(s);
-      if (!orchestratorSessions.has(id)) return { ok: false, err: editor.t("err.workspace_gone") };
+      if (!hasSession(ctx.sessions, id)) return { ok: false, err: editor.t("err.workspace_gone") };
     }
   }
 
@@ -5526,14 +5529,14 @@ async function deleteOneNow(id: number, removeWorktree: boolean): Promise<Lifecy
   }
 
   if (s.discovered) {
-    orchestratorSessions.delete(id);
-    discoveredIdByPath.delete(s.root);
+    dropSession(ctx.sessions, id);
+    forgetDiscoveredId(ctx.sessions, s.root);
   } else if (id > 0) {
     // Drop the live record explicitly. `close_window` fires
     // `window_closed` → reconcile, which also prunes it, but an in-place
     // / launch session left the directory untouched, so without this it
     // could linger in the model and "come back" when the dialog reopens.
-    orchestratorSessions.delete(id);
+    dropSession(ctx.sessions, id);
   }
   // Permanently forget the persisted workspace so boot-time session
   // discovery can't resurrect this row on the next launch. A worktree
@@ -5958,7 +5961,7 @@ function pathFieldKey(backend: FormBackend): string {
 // dialog shows. The probe, the worktree and the session all reach the host by
 // this one route and cannot disagree about how.
 function formSshArgv(f: NewSessionForm, connectTimeout: number): string[] | null {
-  return f.machineId ? machineKeySshArgv(f.machineId, connectTimeout) : null;
+  return f.machineId ? machineKeySshArgv(ctx.projects, f.machineId, connectTimeout) : null;
 }
 
 // =============================================================================
@@ -5972,20 +5975,20 @@ function formSshArgv(f: NewSessionForm, connectTimeout: number): string[] | null
 // `Manage repositories…`.
 function projectOptionLabels(): string[] {
   return [
-    ...loadRepositories().map((r) => r.name),
+    ...loadRepositories(ctx.projects).map((r) => r.name),
     editor.t("form.project_folder"),
     editor.t("form.project_manage"),
   ];
 }
 
 function projectPickIndex(f: NewSessionForm): number {
-  const repos = loadRepositories();
+  const repos = loadRepositories(ctx.projects);
   const i = f.repoId ? repos.findIndex((r) => r.id === f.repoId) : -1;
   return i >= 0 ? i : repos.length;
 }
 
 function formRepo(f: NewSessionForm): Repository | null {
-  return repoById(f.repoId);
+  return repoById(ctx.projects, f.repoId);
 }
 
 function formMachineKey(f: NewSessionForm): string | null {
@@ -6058,7 +6061,7 @@ function clearRepoPath(): void {
 // only; the probe reads `origin` alongside the git checks).
 function folderKnownRepo(f: NewSessionForm): Repository | null {
   if (f.repoId || !f.folderOrigin) return null;
-  return loadRepositories().find((r) => sameRemote(r.remote, f.folderOrigin)) ?? null;
+  return loadRepositories(ctx.projects).find((r) => sameRemote(r.remote, f.folderOrigin)) ?? null;
 }
 
 // The folder as the create will read it.
@@ -6106,8 +6109,8 @@ function resumeSuspendedForm(): boolean {
   const f = suspendedForm;
   if (!f) return false;
   suspendedForm = null;
-  invalidateRepositories();
-  invalidateMachines();
+  invalidateRepositories(ctx.projects);
+  invalidateMachines(ctx.machines);
   form = f;
   formPanel = new FloatingWidgetPanel();
   // A machine saved on the way (Add Machine) is where the form goes back to.
@@ -6152,19 +6155,19 @@ const setAsideFormLink: FormLink = {
   },
 };
 
-registerHandler("orchestrator_repositories", () => openRepositoriesDialog({ form: formLink }));
+registerHandler("orchestrator_repositories", () => openRepositoriesDialog(ctx.projectsDialog, { form: formLink }));
 
 // Opened from the launch form: keep the form, come back to it.
 function openRepositoriesFromForm(repoId: string | null, machineKey: string | null): void {
   suspendForm();
-  openRepositoriesDialog({ repoId, machineKey, form: setAsideFormLink });
+  openRepositoriesDialog(ctx.projectsDialog, { repoId, machineKey, form: setAsideFormLink });
 }
 
 // `Save as project` on the form's folder: Add Project on that machine and
 // folder, as a folder.
 function openAddRepositoryFromForm(path: string, machineKey: string | null): void {
   suspendForm();
-  openRepositoriesDialog({ machineKey, form: setAsideFormLink, add: { from: "folder", path } });
+  openRepositoriesDialog(ctx.projectsDialog, { machineKey, form: setAsideFormLink, add: { from: "folder", path } });
 }
 
 /** A machine picked for the next form to open on. `undefined` = nobody
@@ -6186,7 +6189,7 @@ let pendingFormPrefill:
 
 function machineOptions(): MachineOption[] {
   const out: MachineOption[] = [{ key: "local", label: editor.t("machine.local"), kind: "local" }];
-  for (const m of loadMachines()) out.push({ key: m.id, label: m.name, kind: "machine", machine: m });
+  for (const m of loadMachines(ctx.machines)) out.push({ key: m.id, label: m.name, kind: "machine", machine: m });
   out.push({ key: "devcontainer", label: editor.t("backend.devcontainer"), kind: "devcontainer" });
   // **No "Add machine…" option here.** Picking it only *armed* a choice that
   // a further, unadvertised Enter completed. Adding a machine is the
@@ -6275,7 +6278,7 @@ function openWorkspaceForm(
   const template: Partial<Machine> = seed.kind === "ssh"
     ? { kind: "ssh", target: seed.target, name: sshTargetParts(seed.target).host }
     : { kind: "kubernetes", namespace: seed.namespace, pod: seed.pod, name: seed.pod };
-  openMachineDialog(null, backToFormFromMachine, template);
+  openMachineDialog(ctx.machineDialog, null, backToFormFromMachine, template);
 }
 
 function seedFormMachine(): void {
@@ -6512,7 +6515,7 @@ async function probeRemoteProjectDefaults(): Promise<void> {
   if (!form || form.backend !== "ssh" || form.target !== "new") return;
   const token = ++form.remoteProbeToken;
   const argv = formSshArgv(form, REMOTE_PROBE_TIMEOUT_S);
-  const path = form.sshPath.value.trim() || (form.machineId ? machineById(form.machineId)?.path || "" : "");
+  const path = form.sshPath.value.trim() || (form.machineId ? machineById(ctx.machines, form.machineId)?.path || "" : "");
   if (!argv || !path) {
     form.remoteIsGit = null;
     form.remoteRepoRoot = "";
@@ -6648,7 +6651,7 @@ function applyPrefillPath(path: string): void {
 function projectPathFields(): WidgetSpec[] {
   if (!form) return [];
   const lbl = formLabel("form.folder");
-  const m = form.machineId ? machineById(form.machineId) : null;
+  const m = form.machineId ? machineById(ctx.machines, form.machineId) : null;
   switch (form.backend) {
     case "local":
       return localBodyFields();
@@ -6736,7 +6739,7 @@ function promptMaxRows(): number {
 function launchModeRow(): WidgetSpec {
   const sel = form ? form.target : "new";
   const here = currentWorkspaceIds();
-  const name = orchestratorSessions.get(here.windowId)?.label || editor.pathBasename(here.root) || here.root;
+  const name = getSession(ctx.sessions, here.windowId)?.label || editor.pathBasename(here.root) || here.root;
   return radio(
     [editor.t("run_agent.target_new"), editor.t("form.mode_here", { name })],
     {
@@ -6893,7 +6896,7 @@ function repoWhereRows(f: NewSessionForm, r: Repository): WidgetSpec[] {
   const clone = formMainClone(f);
   if (!clone) {
     // Nothing to do here: Launch asks where it is, once (§4.17).
-    return [label(`⚠ ${editor.t("form.not_on_machine", { name: r.name, machine: machineKeyLabel(key!) })}`, {
+    return [label(`⚠ ${editor.t("form.not_on_machine", { name: r.name, machine: machineKeyLabel(ctx.projects, key!) })}`, {
       labelWidth: FORM_LABEL_W,
       style: WARN_STYLE,
       wrap: true,
@@ -6931,7 +6934,7 @@ function folderRepoRows(f: NewSessionForm): WidgetSpec[] {
   return [
     label(
       main
-        ? editor.t("form.folder_clone_of", { name: known.name, machine: key ? machineKeyLabel(key) : "", path: main })
+        ? editor.t("form.folder_clone_of", { name: known.name, machine: key ? machineKeyLabel(ctx.projects, key) : "", path: main })
         : editor.t("form.folder_clone_of_nomain", { name: known.name }),
       { labelWidth: FORM_LABEL_W, style: NOTE_STYLE },
     ),
@@ -7004,18 +7007,18 @@ function formFooterRows(creating: boolean): WidgetSpec[] {
 // replaces the footer, and its answer resumes the launch.
 function placeFooterRows(f: NewSessionForm, a: PlaceAsk): WidgetSpec[] {
   const r = formRepo(f);
-  const machine = machineKeyLabel(a.machineKey);
+  const machine = machineKeyLabel(ctx.projects, a.machineKey);
   return [
     footerRule(),
     ...gap(),
     label(`  ⚠ ${editor.t("place.question", { name: r?.name ?? "", machine })}`, { style: { ...WARN_STYLE, bold: true } }),
     ...gap(),
-    ...placeAskRows(a),
+    ...placeAskRows(ctx.projectsDialog, a),
     ...gap(),
     endRow(
       button(editor.t("form.btn_cancel_short"), { key: "place_cancel" }),
       spacer(5),
-      button(`  ${placeGoLabel(a, true)}  `, { intent: "primary", key: "place_go", disabled: !placeReady(a) }),
+      button(`  ${placeGoLabel(a, true)}  `, { intent: "primary", key: "place_go", disabled: !placeReady(ctx.projectsDialog, a) }),
       spacer(3),
     ),
   ];
@@ -7029,7 +7032,7 @@ function formPlaceHost(f: NewSessionForm): PlaceHost {
       renderForm();
     },
     landed: () => {
-      renderRepoDialog();
+      renderRepoDialog(ctx.projectsDialog);
       renderForm();
     },
     done: (saved) => {
@@ -7112,10 +7115,10 @@ let pendingFormRepo: string | null = null;
 function initialProjectRepo(): string | null {
   const asked = pendingFormRepo;
   pendingFormRepo = null;
-  if (asked && repoById(asked)) return asked;
+  if (asked && repoById(ctx.projects, asked)) return asked;
   if (pendingFormPrefill) return null;
   const last = editor.getGlobalState(LAUNCH_PROJECT_KEY);
-  return typeof last === "string" && repoById(last) ? last : null;
+  return typeof last === "string" && repoById(ctx.projects, last) ? last : null;
 }
 
 function openForm(options?: { target?: RunAgentTarget }): void {
@@ -7129,11 +7132,11 @@ function openForm(options?: { target?: RunAgentTarget }): void {
     if (formPanel) editor.floatingPanelControl(formPanel.id(), "focus", 0);
     return;
   }
-  invalidateRepositories();
+  invalidateRepositories(ctx.projects);
   // Same reason as `openMachinesDialog`: the Machine picker is built from the
   // saved machines, so re-read them rather than offer this session's cached
   // list — a machine added in another window is otherwise unreachable here.
-  invalidateMachines();
+  invalidateMachines(ctx.machines);
   const storedCmd = editor.getGlobalState("orchestrator.last_cmd") as string | undefined;
   const lastCmd = storedCmd ?? "";
   form = {
@@ -7298,7 +7301,7 @@ function localProjectDefault(): string {
   // A non-empty authority label means the active window runs under a remote
   // authority; corroborate with the orchestrator's own per-session remote
   // facet (set for the active SSH / k8s row). Either signal ⇒ cwd is remote.
-  const active = orchestratorSessions.get(editor.activeWindow());
+  const active = getSession(ctx.sessions, editor.activeWindow());
   const activeIsRemote = editor.getAuthorityLabel().length > 0 || !!active?.remote;
   if (!activeIsRemote) return cwd;
   // Active window is remote: pick the lowest-id local (non-remote, non-
@@ -7307,7 +7310,7 @@ function localProjectDefault(): string {
   // folder happens to exist here; otherwise the home folder, rather than a
   // default the form would flag as missing.
   let base: AgentSession | null = null;
-  for (const s of orchestratorSessions.values()) {
+  for (const s of allSessions(ctx.sessions)) {
     if (s.remote || s.discovered) continue;
     if (base === null || s.id < base.id) base = s;
   }
@@ -7702,7 +7705,7 @@ function remoteWorktreePlan(f: NewSessionForm, name: string): RemoteWorktreePlan
   if (f.backend !== "ssh" || f.target !== "new" || !f.createWorktree) return null;
   if (f.remoteIsGit === false) return null;
   const ssh = formSshArgv(f, REMOTE_CREATE_TIMEOUT_S);
-  const path = f.sshPath.value.trim() || (f.machineId ? machineById(f.machineId)?.path || "" : "");
+  const path = f.sshPath.value.trim() || (f.machineId ? machineById(ctx.machines, f.machineId)?.path || "" : "");
   if (!ssh || !path) return null;
   return {
     ssh,
@@ -7755,7 +7758,7 @@ function captureCreateSpec(f: NewSessionForm): CaptureResult {
   if (f.machineId) {
     // A saved machine: the connection is the record's; the form only says
     // where the workspace is rooted (blank = the machine's default path).
-    const m = machineById(f.machineId);
+    const m = machineById(ctx.machines, f.machineId);
     if (!m) return { ok: false, error: editor.t("machine.err_gone") };
     if (m.kind === "ssh") {
       return buildSshSpec({
@@ -7896,7 +7899,7 @@ async function startPendingWorkspace(
     bufferId = born.bufferId || undefined;
     root = `pending:${id}`;
   }
-  orchestratorSessions.set(id, {
+  putSession(ctx.sessions, id, {
     id,
     stableId,
     label,
@@ -7929,7 +7932,7 @@ async function startPendingWorkspace(
   } else if (spec.backend === "local") {
     // A row restored from a previous run is paused, not running: say so on
     // its page too, so entering it doesn't read as "still working".
-    syncPreparingPage(orchestratorSessions.get(id)!);
+    syncPreparingPage(getSession(ctx.sessions, id)!);
   }
   return id;
 }
@@ -7961,7 +7964,7 @@ function showDockUnfocused(): void {
 // Dispatch the background worker for a placeholder (local runs immediately;
 // remote queues behind any in-flight connect).
 function launchPendingCreate(id: number): void {
-  const s = orchestratorSessions.get(id);
+  const s = getSession(ctx.sessions, id);
   if (!s || !s.pending) return;
   if (s.pending.spec.backend === "local") void runCreateJob(id, runLocalCreate);
   else enqueueRemoteCreate(id);
@@ -8043,7 +8046,7 @@ function setPendingStatus(s: AgentSession, message: string): void {
 // window — the page inside it, so the user sees one story whether they are
 // watching the list or sitting in the workspace.
 function setPendingMessage(id: number, msg: string): void {
-  const s = orchestratorSessions.get(id);
+  const s = getSession(ctx.sessions, id);
   if (!s || !s.pending) return;
   setPendingStatus(s, msg);
   if (openPanel) refreshOpenDialog();
@@ -8052,12 +8055,12 @@ function setPendingMessage(id: number, msg: string): void {
 // Keep the placeholder's label in step with the resolved session name (local
 // auto-generates it only inside the worker).
 function relabelPending(id: number, label: string): void {
-  const s = orchestratorSessions.get(id);
+  const s = getSession(ctx.sessions, id);
   if (!s || !s.pending || !label || s.label === label) return;
   // A manual rename outranks the auto-resolved name: the user may well have
   // renamed the workspace while it was building, and the worker resolving
   // `<project>-N` must not overwrite that.
-  if (workspaceCustomName(s) !== undefined) return;
+  if (workspaceCustomName(ctx.dockStore, s) !== undefined) return;
   s.label = label;
   s.hostLabel = label;
   syncPreparingPage(s);
@@ -8068,7 +8071,7 @@ function relabelPending(id: number, label: string): void {
 // Flip a placeholder into its error state with `reason`, surfacing it on the
 // row (and the status bar) and dropping it from the persisted set.
 function failPending(id: number, reason: string): void {
-  const s = orchestratorSessions.get(id);
+  const s = getSession(ctx.sessions, id);
   if (!s || !s.pending) return;
   s.pending.phase = "error";
   setPendingStatus(s, reason.trim() || editor.t("err.connection_failed"));
@@ -8097,7 +8100,7 @@ function restoreActiveWindow(id: number): void {
 
 // Re-run a failed or paused (restored) placeholder from scratch.
 function retryPending(id: number): void {
-  const s = orchestratorSessions.get(id);
+  const s = getSession(ctx.sessions, id);
   if (!s || !s.pending) return;
   s.pending.phase = "creating";
   setPendingStatus(s, pendingCreatingMessage(s.pending.spec));
@@ -8111,7 +8114,7 @@ function retryPending(id: number): void {
 // flight, tear that connect down first (the host's `cancelRemoteAgent`
 // cancels the single in-flight attach); a queued one is just removed.
 function dismissPending(id: number): void {
-  const s = orchestratorSessions.get(id);
+  const s = getSession(ctx.sessions, id);
   if (!s || !s.pending) return;
   settleDismissed(id);
   dropPlaceholderPage(id);
@@ -8122,7 +8125,7 @@ function dismissPending(id: number): void {
   }
   const qi = remoteCreateQueue.indexOf(id);
   if (qi >= 0) remoteCreateQueue.splice(qi, 1);
-  orchestratorSessions.delete(id);
+  dropSession(ctx.sessions, id);
   // A local placeholder owns a real window; dismissing the workspace has to
   // close it, or the user is left sitting in a page for a create that is no
   // longer running. Move off it first — the host refuses to close the active
@@ -8186,12 +8189,12 @@ async function freeWorktreeName(projectPath: string, name: string): Promise<stri
 // the editor quit) the add is skipped and the session opens in place.
 //
 // Cancellation: `dismissPending` deletes the session from the map, so each
-// `orchestratorSessions.get(id)?.pending` check below is also a cancel point.
+// `getSession(id)?.pending` check below is also a cancel point.
 // Because a local create has real side effects (a worktree on disk, a spawned
 // window), the checkpoints after those effects undo them rather than just
 // bailing — so a dismissed create leaves nothing behind.
 async function runLocalCreate(id: number): Promise<void> {
-  const s0 = orchestratorSessions.get(id);
+  const s0 = getSession(ctx.sessions, id);
   if (!s0 || !s0.pending || s0.pending.spec.backend !== "local") return;
   const spec = s0.pending.spec;
   const cmd = spec.cmd;
@@ -8201,7 +8204,7 @@ async function runLocalCreate(id: number): Promise<void> {
 
   // Re-probe is-git so we trust the latest filesystem state, not a UI flag.
   const isGit = await pathIsInsideGitWorkTree(projectPath);
-  if (!orchestratorSessions.get(id)?.pending) return; // dismissed mid-probe
+  if (!getSession(ctx.sessions, id)?.pending) return; // dismissed mid-probe
   const createWorktree = isGit === true && spec.createWorktree;
 
   let repoRoot = projectPath;
@@ -8212,7 +8215,7 @@ async function runLocalCreate(id: number): Promise<void> {
 
   const sessionName = spec.name ||
     (await nextAutoSessionName(repoRoot, { persist: true }));
-  if (!orchestratorSessions.get(id)?.pending) return;
+  if (!getSession(ctx.sessions, id)?.pending) return;
   // Pin the auto-resolved name back into the spec so a retry or a
   // restart-recovery targets the *same* worktree instead of allocating a fresh
   // `<proj>-(N+1)` — which would bypass the `rootExists` idempotency below and
@@ -8356,7 +8359,7 @@ async function runLocalCreate(id: number): Promise<void> {
       return;
     }
   }
-  if (!orchestratorSessions.get(id)?.pending) {
+  if (!getSession(ctx.sessions, id)?.pending) {
     // Dismissed while the worktree was being added — remove what we just
     // created so a dismissed create leaves nothing orphaned on disk.
     if (addedWorktree) await discardCreatedWorktree(repoRoot, root);
@@ -8431,7 +8434,7 @@ async function runLocalCreate(id: number): Promise<void> {
     // but the user has since dismissed this workspace. Tear the window (and its
     // agent process) down and remove any worktree we added, rather than
     // resurrecting the dismissed row as a live session.
-    if (!orchestratorSessions.get(id)?.pending) {
+    if (!getSession(ctx.sessions, id)?.pending) {
       // `close_window` refuses the active window (the spawn dove into it), so
       // move focus off it first — back where the user was, or any other window.
       restoreActiveWindow(restoreTo);
@@ -8446,27 +8449,27 @@ async function runLocalCreate(id: number): Promise<void> {
       return;
     }
     // Creating it is the user's doing: it is dated today until they type in it.
-    recordInteraction(result.stableId || undefined, normRoot(root));
+    recordInteraction(ctx.dockStore, result.stableId || undefined, normRoot(root));
     // Tag the new window by id: a background or scripted create leaves
     // another window active, and the tag must not land there (#3786).
     editor.setWindowState("project_path", effectiveProjectPath, winId);
     editor.setWindowState("shared_worktree", sharedWorktree, winId);
-    const discId = discoveredIdByPath.get(root);
+    const discId = knownDiscoveredId(ctx.sessions, root);
     if (discId !== undefined) {
-      orchestratorSessions.delete(discId);
-      discoveredIdByPath.delete(root);
+      dropSession(ctx.sessions, discId);
+      forgetDiscoveredId(ctx.sessions, root);
     }
     // The workspace is live. When it grew out of a placeholder (`adoptWindow`)
     // `winId === id`, so this replaces the row in place and it keeps its dock
     // slot; otherwise the placeholder is superseded by the new row.
-    const wasPending = orchestratorSessions.get(id);
+    const wasPending = getSession(ctx.sessions, id);
     dropPlaceholderPage(id);
-    orchestratorSessions.delete(id);
+    dropSession(ctx.sessions, id);
     savePendingSpecs();
-    orchestratorSessions.set(winId, {
+    putSession(ctx.sessions, winId, {
       id: winId,
       stableId: result.stableId || undefined,
-      label: customNameFor(result.stableId || undefined, root) ?? sessionName,
+      label: customNameFor(ctx.dockStore, result.stableId || undefined, root) ?? sessionName,
       hostLabel: sessionName,
       root,
       // Keep the slot the row has occupied since the user asked for it, so
@@ -8515,7 +8518,7 @@ async function runLocalCreate(id: number): Promise<void> {
 
 // Queue a remote placeholder and pump the (serialised) remote worker.
 function enqueueRemoteCreate(id: number): void {
-  const s = orchestratorSessions.get(id);
+  const s = getSession(ctx.sessions, id);
   if (s?.pending && remoteInFlightId !== null) {
     // Something is already connecting — show that this one is waiting.
     setPendingMessage(id, editor.t("dock.pending_queued"));
@@ -8532,7 +8535,7 @@ function pumpRemoteQueue(): void {
   for (;;) {
     next = remoteCreateQueue.shift();
     if (next === undefined) return;
-    const s = orchestratorSessions.get(next);
+    const s = getSession(ctx.sessions, next);
     if (s?.pending && s.pending.phase !== "error") break;
     settleDismissed(next);
   }
@@ -8552,7 +8555,7 @@ function pumpRemoteQueue(): void {
 // born-attached window exist, so the placeholder is dropped only when the
 // session is truly real.
 async function runRemoteCreate(id: number): Promise<void> {
-  const s = orchestratorSessions.get(id);
+  const s = getSession(ctx.sessions, id);
   if (
     !s || !s.pending ||
     (s.pending.spec.backend !== "ssh" && s.pending.spec.backend !== "kubernetes")
@@ -8590,11 +8593,11 @@ async function runRemoteCreate(id: number): Promise<void> {
       const argv = specSshArgv(spec.spec, REMOTE_CREATE_TIMEOUT_S);
       if (argv) {
         const probe = await editor.spawnHostProcess("ssh", [...argv, "true"]);
-        if (!orchestratorSessions.get(id)?.pending) return;
+        if (!getSession(ctx.sessions, id)?.pending) return;
         if (probe.exit_code !== 0 && isHostKeyFailure(lastNonEmptyLine(probe.stderr))) {
           setPendingMessage(id, editor.t("dock.pending_awaiting_hostkey"));
-          const trusted = await offerHostKeyTrust(argv, spec.facet.detail);
-          if (!orchestratorSessions.get(id)?.pending) return;
+          const trusted = await offerHostKeyTrust(ctx.hostKey, argv, spec.facet.detail);
+          if (!getSession(ctx.sessions, id)?.pending) return;
           if (!trusted) {
             failPending(id, editor.t("hostkey.declined"));
             return;
@@ -8606,7 +8609,7 @@ async function runRemoteCreate(id: number): Promise<void> {
       setPendingStatus(s, editor.t("dock.pending_adding_worktree"));
       if (openPanel) refreshOpenDialog();
       let made = await createRemoteWorktree(spec.remoteWorktree);
-      if (!orchestratorSessions.get(id)?.pending) return;
+      if (!getSession(ctx.sessions, id)?.pending) return;
       // An untrusted host key is the one failure the user can clear from
       // right here, and the first ssh call of the create is where it shows
       // up. Ask for the fingerprint the way every other ssh client does and
@@ -8621,11 +8624,11 @@ async function runRemoteCreate(id: number): Promise<void> {
         // create wedged mid-step. This is the state the study recorded as
         // "permanently in progress".
         setPendingMessage(id, editor.t("dock.pending_awaiting_hostkey"));
-        const trusted = await offerHostKeyTrust(
+        const trusted = await offerHostKeyTrust(ctx.hostKey, 
           spec.remoteWorktree.ssh,
           spec.facet.detail,
         );
-        if (!orchestratorSessions.get(id)?.pending) return;
+        if (!getSession(ctx.sessions, id)?.pending) return;
         if (!trusted) {
           failPending(id, editor.t("hostkey.declined"));
           return;
@@ -8633,7 +8636,7 @@ async function runRemoteCreate(id: number): Promise<void> {
         setPendingStatus(s, editor.t("dock.pending_adding_worktree"));
         if (openPanel) refreshOpenDialog();
         made = await createRemoteWorktree(spec.remoteWorktree);
-        if (!orchestratorSessions.get(id)?.pending) return;
+        if (!getSession(ctx.sessions, id)?.pending) return;
       }
       if (!made.ok) {
         failPending(id, made.error);
@@ -8656,7 +8659,7 @@ async function runRemoteCreate(id: number): Promise<void> {
     // in. Its page has done its job, so take it down before the row is
     // replaced — the pane behind it is the workspace's own content now.
     dropPlaceholderPage(id);
-    orchestratorSessions.delete(id);
+    dropSession(ctx.sessions, id);
     savePendingSpecs();
     // Hand a waiting caller its ids. The attach dove into the born window, so
     // it is the active one right now — before the `restoreActiveWindow` below
@@ -8715,7 +8718,7 @@ const PENDING_KEY = "orchestrator.pending";
 // see the section note). Called on every mutation of the pending set.
 function savePendingSpecs(): void {
   const out: { spec: CreateSpec; label: string }[] = [];
-  for (const s of orchestratorSessions.values()) {
+  for (const s of allSessions(ctx.sessions)) {
     if (s.pending && s.pending.phase !== "error" && s.pending.spec.backend === "local") {
       out.push({ spec: s.pending.spec, label: s.label });
     }
@@ -8773,7 +8776,7 @@ async function submitFormNow(visit: boolean): Promise<void> {
     const key = formMachineKey(form);
     if (formRepoBlocker(form) || !r || !key) return;
     detachPlace(form.place);
-    form.place = Object.assign(newPlaceAsk(r, key, undefined, formPlaceHost(form)), { visit });
+    form.place = Object.assign(newPlaceAsk(ctx.projectsDialog, r, key, undefined, formPlaceHost(form)), { visit });
     renderForm();
     const first = form.place.how === "clone" ? "place_go" : "place_folder";
     formPanel?.setFocusKey(first);
@@ -8855,10 +8858,10 @@ async function submitFormNow(visit: boolean): Promise<void> {
     captured.spec.name = await freeWorktreeName(captured.spec.projectPath, captured.spec.name);
   }
   const id = await startPendingWorkspace(captured.spec, { visit });
-  const bornWs = teleportOf ? orchestratorSessions.get(id) : undefined;
-  if (teleportOf && bornWs?.stableId) rememberTeleport(teleportOf, bornWs.stableId);
+  const bornWs = teleportOf ? getSession(ctx.sessions, id) : undefined;
+  if (teleportOf && bornWs?.stableId) rememberTeleport(ctx.external, teleportOf, bornWs.stableId);
   // Named from birth: a local workspace has its durable id already.
-  const born = displayName ? orchestratorSessions.get(id) : undefined;
+  const born = displayName ? getSession(ctx.sessions, id) : undefined;
   if (born?.stableId && displayName) {
     renameWorkspace(born, displayName);
     refreshDockTree();
@@ -8902,13 +8905,13 @@ async function attachToWorktree(opts: {
     editor.setWindowState("project_path", opts.projectPath, id);
     editor.setWindowState("shared_worktree", false, id);
     if (opts.discoveredId !== undefined) {
-      orchestratorSessions.delete(opts.discoveredId);
-      discoveredIdByPath.delete(opts.root);
+      dropSession(ctx.sessions, opts.discoveredId);
+      forgetDiscoveredId(ctx.sessions, opts.root);
     }
-    orchestratorSessions.set(id, {
+    putSession(ctx.sessions, id, {
       id,
       stableId: result.stableId || undefined,
-      label: customNameFor(result.stableId || undefined, opts.root) ?? opts.label,
+      label: customNameFor(ctx.dockStore, result.stableId || undefined, opts.root) ?? opts.label,
       hostLabel: opts.label,
       root: opts.root,
       projectPath: opts.projectPath,
@@ -9500,8 +9503,8 @@ async function runAgent(options: RunAgentOptions = {}): Promise<AgentLaunchResul
   const entry = cmd ? agentEntryForCmd(cmd) : null;
   const argv0 = splitAgentCmd(cmd)[0] ?? "";
   const agent = !cmd ? "terminal" : (entry?.id ?? (editor.pathBasename(argv0) || argv0 || "unknown"));
-  const s = orchestratorSessions.get(ids.windowId);
-  const stateOf = (): AgentState => (s ? sessionState(s) : "unknown");
+  const s = getSession(ctx.sessions, ids.windowId);
+  const stateOf = (): AgentState => (s ? sessionState(ctx.agentState, s) : "unknown");
   if (terminalId === null) {
     return { ...ids, agent, ready: false, state: stateOf(), error: `could not open a terminal for ${cmd || "the shell"}` };
   }
@@ -9514,8 +9517,8 @@ async function runAgent(options: RunAgentOptions = {}): Promise<AgentLaunchResul
   // another shell printing in the same window cannot vouch for it.
   const deadline = launchedAt + Math.max(1000, options.readyTimeoutMs ?? 15000);
   while (Date.now() < deadline) {
-    const out = terminalOutputAt.get(terminalId);
-    const exit = terminalExitAt.get(terminalId);
+    const out = terminalOutputTime(ctx.agentState, terminalId);
+    const exit = terminalExitTime(ctx.agentState, terminalId);
     const printed = out !== undefined && out >= launchedAt;
     if (exit !== undefined && exit >= launchedAt) {
       return {
@@ -9566,7 +9569,7 @@ async function waitForState(
     windowId: s.id,
   });
   for (;;) {
-    const state = sessionState(s);
+    const state = sessionState(ctx.agentState, s);
     if (until.has(state)) {
       return { ...ids(), state, elapsedMs: Date.now() - started, timedOut: false };
     }
@@ -9583,7 +9586,7 @@ function getWorkspace(target: string | number): (WorkspaceSummary & { explain: S
   if (!s) return null;
   const row = listWorkspaces().find((w) => w.windowId === s.id);
   if (!row) return null;
-  return { ...row, explain: explainState(s) };
+  return { ...row, explain: explainState(ctx.agentState, s) };
 }
 
 /// Build the caller's options into the same `CreateSpec` the dialog submits.
@@ -9679,7 +9682,7 @@ function listWorkspaces(): WorkspaceSummary[] {
   reconcileSessions();
   const windows = editor.listWindows();
   const activeId = editor.activeWindow();
-  return [...orchestratorSessions.values()].map((session) => {
+  return [...allSessions(ctx.sessions)].map((session) => {
     const win = windows.find((w) => w.id === session.id);
     const git = session.git?.info;
     return {
@@ -9693,13 +9696,13 @@ function listWorkspaces(): WorkspaceSummary[] {
       workspaceId: win?.stable_id ?? "",
       windowId: session.id,
       active: session.id === activeId,
-      folderId: folderOfSession(session.id),
+      folderId: folderOfSession(ctx.dockStore, session.id),
       name: session.label,
       root: session.root,
       projectPath: session.projectPath,
       branch: session.branch ?? git?.branch,
       // Live, not the cached `state`: blocked/done are computed at read time.
-      agentState: session.discovered || session.pending ? session.state : sessionState(session),
+      agentState: session.discovered || session.pending ? session.state : sessionState(ctx.agentState, session),
       title: session.terminalTitle ?? "",
       git: git
         ? {
@@ -9728,10 +9731,10 @@ function workspaceOrder(): { windowId: number; name: string }[] {
       .map((k) => Number(k.slice(SESSION_NODE_PREFIX.length)))
     : [];
   reconcileSessions();
-  const rest = [...orchestratorSessions.keys()].filter((id) => !fromDock.includes(id));
+  const rest = [...sessionIds(ctx.sessions)].filter((id) => !fromDock.includes(id));
   return [...fromDock, ...rest].flatMap((id) => {
-    const session = orchestratorSessions.get(id);
-    return id > 0 && session ? [{ windowId: id, name: sessionShortName(session) }] : [];
+    const session = getSession(ctx.sessions, id);
+    return id > 0 && session ? [{ windowId: id, name: sessionShortName(ctx.dockStore, session) }] : [];
   });
 }
 
@@ -9785,17 +9788,17 @@ function resolveWorkspace(target: string | number): AgentSession | null {
   // Match on either identity. `workspaceId` (the host's `stable_id`) is the
   // one worth recording; `windowId` is accepted because it is right there in
   // the same summary and a caller reaching for it is not wrong to.
-  if (typeof target === "number") return orchestratorSessions.get(target) ?? null;
+  if (typeof target === "number") return getSession(ctx.sessions, target) ?? null;
   if (!target) return null;
   const windows = editor.listWindows();
-  for (const session of orchestratorSessions.values()) {
+  for (const session of allSessions(ctx.sessions)) {
     const stable = windows.find((w) => w.id === session.id)?.stable_id;
     if (stable === target) return session;
   }
   // A CLI caller may only have the dock's name or the window number.
-  if (/^-?\d+$/.test(target)) return orchestratorSessions.get(Number(target)) ?? null;
-  for (const session of orchestratorSessions.values()) {
-    if (session.label === target || session.hostLabel === target || workspaceCustomName(session) === target) {
+  if (/^-?\d+$/.test(target)) return getSession(ctx.sessions, Number(target)) ?? null;
+  for (const session of allSessions(ctx.sessions)) {
+    if (session.label === target || session.hostLabel === target || workspaceCustomName(ctx.dockStore, session) === target) {
       return session;
     }
   }
@@ -9825,7 +9828,7 @@ function rejectPending(s: AgentSession, verb: string): void {
 /// re-render — the same two steps `submitCreateFolder` runs.
 function refreshDockTree(): void {
   if (openPanel) {
-    openPanel.setExpandedKeys("sessions", dockExpandedKeys());
+    openPanel.setExpandedKeys("sessions", dockExpandedKeys(ctx.external));
   }
   refreshOpenDialog();
 }
@@ -9853,10 +9856,10 @@ function apiMoveWorkspace(
   // would then read as unfiled because `folderOfSession` drops assignments
   // to folders that don't exist — a move that reports success and does
   // nothing is the worst of both.
-  if (folderId !== null && !folderById(folderId)) {
+  if (folderId !== null && !folderById(ctx.dockStore, folderId)) {
     throw new Error(`no such folder: ${folderId}`);
   }
-  assignSessionToFolder(s.id, folderId);
+  assignSessionToFolder(ctx.dockStore, s.id, folderId);
   refreshDockTree();
   return true;
 }
@@ -9866,7 +9869,7 @@ function apiListFolders(): FolderSummary[] {
   // Depth-first from the top level, so parents precede their children and
   // siblings come out in the order `childFoldersOf` gives the dock.
   const walk = (parent: string | null, depth: number): void => {
-    for (const f of childFoldersOf(parent)) {
+    for (const f of childFoldersOf(ctx.dockStore, parent)) {
       out.push({ folderId: f.id, name: f.name, parent: f.parent ?? null, depth });
       walk(f.id, depth + 1);
     }
@@ -9883,28 +9886,28 @@ function apiCreateFolder(name: string, parent?: string | null): string {
   // what they thought — so it is an error rather than a silent default.
   if (!clean) throw new Error("folder name must not be empty");
   const parentId = parent ?? null;
-  if (parentId !== null && !folderById(parentId)) {
+  if (parentId !== null && !folderById(ctx.dockStore, parentId)) {
     throw new Error(`no such folder: ${parentId}`);
   }
-  const id = createFolder(clean, parentId);
+  const id = createFolder(ctx.dockStore, clean, parentId);
   refreshDockTree();
   return id;
 }
 
 function apiRenameFolder(folderId: string, name: string): boolean {
-  if (!folderById(folderId)) return false;
+  if (!folderById(ctx.dockStore, folderId)) return false;
   const clean = trimmed(name);
   if (!clean) throw new Error("folder name must not be empty");
-  renameFolder(folderId, clean);
+  renameFolder(ctx.dockStore, folderId, clean);
   refreshOpenDialog();
   return true;
 }
 
 function apiDeleteFolder(folderId: string): boolean {
-  if (!folderById(folderId)) return false;
+  if (!folderById(ctx.dockStore, folderId)) return false;
   // `deleteFolder` reparents the subtree one level up, so nothing inside is
   // lost — same as the dock's "Delete Folder".
-  deleteFolder(folderId);
+  deleteFolder(ctx.dockStore, folderId);
   refreshDockTree();
   return true;
 }
@@ -10078,10 +10081,10 @@ editor.exportPluginApi("orchestrator", {
   // The external sessions group's feed (`live_sessions.ts`).
   setExternalSessions,
   // `DiscoveryHost`: what the Everything dialog (`agent_discovery.ts`) needs.
-  scanTargets,
+  scanTargets: () => scanTargets(ctx.machinesList),
   resumeArgv,
   openWorkspaceForm,
-  addMachine: (done: (savedKey: string | null) => void) => openMachineDialog(null, done),
+  addMachine: (done: (savedKey: string | null) => void) => openMachineDialog(ctx.machineDialog, null, done),
   runAgent,
   newWorkspace,
   listWorkspaces,
@@ -10102,9 +10105,9 @@ editor.exportPluginApi("orchestrator", {
   unarchiveWorkspace: apiUnarchiveWorkspace,
   setDockView: apiSetDockView,
   setDockFilter: apiSetDockFilter,
-  listExternalSessions: externalUnrepresented,
+  listExternalSessions: () => externalUnrepresented(ctx.external),
   openExternalSession: async (key: string): Promise<boolean> => {
-    if (!liveByKey(key)) return false;
+    if (!liveByKey(ctx.external, key)) return false;
     await openLiveSession(key, { dive: true });
     return true;
   },
@@ -10156,7 +10159,7 @@ function dockActivate(): void {
     return;
   }
   const id = dockSelectedSessionId();
-  const sel = typeof id === "number" ? orchestratorSessions.get(id) : undefined;
+  const sel = typeof id === "number" ? getSession(ctx.sessions, id) : undefined;
   const act = rowActivation(sel);
   if (act.kind === "inert") return;
   if (act.kind === "attach") {
@@ -10316,7 +10319,7 @@ registerHandler("orchestrator_folder_submit", () => {
 registerHandler("orchestrator_form_submit", () => {
   if (!form) return;
   if (form.place) {
-    void placeGo(form.place, formPlaceHost(form));
+    void placeGo(ctx.projectsDialog, form.place, formPlaceHost(form));
     return;
   }
   // Same gating as the Create buttons: no required input ⇒ no submit.
@@ -10403,11 +10406,11 @@ editor.on("widget_event", (e) => {
   // ---------------------------------------------------------------------
   // Machines: the Add / Edit Machine dialog and the Machines list.
   // ---------------------------------------------------------------------
-  if (routeMachineDialogEvent(e)) return;
-  if (routeMachinesEvent(e)) return;
-  if (routeRepoDialogEvent(e)) return;
-  if (routeExplainEvent(e)) return;
-  if (routeHostKeyEvent(e)) return;
+  if (routeMachineDialogEvent(ctx.machineDialog, e)) return;
+  if (routeMachinesEvent(ctx.machinesList, e)) return;
+  if (routeRepoDialogEvent(ctx.projectsDialog, e)) return;
+  if (routeExplainEvent(ctx.explain, e)) return;
+  if (routeHostKeyEvent(ctx.hostKey, e)) return;
   // ---------------------------------------------------------------------
   // "New Folder" dialog: name field, organize checkbox, Cancel / Create.
   // ---------------------------------------------------------------------
@@ -10508,11 +10511,11 @@ editor.on("widget_event", (e) => {
           void openLiveSession(target.key, { dive: true });
         } else if (e.widget_key === "ctx-live-move") {
           closeDockContextMenu();
-          startMovePick({ kind: "live", key: target.key, name: liveByKey(target.key)?.title ?? target.key });
+          startMovePick({ kind: "live", key: target.key, name: liveByKey(ctx.external, target.key)?.title ?? target.key });
         } else if (e.widget_key === "ctx-live-goto") {
           closeDockContextMenu();
-          const s = liveByKey(target.key);
-          const w = s ? teleportedWorkspace(s) : undefined;
+          const s = liveByKey(ctx.external, target.key);
+          const w = s ? teleportedWorkspace(ctx.external, s) : undefined;
           if (w) {
             if (w.id !== editor.activeWindow()) editor.setActiveWindow(w.id);
             if (openPanel) {
@@ -10526,11 +10529,11 @@ editor.on("widget_event", (e) => {
           teleportLiveSession(target.key);
         } else if (e.widget_key === "ctx-live-browser") {
           closeDockContextMenu();
-          const s = liveByKey(target.key);
+          const s = liveByKey(ctx.external, target.key);
           if (s?.url) openLiveOutside(s, s.url);
         } else if (e.widget_key === "ctx-live-desktop") {
           closeDockContextMenu();
-          const s = liveByKey(target.key);
+          const s = liveByKey(ctx.external, target.key);
           const link = s ? desktopLink(s) : null;
           if (s && link) openLiveOutside(s, link);
         }
@@ -10593,15 +10596,15 @@ editor.on("widget_event", (e) => {
       }
       if (e.widget_key === "ctx-pin") {
         closeDockContextMenu();
-        const s = orchestratorSessions.get(id);
-        if (s) setPinned(s, !isPinned(s));
+        const s = getSession(ctx.sessions, id);
+        if (s) setPinned(ctx.dockStore, s, !isPinned(ctx.dockStore, s));
         if (openPanel) refreshOpenDialog();
         return;
       }
       if (e.widget_key === "ctx-move") {
         // The dock asks for the target: the user clicks a folder.
         closeDockContextMenu();
-        startMovePick({ kind: "session", id, name: orchestratorSessions.get(id)?.label ?? String(id) });
+        startMovePick({ kind: "session", id, name: getSession(ctx.sessions, id)?.label ?? String(id) });
         return;
       }
       if (e.widget_key === "ctx-stop" && actionEligible("stop", id)) {
@@ -10645,7 +10648,7 @@ editor.on("widget_event", (e) => {
   // ---------------------------------------------------------------------
   if (form && formPanel && e.panel_id === formPanel.id()) {
     // The launch-time "where is it?" question owns its own widgets.
-    if (form.place && e.event_type !== "focus" && handlePlaceEvent(form.place, formPlaceHost(form), e as WidgetEvt)) return;
+    if (form.place && e.event_type !== "focus" && handlePlaceEvent(ctx.projectsDialog, form.place, formPlaceHost(form), e as WidgetEvt)) return;
     if (e.event_type === "focus") {
       // Leaving the where-is-it question's folder browser closes it.
       form.place?.browse.focusMoved(e.widget_key ?? "");
@@ -10684,7 +10687,7 @@ editor.on("widget_event", (e) => {
     if (e.event_type === "change" && e.widget_key === "project") {
       const index = ((e.payload ?? {}) as Record<string, unknown>).index;
       if (typeof index !== "number") return;
-      const repos = loadRepositories();
+      const repos = loadRepositories(ctx.projects);
       if (index < repos.length) {
         form.repoId = repos[index].id;
         syncRepoPath();
@@ -10885,7 +10888,7 @@ editor.on("widget_event", (e) => {
         const key = formMachineKey(form);
         if (known && key) {
           known.clones[key] = tildePath(formFolderPath(form));
-          upsertRepository(known);
+          upsertRepository(ctx.projects, known);
           form.repoId = known.id;
           syncRepoPath();
           renderForm();
@@ -10897,7 +10900,7 @@ editor.on("widget_event", (e) => {
       } else if (e.widget_key === "form_add_machine") {
         // Set the form aside; Save brings it back on the new machine.
         suspendForm();
-        openMachineDialog(null, backToFormFromMachine);
+        openMachineDialog(ctx.machineDialog, null, backToFormFromMachine);
       } else if (e.widget_key === "cancel") {
         cancelForm();
       }
@@ -11224,7 +11227,7 @@ editor.on("widget_event", (e) => {
       const key = payload.key;
       const expanded = payload.expanded;
       if (typeof key === "string" && key.startsWith(FOLDER_NODE_PREFIX)) {
-        setFolderKeyExpanded(key, expanded === true);
+        setFolderKeyExpanded(ctx.external, key, expanded === true);
         // A fold changes how many rows the tree occupies; re-render so
         // the blank padding between the tree and the bottom hint bar
         // re-balances and the hints stay pinned to the dock's bottom.
@@ -11267,15 +11270,15 @@ editor.on("window_created", () => {
 // The user typed into a workspace (throttled by the host): it is now the
 // most recent, and By date may have to move it up to Today.
 editor.on("window_interaction", (args) => {
-  const s = orchestratorSessions.get(args.window_id);
+  const s = getSession(ctx.sessions, args.window_id);
   if (!s) return;
-  const before = dateBucketOf(lastInteractionMs(s));
-  recordInteraction(s.stableId, ownRootKey(s));
+  const before = dateBucketOf(lastInteractionMs(ctx.dockStore, s));
+  recordInteraction(ctx.dockStore, s.stableId, ownRootKey(ctx.dockStore, s));
   if (openPanel && dockGroupBy() === "date" && before !== "today") refreshOpenDialog();
 });
 
 editor.on("window_closed", (args) => {
-  windowMachines.close(args.id);
+  forgetWindowMachine(ctx.probes, args.id);
   // Deliberately does NOT clear the window's tombstone. The hook fires when
   // the host closes the window, but the plugin's `listWindows()` snapshot
   // may not have caught up yet — and a reconcile in that gap would see a
@@ -11291,7 +11294,7 @@ editor.on("window_closed", (args) => {
 // resumes (Enter) or dismisses — nothing auto-runs (§ recoverPendingWorkspaces).
 editor.on("ready", () => {
   syncWorktreeRefreshTimer();
-  void loadDetectionRules();
+  void loadDetectionRules(ctx.agentState);
   recoverPendingWorkspaces();
   // Blurred, so the keyboard stays with the editor. Whether it opens is the
   // host's call (`orchestrator.manifest.json`, what the user left, and never
@@ -11346,7 +11349,7 @@ function noteLayoutChange(): void {
 }
 
 editor.on("active_window_changed", () => {
-  const s = orchestratorSessions.get(editor.activeWindow());
+  const s = getSession(ctx.sessions, editor.activeWindow());
   if (s) {
     s.activatedAt = Date.now();
     // Looking at the window is "seeing" its work: a `done` row goes back
@@ -11354,7 +11357,7 @@ editor.on("active_window_changed", () => {
     s.workedSinceSeen = false;
     // Switching into a workspace counts as activity for the dock's recency
     // order (persisted at day granularity).
-    markSessionActiveToday(s);
+    markSessionActiveToday(ctx.dockStore, s);
   }
   sweepAttention();
   refreshOpenDialog();
@@ -11384,9 +11387,9 @@ editor.on("resize", () => {
   // compact fit and the machine dialogs' content. Each no-ops when its panel
   // is closed.
   renderForm();
-  renderMachineDialog();
-  renderMachinesDialog();
-  renderExplainPopup();
+  renderMachineDialog(ctx.machineDialog);
+  renderMachinesDialog(ctx.machinesList);
+  renderExplainPopup(ctx.explain);
 });
 
 // =============================================================================
@@ -11395,7 +11398,7 @@ editor.on("resize", () => {
 // We only claim what the terminal can prove: a session is "working" while
 // it's actively printing, "idle" once it goes quiet. The signal is the
 // timestamp of the last output; `sessionState` buckets it against
-// timing.idleAfterMs at render time. We don't poll the process, so this tracks
+// idleAfterMs() at render time. We don't poll the process, so this tracks
 // *output*, not liveness — a wedged agent reads idle, same as a finished
 // one, which is the honest limit of what we can see from here.
 //
@@ -11443,7 +11446,7 @@ function scheduleOutputRefresh(now: boolean): void {
 
 function scheduleIdleSweep(): void {
   const token = ++idleSweepToken;
-  void editor.delay(timing.idleAfterMs + 100).then(() => {
+  void editor.delay(idleAfterMs(ctx.agentState) + 100).then(() => {
     if (idleSweepToken !== token) return;
     // Quiet is when a session turns blocked or done — announce it.
     sweepAttention();
@@ -11452,8 +11455,8 @@ function scheduleIdleSweep(): void {
 }
 
 editor.on("terminal_output", (payload) => {
-  terminalOutputAt.set(payload.terminal_id, Date.now());
-  const s = orchestratorSessions.get(payload.window_id);
+  noteTerminalOutput(ctx.agentState, payload.terminal_id);
+  const s = getSession(ctx.sessions, payload.window_id);
   if (s) {
     // Ignore the redraw burst a terminal emits right after its window
     // becomes active — that's not the agent working, and counting it
@@ -11465,7 +11468,7 @@ editor.on("terminal_output", (payload) => {
     // (a resize, the dock toggled): a quiet session stays quiet.
     if (
       Date.now() - layoutChangedAt < ACTIVATION_GRACE_MS &&
-      (s.lastOutputAt === null || Date.now() - s.lastOutputAt >= timing.idleAfterMs)
+      (s.lastOutputAt === null || Date.now() - s.lastOutputAt >= idleAfterMs(ctx.agentState))
     ) {
       return;
     }
@@ -11474,18 +11477,18 @@ editor.on("terminal_output", (payload) => {
     // any non-render reader see a fresh value too.
     const now = Date.now();
     // Burst bookkeeping for the "done" state: a run of output with gaps
-    // shorter than timing.idleAfterMs is one burst; once it has lasted
-    // timing.workMinMs while the user was looking at another window, there is
+    // shorter than idleAfterMs() is one burst; once it has lasted
+    // workMinMs() while the user was looking at another window, there is
     // unseen work. Output while the window is active is seen as it
     // happens, so it never arms the flag (and clears a stale one).
     // A quiet session starting to print flips its row to working.
-    const startsWork = s.lastOutputAt === null || now - s.lastOutputAt >= timing.idleAfterMs;
+    const startsWork = s.lastOutputAt === null || now - s.lastOutputAt >= idleAfterMs(ctx.agentState);
     if (startsWork) {
       s.burstStartAt = now;
     }
     if (s.id === editor.activeWindow()) {
       s.workedSinceSeen = false;
-    } else if (now - (s.burstStartAt ?? now) >= timing.workMinMs) {
+    } else if (now - (s.burstStartAt ?? now) >= workMinMs(ctx.agentState)) {
       s.workedSinceSeen = true;
     }
     s.lastOutputAt = now;
@@ -11497,12 +11500,12 @@ editor.on("terminal_output", (payload) => {
       (s.terminalId === null || s.terminalId === payload.terminal_id) &&
       typeof payload.last_line === "string"
     ) {
-      noteRecentLine(s, payload.last_line);
+      noteRecentLine(ctx.agentState, s, payload.last_line);
       scheduleScreenTail(s);
     }
     // Terminal output is activity — feed the dock's day-granularity recency
     // order (persists at most once per session per day).
-    markSessionActiveToday(s);
+    markSessionActiveToday(ctx.dockStore, s);
     // Adopt any explicit OSC activity signal (OSC 133 / OSC 9;4) from the
     // session's own terminal — authoritative for the working/idle dot. Only
     // the session's agent terminal (when it has one), so a second shell in
@@ -11538,19 +11541,18 @@ editor.on("terminal_output", (payload) => {
 });
 
 editor.on("terminal_exit", (payload) => {
-  terminalExitAt.set(payload.terminal_id, Date.now());
-  terminalOutputAt.delete(payload.terminal_id);
+  noteTerminalExit(ctx.agentState, payload.terminal_id);
   // The stamps only matter for the seconds after a launch; a dead terminal's
   // are read once at most, so they are dropped on the next exit rather than
   // kept for the life of the editor.
-  reapTerminalStamps();
-  const s = orchestratorSessions.get(payload.window_id);
+  reapTerminalStamps(ctx.agentState);
+  const s = getSession(ctx.sessions, payload.window_id);
   // Only the session's own agent terminal (or any terminal, when it has
   // none) resets the row: a side shell closing must not blank the badge.
   if (s && (s.terminalId === null || s.terminalId === payload.terminal_id)) {
     // A terminal in this session ended — it can't be the source of work
     // anymore. Drop to idle and clear the timestamp so the row reads idle
-    // immediately rather than riding out the timing.idleAfterMs tail. If another
+    // immediately rather than riding out the idleAfterMs() tail. If another
     // terminal in the same window is still printing, the next
     // `terminal_output` re-marks it working within the debounce window.
     s.lastOutputAt = null;
@@ -11631,27 +11633,27 @@ registerHandler("orchestrator_explain", () => {
   const selKey = openDialog?.dockSelKey;
   if (selKey?.startsWith(SESSION_NODE_PREFIX)) {
     const sel = Number(selKey.slice(SESSION_NODE_PREFIX.length));
-    if (orchestratorSessions.has(sel)) id = sel;
+    if (hasSession(ctx.sessions, sel)) id = sel;
   }
   if (id === null) id = editor.activeWindow();
-  const s = orchestratorSessions.get(id);
+  const s = getSession(ctx.sessions, id);
   if (!s) {
     editor.setStatus(editor.t("explain.none"));
     return;
   }
-  const ex = explainState(s);
+  const ex = explainState(ctx.agentState, s);
   const line = explainSummaryLine(s, ex);
   editor.setStatus(line);
   editor.info(`orchestrator: ${line}\n  recent lines: ${JSON.stringify(ex.recentLines)}`);
-  openExplainPopup(s, ex);
+  openExplainPopup(ctx.explain, s, ex);
 });
 editor.registerCommand("%cmd.explain", "%cmd.explain_desc", "orchestrator_explain", null, {
   terminalBypass: true,
 });
 registerHandler("orchestrator_reload_rules", () => {
-  void loadDetectionRules().then((r) => {
+  void loadDetectionRules(ctx.agentState).then((r) => {
     const loaded = editor.t("explain.rules_loaded", { version: String(r.version), source: r.source });
-    const bad = rulesFileProblem();
+    const bad = rulesFileProblem(ctx.agentState);
     editor.setStatus(bad !== null ? editor.t("explain.rules_bad", { path: bad, loaded }) : loaded);
     refreshOpenDialog();
   });

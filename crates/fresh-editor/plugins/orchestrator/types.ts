@@ -262,7 +262,7 @@ export interface PendingCreate {
 }
 
 // Local git summary + freshness bookkeeping (mirrors `PrProbe`).
-export interface GitProbe {
+interface GitProbe {
   status: "loading" | "ok";
   fetchedAt: number;
   info?: GitStat;

@@ -10,7 +10,7 @@
 // error naming neither the cause nor the field is what this dialog avoids.
 
 import { raw } from "../lib/widgets.ts";
-import { orchestratorSessions } from "./sessions.ts";
+import { type Sessions, allSessions } from "./sessions.ts";
 import { lastNonEmptyLine, remoteShellPath, spawnCollect } from "./shell.ts";
 import { type SshConfigHost, parseSshTarget, sshConfigHosts, sshFailureHint, sshResolvedTarget } from "./ssh.ts";
 import { type AgentSession, type Machine, type MachineTestResult, type RemoteGitProbe, type RemoteWorktreePlan } from "./types.ts";
@@ -18,6 +18,20 @@ import { expandHome, isSafeMachineId, shQuote } from "./util.ts";
 
 const editor = getEditor();
 
+// The machine registry as read from disk, and the workspaces it counts
+// per machine. Make one with `createMachines`; only this module reads or
+// changes its fields.
+export interface Machines {
+  sessions: Sessions;
+  cache: Machine[] | null;
+}
+
+export function createMachines(sessions: Sessions): Machines {
+  return {
+    sessions,
+    cache: null,
+  };
+}
 
 // Machines live one JSON file per machine under
 // `<data dir>/orchestrator/machines/<id>.json`, not in a single registry file.
@@ -38,21 +52,19 @@ const editor = getEditor();
 // different projects from contending over a single file."
 // The state namespace machines live in. The editor owns the on-disk layout;
 // this names entries, not files.
-export const MACHINES_NS = "machines";
+const MACHINES_NS = "machines";
 
 // Marks the one-time import out of `machinesDir()`. It shares the namespace
 // with the machines themselves and its shape passes `isSafeMachineId`, so
 // `loadMachines` skips it by name rather than relying on `parseMachine`
 // happening to reject the value.
-export const MACHINES_IMPORTED_KEY = "_imported";
+const MACHINES_IMPORTED_KEY = "_imported";
 
 // Where machines lived before the state store. Read once, by
 // `importLegacyMachines`, and never written again.
-export function machinesDir(): string {
+function machinesDir(): string {
   return editor.pathJoin(editor.getDataDir(), "orchestrator", "machines");
 }
-
-let machinesCache: Machine[] | null = null;
 
 // Forget the in-memory copy so the next read comes off disk.
 //
@@ -62,11 +74,11 @@ let machinesCache: Machine[] | null = null;
 // is deliberately not live-watching — a machine added elsewhere while one of
 // those is already on screen still will not appear until it is reopened — but
 // neither is ever opened showing a list this session cached earlier.
-export function invalidateMachines(): void {
-  machinesCache = null;
+export function invalidateMachines(mx: Machines): void {
+  mx.cache = null;
 }
 
-export function parseMachine(raw: string): Machine | null {
+function parseMachine(raw: string): Machine | null {
   try {
     const x = JSON.parse(raw) as Partial<Machine>;
     if (typeof x.id !== "string" || typeof x.name !== "string") return null;
@@ -92,8 +104,8 @@ export function parseMachine(raw: string): Machine | null {
 // Every saved machine, by name. A file that will not parse is skipped rather
 // than fatal, and now costs only itself: the single-file version had to throw
 // the whole registry away to stay usable.
-export function loadMachines(): Machine[] {
-  if (machinesCache) return machinesCache;
+export function loadMachines(mx: Machines): Machine[] {
+  if (mx.cache) return mx.cache;
   importLegacyMachines();
   const out: Machine[] = [];
   for (const id of editor.stateKeys(MACHINES_NS)) {
@@ -107,7 +119,7 @@ export function loadMachines(): Machine[] {
     if (m && isSafeMachineId(m.id) && m.id === id) out.push(m);
   }
   out.sort((a, b) => a.name.localeCompare(b.name));
-  machinesCache = out;
+  mx.cache = out;
   return out;
 }
 
@@ -119,7 +131,7 @@ export function loadMachines(): Machine[] {
 // machine the user deleted after the import would come back on the next load.
 // The leftovers are inert — nothing reads that directory any more — and a user
 // who wants the disk space back can remove it themselves.
-export function importLegacyMachines(): void {
+function importLegacyMachines(): void {
   if (editor.stateGet(MACHINES_NS, MACHINES_IMPORTED_KEY)) return;
   for (const e of editor.readDir(editor.localPath(machinesDir()))) {
     if (!e.is_file || !e.name.endsWith(".json") || e.name.startsWith(".")) continue;
@@ -140,27 +152,27 @@ export function importLegacyMachines(): void {
 // half-written file. This used to do that dance here, which meant holding
 // `renamePath` — a general "move any path onto any other path" primitive —
 // for the sake of one atomic write.
-export function writeMachineFile(m: Machine): boolean {
+function writeMachineFile(m: Machine): boolean {
   if (!isSafeMachineId(m.id)) return false;
   return editor.stateSet(MACHINES_NS, m.id, JSON.stringify(m, null, 2));
 }
 
-export function machineById(id: string): Machine | null {
-  return loadMachines().find((m) => m.id === id) ?? null;
+export function machineById(mx: Machines, id: string): Machine | null {
+  return loadMachines(mx).find((m) => m.id === id) ?? null;
 }
 
 // Add or replace one machine. Unlike the registry-rewriting version this
 // replaced, it neither reads nor rewrites anybody else's machine, so a
 // concurrent session editing a different one cannot be clobbered.
-export function upsertMachine(m: Machine): void {
+export function upsertMachine(mx: Machines, m: Machine): void {
   writeMachineFile(m);
-  invalidateMachines();
+  invalidateMachines(mx);
 }
 
-export function removeMachine(id: string): void {
+export function removeMachine(mx: Machines, id: string): void {
   if (!isSafeMachineId(id)) return;
   editor.stateDelete(MACHINES_NS, id);
-  invalidateMachines();
+  invalidateMachines(mx);
 }
 
 export function newMachineId(): string {
@@ -291,7 +303,7 @@ export function specSshArgv(spec: RemoteAgentSpec, connectTimeout: number): stri
 // The directory every remote worktree the orchestrator makes lives under, as
 // `createRemoteWorktree` writes it (`$HOME/.fresh/worktrees/<repo>/<name>`).
 // The `$HOME` prefix is the remote's, so only the tail is matched.
-export const REMOTE_WORKTREE_MARKER = "/.fresh/worktrees/";
+const REMOTE_WORKTREE_MARKER = "/.fresh/worktrees/";
 
 // Is this session a worktree *we* cut on a remote host — as opposed to a
 // remote directory the user pointed a session at with the worktree toggle off?
@@ -452,9 +464,9 @@ export const REMOTE_PROBE_TIMEOUT_S = 6;
 
 export const REMOTE_CREATE_TIMEOUT_S = 20;
 
-export function machineWorkspaceCount(m: Machine): number {
+export function machineWorkspaceCount(mx: Machines, m: Machine): number {
   let n = 0;
-  for (const s of orchestratorSessions.values()) {
+  for (const s of allSessions(mx.sessions)) {
     if (s.discovered || !s.remote) continue;
     if (m.kind === "ssh" && s.remote.kind === "ssh") {
       const bare = m.target.replace(/^ssh:\/\//, "").replace(/:\d+$/, "");
@@ -468,7 +480,7 @@ export function machineWorkspaceCount(m: Machine): number {
 
 // A saved machine that already stands for a config host (its target is the
 // alias, or what the alias resolves to) hides the config row.
-export function machineCoversHost(m: Machine, h: SshConfigHost): boolean {
+function machineCoversHost(m: Machine, h: SshConfigHost): boolean {
   if (m.kind !== "ssh") return false;
   const t = m.target.trim().replace(/^ssh:\/\//, "");
   return t === h.alias || t === sshResolvedTarget(h);
@@ -476,8 +488,8 @@ export function machineCoversHost(m: Machine, h: SshConfigHost): boolean {
 
 // The `~/.ssh/config` hosts no saved machine covers. They are not listed —
 // the list is the machines — only counted in a hint under it.
-export function unaddedSshHosts(): SshConfigHost[] {
-  const saved = loadMachines();
+export function unaddedSshHosts(mx: Machines): SshConfigHost[] {
+  const saved = loadMachines(mx);
   return sshConfigHosts().filter((h) => !saved.some((m) => machineCoversHost(m, h)));
 }
 

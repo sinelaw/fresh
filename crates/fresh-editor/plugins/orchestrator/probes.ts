@@ -15,10 +15,52 @@
 import { BIG_FILE_ARGS } from "../lib/git_repo.ts";
 import { WindowMachines } from "../lib/window_machines.ts";
 import { parsePorcelainV2 } from "./git.ts";
-import { orchestratorSessions } from "./sessions.ts";
+import { type Sessions, getSession } from "./sessions.ts";
 import { type AgentSession, type PrInfo, type PrProbe } from "./types.ts";
 
 const editor = getEditor();
+
+// The git and PR probes in flight, their processes, and the poll that
+// starts them. Make one with `createProbes`; only this module reads or
+// changes its fields.
+interface Probes {
+  sessions: Sessions;
+  prProbesInFlight: Set<number>;
+  gitProbesInFlight: Set<number>;
+  // Sessions whose worktree is being moved or removed. Every probe runs with its
+  // cwd inside the worktree, and Windows refuses to delete (or rename) a
+  // directory a live process is sitting in: a poll-tick `git status` (or, when
+  // PR probes ran per worktree, `gh pr view`) in the next row of a bulk Delete failed it with
+  // "Permission denied". `holdProbesOff` stops a session's probes from spawning,
+  // kills the ones already running, and waits for them to exit before the
+  // caller touches the directory.
+  probesHeldOff: Set<number>;
+  probeProcs: Map<number, Set<ProcessHandle<CommandResult>>>;
+  // The machine each window's commands run on: that window's own backend, so a
+  // remote workspace is probed on its host whichever window is in front.
+  windowMachines: WindowMachines;
+  prBatchesInFlight: number;
+  prRepos: Map<string, { at: number; repo: { owner: string; name: string; } | null; }>;
+  probePollActive: boolean;
+  probeRefreshPending: boolean;
+  lastProbeRefreshAt: number;
+}
+
+export function createProbes(sessions: Sessions): Probes {
+  return {
+    sessions,
+    prProbesInFlight: new Set<number>(),
+    gitProbesInFlight: new Set<number>(),
+    probesHeldOff: new Set<number>(),
+    probeProcs: new Map<number, Set<ProcessHandle<CommandResult>>>(),
+    windowMachines: new WindowMachines(editor),
+    prBatchesInFlight: 0,
+    prRepos: new Map<string, { at: number; repo: { owner: string; name: string } | null }>(),
+    probePollActive: false,
+    probeRefreshPending: false,
+    lastProbeRefreshAt: 0,
+  };
+}
 
 // The dock as the probes see it, handed to `startProbePolling` and passed
 // down to every probe it starts: the rows it lists (null once it has closed;
@@ -29,14 +71,10 @@ export interface DockView {
   redraw(): void;
 }
 
-export const PR_PROBE_TTL_MS = 90_000;
-
-export const prProbesInFlight = new Set<number>();
+const PR_PROBE_TTL_MS = 90_000;
 
 // Git is local + cheap, so refresh it more often than the PR (network) probe.
-export const GIT_PROBE_TTL_MS = 15_000;
-
-export const gitProbesInFlight = new Set<number>();
+const GIT_PROBE_TTL_MS = 15_000;
 
 // Ceiling on git probes running at once. Each probe spawns two subprocesses
 // (`git status` + `git diff`), and the poll loop kicks one per *filtered*
@@ -45,49 +83,39 @@ export const gitProbesInFlight = new Set<number>();
 // render latency). A session skipped because the cap is full is retried on the
 // next poll (~5s), comfortably inside the 15s freshness TTL, so nothing goes
 // stale — the bursts just get spread across a few ticks.
-export const MAX_CONCURRENT_GIT_PROBES = 6;
+const MAX_CONCURRENT_GIT_PROBES = 6;
 
-// Sessions whose worktree is being moved or removed. Every probe runs with its
-// cwd inside the worktree, and Windows refuses to delete (or rename) a
-// directory a live process is sitting in: a poll-tick `git status` (or, when
-// PR probes ran per worktree, `gh pr view`) in the next row of a bulk Delete failed it with
-// "Permission denied". `holdProbesOff` stops a session's probes from spawning,
-// kills the ones already running, and waits for them to exit before the
-// caller touches the directory.
-export const probesHeldOff = new Set<number>();
-
-export const probeProcs = new Map<number, Set<ProcessHandle<CommandResult>>>();
-
-// The machine each window's commands run on: that window's own backend, so a
-// remote workspace is probed on its host whichever window is in front.
-export const windowMachines = new WindowMachines(editor);
+// A window closed: drop the machine its probes ran on.
+export function forgetWindowMachine(pr: Probes, windowId: number): void {
+  pr.windowMachines.close(windowId);
+}
 
 // Every probe subprocess goes through here, so `holdProbesOff` can find it.
 // A held session spawns nothing: its probe sees a failed command. A session
 // with a window runs on that window's machine; a remote one that is not
 // connected has nothing to run on yet, and a discovered worktree (no window)
 // runs on the active window's.
-export async function probeSpawn(s: AgentSession, command: string, args: string[]): Promise<CommandResult> {
-  return probeSpawnFor([s], s.root, command, args);
+async function probeSpawn(pr: Probes, s: AgentSession, command: string, args: string[]): Promise<CommandResult> {
+  return probeSpawnFor(pr, [s], s.root, command, args);
 }
 
 // One probe on behalf of several sessions, run in `cwd` on the first one's
 // machine: it counts as each one's, so holding any of them off kills it.
-export async function probeSpawnFor(
+async function probeSpawnFor(pr: Probes, 
   members: AgentSession[],
   cwd: string,
   command: string,
   args: string[],
 ): Promise<CommandResult> {
   const failed = { stdout: "", stderr: "", code: -1 };
-  const heldOff = (): boolean => members.some((m) => probesHeldOff.has(m.id));
+  const heldOff = (): boolean => members.some((m) => pr.probesHeldOff.has(m.id));
   const s = members[0];
   if (!s || heldOff()) return failed;
   let handle: ProcessHandle<CommandResult>;
   if (s.id > 0) {
     const win = editor.listWindows().find((w) => w.id === s.id);
     if (!win || (win.remote && !win.remote.connected)) return failed;
-    const machine = await windowMachines.get(s.id).catch(() => null);
+    const machine = await pr.windowMachines.get(s.id).catch(() => null);
     // The hold may have started while the machine opened.
     if (!machine || heldOff()) return failed;
     handle = machine.run(command, args, cwd);
@@ -95,10 +123,10 @@ export async function probeSpawnFor(
     handle = editor.runOnTarget(command, args, cwd);
   }
   const sets = members.map((m) => {
-    let running = probeProcs.get(m.id);
+    let running = pr.probeProcs.get(m.id);
     if (!running) {
       running = new Set();
-      probeProcs.set(m.id, running);
+      pr.probeProcs.set(m.id, running);
     }
     running.add(handle);
     return [m.id, running] as const;
@@ -108,31 +136,31 @@ export async function probeSpawnFor(
   } finally {
     for (const [id, running] of sets) {
       running.delete(handle);
-      if (running.size === 0 && probeProcs.get(id) === running) probeProcs.delete(id);
+      if (running.size === 0 && pr.probeProcs.get(id) === running) pr.probeProcs.delete(id);
     }
   }
 }
 
-export async function holdProbesOff<T>(id: number, action: () => Promise<T>): Promise<T> {
-  probesHeldOff.add(id);
+export async function holdProbesOff<T>(pr: Probes, id: number, action: () => Promise<T>): Promise<T> {
+  pr.probesHeldOff.add(id);
   try {
-    const running = [...(probeProcs.get(id) ?? [])];
+    const running = [...(pr.probeProcs.get(id) ?? [])];
     for (const handle of running) void handle.kill();
     // A killed spawn settles once the child has been reaped, so after this
     // nothing of the probe's is left in the directory.
     await Promise.allSettled(running.map((handle) => handle.result));
     return await action();
   } finally {
-    probesHeldOff.delete(id);
+    pr.probesHeldOff.delete(id);
   }
 }
 
 // Resolve (and cache) a session's branch. Live sessions don't carry
 // `branch` up front, so ask git in the worktree once.
-export async function sessionBranch(s: AgentSession): Promise<string> {
+async function sessionBranch(pr: Probes, s: AgentSession): Promise<string> {
   if (s.branch) return s.branch;
   try {
-    const r = await probeSpawn(s, "git", ["rev-parse", "--abbrev-ref", "HEAD"]);
+    const r = await probeSpawn(pr, s, "git", ["rev-parse", "--abbrev-ref", "HEAD"]);
     if (r.code === 0) {
       const b = (r.stdout || "").trim();
       if (b && b !== "HEAD") {
@@ -148,7 +176,7 @@ export async function sessionBranch(s: AgentSession): Promise<string> {
 
 // Tally a gh `statusCheckRollup` array into pass / fail / pending.
 // Handles both CheckRun (status/conclusion) and StatusContext (state).
-export function rollupCounts(
+function rollupCounts(
   rollup: unknown,
 ): { pass: number; fail: number; pending: number } {
   let pass = 0;
@@ -177,20 +205,18 @@ export function rollupCounts(
 // checkout, on one machine) looks up every due session's branch at once,
 // instead of a `gh pr view` per session. At most MAX_CONCURRENT_PR_BATCHES
 // run at a time; each completion refills the pool, like the git probes.
-export const MAX_CONCURRENT_PR_BATCHES = 2;
+const MAX_CONCURRENT_PR_BATCHES = 2;
 
-export const PR_BATCH_MAX_SESSIONS = 25;
+const PR_BATCH_MAX_SESSIONS = 25;
 
-let prBatchesInFlight = 0;
-
-export function prProbeDue(s: AgentSession): boolean {
-  if (prProbesInFlight.has(s.id) || probesHeldOff.has(s.id)) return false;
+function prProbeDue(pr: Probes, s: AgentSession): boolean {
+  if (pr.prProbesInFlight.has(s.id) || pr.probesHeldOff.has(s.id)) return false;
   return !s.pr || s.pr.status === "loading" || Date.now() - s.pr.fetchedAt >= PR_PROBE_TTL_MS;
 }
 
 // Sessions whose PRs one query can look up: the same repository checkout,
 // probed from the same machine. `null` when there is nothing to run on.
-export function prBatchKey(s: AgentSession): string | null {
+function prBatchKey(s: AgentSession): string | null {
   // A discovered worktree (no window) is probed on the active window's machine.
   const runsOn = s.id > 0 ? s.id : editor.activeWindow();
   const win = editor.listWindows().find((w) => w.id === runsOn);
@@ -199,13 +225,13 @@ export function prBatchKey(s: AgentSession): string | null {
   return `${machine}\u0000${s.projectPath || s.root}`;
 }
 
-export function drainPrProbes(dock: DockView): void {
+function drainPrProbes(pr: Probes, dock: DockView): void {
   const ids = dock.rows();
   if (!ids) return;
   const groups = new Map<string, AgentSession[]>();
   for (const id of ids) {
-    const s = orchestratorSessions.get(id);
-    if (!s || !prProbeDue(s)) continue;
+    const s = getSession(pr.sessions, id);
+    if (!s || !prProbeDue(pr, s)) continue;
     const key = prBatchKey(s);
     if (key === null) continue;
     const group = groups.get(key) ?? [];
@@ -214,15 +240,15 @@ export function drainPrProbes(dock: DockView): void {
   }
   for (const [key, group] of groups) {
     for (let i = 0; i < group.length; i += PR_BATCH_MAX_SESSIONS) {
-      if (prBatchesInFlight >= MAX_CONCURRENT_PR_BATCHES) return;
-      void probePrBatch(key, group.slice(i, i + PR_BATCH_MAX_SESSIONS), dock);
+      if (pr.prBatchesInFlight >= MAX_CONCURRENT_PR_BATCHES) return;
+      void probePrBatch(pr, key, group.slice(i, i + PR_BATCH_MAX_SESSIONS), dock);
     }
   }
 }
 
 // One aliased `pullRequests(headRefName:)` per branch, with the fields
 // `gh pr view --json` gave: newest first, so an open one can be preferred.
-export function prBatchQuery(branches: number): string {
+function prBatchQuery(branches: number): string {
   const vars = Array.from({ length: branches }, (_, i) => `$b${i}: String!`).join(", ");
   const lookups = Array.from(
     { length: branches },
@@ -238,7 +264,7 @@ export function prBatchQuery(branches: number): string {
 // The PR `gh pr view <branch>` shows: one from this repository's own branch
 // (never a fork's of the same name), open before newest, and only an open
 // one when the branch is the default branch.
-export function pickPr(
+function pickPr(
   nodes: Record<string, unknown>[],
   branch: string,
   defaultBranch: string | undefined,
@@ -252,18 +278,16 @@ export function pickPr(
 // Which repository a checkout's PRs are in, as `gh pr view` works it out
 // (`gh repo view` resolves the same way, `gh repo set-default` included).
 // Kept per checkout for a while; `null` when gh can't tell.
-export const PR_REPO_TTL_MS = 10 * 60_000;
+const PR_REPO_TTL_MS = 10 * 60_000;
 
-export const prRepos = new Map<string, { at: number; repo: { owner: string; name: string } | null }>();
-
-export async function prRepo(
+async function prRepo(pr: Probes, 
   key: string,
   members: AgentSession[],
   cwd: string,
 ): Promise<{ owner: string; name: string } | null> {
-  const known = prRepos.get(key);
+  const known = pr.prRepos.get(key);
   if (known && Date.now() - known.at < PR_REPO_TTL_MS) return known.repo;
-  const r = await probeSpawnFor(members, cwd, "gh", ["repo", "view", "--json", "owner,name"]);
+  const r = await probeSpawnFor(pr, members, cwd, "gh", ["repo", "view", "--json", "owner,name"]);
   let repo: { owner: string; name: string } | null = null;
   try {
     const j = JSON.parse(r.stdout || "{}") as { owner?: { login?: string }; name?: string };
@@ -272,11 +296,11 @@ export async function prRepo(
     // Not JSON: no repository.
   }
   // A killed run says nothing: asked again next time.
-  if (!members.some((m) => probesHeldOff.has(m.id))) prRepos.set(key, { at: Date.now(), repo });
+  if (!members.some((m) => pr.probesHeldOff.has(m.id))) pr.prRepos.set(key, { at: Date.now(), repo });
   return repo;
 }
 
-export function prInfo(n: Record<string, unknown>): PrInfo {
+function prInfo(n: Record<string, unknown>): PrInfo {
   const commits = (n.commits as { nodes?: unknown[] } | undefined)?.nodes ?? [];
   const last = commits[commits.length - 1] as
     | { commit?: { statusCheckRollup?: { contexts?: { nodes?: unknown[] } } | null } }
@@ -296,29 +320,29 @@ export function prInfo(n: Record<string, unknown>): PrInfo {
   };
 }
 
-export async function probePrBatch(key: string, members: AgentSession[], dock: DockView): Promise<void> {
-  prBatchesInFlight++;
+async function probePrBatch(pr: Probes, key: string, members: AgentSession[], dock: DockView): Promise<void> {
+  pr.prBatchesInFlight++;
   const priors = new Map(members.map((s) => [s.id, s.pr] as const));
   for (const s of members) {
-    prProbesInFlight.add(s.id);
+    pr.prProbesInFlight.add(s.id);
     // Keep any prior info visible while re-checking (avoids a flicker
     // back to the branch fallback on refresh).
     s.pr = { status: "loading", fetchedAt: s.pr?.fetchedAt ?? 0, info: s.pr?.info };
   }
   const found = new Map<number, PrProbe | undefined>();
   try {
-    const branches = await Promise.all(members.map((s) => sessionBranch(s)));
+    const branches = await Promise.all(members.map((s) => sessionBranch(pr, s)));
     const queried = [...new Set(branches.filter((b) => b))];
     const cwd = members[0].projectPath || members[0].root;
     // gh unavailable, or not a GitHub repository: no PRs.
-    const repo = queried.length > 0 ? await prRepo(key, members, cwd) : null;
+    const repo = queried.length > 0 ? await prRepo(pr, key, members, cwd) : null;
     let pulls: Record<string, { nodes?: Record<string, unknown>[] } | null> = {};
     let defaultBranch: string | undefined;
     if (repo) {
       const args = ["api", "graphql", "-f", `owner=${repo.owner}`, "-f", `name=${repo.name}`];
       queried.forEach((b, i) => args.push("-f", `b${i}=${b}`));
       args.push("-f", `query=${prBatchQuery(queried.length)}`);
-      const r = await probeSpawnFor(members, cwd, "gh", args);
+      const r = await probeSpawnFor(pr, members, cwd, "gh", args);
       // Read even when gh reports errors: the lookups that worked still count.
       const j = JSON.parse(r.stdout || "{}") as {
         data?: { repository?: Record<string, unknown> | null };
@@ -348,20 +372,20 @@ export async function probePrBatch(key: string, members: AgentSession[], dock: D
   } finally {
     // Killed (or never run) for a move/remove: that says nothing about the
     // PRs, so every session in the batch keeps what was known.
-    const held = members.some((s) => probesHeldOff.has(s.id));
+    const held = members.some((s) => pr.probesHeldOff.has(s.id));
     for (const s of members) {
       s.pr = held
         ? priors.get(s.id)
         : found.has(s.id)
         ? found.get(s.id)
         : { status: "none", fetchedAt: Date.now() };
-      prProbesInFlight.delete(s.id);
+      pr.prProbesInFlight.delete(s.id);
     }
-    prBatchesInFlight--;
-    drainPrProbes(dock);
+    pr.prBatchesInFlight--;
+    drainPrProbes(pr, dock);
     // Surface the freshly-gathered badges (debounced so batches finishing
     // together collapse into one render).
-    scheduleProbeRefresh(dock);
+    scheduleProbeRefresh(pr, dock);
   }
 }
 
@@ -374,18 +398,18 @@ export async function probePrBatch(key: string, members: AgentSession[], dock: D
 // draining bounded pool: at most MAX_CONCURRENT_GIT_PROBES spawn at once, but
 // freed slots refill immediately, so a large dock still refreshes promptly
 // without a same-tick storm.
-export function drainGitProbes(dock: DockView): void {
+function drainGitProbes(pr: Probes, dock: DockView): void {
   const ids = dock.rows();
   if (!ids) return;
   for (const id of ids) {
-    if (gitProbesInFlight.size >= MAX_CONCURRENT_GIT_PROBES) break;
-    const s = orchestratorSessions.get(id);
-    if (s) void probeGit(s, dock);
+    if (pr.gitProbesInFlight.size >= MAX_CONCURRENT_GIT_PROBES) break;
+    const s = getSession(pr.sessions, id);
+    if (s) void probeGit(pr, s, dock);
   }
 }
 
-export async function probeGit(s: AgentSession, dock: DockView): Promise<void> {
-  if (gitProbesInFlight.has(s.id) || probesHeldOff.has(s.id)) return;
+async function probeGit(pr: Probes, s: AgentSession, dock: DockView): Promise<void> {
+  if (pr.gitProbesInFlight.has(s.id) || pr.probesHeldOff.has(s.id)) return;
   const now = Date.now();
   if (s.git && s.git.status === "ok" && now - s.git.fetchedAt < GIT_PROBE_TTL_MS) {
     return;
@@ -394,11 +418,11 @@ export async function probeGit(s: AgentSession, dock: DockView): Promise<void> {
   // *after* the freshness gate so an up-to-date session is still a free no-op;
   // only sessions that would actually spawn count against the cap. `drainGitProbes`
   // refills the slot this holds as soon as the probe finishes.
-  if (gitProbesInFlight.size >= MAX_CONCURRENT_GIT_PROBES) return;
-  gitProbesInFlight.add(s.id);
+  if (pr.gitProbesInFlight.size >= MAX_CONCURRENT_GIT_PROBES) return;
+  pr.gitProbesInFlight.add(s.id);
   s.git = { status: "loading", fetchedAt: s.git?.fetchedAt ?? 0, info: s.git?.info };
   try {
-    const st = await probeSpawn(s, "git", ["status", "--porcelain=v2", "--branch"]);
+    const st = await probeSpawn(pr, s, "git", ["status", "--porcelain=v2", "--branch"]);
     if (st.code !== 0) {
       // `git status` failed. This is usually transient — an agent holding
       // `.git/index.lock`, a mid-checkout worktree, etc. — so KEEP the last
@@ -420,7 +444,7 @@ export async function probeGit(s: AgentSession, dock: DockView): Promise<void> {
     // because this runs on the session poll: `--shortstat` prints one line
     // either way, but without the cap git still diffs a multi-megabyte blob
     // in full to count it, once per session per tick.
-    const diff = await probeSpawn(s, "git", [...BIG_FILE_ARGS, "diff", "--shortstat", "HEAD"]);
+    const diff = await probeSpawn(pr, s, "git", [...BIG_FILE_ARGS, "diff", "--shortstat", "HEAD"]);
     if (diff.code === 0) {
       const ins = (diff.stdout || "").match(/(\d+) insertion/);
       const del = (diff.stdout || "").match(/(\d+) deletion/);
@@ -433,14 +457,14 @@ export async function probeGit(s: AgentSession, dock: DockView): Promise<void> {
     // last known summary rather than blanking the card on a transient failure.
     s.git = { status: "ok", fetchedAt: Date.now(), info: s.git?.info };
   } finally {
-    gitProbesInFlight.delete(s.id);
+    pr.gitProbesInFlight.delete(s.id);
     // Refill the slot this probe just freed FIRST, so the pool keeps draining
     // between polls (preserves throughput under the concurrency cap) and, more
     // importantly, so the quiescence check in `scheduleProbeRefresh` sees the
     // newly-started probes — otherwise the last completion of a wave would look
     // idle while more sessions are still queued, and refresh mid-batch.
-    drainGitProbes(dock);
-    scheduleProbeRefresh(dock);
+    drainGitProbes(pr, dock);
+    scheduleProbeRefresh(pr, dock);
   }
 }
 
@@ -451,23 +475,21 @@ export async function probeGit(s: AgentSession, dock: DockView): Promise<void> {
 // how often the panel re-renders (e.g. a busy agent spamming
 // terminal_output no longer fans out probes). The loop stops itself when
 // the panel closes.
-export const PROBE_POLL_INTERVAL_MS = 5_000;
+const PROBE_POLL_INTERVAL_MS = 5_000;
 
-let probePollActive = false;
-
-export function startProbePolling(dock: DockView): void {
-  if (probePollActive) return;
-  probePollActive = true;
+export function startProbePolling(pr: Probes, dock: DockView): void {
+  if (pr.probePollActive) return;
+  pr.probePollActive = true;
   const tick = (): void => {
     if (!dock.rows()) {
-      probePollActive = false;
+      pr.probePollActive = false;
       return;
     }
-    drainPrProbes(dock);
+    drainPrProbes(pr, dock);
     // Git probes drain at bounded concurrency (see `drainGitProbes`) rather
     // than all firing on this tick — each completion refills the freed slot,
     // so throughput is preserved without the same-tick spawn burst.
-    drainGitProbes(dock);
+    drainGitProbes(pr, dock);
     void editor.delay(PROBE_POLL_INTERVAL_MS).then(tick);
   };
   tick();
@@ -490,25 +512,21 @@ export function startProbePolling(dock: DockView): void {
 // this, which caps any residual churn to a slow, unnoticeable cadence. Only
 // this probe path is throttled — interactive updates call `refreshOpenDialog`
 // directly and stay instant.
-export const PROBE_REFRESH_MIN_INTERVAL_MS = 4000;
+const PROBE_REFRESH_MIN_INTERVAL_MS = 4000;
 
-let probeRefreshPending = false;
-
-let lastProbeRefreshAt = 0;
-
-export function scheduleProbeRefresh(dock: DockView): void {
+function scheduleProbeRefresh(pr: Probes, dock: DockView): void {
   // Not yet quiescent — a later completion will call back in and land the one
   // refresh once the batch fully settles.
-  if (gitProbesInFlight.size > 0 || prProbesInFlight.size > 0) return;
-  if (probeRefreshPending) return;
-  probeRefreshPending = true;
+  if (pr.gitProbesInFlight.size > 0 || pr.prProbesInFlight.size > 0) return;
+  if (pr.probeRefreshPending) return;
+  pr.probeRefreshPending = true;
   // Honour both the coalescing debounce (150ms) and the minimum spacing since
   // the last probe refresh, whichever is longer.
-  const sinceLast = Date.now() - lastProbeRefreshAt;
+  const sinceLast = Date.now() - pr.lastProbeRefreshAt;
   const wait = Math.max(150, PROBE_REFRESH_MIN_INTERVAL_MS - sinceLast);
   void editor.delay(wait).then(() => {
-    probeRefreshPending = false;
-    lastProbeRefreshAt = Date.now();
+    pr.probeRefreshPending = false;
+    pr.lastProbeRefreshAt = Date.now();
     dock.redraw();
   });
 }

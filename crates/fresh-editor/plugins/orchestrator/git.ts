@@ -18,7 +18,6 @@
 import { raw } from "../lib/widgets.ts";
 import { spawnCollect } from "./shell.ts";
 import { type AgentSession, type GitStat, type HeadFallback, type ParsedWorktree, type WorktreeInfo } from "./types.ts";
-import { trimmed } from "./util.ts";
 
 const editor = getEditor();
 
@@ -211,7 +210,7 @@ export async function classifyWorktree(path: string): Promise<WorktreeInfo | nul
 /// the rest are linked. Each block has a `worktree <path>` line
 /// plus `branch refs/heads/<name>` or `detached`, and a `prunable
 /// <reason>` line when the worktree's directory no longer exists.
-export function parseWorktreePorcelain(stdout: string): ParsedWorktree[] {
+function parseWorktreePorcelain(stdout: string): ParsedWorktree[] {
   const out: ParsedWorktree[] = [];
   let cur: ParsedWorktree | null = null;
   for (const raw of (stdout || "").split(/\r?\n/)) {

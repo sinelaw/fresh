@@ -10,7 +10,7 @@ import { slugify } from "./util.ts";
 
 const editor = getEditor();
 
-export function archiveManifestPath(repoRoot: string): string {
+function archiveManifestPath(repoRoot: string): string {
   return editor.pathJoin(
     editor.getDataDir(),
     "orchestrator",

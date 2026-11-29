@@ -22,34 +22,55 @@
 // orchestrator-sessions.md).
 
 import { raw } from "../lib/widgets.ts";
-import { orchestratorSessions } from "./sessions.ts";
+import { type Sessions, allSessions, getSession } from "./sessions.ts";
 import { type AgentSession, type DockFolder } from "./types.ts";
 import { normRoot } from "./util.ts";
 
 const editor = getEditor();
 
-export const FOLDERS_KEY = "orchestrator.dock.folders";
+// What the dock keeps across restarts, read lazily from the editor's global
+// state and written through on every change. Make one with
+// `createDockStore`; only this module reads or changes its fields.
+export interface DockStore {
+  sessions: Sessions;
+  // Lazily-hydrated in-memory caches, written through to global state on
+  // every mutation so a later read (or the next launch) sees the change.
+  folders: DockFolder[] | null;
+  assign: Record<string, string> | null;
+  expanded: Set<string> | null;
+  lastActive: Record<string, number> | null;
+  names: Record<string, string> | null;
+  pinned: Set<string> | null;
+  interacted: Record<string, number> | null;
+}
 
-export const ASSIGN_KEY = "orchestrator.dock.assignments";
+export function createDockStore(sessions: Sessions): DockStore {
+  return {
+    sessions,
+    folders: null,
+    assign: null,
+    expanded: null,
+    lastActive: null,
+    names: null,
+    pinned: null,
+    interacted: null,
+  };
+}
 
-export const EXPANDED_KEY = "orchestrator.dock.expanded";
+const FOLDERS_KEY = "orchestrator.dock.folders";
 
-export const FOLDER_COUNTER_KEY = "orchestrator.dock.folder_counter";
+const ASSIGN_KEY = "orchestrator.dock.assignments";
+
+const EXPANDED_KEY = "orchestrator.dock.expanded";
+
+const FOLDER_COUNTER_KEY = "orchestrator.dock.folder_counter";
 
 export const FOLDER_NODE_PREFIX = "folder:";
 
 export const SESSION_NODE_PREFIX = "session:";
 
-// Lazily-hydrated in-memory caches, written through to global state on
-// every mutation so a later read (or the next launch) sees the change.
-let dockFolders: DockFolder[] | null = null;
-
-let dockAssign: Record<string, string> | null = null;
-
-let dockExpanded: Set<string> | null = null;
-
-export function loadFolders(): DockFolder[] {
-  if (dockFolders) return dockFolders;
+function loadFolders(ds: DockStore): DockFolder[] {
+  if (ds.folders) return ds.folders;
   const raw = editor.getGlobalState(FOLDERS_KEY);
   const out: DockFolder[] = [];
   if (Array.isArray(raw)) {
@@ -65,16 +86,16 @@ export function loadFolders(): DockFolder[] {
       }
     }
   }
-  dockFolders = out;
+  ds.folders = out;
   return out;
 }
 
-export function saveFolders(): void {
-  editor.setGlobalState(FOLDERS_KEY, (dockFolders ?? []) as unknown as object);
+function saveFolders(ds: DockStore): void {
+  editor.setGlobalState(FOLDERS_KEY, (ds.folders ?? []) as unknown as object);
 }
 
-export function loadAssign(): Record<string, string> {
-  if (dockAssign) return dockAssign;
+function loadAssign(ds: DockStore): Record<string, string> {
+  if (ds.assign) return ds.assign;
   const raw = editor.getGlobalState(ASSIGN_KEY);
   const out: Record<string, string> = {};
   if (raw && typeof raw === "object" && !Array.isArray(raw)) {
@@ -82,33 +103,33 @@ export function loadAssign(): Record<string, string> {
       if (typeof v === "string") out[k] = v;
     }
   }
-  dockAssign = out;
+  ds.assign = out;
   return out;
 }
 
-export function saveAssign(): void {
-  editor.setGlobalState(ASSIGN_KEY, (dockAssign ?? {}) as unknown as object);
+function saveAssign(ds: DockStore): void {
+  editor.setGlobalState(ASSIGN_KEY, (ds.assign ?? {}) as unknown as object);
 }
 
-export function loadExpanded(): Set<string> {
-  if (dockExpanded) return dockExpanded;
+export function loadExpanded(ds: DockStore): Set<string> {
+  if (ds.expanded) return ds.expanded;
   const raw = editor.getGlobalState(EXPANDED_KEY);
   const out = new Set<string>();
   if (Array.isArray(raw)) {
     for (const v of raw) if (typeof v === "string") out.add(v);
   }
-  dockExpanded = out;
+  ds.expanded = out;
   return out;
 }
 
-export function saveExpanded(): void {
+export function saveExpanded(ds: DockStore): void {
   editor.setGlobalState(
     EXPANDED_KEY,
-    Array.from(dockExpanded ?? new Set<string>()) as unknown as object,
+    Array.from(ds.expanded ?? new Set<string>()) as unknown as object,
   );
 }
 
-export function allocFolderId(): string {
+function allocFolderId(): string {
   const raw = editor.getGlobalState(FOLDER_COUNTER_KEY);
   const n = (typeof raw === "number" && raw >= 0 ? Math.floor(raw) : 0) + 1;
   editor.setGlobalState(FOLDER_COUNTER_KEY, n as unknown as object);
@@ -141,9 +162,9 @@ export function stableIdKey(stableId: string): string {
 // move-to-folder twin.
 // A workspace still being created is not one: it only borrows its project's
 // folder until its own exists, and never reads or writes the folder entry.
-export function hasLiveCoTenant(s: AgentSession): boolean {
+export function hasLiveCoTenant(ds: DockStore, s: AgentSession): boolean {
   const rootKey = normRoot(s.root);
-  return [...orchestratorSessions.values()].some(
+  return [...allSessions(ds.sessions)].some(
     (o) => o.id !== s.id && !o.discovered && !o.pending && o.id > 0 && normRoot(o.root) === rootKey,
   );
 }
@@ -156,19 +177,19 @@ export function hasLiveCoTenant(s: AgentSession): boolean {
 // exists), and not while another live workspace shares the folder (the entry
 // may be that one's). The per-workspace stores read and write the folder key
 // through this, so a pin, a date or an activity day can't cross over.
-export function ownRootKey(s: AgentSession): string | null {
+export function ownRootKey(ds: DockStore, s: AgentSession): string | null {
   if (!s.stableId) return normRoot(s.root);
-  return s.pending || hasLiveCoTenant(s) ? null : normRoot(s.root);
+  return s.pending || hasLiveCoTenant(ds, s) ? null : normRoot(s.root);
 }
 
-export function folderById(id: string): DockFolder | undefined {
-  return loadFolders().find((f) => f.id === id);
+export function folderById(ds: DockStore, id: string): DockFolder | undefined {
+  return loadFolders(ds).find((f) => f.id === id);
 }
 
 // Direct child folders of `parent` (null = top level), sorted by name so
 // the tree order is stable and predictable.
-export function childFoldersOf(parent: string | null): DockFolder[] {
-  return loadFolders()
+export function childFoldersOf(ds: DockStore, parent: string | null): DockFolder[] {
+  return loadFolders(ds)
     .filter((f) => (f.parent ?? null) === parent)
     .sort((a, b) => {
       const la = a.name.toLowerCase();
@@ -185,10 +206,10 @@ export function childFoldersOf(parent: string | null): DockFolder[] {
 // the legacy per-root entry can't pull the row back into a folder).
 // Only a session with no entry of its own falls back to the legacy /
 // windowless per-root entry.
-export function folderOfSession(id: number): string | null {
-  const s = orchestratorSessions.get(id);
+export function folderOfSession(ds: DockStore, id: number): string | null {
+  const s = getSession(ds.sessions, id);
   if (!s) return null;
-  const assign = loadAssign();
+  const assign = loadAssign(ds);
   const own = s.stableId ? assign[stableIdKey(s.stableId)] : undefined;
   // A workspace still being created borrows its project's directory as a
   // root (its own doesn't exist yet), so the root-keyed fallback would file
@@ -197,24 +218,24 @@ export function folderOfSession(id: number): string | null {
   const a = own !== undefined
     ? own
     : (s.pending && s.stableId ? undefined : assign[normRoot(s.root)]);
-  return a && folderById(a) ? a : null;
+  return a && folderById(ds, a) ? a : null;
 }
 
-export function createFolder(name: string, parent: string | null): string {
+export function createFolder(ds: DockStore, name: string, parent: string | null): string {
   const id = allocFolderId();
-  loadFolders().push({ id, name, parent });
-  saveFolders();
+  loadFolders(ds).push({ id, name, parent });
+  saveFolders(ds);
   // New folders open expanded so their contents are immediately visible.
-  loadExpanded().add(folderNodeKey(id));
-  saveExpanded();
+  loadExpanded(ds).add(folderNodeKey(id));
+  saveExpanded(ds);
   return id;
 }
 
-export function renameFolder(id: string, name: string): void {
-  const f = folderById(id);
+export function renameFolder(ds: DockStore, id: string, name: string): void {
+  const f = folderById(ds, id);
   if (f) {
     f.name = name;
-    saveFolders();
+    saveFolders(ds);
   }
 }
 
@@ -230,14 +251,12 @@ export function renameFolder(id: string, name: string): void {
 // / `activatedAt` reset each launch and `createdAt` is stamped at reconcile
 // time, so without persistence every workspace would read "active today"
 // after a relaunch and the order would collapse to first-seen.
-export const LAST_ACTIVE_KEY = "orchestrator.dock.last_active";
+const LAST_ACTIVE_KEY = "orchestrator.dock.last_active";
 
-export const MS_PER_DAY = 86_400_000;
+const MS_PER_DAY = 86_400_000;
 
-let dockLastActive: Record<string, number> | null = null;
-
-export function loadLastActive(): Record<string, number> {
-  if (dockLastActive) return dockLastActive;
+function loadLastActive(ds: DockStore): Record<string, number> {
+  if (ds.lastActive) return ds.lastActive;
   const raw = editor.getGlobalState(LAST_ACTIVE_KEY);
   const out: Record<string, number> = {};
   if (raw && typeof raw === "object" && !Array.isArray(raw)) {
@@ -245,15 +264,15 @@ export function loadLastActive(): Record<string, number> {
       if (typeof v === "number" && Number.isFinite(v)) out[k] = v;
     }
   }
-  dockLastActive = out;
+  ds.lastActive = out;
   return out;
 }
 
-export function saveLastActive(): void {
-  editor.setGlobalState(LAST_ACTIVE_KEY, (dockLastActive ?? {}) as unknown as object);
+function saveLastActive(ds: DockStore): void {
+  editor.setGlobalState(LAST_ACTIVE_KEY, (ds.lastActive ?? {}) as unknown as object);
 }
 
-export function todayDayNumber(): number {
+function todayDayNumber(): number {
   return Math.floor(Date.now() / MS_PER_DAY);
 }
 
@@ -261,19 +280,19 @@ export function todayDayNumber(): number {
 // only when the stored day actually advances, so a chatty terminal (this
 // fires on every output batch) persists at most once per session per day
 // rather than thrashing the store on every keystroke.
-export function markSessionActiveToday(s: AgentSession): void {
+export function markSessionActiveToday(ds: DockStore, s: AgentSession): void {
   // On-disk (discovered) rows have no activity of their own — their recency
   // is meaningless, so don't record (and they sort oldest, see below).
   if (s.discovered) return;
   // Under its stable id, so workspaces sharing a folder keep their own day,
   // and under the folder when that is its own (a discovered row at the same
   // folder, or a workspace re-made with a new id, finds it there).
-  const keys = [s.stableId ? stableIdKey(s.stableId) : null, ownRootKey(s)].filter((k): k is string => !!k);
+  const keys = [s.stableId ? stableIdKey(s.stableId) : null, ownRootKey(ds, s)].filter((k): k is string => !!k);
   const day = todayDayNumber();
-  const store = loadLastActive();
+  const store = loadLastActive(ds);
   if (keys.every((k) => store[k] === day)) return;
   for (const k of keys) store[k] = day;
-  saveLastActive();
+  saveLastActive(ds);
 }
 
 // The most recent day this session was active, at day granularity. Prefer
@@ -285,9 +304,9 @@ export function markSessionActiveToday(s: AgentSession): void {
 // falls back to today, so a brand-new workspace still sorts as current. A
 // discovered on-disk row is keyed by the same root as the live session it
 // becomes, so opening it never changes its day — hence never its position.
-export function sessionLastActiveDay(s: AgentSession): number {
-  const store = loadLastActive();
-  const key = ownRootKey(s);
+export function sessionLastActiveDay(ds: DockStore, s: AgentSession): number {
+  const store = loadLastActive(ds);
+  const key = ownRootKey(ds, s);
   const stored = (s.stableId ? store[stableIdKey(s.stableId)] : undefined) ?? (key ? store[key] : undefined);
   if (stored !== undefined) return stored;
   const liveMs = Math.max(s.lastOutputAt ?? 0, s.activatedAt ?? 0, s.createdAt ?? 0);
@@ -306,16 +325,14 @@ export function sessionLastActiveDay(s: AgentSession): number {
 // Manual rename always wins, so naming a workspace pins it against the
 // auto-name (which would otherwise keep overwriting it as the tab title
 // shifts).
-export const WORKSPACE_NAMES_KEY = "orchestrator.dock.names";
+const WORKSPACE_NAMES_KEY = "orchestrator.dock.names";
 
 // Separator between the constant workspace prefix and the changing terminal
 // title in an auto-name (e.g. `proj · bash — root@host: ~/proj`).
-export const WORKSPACE_AUTONAME_SEP = " \u{b7} ";
+const WORKSPACE_AUTONAME_SEP = " \u{b7} ";
 
-let dockNames: Record<string, string> | null = null;
-
-export function loadNames(): Record<string, string> {
-  if (dockNames) return dockNames;
+export function loadNames(ds: DockStore): Record<string, string> {
+  if (ds.names) return ds.names;
   const raw = editor.getGlobalState(WORKSPACE_NAMES_KEY);
   const out: Record<string, string> = {};
   if (raw && typeof raw === "object" && !Array.isArray(raw)) {
@@ -323,18 +340,18 @@ export function loadNames(): Record<string, string> {
       if (typeof v === "string" && v.length > 0) out[k] = v;
     }
   }
-  dockNames = out;
+  ds.names = out;
   return out;
 }
 
-export function saveNames(): void {
-  editor.setGlobalState(WORKSPACE_NAMES_KEY, (dockNames ?? {}) as unknown as object);
+export function saveNames(ds: DockStore): void {
+  editor.setGlobalState(WORKSPACE_NAMES_KEY, (ds.names ?? {}) as unknown as object);
 }
 
 // The manual name pinned to a workspace, if any: its own stable-id entry
 // first, else the legacy / windowless per-root entry.
-export function customNameFor(stableId: string | undefined, root: string): string | undefined {
-  const store = loadNames();
+export function customNameFor(ds: DockStore, stableId: string | undefined, root: string): string | undefined {
+  const store = loadNames(ds);
   if (stableId) {
     const own = store[stableIdKey(stableId)];
     if (own) return own;
@@ -348,9 +365,9 @@ export function customNameFor(stableId: string | undefined, root: string): strin
 // directory until its worktree exists, which another workspace may already
 // occupy — so the root-keyed fallback would hand it that workspace's name.
 // It has a stable id of its own from birth, so key it by that alone.
-export function workspaceCustomName(s: AgentSession): string | undefined {
-  if (s.pending && s.stableId) return loadNames()[stableIdKey(s.stableId)];
-  return customNameFor(s.stableId, s.root);
+export function workspaceCustomName(ds: DockStore, s: AgentSession): string | undefined {
+  if (s.pending && s.stableId) return loadNames(ds)[stableIdKey(s.stableId)];
+  return customNameFor(ds, s.stableId, s.root);
 }
 
 // The workspace's own name, without the terminal-title suffix a dock row
@@ -364,13 +381,13 @@ export function workspaceCustomName(s: AgentSession): string | undefined {
 // `Delete workspace demo-3 · bash — root@vm: ~/.local/share/…/dem`, which
 // answers everything except the one question the heading exists for: *which
 // workspace*. A manual rename is the user's own name for it and is kept as is.
-export function sessionShortName(s: AgentSession): string {
-  return workspaceCustomName(s) || s.hostLabel || editor.pathBasename(s.root) || "";
+export function sessionShortName(ds: DockStore, s: AgentSession): string {
+  return workspaceCustomName(ds, s) || s.hostLabel || editor.pathBasename(s.root) || "";
 }
 
 // Compute the display name for a session from the three sources above.
-export function workspaceDisplayName(s: AgentSession): string {
-  const manual = workspaceCustomName(s);
+export function workspaceDisplayName(ds: DockStore, s: AgentSession): string {
+  const manual = workspaceCustomName(ds, s);
   if (manual) return manual;
   const title = (s.terminalTitle ?? "").trim();
   if (title && !s.discovered) {
@@ -383,36 +400,36 @@ export function workspaceDisplayName(s: AgentSession): string {
 // Delete a folder. Its child folders and member sessions reparent to the
 // deleted folder's own parent so nothing is orphaned — the subtree
 // bubbles up one level rather than disappearing.
-export function deleteFolder(id: string): void {
-  const f = folderById(id);
+export function deleteFolder(ds: DockStore, id: string): void {
+  const f = folderById(ds, id);
   if (!f) return;
   const parent = f.parent ?? null;
-  const folders = loadFolders();
+  const folders = loadFolders(ds);
   for (const c of folders) {
     if ((c.parent ?? null) === id) c.parent = parent;
   }
-  dockFolders = folders.filter((x) => x.id !== id);
-  saveFolders();
-  const assign = loadAssign();
+  ds.folders = folders.filter((x) => x.id !== id);
+  saveFolders(ds);
+  const assign = loadAssign(ds);
   for (const [k, v] of Object.entries(assign)) {
     if (v === id) {
       if (parent) assign[k] = parent;
       else delete assign[k];
     }
   }
-  saveAssign();
-  loadExpanded().delete(folderNodeKey(id));
-  saveExpanded();
+  saveAssign(ds);
+  loadExpanded(ds).delete(folderNodeKey(id));
+  saveExpanded(ds);
 }
 
-export function assignSessionToFolder(id: number, folderId: string | null): void {
-  const s = orchestratorSessions.get(id);
+export function assignSessionToFolder(ds: DockStore, id: number, folderId: string | null): void {
+  const s = getSession(ds.sessions, id);
   if (!s) return;
-  const assign = loadAssign();
+  const assign = loadAssign(ds);
   const rootKey = normRoot(s.root);
   if (s.stableId) {
     const idKey = stableIdKey(s.stableId);
-    const coTenant = hasLiveCoTenant(s);
+    const coTenant = hasLiveCoTenant(ds, s);
     if (folderId) assign[idKey] = folderId;
     // Unfiling next to a co-tenant records an explicit "top level" ("")
     // rather than deleting the entry — a bare delete would fall back to
@@ -431,7 +448,7 @@ export function assignSessionToFolder(id: number, folderId: string | null): void
     if (folderId) assign[rootKey] = folderId;
     else delete assign[rootKey];
   }
-  saveAssign();
+  saveAssign(ds);
 }
 
 // Pinned workspaces: listed under a Pinned heading at the top of the dock,
@@ -439,26 +456,24 @@ export function assignSessionToFolder(id: number, folderId: string | null): void
 // unpinned row goes back to it). Keyed like a folder assignment — the
 // stable id where there is one, else the root — and a pin made on an
 // on-disk worktree (root only) still holds once it is opened.
-export const PINNED_KEY = "orchestrator.dock.pinned";
+const PINNED_KEY = "orchestrator.dock.pinned";
 
-let dockPinned: Set<string> | null = null;
-
-export function loadPinned(): Set<string> {
-  if (dockPinned) return dockPinned;
+function loadPinned(ds: DockStore): Set<string> {
+  if (ds.pinned) return ds.pinned;
   const raw = editor.getGlobalState(PINNED_KEY);
-  dockPinned = new Set(Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : []);
-  return dockPinned;
+  ds.pinned = new Set(Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : []);
+  return ds.pinned;
 }
 
-export function isPinned(s: AgentSession): boolean {
-  const set = loadPinned();
-  const rootKey = ownRootKey(s);
+export function isPinned(ds: DockStore, s: AgentSession): boolean {
+  const set = loadPinned(ds);
+  const rootKey = ownRootKey(ds, s);
   return (!!s.stableId && set.has(stableIdKey(s.stableId))) || (!!rootKey && set.has(rootKey));
 }
 
-export function setPinned(s: AgentSession, on: boolean): void {
-  const set = loadPinned();
-  const rootKey = ownRootKey(s);
+export function setPinned(ds: DockStore, s: AgentSession, on: boolean): void {
+  const set = loadPinned(ds);
+  const rootKey = ownRootKey(ds, s);
   if (on) {
     set.add(s.stableId ? stableIdKey(s.stableId) : normRoot(s.root));
   } else {
@@ -475,12 +490,10 @@ export function setPinned(s: AgentSession, on: boolean): void {
 // Switching to a workspace, or an agent printing in it, is not an
 // interaction — a workspace you only glanced at is no more recent for it.
 // Keyed like a pin (stable id, else root), in ms, persisted.
-export const INTERACTED_KEY = "orchestrator.dock.last_interaction";
+const INTERACTED_KEY = "orchestrator.dock.last_interaction";
 
-let dockInteracted: Record<string, number> | null = null;
-
-export function loadInteracted(): Record<string, number> {
-  if (dockInteracted) return dockInteracted;
+function loadInteracted(ds: DockStore): Record<string, number> {
+  if (ds.interacted) return ds.interacted;
   const raw = editor.getGlobalState(INTERACTED_KEY);
   const out: Record<string, number> = {};
   if (raw && typeof raw === "object" && !Array.isArray(raw)) {
@@ -488,7 +501,7 @@ export function loadInteracted(): Record<string, number> {
       if (typeof v === "number" && Number.isFinite(v)) out[k] = v;
     }
   }
-  dockInteracted = out;
+  ds.interacted = out;
   return out;
 }
 
@@ -499,10 +512,10 @@ export function loadInteracted(): Record<string, number> {
 // root keep their own dates.
 // Entries kept: the most recent, so a store that outlives deleted workspaces
 // can't grow without bound. Far more than a dock lists.
-export const INTERACTED_MAX = 400;
+const INTERACTED_MAX = 400;
 
-export function recordInteraction(stableId: string | undefined, rootKey: string | null, at = Date.now()): void {
-  const store = loadInteracted();
+export function recordInteraction(ds: DockStore, stableId: string | undefined, rootKey: string | null, at = Date.now()): void {
+  const store = loadInteracted(ds);
   if (stableId) store[stableIdKey(stableId)] = at;
   if (rootKey) store[rootKey] = at;
   const keys = Object.keys(store);
@@ -513,18 +526,18 @@ export function recordInteraction(stableId: string | undefined, rootKey: string 
   editor.setGlobalState(INTERACTED_KEY, store as unknown as object);
 }
 
-export function lastInteractionMs(s: AgentSession): number | null {
-  const store = loadInteracted();
+export function lastInteractionMs(ds: DockStore, s: AgentSession): number | null {
+  const store = loadInteracted(ds);
   const own = s.stableId ? store[stableIdKey(s.stableId)] : undefined;
-  const rootKey = ownRootKey(s);
+  const rootKey = ownRootKey(ds, s);
   return own ?? (rootKey ? store[rootKey] : undefined) ?? null;
 }
 
 // How the dock arranges workspaces: the user's folders, or headings by
 // when each was last interacted with. Persisted.
-export const GROUP_BY_KEY = "orchestrator.dock.group_by";
+const GROUP_BY_KEY = "orchestrator.dock.group_by";
 
-export type DockGroupBy = "folders" | "date";
+type DockGroupBy = "folders" | "date";
 
 export function dockGroupBy(): DockGroupBy {
   return editor.getGlobalState(GROUP_BY_KEY) === "date" ? "date" : "folders";

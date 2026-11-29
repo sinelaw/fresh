@@ -6,34 +6,50 @@
 import { DISCOVER_ALL_KEY, type DiscoverTarget, type FormSeed } from "../lib/discovery.ts";
 import { FloatingWidgetPanel, type WidgetEvt, type WidgetSpec, button, col, flexSpacer, label, labeledSection, list, row, spacer, styledRow } from "../lib/widgets.ts";
 import { FORM_WIDTH_PCT, NOTE_STYLE, footerRule, isListEvent, withAccel } from "./form_widgets.ts";
-import { openMachineDialog } from "./machine_dialog.ts";
-import { invalidateMachines, loadMachines, machineKindTag, machineSummary, machineWorkspaceCount, sshTargetParts, unaddedSshHosts } from "./machines.ts";
-import { orchestratorSessions } from "./sessions.ts";
+import { type MachineDialog, openMachineDialog } from "./machine_dialog.ts";
+import { type Machines, invalidateMachines, loadMachines, machineKindTag, machineSummary, machineWorkspaceCount, sshTargetParts, unaddedSshHosts } from "./machines.ts";
+import { type Sessions, allSessions } from "./sessions.ts";
 import { type AgentSession, type Machine } from "./types.ts";
 import { agoText } from "./util.ts";
 
 const editor = getEditor();
 
+// The Machines list, while it is open. Make one with `createMachinesList`;
+// only this module reads or changes its fields.
+interface MachinesList {
+  machines: Machines;
+  sessions: Sessions;
+  machineDialog: MachineDialog;
+  panel: FloatingWidgetPanel | null;
+  cursor: { index: number } | null;
+}
+
+export function createMachinesList(machines: Machines, sessions: Sessions, machineDialog: MachineDialog): MachinesList {
+  return {
+    machines,
+    sessions,
+    machineDialog,
+    panel: null,
+    cursor: null,
+  };
+}
+
 // --- Machines (§5.4) --------------------------------------------------------
 
-export const MACHINES_MODE = "orchestrator-machines";
+const MACHINES_MODE = "orchestrator-machines";
 
-let machinesPanel: FloatingWidgetPanel | null = null;
-
-let machinesState: { index: number } | null = null;
-
-export interface MachinesRow {
+interface MachinesRow {
   key: string;
   machine: Machine;
 }
 
-export function machinesRows(): MachinesRow[] {
-  const saved = loadMachines();
+function machinesRows(ml: MachinesList): MachinesRow[] {
+  const saved = loadMachines(ml.machines);
   return saved.map((m) => ({ key: m.id, machine: m }));
 }
 
 /** The transport that reaches `m`, or null when its record is too incomplete. */
-export function machineTransport(m: Machine): RemoteAgentTransport | null {
+function machineTransport(m: Machine): RemoteAgentTransport | null {
   if (m.kind === "kubernetes") {
     if (!m.namespace || !m.pod) return null;
     return {
@@ -60,7 +76,7 @@ export function machineTransport(m: Machine): RemoteAgentTransport | null {
 
 /** The identity `m` attaches as, built like a session's `remote.detail` so a
  *  configured machine can be recognised among the open windows. */
-export function machineFacetKey(m: Machine): string {
+function machineFacetKey(m: Machine): string {
   if (m.kind === "kubernetes") return `kubernetes:${m.namespace}/${m.pod}`;
   // The facet carries no port, so it is dropped here too.
   const { user, host } = sshTargetParts(m.target);
@@ -68,11 +84,11 @@ export function machineFacetKey(m: Machine): string {
 }
 
 /** Machines with an open window first, then configured machines without one. */
-export function scanTargets(): DiscoverTarget[] {
+export function scanTargets(ml: MachinesList): DiscoverTarget[] {
   const active = editor.activeWindow();
-  const saved = loadMachines();
+  const saved = loadMachines(ml.machines);
   const byMachine = new Map<string, DiscoverTarget>();
-  for (const s of orchestratorSessions.values()) {
+  for (const s of allSessions(ml.sessions)) {
     // Discovered worktrees and placeholders have no window to borrow.
     if (s.id <= 0 || s.pending) continue;
     const key = s.remote ? `${s.remote.kind}:${s.remote.detail}` : "local";
@@ -139,7 +155,7 @@ export function scanTargets(): DiscoverTarget[] {
 /** Where the form opens for a window's machine: the saved machine matching
  *  its facet, else the window's own host or pod. Only a window with no
  *  remote is Local. */
-export function discoverReachOf(
+function discoverReachOf(
   remote: AgentSession["remote"],
   saved: Machine[],
 ): FormSeed {
@@ -158,15 +174,15 @@ export function discoverReachOf(
   return { kind: "option", key: remote.kind === "devcontainer" ? "devcontainer" : "local" };
 }
 
-export function openMachinesDialog(): void {
+export function openMachinesDialog(ml: MachinesList): void {
   // Another `fresh` may have added, edited or removed a machine since this
   // session last read them. Re-read before the list goes on screen.
-  invalidateMachines();
-  const idx = machinesState?.index ?? 0;
-  machinesState = { index: Math.max(0, Math.min(idx, machinesRows().length - 1)) };
-  machinesPanel = new FloatingWidgetPanel();
+  invalidateMachines(ml.machines);
+  const idx = ml.cursor?.index ?? 0;
+  ml.cursor = { index: Math.max(0, Math.min(idx, machinesRows(ml).length - 1)) };
+  ml.panel = new FloatingWidgetPanel();
   // The Projects dialog's frame and grid, so the two managers read alike.
-  machinesPanel.mount(buildMachinesSpec(), {
+  ml.panel.mount(buildMachinesSpec(ml), {
     widthPct: FORM_WIDTH_PCT,
     heightPct: 70,
     focusMarker: true,
@@ -175,27 +191,27 @@ export function openMachinesDialog(): void {
     closable: true,
     mode: MACHINES_MODE,
   });
-  editor.floatingPanelControl(machinesPanel.id(), "fullscreen", 1);
-  machinesPanel.setFocusKey("machines");
-  machinesPanel.setSelectedIndex("machines", machinesState.index);
+  editor.floatingPanelControl(ml.panel.id(), "fullscreen", 1);
+  ml.panel.setFocusKey("machines");
+  ml.panel.setSelectedIndex("machines", ml.cursor.index);
 }
 
-export function closeMachinesDialog(): void {
-  if (machinesPanel) {
-    machinesPanel.unmount();
-    machinesPanel = null;
+function closeMachinesDialog(ml: MachinesList): void {
+  if (ml.panel) {
+    ml.panel.unmount();
+    ml.panel = null;
   }
-  machinesState = null;
+  ml.cursor = null;
 }
 
 // The list's columns, sized to what they hold: the longest name and the
 // longest address, each plus a gap.
-export interface MachinesCols {
+interface MachinesCols {
   name: number;
   addr: number;
 }
 
-export function machinesCols(rows: MachinesRow[]): MachinesCols {
+function machinesCols(rows: MachinesRow[]): MachinesCols {
   const w = (s: string): number => editor.stringWidth(s);
   return {
     name: Math.max(0, ...rows.map((r) => w(machineRowName(r)))) + 3,
@@ -203,17 +219,17 @@ export function machinesCols(rows: MachinesRow[]): MachinesCols {
   };
 }
 
-export function machineRowName(r: MachinesRow): string {
+function machineRowName(r: MachinesRow): string {
   return r.machine.name;
 }
 
-export function machineRowAddress(r: MachinesRow): string {
+function machineRowAddress(r: MachinesRow): string {
   return machineSummary(r.machine);
 }
 
 // `name  kind  address  state`: the state is the last test's answer, with
 // the workspaces open on it.
-export function machinesRowEntry(r: MachinesRow, cols: MachinesCols): TextPropertyEntry {
+function machinesRowEntry(ml: MachinesList, r: MachinesRow, cols: MachinesCols): TextPropertyEntry {
   const dim = { fg: "ui.menu_disabled_fg" };
   const pad = (s: string, n: number): string => s + " ".repeat(Math.max(0, n - editor.stringWidth(s)));
   const m = r.machine;
@@ -225,7 +241,7 @@ export function machinesRowEntry(r: MachinesRow, cols: MachinesCols): TextProper
       ? { text: editor.t("machine.test_ok"), style: { fg: "ui.help_key_fg" } }
       : { text: `✗ ${agoText(t.at)}`, style: { fg: "diagnostic.error_fg" } },
   ];
-  const n = machineWorkspaceCount(m);
+  const n = machineWorkspaceCount(ml.machines, m);
   if (n > 0) state.push({ text: ` · ${editor.t("machine.workspaces", { n: String(n) })}`, style: dim });
   return styledRow([
     { text: pad(machineRowName(r), cols.name) },
@@ -238,9 +254,9 @@ export function machinesRowEntry(r: MachinesRow, cols: MachinesCols): TextProper
 // The machines in a box, and one footer: add a machine, open the selected
 // one, close. Local is not listed: there is nothing to set up about it, and
 // every machine picker offers it first.
-export function buildMachinesSpec(): WidgetSpec {
-  const st = machinesState!;
-  const rows = machinesRows();
+function buildMachinesSpec(ml: MachinesList): WidgetSpec {
+  const st = ml.cursor!;
+  const rows = machinesRows(ml);
   const sel = rows[st.index] ?? null;
   const cols = machinesCols(rows);
   return col(
@@ -250,7 +266,7 @@ export function buildMachinesSpec(): WidgetSpec {
         ? editor.t("machine.list_count", { count: String(rows.length) })
         : editor.t("machine.list_title"),
       child: list({
-        items: rows.map((r) => machinesRowEntry(r, cols)),
+        items: rows.map((r) => machinesRowEntry(ml, r, cols)),
         itemKeys: rows.map((r) => r.key),
         selectedIndex: st.index,
         // Three rows even when empty, so the box reads as a list.
@@ -258,7 +274,7 @@ export function buildMachinesSpec(): WidgetSpec {
         key: "machines",
       }),
     })),
-    ...machinesHint(),
+    ...machinesHint(ml),
     spacer(0),
     footerRule(),
     spacer(0),
@@ -284,50 +300,42 @@ export function buildMachinesSpec(): WidgetSpec {
 
 // Under the list, in the list's inner column: how many config hosts are
 // waiting to be added, and how.
-export function machinesHint(): WidgetSpec[] {
-  const n = unaddedSshHosts().length;
+function machinesHint(ml: MachinesList): WidgetSpec[] {
+  const n = unaddedSshHosts(ml.machines).length;
   if (n === 0) return [];
   return [label(`  ${editor.t("machine.hosts_not_added", { count: String(n) })}`, { style: NOTE_STYLE })];
 }
 
-export function renderMachinesDialog(): void {
-  if (machinesPanel && machinesState) {
-    machinesPanel.update(buildMachinesSpec());
-    machinesPanel.setSelectedIndex("machines", machinesState.index);
+export function renderMachinesDialog(ml: MachinesList): void {
+  if (ml.panel && ml.cursor) {
+    ml.panel.update(buildMachinesSpec(ml));
+    ml.panel.setSelectedIndex("machines", ml.cursor.index);
   }
 }
 
-export function machinesSelected(): MachinesRow | null {
-  return machinesState ? machinesRows()[machinesState.index] ?? null : null;
+function machinesSelected(ml: MachinesList): MachinesRow | null {
+  return ml.cursor ? machinesRows(ml)[ml.cursor.index] ?? null : null;
 }
 
 // Open the selected machine to edit it.
-export function openSelectedMachine(): void {
-  const row = machinesSelected();
+function openSelectedMachine(ml: MachinesList): void {
+  const row = machinesSelected(ml);
   if (!row) return;
-  closeMachinesDialogKeepDock();
-  openMachineDialog(row.machine, () => openMachinesDialog());
+  closeMachinesDialogKeepDock(ml);
+  openMachineDialog(ml.machineDialog, row.machine, () => openMachinesDialog(ml));
 }
 
 // Enter on the list or a button is the control's own; this is Enter with
 // nothing focused, which opens the highlighted machine.
-export const MACHINES_MODE_BINDINGS: string[][] = [
+const MACHINES_MODE_BINDINGS: string[][] = [
   ["Enter", "orchestrator_machines_enter"],
 ];
 
-editor.defineMode(MACHINES_MODE, MACHINES_MODE_BINDINGS, true, true);
-
-registerHandler("orchestrator_machines_enter", () => {
-  if (!machinesPanel || !machinesState) return;
-  const focus = machinesPanel.focusKey();
-  if (focus === "machines" || focus === "") openSelectedMachine();
-});
-
-export function handleMachinesEvent(e: WidgetEvt): void {
-  const st = machinesState!;
+function handleMachinesEvent(ml: MachinesList, e: WidgetEvt): void {
+  const st = ml.cursor!;
   if (e.event_type === "cancel") {
-    machinesPanel = null;
-    closeMachinesDialog();
+    ml.panel = null;
+    closeMachinesDialog(ml);
     return;
   }
   if (isListEvent(e as { event_type: string; widget_key?: string; payload?: unknown }, "machines")) {
@@ -337,45 +345,55 @@ export function handleMachinesEvent(e: WidgetEvt): void {
       const changed = idx !== st.index;
       st.index = idx;
       // The open button's label follows the row.
-      if (changed) renderMachinesDialog();
+      if (changed) renderMachinesDialog(ml);
     } else if (e.event_type === "activate") {
       if (idx >= 0) st.index = idx;
-      openSelectedMachine();
+      openSelectedMachine(ml);
     }
     return;
   }
   if (e.event_type !== "activate") return;
   switch (e.widget_key) {
     case "machines-add":
-      closeMachinesDialogKeepDock();
-      openMachineDialog(null, () => openMachinesDialog());
+      closeMachinesDialogKeepDock(ml);
+      openMachineDialog(ml.machineDialog, null, () => openMachinesDialog(ml));
       return;
     case "machines-open":
-      openSelectedMachine();
+      openSelectedMachine(ml);
       return;
     case "machines-close":
-      closeMachinesDialog();
+      closeMachinesDialog(ml);
       return;
   }
 }
 
 // Hand `e` to the Machines list if it is that panel's; false when it is not.
-export function routeMachinesEvent(e: WidgetEvt): boolean {
-  if (!(machinesPanel && machinesState && e.panel_id === machinesPanel.id())) return false;
-  handleMachinesEvent(e);
+export function routeMachinesEvent(ml: MachinesList, e: WidgetEvt): boolean {
+  if (!(ml.panel && ml.cursor && e.panel_id === ml.panel.id())) return false;
+  handleMachinesEvent(ml, e);
   return true;
 }
 
 // Close the list on the way to a dialog that comes back to it: the dock
 // stays blurred meanwhile.
-export function closeMachinesDialogKeepDock(): void {
-  if (machinesPanel) {
-    machinesPanel.unmount();
-    machinesPanel = null;
+function closeMachinesDialogKeepDock(ml: MachinesList): void {
+  if (ml.panel) {
+    ml.panel.unmount();
+    ml.panel = null;
   }
 }
 
-registerHandler("orchestrator_machines", () => {
-  if (machinesPanel) return;
-  openMachinesDialog();
-});
+// The Machines list's mode, keys and palette command handler; call once at
+// startup.
+export function registerMachinesList(ml: MachinesList): void {
+  editor.defineMode(MACHINES_MODE, MACHINES_MODE_BINDINGS, true, true);
+  registerHandler("orchestrator_machines_enter", () => {
+    if (!ml.panel || !ml.cursor) return;
+    const focus = ml.panel.focusKey();
+    if (focus === "machines" || focus === "") openSelectedMachine(ml);
+  });
+  registerHandler("orchestrator_machines", () => {
+    if (ml.panel) return;
+    openMachinesDialog(ml);
+  });
+}

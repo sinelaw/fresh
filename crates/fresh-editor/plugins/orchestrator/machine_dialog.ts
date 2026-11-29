@@ -6,17 +6,35 @@
 import { PathPicker } from "../lib/pickers.ts";
 import { FloatingWidgetPanel, type WidgetEvt, type WidgetSpec, button, col, endRow, flexSpacer, label, radio, row, spacer } from "../lib/widgets.ts";
 import { FORM_LABEL_W, NOTE_STYLE, WARN_STYLE, applyTextChange, field, fieldColumnRow, fieldOf, footerRule, formLabel, splitLabel, withAccel } from "./form_widgets.ts";
-import { machineById, newMachineId, removeMachine, sshTargetParts, testMachine, unaddedSshHosts, upsertMachine } from "./machines.ts";
-import { browseSource } from "./repositories.ts";
+import { type Machines, machineById, newMachineId, removeMachine, sshTargetParts, testMachine, unaddedSshHosts, upsertMachine } from "./machines.ts";
+import { type Projects, browseSource } from "./repositories.ts";
 import { type SshConfigHost, parseSshTarget, sshConfigHosts, sshResolvedTarget } from "./ssh.ts";
 import { type Field, type Machine, type MachineKind, type MachineTest } from "./types.ts";
 import { agoText, parentDir, tildePath } from "./util.ts";
 
 const editor = getEditor();
 
+// The Add / Edit Machine dialog, while it is open. Make one with
+// `createMachineDialog`; only this module reads or changes its fields.
+export interface MachineDialog {
+  machines: Machines;
+  projects: Projects;
+  dialog: MachineDialogState | null;
+  panel: FloatingWidgetPanel | null;
+}
+
+export function createMachineDialog(machines: Machines, projects: Projects): MachineDialog {
+  return {
+    machines,
+    projects,
+    dialog: null,
+    panel: null,
+  };
+}
+
 // --- Add / Edit Machine (§5.3) ----------------------------------------------
 
-export interface MachineDialogState {
+interface MachineDialogState {
   id: string | null;
   kind: MachineKind;
   // The hosts `~/.ssh/config` names: a Host that is one of them shows what
@@ -53,18 +71,14 @@ export interface MachineDialogState {
   onClose: (savedKey: string | null) => void;
 }
 
-export const MACHINE_DIALOG_MODE = "orchestrator-machine-dialog";
+const MACHINE_DIALOG_MODE = "orchestrator-machine-dialog";
 
-let machineDialog: MachineDialogState | null = null;
-
-let machinePanel: FloatingWidgetPanel | null = null;
-
-export const MACHINE_DIALOG_WIDTH_PCT = 60;
+const MACHINE_DIALOG_WIDTH_PCT = 60;
 
 /** Open Add Machine (`existing` null) or Edit Machine. `onClose` runs once it
  *  closes, with the machine saved or null. `template` seeds it from a machine
  *  known only by its address, such as the host of an open window. */
-export function openMachineDialog(
+export function openMachineDialog(md: MachineDialog, 
   existing: Machine | null,
   onClose: (savedKey: string | null) => void,
   template?: Partial<Machine>,
@@ -79,7 +93,7 @@ export function openMachineDialog(
     name: fieldOf(m?.name ?? ""),
     origReach: m ? (m.kind === "ssh" ? (sshTargetParts(m.target).host || m.target) : m.pod) : "",
     identityPicker: new PathPicker({
-      source: browseSource,
+      source: browseSource(md.projects),
       key: "machine-identity",
       browseKey: "machine-identity-browse",
       listKey: "machine-browse-list",
@@ -96,9 +110,9 @@ export function openMachineDialog(
       dim: (name) => name.endsWith(".pub") || SSH_DIR_NON_KEYS.has(name),
       hint: (value) => (value.endsWith(".pub") ? editor.t("machine.identity_pub_hint") : null),
       render: () => {
-        if (machineDialog === d) renderMachineDialog();
+        if (md.dialog === d) renderMachineDialog(md);
       },
-      panel: () => (machineDialog === d ? machinePanel : null),
+      panel: () => (md.dialog === d ? md.panel : null),
     }),
     target: fieldOf(m?.target ?? ""),
     identity: fieldOf(m?.identity ?? ""),
@@ -112,9 +126,9 @@ export function openMachineDialog(
     error: "",
     onClose,
   };
-  machineDialog = d;
-  machinePanel = new FloatingWidgetPanel();
-  machinePanel.mount(buildMachineDialogSpec(), {
+  md.dialog = d;
+  md.panel = new FloatingWidgetPanel();
+  md.panel.mount(buildMachineDialogSpec(md), {
     widthPct: MACHINE_DIALOG_WIDTH_PCT,
     heightPct: 70,
     focusMarker: true,
@@ -125,19 +139,19 @@ export function openMachineDialog(
     closable: true,
     mode: MACHINE_DIALOG_MODE,
   });
-  editor.floatingPanelControl(machinePanel.id(), "fullscreen", 1);
+  editor.floatingPanelControl(md.panel.id(), "fullscreen", 1);
   // Straight to what the machine reaches. For a new ssh machine the Host
   // field is a combo box of the config hosts, closed until asked: typing,
   // ↓ / Alt+↓, or its arrow opens it (`completion_request`) — a list that
   // opened on focus would cover the fields under it as the form is walked.
-  const first = machineDialog.kind === "ssh" ? "machine-target" : "machine-context";
-  machinePanel.setFocusKey(first);
+  const first = md.dialog.kind === "ssh" ? "machine-target" : "machine-context";
+  md.panel.setFocusKey(first);
 }
 
 /** Files `~/.ssh` holds that are not a private key. */
-export const SSH_DIR_NON_KEYS = new Set(["known_hosts", "known_hosts.old", "config", "authorized_keys", "environment"]);
+const SSH_DIR_NON_KEYS = new Set(["known_hosts", "known_hosts.old", "config", "authorized_keys", "environment"]);
 
-export function blankMachine(): Machine {
+function blankMachine(): Machine {
   return {
     id: "",
     name: "",
@@ -153,20 +167,20 @@ export function blankMachine(): Machine {
   };
 }
 
-export function closeMachineDialog(reopen: boolean): void {
-  const d = machineDialog;
-  if (machinePanel) {
-    machinePanel.unmount();
-    machinePanel = null;
+function closeMachineDialog(md: MachineDialog, reopen: boolean): void {
+  const d = md.dialog;
+  if (md.panel) {
+    md.panel.unmount();
+    md.panel = null;
   }
-  machineDialog = null;
+  md.dialog = null;
   if (reopen && d) d.onClose(d.savedKey ?? null);
 }
 
 // A machine is named by what it reaches: the ssh host (a config alias as
 // written, else the host of `user@host:port`), or the pod. An existing
 // machine keeps the name it has while that stays the same.
-export function machineDialogName(d: MachineDialogState): string {
+function machineDialogName(d: MachineDialogState): string {
   const reach = d.kind === "ssh"
     ? (sshTargetParts(d.target.value.trim()).host || d.target.value.trim())
     : d.pod.value.trim();
@@ -174,7 +188,7 @@ export function machineDialogName(d: MachineDialogState): string {
   return reach;
 }
 
-export function machineFromDialog(d: MachineDialogState): Machine {
+function machineFromDialog(d: MachineDialogState): Machine {
   return {
     id: d.id ?? newMachineId(),
     name: machineDialogName(d),
@@ -195,8 +209,8 @@ export function machineFromDialog(d: MachineDialogState): Machine {
 // One machine, as a plain form: right-aligned labels, the editable fields,
 // what is known about it (what a config name resolves to, the last test)
 // in the same column without brackets, and the buttons in one footer.
-export function buildMachineDialogSpec(): WidgetSpec {
-  const d = machineDialog!;
+function buildMachineDialogSpec(md: MachineDialog): WidgetSpec {
+  const d = md.dialog!;
   const isNew = d.id === null;
   const children: WidgetSpec[] = [spacer(0)];
   // Only a new machine picks its kind; an existing one is what it is.
@@ -217,7 +231,7 @@ export function buildMachineDialogSpec(): WidgetSpec {
         key: "machine-target",
         // A new SSH machine's Host offers the `~/.ssh/config` hosts not yet
         // added (`suggestMachineHosts`): say so with the combo arrow.
-        combo: d.id === null && unaddedSshHosts().length > 0,
+        combo: d.id === null && unaddedSshHosts(md.machines).length > 0,
       }),
     );
     const h = d.hosts.find((x) => x.alias === d.target.value.trim());
@@ -288,12 +302,12 @@ export function buildMachineDialogSpec(): WidgetSpec {
 
 // A read-only row in the form's label column: `Label: value`, no brackets.
 // The value is one column in, where a field's text starts after its `[`.
-export function machineFact(key: string, value: StyledSegment[]): WidgetSpec {
+function machineFact(key: string, value: StyledSegment[]): WidgetSpec {
   return label([{ text: `${formLabel(key).padStart(FORM_LABEL_W)}:  ` }, ...value]);
 }
 
 // The last test: one running now, the answer it gave, or the one before.
-export function machineTestSegments(d: MachineDialogState): StyledSegment[] {
+function machineTestSegments(d: MachineDialogState): StyledSegment[] {
   if (d.test.state === "running") {
     return [{ text: editor.t("machine.testing"), style: NOTE_STYLE }];
   }
@@ -307,26 +321,26 @@ export function machineTestSegments(d: MachineDialogState): StyledSegment[] {
     : [{ text: `✗ ${t.summary} · ${when}`, style: { fg: "diagnostic.error_fg" } }];
 }
 
-export function renderMachineDialog(): void {
-  if (machinePanel && machineDialog) machinePanel.update(buildMachineDialogSpec());
+export function renderMachineDialog(md: MachineDialog): void {
+  if (md.panel && md.dialog) md.panel.update(buildMachineDialogSpec(md));
 }
 
-export function runMachineTest(): void {
-  const d = machineDialog;
+function runMachineTest(md: MachineDialog): void {
+  const d = md.dialog;
   if (!d) return;
   d.error = "";
   d.test = { state: "running", summary: "", detail: "" };
   const token = ++d.testToken;
-  renderMachineDialog();
+  renderMachineDialog(md);
   void testMachine(machineFromDialog(d)).then((r) => {
-    if (machineDialog !== d || d.testToken !== token) return;
+    if (md.dialog !== d || d.testToken !== token) return;
     d.test = { state: r.ok ? "ok" : "fail", summary: r.summary, detail: r.detail };
-    renderMachineDialog();
+    renderMachineDialog(md);
   });
 }
 
-export function saveMachineDialog(): void {
-  const d = machineDialog;
+function saveMachineDialog(md: MachineDialog): void {
+  const d = md.dialog;
   if (!d) return;
   const m = machineFromDialog(d);
   d.error = m.kind === "ssh" && !parseSshTarget(m.target).dest
@@ -335,17 +349,17 @@ export function saveMachineDialog(): void {
     ? editor.t("machine.err_ns_pod")
     : "";
   if (d.error) {
-    renderMachineDialog();
+    renderMachineDialog(md);
     return;
   }
   // An existing machine keeps its last test when this session did not run one.
-  if (!m.lastTest && d.id) m.lastTest = machineById(d.id)?.lastTest ?? null;
-  upsertMachine(m);
+  if (!m.lastTest && d.id) m.lastTest = machineById(md.machines, d.id)?.lastTest ?? null;
+  upsertMachine(md.machines, m);
   d.savedKey = m.id;
-  closeMachineDialog(true);
+  closeMachineDialog(md, true);
 }
 
-export const MACHINE_DIALOG_MODE_BINDINGS: string[][] = [
+const MACHINE_DIALOG_MODE_BINDINGS: string[][] = [
   ["Enter", "orchestrator_machine_enter"],
   ["C-Enter", "orchestrator_machine_save", "shortcut"],
   ["C-t", "orchestrator_machine_test"],
@@ -355,88 +369,63 @@ export const MACHINE_DIALOG_MODE_BINDINGS: string[][] = [
   ["Backspace", "orchestrator_machine_browse_up", "on:machine-browse-list"],
 ];
 
-editor.defineMode(MACHINE_DIALOG_MODE, MACHINE_DIALOG_MODE_BINDINGS, true, true);
-
-registerHandler("orchestrator_machine_browse_close", () => {
-  machineDialog?.identityPicker.close();
-});
-
-registerHandler("orchestrator_machine_browse_up", () => {
-  if (machineDialog && machinePanel) machineDialog.identityPicker.up(machinePanel.focusKey());
-});
-
-// Enter that no control used: a text field's — including the Host field's
-// after its suggestion list, not stepped into, closed itself. It saves.
-// Buttons, the file browser's list and a highlighted suggestion answer
-// their own Enter before this binding is asked.
-registerHandler("orchestrator_machine_enter", () => {
-  if (!machineDialog || !machinePanel) return;
-  if (machinePanel.focusKey() === "machine-kind") return;
-  if (machineDialog.confirmRemove) return;
-  saveMachineDialog();
-});
-
-registerHandler("orchestrator_machine_save", () => saveMachineDialog());
-
-registerHandler("orchestrator_machine_test", () => runMachineTest());
-
-export function askRemoveMachine(ask: boolean): void {
-  const d = machineDialog;
+function askRemoveMachine(md: MachineDialog, ask: boolean): void {
+  const d = md.dialog;
   if (!d || d.id === null) return;
   d.confirmRemove = ask;
-  renderMachineDialog();
-  machinePanel?.setFocusKey(ask ? "machine-remove-no" : "machine-remove");
+  renderMachineDialog(md);
+  md.panel?.setFocusKey(ask ? "machine-remove-no" : "machine-remove");
 }
 
 // Forget the machine and go back to the list; nothing on the machine changes.
-export function removeMachineFromDialog(): void {
-  const d = machineDialog;
+function removeMachineFromDialog(md: MachineDialog): void {
+  const d = md.dialog;
   if (!d || d.id === null) return;
-  removeMachine(d.id);
-  closeMachineDialog(true);
+  removeMachine(md.machines, d.id);
+  closeMachineDialog(md, true);
 }
 
 // The Host field offers the `~/.ssh/config` hosts not yet added as machines,
 // narrowed by what is typed — the way the Machines dialog's hint says to add
 // one. Nothing is offered once the field names a host exactly.
-export function suggestMachineHosts(): void {
-  const d = machineDialog;
-  if (!d || !machinePanel || d.kind !== "ssh" || d.id !== null) return;
+function suggestMachineHosts(md: MachineDialog): void {
+  const d = md.dialog;
+  if (!d || !md.panel || d.kind !== "ssh" || d.id !== null) return;
   const typed = d.target.value.trim().toLowerCase();
-  const items = unaddedSshHosts()
+  const items = unaddedSshHosts(md.machines)
     .map((h) => h.alias)
     .filter((a) => a.toLowerCase().includes(typed) && a.toLowerCase() !== typed);
-  setMachineHostSuggestions(items);
+  setMachineHostSuggestions(md, items);
 }
 
-export function setMachineHostSuggestions(items: string[]): void {
-  machinePanel?.setCompletions("machine-target", items);
+function setMachineHostSuggestions(md: MachineDialog, items: string[]): void {
+  md.panel?.setCompletions("machine-target", items);
 }
 
-export function handleMachineDialogEvent(e: WidgetEvt): void {
-  const d = machineDialog!;
+function handleMachineDialogEvent(md: MachineDialog, e: WidgetEvt): void {
+  const d = md.dialog!;
   if (e.event_type === "cancel") {
     // Esc / the native `[×]`: the host unmounted the panel already.
-    machinePanel = null;
-    closeMachineDialog(true);
+    md.panel = null;
+    closeMachineDialog(md, true);
     return;
   }
   if (e.event_type === "focus") {
     // Focus alone does not open the Host list; leaving Host closes it.
-    if (e.widget_key !== "machine-target") setMachineHostSuggestions([]);
+    if (e.widget_key !== "machine-target") setMachineHostSuggestions(md, []);
     // Leaving the identity file's browser closes it.
     d.identityPicker.focusMoved(e.widget_key ?? "");
     return;
   }
   if (e.event_type === "completion_request" && e.widget_key === "machine-target") {
     // ↓ / Alt+↓ or the arrow on a closed Host list.
-    suggestMachineHosts();
+    suggestMachineHosts(md);
     return;
   }
   if (e.event_type === "completion_accept" && e.widget_key === "machine-target") {
     // The host put the host name in the field and reported the `change`;
     // an accepted name needs no more suggestions.
-    setMachineHostSuggestions([]);
+    setMachineHostSuggestions(md, []);
     return;
   }
   if (d.identityPicker.handle(e)) return;
@@ -446,7 +435,7 @@ export function handleMachineDialogEvent(e: WidgetEvt): void {
       d.kind = idx === 0 ? "ssh" : "kubernetes";
       d.test = { state: "idle", summary: "", detail: "" };
       d.error = "";
-      renderMachineDialog();
+      renderMachineDialog(md);
     }
     return;
   }
@@ -465,32 +454,55 @@ export function handleMachineDialogEvent(e: WidgetEvt): void {
       applyTextChange(slot, e.payload);
       // Host decides whether a "Resolves to" row shows.
       if (slot === d.target) {
-        suggestMachineHosts();
-        renderMachineDialog();
+        suggestMachineHosts(md);
+        renderMachineDialog(md);
       }
       // An edit outdates the test's answer and any validation error.
       if (d.test.state !== "idle" || d.error) {
         d.test = { state: "idle", summary: "", detail: "" };
         d.error = "";
         d.testToken++;
-        renderMachineDialog();
+        renderMachineDialog(md);
       }
     }
     return;
   }
   if (e.event_type === "activate") {
-    if (e.widget_key === "machine-save") saveMachineDialog();
-    else if (e.widget_key === "machine-test") runMachineTest();
-    else if (e.widget_key === "machine-cancel") closeMachineDialog(true);
-    else if (e.widget_key === "machine-remove") askRemoveMachine(true);
-    else if (e.widget_key === "machine-remove-no") askRemoveMachine(false);
-    else if (e.widget_key === "machine-remove-yes") removeMachineFromDialog();
+    if (e.widget_key === "machine-save") saveMachineDialog(md);
+    else if (e.widget_key === "machine-test") runMachineTest(md);
+    else if (e.widget_key === "machine-cancel") closeMachineDialog(md, true);
+    else if (e.widget_key === "machine-remove") askRemoveMachine(md, true);
+    else if (e.widget_key === "machine-remove-no") askRemoveMachine(md, false);
+    else if (e.widget_key === "machine-remove-yes") removeMachineFromDialog(md);
   }
 }
 
 // Hand `e` to the Add / Edit Machine dialog if it is that panel's; false when it is not.
-export function routeMachineDialogEvent(e: WidgetEvt): boolean {
-  if (!(machinePanel && machineDialog && e.panel_id === machinePanel.id())) return false;
-  handleMachineDialogEvent(e);
+export function routeMachineDialogEvent(md: MachineDialog, e: WidgetEvt): boolean {
+  if (!(md.panel && md.dialog && e.panel_id === md.panel.id())) return false;
+  handleMachineDialogEvent(md, e);
   return true;
+}
+
+// The Machine dialog's mode and keys; call once at startup.
+export function registerMachineDialog(md: MachineDialog): void {
+  editor.defineMode(MACHINE_DIALOG_MODE, MACHINE_DIALOG_MODE_BINDINGS, true, true);
+  registerHandler("orchestrator_machine_browse_close", () => {
+    md.dialog?.identityPicker.close();
+  });
+  registerHandler("orchestrator_machine_browse_up", () => {
+    if (md.dialog && md.panel) md.dialog.identityPicker.up(md.panel.focusKey());
+  });
+  // Enter that no control used: a text field's — including the Host field's
+  // after its suggestion list, not stepped into, closed itself. It saves.
+  // Buttons, the file browser's list and a highlighted suggestion answer
+  // their own Enter before this binding is asked.
+  registerHandler("orchestrator_machine_enter", () => {
+    if (!md.dialog || !md.panel) return;
+    if (md.panel.focusKey() === "machine-kind") return;
+    if (md.dialog.confirmRemove) return;
+    saveMachineDialog(md);
+  });
+  registerHandler("orchestrator_machine_save", () => saveMachineDialog(md));
+  registerHandler("orchestrator_machine_test", () => runMachineTest(md));
 }

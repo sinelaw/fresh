@@ -49,7 +49,7 @@ export function parseSshTarget(t: string): { dest: string; port: string | null }
 // record it, in the right file, in the right form.
 
 // A scan is a direct TCP dial; it should not outlive the form's own probe.
-export const HOSTKEY_SCAN_TIMEOUT_S = 6;
+const HOSTKEY_SCAN_TIMEOUT_S = 6;
 
 // True when `err` is ssh refusing to continue because it does not trust the
 // host key. Deliberately the one error the trust flow triggers on: a broad
@@ -64,7 +64,7 @@ export function isHostKeyFailure(err: string): boolean {
 // grammar — `Match`, `Include`, canonicalisation, system-wide defaults, the
 // first-value-wins rule across all of them — is ssh's to interpret; the
 // plugin's own parser reads only enough to list aliases.
-export async function sshEffectiveConfig(argv: string[]): Promise<Map<string, string>> {
+async function sshEffectiveConfig(argv: string[]): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   const r = await editor.spawnHostProcess("ssh", ["-G", ...argv]);
   if (r.exit_code !== 0) return out;
@@ -83,7 +83,7 @@ export async function sshEffectiveConfig(argv: string[]): Promise<Map<string, st
 // Empty is a legitimate answer, not a failure: `ssh-keyscan` dials the address
 // directly, so a host reached through `ProxyJump` / `ProxyCommand` has no
 // fingerprint to show from here. The dialog says so rather than inventing one.
-export async function scanHostKeyFingerprints(host: string, port: string): Promise<string[]> {
+async function scanHostKeyFingerprints(host: string, port: string): Promise<string[]> {
   if (!host) return [];
   const scan = await editor.spawnHostProcess("ssh-keyscan", [
     "-T", String(HOSTKEY_SCAN_TIMEOUT_S),
@@ -122,7 +122,7 @@ export async function scanHostKeyFingerprints(host: string, port: string): Promi
 // its own line. Drop it so the line the user has to *compare* is the
 // fingerprint and nothing else. Anything that does not match the shape is
 // left exactly as ssh-keygen wrote it.
-export function trimFingerprintComment(line: string): string {
+function trimFingerprintComment(line: string): string {
   const m = /^(\S+\s+\S+)\s+.*\s(\([^()]*\))$/.exec(line);
   return m ? `${m[1]} ${m[2]}` : line;
 }
@@ -191,7 +191,7 @@ export function isLocalDir(p: string): boolean {
 
 // Expand a leading `~` and resolve a relative path against `~/.ssh`, which
 // is what ssh does for `Include` and identity files.
-export function sshPath(p: string): string {
+function sshPath(p: string): string {
   const home = homeDir();
   if (p.startsWith("~/")) return `${home}/${p.slice(2)}`;
   if (p.startsWith("/") || /^[A-Za-z]:[\\/]/.test(p)) return p;
@@ -201,7 +201,7 @@ export function sshPath(p: string): string {
 // The files a (possibly globbed) `Include` names. One `*`/`?` glob in the
 // last segment is what managed setups use (`config.d/*`); anything fancier
 // is matched as a literal.
-export function sshIncludeFiles(pattern: string): string[] {
+function sshIncludeFiles(pattern: string): string[] {
   const full = sshPath(pattern);
   const slash = full.lastIndexOf("/");
   const dir = slash >= 0 ? full.slice(0, slash) : ".";
@@ -228,7 +228,7 @@ export function sshIncludeFiles(pattern: string): string[] {
 // user with twenty files there pays twenty to the eighth. Visiting each file
 // once also makes a diamond include (two files including a third) parse it
 // once, which is what OpenSSH's first-value-wins semantics assume anyway.
-export function parseSshConfig(
+function parseSshConfig(
   path: string,
   hosts: SshConfigHost[],
   depth: number,

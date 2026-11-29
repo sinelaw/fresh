@@ -5,12 +5,47 @@
 // folder each was filed in.
 
 import { type LivePlan, type LiveSession, liveDetail, livePlan, liveSource, liveWhere, unrepresented } from "../lib/live_sessions.ts";
-import { type DateBucket, FOLDER_NODE_PREFIX, folderById, folderNodeKey, loadExpanded, saveExpanded } from "./dock_store.ts";
-import { orchestratorSessions } from "./sessions.ts";
+import { type DateBucket, type DockStore, FOLDER_NODE_PREFIX, folderById, folderNodeKey, loadExpanded, saveExpanded } from "./dock_store.ts";
+import { type Sessions, allSessions } from "./sessions.ts";
 import { type AgentSession } from "./types.ts";
 import { agoText } from "./util.ts";
 
 const editor = getEditor();
+
+// Sessions running outside the editor, as the feed last reported them.
+// Make one with `createExternalSessions`; only this module reads or changes
+// its fields.
+interface ExternalSessions {
+  sessions: Sessions;
+  dockStore: DockStore;
+  list: LiveSession[];
+  problems: string[];
+  // What went wrong with each source, so its group can say so.
+  problemsBySource: Partial<Record<LiveSession["source"], string>>;
+  // The CLIs the feed was configured to run, so a materialized session attaches
+  // with the same program the listing came from.
+  commands: { claude: string; codex: string; };
+  // First-seen order, so a poll never reshuffles the group (the dock's rule for
+  // workspaces too, see `rootDisplayOrder`).
+  order: Map<string, number>;
+  nextOrder: number;
+  // The last answer drawn, so a poll that changed nothing costs no repaint.
+  signature: string;
+}
+
+export function createExternalSessions(sessions: Sessions, dockStore: DockStore): ExternalSessions {
+  return {
+    sessions,
+    dockStore,
+    list: [],
+    problems: [],
+    problemsBySource: {},
+    commands: { claude: "claude", codex: "codex" },
+    order: new Map<string, number>(),
+    nextOrder: 0,
+    signature: "",
+  };
+}
 
 // Sessions outside the editor are grouped by product — "Claude", "Codex" —
 // each row saying where it runs. Each header is a `folder` node with a
@@ -18,34 +53,17 @@ const editor = getEditor();
 // a folder. `allocFolderId` only mints `df<n>`.
 export type ExternalGroup = LiveSession["agent"];
 
-export const EXTERNAL_FOLDER_PREFIX = "__external:";
+const EXTERNAL_FOLDER_PREFIX = "__external:";
 
 export const EXTERNAL_GROUPS: ExternalGroup[] = ["claude", "codex"];
 
-export const EXTERNAL_GROUP_NAME: Record<ExternalGroup, string> = { claude: "Claude", codex: "Codex" };
+const EXTERNAL_GROUP_NAME: Record<ExternalGroup, string> = { claude: "Claude", codex: "Codex" };
 
 export const LIVE_NODE_PREFIX = "live:";
 
 // A group starts open, unlike a folder, so what is remembered is the fold:
 // the ids of the folded groups.
-export const EXTERNAL_COLLAPSED_KEY = "orchestrator.dock.external_collapsed_groups";
-
-let externalSessions: LiveSession[] = [];
-
-let externalProblems: string[] = [];
-
-// What went wrong with each source, so its group can say so.
-let externalProblemsBySource: Partial<Record<LiveSession["source"], string>> = {};
-
-// The CLIs the feed was configured to run, so a materialized session attaches
-// with the same program the listing came from.
-export const externalCommands = { claude: "claude", codex: "codex" };
-
-// First-seen order, so a poll never reshuffles the group (the dock's rule for
-// workspaces too, see `rootDisplayOrder`).
-export const externalOrder = new Map<string, number>();
-
-let nextExternalOrder = 0;
+const EXTERNAL_COLLAPSED_KEY = "orchestrator.dock.external_collapsed_groups";
 
 export interface ExternalUpdate {
   sessions: LiveSession[];
@@ -71,7 +89,7 @@ export function externalGroupKey(group: ExternalGroup): string {
 }
 
 /** The group a folder-node key names, if it is one of the external sessions groups. */
-export function externalGroupOfKey(key: string): ExternalGroup | null {
+function externalGroupOfKey(key: string): ExternalGroup | null {
   return EXTERNAL_GROUPS.find((g) => externalGroupKey(g) === key) ?? null;
 }
 
@@ -82,8 +100,8 @@ export function externalGroupName(group: ExternalGroup): string {
 
 // What went wrong with a group's sources (a sign-in that expired, a CLI
 // that failed), for its menu.
-export function externalGroupProblems(group: ExternalGroup): string[] {
-  return Object.entries(externalProblemsBySource)
+export function externalGroupProblems(xs: ExternalSessions, group: ExternalGroup): string[] {
+  return Object.entries(xs.problemsBySource)
     .filter(([src, msg]) => src.startsWith(`${group}-`) && typeof msg === "string")
     .map(([, msg]) => msg as string);
 }
@@ -92,16 +110,16 @@ export function liveNodeKey(key: string): string {
   return LIVE_NODE_PREFIX + key;
 }
 
-export function externalCollapsedSet(): Set<string> {
+function externalCollapsedSet(): Set<string> {
   const v = editor.getGlobalState(EXTERNAL_COLLAPSED_KEY);
   return new Set(Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 }
 
-export function externalCollapsed(group: ExternalGroup): boolean {
+function externalCollapsed(group: ExternalGroup): boolean {
   return externalCollapsedSet().has(group);
 }
 
-export function setExternalCollapsed(group: ExternalGroup, collapsed: boolean): void {
+function setExternalCollapsed(group: ExternalGroup, collapsed: boolean): void {
   const set = externalCollapsedSet();
   if (collapsed) set.add(group);
   else set.delete(group);
@@ -111,8 +129,8 @@ export function setExternalCollapsed(group: ExternalGroup, collapsed: boolean): 
 // Every expansion the dock's tree is drawn with: the user's open folders,
 // plus the external sessions group and the dock's own groups (Pinned, the
 // date headings) unless they folded them.
-export function dockExpandedKeys(): string[] {
-  const keys = Array.from(loadExpanded());
+export function dockExpandedKeys(xs: ExternalSessions): string[] {
+  const keys = Array.from(loadExpanded(xs.dockStore));
   for (const g of EXTERNAL_GROUPS) if (!externalCollapsed(g)) keys.push(externalGroupKey(g));
   const collapsedViews = viewCollapsedSet();
   for (const id of VIEW_FOLDER_IDS) if (!collapsedViews.has(id)) keys.push(folderNodeKey(id));
@@ -126,11 +144,11 @@ export function dockExpandedKeys(): string[] {
 // sessions groups use `__external:`) but have no menu, cannot be renamed or
 // deleted, and are no place to drop a row. Open by default; a fold is
 // remembered per heading.
-export const VIEW_FOLDER_PREFIX = "__view:";
+const VIEW_FOLDER_PREFIX = "__view:";
 
 export const PINNED_VIEW_ID = VIEW_FOLDER_PREFIX + "pinned";
 
-export const VIEW_COLLAPSED_KEY = "orchestrator.dock.view_collapsed";
+const VIEW_COLLAPSED_KEY = "orchestrator.dock.view_collapsed";
 
 // Every heading the dock can draw, so the expansion set can name them all
 // before the tree that holds them is built.
@@ -145,7 +163,7 @@ export function isSyntheticFolder(id: string | null | undefined): boolean {
   return isExternalFolder(id) || isViewFolder(id);
 }
 
-export function viewCollapsedSet(): Set<string> {
+function viewCollapsedSet(): Set<string> {
   const v = editor.getGlobalState(VIEW_COLLAPSED_KEY);
   return new Set(Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 }
@@ -153,7 +171,7 @@ export function viewCollapsedSet(): Set<string> {
 // Open or fold any folder row by its node key — a user folder, an external
 // group or a dock heading, each remembered where it belongs. The one place
 // both the click path and the host's own fold event go through.
-export function setFolderKeyExpanded(folderKey: string, expanded: boolean): void {
+export function setFolderKeyExpanded(xs: ExternalSessions, folderKey: string, expanded: boolean): void {
   const group = externalGroupOfKey(folderKey);
   if (group) {
     setExternalCollapsed(group, !expanded);
@@ -167,45 +185,42 @@ export function setFolderKeyExpanded(folderKey: string, expanded: boolean): void
     editor.setGlobalState(VIEW_COLLAPSED_KEY, [...set]);
     return;
   }
-  const set = loadExpanded();
+  const set = loadExpanded(xs.dockStore);
   if (expanded) set.add(folderKey);
   else set.delete(folderKey);
-  saveExpanded();
+  saveExpanded(xs.dockStore);
 }
 
-export function folderKeyExpanded(folderKey: string): boolean {
-  return dockExpandedKeys().includes(folderKey);
+export function folderKeyExpanded(xs: ExternalSessions, folderKey: string): boolean {
+  return dockExpandedKeys(xs).includes(folderKey);
 }
 
 export function dateViewId(b: DateBucket): string {
   return VIEW_FOLDER_PREFIX + "date:" + b;
 }
 
-// The last answer drawn, so a poll that changed nothing costs no repaint.
-let externalSignature = "";
-
 // The feed's push (published as `setExternalSessions`).
 // Take in the feed's latest sessions and problems. False when nothing the
 // dock shows changed, so the caller can skip the redraw.
-export function applyExternalUpdate(update: ExternalUpdate): boolean {
-  externalSessions = Array.isArray(update?.sessions) ? update.sessions : [];
-  externalProblems = Array.isArray(update?.problems) ? update.problems : [];
-  externalProblemsBySource = update?.problemsBySource && typeof update.problemsBySource === "object"
+export function applyExternalUpdate(xs: ExternalSessions, update: ExternalUpdate): boolean {
+  xs.list = Array.isArray(update?.sessions) ? update.sessions : [];
+  xs.problems = Array.isArray(update?.problems) ? update.problems : [];
+  xs.problemsBySource = update?.problemsBySource && typeof update.problemsBySource === "object"
     ? update.problemsBySource
     : {};
-  externalCommands.claude = update?.commands?.claude || "claude";
-  externalCommands.codex = update?.commands?.codex || "codex";
-  for (const s of externalSessions) {
-    if (!externalOrder.has(s.key)) externalOrder.set(s.key, nextExternalOrder++);
+  xs.commands.claude = update?.commands?.claude || "claude";
+  xs.commands.codex = update?.commands?.codex || "codex";
+  for (const s of xs.list) {
+    if (!xs.order.has(s.key)) xs.order.set(s.key, xs.nextOrder++);
   }
-  const signature = JSON.stringify([externalSessions, externalProblems, externalProblemsBySource]);
-  if (signature === externalSignature) return false;
-  externalSignature = signature;
+  const signature = JSON.stringify([xs.list, xs.problems, xs.problemsBySource]);
+  if (signature === xs.signature) return false;
+  xs.signature = signature;
   return true;
 }
 
 // The feed plugin's side (`live_sessions.ts`), or null when it isn't loaded.
-export interface ExternalFeed {
+interface ExternalFeed {
   refresh(): Promise<void>;
   snapshot(): ExternalUpdate;
   claudeCloudEnabled(): boolean;
@@ -222,38 +237,38 @@ export function externalFeed(): ExternalFeed | null {
 // first-seen order. Only workspaces on this machine can stand for a local
 // session, and one on its host for a session over SSH; a cloud one is
 // matched by the directory it materializes into.
-export function externalUnrepresented(): LiveSession[] {
+export function externalUnrepresented(xs: ExternalSessions): LiveSession[] {
   const roots: string[] = [];
   const remoteRoots: { host: string; root: string }[] = [];
-  for (const s of orchestratorSessions.values()) {
+  for (const s of allSessions(xs.sessions)) {
     if (s.id > 0 && !s.remote) roots.push(s.root);
     // A session taken over on its SSH host is that host's workspace now.
     if (s.id > 0 && s.remote?.kind === "ssh") remoteRoots.push({ host: s.remote.detail, root: s.root });
   }
-  return unrepresented(externalSessions, roots, editor.getDataDir(), remoteRoots)
-    .sort((a, b) => (externalOrder.get(a.key) ?? 0) - (externalOrder.get(b.key) ?? 0));
+  return unrepresented(xs.list, roots, editor.getDataDir(), remoteRoots)
+    .sort((a, b) => (xs.order.get(a.key) ?? 0) - (xs.order.get(b.key) ?? 0));
 }
 
-export function liveByKey(key: string): LiveSession | undefined {
-  return externalSessions.find((s) => s.key === key);
+export function liveByKey(xs: ExternalSessions, key: string): LiveSession | undefined {
+  return xs.list.find((s) => s.key === key);
 }
 
 // Teleporting copies a cloud session: the cloud one goes on as it was, so
 // its row stays. Which workspace each copy became is remembered (cloud id →
 // the workspace's durable id), so the row can say where it went and offer
 // to go there rather than make another copy.
-export const TELEPORTED_KEY = "orchestrator.teleported";
+const TELEPORTED_KEY = "orchestrator.teleported";
 
-export function teleportedMap(): Record<string, string> {
+function teleportedMap(): Record<string, string> {
   const v = editor.getGlobalState(TELEPORTED_KEY);
   return v && typeof v === "object" ? { ...(v as Record<string, string>) } : {};
 }
 
-export function rememberTeleport(cloudId: string, stableId: string): void {
+export function rememberTeleport(xs: ExternalSessions, cloudId: string, stableId: string): void {
   const map = teleportedMap();
   map[cloudId] = stableId;
   // Forget copies whose workspace is gone, so the record stays small.
-  const live = new Set([...orchestratorSessions.values()].map((w) => w.stableId).filter(Boolean));
+  const live = new Set([...allSessions(xs.sessions)].map((w) => w.stableId).filter(Boolean));
   for (const [k, v] of Object.entries(map)) if (!live.has(v) && k !== cloudId) delete map[k];
   editor.setGlobalState(TELEPORTED_KEY, map);
 }
@@ -268,28 +283,28 @@ export function externalFoldersMap(): Record<string, string> {
 }
 
 /** The folder an external session was filed into, while that folder exists. */
-export function externalFolderOf(key: string): string | null {
+export function externalFolderOf(xs: ExternalSessions, key: string): string | null {
   const fid = externalFoldersMap()[key];
-  return fid && folderById(fid) ? fid : null;
+  return fid && folderById(xs.dockStore, fid) ? fid : null;
 }
 
 /** The workspace a cloud session was teleported into, while it exists. */
-export function teleportedWorkspace(s: LiveSession): AgentSession | undefined {
+export function teleportedWorkspace(xs: ExternalSessions, s: LiveSession): AgentSession | undefined {
   if (s.source !== "claude-cloud") return undefined;
   const stableId = teleportedMap()[s.id];
   if (!stableId) return undefined;
-  return [...orchestratorSessions.values()].find((w) => w.id > 0 && w.stableId === stableId);
+  return [...allSessions(xs.sessions)].find((w) => w.id > 0 && w.stableId === stableId);
 }
 
 // Where the session is — a card's second line, and search text — or, for a
 // cloud session copied here, which workspace the copy is.
-export function liveTail(s: LiveSession): string {
-  const w = teleportedWorkspace(s);
+export function liveTail(xs: ExternalSessions, s: LiveSession): string {
+  const w = teleportedWorkspace(xs, s);
   return w ? editor.t("dock.live_teleported", { name: w.label }) : liveDetail(s);
 }
 
 // What an external session row is, for the top of its menu: read-only lines.
-export function liveInfoLines(s: LiveSession): string[] {
+export function liveInfoLines(xs: ExternalSessions, s: LiveSession): string[] {
   const lines = [`${editor.t("dock.live_source")}: ${liveSource(s)}`];
   const where = liveWhere(s);
   if (where) lines.push(`${editor.t("dock.live_where")}: ${where}`);
@@ -298,14 +313,14 @@ export function liveInfoLines(s: LiveSession): string[] {
     lines.push(`${editor.t("dock.live_state")}: ${s.waitingFor ? `${state} — ${s.waitingFor}` : state}`);
   }
   if (s.updatedAt) lines.push(`${editor.t("dock.live_active")}: ${agoText(s.updatedAt)}`);
-  const copy = teleportedWorkspace(s);
+  const copy = teleportedWorkspace(xs, s);
   if (copy) lines.push(editor.t("dock.live_teleported", { name: copy.label }));
   return lines;
 }
 
 // Open a URL with the platform's opener. Fire-and-forget: only one of the
 // Unix openers exists on a given machine, and the other fails harmlessly.
-export function openInBrowser(url: string): void {
+function openInBrowser(url: string): void {
   if (editor.getEnv("OS") === "Windows_NT") {
     editor.spawnHostProcess("cmd", ["/c", "start", "", url]);
     return;
@@ -318,11 +333,11 @@ export function openInBrowser(url: string): void {
 // Opening is the only way a row becomes a workspace — filing one into a
 // folder moves the row, and forks nothing — so a row with a page of its own
 // (a Codex Cloud task) opens that page rather than a workspace.
-export function externalPlan(s: LiveSession): LivePlan {
+export function externalPlan(xs: ExternalSessions, s: LiveSession): LivePlan {
   return livePlan(s, {
     dataDir: editor.getDataDir(),
-    claude: externalCommands.claude,
-    codex: externalCommands.codex,
+    claude: xs.commands.claude,
+    codex: xs.commands.codex,
     windows: editor.getEnv("OS") === "Windows_NT",
   }, false);
 }
@@ -339,4 +354,10 @@ export function openLiveOutside(s: LiveSession, url: string): void {
     url.startsWith("claude://") ? "status.external_desktop" : "status.external_browser",
     { name: s.title },
   ));
+}
+
+// The command that runs this group's sessions here (`claude`, `codex`, or what
+// the feed reported).
+export function externalCommand(xs: ExternalSessions, group: ExternalGroup): string {
+  return xs.commands[group];
 }

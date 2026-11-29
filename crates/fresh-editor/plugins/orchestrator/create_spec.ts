@@ -52,13 +52,13 @@ export function gateAgentOptions(
 // does), for an agent the registry knows; anything else passes through. No
 // session id is pinned: a remote agent's restart re-runs this argv, and the
 // agent refuses an id that is already in use.
-export function remoteAgentArgv(cmd: string, o: AgentOptionInputs): string[] {
+function remoteAgentArgv(cmd: string, o: AgentOptionInputs): string[] {
   const argv = splitAgentCmd(cmd);
   const gated = gateAgentOptions(cmd, o);
   return resolveAgentLaunch(argv, { auto: gated.auto, prompt: gated.startPrompt, pinSession: false }).launch;
 }
 
-export interface LocalSpecInputs extends AgentOptionInputs {
+interface LocalSpecInputs extends AgentOptionInputs {
   projectPath: string;
   /// Explicit workspace name; "" ⇒ auto-generated at create time.
   name: string;
@@ -89,7 +89,7 @@ export function buildLocalSpec(o: LocalSpecInputs): CreateSpec {
   };
 }
 
-export interface SshSpecInputs extends AgentOptionInputs {
+interface SshSpecInputs extends AgentOptionInputs {
   /// `[user@]host[:port]`, or a pasted `ssh://…`.
   host: string;
   name: string;
@@ -167,7 +167,7 @@ export function buildSshSpec(o: SshSpecInputs): CaptureResult {
   };
 }
 
-export interface K8sSpecInputs extends AgentOptionInputs {
+interface K8sSpecInputs extends AgentOptionInputs {
   /// Named target from `.fresh/k8s.json`; when set, `pod` is still required.
   target: string;
   context: string;
