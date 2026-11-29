@@ -203,7 +203,12 @@ impl Server {
                                 // accepted (`completionItem/resolve`).
                                 "resolveSupport": {"properties": ["documentation", "additionalTextEdits"]},
                             }},
-                            "definition": {},
+                            "definition": {"linkSupport": true},
+                            "declaration": {"linkSupport": true},
+                            "typeDefinition": {"linkSupport": true},
+                            "implementation": {"linkSupport": true},
+                            "formatting": {},
+                            "rangeFormatting": {},
                             "codeAction": {
                                 "codeActionLiteralSupport": {"codeActionKind": {"valueSet": [
                                     "", "quickfix", "refactor", "refactor.extract", "refactor.inline",

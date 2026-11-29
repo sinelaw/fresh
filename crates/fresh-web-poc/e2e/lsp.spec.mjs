@@ -8,6 +8,8 @@ const server = useServer({
   "other.py": "y = 2\n",
   "resolve.py": "x = 1\n",
   "complete.py": "x = 1\n",
+  "goto.py": "a = 1\nb = a\nc = a\nd = a\n",
+  "format.py": "abc\ndef\nghi\n",
 }, null, {});
 
 /** Open `name` and wait for its language server. */
@@ -63,4 +65,33 @@ test("a completion shows its resolved documentation and makes its import", async
   await expect(ed.prompt).toBeHidden();
   await ed.expectLines(["import alpha", "x = 1", "alpha"]);
   await expect(page.locator("#popup")).toBeHidden();
+});
+
+test("go to declaration, type definition and implementation", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await openPython(ed, "goto.py");
+  // The fake server: a's declaration is its second occurrence, its type
+  // definition its third, its implementation its last.
+  await ed.command("LSP: Go to Declaration");
+  await expect(ed.facts).toContainText("Ln 2, Col 5");
+  const menu = await ed.openMenu("Go");
+  await ed.menuItem(menu, "Go to Type Definition").click();
+  await expect(ed.facts).toContainText("Ln 3, Col 5");
+  await ed.press("Control+F12");
+  await expect(ed.facts).toContainText("Ln 4, Col 5");
+});
+
+test("formatting formats the selection when there is one", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await openPython(ed, "format.py");
+  await ed.press("ArrowDown", "Shift+End");
+  await ed.press("Shift+Alt+F");
+  await ed.expectLines(["abc", "DEF", "ghi"]);
+  await expect(ed.status).toHaveText("Formatted the selection: 1 edit(s)");
+  await ed.press("Escape");
+  await ed.command("LSP: Format Selection");
+  await expect(ed.status).toHaveText("No selection to format");
+  await ed.press("Shift+Alt+F");
+  await ed.expectLines(["ABC", "DEF", "GHI"]);
+  await expect(ed.status).toHaveText("Formatted: 1 edit(s)");
 });

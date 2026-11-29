@@ -3,9 +3,13 @@
 // questions about the active document and shows the answers.
 //
 //   F12 / Ctrl+click   go to definition        Shift+F12  find references
+//   Ctrl+F12           go to implementation    (and LSP: Go to Declaration,
+//                                               Go to Type Definition)
 //   Ctrl+Space         completion (also after ".")
 //   Ctrl+K / hover     hover information       F2         rename symbol
 //   Ctrl+.             code actions            Shift+Alt+F format document
+//                                              (the selection, when there
+//                                              is one: Format Selection)
 //   Ctrl+Shift+O       document symbols        Ctrl+Shift+M diagnostics panel
 //   ( and ,            signature help
 //
@@ -77,15 +81,31 @@ export function activate(app) {
 
   // ---------------------------------------------------------------- navigation
 
-  const definition = async () => {
+  // Go where the server says the symbol under the cursor has `what` (its
+  // definition, declaration, type definition, implementation): there, or a
+  // list of the places when it names several (`title`).
+  /** const goTo: (String, String, String) => Promise<Undefined> */
+  const goTo = async (method, what, title) => {
     const v = active();
     if (!v) return;
     /** const r: LspLocation[] */
-    const r = await ask(v, "textDocument/definition", {});
-    if (!r.length) return fresh.message(app, "No definition found");
+    const r = await ask(v, method, {});
+    if (!r.length) return fresh.message(app, `No ${what} found`);
     if (r.length === 1) { await goto(r[0].path, r[0].range, null); return; }
-    fresh.pick(app, { title: "Definitions", value: "", items: r.map((l) => ({ label: `${rel(l.path)}:${l.range.start.line + 1}`, detail: "", value: l })), onAccept: (it) => { goto(it.value.path, it.value.range, null); }, onChange: (_it) => {}, onCancel: () => {} });
+    fresh.pick(app, { title, value: "", items: r.map((l) => ({ label: `${rel(l.path)}:${l.range.start.line + 1}`, detail: "", value: l })), onAccept: (it) => { goto(it.value.path, it.value.range, null); }, onChange: (_it) => {}, onCancel: () => {} });
   };
+  const definition = () => goTo("textDocument/definition", "definition", "Definitions");
+  // The same, for a method not every server answers (`command`: what the
+  // user asked for, when it does not).
+  /** const goToOffered: (String, String, String, String) => Promise<Undefined> */
+  const goToOffered = async (method, what, title, command) => {
+    const v = active();
+    if (v !== null && !fresh.lspOffers(app, v.buffer, method)) return fresh.message(app, `${command} is not supported by the language server`);
+    await goTo(method, what, title);
+  };
+  const declaration = () => goToOffered("textDocument/declaration", "declaration", "Declarations", "Go to Declaration");
+  const typeDefinition = () => goToOffered("textDocument/typeDefinition", "type definition", "Type definitions", "Go to Type Definition");
+  const implementation = () => goToOffered("textDocument/implementation", "implementation", "Implementations", "Go to Implementation");
 
   const references = async () => {
     const v = active();
@@ -295,13 +315,36 @@ export function activate(app) {
     if (cmd) await ask(v, "workspace/executeCommand", { command: cmd.command, arguments: JSON.parse(cmd.arguments) });
   };
 
+  /** const FORMAT: {tabSize: Number, insertSpaces: Boolean} */
+  const FORMAT = { tabSize: 4, insertSpaces: true };
+  // Format the document; with a selection, only it when the server
+  // formats ranges (as the terminal editor's Format Buffer does).
   const format = async () => {
     const v = active();
     if (!v) return;
+    const sel = v.selection();
+    if (sel !== null && fresh.lspOffers(app, v.buffer, "textDocument/rangeFormatting")) return formatRange(v, sel);
     /** const r: LspTextEdit[] */
-    const r = await ask(v, "textDocument/formatting", { options: { tabSize: 4, insertSpaces: true } });
+    const r = await ask(v, "textDocument/formatting", { options: FORMAT });
     if (!r.length) return fresh.message(app, "Already formatted (or the server does not format)");
     fresh.message(app, `Formatted: ${applyTextEdits(v.buffer, r)} edit(s)`);
+  };
+  const formatSelection = async () => {
+    const v = active();
+    if (!v) return;
+    const sel = v.selection();
+    if (sel === null) return fresh.message(app, "No selection to format");
+    if (!fresh.lspOffers(app, v.buffer, "textDocument/rangeFormatting")) return fresh.message(app, "Format Selection is not supported by the language server");
+    await formatRange(v, sel);
+  };
+  // Format bytes [sel.start, sel.end) (`textDocument/rangeFormatting`).
+  /** const formatRange: (ViewHandle, {start: Number, end: Number}) => Promise<Undefined> */
+  const formatRange = async (v, sel) => {
+    const toPos = (p) => fresh.lspPosition(app, v.buffer, p);
+    /** const r: LspTextEdit[] */
+    const r = await ask(v, "textDocument/rangeFormatting", { range: { start: toPos(sel.start), end: toPos(sel.end) }, options: FORMAT });
+    if (!r.length) return fresh.message(app, "The selection is already formatted");
+    fresh.message(app, `Formatted the selection: ${applyTextEdits(v.buffer, r)} edit(s)`);
   };
 
   // ---------------------------------------------------------------- completion, hover, signatures
@@ -591,12 +634,16 @@ export function activate(app) {
   fresh.onBuffer(app, "buffer.saved", (buffer) => refreshFolds(buffer));
 
   fresh.registerKeyed(app, "lsp.definition", "F12", { title: "LSP: Go to Definition", hidden: false, run: definition });
+  fresh.registerKeyed(app, "lsp.implementation", "C-F12", { title: "LSP: Go to Implementation", hidden: false, run: implementation });
+  fresh.register(app, "lsp.declaration", { title: "LSP: Go to Declaration", hidden: false, run: declaration });
+  fresh.register(app, "lsp.typeDefinition", { title: "LSP: Go to Type Definition", hidden: false, run: typeDefinition });
   fresh.registerKeyed(app, "lsp.references", "S-F12", { title: "LSP: Find References", hidden: false, run: references });
   fresh.registerKeyed(app, "lsp.completion", "C-Space", { title: "LSP: Completion", hidden: false, run: async () => { for (const v of listOf(active())) await completion(v.cursor()); } });
   fresh.registerKeyed(app, "lsp.hover", "C-k", { title: "LSP: Hover", hidden: false, run: hover });
   fresh.registerKeyed(app, "lsp.rename", "F2", { title: "LSP: Rename Symbol", hidden: false, run: rename });
   fresh.registerKeyed(app, "lsp.codeActions", "C-.", { title: "LSP: Code Actions", hidden: false, run: codeActions });
   fresh.registerKeyed(app, "lsp.format", "M-S-f", { title: "LSP: Format Document", hidden: false, run: format });
+  fresh.register(app, "lsp.formatSelection", { title: "LSP: Format Selection", hidden: false, run: formatSelection });
   fresh.registerKeyed(app, "lsp.symbols", "C-S-o", { title: "Go to Symbol in File…", hidden: false, run: symbols });
   fresh.registerKeyed(app, "lsp.signatureHelp", "C-S-Space", { title: "LSP: Signature Help", hidden: false, run: async () => { for (const v of listOf(active())) await signatureHelp(v.cursor()); } });
   fresh.registerKeyed(app, "lsp.diagnostics", "C-S-m", { title: "Diagnostics: Show Panel", hidden: false, run: diagnosticsPanel });

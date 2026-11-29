@@ -1146,7 +1146,7 @@ export class App {
     this.ui.menu(this.menubar.resolve([
       ...["edit.cut", "edit.copy", "edit.paste"].map(row),
       SEP,
-      ...(lsp ? [...["lsp.definition", "lsp.references", "lsp.rename", "lsp.codeActions", "lsp.hover"].map(row), SEP, row("lsp.format")] : []),
+      ...(lsp ? [...["lsp.definition", "lsp.implementation", "lsp.references", "lsp.rename", "lsp.codeActions", "lsp.hover"].map(row), SEP, row("lsp.format")] : []),
       ...["edit.toggleComment", "edit.duplicateLine", "edit.deleteLine"].map(row),
       SEP,
       ...["select.all", "select.allOccurrences"].map(row),
