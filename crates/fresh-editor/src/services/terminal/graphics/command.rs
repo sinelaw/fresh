@@ -406,8 +406,8 @@ fn read_image_file(cmd: &Command, payload: &[u8]) -> Option<Vec<u8>> {
 /// Read the POSIX shared memory object a `t=s` transmission names, and
 /// unlink it, as the protocol says the terminal does. The name is passed to
 /// `shm_open` as given; the object is opened without blocking (a FIFO in
-/// `/dev/shm` must not stall the terminal), checked to be a regular object,
-/// and read ([`read_object`]).
+/// `/dev/shm` must not stall the terminal), checked to be a shared memory
+/// object ([`is_shared_memory_object`]) and read ([`read_object`]).
 #[cfg(unix)]
 fn read_shared_memory(cmd: &Command, payload: &[u8]) -> Option<Vec<u8>> {
     use std::os::fd::FromRawFd;
@@ -429,7 +429,7 @@ fn read_shared_memory(cmd: &Command, payload: &[u8]) -> Option<Vec<u8>> {
     unsafe { libc::shm_unlink(name.as_ptr()) };
     let meta = file.metadata().ok()?;
     let len = meta.len();
-    if !meta.is_file() || len == 0 {
+    if !is_shared_memory_object(&meta) || len == 0 {
         return None;
     }
     let offset = u64::from(cmd.offset).min(len);
@@ -443,6 +443,22 @@ fn read_shared_memory(cmd: &Command, payload: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     read_object(&file, offset, end, len)
+}
+
+/// Whether what `shm_open` opened is a shared memory object. On Linux the
+/// names are files in `/dev/shm`, which could be a FIFO or a device, so it
+/// must be a regular file.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn is_shared_memory_object(meta: &std::fs::Metadata) -> bool {
+    meta.is_file()
+}
+
+/// On macOS the names are a namespace of their own that holds only shared
+/// memory objects, and `fstat` gives them no file type (`st_mode` is just
+/// the permission bits), so there is nothing to check.
+#[cfg(target_os = "macos")]
+fn is_shared_memory_object(_meta: &std::fs::Metadata) -> bool {
+    true
 }
 
 /// Bytes `offset..end` of a shared memory object `len` bytes long. Read with
