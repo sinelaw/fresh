@@ -53,6 +53,10 @@ pub(crate) struct Place {
     pub cols: u16,
     pub rows: u16,
     pub move_cursor: bool,
+    /// The id of the placement this one replaces (the program placed the
+    /// same `i`, `p` again), if it was the same size on the same screen: it
+    /// is kept when the new one lands exactly where it was.
+    pub previous: Option<u32>,
 }
 
 /// What a handled command asks of the terminal.
@@ -465,9 +469,16 @@ impl KittyGraphics {
             }
         };
 
+        let mut previous = None;
         if cmd.p != 0 {
             // A program's placement id names one placement: placing it again
             // moves it.
+            previous = self
+                .placements
+                .iter()
+                .find(|(_, p)| p.image_id == id && p.program_p == cmd.p)
+                .filter(|(_, p)| p.kind == kind && (p.cols, p.rows) == (cols, rows))
+                .map(|(&pid, _)| pid);
             self.remove_placements(|p| p.image_id == id && p.program_p == cmd.p);
         }
         if self.placements.len() >= MAX_PLACEMENTS {
@@ -506,6 +517,7 @@ impl KittyGraphics {
                 cols,
                 rows,
                 move_cursor: !cmd.no_cursor_move,
+                previous,
             }),
             _ => None,
         })
@@ -567,6 +579,15 @@ impl KittyGraphics {
         };
         let clamp = |v: f64| (v as u32).clamp(1, MAX_PLACEMENT_CELLS) as u16;
         (clamp(cols), clamp(rows))
+    }
+
+    /// The grid marked placement `from` as `to` (see `anchor::anchor`).
+    pub(crate) fn rename_placement(&mut self, from: u32, to: u32) {
+        if from != to && !self.placements.contains_key(&to) {
+            if let Some(placement) = self.placements.remove(&from) {
+                self.placements.insert(to, placement);
+            }
+        }
     }
 
     fn alloc_placement(&mut self) -> u32 {

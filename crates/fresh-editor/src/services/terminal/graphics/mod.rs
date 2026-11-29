@@ -161,7 +161,8 @@ impl TerminalGraphics {
             reply(answer);
         }
         if let Some(place) = outcome.place {
-            anchor::anchor(term, parser, &place);
+            let marked = anchor::anchor(term, parser, &place);
+            self.kitty.rename_placement(place.placement, marked);
             self.placements_since_gc += 1;
             if self.placements_since_gc > self.gc_threshold {
                 self.collect(term);
@@ -461,5 +462,69 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(200));
         assert!(t.expire_sync());
         assert!(t.screen_lines().concat().contains("held"));
+    }
+
+    /// Placing a program's `i`, `p` again where it already is keeps it (its
+    /// cells keep their markers); placing it elsewhere moves it.
+    #[test]
+    fn re_placing_in_place_keeps_the_placement_and_elsewhere_moves_it() {
+        let mut t = terminal();
+        t.process_output(format!("\x1b_Ga=t,f=100,i=5,q=2;{}\x1b\\", png(25, 50)).as_bytes());
+        let put = |t: &mut TerminalState, at: &str, y: u32| {
+            t.process_output(
+                format!("\x1b[{at}H\x1b_Ga=p,i=5,p=1,x=0,y={y},w=25,h=30,c=3,r=2,C=1,q=2\x1b\\")
+                    .as_bytes(),
+            )
+        };
+        put(&mut t, "2;1", 0);
+        let first = t.image_draws();
+        put(&mut t, "2;1", 10);
+        let again = t.image_draws();
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].placement, first[0].placement);
+        assert_eq!((again[0].at, again[0].src[1]), ((0, 1), 10));
+        // Pushed down a line, the old one is no longer where it is placed
+        // again: a new placement, and the old cells draw nothing.
+        t.process_output(b"\x1b[1;1H\x1b[L");
+        put(&mut t, "2;1", 20);
+        let pushed = t.image_draws();
+        assert_eq!(pushed.len(), 1, "{pushed:?}");
+        assert_ne!(pushed[0].placement, first[0].placement);
+        assert_eq!(pushed[0].at, (0, 1));
+        put(&mut t, "6;4", 0);
+        let moved = t.image_draws();
+        assert_eq!(moved.len(), 1, "{moved:?}");
+        assert_eq!(moved[0].at, (3, 5));
+    }
+
+    /// Timing harness, not a check: a document viewer re-placing one page
+    /// as it scrolls. `cargo test --release -p fresh-editor --lib
+    /// re_placing_a_page_timing -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn re_placing_a_page_timing() {
+        let mut t = TerminalState::new(133, 40);
+        let host = GraphicsHost::new();
+        host.set_backend(GraphicsBackend::Kitty);
+        host.set_cell_size(9, 18);
+        t.set_graphics_host(host);
+        t.process_output(format!("\x1b_Ga=t,f=100,i=7,q=2;{}\x1b\\", png(1197, 1746)).as_bytes());
+        let place = |y: u32| {
+            format!("\x1b[1;1H\x1b_Ga=p,i=7,p=1,x=0,y={y},w=1197,h=720,c=133,r=40,C=1,q=2\x1b\\")
+        };
+        let time = |t: &mut TerminalState, row: &dyn Fn(u32) -> u32| {
+            t.process_output(place(0).as_bytes());
+            let rounds = 2000;
+            let start = std::time::Instant::now();
+            for n in 0..rounds {
+                let at = format!("\x1b[{};1H", row(n));
+                t.process_output(format!("{at}{}", &place((n % 20) * 54)[6..]).as_bytes());
+            }
+            assert_eq!(t.image_draws().len(), 1);
+            start.elapsed() / rounds
+        };
+        let same = time(&mut t, &|_| 1);
+        let moving = time(&mut t, &|n| 1 + n % 2);
+        println!("re-placing a 133x40-cell page: {same:?} in place, {moving:?} moving");
     }
 }
