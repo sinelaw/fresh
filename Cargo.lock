@@ -1763,6 +1763,7 @@ dependencies = [
  "fresh-editor",
  "fresh-editor-core",
  "futures-util",
+ "globset",
  "ignore",
  "portable-pty",
  "regex",

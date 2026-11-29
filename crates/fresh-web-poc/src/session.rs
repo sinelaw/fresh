@@ -373,15 +373,17 @@ impl Session {
             "fs.stat" => ws.stat(&ws.resolve(s(m, "path")?)),
             "fs.read" => json!({ "text": ws.read_file(&ws.resolve(s(m, "path")?), 16 << 20)? }),
             "fs.write" => {
-                ws.write_file(&ws.resolve(s(m, "path")?), s(m, "text")?)?;
+                let p = ws.resolve(s(m, "path")?);
+                let change = self.change_to(&p);
+                ws.write_file(&p, s(m, "text")?)?;
+                self.files_changed(&[(p, change)]);
                 json!({})
             }
             "fs.find" => json!({ "files": ws.find_files(s(m, "query")?, 100)? }),
             "fs.create" => {
-                ws.create(
-                    &ws.resolve(s(m, "path")?),
-                    m.get("dir").and_then(Value::as_bool).unwrap_or(false),
-                )?;
+                let p = ws.resolve(s(m, "path")?);
+                ws.create(&p, m.get("dir").and_then(Value::as_bool).unwrap_or(false))?;
+                self.files_changed(&[(p, lsp::FileChange::Created)]);
                 json!({})
             }
             "fs.rename" => {
@@ -395,6 +397,7 @@ impl Session {
             }
             "fs.copy" => {
                 let to = ws.copy(&ws.resolve(s(m, "from")?), &ws.resolve(s(m, "to")?))?;
+                self.files_changed(&[(to.clone(), lsp::FileChange::Created)]);
                 json!({ "path": to.to_string_lossy() })
             }
             "search.project" => ws.search(
@@ -540,7 +543,15 @@ impl Session {
                 let mut docs = self.docs.lock().unwrap();
                 let d = docs.get(u(m, "doc")?)?;
                 let force = m.get("force").and_then(Value::as_bool).unwrap_or(false);
+                let change = if d.disk.is_some() {
+                    lsp::FileChange::Changed
+                } else {
+                    lsp::FileChange::Created
+                };
                 d.save(&ws.recovery_dir(), force)?;
+                if let Some(p) = d.origin.path() {
+                    self.files_changed(&[(p.to_path_buf(), change)]);
+                }
                 let info = d.info();
                 if let Some((server, uri)) = self.lsp_of(d) {
                     server.notify(
@@ -609,6 +620,28 @@ impl Session {
 
             _ => fail!(UnknownOp, "unknown op {op}"),
         })
+    }
+
+    /// Tell the language servers that watch files (`workspace/
+    /// didChangeWatchedFiles`) of `changes` the workspace made to them or saw
+    /// on disk. Changes made outside the editor to files that are not open
+    /// are not seen: the host is not watched.
+    fn files_changed(&self, changes: &[(PathBuf, lsp::FileChange)]) {
+        if changes.is_empty() || !self.trusted() {
+            return;
+        }
+        for server in self.lsp.all_running() {
+            server.files_changed(changes);
+        }
+    }
+
+    /// What writing `p` is to it: a change, or its creation.
+    fn change_to(&self, p: &Path) -> lsp::FileChange {
+        if self.ws.signature(p).is_some() {
+            lsp::FileChange::Changed
+        } else {
+            lsp::FileChange::Created
+        }
     }
 
     /// The user typed into one of its files or terminals.
@@ -767,6 +800,14 @@ impl Session {
         now: Option<(u64, u64)>,
         fresh: Option<Result<docs::Buffer>>,
     ) {
+        if let Some(p) = d.origin.path() {
+            let change = if now.is_some() {
+                lsp::FileChange::Changed
+            } else {
+                lsp::FileChange::Deleted
+            };
+            self.files_changed(&[(p.to_path_buf(), change)]);
+        }
         if now.is_none() {
             d.disk = None;
             d.reported = None;
@@ -930,7 +971,11 @@ impl Session {
             );
         }
         self.lsp_close(docs.get(id)?);
+        let change = self.change_to(&path);
         let saved = docs.save_as(id, &path, &self.ws.recovery_dir(), overwrite);
+        if saved.is_ok() {
+            self.files_changed(&[(path.clone(), change)]);
+        }
         let d = docs.get(id)?;
         if self.trusted() {
             self.lsp_open(d)?;
@@ -961,8 +1006,20 @@ impl Session {
         }
         self.ws.rename(from, to)?;
         let trusted = self.trusted();
+        let mut changes = vec![
+            (from.to_path_buf(), lsp::FileChange::Deleted),
+            (to.to_path_buf(), lsp::FileChange::Created),
+        ];
         for moved in docs.renamed(from, to) {
             let d = docs.get(moved.id)?;
+            if moved.path != from {
+                changes.push((moved.path.clone(), lsp::FileChange::Deleted));
+                changes.extend(
+                    d.origin
+                        .path()
+                        .map(|p| (p.to_path_buf(), lsp::FileChange::Created)),
+                );
+            }
             let server = moved.language.as_deref().and_then(|l| self.lsp.running(l));
             if let Some((server, uri)) = server.zip(path_to_file_uri(&moved.path)) {
                 server.notify(
@@ -978,6 +1035,7 @@ impl Session {
                 self.room.send(*c, &ev);
             }
         }
+        self.files_changed(&changes);
         Ok(())
     }
 
@@ -989,13 +1047,25 @@ impl Session {
         let mut docs = self.docs.lock().unwrap();
         Self::refuse_lazy(&mut docs, path, "deleted")?;
         let removed = self.ws.remove(path);
+        let mut changes: Vec<_> = removed
+            .is_ok()
+            .then(|| (path.to_path_buf(), lsp::FileChange::Deleted))
+            .into_iter()
+            .collect();
         for id in docs.deleted(path) {
             let d = docs.get(id)?;
+            changes.extend(
+                d.origin
+                    .path()
+                    .filter(|p| *p != path)
+                    .map(|p| (p.to_path_buf(), lsp::FileChange::Deleted)),
+            );
             let ev = json!({"ev": "doc.deleted", "doc": id, "info": d.info()});
             for c in &d.clients {
                 self.room.send(*c, &ev);
             }
         }
+        self.files_changed(&changes);
         removed
     }
 
@@ -2099,6 +2169,70 @@ mod tests {
             json!(["client/unregisterCapability", unreg]),
         );
         assert!(!offered(&mut rx));
+    }
+
+    #[test]
+    fn language_servers_hear_of_the_files_the_workspace_changes() {
+        let (_dir, orch, s) = app(true);
+        let root = s.ws.root.clone();
+        std::fs::write(root.join("a.py"), "x\n").unwrap();
+        std::fs::create_dir(root.join("conf")).unwrap();
+        assert!(s.lsp.start("python", &fake_lsp(json!({}))).is_some());
+        let (c, _rx) = client(&orch);
+        let uri = |f: &str| path_to_file_uri(&root.join(f)).unwrap();
+        let watchers = json!({"watchers": [
+            {"globPattern": "**/*.py"},
+            {"globPattern": {"baseUri": uri("conf"), "pattern": "*.toml"}, "kind": 4},
+        ]});
+        let reg = json!({"registrations": [{"id": "w", "method": "workspace/didChangeWatchedFiles", "registerOptions": watchers}]});
+        fake_command(
+            &orch,
+            c,
+            "fake.request",
+            json!(["client/registerCapability", reg]),
+        );
+        let op = |op: &str, m: Value| orch.dispatch(c, op, &m).unwrap();
+        op("fs.write", json!({"path": "n.py", "text": "1\n"}));
+        op("fs.write", json!({"path": "n.py", "text": "2\n"}));
+        op("fs.write", json!({"path": "x.txt", "text": ""}));
+        op("fs.write", json!({"path": "conf/a.toml", "text": ""}));
+        op("fs.rename", json!({"from": "n.py", "to": "m.py"}));
+        op("fs.delete", json!({"path": "conf/a.toml"}));
+        let a = op("doc.open", json!({"path": "a.py"}))["doc"].clone();
+        op(
+            "doc.edit",
+            json!({"doc": a, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": "y"}]}),
+        );
+        op("doc.save", json!({"doc": a}));
+        let told = fake_command(
+            &orch,
+            c,
+            "fake.received",
+            json!(["workspace/didChangeWatchedFiles"]),
+        );
+        let changes: Vec<(String, u64)> = told
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|p| p["changes"].as_array().unwrap().clone())
+            .map(|e| {
+                (
+                    e["uri"].as_str().unwrap().to_string(),
+                    e["type"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            changes,
+            [
+                (uri("n.py"), 1),
+                (uri("n.py"), 2),
+                (uri("n.py"), 3),
+                (uri("m.py"), 1),
+                (uri("conf/a.toml"), 3),
+                (uri("a.py"), 2),
+            ]
+        );
     }
 
     #[test]

@@ -150,6 +150,11 @@ document when it opens, once its edits rest, and when the server asks
 (`workspace/diagnostic/refresh`); a full report is handled as a published
 one. A server asking for its inlay hints again
 (`workspace/inlayHint/refresh`) has every client ask (`lsp.refresh`).
+A server that registered file watchers (`workspace/didChangeWatchedFiles`)
+is told of the files they match that the workspace creates, writes,
+renames or deletes (`fs.*`, saves), and of the changes it sees on disk to
+open documents' files; other changes made outside the editor are not seen
+(the host's tree is not watched).
 **Ignore rules** (`Ignores` in `src/workspace.rs`) are git's:
 `.git/info/exclude`, the root's `.gitignore` and every nested `.gitignore`,
 a deeper file deciding over a shallower one, and nothing inside an ignored
