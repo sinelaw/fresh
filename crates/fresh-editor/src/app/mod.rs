@@ -106,6 +106,7 @@ mod split_actions;
 mod stdin_stream;
 mod tab_drag;
 mod terminal;
+pub(crate) mod terminal_images;
 pub(crate) mod tree_move_preview;
 pub use terminal::PluginTerminalSpec;
 mod terminal_input;
@@ -173,6 +174,14 @@ pub fn editor_tick(
     // Repair any LSP document whose change stream was broken while its server
     // was not draining commands, so diagnostics recover without needing the
     // user to type again (#3038).
+    // A terminal program that began a synchronized update and went quiet
+    // (or died) before ending it: show what it held back once the update
+    // times out, as kitty does.
+    for window in editor.windows.values() {
+        if window.expire_terminal_syncs() {
+            needs_render = true;
+        }
+    }
     for window in editor.windows.values_mut() {
         if window.resync_desynced_lsp_documents() {
             needs_render = true;
@@ -636,6 +645,30 @@ pub struct Editor {
     /// `TerminalManager` via `WindowResources` so ids are unique across
     /// windows.
     pub(crate) terminal_id_alloc: crate::services::terminal::TerminalIdAllocator,
+
+    /// The outer terminal's graphics, shared with every terminal: how their
+    /// programs' images reach the screen, and its cell size in pixels.
+    pub(crate) graphics_host: crate::services::terminal::GraphicsHost,
+
+    /// The colors terminal panes are drawn in, for their programs' color
+    /// queries; refreshed from the theme every frame.
+    pub(crate) terminal_colors: crate::services::terminal::TerminalColors,
+
+    /// What of terminal programs' images is on the outer terminal, so each
+    /// frame sends only the changes (see `terminal_images`).
+    pub(crate) terminal_images: crate::app::terminal_images::ImageCompositor,
+
+    /// The last frame's image output for the outer terminal, to write after
+    /// the frame's cells (`take_graphics_output`).
+    pub(crate) graphics_output: Vec<u8>,
+    /// Whether frames are drawn on an outer terminal that can be sent
+    /// images (the terminal UI, daemon mode), which
+    /// `configure_terminal_graphics` says. Otherwise (the GUI, the web UI)
+    /// terminal images are always drawn into the cells, as half blocks.
+    pub(crate) outer_terminal_graphics: bool,
+    /// The window the last frame drew (see the terminal fitting in
+    /// `Editor::render`).
+    pub(crate) last_framed_window: Option<fresh_core::WindowId>,
 
     /// Configuration.
     ///

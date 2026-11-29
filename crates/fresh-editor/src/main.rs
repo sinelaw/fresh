@@ -6924,6 +6924,11 @@ fn real_main() -> AnyhowResult<()> {
         .context("Failed to create editor instance")?;
         tracing::info!("Editor instance created");
 
+        // How terminal programs' images reach this terminal, and its cell
+        // size in pixels (kept current every frame, see the event loop).
+        editor.configure_terminal_graphics(|name| std::env::var(name).ok());
+        update_graphics_cell_size(&editor);
+
         // The quit-time save below already honors `workspace_enabled`; this
         // extends it to the mid-session checkpoints (window switches,
         // session-identity finalization) that wrote regardless (#2735).
@@ -7123,13 +7128,16 @@ fn run_event_loop(
     // `services::tty_input`), not crossterm — this is what prevents mouse
     // reports from leaking into focused terminals (#2745).
     let mut reader = fresh::services::tty_input::TtyReader::new();
+    // With no frame owed, a terminal's output ends the wait for input, so it
+    // is drawn at once (`TtyReader::poll_or_wake`).
+    reader.wake_on(editor.async_bridge().and_then(|b| b.wake_fd()));
     run_event_loop_common(
         editor,
         terminal,
         workspace_enabled,
         key_translator,
         terminal_modes,
-        |timeout| poll_with_gpm(&mut reader, gpm_client.as_ref(), timeout),
+        |timeout, wake| poll_with_gpm(&mut reader, gpm_client.as_ref(), timeout, wake),
     )
 }
 
@@ -7177,7 +7185,9 @@ fn run_event_loop(
         workspace_enabled,
         key_translator,
         terminal_modes,
-        |timeout| -> AnyhowResult<Option<InputEvent>> {
+        // Windows has no wake descriptor to wait on: output is drawn on the
+        // next tick, as before.
+        |timeout, _wake| -> AnyhowResult<Option<InputEvent>> {
             // Return buffered events first
             if let Some(event) = event_buffer.pop_front() {
                 return Ok(Some(event));
@@ -7256,13 +7266,22 @@ fn run_event_loop(
     // `services::tty_input`), not crossterm — this is what prevents mouse
     // reports from leaking into focused terminals (#2745).
     let mut reader = fresh::services::tty_input::TtyReader::new();
+    // With no frame owed, a terminal's output ends the wait for input, so it
+    // is drawn at once (`TtyReader::poll_or_wake`).
+    reader.wake_on(editor.async_bridge().and_then(|b| b.wake_fd()));
     run_event_loop_common(
         editor,
         terminal,
         workspace_enabled,
         key_translator,
         terminal_modes,
-        |timeout| reader.poll(timeout),
+        |timeout, wake| {
+            if wake {
+                reader.poll_or_wake(timeout)
+            } else {
+                reader.poll(timeout)
+            }
+        },
     )
 }
 
@@ -7311,6 +7330,20 @@ fn safe_event_read() -> std::io::Result<Option<InputEvent>> {
     }
 }
 
+/// Keep the outer terminal's cell size in pixels current, for laying out
+/// terminal programs' images. Opens the tty for an `ioctl`, so not every
+/// frame; terminals that don't report pixels leave it unknown.
+fn update_graphics_cell_size(editor: &Editor) {
+    if let Ok(size) = crossterm::terminal::window_size() {
+        editor.graphics_host().set_cell_size_from_window(
+            size.columns,
+            size.rows,
+            size.width,
+            size.height,
+        );
+    }
+}
+
 fn run_event_loop_common<F>(
     editor: &mut Editor,
     terminal: &mut Terminal<ratatui::backend::CrosstermBackend<io::Stdout>>,
@@ -7320,7 +7353,9 @@ fn run_event_loop_common<F>(
     mut poll_event: F,
 ) -> AnyhowResult<()>
 where
-    F: FnMut(Duration) -> AnyhowResult<Option<InputEvent>>,
+    // The flag: whether a terminal's output may end the wait (see
+    // `TtyReader::poll_or_wake`).
+    F: FnMut(Duration, bool) -> AnyhowResult<Option<InputEvent>>,
 {
     use std::time::Instant;
 
@@ -7336,6 +7371,8 @@ where
     // screensaver after the configured idle period. Read from the editor's
     // injected time source so tests can drive idle time deterministically.
     let mut last_input_time = editor.time_source().now();
+    // When the outer terminal's cell size was last read, and at what size.
+    let mut cell_size_read: Option<(Instant, ratatui::layout::Size)> = None;
 
     loop {
         // Apply any nested-forward requests (file/dir opens from a `fresh`
@@ -7348,11 +7385,17 @@ where
         // Run shared per-tick housekeeping (async messages, timers, auto-save, etc.)
         {
             let _span = tracing::info_span!("editor_tick").entered();
+            let mut cleared = false;
             if fresh::app::editor_tick(editor, || {
                 terminal.clear()?;
+                cleared = true;
                 Ok(())
             })? {
                 needs_render = true;
+            }
+            if cleared {
+                // The clear took the images on screen with it.
+                editor.reset_terminal_images();
             }
         }
 
@@ -7362,6 +7405,14 @@ where
             // Each failure is logged inside; none blocks quit.
             if let Err(e) = editor.persist_on_exit(workspace_enabled) {
                 tracing::debug!("Quit-time persistence incomplete: {e}");
+            }
+            // Take the terminals' images off the screen with us.
+            let images = editor.terminal_images_teardown();
+            if !images.is_empty() {
+                use std::io::Write;
+                let mut out = stdout();
+                #[allow(clippy::let_underscore_must_use)]
+                let _ = out.write_all(&images).and_then(|()| out.flush());
             }
             break;
         }
@@ -7430,8 +7481,25 @@ where
             {
                 let _span = tracing::info_span!("terminal_draw").entered();
                 use crossterm::ExecutableCommand;
+                // The cell size changes with the font, which resizes the
+                // window in cells: read it again then, or once a second.
+                let size = terminal.size()?;
+                if cell_size_read
+                    .is_none_or(|(at, read)| read != size || at.elapsed() >= Duration::from_secs(1))
+                {
+                    update_graphics_cell_size(editor);
+                    cell_size_read = Some((Instant::now(), size));
+                }
                 stdout().execute(crossterm::terminal::BeginSynchronizedUpdate)?;
                 terminal.draw(|frame| editor.render(frame))?;
+                // Terminal programs' images go over the cells just drawn.
+                let images = editor.take_graphics_output();
+                if !images.is_empty() {
+                    use std::io::Write;
+                    let mut out = stdout();
+                    out.write_all(&images)?;
+                    out.flush()?;
+                }
                 if let Some(caret) = editor.hidden_caret() {
                     terminal.set_cursor_position(caret)?;
                 }
@@ -7485,7 +7553,10 @@ where
             if editor.holds_launch_frames() {
                 timeout = LAUNCH_HOLD_POLL;
             }
-            poll_event(timeout)?
+            // With no frame owed, a terminal's output ends the wait, so it
+            // is drawn now rather than at the next key or the timeout. With
+            // one owed, the wait is the frame budget's anyway.
+            poll_event(timeout, !needs_render)?
         };
 
         let Some(event) = event else {
@@ -7558,6 +7629,7 @@ fn poll_with_gpm(
     reader: &mut fresh::services::tty_input::TtyReader,
     gpm_client: Option<&GpmClient>,
     timeout: Duration,
+    wake: bool,
 ) -> AnyhowResult<Option<InputEvent>> {
     use nix::poll::{poll, PollFd, PollFlags, PollTimeout};
     use std::os::unix::io::{AsRawFd, BorrowedFd};
@@ -7572,7 +7644,11 @@ fn poll_with_gpm(
 
     // Without GPM, the reader owns stdin polling + parsing entirely.
     let Some(gpm) = gpm_client else {
-        return reader.poll(timeout);
+        return if wake {
+            reader.poll_or_wake(timeout)
+        } else {
+            reader.poll(timeout)
+        };
     };
 
     // With GPM, poll stdin and the GPM fd together so a mouse event on either
@@ -7584,10 +7660,20 @@ fn poll_with_gpm(
     let stdin_borrowed = unsafe { BorrowedFd::borrow_raw(stdin_fd) };
     let gpm_borrowed = unsafe { BorrowedFd::borrow_raw(gpm_fd) };
 
-    let mut poll_fds = [
+    let mut poll_fds = vec![
         PollFd::new(stdin_borrowed, PollFlags::POLLIN),
         PollFd::new(gpm_borrowed, PollFlags::POLLIN),
     ];
+    // The editor's wake pipe ends the wait too, when asked for (see
+    // `TtyReader::poll_or_wake`).
+    let wake_fd = reader.wake_fd().filter(|_| wake);
+    if let Some(fd) = wake_fd {
+        // SAFETY: the bridge owning the pipe outlives this call.
+        poll_fds.push(PollFd::new(
+            unsafe { BorrowedFd::borrow_raw(fd) },
+            PollFlags::POLLIN,
+        ));
+    }
 
     // Convert timeout to milliseconds, clamping to u16::MAX (about 65 seconds)
     let timeout_ms = timeout.as_millis().min(u16::MAX as u128) as u16;
@@ -7606,6 +7692,14 @@ fn poll_with_gpm(
 
     let stdin_revents = poll_fds[0].revents();
     let gpm_revents = poll_fds[1].revents();
+    if let Some(fd) = wake_fd {
+        if poll_fds[2]
+            .revents()
+            .is_some_and(|r| r.contains(PollFlags::POLLIN))
+        {
+            fresh::services::async_bridge::drain_wake_fd(fd);
+        }
+    }
 
     // Check GPM first (mouse events are typically less frequent)
     //

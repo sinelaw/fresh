@@ -3163,6 +3163,34 @@ interface TerminalConfig {
     */
     mouse_forwarding?: TerminalMouseForwarding;
     /**
+    * Let programs in the terminal show images with the kitty graphics
+    * protocol (`kitten icat`, yazi, timg, Neovim image plugins…). Off: their
+    * image commands are ignored and get no reply, so they fall back to
+    * text. Default: true
+    *
+    * Default: `true`
+    */
+    kitty_graphics?: boolean;
+    /**
+    * Whether programs that ask if the terminal can show images are told it
+    * can. `auto` (default): only when images are drawn as real images (kitty
+    * graphics or sixel), so programs keep their own text rendering where
+    * Fresh could only draw half blocks. `always` / `never`. Images a program
+    * sends without asking are shown either way.
+    *
+    * Default: `"auto"`
+    */
+    advertise_image_support?: TerminalImageAdvertising;
+    /**
+    * How images that programs show with the kitty graphics protocol are
+    * drawn. `auto` (default) picks by terminal: kitty graphics in kitty,
+    * Ghostty and WezTerm, sixel in foot, Windows Terminal, iTerm2 and
+    * Konsole, half blocks elsewhere.
+    *
+    * Default: `"auto"`
+    */
+    graphics?: TerminalGraphics;
+    /**
     * Close a shell's tab (and its pane, if it was the only tab) when the
     * shell exits (`exit`, Ctrl+D) instead of keeping it as read-only
     * scrollback. Terminals running a command (agents, plugins) are kept.
@@ -3182,9 +3210,31 @@ interface TerminalConfig {
   }
 ```
 
+### `FreshConfig.TerminalGraphics`
+
+How terminal programs' images are drawn.
+
+Default: `"auto"`
+
+```typescript
+type TerminalGraphics = "auto" | "kitty" | "sixel" | "half_blocks";
+```
+
+### `FreshConfig.TerminalImageAdvertising`
+
+Whether programs asking for image support are told the terminal has it.
+
+Default: `"auto"`
+
+```typescript
+type TerminalImageAdvertising = "auto" | "always" | "never";
+```
+
 ### `FreshConfig.TerminalMouseForwarding`
 
 When programs in the terminal get mouse events.
+
+Default: `"requested"`
 
 ```typescript
 type TerminalMouseForwarding = "requested" | "alt_screen";

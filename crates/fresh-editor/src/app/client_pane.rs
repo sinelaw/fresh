@@ -289,7 +289,7 @@ impl Editor {
         // grid does not paint the cursor into the cells: the view draws it
         // as its caret, so there is one cursor.
         if win.is_terminal_buffer(buffer) && !win.split_terminal_scrollback(leaf, buffer) {
-            caret = win.paint_terminal_grid(&mut cells, leaf, buffer, area, false);
+            caret = win.paint_terminal_grid(&mut cells, leaf, buffer, area, false, false);
         }
         crate::app::shell_host::settle_pane_view(
             self,

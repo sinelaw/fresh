@@ -65,6 +65,7 @@ Build-Depends:
  librust-once-cell-1+default-dev (>= 1.20-~~),
  librust-onig-6-dev (>= 6.5-~~) <!nocheck>,
  librust-open-5+default-dev,
+ librust-png-0.18+default-dev,
  librust-portable-pty-0.9+default-dev,
  librust-proc-macro2-1+default-dev,
  librust-proptest-1+default-dev (>= 1.9-~~) <!nocheck>,

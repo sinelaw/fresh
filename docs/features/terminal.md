@@ -103,6 +103,36 @@ By default the integrated terminal runs `$SHELL` (or the platform default if `$S
 
 The override applies to host-shell terminals; wrappers that re-parent the shell keep their own spawn contract and ignore `terminal.shell`. This includes `docker exec` when attached to a devcontainer and the `ssh -t` wrapper used when [editing a remote over SSH](./ssh.md) — in those cases the terminal opens the shell *inside the container / on the remote host*, rooted at the workspace.
 
+## Images
+
+Programs in the terminal can show pictures with the [kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/) — `kitten icat`, `yazi` previews, `timg`, `chafa -f kitty`, `viu`, Neovim image plugins and anything else that asks the terminal whether it supports it. Images scroll with the text around them, stay inside their pane, and are hidden under popups and menus.
+
+How they reach your screen depends on the terminal Fresh runs in (**Settings → Terminal → Graphics**, `terminal.graphics`):
+
+| `terminal.graphics` | Drawn as | Picked by `auto` for |
+|---|---|---|
+| `kitty` | the outer terminal's own kitty graphics | kitty, Ghostty, WezTerm |
+| `sixel` | sixel images | foot, Windows Terminal, iTerm2, Konsole, mlterm, contour |
+| `half_blocks` | colored `▀` characters, two pixels per cell | everything else, inside tmux/screen/Zellij, the GUI and the browser |
+
+The environment variable `FRESH_TERMINAL_GRAPHICS` (same values, or `off`) overrides the automatic choice, for when you run Fresh in a terminal it doesn't recognize.
+
+Two more settings sit beside it:
+
+*   **Kitty Graphics** (`terminal.kitty_graphics`, default on): turn it off and programs' image commands are ignored and unanswered, so they fall back to text.
+*   **Advertise Image Support** (`terminal.advertise_image_support`): whether a program that asks if the terminal can show images is told it can. `auto` (default) says yes only when images are drawn as real images (kitty graphics or sixel). Where Fresh could only draw half blocks, programs keep their own text rendering, which is usually as good. `always` and `never` do what they say. Images a program sends without asking are shown either way.
+
+Programs size images in pixels, so the terminal reports its size in pixels (`TIOCGWINSZ`, `CSI 14 t`, `CSI 16 t`) using the cell size your terminal reports. When it reports none, neither does Fresh, and images are laid out assuming 10×20 pixel cells.
+
+Limitations:
+
+*   Animation (`a=f`, `a=a`, `a=c`) is not supported.
+*   Images are not shown in the read-only scrollback view or restored with a session.
+*   An image goes away once every cell it covers has been overwritten or erased (writing over part of it doesn't remove it). kitty keeps an image through line and character erases until the screen is cleared.
+*   When the program runs on another machine (an SSH or container terminal), images must be sent inline: file and shared-memory transfers are refused, since they would name this machine's files.
+
+Programs that ask the terminal for its colors (`OSC 10`/`11`/`4` with `?`, how many pick a light or dark look) get the colors the pane is drawn in: the theme's terminal foreground and background.
+
 ## Tips and Quirks
 
 *   **Workspace Persistence:** Terminal scrollback and tab names are preserved across editor restarts, but running processes are terminated. A restored terminal starts in the directory its shell was last in.

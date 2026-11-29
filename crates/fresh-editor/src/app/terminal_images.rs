@@ -1,0 +1,910 @@
+//! Pictures from terminal programs, on the screen Fresh itself runs in.
+//!
+//! A terminal pane knows where its program's images are (see
+//! `services::terminal::graphics`); this puts them on screen, by the
+//! best means the outer terminal has ([`GraphicsBackend`]):
+//!
+//! - **Kitty graphics** — the outer terminal is sent each image once and a
+//!   placement for each visible piece of it, positioned and cropped to what
+//!   the frame shows. Moved, re-cropped and deleted as the frame changes.
+//! - **Sixel** — each visible piece is rasterized at the cell size and drawn
+//!   after the frame's cells; redrawn whenever the cells under it change
+//!   (writing a cell erases the pixels over it), and the cells it no longer
+//!   covers are rewritten so nothing is left behind.
+//! - **Half blocks** — each cell under the image becomes `▀` in the colors of
+//!   its upper and lower half, straight into the frame's cells. Works in any
+//!   terminal and in the GUI and web frontends, which draw cells.
+//!
+//! # Covered pieces
+//!
+//! The pane paints first and the frame's layers — popups, menus, other
+//! windows — paint over it. The first two backends draw over the finished
+//! frame, so they must leave out what a layer covers. When a pane records an
+//! image piece it keeps a signature of each cell under it; once the frame is
+//! done, a cell whose signature changed was painted over, and the piece is cut
+//! into the rectangles that weren't ([`visible_pieces`]). Half blocks need
+//! none of this: they are cells, and layers paint over them like any other.
+
+use crate::services::terminal::graphics::command::{kitty_command, kitty_transmit};
+use crate::services::terminal::graphics::image::{Fit, ImageData};
+use crate::services::terminal::graphics::render as image_render;
+use crate::services::terminal::{GraphicsBackend, GraphicsHost, ImageDraw, PaintedImage};
+use ratatui::buffer::{Buffer, Cell};
+use ratatui::layout::{Position, Rect};
+use ratatui::style::{Color, Modifier};
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Weak};
+
+/// Paint the images a terminal pane shows: `draws` are in the pane's cells,
+/// `area` is where the pane is. With `to_screen` (the frame for the outer
+/// terminal, rather than cells for the web) and a backend that draws on the
+/// outer terminal, the pieces are recorded on `host` for
+/// [`ImageCompositor::finish_frame`]; otherwise they become half blocks.
+pub(crate) fn paint_pane_images(
+    buf: &mut Buffer,
+    area: Rect,
+    draws: Vec<ImageDraw>,
+    host: &GraphicsHost,
+    to_screen: bool,
+    default_bg: Option<Color>,
+) {
+    let backend = host.backend();
+    if !host.accepts_images() || draws.is_empty() {
+        return;
+    }
+    let cell = host.layout_cell_size();
+    let as_cells = !to_screen
+        || match backend {
+            GraphicsBackend::Kitty => false,
+            // Sixel is drawn in pixels: without the real cell size it would
+            // come out the wrong size.
+            GraphicsBackend::Sixel => host.cell_size().is_none(),
+            _ => true,
+        };
+    for draw in draws {
+        let Some(mut draw) = draw.clip(area.width, area.height) else {
+            continue;
+        };
+        draw.at = (draw.at.0 + i32::from(area.x), draw.at.1 + i32::from(area.y));
+        if as_cells {
+            paint_half_blocks(buf, &draw, cell, default_bg);
+        } else if draw.placeholder && backend == GraphicsBackend::Kitty {
+            // The program's own placeholder cells: hand them to the outer
+            // kitty as placeholder cells naming its copy of the image, and
+            // it draws them exactly as it would have. They are cells, so
+            // whatever paints over them covers them.
+            paint_placeholder_cells(buf, &draw, host);
+            host.record_painted(PaintedImage {
+                draw,
+                snapshot: Vec::new(),
+            });
+        } else {
+            let snapshot = cells_of(&draw)
+                .map(|p| buf.cell(p).map(cell_sig).unwrap_or(0))
+                .collect();
+            host.record_painted(PaintedImage { draw, snapshot });
+        }
+    }
+}
+
+/// The placement id a virtual placement has on an outer kitty: placeholder
+/// cells carry it in their underline color, so within 24 bits, and never 0.
+fn kitty_virtual_placement(draw: &ImageDraw) -> u32 {
+    (draw.placement & 0x00FF_FFFF).max(1)
+}
+
+/// Unicode placeholder cells for `draw`'s part of its virtual placement,
+/// naming the outer kitty's image (foreground) and placement (underline
+/// color), each with its row and column diacritics.
+fn paint_placeholder_cells(buf: &mut Buffer, draw: &ImageDraw, host: &GraphicsHost) {
+    use crate::services::terminal::graphics::placeholder::{diacritic, PLACEHOLDER};
+    let id = host.kitty_image_id(draw.image.key());
+    let p = kitty_virtual_placement(draw);
+    let rgb = |v: u32| Color::Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
+    let [c0, r0, cols, _] = draw.part;
+    for (i, pos) in cells_of(draw).enumerate() {
+        let (r, c) = (i / usize::from(cols), i % usize::from(cols));
+        let (Some(row), Some(col)) = (
+            diacritic(usize::from(r0) + r),
+            diacritic(usize::from(c0) + c),
+        ) else {
+            continue;
+        };
+        let Some(target) = buf.cell_mut(pos) else {
+            continue;
+        };
+        target.set_symbol(&[PLACEHOLDER, row, col].iter().collect::<String>());
+        target.fg = rgb(id);
+        target.underline_color = rgb(p);
+        target.modifier = Modifier::empty();
+    }
+}
+
+/// The cells a (clipped, frame-positioned) piece covers, row by row.
+fn cells_of(draw: &ImageDraw) -> impl Iterator<Item = Position> + '_ {
+    let [_, _, cols, rows] = draw.part;
+    let (x, y) = (draw.at.0 as u16, draw.at.1 as u16);
+    (0..rows).flat_map(move |r| (0..cols).map(move |c| Position::new(x + c, y + r)))
+}
+
+fn cell_sig(cell: &Cell) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    cell.symbol().hash(&mut h);
+    cell.fg.hash(&mut h);
+    cell.bg.hash(&mut h);
+    cell.underline_color.hash(&mut h);
+    cell.modifier.hash(&mut h);
+    h.finish()
+}
+
+fn paint_half_blocks(
+    buf: &mut Buffer,
+    draw: &ImageDraw,
+    cell: (u16, u16),
+    default_bg: Option<Color>,
+) {
+    let Some(halves) = image_render::half_blocks(draw, cell) else {
+        return;
+    };
+    let cols = usize::from(draw.part[2]);
+    for (i, pos) in cells_of(draw).enumerate() {
+        let (r, c) = (i / cols, i % cols);
+        let k = (r * cols + c) * 8;
+        let (top, bottom) = (&halves[k..k + 4], &halves[k + 4..k + 8]);
+        if top[3] == 0 && bottom[3] == 0 {
+            continue;
+        }
+        let Some(target) = buf.cell_mut(pos) else {
+            continue;
+        };
+        // Below text: only where there is none.
+        if draw.z < 0 && target.symbol() != " " {
+            continue;
+        }
+        let under = rgb(target.bg)
+            .or_else(|| default_bg.and_then(rgb))
+            .unwrap_or((0, 0, 0));
+        target.set_symbol("▀");
+        target.fg = blend(top, under);
+        target.bg = blend(bottom, under);
+        target.modifier = Modifier::empty();
+        target.underline_color = Color::Reset;
+    }
+}
+
+fn rgb(color: Color) -> Option<(u8, u8, u8)> {
+    match color {
+        Color::Rgb(r, g, b) => Some((r, g, b)),
+        _ => None,
+    }
+}
+
+fn blend(px: &[u8], under: (u8, u8, u8)) -> Color {
+    let a = u32::from(px[3]);
+    let mix = |p: u8, u: u8| ((u32::from(p) * a + u32::from(u) * (255 - a)) / 255) as u8;
+    Color::Rgb(
+        mix(px[0], under.0),
+        mix(px[1], under.1),
+        mix(px[2], under.2),
+    )
+}
+
+/// Identifies a piece across frames: the image, its placement, which
+/// showing of that placement this frame (one terminal can be in two
+/// panes), and which uncovered rectangle of it.
+type PieceKey = (u64, u32, u32, u32);
+
+/// The parts of each painted piece nothing painted over since, as
+/// rectangles.
+fn visible_pieces(buf: &Buffer, painted: Vec<PaintedImage>) -> Vec<(PieceKey, ImageDraw)> {
+    let mut seen: HashMap<(u64, u32), u32> = HashMap::new();
+    let mut out = Vec::new();
+    for PaintedImage { draw, snapshot } in painted {
+        let showing = seen.entry((draw.image.key(), draw.placement)).or_insert(0);
+        let base = (draw.image.key(), draw.placement, *showing);
+        *showing += 1;
+        let [c0, r0, cols, rows] = draw.part;
+        let clear: Vec<bool> = cells_of(&draw)
+            .zip(&snapshot)
+            .map(|(p, sig)| buf.cell(p).map(cell_sig) == Some(*sig))
+            .collect();
+        if clear.iter().all(|&v| v) {
+            out.push(((base.0, base.1, base.2, 0), draw));
+            continue;
+        }
+        // Runs of uncovered cells per row, stacked into rectangles where
+        // consecutive rows have the same run.
+        let mut rects: Vec<[u16; 4]> = Vec::new(); // col, row, width, height (in the piece)
+        for r in 0..rows {
+            let mut c = 0;
+            while c < cols {
+                let at = |c: u16| clear[usize::from(r) * usize::from(cols) + usize::from(c)];
+                if !at(c) {
+                    c += 1;
+                    continue;
+                }
+                let start = c;
+                while c < cols && at(c) {
+                    c += 1;
+                }
+                let width = c - start;
+                match rects
+                    .iter_mut()
+                    .find(|q| q[0] == start && q[2] == width && q[1] + q[3] == r)
+                {
+                    Some(q) => q[3] += 1,
+                    None => rects.push([start, r, width, 1]),
+                }
+            }
+        }
+        for (n, [x, y, w, h]) in rects.into_iter().enumerate() {
+            let mut piece = draw.clone();
+            piece.part = [c0 + x, r0 + y, w, h];
+            piece.at = (draw.at.0 + i32::from(x), draw.at.1 + i32::from(y));
+            out.push(((base.0, base.1, base.2, n as u32 + 1), piece));
+        }
+    }
+    out
+}
+
+struct KittyImage {
+    id: u32,
+    image: Weak<ImageData>,
+    /// The outer terminal has it (not since it was last cleared).
+    sent: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct KittyPlacement {
+    image: u32,
+    p: u32,
+    at: (u16, u16),
+    control: String,
+}
+
+struct SixelShown {
+    key: PieceKey,
+    at: (u16, u16),
+    size: (u16, u16),
+    bytes: Arc<Vec<u8>>,
+    /// The cells under it as the frame that drew it left them.
+    sigs: Vec<u64>,
+}
+
+/// What Fresh has put on the outer terminal, kept across frames so each
+/// frame sends only the changes.
+#[derive(Default)]
+pub(crate) struct ImageCompositor {
+    /// This frame's uncovered pieces, found before the frame's colors were
+    /// converted for the terminal (the cell signatures are of the colors
+    /// the panes painted).
+    pieces: Vec<(PieceKey, ImageDraw)>,
+    area: Option<Rect>,
+    /// This frame's virtual placements (the program's placeholder cells),
+    /// for an outer kitty.
+    virtuals: Vec<ImageDraw>,
+    kitty_images: HashMap<u64, KittyImage>,
+    kitty_shown: HashMap<PieceKey, KittyPlacement>,
+    /// The virtual placements on the outer kitty: (image, placement) → the
+    /// command that made it.
+    virtual_shown: HashMap<(u64, u32), String>,
+    next_placement_id: u32,
+    sixel_shown: Vec<SixelShown>,
+}
+
+impl ImageCompositor {
+    /// After the panes and layers are painted, before the frame's colors are
+    /// converted: find what of each painted image is still uncovered.
+    pub(crate) fn collect(&mut self, buf: &Buffer, host: &GraphicsHost) {
+        // Placeholder cells handed to an outer kitty as such; under sixel a
+        // placeholder image is a piece like any other.
+        let kitty = host.backend() == GraphicsBackend::Kitty;
+        let (virtuals, painted): (Vec<PaintedImage>, Vec<PaintedImage>) = host
+            .take_painted()
+            .into_iter()
+            .partition(|p| kitty && p.draw.placeholder);
+        self.virtuals = virtuals.into_iter().map(|p| p.draw).collect();
+        self.pieces = visible_pieces(buf, painted);
+    }
+
+    /// The outer terminal forgot everything Fresh drew on it (the screen was
+    /// cleared or resized): send it all again with the next frame.
+    pub(crate) fn reset(&mut self) {
+        for image in self.kitty_images.values_mut() {
+            image.sent = false;
+        }
+        self.kitty_shown.clear();
+        self.virtual_shown.clear();
+        self.sixel_shown.clear();
+    }
+
+    /// The finished frame is `buf`: the bytes to write to the outer terminal
+    /// after the frame's cells. Empty when nothing changed.
+    pub(crate) fn finish_frame(&mut self, buf: &Buffer, host: &GraphicsHost) -> Vec<u8> {
+        if self.area != Some(buf.area) {
+            // A resize clears the screen, and the outer terminal's images
+            // with it.
+            self.reset();
+            self.area = Some(buf.area);
+        }
+        let pieces = std::mem::take(&mut self.pieces);
+        let cell = host.layout_cell_size();
+        let mut out = Vec::new();
+        let virtuals = std::mem::take(&mut self.virtuals);
+        let (kitty, sixel): (&[_], &[_]) = match host.backend() {
+            GraphicsBackend::Kitty => (&pieces, &[]),
+            GraphicsBackend::Sixel => (&[], &pieces),
+            _ => (&[], &[]),
+        };
+        let virtuals: &[ImageDraw] = if host.backend() == GraphicsBackend::Kitty {
+            &virtuals
+        } else {
+            &[]
+        };
+        self.kitty_frame(kitty, virtuals, cell, host, &mut out);
+        self.sixel_frame(buf, sixel, cell, &mut out);
+        if out.is_empty() {
+            return out;
+        }
+        // Save and restore the cursor (and attributes) around it all.
+        let mut wrapped = b"\x1b7".to_vec();
+        wrapped.extend(out);
+        wrapped.extend_from_slice(b"\x1b8");
+        wrapped
+    }
+
+    /// Delete everything Fresh put on the outer terminal, for when it exits.
+    pub(crate) fn teardown(&mut self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for image in self.kitty_images.values() {
+            out.extend(kitty_command(&format!("a=d,d=I,i={},q=2", image.id), &[]));
+        }
+        self.kitty_images.clear();
+        self.kitty_shown.clear();
+        self.virtual_shown.clear();
+        self.sixel_shown.clear();
+        out
+    }
+
+    /// An id for a placement Fresh positions itself — above the 24 bits
+    /// virtual placements' ids use, so the two never meet.
+    fn alloc_placement_id(&mut self) -> u32 {
+        self.next_placement_id = self.next_placement_id.wrapping_add(1);
+        0x0100_0000 | (self.next_placement_id & 0x00FF_FFFF)
+    }
+
+    /// The outer kitty's id for `image`, sending it the image first if it
+    /// doesn't have it.
+    fn ensure_kitty_image(
+        &mut self,
+        image: &Arc<ImageData>,
+        host: &GraphicsHost,
+        out: &mut Vec<u8>,
+    ) -> u32 {
+        let id = host.kitty_image_id(image.key());
+        let entry = self
+            .kitty_images
+            .entry(image.key())
+            .or_insert_with(|| KittyImage {
+                id,
+                image: Arc::downgrade(image),
+                sent: false,
+            });
+        if !entry.sent {
+            out.extend(kitty_transmit(image, id));
+            entry.sent = true;
+        }
+        id
+    }
+
+    fn kitty_frame(
+        &mut self,
+        pieces: &[(PieceKey, ImageDraw)],
+        virtuals: &[ImageDraw],
+        cell: (u16, u16),
+        host: &GraphicsHost,
+        out: &mut Vec<u8>,
+    ) {
+        let mut shown = HashMap::new();
+        for (key, draw) in pieces {
+            // The size as the program gave it, so the outer kitty sizes the
+            // image as it would have (its own size, one side following the
+            // other's aspect, or stretched); a piece names its own cells
+            // the same way, with the source cut to what it shows.
+            let (cols, rows, src, offset) = if draw.is_whole() {
+                (draw.grid.0, draw.grid.1, draw.src, draw.offset)
+            } else {
+                let Some(src) = draw.part_source(cell) else {
+                    continue;
+                };
+                let offset = (
+                    if draw.part[0] == 0 { draw.offset.0 } else { 0 },
+                    if draw.part[1] == 0 { draw.offset.1 } else { 0 },
+                );
+                (draw.part[2], draw.part[3], src, offset)
+            };
+            let size = match draw.fit {
+                Fit::Natural => String::new(),
+                Fit::Width => format!(",c={cols}"),
+                Fit::Height => format!(",r={rows}"),
+                Fit::Stretch | Fit::Contain => format!(",c={cols},r={rows}"),
+            };
+            let image_id = self.ensure_kitty_image(&draw.image, host, out);
+            let mut control = format!(
+                "a=p,q=2,C=1,i={image_id}{size},x={},y={},w={},h={}",
+                src[0], src[1], src[2], src[3]
+            );
+            if offset.0 != 0 {
+                control.push_str(&format!(",X={}", offset.0));
+            }
+            if offset.1 != 0 {
+                control.push_str(&format!(",Y={}", offset.1));
+            }
+            if draw.z != 0 {
+                control.push_str(&format!(",z={}", draw.z));
+            }
+            let p = match self.kitty_shown.get(key) {
+                Some(old) if old.image == image_id => old.p,
+                _ => self.alloc_placement_id(),
+            };
+            let placement = KittyPlacement {
+                image: image_id,
+                p,
+                at: (draw.at.0 as u16, draw.at.1 as u16),
+                control,
+            };
+            if self.kitty_shown.get(key) != Some(&placement) {
+                cursor_to(out, placement.at);
+                out.extend(kitty_command(&format!("{},p={p}", placement.control), &[]));
+            }
+            shown.insert(*key, placement);
+        }
+        for (key, old) in &self.kitty_shown {
+            let replaced = shown
+                .get(key)
+                .is_some_and(|new| new.image == old.image && new.p == old.p);
+            if !replaced {
+                out.extend(kitty_command(
+                    &format!("a=d,d=i,i={},p={},q=2", old.image, old.p),
+                    &[],
+                ));
+            }
+        }
+        self.kitty_shown = shown;
+
+        // Virtual placements for the placeholder cells the panes painted.
+        let mut virtual_shown = HashMap::new();
+        for draw in virtuals {
+            let image_id = self.ensure_kitty_image(&draw.image, host, out);
+            let p = kitty_virtual_placement(draw);
+            let [x, y, w, h] = draw.src;
+            let command = format!(
+                "a=p,U=1,q=2,i={image_id},p={p},c={},r={},x={x},y={y},w={w},h={h}",
+                draw.grid.0, draw.grid.1
+            );
+            let key = (draw.image.key(), p);
+            if self.virtual_shown.get(&key) != Some(&command) {
+                out.extend(kitty_command(&command, &[]));
+            }
+            virtual_shown.insert(key, command);
+        }
+        for key in self.virtual_shown.keys() {
+            if !virtual_shown.contains_key(key) {
+                if let Some(image) = self.kitty_images.get(&key.0) {
+                    out.extend(kitty_command(
+                        &format!("a=d,d=i,i={},p={},q=2", image.id, key.1),
+                        &[],
+                    ));
+                }
+            }
+        }
+        self.virtual_shown = virtual_shown;
+
+        // Images no terminal holds any more.
+        let gone: Vec<u64> = self
+            .kitty_images
+            .iter()
+            .filter(|(_, image)| image.image.strong_count() == 0)
+            .map(|(key, _)| *key)
+            .collect();
+        for key in gone {
+            host.forget_kitty_image(key);
+            if let Some(image) = self.kitty_images.remove(&key) {
+                if image.sent {
+                    out.extend(kitty_command(&format!("a=d,d=I,i={},q=2", image.id), &[]));
+                }
+            }
+        }
+    }
+
+    fn sixel_frame(
+        &mut self,
+        buf: &Buffer,
+        pieces: &[(PieceKey, ImageDraw)],
+        cell: (u16, u16),
+        out: &mut Vec<u8>,
+    ) {
+        let bottom = buf.area.bottom();
+        let mut now = Vec::new();
+        for (key, draw) in pieces {
+            let mut draw = draw.clone();
+            // Keep off the last row: a terminal may scroll after an image
+            // that reaches it, and the last sixel band can reach a row past
+            // the image.
+            let room = bottom.saturating_sub(2).saturating_sub(draw.at.1 as u16);
+            draw.part[3] = draw.part[3].min(room);
+            if draw.part[3] == 0 {
+                continue;
+            }
+            let Some(bytes) = image_render::sixel(&draw, cell) else {
+                continue;
+            };
+            let sigs = cells_of(&draw)
+                .map(|p| buf.cell(p).map(cell_sig).unwrap_or(0))
+                .collect();
+            now.push(SixelShown {
+                key: *key,
+                at: (draw.at.0 as u16, draw.at.1 as u16),
+                size: (draw.part[2], draw.part[3]),
+                bytes,
+                sigs,
+            });
+        }
+        let same = now.len() == self.sixel_shown.len()
+            && now.iter().zip(&self.sixel_shown).all(|(a, b)| {
+                a.key == b.key
+                    && a.at == b.at
+                    && a.size == b.size
+                    && Arc::ptr_eq(&a.bytes, &b.bytes)
+                    && a.sigs == b.sigs
+            });
+        if same {
+            return;
+        }
+        // Pixels stay until their cell is written, and the frame only writes
+        // cells that changed: rewrite every cell the old images covered. Even
+        // the ones a new image covers again — sixel draws whole bands of six
+        // pixel rows, so a new image can leave the bottom of its last row
+        // undrawn, and an old image would show through there.
+        for old in &self.sixel_shown {
+            for y in old.at.1..old.at.1 + old.size.1 {
+                // Start at a wide character the image's left edge cuts, and
+                // skip the cells wide characters cover: writing one there
+                // would erase the character's right half.
+                let mut x = old.at.0;
+                if x > 0 && cell_width(buf, x - 1, y) == 2 {
+                    x -= 1;
+                }
+                while x < old.at.0 + old.size.0 {
+                    let Some(c) = buf.cell(Position::new(x, y)) else {
+                        break;
+                    };
+                    cursor_to(out, (x, y));
+                    write_cell(out, c);
+                    x += cell_width(buf, x, y).max(1);
+                }
+            }
+        }
+        for shown in &now {
+            cursor_to(out, shown.at);
+            out.extend_from_slice(&shown.bytes);
+        }
+        self.sixel_shown = now;
+    }
+}
+
+/// How many columns the frame's cell at (`x`, `y`) takes.
+fn cell_width(buf: &Buffer, x: u16, y: u16) -> u16 {
+    use unicode_width::UnicodeWidthStr;
+    buf.cell(Position::new(x, y))
+        .map_or(1, |c| c.symbol().width() as u16)
+}
+
+fn cursor_to(out: &mut Vec<u8>, (x, y): (u16, u16)) {
+    out.extend_from_slice(format!("\x1b[{};{}H", u32::from(y) + 1, u32::from(x) + 1).as_bytes());
+}
+
+/// A cell as escape codes: its attributes, then its symbol.
+fn write_cell(out: &mut Vec<u8>, cell: &Cell) {
+    let mut sgr = vec!["0".to_string()];
+    let m = cell.modifier;
+    for (flag, code) in [
+        (Modifier::BOLD, "1"),
+        (Modifier::DIM, "2"),
+        (Modifier::ITALIC, "3"),
+        (Modifier::UNDERLINED, "4"),
+        (Modifier::REVERSED, "7"),
+        (Modifier::CROSSED_OUT, "9"),
+    ] {
+        if m.contains(flag) {
+            sgr.push(code.to_string());
+        }
+    }
+    for (color, base) in [(cell.fg, 30u8), (cell.bg, 40u8)] {
+        let code = match color {
+            Color::Reset => continue,
+            Color::Rgb(r, g, b) => format!("{};2;{r};{g};{b}", base + 8),
+            Color::Indexed(i) => format!("{};5;{i}", base + 8),
+            named => {
+                let (n, bright) = match named {
+                    Color::Black => (0, false),
+                    Color::Red => (1, false),
+                    Color::Green => (2, false),
+                    Color::Yellow => (3, false),
+                    Color::Blue => (4, false),
+                    Color::Magenta => (5, false),
+                    Color::Cyan => (6, false),
+                    Color::Gray => (7, false),
+                    Color::DarkGray => (0, true),
+                    Color::LightRed => (1, true),
+                    Color::LightGreen => (2, true),
+                    Color::LightYellow => (3, true),
+                    Color::LightBlue => (4, true),
+                    Color::LightMagenta => (5, true),
+                    Color::LightCyan => (6, true),
+                    _ => (7, true),
+                };
+                format!("{}", base + n + if bright { 60 } else { 0 })
+            }
+        };
+        sgr.push(code);
+    }
+    out.extend_from_slice(format!("\x1b[{}m", sgr.join(";")).as_bytes());
+    out.extend_from_slice(cell.symbol().as_bytes());
+}
+
+/// The editor's side of terminal images: choosing how they are drawn, and
+/// handing the frame's image output to whatever writes to the terminal.
+impl crate::app::Editor {
+    /// The outer terminal's graphics as the terminals see it: set how their
+    /// programs' images are drawn and the cell size in pixels here.
+    pub fn graphics_host(&self) -> &crate::services::terminal::GraphicsHost {
+        &self.graphics_host
+    }
+
+    /// Frames go to an outer terminal whose environment `get_env` reads:
+    /// choose how terminal programs' images are drawn on it. A frontend that
+    /// never calls this (the GUI, the web UI) draws them as half blocks.
+    pub fn configure_terminal_graphics(&mut self, get_env: impl Fn(&str) -> Option<String>) {
+        self.outer_terminal_graphics = true;
+        let detected = crate::services::terminal::GraphicsBackend::detect(get_env);
+        if self.graphics_host.set_detected_backend(detected) {
+            tracing::info!("Terminal graphics detected: {detected:?}");
+        }
+        self.apply_terminal_graphics_setting();
+    }
+
+    /// Apply the `terminal` image settings (`graphics` over what was
+    /// detected, `kitty_graphics`, `advertise_image_support`). Run every
+    /// frame, so a changed setting takes effect at once.
+    pub(crate) fn apply_terminal_graphics_setting(&self) {
+        use crate::config::TerminalGraphics as T;
+        use crate::config::TerminalImageAdvertising as A;
+        use crate::services::terminal::{GraphicsBackend as B, ImageAdvertising};
+        let terminal = &self.config.terminal;
+        let choice = match terminal.graphics {
+            // Nothing would send images anywhere: draw them in the cells.
+            _ if !self.outer_terminal_graphics => Some(B::HalfBlocks),
+            T::Auto => None,
+            T::Kitty => Some(B::Kitty),
+            T::Sixel => Some(B::Sixel),
+            T::HalfBlocks => Some(B::HalfBlocks),
+        };
+        self.graphics_host.choose_backend(choice);
+        self.graphics_host.set_enabled(terminal.kitty_graphics);
+        self.graphics_host
+            .set_advertising(match terminal.advertise_image_support {
+                A::Auto => ImageAdvertising::Auto,
+                A::Always => ImageAdvertising::Always,
+                A::Never => ImageAdvertising::Never,
+            });
+    }
+
+    /// The image output of the frames drawn since the last call: write it to
+    /// the outer terminal right after the frame's cells.
+    pub fn take_graphics_output(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.graphics_output)
+    }
+
+    /// The outer terminal was cleared (a full redraw, a newly attached
+    /// client): the next frame sends every image again.
+    pub fn reset_terminal_images(&mut self) {
+        self.terminal_images.reset();
+    }
+
+    /// Delete what the terminals' programs put on the outer terminal, for
+    /// when Fresh lets go of it.
+    pub fn terminal_images_teardown(&mut self) -> Vec<u8> {
+        self.graphics_output.clear();
+        self.terminal_images.teardown()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::terminal::GraphicsBackend;
+
+    fn image(w: u32, h: u32) -> Arc<ImageData> {
+        let bytes: Vec<u8> = std::iter::repeat_n([200, 200, 200, 255], (w * h) as usize)
+            .flatten()
+            .collect();
+        Arc::new(ImageData::new(32, w, h, bytes))
+    }
+
+    fn draw(image: Arc<ImageData>, at: (i32, i32), grid: (u16, u16)) -> ImageDraw {
+        let src = [0, 0, image.width, image.height];
+        ImageDraw {
+            image,
+            placement: 1,
+            grid,
+            src,
+            part: [0, 0, grid.0, grid.1],
+            at,
+            z: 0,
+            offset: (0, 0),
+            fit: Fit::Stretch,
+            placeholder: false,
+        }
+    }
+
+    fn host(backend: GraphicsBackend) -> GraphicsHost {
+        let host = GraphicsHost::new();
+        host.set_backend(backend);
+        host.set_cell_size(10, 20);
+        host.number_kitty_images_from(1);
+        host
+    }
+
+    /// Paint one 4×2-cell image at (2, 1) in a 20×6 frame, then run the
+    /// compositor after `cover` paints over the frame.
+    fn frame(
+        host: &GraphicsHost,
+        comp: &mut ImageCompositor,
+        img: &Arc<ImageData>,
+        cover: impl Fn(&mut Buffer),
+    ) -> String {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 6));
+        let pane = Rect::new(2, 1, 10, 4);
+        paint_pane_images(
+            &mut buf,
+            pane,
+            vec![draw(img.clone(), (0, 0), (4, 2))],
+            host,
+            true,
+            None,
+        );
+        cover(&mut buf);
+        comp.collect(&buf, host);
+        String::from_utf8_lossy(&comp.finish_frame(&buf, host)).into_owned()
+    }
+
+    #[test]
+    fn kitty_sends_the_image_once_and_places_it_where_the_pane_put_it() {
+        let host = host(GraphicsBackend::Kitty);
+        let mut comp = ImageCompositor::default();
+        let img = image(4, 4);
+        let first = frame(&host, &mut comp, &img, |_| {});
+        assert!(
+            first.starts_with("\x1b7\x1b_Ga=t,q=2,i=1,t=d,f=32,s=4,v=4,o=z;"),
+            "{first}"
+        );
+        assert!(
+            first.contains(
+                "\x1b[2;3H\x1b_Ga=p,q=2,C=1,i=1,c=4,r=2,x=0,y=0,w=4,h=4,p=16777217\x1b\\"
+            ),
+            "{first}"
+        );
+        // Nothing changed: nothing sent.
+        assert_eq!(frame(&host, &mut comp, &img, |_| {}), "");
+        // Dropped by its terminal: the placement and the image go.
+        drop(img);
+        let buf = Buffer::empty(Rect::new(0, 0, 20, 6));
+        comp.collect(&buf, &host);
+        let last = String::from_utf8_lossy(&comp.finish_frame(&buf, &host)).into_owned();
+        assert!(last.contains("a=d,d=i,i=1,p=16777217,q=2"), "{last}");
+        assert!(last.contains("a=d,d=I,i=1,q=2"), "{last}");
+    }
+
+    #[test]
+    fn a_popup_over_part_of_an_image_cuts_it() {
+        let host = host(GraphicsBackend::Kitty);
+        let mut comp = ImageCompositor::default();
+        // 4x4 px over 4x2 cells of 10x20 px: 10 screen px per image px.
+        let img = image(4, 4);
+        // Cover the image's right two columns (frame x 4..6) on its top row.
+        let out = frame(&host, &mut comp, &img, |buf| {
+            buf[(4, 1)].set_symbol("│");
+            buf[(5, 1)].set_symbol("│");
+        });
+        // The top row's left half, then the whole bottom row.
+        assert!(
+            out.contains("\x1b[2;3H\x1b_Ga=p,q=2,C=1,i=1,c=2,r=1,x=0,y=0,w=2,h=2"),
+            "{out}"
+        );
+        assert!(
+            out.contains("\x1b[3;3H\x1b_Ga=p,q=2,C=1,i=1,c=4,r=1,x=0,y=2,w=4,h=2"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn half_blocks_paint_into_the_cells() {
+        let host = host(GraphicsBackend::HalfBlocks);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 6));
+        paint_pane_images(
+            &mut buf,
+            Rect::new(2, 1, 10, 4),
+            vec![draw(image(40, 40), (0, 0), (4, 2))],
+            &host,
+            true,
+            None,
+        );
+        assert_eq!(buf[(2, 1)].symbol(), "▀");
+        assert_eq!(buf[(2, 1)].fg, Color::Rgb(200, 200, 200));
+        assert_eq!(buf[(6, 1)].symbol(), " ");
+        assert!(host.take_painted().is_empty());
+    }
+
+    #[test]
+    fn sixel_redraws_when_cells_under_it_change_and_clears_what_it_leaves() {
+        let host = host(GraphicsBackend::Sixel);
+        let mut comp = ImageCompositor::default();
+        let img = image(40, 40);
+        let first = frame(&host, &mut comp, &img, |_| {});
+        assert!(first.contains("\x1b[2;3H\x1bP0;1;0q"), "{first}");
+        assert_eq!(frame(&host, &mut comp, &img, |_| {}), "");
+        // Gone: its cells are written back.
+        let buf = Buffer::empty(Rect::new(0, 0, 20, 6));
+        comp.collect(&buf, &host);
+        let out = String::from_utf8_lossy(&comp.finish_frame(&buf, &host)).into_owned();
+        assert!(out.contains("\x1b[2;3H\x1b[0m "), "{out}");
+        assert!(!out.contains("\x1bP"), "{out}");
+    }
+
+    #[test]
+    fn a_placeholder_image_is_drawn_as_sixel_too() {
+        let host = host(GraphicsBackend::Sixel);
+        let mut comp = ImageCompositor::default();
+        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 6));
+        let mut piece = draw(image(40, 40), (0, 0), (4, 2));
+        piece.placeholder = true;
+        paint_pane_images(
+            &mut buf,
+            Rect::new(2, 1, 10, 4),
+            vec![piece],
+            &host,
+            true,
+            None,
+        );
+        comp.collect(&buf, &host);
+        let out = String::from_utf8_lossy(&comp.finish_frame(&buf, &host)).into_owned();
+        assert!(out.contains("\x1b[2;3H\x1bP0;1;0q"), "{out}");
+    }
+
+    #[test]
+    fn a_resize_sends_everything_again() {
+        let host = host(GraphicsBackend::Kitty);
+        let mut comp = ImageCompositor::default();
+        let img = image(40, 40);
+        frame(&host, &mut comp, &img, |_| {});
+        comp.area = Some(Rect::new(0, 0, 1, 1));
+        let again = frame(&host, &mut comp, &img, |_| {});
+        assert!(again.contains("a=t,"), "{again}");
+    }
+    #[test]
+    fn sixel_cleanup_leaves_wide_characters_whole() {
+        let host = host(GraphicsBackend::Sixel);
+        let mut comp = ImageCompositor::default();
+        let img = image(40, 40);
+        frame(&host, &mut comp, &img, |_| {});
+        // The image is gone and a wide character sits where it was.
+        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 6));
+        buf.set_string(2, 1, "中", ratatui::style::Style::default());
+        comp.collect(&buf, &host);
+        let out = String::from_utf8_lossy(&comp.finish_frame(&buf, &host)).into_owned();
+        assert!(out.contains("\x1b[2;3H\x1b[0m中\x1b[2;5H"), "{out}");
+        assert!(!out.contains("\x1b[2;4H"), "{out}");
+    }
+}

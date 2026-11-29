@@ -220,6 +220,9 @@
         "resume_agents": true,
         "mouse_drag_selects": true,
         "mouse_forwarding": "requested",
+        "kitty_graphics": true,
+        "advertise_image_support": "auto",
+        "graphics": "auto",
         "close_on_exit": false,
         "pass_ctrl_v_without_text": true
       }
@@ -1449,6 +1452,21 @@
           "$ref": "#/$defs/TerminalMouseForwarding",
           "default": "requested"
         },
+        "kitty_graphics": {
+          "description": "Let programs in the terminal show images with the kitty graphics\nprotocol (`kitten icat`, yazi, timg, Neovim image plugins…). Off: their\nimage commands are ignored and get no reply, so they fall back to\ntext. Default: true",
+          "type": "boolean",
+          "default": true
+        },
+        "advertise_image_support": {
+          "description": "Whether programs that ask if the terminal can show images are told it\ncan. `auto` (default): only when images are drawn as real images (kitty\ngraphics or sixel), so programs keep their own text rendering where\nFresh could only draw half blocks. `always` / `never`. Images a program\nsends without asking are shown either way.",
+          "$ref": "#/$defs/TerminalImageAdvertising",
+          "default": "auto"
+        },
+        "graphics": {
+          "description": "How images that programs show with the kitty graphics protocol are\ndrawn. `auto` (default) picks by terminal: kitty graphics in kitty,\nGhostty and WezTerm, sixel in foot, Windows Terminal, iTerm2 and\nKonsole, half blocks elsewhere.",
+          "$ref": "#/$defs/TerminalGraphics",
+          "default": "auto"
+        },
         "close_on_exit": {
           "description": "Close a shell's tab (and its pane, if it was the only tab) when the\nshell exits (`exit`, Ctrl+D) instead of keeping it as read-only\nscrollback. Terminals running a command (agents, plugins) are kept.",
           "type": "boolean",
@@ -1484,18 +1502,33 @@
     },
     "TerminalMouseForwarding": {
       "description": "When programs in the terminal get mouse events.",
-      "oneOf": [
-        {
-          "description": "Only to programs that ask for the mouse; Shift+drag still selects.",
-          "type": "string",
-          "const": "requested"
-        },
-        {
-          "description": "Old behavior: all events to any full-screen program.",
-          "type": "string",
-          "const": "alt_screen"
-        }
-      ]
+      "type": "string",
+      "enum": [
+        "requested",
+        "alt_screen"
+      ],
+      "default": "requested"
+    },
+    "TerminalImageAdvertising": {
+      "description": "Whether programs asking for image support are told the terminal has it.",
+      "type": "string",
+      "enum": [
+        "auto",
+        "always",
+        "never"
+      ],
+      "default": "auto"
+    },
+    "TerminalGraphics": {
+      "description": "How terminal programs' images are drawn.",
+      "type": "string",
+      "enum": [
+        "auto",
+        "kitty",
+        "sixel",
+        "half_blocks"
+      ],
+      "default": "auto"
     },
     "Keybinding": {
       "description": "Keybinding definition",

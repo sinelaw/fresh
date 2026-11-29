@@ -1786,12 +1786,12 @@ fn live_grep_finds_text_still_on_a_terminal_screen() {
     )
     .unwrap();
     harness.editor_mut().open_terminal();
-    // `\x5a` is `Z`: the marker is only ever on screen as output, never as
+    // `\132` (octal) is `Z`: the marker is only ever on screen as output, never as
     // the typed command
     harness
         .editor_mut()
         .active_window_mut()
-        .send_terminal_input(b"printf '\\x5aEBRA_3645\\n'\n");
+        .send_terminal_input(b"printf '\\132EBRA_3645\\n'\n");
     harness
         .wait_until(|h| h.screen_to_string().contains("ZEBRA_3645"))
         .unwrap();
@@ -1865,7 +1865,7 @@ fn live_grep_names_a_terminal_history_hit_after_its_terminal() {
     harness
         .editor_mut()
         .active_window_mut()
-        .send_terminal_input(b"printf '\\x5aEBRA_HISTORY\\n'; seq 1000 1100\n");
+        .send_terminal_input(b"printf '\\132EBRA_HISTORY\\n'; seq 1000 1100\n");
     harness
         .wait_until(|h| {
             let s = h.screen_to_string();

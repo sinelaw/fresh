@@ -2172,7 +2172,8 @@ impl Editor {
         {
             return false;
         }
-        self.active_window_mut().split_view_at_end(buffer_id, leaf)
+        let win = self.active_window_mut();
+        win.split_view_on_live_frame(buffer_id, leaf) || win.split_view_at_end(buffer_id, leaf)
     }
 
     /// Whether a text selection in the focused pane pins its terminal view:
@@ -2477,6 +2478,87 @@ impl Window {
         )
     }
 
+    /// End the synchronized updates of this window's terminals that timed
+    /// out. Whether any did (their screens changed).
+    pub(crate) fn expire_terminal_syncs(&self) -> bool {
+        let mut expired = false;
+        for id in self.terminal_manager.terminal_ids() {
+            if let Some(handle) = self.terminal_manager.get(id) {
+                if let Ok(mut state) = handle.state.lock() {
+                    expired |= state.expire_sync();
+                }
+            }
+        }
+        expired
+    }
+
+    /// Whether `leaf`'s scroll-back view of terminal `buffer_id` starts at or
+    /// past the frame the live grid showed when the view was taken — the
+    /// snapshot's last screen, which is its end as far as reading goes. The
+    /// snapshot ends with a newline, so a grid as tall as the pane leaves one
+    /// empty line to scroll to below it; that does not make the view
+    /// "scrolled up".
+    pub(crate) fn split_view_on_live_frame(&mut self, buffer_id: BufferId, leaf: LeafId) -> bool {
+        let Some(terminal_id) = self.get_terminal_id(buffer_id) else {
+            return false;
+        };
+        let Some(frame_start) = self
+            .terminal_manager
+            .get(terminal_id)
+            .and_then(|handle| handle.state.lock().ok())
+            .map(|state| state.backing_file_history_end() as usize)
+        else {
+            return false;
+        };
+        self.buffers
+            .with_buffer_and_split(buffer_id, leaf, |state, view| {
+                view.viewport.top_byte() >= frame_start.min(state.buffer.len())
+            })
+            .unwrap_or(false)
+    }
+
+    /// Size each terminal on screen to the grid the layout just gave its
+    /// pane (its content slot and scrollbar column — the cells the live grid
+    /// is painted into), when that grid is new. Run by every frame after it
+    /// lays the panes out: a pane's chrome can change without a resize event
+    /// (a tab bar toggled, a buffer becoming a terminal), and the program
+    /// must be told the size it is shown at.
+    ///
+    /// Only when the frame's own grid for that pane and terminal changed
+    /// since the frame last sized it (`frame_fitted_terminals`), as a resize
+    /// event would: a terminal follows the view last used, and another view
+    /// of it (a web client's, at its own size) must not be overruled every
+    /// frame by this one. The record is what this frame asked for, compared
+    /// only with what it asks for next, so it cannot disagree with anything.
+    pub(crate) fn fit_terminals_to_panes(&mut self) {
+        // One size per terminal: one shown in two panes of different sizes
+        // takes the last one's, as `resize_visible_terminals` does, rather
+        // than being resized back and forth every frame.
+        let mut fits: Vec<(crate::model::event::LeafId, BufferId, (u16, u16))> = Vec::new();
+        for (leaf, buffer, _) in self.visible_panes() {
+            if !self.terminal_buffers.contains_key(&buffer) {
+                continue;
+            }
+            let Some(grid) = self.pane_rects.grid(leaf) else {
+                continue;
+            };
+            if grid.width == 0 || grid.height == 0 {
+                continue;
+            }
+            fits.retain(|(_, b, _)| *b != buffer);
+            fits.push((leaf, buffer, (grid.width, grid.height)));
+        }
+        // What the frame no longer shows, it no longer remembers: a pane that
+        // shows the terminal again is sized again.
+        self.frame_fitted_terminals
+            .retain(|(leaf, buffer), _| fits.iter().any(|(l, b, _)| l == leaf && b == buffer));
+        for (leaf, buffer, size) in fits {
+            if self.frame_fitted_terminals.insert((leaf, buffer), size) != Some(size) {
+                self.resize_terminal(buffer, size.0, size.1);
+            }
+        }
+    }
+
     /// Resize all this window's visible terminal PTYs to match their
     /// current split dimensions, and re-pin the scroll-back view's grid
     /// wrap column to the same pane width. Reads the panes as the last
@@ -2489,44 +2571,34 @@ impl Window {
         }
         let visible_buffers = self.visible_panes();
 
-        // (split, terminal buffer, pty cols, pty rows, grid cols). Collected
-        // first because applying it needs `&mut self` for both the terminal
-        // manager and the split view states.
-        let mut plan: Vec<(crate::model::event::LeafId, BufferId, u16, u16, u16)> = Vec::new();
+        // (split, terminal buffer, grid cols, grid rows). Collected first
+        // because applying it needs `&mut self` for both the terminal manager
+        // and the split view states.
+        let mut plan: Vec<(crate::model::event::LeafId, BufferId, u16, u16)> = Vec::new();
         for (split_id, buffer_id, split_area) in visible_buffers {
             if self.terminal_buffers.contains_key(&buffer_id) {
-                // A split hides its scrollbar (grid reclaims the column)
-                // whenever it shows the live PTY grid: every terminal split
-                // except one that is in read-only scrollback. Mirror the
-                // renderer's `terminal_showing_live_grid` gate so the PTY width
-                // matches the rendered `content_rect`.
-                let showing_live_grid = !self.split_terminal_scrollback(split_id, buffer_id);
-                let scrollbar_cols = if showing_live_grid { 0 } else { 1 };
-                // The column count this pane lays terminal content out at,
-                // whichever view it shows: the live grid is drawn at exactly
-                // this width, and a split in scroll-back reserves the scrollbar
-                // column out of it, which puts the text `content_rect` at the
-                // same width. That shared value is what the scroll-back view
-                // must wrap at.
-                let grid_cols = split_area.width.saturating_sub(1);
-                // Tab bar takes 1 row; reserve 1 row for chrome and the
-                // scrollbar column (when shown) on the right.
-                let content_height = split_area.height.saturating_sub(2);
-                let content_width = grid_cols.saturating_sub(scrollbar_cols);
-
-                plan.push((
-                    split_id,
-                    buffer_id,
-                    content_width,
-                    content_height,
-                    grid_cols,
-                ));
+                // The terminal's grid is the pane's content slot together with
+                // its scrollbar column: the live grid hides the bar and paints
+                // into all of it, so a program is told exactly the cells it is
+                // shown in; scroll-back shows the bar over the same grid
+                // without resizing the PTY (a resize would reflow the history
+                // being read, and make the shell redraw). Before the first
+                // layout there is no slot yet: estimate it from the pane's box
+                // (a tab row, a scrollbar row).
+                let (cols, rows) = match self.pane_rects.grid(split_id) {
+                    Some(grid) if grid.width > 0 && grid.height > 0 => (grid.width, grid.height),
+                    _ => (
+                        split_area.width.saturating_sub(1),
+                        split_area.height.saturating_sub(2),
+                    ),
+                };
+                plan.push((split_id, buffer_id, cols, rows));
             }
         }
 
-        for (split_id, buffer_id, content_width, content_height, grid_cols) in plan {
-            if content_width > 0 && content_height > 0 {
-                self.resize_terminal(buffer_id, content_width, content_height);
+        for (split_id, buffer_id, grid_cols, grid_rows) in plan {
+            if grid_cols > 0 && grid_rows > 0 {
+                self.resize_terminal(buffer_id, grid_cols, grid_rows);
             }
 
             // Re-pin the grid wrap column of this split's scroll-back view.
@@ -2815,6 +2887,10 @@ impl Window {
     /// live split) — painted into the cells only when `cursor_visible_if_active`.
     /// A web view draws it as its own caret instead, so it has one cursor,
     /// where the terminal's is.
+    ///
+    /// The program's images go over the grid: recorded for the outer
+    /// terminal to draw when `images_to_screen` (the frame) and it can, else
+    /// painted into the cells (see `terminal_images`).
     pub fn paint_terminal_grid(
         &self,
         buf: &mut ratatui::buffer::Buffer,
@@ -2822,6 +2898,7 @@ impl Window {
         buffer_id: BufferId,
         content_rect: ratatui::layout::Rect,
         cursor_visible_if_active: bool,
+        images_to_screen: bool,
     ) -> Option<(u16, u16)> {
         let terminal_id = self.get_terminal_id(buffer_id)?;
         let handle = self.terminal_manager.get(terminal_id)?;
@@ -2844,6 +2921,7 @@ impl Window {
         let theme = self.resources.theme.read().unwrap();
         use crate::view::theme::ThemeStyle;
         use ratatui::style::Style;
+        let terminal_bg = Style::default().theme_bg(&theme, "ui.terminal_bg");
         render::render_terminal_content(
             &content,
             cursor_pos,
@@ -2851,8 +2929,21 @@ impl Window {
             content_rect,
             buf,
             Style::default().theme_fg(&theme, "ui.terminal_fg"),
-            Style::default().theme_bg(&theme, "ui.terminal_bg"),
+            terminal_bg,
             link_highlight,
+        );
+        // Images last, and with the terminal unlocked: decoding one can take
+        // a while, and the PTY reader must not wait for it.
+        let draws = state.image_draws();
+        let host = state.graphics_host().clone();
+        drop(state);
+        crate::app::terminal_images::paint_pane_images(
+            buf,
+            content_rect,
+            draws,
+            &host,
+            images_to_screen,
+            terminal_bg.bg,
         );
         let inside = cursor_pos.0 < content_rect.width && cursor_pos.1 < content_rect.height;
         (cursor_shown && inside).then_some(cursor_pos)

@@ -149,6 +149,8 @@ runtime = [
     "dep:alacritty_terminal",
     "dep:vte",  # see the vte entry below: keeps build/test feature resolution identical
     "dep:portable-pty",
+    "dep:png",
+    "dep:flate2",
     "dep:trash",
     "dep:open",
 
@@ -313,6 +315,11 @@ alacritty_terminal = { version = "0.26", optional = true }
 # alacritty_terminal, so builds without a terminal do not gain a dependency.
 vte = { version = "0.15", features = ["default"], optional = true }
 portable-pty = { version = "0.9", optional = true }
+# Decoding images that programs in a terminal show with the kitty graphics
+# protocol, for outer terminals that can't draw them from the original data
+# (sixel, half-block cells). Both are already in the dependency graph.
+png = { version = "0.18", optional = true }
+flate2 = { version = "1", optional = true }
 
 # Session persistence / client-server IPC
 interprocess = { version = "2.2", features = ["tokio"] }

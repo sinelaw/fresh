@@ -647,6 +647,18 @@ impl Editor {
     pub fn render(&mut self, frame: &mut Frame) {
         let _span = tracing::info_span!("render").entered();
         let size = frame.area();
+        // `terminal.graphics` may have changed since the last frame.
+        self.apply_terminal_graphics_setting();
+        // Terminal programs that ask the pane's colors get the theme's.
+        {
+            let theme = self.theme.read().unwrap();
+            self.terminal_colors.set_from_theme(
+                theme.terminal_fg,
+                theme.terminal_bg,
+                theme.editor_fg,
+                theme.editor_bg,
+            );
+        }
 
         {
             let _s = tracing::info_span!("pre_layout_drain").entered();
@@ -815,6 +827,15 @@ impl Editor {
         // Retained for the callers that ask between frames where a pane is —
         // the same rects this frame paints with. See `Window::pane_rects`.
         self.active_window_mut().set_pane_rects(pane_rects.clone());
+        // Terminals are told the size of the cells they are about to be
+        // painted into. A window the frame did not draw last time may have had
+        // its terminals sized elsewhere (another window's preview of it): the
+        // frame forgets what it asked of them before and sizes them afresh.
+        let window = self.active_window;
+        if self.last_framed_window.replace(window) != Some(window) {
+            self.active_window_mut().frame_fitted_terminals.clear();
+        }
+        self.active_window_mut().fit_terminals_to_panes();
         // The shell's BACKGROUND band: everything the tree owns that is not a
         // `Layer`, painted *before* every legacy painter so they land on top
         // of it — the mirror of the overlay band at the end of this method.
@@ -1289,6 +1310,14 @@ impl Editor {
         // whose ink resolved to literal colours files nothing — defect
         // `Paint::Lit` in `docs/internal/retained-mode-ui.md` "Smaller residue".
 
+        // What of the terminals' images the frame left uncovered, judged on
+        // the colors the panes painted, once every layer that can cover them
+        // is on (popups, menus, the dock) — but before the keyboard-capture
+        // dimming below, which restyles every cell outside the focused
+        // terminal and would read as covering every other pane's images.
+        self.terminal_images
+            .collect(frame.buffer_mut(), &self.graphics_host);
+
         // Keyboard-capture dimming reads already-painted cells, so it runs
         // after the main draw. (The GPM pointer goes on after the color
         // conversion, at the end of the frame.)
@@ -1334,6 +1363,13 @@ impl Editor {
 
         // The GPM pointer, over the colors the terminal will actually show.
         self.render_gpm_pointer(frame);
+
+        // The images for the outer terminal, written after the frame's
+        // cells (`take_graphics_output`).
+        let images = self
+            .terminal_images
+            .finish_frame(frame.buffer_mut(), &self.graphics_host);
+        self.graphics_output.extend(images);
 
         // **What this frame's settle decided reaches the editor with this
         // frame**, not with the next input. The settle moves the tree's focus

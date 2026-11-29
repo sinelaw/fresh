@@ -2325,6 +2325,28 @@ pub struct TerminalConfig {
     #[serde(default)]
     pub mouse_forwarding: TerminalMouseForwarding,
 
+    /// Let programs in the terminal show images with the kitty graphics
+    /// protocol (`kitten icat`, yazi, timg, Neovim image plugins…). Off: their
+    /// image commands are ignored and get no reply, so they fall back to
+    /// text. Default: true
+    #[serde(default = "default_true")]
+    pub kitty_graphics: bool,
+
+    /// Whether programs that ask if the terminal can show images are told it
+    /// can. `auto` (default): only when images are drawn as real images (kitty
+    /// graphics or sixel), so programs keep their own text rendering where
+    /// Fresh could only draw half blocks. `always` / `never`. Images a program
+    /// sends without asking are shown either way.
+    #[serde(default)]
+    pub advertise_image_support: TerminalImageAdvertising,
+
+    /// How images that programs show with the kitty graphics protocol are
+    /// drawn. `auto` (default) picks by terminal: kitty graphics in kitty,
+    /// Ghostty and WezTerm, sixel in foot, Windows Terminal, iTerm2 and
+    /// Konsole, half blocks elsewhere.
+    #[serde(default)]
+    pub graphics: TerminalGraphics,
+
     /// Close a shell's tab (and its pane, if it was the only tab) when the
     /// shell exits (`exit`, Ctrl+D) instead of keeping it as read-only
     /// scrollback. Terminals running a command (agents, plugins) are kept.
@@ -2340,7 +2362,7 @@ pub struct TerminalConfig {
 }
 
 /// When programs in the terminal get mouse events.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum TerminalMouseForwarding {
     /// Only to programs that ask for the mouse; Shift+drag still selects.
@@ -2348,6 +2370,94 @@ pub enum TerminalMouseForwarding {
     Requested,
     /// Old behavior: all events to any full-screen program.
     AltScreen,
+}
+
+impl TerminalMouseForwarding {
+    pub const OPTIONS: &'static [&'static str] = &["requested", "alt_screen"];
+}
+
+// A plain `enum` list, which the Settings UI shows as a dropdown.
+impl JsonSchema for TerminalMouseForwarding {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("TerminalMouseForwarding")
+    }
+
+    fn json_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "description": "When programs in the terminal get mouse events.",
+            "type": "string",
+            "enum": Self::OPTIONS,
+            "default": "requested"
+        })
+    }
+}
+
+/// How terminal programs' images are drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalGraphics {
+    /// Pick by terminal.
+    #[default]
+    Auto,
+    /// Kitty graphics protocol placements.
+    Kitty,
+    /// Sixel images.
+    Sixel,
+    /// Colored half-block characters; works anywhere.
+    HalfBlocks,
+}
+
+impl TerminalGraphics {
+    pub const OPTIONS: &'static [&'static str] = &["auto", "kitty", "sixel", "half_blocks"];
+}
+
+// A plain `enum` list, which the Settings UI shows as a dropdown.
+impl JsonSchema for TerminalGraphics {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("TerminalGraphics")
+    }
+
+    fn json_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "description": "How terminal programs' images are drawn.",
+            "type": "string",
+            "enum": Self::OPTIONS,
+            "default": "auto"
+        })
+    }
+}
+
+/// Whether programs asking for image support are told the terminal has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalImageAdvertising {
+    /// When images are drawn as real images (kitty graphics or sixel).
+    #[default]
+    Auto,
+    /// Always, even when images are drawn as half blocks.
+    Always,
+    /// Never; only programs that send images without asking show them.
+    Never,
+}
+
+impl TerminalImageAdvertising {
+    pub const OPTIONS: &'static [&'static str] = &["auto", "always", "never"];
+}
+
+// A plain `enum` list, which the Settings UI shows as a dropdown.
+impl JsonSchema for TerminalImageAdvertising {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("TerminalImageAdvertising")
+    }
+
+    fn json_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "description": "Whether programs asking for image support are told the terminal has it.",
+            "type": "string",
+            "enum": Self::OPTIONS,
+            "default": "auto"
+        })
+    }
 }
 
 impl Default for TerminalConfig {
@@ -2359,6 +2469,9 @@ impl Default for TerminalConfig {
             resume_agents: true,
             mouse_drag_selects: true,
             mouse_forwarding: TerminalMouseForwarding::default(),
+            kitty_graphics: true,
+            advertise_image_support: TerminalImageAdvertising::default(),
+            graphics: TerminalGraphics::default(),
             close_on_exit: false,
             pass_ctrl_v_without_text: true,
         }
@@ -8684,6 +8797,48 @@ pub fn builtin_keymap_json(name: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    /// The dropdown options of the terminal's enum settings are their serde
+    /// names, every variant listed once.
+    #[test]
+    fn terminal_enum_options_match_serde() {
+        fn names<T: serde::Serialize>(values: &[T]) -> Vec<String> {
+            values
+                .iter()
+                .map(|v| {
+                    serde_json::to_value(v)
+                        .unwrap()
+                        .as_str()
+                        .unwrap()
+                        .to_string()
+                })
+                .collect()
+        }
+        assert_eq!(
+            names(&[
+                TerminalMouseForwarding::Requested,
+                TerminalMouseForwarding::AltScreen
+            ]),
+            TerminalMouseForwarding::OPTIONS
+        );
+        assert_eq!(
+            names(&[
+                TerminalGraphics::Auto,
+                TerminalGraphics::Kitty,
+                TerminalGraphics::Sixel,
+                TerminalGraphics::HalfBlocks
+            ]),
+            TerminalGraphics::OPTIONS
+        );
+        assert_eq!(
+            names(&[
+                TerminalImageAdvertising::Auto,
+                TerminalImageAdvertising::Always,
+                TerminalImageAdvertising::Never
+            ]),
+            TerminalImageAdvertising::OPTIONS
+        );
+    }
+
     use super::*;
 
     /// View > Keybinding Style offers every built-in keymap, the same list

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::{get_terminal_size, ClientExitReason};
+use super::{get_terminal_size, send_cell_size, ClientExitReason};
 use crate::server::ipc::ClientConnection;
 use crate::server::protocol::ClientControl;
 use crate::services::fd_wait::wait_readable;
@@ -54,6 +54,10 @@ pub fn relay_loop(
         conn.write_control(&msg)?;
     }
 
+    // The cell size in pixels, for the images programs in the editor's
+    // terminals show.
+    send_cell_size(conn)?;
+
     loop {
         // Check for resize
         if resize_flag.swap(false, Ordering::SeqCst) {
@@ -64,6 +68,7 @@ pub fn relay_loop(
                 })
                 .unwrap();
                 conn.write_control(&resize_msg)?;
+                send_cell_size(conn)?;
             }
         }
 

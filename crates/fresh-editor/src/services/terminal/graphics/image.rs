@@ -1,0 +1,336 @@
+//! Images programs transmitted, and the pieces of them a frame draws.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+static NEXT_IMAGE_KEY: AtomicU64 = AtomicU64::new(1);
+
+/// One image a program transmitted, as it sent it.
+pub struct ImageData {
+    key: u64,
+    /// 24 (RGB), 32 (RGBA) or 100 (PNG).
+    pub format: u32,
+    /// Size in pixels.
+    pub width: u32,
+    pub height: u32,
+    /// The data, base64-decoded (and inflated, if it was compressed).
+    pub bytes: Vec<u8>,
+    decoded: OnceLock<Option<Arc<Rgba>>>,
+    /// See [`Self::compressed`].
+    compressed: OnceLock<Option<Vec<u8>>>,
+    /// Scaled renditions, for backends that draw the pixels themselves.
+    pub(crate) renditions: Mutex<Vec<(RenditionKey, Arc<Vec<u8>>)>>,
+}
+
+/// What a scaled rendition was made for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct RenditionKey {
+    pub kind: u8,
+    pub grid: (u16, u16),
+    pub src: [u32; 4],
+    pub part: [u16; 4],
+    pub cell: (u16, u16),
+}
+
+/// Decoded pixels, 4 bytes (RGBA) each.
+pub struct Rgba {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+impl std::fmt::Debug for ImageData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImageData")
+            .field("key", &self.key)
+            .field("format", &self.format)
+            .field("size", &(self.width, self.height))
+            .field("bytes", &self.bytes.len())
+            .finish()
+    }
+}
+
+impl ImageData {
+    pub(crate) fn new(format: u32, width: u32, height: u32, bytes: Vec<u8>) -> Self {
+        Self {
+            key: NEXT_IMAGE_KEY.fetch_add(1, Ordering::Relaxed),
+            format,
+            width,
+            height,
+            bytes,
+            decoded: OnceLock::new(),
+            compressed: OnceLock::new(),
+            renditions: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Unique across the process: the identity an outer terminal knows this
+    /// image by.
+    pub fn key(&self) -> u64 {
+        self.key
+    }
+
+    /// The memory the image can take: its data, once drawn its decoded
+    /// pixels, and once sent to an outer kitty its compressed copy (each kept
+    /// for as long as the image is). What a terminal's image quota counts, so
+    /// a small PNG of a huge image is charged for what it decodes to.
+    ///
+    /// A fixed function of the image, never of which of those exist yet, so
+    /// the quota adds and subtracts the same amount for it.
+    pub fn footprint(&self) -> usize {
+        let pixels = u64::from(self.width) * u64::from(self.height);
+        // An image too large to decode never is.
+        let pixels = if pixels > super::render::MAX_DECODED_PIXELS {
+            0
+        } else {
+            pixels * 4
+        };
+        // The compressed copy is kept only when smaller than the data.
+        let compressed = if self.format == 100 {
+            0
+        } else {
+            self.bytes.len()
+        };
+        self.bytes
+            .len()
+            .saturating_add(compressed)
+            .saturating_add(usize::try_from(pixels).unwrap_or(usize::MAX))
+    }
+
+    /// The data zlib-compressed, for sending to an outer kitty (`o=z`): made
+    /// once, on first use, and kept. `None` for a PNG, which is compressed
+    /// already, and for data compressing does not make smaller; send the
+    /// data as it is then.
+    ///
+    /// Derived from `bytes`, which never change, so it can't go stale.
+    pub fn compressed(&self) -> Option<&[u8]> {
+        self.compressed
+            .get_or_init(|| {
+                if self.format == 100 {
+                    return None;
+                }
+                let z = super::zlib::compress(&self.bytes);
+                (z.len() < self.bytes.len()).then_some(z)
+            })
+            .as_deref()
+    }
+
+    /// The pixels, decoded once on first use; `None` if they don't decode.
+    pub fn decoded(&self) -> Option<Arc<Rgba>> {
+        self.decoded
+            .get_or_init(|| super::render::decode(self).map(Arc::new))
+            .clone()
+    }
+}
+
+/// A piece of a placement for a frame to draw: which part of the placement's
+/// cell grid, at which cell of the terminal's screen.
+#[derive(Debug, Clone)]
+pub struct ImageDraw {
+    pub image: Arc<ImageData>,
+    /// Identifies the placement within its terminal, stable across frames.
+    pub placement: u32,
+    /// The placement's size in cells.
+    pub grid: (u16, u16),
+    /// The source rectangle of the image it shows, in pixels.
+    pub src: [u32; 4],
+    /// The part of the grid shown: first column, first row, columns, rows.
+    pub part: [u16; 4],
+    /// The screen cell (column, row) of the part's top-left; may lie off
+    /// screen before [`Self::clip`].
+    pub at: (i32, i32),
+    /// Stacking: negative draws under text.
+    pub z: i32,
+    /// Pixel offset of the image within its first cell.
+    pub offset: (u32, u32),
+    /// How the image is sized to the placement's cells.
+    pub fit: Fit,
+    /// Shown by the program's own Unicode placeholder cells (a virtual
+    /// placement), which an outer kitty can draw itself.
+    pub placeholder: bool,
+}
+
+impl ImageDraw {
+    /// The part that falls within a `cols` × `rows` screen, if any.
+    pub fn clip(&self, cols: u16, rows: u16) -> Option<ImageDraw> {
+        // In i64: `at` comes from a program's offsets and may be anywhere.
+        let [c0, r0, w, h] = self.part.map(i64::from);
+        let (x, y) = (i64::from(self.at.0), i64::from(self.at.1));
+        let left = (-x).max(0);
+        let top = (-y).max(0);
+        let right = (x + w).min(i64::from(cols)) - x;
+        let bottom = (y + h).min(i64::from(rows)) - y;
+        if right <= left || bottom <= top {
+            return None;
+        }
+        let mut out = self.clone();
+        out.part = [
+            (c0 + left) as u16,
+            (r0 + top) as u16,
+            (right - left) as u16,
+            (bottom - top) as u16,
+        ];
+        out.at = ((x + left) as i32, (y + top) as i32);
+        Some(out)
+    }
+
+    /// Whether this is the whole placement.
+    pub fn is_whole(&self) -> bool {
+        self.part == [0, 0, self.grid.0, self.grid.1]
+    }
+
+    /// Screen pixels per source pixel, across and down, for `cell`-sized
+    /// cells — as kitty sizes a placement.
+    pub fn scale(&self, cell: (u16, u16)) -> (f64, f64) {
+        let (w, h) = (f64::from(self.src[2].max(1)), f64::from(self.src[3].max(1)));
+        let across = f64::from(self.grid.0) * f64::from(cell.0) / w;
+        let down = f64::from(self.grid.1) * f64::from(cell.1) / h;
+        match self.fit {
+            Fit::Natural => (1.0, 1.0),
+            Fit::Width => (across, across),
+            Fit::Height => (down, down),
+            Fit::Stretch => (across, down),
+            Fit::Contain => {
+                let s = across.min(down);
+                (s, s)
+            }
+        }
+    }
+
+    /// Where the image's top-left is within the placement, in pixels: the
+    /// program's offset, or centered in the cells when it is fitted inside
+    /// them ([`Fit::Contain`]).
+    pub fn origin(&self, cell: (u16, u16)) -> (f64, f64) {
+        if self.fit != Fit::Contain {
+            return (f64::from(self.offset.0), f64::from(self.offset.1));
+        }
+        let (k, _) = self.scale(cell);
+        let gw = f64::from(self.grid.0) * f64::from(cell.0);
+        let gh = f64::from(self.grid.1) * f64::from(cell.1);
+        (
+            ((gw - f64::from(self.src[2]) * k) / 2.0).max(0.0),
+            ((gh - f64::from(self.src[3]) * k) / 2.0).max(0.0),
+        )
+    }
+
+    /// The source rectangle (pixels) the part shows. `None` when the part
+    /// shows only the space beside the image.
+    pub fn part_source(&self, cell: (u16, u16)) -> Option<[u32; 4]> {
+        let [sx, sy, sw, sh] = self.src;
+        if sw == 0 || sh == 0 {
+            return None;
+        }
+        let (kx, ky) = self.scale(cell);
+        let (cw, ch) = (f64::from(cell.0), f64::from(cell.1));
+        let (ox, oy) = self.origin(cell);
+        let [c0, r0, w, h] = self.part.map(f64::from);
+        let (sw, sh) = (f64::from(sw), f64::from(sh));
+        let x0 = ((c0 * cw - ox) / kx).floor().clamp(0.0, sw);
+        let y0 = ((r0 * ch - oy) / ky).floor().clamp(0.0, sh);
+        let x1 = (((c0 + w) * cw - ox) / kx).ceil().clamp(0.0, sw);
+        let y1 = (((r0 + h) * ch - oy) / ky).ceil().clamp(0.0, sh);
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        Some([
+            sx + x0 as u32,
+            sy + y0 as u32,
+            (x1 - x0) as u32,
+            (y1 - y0) as u32,
+        ])
+    }
+}
+
+/// How a placement's image is sized to its cells, as the program asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fit {
+    /// No size given: drawn at its own pixel size.
+    Natural,
+    /// Columns given: scaled to that width, the height following.
+    Width,
+    /// Rows given: scaled to that height, the width following.
+    Height,
+    /// Both given: stretched to fill them.
+    Stretch,
+    /// Fitted inside the cells keeping its aspect ratio, centered — how
+    /// kitty fills a virtual placement's Unicode placeholders.
+    Contain,
+}
+
+impl Fit {
+    /// The fit for a placement given `columns` and `rows` (0 = not given).
+    pub fn of(columns: u32, rows: u32) -> Self {
+        match (columns, rows) {
+            (0, 0) => Self::Natural,
+            (_, 0) => Self::Width,
+            (0, _) => Self::Height,
+            _ => Self::Stretch,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_image_is_charged_for_the_pixels_it_decodes_to() {
+        // A small PNG of a large image costs what it decodes to.
+        let png = ImageData::new(100, 4096, 4096, vec![0; 100]);
+        assert_eq!(png.footprint(), 100 + 4096 * 4096 * 4);
+        // One too large to ever decode costs only its data.
+        let huge = ImageData::new(100, 100_000, 100_000, vec![0; 100]);
+        assert_eq!(huge.footprint(), 100);
+        // Raw pixels: the data, a compressed copy at most as large, and the
+        // decoded pixels; the same before and after the copy is made.
+        let raw = ImageData::new(32, 16, 16, vec![7; 16 * 16 * 4]);
+        let before = raw.footprint();
+        assert_eq!(before, 3 * 16 * 16 * 4);
+        raw.compressed();
+        assert_eq!(raw.footprint(), before);
+    }
+
+    #[test]
+    fn compressed_data_is_kept_only_when_smaller() {
+        let flat = ImageData::new(32, 64, 64, vec![9; 64 * 64 * 4]);
+        let z = flat.compressed().expect("flat pixels compress");
+        assert!(z.len() < flat.bytes.len());
+        assert_eq!(
+            super::super::zlib::decompress(z, flat.bytes.len()).unwrap(),
+            flat.bytes
+        );
+        // Made once: the same bytes every time.
+        assert_eq!(flat.compressed().unwrap().as_ptr(), z.as_ptr());
+        // Too small to gain anything, and a PNG: sent as they are.
+        assert!(ImageData::new(24, 1, 1, vec![1, 2, 3])
+            .compressed()
+            .is_none());
+        assert!(ImageData::new(100, 1, 1, vec![0; 64])
+            .compressed()
+            .is_none());
+    }
+
+    #[test]
+    fn clipping_and_source_of_a_part() {
+        let image = Arc::new(ImageData::new(100, 100, 40, Vec::new()));
+        let draw = ImageDraw {
+            image,
+            placement: 1,
+            grid: (10, 2),
+            src: [0, 0, 100, 40],
+            part: [0, 0, 10, 2],
+            at: (-3, 5),
+            z: 0,
+            offset: (0, 0),
+            fit: Fit::Stretch,
+            placeholder: false,
+        };
+        let clipped = draw.clip(5, 6).unwrap();
+        assert_eq!(clipped.part, [3, 0, 5, 1]);
+        assert_eq!(clipped.at, (0, 5));
+        // 10x20 cells, the image fills 10x2 cells exactly (100x40 px).
+        assert_eq!(clipped.part_source((10, 20)), Some([30, 0, 50, 20]));
+        assert!(draw.clip(5, 5).is_none());
+        assert!(draw.is_whole());
+    }
+}
