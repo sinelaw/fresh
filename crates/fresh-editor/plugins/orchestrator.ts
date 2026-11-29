@@ -5811,8 +5811,8 @@ const MAX_CONCURRENT_GIT_PROBES = 6;
 
 // Sessions whose worktree is being moved or removed. Every probe runs with its
 // cwd inside the worktree, and Windows refuses to delete (or rename) a
-// directory a live process is sitting in: a poll-tick `git status` or
-// `gh pr view` still running in the next row of a bulk Delete failed it with
+// directory a live process is sitting in: a poll-tick `git status` (or, when
+// PR probes ran per worktree, `gh pr view`) in the next row of a bulk Delete failed it with
 // "Permission denied". `holdProbesOff` stops a session's probes from spawning,
 // kills the ones already running, and waits for them to exit before the
 // caller touches the directory.
@@ -5970,10 +5970,10 @@ function drainPrProbes(): void {
     group.push(s);
     groups.set(key, group);
   }
-  for (const group of groups.values()) {
+  for (const [key, group] of groups) {
     for (let i = 0; i < group.length; i += PR_BATCH_MAX_SESSIONS) {
       if (prBatchesInFlight >= MAX_CONCURRENT_PR_BATCHES) return;
-      void probePrBatch(group.slice(i, i + PR_BATCH_MAX_SESSIONS));
+      void probePrBatch(key, group.slice(i, i + PR_BATCH_MAX_SESSIONS));
     }
   }
 }
@@ -5985,20 +5985,51 @@ function prBatchQuery(branches: number): string {
   const lookups = Array.from(
     { length: branches },
     (_, i) =>
-      `p${i}: pullRequests(headRefName: $b${i}, first: 5, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { ...pr } }`,
+      `p${i}: pullRequests(headRefName: $b${i}, first: 30, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { ...pr } }`,
   ).join(" ");
-  return `query($owner: String!, $name: String!, ${vars}) { repository(owner: $owner, name: $name) { ${lookups} } } ` +
+  return `query($owner: String!, $name: String!, ${vars}) { repository(owner: $owner, name: $name) { defaultBranchRef { name } ${lookups} } } ` +
     "fragment pr on PullRequest { number state isDraft reviewDecision mergeable isCrossRepository " +
     "comments { totalCount } commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) " +
     "{ nodes { __typename ... on CheckRun { status conclusion } ... on StatusContext { state } } } } } } } }";
 }
 
-// The PR `gh pr view <branch>` would show: this repository's own branch
-// before a fork's of the same name, an open one before the newest.
-function pickPr(nodes: Record<string, unknown>[]): Record<string, unknown> | undefined {
-  const own = nodes.filter((n) => !n.isCrossRepository);
-  const pool = own.length > 0 ? own : nodes;
-  return pool.find((n) => n.state === "OPEN") ?? pool[0];
+// The PR `gh pr view <branch>` shows: one from this repository's own branch
+// (never a fork's of the same name), open before newest, and only an open
+// one when the branch is the default branch.
+function pickPr(
+  nodes: Record<string, unknown>[],
+  branch: string,
+  defaultBranch: string | undefined,
+): Record<string, unknown> | undefined {
+  const own = nodes.filter(
+    (n) => !n.isCrossRepository && (branch !== defaultBranch || n.state === "OPEN"),
+  );
+  return own.find((n) => n.state === "OPEN") ?? own[0];
+}
+
+// Which repository a checkout's PRs are in, as `gh pr view` works it out
+// (`gh repo view` resolves the same way, `gh repo set-default` included).
+// Kept per checkout for a while; `null` when gh can't tell.
+const PR_REPO_TTL_MS = 10 * 60_000;
+const prRepos = new Map<string, { at: number; repo: { owner: string; name: string } | null }>();
+async function prRepo(
+  key: string,
+  members: AgentSession[],
+  cwd: string,
+): Promise<{ owner: string; name: string } | null> {
+  const known = prRepos.get(key);
+  if (known && Date.now() - known.at < PR_REPO_TTL_MS) return known.repo;
+  const r = await probeSpawnFor(members, cwd, "gh", ["repo", "view", "--json", "owner,name"]);
+  let repo: { owner: string; name: string } | null = null;
+  try {
+    const j = JSON.parse(r.stdout || "{}") as { owner?: { login?: string }; name?: string };
+    if (r.code === 0 && j.owner?.login && j.name) repo = { owner: j.owner.login, name: j.name };
+  } catch (_e) {
+    // Not JSON: no repository.
+  }
+  // A killed run says nothing: asked again next time.
+  if (!members.some((m) => probesHeldOff.has(m.id))) prRepos.set(key, { at: Date.now(), repo });
+  return repo;
 }
 
 function prInfo(n: Record<string, unknown>): PrInfo {
@@ -6021,7 +6052,7 @@ function prInfo(n: Record<string, unknown>): PrInfo {
   };
 }
 
-async function probePrBatch(members: AgentSession[]): Promise<void> {
+async function probePrBatch(key: string, members: AgentSession[]): Promise<void> {
   prBatchesInFlight++;
   const priors = new Map(members.map((s) => [s.id, s.pr] as const));
   for (const s of members) {
@@ -6034,17 +6065,23 @@ async function probePrBatch(members: AgentSession[]): Promise<void> {
   try {
     const branches = await Promise.all(members.map((s) => sessionBranch(s)));
     const queried = [...new Set(branches.filter((b) => b))];
+    const cwd = members[0].projectPath || members[0].root;
+    // gh unavailable, or not a GitHub repository: no PRs.
+    const repo = queried.length > 0 ? await prRepo(key, members, cwd) : null;
     let pulls: Record<string, { nodes?: Record<string, unknown>[] } | null> = {};
-    if (queried.length > 0) {
-      const args = ["api", "graphql", "-F", "owner={owner}", "-F", "name={repo}"];
+    let defaultBranch: string | undefined;
+    if (repo) {
+      const args = ["api", "graphql", "-f", `owner=${repo.owner}`, "-f", `name=${repo.name}`];
       queried.forEach((b, i) => args.push("-f", `b${i}=${b}`));
       args.push("-f", `query=${prBatchQuery(queried.length)}`);
-      const r = await probeSpawnFor(members, members[0].projectPath || members[0].root, "gh", args);
-      // A failed run (`gh` unavailable, not a GitHub remote) finds no PRs.
-      if (r.code === 0) {
-        const j = JSON.parse(r.stdout || "{}") as { data?: { repository?: typeof pulls | null } };
-        pulls = j.data?.repository ?? {};
-      }
+      const r = await probeSpawnFor(members, cwd, "gh", args);
+      // Read even when gh reports errors: the lookups that worked still count.
+      const j = JSON.parse(r.stdout || "{}") as {
+        data?: { repository?: Record<string, unknown> | null };
+      };
+      const repository = j.data?.repository ?? {};
+      pulls = repository as typeof pulls;
+      defaultBranch = (repository.defaultBranchRef as { name?: string } | null)?.name;
     }
     members.forEach((s, i) => {
       // The checkout moved on while gh answered (see `probeGit`): this PR is
@@ -6054,7 +6091,7 @@ async function probePrBatch(members: AgentSession[]): Promise<void> {
         return;
       }
       const at = branches[i] ? queried.indexOf(branches[i]) : -1;
-      const pr = at >= 0 ? pickPr(pulls[`p${at}`]?.nodes ?? []) : undefined;
+      const pr = at >= 0 ? pickPr(pulls[`p${at}`]?.nodes ?? [], branches[i], defaultBranch) : undefined;
       found.set(
         s.id,
         pr
@@ -19994,23 +20031,23 @@ editor.on("resize", () => {
 // sweep recomputes (and idles) every quiet session at once.
 let idleSweepToken = 0;
 // Output arrives dozens of times a second and each refresh rebuilds the
-// whole dock: the first after a quiet spell goes at once, the rest at most
-// every OUTPUT_REFRESH_MIN_INTERVAL_MS.
+// whole dock: one that changes what a row shows (`now`) goes at once, the
+// rest at most every OUTPUT_REFRESH_MIN_INTERVAL_MS.
 const OUTPUT_REFRESH_MIN_INTERVAL_MS = 250;
 let outputRefreshPending = false;
 let lastOutputRefreshAt = 0;
-function scheduleOutputRefresh(): void {
-  if (outputRefreshPending) return;
+function scheduleOutputRefresh(now: boolean): void {
   const run = (): void => {
     lastOutputRefreshAt = Date.now();
     sweepAttention();
     refreshOpenDialog();
   };
   const wait = OUTPUT_REFRESH_MIN_INTERVAL_MS - (Date.now() - lastOutputRefreshAt);
-  if (wait <= 0) {
+  if (now || (wait <= 0 && !outputRefreshPending)) {
     run();
     return;
   }
+  if (outputRefreshPending) return;
   outputRefreshPending = true;
   void editor.delay(wait).then(() => {
     outputRefreshPending = false;
@@ -20055,7 +20092,9 @@ editor.on("terminal_output", (payload) => {
     // WORK_MIN_MS while the user was looking at another window, there is
     // unseen work. Output while the window is active is seen as it
     // happens, so it never arms the flag (and clears a stale one).
-    if (s.lastOutputAt === null || now - s.lastOutputAt >= IDLE_AFTER_MS) {
+    // A quiet session starting to print flips its row to working.
+    const startsWork = s.lastOutputAt === null || now - s.lastOutputAt >= IDLE_AFTER_MS;
+    if (startsWork) {
       s.burstStartAt = now;
     }
     if (s.id === editor.activeWindow()) {
@@ -20095,6 +20134,7 @@ editor.on("terminal_output", (payload) => {
     // terminal (when it has one) so a second shell the user opened in the
     // same window can't hijack the workspace name.
     const title = (payload.terminal_title ?? "").trim();
+    let renamed = false;
     if (
       title &&
       (s.terminalId === null || s.terminalId === payload.terminal_id) &&
@@ -20102,8 +20142,9 @@ editor.on("terminal_output", (payload) => {
     ) {
       s.terminalTitle = title;
       applyResolvedLabel(s);
+      renamed = true;
     }
-    scheduleOutputRefresh();
+    scheduleOutputRefresh(startsWork || renamed);
     // Ensure the row flips back to idle once output stops, even if no
     // further event arrives to trigger a render.
     scheduleIdleSweep();

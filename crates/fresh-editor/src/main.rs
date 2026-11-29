@@ -7827,9 +7827,9 @@ fn poll_with_gpm(
         // stdin (and GPM) idle for the whole wait: resolve a buffered lone
         // `ESC` as the Escape key, mirroring the no-GPM `reader.poll` path so a
         // pending Escape still registers here (no-op when nothing is pending).
-        // Not after a zero wait: that only asked what had arrived, and the
-        // rest of a sequence may be on its way.
-        if !timeout.is_zero() {
+        // A zero wait only asked what had arrived, so it resolves one only
+        // once it is overdue.
+        if !timeout.is_zero() || reader.escape_overdue() {
             reader.flush_pending_escape();
         }
         return Ok(reader.next_buffered().or_else(|| reader.take_resize()));

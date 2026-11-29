@@ -495,6 +495,15 @@ mod tests {
         let moved = t.image_draws();
         assert_eq!(moved.len(), 1, "{moved:?}");
         assert_eq!(moved[0].at, (3, 5));
+        // Split by a line inserted between its rows, then placed again where
+        // its top row is: a new placement, so once its cells are erased the
+        // old second row, still marked, doesn't bring it back.
+        put(&mut t, "2;1", 0);
+        t.process_output(b"\x1b[3;1H\x1b[L");
+        put(&mut t, "2;1", 10);
+        assert_eq!(positions(&t), vec![((0, 1), [0, 0, 3, 2])]);
+        t.process_output(b"\x1b[2;1H\x1b[2K\x1b[3;1H\x1b[2K");
+        assert!(positions(&t).is_empty(), "{:?}", positions(&t));
     }
 
     /// Timing harness, not a check: a document viewer re-placing one page

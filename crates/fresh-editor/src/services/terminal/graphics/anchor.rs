@@ -73,9 +73,9 @@ pub(crate) fn without_marker(zerowidth: &[char]) -> &[char] {
 
 /// Put `place` in the grid at the cursor: move the cursor past it as the
 /// protocol says (unless it says not to) and mark the cells it covers.
-/// Returns the placement id it marked them with: `place.previous` when the
-/// placement it replaces already sat exactly there (its cells keep their
-/// markers), `place.placement` otherwise.
+/// Returns the placement id the cells carry: `place.previous` when the
+/// placement it replaces sits exactly there, every cell still marked (they
+/// are left as they are), `place.placement` otherwise.
 pub(super) fn anchor<L: EventListener>(
     term: &mut Term<L>,
     parser: &mut Processor,
@@ -110,40 +110,28 @@ pub(super) fn anchor<L: EventListener>(
     let screen_lines = term.screen_lines() as i32;
     let grid = term.grid_mut();
     let on_grid = |line: i32| line >= -history && line < screen_lines;
-    // Same size, and its top-left cell still marked as its top-left: the
-    // placement it replaces is exactly here, so its id is kept.
-    let placement = match place.previous {
-        Some(previous)
-            if x0 < screen_cols
-                && on_grid(top)
-                && grid[Line(top)][Column(x0)]
-                    .zerowidth()
-                    .and_then(parse_marker)
-                    == Some((previous, 0, 0)) =>
-        {
-            previous
-        }
-        _ => place.placement,
+    let cells = || {
+        (0..rows)
+            .filter(|&dy| on_grid(top + dy))
+            .flat_map(move |dy| {
+                (0..usize::from(place.cols))
+                    .take_while(move |dx| x0 + dx < screen_cols)
+                    .map(move |dx| (Line(top + dy), Column(x0 + dx), dx as u16, dy as u16))
+            })
     };
-    for dy in 0..rows {
-        let line = top + dy;
-        if !on_grid(line) {
-            continue;
-        }
-        for dx in 0..usize::from(place.cols) {
-            let col = x0 + dx;
-            if col >= screen_cols {
-                break;
-            }
-            mark_cell(
-                &mut grid[Line(line)][Column(col)],
-                placement,
-                dx as u16,
-                dy as u16,
-            );
-        }
+    // Every cell already marked as this cell of the placement it replaces:
+    // that one is exactly here, none of it elsewhere, so its id is kept.
+    if let Some(previous) = place.previous.filter(|&previous| {
+        cells().all(|(line, col, dx, dy)| {
+            grid[line][col].zerowidth().and_then(parse_marker) == Some((previous, dx, dy))
+        })
+    }) {
+        return previous;
     }
-    placement
+    for (line, col, dx, dy) in cells() {
+        mark_cell(&mut grid[line][col], place.placement, dx, dy);
+    }
+    place.placement
 }
 
 /// Write the marker of column `dx`, row `dy` of placement `placement` into

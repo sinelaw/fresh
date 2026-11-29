@@ -258,6 +258,8 @@ pub struct TtyReader {
     stdin_fd: RawFd,
     /// Also ends a wait: see [`Self::wake_on`].
     wake_fd: Option<RawFd>,
+    /// Since when a lone `ESC` has been buffered with nothing after it.
+    escape_since: Option<Instant>,
 }
 
 impl TtyReader {
@@ -273,6 +275,7 @@ impl TtyReader {
             queue: VecDeque::new(),
             stdin_fd: std::io::stdin().as_raw_fd(),
             wake_fd: None,
+            escape_since: None,
         }
     }
 
@@ -326,6 +329,18 @@ impl TtyReader {
                 break;
             }
         }
+        self.escape_since = if self.parser.escape_pending() {
+            self.escape_since.or_else(|| Some(Instant::now()))
+        } else {
+            None
+        };
+    }
+
+    /// A buffered lone `ESC` has waited a further [`ESC_GRACE`] for the rest
+    /// of a sequence: even a poll that doesn't wait may now resolve it.
+    pub fn escape_overdue(&self) -> bool {
+        self.escape_since
+            .is_some_and(|since| since.elapsed() >= ESC_GRACE)
     }
 
     /// Resolve a buffered lone `ESC` as the Escape key press, queueing the
@@ -339,6 +354,7 @@ impl TtyReader {
     /// sinelaw/fresh#2793 structurally impossible: while bytes are still
     /// arriving the `ESC` stays buffered and combines with its continuation.
     pub fn flush_pending_escape(&mut self) {
+        self.escape_since = None;
         for ev in self.parser.flush() {
             self.push_coalesced(ev);
         }
@@ -454,11 +470,11 @@ impl TtyReader {
         }
         if stdin {
             self.drain_stdin();
-        } else if !woken && !wait.is_zero() {
+        } else if !woken && (!wait.is_zero() || self.escape_overdue()) {
             // stdin idle for the whole wait: a buffered lone `ESC` is now
             // unambiguously the Escape key (no-op when nothing is pending).
-            // Not after a zero wait: that only asked what had arrived, and
-            // the rest of a sequence may be on its way.
+            // A zero wait only asked what had arrived, so it resolves one
+            // only once it is overdue.
             self.flush_pending_escape();
         }
         Ok(self.next_buffered().or_else(|| self.take_resize()))
@@ -482,6 +498,7 @@ impl TtyReader {
             queue: VecDeque::new(),
             stdin_fd: fd,
             wake_fd: None,
+            escape_since: None,
         }
     }
 }
@@ -659,8 +676,8 @@ mod tests {
     }
 
     /// A zero-timeout poll only asks what has arrived: a lone `ESC` stays
-    /// pending through it, so the rest of its sequence still joins it. A poll
-    /// that waits and sees nothing resolves it as before.
+    /// pending through it, so the rest of its sequence still joins it, until it
+    /// is overdue. A poll that waits and sees nothing resolves it as before.
     #[test]
     fn a_zero_wait_does_not_resolve_a_lone_escape() {
         let pipe = Pipe::new();
@@ -679,6 +696,18 @@ mod tests {
         pipe.write(b"\x1b");
         reader.drain_stdin();
         let event = reader.poll(Duration::from_millis(20)).unwrap();
+        assert!(
+            matches!(event, Some(InputEvent::Key(k)) if k.code == KeyCode::Esc),
+            "expected Esc, got {event:?}",
+        );
+
+        // Overdue, even a zero wait resolves it: a loop polling only that way
+        // (frames back to back) doesn't hold Escape back.
+        pipe.write(b"\x1b");
+        reader.drain_stdin();
+        assert!(reader.poll(Duration::ZERO).unwrap().is_none());
+        std::thread::sleep(ESC_GRACE);
+        let event = reader.poll(Duration::ZERO).unwrap();
         assert!(
             matches!(event, Some(InputEvent::Key(k)) if k.code == KeyCode::Esc),
             "expected Esc, got {event:?}",

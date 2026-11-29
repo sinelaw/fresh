@@ -555,8 +555,13 @@ impl ImageCompositor {
             .filter(|image| seen.insert(image.key()))
             .filter(|image| !self.is_sent(image) && image.pixel_bytes() <= room)
             .collect();
+        // Compressed ahead only as far as they fit the budget together.
+        let mut left = room;
         for image in &candidates {
-            image.compress_in_background();
+            if image.pixel_bytes() <= left {
+                left -= image.pixel_bytes();
+                image.compress_in_background();
+            }
         }
         if !transmitted {
             if let Some(image) = candidates.iter().find(|image| image.compressed_ready()) {
@@ -1028,12 +1033,13 @@ mod tests {
     fn a_large_image_goes_ahead_once_its_compressed_copy_is_made() {
         let host = host(GraphicsBackend::Kitty);
         let mut comp = ImageCompositor::default();
-        // 1 MiB of raw pixels: compressed on a thread of its own, which the
+        // 4 MiB of raw pixels: compressed on a thread of its own, which the
         // frame starts (nothing started it when the image arrived, as when
         // it arrived under another backend).
-        let big = image(512, 512);
+        let big = image(1024, 1024);
         assert!(!big.compressed_ready());
         let first = held_frame(&host, &mut comp, std::slice::from_ref(&big));
+        assert_eq!(first, "", "not compressed in the frame");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while !big.compressed_ready() {
             assert!(
@@ -1042,11 +1048,9 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        if !first.contains("a=t,") {
-            assert!(comp.wants_frame(), "ready, so a frame is asked for");
-            let next = held_frame(&host, &mut comp, std::slice::from_ref(&big));
-            assert!(next.contains("a=t,q=2,i=1,"), "{next}");
-        }
+        assert!(comp.wants_frame(), "ready, so a frame is asked for");
+        let next = held_frame(&host, &mut comp, std::slice::from_ref(&big));
+        assert!(next.contains("a=t,q=2,i=1,"), "{next}");
         assert!(!comp.wants_frame());
     }
 
