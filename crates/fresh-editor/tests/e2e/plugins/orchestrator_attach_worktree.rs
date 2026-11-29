@@ -700,8 +700,9 @@ fn bulk_delete_kills_probes_parked_in_the_worktrees() {
         });
     // Their probes were stopped, not merely outlived.
     for pid in pids {
-        let alive = std::process::Command::new("kill")
-            .args(["-0", &pid])
+        // The shell's own `kill`: not every system has the program.
+        let alive = std::process::Command::new("sh")
+            .args(["-c", &format!("kill -0 {pid} 2>/dev/null")])
             .status()
             .unwrap();
         assert!(
