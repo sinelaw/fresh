@@ -1106,37 +1106,24 @@ impl crate::app::window::Window {
             );
         }
 
-        // Decide what to run in the restored terminal:
-        //  1. an agent-resume argv (rejoin the conversation), when present
-        //     and resume is enabled — `claude --resume <id>` / `--continue`;
-        //  2. else the launch command (re-run the agent / shell);
-        //  3. else the configured shell.
-        // The resume argv runs as the PTY child through the authority's
-        // wrapper, exactly like a launch command (mirrors
-        // `spawn_terminal_session`).
-        // An agent that quit before its conversation began has nothing to
-        // rejoin (`AgentResume::requires` is not there): it comes back from
-        // its launch command, as a restart of it would.
-        let nothing_to_resume = terminal
-            .agent_resume
-            .as_ref()
-            .and_then(|r| r.requires.as_deref())
-            .is_some_and(|p| self.resume_target_missing(p));
-        let resume_argv = terminal
-            .agent_resume
-            .as_ref()
-            .map(|r| &r.argv)
-            .filter(|argv| {
-                !argv.is_empty()
-                    && self.resources.config.terminal.resume_agents
-                    && !nothing_to_resume
-            });
-        // An OSC 7577 report beats the launch command.
-        let mut program_resume = self.program_resume_plan(terminal);
+        // What runs: an agent terminal as `Window::agent_start` decides
+        // (resume, launch, or a fresh start); otherwise a program that
+        // reported how to resume it (OSC 7577), else the launch command,
+        // else the configured shell. Run through the authority's wrapper,
+        // exactly like a launch command (mirrors `spawn_terminal_session`).
         let launch_argv = terminal.command.as_ref().filter(|argv| !argv.is_empty());
-        let spawn_argv = resume_argv
-            .or(program_resume.as_ref().map(|p| p.argv()))
-            .or(launch_argv);
+        let (_, agent_argv) = self.agent_start(
+            predicted_id,
+            terminal.agent_resume.as_ref(),
+            launch_argv,
+            terminal.cwd.as_deref(),
+        );
+        let mut program_resume = self.program_resume_plan(terminal);
+        let spawn_argv = if terminal.agent_resume.is_some() {
+            agent_argv
+        } else {
+            program_resume.as_ref().map(|p| p.argv()).or(launch_argv)
+        };
         // A terminal saved with the script grant comes back holding it: mint a
         // token bound to *this* (restored) window and stamp it into the child's
         // environment. The saved workspace records only that the grant existed
@@ -1227,15 +1214,13 @@ impl crate::app::window::Window {
         if let Some(argv) = terminal.command.as_ref() {
             self.terminal_commands.insert(terminal_id, argv.clone());
         }
-        if let Some(resume) = terminal.agent_resume.as_ref() {
-            if let Some(path) = resume.requires.as_ref() {
-                self.terminal_resume_requires
-                    .insert(terminal_id, path.clone());
-            }
-            if !resume.argv.is_empty() {
-                self.terminal_resume_commands
-                    .insert(terminal_id, resume.argv.clone());
-            }
+        if let Some(record) = terminal
+            .agent_resume
+            .as_ref()
+            .filter(|r| !r.argv.is_empty())
+        {
+            self.terminal_agent_resume
+                .insert(terminal_id, record.clone());
         }
 
         // Create buffer for this terminal
@@ -1306,28 +1291,16 @@ impl crate::app::window::Window {
         held_by_trust: bool,
     ) -> Option<BufferId> {
         let command = terminal.command.clone().filter(|argv| !argv.is_empty());
-        let resume = terminal
-            .agent_resume
-            .as_ref()
-            .map(|r| r.argv.clone())
-            .filter(|argv| !argv.is_empty());
+        let agent_resume = terminal.agent_resume.clone().filter(|r| !r.argv.is_empty());
         // Carry the launch/resume argv forward under the reserved id so a
         // *later* save re-persists them and the terminal stays restartable
         // across any number of restarts.
         if let Some(argv) = command.as_ref() {
             self.terminal_commands.insert(terminal_id, argv.clone());
         }
-        if let Some(argv) = resume.as_ref() {
-            self.terminal_resume_commands
-                .insert(terminal_id, argv.clone());
-        }
-        let resume_requires = terminal
-            .agent_resume
-            .as_ref()
-            .and_then(|r| r.requires.clone());
-        if let Some(path) = resume_requires.as_ref() {
-            self.terminal_resume_requires
-                .insert(terminal_id, path.clone());
+        if let Some(record) = agent_resume.as_ref() {
+            self.terminal_agent_resume
+                .insert(terminal_id, record.clone());
         }
 
         // Build the buffer the normal way, then drop the live binding the way
@@ -1360,7 +1333,12 @@ impl crate::app::window::Window {
                 backing_path: Some(backing_path),
                 log_path: Some(log_path),
                 command,
-                resume,
+                // Nothing to rejoin when the conversation it needs isn't there.
+                nothing_to_resume: agent_resume
+                    .as_ref()
+                    .and_then(|r| r.requires.as_deref())
+                    .is_some_and(|p| self.resume_target_missing(p)),
+                agent_resume,
                 // A restored terminal is re-persisted by the branch above on
                 // the next save, so it must not be treated as throwaway.
                 ephemeral: false,
@@ -1373,11 +1351,6 @@ impl crate::app::window::Window {
                 // the launch/resume argv above do.
                 auto_title: terminal.auto_title.clone(),
                 held_by_trust,
-                // Nothing to rejoin when the conversation it needs isn't there.
-                nothing_to_resume: resume_requires
-                    .as_deref()
-                    .is_some_and(|p| self.resume_target_missing(p)),
-                resume_requires,
             },
         );
         Some(buffer_id)
@@ -2937,14 +2910,7 @@ impl crate::app::window::Window {
                         root.join(format!("fresh-terminal-{}.txt", terminal_id.0))
                     });
 
-                let agent_resume = self
-                    .terminal_resume_commands
-                    .get(&terminal_id)
-                    .filter(|argv| !argv.is_empty())
-                    .map(|argv| crate::workspace::AgentResume {
-                        argv: argv.clone(),
-                        requires: self.terminal_resume_requires.get(&terminal_id).cloned(),
-                    });
+                let agent_resume = self.terminal_agent_resume.get(&terminal_id).cloned();
                 // Only an *explicit* title is worth persisting; auto-named
                 // tabs re-derive theirs from the live process after restore.
                 let title = self
@@ -3011,14 +2977,7 @@ impl crate::app::window::Window {
                     root.join(format!("fresh-terminal-{}.txt", exited.terminal_id.0))
                 }),
                 command: exited.command.clone(),
-                agent_resume: exited
-                    .resume
-                    .as_ref()
-                    .filter(|argv| !argv.is_empty())
-                    .map(|argv| crate::workspace::AgentResume {
-                        argv: argv.clone(),
-                        requires: exited.resume_requires.clone(),
-                    }),
+                agent_resume: exited.agent_resume.clone(),
                 // One held back only by a Blocked folder (#3778) is saved as
                 // the live terminal it was, so it runs again once trusted.
                 exited: (!exited.held_by_trust).then_some(crate::workspace::ExitedTerminalState {

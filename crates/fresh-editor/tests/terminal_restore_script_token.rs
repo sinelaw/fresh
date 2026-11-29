@@ -102,6 +102,8 @@ fn spawn_agent_terminal(editor: &mut fresh::app::Editor) {
             command: Some(vec!["sh".to_string(), "-c".to_string(), script]),
             title: None,
             resume: None,
+            resume_requires: None,
+            relaunch: None,
             env: None,
             allow_script: true,
             request_id: 0,

@@ -129,10 +129,9 @@ pub struct ExitedTerminal {
     pub log_path: Option<PathBuf>,
     /// Launch argv (`Window::terminal_commands`), absent for a plain shell.
     pub command: Option<Vec<String>>,
-    /// Agent-resume argv (`Window::terminal_resume_commands`) — the argv that
-    /// rejoins the agent's conversation (`claude --resume <id>`) instead of
-    /// starting a fresh one. Absent for non-agent terminals.
-    pub resume: Option<Vec<String>>,
+    /// How the agent rejoins its conversation (`Window::terminal_agent_resume`).
+    /// Absent for non-agent terminals.
+    pub agent_resume: Option<crate::workspace::AgentResume>,
     /// Whether the dead terminal was ephemeral (plugin/Orchestrator-created).
     pub ephemeral: bool,
     /// Whether the dead terminal's child held a script capability token, so a
@@ -163,9 +162,6 @@ pub struct ExitedTerminal {
     /// that named no such path: without one there is no telling, and it is
     /// offered a resume as it always was.
     pub nothing_to_resume: bool,
-    /// The terminal's `resume_requires` path, carried so a workspace save
-    /// keeps it for the next restore.
-    pub resume_requires: Option<std::path::PathBuf>,
 }
 
 impl ExitedTerminal {
@@ -176,8 +172,9 @@ impl ExitedTerminal {
         // An *empty* resume vector is the plain-shell restore marker, not a
         // rejoinable agent — fall through to the launch command rather than
         // reporting no program at all.
-        self.resume
+        self.agent_resume
             .as_ref()
+            .map(|r| &r.argv)
             .filter(|argv| !argv.is_empty())
             .or(self.command.as_ref())
             .and_then(|argv| argv.first())
@@ -196,7 +193,10 @@ impl ExitedTerminal {
     /// <id>` then fails with "No conversation found", and offering it is
     /// offering a second failure.
     pub fn resumes_agent(&self) -> bool {
-        self.resume.as_ref().is_some_and(|argv| !argv.is_empty()) && !self.nothing_to_resume
+        self.agent_resume
+            .as_ref()
+            .is_some_and(|r| !r.argv.is_empty())
+            && !self.nothing_to_resume
     }
 }
 
@@ -1251,20 +1251,13 @@ pub struct Window {
     pub terminal_commands:
         std::collections::HashMap<crate::services::terminal::TerminalId, Vec<String>>,
 
-    /// Argv to run on *restore* instead of re-running the launch command,
-    /// for terminals that carry an agent-resume spec (Orchestrator sets this
-    /// to e.g. `claude --resume <id>` / `claude --continue`). Persisted into
-    /// the workspace's `agent_resume`; absent for plain terminals, which
-    /// just re-run their launch command.
-    pub terminal_resume_commands:
-        std::collections::HashMap<crate::services::terminal::TerminalId, Vec<String>>,
-
-    /// For an agent terminal whose launcher said so, the path whose
-    /// existence means its resume argv has a conversation to rejoin
-    /// (`CreateWindowWithTerminalOptions::resume_requires`). Checked on exit,
-    /// through this window's own filesystem.
-    pub terminal_resume_requires:
-        std::collections::HashMap<crate::services::terminal::TerminalId, std::path::PathBuf>,
+    /// How each agent terminal rejoins its conversation (the Orchestrator's
+    /// `resume`, `resumeRequires` and `relaunch`), persisted as the
+    /// workspace's `agent_resume`. See `app/agent_resume.rs`.
+    pub terminal_agent_resume: std::collections::HashMap<
+        crate::services::terminal::TerminalId,
+        crate::workspace::AgentResume,
+    >,
 
     /// Shell terminals restored running their OSC 7577 program; they get
     /// their shell back when it exits.
@@ -2764,8 +2757,7 @@ impl Window {
             pending_dir_poll_rx: None,
             ephemeral_terminals: std::collections::HashSet::new(),
             terminal_commands: std::collections::HashMap::new(),
-            terminal_resume_commands: std::collections::HashMap::new(),
-            terminal_resume_requires: std::collections::HashMap::new(),
+            terminal_agent_resume: std::collections::HashMap::new(),
             program_resumed_terminals: std::collections::HashSet::new(),
             program_resume_polled_at: None,
             terminal_script_tokens: std::collections::HashMap::new(),
@@ -2844,26 +2836,37 @@ impl Window {
     /// after the cwd in ways not worth re-deriving, and the id alone is
     /// unique.
     ///
-    /// `None` — can't tell — when the folder the path would be in is not
-    /// there at all. That is what a launcher that guessed the agent's
-    /// storage wrong (another config dir, a changed layout) looks like, and a
-    /// wrong "no conversation" would turn a working Resume into a re-launch
-    /// for good; callers fall back to their pre-check behaviour instead.
+    /// `Some(false)` once the folder the path would be in (or, for a missing
+    /// folder, the one above it) is readable and the path isn't there: a
+    /// first run that quit at its trust prompt leaves no `projects` folder at
+    /// all. `None`, can't tell, when not even that is there, and while a
+    /// remote workspace still runs on its local stand-in (before reconnect),
+    /// whose filesystem isn't the one the path is on.
     pub fn resume_target_exists(&self, path: &std::path::Path) -> Option<bool> {
         use crate::model::host_path::HostPath;
         let fs = &self.authority().filesystem;
+        let placeholder = matches!(
+            self.authority_spec,
+            crate::services::authority::SessionAuthoritySpec::RemoteAgent(_)
+        ) && fs.remote_connection_info().is_none();
+        if placeholder {
+            return None;
+        }
         let exists = |p: &std::path::Path| fs.exists(HostPath::from_os_str(p.as_os_str()));
+        let readable = |p: &std::path::Path| p.parent().is_some_and(|d| exists(d));
         let spelled = path.to_string_lossy();
         let Some((dir, rest)) = spelled.split_once("/*/") else {
             if exists(path) {
                 return Some(true);
             }
-            return path.parent().filter(|d| exists(d)).map(|_| false);
+            return readable(path).then_some(false);
         };
-        let entries = fs
-            .read_dir(HostPath::from_os_str(std::ffi::OsStr::new(dir)))
-            .ok()?;
-        Some(entries.iter().any(|e| exists(&e.path.as_path().join(rest))))
+        let dir = std::path::Path::new(dir);
+        match fs.read_dir(HostPath::from_os_str(dir.as_os_str())) {
+            Ok(entries) => Some(entries.iter().any(|e| exists(&e.path.as_path().join(rest)))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => readable(dir).then_some(false),
+            Err(_) => None,
+        }
     }
 
     /// The conversation a terminal's resume needs is known not to be there.
@@ -5874,14 +5877,17 @@ mod exited_terminal_tests {
             backing_path: None,
             log_path: None,
             command: command.map(argv),
-            resume: resume.map(argv),
+            agent_resume: resume.map(|r| crate::workspace::AgentResume {
+                argv: argv(r),
+                requires: None,
+                relaunch: None,
+            }),
             ephemeral: true,
             script_access: false,
             title: None,
             auto_title: None,
             held_by_trust: false,
             nothing_to_resume: false,
-            resume_requires: None,
         }
     }
 
