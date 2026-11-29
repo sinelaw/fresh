@@ -292,7 +292,7 @@ impl KittyGraphics {
             Err(e) => return reply(&cmd, Err(e)),
         };
         if self.host.backend() == GraphicsBackend::Kitty {
-            compress_ahead(&image);
+            image.compress_in_background();
         }
 
         // The id the program will know this image by.
@@ -893,33 +893,6 @@ struct PlaceholderPiece {
     placement: u32,
     origin: (i32, i32),
     draw: ImageDraw,
-}
-
-/// Raw images at least this large are compressed ahead of time.
-pub(super) const COMPRESS_AHEAD_BYTES: usize = 1 << 20;
-
-/// Compress a large raw image for the outer kitty now, on a thread of its
-/// own, rather than in the frame that first shows it: a document viewer
-/// sends its pages up front, and compressing one takes about 10 ms. The
-/// thread holds only its own reference to the image; whichever of it and
-/// the frame asks first makes the copy, and the other gets the same one
-/// ([`ImageData::compressed`]). Smaller images take well under a
-/// millisecond, so they are left to the frame.
-fn compress_ahead(image: &Arc<ImageData>) {
-    if image.format == 100 || image.bytes.len() < COMPRESS_AHEAD_BYTES {
-        return;
-    }
-    let ahead = Arc::clone(image);
-    let spawned = std::thread::Builder::new()
-        .name("kitty-compress".into())
-        .spawn(move || {
-            ahead.compressed();
-        });
-    if spawned.is_err() {
-        // No thread: make it here, so the copy is always made and
-        // `ImageData::compressed_ready` always turns true.
-        image.compressed();
-    }
 }
 
 fn reply(cmd: &Command, result: Result<()>) -> Outcome {

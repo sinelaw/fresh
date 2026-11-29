@@ -454,9 +454,11 @@ impl TtyReader {
         }
         if stdin {
             self.drain_stdin();
-        } else if !woken {
+        } else if !woken && !wait.is_zero() {
             // stdin idle for the whole wait: a buffered lone `ESC` is now
             // unambiguously the Escape key (no-op when nothing is pending).
+            // Not after a zero wait: that only asked what had arrived, and
+            // the rest of a sequence may be on its way.
             self.flush_pending_escape();
         }
         Ok(self.next_buffered().or_else(|| self.take_resize()))
@@ -653,6 +655,33 @@ mod tests {
             ),
             "expected Esc key, got {:?}",
             events[0],
+        );
+    }
+
+    /// A zero-timeout poll only asks what has arrived: a lone `ESC` stays
+    /// pending through it, so the rest of its sequence still joins it. A poll
+    /// that waits and sees nothing resolves it as before.
+    #[test]
+    fn a_zero_wait_does_not_resolve_a_lone_escape() {
+        let pipe = Pipe::new();
+        let mut reader = TtyReader::for_test(pipe.0);
+
+        pipe.write(b"\x1b");
+        reader.drain_stdin();
+        assert!(reader.poll(Duration::ZERO).unwrap().is_none());
+        pipe.write(b"[A");
+        let event = reader.poll(Duration::from_millis(50)).unwrap();
+        assert!(
+            matches!(event, Some(InputEvent::Key(k)) if k.code == KeyCode::Up),
+            "expected Up, got {event:?}",
+        );
+
+        pipe.write(b"\x1b");
+        reader.drain_stdin();
+        let event = reader.poll(Duration::from_millis(20)).unwrap();
+        assert!(
+            matches!(event, Some(InputEvent::Key(k)) if k.code == KeyCode::Esc),
+            "expected Esc, got {event:?}",
         );
     }
 

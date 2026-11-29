@@ -7482,6 +7482,9 @@ where
     let mut last_render_started = last_render;
     let mut needs_render = true;
     let mut pending_event: Option<InputEvent> = None;
+    // When the frame now owed fell due, while input that had already arrived
+    // is handled ahead of it (see below).
+    let mut frame_due_since: Option<Instant> = None;
     // Time of the last real input event, used to start the wave-animation
     // screensaver after the configured idle period. Read from the editor's
     // injected time source so tests can drive idle time deterministically.
@@ -7593,12 +7596,22 @@ where
         // drawn: it is handled first (below), and the frame drawn on the next
         // pass. Frames are paced from their start, so one that takes longer
         // than the budget is followed straight by the next, and without this
-        // only one event would be handled between them. Input that keeps
-        // coming holds the frame back by one frame at most.
-        if frame_due && pending_event.is_none() && last_render.elapsed() < 2 * FRAME_DURATION {
-            pending_event = poll_event(Duration::ZERO, false)?;
-        }
-        if frame_due && pending_event.is_none() {
+        // only one event would be handled between them, however slow the
+        // frames. Counted from when the frame fell due, input that keeps
+        // coming holds it back by one frame at most.
+        let holding_for_input = if frame_due {
+            let since = *frame_due_since.get_or_insert_with(Instant::now);
+            let may_hold = since.elapsed() < FRAME_DURATION;
+            if may_hold && pending_event.is_none() {
+                pending_event = poll_event(Duration::ZERO, false)?;
+            }
+            may_hold && pending_event.is_some()
+        } else {
+            frame_due_since = None;
+            false
+        };
+        if frame_due && !holding_for_input {
+            frame_due_since = None;
             let r0 = Instant::now();
             last_render_started = r0;
             let was_paste_pending = editor.is_paste_pending();
@@ -7814,7 +7827,11 @@ fn poll_with_gpm(
         // stdin (and GPM) idle for the whole wait: resolve a buffered lone
         // `ESC` as the Escape key, mirroring the no-GPM `reader.poll` path so a
         // pending Escape still registers here (no-op when nothing is pending).
-        reader.flush_pending_escape();
+        // Not after a zero wait: that only asked what had arrived, and the
+        // rest of a sequence may be on its way.
+        if !timeout.is_zero() {
+            reader.flush_pending_escape();
+        }
         return Ok(reader.next_buffered().or_else(|| reader.take_resize()));
     }
 

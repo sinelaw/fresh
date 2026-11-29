@@ -293,13 +293,15 @@ pub(crate) struct ImageCompositor {
     sixel_shown: Vec<SixelShown>,
     /// The images the painted panes hold this frame, shown or not.
     held: Vec<Arc<ImageData>>,
-    /// The last frame left an image to send ahead ([`Self::wants_frame`]).
-    ahead_pending: bool,
+    /// The images the last frame could have sent ahead but didn't, weakly:
+    /// whether one is ready to go now is read off it when asked
+    /// ([`Self::wants_frame`]), never remembered.
+    ahead: Vec<Weak<ImageData>>,
 }
 
-/// What Fresh keeps on an outer kitty before sending more ahead of showing
-/// it, in pixel bytes (kitty's own quota is 320 MB): images sent ahead must
-/// not crowd out the ones on screen.
+/// Up to how much of an outer kitty Fresh fills with images sent ahead of
+/// showing them, in pixel bytes (kitty's own quota is 320 MB): an image goes
+/// ahead only if it fits under this with everything already sent.
 const AHEAD_BUDGET: usize = 128 << 20;
 
 impl ImageCompositor {
@@ -318,10 +320,27 @@ impl ImageCompositor {
         self.held = host.take_held();
     }
 
-    /// Whether another frame is wanted to send an image ahead of showing it
-    /// (see [`Self::kitty_frame`]), when nothing else asks for one.
+    /// Whether a frame is wanted to send an image ahead of showing it (see
+    /// [`Self::kitty_frame`]), when nothing else asks for one: one the last
+    /// frame left is ready to go now. One still being compressed asks for
+    /// nothing until it is done; the loop's idle wait notices then.
     pub(crate) fn wants_frame(&self) -> bool {
-        self.ahead_pending
+        let room = self.ahead_room();
+        self.ahead.iter().filter_map(Weak::upgrade).any(|image| {
+            image.compressed_ready() && !self.is_sent(&image) && image.pixel_bytes() <= room
+        })
+    }
+
+    /// The outer kitty has `image` from Fresh.
+    fn is_sent(&self, image: &ImageData) -> bool {
+        self.kitty_images
+            .get(&image.key())
+            .is_some_and(|known| known.sent)
+    }
+
+    /// How much more may be sent ahead ([`AHEAD_BUDGET`]).
+    fn ahead_room(&self) -> usize {
+        AHEAD_BUDGET.saturating_sub(self.sent_pixel_bytes())
     }
 
     /// The outer terminal forgot everything Fresh drew on it (the screen was
@@ -421,11 +440,7 @@ impl ImageCompositor {
             .values()
             .filter(|image| image.sent)
             .filter_map(|image| image.image.upgrade())
-            .map(|image| {
-                (image.width as usize)
-                    .saturating_mul(image.height as usize)
-                    .saturating_mul(4)
-            })
+            .map(|image| image.pixel_bytes())
             .fold(0, usize::saturating_add)
     }
 
@@ -539,32 +554,30 @@ impl ImageCompositor {
         // viewer's later pages: sent ahead, as the program sent them to a
         // kitty of its own, so the frame that first shows one doesn't carry
         // it (a page is half a megabyte compressed). One per frame, in a frame
-        // that sent nothing for what it shows, and only once its compressed
-        // copy is made: no frame gets a second large write, or compresses.
-        // While some are left, the next frame is asked for.
+        // that sent nothing for what it shows, only if it fits the budget,
+        // and only once its compressed copy is made (started here on a thread
+        // of its own if it isn't): no frame gets a second large write or
+        // compresses a large image.
         let held = std::mem::take(&mut self.held);
+        let room = self.ahead_room();
         let mut seen = std::collections::HashSet::new();
-        let unsent: Vec<&Arc<ImageData>> = held
-            .iter()
+        let candidates: Vec<Arc<ImageData>> = held
+            .into_iter()
             .filter(|image| seen.insert(image.key()))
-            .filter(|image| {
-                !self
-                    .kitty_images
-                    .get(&image.key())
-                    .is_some_and(|known| known.sent)
-            })
+            .filter(|image| !self.is_sent(image) && image.pixel_bytes() <= room)
             .collect();
-        self.ahead_pending = !unsent.is_empty() && self.sent_pixel_bytes() < AHEAD_BUDGET;
-        if self.ahead_pending && !transmitted {
-            if let Some(image) = unsent.iter().find(|image| image.compressed_ready()) {
+        for image in &candidates {
+            image.compress_in_background();
+        }
+        if !transmitted {
+            if let Some(image) = candidates.iter().find(|image| image.compressed_ready()) {
                 self.ensure_kitty_image(image, host, out);
-                self.ahead_pending = unsent.len() > 1;
             }
         }
-        // Not kept past the frame: an image a program dropped is deleted
-        // below as soon as nothing else holds it.
-        drop(unsent);
-        drop(held);
+        // Weakly, so an image a program dropped is deleted below as soon as
+        // nothing else holds it.
+        self.ahead = candidates.iter().map(Arc::downgrade).collect();
+        drop(candidates);
 
         // Images no terminal holds any more.
         let gone: Vec<u64> = self
@@ -575,10 +588,11 @@ impl ImageCompositor {
             .collect();
         for key in gone {
             host.forget_kitty_image(key);
+            // Deleted whether or not it counts as sent: after a clear it
+            // doesn't, yet the outer kitty may still hold it, and deleting
+            // an id it doesn't have is harmless.
             if let Some(image) = self.kitty_images.remove(&key) {
-                if image.sent {
-                    out.extend(kitty_command(&format!("a=d,d=I,i={},q=2", image.id), &[]));
-                }
+                out.extend(kitty_command(&format!("a=d,d=I,i={},q=2", image.id), &[]));
             }
         }
     }
@@ -1025,30 +1039,47 @@ mod tests {
     fn a_large_image_goes_ahead_once_its_compressed_copy_is_made() {
         let host = host(GraphicsBackend::Kitty);
         let mut comp = ImageCompositor::default();
-        let big = image(512, 512); // 1 MiB: compressed on a thread of its own
+        // 1 MiB of raw pixels: compressed on a thread of its own, which the
+        // frame starts (nothing started it when the image arrived, as when
+        // it arrived under another backend).
+        let big = image(512, 512);
         assert!(!big.compressed_ready());
-        let out = held_frame(&host, &mut comp, std::slice::from_ref(&big));
-        assert_eq!(out, "", "not compressed in the frame");
-        assert!(comp.wants_frame(), "and asked about again");
-        big.compressed();
-        let out = held_frame(&host, &mut comp, std::slice::from_ref(&big));
-        assert!(out.contains("a=t,q=2,i=1,"), "{out}");
+        let first = held_frame(&host, &mut comp, std::slice::from_ref(&big));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !big.compressed_ready() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no compression was started"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if !first.contains("a=t,") {
+            assert!(comp.wants_frame(), "ready, so a frame is asked for");
+            let next = held_frame(&host, &mut comp, std::slice::from_ref(&big));
+            assert!(next.contains("a=t,q=2,i=1,"), "{next}");
+        }
         assert!(!comp.wants_frame());
     }
 
     #[test]
-    fn nothing_more_goes_ahead_past_the_budget() {
+    fn only_what_fits_the_budget_goes_ahead() {
         let host = host(GraphicsBackend::Kitty);
         let mut comp = ImageCompositor::default();
-        // A PNG's size is what it says: 8192² pixels, 256 MiB on the outer
-        // kitty, without making them here.
-        let huge = Arc::new(ImageData::new(100, 8192, 8192, b"\x89PNG".to_vec()));
+        // A PNG's size is what it says, so these weigh what their pixels
+        // would on the outer kitty without being made here.
+        let png = |side: u32| Arc::new(ImageData::new(100, side, side, b"\x89PNG".to_vec()));
+        let huge = png(8192); // 256 MiB: never fits
+        let (big, other) = (png(5000), png(5000)); // ~95 MiB each: one fits
         let page = image(4, 4);
-        let held = [huge, page];
-        let first = held_frame(&host, &mut comp, &held);
-        assert!(first.contains("a=t,q=2,i=1,"), "{first}");
-        assert_eq!(held_frame(&host, &mut comp, &held), "");
+        let held = [huge, big, other, page];
+        let mut sent = String::new();
+        for _ in 0..6 {
+            sent.push_str(&held_frame(&host, &mut comp, &held));
+        }
         assert!(!comp.wants_frame());
+        assert_eq!(sent.matches("a=t,").count(), 2, "{sent}");
+        assert!(sent.contains("f=100"), "one of the 95 MiB images: {sent}");
+        assert!(sent.contains("f=32"), "the page: {sent}");
     }
 
     #[test]
