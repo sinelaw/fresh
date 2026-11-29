@@ -3,6 +3,14 @@
 // Git and PR probes: each listed workspace's git status (local or over
 // ssh) and its pull request on GitHub, cached with a TTL and refreshed
 // while the dock is open.
+//
+// The PR is opportunistic `gh` integration, for a card's second line.
+// Best-effort and non-blocking: each visible session's branch is looked
+// up on GitHub, one `gh api graphql` per repository (see `probePrBatch`);
+// results are cached on the session with a TTL so holding ↑/↓ doesn't fan
+// out a probe per row, and any failure (`gh` missing, not a GitHub remote,
+// unauthenticated, or no PR for the branch) degrades silently to the
+// "no PR" / branch fallback.
 
 import { BIG_FILE_ARGS } from "../lib/git_repo.ts";
 import { WindowMachines } from "../lib/window_machines.ts";
@@ -11,17 +19,6 @@ import { orchestratorSessions } from "./sessions.ts";
 import { type AgentSession, type PrInfo, type PrProbe } from "./types.ts";
 
 const editor = getEditor();
-
-// =============================================================================
-// PR probe — opportunistic `gh` integration for the pill's second line
-//
-// Best-effort and non-blocking: each visible session's branch is looked
-// up on GitHub, one `gh api graphql` per repository (see `probePrBatch`);
-// results are cached on the session with a TTL so holding ↑/↓ doesn't fan
-// out a probe per row, and any failure (`gh` missing, not a GitHub remote,
-// unauthenticated, or no PR for the branch) degrades silently to the
-// "no PR" / branch fallback.
-// =============================================================================
 
 // What the probes need from the dock, filled in by `orchestrator.ts`: the
 // rows it lists (null while it is closed; the probes run only while it is

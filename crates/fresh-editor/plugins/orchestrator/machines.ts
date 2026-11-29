@@ -2,14 +2,22 @@
 
 // Machines: Fresh's own registry of hosts to run workspaces on (one JSON
 // file per machine), the remote git and worktree steps, and the Test check.
+//
+// The registry is Fresh state in the platform data dir; `~/.ssh/config` is
+// read for the host picker and never written, so a host saved here is a Fresh
+// machine and a host there is an ssh host. A machine is tested before it is
+// saved and the result is reported beside the fields that caused it — an
+// error naming neither the cause nor the field is what this dialog avoids.
 
 import { raw } from "../lib/widgets.ts";
+import { orchestratorSessions } from "./sessions.ts";
 import { lastNonEmptyLine, remoteShellPath, spawnCollect } from "./shell.ts";
-import { parseSshTarget, sshFailureHint } from "./ssh.ts";
+import { type SshConfigHost, parseSshTarget, sshConfigHosts, sshFailureHint, sshResolvedTarget } from "./ssh.ts";
 import { type AgentSession, type Machine, type MachineTestResult, type RemoteGitProbe, type RemoteWorktreePlan } from "./types.ts";
 import { expandHome, isSafeMachineId, shQuote } from "./util.ts";
 
 const editor = getEditor();
+
 
 // Machines live one JSON file per machine under
 // `<data dir>/orchestrator/machines/<id>.json`, not in a single registry file.
@@ -443,3 +451,42 @@ export async function testMachine(m: Machine): Promise<MachineTestResult> {
 export const REMOTE_PROBE_TIMEOUT_S = 6;
 
 export const REMOTE_CREATE_TIMEOUT_S = 20;
+
+export function machineWorkspaceCount(m: Machine): number {
+  let n = 0;
+  for (const s of orchestratorSessions.values()) {
+    if (s.discovered || !s.remote) continue;
+    if (m.kind === "ssh" && s.remote.kind === "ssh") {
+      const bare = m.target.replace(/^ssh:\/\//, "").replace(/:\d+$/, "");
+      if (s.remote.detail === bare || s.remote.detail === m.target) n++;
+    } else if (m.kind === "kubernetes" && s.remote.kind === "kubernetes") {
+      if (s.remote.detail === `${m.namespace}/${m.pod}`) n++;
+    }
+  }
+  return n;
+}
+
+// A saved machine that already stands for a config host (its target is the
+// alias, or what the alias resolves to) hides the config row.
+export function machineCoversHost(m: Machine, h: SshConfigHost): boolean {
+  if (m.kind !== "ssh") return false;
+  const t = m.target.trim().replace(/^ssh:\/\//, "");
+  return t === h.alias || t === sshResolvedTarget(h);
+}
+
+// The `~/.ssh/config` hosts no saved machine covers. They are not listed —
+// the list is the machines — only counted in a hint under it.
+export function unaddedSshHosts(): SshConfigHost[] {
+  const saved = loadMachines();
+  return sshConfigHosts().filter((h) => !saved.some((m) => machineCoversHost(m, h)));
+}
+
+/** `[user@]host[:port]` split up. Built on `parseSshTarget`, which knows an
+ *  IPv6 literal is all colons. */
+export function sshTargetParts(target: string): { user: string; host: string; port: number | null } {
+  const { dest, port } = parseSshTarget(target);
+  const at = dest.lastIndexOf("@");
+  const user = at >= 0 ? dest.slice(0, at) : "";
+  const host = (at >= 0 ? dest.slice(at + 1) : dest).replace(/^\[(.*)\]$/, "$1");
+  return { user, host, port: port === null ? null : Number(port) };
+}

@@ -6,10 +6,6 @@
 import { type AgentSession } from "./types.ts";
 import { normRoot } from "./util.ts";
 
-// =============================================================================
-// Module state — editor-global, survives every dive.
-// =============================================================================
-
 export const orchestratorSessions = new Map<number, AgentSession>();
 
 // Permanent display slot for each session, keyed by its canonical root

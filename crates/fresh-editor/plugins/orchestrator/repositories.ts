@@ -3,13 +3,20 @@
 // Projects (repositories): what a workspace works on, apart from where it
 // runs. The registry on disk, adding a project, and the clone job that puts
 // one on a machine.
+//
+// A repository is a remote plus, per machine, the **main clone** new worktrees
+// are cut from. It lives in the editor's state store next to machines, one
+// entry per repository, for the same reason machines do (see `MACHINES_NS`).
+// Nothing here searches a machine for clones: a main clone is only ever a path
+// the user typed or browsed to, and Fresh checks that path and no other.
 
+import { type BrowseEntry, type BrowseSource } from "../lib/pickers.ts";
 import { raw } from "../lib/widgets.ts";
 import { REMOTE_CREATE_TIMEOUT_S, REMOTE_PROBE_TIMEOUT_S, loadMachines, machineById } from "./machines.ts";
 import { remoteShellPath } from "./shell.ts";
 import { parseSshTarget } from "./ssh.ts";
 import { type CloneJob, type ClonePathCheck, type Machine, type Repository } from "./types.ts";
-import { expandHome, isSafeMachineId, samePath, shQuote, tildePath } from "./util.ts";
+import { expandHome, isSafeMachineId, lastErrorLine, parentDir, samePath, shQuote, tildePath } from "./util.ts";
 
 const editor = getEditor();
 
@@ -285,9 +292,6 @@ export function startClone(machineKey: string, remote: string, path: string): Cl
   };
 }
 
-// =============================================================================
-// Where a project is on one machine (§4.17)
-// =============================================================================
 //
 // A project remembers one folder per machine. Nobody has to set that up
 // front: the first time a project is used on a machine that has none, Launch
@@ -373,4 +377,64 @@ export interface MachineOption {
   label: string;
   kind: "local" | "machine" | "devcontainer";
   machine?: Machine;
+}
+
+// What the shared path picker (`lib/pickers.ts`) browses through: a machine's
+// folders, local or over ssh, titled with the machine's name.
+export const browseSource: BrowseSource = {
+  list: (machineKey, dir, files) => listMachineDir(machineKey, dir, files),
+  parentDir: (dir) => parentDir(dir),
+  title: (machineKey, dir) =>
+    `${machineKeyLabel(machineKey)} : ${machineKey === "local" ? tildePath(expandHome(dir)) : dir}`,
+  t: (key) => editor.t(key),
+};
+
+export type RepoBrowseEntry = BrowseEntry;
+
+// ── Browse… ──────────────────────────────────────────────────────────────────
+
+// The folders of `dir` on the dialog's machine, with a `git` tag on those that
+// hold a `.git`. Local reads the directory; a remote lists it over ssh.
+export async function listMachineDir(
+  machineKey: string,
+  dir: string,
+  files = false,
+): Promise<{ entries: RepoBrowseEntry[]; error: string }> {
+  if (machineKey === "local") {
+    const base = expandHome(dir);
+    // A folder that is not there lists as nothing at all; say so, as the
+    // remote listing's `NODIR` does, so the browser can go up to one that is.
+    if (!editor.fileExists(editor.localPath(base))) {
+      return { entries: [], error: editor.t("repo.no_such_dir") };
+    }
+    const out: RepoBrowseEntry[] = [];
+    const found: RepoBrowseEntry[] = [];
+    for (const e of editor.readDir(editor.localPath(base))) {
+      // Picking a file shows dotfiles: the key lives in `~/.ssh`.
+      if (!files && e.name.startsWith(".")) continue;
+      if (!e.is_dir) {
+        if (files) found.push({ name: e.name, git: false, file: true });
+        continue;
+      }
+      const p = editor.pathJoin(base, e.name);
+      out.push({ name: e.name, git: editor.fileExists(editor.localPath(editor.pathJoin(p, ".git"))) });
+    }
+    out.sort((a, b) => a.name.localeCompare(b.name));
+    found.sort((a, b) => a.name.localeCompare(b.name));
+    return { entries: [...out, ...found], error: "" };
+  }
+  const script = [
+    `cd ${remoteShellPath(dir)} 2>/dev/null || { echo NODIR; exit 0; }`,
+    'for d in */; do [ -d "$d" ] || continue; n=${d%/}; if [ -e "$n/.git" ]; then echo "G $n"; else echo "D $n"; fi; done',
+  ].join("; ");
+  const argv = machineKeySshArgv(machineKey, REMOTE_PROBE_TIMEOUT_S);
+  if (!argv) return { entries: [], error: editor.t("repo.err_no_ssh") };
+  const r = await editor.spawnHostProcess("ssh", [...argv, script]);
+  if (r.exit_code !== 0) return { entries: [], error: lastErrorLine(r) || editor.t("err.connection_failed") };
+  const lines = (r.stdout || "").split(/\r?\n/).filter(Boolean);
+  if (lines[0] === "NODIR") return { entries: [], error: editor.t("repo.no_such_dir") };
+  return {
+    entries: lines.map((l) => ({ name: l.slice(2), git: l.startsWith("G ") })),
+    error: "",
+  };
 }

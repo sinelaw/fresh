@@ -2,6 +2,18 @@
 
 // Local git: a repository's default branch and canonical root, and listing
 // and classifying its linked worktrees.
+//
+// Two distinct git facts drive the "attach to an existing worktree"
+// flows:
+//
+//   * `classifyWorktree(path)` answers "is this path a *linked*
+//     worktree, and if so what repo does it belong to?" — used by
+//     the new-session form to attach (rather than fork) when the
+//     user points Project Path at an existing worktree.
+//   * `listLinkedWorktrees(repoRoot)` enumerates every linked
+//     worktree of a repo (via `git worktree list --porcelain`) —
+//     used to surface on-disk worktrees on the dock without
+//     the user adding them by hand.
 
 import { raw } from "../lib/widgets.ts";
 import { spawnCollect } from "./shell.ts";

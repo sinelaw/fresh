@@ -14,6 +14,36 @@
 //     agent in it; "Run Agent…" starts one in the current workspace.
 //   - Each workspace's state (working / needs you / done / idle) comes
 //     from its agent terminal's output and exit code.
+//
+// Code map. This file holds the dock, the New Workspace form, creating
+// workspaces, the lifecycle actions and the plugin API. The rest is in
+// `orchestrator/`, bundled with this file:
+//
+//   types.ts            the shared data types
+//   sessions.ts         the workspaces known, by id, and their order
+//   dock_store.ts       folders, names, pins and recency kept across restarts
+//   external.ts         sessions running outside the editor
+//   agent_state.ts      working / needs you / done / idle, and its rules
+//   explain.ts          the Explain State popup
+//   probes.ts           git status and PR lookups for the dock's rows
+//   agents.ts           agent presets and how each is launched
+//   create_spec.ts      a create's inputs as plain values (local, ssh, k8s)
+//   git.ts              default branch, repository root, worktree listing
+//   archive.ts          the archive manifest
+//   machines.ts         the machine registry and the remote git steps
+//   machine_dialog.ts   Add / Edit Machine
+//   machines_list.ts    the Machines list
+//   hostkey.ts          trust on first use for an unknown ssh host key
+//   ssh.ts              ~/.ssh/config and ssh targets
+//   repositories.ts     the project registry and the clone job
+//   projects_dialog.ts  the Projects dialog and the "where is it?" question
+//   form_widgets.ts     the rows every dialog is built from
+//   settings.ts, shell.ts, util.ts   small helpers
+//
+// A module never imports this file. Where one needs something only this file
+// has (the dock's rows, a redraw, the form), it declares a `…Host` object of
+// functions that this file fills in: `probeHost`, `machineDialogHost`,
+// `projectsHost`.
 
 import {
   activate,
@@ -159,6 +189,9 @@ import {
   testMachine,
   REMOTE_PROBE_TIMEOUT_S,
   REMOTE_CREATE_TIMEOUT_S,
+  machineWorkspaceCount,
+  unaddedSshHosts,
+  sshTargetParts,
 } from "./orchestrator/machines.ts";
 import {
   DEFAULT_CLONE_NEW_TO,
@@ -184,6 +217,7 @@ import {
   type ProjectAdd,
   addProject,
   type MachineOption,
+  browseSource,
 } from "./orchestrator/repositories.ts";
 import {
   isInternalWorktreePath,
@@ -218,6 +252,7 @@ import {
   noteRecentLine,
   terminalOutputAt,
   terminalExitAt,
+  STATE_SYMBOL,
 } from "./orchestrator/agent_state.ts";
 import {
   orchestratorSessions,
@@ -318,8 +353,74 @@ import {
   desktopLink,
   openLiveOutside,
 } from "./orchestrator/external.ts";
+import {
+  applyTextChange,
+  fieldOf,
+  FORM_LABEL_W,
+  FORM_WIDTH_PCT,
+  FORM_HEIGHT_PCT,
+  formLabel,
+  splitLabel,
+  noteText,
+  splitPlaceholder,
+  NOTE_STYLE,
+  withAccel,
+  fieldNote,
+  field,
+  formToggle,
+  SECTION_STYLE,
+  WARN_STYLE,
+  formRoomy,
+  gap,
+  footerRule,
+  sectionHeader,
+  fieldColumnRow,
+  actionButton,
+  isListEvent,
+} from "./orchestrator/form_widgets.ts";
+import {
+  openMachineDialog,
+  machineDialogHost,
+  renderMachineDialog,
+  routeMachineDialogEvent,
+} from "./orchestrator/machine_dialog.ts";
+import {
+  scanTargets,
+  openMachinesDialog,
+  renderMachinesDialog,
+  routeMachinesEvent,
+} from "./orchestrator/machines_list.ts";
+import {
+  offerHostKeyTrust,
+  routeHostKeyEvent,
+} from "./orchestrator/hostkey.ts";
+import {
+  renderExplainPopup,
+  openExplainPopup,
+  routeExplainEvent,
+} from "./orchestrator/explain.ts";
+import {
+  projectsHost,
+  type PlaceAsk,
+  type PlaceHost,
+  newPlaceAsk,
+  placeAskRows,
+  placeReady,
+  placeGoLabel,
+  placeGo,
+  detachPlace,
+  dropPlace,
+  handlePlaceEvent,
+  openRepositoriesDialog,
+  routeRepoDialogEvent,
+  resumeRepoDialogAfterMachine,
+} from "./orchestrator/projects_dialog.ts";
 
 const editor = getEditor();
+
+// =============================================================================
+// Module state — editor-global, survives every dive.
+// =============================================================================
 
 // Facet to stamp onto the next born-attached remote window when it surfaces in
 // `reconcileSessions` (via the core `window_created` hook). Set just before
@@ -839,6 +940,11 @@ function configuredHideTrivial(): boolean {
   return dockSettings().show_empty_workspaces === false;
 }
 
+// =============================================================================
+// Workspace labels, and the page a workspace shows while it is created.
+// (Folders and the other per-workspace records are orchestrator/dock_store.ts.)
+// =============================================================================
+
 // Recompute and store `s.label` from the current sources. Called whenever an
 // input changes: reconcile (host label), terminal output (title), or a
 // manual rename.
@@ -1027,6 +1133,24 @@ function renameWorkspace(s: AgentSession, name: string): void {
 }
 
 for (const b of DATE_BUCKETS) VIEW_FOLDER_IDS.push(dateViewId(b));
+
+// =============================================================================
+// External sessions: Claude and Codex sessions open outside this editor
+//
+// The `live_sessions` plugin polls each tool's own listing (another terminal,
+// a `claude --bg` job, Claude or Codex cloud) and hands the answer to
+// `setExternalSessions`. They are drawn as a group of their own at the foot
+// of the dock, not as workspaces: nothing here owns them, so none of the
+// workspace verbs (Stop, Archive, Delete, rename) apply. Opening one — Enter,
+// a click, a menu's Take Over or Fork — *materializes* it: a workspace is
+// created that attaches to it, and from then on it is an ordinary workspace
+// (and drops out of the group, see `unrepresented`). Filing one into a folder
+// does not: the row moves there as it is (`setExternalFolder`).
+//
+// Kept apart from `orchestratorSessions` on purpose: every loop over that map
+// would otherwise have to learn that some of its rows are not workspaces.
+// Their store is orchestrator/external.ts; drawing and opening them is here.
+// =============================================================================
 
 function setExternalSessions(update: ExternalUpdate): void {
   if (applyExternalUpdate(update) && openPanel) refreshOpenDialog();
@@ -2200,6 +2324,10 @@ registerHandler("orchestrator_worktree_refresh_tick", () => {
   void refreshDiscoveredWorktrees();
 });
 
+// =============================================================================
+// Session display helpers
+// =============================================================================
+
 function explainSummaryLine(s: AgentSession, ex: StateExplanation): string {
   const name = workspaceCustomName(s) || s.hostLabel || s.label;
   return `${STATE_SYMBOL[ex.state].glyph} ${name}: ${ex.state} — ${ex.reasons.join("; ")} (rules v${ex.rules.version}, ${ex.rules.source})`;
@@ -2273,6 +2401,15 @@ function scheduleScreenTail(s: AgentSession): void {
     s.screenTailPending = false;
   });
 }
+
+// =============================================================================
+// Attention notifications + jump
+//
+// The attention line only helps while the dock is in view, so a workspace
+// that turns `blocked` or `done` while the user is elsewhere is also
+// announced in the status bar — `● ux-3 needs you · F8 to jump` — with an
+// optional bell, and `orchestrator_jump` takes the user there and back.
+// =============================================================================
 
 // `runAgent` reads a stamp for the ~15s after a launch, so anything older is
 // dead weight in a long-lived editor.
@@ -2440,19 +2577,23 @@ function jumpBack(): void {
   editor.setActiveWindow(to);
 }
 
-const STATE_SYMBOL: Record<AgentState, StatusSymbol> = {
-  // In progress — amber/warning, an asterisk reads as "busy/spinner".
-  working: { glyph: "*", fg: "diagnostic.warning_fg" },
-  // Needs you — a solid red dot, the only glyph meant to pull the eye.
-  blocked: { glyph: "●", fg: "diagnostic.error_fg" },
-  // Unseen finished work — a green check: something to review.
-  done: { glyph: "✓", fg: "ui.file_status_added_fg" },
-  // Quiet / nothing pending — a small dim dot. Deliberately understated:
-  // idle is the resting state, so it shouldn't draw the eye.
-  idle: { glyph: "·", fg: "ui.menu_disabled_fg" },
-  // No signal at all (never printed, or the terminal exited).
-  unknown: { glyph: "?", fg: "ui.menu_disabled_fg" },
-};
+// =============================================================================
+// Status symbol
+//
+// Each live session shows a single status symbol in the row's left margin —
+// before the checkbox and name — so every name lines up in the same column
+// regardless of state. Activity is derived from how recently the session's
+// terminal printed (see `sessionState`):
+//
+//   working : `*` in the warning/progress colour — terminal actively printing
+//   idle    : `✓` in the added/green colour       — quiet / waiting / done
+//
+// `*` is ASCII; `✓` (U+2713) is a single-cell glyph present in essentially
+// every terminal font — both avoid the box-drawing / half-block / emoji
+// glyphs that render unevenly. Colours are theme keys so they track the
+// active theme. On-disk (discovered) rows have no agent process, so they get
+// no symbol (a blank margin) and keep their `· on-disk` tag instead.
+// =============================================================================
 
 // Remote/cloud facet glyphs — a per-backend mark prepended to a session row
 // when it has a `remote` facet (ssh / kubernetes / devcontainer). Local
@@ -2642,6 +2783,21 @@ function dockProjectOptions(): string[] {
   return Array.from(keys).sort();
 }
 
+// =============================================================================
+// Pill (card) rendering — the richer multi-line list item
+//
+// Each session renders as a rounded `labeledSection` card with two
+// content lines:
+//
+//   ╭────────────────────────────────────╮
+//   │ * agent-auth              demo-proj │   line 1: status · name · project
+//   │ #1287 ✓7/8 ●2 approved · merge ok   │   line 2: PR badge (or branch)
+//   ╰────────────────────────────────────╯
+//
+// The host `list` widget lays these out one card per item (selection,
+// scroll, and clicks all in item units) via the `itemSpecs` channel.
+// =============================================================================
+
 // Field icons (Alt-5 style) — a small glyph labels each field so its
 // slot is unambiguous. `BRANCH_ICON` falls back gracefully: it's only
 // decorative, and the branch name follows it.
@@ -2787,6 +2943,10 @@ function ownsWorktree(s: AgentSession): boolean {
     !!s.discovered || (s.projectPath !== s.root && !s.sharedWorktree)
   );
 }
+
+// =============================================================================
+// Lifecycle actions: Stop / Archive / Delete, and their confirmation
+// =============================================================================
 
 // Workspaces an Archive or Delete is running on right now. Their rows say
 // so, and none of the three actions is offered on them until it finishes.
@@ -5679,6 +5839,10 @@ function applyAgentPreset(p: AgentPreset): void {
   renderForm();
 }
 
+// =============================================================================
+// Workspace names: the next free automatic name for a new workspace.
+// =============================================================================
+
 /// Slugify a project basename into a git-ref-safe, label-friendly stem
 /// for auto session names. git refs forbid spaces, `~^:?*[\` etc., so
 /// collapse anything outside `[A-Za-z0-9._-]` to a dash; the name
@@ -5779,20 +5943,6 @@ function pathFieldKey(backend: FormBackend): string {
   }
 }
 
-function machineWorkspaceCount(m: Machine): number {
-  let n = 0;
-  for (const s of orchestratorSessions.values()) {
-    if (s.discovered || !s.remote) continue;
-    if (m.kind === "ssh" && s.remote.kind === "ssh") {
-      const bare = m.target.replace(/^ssh:\/\//, "").replace(/:\d+$/, "");
-      if (s.remote.detail === bare || s.remote.detail === m.target) n++;
-    } else if (m.kind === "kubernetes" && s.remote.kind === "kubernetes") {
-      if (s.remote.detail === `${m.namespace}/${m.pod}`) n++;
-    }
-  }
-  return n;
-}
-
 // The ssh argv for a form's current connection, up to and including the
 // destination: what a remote command is appended to. `BatchMode` so a host
 // that wants a password fails instead of hanging on a prompt no dialog can
@@ -5808,144 +5958,10 @@ function formSshArgv(f: NewSessionForm, connectTimeout: number): string[] | null
   return f.machineId ? machineKeySshArgv(f.machineId, connectTimeout) : null;
 }
 
-// Put the fingerprint in front of the user and, if they accept, make ssh
-// record the key. Resolves `true` once the host is trusted.
-async function offerHostKeyTrust(argv: string[], target: string): Promise<boolean> {
-  const offer = await hostKeyOffer(argv, target);
-  if (!(await askHostKeyTrust(offer))) return false;
-  // The exit status is not the answer: host-key verification happens before
-  // authentication, so a host that records its key and *then* rejects our
-  // credentials has still been trusted — and the caller's real command is
-  // about to report that authentication failure in its own words.
-  await editor.spawnHostProcess("ssh", [
-    "-o", "StrictHostKeyChecking=accept-new",
-    ...argv,
-    "true",
-  ]);
-  return true;
-}
-
-// The dialog itself: a centered, dimmed modal over whatever asked for it.
-// Cancel sits first — the safe option in the first position, as the delete
-// confirmation does — and Esc / click-outside is Cancel too.
-const HOSTKEY_MODE = "orchestrator-hostkey";
-let hostKeyPanel: FloatingWidgetPanel | null = null;
-let hostKeyState: { offer: HostKeyOffer; settle: (trust: boolean) => void } | null = null;
-
-function buildHostKeySpec(offer: HostKeyOffer): WidgetSpec {
-  const dim = { fg: "ui.menu_disabled_fg" };
-  const parts: WidgetSpec[] = [
-    label(editor.t("hostkey.headline", { host: offer.target }), { wrap: true }),
-    spacer(0),
-    label([
-      { text: `  ${editor.t("hostkey.field_where")}  `, style: dim },
-      { text: offer.where, style: { bold: true } },
-    ]),
-  ];
-  if (offer.fingerprints.length > 0) {
-    for (const fp of offer.fingerprints) {
-      parts.push(label([
-        { text: `  ${editor.t("hostkey.field_key")}    `, style: dim },
-        { text: fp, style: { bold: true } },
-      ], { elide: "tail" }));
-    }
-  } else {
-    parts.push(label(`  ${editor.t("hostkey.no_fingerprint")}`, {
-      style: { ...dim, italic: true },
-      wrap: true,
-    }));
-  }
-  parts.push(
-    spacer(0),
-    label(
-      offer.knownHosts
-        ? editor.t("hostkey.records_in", { file: offer.knownHosts })
-        : editor.t("hostkey.records"),
-      { style: dim, wrap: true },
-    ),
-    label(editor.t("hostkey.warning"), {
-      style: { fg: "diagnostic.error_fg" },
-      wrap: true,
-    }),
-    spacer(0),
-    endRow(
-      withAccel(button(editor.t("hostkey.btn_cancel"), { key: "hostkey-cancel" }), "Esc"),
-      spacer(2),
-      button(editor.t("hostkey.btn_trust"), { intent: "primary", key: "hostkey-trust" }),
-    ),
-  );
-  return col(...parts);
-}
-
-// Resolve the pending ask exactly once and tear the panel down. `unmount`
-// is skipped when the host already did it (an Esc / click-outside `cancel`).
-function settleHostKey(trust: boolean, unmount: boolean): void {
-  const st = hostKeyState;
-  if (unmount && hostKeyPanel) hostKeyPanel.unmount();
-  hostKeyPanel = null;
-  hostKeyState = null;
-  if (st) st.settle(trust);
-}
-
-function askHostKeyTrust(offer: HostKeyOffer): Promise<boolean> {
-  // A second ask while one is open would strand the first promise; remote
-  // creates are serialised (`pumpRemoteQueue`), so this is belt-and-braces.
-  if (hostKeyState) settleHostKey(false, true);
-  return new Promise<boolean>((resolve) => {
-    hostKeyState = { offer, settle: resolve };
-    hostKeyPanel = new FloatingWidgetPanel();
-    hostKeyPanel.mount(buildHostKeySpec(offer), {
-      widthPct: 64,
-      heightPct: 40,
-      focusMarker: true,
-      title: editor.t("hostkey.title"),
-      closable: true,
-      mode: HOSTKEY_MODE,
-    });
-    editor.floatingPanelControl(hostKeyPanel.id(), "fullscreen", 1);
-    // The safe option holds the keyboard, so Enter never trusts by reflex.
-    hostKeyPanel.setFocusKey("hostkey-cancel");
-  });
-}
-
-editor.defineMode(HOSTKEY_MODE, [], true, true);
-
-function handleHostKeyEvent(e: WidgetEvt): void {
-  if (e.event_type === "cancel") {
-    settleHostKey(false, false);
-    return;
-  }
-  if (e.event_type !== "activate") return;
-  if (e.widget_key === "hostkey-trust") settleHostKey(true, true);
-  else if (e.widget_key === "hostkey-cancel") settleHostKey(false, true);
-}
-
-function applyTextChange(slot: Field, payload: unknown): void {
-  const p = (payload ?? {}) as Record<string, unknown>;
-  if (typeof p.value === "string") slot.value = p.value;
-  if (typeof p.cursorByte === "number") slot.cursor = hostCursor(p.cursorByte);
-}
-
-function fieldOf(value: string): Field {
-  return { value, cursor: utf8Len(value) };
-}
-
-// A clone whose dialog closed while it ran reports in the status bar instead.
-// On success `record` saves what the clone was for and returns the project's
-// name for the message, or null when it already reported a problem.
-function finishDetachedClone(res: SpawnResult, path: string, machineKey: string, record: () => string | null): void {
-  if (res.exit_code !== 0) {
-    const reason = lastErrorLine(res) || String(res.exit_code);
-    editor.setStatus(editor.t("status.prefix", { msg: editor.t("form.clone_failed", { reason }) }));
-    return;
-  }
-  const name = record();
-  if (name === null) return;
-  editor.setStatus(editor.t("repo.cloned_in_background", { name, path, machine: machineKeyLabel(machineKey) }));
-  // A dialog open now may be showing that project: show it with its clone.
-  renderRepoDialog();
-  renderForm();
-}
+// =============================================================================
+// The form's project and machine: which project, where its clone is on
+// the chosen machine, and the ssh arguments to reach that machine.
+// =============================================================================
 
 // ── The form's Project control ───────────────────────────────────────────────
 
@@ -6047,173 +6063,26 @@ function formFolderPath(f: NewSessionForm): string {
   return expandHome(f.projectPath.value.trim() || f.defaultProjectPath || localProjectDefault());
 }
 
-// --- Add / Edit Machine (§5.3) ----------------------------------------------
-
-interface MachineDialogState {
-  id: string | null;
-  kind: MachineKind;
-  // The hosts `~/.ssh/config` names: a Host that is one of them shows what
-  // it resolves to.
-  hosts: SshConfigHost[];
-  // The last test before this form opened; a test run here replaces it.
-  lastTest: MachineTest | null;
-  // Remove… was pressed and waits for a yes.
-  confirmRemove: boolean;
-  // What the machine reached when the form opened (host or pod): while it
-  // stays, the machine keeps its name.
-  origReach: string;
-  // Identity file: typed, or picked with Browse… beside it — the shared path
-  // picker, on this computer (ssh reads the key locally), picking a file.
-  identityPicker: PathPicker;
-  name: Field;
-  target: Field;
-  identity: Field;
-  options: Field;
-  context: Field;
-  namespace: Field;
-  pod: Field;
-  path: Field;
-  test: { state: "idle" | "running" | "ok" | "fail"; summary: string; detail: string };
-  // Which test's answer is still wanted: an edit after a test started makes
-  // its result stale.
-  testToken: number;
-  error: string;
-  returnTo: MachineDialogReturn;
-  // The machine Save wrote, for a dialog that goes back to a picker.
-  savedKey?: string;
-  // Where a `"discover"` return goes: the Import sessions dialog, handed the
-  // machine saved (null after a cancel).
-  onDone?: (savedKey: string | null) => void;
-}
-
-// Where the Add / Edit Machine dialog goes when it closes: the list or picker
-// that opened it.
-type MachineDialogReturn = "machines" | "form" | "repos" | "discover" | null;
-
-const MACHINE_DIALOG_MODE = "orchestrator-machine-dialog";
-let machineDialog: MachineDialogState | null = null;
-let machinePanel: FloatingWidgetPanel | null = null;
-const MACHINE_DIALOG_WIDTH_PCT = 60;
-
-/** Open Add Machine (`existing` null) or Edit Machine. `template` seeds it
- *  from a machine known only by its address, such as the host of an open
- *  window. */
-function openMachineDialog(
-  existing: Machine | null,
-  returnTo: MachineDialogReturn,
-  template?: Partial<Machine>,
-  onDone?: (savedKey: string | null) => void,
-): void {
-  const m = existing ?? (template ? { ...blankMachine(), ...template } : null);
-  const d: MachineDialogState = {
-    id: existing?.id ?? null,
-    kind: m?.kind ?? "ssh",
-    hosts: sshConfigHosts(),
-    lastTest: existing?.lastTest ?? null,
-    confirmRemove: false,
-    name: fieldOf(m?.name ?? ""),
-    origReach: m ? (m.kind === "ssh" ? (sshTargetParts(m.target).host || m.target) : m.pod) : "",
-    identityPicker: new PathPicker({
-      source: browseSource,
-      key: "machine-identity",
-      browseKey: "machine-identity-browse",
-      listKey: "machine-browse-list",
-      label: splitLabel("form.ssh_identity_label").label,
-      labelWidth: FORM_LABEL_W,
-      value: () => d.identity,
-      // From the typed file's folder, or `~/.ssh`.
-      start: (typed) => ({ machineKey: "local", dir: typed ? parentDir(typed) : "~/.ssh", files: true }),
-      onPick: (path) => {
-        d.identity = fieldOf(tildePath(path));
-      },
-      // What sits beside the keys in `~/.ssh` but is not one: the public
-      // halves, and ssh's own files. Listed, but dimmed.
-      dim: (name) => name.endsWith(".pub") || SSH_DIR_NON_KEYS.has(name),
-      hint: (value) => (value.endsWith(".pub") ? editor.t("machine.identity_pub_hint") : null),
-      render: () => {
-        if (machineDialog === d) renderMachineDialog();
-      },
-      panel: () => (machineDialog === d ? machinePanel : null),
-    }),
-    target: fieldOf(m?.target ?? ""),
-    identity: fieldOf(m?.identity ?? ""),
-    options: fieldOf(m?.options ?? ""),
-    context: fieldOf(m?.context ?? ""),
-    namespace: fieldOf(m?.namespace ?? ""),
-    pod: fieldOf(m?.pod ?? ""),
-    path: fieldOf(m?.path ?? ""),
-    test: { state: "idle", summary: "", detail: "" },
-    testToken: 0,
-    error: "",
-    returnTo,
-    onDone,
-  };
-  machineDialog = d;
-  machinePanel = new FloatingWidgetPanel();
-  machinePanel.mount(buildMachineDialogSpec(), {
-    widthPct: MACHINE_DIALOG_WIDTH_PCT,
-    heightPct: 70,
-    focusMarker: true,
-    labelAlign: "right",
-    title: existing
-      ? editor.t("machine.form_title", { name: existing.name })
-      : editor.t("machine.add_title"),
-    closable: true,
-    mode: MACHINE_DIALOG_MODE,
-  });
-  editor.floatingPanelControl(machinePanel.id(), "fullscreen", 1);
-  // Straight to what the machine reaches. For a new ssh machine the Host
-  // field is a combo box of the config hosts, closed until asked: typing,
-  // ↓ / Alt+↓, or its arrow opens it (`completion_request`) — a list that
-  // opened on focus would cover the fields under it as the form is walked.
-  const first = machineDialog.kind === "ssh" ? "machine-target" : "machine-context";
-  machinePanel.setFocusKey(first);
-}
-
-/** Files `~/.ssh` holds that are not a private key. */
-const SSH_DIR_NON_KEYS = new Set(["known_hosts", "known_hosts.old", "config", "authorized_keys", "environment"]);
-
-function blankMachine(): Machine {
-  return {
-    id: "",
-    name: "",
-    kind: "ssh",
-    target: "",
-    identity: "",
-    options: "",
-    context: "",
-    namespace: "",
-    pod: "",
-    path: "",
-    lastTest: null,
-  };
-}
-
-function closeMachineDialog(reopen: boolean): void {
-  const returnTo = machineDialog?.returnTo ?? null;
-  const savedKey = machineDialog?.savedKey ?? null;
-  const onDone = machineDialog?.onDone;
-  if (machinePanel) {
-    machinePanel.unmount();
-    machinePanel = null;
-  }
-  machineDialog = null;
-  if (reopen && returnTo === "machines") {
+// Back from the Machine dialog (orchestrator/machine_dialog.ts) to whatever
+// opened it.
+machineDialogHost.afterClose = (returnTo, savedKey, onDone) => {
+  if (returnTo === "machines") {
     openMachinesDialog();
     return;
   }
-  if (reopen && returnTo === "repos") {
+  if (returnTo === "repos") {
     resumeRepoDialogAfterMachine(savedKey);
     return;
   }
-  if (reopen && returnTo === "discover" && onDone) {
+  if (returnTo === "discover" && onDone) {
     onDone(savedKey);
     return;
   }
-  if (reopen && returnTo === "form") {
+  if (returnTo === "form") {
     // Back to the New Workspace form, on the machine just saved (or on
     // whatever it was on, after a cancel) — the form as it was, when it was
     // set aside rather than closed.
+    if (savedKey !== null) pendingFormMachine = { kind: "option", key: savedKey };
     if (resumeSuspendedForm()) return;
     // A rejoin whose machine had to be added first, then was not: opening
     // the form anyway would put the session on whatever machine was last
@@ -6224,331 +6093,8 @@ function closeMachineDialog(reopen: boolean): void {
     }
     dockBlurred = true;
     openForm();
-    return;
   }
-}
-
-// A machine is named by what it reaches: the ssh host (a config alias as
-// written, else the host of `user@host:port`), or the pod. An existing
-// machine keeps the name it has while that stays the same.
-function machineDialogName(d: MachineDialogState): string {
-  const reach = d.kind === "ssh"
-    ? (sshTargetParts(d.target.value.trim()).host || d.target.value.trim())
-    : d.pod.value.trim();
-  if (d.id !== null && d.name.value.trim() && reach === d.origReach) return d.name.value.trim();
-  return reach;
-}
-
-function machineFromDialog(d: MachineDialogState): Machine {
-  return {
-    id: d.id ?? newMachineId(),
-    name: machineDialogName(d),
-    kind: d.kind,
-    target: d.target.value.trim(),
-    identity: d.identity.value.trim(),
-    options: d.options.value.trim(),
-    context: d.context.value.trim(),
-    namespace: d.namespace.value.trim(),
-    pod: d.pod.value.trim(),
-    path: d.path.value.trim(),
-    lastTest: d.test.state === "ok" || d.test.state === "fail"
-      ? { ok: d.test.state === "ok", at: Date.now(), summary: d.test.summary }
-      : d.lastTest,
-  };
-}
-
-// One machine, as a plain form: right-aligned labels, the editable fields,
-// what is known about it (what a config name resolves to, the last test)
-// in the same column without brackets, and the buttons in one footer.
-function buildMachineDialogSpec(): WidgetSpec {
-  const d = machineDialog!;
-  const isNew = d.id === null;
-  const children: WidgetSpec[] = [spacer(0)];
-  // Only a new machine picks its kind; an existing one is what it is.
-  if (isNew) {
-    children.push(
-      radio([editor.t("backend.ssh"), editor.t("backend.kubernetes")], {
-        selectedIndex: d.kind === "ssh" ? 0 : 1,
-        label: editor.t("machine.kind"),
-        labelWidth: FORM_LABEL_W,
-        key: "machine-kind",
-      }),
-      spacer(0),
-    );
-  }
-  if (d.kind === "ssh") {
-    children.push(
-      ...field(formLabel("machine.host"), d.target, {
-        key: "machine-target",
-        // A new SSH machine's Host offers the `~/.ssh/config` hosts not yet
-        // added (`suggestMachineHosts`): say so with the combo arrow.
-        combo: d.id === null && unaddedSshHosts().length > 0,
-      }),
-    );
-    const h = d.hosts.find((x) => x.alias === d.target.value.trim());
-    if (h) children.push(machineFact("machine.resolves_to", [{ text: sshResolvedTarget(h) }]));
-    // The key file: typed, or picked with the shared browser beside it. The
-    // field fills what the row leaves beside the button — the host sizes it
-    // from the width it is laid out at.
-    children.push(
-      ...d.identityPicker.rows(),
-      ...field(splitLabel("form.ssh_options_label").label, d.options, { key: "machine-options" }),
-    );
-  } else {
-    children.push(
-      ...field(splitLabel("form.k8s_context_label").label, d.context, { key: "machine-context" }),
-      ...field(formLabel("form.k8s_namespace_label"), d.namespace, { key: "machine-namespace" }),
-      ...field(formLabel("form.k8s_pod_label"), d.pod, {
-        key: "machine-pod",
-        note: editor.t("machine.pod_note"),
-      }),
-    );
-  }
-  children.push(
-    ...field(editor.t("machine.path"), d.path, { key: "machine-path" }),
-    machineFact("machine.last_test", machineTestSegments(d)),
-    fieldColumnRow(withAccel(button(editor.t("machine.btn_test"), { key: "machine-test" }), "^T")),
-  );
-  if (d.test.state === "fail" && d.test.detail) {
-    children.push(label(d.test.detail, { labelWidth: FORM_LABEL_W, style: NOTE_STYLE, wrap: true }));
-  }
-  if (d.error) {
-    children.push(label(`✗ ${d.error}`, {
-      labelWidth: FORM_LABEL_W,
-      style: { fg: "diagnostic.error_fg", bold: true },
-    }));
-  }
-  children.push(spacer(0), footerRule(), spacer(0));
-  if (d.confirmRemove) {
-    children.push(
-      label(`  ⚠ ${editor.t("machine.remove_confirm", { name: d.name.value.trim() })}`, {
-        style: WARN_STYLE,
-        wrap: true,
-      }),
-      endRow(
-        button(editor.t("form.btn_cancel_short"), { key: "machine-remove-no" }),
-        spacer(3),
-        button(editor.t("machine.btn_remove"), { intent: "danger", key: "machine-remove-yes" }),
-        spacer(2),
-      ),
-    );
-    return col(...children);
-  }
-  const save = button(editor.t("machine.btn_save"), {
-    intent: "primary",
-    key: "machine-save",
-  });
-  // Remove on the left, away from Save; Cancel and Save on the right.
-  children.push(row(
-    spacer(2),
-    ...(isNew ? [] : [button(editor.t("machine.btn_remove_more"), { intent: "danger", key: "machine-remove" })]),
-    flexSpacer(),
-    withAccel(button(editor.t("form.btn_cancel_short"), { key: "machine-cancel" }), "Esc"),
-    spacer(3),
-    withAccel(save, "^⏎"),
-    spacer(2),
-  ));
-  return col(...children);
-}
-
-// A read-only row in the form's label column: `Label: value`, no brackets.
-// The value is one column in, where a field's text starts after its `[`.
-function machineFact(key: string, value: StyledSegment[]): WidgetSpec {
-  return label([{ text: `${formLabel(key).padStart(FORM_LABEL_W)}:  ` }, ...value]);
-}
-
-// The last test: one running now, the answer it gave, or the one before.
-function machineTestSegments(d: MachineDialogState): StyledSegment[] {
-  if (d.test.state === "running") {
-    return [{ text: editor.t("machine.testing"), style: NOTE_STYLE }];
-  }
-  if (d.test.state === "ok") return [{ text: `✓ ${editor.t("machine.connected")} · ${d.test.summary}`, style: { fg: "ui.help_key_fg" } }];
-  if (d.test.state === "fail") return [{ text: `✗ ${d.test.summary}`, style: { fg: "diagnostic.error_fg" } }];
-  const t = d.lastTest;
-  if (!t) return [{ text: editor.t("machine.never_tested"), style: NOTE_STYLE }];
-  const when = agoText(t.at);
-  return t.ok
-    ? [{ text: `✓ ${editor.t("machine.connected")} · ${t.summary} · ${when}`, style: { fg: "ui.help_key_fg" } }]
-    : [{ text: `✗ ${t.summary} · ${when}`, style: { fg: "diagnostic.error_fg" } }];
-}
-
-function renderMachineDialog(): void {
-  if (machinePanel && machineDialog) machinePanel.update(buildMachineDialogSpec());
-}
-
-function runMachineTest(): void {
-  const d = machineDialog;
-  if (!d) return;
-  d.error = "";
-  d.test = { state: "running", summary: "", detail: "" };
-  const token = ++d.testToken;
-  renderMachineDialog();
-  void testMachine(machineFromDialog(d)).then((r) => {
-    if (machineDialog !== d || d.testToken !== token) return;
-    d.test = { state: r.ok ? "ok" : "fail", summary: r.summary, detail: r.detail };
-    renderMachineDialog();
-  });
-}
-
-function saveMachineDialog(): void {
-  const d = machineDialog;
-  if (!d) return;
-  const m = machineFromDialog(d);
-  d.error = m.kind === "ssh" && !parseSshTarget(m.target).dest
-    ? editor.t("machine.err_target")
-    : m.kind === "kubernetes" && (!m.namespace || !m.pod)
-    ? editor.t("machine.err_ns_pod")
-    : "";
-  if (d.error) {
-    renderMachineDialog();
-    return;
-  }
-  // An existing machine keeps its last test when this session did not run one.
-  if (!m.lastTest && d.id) m.lastTest = machineById(d.id)?.lastTest ?? null;
-  upsertMachine(m);
-  d.savedKey = m.id;
-  if (d.returnTo === "form") pendingFormMachine = { kind: "option", key: m.id };
-  closeMachineDialog(true);
-}
-
-const MACHINE_DIALOG_MODE_BINDINGS: string[][] = [
-  ["Enter", "orchestrator_machine_enter"],
-  ["C-Enter", "orchestrator_machine_save", "shortcut"],
-  ["C-t", "orchestrator_machine_test"],
-  // In the identity file's browser: Esc closes it (not the dialog), ⌫ goes
-  // up a folder — what its hint says.
-  ["Escape", "orchestrator_machine_browse_close", "on:machine-browse-list"],
-  ["Backspace", "orchestrator_machine_browse_up", "on:machine-browse-list"],
-];
-editor.defineMode(MACHINE_DIALOG_MODE, MACHINE_DIALOG_MODE_BINDINGS, true, true);
-
-registerHandler("orchestrator_machine_browse_close", () => {
-  machineDialog?.identityPicker.close();
-});
-registerHandler("orchestrator_machine_browse_up", () => {
-  if (machineDialog && machinePanel) machineDialog.identityPicker.up(machinePanel.focusKey());
-});
-
-// Enter that no control used: a text field's — including the Host field's
-// after its suggestion list, not stepped into, closed itself. It saves.
-// Buttons, the file browser's list and a highlighted suggestion answer
-// their own Enter before this binding is asked.
-registerHandler("orchestrator_machine_enter", () => {
-  if (!machineDialog || !machinePanel) return;
-  if (machinePanel.focusKey() === "machine-kind") return;
-  if (machineDialog.confirmRemove) return;
-  saveMachineDialog();
-});
-registerHandler("orchestrator_machine_save", () => saveMachineDialog());
-registerHandler("orchestrator_machine_test", () => runMachineTest());
-
-function askRemoveMachine(ask: boolean): void {
-  const d = machineDialog;
-  if (!d || d.id === null) return;
-  d.confirmRemove = ask;
-  renderMachineDialog();
-  machinePanel?.setFocusKey(ask ? "machine-remove-no" : "machine-remove");
-}
-
-// Forget the machine and go back to the list; nothing on the machine changes.
-function removeMachineFromDialog(): void {
-  const d = machineDialog;
-  if (!d || d.id === null) return;
-  removeMachine(d.id);
-  closeMachineDialog(true);
-}
-
-// The Host field offers the `~/.ssh/config` hosts not yet added as machines,
-// narrowed by what is typed — the way the Machines dialog's hint says to add
-// one. Nothing is offered once the field names a host exactly.
-function suggestMachineHosts(): void {
-  const d = machineDialog;
-  if (!d || !machinePanel || d.kind !== "ssh" || d.id !== null) return;
-  const typed = d.target.value.trim().toLowerCase();
-  const items = unaddedSshHosts()
-    .map((h) => h.alias)
-    .filter((a) => a.toLowerCase().includes(typed) && a.toLowerCase() !== typed);
-  setMachineHostSuggestions(items);
-}
-
-function setMachineHostSuggestions(items: string[]): void {
-  machinePanel?.setCompletions("machine-target", items);
-}
-
-function handleMachineDialogEvent(e: WidgetEvt): void {
-  const d = machineDialog!;
-  if (e.event_type === "cancel") {
-    // Esc / the native `[×]`: the host unmounted the panel already.
-    machinePanel = null;
-    closeMachineDialog(true);
-    return;
-  }
-  if (e.event_type === "focus") {
-    // Focus alone does not open the Host list; leaving Host closes it.
-    if (e.widget_key !== "machine-target") setMachineHostSuggestions([]);
-    // Leaving the identity file's browser closes it.
-    d.identityPicker.focusMoved(e.widget_key ?? "");
-    return;
-  }
-  if (e.event_type === "completion_request" && e.widget_key === "machine-target") {
-    // ↓ / Alt+↓ or the arrow on a closed Host list.
-    suggestMachineHosts();
-    return;
-  }
-  if (e.event_type === "completion_accept" && e.widget_key === "machine-target") {
-    // The host put the host name in the field and reported the `change`;
-    // an accepted name needs no more suggestions.
-    setMachineHostSuggestions([]);
-    return;
-  }
-  if (d.identityPicker.handle(e)) return;
-  if (e.event_type === "change" && e.widget_key === "machine-kind") {
-    const idx = ((e.payload ?? {}) as Record<string, unknown>).index;
-    if (typeof idx === "number") {
-      d.kind = idx === 0 ? "ssh" : "kubernetes";
-      d.test = { state: "idle", summary: "", detail: "" };
-      d.error = "";
-      renderMachineDialog();
-    }
-    return;
-  }
-  if (e.event_type === "change") {
-    const slots: Record<string, Field> = {
-      "machine-target": d.target,
-      "machine-identity": d.identity,
-      "machine-options": d.options,
-      "machine-context": d.context,
-      "machine-namespace": d.namespace,
-      "machine-pod": d.pod,
-      "machine-path": d.path,
-    };
-    const slot = e.widget_key ? slots[e.widget_key] : undefined;
-    if (slot) {
-      applyTextChange(slot, e.payload);
-      // Host decides whether a "Resolves to" row shows.
-      if (slot === d.target) {
-        suggestMachineHosts();
-        renderMachineDialog();
-      }
-      // An edit outdates the test's answer and any validation error.
-      if (d.test.state !== "idle" || d.error) {
-        d.test = { state: "idle", summary: "", detail: "" };
-        d.error = "";
-        d.testToken++;
-        renderMachineDialog();
-      }
-    }
-    return;
-  }
-  if (e.event_type === "activate") {
-    if (e.widget_key === "machine-save") saveMachineDialog();
-    else if (e.widget_key === "machine-test") runMachineTest();
-    else if (e.widget_key === "machine-cancel") closeMachineDialog(true);
-    else if (e.widget_key === "machine-remove") askRemoveMachine(true);
-    else if (e.widget_key === "machine-remove-no") askRemoveMachine(false);
-    else if (e.widget_key === "machine-remove-yes") removeMachineFromDialog();
-  }
-}
+};
 
 // --- The launch form, set aside while another dialog runs -------------------
 //
@@ -6586,526 +6132,28 @@ function resumeSuspendedForm(): boolean {
   return true;
 }
 
-// What the shared path picker (`lib/pickers.ts`) browses through: a machine's
-// folders, local or over ssh, titled with the machine's name.
-const browseSource: BrowseSource = {
-  list: (machineKey, dir, files) => listMachineDir(machineKey, dir, files),
-  parentDir: (dir) => parentDir(dir),
-  title: (machineKey, dir) =>
-    `${machineKeyLabel(machineKey)} : ${machineKey === "local" ? tildePath(expandHome(dir)) : dir}`,
-  t: (key) => editor.t(key),
+// The form's side of the Projects dialog (orchestrator/projects_dialog.ts).
+projectsHost.pointSetAsideForm = (repoId, machineKey) => {
+  if (!suspendedForm) return false;
+  suspendedForm.repoId = repoId;
+  if (machineKey !== null) pendingFormMachine = { kind: "option", key: machineKey };
+  return true;
+};
+projectsHost.resumeForm = () => {
+  resumeSuspendedForm();
+};
+projectsHost.redrawForm = renderForm;
+projectsHost.openFormOn = (repoId, machineKey) => {
+  pendingFormRepo = repoId;
+  pendingFormMachine = { kind: "option", key: machineKey };
+  dockBlurred = true;
+  openForm();
 };
 
-// The question itself.
-interface PlaceAsk {
-  repoId: string;
-  machineKey: string;
-  how: "clone" | "existing";
-  clonePath: Field;
-  // The clone's parent becomes this machine's clone folder.
-  rememberBase: boolean;
-  folder: Field;
-  check: ClonePathCheck | null;
-  checking: boolean;
-  token: number;
-  // The Folder field, Browse… and its browser.
-  browse: PathPicker;
-  cloning: { path: string; job: CloneJob } | null;
-  // The dialog let go of this question while its clone ran: the clone still
-  // finishes and is recorded, but reports in the status bar.
-  detached: boolean;
-  error: string;
-}
-
-// What the question sits in: the launch form, or the Projects dialog.
-interface PlaceHost {
-  panel(): FloatingWidgetPanel | null;
-  render(): void;
-  // The answer was saved (true), or the question was dropped (false).
-  done(saved: boolean): void;
-}
-
-function newPlaceAsk(r: Repository, machineKey: string, how: "clone" | "existing" | undefined, host: PlaceHost): PlaceAsk {
-  const a: PlaceAsk = {
-    repoId: r.id,
-    machineKey,
-    how: how ?? (r.remote ? "clone" : "existing"),
-    clonePath: fieldOf(cloneTarget(r, machineKey)),
-    rememberBase: false,
-    folder: fieldOf(r.clones[machineKey] ?? ""),
-    check: null,
-    checking: false,
-    token: 0,
-    browse: new PathPicker({
-      source: browseSource,
-      key: "place_folder",
-      browseKey: "place_browse",
-      listKey: "place_browse_list",
-      label: formLabel("repo.folder"),
-      labelWidth: FORM_LABEL_W,
-      fieldWidth: 44,
-      value: () => a.folder,
-      start: (typed) => ({
-        machineKey: a.machineKey,
-        dir: typed ? parentDir(typed) : "~",
-        picksAny: repoById(a.repoId)?.kind === "folder",
-      }),
-      onPick: (path) => {
-        a.folder = fieldOf(path);
-        void placeRecheck(a, host);
-      },
-      render: () => host.render(),
-      panel: () => host.panel(),
-    }),
-    cloning: null,
-    detached: false,
-    error: "",
-  };
-  return a;
-}
-
-// The rows of the question, without its buttons (the host places those).
-function placeAskRows(a: PlaceAsk): WidgetSpec[] {
-  const r = repoById(a.repoId);
-  if (!r) return [];
-  const machine = machineKeyLabel(a.machineKey);
-  const note = (t: string, style: Partial<OverlayOptions> = NOTE_STYLE): WidgetSpec =>
-    label(t, { labelWidth: FORM_LABEL_W, style, wrap: true });
-  if (a.cloning) {
-    return [note(editor.t("form.cloning", { remote: remoteIdentity(r.remote), where: `${machine} : ${a.cloning.path}` }))];
-  }
-  const out: WidgetSpec[] = [];
-  if (r.remote) {
-    out.push(radio([editor.t("place.clone_it"), editor.t("place.already_there")], {
-      selectedIndex: a.how === "clone" ? 0 : 1,
-      label: editor.t("place.how"),
-      labelWidth: FORM_LABEL_W,
-      key: "place_how",
-    }));
-  }
-  if (a.how === "clone") {
-    out.push(
-      ...field(formLabel("place.clone_into"), a.clonePath, { key: "place_clone_path" }),
-      note(`${r.remote}  →  ${machine}`),
-    );
-    const parent = placeParent(a.clonePath.value);
-    if (parent && parent !== cloneBase(a.machineKey)) {
-      out.push(formToggle(a.rememberBase, editor.t("place.remember_base", { base: parent, machine }), "place_remember_base"));
-    }
-  } else {
-    out.push(...a.browse.rows());
-    out.push(...placeCheckRows(a, r, note));
-  }
-  if (a.error) out.push(note(`✗ ${a.error}`, { fg: "diagnostic.error_fg" }));
-  return out;
-}
-
-function placeCheckRows(
-  a: PlaceAsk,
-  r: Repository,
-  note: (t: string, s?: Partial<OverlayOptions>) => WidgetSpec,
-): WidgetSpec[] {
-  const machine = machineKeyLabel(a.machineKey);
-  const bad = { fg: "diagnostic.error_fg" };
-  const good = { fg: "diagnostic.info_fg" };
-  if (a.checking) return [note(editor.t("repo.checking"))];
-  const c = a.check;
-  if (!c || c.state === "empty") return [];
-  const st = { branch: c.branch || "HEAD", state: c.dirty ? editor.t("repo.dirty") : editor.t("repo.clean") };
-  switch (c.state) {
-    case "ok":
-      return [note(`✓ ${editor.t(r.remote ? "repo.path_ok" : "repo.path_ok_local", st)}`, good)];
-    case "not_git":
-      return r.kind === "folder"
-        ? [note(`✓ ${editor.t("repo.plain_folder_found")}`, good)]
-        : [note(`✗ ${editor.t("repo.path_not_git")}`, bad)];
-    case "wrong_remote":
-      return [note(`✗ ${editor.t("repo.path_wrong_remote", { origin: c.origin ? remoteIdentity(c.origin) : editor.t("repo.no_origin") })}`, bad)];
-    case "missing":
-      return [note(`✗ ${editor.t("repo.path_missing", { machine })}`, bad)];
-    case "unreachable":
-      return [note(`✗ ${editor.t("repo.path_unreachable", { machine, reason: c.error })}`, bad)];
-  }
-  return [];
-}
-
-// Whether the primary button can go.
-function placeReady(a: PlaceAsk): boolean {
-  if (a.cloning || a.checking) return false;
-  if (a.how === "clone") return !!a.clonePath.value.trim();
-  const r = repoById(a.repoId);
-  const c = a.check?.state;
-  return !!a.folder.value.trim() && (c === "ok" || (c === "not_git" && r?.kind === "folder"));
-}
-
-function placeGoLabel(a: PlaceAsk, thenLaunch: boolean): string {
-  if (a.how === "clone") return editor.t(thenLaunch ? "form.btn_clone_launch" : "repo.btn_clone");
-  return editor.t(thenLaunch ? "place.use_and_launch" : "place.use_folder");
-}
-
-async function placeRecheck(a: PlaceAsk, host: PlaceHost): Promise<void> {
-  const r = repoById(a.repoId);
-  const p = a.folder.value.trim();
-  const token = ++a.token;
-  if (!r || !p) {
-    a.check = null;
-    a.checking = false;
-    host.render();
-    return;
-  }
-  a.checking = true;
-  host.render();
-  const c = await checkClonePath(a.machineKey, p, r.remote);
-  if (a.token !== token) return;
-  a.check = c;
-  a.checking = false;
-  // A folder inside the clone is the clone.
-  if (c.state === "ok" && c.top && !samePath(a.machineKey, p, c.top)) {
-    a.folder = fieldOf(a.machineKey === "local" ? tildePath(c.top) : c.top);
-    host.panel()?.setValue("place_folder", a.folder.value, a.folder.cursor);
-  }
-  host.render();
-}
-
-let placeTimer = 0;
-function schedulePlaceRecheck(a: PlaceAsk, host: PlaceHost): void {
-  const token = ++a.token;
-  const mine = ++placeTimer;
-  void editor.delay(350).then(() => {
-    if (a.token !== token || mine !== placeTimer) return;
-    void placeRecheck(a, host);
-  });
-}
-
-// Save the answer: clone first when that is the answer.
-async function placeGo(a: PlaceAsk, host: PlaceHost): Promise<void> {
-  const r = repoById(a.repoId);
-  if (!r || !placeReady(a)) return;
-  if (a.how === "existing") {
-    r.clones[a.machineKey] = a.folder.value.trim();
-    upsertRepository(r);
-    host.done(true);
-    return;
-  }
-  const path = a.clonePath.value.trim();
-  // What this machine's clone was when the clone started (Change… replaces it).
-  const before = r.clones[a.machineKey];
-  if (a.rememberBase) setCloneBase(a.machineKey, placeParent(path));
-  const job = startClone(a.machineKey, r.remote, path);
-  if (!job) {
-    a.error = editor.t("repo.err_no_ssh");
-    host.render();
-    return;
-  }
-  a.cloning = { path, job };
-  a.error = "";
-  host.render();
-  host.panel()?.setFocusKey("place_cancel");
-  const res = await job.done;
-  if (job.cancelled) return;
-  a.cloning = null;
-  // The project gets its clone on this machine whether or not the question
-  // is still on screen; only a question still on screen goes on from here.
-  // Recorded on the project as it is now, not as it was when the clone
-  // started: a project removed meanwhile is not brought back, and a clone
-  // recorded for this machine meanwhile (somewhere else) is not replaced.
-  const record = (): string | null => {
-    const now = repoById(r.id);
-    if (!now) return r.name;
-    const known = now.clones[a.machineKey];
-    if (known && known !== before && !samePath(a.machineKey, known, path)) {
-      editor.setStatus(editor.t("status.prefix", {
-        msg: editor.t("repo.err_remote_taken", { name: now.name, path: known, machine: machineKeyLabel(a.machineKey) }),
-      }));
-      return null;
-    }
-    now.clones[a.machineKey] = path;
-    upsertRepository(now);
-    return now.name;
-  };
-  if (a.detached) {
-    finishDetachedClone(res, path, a.machineKey, record);
-    return;
-  }
-  if (res.exit_code !== 0) {
-    a.error = editor.t("form.clone_failed", { reason: lastErrorLine(res) || String(res.exit_code) });
-    host.render();
-    return;
-  }
-  if (record() === null) {
-    host.render();
-    return;
-  }
-  host.done(true);
-}
-
-async function placeCancel(a: PlaceAsk, host: PlaceHost): Promise<void> {
-  const c = a.cloning;
-  a.cloning = null;
-  if (c) await c.job.cancel();
-  host.done(false);
-}
-
-// Let go of a place question, as a dialog does when it closes or moves on.
-// A clone it started is not stopped: it finishes in the background and the
-// project still gets its clone (see `placeGo`). Only Cancel stops a clone.
-function detachPlace(a: PlaceAsk | null | undefined): void {
-  if (a?.cloning) a.detached = true;
-}
-
-// Esc, or the dialog's Done: drop the question, like closing it. A clone it
-// started carries on in the background; the Cancel button is what stops one.
-function dropPlace(a: PlaceAsk, host: PlaceHost): void {
-  detachPlace(a);
-  host.done(false);
-}
-
-// A widget event for the question; true when it was one.
-function handlePlaceEvent(a: PlaceAsk, host: PlaceHost, e: WidgetEvt): boolean {
-  const key = e.widget_key ?? "";
-  const payload = (e.payload ?? {}) as Record<string, unknown>;
-  if (a.browse.handle(e)) return true;
-  if (!key.startsWith("place_")) return false;
-  if (e.event_type === "change" && key === "place_how") {
-    a.how = payload.index === 1 ? "existing" : "clone";
-    a.error = "";
-    host.render();
-    if (a.how === "existing" && a.folder.value.trim()) void placeRecheck(a, host);
-    return true;
-  }
-  if (e.event_type === "toggle" && key === "place_remember_base") {
-    a.rememberBase = typeof payload.checked === "boolean" ? payload.checked : !a.rememberBase;
-    host.render();
-    return true;
-  }
-  if (e.event_type === "change" && (key === "place_clone_path" || key === "place_folder")) {
-    const slot = key === "place_clone_path" ? a.clonePath : a.folder;
-    const before = slot.value;
-    applyTextChange(slot, e.payload);
-    if (slot.value === before) return true;
-    a.error = "";
-    if (key === "place_folder") schedulePlaceRecheck(a, host);
-    host.render();
-    return true;
-  }
-  if (e.event_type !== "activate") return true;
-  if (key === "place_go") {
-    void placeGo(a, host);
-  } else if (key === "place_cancel") {
-    void placeCancel(a, host);
-  }
-  return true;
-}
-
 // =============================================================================
-// Repositories dialog (§4.11–§4.16)
+// The Projects dialog opened from the form, which comes back to the form
+// (the dialog itself is orchestrator/projects_dialog.ts).
 // =============================================================================
-
-type RepoBrowseEntry = BrowseEntry;
-
-interface RepoDialogState {
-  // Back to the launch form when done (its state is `suspendedForm`).
-  returnTo: "form" | null;
-  // "add": the Add Repository shape; "manage": the list and one repository.
-  mode: "manage" | "add";
-  repoId: string | null;
-  // Add Repository's source fields.
-  url: Field;
-  name: Field;
-  urlCheck: { state: "idle" | "running" | "ok" | "fail"; text: string };
-  // Add Project's switch: clone (or point at a clone of) a git URL, or add a
-  // folder that is already on a machine.
-  addFrom: "url" | "folder";
-  // Whether the user has typed these themselves; until then they follow the
-  // URL / the folder.
-  nameTouched: boolean;
-  pathTouched: boolean;
-  // A folder's git clone with no origin: the remote typed for it, once
-  // `Set a remote URL…` asked for one.
-  setRemote: Field | null;
-  // `Clone and add`: save once the clone lands.
-  saveAfterClone: boolean;
-  urlToken: number;
-  cloneNewTo: Field;
-  // MAIN CLONE: the machine being looked at and its path.
-  machineKey: string;
-  path: Field;
-  check: ClonePathCheck | null;
-  checking: boolean;
-  checkToken: number;
-  cloning: { job: CloneJob } | null;
-  // The Path field, Browse… and its browser.
-  browse: PathPicker;
-  // Adding a folder that is a clone: whether its `origin` becomes the
-  // project's remote, or it stays on this machine only.
-  useOrigin: boolean;
-  error: string;
-  // `Remove…` pressed: the repository's row asks before it goes.
-  confirmRemove: boolean;
-  // The advanced per-machine rows are open, and the one being answered.
-  machinesOpen: boolean;
-  place: PlaceAsk | null;
-  // Add Project, Git URL: the Path's parent becomes the machine's clone folder.
-  rememberBase: boolean;
-}
-
-const REPOS_MODE = "orchestrator-repos";
-let repoDialog: RepoDialogState | null = null;
-let repoPanel: FloatingWidgetPanel | null = null;
-
-// The Add Machine dialog opened from here comes back here.
-let repoDialogAfterMachine: RepoDialogState | null = null;
-
-// The remote the dialog is working with: the saved repository's, or the one
-// being added.
-function repoDialogRemote(d: RepoDialogState): string {
-  if (d.mode === "add") {
-    if (d.addFrom === "url") return d.url.value.trim();
-    if (d.check?.state !== "ok") return "";
-    if (d.check.origin) return d.useOrigin ? d.check.origin : "";
-    return d.setRemote?.value.trim() ?? "";
-  }
-  return repoById(d.repoId)?.remote ?? "";
-}
-
-function openRepositoriesDialog(opts: {
-  repoId?: string | null;
-  machineKey?: string | null;
-  returnTo?: "form" | null;
-  add?: { from: "url" | "folder"; path: string } | null;
-}): void {
-  invalidateRepositories();
-  invalidateMachines();
-  const repos = loadRepositories();
-  const repoId = opts.repoId && repoById(opts.repoId) ? opts.repoId : repos[0]?.id ?? null;
-  const machineKey = opts.machineKey ?? "local";
-  const add = opts.add ?? (repos.length === 0 ? { from: lastAddFrom(), path: "" } : null);
-  const d: RepoDialogState = {
-    returnTo: opts.returnTo ?? null,
-    mode: add ? "add" : "manage",
-    repoId: add ? null : repoId,
-    url: fieldOf(""),
-    name: fieldOf(""),
-    urlCheck: { state: "idle", text: "" },
-    addFrom: add?.from ?? "url",
-    nameTouched: false,
-    pathTouched: !!add?.path,
-    setRemote: null,
-    saveAfterClone: false,
-    urlToken: 0,
-    cloneNewTo: fieldOf(add ? DEFAULT_CLONE_NEW_TO : repoById(repoId)?.cloneNewTo ?? DEFAULT_CLONE_NEW_TO),
-    machineKey,
-    path: fieldOf(add?.path ?? (repoById(repoId)?.clones[machineKey] ?? "")),
-    check: null,
-    checking: false,
-    checkToken: 0,
-    cloning: null,
-    browse: new PathPicker({
-      source: browseSource,
-      key: "repo_path",
-      browseKey: "repo_browse",
-      listKey: "repo_browse_list",
-      label: formLabel("repo.path"),
-      labelWidth: FORM_LABEL_W,
-      fieldWidth: 44,
-      value: () => d.path,
-      // The typed path's folder when it names one, else home. A clone (or a
-      // path still to be made) is looked at from its parent, so it shows
-      // among its neighbours.
-      start: (typed) => ({
-        machineKey: d.machineKey,
-        dir: typed ? (d.check?.state === "missing" || d.check?.state === "ok" ? parentDir(typed) : typed) : "~",
-        picksAny: browsePicksAnyFolder(d),
-      }),
-      onPick: (path) => {
-        d.pathTouched = true;
-        d.path = fieldOf(path);
-        void recheckRepoPath();
-      },
-      render: () => {
-        if (repoDialog === d) renderRepoDialog();
-      },
-      panel: () => (repoDialog === d ? repoPanel : null),
-    }),
-    error: "",
-    confirmRemove: false,
-    useOrigin: true,
-    machinesOpen: false,
-    place: null,
-    rememberBase: false,
-  };
-  repoDialog = d;
-  // From New Workspace's `Change…`: that machine's row, asking.
-  const r = repoById(repoId);
-  if (!add && opts.returnTo === "form" && r && opts.machineKey) {
-    repoDialog.machinesOpen = true;
-    repoDialog.place = newPlaceAsk(r, opts.machineKey, "existing", repoPlaceHost(repoDialog));
-  }
-  mountRepoPanel();
-  if (repoDialog.place) {
-    repoPanel?.setFocusKey("place_folder");
-    void placeRecheck(repoDialog.place, repoPlaceHost(repoDialog));
-  } else {
-    void recheckRepoPath();
-  }
-}
-
-// Git URL: until the user picks a Path, it is the machine's clone folder
-// plus the name (`~/src/<name>`).
-function urlPathFollowsName(d: RepoDialogState): void {
-  const name = d.name.value.trim();
-  d.path = fieldOf(name ? `${cloneBase(d.machineKey).replace(/\/+$/, "")}/${name}` : "");
-  repoPanel?.setValue("repo_path", d.path.value, d.path.cursor);
-  scheduleRepoPathCheck();
-}
-
-// The Add Project switch opens where it was last left.
-const ADD_FROM_KEY = "orchestrator.last_add_from";
-function lastAddFrom(): "url" | "folder" {
-  return editor.getGlobalState(ADD_FROM_KEY) === "folder" ? "folder" : "url";
-}
-
-function mountRepoPanel(): void {
-  const d = repoDialog;
-  if (!d) return;
-  if (repoPanel) repoPanel.unmount();
-  repoPanel = new FloatingWidgetPanel();
-  repoPanel.mount(buildRepoDialogSpec(), {
-    widthPct: FORM_WIDTH_PCT,
-    heightPct: FORM_HEIGHT_PCT,
-    focusMarker: true,
-    labelAlign: "right",
-    title: d.mode === "add" ? editor.t("repo.add_title") : editor.t("repo.title"),
-    closable: true,
-    mode: REPOS_MODE,
-  });
-  editor.floatingPanelControl(repoPanel.id(), "fullscreen", 1);
-  const focus = d.mode === "add"
-    ? (d.addFrom === "url" ? "repo_url" : d.path.value ? "repo_name" : "repo_path")
-    : "repo_list";
-  repoPanel.setFocusKey(focus);
-}
-
-function renderRepoDialog(): void {
-  if (!repoPanel || !repoDialog) return;
-  repoPanel.update(buildRepoDialogSpec());
-  const i = loadRepositories().findIndex((r) => r.id === repoDialog!.repoId);
-  if (repoDialog.mode === "manage" && i >= 0) repoPanel.setSelectedIndex("repo_list", i);
-}
-
-// Close, and go back where the dialog was opened from.
-function closeRepoDialog(): void {
-  const d = repoDialog;
-  // A clone still running finishes on its own (see `runRepoClone`,
-  // `placeGo`); only Cancel stops one.
-  detachPlace(d?.place);
-  if (repoPanel) {
-    repoPanel.unmount();
-    repoPanel = null;
-  }
-  repoDialog = null;
-  if (d?.returnTo === "form" && resumeSuspendedForm()) return;
-}
 
 // Opened from the launch form: keep the form, come back to it.
 function openRepositoriesFromForm(repoId: string | null, machineKey: string | null): void {
@@ -7119,1004 +6167,6 @@ function openAddRepositoryFromForm(path: string, machineKey: string | null): voi
   suspendForm();
   openRepositoriesDialog({ machineKey, returnTo: "form", add: { from: "folder", path } });
 }
-
-// Each machine a main clone can live on, marked with this repository's state
-// on it: `✓ Local` has a main clone, `· build-01` has none. (A dropdown cell is
-// 20 columns wide, so the path itself is left to the Path row.)
-function repoMachineOptions(d: RepoDialogState): { key: string; label: string }[] {
-  const r = d.mode === "manage" ? repoById(d.repoId) : null;
-  return cloneMachineKeys().map((k) => {
-    const name = machineKeyLabel(k);
-    if (d.mode === "add") return { key: k, label: name };
-    return { key: k, label: `${r?.clones[k] ? "✓" : "·"} ${name}` };
-  });
-}
-
-function buildRepoDialogSpec(): WidgetSpec {
-  const d = repoDialog;
-  if (!d) return col();
-  const kids: WidgetSpec[] = [...gap()];
-  const repos = loadRepositories();
-  if (d.mode === "manage") {
-    kids.push(
-      row(spacer(2), actionButton(`+ ${editor.t("repo.add")}`, "repo_add")),
-      ...gap(),
-    );
-    if (repos.length === 0) {
-      kids.push(label(`  ${editor.t("repo.none_yet")}`, { style: NOTE_STYLE }));
-    } else {
-      const w = Math.max(12, ...repos.map((r) => r.name.length)) + 3;
-      // Boxed, like Browse, so it reads as a list to pick from.
-      kids.push(row(spacer(2), labeledSection({
-        label: editor.t("repo.list_title", { count: String(repos.length) }),
-        child: list({
-          items: repos.map((r) => ({ text: `${r.name.padEnd(w)}${repoRemoteLabel(r)}` })),
-          itemKeys: repos.map((r) => r.id),
-          selectedIndex: Math.max(0, repos.findIndex((r) => r.id === d.repoId)),
-          visibleRows: Math.min(6, repos.length),
-          key: "repo_list",
-        }),
-      })));
-    }
-    kids.push(...gap());
-    const r = repoById(d.repoId);
-    if (r) {
-      kids.push(
-        label(`  ${r.name.toUpperCase()} ${"─".repeat(400)}`, { style: SECTION_STYLE }),
-        ...gap(),
-        ...repoActionRows(d, r),
-        ...gap(),
-        label(`${formLabel("repo.remote").padStart(FORM_LABEL_W)}: ${r.remote || (r.kind === "folder" ? editor.t("repo.remote_none_folder") : editor.t("repo.remote_none_local"))}`),
-        ...repoWhereSummaryRows(d, r),
-      );
-    }
-  } else {
-    kids.push(...addProjectRows(d));
-  }
-  kids.push(...gap(), footerRule(), ...gap());
-  if (d.error) kids.push(label(`  ${d.error}`, { style: { fg: "diagnostic.error_fg", bold: true }, wrap: true }));
-  kids.push(repoFooterRow(d), ...gap());
-  return col(...kids);
-}
-
-// The Machine row and the Path row under it — the same pair in Add Project's
-// two shapes and in a project's own section.
-function repoMachinePathRows(d: RepoDialogState, pathLabel: string): WidgetSpec[] {
-  const opts = repoMachineOptions(d);
-  const idx = Math.max(0, opts.findIndex((o) => o.key === d.machineKey));
-  return [
-    machinePicker({
-      options: opts.map((o) => o.label),
-      selectedIndex: idx,
-      label: formLabel("form.machine"),
-      labelWidth: FORM_LABEL_W,
-      key: "repo_machine",
-      addKey: "repo_add_machine",
-      addLabel: `+ ${editor.t("machine.add")}`,
-    }),
-    ...d.browse.rows(formLabel(pathLabel)),
-  ];
-}
-
-// Add Project (§4.16): what it is added from, then only that source's fields.
-function addProjectRows(d: RepoDialogState): WidgetSpec[] {
-  const out: WidgetSpec[] = [
-    radio([editor.t("repo.from_url"), editor.t("repo.from_folder")], {
-      selectedIndex: d.addFrom === "url" ? 0 : 1,
-      label: editor.t("repo.add_from"),
-      labelWidth: FORM_LABEL_W,
-      key: "repo_add_from",
-    }),
-    ...gap(),
-  ];
-  const note = (txt: string, style: Partial<OverlayOptions> = NOTE_STYLE): WidgetSpec =>
-    label(txt, { labelWidth: FORM_LABEL_W, style, wrap: true });
-  if (d.addFrom === "url") {
-    out.push(...field(formLabel("repo.url"), d.url, { key: "repo_url", placeholder: editor.t("repo.url_placeholder") }));
-    const st = d.urlCheck.state;
-    if (st !== "idle") {
-      out.push(note(
-        st === "running" ? editor.t("repo.checking")
-          : st === "ok" ? `✓ ${d.urlCheck.text ? editor.t("repo.url_ok_branch", { branch: d.urlCheck.text }) : editor.t("repo.url_ok")}`
-          : `✗ ${d.urlCheck.text}`,
-        st === "fail" ? { fg: "diagnostic.error_fg" } : st === "ok" ? { fg: "diagnostic.info_fg" } : NOTE_STYLE,
-      ));
-    }
-    out.push(
-      ...field(formLabel("repo.name"), d.name, { key: "repo_name" }),
-      ...gap(),
-      sectionHeader("repo.section_main_clone"),
-      ...gap(),
-      ...repoMachinePathRows(d, "repo.path"),
-      ...addUrlPathRows(d, note),
-    );
-    return out;
-  }
-  out.push(...repoMachinePathRows(d, "repo.folder"), ...addFolderRows(d, note));
-  return out;
-}
-
-// Git URL: what the Path is, and so what the primary button will do there.
-function addUrlPathRows(d: RepoDialogState, note: (t: string, s?: Partial<OverlayOptions>) => WidgetSpec): WidgetSpec[] {
-  const machine = machineKeyLabel(d.machineKey);
-  // A clone somewhere other than the machine's clone folder can make that
-  // its clone folder.
-  const parent = placeParent(d.path.value);
-  const remember = d.check?.state === "missing" && !d.cloning && parent && parent !== cloneBase(d.machineKey)
-    ? [formToggle(d.rememberBase, editor.t("place.remember_base", { base: parent, machine }), "repo_remember_base")]
-    : [];
-  if (d.cloning) {
-    return [note(editor.t("repo.cloning")), fieldColumnRow(actionButton(editor.t("form.btn_cancel_short"), "repo_clone_cancel"))];
-  }
-  if (d.checking) return [note(editor.t("repo.checking"))];
-  const c = d.check;
-  if (!c || c.state === "empty") return [];
-  const bad = { fg: "diagnostic.error_fg" };
-  switch (c.state) {
-    case "missing":
-      return [note(editor.t("repo.will_clone_here")), ...remember];
-    case "ok":
-      return [note(`✓ ${editor.t("repo.existing_clone", {
-        branch: c.branch || "HEAD",
-        state: c.dirty ? editor.t("repo.dirty") : editor.t("repo.clean"),
-      })}`, { fg: "diagnostic.info_fg" })];
-    case "wrong_remote":
-      return [note(`✗ ${editor.t("repo.path_wrong_remote", { origin: c.origin ? remoteIdentity(c.origin) : editor.t("repo.no_origin") })}`, bad)];
-    case "not_git":
-      return [note(`✗ ${editor.t("repo.path_taken")}`, bad)];
-    case "unreachable":
-      return [note(`✗ ${editor.t("repo.path_unreachable", { machine, reason: c.error })}`, bad)];
-  }
-  return [];
-}
-
-// Folder on a machine: what is there, and — for a clone — which remote the
-// project gets.
-function addFolderRows(d: RepoDialogState, note: (t: string, s?: Partial<OverlayOptions>) => WidgetSpec): WidgetSpec[] {
-  const machine = machineKeyLabel(d.machineKey);
-  const bad = { fg: "diagnostic.error_fg" };
-  const name = [...gap(), ...field(formLabel("repo.name"), d.name, { key: "repo_name" })];
-  if (d.checking) return [note(editor.t("repo.checking"))];
-  const c = d.check;
-  if (!c || c.state === "empty") return [];
-  switch (c.state) {
-    case "missing":
-      return [note(`✗ ${editor.t("repo.path_missing", { machine })}`, bad)];
-    case "unreachable":
-      return [note(`✗ ${editor.t("repo.path_unreachable", { machine, reason: c.error })}`, bad)];
-    case "not_git":
-      return [
-        note(`✓ ${editor.t("repo.plain_folder_found")}`, { fg: "diagnostic.info_fg" }),
-        note(editor.t("repo.plain_folder_means")),
-        ...name,
-      ];
-  }
-  // A git clone (a wrong remote cannot happen here: nothing is asked of it).
-  const out: WidgetSpec[] = [
-    note(`✓ ${editor.t("repo.path_ok_local", {
-      branch: c.branch || "HEAD",
-      state: c.dirty ? editor.t("repo.dirty") : editor.t("repo.clean"),
-    })}`, { fg: "diagnostic.info_fg" }),
-    ...gap(),
-    sectionHeader("repo.section_its_remote"),
-    ...gap(),
-  ];
-  if (c.origin) {
-    out.push(
-      note(editor.t("repo.origin_is", { remote: c.origin })),
-      radio([
-        editor.t("repo.use_origin_choice"),
-        editor.t("repo.keep_local_choice"),
-      ], {
-        selectedIndex: d.useOrigin ? 0 : 1,
-        label: editor.t("repo.remote_choice"),
-        labelWidth: FORM_LABEL_W,
-        key: "repo_remote_choice",
-      }),
-    );
-  } else if (d.setRemote) {
-    out.push(
-      note(editor.t("repo.no_origin_set")),
-      ...field(formLabel("repo.remote_url"), d.setRemote, { key: "repo_set_remote", placeholder: editor.t("repo.url_placeholder") }),
-    );
-  } else {
-    out.push(
-      note(editor.t("repo.no_origin_stays")),
-      fieldColumnRow(actionButton(editor.t("repo.set_remote"), "repo_set_remote_btn")),
-    );
-  }
-  out.push(...name);
-  return out;
-}
-
-// A path the primary action may save. Managing: a matching clone, a plain
-// folder's folder, or nothing (which forgets the machine's). Adding: what
-// the chosen source can take — a clone of the URL, or a folder that is there.
-function repoPathSavable(d: RepoDialogState): boolean {
-  if (d.checking || d.cloning) return false;
-  const c = d.check;
-  if (d.mode === "add") {
-    if (d.addFrom === "url") return d.urlCheck.state === "ok" && c?.state === "ok";
-    return c?.state === "ok" || c?.state === "not_git";
-  }
-  if (repoById(d.repoId)?.kind === "folder" && c?.state === "not_git") return true;
-  return !c || c.state === "empty" || c.state === "ok";
-}
-
-// The selected repository's own actions, under its name: start a workspace
-// on it, or remove it — which asks first, in place.
-function repoActionRows(d: RepoDialogState, r: Repository): WidgetSpec[] {
-  if (d.confirmRemove) {
-    return [
-      label(`⚠ ${editor.t("repo.remove_confirm", { name: r.name })}`, { labelWidth: FORM_LABEL_W, style: WARN_STYLE }),
-      fieldColumnRow(
-        actionButton(editor.t("form.btn_cancel_short"), "repo_remove_no"),
-        spacer(4),
-        button(editor.t("repo.remove_yes"), { intent: "danger", key: "repo_remove_yes" }),
-      ),
-    ];
-  }
-  return [
-    fieldColumnRow(
-      actionButton(editor.t("repo.new_here_btn"), "repo_new_here"),
-      spacer(4),
-      actionButton(editor.t("repo.remove_btn"), "repo_remove"),
-    ),
-  ];
-}
-
-// Where the project is: one line, and — behind `▹ Machines` — a row per
-// machine to set, change or forget it by hand (§4.11). Nobody needs those
-// rows to get going: New Workspace asks the first time (§4.17).
-function repoWhereSummaryRows(d: RepoDialogState, r: Repository): WidgetSpec[] {
-  const on = cloneMachineKeys().filter((k) => r.clones[k]).map((k) => machineKeyLabel(k));
-  const out: WidgetSpec[] = [
-    label(
-      `${formLabel("repo.on").padStart(FORM_LABEL_W)}: ${on.length ? on.join(" · ") : editor.t("repo.on_none")}`,
-      { wrap: true },
-    ),
-    ...gap(),
-    fieldColumnRow(actionButton(editor.t(d.machinesOpen ? "repo.machines_hide" : "repo.machines_show"), "repo_machines_toggle")),
-  ];
-  if (!d.machinesOpen) return out;
-  out.push(...gap());
-  // The paths as one column, so each row's buttons line up.
-  const shown = (k: string) => (r.clones[k] ? tildePath(r.clones[k]) : "—");
-  const pathW = Math.max(12, ...cloneMachineKeys().map((k) => shown(k).length));
-  for (const k of cloneMachineKeys()) {
-    const name = machineKeyLabel(k);
-    const path = r.clones[k];
-    if (d.place && d.place.machineKey === k) {
-      out.push(
-        label(`${name.padStart(FORM_LABEL_W)}:`, { style: { bold: true } }),
-        ...placeAskRows(d.place),
-        fieldColumnRow(
-          actionButton(editor.t("form.btn_cancel_short"), "place_cancel"),
-          spacer(4),
-          button(`  ${placeGoLabel(d.place, false)}  `, { intent: "primary", key: "place_go", disabled: !placeReady(d.place) }),
-        ),
-        ...gap(),
-      );
-      continue;
-    }
-    const kids: WidgetSpec[] = [label(`${name.padStart(FORM_LABEL_W)}: ${shown(k).padEnd(pathW)}`), spacer(3)];
-    if (path) {
-      kids.push(actionButton(editor.t("repo.m_change"), `repo_m_change:${k}`), spacer(2), actionButton(editor.t("repo.m_forget"), `repo_m_forget:${k}`));
-    } else {
-      if (r.remote) kids.push(actionButton(editor.t("repo.m_clone"), `repo_m_clone:${k}`), spacer(2));
-      kids.push(actionButton(editor.t("repo.m_pick"), `repo_m_pick:${k}`));
-    }
-    out.push(row(...kids));
-  }
-  out.push(fieldColumnRow(actionButton(`+ ${editor.t("repo.add_machine")}`, "repo_add_machine")));
-  return out;
-}
-
-function repoPlaceHost(d: RepoDialogState): PlaceHost {
-  return {
-    panel: () => (repoDialog === d ? repoPanel : null),
-    render: () => {
-      if (repoDialog === d) renderRepoDialog();
-    },
-    done: () => {
-      const k = d.place?.machineKey;
-      d.place = null;
-      if (repoDialog !== d) return;
-      renderRepoDialog();
-      if (k) repoPanel?.setFocusKey(repoById(d.repoId)?.clones[k] ? `repo_m_change:${k}` : `repo_m_pick:${k}`);
-    },
-  };
-}
-
-function repoFooterRow(d: RepoDialogState): WidgetSpec {
-  const ok = repoPathSavable(d);
-  if (d.mode === "add") {
-    // A URL whose Path is not there yet is cloned by the primary button,
-    // and the button says so.
-    const cloneFirst = d.addFrom === "url" && !d.checking && !d.cloning && d.check?.state === "missing";
-    const primary = cloneFirst
-      ? button(`  ${editor.t("repo.btn_clone_add")}  `, {
-        intent: "primary",
-        key: "repo_clone_add",
-        disabled: d.urlCheck.state !== "ok" || !d.name.value.trim(),
-      })
-      : button(`  ${editor.t("repo.btn_add")}  `, { intent: "primary", key: "repo_save", disabled: !ok || !d.name.value.trim() });
-    return endRow(
-      actionButton(editor.t("form.btn_cancel_short"), "repo_cancel"),
-      spacer(5),
-      primary,
-      spacer(3),
-    );
-  }
-  // Managing saves per row, so the footer only leaves: back to the form that
-  // opened it, or out.
-  const done = d.returnTo === "form" ? editor.t("repo.back_to_form_btn") : editor.t("repo.done");
-  return endRow(button(`  ${done}  `, { intent: "primary", key: "repo_done" }), spacer(3));
-}
-
-// ── Checks ───────────────────────────────────────────────────────────────────
-
-// Re-check the Path on the selected machine. Debounced by the caller; a newer
-// check makes an older answer stale.
-async function recheckRepoPath(): Promise<void> {
-  const d = repoDialog;
-  if (!d) return;
-  const token = ++d.checkToken;
-  const p = d.path.value.trim();
-  if (!p) {
-    d.check = null;
-    d.checking = false;
-    renderRepoDialog();
-    return;
-  }
-  d.checking = true;
-  renderRepoDialog();
-  // Adding a folder asks only what is there; everything else checks the
-  // path against the project's remote.
-  const folder = d.mode === "add" && d.addFrom === "folder";
-  const c = await checkClonePath(d.machineKey, p, folder ? "" : repoDialogRemote(d));
-  if (repoDialog !== d || d.checkToken !== token) return;
-  const originBefore = d.check?.origin ?? "";
-  d.check = c;
-  d.checking = false;
-  if (folder && c.state === "ok" && c.top && !samePath(d.machineKey, p, c.top)) {
-    // A folder inside a clone is that clone: the Folder becomes its top.
-    d.path = fieldOf(d.machineKey === "local" ? tildePath(c.top) : c.top);
-    repoPanel?.setValue("repo_path", d.path.value, d.path.cursor);
-  }
-  if (folder) {
-    // A clone's origin is offered as the remote; the name follows it, or
-    // the folder's own name, until the user types one.
-    if (c.origin !== originBefore) d.useOrigin = !!c.origin;
-    if (c.state !== "ok" || c.origin) d.setRemote = null;
-    if (!d.nameTouched && (c.state === "ok" || c.state === "not_git")) {
-      const n = c.origin ? repoNameFromRemote(c.origin) : editor.pathBasename(p.replace(/\/+$/, ""));
-      d.name = fieldOf(n);
-      repoPanel?.setValue("repo_name", d.name.value, d.name.cursor);
-    }
-  }
-  renderRepoDialog();
-}
-
-let repoPathTimer = 0;
-function scheduleRepoPathCheck(): void {
-  const d = repoDialog;
-  if (!d) return;
-  d.checkToken++;
-  const token = d.checkToken;
-  const mine = ++repoPathTimer;
-  void editor.delay(350).then(() => {
-    if (repoDialog !== d || d.checkToken !== token || mine !== repoPathTimer) return;
-    void recheckRepoPath();
-  });
-}
-
-// Add Repository's source (§4.16): a URL is asked with `git ls-remote`; a
-// local path is a repository whose origin becomes the remote and which
-// becomes the Local main clone.
-async function checkRepoUrl(): Promise<void> {
-  const d = repoDialog;
-  if (!d || d.mode !== "add") return;
-  const token = ++d.urlToken;
-  const v = d.url.value.trim();
-  if (!v) {
-    d.urlCheck = { state: "idle", text: "" };
-    renderRepoDialog();
-    return;
-  }
-  // A path to a working tree is a folder on this machine — the other source;
-  // any other path (a bare repository, say) is a remote like a URL.
-  const looksLocal = v.startsWith("/") || v.startsWith("~") || v.startsWith(".");
-  const inside = looksLocal && (await pathIsInsideGitWorkTree(expandHome(v)));
-  if (repoDialog !== d || d.urlToken !== token) return;
-  if (inside) {
-    d.urlCheck = { state: "fail", text: editor.t("repo.url_is_folder") };
-    renderRepoDialog();
-    return;
-  }
-  d.urlCheck = { state: "running", text: "" };
-  renderRepoDialog();
-  const r = await editor.spawnHostProcess("git", ["ls-remote", "--symref", v, "HEAD"]);
-  if (repoDialog !== d || d.urlToken !== token) return;
-  if (r.exit_code !== 0) {
-    d.urlCheck = { state: "fail", text: lastErrorLine(r) || editor.t("repo.url_unreachable") };
-  } else {
-    const m = /ref:\s+refs\/heads\/(\S+)\s+HEAD/.exec(r.stdout || "");
-    d.urlCheck = { state: "ok", text: m ? m[1] : "" };
-  }
-  renderRepoDialog();
-}
-
-let repoUrlTimer = 0;
-function scheduleRepoUrlCheck(): void {
-  const d = repoDialog;
-  if (!d) return;
-  const mine = ++repoUrlTimer;
-  void editor.delay(500).then(() => {
-    if (repoDialog !== d || mine !== repoUrlTimer) return;
-    void checkRepoUrl();
-  });
-}
-
-// ── Browse… ──────────────────────────────────────────────────────────────────
-
-// The folders of `dir` on the dialog's machine, with a `git` tag on those that
-// hold a `.git`. Local reads the directory; a remote lists it over ssh.
-async function listMachineDir(
-  machineKey: string,
-  dir: string,
-  files = false,
-): Promise<{ entries: RepoBrowseEntry[]; error: string }> {
-  if (machineKey === "local") {
-    const base = expandHome(dir);
-    // A folder that is not there lists as nothing at all; say so, as the
-    // remote listing's `NODIR` does, so the browser can go up to one that is.
-    if (!editor.fileExists(editor.localPath(base))) {
-      return { entries: [], error: editor.t("repo.no_such_dir") };
-    }
-    const out: RepoBrowseEntry[] = [];
-    const found: RepoBrowseEntry[] = [];
-    for (const e of editor.readDir(editor.localPath(base))) {
-      // Picking a file shows dotfiles: the key lives in `~/.ssh`.
-      if (!files && e.name.startsWith(".")) continue;
-      if (!e.is_dir) {
-        if (files) found.push({ name: e.name, git: false, file: true });
-        continue;
-      }
-      const p = editor.pathJoin(base, e.name);
-      out.push({ name: e.name, git: editor.fileExists(editor.localPath(editor.pathJoin(p, ".git"))) });
-    }
-    out.sort((a, b) => a.name.localeCompare(b.name));
-    found.sort((a, b) => a.name.localeCompare(b.name));
-    return { entries: [...out, ...found], error: "" };
-  }
-  const script = [
-    `cd ${remoteShellPath(dir)} 2>/dev/null || { echo NODIR; exit 0; }`,
-    'for d in */; do [ -d "$d" ] || continue; n=${d%/}; if [ -e "$n/.git" ]; then echo "G $n"; else echo "D $n"; fi; done',
-  ].join("; ");
-  const argv = machineKeySshArgv(machineKey, REMOTE_PROBE_TIMEOUT_S);
-  if (!argv) return { entries: [], error: editor.t("repo.err_no_ssh") };
-  const r = await editor.spawnHostProcess("ssh", [...argv, script]);
-  if (r.exit_code !== 0) return { entries: [], error: lastErrorLine(r) || editor.t("err.connection_failed") };
-  const lines = (r.stdout || "").split(/\r?\n/).filter(Boolean);
-  if (lines[0] === "NODIR") return { entries: [], error: editor.t("repo.no_such_dir") };
-  return {
-    entries: lines.map((l) => ({ name: l.slice(2), git: l.startsWith("G ") })),
-    error: "",
-  };
-}
-
-// Whether Browse can pick a folder that is not a clone: Add Project's
-// Folder source, and a plain-folder project's folder.
-function browsePicksAnyFolder(d: RepoDialogState): boolean {
-  if (d.mode === "add") return d.addFrom === "folder";
-  return repoById(d.repoId)?.kind === "folder";
-}
-
-// ── Clone (§4.15) ────────────────────────────────────────────────────────────
-
-async function runRepoClone(): Promise<void> {
-  const d = repoDialog;
-  if (!d) return;
-  const remote = repoDialogRemote(d);
-  const path = d.path.value.trim();
-  if (!remote || !path) return;
-  const job = startClone(d.machineKey, remote, path);
-  if (!job) {
-    d.error = editor.t("repo.err_no_ssh");
-    renderRepoDialog();
-    return;
-  }
-  d.cloning = { job };
-  d.error = "";
-  // What "Clone and add" will save, taken now: closing the dialog doesn't
-  // stop the clone, and a clone that finishes after it closed is still added.
-  const add: ProjectAdd = {
-    name: d.name.value.trim(),
-    remote,
-    path,
-    machineKey: d.machineKey,
-    plain: false,
-    rememberBase: d.addFrom === "url" && d.rememberBase,
-    cloneNewTo: d.cloneNewTo.value.trim() || DEFAULT_CLONE_NEW_TO,
-  };
-  renderRepoDialog();
-  repoPanel?.setFocusKey("repo_clone_cancel");
-  const res = await job.done;
-  if (job.cancelled) return;
-  // Done, one way or another. The dialog may be closed, set aside for Add
-  // Machine, or showing something else by now — its fields stay editable
-  // while the clone runs — so the result is recorded from `add`, taken when
-  // the clone started, never from what the dialog shows now.
-  d.cloning = null;
-  const here = repoDialog === d && d.mode === "add";
-  if (res.exit_code !== 0) {
-    const msg = editor.t("form.clone_failed", { reason: lastErrorLine(res) || String(res.exit_code) });
-    if (!here) {
-      editor.setStatus(editor.t("status.prefix", { msg }));
-      return;
-    }
-    d.error = msg;
-    await recheckRepoPath();
-    repoPanel?.setFocusKey("repo_save");
-    return;
-  }
-  d.saveAfterClone = false;
-  const added = addProject(add);
-  if ("error" in added) {
-    if (here) {
-      d.error = added.error;
-      renderRepoDialog();
-    } else {
-      editor.setStatus(editor.t("status.prefix", { msg: added.error }));
-    }
-    return;
-  }
-  editor.setGlobalState(ADD_FROM_KEY, "url");
-  if (here) {
-    showAddedProject(d, added.repo);
-    return;
-  }
-  editor.setStatus(editor.t("repo.cloned_in_background", {
-    name: added.repo.name,
-    path: add.path,
-    machine: machineKeyLabel(add.machineKey),
-  }));
-  renderRepoDialog();
-  renderForm();
-}
-
-async function cancelRepoClone(): Promise<void> {
-  const d = repoDialog;
-  if (!d) return;
-  d.saveAfterClone = false;
-  const c = d.cloning;
-  d.cloning = null;
-  renderRepoDialog();
-  if (c) {
-    await c.job.cancel();
-    await recheckRepoPath();
-  }
-}
-
-function saveRepoDialog(): void {
-  const d = repoDialog;
-  if (!d || !repoPathSavable(d)) return;
-  const path = d.path.value.trim();
-  const cloneNewTo = d.cloneNewTo.value.trim() || DEFAULT_CLONE_NEW_TO;
-  if (d.mode === "add") {
-    const name = d.name.value.trim();
-    const remote = repoDialogRemote(d);
-    if (!name) {
-      d.error = editor.t("repo.err_name");
-      renderRepoDialog();
-      return;
-    }
-    if (!path || (d.addFrom === "url" && d.urlCheck.state !== "ok")) {
-      d.error = editor.t("repo.err_source");
-      renderRepoDialog();
-      return;
-    }
-    const added = addProject({
-      name,
-      remote,
-      path,
-      machineKey: d.machineKey,
-      plain: d.addFrom === "folder" && d.check?.state === "not_git",
-      rememberBase: d.addFrom === "url" && d.rememberBase,
-      cloneNewTo,
-    });
-    if ("error" in added) {
-      d.error = added.error;
-      renderRepoDialog();
-      return;
-    }
-    editor.setGlobalState(ADD_FROM_KEY, d.addFrom);
-    showAddedProject(d, added.repo);
-  }
-}
-
-// After a project is added: back to the form that asked for it, with it
-// picked, or on to the project in the dialog.
-function showAddedProject(d: RepoDialogState, r: Repository): void {
-  if (d.returnTo === "form" && suspendedForm) {
-    suspendedForm.repoId = r.id;
-    closeRepoDialog();
-    return;
-  }
-  d.mode = "manage";
-  d.repoId = r.id;
-  d.error = "";
-  mountRepoPanel();
-}
-
-// Switch the dialog to another repository or machine: the Path shows that
-// pair's main clone.
-function repoDialogShow(repoId: string | null, machineKey: string): void {
-  const d = repoDialog;
-  if (!d) return;
-  d.repoId = repoId;
-  d.machineKey = machineKey;
-  const r = repoById(repoId);
-  d.cloneNewTo = fieldOf(r?.cloneNewTo ?? DEFAULT_CLONE_NEW_TO);
-  d.path = fieldOf(r?.clones[machineKey] ?? "");
-  d.confirmRemove = false;
-  detachPlace(d.place);
-  d.place = null;
-  d.browse.reset();
-  d.error = "";
-  repoPanel?.setValue("repo_path", d.path.value, d.path.cursor);
-  repoPanel?.setValue("repo_clone_new_to", d.cloneNewTo.value, d.cloneNewTo.cursor);
-  void recheckRepoPath();
-}
-
-// Each gets only what the focused control left: an open dropdown closes on
-// its own Esc, a list row and a button take their own Enter, a field its
-// own Backspace.
-const REPOS_MODE_BINDINGS: string[][] = [
-  ["Enter", "orchestrator_repos_enter"],
-  ["C-Enter", "orchestrator_repos_save", "shortcut"],
-  ["Escape", "orchestrator_repos_escape"],
-  ["Backspace", "orchestrator_repos_backspace"],
-];
-editor.defineMode(REPOS_MODE, REPOS_MODE_BINDINGS, true, true);
-
-// Ctrl+Enter: Add Repository saves; managing has nothing to save, so it is Done.
-registerHandler("orchestrator_repos_save", () => {
-  const d = repoDialog;
-  if (d?.place) void placeGo(d.place, repoPlaceHost(d));
-  else if (d?.mode === "manage") closeRepoDialog();
-  else saveRepoDialog();
-});
-registerHandler("orchestrator_repos_enter", () => {
-  const d = repoDialog;
-  if (!d || !repoPanel) return;
-  const focus = repoPanel.focusKey();
-  // In a machine row's question, Enter on its text answers it.
-  if (d.place && (focus === "place_folder" || focus === "place_clone_path")) {
-    void placeGo(d.place, repoPlaceHost(d));
-    return;
-  }
-  // Enter on a text field saves (Add Repository) or checks the path now
-  // (managing, which saves once the check passes). A button, the dropdown
-  // and a list row answered their own Enter before this binding.
-  if (["repo_path", "repo_url", "repo_name", "repo_clone_new_to"].includes(focus)) {
-    if (focus === "repo_url") {
-      void checkRepoUrl();
-      return;
-    }
-    if (d.mode === "manage") {
-      if (focus === "repo_path") void recheckRepoPath();
-      return;
-    }
-    saveRepoDialog();
-  }
-});
-registerHandler("orchestrator_repos_escape", () => {
-  const d = repoDialog;
-  if (!d || !repoPanel) return;
-  // Esc closes a folder browser first, then drops the question, then closes
-  // the dialog. Like the `[×]`, it never stops a clone: one still running
-  // finishes in the background, and its Cancel button is what stops it.
-  if (d.place) {
-    if (!d.place.browse.close()) dropPlace(d.place, repoPlaceHost(d));
-    return;
-  }
-  if (d.browse.close()) return;
-  closeRepoDialog();
-});
-registerHandler("orchestrator_repos_backspace", () => {
-  const d = repoDialog;
-  if (!d || !repoPanel) return;
-  // In a browser, Backspace goes up a folder.
-  const focus = repoPanel.focusKey();
-  if (d.place?.browse.up(focus)) return;
-  d.browse.up(focus);
-});
-
-function handleRepoDialogEvent(e: WidgetEvt): void {
-  const d = repoDialog!;
-  if (e.event_type === "cancel") {
-    // Esc / the native `[×]`: the host unmounted the panel already.
-    repoPanel = null;
-    closeRepoDialog();
-    return;
-  }
-  if (e.event_type === "focus") {
-    // Leaving a folder browser closes it.
-    d.browse.focusMoved(e.widget_key ?? "");
-    d.place?.browse.focusMoved(e.widget_key ?? "");
-    return;
-  }
-  if (d.place && handlePlaceEvent(d.place, repoPlaceHost(d), e)) return;
-  const payload = (e.payload ?? {}) as Record<string, unknown>;
-  if (e.event_type === "activate" && e.widget_key?.startsWith("repo_m_")) {
-    // A machine row's button: `repo_m_<action>:<machine key>`.
-    const [action, ...rest] = e.widget_key.slice("repo_m_".length).split(":");
-    const k = rest.join(":");
-    const r = repoById(d.repoId);
-    if (!r) return;
-    if (action === "forget") {
-      delete r.clones[k];
-      upsertRepository(r);
-      renderRepoDialog();
-      repoPanel?.setFocusKey(`repo_m_pick:${k}`);
-      return;
-    }
-    detachPlace(d.place);
-    d.place = newPlaceAsk(r, k, action === "clone" ? "clone" : "existing", repoPlaceHost(d));
-    renderRepoDialog();
-    const first = d.place.how === "clone" ? "place_clone_path" : "place_folder";
-    repoPanel?.setFocusKey(first);
-    if (d.place.how === "existing" && d.place.folder.value) void placeRecheck(d.place, repoPlaceHost(d));
-    return;
-  }
-  if (e.event_type === "activate" && e.widget_key === "repo_machines_toggle") {
-    d.machinesOpen = !d.machinesOpen;
-    detachPlace(d.place);
-    d.place = null;
-    renderRepoDialog();
-    return;
-  }
-  if (isListEvent(e as { event_type: string; widget_key?: string; payload?: unknown }, "repo_list")) {
-    const idx = typeof payload.index === "number" ? payload.index : -1;
-    const r = loadRepositories()[idx];
-    if (!r) return;
-    if (e.event_type === "select" && r.id !== d.repoId) {
-      detachPlace(d.place);
-      d.place = null;
-      repoDialogShow(r.id, d.machineKey);
-      renderRepoDialog();
-    } else if (e.event_type === "activate") {
-      repoDialogShow(r.id, d.machineKey);
-      newWorkspaceOnRepo();
-    }
-    return;
-  }
-  if (d.browse.handle(e)) return;
-  if (e.event_type === "change" && e.widget_key === "repo_add_from") {
-    const next = payload.index === 1 ? "folder" : "url";
-    if (next !== d.addFrom) {
-      // Each source keeps what was typed into it; the Path is re-read
-      // against the other source's rules.
-      d.addFrom = next;
-      editor.setGlobalState(ADD_FROM_KEY, next);
-      d.browse.reset();
-      d.error = "";
-      if (next === "url" && !d.pathTouched) urlPathFollowsName(d);
-      renderRepoDialog();
-      void recheckRepoPath();
-    }
-    return;
-  }
-  if (e.event_type === "toggle" && e.widget_key === "repo_remember_base") {
-    d.rememberBase = typeof payload.checked === "boolean" ? payload.checked : !d.rememberBase;
-    renderRepoDialog();
-    return;
-  }
-  if (e.event_type === "change" && e.widget_key === "repo_remote_choice") {
-    d.useOrigin = payload.index !== 1;
-    renderRepoDialog();
-    return;
-  }
-  if (e.event_type === "change" && e.widget_key === "repo_machine") {
-    const idx = payload.index;
-    const opt = typeof idx === "number" ? repoMachineOptions(d)[idx] : undefined;
-    if (opt && opt.key !== d.machineKey) {
-      if (d.mode === "add") {
-        // Adding keeps what was typed; a URL's untouched Path stays the
-        // default location, now on the other machine, and a folder is
-        // looked for anew.
-        d.machineKey = opt.key;
-        d.browse.reset();
-        if (d.addFrom === "folder") {
-          d.path = fieldOf("");
-          d.pathTouched = false;
-          repoPanel?.setValue("repo_path", "", 0);
-        } else if (!d.pathTouched) {
-          // The other machine's clone folder.
-          urlPathFollowsName(d);
-        }
-        void recheckRepoPath();
-      } else {
-        repoDialogShow(d.repoId, opt.key);
-      }
-      renderRepoDialog();
-    }
-    return;
-  }
-  if (e.event_type === "change") {
-    const slots: Record<string, Field> = {
-      repo_path: d.path,
-      repo_url: d.url,
-      repo_name: d.name,
-      repo_clone_new_to: d.cloneNewTo,
-    };
-    if (d.setRemote) slots.repo_set_remote = d.setRemote;
-    const slot = e.widget_key ? slots[e.widget_key] : undefined;
-    if (!slot) return;
-    const before = slot.value;
-    applyTextChange(slot, e.payload);
-    if (slot.value === before) return;
-    d.error = "";
-    if (e.widget_key === "repo_path") {
-      d.pathTouched = true;
-      scheduleRepoPathCheck();
-      renderRepoDialog();
-    } else if (e.widget_key === "repo_url") {
-      // The name follows the URL, and the Path follows the name into the
-      // default clone location, until the user types their own.
-      if (!d.nameTouched) {
-        d.name = fieldOf(repoNameFromRemote(d.url.value));
-        repoPanel?.setValue("repo_name", d.name.value, d.name.cursor);
-      }
-      if (!d.pathTouched) urlPathFollowsName(d);
-      d.urlCheck = { state: "idle", text: "" };
-      scheduleRepoUrlCheck();
-      renderRepoDialog();
-    } else if (e.widget_key === "repo_name") {
-      d.nameTouched = true;
-      if (d.addFrom === "url" && !d.pathTouched) urlPathFollowsName(d);
-      renderRepoDialog();
-    } else if (e.widget_key === "repo_set_remote") {
-      renderRepoDialog();
-    }
-    return;
-  }
-  if (e.event_type !== "activate") return;
-  switch (e.widget_key) {
-    case "repo_add":
-      d.mode = "add";
-      d.repoId = null;
-      d.url = fieldOf("");
-      d.name = fieldOf("");
-      d.urlCheck = { state: "idle", text: "" };
-      d.addFrom = lastAddFrom();
-      d.nameTouched = false;
-      d.pathTouched = false;
-      d.setRemote = null;
-      d.useOrigin = true;
-      d.cloneNewTo = fieldOf(DEFAULT_CLONE_NEW_TO);
-      d.machineKey = "local";
-      d.path = fieldOf("");
-      d.check = null;
-      d.browse.reset();
-      d.error = "";
-      mountRepoPanel();
-      return;
-    case "repo_add_machine":
-      // Add Machine, then back here with the new machine selected.
-      repoDialogAfterMachine = d;
-      if (repoPanel) {
-        repoPanel.unmount();
-        repoPanel = null;
-      }
-      repoDialog = null;
-      openMachineDialog(null, "repos");
-      return;
-    case "repo_clone_add":
-      // The button's label already says it clones: no second question.
-      d.saveAfterClone = true;
-      void runRepoClone();
-      return;
-    case "repo_set_remote_btn":
-      d.setRemote = fieldOf("");
-      renderRepoDialog();
-      repoPanel?.setFocusKey("repo_set_remote");
-      return;
-    case "repo_clone_cancel":
-      void cancelRepoClone();
-      return;
-    case "repo_save":
-      saveRepoDialog();
-      return;
-    case "repo_cancel":
-      // Cancel means stop: a clone this Add started is stopped with it.
-      if (d.cloning) void cancelRepoClone();
-      if (d.mode === "add" && d.returnTo !== "form" && loadRepositories().length > 0) {
-        d.mode = "manage";
-        d.repoId = loadRepositories()[0].id;
-        repoDialogShow(d.repoId, d.machineKey);
-        mountRepoPanel();
-        return;
-      }
-      closeRepoDialog();
-      return;
-    case "repo_remove":
-      d.confirmRemove = true;
-      renderRepoDialog();
-      repoPanel?.setFocusKey("repo_remove_no");
-      return;
-    case "repo_remove_no":
-      d.confirmRemove = false;
-      renderRepoDialog();
-      repoPanel?.setFocusKey("repo_remove");
-      return;
-    case "repo_remove_yes": {
-      if (!d.repoId) return;
-      removeRepository(d.repoId);
-      const next = loadRepositories()[0]?.id ?? null;
-      repoDialogShow(next, d.machineKey);
-      renderRepoDialog();
-      return;
-    }
-    case "repo_done":
-      closeRepoDialog();
-      return;
-    case "repo_new_here":
-      newWorkspaceOnRepo();
-      return;
-  }
-}
-
-// `⏎ New workspace here`: the launch form on this repository and machine.
-function newWorkspaceOnRepo(): void {
-  const d = repoDialog;
-  if (!d || !d.repoId) return;
-  const repoId = d.repoId;
-  const key = d.machineKey;
-  if (d.returnTo === "form" && suspendedForm) {
-    suspendedForm.repoId = repoId;
-    pendingFormMachine = { kind: "option", key };
-    closeRepoDialog();
-    return;
-  }
-  detachPlace(d.place);
-  if (repoPanel) {
-    repoPanel.unmount();
-    repoPanel = null;
-  }
-  repoDialog = null;
-  pendingFormRepo = repoId;
-  pendingFormMachine = { kind: "option", key };
-  dockBlurred = true;
-  openForm();
-}
-
-// Back from Add Machine (opened by `+ Add machine…`): the dialog as it was,
-// on the machine just saved.
-function resumeRepoDialogAfterMachine(savedKey: string | null): void {
-  const d = repoDialogAfterMachine;
-  repoDialogAfterMachine = null;
-  if (!d) return;
-  repoDialog = d;
-  invalidateMachines();
-  if (savedKey) {
-    d.machineKey = savedKey;
-    d.path = fieldOf(repoById(d.repoId)?.clones[savedKey] ?? "");
-  }
-  mountRepoPanel();
-  repoPanel?.setFocusKey("repo_path");
-  void recheckRepoPath();
-}
-
-registerHandler("orchestrator_repositories", () => openRepositoriesDialog({}));
-
-// --- Machines (§5.4) --------------------------------------------------------
-
-const MACHINES_MODE = "orchestrator-machines";
-let machinesPanel: FloatingWidgetPanel | null = null;
-let machinesState: { index: number } | null = null;
 
 /** A machine picked for the next form to open on. `undefined` = nobody
  *  asked, so the last one used applies. */
@@ -8134,470 +6184,6 @@ let pendingFormPrefill:
     teleportOf?: string;
   }
   | null = null;
-
-interface MachinesRow {
-  key: string;
-  machine: Machine;
-}
-
-// A saved machine that already stands for a config host (its target is the
-// alias, or what the alias resolves to) hides the config row.
-function machineCoversHost(m: Machine, h: SshConfigHost): boolean {
-  if (m.kind !== "ssh") return false;
-  const t = m.target.trim().replace(/^ssh:\/\//, "");
-  return t === h.alias || t === sshResolvedTarget(h);
-}
-
-function machinesRows(): MachinesRow[] {
-  const saved = loadMachines();
-  return saved.map((m) => ({ key: m.id, machine: m }));
-}
-
-// The `~/.ssh/config` hosts no saved machine covers. They are not listed —
-// the list is the machines — only counted in a hint under it.
-function unaddedSshHosts(): SshConfigHost[] {
-  const saved = loadMachines();
-  return sshConfigHosts().filter((h) => !saved.some((m) => machineCoversHost(m, h)));
-}
-
-/** The transport that reaches `m`, or null when its record is too incomplete. */
-function machineTransport(m: Machine): RemoteAgentTransport | null {
-  if (m.kind === "kubernetes") {
-    if (!m.namespace || !m.pod) return null;
-    return {
-      kind: "kubectl-exec",
-      context: m.context || null,
-      namespace: m.namespace,
-      pod: m.pod,
-      container: null,
-      workspace: m.path || null,
-    };
-  }
-  const { user, host, port } = sshTargetParts(m.target);
-  if (!host) return null;
-  return {
-    kind: "ssh",
-    user: user || null,
-    host,
-    port,
-    identity_file: m.identity || null,
-    remote_path: m.path || null,
-    extra_args: m.options ? m.options.split(/\s+/).filter(Boolean) : [],
-  };
-}
-
-/** `[user@]host[:port]` split up. Built on `parseSshTarget`, which knows an
- *  IPv6 literal is all colons. */
-function sshTargetParts(target: string): { user: string; host: string; port: number | null } {
-  const { dest, port } = parseSshTarget(target);
-  const at = dest.lastIndexOf("@");
-  const user = at >= 0 ? dest.slice(0, at) : "";
-  const host = (at >= 0 ? dest.slice(at + 1) : dest).replace(/^\[(.*)\]$/, "$1");
-  return { user, host, port: port === null ? null : Number(port) };
-}
-
-/** The identity `m` attaches as, built like a session's `remote.detail` so a
- *  configured machine can be recognised among the open windows. */
-function machineFacetKey(m: Machine): string {
-  if (m.kind === "kubernetes") return `kubernetes:${m.namespace}/${m.pod}`;
-  // The facet carries no port, so it is dropped here too.
-  const { user, host } = sshTargetParts(m.target);
-  return `ssh:${user ? `${user}@${host}` : host}`;
-}
-
-/** Machines with an open window first, then configured machines without one. */
-function scanTargets(): DiscoverTarget[] {
-  const active = editor.activeWindow();
-  const saved = loadMachines();
-  const byMachine = new Map<string, DiscoverTarget>();
-  for (const s of orchestratorSessions.values()) {
-    // Discovered worktrees and placeholders have no window to borrow.
-    if (s.id <= 0 || s.pending) continue;
-    const key = s.remote ? `${s.remote.kind}:${s.remote.detail}` : "local";
-    const label = s.remote ? `${s.remote.detail} · ${s.remote.kind}` : editor.t("machine.local");
-    const seen = byMachine.get(key);
-    const seenWindow =
-      seen && seen.spec && "kind" in seen.spec && seen.spec.kind === "window"
-        ? (seen.spec.window ?? active)
-        : null;
-    // The active window wins, then the lowest id, so the choice is stable.
-    if (!seen || s.id === active || (seenWindow !== active && s.id < seenWindow!)) {
-      byMachine.set(key, {
-        key,
-        label,
-        spec: { kind: "window", window: s.id },
-        connects: false,
-        reach: discoverReachOf(s.remote, saved),
-      });
-    }
-  }
-  // With no orchestrator session, the active window is still scannable.
-  if (byMachine.size === 0) {
-    byMachine.set("active", {
-      key: "active",
-      label: editor.getAuthorityLabel() || editor.t("machine.local"),
-      spec: { kind: "window", window: active },
-      connects: false,
-      reach: { kind: "option", key: "local" },
-    });
-  }
-  const targets = [...byMachine.values()].sort((a, b) => {
-    const aHere = a.key === "local" || a.key === "active";
-    const bHere = b.key === "local" || b.key === "active";
-    if (aHere !== bHere) return aHere ? -1 : 1;
-    return a.label.localeCompare(b.label);
-  });
-  for (const m of saved) {
-    if (byMachine.has(machineFacetKey(m))) continue;
-    // No window, so the scan dials it. Core builds that connection with
-    // trust blocked, so it is read-only.
-    const transport = machineTransport(m);
-    targets.push({
-      key: `machine:${m.id}`,
-      label: m.name,
-      spec: transport,
-      connects: transport !== null,
-      reach: { kind: "option", key: m.id },
-    });
-  }
-  // "All machines" goes last because it is the expensive choice, and only
-  // when there is more than one machine to scan.
-  if (targets.filter((t) => t.spec !== null).length > 1) {
-    targets.push({
-      key: DISCOVER_ALL_KEY,
-      label: editor.t("machine.all"),
-      spec: null,
-      connects: false,
-      all: true,
-    });
-  }
-  return targets;
-}
-
-/** Where the form opens for a window's machine: the saved machine matching
- *  its facet, else the window's own host or pod. Only a window with no
- *  remote is Local. */
-function discoverReachOf(
-  remote: AgentSession["remote"],
-  saved: Machine[],
-): FormSeed {
-  if (!remote) return { kind: "option", key: "local" };
-  const facet = `${remote.kind}:${remote.detail}`;
-  const match = saved.find((m) => machineFacetKey(m) === facet);
-  if (match) return { kind: "option", key: match.id };
-  if (remote.kind === "kubernetes") {
-    const slash = remote.detail.indexOf("/");
-    return slash >= 0
-      ? { kind: "kubernetes", namespace: remote.detail.slice(0, slash), pod: remote.detail.slice(slash + 1) }
-      : { kind: "kubernetes", namespace: "", pod: remote.detail };
-  }
-  if (remote.kind === "ssh") return { kind: "ssh", target: remote.detail };
-  // A devcontainer is located from the project path in the prefill.
-  return { kind: "option", key: remote.kind === "devcontainer" ? "devcontainer" : "local" };
-}
-
-function openMachinesDialog(): void {
-  // Another `fresh` may have added, edited or removed a machine since this
-  // session last read them. Re-read before the list goes on screen.
-  invalidateMachines();
-  const idx = machinesState?.index ?? 0;
-  machinesState = { index: Math.max(0, Math.min(idx, machinesRows().length - 1)) };
-  machinesPanel = new FloatingWidgetPanel();
-  // The Projects dialog's frame and grid, so the two managers read alike.
-  machinesPanel.mount(buildMachinesSpec(), {
-    widthPct: FORM_WIDTH_PCT,
-    heightPct: 70,
-    focusMarker: true,
-    labelAlign: "right",
-    title: editor.t("machine.list_title"),
-    closable: true,
-    mode: MACHINES_MODE,
-  });
-  editor.floatingPanelControl(machinesPanel.id(), "fullscreen", 1);
-  machinesPanel.setFocusKey("machines");
-  machinesPanel.setSelectedIndex("machines", machinesState.index);
-}
-
-function closeMachinesDialog(): void {
-  if (machinesPanel) {
-    machinesPanel.unmount();
-    machinesPanel = null;
-  }
-  machinesState = null;
-}
-
-// The list's columns, sized to what they hold: the longest name and the
-// longest address, each plus a gap.
-interface MachinesCols {
-  name: number;
-  addr: number;
-}
-
-function machinesCols(rows: MachinesRow[]): MachinesCols {
-  const w = (s: string): number => editor.stringWidth(s);
-  return {
-    name: Math.max(0, ...rows.map((r) => w(machineRowName(r)))) + 3,
-    addr: Math.max(0, ...rows.map((r) => w(machineRowAddress(r)))) + 3,
-  };
-}
-
-function machineRowName(r: MachinesRow): string {
-  return r.machine.name;
-}
-
-function machineRowAddress(r: MachinesRow): string {
-  return machineSummary(r.machine);
-}
-
-// `name  kind  address  state`: the state is the last test's answer, with
-// the workspaces open on it.
-function machinesRowEntry(r: MachinesRow, cols: MachinesCols): TextPropertyEntry {
-  const dim = { fg: "ui.menu_disabled_fg" };
-  const pad = (s: string, n: number): string => s + " ".repeat(Math.max(0, n - editor.stringWidth(s)));
-  const m = r.machine;
-  const t = m.lastTest;
-  const state: StyledSegment[] = [
-    t === null
-      ? { text: "—", style: dim }
-      : t.ok
-      ? { text: editor.t("machine.test_ok"), style: { fg: "ui.help_key_fg" } }
-      : { text: `✗ ${agoText(t.at)}`, style: { fg: "diagnostic.error_fg" } },
-  ];
-  const n = machineWorkspaceCount(m);
-  if (n > 0) state.push({ text: ` · ${editor.t("machine.workspaces", { n: String(n) })}`, style: dim });
-  return styledRow([
-    { text: pad(machineRowName(r), cols.name) },
-    { text: pad(machineKindTag(m), 5), style: dim },
-    { text: pad(machineRowAddress(r), cols.addr), style: dim },
-    ...state,
-  ]);
-}
-
-// The machines in a box, and one footer: add a machine, open the selected
-// one, close. Local is not listed: there is nothing to set up about it, and
-// every machine picker offers it first.
-function buildMachinesSpec(): WidgetSpec {
-  const st = machinesState!;
-  const rows = machinesRows();
-  const sel = rows[st.index] ?? null;
-  const cols = machinesCols(rows);
-  return col(
-    spacer(0),
-    row(spacer(2), labeledSection({
-      label: rows.length
-        ? editor.t("machine.list_count", { count: String(rows.length) })
-        : editor.t("machine.list_title"),
-      child: list({
-        items: rows.map((r) => machinesRowEntry(r, cols)),
-        itemKeys: rows.map((r) => r.key),
-        selectedIndex: st.index,
-        // Three rows even when empty, so the box reads as a list.
-        visibleRows: Math.max(3, Math.min(8, rows.length)),
-        key: "machines",
-      }),
-    })),
-    ...machinesHint(),
-    spacer(0),
-    footerRule(),
-    spacer(0),
-    row(
-      spacer(2),
-      button(`+ ${editor.t("machine.add")}`, { key: "machines-add" }),
-      spacer(3),
-      // Opens the selected machine to edit. Inert with nothing selected.
-      withAccel(
-        button(editor.t("machine.btn_edit_more"), {
-          key: "machines-open",
-          disabled: !sel,
-        }),
-        "⏎",
-      ),
-      flexSpacer(),
-      withAccel(button(editor.t("machine.btn_close"), { key: "machines-close" }), "Esc"),
-      spacer(2),
-    ),
-    spacer(0),
-  );
-}
-
-// Under the list, in the list's inner column: how many config hosts are
-// waiting to be added, and how.
-function machinesHint(): WidgetSpec[] {
-  const n = unaddedSshHosts().length;
-  if (n === 0) return [];
-  return [label(`  ${editor.t("machine.hosts_not_added", { count: String(n) })}`, { style: NOTE_STYLE })];
-}
-
-function renderMachinesDialog(): void {
-  if (machinesPanel && machinesState) {
-    machinesPanel.update(buildMachinesSpec());
-    machinesPanel.setSelectedIndex("machines", machinesState.index);
-  }
-}
-
-function machinesSelected(): MachinesRow | null {
-  return machinesState ? machinesRows()[machinesState.index] ?? null : null;
-}
-
-// Open the selected machine to edit it.
-function openSelectedMachine(): void {
-  const row = machinesSelected();
-  if (!row) return;
-  closeMachinesDialogKeepDock();
-  openMachineDialog(row.machine, "machines");
-}
-
-// Enter on the list or a button is the control's own; this is Enter with
-// nothing focused, which opens the highlighted machine.
-const MACHINES_MODE_BINDINGS: string[][] = [
-  ["Enter", "orchestrator_machines_enter"],
-];
-editor.defineMode(MACHINES_MODE, MACHINES_MODE_BINDINGS, true, true);
-
-registerHandler("orchestrator_machines_enter", () => {
-  if (!machinesPanel || !machinesState) return;
-  const focus = machinesPanel.focusKey();
-  if (focus === "machines" || focus === "") openSelectedMachine();
-});
-
-function handleMachinesEvent(e: WidgetEvt): void {
-  const st = machinesState!;
-  if (e.event_type === "cancel") {
-    machinesPanel = null;
-    closeMachinesDialog();
-    return;
-  }
-  if (isListEvent(e as { event_type: string; widget_key?: string; payload?: unknown }, "machines")) {
-    const payload = (e.payload ?? {}) as Record<string, unknown>;
-    const idx = typeof payload.index === "number" ? payload.index : -1;
-    if (e.event_type === "select" && idx >= 0) {
-      const changed = idx !== st.index;
-      st.index = idx;
-      // The open button's label follows the row.
-      if (changed) renderMachinesDialog();
-    } else if (e.event_type === "activate") {
-      if (idx >= 0) st.index = idx;
-      openSelectedMachine();
-    }
-    return;
-  }
-  if (e.event_type !== "activate") return;
-  switch (e.widget_key) {
-    case "machines-add":
-      closeMachinesDialogKeepDock();
-      openMachineDialog(null, "machines");
-      return;
-    case "machines-open":
-      openSelectedMachine();
-      return;
-    case "machines-close":
-      closeMachinesDialog();
-      return;
-  }
-}
-
-// Close the list on the way to a dialog that comes back to it: the dock
-// stays blurred meanwhile.
-function closeMachinesDialogKeepDock(): void {
-  if (machinesPanel) {
-    machinesPanel.unmount();
-    machinesPanel = null;
-  }
-}
-
-registerHandler("orchestrator_machines", () => {
-  if (machinesPanel) return;
-  openMachinesDialog();
-});
-
-// === The form grid ==========================================================
-//
-// One rule does most of the work: every control shares `FORM_LABEL_W` and the
-// panel is mounted `labelAlign: "right"`, so every `[` opens on one column and
-// a control without a label of its own indents into it. No boxes — the
-// alignment does the grouping.
-
-// The label column, in cells. Wide enough for the longest English label
-// ("New branch name"); a longer translation is trimmed to the column with `…`.
-const FORM_LABEL_W = 16;
-
-// The form's size, as a percentage of the screen: wide enough that an
-// accepted Project Path completion fits with its cursor. Both are the
-// panel's mount options and nothing else may restate them — the fit test
-// below reads `FORM_HEIGHT_PCT` rather than approximating it.
-const FORM_WIDTH_PCT = 75;
-const FORM_HEIGHT_PCT = 90;
-
-// Drop the trailing colon some labels carry — the control adds its own.
-function formLabel(key: string): string {
-  return editor.t(key).replace(/[:：]\s*$/, "");
-}
-
-// Several labels spell a hint in a trailing parenthetical — `Host  ([user@]
-// host[:port])`, `Target  (.fresh/k8s.json — optional)` — in every locale.
-// The grid has no room for it beside the label, so split it: the word goes
-// in the label column and the hint under the field (design §3.7).
-function splitLabel(key: string): { label: string; hint: string } {
-  const s = editor.t(key);
-  const m = /^(.*?)\s*[(（](.*)[)）]\s*$/.exec(s);
-  return m ? { label: m[1].trim(), hint: m[2].trim() } : { label: s.trim(), hint: "" };
-}
-
-// A hint's text as a note: the `↳` / `ⓘ` some strings already lead with is
-// the note's own glyph, so it is not doubled.
-function noteText(s: string): string {
-  return s.replace(/^\s*[↳ⓘ]\s*/, "").replace(/\s+·\s+/g, " · ");
-}
-
-// A placeholder that carries an instruction in a trailing parenthetical —
-// `pod name (kubectl get pods)`, `HEAD  (no origin configured)` — splits the
-// same way a label does: the example stays in the value slot, the
-// instruction goes under the field. A value slot shows a value (design §3.7).
-function splitPlaceholder(s: string): { placeholder: string; note: string } {
-  const m = /^(.*?)\s*[(（](.*)[)）]\s*$/.exec(s);
-  return m ? { placeholder: m[1].trim(), note: m[2].trim() } : { placeholder: s.trim(), note: "" };
-}
-
-const NOTE_STYLE = { fg: "ui.menu_disabled_fg", italic: true } as const;
-
-// A button and its accelerator, as one unit: a nested row is never split by
-// a wrapping row, so a narrow footer never strands an `Esc` on a line of its
-// own.
-function withAccel(b: WidgetSpec, k: string): WidgetSpec {
-  return row(b, label(k, { style: NOTE_STYLE }));
-}
-
-// One row under a field, in the field column: `↳ hint`.
-function fieldNote(text: string, style: Partial<OverlayOptions> = NOTE_STYLE): WidgetSpec {
-  return label(`↳ ${noteText(text)}`, { labelWidth: FORM_LABEL_W, style });
-}
-
-// One row of the grid: `<label>: [ value ]`, plus an optional note under it.
-function field(
-  lbl: string,
-  slot: Field,
-  o: { key?: string; placeholder?: string; note?: string | undefined; combo?: boolean },
-): WidgetSpec[] {
-  const out: WidgetSpec[] = [
-    text({
-      value: slot.value,
-      cursorByte: slot.cursor,
-      label: lbl,
-      placeholder: o.placeholder,
-      fullWidth: true,
-      labelWidth: FORM_LABEL_W,
-      combo: o.combo,
-      key: o.key,
-    }),
-  ];
-  if (o.note) out.push(fieldNote(o.note));
-  return out;
-}
-
-// A form toggle: chip-first, indented into the field column.
-function formToggle(checked: boolean, lbl: string, key: string): WidgetSpec {
-  return toggle(checked, lbl, { key, labelWidth: FORM_LABEL_W });
-}
 
 function machineOptions(): MachineOption[] {
   const out: MachineOption[] = [{ key: "local", label: editor.t("machine.local"), kind: "local" }];
@@ -9146,34 +6732,6 @@ function promptMaxRows(): number {
   return Math.max(formRoomy() ? PROMPT_ROWS : PROMPT_ROWS_SHORT, Math.floor((h > 0 ? h : 40) / 4));
 }
 
-const SECTION_STYLE = { fg: "ui.menu_disabled_fg", bold: true } as const;
-const WARN_STYLE = { fg: "diagnostic.warning_fg" } as const;
-
-// Room for the blank rows between sections. A short terminal drops them first,
-// then the prompt's third row; the sections themselves always show.
-function formRoomy(): boolean {
-  const h = editor.getScreenSize().height;
-  return h <= 0 || h >= 34;
-}
-
-// A blank row, only when there is room for one.
-function gap(): WidgetSpec[] {
-  return formRoomy() ? [spacer(0)] : [];
-}
-
-// `PROMPT ─────…` — a section's name and a rule to the right edge. The rule
-// is a long label the host clips at the panel's inner width, so it always
-// ends at the border without this side knowing the width.
-// The rule above a dialog's buttons, inset like the section rules so it
-// keeps the same margin from the ring on both sides.
-function footerRule(): WidgetSpec {
-  return label("─".repeat(400), { style: { fg: "ui.menu_disabled_fg" } });
-}
-
-function sectionHeader(key: string): WidgetSpec {
-  return label(`${editor.t(key)} ${"─".repeat(400)}`, { style: SECTION_STYLE });
-}
-
 // The mode switch: a new workspace, or here. Both options are always on
 // screen; ←/→ flips it.
 function launchModeRow(): WidgetSpec {
@@ -9324,17 +6882,6 @@ function whereFields(f: NewSessionForm): WidgetSpec[] {
   }
   out.push(detailsToggleRow(f));
   return out;
-}
-
-// A row in the field column: controls indented to where values start.
-function fieldColumnRow(...kids: WidgetSpec[]): WidgetSpec {
-  return row(spacer(FORM_LABEL_W + 2), ...kids);
-}
-
-// A secondary action inside the form or the Repositories dialog: the
-// standard framed button, so it looks, focuses and clicks like every other.
-function actionButton(text: string, key: string): WidgetSpec {
-  return button(text, { key });
 }
 
 // The repository's main clone on the chosen machine (§4.1, §4.4, §4.5).
@@ -10113,6 +7660,30 @@ function closeForm(): void {
 function cancelForm(): void {
   closeForm();
 }
+
+// =============================================================================
+// Non-blocking workspace creation
+//
+// Submitting the New-Workspace form no longer blocks the editor behind a
+// modal "Creating…/Connecting…" view. Instead the form's inputs are captured
+// into a self-contained `CreateSpec`, the form closes, and a synthetic
+// placeholder row appears in the dock — "Creating…" for a local worktree,
+// "Connecting…" for a remote host that may not even be reachable yet. The
+// real work runs in the background; the user is free to switch to any other
+// workspace meanwhile. On success the placeholder is dropped and the real
+// live window takes its place; on failure the row flips to an error state
+// offering retry / dismiss.
+//
+// Remote attaches are *serialised*: the host's `cancelRemoteAgent()` cancels
+// EVERY in-flight connect, so two concurrent background attaches could not be
+// cancelled independently. Remote placeholders therefore run one at a time
+// through `remoteCreateQueue` / `remoteInFlightId`. Local creates have no such
+// constraint and run immediately, in parallel.
+//
+// Still-creating specs are persisted (`savePendingSpecs`) so a quit + restart
+// re-surfaces them as resumable ("paused") rows via `recoverPendingWorkspaces`
+// on the `ready` hook.
+// =============================================================================
 
 /// The worktree plan for the form's current state, or `null` when there is
 /// nothing to make: the toggle is off, the host said it is not a repository,
@@ -12615,19 +10186,6 @@ function dockActivate(): void {
   return;
 }
 
-// Whether a list widget event names `key`: keyboard events carry the
-// list's own key, a row click carries the row's key with the list's in
-// `payload.list_key`.
-function isListEvent(
-  e: { event_type: string; widget_key?: string; payload?: unknown },
-  key: string,
-): boolean {
-  if (e.event_type !== "select" && e.event_type !== "activate") return false;
-  if (e.widget_key === key) return true;
-  const payload = (e.payload ?? {}) as Record<string, unknown>;
-  return payload.list_key === key;
-}
-
 // The dock's keymap. The focused control answers a key first — the tree
 // moves, opens folders and fires `activate` on Enter (see the `sessions`
 // activate below), a menu list walks and accepts, the filter types, a
@@ -12843,26 +10401,11 @@ editor.on("widget_event", (e) => {
   // ---------------------------------------------------------------------
   // Machines: the Add / Edit Machine dialog and the Machines list.
   // ---------------------------------------------------------------------
-  if (machinePanel && machineDialog && e.panel_id === machinePanel.id()) {
-    handleMachineDialogEvent(e);
-    return;
-  }
-  if (machinesPanel && machinesState && e.panel_id === machinesPanel.id()) {
-    handleMachinesEvent(e);
-    return;
-  }
-  if (repoPanel && repoDialog && e.panel_id === repoPanel.id()) {
-    handleRepoDialogEvent(e);
-    return;
-  }
-  if (explainPanel && e.panel_id === explainPanel.id()) {
-    handleExplainEvent(e);
-    return;
-  }
-  if (hostKeyPanel && hostKeyState && e.panel_id === hostKeyPanel.id()) {
-    handleHostKeyEvent(e);
-    return;
-  }
+  if (routeMachineDialogEvent(e)) return;
+  if (routeMachinesEvent(e)) return;
+  if (routeRepoDialogEvent(e)) return;
+  if (routeExplainEvent(e)) return;
+  if (routeHostKeyEvent(e)) return;
   // ---------------------------------------------------------------------
   // "New Folder" dialog: name field, organize checkbox, Cancel / Create.
   // ---------------------------------------------------------------------
@@ -14078,95 +11621,6 @@ editor.registerCommand(
   null,
   { terminalBypass: true },
 );
-
-// ── Explain State popup ────────────────────────────────────────────────
-// The chain behind a badge is several lines, and the status bar elides
-// it to a few words on a normal-width terminal, so it opens as a small
-// popup; the one-line summary still goes to the status bar and the log.
-const EXPLAIN_MODE = "orchestrator-explain";
-let explainPanel: FloatingWidgetPanel | null = null;
-
-function closeExplainPopup(): void {
-  if (!explainPanel) return;
-  explainPanel.unmount();
-  explainPanel = null;
-  explainShowing = null;
-}
-
-// What the popup is showing, so a resize can rebuild it: the host wraps
-// its prose to the panel's width, which a resize changes.
-let explainShowing: { s: AgentSession; ex: StateExplanation } | null = null;
-
-function buildExplainSpec(s: AgentSession, ex: StateExplanation): WidgetSpec {
-  const dim = { fg: "ui.menu_disabled_fg" };
-  const sym = STATE_SYMBOL[ex.state];
-  const name = workspaceCustomName(s) || s.hostLabel || s.label;
-  const head = label([
-    { text: `${sym.glyph} ${ex.state}`, style: { fg: sym.fg, bold: true } },
-    { text: `   ${name}`, style: { bold: true } },
-  ]);
-  // A reason runs long — it quotes a rule's pattern, or the terminal line
-  // that matched — so it wraps to the popup's width, which is the host's to
-  // know. The leading two spaces are what each continuation row starts at,
-  // so a wrapped reason stays inside its own bullet.
-  const reasons = ex.reasons.map((r) => label(`  \u{2022} ${r}`, { wrap: true }));
-  const rules = label(
-    editor.t("explain.rules_loaded", { version: String(ex.rules.version), source: ex.rules.source }),
-    { style: dim },
-  );
-  const parts: WidgetSpec[] = [head, spacer(0), ...reasons, spacer(0), rules];
-  if (ex.recentLines.length > 0) {
-    parts.push(spacer(0), label(editor.t("explain.recent_lines"), { style: dim }));
-    // **Not wrapped.** These are the agent's screen lines, not prose: one
-    // of them can be hundreds of columns, and `recentLines` goes to 50, so
-    // reflowing would push the close button off the panel — and a progress
-    // bar or a table reflowed is a different picture. The row is cut at the
-    // border instead, and says so: the head is the part that matched a rule.
-    for (const l of ex.recentLines.slice(-timing.recentLines)) {
-      parts.push(label(`  ${l}`, { style: { ...dim, italic: true }, elide: "tail" }));
-    }
-  }
-  parts.push(
-    spacer(0),
-    endRow(withAccel(button(editor.t("machine.btn_close"), { key: "explain-close" }), "Esc")),
-  );
-  return col(...parts);
-}
-
-function renderExplainPopup(): void {
-  if (explainPanel && explainShowing) {
-    explainPanel.update(buildExplainSpec(explainShowing.s, explainShowing.ex));
-  }
-}
-
-function openExplainPopup(s: AgentSession, ex: StateExplanation): void {
-  closeExplainPopup();
-  explainShowing = { s, ex };
-  explainPanel = new FloatingWidgetPanel();
-  explainPanel.mount(buildExplainSpec(s, ex), {
-    widthPct: 70,
-    heightPct: 60,
-    focusMarker: true,
-    title: editor.t("explain.title"),
-    closable: true,
-    mode: EXPLAIN_MODE,
-  });
-  editor.floatingPanelControl(explainPanel.id(), "fullscreen", 1);
-  explainPanel.setFocusKey("explain-close");
-}
-
-editor.defineMode(EXPLAIN_MODE, [["Enter", "orchestrator_explain_close"]], true, true);
-registerHandler("orchestrator_explain_close", closeExplainPopup);
-
-function handleExplainEvent(e: WidgetEvt): void {
-  if (e.event_type === "cancel") {
-    // Esc / click-outside: the host already unmounted the panel.
-    explainPanel = null;
-    explainShowing = null;
-    return;
-  }
-  if (e.event_type === "activate" && e.widget_key === "explain-close") closeExplainPopup();
-}
 
 // Explain the state badge of the dock's selected workspace (or the active
 // one): a popup with the chain, one line in the status bar, all of it in the log.

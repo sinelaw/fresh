@@ -6,14 +6,10 @@
 
 import { raw } from "../lib/widgets.ts";
 import { dockSettings } from "./settings.ts";
-import { type AgentSession, type AgentState, type DetectionRules, type StateExplanation } from "./types.ts";
+import { type AgentSession, type AgentState, type DetectionRules, type StateExplanation, type StatusSymbol } from "./types.ts";
 import { clampNum } from "./util.ts";
 
 const editor = getEditor();
-
-// =============================================================================
-// Session display helpers
-// =============================================================================
 
 // The detection timings in force: these defaults until a rules file sets
 // its own (`applyDetectionRules`). One object rather than three variables so
@@ -396,18 +392,23 @@ export function noteRecentLine(s: AgentSession, line: string): void {
   s.recentLines = lines;
 }
 
-// =============================================================================
-// Attention notifications + jump
-//
-// The attention line only helps while the dock is in view, so a workspace
-// that turns `blocked` or `done` while the user is elsewhere is also
-// announced in the status bar — `● ux-3 needs you · F8 to jump` — with an
-// optional bell, and `orchestrator_jump` takes the user there and back.
-// =============================================================================
-
 // Per-terminal last-output / exit stamps, for `runAgent`'s readiness check:
 // a launch has to be judged by *its* terminal, not by whatever else prints in
 // the same window (the shell that ran `fresh --cmd agent start`, say).
 export const terminalOutputAt = new Map<number, number>();
 
 export const terminalExitAt = new Map<number, number>();
+
+export const STATE_SYMBOL: Record<AgentState, StatusSymbol> = {
+  // In progress — amber/warning, an asterisk reads as "busy/spinner".
+  working: { glyph: "*", fg: "diagnostic.warning_fg" },
+  // Needs you — a solid red dot, the only glyph meant to pull the eye.
+  blocked: { glyph: "●", fg: "diagnostic.error_fg" },
+  // Unseen finished work — a green check: something to review.
+  done: { glyph: "✓", fg: "ui.file_status_added_fg" },
+  // Quiet / nothing pending — a small dim dot. Deliberately understated:
+  // idle is the resting state, so it shouldn't draw the eye.
+  idle: { glyph: "·", fg: "ui.menu_disabled_fg" },
+  // No signal at all (never printed, or the terminal exited).
+  unknown: { glyph: "?", fg: "ui.menu_disabled_fg" },
+};

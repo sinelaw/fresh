@@ -12,23 +12,6 @@ import { agoText } from "./util.ts";
 
 const editor = getEditor();
 
-// =============================================================================
-// External sessions: Claude and Codex sessions open outside this editor
-//
-// The `live_sessions` plugin polls each tool's own listing (another terminal,
-// a `claude --bg` job, Claude or Codex cloud) and hands the answer to
-// `setExternalSessions`. They are drawn as a group of their own at the foot
-// of the dock, not as workspaces: nothing here owns them, so none of the
-// workspace verbs (Stop, Archive, Delete, rename) apply. Opening one — Enter,
-// a click, a menu's Take Over or Fork — *materializes* it: a workspace is
-// created that attaches to it, and from then on it is an ordinary workspace
-// (and drops out of the group, see `unrepresented`). Filing one into a folder
-// does not: the row moves there as it is (`setExternalFolder`).
-//
-// Kept apart from `orchestratorSessions` on purpose: every loop over that map
-// would otherwise have to learn that some of its rows are not workspaces.
-// =============================================================================
-
 // Sessions outside the editor are grouped by product — "Claude", "Codex" —
 // each row saying where it runs. Each header is a `folder` node with a
 // reserved id (`__external:<agent>`), so it folds, counts and rolls up like

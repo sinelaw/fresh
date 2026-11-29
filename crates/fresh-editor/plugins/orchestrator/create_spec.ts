@@ -12,30 +12,6 @@ import { type CreateSpec, type RemoteWorktreePlan } from "./types.ts";
 
 const editor = getEditor();
 
-// =============================================================================
-// Non-blocking workspace creation
-//
-// Submitting the New-Workspace form no longer blocks the editor behind a
-// modal "Creating…/Connecting…" view. Instead the form's inputs are captured
-// into a self-contained `CreateSpec`, the form closes, and a synthetic
-// placeholder row appears in the dock — "Creating…" for a local worktree,
-// "Connecting…" for a remote host that may not even be reachable yet. The
-// real work runs in the background; the user is free to switch to any other
-// workspace meanwhile. On success the placeholder is dropped and the real
-// live window takes its place; on failure the row flips to an error state
-// offering retry / dismiss.
-//
-// Remote attaches are *serialised*: the host's `cancelRemoteAgent()` cancels
-// EVERY in-flight connect, so two concurrent background attaches could not be
-// cancelled independently. Remote placeholders therefore run one at a time
-// through `remoteCreateQueue` / `remoteInFlightId`. Local creates have no such
-// constraint and run immediately, in parallel.
-//
-// Still-creating specs are persisted (`savePendingSpecs`) so a quit + restart
-// re-surfaces them as resumable ("paused") rows via `recoverPendingWorkspaces`
-// on the `ready` hook.
-// =============================================================================
-
 export type CaptureResult = { ok: true; spec: CreateSpec } | { ok: false; error: string };
 
 // ---------------------------------------------------------------------

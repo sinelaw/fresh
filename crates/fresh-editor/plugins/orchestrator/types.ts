@@ -4,10 +4,6 @@
 // is created (CreateSpec, PendingCreate), the git and PR facts shown on its
 // row, and the machine, project and archive records kept on disk.
 
-// =============================================================================
-// Types
-// =============================================================================
-
 // A session's coarse activity, inferred from its agent terminal and never
 // from the process — so "working" means "printing", and an agent that goes
 // quiet to think reads as idle or blocked until it prints again. `blocked`
@@ -347,27 +343,6 @@ export interface DockSettings {
   show_empty_workspaces?: boolean;
 }
 
-// =============================================================================
-// Dock folder tree
-//
-// The dock presents sessions in a user-organised hierarchy: arbitrary
-// folders the user creates to group, nest, and arrange their agent
-// sessions and remote connections however they like. Folders and the
-// session→folder assignment are editor-global plugin state (the dock
-// lists every project's sessions, so the organisation is global, not
-// per-project) and persist across restarts.
-//
-// A session is assigned by a durable key, not its numeric window id:
-// the id churns (a discovered on-disk worktree carries a synthetic
-// negative id that becomes a positive window id the moment it is
-// opened) and isn't stable run-to-run. The durable key is the window's
-// stable id when the host reports one (`stableIdKey` — co-tenant
-// workspaces share a root, so a per-root key would file them all
-// together), falling back to the canonical root path for windowless
-// rows and entries written before stable-id keying (§3 of
-// orchestrator-sessions.md).
-// =============================================================================
-
 export interface DockFolder {
   id: string; // stable unique id, e.g. "df3"
   name: string;
@@ -400,24 +375,6 @@ export interface StateExplanation {
   rules: { version: number; source: string };
 }
 
-// =============================================================================
-// Status symbol
-//
-// Each live session shows a single status symbol in the row's left margin —
-// before the checkbox and name — so every name lines up in the same column
-// regardless of state. Activity is derived from how recently the session's
-// terminal printed (see `sessionState`):
-//
-//   working : `*` in the warning/progress colour — terminal actively printing
-//   idle    : `✓` in the added/green colour       — quiet / waiting / done
-//
-// `*` is ASCII; `✓` (U+2713) is a single-cell glyph present in essentially
-// every terminal font — both avoid the box-drawing / half-block / emoji
-// glyphs that render unevenly. Colours are theme keys so they track the
-// active theme. On-disk (discovered) rows have no agent process, so they get
-// no symbol (a blank margin) and keep their `· on-disk` tag instead.
-// =============================================================================
-
 export interface StatusSymbol {
   // The single glyph painted in the left margin.
   glyph: string;
@@ -425,26 +382,7 @@ export interface StatusSymbol {
   fg: string;
 }
 
-// =============================================================================
-// Pill (card) rendering — the richer multi-line list item
-//
-// Each session renders as a rounded `labeledSection` card with two
-// content lines:
-//
-//   ╭────────────────────────────────────╮
-//   │ * agent-auth              demo-proj │   line 1: status · name · project
-//   │ #1287 ✓7/8 ●2 approved · merge ok   │   line 2: PR badge (or branch)
-//   ╰────────────────────────────────────╯
-//
-// The host `list` widget lays these out one card per item (selection,
-// scroll, and clicks all in item units) via the `itemSpecs` channel.
-// =============================================================================
-
 export type Entry = { text: string; style?: Record<string, unknown> };
-
-// =============================================================================
-// Lifecycle actions: Stop / Archive / Delete, and their confirmation
-// =============================================================================
 
 export type LifecycleAction = "stop" | "archive" | "delete";
 
@@ -487,22 +425,6 @@ export interface ArchiveManifest {
 /// is one whose default branch (`refs/remotes/origin/HEAD`) was never set.
 export type HeadFallback = "no_origin" | "origin_head_unset";
 
-// =============================================================================
-// Worktree classification & discovery
-//
-// Two distinct git facts drive the "attach to an existing worktree"
-// flows:
-//
-//   * `classifyWorktree(path)` answers "is this path a *linked*
-//     worktree, and if so what repo does it belong to?" — used by
-//     the new-session form to attach (rather than fork) when the
-//     user points Project Path at an existing worktree.
-//   * `listLinkedWorktrees(repoRoot)` enumerates every linked
-//     worktree of a repo (via `git worktree list --porcelain`) —
-//     used to surface on-disk worktrees in the Open dialog without
-//     the user adding them by hand.
-// =============================================================================
-
 export interface WorktreeInfo {
   // `git rev-parse --show-toplevel` for the path.
   toplevel: string;
@@ -530,16 +452,6 @@ export interface ParsedWorktree {
   // until someone runs `git worktree prune`.
   prunable: boolean;
 }
-
-// =============================================================================
-// Machines — Fresh's own registry of hosts to run workspaces on (design §5).
-//
-// The registry is Fresh state in the platform data dir; `~/.ssh/config` is
-// read for the host picker and never written, so a host saved here is a Fresh
-// machine and a host there is an ssh host. A machine is tested before it is
-// saved and the result is reported beside the fields that caused it — an
-// error naming neither the cause nor the field is what this dialog avoids.
-// =============================================================================
 
 export type MachineKind = "ssh" | "kubernetes";
 
@@ -590,16 +502,6 @@ export interface MachineTestResult {
   summary: string;
   detail: string;
 }
-
-// =============================================================================
-// Repositories — what a workspace works on, apart from where it runs.
-//
-// A repository is a remote plus, per machine, the **main clone** new worktrees
-// are cut from. It lives in the editor's state store next to machines, one
-// entry per repository, for the same reason machines do (see `MACHINES_NS`).
-// Nothing here searches a machine for clones: a main clone is only ever a path
-// the user typed or browsed to, and Fresh checks that path and no other.
-// =============================================================================
 
 export interface Repository {
   id: string;

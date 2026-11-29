@@ -36,10 +36,6 @@ export function hostCursor(n: number): Utf8Offset {
   return n as Utf8Offset;
 }
 
-// =============================================================================
-// New-session floating form
-// =============================================================================
-
 export function slugify(p: string): string {
   // Drop any leading separator so the slug isn't anchored to the
   // filesystem root; replace remaining separators with underscores.

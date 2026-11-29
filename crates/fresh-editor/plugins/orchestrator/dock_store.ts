@@ -3,6 +3,23 @@
 // What the dock keeps per workspace across restarts: folders and which
 // workspace is in which, expanded folders, custom names, and the day each
 // workspace was last active.
+//
+// The dock presents sessions in a user-organised hierarchy: arbitrary
+// folders the user creates to group, nest, and arrange their agent
+// sessions and remote connections however they like. Folders and the
+// session→folder assignment are editor-global plugin state (the dock
+// lists every project's sessions, so the organisation is global, not
+// per-project) and persist across restarts.
+//
+// A session is assigned by a durable key, not its numeric window id:
+// the id churns (a discovered on-disk worktree carries a synthetic
+// negative id that becomes a positive window id the moment it is
+// opened) and isn't stable run-to-run. The durable key is the window's
+// stable id when the host reports one (`stableIdKey` — co-tenant
+// workspaces share a root, so a per-root key would file them all
+// together), falling back to the canonical root path for windowless
+// rows and entries written before stable-id keying (§3 of
+// orchestrator-sessions.md).
 
 import { raw } from "../lib/widgets.ts";
 import { orchestratorSessions } from "./sessions.ts";
