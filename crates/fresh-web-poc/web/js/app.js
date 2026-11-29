@@ -396,6 +396,10 @@ export class App {
   constructor(c) {
     this.buffers = new Map();
     this.docs = new Map();
+    // Diagnostics of documents being opened, by document (see
+    // `placeDiagnostics`).
+    /** this.earlyDiagnostics: Map<Number, LspDiagnostics> */
+    this.earlyDiagnostics = new Map();
     this.commands = noCommands(); // by id
     this.navSeq = 0; // the latest navigation (gotoLine)
     this.hoverTimer = 0; // the hover asked for, after a pause
@@ -932,6 +936,7 @@ export class App {
     for (const hl of this.hl) hl.detach(b);
     for (const doc of listOf(b.doc)) {
       this.docs.delete(doc);
+      this.earlyDiagnostics.delete(doc);
       const discard = b.discard;
       rpc("doc.close", { doc, discard }).then((r) => {
         if (!discard) return;
@@ -1200,6 +1205,21 @@ export class App {
     this.showInTab(b);
     return b;
   }
+  // A document's diagnostics (`lsp.diagnostics`), anchored at the version
+  // they describe, then carried through every edit applied since, ours
+  // included. Diagnostics older than the log kept here can't be placed: the
+  // next ones replace them.
+  /** method placeDiagnostics(b: Buffer, ev: LspDiagnostics) => Undefined */
+  placeDiagnostics(b, ev) {
+    const since = b.file.flatMap((f) => opsSince(f, ev.version));
+    if (since.length === 0) return;
+    const items = ev.items.map((d) => ({ ...d }));
+    for (const ops of since) for (const op of ops) for (const d of items) shiftRange(d, op);
+    b.decor.setDiagnostics(items);
+    this.renderBuffer(b.id);
+    this.bufferEvent("diagnostics.changed", b, [], false);
+    this.updateStatus();
+  }
   // The buffer of an opened document ({doc, path, ...} from the server).
   async adoptDoc(info) {
     const known = this.docs.get(info.doc);
@@ -1207,6 +1227,10 @@ export class App {
     const b = fileBuffer(info, this.wasm);
     this.buffers.set(b.id, b);
     this.docs.set(info.doc, b);
+    for (const ev of found(this.earlyDiagnostics.get(info.doc))) {
+      this.earlyDiagnostics.delete(info.doc);
+      this.placeDiagnostics(b, ev);
+    }
     this.watchBuffer(b);
     await b.ensure(0, ENSURE_AFTER);
     return b;
@@ -1555,18 +1579,10 @@ export class App {
     }
     if (ev.ev === "lsp.diagnostics") {
       const b = this.docs.get(ev.doc);
-      if (!b) return;
-      // Anchored at the version they describe, then carried through every
-      // edit applied since, ours included. Diagnostics older than the log
-      // kept here can't be placed: the next ones replace them.
-      const since = b.file.flatMap((f) => opsSince(f, ev.version));
-      if (since.length === 0) return;
-      const items = ev.items.map((d) => ({ ...d }));
-      for (const ops of since) for (const op of ops) for (const d of items) shiftRange(d, op);
-      b.decor.setDiagnostics(items);
-      this.renderBuffer(b.id);
-      this.bufferEvent("diagnostics.changed", b, [], false);
-      this.updateStatus();
+      // A document this page is still opening (they can come before the
+      // answer to `doc.open`): kept until it is adopted.
+      if (b === undefined) this.earlyDiagnostics.set(ev.doc, ev);
+      else this.placeDiagnostics(b, ev);
       return;
     }
     if (ev.ev === "term.data") { this.terminals.onEvent(ev); return; }
@@ -1594,6 +1610,7 @@ export class App {
       this.updateStatus();
       return;
     }
+    if (ev.ev === "lsp.refresh") { this.host.emitRefresh(ev.language, ev.what); return; }
     if (ev.ev === "lsp.edited") {
       // A language server edited files (running a command, typically a
       // code action's): those that were not open are opened, unsaved, in

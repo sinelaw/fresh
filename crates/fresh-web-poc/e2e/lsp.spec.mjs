@@ -12,6 +12,8 @@ const server = useServer({
   "format.py": "abc\ndef\nghi\n",
   "highlight.py": "foo = 1\n# foo\nbar = foo\n",
   "rename.py": "fixed = 1\nvalue = fixed\n",
+  "hints.py": "x = 1\n",
+  "pull.py": "x = bad\n",
 }, null, {});
 
 /** Open `name` and wait for its language server. */
@@ -123,4 +125,25 @@ test("rename asks the server whether the place can be renamed, and what it is", 
   await ed.type("total");
   await ed.press("Enter");
   await ed.expectLines(["fixed = 1", "total = fixed"]);
+});
+
+test("inlay hints are asked again when the server refreshes them", async ({ page }) => {
+  const ed = new Editor(page, server());
+  // The fake server hints in files named hints*; hints are on by default.
+  await openPython(ed, "hints.py");
+  await expect.poll(async () => (await ed.lines())[0]).toMatch(/^x = 1 hint \d+$/);
+  const before = (await ed.lines())[0];
+  await ed.press("Control+.");
+  await pick(ed, "Refresh inlay hints");
+  await expect.poll(async () => (await ed.lines())[0]).not.toBe(before);
+  await expect.poll(async () => (await ed.lines())[0]).toMatch(/^x = 1 hint \d+$/);
+});
+
+test("diagnostics are pulled from a server that is asked for them", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await openPython(ed, "pull.py");
+  await expect(ed.facts).toContainText("▲ 1");
+  await ed.press("Control+End");
+  await ed.type("bad");
+  await expect(ed.facts).toContainText("▲ 2");
 });

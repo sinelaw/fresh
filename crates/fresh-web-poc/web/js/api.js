@@ -9,7 +9,7 @@
 // "workspace.trusted"), `onBuffer` ("buffer.changed" with its ops —
 // `onBufferChanged` —, "buffer.saved", "buffer.activated", "buffer.info",
 // "cursor.moved" (a view's cursor), "diagnostics.changed", and
-// "buffer.colours" — `onColours`) and `onLspStatus`.
+// "buffer.colours" — `onColours`), `onLspStatus` and `onLspRefresh`.
 
 import { rpc, failure } from "./rpc.js";
 import { wordAt as wordAtIn } from "./editing.js";
@@ -156,6 +156,9 @@ export const onBuffer = (app, event, f) => app.host.onBuffer(event, (b, _change)
 // "buffer.changed" with what changed: its ops, and whether it was typed here.
 export const onBufferChanged = (app, f) => app.host.onBuffer("buffer.changed", (b, change) => { f(b, change); });
 export const onLspStatus = (app, f) => app.host.onStatus((status) => { f(status); });
+// A language's server asks for what it said of its documents again:
+// f(language, what), `what` a feature ("inlayHint").
+export const onLspRefresh = (app, f) => app.host.onRefresh((language, what) => { f(language, what); });
 
 // ---------------------------------------------------------------- buffers and views
 

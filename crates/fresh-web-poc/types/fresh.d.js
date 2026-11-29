@@ -997,6 +997,13 @@
  *   lines: Number | Null,
  *   modified: Boolean,
  * } */
+// A document's diagnostics, at the version they describe.
+/** type LspDiagnostics = {
+ *   ev: "lsp.diagnostics",
+ *   doc: Number,
+ *   version: Number,
+ *   items: Diagnostic[],
+ * } */
 /** type ServerEvent =
  *   | DocOps
  *   | {ev: "doc.saved", doc: Number, info: DocInfo}
@@ -1008,6 +1015,7 @@
  *   | {ev: "lsp.status", status: Dict<LspState>}
  *   | {ev: "lsp.ended", language: String, why: String}
  *   | {ev: "lsp.edited", label: String | Null, changes: Number, opened: String[]}
+ *   | {ev: "lsp.refresh", language: String, what: String}
  *   | {ev: "workspace.added", workspace: WorkspaceEntry}
  *   | {ev: "workspace.changed", workspace: WorkspaceEntry}
  *   | {ev: "workspace.removed", workspace: Number}
@@ -1016,7 +1024,7 @@
  *   | {ev: "doc.indexing", doc: Number, done: Number, total: Number}
  *   | {ev: "doc.indexed", doc: Number, lines: Number, version: Number}
  *   | {ev: "doc.index_failed", doc: Number, why: String}
- *   | {ev: "lsp.diagnostics", doc: Number, version: Number, items: Diagnostic[]}
+ *   | LspDiagnostics
  *   | TermEvent
  *   | {ev: "proc.exit", proc: Number, code: Number | Null, stdout: String, stderr: String}
  *   | {ev: "fs.changed", watch: Number, path: String}

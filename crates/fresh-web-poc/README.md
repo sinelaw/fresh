@@ -143,7 +143,13 @@ diagnostics go out as data tagged with the version they describe. What a
 server asks of the workspace is answered there: an edit it applies
 (`workspace/applyEdit`, `src/lsp_edit.rs`) is made to the documents whole
 or not at all — an open one through its log, as an edit from the server; a
-file not open is opened for it and left unsaved.
+file not open is opened for it and left unsaved. What a server registers
+(`client/registerCapability`) adds to what it offers. A server that is
+asked for diagnostics (`textDocument/diagnostic`) is asked for each open
+document when it opens, once its edits rest, and when the server asks
+(`workspace/diagnostic/refresh`); a full report is handled as a published
+one. A server asking for its inlay hints again
+(`workspace/inlayHint/refresh`) has every client ask (`lsp.refresh`).
 **Ignore rules** (`Ignores` in `src/workspace.rs`) are git's:
 `.git/info/exclude`, the root's `.gitignore` and every nested `.gitignore`,
 a deeper file deciding over a shallower one, and nothing inside an ignored
@@ -301,7 +307,9 @@ is null for an untitled document saved as a file),
 `lsp.status` (`{status}`, after a server was restarted or stopped, or said
 what it offers; `hello` carries it too, as `servers`),
 `lsp.edited` (`{label, changes, opened}`: a language server edited files;
-`opened`, those opened for it, which the client shows in tabs) —
+`opened`, those opened for it, which the client shows in tabs),
+`lsp.refresh` (`{language, what}`: ask that language's server for `what`,
+`inlayHint`, of its documents again) —
 to the clients of the workspace they concern; and to every client,
 `workspace.added` (`{workspace}`), `workspace.removed` (`{workspace: id}`),
 `workspace.changed` (`{workspace}`: its name, folder, pin, or a retry),

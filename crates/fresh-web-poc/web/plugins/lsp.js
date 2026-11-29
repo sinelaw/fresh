@@ -693,6 +693,11 @@ export function activate(app) {
     for (const b of fresh.buffers(app)) refreshHints(b);
     fresh.message(app, `Inlay hints: ${fresh.settings(app).flags.inlay_hints === true ? "on" : "off"}`);
   };
+  // The server learned more (another file changed): its documents' hints
+  // are asked again.
+  fresh.onLspRefresh(app, (language, what) => {
+    if (what === "inlayHint") for (const b of fresh.buffers(app)) if (b.language() === language) refreshHints(b);
+  });
   // Trusting the workspace starts its language servers.
   fresh.on(app, "workspace.trusted", () => { const b = fresh.activeBuffer(app); showStatus(b); if (b) { refreshFolds(b); refreshHints(b); } });
   fresh.onBuffer(app, "buffer.saved", (buffer) => refreshFolds(buffer));

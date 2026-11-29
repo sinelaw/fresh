@@ -38,7 +38,7 @@ pub type OnRequest = Arc<dyn Fn(&str, &str, &Value) -> Value + Send + Sync>;
 pub enum ServerEvent<'a> {
     Notification(&'a str, &'a Value),
     /// What it offers changed ([`Server::offers`]): it answered
-    /// `initialize`.
+    /// `initialize`, or registered or unregistered a capability.
     Offers,
     Ended,
 }
@@ -63,8 +63,7 @@ pub struct Server {
     /// Its output ended (it exited, or its link went): nothing it was
     /// asked will be answered.
     ended: Arc<AtomicBool>,
-    /// Its capabilities, once it answered `initialize`.
-    capabilities: Arc<Mutex<Option<Value>>>,
+    capabilities: Arc<Mutex<Capabilities>>,
     next_id: AtomicI64,
     child: Mutex<Child>,
     authority: Arc<dyn Authority>,
@@ -116,7 +115,7 @@ impl Server {
         let (queue, rx): (Sender<Value>, Receiver<Value>) = channel();
         let pending: Arc<Mutex<HashMap<i64, Sender<Value>>>> = Arc::default();
         let ended = Arc::new(AtomicBool::new(false));
-        let capabilities: Arc<Mutex<Option<Value>>> = Arc::default();
+        let capabilities: Arc<Mutex<Capabilities>> = Arc::default();
         let server = Arc::new(Server {
             language: language.to_string(),
             queue,
@@ -135,6 +134,7 @@ impl Server {
         let replies = server.queue.clone();
         let lang = language.to_string();
         let pending_r = pending.clone();
+        let caps_r = capabilities.clone();
         std::thread::spawn(move || {
             let mut r = BufReader::new(stdout);
             while let Some(msg) = read_msg(&mut r) {
@@ -150,17 +150,33 @@ impl Server {
                     }
                     (Some(m), Some(id)) => {
                         // A request from the server: its settings are the
-                        // defaults; the rest is the workspace's to answer.
-                        let result = if m == "workspace/configuration" {
-                            let n = msg["params"]["items"]
-                                .as_array()
-                                .map(|a| a.len())
-                                .unwrap_or(0);
-                            Value::Array(vec![Value::Null; n])
-                        } else {
-                            on_request(&lang, m, &msg["params"])
+                        // defaults, what it registers is kept here (and
+                        // every client learns what it offers now); the
+                        // rest is the workspace's to answer.
+                        let params = &msg["params"];
+                        let registers = matches!(
+                            m,
+                            "client/registerCapability" | "client/unregisterCapability"
+                        );
+                        let result = match m {
+                            "workspace/configuration" => {
+                                let n = params["items"].as_array().map(|a| a.len()).unwrap_or(0);
+                                Value::Array(vec![Value::Null; n])
+                            }
+                            "client/registerCapability" => {
+                                caps_r.lock().unwrap().register(params);
+                                Value::Null
+                            }
+                            "client/unregisterCapability" => {
+                                caps_r.lock().unwrap().unregister(params);
+                                Value::Null
+                            }
+                            _ => on_request(&lang, m, params),
                         };
                         let _ = replies.send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+                        if registers {
+                            on_notify(&lang, ServerEvent::Offers);
+                        }
                     }
                     (Some(m), None) => {
                         on_notify(&lang, ServerEvent::Notification(m, &msg["params"]))
@@ -210,6 +226,10 @@ impl Server {
                             "formatting": {},
                             "rangeFormatting": {},
                             "documentHighlight": {},
+                            "inlayHint": {},
+                            // Pulled for each open document after it
+                            // opens and after its edits rest.
+                            "diagnostic": {"dynamicRegistration": true, "relatedDocumentSupport": true},
                             "rename": {"prepareSupport": true},
                             "codeAction": {
                                 "codeActionLiteralSupport": {"codeActionKind": {"valueSet": [
@@ -226,6 +246,8 @@ impl Server {
                             "workspaceFolders": true,
                             "applyEdit": true,
                             "workspaceEdit": {"documentChanges": true, "failureHandling": "transactional"},
+                            "inlayHint": {"refreshSupport": true},
+                            "diagnostics": {"refreshSupport": true},
                         },
                     },
                 },
@@ -236,7 +258,7 @@ impl Server {
             let Ok(init) = init_rx.recv_timeout(Duration::from_secs(60)) else {
                 return;
             };
-            *capabilities.lock().unwrap() = Some(init["result"]["capabilities"].clone());
+            capabilities.lock().unwrap().initial = Some(init["result"]["capabilities"].clone());
             on_offers(&lang, ServerEvent::Offers);
             let _ = write_msg(
                 &mut stdin,
@@ -260,12 +282,12 @@ impl Server {
     /// The methods it answers, as its capabilities say (none until it
     /// answered `initialize`), in the order of [`OFFERS`].
     pub fn offers(&self) -> Vec<&'static str> {
-        self.capabilities
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(offered)
-            .unwrap_or_default()
+        self.capabilities.lock().unwrap().offers()
+    }
+
+    /// Whether it answers `method` (see [`Self::offers`]).
+    pub fn offers_method(&self, method: &str) -> bool {
+        self.offers().contains(&method)
     }
 
     /// Whether it ended (see `ended`).
@@ -389,24 +411,84 @@ pub const OFFERS: &[(&str, &str, Option<&str>)] = &[
         None,
     ),
     ("textDocument/inlayHint", "inlayHintProvider", None),
+    ("textDocument/diagnostic", "diagnosticProvider", None),
     ("workspace/symbol", "workspaceSymbolProvider", None),
     ("workspace/executeCommand", "executeCommandProvider", None),
 ];
 
-/// The methods `caps` (a server's capabilities) offer.
-fn offered(caps: &Value) -> Vec<&'static str> {
-    let on = |v: &Value| v.as_bool().unwrap_or(v.is_object());
+/// A provider's option, or a provider, that offers: `true` or an object.
+fn on(v: &Value) -> bool {
+    v.as_bool().unwrap_or(v.is_object())
+}
+
+/// The method a provider answers (`completionProvider`:
+/// `textDocument/completion`), as a server registers it.
+fn provided(provider: &str) -> Option<&'static str> {
     OFFERS
         .iter()
-        .filter(|(_, provider, option)| {
-            let p = &caps[provider];
-            match option {
-                None => on(p),
-                Some(o) => p.is_object() && on(&p[o]),
-            }
-        })
-        .map(|(method, ..)| *method)
-        .collect()
+        .find(|(_, p, o)| *p == provider && o.is_none())
+        .map(|(m, ..)| *m)
+}
+
+/// A capability a server registered (`client/registerCapability`): its
+/// id, the method, and its options (as the provider's in `initialize`).
+struct Registration {
+    id: String,
+    method: String,
+    options: Value,
+}
+
+/// What a server said it can do: its capabilities from `initialize`
+/// (none before it answered), and what it registered since.
+#[derive(Default)]
+struct Capabilities {
+    initial: Option<Value>,
+    registered: Vec<Registration>,
+}
+
+impl Capabilities {
+    fn register(&mut self, params: &Value) {
+        for r in params["registrations"].as_array().into_iter().flatten() {
+            let (Some(id), Some(method)) = (r["id"].as_str(), r["method"].as_str()) else {
+                continue;
+            };
+            self.registered.retain(|x| x.id != id);
+            self.registered.push(Registration {
+                id: id.to_string(),
+                method: method.to_string(),
+                options: r["registerOptions"].clone(),
+            });
+        }
+    }
+
+    /// `params`' `unregisterations` (the protocol's spelling).
+    fn unregister(&mut self, params: &Value) {
+        for u in params["unregisterations"].as_array().into_iter().flatten() {
+            self.registered
+                .retain(|x| Some(x.id.as_str()) != u["id"].as_str());
+        }
+    }
+
+    /// The methods offered, from `initialize` or registered since.
+    fn offers(&self) -> Vec<&'static str> {
+        let initial = self.initial.as_ref().unwrap_or(&Value::Null);
+        OFFERS
+            .iter()
+            .filter(|(_, provider, option)| {
+                let p = &initial[provider];
+                let given = match option {
+                    None => on(p),
+                    Some(o) => p.is_object() && on(&p[o]),
+                };
+                given
+                    || self.registered.iter().any(|r| {
+                        Some(r.method.as_str()) == provided(provider)
+                            && option.is_none_or(|o| on(&r.options[o]))
+                    })
+            })
+            .map(|(method, ..)| *method)
+            .collect()
+    }
 }
 
 /// A language's server in a workspace, once first asked for: running,
@@ -632,8 +714,12 @@ mod tests {
             "codeActionProvider": true,
             "renameProvider": {"prepareProvider": false},
         });
+        let mut c = Capabilities {
+            initial: Some(caps),
+            registered: vec![],
+        };
         assert_eq!(
-            offered(&caps),
+            c.offers(),
             [
                 "textDocument/hover",
                 "textDocument/completion",
@@ -643,5 +729,18 @@ mod tests {
                 "textDocument/rename",
             ]
         );
+        // Registered later, with its own options; unregistered by id.
+        c.register(&json!({"registrations": [
+            {"id": "a", "method": "textDocument/rename", "registerOptions": {"prepareProvider": true}},
+            {"id": "b", "method": "textDocument/diagnostic", "registerOptions": {}},
+        ]}));
+        let now = c.offers();
+        assert!(
+            now.contains(&"textDocument/prepareRename") && now.contains(&"textDocument/diagnostic")
+        );
+        c.unregister(
+            &json!({"unregisterations": [{"id": "b", "method": "textDocument/diagnostic"}]}),
+        );
+        assert!(!c.offers().contains(&"textDocument/diagnostic"));
     }
 }

@@ -34,6 +34,10 @@ use std::time::Duration;
 /// How often a session's status is looked at.
 const STATUS_EVERY: Duration = Duration::from_millis(1000);
 
+/// How long a document's text rests after an edit before its diagnostics
+/// are pulled from a server that is asked for them.
+const PULL_AFTER: Duration = Duration::from_millis(400);
+
 pub fn arg<'a>(m: &'a Value, k: &str) -> Result<&'a Value> {
     m.get(k)
         .filter(|v| !v.is_null())
@@ -65,6 +69,8 @@ struct Seen {
 
 pub struct Session {
     pub id: u64,
+    /// Itself, for the work it hands to other threads.
+    me: std::sync::Weak<Session>,
     pub ws: Arc<Workspace>,
     hub: Arc<Hub>,
     room: Room,
@@ -108,10 +114,13 @@ impl Session {
                         publish_diagnostics(&room, &docs, &diags, params)
                     }
                     lsp::ServerEvent::Notification(..) => {}
-                    // Every client learns what it can ask of it.
+                    // Every client learns what it can ask of it; documents
+                    // opened before it could be asked for their
+                    // diagnostics are.
                     lsp::ServerEvent::Offers => {
                         if let Some(s) = weak.upgrade() {
                             s.lsp_changed();
+                            s.pull_language(lang);
                         }
                     }
                     // Its viewers stop asking it (it stays failed until
@@ -124,13 +133,14 @@ impl Session {
             };
             let on_request: lsp::OnRequest = {
                 let weak = weak.clone();
-                Arc::new(move |_lang, method, params| match weak.upgrade() {
-                    Some(s) => s.server_request(method, params),
+                Arc::new(move |lang, method, params| match weak.upgrade() {
+                    Some(s) => s.server_request(lang, method, params),
                     None => Value::Null,
                 })
             };
             Session {
                 id,
+                me: weak.clone(),
                 lsp: lsp::Lsp::new(ws.clone(), on_notify, on_request),
                 ws: ws.clone(),
                 hub,
@@ -658,6 +668,9 @@ impl Session {
                 "textDocument/didChange",
                 json!({"textDocument": {"uri": uri, "version": d.version}, "contentChanges": changes}),
             );
+            if server.offers_method("textDocument/diagnostic") {
+                self.pull_soon(d.id, d.version);
+            }
         }
         Ok(applied
             .iter()
@@ -1020,6 +1033,7 @@ impl Session {
                     "version": d.version, "text": text,
                 }}),
             );
+            self.pull_from(server, uri, d.version);
         }
         Ok(())
     }
@@ -1103,16 +1117,112 @@ impl Session {
         self.publish_status();
     }
 
-    /// What a language server asks of the workspace, answered: an edit to
-    /// apply (`workspace/applyEdit`); anything else is acknowledged.
-    fn server_request(&self, method: &str, params: &Value) -> Value {
+    /// What `language`'s server asks of the workspace, answered: an edit to
+    /// apply (`workspace/applyEdit`); to ask again what it said of the open
+    /// documents — their diagnostics, pulled here again, or their inlay
+    /// hints, which every client asks again (`lsp.refresh`). Anything else
+    /// is acknowledged.
+    fn server_request(&self, language: &str, method: &str, params: &Value) -> Value {
         match method {
             "workspace/applyEdit" => match self.apply_edit(params) {
                 Ok(()) => json!({"applied": true}),
                 Err(e) => json!({"applied": false, "failureReason": e.to_string()}),
             },
+            "workspace/diagnostic/refresh" => {
+                self.pull_language(language);
+                Value::Null
+            }
+            "workspace/inlayHint/refresh" => {
+                self.room.broadcast(
+                    &json!({"ev": "lsp.refresh", "language": language, "what": "inlayHint"}),
+                );
+                Value::Null
+            }
             _ => Value::Null,
         }
+    }
+
+    /// Pull the diagnostics of `language`'s open documents (see
+    /// [`Self::pull`]).
+    fn pull_language(&self, language: &str) {
+        let ids: Vec<u64> = {
+            let docs = self.docs.lock().unwrap();
+            docs.docs
+                .values()
+                .filter(|d| d.language_id() == Some(language))
+                .map(|d| d.id)
+                .collect()
+        };
+        for id in ids {
+            self.pull(id);
+        }
+    }
+
+    /// Ask document `id`'s server for its diagnostics
+    /// (`textDocument/diagnostic`), when it is one that is asked for them
+    /// rather than (or as well as) publishing them; a full report is
+    /// handled as a published one, tagged with the version asked about.
+    /// Asked on its own thread; nothing to do for a server that does not
+    /// offer it.
+    fn pull(&self, id: u64) {
+        let asked = {
+            let mut docs = self.docs.lock().unwrap();
+            docs.get(id)
+                .ok()
+                .and_then(|d| Some((self.lsp_of(d)?, d.version)))
+        };
+        if let Some(((server, uri), version)) = asked {
+            self.pull_from(server, uri, version);
+        }
+    }
+
+    /// Pull the diagnostics of `uri`, at `version`, from `server` (see
+    /// [`Self::pull`]).
+    fn pull_from(&self, server: Arc<lsp::Server>, uri: String, version: u64) {
+        if !server.offers_method("textDocument/diagnostic") {
+            return;
+        }
+        let me = self.me.clone();
+        std::thread::spawn(move || {
+            let params = json!({"textDocument": {"uri": uri}});
+            let Ok(report) =
+                server.request("textDocument/diagnostic", params, Duration::from_secs(20))
+            else {
+                return;
+            };
+            let Some(s) = me.upgrade() else { return };
+            // An unchanged report keeps the last one; related documents
+            // carry no version (they are not the one asked about).
+            let mut reports = vec![(json!(uri), json!(version), &report)];
+            for (other, r) in report["relatedDocuments"].as_object().into_iter().flatten() {
+                reports.push((json!(other), Value::Null, r));
+            }
+            for (uri, version, r) in reports {
+                if r["kind"] == "full" {
+                    let params = json!({"uri": uri, "version": version, "diagnostics": r["items"]});
+                    publish_diagnostics(&s.room, &s.docs, &s.diags, &params);
+                }
+            }
+        });
+    }
+
+    /// Pull document `id`'s diagnostics once its text has rested at
+    /// `version` for [`PULL_AFTER`] (a later edit pulls them instead).
+    fn pull_soon(&self, id: u64, version: u64) {
+        let me = self.me.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(PULL_AFTER);
+            let Some(s) = me.upgrade() else { return };
+            let rested = s
+                .docs
+                .lock()
+                .unwrap()
+                .get(id)
+                .is_ok_and(|d| d.version == version);
+            if rested {
+                s.pull(id);
+            }
+        });
     }
 
     /// Apply a language server's `WorkspaceEdit` (`{label, edit}`) to the
@@ -1962,6 +2072,98 @@ mod tests {
         // A page opened later reads it in `hello`.
         let hello = orch.hello(&json!({}));
         assert_eq!(&hello["workspace"]["servers"]["python"]["offers"], offers);
+        // Registered later: offered from then on, until unregistered.
+        let offered = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>| {
+            let ev = event(rx, "lsp.status", Duration::from_secs(5)).unwrap();
+            ev["status"]["python"]["offers"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("textDocument/documentHighlight"))
+        };
+        let (c, mut rx) = client(&orch);
+        let reg =
+            json!({"registrations": [{"id": "h", "method": "textDocument/documentHighlight"}]});
+        fake_command(
+            &orch,
+            c,
+            "fake.request",
+            json!(["client/registerCapability", reg]),
+        );
+        assert!(offered(&mut rx));
+        let unreg =
+            json!({"unregisterations": [{"id": "h", "method": "textDocument/documentHighlight"}]});
+        fake_command(
+            &orch,
+            c,
+            "fake.request",
+            json!(["client/unregisterCapability", unreg]),
+        );
+        assert!(!offered(&mut rx));
+    }
+
+    #[test]
+    fn diagnostics_are_pulled_from_a_server_that_is_asked_for_them() {
+        let (dir, orch, s) = app(true);
+        std::fs::write(dir.path().join("a.py"), "x = bad\n").unwrap();
+        assert!(s.lsp.start("python", &fake_lsp(json!({}))).is_some());
+        let (c, mut rx) = client(&orch);
+        let a = orch
+            .dispatch(c, "doc.open", &json!({"path": "a.py"}))
+            .unwrap()["doc"]
+            .as_u64()
+            .unwrap();
+        // Waits for a report of `expected` (a report may come twice: asked
+        // as the document opened and as the server said it offers pulls).
+        let expect = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>, expected: &[&str]| {
+            let end = Instant::now() + Duration::from_secs(10);
+            let mut last = vec![];
+            while Instant::now() < end {
+                let Some(ev) = event(rx, "lsp.diagnostics", end - Instant::now()) else {
+                    break;
+                };
+                assert_eq!(ev["doc"], a);
+                last = ev["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|i| i["message"].as_str().unwrap().to_string())
+                    .collect::<Vec<_>>();
+                if last == expected {
+                    return;
+                }
+            }
+            panic!("no report of {expected:?}; the last: {last:?}");
+        };
+        // Pulled once it is open (and the server has started).
+        expect(&mut rx, &["bad on line 1"]);
+        // Pulled again once an edit rests.
+        orch.dispatch(
+            c,
+            "doc.edit",
+            &json!({"doc": a, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": "bad\n"}]}),
+        )
+        .unwrap();
+        expect(&mut rx, &["bad on line 1", "bad on line 2"]);
+        // And when the server asks for it; its inlay hints are the
+        // clients' to ask again.
+        fake_command(
+            &orch,
+            c,
+            "fake.request",
+            json!(["workspace/diagnostic/refresh"]),
+        );
+        expect(&mut rx, &["bad on line 1", "bad on line 2"]);
+        fake_command(
+            &orch,
+            c,
+            "fake.request",
+            json!(["workspace/inlayHint/refresh"]),
+        );
+        let ev = event(&mut rx, "lsp.refresh", Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            (ev["language"].clone(), ev["what"].clone()),
+            (json!("python"), json!("inlayHint"))
+        );
     }
 
     #[test]

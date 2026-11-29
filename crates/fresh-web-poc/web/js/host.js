@@ -94,6 +94,8 @@ function noPlain() { return new Map(); }
 function noBufferHandlers() { return new Map(); }
 /** function noStatusHandlers() => ((Dict<LspState>) => Undefined)[] */
 function noStatusHandlers() { return []; }
+/** function noRefreshHandlers() => ((String, String) => Undefined)[] */
+function noRefreshHandlers() { return []; }
 
 export class Host {
   // `report(text)`: a failure for the user (a handler that threw).
@@ -102,6 +104,7 @@ export class Host {
     this.plain = noPlain();
     this.bufferEvents = noBufferHandlers();
     this.statusHandlers = noStatusHandlers();
+    this.refreshHandlers = noRefreshHandlers();
   }
 
   // A handler that threw is reported; the others still run.
@@ -110,6 +113,7 @@ export class Host {
   on(event, f) { this.plain.set(event, [...(this.plain.get(event) ?? []), f]); }
   onBuffer(event, f) { this.bufferEvents.set(event, [...(this.bufferEvents.get(event) ?? []), f]); }
   onStatus(f) { this.statusHandlers = [...this.statusHandlers, f]; }
+  onRefresh(f) { this.refreshHandlers = [...this.refreshHandlers, f]; }
 
   emit(event) {
     for (const f of this.plain.get(event) ?? []) {
@@ -125,6 +129,12 @@ export class Host {
   emitStatus(status) {
     for (const f of this.statusHandlers) {
       try { f(status); } catch (e) { this.failed("lsp.status", String(e)); }
+    }
+  }
+  // A language's server asks for `what` of its documents again.
+  emitRefresh(language, what) {
+    for (const f of this.refreshHandlers) {
+      try { f(language, what); } catch (e) { this.failed("lsp.refresh", String(e)); }
     }
   }
 }

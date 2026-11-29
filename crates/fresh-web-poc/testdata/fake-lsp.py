@@ -35,6 +35,8 @@ CAPABILITIES = {
     "codeActionProvider": {"resolveProvider": True},
     "documentFormattingProvider": True,
     "documentRangeFormattingProvider": True,
+    "inlayHintProvider": True,
+    "diagnosticProvider": {"interFileDependencies": False, "workspaceDiagnostics": False},
     "executeCommandProvider": {
         "commands": ["fake.apply", "fake.request", "fake.notify", "fake.received", "fake.text"]
     },
@@ -42,6 +44,8 @@ CAPABILITIES = {
 
 docs = {}
 received = []
+# How many times inlay hints were asked for: their labels say it.
+hints_asked = [0]
 next_id = [1000]
 out = sys.stdout.buffer
 inp = sys.stdin.buffer
@@ -188,6 +192,10 @@ def answer(method, p):
         uri = p["textDocument"]["uri"]
         return [
             {"title": "Add a header", "kind": "quickfix", "data": {"uri": uri}},
+            # A command that has the client ask for inlay hints again.
+            {"title": "Refresh inlay hints", "kind": "source",
+             "command": {"title": "refresh", "command": "fake.request",
+                         "arguments": ["workspace/inlayHint/refresh"]}},
             # A command that edits the document and its folder's other.py
             # through `workspace/applyEdit`.
             {"title": "Run the header command", "kind": "source",
@@ -204,6 +212,26 @@ def answer(method, p):
             "start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}},
             "newText": "# header\n"}]}}
         return action
+    if method == "textDocument/diagnostic":
+        # A warning on every line that says "bad".
+        text = docs.get(p["textDocument"]["uri"], "")
+        lines = text.split("\n")
+        return {"kind": "full", "items": [
+            {"range": {"start": {"line": i, "character": l.index("bad")},
+                       "end": {"line": i, "character": l.index("bad") + 3}},
+             "severity": 2, "message": "bad on line %d" % (i + 1), "source": "fake"}
+            for i, l in enumerate(lines) if "bad" in l]}
+    if method == "textDocument/inlayHint":
+        # A hint at the end of the first line of a file named hints*,
+        # numbered by the asking.
+        uri = p["textDocument"]["uri"]
+        if not uri.rsplit("/", 1)[-1].startswith("hints"):
+            return []
+        hints_asked[0] += 1
+        text = docs.get(uri, "")
+        head = text.split("\n")[0]
+        return [{"position": {"line": 0, "character": len(head)},
+                 "label": " hint %d" % hints_asked[0]}]
     if method == "textDocument/formatting":
         uri = p["textDocument"]["uri"]
         text = docs.get(uri, "")
