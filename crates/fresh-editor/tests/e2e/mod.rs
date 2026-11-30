@@ -23,8 +23,9 @@ pub mod cargo_config_editing;
 pub mod changed_on_disk_clock_skew;
 pub mod code_tour_dock;
 pub mod command_palette;
-#[cfg(feature = "plugins")]
 pub mod compose_only_decorations;
+#[cfg(feature = "plugins")]
+pub mod compose_scroll_by_row;
 pub mod conceal_spanning_line_break;
 pub mod config_language_selector;
 pub mod config_save_with_invalid_fields;

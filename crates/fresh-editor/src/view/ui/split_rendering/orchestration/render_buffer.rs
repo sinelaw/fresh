@@ -829,8 +829,13 @@ fn resolve_build_anchor(
     let addr = index.byte_of_row(buffer, start_row);
     // The stable anchor deliberately lands above `top_byte`; anything before
     // the top line's own start would mean resuming across a line boundary,
-    // where the walk-back has failed — build unanchored instead.
-    if addr.is_virtual || addr.byte < line_start {
+    // where the walk-back has failed — build unanchored instead. So would a
+    // row in a later line: the viewport is that many rows into a run of lines
+    // drawn as one (a compose paragraph joined across its line breaks), whose
+    // rows the index counts line by line, and a build resumed at the later
+    // line's start would begin a row the run doesn't have. Built from the
+    // run's start, the frame skips the rows as it draws them.
+    if addr.is_virtual || addr.byte < line_start || addr.line != top_line {
         return None;
     }
     // Resuming at the line's first text row builds from the line start, and a

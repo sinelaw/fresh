@@ -5620,38 +5620,11 @@ impl Window {
                 continue;
             };
 
+            // The wheel's path: rows counted as the pane draws them.
+            let delta = line_offset.clamp(i32::MIN as isize, i32::MAX as isize) as i32;
             self.buffers
                 .with_buffer_and_split(buffer_id, split_id, |state, view_state| {
-                    if let Some(rows) = flat_scroll_rows(view_state, state) {
-                        view_state
-                            .viewport
-                            .scroll_flat_rows(&rows, &state.buffer, line_offset);
-                        view_state.viewport.set_skip_ensure_visible();
-                        return;
-                    }
-                    let compose = view_state.is_page_view();
-                    let soft_breaks = state.collect_soft_break_positions(compose);
-                    let virtual_lines = state.collect_virtual_line_positions(compose);
-                    let hidden_ranges = collapsed_hidden_ranges(view_state, state);
-                    let buffer = &mut state.buffer;
-                    if line_offset > 0 {
-                        view_state.viewport.scroll_down(
-                            buffer,
-                            &soft_breaks,
-                            &virtual_lines,
-                            &hidden_ranges,
-                            line_offset as usize,
-                        );
-                    } else {
-                        view_state.viewport.scroll_up(
-                            buffer,
-                            &soft_breaks,
-                            &virtual_lines,
-                            &hidden_ranges,
-                            line_offset.unsigned_abs(),
-                        );
-                    }
-                    view_state.viewport.set_skip_ensure_visible();
+                    scroll_view_by_lines(state, view_state, delta);
                 });
         }
     }
