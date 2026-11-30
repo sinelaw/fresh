@@ -250,8 +250,15 @@ impl ImageDraw {
         let across = f64::from(self.grid.0) * f64::from(cell.0) / w;
         let down = f64::from(self.grid.1) * f64::from(cell.1) / h;
         match self.fit {
-            // Its own size at the cell size it was laid out with.
-            Fit::Natural => self.relaid(cell),
+            // Laid out with another cell size (the outer font changed since):
+            // it keeps its cells, as kitty keeps a placement's on a font
+            // change, at its own aspect, as large as fits in them — the
+            // size an outer kitty draws given the one side that binds.
+            Fit::Natural | Fit::Width | Fit::Height if self.laid_out_cell != cell => {
+                let k = across.min(down);
+                (k, k)
+            }
+            Fit::Natural => (1.0, 1.0),
             Fit::Width => (across, across),
             Fit::Height => (down, down),
             Fit::Stretch => (across, down),
@@ -396,6 +403,16 @@ mod tests {
         assert_eq!(draw.scale((10, 20)), (1.0, 1.0));
         assert_eq!(draw.scale((5, 10)), (0.5, 0.5));
         assert_eq!(draw.origin((5, 10)), (2.0, 0.0));
+        // Not a whole number of cells (15×5 px in 2×1 cells of 10×20): at
+        // its own aspect, as large as fits — not stretched to the cells.
+        let small = ImageDraw {
+            src: [0, 0, 15, 5],
+            grid: (2, 1),
+            part: [0, 0, 2, 1],
+            offset: (0, 0),
+            ..draw.clone()
+        };
+        assert_eq!(small.scale((5, 10)), (10.0 / 15.0, 10.0 / 15.0));
         assert_eq!(
             draw.part_source((5, 10)),
             draw.part_source((10, 20)),

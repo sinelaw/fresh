@@ -1350,7 +1350,10 @@ impl Editor {
         // move them as the animations moved the cells they belong to (a
         // tab-switch slide pushes a pane in and the last one out).
         let motions = self.active_window().animations.motions().to_vec();
-        self.terminal_images.follow_motions(&motions);
+        let sixel =
+            self.graphics_host.backend() == crate::services::terminal::GraphicsBackend::Sixel;
+        self.terminal_images
+            .follow_motions(&motions, frame.area(), sixel);
 
         // Keep the post-apply paint so the next frame's effects can push
         // it out of view. Cloned because ratatui resets the current

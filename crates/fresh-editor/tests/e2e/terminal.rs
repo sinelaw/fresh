@@ -6342,7 +6342,9 @@ fn kitty_graphics_image_slides_with_its_pane_on_a_tab_switch() {
         } else {
             harness.editor_mut().prev_buffer();
         }
-        let mut frames = 0;
+        // By time, not by frames: a slide takes ~260 ms however fast a
+        // frame is.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             harness.render().unwrap();
             placements.read(&harness.editor_mut().take_graphics_output());
@@ -6366,8 +6368,10 @@ fn kitty_graphics_image_slides_with_its_pane_on_a_tab_switch() {
             if !harness.editor().active_window().animations.is_active() {
                 break;
             }
-            frames += 1;
-            assert!(frames < 1000, "the slide never ended");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the slide never ended"
+            );
         }
     }
     // Back where it started, and the frames in between were checked.
@@ -6378,9 +6382,10 @@ fn kitty_graphics_image_slides_with_its_pane_on_a_tab_switch() {
 
 /// The columns an outer kitty draws each placement over, from the frames'
 /// image output so far: (first column, row) → how many columns. A
-/// placement given its cells (`c`) takes that many; one at its own size
-/// takes its source width (`w`) in `cell_w`-pixel cells.
-fn outer_kitty_extents(out: &[u8], cell_w: u32) -> Vec<((u16, u16), u32)> {
+/// placement given its columns (`c`) takes that many; one given only its
+/// rows (`r`) as wide as its source (`w`×`h`) is at that height; one at its
+/// own size its source width — in `cell`-pixel cells.
+fn outer_kitty_extents(out: &[u8], cell: (u32, u32)) -> Vec<((u16, u16), u32)> {
     let out = String::from_utf8_lossy(out);
     let mut before = "";
     let mut shown = std::collections::HashMap::new();
@@ -6401,9 +6406,14 @@ fn outer_kitty_extents(out: &[u8], cell_w: u32) -> Vec<((u16, u16), u32)> {
                         col.parse::<u16>().unwrap() - 1,
                         row.parse::<u16>().unwrap() - 1,
                     );
-                    let cols = match key("c") {
-                        Some(c) => c.parse().unwrap(),
-                        None => key("w").unwrap().parse::<u32>().unwrap().div_ceil(cell_w),
+                    let num = |k: &str| key(k).unwrap().parse::<u32>().unwrap();
+                    let cols = match (key("c"), key("r")) {
+                        (Some(c), _) => c.parse().unwrap(),
+                        (None, Some(r)) => {
+                            let r: u32 = r.parse().unwrap();
+                            (r * cell.1 * num("w")).div_ceil(num("h") * cell.0)
+                        }
+                        (None, None) => num("w").div_ceil(cell.0),
                     };
                     shown.insert((key("i"), key("p")), (at, cols));
                 }
@@ -6450,7 +6460,7 @@ fn natural_size_image_after_a_font_change() -> Option<(EditorTestHarness, u16, V
     harness.wait_until(image_done).unwrap();
     let mut out = harness.editor_mut().take_graphics_output();
     let img = screen_row_of(&harness, "IMG_42").unwrap() - 1;
-    assert_eq!(outer_kitty_extents(&out, 10), vec![((30, img), 6)]);
+    assert_eq!(outer_kitty_extents(&out, (10, 20)), vec![((30, img), 6)]);
     harness.editor_mut().graphics_host().set_cell_size(4, 8);
     harness.render().unwrap();
     out.extend(harness.editor_mut().take_graphics_output());
@@ -6469,7 +6479,7 @@ fn natural_size_image_keeps_its_cells_when_the_outer_cell_size_changes() {
     let Some((_harness, img, out)) = natural_size_image_after_a_font_change() else {
         return;
     };
-    assert_eq!(outer_kitty_extents(&out, 4), vec![((30, img), 6)]);
+    assert_eq!(outer_kitty_extents(&out, (4, 8)), vec![((30, img), 6)]);
 }
 
 /// A layer over the cells beside an image — the drop zone of a tab dragged
@@ -6510,7 +6520,7 @@ fn drop_zone_hides_all_of_an_image_beside_it() {
         "no drop zone over the right half"
     );
     out.extend(harness.editor_mut().take_graphics_output());
-    let extents = outer_kitty_extents(&out, 4);
+    let extents = outer_kitty_extents(&out, (4, 8));
     assert!(
         !extents.is_empty(),
         "the image is still shown left of the zone"

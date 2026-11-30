@@ -105,6 +105,10 @@ pub enum CellMotion {
 pub struct AreaMotion {
     pub id: AnimationId,
     pub area: Rect,
+    /// When the effect started: with `area`, names one effect across
+    /// frames. Ids alone do not — each window's runner counts its own, and
+    /// plugins choose theirs.
+    pub started: Instant,
     pub motion: CellMotion,
 }
 
@@ -1296,6 +1300,7 @@ impl AnimationRunner {
                 self.motions.push(AreaMotion {
                     id: e.id,
                     area: e.area,
+                    started: e.started,
                     motion,
                 });
             }
