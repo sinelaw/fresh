@@ -30,11 +30,18 @@ pub enum Category {
     /// A version-control conflict marker line (`<<<<<<<`, `=======`, ...);
     /// see [`crate::conflict`].
     ConflictMarker,
+    /// The rows of our side of a conflict: a background wash.
+    ConflictOurs,
+    /// The rows of the common ancestor's side of a conflict: a background
+    /// wash.
+    ConflictBase,
+    /// The rows of their side of a conflict: a background wash.
+    ConflictTheirs,
 }
 
 impl Category {
     /// Every category, in [`Category::index`] order.
-    pub const ALL: [Category; 18] = [
+    pub const ALL: [Category; 21] = [
         Category::Attribute,
         Category::Comment,
         Category::Constant,
@@ -53,6 +60,9 @@ impl Category {
         Category::Deleted,
         Category::Changed,
         Category::ConflictMarker,
+        Category::ConflictOurs,
+        Category::ConflictBase,
+        Category::ConflictTheirs,
     ];
 
     /// The category's position in [`Category::ALL`].
@@ -61,10 +71,18 @@ impl Category {
     }
 
     /// Whether the category is a whole-row background wash (the diff
-    /// categories) rather than styling of the text it scopes; see
-    /// [`RowWash`](crate::RowWash).
+    /// categories and the sides of a conflict) rather than styling of the
+    /// text it scopes; see [`RowWash`](crate::RowWash).
     pub fn bg_extends_to_line_end(self) -> bool {
-        matches!(self, Self::Inserted | Self::Deleted | Self::Changed)
+        matches!(
+            self,
+            Self::Inserted
+                | Self::Deleted
+                | Self::Changed
+                | Self::ConflictOurs
+                | Self::ConflictBase
+                | Self::ConflictTheirs
+        )
     }
 
     /// The theme key of the category's colour (e.g. "syntax.keyword").
@@ -92,6 +110,9 @@ impl Category {
             // The colour a conflicted file has in the file explorer, which
             // the merge-conflict plugin marks markers with too.
             Self::ConflictMarker => "ui.file_status_conflicted_fg",
+            Self::ConflictOurs => "editor.conflict_ours_bg",
+            Self::ConflictBase => "editor.conflict_base_bg",
+            Self::ConflictTheirs => "editor.conflict_theirs_bg",
         }
     }
 }

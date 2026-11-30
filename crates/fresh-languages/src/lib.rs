@@ -52,6 +52,15 @@ pub enum HighlightCategory {
     /// ...), which the highlighter takes away from the grammar.
     /// Coloured as a conflicted file is in the file explorer.
     ConflictMarker,
+    /// The rows of our side of a conflict. Background fill from
+    /// `editor.conflict_ours_bg`.
+    ConflictOurs,
+    /// The rows of the common ancestor's side of a conflict. Background
+    /// fill from `editor.conflict_base_bg`.
+    ConflictBase,
+    /// The rows of their side of a conflict. Background fill from
+    /// `editor.conflict_theirs_bg`.
+    ConflictTheirs,
 }
 
 impl HighlightCategory {
@@ -63,7 +72,15 @@ impl HighlightCategory {
     /// stop the bg wash at the row's last character, leaving short
     /// rows half-coloured.
     pub fn bg_extends_to_line_end(&self) -> bool {
-        matches!(self, Self::Inserted | Self::Deleted | Self::Changed)
+        matches!(
+            self,
+            Self::Inserted
+                | Self::Deleted
+                | Self::Changed
+                | Self::ConflictOurs
+                | Self::ConflictBase
+                | Self::ConflictTheirs
+        )
     }
 
     /// Map a default language highlight index to a category
@@ -142,6 +159,9 @@ impl HighlightCategory {
             Self::Deleted => "editor.diff_remove_bg",
             Self::Changed => "editor.diff_modify_bg",
             Self::ConflictMarker => "ui.file_status_conflicted_fg",
+            Self::ConflictOurs => "editor.conflict_ours_bg",
+            Self::ConflictBase => "editor.conflict_base_bg",
+            Self::ConflictTheirs => "editor.conflict_theirs_bg",
         }
     }
 
@@ -166,6 +186,9 @@ impl HighlightCategory {
             Self::Deleted => "Diff Deleted",
             Self::Changed => "Diff Changed",
             Self::ConflictMarker => "Conflict Marker",
+            Self::ConflictOurs => "Conflict: Ours",
+            Self::ConflictBase => "Conflict: Base",
+            Self::ConflictTheirs => "Conflict: Theirs",
         }
     }
 }

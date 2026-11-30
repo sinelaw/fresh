@@ -1125,11 +1125,11 @@ x=1
     let washes = [
         None,
         None,
-        Some(Category::Inserted),
+        Some(Category::ConflictOurs),
         None,
-        Some(Category::Changed),
+        Some(Category::ConflictBase),
         None,
-        Some(Category::Deleted),
+        Some(Category::ConflictTheirs),
         None,
         None,
     ];
@@ -1163,7 +1163,7 @@ u = 3
 ";
     let lines = alone("Python", text);
     let t = alone("Python", "t = 2\n").remove(0);
-    assert_eq!(lines[3], washed(t, 5, Category::Deleted));
+    assert_eq!(lines[3], washed(t, 5, Category::ConflictTheirs));
     assert_eq!(lines[5], alone("Python", "u = 3\n").remove(0));
     assert_eq!(lines[4], whole(14, Category::ConflictMarker));
 }
@@ -1184,9 +1184,9 @@ t = 2
     assert_eq!(lines[2], whole(7, Category::ConflictMarker));
     assert!(lines[3]
         .iter()
-        .all(|run| run.cat == Category::String && run.background == Some(Category::Inserted)));
+        .all(|run| run.cat == Category::String && run.background == Some(Category::ConflictOurs)));
     let t = alone("Python", "t = 2\n").remove(0);
-    assert_eq!(lines[5], washed(t, 5, Category::Deleted));
+    assert_eq!(lines[5], washed(t, 5, Category::ConflictTheirs));
 }
 
 /// Outside a conflict, only `<<<<<<<` is a marker: `=======` under a line
@@ -1220,14 +1220,20 @@ fn the_sides_of_a_conflict_are_washed() {
     let lines = alone(bash, text);
     let plain = alone(bash, "x=1\ny=2\n  # z\nw=4\n");
     assert_eq!(lines[0], plain[0]);
-    assert_eq!(lines[2], washed(plain[1].clone(), 3, Category::Inserted));
-    assert_eq!(lines[4], washed(plain[2].clone(), 5, Category::Deleted));
+    assert_eq!(
+        lines[2],
+        washed(plain[1].clone(), 3, Category::ConflictOurs)
+    );
+    assert_eq!(
+        lines[4],
+        washed(plain[2].clone(), 5, Category::ConflictTheirs)
+    );
     assert_eq!(
         lines[4][0],
         Run {
             start: 0,
             len: 2,
-            cat: Category::Deleted,
+            cat: Category::ConflictTheirs,
             background: None
         }
     );

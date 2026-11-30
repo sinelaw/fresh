@@ -50,9 +50,12 @@ pub fn highlight_color(category: HighlightCategory, theme: &Theme) -> Color {
         HighlightCategory::ConflictMarker => theme.file_status_conflicted_fg,
         // Diff categories are a background wash; foreground stays at
         // the editor default so cells keep readable contrast.
-        HighlightCategory::Inserted | HighlightCategory::Deleted | HighlightCategory::Changed => {
-            theme.editor_fg
-        }
+        HighlightCategory::Inserted
+        | HighlightCategory::Deleted
+        | HighlightCategory::Changed
+        | HighlightCategory::ConflictOurs
+        | HighlightCategory::ConflictBase
+        | HighlightCategory::ConflictTheirs => theme.editor_fg,
     }
 }
 
@@ -67,6 +70,9 @@ pub fn highlight_bg(category: HighlightCategory, theme: &Theme) -> Option<Color>
         HighlightCategory::Inserted => Some(theme.diff_add_bg),
         HighlightCategory::Deleted => Some(theme.diff_remove_bg),
         HighlightCategory::Changed => Some(theme.diff_modify_bg),
+        HighlightCategory::ConflictOurs => Some(theme.conflict_ours_bg),
+        HighlightCategory::ConflictBase => Some(theme.conflict_base_bg),
+        HighlightCategory::ConflictTheirs => Some(theme.conflict_theirs_bg),
         _ => None,
     }
 }

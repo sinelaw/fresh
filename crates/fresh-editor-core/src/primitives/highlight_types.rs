@@ -41,6 +41,15 @@ pub enum HighlightCategory {
     /// ...), which the highlighter takes away from the grammar.
     /// Coloured as a conflicted file is in the file explorer.
     ConflictMarker,
+    /// The rows of our side of a conflict. Background fill from
+    /// `editor.conflict_ours_bg`.
+    ConflictOurs,
+    /// The rows of the common ancestor's side of a conflict. Background
+    /// fill from `editor.conflict_base_bg`.
+    ConflictBase,
+    /// The rows of their side of a conflict. Background fill from
+    /// `editor.conflict_theirs_bg`.
+    ConflictTheirs,
 }
 
 /// A highlighted span of text with color information.
@@ -86,6 +95,9 @@ impl HighlightCategory {
             Self::Deleted => "editor.diff_remove_bg",
             Self::Changed => "editor.diff_modify_bg",
             Self::ConflictMarker => "ui.file_status_conflicted_fg",
+            Self::ConflictOurs => "editor.conflict_ours_bg",
+            Self::ConflictBase => "editor.conflict_base_bg",
+            Self::ConflictTheirs => "editor.conflict_theirs_bg",
         }
     }
 
@@ -110,6 +122,9 @@ impl HighlightCategory {
             Self::Deleted => "Diff Deleted",
             Self::Changed => "Diff Changed",
             Self::ConflictMarker => "Conflict Marker",
+            Self::ConflictOurs => "Conflict: Ours",
+            Self::ConflictBase => "Conflict: Base",
+            Self::ConflictTheirs => "Conflict: Theirs",
         }
     }
 
@@ -122,7 +137,15 @@ impl HighlightCategory {
     /// right edge — leaving short rows half-coloured otherwise.
     /// Matches the existing `extend_to_line_end` overlay behaviour.
     pub fn bg_extends_to_line_end(&self) -> bool {
-        matches!(self, Self::Inserted | Self::Deleted | Self::Changed)
+        matches!(
+            self,
+            Self::Inserted
+                | Self::Deleted
+                | Self::Changed
+                | Self::ConflictOurs
+                | Self::ConflictBase
+                | Self::ConflictTheirs
+        )
     }
 }
 
@@ -147,9 +170,12 @@ pub fn highlight_color(category: HighlightCategory, theme: &crate::theme::Theme)
         // Diff categories don't have a dedicated fg — they're a bg
         // wash on top of the buffer's default fg. Return the editor
         // foreground so cells keep readable contrast.
-        HighlightCategory::Inserted | HighlightCategory::Deleted | HighlightCategory::Changed => {
-            theme.editor_fg
-        }
+        HighlightCategory::Inserted
+        | HighlightCategory::Deleted
+        | HighlightCategory::Changed
+        | HighlightCategory::ConflictOurs
+        | HighlightCategory::ConflictBase
+        | HighlightCategory::ConflictTheirs => theme.editor_fg,
     }
 }
 
@@ -162,6 +188,9 @@ pub fn highlight_bg(category: HighlightCategory, theme: &crate::theme::Theme) ->
         HighlightCategory::Inserted => Some(theme.diff_add_bg),
         HighlightCategory::Deleted => Some(theme.diff_remove_bg),
         HighlightCategory::Changed => Some(theme.diff_modify_bg),
+        HighlightCategory::ConflictOurs => Some(theme.conflict_ours_bg),
+        HighlightCategory::ConflictBase => Some(theme.conflict_base_bg),
+        HighlightCategory::ConflictTheirs => Some(theme.conflict_theirs_bg),
         _ => None,
     }
 }

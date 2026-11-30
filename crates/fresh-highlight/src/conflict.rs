@@ -24,9 +24,9 @@
 //! parse goes on from where the last side left it.
 //!
 //! Each side's rows are washed with a background of its own
-//! ([`ConflictSide::wash`]), the colours the merge-conflict plugin gives
-//! the sides: ours as an insertion, the base as a change, theirs as a
-//! deletion.
+//! ([`ConflictSide::wash`]), from theme keys of their own
+//! (`editor.conflict_ours_bg`, `_base_bg`, `_theirs_bg`) rather than a
+//! diff's: a diff's green and red would say one side is right.
 //!
 //! git-mediate's split marker (`~~~~~~~`), which cuts the sides of a conflict
 //! into matching parts, is a marker too; the part after it goes on from the
@@ -76,9 +76,9 @@ impl ConflictSide {
     /// The row-wide background the side's rows are washed with.
     pub fn wash(self) -> Category {
         match self {
-            Self::Ours => Category::Inserted,
-            Self::Base => Category::Changed,
-            Self::Theirs => Category::Deleted,
+            Self::Ours => Category::ConflictOurs,
+            Self::Base => Category::ConflictBase,
+            Self::Theirs => Category::ConflictTheirs,
         }
     }
 }

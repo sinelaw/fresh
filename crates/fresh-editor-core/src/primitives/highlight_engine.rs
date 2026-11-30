@@ -74,6 +74,9 @@ fn highlight_category(category: Category) -> HighlightCategory {
         Category::Deleted => HighlightCategory::Deleted,
         Category::Changed => HighlightCategory::Changed,
         Category::ConflictMarker => HighlightCategory::ConflictMarker,
+        Category::ConflictOurs => HighlightCategory::ConflictOurs,
+        Category::ConflictBase => HighlightCategory::ConflictBase,
+        Category::ConflictTheirs => HighlightCategory::ConflictTheirs,
     }
 }
 
@@ -6800,7 +6803,7 @@ x=1
         // its newline, are in the wash.
         let washed: Vec<_> = alone
             .iter()
-            .map(|c| c.or(Some(HighlightCategory::Deleted)))
+            .map(|c| c.or(Some(HighlightCategory::ConflictTheirs)))
             .collect();
         let theirs = content.find("t = 2").unwrap();
         assert_eq!(&categories[theirs..theirs + 6], &washed[..]);
@@ -6844,9 +6847,9 @@ x=1
     }
 
     /// Each side of a conflict is washed, to the end of its rows and on its
-    /// empty rows, with the background the merge-conflict plugin gives it:
-    /// ours an insertion's, the base a change's, theirs a deletion's.
-    /// Marker rows and the text around the conflict are not washed.
+    /// empty rows, with its own theme key's background — not a diff's,
+    /// whose green and red would say which side is right. Marker rows and
+    /// the text around the conflict are not washed.
     #[test]
     fn test_conflict_sides_are_washed() {
         let registry =
@@ -6887,14 +6890,14 @@ w=4
                 row(line, nth)
             );
         };
-        all("# ours", 0, Some(theme.diff_add_bg));
+        all("# ours", 0, Some(theme.conflict_ours_bg));
         // The empty row of our side: its newline.
         let empty = content.find("\n\n").unwrap() + 1;
         assert!(spans.iter().any(|s| s.range.contains(&empty)
-            && s.bg == Some(theme.diff_add_bg)
+            && s.bg == Some(theme.conflict_ours_bg)
             && s.category.is_some_and(|c| c.bg_extends_to_line_end())));
-        all("y=2", 0, Some(theme.diff_modify_bg));
-        all("z=3", 0, Some(theme.diff_remove_bg));
+        all("y=2", 0, Some(theme.conflict_base_bg));
+        all("z=3", 0, Some(theme.conflict_theirs_bg));
         for line in ["x=1", "w=4"] {
             all(line, 0, None);
         }
