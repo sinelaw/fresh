@@ -190,6 +190,7 @@ fn key(kind: u8, draw: &ImageDraw, cell: (u16, u16)) -> RenditionKey {
         src: draw.src,
         part: draw.part,
         cell,
+        laid_out_cell: draw.laid_out_cell,
     }
 }
 
@@ -346,6 +347,7 @@ mod tests {
             offset: (0, 0),
             fit: Sizing::Stretch,
             placeholder: false,
+            laid_out_cell: (10, 20),
         }
     }
 

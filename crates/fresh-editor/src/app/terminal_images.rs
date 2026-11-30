@@ -569,19 +569,35 @@ impl ImageCompositor {
             // image as it would have (its own size, one side following the
             // other's aspect, or stretched); a piece names its own cells
             // the same way, with the source cut to what it shows.
-            let (cols, rows, src, offset) = if draw.is_whole() {
+            //
+            // Laid out with another cell size (the outer terminal's font
+            // changed since), the placement keeps its cells, as kitty keeps
+            // them when its own font changes: the outer kitty is given them,
+            // or it would draw the image at the old size in pixels, over the
+            // cells below and beside it.
+            // An outer terminal that never said its cell size is given them
+            // too: the size the cells were worked out with is a guess.
+            let relaid = draw.laid_out_cell != cell || host.cell_size().is_none();
+            let (cols, rows, src, offset) = if draw.is_whole() && !relaid {
                 (draw.grid.0, draw.grid.1, draw.src, draw.offset)
             } else {
                 let Some(src) = draw.part_source(cell) else {
                     continue;
                 };
+                let (ox, oy) = if relaid {
+                    let (ox, oy) = draw.origin(cell);
+                    (ox.round() as u32, oy.round() as u32)
+                } else {
+                    draw.offset
+                };
                 let offset = (
-                    if draw.part[0] == 0 { draw.offset.0 } else { 0 },
-                    if draw.part[1] == 0 { draw.offset.1 } else { 0 },
+                    if draw.part[0] == 0 { ox } else { 0 },
+                    if draw.part[1] == 0 { oy } else { 0 },
                 );
                 (draw.part[2], draw.part[3], src, offset)
             };
             let size = match draw.fit {
+                _ if relaid => format!(",c={cols},r={rows}"),
                 Fit::Natural => String::new(),
                 Fit::Width => format!(",c={cols}"),
                 Fit::Height => format!(",r={rows}"),
@@ -940,6 +956,7 @@ mod tests {
             offset: (0, 0),
             fit: Fit::Stretch,
             placeholder: false,
+            laid_out_cell: (10, 20),
         }
     }
 
@@ -1076,6 +1093,36 @@ mod tests {
         assert!(out.contains("a=d,d=i"), "{out}");
         let out = moved_frame(&host, &mut comp, Some(&img), None);
         assert!(out.contains("\x1b[2;3H\x1b_Ga=p"), "{out}");
+    }
+
+    /// A frame where the 2×1-cell placement of a 20×20 px image, laid out
+    /// at its own size with 10×20 px cells, is at (2, 1).
+    fn natural_frame(host: &GraphicsHost, comp: &mut ImageCompositor) -> String {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 6));
+        let mut d = draw(image(20, 20), (0, 0), (2, 1));
+        d.fit = Fit::Natural;
+        paint_pane_images(&mut buf, Rect::new(2, 1, 10, 4), vec![d], host, true, None);
+        comp.collect(&buf, host);
+        String::from_utf8_lossy(&comp.finish_frame(&buf, host)).into_owned()
+    }
+
+    #[test]
+    fn a_natural_size_image_keeps_its_cells_when_the_cell_size_changes() {
+        let host = host(GraphicsBackend::Kitty);
+        let mut comp = ImageCompositor::default();
+        // The cell size it was laid out with: its own size, nothing more.
+        let out = natural_frame(&host, &mut comp);
+        assert!(out.contains("C=1,i=1,x=0,y=0,w=20,h=20,"), "{out}");
+        // The outer terminal's font shrank: the outer kitty would draw it
+        // at 20 px, over four cells. It is told its two.
+        host.set_cell_size(5, 10);
+        comp.reset();
+        let out = natural_frame(&host, &mut comp);
+        assert!(out.contains(",c=2,r=1,x=0,y=0,w=20,h=20,"), "{out}");
+        // A terminal that never said: its cells, not the guess's pixels.
+        host.set_cell_size(0, 0);
+        let out = natural_frame(&host, &mut comp);
+        assert!(out.contains(",c=2,r=1,x=0,y=0,w=20,h=20,"), "{out}");
     }
 
     #[test]

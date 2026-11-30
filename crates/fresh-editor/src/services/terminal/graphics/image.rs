@@ -37,6 +37,7 @@ pub(crate) struct RenditionKey {
     pub src: [u32; 4],
     pub part: [u16; 4],
     pub cell: (u16, u16),
+    pub laid_out_cell: (u16, u16),
 }
 
 /// Decoded pixels, 4 bytes (RGBA) each.
@@ -193,6 +194,11 @@ pub struct ImageDraw {
     /// Shown by the program's own Unicode placeholder cells (a virtual
     /// placement), which an outer kitty can draw itself.
     pub placeholder: bool,
+    /// The cell size in pixels the placement's footprint ([`Self::grid`])
+    /// was worked out with. The footprint stays when the cell size changes
+    /// (the outer terminal's font did), as kitty keeps a placement's cells
+    /// when its own font changes: the image is scaled to fit them.
+    pub laid_out_cell: (u16, u16),
 }
 
 impl ImageDraw {
@@ -219,6 +225,19 @@ impl ImageDraw {
         Some(out)
     }
 
+    /// How much bigger `cell` is than the cell the placement was laid out
+    /// with, across and down.
+    pub fn relaid(&self, cell: (u16, u16)) -> (f64, f64) {
+        let (lw, lh) = self.laid_out_cell;
+        if lw == 0 || lh == 0 {
+            return (1.0, 1.0);
+        }
+        (
+            f64::from(cell.0) / f64::from(lw),
+            f64::from(cell.1) / f64::from(lh),
+        )
+    }
+
     /// Whether this is the whole placement.
     pub fn is_whole(&self) -> bool {
         self.part == [0, 0, self.grid.0, self.grid.1]
@@ -231,7 +250,8 @@ impl ImageDraw {
         let across = f64::from(self.grid.0) * f64::from(cell.0) / w;
         let down = f64::from(self.grid.1) * f64::from(cell.1) / h;
         match self.fit {
-            Fit::Natural => (1.0, 1.0),
+            // Its own size at the cell size it was laid out with.
+            Fit::Natural => self.relaid(cell),
             Fit::Width => (across, across),
             Fit::Height => (down, down),
             Fit::Stretch => (across, down),
@@ -247,7 +267,8 @@ impl ImageDraw {
     /// them ([`Fit::Contain`]).
     pub fn origin(&self, cell: (u16, u16)) -> (f64, f64) {
         if self.fit != Fit::Contain {
-            return (f64::from(self.offset.0), f64::from(self.offset.1));
+            let (kx, ky) = self.relaid(cell);
+            return (f64::from(self.offset.0) * kx, f64::from(self.offset.1) * ky);
         }
         let (k, _) = self.scale(cell);
         let gw = f64::from(self.grid.0) * f64::from(cell.0);
@@ -355,6 +376,33 @@ mod tests {
             .is_none());
     }
 
+    /// A natural-size placement keeps its cells when the cell size changes:
+    /// its image is scaled with the cells, and a part shows the same pixels.
+    #[test]
+    fn a_natural_size_image_scales_with_the_cells() {
+        let draw = ImageDraw {
+            image: Arc::new(ImageData::new(100, 100, 40, Vec::new())),
+            placement: 1,
+            grid: (10, 2),
+            src: [0, 0, 100, 40],
+            part: [5, 0, 5, 2],
+            at: (0, 0),
+            z: 0,
+            offset: (4, 0),
+            fit: Fit::Natural,
+            placeholder: false,
+            laid_out_cell: (10, 20),
+        };
+        assert_eq!(draw.scale((10, 20)), (1.0, 1.0));
+        assert_eq!(draw.scale((5, 10)), (0.5, 0.5));
+        assert_eq!(draw.origin((5, 10)), (2.0, 0.0));
+        assert_eq!(
+            draw.part_source((5, 10)),
+            draw.part_source((10, 20)),
+            "the same pixels in the same cells"
+        );
+    }
+
     #[test]
     fn clipping_and_source_of_a_part() {
         let image = Arc::new(ImageData::new(100, 100, 40, Vec::new()));
@@ -369,6 +417,7 @@ mod tests {
             offset: (0, 0),
             fit: Fit::Stretch,
             placeholder: false,
+            laid_out_cell: (10, 20),
         };
         let clipped = draw.clip(5, 6).unwrap();
         assert_eq!(clipped.part, [3, 0, 5, 1]);
