@@ -1696,11 +1696,26 @@ fn joined_run(buffer: &Buffer, line: usize, decorations: &IndexDecorations) -> (
     if decorations.conceals.is_empty() {
         return (line, line);
     }
-    // Whether the break ending line `l` is hidden.
+    // Whether the break ending line `l` is hidden, and nothing is drawn
+    // between the two lines: the renderer puts a line's virtual lines below
+    // it where it ends, and the next line's above it where it starts, which
+    // breaks the run there whatever the conceal says.
     let joins_next = |l: usize| -> bool {
-        buffer.line_start_offset(l + 1).is_some_and(|next| {
-            next > 0 && next <= buffer.len() && decorations.hides_line_break(next - 1)
-        })
+        let (Some(start), Some(next)) =
+            (buffer.line_start_offset(l), buffer.line_start_offset(l + 1))
+        else {
+            return false;
+        };
+        if next == 0 || next > buffer.len() || !decorations.hides_line_break(next - 1) {
+            return false;
+        }
+        let after = buffer
+            .line_start_offset(l + 2)
+            .unwrap_or_else(|| buffer.len())
+            .min(buffer.len());
+        let below = decorations.virtual_rows_in(start, next)
+            - decorations.virtual_rows_above_in(start, next);
+        below == 0 && decorations.virtual_rows_above_in(next, after) == 0
     };
     let mut first = line;
     while first > 0 && line - first < MAX_RUN_LINES && joins_next(first - 1) {
