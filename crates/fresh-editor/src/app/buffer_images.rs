@@ -271,13 +271,18 @@ impl crate::app::window::Window {
             width: text.width - gutter,
             ..text
         };
-        // This pane's cursor, which a picture over its line steps aside for.
-        let cursor = self
+        // This pane's cursor, which a picture over its line steps aside for,
+        // and how many rows of the line at its top it has scrolled past.
+        let pane_state = self
             .buffers
             .splits()
             .and_then(|(_, views)| views.get(&pane))
-            .and_then(|v| v.buffer_state(buffer_id))
-            .map(|v| v.cursors.primary().position);
+            .and_then(|v| v.buffer_state(buffer_id));
+        let cursor = pane_state.map(|v| v.cursors.primary().position);
+        let top_line = TopLine {
+            byte: view.top_byte,
+            rows_above: pane_state.map_or(0, |v| v.viewport.top_view_line_offset()),
+        };
         let mut draws = Vec::new();
         for p in placed {
             let Some(anchor) = state.virtual_texts.position_of(p.first_line) else {
@@ -297,8 +302,7 @@ impl crate::app::window::Window {
             {
                 continue;
             }
-            let Some(top) = picture_top(&view.rows, line_start, next_line, view.top_byte, p.rows)
-            else {
+            let Some(top) = picture_top(&view.rows, line_start, next_line, top_line, p.rows) else {
                 continue;
             };
             draws.extend(p.image.draws.iter().map(|d| {
@@ -326,6 +330,14 @@ impl crate::app::window::Window {
     }
 }
 
+/// Where a pane starts: the line at its top, and how many of that line's
+/// rows (its own and the virtual lines under it) are scrolled above it.
+#[derive(Debug, Clone, Copy)]
+struct TopLine {
+    byte: usize,
+    rows_above: usize,
+}
+
 /// The pane row a picture's top row is on (negative when it starts above
 /// the pane), from the rows the text pass laid out: right below the last
 /// row of the line starting at `line_start` (which ends before `next_line`,
@@ -337,7 +349,7 @@ fn picture_top(
     rows: &[ViewLineMapping],
     line_start: usize,
     next_line: Option<usize>,
-    top_byte: usize,
+    top: TopLine,
     reserved: Reserved,
 ) -> Option<i32> {
     // Where a row starts: its first character's byte, or for a row that
@@ -361,13 +373,17 @@ fn picture_top(
             (blank as i32 >= blank_rows || i + blank == rows.len()).then_some(top as i32)
         }
         None => {
-            // The line is above the pane, its lines below at the top of it.
-            let leading = rows.iter().take_while(|r| r.is_plugin_virtual).count();
-            let after_line = rows
-                .get(leading)
-                .is_none_or(|r| next_line.is_none_or(|_| past_line(r)));
-            (leading > 0 && top_byte <= line_start && after_line && leading as i32 <= blank_rows)
-                .then_some(leading as i32 - blank_rows - i32::from(reserved.over_line))
+            // The line is scrolled above the pane, the pane starting part
+            // way into it and its lines below. Counted from the viewport,
+            // not from the rows: a row says only by a guess whether it is
+            // a virtual line, and a blank line after them looks like one.
+            // Its own rows above are taken as one (as compose's hidden line
+            // is); the picture starts on it, or under it.
+            if top.byte != line_start || top.rows_above == 0 {
+                return None;
+            }
+            let start_row = i32::from(!reserved.over_line);
+            Some(start_row - top.rows_above as i32)
         }
     }
 }
@@ -392,6 +408,10 @@ mod tests {
         }
     }
 
+    fn at(byte: usize, rows_above: usize) -> TopLine {
+        TopLine { byte, rows_above }
+    }
+
     fn under(blank: u16) -> Reserved {
         Reserved {
             blank,
@@ -414,7 +434,7 @@ mod tests {
             over_line: true,
         };
         let rows = [row(0, 9), hidden(19), blank(), blank(), row(20, 29)];
-        assert_eq!(picture_top(&rows, 10, Some(20), 0, over), Some(1));
+        assert_eq!(picture_top(&rows, 10, Some(20), at(0, 0), over), Some(1));
     }
 
     #[test]
@@ -425,10 +445,10 @@ mod tests {
             over_line: true,
         };
         let rows = [row(0, 9), row(10, 19), blank(), blank(), row(20, 29)];
-        assert_eq!(picture_top(&rows, 10, Some(20), 0, over), Some(1));
-        // Its line above the pane, one blank row in it: two rows above.
+        assert_eq!(picture_top(&rows, 10, Some(20), at(0, 0), over), Some(1));
+        // Its line and one blank row above the pane: two rows above.
         let rows = [blank(), row(20, 29)];
-        assert_eq!(picture_top(&rows, 10, Some(20), 10, over), Some(-2));
+        assert_eq!(picture_top(&rows, 10, Some(20), at(10, 2), over), Some(-2));
     }
 
     #[test]
@@ -442,22 +462,41 @@ mod tests {
             blank(),
             row(20, 29),
         ];
-        assert_eq!(picture_top(&rows, 10, Some(20), 0, under(3)), Some(2));
+        assert_eq!(
+            picture_top(&rows, 10, Some(20), at(0, 0), under(3)),
+            Some(2)
+        );
         // Its line wraps onto a second row.
         let rows = [row(10, 14), row(15, 19), blank(), blank(), blank()];
-        assert_eq!(picture_top(&rows, 10, Some(20), 10, under(3)), Some(2));
+        assert_eq!(
+            picture_top(&rows, 10, Some(20), at(10, 0), under(3)),
+            Some(2)
+        );
         // Cut by the pane's bottom.
         let rows = [row(0, 9), row(10, 19), blank()];
-        assert_eq!(picture_top(&rows, 10, Some(20), 0, under(3)), Some(2));
+        assert_eq!(
+            picture_top(&rows, 10, Some(20), at(0, 0), under(3)),
+            Some(2)
+        );
     }
 
     #[test]
     fn a_picture_whose_line_is_above_the_pane_starts_above_it() {
-        // Two of its three rows at the top of the pane.
+        // Its line and one of its three rows above: two at the top.
         let rows = [blank(), blank(), row(20, 29)];
-        assert_eq!(picture_top(&rows, 10, Some(20), 10, under(3)), Some(-1));
-        // A line further up: these rows aren't its.
-        assert_eq!(picture_top(&rows, 10, Some(20), 20, under(3)), None);
+        assert_eq!(
+            picture_top(&rows, 10, Some(20), at(10, 2), under(3)),
+            Some(-1)
+        );
+        // A blank line after it, which a row can't tell from a virtual
+        // one, changes nothing.
+        let rows = [blank(), blank(), blank(), row(21, 29)];
+        assert_eq!(
+            picture_top(&rows, 10, Some(20), at(10, 2), under(3)),
+            Some(-1)
+        );
+        // The pane starting at another line: these rows aren't its.
+        assert_eq!(picture_top(&rows, 10, Some(20), at(20, 1), under(3)), None);
     }
 
     #[test]
@@ -465,6 +504,6 @@ mod tests {
         // Outside compose view the blank lines aren't drawn: the next line
         // follows right away.
         let rows = [row(0, 9), row(10, 19), row(20, 29), row(30, 39)];
-        assert_eq!(picture_top(&rows, 10, Some(20), 0, under(3)), None);
+        assert_eq!(picture_top(&rows, 10, Some(20), at(0, 0), under(3)), None);
     }
 }

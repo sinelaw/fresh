@@ -236,3 +236,115 @@ fn an_image_file_the_program_cannot_draw_stays_as_bytes() {
     .unwrap();
     assert!(picture_rows(&h).is_empty());
 }
+
+/// Scrolled a row at a time past a picture, the rows of it still in the
+/// pane keep showing: with its line at the pane's top row, and with its
+/// line just above the pane (its second row at the top).
+#[test]
+fn a_picture_scrolled_partly_off_the_top_shows_what_is_left() {
+    let tools = tempfile::TempDir::new().unwrap();
+    let drawer = stub_drawer(tools.path());
+    let (mut h, _tmp, root) = harness(
+        "markdown_compose",
+        serde_json::json!({ "renderers": {
+            "image": { "command": drawer, "args": ["{file}"] },
+        }}),
+    );
+    std::fs::write(root.join("red.png"), b"not read by the stub").unwrap();
+    let md = root.join("test.md");
+    let mut text = String::from("# Title\n\n");
+    for n in 0..6 {
+        text.push_str(&format!("Para {n}.\n\n"));
+    }
+    text.push_str("![red](red.png)\n\nAfter the picture.\n\n");
+    for n in 0..40 {
+        text.push_str(&format!("Tail {n}.\n\n"));
+    }
+    std::fs::write(&md, text).unwrap();
+    h.open_file(&md).unwrap();
+    h.wait_for_screen_contains("test.md").unwrap();
+    h.run_palette_command("Markdown: Toggle Compose").unwrap();
+    h.wait_for_prompt_closed().unwrap();
+    h.wait_until(|h| picture_rows(h).len() == 2).unwrap();
+
+    // The pane's first row: the one under the tab bar.
+    let top = row_of(&h, "test.md").unwrap() + 1;
+    // The picture is on the image's line and the row under it, which are
+    // three and two rows above "After the picture." (a blank line between).
+    let expected = |h: &EditorTestHarness| -> Option<Vec<(u16, usize)>> {
+        let after = row_of(h, "After the picture.")?;
+        Some(
+            [after.checked_sub(3), after.checked_sub(2)]
+                .into_iter()
+                .flatten()
+                .filter(|&r| r >= top)
+                .map(|r| (r, 4))
+                .collect(),
+        )
+    };
+    let mut steps = 0;
+    while row_of(&h, "After the picture.").is_some_and(|r| r > top) {
+        h.send_key(KeyCode::Down, KeyModifiers::CONTROL).unwrap();
+        h.render().unwrap();
+        let want = expected(&h).unwrap();
+        h.wait_until(|h| picture_rows(h) == want)
+            .unwrap_or_else(|e| panic!("after {} rows scrolled: {e}", steps + 1));
+        steps += 1;
+        assert!(steps < 60, "never scrolled past the picture");
+    }
+}
+
+/// Scrolled a row at a time into view from below, a picture shows the rows
+/// of it inside the pane: its top row first, on the image's line.
+#[test]
+fn a_picture_scrolled_in_from_the_bottom_shows_what_is_in_view() {
+    let tools = tempfile::TempDir::new().unwrap();
+    let drawer = stub_drawer(tools.path());
+    let (mut h, _tmp, root) = harness(
+        "markdown_compose",
+        serde_json::json!({ "renderers": {
+            "image": { "command": drawer, "args": ["{file}"] },
+        }}),
+    );
+    std::fs::write(root.join("red.png"), b"not read by the stub").unwrap();
+    let md = root.join("test.md");
+    let mut text = String::from("# Title\n\n");
+    for n in 0..20 {
+        text.push_str(&format!("Para {n}.\n\n"));
+    }
+    text.push_str("![red](red.png)\n\nAfter the picture.\n\n");
+    for n in 0..40 {
+        text.push_str(&format!("Tail {n}.\n\n"));
+    }
+    std::fs::write(&md, text).unwrap();
+    h.open_file(&md).unwrap();
+    h.wait_for_screen_contains("test.md").unwrap();
+    h.run_palette_command("Markdown: Toggle Compose").unwrap();
+    h.wait_for_prompt_closed().unwrap();
+    h.wait_for_screen_contains("Para 0.").unwrap();
+
+    // The pane's last row: the one above the status bar.
+    let bottom = row_of(&h, "Markdown").unwrap() - 1;
+    // The image's line is two rows under the last paragraph before it.
+    let expected = |h: &EditorTestHarness| -> Option<Vec<(u16, usize)>> {
+        let line = row_of(h, "Para 19.")? + 2;
+        Some(
+            [line, line + 1]
+                .into_iter()
+                .filter(|&r| r <= bottom)
+                .map(|r| (r, 4))
+                .collect(),
+        )
+    };
+    let mut steps = 0;
+    while row_of(&h, "After the picture.").is_none() {
+        h.send_key(KeyCode::Down, KeyModifiers::CONTROL).unwrap();
+        h.render().unwrap();
+        if let Some(want) = expected(&h) {
+            h.wait_until(|h| picture_rows(h) == want)
+                .unwrap_or_else(|e| panic!("after {} rows scrolled: {e}", steps + 1));
+        }
+        steps += 1;
+        assert!(steps < 60, "never scrolled to the picture");
+    }
+}
