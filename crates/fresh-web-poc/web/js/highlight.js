@@ -27,6 +27,9 @@ const THEME_KEYS = {
   "editor.diff_add_bg": v("diff-add-bg"),
   "editor.diff_remove_bg": v("diff-remove-bg"),
   "editor.diff_modify_bg": v("diff-modify-bg"),
+  "editor.conflict_ours_bg": v("conflict-ours-bg"),
+  "editor.conflict_base_bg": v("conflict-base-bg"),
+  "editor.conflict_theirs_bg": v("conflict-theirs-bg"),
   "ui.split_separator_fg": v("border"),
   "ui.status_bar_bg": v("status-bg"),
   "ui.status_bar_fg": v("status-fg"),
@@ -34,6 +37,8 @@ const THEME_KEYS = {
   "ui.terminal_bg": v("terminal-bg"),
   "ui.terminal_fg": v("terminal-fg"),
   "ui.accent_fg": v("emphasis"),
+  // Conflict marker lines (the highlighter's ConflictMarker category).
+  "ui.file_status_conflicted_fg": v("error"),
   "syntax.keyword": v("syntax-keyword"),
   "syntax.string": v("syntax-string"),
   "syntax.comment": v("syntax-comment"),

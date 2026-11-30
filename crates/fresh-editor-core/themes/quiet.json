@@ -31,6 +31,21 @@
       34,
       41
     ],
+    "conflict_ours_bg": [
+      28,
+      38,
+      58
+    ],
+    "conflict_base_bg": [
+      36,
+      38,
+      44
+    ],
+    "conflict_theirs_bg": [
+      46,
+      34,
+      58
+    ],
     "line_number_fg": [
       112,
       115,

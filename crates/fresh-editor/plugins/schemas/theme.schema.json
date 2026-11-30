@@ -35,6 +35,9 @@
         "diff_add_highlight_bg": null,
         "diff_remove_highlight_bg": null,
         "diff_modify_bg": null,
+        "conflict_ours_bg": null,
+        "conflict_base_bg": null,
+        "conflict_theirs_bg": null,
         "diff_add_collision_fg": null,
         "diff_remove_collision_fg": null,
         "diff_modify_collision_fg": null,
@@ -428,6 +431,45 @@
           ],
           "default": null,
           "x-fallback": "diagnostic.warning_bg"
+        },
+        "conflict_ours_bg": {
+          "description": "Background of our side of a version-control conflict (between\n`<<<<<<<` and the next marker). Neutral rather than a diff's green or\nred: neither side is the right one. Falls back to\n`diagnostic.info_bg`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StyledColorDef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "x-fallback": "diagnostic.info_bg"
+        },
+        "conflict_base_bg": {
+          "description": "Background of the common ancestor's side of a conflict (between\n`|||||||` and `=======`). Falls back to `editor.current_line_bg`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StyledColorDef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "x-fallback": "editor.current_line_bg"
+        },
+        "conflict_theirs_bg": {
+          "description": "Background of their side of a conflict (between `=======` and\n`>>>>>>>`). Falls back to `diagnostic.hint_bg`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StyledColorDef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "x-fallback": "diagnostic.hint_bg"
         },
         "diff_add_collision_fg": {
           "description": "Fallback fg for cells whose existing fg matches `diff_add_bg`\n(e.g. ANSI Green-on-Green). Only applied on collision; other\ntokens keep their syntax colour.",

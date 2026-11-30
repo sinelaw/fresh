@@ -1028,8 +1028,40 @@ fn check_declared(initial: String, kinds: Vec<u8>, ops: Vec<Op>) -> Result<(), T
     assert_lines_eq(&highlights(&h, 7), &fresh_declared(&h, 7))
 }
 
+/// [`PYTHON_TOKENS`] and conflict markers, each a line of its own.
+const CONFLICT_TOKENS: &[&str] = &[
+    "def ",
+    "x",
+    "\"\"\"",
+    "'''",
+    "'",
+    "# ",
+    "(",
+    ")",
+    ":",
+    " ",
+    "\n",
+    "\n",
+    "1",
+    "\n<<<<<<< ours\n",
+    "\n||||||| base\n",
+    "\n=======\n",
+    "\n~~~~~~~\n",
+    "\n>>>>>>> theirs 'x'\n",
+];
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
+
+    /// The same through conflicts, whose opening state the checkpoints
+    /// carry while one is open.
+    #[test]
+    fn incremental_highlighting_matches_a_fresh_parse_through_conflicts(
+        initial in tokens(CONFLICT_TOKENS, 20..300),
+        ops in prop::collection::vec(op(CONFLICT_TOKENS), 1..40),
+    ) {
+        check_incremental("Python", initial, ops)?;
+    }
 
     #[test]
     fn incremental_highlighting_matches_a_fresh_parse(
@@ -1060,4 +1092,150 @@ proptest! {
     ) {
         check_declared(initial, kinds, ops)?;
     }
+}
+
+/// A run of `len` bytes from 0 in `cat`.
+fn whole(len: usize, cat: Category) -> Vec<Run> {
+    vec![Run {
+        start: 0,
+        len: len as u32,
+        cat,
+        background: None,
+    }]
+}
+
+/// Conflict markers are coloured as markers and not parsed: the `'` in a
+/// branch name opens no string, and `<<<<<<<` no here-document, so every
+/// side's comments are comments (issue #3910).
+#[test]
+fn conflict_markers_are_not_parsed() {
+    let text = "\
+x=1
+<<<<<<< HEAD
+# ours
+||||||| merged common ancestors
+# base
+=======
+# theirs
+>>>>>>> branch 'topic'
+# after
+";
+    let lines = alone("Bourne Again Shell (bash)", text);
+    // Each line's side wash: comments in a side sit on it.
+    let washes = [
+        None,
+        None,
+        Some(Category::ConflictOurs),
+        None,
+        Some(Category::ConflictBase),
+        None,
+        Some(Category::ConflictTheirs),
+        None,
+        None,
+    ];
+    for (i, (line, wash)) in text.lines().zip(washes).enumerate() {
+        if line.starts_with(['<', '|', '=', '>']) {
+            assert_eq!(
+                lines[i],
+                whole(line.len(), Category::ConflictMarker),
+                "{line:?}"
+            );
+        } else if line.starts_with('#') {
+            let mut comment = whole(line.len(), Category::Comment);
+            comment[0].background = wash;
+            assert_eq!(lines[i], comment, "{line:?}");
+        }
+    }
+}
+
+/// Each side of a conflict is parsed from the state the conflict opened in:
+/// a string our side leaves open does not swallow theirs. After the
+/// conflict, the parse goes on from the last side.
+#[test]
+fn each_side_of_a_conflict_parses_from_where_it_opened() {
+    let text = "\
+<<<<<<< ours
+s = \"\"\"open
+=======
+t = 2
+>>>>>>> theirs
+u = 3
+";
+    let lines = alone("Python", text);
+    let t = alone("Python", "t = 2\n").remove(0);
+    assert_eq!(lines[3], washed(t, 5, Category::ConflictTheirs));
+    assert_eq!(lines[5], alone("Python", "u = 3\n").remove(0));
+    assert_eq!(lines[4], whole(14, Category::ConflictMarker));
+}
+
+/// git-mediate's split marker goes on with the side it splits.
+#[test]
+fn a_split_marker_keeps_the_side_going() {
+    let text = "\
+<<<<<<< ours
+s = \"\"\"open
+~~~~~~~
+still in the string
+=======
+t = 2
+>>>>>>> theirs
+";
+    let lines = alone("Python", text);
+    assert_eq!(lines[2], whole(7, Category::ConflictMarker));
+    assert!(lines[3]
+        .iter()
+        .all(|run| run.cat == Category::String && run.background == Some(Category::ConflictOurs)));
+    let t = alone("Python", "t = 2\n").remove(0);
+    assert_eq!(lines[5], washed(t, 5, Category::ConflictTheirs));
+}
+
+/// Outside a conflict, only `<<<<<<<` is a marker: `=======` under a line
+/// of Markdown underlines a heading.
+#[test]
+fn markers_other_than_an_opening_one_need_a_conflict() {
+    let text = "Title\n=======\n";
+    let lines = alone("Markdown", text);
+    assert!(lines[1]
+        .iter()
+        .all(|run| run.cat != Category::ConflictMarker));
+}
+
+/// A document opened in declared-regions mode colours what its regions say,
+/// conflict markers or not.
+#[test]
+fn declared_rows_are_not_conflict_markers() {
+    let mut h = highlighter();
+    h.open_declared(1, "<<<<<<< x\n").unwrap();
+    finish(&mut h);
+    assert_eq!(runs(&h, 1)[0], []);
+}
+
+/// Each side's rows are washed with its background: what the grammar leaves
+/// plain is in the wash, and its tokens sit on it. The rows around the
+/// conflict are not washed.
+#[test]
+fn the_sides_of_a_conflict_are_washed() {
+    let bash = "Bourne Again Shell (bash)";
+    let text = "x=1\n<<<<<<< ours\ny=2\n=======\n  # z\n>>>>>>> theirs\nw=4\n";
+    let lines = alone(bash, text);
+    let plain = alone(bash, "x=1\ny=2\n  # z\nw=4\n");
+    assert_eq!(lines[0], plain[0]);
+    assert_eq!(
+        lines[2],
+        washed(plain[1].clone(), 3, Category::ConflictOurs)
+    );
+    assert_eq!(
+        lines[4],
+        washed(plain[2].clone(), 5, Category::ConflictTheirs)
+    );
+    assert_eq!(
+        lines[4][0],
+        Run {
+            start: 0,
+            len: 2,
+            cat: Category::ConflictTheirs,
+            background: None
+        }
+    );
+    assert_eq!(lines[6], plain[3]);
 }

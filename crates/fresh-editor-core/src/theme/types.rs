@@ -981,6 +981,20 @@ pub struct EditorColors {
     /// Diff modified line background
     #[serde(default)]
     pub diff_modify_bg: Option<StyledColorDef>,
+    /// Background of our side of a version-control conflict (between
+    /// `<<<<<<<` and the next marker). Neutral rather than a diff's green or
+    /// red: neither side is the right one. Falls back to
+    /// `diagnostic.info_bg`.
+    #[serde(default)]
+    pub conflict_ours_bg: Option<StyledColorDef>,
+    /// Background of the common ancestor's side of a conflict (between
+    /// `|||||||` and `=======`). Falls back to `editor.current_line_bg`.
+    #[serde(default)]
+    pub conflict_base_bg: Option<StyledColorDef>,
+    /// Background of their side of a conflict (between `=======` and
+    /// `>>>>>>>`). Falls back to `diagnostic.hint_bg`.
+    #[serde(default)]
+    pub conflict_theirs_bg: Option<StyledColorDef>,
     /// Fallback fg for cells whose existing fg matches `diff_add_bg`
     /// (e.g. ANSI Green-on-Green). Only applied on collision; other
     /// tokens keep their syntax colour.
@@ -1629,6 +1643,9 @@ pub struct Theme {
     pub diff_add_bg: Color,
     pub diff_remove_bg: Color,
     pub diff_modify_bg: Color,
+    pub conflict_ours_bg: Color,
+    pub conflict_base_bg: Color,
+    pub conflict_theirs_bg: Color,
     /// Brighter background for inline diff highlighting on added content
     pub diff_add_highlight_bg: Color,
     /// Brighter background for inline diff highlighting on removed content
@@ -1934,6 +1951,9 @@ impl From<ThemeFile> for Theme {
             diff_add_bg: styled_color(&file.editor.diff_add_bg),
             diff_remove_bg: styled_color(&file.editor.diff_remove_bg),
             diff_modify_bg: styled_color(&file.editor.diff_modify_bg),
+            conflict_ours_bg: styled_color(&file.editor.conflict_ours_bg),
+            conflict_base_bg: styled_color(&file.editor.conflict_base_bg),
+            conflict_theirs_bg: styled_color(&file.editor.conflict_theirs_bg),
             diff_add_highlight_bg: styled_color(&file.editor.diff_add_highlight_bg),
             diff_remove_highlight_bg: styled_color(&file.editor.diff_remove_highlight_bg),
             diff_add_collision_fg: file
@@ -2133,6 +2153,9 @@ impl From<Theme> for ThemeFile {
                 diff_add_highlight_bg: styled(&theme, "editor.diff_add_highlight_bg"),
                 diff_remove_highlight_bg: styled(&theme, "editor.diff_remove_highlight_bg"),
                 diff_modify_bg: styled(&theme, "editor.diff_modify_bg"),
+                conflict_ours_bg: styled(&theme, "editor.conflict_ours_bg"),
+                conflict_base_bg: styled(&theme, "editor.conflict_base_bg"),
+                conflict_theirs_bg: styled(&theme, "editor.conflict_theirs_bg"),
                 diff_add_collision_fg: styled(&theme, "editor.diff_add_collision_fg"),
                 diff_remove_collision_fg: styled(&theme, "editor.diff_remove_collision_fg"),
                 diff_modify_collision_fg: styled(&theme, "editor.diff_modify_collision_fg"),
@@ -3117,6 +3140,9 @@ theme_color_keys! {
     "editor" => {
         "after_eof_bg" => color after_eof_bg fallback "editor.bg",
         "bg" => color editor_bg,
+        "conflict_base_bg" => color conflict_base_bg fallback "editor.current_line_bg",
+        "conflict_ours_bg" => color conflict_ours_bg fallback "diagnostic.info_bg",
+        "conflict_theirs_bg" => color conflict_theirs_bg fallback "diagnostic.hint_bg",
         "current_line_bg" => color current_line_bg,
         "cursor" => color cursor,
         "diff_add_bg" => color diff_add_bg fallback "diagnostic.info_bg",
@@ -4462,6 +4488,62 @@ mod tests {
                     ratio,
                     MIN_TEXT_VS_BAND
                 );
+            }
+        }
+    }
+
+    /// Every shipped theme names the three conflict-side backgrounds itself
+    /// (their fallbacks are exact borrows that cannot promise three distinct
+    /// washes), each distinct from the others and from the editor
+    /// background, and the editor's text stays readable on each.
+    #[test]
+    fn test_all_builtin_themes_wash_conflict_sides_apart() {
+        /// WCAG AA for normal-size text.
+        const MIN_TEXT_VS_WASH: f64 = 4.5;
+        const KEYS: [&str; 3] = ["conflict_ours_bg", "conflict_base_bg", "conflict_theirs_bg"];
+
+        for builtin in BUILTIN_THEMES {
+            let raw: serde_json::Value = serde_json::from_str(builtin.json)
+                .unwrap_or_else(|e| panic!("Theme '{}' is not valid JSON: {}", builtin.name, e));
+            let editor = raw.get("editor").and_then(|e| e.as_object());
+            for key in KEYS {
+                assert!(
+                    editor.is_some_and(|e| e.contains_key(key)),
+                    "Theme '{}' must name `editor.{}` explicitly",
+                    builtin.name,
+                    key
+                );
+            }
+
+            let theme = Theme::from_json(builtin.json)
+                .unwrap_or_else(|e| panic!("Theme '{}' failed to parse: {}", builtin.name, e));
+            let washes = [
+                theme.conflict_ours_bg,
+                theme.conflict_base_bg,
+                theme.conflict_theirs_bg,
+            ];
+            for (i, wash) in washes.iter().enumerate() {
+                assert_ne!(
+                    *wash, theme.editor_bg,
+                    "Theme '{}': `editor.{}` is the editor background",
+                    builtin.name, KEYS[i]
+                );
+                for (j, other) in washes.iter().enumerate().skip(i + 1) {
+                    assert_ne!(
+                        wash, other,
+                        "Theme '{}': `editor.{}` and `editor.{}` are the same",
+                        builtin.name, KEYS[i], KEYS[j]
+                    );
+                }
+                if let Some(ratio) = contrast_ratio(theme.editor_fg, *wash) {
+                    assert!(
+                        ratio >= MIN_TEXT_VS_WASH,
+                        "Theme '{}': text on `editor.{}` contrasts by only {:.2}",
+                        builtin.name,
+                        KEYS[i],
+                        ratio
+                    );
+                }
             }
         }
     }
