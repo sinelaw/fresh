@@ -6227,3 +6227,151 @@ fn kitty_graphics_image_scrolls_back_into_view_with_its_text() {
     assert!(harness.screen_to_string().contains("END_2"));
     assert_eq!(red_half_block_cells(&harness), 0);
 }
+
+/// The kitty-graphics placements Fresh has on an outer kitty, kept up to
+/// date from the image output of each frame: (image, placement) → the cell
+/// it was put at.
+#[derive(Default)]
+struct OuterKittyPlacements(std::collections::HashMap<(String, String), (u16, u16)>);
+
+impl OuterKittyPlacements {
+    /// Follow one batch of output: placements (each right after the cursor
+    /// move that positions it) and deletions.
+    fn read(&mut self, out: &[u8]) {
+        let out = String::from_utf8_lossy(out);
+        let mut before = "";
+        for (n, chunk) in out.split("\x1b_G").enumerate() {
+            if n > 0 {
+                let control = &chunk[..chunk.find(&[';', '\x1b'][..]).unwrap_or(chunk.len())];
+                let key = |k: &str| {
+                    control
+                        .split(',')
+                        .find_map(|kv| kv.strip_prefix(k).and_then(|v| v.strip_prefix('=')))
+                        .unwrap_or("")
+                        .to_string()
+                };
+                match (key("a").as_str(), key("d").as_str()) {
+                    ("p", _) if key("U").is_empty() => {
+                        // `ESC [ row ; col H` just before it.
+                        let cup = before.rsplit("\x1b[").next().unwrap();
+                        let (row, col) = cup.strip_suffix('H').unwrap().split_once(';').unwrap();
+                        let at = (
+                            col.parse::<u16>().unwrap() - 1,
+                            row.parse::<u16>().unwrap() - 1,
+                        );
+                        self.0.insert((key("i"), key("p")), at);
+                    }
+                    ("d", "i") => {
+                        self.0.remove(&(key("i"), key("p")));
+                    }
+                    ("d", "I") => {
+                        let image = key("i");
+                        self.0.retain(|(i, _), _| *i != image);
+                    }
+                    _ => {}
+                }
+            }
+            before = chunk;
+        }
+    }
+
+    fn cells(&self) -> Vec<(u16, u16)> {
+        let mut cells: Vec<_> = self.0.values().copied().collect();
+        cells.sort();
+        cells
+    }
+}
+
+/// Where (column, row) the line printed after the slide test's image is on
+/// screen, if all of it is.
+fn q_marker_at(harness: &EditorTestHarness) -> Option<(u16, u16)> {
+    let screen = harness.screen_to_string();
+    screen.lines().enumerate().find_map(|(row, line)| {
+        let byte = line.find("QQQQQQQQ")?;
+        Some((line[..byte].chars().count() as u16, row as u16))
+    })
+}
+
+/// A tab-switch slide moves a terminal's images with the pane's text: as
+/// the terminal slides back in, and as it slides out, each frame has the
+/// image right above the line printed after it, wherever that line is, and
+/// none once the line is out of the pane. They used to sit at their final
+/// place from the slide's first frame, over the file sliding out, and
+/// vanish at once when the terminal slid out.
+#[test]
+#[cfg_attr(target_os = "windows", ignore)] // Uses a Unix shell's printf
+fn kitty_graphics_image_slides_with_its_pane_on_a_tab_switch() {
+    if harness_or_skip(1, 1).is_none() {
+        return;
+    }
+    let mut config = Config::default();
+    config.editor.animations = true;
+    let mut harness = EditorTestHarness::with_temp_project_and_config(80, 24, config).unwrap();
+    let file = harness.project_dir().unwrap().join("notes.txt");
+    std::fs::write(&file, "plain words in a file\n").unwrap();
+    harness.open_file(&file).unwrap();
+    harness
+        .editor_mut()
+        .configure_terminal_graphics(|name| (name == "TERM").then(|| "xterm-kitty".to_string()));
+    harness.editor_mut().open_terminal();
+    // On a line of its own (the shell's prompt can come after the typed
+    // line's echo), the image, then a line of eight Qs — typed as `\121` so
+    // the command line shows none: any Q on screen is that line's.
+    harness.editor_mut().active_window_mut().send_terminal_input(
+        b"echo; printf '\\033_Ga=T,f=24,s=2,v=2,c=4,r=2,q=2;/wAA/wAA/wAA/wAA\\033\\\\'; echo; printf '\\121%.0s' 1 2 3 4 5 6 7 8; echo\n",
+    );
+    harness
+        .wait_until(|h| {
+            q_marker_at(h).is_some() && !h.editor().active_window().animations.is_active()
+        })
+        .unwrap();
+    let mut placements = OuterKittyPlacements::default();
+    placements.read(&harness.editor_mut().take_graphics_output());
+    let home = q_marker_at(&harness).unwrap();
+    assert_eq!(
+        placements.cells(),
+        vec![(home.0, home.1 - 2)],
+        "{}",
+        harness.screen_to_string()
+    );
+
+    let mut moved_frames = 0;
+    for into_terminal in [false, true] {
+        if into_terminal {
+            harness.editor_mut().next_buffer();
+        } else {
+            harness.editor_mut().prev_buffer();
+        }
+        let mut frames = 0;
+        loop {
+            harness.render().unwrap();
+            placements.read(&harness.editor_mut().take_graphics_output());
+            let screen = harness.screen_to_string();
+            if let Some((x, y)) = q_marker_at(&harness) {
+                assert_eq!(
+                    placements.cells(),
+                    vec![(x, y - 2)],
+                    "the image is not right above its line:\n{screen}"
+                );
+                if (x, y) != home {
+                    moved_frames += 1;
+                }
+            } else if !screen.contains('Q') {
+                assert_eq!(
+                    placements.cells(),
+                    vec![],
+                    "an image shows while its pane is out of view:\n{screen}"
+                );
+            }
+            if !harness.editor().active_window().animations.is_active() {
+                break;
+            }
+            frames += 1;
+            assert!(frames < 1000, "the slide never ended");
+        }
+    }
+    // Back where it started, and the frames in between were checked.
+    assert_eq!(q_marker_at(&harness), Some(home));
+    assert_eq!(placements.cells(), vec![(home.0, home.1 - 2)]);
+    assert!(moved_frames > 0, "no frame caught the slide");
+}
