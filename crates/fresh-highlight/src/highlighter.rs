@@ -45,10 +45,11 @@
 //!
 //! A grammar host's conflict marker lines ([`crate::conflict`]) are not
 //! parsed: they are coloured as markers, and while a conflict is open the
-//! state it opened in is part of the parse state, so every side of it is
-//! parsed from there.
+//! state it opened in, and the side the parse is in, are part of the parse
+//! state: every side is parsed from that state, and its rows are washed
+//! with the side's background.
 
-use crate::conflict::{ConflictMarker, ConflictStep};
+use crate::conflict::{ConflictMarker, ConflictSide};
 use crate::declared::{self, DeclaredRegion, Region, RegionStatus, MAX_STREAMS};
 use crate::embedding::{
     diff_change, fence_language, find_embedded_syntax, is_diff_source_row, scopes_contain,
@@ -557,9 +558,18 @@ struct State {
     /// A declared host's live parsers, by stream, the most recently fed
     /// last; at most [`MAX_STREAMS`]. Empty for a grammar host.
     streams: Vec<(u32, Embedded)>,
-    /// While a conflict is open, the state it opened in, which each of its
-    /// sides is parsed from ([`crate::conflict`]).
-    conflict: Option<Box<State>>,
+    /// The conflict open, if any ([`crate::conflict`]).
+    conflict: Option<Conflict>,
+}
+
+/// An open conflict.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Conflict {
+    /// The state the conflict opened in, which each of its sides is parsed
+    /// from.
+    opening: Box<State>,
+    /// The side the parse is in.
+    side: ConflictSide,
 }
 
 /// An embedded region's child parser.
@@ -595,22 +605,23 @@ impl State {
         }
     }
 
-    /// Take a conflict marker's `step`.
-    fn step_conflict(&mut self, step: ConflictStep) {
-        match step {
-            ConflictStep::Open => {
+    /// Go past conflict marker `marker`.
+    fn step_conflict(&mut self, marker: ConflictMarker) {
+        match (marker, marker.starts()) {
+            (ConflictMarker::Open, Some(side)) => {
                 // An opening marker inside a conflict opens it afresh.
                 self.conflict = None;
-                self.conflict = Some(Box::new(self.clone()));
+                let opening = Box::new(self.clone());
+                self.conflict = Some(Conflict { opening, side });
             }
-            ConflictStep::Restart => {
-                if let Some(opening) = self.conflict.take() {
+            (_, Some(side)) => {
+                if let Some(Conflict { opening, .. }) = self.conflict.take() {
                     *self = (*opening).clone();
-                    self.conflict = Some(opening);
+                    self.conflict = Some(Conflict { opening, side });
                 }
             }
-            ConflictStep::Keep => {}
-            ConflictStep::Close => self.conflict = None,
+            (ConflictMarker::Close, None) => self.conflict = None,
+            (_, None) => {}
         }
     }
 
@@ -1070,14 +1081,20 @@ impl Parser<'_> {
             push_run(&mut runs, range, cat, background)
         });
         let before = self.open_blocks(&state.scopes);
-        // A grammar host's conflict markers are not the grammar's to parse.
+        // A grammar host's conflict markers are not the grammar's to parse,
+        // and the rows of a conflict's side are washed with its background.
+        let side = state.conflict.as_ref().map(|c| c.side);
         let marker = match row {
-            Row::Grammar => ConflictMarker::of(content, state.conflict.is_some()),
+            Row::Grammar => ConflictMarker::of(content, side.is_some()),
             Row::Declared(_) => None,
+        };
+        let side_wash = match (row, marker) {
+            (Row::Grammar, None) => side.map(ConflictSide::wash),
+            _ => None,
         };
         match (row, marker) {
             (_, Some(marker)) => {
-                state.step_conflict(marker.step());
+                state.step_conflict(marker);
                 wash.emit(0..end, Category::ConflictMarker, None);
             }
             (Row::Grammar, None) if self.embedding.is_empty() => {
@@ -1096,6 +1113,9 @@ impl Parser<'_> {
             }
         }
         wash.finish();
+        if let Some(side_wash) = side_wash {
+            runs = washed(runs, end, side_wash);
+        }
         let after = self.open_blocks(&state.scopes);
         Ok(Parsed {
             runs,
@@ -1337,6 +1357,30 @@ fn emit_all<F: FnMut(Range<usize>, Category, Option<Category>)>(
     for (range, cat) in spans {
         wash.emit(range.clone(), *cat, None);
     }
+}
+
+/// A line's `runs` (over its first `end` bytes) on the row-wide background
+/// `wash`: the bytes no run covers are in `wash`, and a run that sits on no
+/// background, and is no background itself, sits on `wash`.
+fn washed(runs: Vec<Run>, end: usize, wash: Category) -> Vec<Run> {
+    let mut out = Vec::with_capacity(runs.len() * 2 + 1);
+    let mut at = 0;
+    for run in runs {
+        let start = run.start as usize;
+        if start > at {
+            push_run(&mut out, at..start, wash, None);
+        }
+        let background = match run.background {
+            None if !run.cat.bg_extends_to_line_end() => Some(wash),
+            background => background,
+        };
+        at = start + run.len as usize;
+        push_run(&mut out, start..at, run.cat, background);
+    }
+    if end > at {
+        push_run(&mut out, at..end, wash, None);
+    }
+    out
 }
 
 /// Add `range` in `cat` on `background` to a line's runs, merged into the

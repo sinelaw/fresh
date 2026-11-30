@@ -1121,7 +1121,19 @@ x=1
 # after
 ";
     let lines = alone("Bourne Again Shell (bash)", text);
-    for (i, line) in text.lines().enumerate() {
+    // Each line's side wash: comments in a side sit on it.
+    let washes = [
+        None,
+        None,
+        Some(Category::Inserted),
+        None,
+        Some(Category::Changed),
+        None,
+        Some(Category::Deleted),
+        None,
+        None,
+    ];
+    for (i, (line, wash)) in text.lines().zip(washes).enumerate() {
         if line.starts_with(['<', '|', '=', '>']) {
             assert_eq!(
                 lines[i],
@@ -1129,7 +1141,9 @@ x=1
                 "{line:?}"
             );
         } else if line.starts_with('#') {
-            assert_eq!(lines[i], whole(line.len(), Category::Comment), "{line:?}");
+            let mut comment = whole(line.len(), Category::Comment);
+            comment[0].background = wash;
+            assert_eq!(lines[i], comment, "{line:?}");
         }
     }
 }
@@ -1148,7 +1162,8 @@ t = 2
 u = 3
 ";
     let lines = alone("Python", text);
-    assert_eq!(lines[3], alone("Python", "t = 2\n").remove(0));
+    let t = alone("Python", "t = 2\n").remove(0);
+    assert_eq!(lines[3], washed(t, 5, Category::Deleted));
     assert_eq!(lines[5], alone("Python", "u = 3\n").remove(0));
     assert_eq!(lines[4], whole(14, Category::ConflictMarker));
 }
@@ -1167,8 +1182,11 @@ t = 2
 ";
     let lines = alone("Python", text);
     assert_eq!(lines[2], whole(7, Category::ConflictMarker));
-    assert!(lines[3].iter().all(|run| run.cat == Category::String));
-    assert_eq!(lines[5], alone("Python", "t = 2\n").remove(0));
+    assert!(lines[3]
+        .iter()
+        .all(|run| run.cat == Category::String && run.background == Some(Category::Inserted)));
+    let t = alone("Python", "t = 2\n").remove(0);
+    assert_eq!(lines[5], washed(t, 5, Category::Deleted));
 }
 
 /// Outside a conflict, only `<<<<<<<` is a marker: `=======` under a line
@@ -1190,4 +1208,28 @@ fn declared_rows_are_not_conflict_markers() {
     h.open_declared(1, "<<<<<<< x\n").unwrap();
     finish(&mut h);
     assert_eq!(runs(&h, 1)[0], []);
+}
+
+/// Each side's rows are washed with its background: what the grammar leaves
+/// plain is in the wash, and its tokens sit on it. The rows around the
+/// conflict are not washed.
+#[test]
+fn the_sides_of_a_conflict_are_washed() {
+    let bash = "Bourne Again Shell (bash)";
+    let text = "x=1\n<<<<<<< ours\ny=2\n=======\n  # z\n>>>>>>> theirs\nw=4\n";
+    let lines = alone(bash, text);
+    let plain = alone(bash, "x=1\ny=2\n  # z\nw=4\n");
+    assert_eq!(lines[0], plain[0]);
+    assert_eq!(lines[2], washed(plain[1].clone(), 3, Category::Inserted));
+    assert_eq!(lines[4], washed(plain[2].clone(), 5, Category::Deleted));
+    assert_eq!(
+        lines[4][0],
+        Run {
+            start: 0,
+            len: 2,
+            cat: Category::Deleted,
+            background: None
+        }
+    );
+    assert_eq!(lines[6], plain[3]);
 }

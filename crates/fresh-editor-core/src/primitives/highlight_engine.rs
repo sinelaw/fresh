@@ -43,7 +43,7 @@ use crate::primitives::highlighter::{
 };
 use crate::theme::Theme;
 use fresh_core::hooks::{RegionLine, TableLine, TableRole};
-use fresh_highlight::conflict::{ConflictMarker, ConflictStep};
+use fresh_highlight::conflict::{ConflictMarker, ConflictSide};
 use fresh_highlight::{highlighted_prefix, scope_to_category, Category, MAX_LINE_BYTES};
 use fresh_markers::marker::{MarkerId, MarkerList};
 use std::collections::HashMap;
@@ -491,11 +491,21 @@ struct ParseSnapshot {
     /// A declared-region host's live parsers, most recently fed last;
     /// empty for every grammar host. See `DeclaredRegion::streams`.
     streams: Vec<(u32, EmbeddedParseState)>,
-    /// While a version-control conflict is open, the snapshot it opened
-    /// in, which each of its sides is parsed from (see
+    /// The version-control conflict open, if any (see
     /// `fresh_highlight::conflict`). Part of the state identity, so a
     /// parse converges only where it agrees on the conflict too.
-    conflict: Option<Box<ParseSnapshot>>,
+    conflict: Option<OpenConflict>,
+}
+
+/// An open version-control conflict.
+#[derive(Debug, Clone, PartialEq)]
+struct OpenConflict {
+    /// The snapshot the conflict opened in, which each of its sides is
+    /// parsed from.
+    opening: Box<ParseSnapshot>,
+    /// The side the parse is in, whose rows are washed with its
+    /// background.
+    side: ConflictSide,
 }
 
 impl ParseSnapshot {
@@ -509,22 +519,23 @@ impl ParseSnapshot {
         }
     }
 
-    /// Take a conflict marker's `step`.
-    fn step_conflict(&mut self, step: ConflictStep) {
-        match step {
-            ConflictStep::Open => {
+    /// Go past conflict marker `marker`.
+    fn step_conflict(&mut self, marker: ConflictMarker) {
+        match (marker, marker.starts()) {
+            (ConflictMarker::Open, Some(side)) => {
                 // An opening marker inside a conflict opens it afresh.
                 self.conflict = None;
-                self.conflict = Some(Box::new(self.clone()));
+                let opening = Box::new(self.clone());
+                self.conflict = Some(OpenConflict { opening, side });
             }
-            ConflictStep::Restart => {
-                if let Some(opening) = self.conflict.take() {
+            (_, Some(side)) => {
+                if let Some(OpenConflict { opening, .. }) = self.conflict.take() {
                     *self = (*opening).clone();
-                    self.conflict = Some(opening);
+                    self.conflict = Some(OpenConflict { opening, side });
                 }
             }
-            ConflictStep::Keep => {}
-            ConflictStep::Close => self.conflict = None,
+            (ConflictMarker::Close, None) => self.conflict = None,
+            (_, None) => {}
         }
     }
 
@@ -795,6 +806,57 @@ impl<F: FnMut(usize, usize, HighlightCategory, Option<HighlightCategory>)> RowWa
 
     /// Emit the trailing filler, if any. Must be called once the row's
     /// spans have all been emitted.
+    fn finish(mut self) {
+        if let Some(wash) = self.wash {
+            if self.covered < self.row_end {
+                (self.inner)(self.covered, self.row_end, wash, None);
+            }
+        }
+    }
+}
+
+/// Streaming span sink that washes the row of a conflict's side with the
+/// side's background: the row's unclaimed gaps are emitted in the wash,
+/// and a span that sits on no background (and is no wash itself) sits on
+/// it. With no wash, spans pass through.
+struct SideWash<F: FnMut(usize, usize, HighlightCategory, Option<HighlightCategory>)> {
+    wash: Option<HighlightCategory>,
+    /// End of the highest byte range emitted so far.
+    covered: usize,
+    row_end: usize,
+    inner: F,
+}
+
+impl<F: FnMut(usize, usize, HighlightCategory, Option<HighlightCategory>)> SideWash<F> {
+    fn new(row_start: usize, row_end: usize, wash: Option<HighlightCategory>, inner: F) -> Self {
+        Self {
+            wash,
+            covered: row_start,
+            row_end,
+            inner,
+        }
+    }
+
+    fn emit(
+        &mut self,
+        start: usize,
+        end: usize,
+        category: HighlightCategory,
+        background: Option<HighlightCategory>,
+    ) {
+        let Some(wash) = self.wash else {
+            return (self.inner)(start, end, category, background);
+        };
+        if start > self.covered {
+            (self.inner)(self.covered, start, wash, None);
+        }
+        self.covered = self.covered.max(end);
+        let background =
+            background.or_else(|| (!category.bg_extends_to_line_end()).then_some(wash));
+        (self.inner)(start, end, category, background);
+    }
+
+    /// Emit the trailing wash, if any, once the row's spans are all out.
     fn finish(mut self) {
         if let Some(wash) = self.wash {
             if self.covered < self.row_end {
@@ -1290,16 +1352,41 @@ impl TextMateEngine {
         on_span: impl FnMut(usize, usize, HighlightCategory, Option<HighlightCategory>),
     ) -> bool {
         self.stats.bytes_tokenized += prepared.line_content_len;
-        let mut wash = RowWash::new(
-            current_offset,
-            current_offset + prepared.line_content_len,
-            on_span,
-        );
+        let row_end = current_offset + prepared.line_content_len;
+        // A conflict marker line is not the grammar's to parse: a `'` in
+        // a branch name would open a string, `<<<<<<<` a here-document.
+        // The rows of a conflict's side are washed with its background.
+        let mut side_wash = None;
+        if !self.declared_host {
+            let side = snapshot.conflict.as_ref().map(|c| c.side);
+            let content = &prepared.line_for_syntect[..prepared.line_content_len];
+            if let Some(marker) = ConflictMarker::of(content, side.is_some()) {
+                snapshot.step_conflict(marker);
+                let mut on_span = on_span;
+                on_span(
+                    current_offset,
+                    row_end,
+                    HighlightCategory::ConflictMarker,
+                    None,
+                );
+                return true;
+            }
+            side_wash = side.map(|side| highlight_category(side.wash()));
+        }
+        // The wash takes the line's newline too, so that an empty row, and
+        // one whose text the grammar's tokens cover end to end, still have
+        // a washed span for the renderer to carry to the row's edge.
+        let wash_end = row_end + usize::from(prepared.ends_with_newline);
+        let mut side = SideWash::new(current_offset, wash_end, side_wash, on_span);
+        let mut wash = RowWash::new(current_offset, row_end, |s, e, c, bg| {
+            side.emit(s, e, c, bg)
+        });
         let parsed =
             self.parse_snapshot_line_spans(snapshot, prepared, current_offset, |s, e, c, bg| {
                 wash.emit(s, e, c, bg)
             });
         wash.finish();
+        side.finish();
         parsed
     }
 
@@ -1313,19 +1400,6 @@ impl TextMateEngine {
     ) -> bool {
         if self.declared_host {
             return self.parse_declared_row(snapshot, prepared, current_offset, on_span);
-        }
-        // A conflict marker line is not the grammar's to parse: a `'` in
-        // a branch name would open a string, `<<<<<<<` a here-document.
-        let content = &prepared.line_for_syntect[..prepared.line_content_len];
-        if let Some(marker) = ConflictMarker::of(content, snapshot.conflict.is_some()) {
-            snapshot.step_conflict(marker.step());
-            on_span(
-                current_offset,
-                current_offset + prepared.line_content_len,
-                HighlightCategory::ConflictMarker,
-                None,
-            );
-            return true;
         }
         if self.embedding.is_empty() {
             return self
@@ -3309,6 +3383,7 @@ mod tests {
     }
     use super::*;
     use crate::theme;
+    use ratatui::style::Color;
 
     #[test]
     fn test_highlight_engine_default() {
@@ -6721,8 +6796,14 @@ x=1
         let content = "<<<<<<< ours\ns = \"\"\"open\n=======\nt = 2\n>>>>>>> theirs\nu = 3\n";
         let categories = categories_of("a.py", content);
         let alone = categories_of("a.py", "t = 2\n");
+        // Their side's row is washed: what the grammar leaves plain, and
+        // its newline, are in the wash.
+        let washed: Vec<_> = alone
+            .iter()
+            .map(|c| c.or(Some(HighlightCategory::Deleted)))
+            .collect();
         let theirs = content.find("t = 2").unwrap();
-        assert_eq!(&categories[theirs..theirs + 6], &alone[..]);
+        assert_eq!(&categories[theirs..theirs + 6], &washed[..]);
         let after = content.find("u = 3").unwrap();
         assert_eq!(&categories[after..after + 6], &alone[..]);
 
@@ -6760,5 +6841,78 @@ x=1
             categories(&mut engine, without),
             categories_of("a.py", without)
         );
+    }
+
+    /// Each side of a conflict is washed, to the end of its rows and on its
+    /// empty rows, with the background the merge-conflict plugin gives it:
+    /// ours an insertion's, the base a change's, theirs a deletion's.
+    /// Marker rows and the text around the conflict are not washed.
+    #[test]
+    fn test_conflict_sides_are_washed() {
+        let registry =
+            GrammarRegistry::load(&crate::primitives::grammar::LocalGrammarLoader::embedded_only());
+        let theme = Theme::load_builtin(theme::THEME_DARK).unwrap();
+        let content = "\
+x=1
+<<<<<<< ours
+# ours
+
+||||||| base
+y=2
+=======
+z=3
+>>>>>>> theirs
+w=4
+";
+        let mut engine = HighlightEngine::for_file(Path::new("a.sh"), None, &registry);
+        let buffer = Buffer::from_str(content, 0, test_fs());
+        let spans = engine.highlight_viewport(&buffer, 0, buffer.len(), &theme, 0);
+        // The background every byte of `line` (and its newline) is drawn
+        // on, and whether a span there carries it to the row's end.
+        let row = |line: &str, nth: usize| {
+            let start = content.match_indices(line).nth(nth).unwrap().0;
+            (start..=start + line.len())
+                .map(|at| {
+                    spans
+                        .iter()
+                        .find(|s| s.range.contains(&at))
+                        .and_then(|s| s.bg)
+                })
+                .collect::<Vec<_>>()
+        };
+        let all = |line: &str, nth: usize, bg: Option<Color>| {
+            assert!(
+                row(line, nth).iter().all(|b| *b == bg),
+                "{line:?}: {:?}, not {bg:?}",
+                row(line, nth)
+            );
+        };
+        all("# ours", 0, Some(theme.diff_add_bg));
+        // The empty row of our side: its newline.
+        let empty = content.find("\n\n").unwrap() + 1;
+        assert!(spans.iter().any(|s| s.range.contains(&empty)
+            && s.bg == Some(theme.diff_add_bg)
+            && s.category.is_some_and(|c| c.bg_extends_to_line_end())));
+        all("y=2", 0, Some(theme.diff_modify_bg));
+        all("z=3", 0, Some(theme.diff_remove_bg));
+        for line in ["x=1", "w=4"] {
+            all(line, 0, None);
+        }
+        for marker in ["<<<<<<< ours", "||||||| base", "=======", ">>>>>>> theirs"] {
+            assert!(
+                row(marker, 0)[..marker.len()].iter().all(|b| b.is_none()),
+                "{marker:?}"
+            );
+        }
+        // Every washed row carries the wash to its end.
+        for line in ["# ours", "y=2", "z=3"] {
+            let start = content.find(line).unwrap();
+            assert!(
+                spans.iter().any(|s| s.range.start < start + line.len() + 1
+                    && s.range.end > start
+                    && s.category.is_some_and(|c| c.bg_extends_to_line_end())),
+                "{line:?}"
+            );
+        }
     }
 }

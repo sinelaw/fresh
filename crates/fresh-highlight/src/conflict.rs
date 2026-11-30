@@ -23,6 +23,11 @@
 //! leaves a construct open does not leak into the next. After `>>>>>>>` the
 //! parse goes on from where the last side left it.
 //!
+//! Each side's rows are washed with a background of its own
+//! ([`ConflictSide::wash`]), the colours the merge-conflict plugin gives
+//! the sides: ours as an insertion, the base as a change, theirs as a
+//! deletion.
+//!
 //! git-mediate's split marker (`~~~~~~~`), which cuts the sides of a conflict
 //! into matching parts, is a marker too; the part after it goes on from the
 //! one before it, so it leaves the parse state as it is.
@@ -32,6 +37,8 @@
 //! a conflict (a Markdown heading's underline, a code fence).
 //!
 //! [`Category::ConflictMarker`]: crate::Category::ConflictMarker
+
+use crate::Category;
 
 /// How many marker characters a marker is: git's default
 /// `conflict-marker-size`. Markers of other lengths (the longer ones git
@@ -54,17 +61,26 @@ pub enum ConflictMarker {
     Close,
 }
 
-/// What a marker line does to the parse state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConflictStep {
-    /// Keep a copy of the state as the conflict's opening state.
-    Open,
-    /// Go back to the conflict's opening state: a new side starts.
-    Restart,
-    /// Leave the state as it is.
-    Keep,
-    /// Drop the opening state: the conflict is over.
-    Close,
+/// A side of a conflict: which version of the text its lines are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ConflictSide {
+    /// Between `<<<<<<<` and the next marker: our version.
+    Ours,
+    /// Between `|||||||` and `=======`: the common ancestor's.
+    Base,
+    /// Between `=======` and `>>>>>>>`: their version.
+    Theirs,
+}
+
+impl ConflictSide {
+    /// The row-wide background the side's rows are washed with.
+    pub fn wash(self) -> Category {
+        match self {
+            Self::Ours => Category::Inserted,
+            Self::Base => Category::Changed,
+            Self::Theirs => Category::Deleted,
+        }
+    }
 }
 
 impl ConflictMarker {
@@ -97,13 +113,17 @@ impl ConflictMarker {
         }
     }
 
-    /// What the marker does to the parse state.
-    pub fn step(self) -> ConflictStep {
+    /// The side the lines after the marker are in, when the marker starts
+    /// one: our side after `<<<<<<<`, which keeps a copy of the parse state
+    /// as the conflict's opening state, and the others after `|||||||` and
+    /// `=======`, which go back to it. A split goes on with its side and
+    /// `>>>>>>>` ends the conflict.
+    pub fn starts(self) -> Option<ConflictSide> {
         match self {
-            Self::Open => ConflictStep::Open,
-            Self::Base | Self::Theirs => ConflictStep::Restart,
-            Self::Split => ConflictStep::Keep,
-            Self::Close => ConflictStep::Close,
+            Self::Open => Some(ConflictSide::Ours),
+            Self::Base => Some(ConflictSide::Base),
+            Self::Theirs => Some(ConflictSide::Theirs),
+            Self::Split | Self::Close => None,
         }
     }
 }
