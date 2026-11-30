@@ -6168,6 +6168,123 @@ impl JsEditorApi {
             .is_ok())
     }
 
+    /// Run a program that draws a picture with the kitty graphics protocol
+    /// (`kitten icat`, `chafa -f kitty`, `timg`) and keep the picture, to
+    /// show in a buffer with `placeProgramImage`.
+    ///
+    /// The program runs on this computer in a terminal no pane shows,
+    /// `cols` × `rows` cells at the cell size of the terminal Fresh runs in;
+    /// it is told that terminal shows kitty graphics, as a Fresh terminal
+    /// tells it. Resolves once it exits with a handle to the picture and its
+    /// size in cells, which is at most `cols` × `rows` (`kitten icat --place
+    /// {cols}x{rows}@0x0` fits a picture in it). Rejects with why nothing was
+    /// drawn: the program could not be started (not installed, or refused in
+    /// an untrusted workspace), it took over 10 seconds, or it drew no image
+    /// (its output, usually its own error, is the message). Handles of
+    /// pictures are kept until `releaseProgramImage` lets them go (or, for a
+    /// plugin that never does, until many newer ones push them out).
+    ///
+    /// @param command - The program, found on PATH
+    /// @param args - Its arguments
+    /// @param cols - Columns of room for the picture
+    /// @param rows - Rows of room for the picture
+    #[plugin_api(
+        async_promise,
+        js_name = "captureProgramImage",
+        ts_return = "{ handle: number; cols: number; rows: number }"
+    )]
+    #[qjs(rename = "_captureProgramImageStart")]
+    pub fn capture_program_image_start(
+        &self,
+        _ctx: fresh_js::Ctx<'_>,
+        command: String,
+        args: Vec<String>,
+        cols: u32,
+        rows: u32,
+    ) -> u64 {
+        let id = self.alloc_request_id();
+        let clamp = |v: u32| v.clamp(1, 1000) as u16;
+        let _ = self
+            .command_sender
+            .send(PluginCommand::CaptureProgramImage {
+                command,
+                args,
+                cwd: None,
+                cols: clamp(cols),
+                rows: clamp(rows),
+                callback_id: JsCallbackId::new(id),
+            });
+        id
+    }
+
+    /// Let go of a handle from `captureProgramImage` once it will not be
+    /// placed again. A picture already shown with it stays shown. Handles not
+    /// let go are kept until many newer ones push the least recently used
+    /// out, after which placing them shows nothing.
+    ///
+    /// @param handle - The handle `captureProgramImage` resolved with
+    pub fn release_program_image(&self, handle: u32) -> bool {
+        self.command_sender
+            .send(PluginCommand::ReleaseProgramImage {
+                handle: u64::from(handle),
+            })
+            .is_ok()
+    }
+
+    /// Show a picture from `captureProgramImage` in a buffer, under the line
+    /// holding `position`, at the column the buffer's text starts — or in
+    /// the line's place, from its own row on, with `overLine`.
+    ///
+    /// Adds as many blank virtual lines below that line as the picture needs
+    /// rows (one fewer when it starts on the line's row, and at least one),
+    /// in `namespace`, and draws the picture over them; it moves
+    /// with them as the buffer is edited, and goes when they are cleared
+    /// (`clearVirtualTextNamespace`, `clearVirtualLinesInRange`). It is drawn
+    /// as kitty graphics, sixel or colored half blocks, whichever the
+    /// terminal Fresh runs in can show, and cut where popups cover it.
+    /// A handle that was let go shows nothing.
+    ///
+    /// @param position - A byte position in the line the picture goes under
+    /// @param handle - The handle `captureProgramImage` resolved with
+    /// @param namespace - The namespace of the virtual lines it is drawn on
+    /// @param composeOnly - Show it only in panes showing the buffer in
+    /// compose view, as `addVirtualLine`'s option of the same name does
+    /// @param overLine - Start the picture on the line's own row, as an image
+    /// takes its line's place in a rendered document; hide the line's text
+    /// (with a conceal) so it doesn't show through. The picture steps aside
+    /// while a pane's cursor is on the line (or at the start of the next),
+    /// as an `unless-cursor-in` conceal does, so the line can be edited.
+    /// Omitted: under the line
+    #[allow(clippy::too_many_arguments)]
+    pub fn place_program_image(
+        &self,
+        buffer_id: u32,
+        position: u32,
+        handle: u32,
+        namespace: String,
+        compose_only: bool,
+        over_line: fresh_js::function::Opt<bool>,
+    ) -> bool {
+        let epoch = self.hook_epoch_for(buffer_id);
+        self.plugin_tracked_state
+            .borrow_mut()
+            .entry(self.plugin_name.clone())
+            .or_default()
+            .virtual_line_namespaces
+            .push((BufferId(buffer_id as usize), namespace.clone()));
+        self.command_sender
+            .send(PluginCommand::PlaceProgramImage {
+                buffer_id: BufferId(buffer_id as usize),
+                handle: u64::from(handle),
+                position: position as usize,
+                namespace,
+                compose_only,
+                over_line: over_line.0.unwrap_or(false),
+                epoch,
+            })
+            .is_ok()
+    }
+
     #[plugin_api(section = "Prompts")]
     /// Show a prompt and wait for user input (async)
     /// Returns the user input or null if cancelled
@@ -10955,6 +11072,7 @@ const EDITOR_PROMISE_BOOTSTRAP: &str = r#"
                     };
                 };
                 editor.delay = _wrapAsync("_delayStart", "delay");
+                editor.captureProgramImage = _wrapAsync("_captureProgramImageStart", "captureProgramImage");
                 editor.createVirtualBuffer = _wrapAsync("_createVirtualBufferStart", "createVirtualBuffer");
                 editor.createVirtualBufferInSplit = _wrapAsync("_createVirtualBufferInSplitStart", "createVirtualBufferInSplit");
                 editor.createVirtualBufferInExistingSplit = _wrapAsync("_createVirtualBufferInExistingSplitStart", "createVirtualBufferInExistingSplit");

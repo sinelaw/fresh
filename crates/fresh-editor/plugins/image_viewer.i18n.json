@@ -1,0 +1,47 @@
+{
+  "bg": {
+    "status.not_drawn": "%{name} не е показан като картина: %{command}: %{error}"
+  },
+  "cs": {
+    "status.not_drawn": "%{name} se nezobrazuje jako obrázek: %{command}: %{error}"
+  },
+  "de": {
+    "status.not_drawn": "%{name} wird nicht als Bild angezeigt: %{command}: %{error}"
+  },
+  "en": {
+    "status.not_drawn": "%{name} not shown as a picture: %{command}: %{error}"
+  },
+  "es": {
+    "status.not_drawn": "%{name} no se muestra como imagen: %{command}: %{error}"
+  },
+  "fr": {
+    "status.not_drawn": "%{name} n'est pas affiché comme image : %{command} : %{error}"
+  },
+  "it": {
+    "status.not_drawn": "%{name} non viene mostrato come immagine: %{command}: %{error}"
+  },
+  "ja": {
+    "status.not_drawn": "%{name} を画像として表示できません: %{command}: %{error}"
+  },
+  "ko": {
+    "status.not_drawn": "%{name}을(를) 그림으로 표시하지 못했습니다: %{command}: %{error}"
+  },
+  "pt-BR": {
+    "status.not_drawn": "%{name} não é exibido como imagem: %{command}: %{error}"
+  },
+  "ru": {
+    "status.not_drawn": "%{name} не показан как изображение: %{command}: %{error}"
+  },
+  "th": {
+    "status.not_drawn": "ไม่สามารถแสดง %{name} เป็นรูปภาพ: %{command}: %{error}"
+  },
+  "uk": {
+    "status.not_drawn": "%{name} не показано як зображення: %{command}: %{error}"
+  },
+  "vi": {
+    "status.not_drawn": "Không hiển thị %{name} dưới dạng hình ảnh: %{command}: %{error}"
+  },
+  "zh-CN": {
+    "status.not_drawn": "%{name} 未能显示为图片：%{command}：%{error}"
+  }
+}

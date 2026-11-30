@@ -1900,6 +1900,18 @@ interface EditorConfig {
     */
     rainbow_indentation?: boolean;
     /**
+    * Draw images in buffers with an external program that shows pictures
+    * in kitty (by default `kitten icat`): an image on a line of its own in
+    * Markdown compose view, and an image file opened as its picture. Off:
+    * no program is run, the Markdown line names the image, and image files
+    * open as their bytes. Images that programs in terminals show are not
+    * affected (`terminal.kitty_graphics`). Off by default: it runs a
+    * program on files a document points to. Default: false
+    *
+    * Default: `false`
+    */
+    external_image_programs?: boolean;
+    /**
     * Master switch for whitespace markers (·, →). When off, none are shown,
     * whatever the settings below say. Default: true
     *

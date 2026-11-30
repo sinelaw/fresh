@@ -308,3 +308,12 @@ See [LSP Integration](./lsp.md) for richer completions when a language server is
 ## Vi Mode
 
 Fresh has a vi mode with Normal, Insert, Visual and command-line modes, operators, text objects, counts and `.` repeat. Turn it on with **Toggle Vi mode** from the command palette. See [Vi Mode](./vi-mode.md) for what it supports.
+
+## Image Files
+
+Turn on **External Image Programs** in Settings, under **Editor → Display** (it is off by default), and an image file opens as its picture, under a line naming the file, instead of as its bytes. Fresh doesn't decode images itself: the `image_viewer` plugin runs a program that shows pictures in kitty, by default [`kitten icat`](https://sw.kovidgoyal.net/kitty/kittens/icat/), which comes with kitty, in a terminal no pane shows. What it draws is fitted to the pane and shown as kitty graphics, sixel or colored half blocks, whichever the terminal Fresh runs in can display (see [terminal images](./terminal.md#images)).
+
+- The extensions opened this way are `png`, `jpg`, `jpeg`, `gif`, `webp`, `bmp`, `tif` and `tiff`. Change them, or the program and its arguments (`{file}`, `{width}`, `{height}`), under **Settings → Plugins → image_viewer**. Clear the command to open image files as bytes again.
+- When the program can't draw the file (kitty not installed, an untrusted [workspace](./workspace-trust.md), a format it doesn't read), the file opens as bytes and the status bar says why.
+- Files in a window on another machine (SSH, Kubernetes) open as bytes: the program runs on this computer.
+- The setting is off by default because it runs a program on the files you open; with it off, image files open as bytes, and Markdown image lines name the image.

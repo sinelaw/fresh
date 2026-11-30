@@ -78,11 +78,11 @@ pub(crate) fn scrollbar_jump_visual(
     let Some(index) = state.wrap_indices.get(&geometry) else {
         return (0, 0);
     };
-    let addr = index.byte_of_row(&state.buffer, target_row as u32);
-    // The viewport still addresses a logical line plus a wrap-segment offset;
-    // once it anchors on a byte this is just `addr.byte`.
-    let line_start = state.buffer.line_start_offset(addr.line).unwrap_or(0);
-    (line_start, addr.row_in_line)
+    // The viewport still addresses a logical line plus a wrap-segment offset,
+    // the first line of a joined run (see `WrapIndex::anchor_of_row`).
+    let (line, rows_into) = index.anchor_of_row(&state.buffer, target_row as u32);
+    let line_start = state.buffer.line_start_offset(line).unwrap_or(0);
+    (line_start, rows_into)
 }
 
 /// Calculate scroll position for a visual-row-aware scrollbar *drag*.
@@ -158,7 +158,7 @@ pub(crate) fn scrollbar_drag_relative_visual(
     let target_row =
         ((target_scroll_ratio * max_scroll_row as f64).round() as usize).min(max_scroll_row);
 
-    let addr = index.byte_of_row(&state.buffer, target_row as u32);
-    let line_start = state.buffer.line_start_offset(addr.line).unwrap_or(0);
-    (line_start, addr.row_in_line)
+    let (line, rows_into) = index.anchor_of_row(&state.buffer, target_row as u32);
+    let line_start = state.buffer.line_start_offset(line).unwrap_or(0);
+    (line_start, rows_into)
 }

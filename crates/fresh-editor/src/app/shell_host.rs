@@ -466,19 +466,30 @@ impl<'a> BodyPainter<'a> {
                 // does not scroll.
                 shade_pane_edges(self.editor, leaf, buffer_id, rect, buf);
             }
-            // A terminal in scroll-back shows its program's images where
-            // their rows are in the view the text pass just settled. After
-            // the fade: what the images record of the cells under them is
-            // what the frame shows.
+            // After the fade: what the images record of the cells under
+            // them is what the frame shows. A terminal in scroll-back shows
+            // its program's images where their rows are in the view the text
+            // pass just settled; any other buffer, the pictures plugins show
+            // in it, over the blank lines the text pass laid out for them.
             if let Some(win) = self.editor.windows.get(&window) {
-                if win.is_terminal_buffer(buffer_id) {
-                    if let Some(view) = win.pane_view(leaf) {
+                if let Some(view) = win.pane_view(leaf) {
+                    if win.is_terminal_buffer(buffer_id) {
                         win.paint_terminal_scrollback_images(
                             buf,
                             buffer_id,
                             rect,
                             &view.rows,
                             view.gutter_width,
+                            !self.embed,
+                        );
+                    } else {
+                        win.paint_buffer_images(
+                            &self.editor.buffer_images,
+                            buf,
+                            leaf,
+                            buffer_id,
+                            rect,
+                            &view,
                             !self.embed,
                         );
                     }

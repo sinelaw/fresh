@@ -1,0 +1,425 @@
+//! E2E tests for pictures a program draws, shown in a buffer: Markdown
+//! compose's `image` renderer (an image on a line of its own) and the image
+//! viewer (an image file opens as its picture).
+//!
+//! Both run a program that draws with the kitty graphics protocol — by
+//! default `kitten icat` — in a terminal no pane shows, and draw what it
+//! sent. A stub script stands in for it, so the picture is known exactly: a
+//! 2×2 px red image over 4×2 cells. The test screen has no kitty graphics,
+//! so the picture comes out as half blocks, `▀` in red over red, which is
+//! what these tests look for (CONTRIBUTING.md Testing §2, §3).
+#![cfg(unix)]
+
+use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness, HarnessOptions};
+use crate::common::tracing::init_tracing_from_env;
+use crossterm::event::{KeyCode, KeyModifiers};
+use fresh::config::{Config, PluginConfig};
+
+/// A program that draws the red picture, whatever it is asked to draw, and
+/// leaves a `ran` file beside itself, so a test can tell it was run.
+fn stub_drawer(dir: &std::path::Path) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("stub-drawer");
+    std::fs::write(
+        &path,
+        "#!/bin/sh\n: > \"$(dirname \"$0\")/ran\"\nprintf '\\033_Ga=T,f=24,s=2,v=2,c=4,r=2,q=2;/wAA/wAA/wAA/wAA\\033\\\\'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+/// The screen rows showing the picture, top to bottom, each with how many
+/// of its cells do.
+fn picture_rows(h: &EditorTestHarness) -> Vec<(u16, usize)> {
+    let buf = h.buffer();
+    let mut rows = Vec::new();
+    for y in buf.area.top()..buf.area.bottom() {
+        let n = (buf.area.left()..buf.area.right())
+            .filter(|&x| {
+                let c = &buf[(x, y)];
+                c.symbol() == "▀"
+                    && c.fg == ratatui::style::Color::Rgb(255, 0, 0)
+                    && c.bg == ratatui::style::Color::Rgb(255, 0, 0)
+            })
+            .count();
+        if n > 0 {
+            rows.push((y, n));
+        }
+    }
+    rows
+}
+
+/// The leftmost screen column showing the picture.
+fn picture_left(h: &EditorTestHarness) -> Option<u16> {
+    let buf = h.buffer();
+    (buf.area.left()..buf.area.right()).find(|&x| {
+        (buf.area.top()..buf.area.bottom()).any(|y| {
+            let c = &buf[(x, y)];
+            c.symbol() == "▀" && c.fg == ratatui::style::Color::Rgb(255, 0, 0)
+        })
+    })
+}
+
+/// Where the image's line is, the picture's rows, and where the line after
+/// the picture is.
+type Placed = (u16, Vec<(u16, usize)>, u16);
+
+fn row_of(h: &EditorTestHarness, text: &str) -> Option<u16> {
+    h.screen_to_string()
+        .lines()
+        .position(|l| l.contains(text))
+        .map(|r| r as u16)
+}
+
+fn harness(
+    plugin: &str,
+    settings: serde_json::Value,
+) -> (EditorTestHarness, tempfile::TempDir, std::path::PathBuf) {
+    harness_with(plugin, settings, |config| {
+        config.editor.external_image_programs = true
+    })
+}
+
+/// [`harness`], with the editor's config changed by `configure` first.
+fn harness_with(
+    plugin: &str,
+    settings: serde_json::Value,
+    configure: impl FnOnce(&mut Config),
+) -> (EditorTestHarness, tempfile::TempDir, std::path::PathBuf) {
+    init_tracing_from_env();
+    let temp_dir = tempfile::TempDir::new().unwrap();
+    let project_root = temp_dir.path().join("project");
+    std::fs::create_dir(&project_root).unwrap();
+    let plugins_dir = project_root.join("plugins");
+    std::fs::create_dir(&plugins_dir).unwrap();
+    copy_plugin(&plugins_dir, plugin);
+    copy_plugin_lib(&plugins_dir);
+    let mut config = Config::default();
+    config.plugins.insert(
+        plugin.to_string(),
+        PluginConfig {
+            enabled: true,
+            path: None,
+            settings,
+        },
+    );
+    configure(&mut config);
+    let h = EditorTestHarness::create(
+        100,
+        30,
+        HarnessOptions::new()
+            .with_working_dir(project_root.clone())
+            .without_empty_plugins_dir()
+            .with_full_grammar_registry()
+            .with_config(config),
+    )
+    .unwrap();
+    (h, temp_dir, project_root)
+}
+
+/// In compose view an image on a line of its own is drawn in the line's
+/// place, as a rendered document shows it: from the line's row on, on rows
+/// of its own that push the text below it down, at the text's left edge. It
+/// moves with its line as the text above changes, gives way to the markup
+/// while the cursor is on the line, and goes when compose view does.
+#[test]
+fn compose_draws_an_image_line_as_its_picture() {
+    let tools = tempfile::TempDir::new().unwrap();
+    let drawer = stub_drawer(tools.path());
+    let (mut h, _tmp, root) = harness(
+        "markdown_compose",
+        serde_json::json!({ "renderers": {
+            "image": { "command": drawer, "args": ["{file}", "{width}", "{height}"] },
+        }}),
+    );
+    std::fs::write(root.join("red.png"), b"not read by the stub").unwrap();
+    let md = root.join("test.md");
+    std::fs::write(
+        &md,
+        "# Title\n\nIntro.\n\n![red](red.png)\n\nAfter the picture.\n",
+    )
+    .unwrap();
+    h.open_file(&md).unwrap();
+    h.wait_for_screen_contains("test.md").unwrap();
+    h.run_palette_command("Markdown: Toggle Compose").unwrap();
+    h.wait_for_prompt_closed().unwrap();
+
+    // The image's line is two rows under "Intro." (a blank line between).
+    let placed = |h: &EditorTestHarness| -> Option<Placed> {
+        Some((
+            row_of(h, "Intro.")? + 2,
+            picture_rows(h),
+            row_of(h, "After the picture.")?,
+        ))
+    };
+    let in_place = |h: &EditorTestHarness| {
+        let screen = h.screen_to_string();
+        placed(h).is_some_and(|(line, rows, after)| {
+            rows == vec![(line, 4), (line + 1, 4)] && after > line + 1
+        }) && !screen.contains("red.png")
+    };
+    h.wait_until(in_place).unwrap();
+
+    // Its left edge is the text's.
+    let intro = h
+        .screen_to_string()
+        .lines()
+        .find(|l| l.contains("Intro."))
+        .unwrap()
+        .to_string();
+    let text_col = intro.chars().take_while(|c| *c == ' ').count() as u16;
+    assert_eq!(picture_left(&h), Some(text_col), "{}", h.screen_to_string());
+
+    // A line typed above it: the picture goes down with its line.
+    let (line, _, _) = placed(&h).unwrap();
+    h.send_key(KeyCode::Home, KeyModifiers::CONTROL).unwrap();
+    h.type_text("Above.\n").unwrap();
+    h.wait_until(|h| in_place(h) && placed(h).is_some_and(|(moved, ..)| moved == line + 1))
+        .unwrap();
+
+    // The cursor on its line: the markup, to edit, and no picture.
+    // (Down moves by the rows compose view shows: press it until the
+    // cursor is on the image's line, the sixth.)
+    h.send_key(KeyCode::Home, KeyModifiers::CONTROL).unwrap();
+    while !h.screen_to_string().contains("Ln 6,") {
+        h.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+        assert!(
+            !h.screen_to_string().contains("Ln 7,"),
+            "passed the image's line"
+        );
+    }
+    h.wait_until(|h| {
+        h.screen_to_string().contains("![red](red.png)") && picture_rows(h).is_empty()
+    })
+    .unwrap();
+    // Off it again (past the start of the next line, which compose counts
+    // as on it, as for its other markup): the picture.
+    while !h.screen_to_string().contains("Ln 8,") {
+        h.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    }
+    h.wait_until(in_place).unwrap();
+
+    // Out of compose view: the link as written, and no picture.
+    h.run_palette_command("Markdown: Toggle Compose").unwrap();
+    h.wait_for_prompt_closed().unwrap();
+    h.wait_until(|h| {
+        h.screen_to_string().contains("![red](red.png)") && picture_rows(h).is_empty()
+    })
+    .unwrap();
+}
+
+/// Opened, an image file shows as its picture, under a line naming it,
+/// in place of its bytes.
+#[test]
+fn an_image_file_opens_as_its_picture() {
+    let tools = tempfile::TempDir::new().unwrap();
+    let drawer = stub_drawer(tools.path());
+    let (mut h, _tmp, root) = harness(
+        "image_viewer",
+        serde_json::json!({ "command": drawer, "args": ["{file}"] }),
+    );
+    let png = root.join("red.png");
+    std::fs::write(&png, b"\x89PNG\r\n\x1a\nnot really").unwrap();
+    h.open_file(&png).unwrap();
+    // Under a line with its name (below the tab bar, which names it too).
+    h.wait_until(|h| {
+        let name_row = h
+            .screen_to_string()
+            .lines()
+            .enumerate()
+            .skip(2)
+            .find(|(_, l)| l.contains("red.png"))
+            .map(|(r, _)| r as u16);
+        name_row.is_some_and(|line| picture_rows(h) == vec![(line + 1, 4), (line + 2, 4)])
+    })
+    .unwrap();
+    // The bytes are not shown: the file's buffer gave way to the picture.
+    assert!(!h.screen_to_string().contains("not really"));
+}
+
+/// A program that draws nothing leaves the file open as bytes, and the
+/// status bar says so (its start: the bar cuts the program's message).
+#[test]
+fn an_image_file_the_program_cannot_draw_stays_as_bytes() {
+    let (mut h, _tmp, root) = harness(
+        "image_viewer",
+        serde_json::json!({ "command": "sh", "args": ["-c", "echo cannot read it"] }),
+    );
+    let png = root.join("broken.png");
+    std::fs::write(&png, b"\x89PNG\r\n\x1a\nnot really").unwrap();
+    h.open_file(&png).unwrap();
+    h.wait_until(|h| {
+        let s = h.screen_to_string();
+        s.contains("not really") && s.contains("broken.png not shown as a")
+    })
+    .unwrap();
+    assert!(picture_rows(&h).is_empty());
+}
+
+/// Scrolled a row at a time past a picture, the rows of it still in the
+/// pane keep showing: with its line at the pane's top row, and with its
+/// line just above the pane (its second row at the top).
+#[test]
+fn a_picture_scrolled_partly_off_the_top_shows_what_is_left() {
+    let tools = tempfile::TempDir::new().unwrap();
+    let drawer = stub_drawer(tools.path());
+    let (mut h, _tmp, root) = harness(
+        "markdown_compose",
+        serde_json::json!({ "renderers": {
+            "image": { "command": drawer, "args": ["{file}"] },
+        }}),
+    );
+    std::fs::write(root.join("red.png"), b"not read by the stub").unwrap();
+    let md = root.join("test.md");
+    let mut text = String::from("# Title\n\n");
+    for n in 0..6 {
+        text.push_str(&format!("Para {n}.\n\n"));
+    }
+    text.push_str("![red](red.png)\n\nAfter the picture.\n\n");
+    for n in 0..40 {
+        text.push_str(&format!("Tail {n}.\n\n"));
+    }
+    std::fs::write(&md, text).unwrap();
+    h.open_file(&md).unwrap();
+    h.wait_for_screen_contains("test.md").unwrap();
+    h.run_palette_command("Markdown: Toggle Compose").unwrap();
+    h.wait_for_prompt_closed().unwrap();
+    h.wait_until(|h| picture_rows(h).len() == 2).unwrap();
+
+    // The pane's first row: the one under the tab bar.
+    let top = row_of(&h, "test.md").unwrap() + 1;
+    // The picture is on the image's line and the row under it, which are
+    // three and two rows above "After the picture." (a blank line between).
+    let expected = |h: &EditorTestHarness| -> Option<Vec<(u16, usize)>> {
+        let after = row_of(h, "After the picture.")?;
+        Some(
+            [after.checked_sub(3), after.checked_sub(2)]
+                .into_iter()
+                .flatten()
+                .filter(|&r| r >= top)
+                .map(|r| (r, 4))
+                .collect(),
+        )
+    };
+    let mut steps = 0;
+    while row_of(&h, "After the picture.").is_some_and(|r| r > top) {
+        h.send_key(KeyCode::Down, KeyModifiers::CONTROL).unwrap();
+        h.render().unwrap();
+        let want = expected(&h).unwrap();
+        h.wait_until(|h| picture_rows(h) == want)
+            .unwrap_or_else(|e| panic!("after {} rows scrolled: {e}", steps + 1));
+        steps += 1;
+        assert!(steps < 60, "never scrolled past the picture");
+    }
+}
+
+/// Scrolled a row at a time into view from below, a picture shows the rows
+/// of it inside the pane: its top row first, on the image's line.
+#[test]
+fn a_picture_scrolled_in_from_the_bottom_shows_what_is_in_view() {
+    let tools = tempfile::TempDir::new().unwrap();
+    let drawer = stub_drawer(tools.path());
+    let (mut h, _tmp, root) = harness(
+        "markdown_compose",
+        serde_json::json!({ "renderers": {
+            "image": { "command": drawer, "args": ["{file}"] },
+        }}),
+    );
+    std::fs::write(root.join("red.png"), b"not read by the stub").unwrap();
+    let md = root.join("test.md");
+    let mut text = String::from("# Title\n\n");
+    for n in 0..20 {
+        text.push_str(&format!("Para {n}.\n\n"));
+    }
+    text.push_str("![red](red.png)\n\nAfter the picture.\n\n");
+    for n in 0..40 {
+        text.push_str(&format!("Tail {n}.\n\n"));
+    }
+    std::fs::write(&md, text).unwrap();
+    h.open_file(&md).unwrap();
+    h.wait_for_screen_contains("test.md").unwrap();
+    h.run_palette_command("Markdown: Toggle Compose").unwrap();
+    h.wait_for_prompt_closed().unwrap();
+    h.wait_for_screen_contains("Para 0.").unwrap();
+
+    // The pane's last row: the one above the status bar.
+    let bottom = row_of(&h, "Markdown").unwrap() - 1;
+    // The image's line is two rows under the last paragraph before it.
+    let expected = |h: &EditorTestHarness| -> Option<Vec<(u16, usize)>> {
+        let line = row_of(h, "Para 19.")? + 2;
+        Some(
+            [line, line + 1]
+                .into_iter()
+                .filter(|&r| r <= bottom)
+                .map(|r| (r, 4))
+                .collect(),
+        )
+    };
+    let mut steps = 0;
+    while row_of(&h, "After the picture.").is_none() {
+        h.send_key(KeyCode::Down, KeyModifiers::CONTROL).unwrap();
+        h.render().unwrap();
+        if let Some(want) = expected(&h) {
+            h.wait_until(|h| picture_rows(h) == want)
+                .unwrap_or_else(|e| panic!("after {} rows scrolled: {e}", steps + 1));
+        }
+        steps += 1;
+        assert!(steps < 60, "never scrolled to the picture");
+    }
+}
+
+/// With External Image Programs off (Settings → Editor → Display), as it is
+/// by default, no program is run: an image line keeps the line naming the
+/// image.
+#[test]
+fn with_external_image_programs_off_compose_names_the_image() {
+    let tools = tempfile::TempDir::new().unwrap();
+    let drawer = stub_drawer(tools.path());
+    let (mut h, _tmp, root) = harness_with(
+        "markdown_compose",
+        serde_json::json!({ "renderers": {
+            "image": { "command": drawer, "args": ["{file}"] },
+        }}),
+        |_| {},
+    );
+    std::fs::write(root.join("red.png"), b"not read by the stub").unwrap();
+    let md = root.join("test.md");
+    std::fs::write(&md, "# Title\n\n![red](red.png)\n\nAfter.\n").unwrap();
+    h.open_file(&md).unwrap();
+    h.wait_for_screen_contains("test.md").unwrap();
+    h.run_palette_command("Markdown: Toggle Compose").unwrap();
+    h.wait_for_prompt_closed().unwrap();
+    h.wait_for_screen_contains("Image: red — red.png").unwrap();
+    // Nothing still to come: the plugin has done all it will.
+    h.wait_for_async_quiescence(10).unwrap();
+    assert!(picture_rows(&h).is_empty());
+    assert!(
+        !tools.path().join("ran").exists(),
+        "the image program was run"
+    );
+}
+
+/// With External Image Programs off, as it is by default, an image file
+/// opens as its bytes, with no program run and nothing said about it.
+#[test]
+fn with_external_image_programs_off_an_image_file_opens_as_bytes() {
+    let tools = tempfile::TempDir::new().unwrap();
+    let drawer = stub_drawer(tools.path());
+    let (mut h, _tmp, root) = harness_with(
+        "image_viewer",
+        serde_json::json!({ "command": drawer, "args": ["{file}"] }),
+        |_| {},
+    );
+    let png = root.join("red.png");
+    std::fs::write(&png, b"\x89PNG\r\n\x1a\nnot really").unwrap();
+    h.open_file(&png).unwrap();
+    h.wait_for_screen_contains("not really").unwrap();
+    h.wait_for_async_quiescence(10).unwrap();
+    assert!(picture_rows(&h).is_empty());
+    assert!(!h.screen_to_string().contains("not shown as a picture"));
+    assert!(
+        !tools.path().join("ran").exists(),
+        "the image program was run"
+    );
+}

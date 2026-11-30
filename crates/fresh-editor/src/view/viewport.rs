@@ -949,9 +949,9 @@ impl Viewport {
         if new_top == top_row {
             return;
         }
-        let addr = index.byte_of_row(buffer, new_top as u32);
-        self.set_top_byte(buffer.line_start_offset(addr.line).unwrap_or(0));
-        self.set_top_view_line_offset(addr.row_in_line);
+        let (line, rows_into) = index.anchor_of_row(buffer, new_top as u32);
+        self.set_top_byte(buffer.line_start_offset(line).unwrap_or(0));
+        self.set_top_view_line_offset(rows_into);
     }
 
     /// Scroll an unwrapped pane by `delta` of the rows `rows` counts, its
@@ -1664,9 +1664,9 @@ impl Viewport {
             } else {
                 new_top
             };
-            let addr = index.byte_of_row(buffer, canonical_target as u32);
-            self.set_top_byte(buffer.line_start_offset(addr.line).unwrap_or(0));
-            self.set_top_view_line_offset(addr.row_in_line);
+            let (line, rows_into) = index.anchor_of_row(buffer, canonical_target as u32);
+            self.set_top_byte(buffer.line_start_offset(line).unwrap_or(0));
+            self.set_top_view_line_offset(rows_into);
         }
         true
     }
@@ -2154,9 +2154,9 @@ impl Viewport {
         if top_row == max_top {
             return false;
         }
-        let addr = index.byte_of_row(buffer, max_top as u32);
-        self.set_top_byte(buffer.line_start_offset(addr.line).unwrap_or(0));
-        self.set_top_view_line_offset(addr.row_in_line);
+        let (line, rows_into) = index.anchor_of_row(buffer, max_top as u32);
+        self.set_top_byte(buffer.line_start_offset(line).unwrap_or(0));
+        self.set_top_view_line_offset(rows_into);
         true
     }
 

@@ -76,6 +76,7 @@
 //! - `../app/terminal.rs`: Mode switching logic
 //! - `../app/session.rs`: Session save/restore integration
 
+pub mod capture;
 pub mod colors;
 pub mod graphics;
 pub mod manager;

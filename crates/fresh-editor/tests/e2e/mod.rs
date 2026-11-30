@@ -25,6 +25,8 @@ pub mod code_tour_dock;
 pub mod command_palette;
 #[cfg(feature = "plugins")]
 pub mod compose_only_decorations;
+#[cfg(feature = "plugins")]
+pub mod compose_scroll_by_row;
 pub mod conceal_spanning_line_break;
 pub mod config_language_selector;
 pub mod config_save_with_invalid_fields;
@@ -329,6 +331,8 @@ pub mod position_history_debug;
 pub mod position_history_truncate_debug;
 pub mod preview_lsp_popup_focus;
 pub mod preview_tabs;
+#[cfg(feature = "plugins")]
+pub mod program_images;
 pub mod prompt;
 pub mod prompt_editing;
 pub mod read_only_enforcement;

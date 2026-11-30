@@ -308,6 +308,7 @@ pub struct PartialEditorConfig {
     pub indentation_guide: Option<IndentationGuideMode>,
     pub indentation_guide_glyph: Option<String>,
     pub rainbow_indentation: Option<bool>,
+    pub external_image_programs: Option<bool>,
     pub whitespace_show: Option<bool>,
     pub whitespace_spaces_leading: Option<bool>,
     pub whitespace_spaces_inner: Option<bool>,
@@ -445,6 +446,8 @@ impl Merge for PartialEditorConfig {
             .merge_from(&other.indentation_guide_glyph);
         self.rainbow_indentation
             .merge_from(&other.rainbow_indentation);
+        self.external_image_programs
+            .merge_from(&other.external_image_programs);
         self.whitespace_show.merge_from(&other.whitespace_show);
         self.whitespace_spaces_leading
             .merge_from(&other.whitespace_spaces_leading);
@@ -850,6 +853,7 @@ impl From<&crate::config::EditorConfig> for PartialEditorConfig {
             indentation_guide: Some(cfg.indentation_guide),
             indentation_guide_glyph: Some(cfg.indentation_guide_glyph.clone()),
             rainbow_indentation: Some(cfg.rainbow_indentation),
+            external_image_programs: Some(cfg.external_image_programs),
             whitespace_show: Some(cfg.whitespace_show),
             whitespace_spaces_leading: Some(cfg.whitespace_spaces_leading),
             whitespace_spaces_inner: Some(cfg.whitespace_spaces_inner),
@@ -1049,6 +1053,9 @@ impl PartialEditorConfig {
             rainbow_indentation: self
                 .rainbow_indentation
                 .unwrap_or(defaults.rainbow_indentation),
+            external_image_programs: self
+                .external_image_programs
+                .unwrap_or(defaults.external_image_programs),
             whitespace_show: self.whitespace_show.unwrap_or(defaults.whitespace_show),
             whitespace_spaces_leading: self
                 .whitespace_spaces_leading

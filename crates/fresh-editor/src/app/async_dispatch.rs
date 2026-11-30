@@ -553,6 +553,9 @@ impl Editor {
                         Err(e) => plugins.reject_callback(callback_id, e),
                     }
                 }
+                AsyncMessage::ProgramImageCaptured(done) => {
+                    self.handle_program_image_captured(done);
+                }
                 AsyncMessage::PluginProcessOutput {
                     process_id,
                     stdout,
