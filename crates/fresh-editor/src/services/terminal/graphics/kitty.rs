@@ -97,6 +97,8 @@ struct Placement {
     z: i32,
     fit: Fit,
     kind: Kind,
+    /// The cell size in pixels its footprint was worked out with.
+    cell: (u16, u16),
 }
 
 #[derive(Debug)]
@@ -516,6 +518,7 @@ impl KittyGraphics {
                     Fit::of(cmd.c, cmd.r)
                 },
                 kind,
+                cell: self.host.layout_cell_size(),
             },
         );
         Ok(match kind {
@@ -823,6 +826,7 @@ impl KittyGraphics {
             offset: p.offset,
             fit: p.fit,
             placeholder: false,
+            laid_out_cell: p.cell,
         }
     }
 

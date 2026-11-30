@@ -24,11 +24,23 @@
 //! done, a cell whose signature changed was painted over, and the piece is cut
 //! into the rectangles that weren't ([`visible_pieces`]). Half blocks need
 //! none of this: they are cells, and layers paint over them like any other.
+//!
+//! # Animations
+//!
+//! The frame's animations run after the pieces are found, and a slide moves
+//! the cells of its area — a tab switch pushes the incoming pane in and the
+//! outgoing one out. The first two backends follow ([`ImageCompositor::
+//! follow_motions`]): a piece in a slid area moves as far as its cells did
+//! and is cut to the area, and the pieces the last frame showed there go out
+//! with the outgoing content. Under the wave, which scatters cells, they are
+//! left out. Half blocks and placeholder cells are cells, and move by
+//! themselves.
 
 use crate::services::terminal::graphics::command::{kitty_command, kitty_transmit};
 use crate::services::terminal::graphics::image::{Fit, ImageData};
 use crate::services::terminal::graphics::render as image_render;
 use crate::services::terminal::{GraphicsBackend, GraphicsHost, ImageDraw, PaintedImage};
+use crate::view::animation::{AreaMotion, CellMotion};
 use ratatui::buffer::{Buffer, Cell};
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier};
@@ -179,6 +191,54 @@ fn blend(px: &[u8], under: (u8, u8, u8)) -> Color {
     )
 }
 
+/// Whether a (frame-positioned) piece covers any cell of `area`.
+fn overlaps(draw: &ImageDraw, area: Rect) -> bool {
+    let [_, _, cols, rows] = draw.part;
+    let (x, y) = (i64::from(draw.at.0), i64::from(draw.at.1));
+    x < i64::from(area.right())
+        && x + i64::from(cols) > i64::from(area.x)
+        && y < i64::from(area.bottom())
+        && y + i64::from(rows) > i64::from(area.y)
+}
+
+/// The parts of a (frame-positioned) piece outside `area`: the rows above
+/// and below it, and beside it on its rows.
+fn outside(draw: &ImageDraw, area: Rect) -> Vec<ImageDraw> {
+    let [_, _, cols, rows] = draw.part;
+    let (x0, y0) = (i64::from(draw.at.0), i64::from(draw.at.1));
+    let (x1, y1) = (x0 + i64::from(cols), y0 + i64::from(rows));
+    let (ax0, ay0) = (i64::from(area.x), i64::from(area.y));
+    let (ax1, ay1) = (i64::from(area.right()), i64::from(area.bottom()));
+    let (my0, my1) = (y0.max(ay0), y1.min(ay1));
+    let bands = [
+        (x0, y0, x1, y1.min(ay0)),
+        (x0, y0.max(ay1), x1, y1),
+        (x0, my0, x1.min(ax0), my1),
+        (x0.max(ax1), my0, x1, my1),
+    ];
+    bands
+        .into_iter()
+        .filter(|&(l, t, r, b)| l < r && t < b && l >= 0 && t >= 0)
+        .filter_map(|(l, t, r, b)| {
+            let rect = Rect::new(l as u16, t as u16, (r - l) as u16, (b - t) as u16);
+            moved_within(draw, (0, 0), rect)
+        })
+        .collect()
+}
+
+/// `draw` moved `by` (columns, rows) and cut to `area`, if any of it is
+/// still in it.
+fn moved_within(draw: &ImageDraw, by: (i32, i32), area: Rect) -> Option<ImageDraw> {
+    let mut local = draw.clone();
+    local.at = (
+        draw.at.0 + by.0 - i32::from(area.x),
+        draw.at.1 + by.1 - i32::from(area.y),
+    );
+    let mut out = local.clip(area.width, area.height)?;
+    out.at = (out.at.0 + i32::from(area.x), out.at.1 + i32::from(area.y));
+    Some(out)
+}
+
 /// Identifies a piece across frames: the image, its placement, which
 /// showing of that placement this frame (one terminal can be in two
 /// panes), and which uncovered rectangle of it.
@@ -237,6 +297,9 @@ fn visible_pieces(buf: &Buffer, painted: Vec<PaintedImage>) -> Vec<(PieceKey, Im
     out
 }
 
+/// A frame's pieces and virtual placements.
+type Shown = (Vec<(PieceKey, ImageDraw)>, Vec<ImageDraw>);
+
 struct KittyImage {
     id: u32,
     image: Weak<ImageData>,
@@ -282,6 +345,14 @@ pub(crate) struct ImageCompositor {
     sixel_shown: Vec<SixelShown>,
     /// The images the painted panes hold this frame, shown or not.
     held: Vec<Arc<ImageData>>,
+    /// What the last finished frame showed: its pieces and virtual
+    /// placements, after the animations moved them.
+    last_shown: Vec<(PieceKey, ImageDraw)>,
+    last_virtuals: Vec<ImageDraw>,
+    /// The pieces and virtual placements a running slide pushes out, taken
+    /// from what was on screen in its area when it began to show the
+    /// outgoing content, unmoved.
+    outgoing: HashMap<(Rect, std::time::Instant), Shown>,
     /// The images the last frame could have sent ahead but didn't, weakly:
     /// whether one is ready to go now is read off it when asked
     /// ([`Self::wants_frame`]), never remembered.
@@ -307,6 +378,95 @@ impl ImageCompositor {
         self.virtuals = virtuals.into_iter().map(|p| p.draw).collect();
         self.pieces = visible_pieces(buf, painted);
         self.held = host.take_held();
+    }
+
+    /// After the frame's animations ran: move this frame's pieces as the
+    /// animations moved the cells under them (`motions`, in the order the
+    /// effects were applied), and add the pieces a slide pushes out. Called
+    /// every frame, with no motions when nothing is animating. `screen` is
+    /// the frame's area: an effect's area may outlast a resize.
+    ///
+    /// Under sixel, a piece the slide is moving is left out until it comes
+    /// to rest: sixel draws pixels, and every frame of the slide would
+    /// encode the image afresh at another crop.
+    pub(crate) fn follow_motions(&mut self, motions: &[AreaMotion], screen: Rect, sixel: bool) {
+        let mut outgoing_now = HashMap::new();
+        for m in motions {
+            let area = m.area.intersection(screen);
+            let mut next = Vec::new();
+            for (key, draw) in std::mem::take(&mut self.pieces) {
+                if !overlaps(&draw, area) {
+                    next.push((key, draw));
+                    continue;
+                }
+                // What is outside the area stays where it is.
+                next.extend(outside(&draw, area).into_iter().map(|rest| (key, rest)));
+                if let CellMotion::Shift { incoming, .. } = m.motion {
+                    if sixel && incoming != (0, 0) {
+                        continue;
+                    }
+                    if let Some(moved) = moved_within(&draw, incoming, area) {
+                        next.push((key, moved));
+                    }
+                }
+            }
+            self.pieces = next;
+            let CellMotion::Shift {
+                outgoing: Some(by), ..
+            } = m.motion
+            else {
+                continue;
+            };
+            // The first frame that shows the outgoing content: what the
+            // last frame showed in the area is what goes out.
+            let name = (m.area, m.started);
+            let (pieces, virtuals) = self.outgoing.remove(&name).unwrap_or_else(|| {
+                (
+                    self.last_shown
+                        .iter()
+                        .filter_map(|(key, draw)| {
+                            moved_within(draw, (0, 0), area).map(|d| (*key, d))
+                        })
+                        .collect(),
+                    self.last_virtuals
+                        .iter()
+                        .filter(|draw| overlaps(draw, area))
+                        .cloned()
+                        .collect(),
+                )
+            });
+            // Into this frame's pieces now, so the effects after this one
+            // move them too.
+            if !sixel {
+                self.pieces.extend(
+                    pieces
+                        .iter()
+                        .filter_map(|(key, draw)| moved_within(draw, by, area).map(|d| (*key, d))),
+                );
+            }
+            for draw in &virtuals {
+                let same = |v: &ImageDraw| {
+                    v.image.key() == draw.image.key() && v.placement == draw.placement
+                };
+                if !self.virtuals.iter().any(same) {
+                    self.virtuals.push(draw.clone());
+                }
+            }
+            outgoing_now.insert(name, (pieces, virtuals));
+        }
+        self.outgoing = outgoing_now;
+        if !motions.is_empty() {
+            // A piece cut around an area, or going out while the same one
+            // comes in elsewhere (one terminal in two panes), is shown more
+            // than once: each showing is a piece of its own. The first
+            // keeps its key, so a piece at rest keeps its placement.
+            let mut seen = std::collections::HashSet::new();
+            for (key, _) in &mut self.pieces {
+                while !seen.insert(*key) {
+                    key.3 = key.3.wrapping_add(1 << 16);
+                }
+            }
+        }
     }
 
     /// Whether a frame is wanted to send an image ahead of showing it (see
@@ -356,6 +516,8 @@ impl ImageCompositor {
         let cell = host.layout_cell_size();
         let mut out = Vec::new();
         let virtuals = std::mem::take(&mut self.virtuals);
+        self.last_shown.clone_from(&pieces);
+        self.last_virtuals.clone_from(&virtuals);
         let (kitty, sixel): (&[_], &[_]) = match host.backend() {
             GraphicsBackend::Kitty => (&pieces, &[]),
             GraphicsBackend::Sixel => (&[], &pieces),
@@ -448,19 +610,47 @@ impl ImageCompositor {
             // image as it would have (its own size, one side following the
             // other's aspect, or stretched); a piece names its own cells
             // the same way, with the source cut to what it shows.
-            let (cols, rows, src, offset) = if draw.is_whole() {
+            //
+            // Laid out with another cell size (the outer terminal's font
+            // changed since), the placement keeps its cells, as kitty keeps
+            // them when its own font changes: the outer kitty is given them,
+            // or it would draw the image at the old size in pixels, over the
+            // cells below and beside it.
+            let relaid = draw.laid_out_cell != cell;
+            let (cols, rows, src, offset) = if draw.is_whole() && !relaid {
                 (draw.grid.0, draw.grid.1, draw.src, draw.offset)
             } else {
                 let Some(src) = draw.part_source(cell) else {
                     continue;
                 };
+                let (ox, oy) = if relaid {
+                    // Within the first cell, as kitty wants it.
+                    let (ox, oy) = draw.origin(cell);
+                    (
+                        (ox.round() as u32).min(u32::from(cell.0).saturating_sub(1)),
+                        (oy.round() as u32).min(u32::from(cell.1).saturating_sub(1)),
+                    )
+                } else {
+                    draw.offset
+                };
                 let offset = (
-                    if draw.part[0] == 0 { draw.offset.0 } else { 0 },
-                    if draw.part[1] == 0 { draw.offset.1 } else { 0 },
+                    if draw.part[0] == 0 { ox } else { 0 },
+                    if draw.part[1] == 0 { oy } else { 0 },
                 );
                 (draw.part[2], draw.part[3], src, offset)
             };
             let size = match draw.fit {
+                // Its cells, at its own aspect (`ImageDraw::scale`): the one
+                // side that binds, the other following.
+                Fit::Natural | Fit::Width | Fit::Height if relaid => {
+                    let across = f64::from(cols) * f64::from(cell.0) / f64::from(src[2].max(1));
+                    let down = f64::from(rows) * f64::from(cell.1) / f64::from(src[3].max(1));
+                    if across <= down {
+                        format!(",c={cols}")
+                    } else {
+                        format!(",r={rows}")
+                    }
+                }
                 Fit::Natural => String::new(),
                 Fit::Width => format!(",c={cols}"),
                 Fit::Height => format!(",r={rows}"),
@@ -819,6 +1009,7 @@ mod tests {
             offset: (0, 0),
             fit: Fit::Stretch,
             placeholder: false,
+            laid_out_cell: (10, 20),
         }
     }
 
@@ -878,6 +1069,235 @@ mod tests {
         let last = String::from_utf8_lossy(&comp.finish_frame(&buf, &host)).into_owned();
         assert!(last.contains("a=d,d=i,i=1,p=16777217,q=2"), "{last}");
         assert!(last.contains("a=d,d=I,i=1,q=2"), "{last}");
+    }
+
+    /// When the test's slides started: one instant, so a slide is the same
+    /// effect from frame to frame.
+    fn slide_start() -> std::time::Instant {
+        static AT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        *AT.get_or_init(std::time::Instant::now)
+    }
+
+    /// A frame where the pane at (2, 1, 10, 4) shows the 4×2 image at its
+    /// top-left (or, without `img`, shows nothing), and then the frame's
+    /// animations moved cells as `motions` say, each over its area.
+    fn animated_frame(
+        host: &GraphicsHost,
+        comp: &mut ImageCompositor,
+        img: Option<&Arc<ImageData>>,
+        motions: &[(Rect, CellMotion)],
+    ) -> String {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 6));
+        let pane = Rect::new(2, 1, 10, 4);
+        let draws = img.map(|img| vec![draw(img.clone(), (0, 0), (4, 2))]);
+        paint_pane_images(&mut buf, pane, draws.unwrap_or_default(), host, true, None);
+        comp.collect(&buf, host);
+        let motions: Vec<AreaMotion> = motions
+            .iter()
+            .map(|&(area, motion)| AreaMotion {
+                id: crate::view::animation::AnimationId::from_raw(7),
+                area,
+                started: slide_start(),
+                motion,
+            })
+            .collect();
+        let sixel = host.backend() == GraphicsBackend::Sixel;
+        comp.follow_motions(&motions, buf.area, sixel);
+        String::from_utf8_lossy(&comp.finish_frame(&buf, host)).into_owned()
+    }
+
+    /// [`animated_frame`] with at most one motion, over the pane.
+    fn moved_frame(
+        host: &GraphicsHost,
+        comp: &mut ImageCompositor,
+        img: Option<&Arc<ImageData>>,
+        motion: Option<CellMotion>,
+    ) -> String {
+        let pane = Rect::new(2, 1, 10, 4);
+        let motions: Vec<_> = motion.map(|m| (pane, m)).into_iter().collect();
+        animated_frame(host, comp, img, &motions)
+    }
+
+    fn slide(incoming: (i32, i32), outgoing: Option<(i32, i32)>) -> Option<CellMotion> {
+        Some(CellMotion::Shift { incoming, outgoing })
+    }
+
+    /// A slide over the 10-column pane: the incoming content `left` columns
+    /// from home, the outgoing one pushed ahead of it.
+    fn push(left: i32) -> Option<CellMotion> {
+        slide((left, 0), Some((left - 10, 0)))
+    }
+
+    #[test]
+    fn a_slide_moves_the_image_with_its_pane_and_cuts_it_to_the_pane() {
+        let host = host(GraphicsBackend::Kitty);
+        let mut comp = ImageCompositor::default();
+        let img = image(40, 40);
+        // Sliding in from the right, 7 columns to go: three of its four
+        // columns are in the pane.
+        let out = moved_frame(&host, &mut comp, Some(&img), slide((7, 0), None));
+        assert!(out.contains("\x1b[2;10H"), "{out}");
+        assert!(out.contains(",c=3,r=2,"), "{out}");
+        // Arrived.
+        let out = moved_frame(&host, &mut comp, Some(&img), slide((0, 0), None));
+        assert!(out.contains("\x1b[2;3H"), "{out}");
+        // Another tab slides in and pushes it out to the left: what was on
+        // screen goes with the outgoing content, two columns gone — moved,
+        // not deleted and placed again.
+        let out = moved_frame(&host, &mut comp, None, push(8));
+        assert!(out.contains("\x1b[2;3H"), "{out}");
+        assert!(out.contains(",c=2,r=2,"), "{out}");
+        assert!(!out.contains("a=d,d=i"), "{out}");
+        // Further out: still the picture the slide began with, not what the
+        // last frame showed (which was already cut).
+        let out = moved_frame(&host, &mut comp, None, push(7));
+        assert!(out.contains("\x1b[2;3H"), "{out}");
+        assert!(out.contains(",c=1,r=2,"), "{out}");
+        // Out of the pane.
+        let out = moved_frame(&host, &mut comp, None, push(0));
+        assert!(out.contains("a=d,d=i"), "{out}");
+        // The slide is over: nothing comes back.
+        assert_eq!(moved_frame(&host, &mut comp, None, None), "");
+    }
+
+    /// Under sixel an image is left out while a slide moves it, and drawn
+    /// once it comes to rest: each frame would encode it afresh.
+    #[test]
+    fn under_sixel_a_sliding_image_waits_for_the_slide_to_end() {
+        let host = host(GraphicsBackend::Sixel);
+        let mut comp = ImageCompositor::default();
+        let img = image(40, 40);
+        let out = moved_frame(&host, &mut comp, Some(&img), slide((7, 0), None));
+        assert!(!out.contains("\x1bP"), "{out}");
+        let out = moved_frame(&host, &mut comp, Some(&img), slide((0, 0), None));
+        assert!(out.contains("\x1b[2;3H\x1bP"), "{out}");
+        // Pushed out: gone at once, its cells written back.
+        let out = moved_frame(&host, &mut comp, None, push(8));
+        assert!(!out.contains("\x1bP"), "{out}");
+        assert!(out.contains("\x1b[2;3H"), "{out}");
+    }
+
+    /// A slide over only part of an image moves that part; the rest stays
+    /// where its cells are.
+    #[test]
+    fn a_slide_over_part_of_an_image_leaves_the_rest_in_place() {
+        let host = host(GraphicsBackend::Kitty);
+        let mut comp = ImageCompositor::default();
+        let img = image(40, 40);
+        // The slide covers the image's first row (screen row 1) only.
+        let top = Rect::new(0, 0, 20, 2);
+        let shift = CellMotion::Shift {
+            incoming: (5, 0),
+            outgoing: None,
+        };
+        let out = animated_frame(&host, &mut comp, Some(&img), &[(top, shift)]);
+        assert!(out.contains("\x1b[3;3H"), "the second row in place: {out}");
+        assert!(out.contains("\x1b[2;8H"), "the first row moved: {out}");
+    }
+
+    /// A later effect moves what an earlier one pushed out: the wave over a
+    /// slide leaves out the outgoing image too.
+    #[test]
+    fn the_wave_over_a_slide_leaves_out_what_the_slide_pushes_out() {
+        let host = host(GraphicsBackend::Kitty);
+        let mut comp = ImageCompositor::default();
+        let img = image(40, 40);
+        moved_frame(&host, &mut comp, Some(&img), None);
+        let pane = Rect::new(2, 1, 10, 4);
+        let out = animated_frame(
+            &host,
+            &mut comp,
+            None,
+            &[
+                (pane, push(8).unwrap()),
+                (Rect::new(0, 0, 20, 6), CellMotion::Scatter),
+            ],
+        );
+        assert!(out.contains("a=d,d=i"), "{out}");
+        assert!(!out.contains("a=p"), "{out}");
+    }
+
+    /// An effect's area left over from a bigger screen: what it moves is
+    /// cut to the screen.
+    #[test]
+    fn a_slide_area_past_the_screen_is_cut_to_it() {
+        let host = host(GraphicsBackend::Kitty);
+        let mut comp = ImageCompositor::default();
+        let img = image(40, 40);
+        let wide = Rect::new(0, 0, 40, 6);
+        let shift = CellMotion::Shift {
+            incoming: (17, 0),
+            outgoing: None,
+        };
+        let out = animated_frame(&host, &mut comp, Some(&img), &[(wide, shift)]);
+        // At column 19, the screen's last: one column of it.
+        assert!(out.contains("\x1b[2;20H"), "{out}");
+        assert!(out.contains(",c=1,r=2,"), "{out}");
+    }
+
+    #[test]
+    fn under_the_wave_the_image_is_left_out() {
+        let host = host(GraphicsBackend::Kitty);
+        let mut comp = ImageCompositor::default();
+        let img = image(4, 4);
+        moved_frame(&host, &mut comp, Some(&img), None);
+        let out = moved_frame(&host, &mut comp, Some(&img), Some(CellMotion::Scatter));
+        assert!(out.contains("a=d,d=i"), "{out}");
+        let out = moved_frame(&host, &mut comp, Some(&img), None);
+        assert!(out.contains("\x1b[2;3H\x1b_Ga=p"), "{out}");
+    }
+
+    /// A frame where the 2×1-cell placement of a 20×20 px image, laid out
+    /// at its own size with 10×20 px cells, is at (2, 1).
+    fn natural_frame(host: &GraphicsHost, comp: &mut ImageCompositor) -> String {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 6));
+        let mut d = draw(image(20, 20), (0, 0), (2, 1));
+        d.fit = Fit::Natural;
+        paint_pane_images(&mut buf, Rect::new(2, 1, 10, 4), vec![d], host, true, None);
+        comp.collect(&buf, host);
+        String::from_utf8_lossy(&comp.finish_frame(&buf, host)).into_owned()
+    }
+
+    #[test]
+    fn a_natural_size_image_keeps_its_cells_when_the_cell_size_changes() {
+        let host = host(GraphicsBackend::Kitty);
+        let mut comp = ImageCompositor::default();
+        // The cell size it was laid out with: its own size, nothing more.
+        let out = natural_frame(&host, &mut comp);
+        assert!(out.contains("C=1,i=1,x=0,y=0,w=20,h=20,"), "{out}");
+        // The outer terminal's font shrank: the outer kitty would draw it
+        // at 20 px, over four cells. It is told its cells by one side (here
+        // both bind: two columns are one row tall), keeping its aspect.
+        host.set_cell_size(5, 10);
+        comp.reset();
+        let out = natural_frame(&host, &mut comp);
+        assert!(out.contains("C=1,i=2,c=2,x=0,y=0,w=20,h=20,"), "{out}");
+        // Back to the cell size it was laid out with: its own size again.
+        host.set_cell_size(10, 20);
+        let out = natural_frame(&host, &mut comp);
+        assert!(out.contains("C=1,i=3,x=0,y=0,w=20,h=20,"), "{out}");
+    }
+
+    /// A layer that only recolors the cells it covers — the tab drop zone's
+    /// wash — covers an image like any other.
+    #[test]
+    fn a_wash_that_only_changes_the_background_cuts_it() {
+        let host = host(GraphicsBackend::Kitty);
+        let mut comp = ImageCompositor::default();
+        let img = image(4, 4);
+        let out = frame(&host, &mut comp, &img, |buf| {
+            for x in 4..20 {
+                for y in 0..6 {
+                    buf[(x, y)].bg = Color::Rgb(0, 90, 200);
+                }
+            }
+        });
+        // Columns 2 and 3 are uncovered: the piece left of the wash.
+        assert!(
+            out.contains("\x1b[2;3H\x1b_Ga=p,q=2,C=1,i=1,c=2,r=2,"),
+            "{out}"
+        );
+        assert!(!out.contains("c=4"), "{out}");
     }
 
     #[test]

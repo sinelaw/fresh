@@ -6227,3 +6227,310 @@ fn kitty_graphics_image_scrolls_back_into_view_with_its_text() {
     assert!(harness.screen_to_string().contains("END_2"));
     assert_eq!(red_half_block_cells(&harness), 0);
 }
+
+/// The kitty-graphics placements Fresh has on an outer kitty, kept up to
+/// date from the image output of each frame: (image, placement) → the cell
+/// it was put at.
+#[derive(Default)]
+struct OuterKittyPlacements(std::collections::HashMap<(String, String), (u16, u16)>);
+
+impl OuterKittyPlacements {
+    /// Follow one batch of output: placements (each right after the cursor
+    /// move that positions it) and deletions.
+    fn read(&mut self, out: &[u8]) {
+        let out = String::from_utf8_lossy(out);
+        let mut before = "";
+        for (n, chunk) in out.split("\x1b_G").enumerate() {
+            if n > 0 {
+                let control = &chunk[..chunk.find(&[';', '\x1b'][..]).unwrap_or(chunk.len())];
+                let key = |k: &str| {
+                    control
+                        .split(',')
+                        .find_map(|kv| kv.strip_prefix(k).and_then(|v| v.strip_prefix('=')))
+                        .unwrap_or("")
+                        .to_string()
+                };
+                match (key("a").as_str(), key("d").as_str()) {
+                    ("p", _) if key("U").is_empty() => {
+                        // `ESC [ row ; col H` just before it.
+                        let cup = before.rsplit("\x1b[").next().unwrap();
+                        let (row, col) = cup.strip_suffix('H').unwrap().split_once(';').unwrap();
+                        let at = (
+                            col.parse::<u16>().unwrap() - 1,
+                            row.parse::<u16>().unwrap() - 1,
+                        );
+                        self.0.insert((key("i"), key("p")), at);
+                    }
+                    ("d", "i") => {
+                        self.0.remove(&(key("i"), key("p")));
+                    }
+                    ("d", "I") => {
+                        let image = key("i");
+                        self.0.retain(|(i, _), _| *i != image);
+                    }
+                    _ => {}
+                }
+            }
+            before = chunk;
+        }
+    }
+
+    fn cells(&self) -> Vec<(u16, u16)> {
+        let mut cells: Vec<_> = self.0.values().copied().collect();
+        cells.sort();
+        cells
+    }
+}
+
+/// Where (column, row) the line printed after the slide test's image is on
+/// screen, if all of it is.
+fn q_marker_at(harness: &EditorTestHarness) -> Option<(u16, u16)> {
+    let screen = harness.screen_to_string();
+    screen.lines().enumerate().find_map(|(row, line)| {
+        let byte = line.find("QQQQQQQQ")?;
+        Some((line[..byte].chars().count() as u16, row as u16))
+    })
+}
+
+/// A tab-switch slide moves a terminal's images with the pane's text: as
+/// the terminal slides back in, and as it slides out, each frame has the
+/// image right above the line printed after it, wherever that line is, and
+/// none once the line is out of the pane. They used to sit at their final
+/// place from the slide's first frame, over the file sliding out, and
+/// vanish at once when the terminal slid out.
+#[test]
+#[cfg_attr(target_os = "windows", ignore)] // Uses a Unix shell's printf
+fn kitty_graphics_image_slides_with_its_pane_on_a_tab_switch() {
+    if harness_or_skip(1, 1).is_none() {
+        return;
+    }
+    let mut config = Config::default();
+    config.editor.animations = true;
+    let mut harness = EditorTestHarness::with_temp_project_and_config(80, 24, config).unwrap();
+    let file = harness.project_dir().unwrap().join("notes.txt");
+    std::fs::write(&file, "plain words in a file\n").unwrap();
+    harness.open_file(&file).unwrap();
+    harness
+        .editor_mut()
+        .configure_terminal_graphics(|name| (name == "TERM").then(|| "xterm-kitty".to_string()));
+    harness.editor_mut().open_terminal();
+    // On a line of its own (the shell's prompt can come after the typed
+    // line's echo), the image, then a line of eight Qs — typed as `\121` so
+    // the command line shows none: any Q on screen is that line's.
+    harness.editor_mut().active_window_mut().send_terminal_input(
+        b"echo; printf '\\033_Ga=T,f=24,s=2,v=2,c=4,r=2,q=2;/wAA/wAA/wAA/wAA\\033\\\\'; echo; printf '\\121%.0s' 1 2 3 4 5 6 7 8; echo\n",
+    );
+    harness
+        .wait_until(|h| {
+            q_marker_at(h).is_some() && !h.editor().active_window().animations.is_active()
+        })
+        .unwrap();
+    let mut placements = OuterKittyPlacements::default();
+    placements.read(&harness.editor_mut().take_graphics_output());
+    let home = q_marker_at(&harness).unwrap();
+    assert_eq!(
+        placements.cells(),
+        vec![(home.0, home.1 - 2)],
+        "{}",
+        harness.screen_to_string()
+    );
+
+    let mut moved_frames = 0;
+    for into_terminal in [false, true] {
+        if into_terminal {
+            harness.editor_mut().next_buffer();
+        } else {
+            harness.editor_mut().prev_buffer();
+        }
+        // By time, not by frames: a slide takes ~260 ms however fast a
+        // frame is.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            harness.render().unwrap();
+            placements.read(&harness.editor_mut().take_graphics_output());
+            let screen = harness.screen_to_string();
+            if let Some((x, y)) = q_marker_at(&harness) {
+                assert_eq!(
+                    placements.cells(),
+                    vec![(x, y - 2)],
+                    "the image is not right above its line:\n{screen}"
+                );
+                if (x, y) != home {
+                    moved_frames += 1;
+                }
+            } else if !screen.contains('Q') {
+                assert_eq!(
+                    placements.cells(),
+                    vec![],
+                    "an image shows while its pane is out of view:\n{screen}"
+                );
+            }
+            if !harness.editor().active_window().animations.is_active() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the slide never ended"
+            );
+        }
+    }
+    // Back where it started, and the frames in between were checked.
+    assert_eq!(q_marker_at(&harness), Some(home));
+    assert_eq!(placements.cells(), vec![(home.0, home.1 - 2)]);
+    assert!(moved_frames > 0, "no frame caught the slide");
+}
+
+/// The columns an outer kitty draws each placement over, from the frames'
+/// image output so far: (first column, row) → how many columns. A
+/// placement given its columns (`c`) takes that many; one given only its
+/// rows (`r`) as wide as its source (`w`×`h`) is at that height; one at its
+/// own size its source width — in `cell`-pixel cells.
+fn outer_kitty_extents(out: &[u8], cell: (u32, u32)) -> Vec<((u16, u16), u32)> {
+    let out = String::from_utf8_lossy(out);
+    let mut before = "";
+    let mut shown = std::collections::HashMap::new();
+    for (n, chunk) in out.split("\x1b_G").enumerate() {
+        if n > 0 {
+            let control = &chunk[..chunk.find(&[';', '\x1b'][..]).unwrap_or(chunk.len())];
+            let key = |k: &str| {
+                control
+                    .split(',')
+                    .find_map(|kv| kv.strip_prefix(k).and_then(|v| v.strip_prefix('=')))
+                    .map(str::to_string)
+            };
+            match key("a").as_deref() {
+                Some("p") if key("U").is_none() => {
+                    let cup = before.rsplit("\x1b[").next().unwrap();
+                    let (row, col) = cup.strip_suffix('H').unwrap().split_once(';').unwrap();
+                    let at = (
+                        col.parse::<u16>().unwrap() - 1,
+                        row.parse::<u16>().unwrap() - 1,
+                    );
+                    let num = |k: &str| key(k).unwrap().parse::<u32>().unwrap();
+                    let cols = match (key("c"), key("r")) {
+                        (Some(c), _) => c.parse().unwrap(),
+                        (None, Some(r)) => {
+                            let r: u32 = r.parse().unwrap();
+                            (r * cell.1 * num("w")).div_ceil(num("h") * cell.0)
+                        }
+                        (None, None) => num("w").div_ceil(cell.0),
+                    };
+                    shown.insert((key("i"), key("p")), (at, cols));
+                }
+                Some("d") => {
+                    let (i, p) = (key("i"), key("p"));
+                    shown.retain(|(si, sp), _| !(*si == i && (p.is_none() || *sp == p)));
+                }
+                _ => {}
+            }
+        }
+        before = chunk;
+    }
+    let mut v: Vec<_> = shown.into_values().collect();
+    v.sort();
+    v
+}
+
+/// A terminal showing a 60×20 px image at its own size (no `c`/`r`) at
+/// column 31 — cells 30..36 with the 10×20 px cells it is laid out with —
+/// on an outer kitty whose font then shrinks to 4×8 px cells, where at its
+/// own size it would span 15 columns. Returns the harness, the image's
+/// screen row and the image output so far.
+fn natural_size_image_after_a_font_change() -> Option<(EditorTestHarness, u16, Vec<u8>)> {
+    let mut harness = harness_or_skip(80, 24)?;
+    harness
+        .editor_mut()
+        .configure_terminal_graphics(|name| (name == "TERM").then(|| "xterm-kitty".to_string()));
+    harness.editor_mut().graphics_host().set_cell_size(10, 20);
+    harness.editor_mut().open_terminal();
+    let raw = [0u8, 0, 255].repeat(60 * 20);
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    std::io::Write::write_all(&mut z, &raw).unwrap();
+    let payload = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        z.finish().unwrap(),
+    );
+    let cmd = format!(
+        "echo; printf '\\033[31G\\033_Ga=T,f=24,s=60,v=20,o=z,q=2;{payload}\\033\\\\'; echo; echo IMG_$((40+2))\n"
+    );
+    harness
+        .editor_mut()
+        .active_window_mut()
+        .send_terminal_input(cmd.as_bytes());
+    harness.wait_until(image_done).unwrap();
+    let mut out = harness.editor_mut().take_graphics_output();
+    let img = screen_row_of(&harness, "IMG_42").unwrap() - 1;
+    assert_eq!(outer_kitty_extents(&out, (10, 20)), vec![((30, img), 6)]);
+    harness.editor_mut().graphics_host().set_cell_size(4, 8);
+    harness.render().unwrap();
+    out.extend(harness.editor_mut().take_graphics_output());
+    Some((harness, img, out))
+}
+
+/// An image at its own size keeps the cells it was laid out in when the
+/// outer terminal's cell size changes (its font did), as kitty keeps a
+/// placement's cells on a font change. It used to go to the outer kitty
+/// without a size, which drew it at its old size in pixels: over the cells
+/// below and beside it, past its pane.
+#[test]
+#[cfg_attr(target_os = "windows", ignore)] // Uses a Unix shell's printf
+fn natural_size_image_keeps_its_cells_when_the_outer_cell_size_changes() {
+    let _sh = pin_posix_shell();
+    let Some((_harness, img, out)) = natural_size_image_after_a_font_change() else {
+        return;
+    };
+    assert_eq!(outer_kitty_extents(&out, (4, 8)), vec![((30, img), 6)]);
+}
+
+/// A layer over the cells beside an image — the drop zone of a tab dragged
+/// to the pane's right half, from column 40 — has nothing of it showing
+/// through, after the outer cell size changed too: it used to be drawn at
+/// its old size in pixels, past its cells and into the drop zone, where the
+/// cover check (which knows only the image's cells) could not hide it.
+#[test]
+#[cfg_attr(target_os = "windows", ignore)] // Uses a Unix shell's printf
+fn drop_zone_hides_all_of_an_image_beside_it() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    let _sh = pin_posix_shell();
+    let Some((mut harness, _img, mut out)) = natural_size_image_after_a_font_change() else {
+        return;
+    };
+    let screen = harness.screen_to_string();
+    let tab_col = screen.lines().nth(1).unwrap().find("Terminal").unwrap() as u16;
+    let zone_bg = |h: &EditorTestHarness| h.buffer()[(60u16, 12u16)].bg;
+    let plain_bg = zone_bg(&harness);
+    let at = |kind, column, row| MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::empty(),
+    };
+    harness
+        .send_mouse(at(MouseEventKind::Down(MouseButton::Left), tab_col, 1))
+        .unwrap();
+    for col in [tab_col + 2, 50, 70, 78] {
+        harness
+            .send_mouse(at(MouseEventKind::Drag(MouseButton::Left), col, 10))
+            .unwrap();
+        harness.render().unwrap();
+    }
+    assert_ne!(
+        zone_bg(&harness),
+        plain_bg,
+        "no drop zone over the right half"
+    );
+    out.extend(harness.editor_mut().take_graphics_output());
+    let extents = outer_kitty_extents(&out, (4, 8));
+    assert!(
+        !extents.is_empty(),
+        "the image is still shown left of the zone"
+    );
+    for ((x, _), cols) in extents {
+        assert!(
+            u32::from(x) + cols <= 40,
+            "drawn over columns {x}..{} under the drop zone:\n{}",
+            u32::from(x) + cols,
+            harness.screen_to_string()
+        );
+    }
+}

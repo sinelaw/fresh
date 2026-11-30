@@ -79,6 +79,39 @@ impl AnimationId {
     }
 }
 
+/// How an effect moved the cells of its area on the frame it last painted.
+///
+/// Things drawn over the frame's cells rather than in them — the terminals'
+/// images, sent to the outer terminal after the frame — are placed where the
+/// panes painted them, before the effects run; this is what they need to
+/// follow the cells they belong to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CellMotion {
+    /// Everything painted in the area this frame moved by `incoming`
+    /// (columns, rows) and is cut to the area. With `outgoing`, the last
+    /// frame's content as it was when the effect began is shown too, moved
+    /// by that much and cut to the area, wherever the new content isn't.
+    Shift {
+        incoming: (i32, i32),
+        outgoing: Option<(i32, i32)>,
+    },
+    /// The area's cells are moved about in no way that keeps a picture
+    /// whole (the wave): nothing drawn over them can follow.
+    Scatter,
+}
+
+/// One running effect's [`CellMotion`] on the last frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AreaMotion {
+    pub id: AnimationId,
+    pub area: Rect,
+    /// When the effect started: with `area`, names one effect across
+    /// frames. Ids alone do not — each window's runner counts its own, and
+    /// plugins choose theirs.
+    pub started: Instant,
+    pub motion: CellMotion,
+}
+
 pub trait FrameEffect {
     /// Optionally capture the pre-paint ("before") state of `area` from
     /// the buffer at the start of a render pass. Called by the runner
@@ -88,6 +121,13 @@ pub trait FrameEffect {
     fn capture_before(&mut self, _buf: &Buffer, _area: Rect) {}
 
     fn apply(&mut self, buf: &mut Buffer, area: Rect, elapsed: Duration) -> EffectStatus;
+
+    /// How the last `apply` moved the area's cells. Default: it left them
+    /// where they were (colors and a few painted cells don't move a
+    /// picture drawn over them).
+    fn motion(&self) -> Option<CellMotion> {
+        None
+    }
 }
 
 /// True iff `outer` fully contains `inner` (all corners inside).
@@ -116,6 +156,9 @@ pub struct SlideIn {
     duration: Duration,
     after: Option<SlideSnapshot>,
     before: Option<SlideSnapshot>,
+    /// Where the last `apply` put the incoming content and, when it showed
+    /// it, the outgoing one.
+    motion: Option<CellMotion>,
 }
 
 struct SlideSnapshot {
@@ -130,6 +173,7 @@ impl SlideIn {
             duration,
             after: None,
             before: None,
+            motion: None,
         }
     }
 
@@ -148,6 +192,10 @@ impl SlideIn {
 }
 
 impl FrameEffect for SlideIn {
+    fn motion(&self) -> Option<CellMotion> {
+        self.motion
+    }
+
     fn capture_before(&mut self, buf: &Buffer, area: Rect) {
         if self.before.is_none() {
             self.before = Some(Self::snapshot_area(buf, area));
@@ -208,6 +256,11 @@ impl FrameEffect for SlideIn {
             Edge::Right => (0, offset_col - area.width as i32),
             Edge::Left => (0, offset_col + area.width as i32),
         };
+
+        self.motion = Some(CellMotion::Shift {
+            incoming: (offset_col, offset_row),
+            outgoing: before.map(|_| (before_offset_col, before_offset_row)),
+        });
 
         let blank = Cell::default();
         for dy in 0..area.height {
@@ -887,6 +940,10 @@ impl WaveEffect {
 }
 
 impl FrameEffect for WaveEffect {
+    fn motion(&self) -> Option<CellMotion> {
+        Some(CellMotion::Scatter)
+    }
+
     fn apply(&mut self, buf: &mut Buffer, area: Rect, elapsed: Duration) -> EffectStatus {
         let t = if self.duration.is_zero() {
             1.0
@@ -1078,6 +1135,9 @@ pub struct AnimationRunner {
     /// test to detect that an effect was kicked off without having to
     /// catch the transient `is_active()` window between polling ticks.
     total_started: u64,
+    /// How the effects the last `apply_all` ran moved their areas' cells,
+    /// in the order they ran ([`Self::motions`]).
+    motions: Vec<AreaMotion>,
 }
 
 impl Default for AnimationRunner {
@@ -1093,6 +1153,7 @@ impl AnimationRunner {
             active: Vec::new(),
             total_started: 0,
             settle_owed: false,
+            motions: Vec::new(),
         }
     }
 
@@ -1227,6 +1288,7 @@ impl AnimationRunner {
 
     pub fn apply_all(&mut self, buf: &mut Buffer) {
         let now = Instant::now();
+        self.motions.clear();
         for e in self.active.iter_mut() {
             let effective_start = e.started + e.delay;
             if now < effective_start {
@@ -1234,11 +1296,27 @@ impl AnimationRunner {
             }
             let elapsed = now - effective_start;
             e.status = e.effect.apply(buf, e.area, elapsed);
+            if let Some(motion) = e.effect.motion() {
+                self.motions.push(AreaMotion {
+                    id: e.id,
+                    area: e.area,
+                    started: e.started,
+                    motion,
+                });
+            }
             if e.status == EffectStatus::Done {
                 self.settle_owed = true;
             }
         }
         self.active.retain(|e| e.status == EffectStatus::Running);
+    }
+
+    /// How the last [`Self::apply_all`] moved cells, effect by effect in the
+    /// order they were applied — including an effect that finished on it.
+    /// Read by whatever draws over the frame's cells and must move with
+    /// them (`app::terminal_images`).
+    pub fn motions(&self) -> &[AreaMotion] {
+        &self.motions
     }
 
     /// Whether an effect finished on the last frame, so one more frame is
