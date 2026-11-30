@@ -440,7 +440,9 @@ which writes the core setting through the `saveSetting` plugin API.
 
 ## 5. The dock UX
 
-All UI is plugin-side (orchestrator.ts). Shipped surfaces:
+All UI is plugin-side: `plugins/orchestrator.ts` and the modules in
+`plugins/orchestrator/` (see the code map at the top of `orchestrator.ts`).
+Shipped surfaces:
 
 - **Dock** — persistent left-column session list, in compact rows or two-line
   cards (see below). Toggled via `orchestrator_dock_toggle`. Live-switch with

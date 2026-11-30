@@ -776,7 +776,7 @@ Every question this note opened has been answered and folded into the design:
   *within* the tour, and having it throw you into the editor would make
   browsing a long tour cost a round trip back to the dock each time.
 - **Authoring is delegated to agents**, not an in-editor recorder. The Fresh
-  CLI system prompt (`FRESH_CLI_SYSTEM_PROMPT` in `orchestrator.ts`, injected
+  CLI system prompt (`FRESH_CLI_SYSTEM_PROMPT` in `orchestrator/agents.ts`, injected
   when "Teach Fresh CLI" is on) carries a recipe showing an agent how to write
   a manifest and open it, and the plugin publishes
   `getPluginApi("code-tour").openTour(path)` so a script can drive it. An agent
