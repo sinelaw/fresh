@@ -301,10 +301,16 @@ fn heading_marks_survive_exploring_the_document() {
     // plugin has decorated. Exploring the document therefore shortens it, by
     // design, and every mark below the part already visited slides up a row or
     // two as that happens. What must not change is which headings are marked.
+    //
+    // Counted as "no fewer", not "as many": the track has fewer cells than the
+    // document has rows, so headings a few rows apart can share a cell. The
+    // shorter document after exploring spreads them over more of the track,
+    // and two that shared a cell before can each have one after. A mark lost
+    // to a whole-namespace replace still shows, as the drop to the last
+    // page's two or three.
     let after = marker_rows(&harness);
-    assert_eq!(
-        after.len(),
-        initial.len(),
+    assert!(
+        after.len() >= initial.len(),
         "every heading should still be marked after exploring the document; \
          before {initial:?}, after {after:?}"
     );
