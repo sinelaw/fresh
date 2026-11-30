@@ -21,8 +21,8 @@
  * a plugin adds with `registerSource` on this plugin's API. Projects are
  * resolved by `lib/project_identity.ts`, as the session scan resolves them.
  * It keeps only its own lens and pins. Sorting, grouping and layout are pure
- * and live in `lib/workboard_model.ts`, `lib/workboard_view.ts` and
- * `lib/workboard_sources.ts`.
+ * and live in the plugin's own modules: `workboard/model.ts`,
+ * `workboard/view.ts` and `workboard/sources.ts`.
  */
 
 import type { LiveSession } from "./lib/live_sessions.ts";
@@ -52,8 +52,8 @@ import {
   type WorkboardSource,
   type WorkspaceLike,
   withoutCovered,
-} from "./lib/workboard_model.ts";
-import { detectedItems, liveSessionItem, parseDetectedItemId } from "./lib/workboard_sources.ts";
+} from "./workboard/model.ts";
+import { detectedItems, liveSessionItem, parseDetectedItemId } from "./workboard/sources.ts";
 import {
   cardItemKey,
   cardKeyOf,
@@ -66,7 +66,7 @@ import {
   listKey,
   panelSpec,
   treeItemKeys,
-} from "./lib/workboard_view.ts";
+} from "./workboard/view.ts";
 
 const editor = getEditor();
 

@@ -1,4 +1,4 @@
-/** The Workboard's own session sources (`lib/workboard_sources.ts`): running
+/** The Workboard's own session sources (`workboard/sources.ts`): running
  *  sessions and found sessions as board items. */
 import type { DetectedSession } from "../lib/discovery.ts";
 import type { LiveSession } from "../lib/live_sessions.ts";
@@ -7,7 +7,7 @@ import {
   detectedItems,
   liveSessionItem,
   parseDetectedItemId,
-} from "../lib/workboard_sources.ts";
+} from "../workboard/sources.ts";
 
 let failures = 0;
 function eq(actual: unknown, expected: unknown, name: string): void {

@@ -1,8 +1,8 @@
-/** Workboard's widget spec (`lib/workboard_view.ts`): which widgets the
+/** Workboard's widget spec (`workboard/view.ts`): which widgets the
  *  panel is built from, their keys, and what each card says. Layout itself
  *  is the host's, so nothing here measures; the one size rule tested is that
  *  the plugin hands the host none. */
-import { type Card, cardKey, type WorkspaceLike } from "../lib/workboard_model.ts";
+import { type Card, cardKey, type WorkspaceLike } from "../workboard/model.ts";
 import {
   cardItemKey,
   cardKeyOf,
@@ -14,7 +14,7 @@ import {
   statusText,
   treeItemKeys,
   type ViewInput,
-} from "../lib/workboard_view.ts";
+} from "../workboard/view.ts";
 
 let failures = 0;
 function eq(actual: unknown, expected: unknown, name: string): void {

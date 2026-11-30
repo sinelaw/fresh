@@ -7,10 +7,10 @@
  * unit-tested without an editor (`tests/workboard_sources.test.ts`).
  */
 
-import { baseName } from "./agent_scanner.ts";
-import type { DetectedSession } from "./discovery.ts";
-import { type LiveSession, liveDetail } from "./live_sessions.ts";
-import type { WorkboardItem } from "./workboard_model.ts";
+import { baseName } from "../lib/agent_scanner.ts";
+import type { DetectedSession } from "../lib/discovery.ts";
+import { type LiveSession, liveDetail } from "../lib/live_sessions.ts";
+import type { WorkboardItem } from "./model.ts";
 
 /** A running session outside the editor, as a board item. */
 export function liveSessionItem(s: LiveSession): WorkboardItem {

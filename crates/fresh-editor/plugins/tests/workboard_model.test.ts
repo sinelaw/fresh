@@ -1,4 +1,4 @@
-/** Workboard's sorting, grouping and Board placement (`lib/workboard_model.ts`). */
+/** Workboard's sorting, grouping and Board placement (`workboard/model.ts`). */
 import {
   autoColumn,
   beaconText,
@@ -21,7 +21,7 @@ import {
   type WorkboardSource,
   type WorkspaceLike,
   withoutCovered,
-} from "../lib/workboard_model.ts";
+} from "../workboard/model.ts";
 
 let failures = 0;
 function eq(actual: unknown, expected: unknown, name: string): void {

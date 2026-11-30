@@ -29,7 +29,9 @@ the New Workspace form, creating workspaces and the rest are modules in
 `orchestrator/`, which the plugin bundles as it does `lib/` (see the code map
 at the top of `orchestrator.ts`). The modules keep no module-level mutable
 state: each exports a state type and a `create…()` factory, and the entry
-builds them all into one context. A plugin's own folder is copied with it by
+builds them all into one context. `workboard.ts` keeps its model, view and
+session sources in `workboard/` the same way; they are pure, so they hold no
+state at all. A plugin's own folder is copied with it by
 the test harness's `copy_plugin`, and left out of an embedded build once the
 plugin is precompiled.
 

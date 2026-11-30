@@ -29,7 +29,7 @@ import {
   treeNode,
   type TreeNode,
   type WidgetSpec,
-} from "./widgets.ts";
+} from "../lib/widgets.ts";
 import {
   type AgentState,
   type Card,
@@ -44,7 +44,7 @@ import {
   LENSES,
   type LensId,
   projectOf,
-} from "./workboard_model.ts";
+} from "./model.ts";
 
 /** The glyph and colour for each state — the Orchestrator dock's own, so a
  *  workspace reads the same on both. */
