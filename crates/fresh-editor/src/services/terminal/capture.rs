@@ -1,0 +1,314 @@
+//! Pictures drawn by a program, for showing outside a terminal pane.
+//!
+//! Some programs draw a picture only into a terminal: `kitten icat` (kitty's
+//! own, which reads most image formats), `chafa -f kitty`, `timg`. They ask
+//! the terminal whether it shows kitty graphics and how large its cells are,
+//! and send the picture with the kitty graphics protocol once it answers;
+//! with no terminal they refuse to start. Fresh's terminal already answers
+//! them ([`super::graphics`]), so [`capture`] runs the program in one that no
+//! pane shows, waits for it to finish, and keeps what it drew: the images it
+//! placed, positioned in the cells of that terminal. A buffer can then show
+//! them wherever it likes (`app::buffer_images`), by the same means a
+//! terminal pane shows its program's images.
+
+use super::graphics::{GraphicsBackend, GraphicsHost, ImageAdvertising, ImageDraw};
+use super::TerminalState;
+use portable_pty::CommandBuilder;
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+/// What a program drew: its images, positioned from the top-left of the
+/// smallest rectangle of cells holding all of them, and that rectangle's
+/// size.
+#[derive(Debug, Clone)]
+pub struct CapturedImage {
+    pub draws: Vec<ImageDraw>,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+/// A program to run, and the terminal it runs in.
+#[derive(Debug, Clone)]
+pub struct CaptureRequest {
+    pub command: String,
+    pub args: Vec<String>,
+    pub cwd: Option<PathBuf>,
+    /// The terminal's size in cells: room for what the program draws.
+    pub cols: u16,
+    pub rows: u16,
+    /// The outer terminal's cell size in pixels, which the program sizes its
+    /// picture by.
+    pub cell: (u16, u16),
+    /// How long the program may take before it is stopped.
+    pub timeout: Duration,
+}
+
+/// Output kept for an error message from a program that drew nothing.
+const MAX_ERROR_CHARS: usize = 300;
+
+/// Run the program in a terminal no pane shows and return what it drew.
+/// Blocks until it exits (or times out): call it off the editor thread.
+///
+/// An error says why nothing was drawn: the program could not be started,
+/// took too long, or finished without placing an image, in which case what
+/// it printed (usually its own error) is the message.
+pub fn capture(req: &CaptureRequest) -> Result<CapturedImage, String> {
+    let (cols, rows) = (req.cols.max(1), req.rows.max(1));
+    // A row more than the picture may take: a program that ends with a
+    // newline would otherwise scroll its picture's top row away.
+    let term_rows = rows.saturating_add(1);
+    let (cw, ch) = req.cell;
+    let pair = super::manager::open_pty(
+        cols,
+        term_rows,
+        cols.saturating_mul(cw),
+        term_rows.saturating_mul(ch),
+    )?;
+
+    let mut cmd = CommandBuilder::new(&req.command);
+    cmd.args(&req.args);
+    if let Some(dir) = &req.cwd {
+        cmd.cwd(dir);
+    }
+    cmd.env("TERM", "xterm-256color");
+    let mut child = pair
+        .slave
+        .spawn_command(cmd)
+        .map_err(|e| format!("{}: {e}", req.command))?;
+    // The program holds the terminal now; with ours closed, reading ends
+    // when it exits.
+    drop(pair.slave);
+
+    let mut reader = pair
+        .master
+        .try_clone_reader()
+        .map_err(|e| format!("terminal: {e}"))?;
+    let mut writer = pair
+        .master
+        .take_writer()
+        .map_err(|e| format!("terminal: {e}"))?;
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if tx.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    // The terminal the program sees: it answers that it shows kitty
+    // graphics, at the real cell size, whatever the editor draws with.
+    let host = GraphicsHost::new();
+    host.set_backend(GraphicsBackend::Kitty);
+    host.set_advertising(ImageAdvertising::Always);
+    host.set_cell_size(cw, ch);
+    let mut state = TerminalState::new(cols, term_rows);
+    state.set_graphics_host(host);
+
+    let deadline = Instant::now() + req.timeout;
+    let mut exited = false;
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            #[allow(clippy::let_underscore_must_use)]
+            let _ = child.kill();
+            #[allow(clippy::let_underscore_must_use)]
+            let _ = child.wait();
+            return Err(format!(
+                "{} took over {} ms; stopped",
+                req.command,
+                req.timeout.as_millis()
+            ));
+        }
+        // Once the program has exited, what it wrote is in the terminal
+        // already: read until it is drained.
+        let wait = if exited {
+            Duration::from_millis(50)
+        } else {
+            (deadline - now).min(Duration::from_millis(50))
+        };
+        match rx.recv_timeout(wait) {
+            Ok(data) => {
+                state.process_output(&data);
+                // Its questions (graphics support, cell and window size,
+                // device attributes) answered as they come.
+                for reply in state.drain_pty_write_queue() {
+                    #[allow(clippy::let_underscore_must_use)]
+                    let _ = writer.write_all(reply.as_bytes());
+                }
+                #[allow(clippy::let_underscore_must_use)]
+                let _ = writer.flush();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if exited {
+                    break;
+                }
+            }
+        }
+        if !exited {
+            exited = matches!(child.try_wait(), Ok(Some(_)));
+        }
+    }
+    // A program still running when its output closed is done with it.
+    #[allow(clippy::let_underscore_must_use)]
+    let _ = child.kill();
+    #[allow(clippy::let_underscore_must_use)]
+    let _ = child.wait();
+    state.expire_sync();
+
+    let draws: Vec<ImageDraw> = state
+        .image_draws()
+        .into_iter()
+        .filter(|d| d.at.0 >= 0 && d.at.1 >= 0)
+        .collect();
+    if draws.is_empty() {
+        let printed = state.screen_lines().join("\n");
+        let printed: String = printed.trim().chars().take(MAX_ERROR_CHARS).collect();
+        return Err(if printed.is_empty() {
+            format!("{} drew no image", req.command)
+        } else {
+            printed
+        });
+    }
+    Ok(bounded(draws))
+}
+
+/// The draws moved to the top-left of the rectangle that holds them all,
+/// and its size.
+fn bounded(mut draws: Vec<ImageDraw>) -> CapturedImage {
+    let x0 = draws.iter().map(|d| d.at.0).min().unwrap_or(0);
+    let y0 = draws.iter().map(|d| d.at.1).min().unwrap_or(0);
+    let mut cols = 0i32;
+    let mut rows = 0i32;
+    for d in &mut draws {
+        d.at = (d.at.0 - x0, d.at.1 - y0);
+        cols = cols.max(d.at.0 + i32::from(d.part[2]));
+        rows = rows.max(d.at.1 + i32::from(d.part[3]));
+    }
+    CapturedImage {
+        draws,
+        cols: cols.clamp(0, i32::from(u16::MAX)) as u16,
+        rows: rows.clamp(0, i32::from(u16::MAX)) as u16,
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn request(script: &str) -> CaptureRequest {
+        CaptureRequest {
+            command: "sh".into(),
+            args: vec!["-c".into(), script.into()],
+            cwd: None,
+            cols: 20,
+            rows: 10,
+            cell: (10, 20),
+            timeout: Duration::from_secs(20),
+        }
+    }
+
+    #[test]
+    fn a_program_that_places_an_image_is_captured() {
+        // 2×2 red pixels over 4×2 cells, two rows down and three across.
+        let image = capture(&request(
+            "printf '\\n\\n   \\033_Ga=T,f=24,s=2,v=2,c=4,r=2,q=2;/wAA/wAA/wAA/wAA\\033\\\\'",
+        ))
+        .unwrap();
+        assert_eq!((image.cols, image.rows), (4, 2));
+        assert_eq!(image.draws.len(), 1);
+        assert_eq!(image.draws[0].at, (0, 0));
+        assert_eq!(image.draws[0].grid, (4, 2));
+    }
+
+    #[test]
+    fn a_program_that_asks_first_is_answered() {
+        // As kitten icat does: ask whether kitty graphics are shown (and end
+        // with a device attributes query, which every terminal answers),
+        // and draw only once the answer is read.
+        let script = "stty raw -echo; \
+            printf '\\033_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\\033\\\\\\033[c'; \
+            answer=$(dd bs=1 count=12 2>/dev/null); \
+            case \"$answer\" in *OK*) printf '\\033_Ga=T,f=24,s=2,v=2,c=4,r=2,q=2;/wAA/wAA/wAA/wAA\\033\\\\';; esac";
+        let image = capture(&request(script)).unwrap();
+        assert_eq!((image.cols, image.rows), (4, 2));
+    }
+
+    /// kitty's own image tool, where it is installed: it asks before it
+    /// draws, and fits the picture in the cells `--place` gives it.
+    #[test]
+    fn kitten_icat_is_captured_where_installed() {
+        let found = std::env::var_os("PATH").is_some_and(|path| {
+            std::env::split_paths(&path).any(|dir| dir.join("kitten").is_file())
+        });
+        if !found {
+            eprintln!("kitten not installed; skipped");
+            return;
+        }
+        // An 8-bit PNG, twice as wide as tall: kitty 0.32's icat panics
+        // scaling a 16-bit one.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("picture.png");
+        let mut encoder = png::Encoder::new(std::fs::File::create(&path).unwrap(), 80, 40);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[200u8; 80 * 40 * 3]).unwrap();
+        writer.finish().unwrap();
+        let picture = path.to_string_lossy().into_owned();
+        let image = capture(&CaptureRequest {
+            command: "kitten".into(),
+            args: vec![
+                "icat".into(),
+                "--place".into(),
+                "20x10@0x0".into(),
+                "--transfer-mode=stream".into(),
+                "--stdin=no".into(),
+                picture,
+            ],
+            ..request("")
+        })
+        .unwrap();
+        // 10×20 px cells: 80×40 px is 8×2 cells, scaled up to fit 20×10
+        // or left as is; either way within it, twice as wide as tall in
+        // pixels.
+        assert!(image.cols <= 20 && image.rows <= 10, "{image:?}");
+        assert_eq!(
+            u32::from(image.cols) * 10,
+            u32::from(image.rows) * 20 * 2,
+            "{image:?}"
+        );
+    }
+
+    #[test]
+    fn a_program_that_draws_nothing_says_why() {
+        let err = capture(&request("echo 'Error: no such file'")).unwrap_err();
+        assert_eq!(err, "Error: no such file");
+        let err = capture(&CaptureRequest {
+            command: "fresh-no-such-program".into(),
+            args: Vec::new(),
+            ..request("")
+        })
+        .unwrap_err();
+        assert!(err.contains("fresh-no-such-program"), "{err}");
+    }
+
+    #[test]
+    fn a_program_that_never_finishes_is_stopped() {
+        let err = capture(&CaptureRequest {
+            timeout: Duration::from_millis(300),
+            ..request("sleep 30")
+        })
+        .unwrap_err();
+        assert!(err.contains("took over"), "{err}");
+    }
+}

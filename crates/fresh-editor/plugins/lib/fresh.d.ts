@@ -7594,6 +7594,59 @@ interface EditorAPI {
 	*/
 	addVirtualLine(bufferId: number, position: number, text: string, options: Record<string, unknown>, above: boolean, namespace: string, priority: number): boolean;
 	/**
+	* Run a program that draws a picture with the kitty graphics protocol
+	* (`kitten icat`, `chafa -f kitty`, `timg`) and keep the picture, to
+	* show in a buffer with `placeProgramImage`.
+	* 
+	* The program runs on this computer in a terminal no pane shows,
+	* `cols` × `rows` cells at the cell size of the terminal Fresh runs in;
+	* it is told that terminal shows kitty graphics, as a Fresh terminal
+	* tells it. Resolves once it exits with a handle to the picture and its
+	* size in cells, which is at most `cols` × `rows` (`kitten icat --place
+	* {cols}x{rows}@0x0` fits a picture in it). Rejects with why nothing was
+	* drawn: the program could not be started (not installed, or refused in
+	* an untrusted workspace), it took over 10 seconds, or it drew no image
+	* (its output, usually its own error, is the message). Handles of
+	* pictures not shown anywhere are let go once many more are made.
+	* 
+	* @param command - The program, found on PATH
+	* @param args - Its arguments
+	* @param cols - Columns of room for the picture
+	* @param rows - Rows of room for the picture
+	*/
+	captureProgramImage(command: string, args: string[], cols: number, rows: number): Promise<{
+		handle: number;
+		cols: number;
+		rows: number;
+	}>;
+	/**
+	* Show a picture from `captureProgramImage` in a buffer, under the line
+	* holding `position`, at the column the buffer's text starts — or in
+	* the line's place, from its own row on, with `overLine`.
+	* 
+	* Adds as many blank virtual lines below that line as the picture needs
+	* rows (one fewer when it starts on the line's row, and at least one),
+	* in `namespace`, and draws the picture over them; it moves
+	* with them as the buffer is edited, and goes when they are cleared
+	* (`clearVirtualTextNamespace`, `clearVirtualLinesInRange`). It is drawn
+	* as kitty graphics, sixel or colored half blocks, whichever the
+	* terminal Fresh runs in can show, and cut where popups cover it.
+	* A handle that was let go shows nothing.
+	* 
+	* @param position - A byte position in the line the picture goes under
+	* @param handle - The handle `captureProgramImage` resolved with
+	* @param namespace - The namespace of the virtual lines it is drawn on
+	* @param composeOnly - Show it only in panes showing the buffer in
+	* compose view, as `addVirtualLine`'s option of the same name does
+	* @param overLine - Start the picture on the line's own row, as an image
+	* takes its line's place in a rendered document; hide the line's text
+	* (with a conceal) so it doesn't show through. The picture steps aside
+	* while a pane's cursor is on the line (or at the start of the next),
+	* as an `unless-cursor-in` conceal does, so the line can be edited.
+	* Omitted: under the line
+	*/
+	placeProgramImage(bufferId: number, position: number, handle: number, namespace: string, composeOnly: boolean, overLine?: boolean): boolean;
+	/**
 	* Show a prompt and wait for user input (async)
 	* Returns the user input or null if cancelled
 	* 

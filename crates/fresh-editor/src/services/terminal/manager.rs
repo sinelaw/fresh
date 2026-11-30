@@ -705,7 +705,7 @@ impl TerminalManager {
 
 /// Open a native PTY of the given size, mapping the platform error into a
 /// human-readable string (with a ConPTY hint on Windows).
-fn open_pty(
+pub(super) fn open_pty(
     cols: u16,
     rows: u16,
     pixel_width: u16,

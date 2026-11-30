@@ -6357,6 +6357,36 @@ pub enum PluginCommand {
         callback_id: JsCallbackId,
     },
 
+    /// Run a program in a terminal no pane shows and keep the images it
+    /// draws with the kitty graphics protocol (`kitten icat`, `chafa -f
+    /// kitty`). Resolves with `{ handle, cols, rows }`, rejects with why
+    /// nothing was drawn.
+    CaptureProgramImage {
+        command: String,
+        args: Vec<String>,
+        cwd: Option<String>,
+        /// The terminal's size in cells: room for the picture.
+        cols: u16,
+        rows: u16,
+        callback_id: JsCallbackId,
+    },
+
+    /// Show a captured image under the line holding `position` (or from its
+    /// own row on, with `over_line`), on blank virtual lines added for it in
+    /// `namespace`. It goes with them: clearing
+    /// the namespace (or the line's range) removes it.
+    PlaceProgramImage {
+        buffer_id: BufferId,
+        handle: u64,
+        position: usize,
+        namespace: String,
+        compose_only: bool,
+        /// The picture starts on the line's own row rather than under it.
+        over_line: bool,
+        /// The buffer version `position` was computed against.
+        epoch: Option<u64>,
+    },
+
     /// Read the first bytes of many files in one call. A failure is reported
     /// per path, so one unreadable file does not lose the rest.
     ReadFilePrefixes {

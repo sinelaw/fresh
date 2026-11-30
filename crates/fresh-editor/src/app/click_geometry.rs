@@ -41,6 +41,28 @@ pub(crate) fn adjust_content_rect_for_compose(
     content_rect
 }
 
+/// The rectangle a pane's rows are drawn in, gutter first: the content
+/// rectangle, centered on its paper in compose mode
+/// ([`adjust_content_rect_for_compose`]).
+///
+/// Mirrors the render-time gutter reclaim (issue #2146): in compose mode the
+/// indicator gutter is drawn in the reclaimed left margin, so the view-line
+/// mappings' origin sits `gutter_width` columns left of the centered paper
+/// (only when there was margin room to reclaim, matching
+/// `calculate_compose_layout` + the reclaim in render_buffer). The text
+/// itself starts `gutter_width` columns into it.
+pub(crate) fn rows_rect(content_rect: Rect, gutter_width: u16, compose_width: Option<u16>) -> Rect {
+    let mut rect = adjust_content_rect_for_compose(content_rect, compose_width);
+    if compose_width.is_some() && gutter_width > 0 {
+        let left_pad = rect.x.saturating_sub(content_rect.x);
+        if left_pad >= gutter_width {
+            rect.x -= gutter_width;
+            rect.width += gutter_width;
+        }
+    }
+    rect
+}
+
 /// Calculate buffer byte position from screen coordinates.
 ///
 /// When `compose_width` is set and narrower than the content area, the
@@ -113,21 +135,7 @@ pub(crate) fn screen_to_buffer_position_with_overshoot(
     allow_gutter_click: bool,
     compose_width: Option<u16>,
 ) -> Option<ClickTarget> {
-    let orig_content_rect = content_rect;
-    let mut content_rect = adjust_content_rect_for_compose(content_rect, compose_width);
-
-    // Mirror the render-time gutter reclaim (issue #2146): in compose mode the
-    // indicator gutter is drawn in the reclaimed left margin, so the view-line
-    // mappings' origin sits `gutter_width` columns left of the centered paper.
-    // Apply the same shift here (only when there was margin room to reclaim,
-    // matching `calculate_compose_layout` + the reclaim in render_buffer).
-    if compose_width.is_some() && gutter_width > 0 {
-        let left_pad = content_rect.x.saturating_sub(orig_content_rect.x);
-        if left_pad >= gutter_width {
-            content_rect.x -= gutter_width;
-            content_rect.width += gutter_width;
-        }
-    }
+    let content_rect = rows_rect(content_rect, gutter_width, compose_width);
 
     // Calculate relative position in content area
     let content_col = col.saturating_sub(content_rect.x);

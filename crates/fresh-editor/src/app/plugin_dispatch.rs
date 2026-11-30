@@ -2419,6 +2419,37 @@ impl Editor {
                 );
             }
 
+            PluginCommand::CaptureProgramImage {
+                command,
+                args,
+                cwd,
+                cols,
+                rows,
+                callback_id,
+            } => {
+                self.handle_capture_program_image(command, args, cwd, cols, rows, callback_id);
+            }
+
+            PluginCommand::PlaceProgramImage {
+                buffer_id,
+                handle,
+                position,
+                namespace,
+                compose_only,
+                over_line,
+                epoch,
+            } => {
+                self.handle_place_program_image(
+                    buffer_id,
+                    handle,
+                    position,
+                    namespace,
+                    compose_only,
+                    over_line,
+                    epoch,
+                );
+            }
+
             PluginCommand::ReadFilePrefixes {
                 machine,
                 requests,

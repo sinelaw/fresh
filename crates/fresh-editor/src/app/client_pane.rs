@@ -313,6 +313,20 @@ impl Editor {
             caret_by_terminal,
         );
         let win = self.windows.get(&window)?;
+        // Pictures plugins show in the buffer, as the frame paints them.
+        if !win.is_terminal_buffer(buffer) {
+            if let Some(view) = win.pane_view(leaf) {
+                win.paint_buffer_images(
+                    &self.buffer_images,
+                    &mut cells,
+                    leaf,
+                    buffer,
+                    area,
+                    &view,
+                    false,
+                );
+            }
+        }
         let state = win.buffers.get(&buffer)?;
         let gutter = state.margins.left_total_width() as u16;
         let len = state.buffer.len();

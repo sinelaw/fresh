@@ -432,7 +432,15 @@ function displayMathBlocks(lines: LineInfoLike[]): Array<[number, number]> {
 //     18 diagram types; of the terminal Mermaid renderers compared for this,
 //     it drew every diagram tried correctly;
 //   * `math`, `latex`, `katex` → `utftex` (github.com/bartp5/libtexprintf),
-//     which lays a formula out in two dimensions.
+//     which lays a formula out in two dimensions;
+//   * `image` → `kitten icat`, kitty's image tool, for an image on a line of
+//     its own (`![alt](path)`, a local file). Unlike the others it draws a
+//     picture rather than text: it runs in a terminal no pane shows
+//     (`captureProgramImage`), and what it draws with the kitty graphics
+//     protocol is shown under the line (`placeProgramImage`), as kitty
+//     graphics, sixel or half blocks depending on the terminal Fresh runs in.
+//     Its arguments take `{file}` (the image), `{width}` and `{height}` (the
+//     cells it may fill). `chafa -f kitty` or `timg -pk` work as well.
 //
 // Any program that prints a drawing as text can be added for any language
 // (`dot` → `graph-easy --as=boxart {file}`), and an entry with an empty
@@ -449,17 +457,25 @@ function displayMathBlocks(lines: LineInfoLike[]): Array<[number, number]> {
 
 type Renderer = { command: string; args: string[] };
 
+/** The `renderers` entry that draws images (`![alt](path)`), not code. */
+const IMAGE_RENDERER = "image";
+
 const DEFAULT_RENDERERS: Record<string, Renderer> = {
   mermaid: { command: "termaid", args: ["{file}", "--width", "{width}"] },
   math: { command: "utftex", args: ["--line-width", "{width}", "--", "{source}"] },
   latex: { command: "utftex", args: ["--line-width", "{width}", "--", "{source}"] },
   katex: { command: "utftex", args: ["--line-width", "{width}", "--", "{source}"] },
+  [IMAGE_RENDERER]: {
+    command: "kitten",
+    args: ["icat", "--place", "{width}x{height}@0x0", "--align", "left", "--transfer-mode=stream", "--stdin=no", "{file}"],
+  },
 };
 
 // The help the Settings UI shows under the arguments: the placeholders.
 const PLACEHOLDER_HELP =
   "Arguments for the command. Placeholders: {file} is a temporary file holding the block's text, " +
-  "{source} the text itself, {width} the number of columns available, {lang} the block's language.";
+  "{source} the text itself, {width} the number of columns available, {lang} the block's language. " +
+  "For the `image` entry, {file} is the image and {height} the rows available.";
 
 editor.defineConfigMap("renderers", {
   default: DEFAULT_RENDERERS,
@@ -475,7 +491,8 @@ editor.defineConfigMap("renderers", {
     "Programs that draw a preview of a code block, by its language: each prints the drawing as text. " +
     "In the arguments, {file} is a temporary file holding the block's text, {source} the text itself, " +
     "{width} the columns available and {lang} the language. The `math` entry also draws " +
-    "$…$, $$…$$, \\(…\\) and \\[…\\].",
+    "$…$, $$…$$, \\(…\\) and \\[…\\]. The `image` entry draws an image on a line of its own " +
+    "with a program that shows pictures in kitty, such as `kitten icat`.",
 });
 
 /** The `renderers` table: language → command. An entry with no command is off. */
@@ -574,6 +591,68 @@ function externalRows(lang: string, source: string, width: number, bufferId: num
     await editor.delay(100);
     editor.refreshLines(bufferId);
   });
+  return null;
+}
+
+// -----------------------------------------------------------------------------
+// Pictures: an image on a line of its own, drawn by the `image` program
+// -----------------------------------------------------------------------------
+
+/** Virtual lines (and so pictures) under image lines. */
+const IMAGE_NS = "md-image";
+/** The tallest a picture is drawn, in rows. */
+const IMAGE_MAX_ROWS = 20;
+type Picture = { handle: number; cols: number; rows: number };
+/** Pictures by request; "pending" while the program runs, null when it drew none. */
+const pictureCache = new Map<string, Picture | null | "pending">();
+const PICTURE_CACHE_LIMIT = 100;
+
+/** The local file an image link names, or null for a URL or a file that
+ * isn't there. A relative path is the document's folder's. */
+function localImagePath(bufferId: number, target: string): string | null {
+  // `![alt](path "title")` and `![alt](<path with spaces>)`.
+  let path = target.trim();
+  const angled = path.match(/^<([^>]+)>/);
+  path = angled ? angled[1] : path.split(/\s+/)[0];
+  if (!path || /^[a-z][a-z0-9+.-]*:/i.test(path)) return null;
+  if (!editor.pathIsAbsolute(path)) {
+    const doc = editor.getBufferPath(bufferId);
+    if (!doc) return null;
+    path = editor.pathJoin(editor.pathDirname(doc), path);
+  }
+  return editor.fileExists(path) ? path : null;
+}
+
+/** The picture of the image at `path`, at most `width` columns wide, or
+ * null while there is none: no program for it, it failed, or it is still
+ * running (then `bufferId`'s lines are redrawn when it is done). */
+function picture(bufferId: number, path: string, width: number): Picture | null {
+  const tool = rendererFor(IMAGE_RENDERER);
+  if (!tool) return null;
+  const key = [tool.command, tool.args.join("\u0001"), path, String(width)].join("\u0000");
+  const hit = pictureCache.get(key);
+  if (hit !== undefined) return hit === "pending" ? null : hit;
+  if (pictureCache.size >= PICTURE_CACHE_LIMIT) pictureCache.clear();
+  pictureCache.set(key, "pending");
+  const values: Record<string, string> = { file: path, width: String(width), height: String(IMAGE_MAX_ROWS) };
+  const args = tool.args.map((a) => a.replace(/\{(file|width|height)\}/g, (_m, name: string) => values[name]));
+  editor.captureProgramImage(tool.command, args, width, IMAGE_MAX_ROWS).then(
+    (drawn) => {
+      pictureCache.set(key, drawn);
+      editor.refreshLines(bufferId);
+    },
+    (e) => {
+      pictureCache.set(key, null);
+      const reason = String(e);
+      editor.debug(`markdown_compose: ${tool.command} drew no picture of ${path}: ${reason}`);
+      if (/not found|doesn't exist|no such file|os error 2/i.test(reason) && !reason.includes(path)) {
+        // Not installed: said once, as for the other renderers, and not
+        // tried again until a buffer enters preview.
+        unavailableCommands.add(tool.command);
+        editor.setStatus(editor.t("status.no_renderer", { command: toolName(IMAGE_RENDERER), lang: IMAGE_RENDERER }));
+      }
+    },
+  );
   return null;
 }
 
@@ -1968,6 +2047,7 @@ function clearComposeDecorations(bufferId: number): void {
   editor.clearVirtualTextNamespace(bufferId, LIST_SPACING_NS);
   editor.clearVirtualTextNamespace(bufferId, MERMAID_VIRTUAL_LINE_NS);
   editor.clearVirtualTextNamespace(bufferId, MATH_VIRTUAL_LINE_NS);
+  editor.clearVirtualTextNamespace(bufferId, IMAGE_NS);
   specialBlockRangesByBuffer.delete(bufferId);
   // And the code blocks' side rails, which are inline virtual text rather
   // than virtual lines and so are not covered by the namespace clears.
@@ -3159,10 +3239,23 @@ function processLineConceals(
   if (imageMatch) {
     const alt = imageMatch[1];
     const url = imageMatch[2];
-    addComposeConceal(
-      bufferId, "md-syntax", byteStart, byteEnd, `Image: ${alt} — ${url}`,
-      "unless-cursor-in", byteStart, lineScopeInclEnd,
-    );
+    // The picture takes the line's place when a program draws it, as an
+    // image does in a rendered document. The cursor on the line shows its
+    // markup instead, to edit (the conceal steps aside, and so does a
+    // picture over its line); without a picture the line names the image.
+    const path = localImagePath(bufferId, url);
+    const drawn = path === null ? null : picture(bufferId, path, Math.max(4, measure - leadingIndent(lineContent)));
+    if (drawn !== null) {
+      // A space, not nothing: a line hidden whole takes no row, and the
+      // picture's top row is the line's.
+      addComposeConceal(bufferId, "md-syntax", byteStart, byteEnd, " ", "unless-cursor-in", byteStart, lineScopeInclEnd);
+      editor.placeProgramImage(bufferId, byteStart, drawn.handle, IMAGE_NS, true, true);
+    } else {
+      addComposeConceal(
+        bufferId, "md-syntax", byteStart, byteEnd, `Image: ${alt} — ${url}`,
+        "unless-cursor-in", byteStart, lineScopeInclEnd,
+      );
+    }
     return;
   }
 
@@ -4205,7 +4298,7 @@ editor.on("lines_changed", (data) => {
         // A fence line inside another fence's body is that block's content.
         if (line.region === "open" || (line.region !== "body" && looksLikeFence(line.content))) {
           const lang = getFenceLanguage(line.content).toLowerCase();
-          if (lang && hasRenderer(lang)) {
+          if (lang && lang !== IMAGE_RENDERER && hasRenderer(lang)) {
             currentSpecial = {
               kind: "fence",
               lang,
@@ -4318,6 +4411,10 @@ editor.on("lines_changed", (data) => {
     );
     editor.clearVirtualLinesInRange(
       data.buffer_id, MATH_VIRTUAL_LINE_NS,
+      line.byte_start, Math.max(line.byte_end, line.byte_start + 1),
+    );
+    editor.clearVirtualLinesInRange(
+      data.buffer_id, IMAGE_NS,
       line.byte_start, Math.max(line.byte_end, line.byte_start + 1),
     );
     editor.clearVirtualLinesInRange(

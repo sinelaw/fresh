@@ -10,6 +10,7 @@ pub mod buffer_capabilities;
 mod buffer_close;
 mod buffer_config_resolve;
 mod buffer_groups;
+pub(crate) mod buffer_images;
 mod buffer_management;
 mod calibration_actions;
 pub mod calibration_wizard;
@@ -1196,6 +1197,9 @@ pub struct Editor {
     /// just orphaned. Entries are removed when the spawn task sends
     /// its terminal `PluginProcessOutput`.
     host_process_handles: HashMap<u64, tokio::sync::oneshot::Sender<()>>,
+    /// Pictures programs drew for plugins, and those shown in buffers
+    /// (`captureProgramImage`, `placeProgramImage`).
+    pub(crate) buffer_images: buffer_images::BufferImages,
     /// FIFO queue of plugin `editor.getNextKey()` callbacks awaiting a
     /// keypress. While non-empty, the next key arriving in
     /// `handle_key` is consumed by resolving the front-most callback

@@ -74,6 +74,15 @@ Put the cursor in a drawn block to edit its source; it is drawn again when the c
 
 ![Source/Compose dual mode: the Markdown source on the left, the drawn formula and diagram on the right](/images/markdown-preview-dual.png)
 
+### Images
+
+An image on a line of its own, `![alt](path)`, is shown in compose mode as its picture, in the line's place, as a rendered document shows it. The picture appears at its natural size, shrunk to fit the page and at most 20 rows tall. Put the cursor on the line to edit its markup; the picture comes back when the cursor leaves. Fresh doesn't decode images itself. The `image` entry of `renderers` names a program that shows pictures in kitty, by default [`kitten icat`](https://sw.kovidgoyal.net/kitty/kittens/icat/), which comes with kitty and reads PNG, JPEG, GIF, WebP, BMP and TIFF. The program runs in a terminal no pane shows, and what it draws is shown as kitty graphics, sixel or colored half blocks, whichever the terminal Fresh runs in can display (see [terminal images](./terminal.md#images)). An animated GIF shows its first frame.
+
+- Only local files are drawn: a path relative to the document, or an absolute one. URLs, and files in a window on another machine, are shown as a line naming the image (`Image: alt — url`).
+- The picture moves with its line as you edit, and goes away in source mode.
+- Without the program (kitty not installed, or an untrusted [workspace](./workspace-trust.md)), the line naming the image is shown instead, and the status bar says what to install, as for the other renderers. `chafa -f kitty` or `timg -pk` work in its place.
+- Its arguments take `{file}` (the image), `{width}` and `{height}` (the columns and rows the picture may fill).
+
 ### Configuring the renderers
 
 Change the commands in Settings, under *Plugins → markdown_compose → Renderers*. There is a row per language, showing its command:
@@ -90,6 +99,7 @@ A row opens to edit the command and its arguments. The help under the fields lis
 | `{source}` | the block's text itself |
 | `{width}` | the number of columns available inside the frame |
 | `{lang}` | the block's language, as written after the fence |
+| `{height}` | for the `image` entry: the rows the picture may take (`{file}` is then the image itself) |
 
 To add a language, use **[+] Add new** under Renderers and give it the language name as written after the fence (for example `dot`); to stop drawing one, delete its row or clear its command.
 
@@ -105,7 +115,8 @@ In `config.json` the setting is `plugins.markdown_compose.settings.renderers`, a
           "mermaid": { "command": "termaid", "args": ["{file}", "--width", "{width}"] },
           "math":    { "command": "utftex",  "args": ["--line-width", "{width}", "--", "{source}"] },
           "latex":   { "command": "utftex",  "args": ["--line-width", "{width}", "--", "{source}"] },
-          "katex":   { "command": "utftex",  "args": ["--line-width", "{width}", "--", "{source}"] }
+          "katex":   { "command": "utftex",  "args": ["--line-width", "{width}", "--", "{source}"] },
+          "image":   { "command": "kitten",  "args": ["icat", "--place", "{width}x{height}@0x0", "--align", "left", "--transfer-mode=stream", "--stdin=no", "{file}"] }
         }
       }
     }

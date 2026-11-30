@@ -475,6 +475,9 @@ pub enum AsyncMessage {
         result: Result<String, String>,
     },
 
+    /// A program run for `captureProgramImage` finished.
+    ProgramImageCaptured(crate::app::buffer_images::ProgramImageCaptured),
+
     /// Plugin process completed with output
     PluginProcessOutput {
         /// Unique ID for this process (to match with callback)
