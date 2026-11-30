@@ -23,6 +23,8 @@ Each row shows the workspace's state at its right edge, in one column down the d
 | **!** | Creating it failed; the row says why and offers **Retry** |
 | *(blank)* | A worktree on disk with no workspace open yet (shown with **All worktrees**) |
 
+For Claude Code, the state is the one Claude reports about itself: working, waiting on you (and why, such as a permission prompt), or at rest. For other agents it is read from their terminal: output means working, and a question on screen means waiting. **Orchestrator: Explain State** says which applied.
+
 When a background workspace needs you, the status bar says so. **Orchestrator: Jump to Attention** takes you to it, and **Orchestrator: Jump Back** returns you to where you were.
 
 The dock's **Menu ▾** holds the rest:

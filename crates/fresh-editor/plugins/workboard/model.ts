@@ -475,43 +475,19 @@ export function formatAge(ms: number): string {
   return `${Math.floor(h / 24)}d`;
 }
 
-/** How long a card can leave a state and still come back to it with its
- *  old start: about two idle windows of the Orchestrator's, the length of a
- *  `working` blip from a redraw or a status line. */
-export const FLICKER_MS = 12_000;
-
-/** When a card entered its state, and — for a moment after it changed —
- *  the state it left, so a blip can be undone. */
-export interface SinceEntry {
-  state: AgentState;
-  since: number;
-  left?: { state: AgentState; since: number; at: number };
-}
-
 /** Track when each workspace entered its current state. A workspace seen
- *  for the first time counts from `now`: the plugin cannot know earlier.
- *  One that returns within `FLICKER_MS` to the state it just left resumes
- *  that state's start — a few seconds of `working` from a redraw must not
- *  make finished work the newest in the queue — except a return to
- *  waiting: approve one tool, the agent runs it for a few seconds and asks
- *  the next, and that is a new question that has waited no time at all.
- *  Taking the first one's start would put it on top of agents that have
- *  really waited longer, and send Next Waiting Agent there first. */
+ *  for the first time counts from `now`: the plugin cannot know earlier. */
 export function trackSince(
-  prev: ReadonlyMap<string, SinceEntry>,
+  prev: ReadonlyMap<string, { state: AgentState; since: number }>,
   workspaces: readonly WorkspaceLike[],
   now: number,
-): Map<string, SinceEntry> {
-  const next = new Map<string, SinceEntry>();
+): Map<string, { state: AgentState; since: number }> {
+  const next = new Map<string, { state: AgentState; since: number }>();
   for (const ws of workspaces) {
     const key = cardKey(ws);
     const state = effectiveState(ws);
     const old = prev.get(key);
-    if (!old) next.set(key, { state, since: now });
-    else if (old.state === state) next.set(key, old);
-    else if (old.left && old.left.state === state && state !== "blocked" && now - old.left.at <= FLICKER_MS) {
-      next.set(key, { state, since: old.left.since });
-    } else next.set(key, { state, since: now, left: { state: old.state, since: old.since, at: now } });
+    next.set(key, old && old.state === state ? old : { state, since: now });
   }
   return next;
 }

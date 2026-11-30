@@ -8,7 +8,6 @@ import {
   cardKey,
   type ColumnId,
   folderGroups,
-  FLICKER_MS,
   formatAge,
   inboxGroups,
   isLensId,
@@ -161,24 +160,9 @@ eq(s1.get(cardKey(a1)), { state: "working", since: 1000 }, "since: first seen co
 const s2 = trackSince(s1, [a1], 5000);
 eq(s2.get(cardKey(a1))?.since, 1000, "since: unchanged state keeps its start");
 const s3 = trackSince(s2, [{ ...a1, agentState: "blocked" }], 9000);
-eq([s3.get(cardKey(a1))?.state, s3.get(cardKey(a1))?.since], ["blocked", 9000], "since: a new state restarts the clock");
+eq(s3.get(cardKey(a1)), { state: "blocked", since: 9000 }, "since: a new state restarts the clock");
 eq(trackSince(s3, [], 10000).size, 0, "since: a gone workspace is forgotten");
-// A blip: finished since 9000, a few seconds of `working` from a redraw,
-// then finished again — still finished since 9000, not since the blip ended.
-const d3 = trackSince(s2, [{ ...a1, agentState: "done" }], 9000);
-const s4 = trackSince(d3, [{ ...a1, agentState: "working" }], 40_000);
-eq(s4.get(cardKey(a1))?.since, 40_000, "since: the blip itself starts its own clock");
-const s5 = trackSince(s4, [{ ...a1, agentState: "done" }], 46_000);
-eq(s5.get(cardKey(a1))?.since, 9000, "since: back to the state it just left resumes that state's start");
-const s6 = trackSince(s4, [{ ...a1, agentState: "done" }], 40_000 + FLICKER_MS + 1);
-eq(s6.get(cardKey(a1))?.since, 40_000 + FLICKER_MS + 1, "since: back after longer than a blip is a new spell");
-const s7 = trackSince(s4, [{ ...a1, agentState: "idle" }], 46_000);
-eq(s7.get(cardKey(a1))?.since, 46_000, "since: on to another state is a new spell");
-// Waiting, answered, a few seconds of work, then the next question: that
-// question is new, and must not inherit the first one's ten minutes.
-const w1 = trackSince(s3, [{ ...a1, agentState: "working" }], 600_000);
-const w2 = trackSince(w1, [{ ...a1, agentState: "blocked" }], 606_000);
-eq(w2.get(cardKey(a1))?.since, 606_000, "since: a new question after a few seconds' work waits from now");
+
 
 eq([formatAge(3000), formatAge(42_000), formatAge(4 * 60_000), formatAge(5 * 3600_000), formatAge(3 * 86400_000)], [
   "<1m",

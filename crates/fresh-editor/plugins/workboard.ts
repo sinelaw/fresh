@@ -30,6 +30,7 @@ import { resolveProjects } from "./lib/project_identity.ts";
 import { FloatingWidgetPanel, type WidgetSpec } from "./lib/widgets.ts";
 import { WindowMachines } from "./lib/window_machines.ts";
 import {
+  type AgentState,
   beaconText,
   type Card,
   cardKey,
@@ -46,7 +47,6 @@ import {
   normalizeSaved,
   type SavedState,
   shiftPin,
-  type SinceEntry,
   trackSince,
   type WorkboardApi,
   type WorkboardSource,
@@ -97,7 +97,7 @@ const TICK_MS = 1000;
 const BEACON = "attention";
 
 let saved: SavedState = normalizeSaved(editor.getGlobalState(STATE_KEY));
-let since = new Map<string, SinceEntry>();
+let since = new Map<string, { state: AgentState; since: number }>();
 let cards: Card[] = [];
 let folders: FolderLike[] = [];
 let panel: FloatingWidgetPanel | null = null;
