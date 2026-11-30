@@ -1,5 +1,56 @@
 # Release Notes
 
+## 0.5.10
+
+For live updates on Fresh, [follow me on X](https://x.com/TheNoamLewis).
+
+> Most config options below can be changed in the **Settings UI** - run **Open Settings** from the command palette (`Ctrl+P`).
+
+### Features
+
+* **Images in the integrated terminal** - programs using the kitty graphics protocol (e.g. `kitten icat`) show images, drawn as kitty, sixel or half-block output depending on the outer terminal (#3888, #3890, #3897)
+* **Program Resume (OSC 7577)** - Fresh tells supporting terminals how to reopen it after a restart, and its own terminals bring back the program that was running in them; both sides can be turned off in Settings (#3880)
+* **Open in Default App** - the explorer and tab right-click menus can open a file in the system's app, and plugins can add their own items to these menus (#3838)
+* **Orchestrator dock** - pin workspaces to the top, group them by when you last worked in them, and act on a row from its hover menu; "Orchestrator: Open" now opens the dock's search instead of a separate picker (#3826, #3898, #1971)
+* **macOS Command shortcuts work in terminals** that forward the Command key (#482, requested by @deadcoder0904; #3879 by @yairchu)
+* **vi mode: more Vim commands** - `ZZ`/`ZQ`, `d^`, `d;`, `d,`, `+`/`-`/`_`, counted finds and `d%` (#3763 by @damiandaniel, #3767)
+* **Markdown code-block renderers can print colours** in compose mode (#3771)
+* **Emacs `M-m` moves to the indentation** (#3799)
+* **~3.5 MB smaller binary** (#3829)
+
+### Bug Fixes
+
+* **Logs no longer grow while idle**, and `RUST_LOG` can now lower the log level (#3899, reported by @dmytrovoytko)
+* **Windows: clicks and arrow keys no longer type escape codes** like `[C` in Tabby (#3889)
+* **Dev containers attach on Windows** (#3876, reported by @Isfirs)
+* **Ctrl+P finds files created outside the editor** without a restart (#3765, reported by @nightshade427; #3820)
+* **Project search panel refreshes after an in-file Replace**, LSP rename or code action (#3757, reported by @mandolyte; #3818 by @neatsorg)
+* **Terminal scrollback holds its place** while output continues, and scrolling to the end resumes following (#3138, reported by @mommysgoodpuppy)
+* **Terminal: the key that resumes terminal mode** is no longer also sent to the program (#3785)
+* **Multiple cursors look identical**, and the selection stays visible on 256-colour terminals (#620, reported by @asukaminato0721; #1900)
+* **Review Diff fixes** - CRLF files no longer show `<0D>` (#3873, reported by @JKGeovision); closing it from side-by-side view lets it reopen (#3869, reported by @joshua-krimmer); staging and labels are correct (#3805)
+* **Tab close button highlights on hover** (#3853, reported by @asukaminato0721)
+* **Orchestrator fixes** - a failed clone no longer deletes the target folder, coding agents resume correctly after a restart, worktrees under deep paths are saved, Archive removes background-created worktrees, and the dock's worktree list stays in sync with git (#3893, #3891, #3787, #3859, #3786, #3804, #3773, #3774)
+* **Markdown list editing** keeps keys in order when typing fast; per-language `auto_indent` takes effect (#3813, #3815)
+* **vi mode fixes** - many commands that did nothing or the wrong thing now work, fast multi-key input no longer breaks, and vi keys apply to Markdown files opened from the command line (#3797, #3796, #3814)
+* **Emacs keymap: `C-g` cancels Open File / Save As**, and `M-w` deactivates the region (#3799)
+* **Enter inside an argument list keeps the indent** (#3798)
+* **Config: one wrongly typed field no longer discards all config**; removing the last ruler saves correctly (#3776, #3800)
+* **`.editorconfig` applies to files opened from the command line** (#3777)
+* **Workspace trust fixes** - Blocked stops the integrated terminal, switching folders prompts for trust, and lowering trust deactivates the project environment (#3778, #3779, #3780)
+* **CLI fixes** - `file:10-25` selects line 25, `daemon kill --all` works, `--cmd init` no longer loops at end of input, and Restore Previous Session = off is honored by the background editor (#3784, #3782, #3793, #3783)
+* **Themes: invalid colours are reported instead of loading as white**; theme packages no longer warn on every start; Theme Editor help and new-theme listing fixed (#3802, #3795)
+* **LSP: no endless resends when a server isn't running**; partial user LSP entries no longer turn on auto-start (#3794, #3801)
+* **Plugin fixes** - `getPluginConfig()` keeps defaults after a Settings save, init.ts errors clear once fixed, language packs highlight after a live install, Git Gutter/Live Diff Refresh are back in the palette, code tours resolve paths correctly (#3791, #3788, #3790, #3781, #3789)
+* **Keybinding and prompt hints are accurate** (#3803, #3792)
+* **Small UI fixes** - Welcome no longer opens on piped input, Go to Line jumps are in position history, package Uninstall asks for confirmation, restored terminals open at the bottom (#3805)
+* **Justfile: indented recipe lines** are no longer highlighted as recipe declarations (#3836 by @omaremadeldin)
+* **Markdown compose: a narrow preview pane scrolls smoothly** (#3772)
+
+### Internals
+
+* Dependency security updates (#3769), Debian packaging sync, desktop file cleanup (#3809 by @damiandaniel), macOS 27 build fix (#3878 by @yairchu), docs refresh (#3775, #3808), and homepage demo fixes for Safari (#3822, reported by @yairchu)
+
 ## 0.5.9
 
 For live updates on Fresh, [follow me on X](https://x.com/TheNoamLewis).
