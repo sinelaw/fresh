@@ -6122,3 +6122,108 @@ fn kitty_graphics_image_is_forwarded_to_an_outer_kitty_terminal() {
     );
     assert_eq!(red_half_block_cells(&harness), 0);
 }
+
+/// The screen rows holding the image's half blocks, top to bottom, each with
+/// how many of its cells do.
+fn red_half_block_rows(harness: &EditorTestHarness) -> Vec<(u16, usize)> {
+    let buf = harness.buffer();
+    let mut rows: Vec<(u16, usize)> = Vec::new();
+    for y in buf.area.top()..buf.area.bottom() {
+        let n = (buf.area.left()..buf.area.right())
+            .filter(|&x| {
+                let c = &buf[(x, y)];
+                c.symbol() == "▀"
+                    && c.fg == ratatui::style::Color::Rgb(255, 0, 0)
+                    && c.bg == ratatui::style::Color::Rgb(255, 0, 0)
+            })
+            .count();
+        if n > 0 {
+            rows.push((y, n));
+        }
+    }
+    rows
+}
+
+/// The screen row a text shows on.
+fn screen_row_of(harness: &EditorTestHarness, text: &str) -> Option<u16> {
+    harness
+        .screen_to_string()
+        .lines()
+        .position(|line| line.contains(text))
+        .map(|row| row as u16)
+}
+
+/// An image the output scrolled off the top comes back with its text when
+/// the wheel scrolls the terminal back into its history, moves with it, and
+/// is gone again once the view is back at the live terminal.
+#[test]
+#[cfg_attr(target_os = "windows", ignore)] // Uses a Unix shell's printf
+fn kitty_graphics_image_scrolls_back_into_view_with_its_text() {
+    let _sh = pin_posix_shell();
+    let mut harness = harness_or_return!(80, 24);
+    harness.editor_mut().open_terminal();
+    // Lines before the image, so scrolling back can bring it well down the
+    // pane.
+    harness
+        .editor_mut()
+        .active_window_mut()
+        .send_terminal_input(b"for i in $(seq 1 15); do echo pre$i; done; echo PRE_$((1+1))\n");
+    harness
+        .wait_until(|h| h.screen_to_string().contains("PRE_2"))
+        .unwrap();
+    harness
+        .editor_mut()
+        .active_window_mut()
+        .send_terminal_input(KITTY_IMAGE_CMD);
+    harness
+        .wait_until(|h| image_done(h) && red_half_block_cells(h) == 8)
+        .unwrap();
+    // Enough lines after it that it is far off the top.
+    harness
+        .editor_mut()
+        .active_window_mut()
+        .send_terminal_input(b"for i in $(seq 1 40); do echo row$i; done; echo END_$((1+1))\n");
+    harness
+        .wait_until(|h| h.screen_to_string().contains("END_2") && red_half_block_cells(h) == 0)
+        .unwrap();
+
+    // Wheel up until the image's line is well inside the pane (the wheel
+    // enters scroll-back), with room above it for a wheel-down.
+    let mut ticks = 0;
+    while screen_row_of(&harness, "IMG_42").is_none_or(|row| row < 10) {
+        harness.mouse_scroll_up(40, 12).unwrap();
+        harness.render().unwrap();
+        ticks += 1;
+        assert!(ticks < 40, "IMG_42 never scrolled into view");
+    }
+    assert!(!harness.editor().is_terminal_mode());
+    // Two full rows of four cells, right above the line printed after it.
+    let img = screen_row_of(&harness, "IMG_42").unwrap();
+    assert_eq!(
+        red_half_block_rows(&harness),
+        vec![(img - 2, 4), (img - 1, 4)],
+        "{}",
+        harness.screen_to_string()
+    );
+
+    // It moves with the text.
+    harness.mouse_scroll_down(40, 12).unwrap();
+    harness.render().unwrap();
+    let moved = screen_row_of(&harness, "IMG_42").unwrap();
+    assert!(moved < img);
+    assert_eq!(
+        red_half_block_rows(&harness),
+        vec![(moved - 2, 4), (moved - 1, 4)]
+    );
+
+    // Back down at the live terminal: off screen again, and nothing left.
+    while !harness.editor().is_terminal_mode() {
+        harness.mouse_scroll_down(40, 12).unwrap();
+        harness.render().unwrap();
+        ticks += 1;
+        assert!(ticks < 120, "never got back to the live terminal");
+    }
+    harness.render().unwrap();
+    assert!(harness.screen_to_string().contains("END_2"));
+    assert_eq!(red_half_block_cells(&harness), 0);
+}

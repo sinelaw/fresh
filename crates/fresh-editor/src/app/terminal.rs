@@ -2679,7 +2679,11 @@ impl Window {
                     path: &backing_file,
                 };
                 match state.write_backing_file_tail(&mut file) {
-                    Ok(head) => prepended = head,
+                    Ok(head) => {
+                        prepended = head;
+                        // The buffer is reloaded with this tail just below.
+                        state.scrollback_view_loaded();
+                    }
                     Err(e) => {
                         tracing::error!("Failed to append visible screen to backing file: {}", e)
                     }
@@ -2918,6 +2922,70 @@ impl Window {
         );
         let inside = cursor_pos.0 < content_rect.width && cursor_pos.1 < content_rect.height;
         (cursor_shown && inside).then_some(cursor_pos)
+    }
+
+    /// Paint the program's images over a terminal pane in scroll-back, whose
+    /// text pass drew `rows` into `content_rect` (`gutter` columns of it
+    /// left of the text): each image where its rows are in the view, cropped
+    /// to the pane, recorded for the outer terminal when `images_to_screen`
+    /// as [`Self::paint_terminal_grid`] does.
+    ///
+    /// The view shows the terminal's backing file, laid out in rows of the
+    /// grid's width, so the file bytes each row shows say which grid row it
+    /// is (see `services::terminal::graphics::scrollback`).
+    pub fn paint_terminal_scrollback_images(
+        &self,
+        buf: &mut ratatui::buffer::Buffer,
+        buffer_id: BufferId,
+        content_rect: ratatui::layout::Rect,
+        rows: &[crate::app::types::ViewLineMapping],
+        gutter: u16,
+        images_to_screen: bool,
+    ) {
+        use crate::services::terminal::graphics::ViewRow;
+        let Some(handle) = self
+            .get_terminal_id(buffer_id)
+            .and_then(|id| self.terminal_manager.get(id))
+        else {
+            return;
+        };
+        let view_rows: Vec<ViewRow> = rows
+            .iter()
+            .take(usize::from(content_rect.height))
+            .enumerate()
+            .filter(|(_, row)| !row.is_plugin_virtual)
+            .map(|(i, row)| ViewRow {
+                screen_row: i as u16,
+                byte: row.first_source_byte().unwrap_or(row.line_end_byte) as u64,
+            })
+            .collect();
+        let Ok(state) = handle.state.lock() else {
+            return;
+        };
+        let draws = state.scrollback_image_draws(&view_rows);
+        if draws.is_empty() {
+            return;
+        }
+        let host = state.graphics_host().clone();
+        if images_to_screen {
+            host.record_held(state.held_images());
+        }
+        drop(state);
+        let gutter = gutter.min(content_rect.width);
+        let area = ratatui::layout::Rect {
+            x: content_rect.x + gutter,
+            width: content_rect.width - gutter,
+            ..content_rect
+        };
+        let editor_bg = self.resources.theme.read().unwrap().editor_bg;
+        crate::app::terminal_images::paint_pane_images(
+            buf,
+            area,
+            draws,
+            &host,
+            images_to_screen,
+            Some(editor_bg),
+        );
     }
 }
 
