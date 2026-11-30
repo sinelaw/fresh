@@ -838,6 +838,14 @@ fn resolve_build_anchor(
     if addr.is_virtual || addr.byte < line_start || addr.line != top_line {
         return None;
     }
+    // Nor resume partway into a run's later line, should the viewport have
+    // been anchored at one: its rows are counted from the run's start.
+    if index
+        .line_wrap(top_line)
+        .is_some_and(|lw| lw.row_starts.first() != Some(&0))
+    {
+        return None;
+    }
     // Resuming at the line's first text row builds from the line start, and a
     // build from the line start draws the line's `LineAbove` rows first (a
     // table row's `├─┼─┤`). The anchor's row is already past them — the index

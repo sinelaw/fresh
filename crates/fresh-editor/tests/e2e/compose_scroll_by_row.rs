@@ -65,24 +65,24 @@ fn ctrl_down_and_up_scroll_a_composed_document_one_row_at_a_time() {
     for step in 1..=60 {
         let before = body(&h);
         h.send_key(KeyCode::Down, KeyModifiers::CONTROL).unwrap();
-        h.render().unwrap();
-        let after = body(&h);
-        assert_eq!(
-            after[..after.len() - 1],
-            before[1..],
-            "step {step}: the view did not move up one row\nbefore: {before:#?}\nafter: {after:#?}"
-        );
+        // What the pane showed, moved up one row. Waited for rather than
+        // read off the next frame: compose decorates newly shown lines a
+        // frame or so later. A step that moved the view any other way never
+        // gets there, and the wait reports the screen it was left on.
+        h.wait_until(|h| {
+            let after = body(h);
+            after[..after.len() - 1] == before[1..]
+        })
+        .unwrap_or_else(|e| panic!("step {step}: the view did not move up one row: {e}"));
     }
     // And back, a row at a time (Ctrl+Up).
     for step in 1..=60 {
         let before = body(&h);
         h.send_key(KeyCode::Up, KeyModifiers::CONTROL).unwrap();
-        h.render().unwrap();
-        let after = body(&h);
-        assert_eq!(
-            after[1..],
-            before[..before.len() - 1],
-            "step {step} up: the view did not move down one row\nbefore: {before:#?}\nafter: {after:#?}"
-        );
+        h.wait_until(|h| {
+            let after = body(h);
+            after[1..] == before[..before.len() - 1]
+        })
+        .unwrap_or_else(|e| panic!("step {step} up: the view did not move down one row: {e}"));
     }
 }

@@ -773,15 +773,35 @@ impl WrapIndex {
             return true;
         }
 
+        // A change can join lines or split a run (a virtual line added
+        // between two joined lines breaks them apart): repair each span out
+        // to the runs it touches under the old snapshot as well as the new,
+        // or the half of a run the change didn't touch keeps its old layout.
+        let spans: Vec<(usize, usize)> = spans
+            .into_iter()
+            .map(|(first, last)| {
+                let old = (
+                    joined_run(buffer, first, &self.decorations).0,
+                    joined_run(buffer, last, &self.decorations).1,
+                );
+                let new = (
+                    joined_run(buffer, first, decorations).0,
+                    joined_run(buffer, last, decorations).1,
+                );
+                (old.0.min(new.0), old.1.max(new.1).min(last_line))
+            })
+            .collect();
         // The new snapshot must be in place before any line is rebuilt —
         // `rebuild_one` reads `self.decorations`.
         self.decorations = decorations.clone();
         let geometry = self.geometry.expect("repair_decorations requires a build");
         for (first, last) in spans {
-            for line in first..=last {
-                // Each `rebuild_one` reports its own line, so `lines_repaired`
-                // needs no separate accounting here.
-                self.rebuild_one(buffer, line, geometry.rule, line_ending);
+            let mut line = first;
+            while line <= last {
+                // Each `rebuild_one` reports its own lines, so
+                // `lines_repaired` needs no separate accounting here; a run
+                // is rebuilt once, for all of its lines.
+                line = self.rebuild_one(buffer, line, geometry.rule, line_ending) + 1;
             }
         }
         self.inputs = inputs;
@@ -827,31 +847,14 @@ impl WrapIndex {
         self.rows.prefix(line) + lw.virtual_above + row_in_line as u32
     }
 
-    /// Whether `line` is drawn as the continuation of the line above: a
-    /// conceal hides the line break between them, as compose's paragraph
-    /// join does. The renderer then draws the two as one run of rows from
-    /// the upper line's start, and starting a frame at `line`'s own start
-    /// would begin a row the document doesn't have.
-    fn joined_to_previous(&self, buffer: &Buffer, line: usize) -> bool {
-        if line == 0 || self.decorations.conceals.is_empty() {
-            return false;
-        }
-        let Some(start) = buffer.line_start_offset(line) else {
-            return false;
-        };
-        self.decorations.hides_line_break(start.saturating_sub(1))
-    }
-
     /// The viewport anchor — a line's start and the rows into it — that puts
     /// absolute visual row `row` at the top of a frame. The line is the one
-    /// holding the row, or, when that line continues the one above (see
-    /// [`Self::joined_to_previous`]), the first line of the run it belongs
-    /// to, so the frame draws the run as the document does.
+    /// holding the row, or, when that line continues the one above, the
+    /// first line of the run it belongs to (see [`joined_run`]), so the
+    /// frame draws the run as the document does.
     pub fn anchor_of_row(&self, buffer: &Buffer, row: u32) -> (usize, usize) {
-        let mut line = self.byte_of_row(buffer, row).line;
-        while self.joined_to_previous(buffer, line) {
-            line -= 1;
-        }
+        let line = self.byte_of_row(buffer, row).line;
+        let line = joined_run(buffer, line, &self.decorations).0;
         let row = row.min(self.total_rows().saturating_sub(1));
         (line, row.saturating_sub(self.line_first_row(line)) as usize)
     }
@@ -1062,7 +1065,23 @@ impl WrapIndex {
         let first = first.min(self.lines.len());
         self.stats.lines_repaired += (new_last + 1).saturating_sub(first) as u64;
         let mut rebuilt = Vec::new();
-        for line in first..=new_last {
+        let mut line = first;
+        while line <= new_last {
+            // A run is laid out once for all its lines.
+            let (run_first, run_last) = joined_run(buffer, line, &self.decorations);
+            if run_last > run_first {
+                let run = build_run(
+                    buffer,
+                    run_first,
+                    run_last,
+                    rule,
+                    line_ending,
+                    &self.decorations,
+                );
+                rebuilt.extend(run.into_iter().skip(line - run_first));
+                line = run_last + 1;
+                continue;
+            }
             let vrows = line_virtual_rows(buffer, line, &self.decorations);
             rebuilt.push(build_line(
                 buffer,
@@ -1072,6 +1091,7 @@ impl WrapIndex {
                 vrows,
                 &self.decorations,
             ));
+            line += 1;
         }
         let end = (old_last + 1).min(self.lines.len());
         self.lines.splice(first..end, rebuilt);
@@ -1303,7 +1323,7 @@ impl WrapIndex {
         line: usize,
         rule: WrapRule,
         line_ending: LineEnding,
-    ) {
+    ) -> usize {
         let (first, last) = joined_run(buffer, line, &self.decorations);
         let rebuilt = if last > first {
             build_run(buffer, first, last, rule, line_ending, &self.decorations)
@@ -1328,6 +1348,7 @@ impl WrapIndex {
             self.rows.set(line, old_total, new_total);
             self.stats.lines_repaired += 1;
         }
+        last
     }
 }
 
@@ -1683,7 +1704,7 @@ fn build_line(
 /// for as one hiding it (see [`IndexDecorations::hides_line_break`]).
 const JOIN_LOOKBACK: usize = 4096;
 /// Lines one run may hold, so a pathological join chain costs a bounded
-/// layout.
+/// layout: runs are cut at multiples of it (see [`joined_run`]).
 const MAX_RUN_LINES: usize = 256;
 
 /// The lines `first..=last` drawn as one run with `line`: joined across line
@@ -1717,12 +1738,15 @@ fn joined_run(buffer: &Buffer, line: usize, decorations: &IndexDecorations) -> (
             - decorations.virtual_rows_above_in(start, next);
         below == 0 && decorations.virtual_rows_above_in(next, after) == 0
     };
+    // Runs never cross a multiple of `MAX_RUN_LINES`, so every line of one
+    // finds the same bounds — a window centred on the asking line would give
+    // overlapping runs — and a chain longer than that is cut into blocks.
     let mut first = line;
-    while first > 0 && line - first < MAX_RUN_LINES && joins_next(first - 1) {
+    while first % MAX_RUN_LINES != 0 && joins_next(first - 1) {
         first -= 1;
     }
     let mut last = line;
-    while last - first < MAX_RUN_LINES && joins_next(last) {
+    while (last + 1) % MAX_RUN_LINES != 0 && joins_next(last) {
         last += 1;
     }
     (first, last)

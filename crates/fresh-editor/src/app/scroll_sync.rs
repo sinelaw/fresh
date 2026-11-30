@@ -325,8 +325,8 @@ impl crate::app::window::Window {
         // bottom of the source after scrolling the preview left the cursor
         // off screen.
         if target != p.top {
-            let addr = index_p.byte_of_row(&state.buffer, target);
-            let line_start = state.buffer.line_start_offset(addr.line).unwrap_or(0);
+            let (line, rows_into) = index_p.anchor_of_row(&state.buffer, target);
+            let line_start = state.buffer.line_start_offset(line).unwrap_or(0);
             if let Some(vs) = self
                 .buffers
                 .split_view_states_mut()
@@ -334,7 +334,7 @@ impl crate::app::window::Window {
             {
                 let viewport = &mut vs.buffer_tab_state_mut().viewport;
                 viewport.set_top_byte(line_start);
-                viewport.set_top_view_line_offset(addr.row_in_line);
+                viewport.set_top_view_line_offset(rows_into);
                 viewport.set_skip_ensure_visible();
             }
         }
