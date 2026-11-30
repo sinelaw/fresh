@@ -1128,6 +1128,28 @@ mod tests {
         assert!(out.contains(",c=2,r=1,x=0,y=0,w=20,h=20,"), "{out}");
     }
 
+    /// A layer that only recolors the cells it covers — the tab drop zone's
+    /// wash — covers an image like any other.
+    #[test]
+    fn a_wash_that_only_changes_the_background_cuts_it() {
+        let host = host(GraphicsBackend::Kitty);
+        let mut comp = ImageCompositor::default();
+        let img = image(4, 4);
+        let out = frame(&host, &mut comp, &img, |buf| {
+            for x in 4..20 {
+                for y in 0..6 {
+                    buf[(x, y)].bg = Color::Rgb(0, 90, 200);
+                }
+            }
+        });
+        // Columns 2 and 3 are uncovered: the piece left of the wash.
+        assert!(
+            out.contains("\x1b[2;3H\x1b_Ga=p,q=2,C=1,i=1,c=2,r=2,"),
+            "{out}"
+        );
+        assert!(!out.contains("c=4"), "{out}");
+    }
+
     #[test]
     fn a_popup_over_part_of_an_image_cuts_it() {
         let host = host(GraphicsBackend::Kitty);
