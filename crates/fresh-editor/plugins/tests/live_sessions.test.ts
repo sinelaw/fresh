@@ -15,6 +15,7 @@ import {
   codexLocalSessions,
   externalRoot,
   isCodexSessionArgv,
+  latestReportByCwd,
   liveDetail,
   liveBranchName,
   liveSource,
@@ -22,6 +23,7 @@ import {
   livePlan,
   parseClaudeAgents,
   parseClaudeCloud,
+  parseClaudeReports,
   parseCodexCloud,
   parseCodexProcesses,
   parseLsofCwds,
@@ -240,12 +242,12 @@ const panes = registryTmuxPanes([
   JSON.stringify({ pid: 13, sessionId: "t3", kind: "interactive", tmux: "dead:@1.%1" }),
 ], new Set([11, 12]));
 eq([...panes.entries()], [["t1", "work:@3.%7"]], "tmux: a live session's pane; a malformed target or a dead pid is not trusted");
-eq(tmuxAttachArgv("work:@3.%7"), ["env", "-u", "TMUX", "tmux", "attach-session", "-t", "work", ";", "select-window", "-t", "@3", ";", "select-pane", "-t", "%7"], "tmux: attach lands on the session, window and pane");
+eq(tmuxAttachArgv("work:@3.%7"), ["env", "-u", "TMUX", "tmux", "-u", "attach-session", "-t", "work", ";", "select-window", "-t", "@3", ";", "select-pane", "-t", "%7"], "tmux: attach lands on the session, window and pane");
 eq(livePlan({ ...agents[0], tmux: "work:@3.%7" }, env, false), {
   kind: "workspace",
   root: "/home/u/fresh",
   label: "fresh-04",
-  command: ["env", "-u", "TMUX", "tmux", "attach-session", "-t", "work", ";", "select-window", "-t", "@3", ";", "select-pane", "-t", "%7"],
+  command: ["env", "-u", "TMUX", "tmux", "-u", "attach-session", "-t", "work", ";", "select-window", "-t", "@3", ";", "select-pane", "-t", "%7"],
 }, "plan: a terminal session in tmux is connected to by attaching its pane");
 eq(livePlan(cloud[0], env, false), { kind: "teleport", command: ["claude", "--teleport", "session_01"] }, "plan: opening a Claude cloud session takes it over");
 eq(livePlan(cloud[0], env, true), { kind: "teleport", command: ["claude", "--teleport", "session_01"] }, "plan: making a Claude cloud session a workspace teleports it");
@@ -313,6 +315,36 @@ eq(
   "source: each kind of row says where it comes from",
 );
 eq([liveWhere(desktop[1]), liveWhere(cloud[0])], ["/home/u/blog", cloud[0].repo], "where: the folder, or the cloud session's repository");
+
+// ── What a running claude reports about itself ───────────────────────────────
+
+const rec = (o: Record<string, unknown>) => JSON.stringify({ kind: "interactive", sessionId: "s", ...o });
+const reports = parseClaudeReports([
+  rec({ pid: 10, cwd: "/w/a/", status: "waiting", waitingFor: "permission prompt", statusUpdatedAt: 500 }),
+  rec({ pid: 11, cwd: "/w/a", status: "busy", statusUpdatedAt: 900 }),
+  rec({ pid: 12, cwd: "/w/b", status: "idle", updatedAt: 300 }),
+  rec({ pid: 13, cwd: "/w/c" }),
+  "not json",
+]);
+eq(
+  reports.map((r) => [r.pid, r.cwd, r.state, r.status, r.waitingFor ?? null, r.since]),
+  [
+    [10, "/w/a", "blocked", "waiting", "permission prompt", 500],
+    [11, "/w/a", "working", "busy", null, 900],
+    [12, "/w/b", "idle", "idle", null, 300],
+  ],
+  "reports: status in the dock's words, the reason it waits, since when; a record without a status is no report",
+);
+eq(
+  [...latestReportByCwd(reports, new Set([10, 11, 12])).entries()].map(([cwd, r]) => [cwd, r.pid]),
+  [["/w/a", 11], ["/w/b", 12]],
+  "reports: per directory, the live process updated last",
+);
+eq(
+  [...latestReportByCwd(reports, new Set([10])).entries()].map(([cwd, r]) => [cwd, r.pid]),
+  [["/w/a", 10]],
+  "reports: a record whose process is gone does not count",
+);
 
 if (failures > 0) {
   console.log(`${failures} failure(s)`);

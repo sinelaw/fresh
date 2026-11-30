@@ -1,4 +1,4 @@
-/** The Workboard's own session sources (`lib/workboard_sources.ts`): running
+/** The Workboard's own session sources (`workboard/sources.ts`): running
  *  sessions and found sessions as board items. */
 import type { DetectedSession } from "../lib/discovery.ts";
 import type { LiveSession } from "../lib/live_sessions.ts";
@@ -7,7 +7,7 @@ import {
   detectedItems,
   liveSessionItem,
   parseDetectedItemId,
-} from "../lib/workboard_sources.ts";
+} from "../workboard/sources.ts";
 
 let failures = 0;
 function eq(actual: unknown, expected: unknown, name: string): void {
@@ -94,6 +94,12 @@ const withProject = detectedItems(
   now,
 )[0];
 eq([withProject.title, withProject.project], ["Fix it", { id: "repo:github.com/a/b", label: "a/b" }], "found: the scan's own project and title");
+
+const nameless = detectedItems(
+  [{ ...found("4b35b51e-e44e-4665-894b-f44ffc5c789b", 0), session: { id: "4b35b51e-e44e-4665-894b-f44ffc5c789b", tool: "claude_code", mtime: now / 1000 } }],
+  now,
+)[0];
+eq(nameless.title, "claude_code 4b35b51e", "found: no title and no directory reads as its tool and short id, not a UUID");
 
 const id = detectedItemId(found("x", 0));
 eq(parseDetectedItemId(id), { machineKey: "local", tool: "claude_code", sessionId: "x" }, "found: the id carries machine, tool and session");

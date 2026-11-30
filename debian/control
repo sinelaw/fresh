@@ -133,6 +133,7 @@ Build-Depends:
  librust-which-8+default-dev,
  librust-xattr-1+default-dev (>= 1.6-~~),
  librust-xz2-0.1+default-dev,
+ librust-zip-9+deflate-dev,
  pkgconf,
  python3-tomlkit,
  python3:native,

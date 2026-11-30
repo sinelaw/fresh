@@ -88,8 +88,25 @@ export interface AgentSession {
   // TUI parks its cursor at the top of its own UI after drawing, so the
   // cursor row `recentLines` is built from never holds its prompt — this
   // does. Cleared by new output; `screenTailPending` while a read waits.
+  // When there is one it alone is searched for a question: the cursor-row
+  // history keeps lines from screens a TUI has long since redrawn over.
   screenTail?: string[];
   screenTailPending?: boolean;
+  // What the agent says about itself, when it says anything: Claude Code
+  // keeps its status (`busy`, `waiting` with why, `idle`) in its session
+  // registry, read for each local workspace by `refreshAgentReports`. While
+  // set it decides the state outright; reading the screen is the fallback
+  // for agents that report nothing.
+  reported?: {
+    state: AgentState;
+    // The agent's own word for it, for Explain State.
+    status: string;
+    // Why it waits, in the agent's words (`permission prompt`).
+    reason: string | null;
+    // When it last changed, epoch ms.
+    since: number;
+    pid: number;
+  };
   // `true` once the agent has produced a sustained burst of output
   // (≥ WORK_MIN_MS) while its window was NOT the active one — i.e.
   // there is something the user hasn't seen yet. Cleared on activation.

@@ -4,11 +4,12 @@
 // its agent (working, quiet, a question on screen), and when the dock is
 // redrawn for it.
 
-import { type AgentStateRules, agentQuestionMatch, idleAfterMs, noteRecentLine, noteTerminalExit, noteTerminalOutput, reapTerminalStamps, recentLineCount, workMinMs } from "./agent_state.ts";
+import { latestReportByCwd, liveNormPath, parseClaudeReports } from "../lib/live_sessions.ts";
+import { type AgentStateRules, agentQuestionMatch, sessionState, idleAfterMs, noteRecentLine, noteTerminalExit, noteTerminalOutput, reapTerminalStamps, recentLineCount, workMinMs } from "./agent_state.ts";
 import { type Attention, sweepAttention } from "./attention.ts";
 import { type DockStore, markSessionActiveToday } from "./dock_store.ts";
 import { type PlaceholderPages, applyResolvedLabel } from "./placeholder.ts";
-import { type Sessions, getSession } from "./sessions.ts";
+import { type Sessions, allSessions, getSession } from "./sessions.ts";
 import { type AgentSession, type DockView } from "./types.ts";
 
 const editor = getEditor();
@@ -39,6 +40,8 @@ export interface Activity {
   idleSweepToken: number;
   outputRefreshPending: boolean;
   lastOutputRefreshAt: number;
+  // A registry read (`refreshAgentReports`) is running: the next tick skips.
+  reportInFlight: boolean;
 }
 
 export function createActivity(dock: DockView, sessions: Sessions, agentState: AgentStateRules, attention: Attention, dockStore: DockStore, placeholders: PlaceholderPages): Activity {
@@ -53,6 +56,7 @@ export function createActivity(dock: DockView, sessions: Sessions, agentState: A
     idleSweepToken: 0,
     outputRefreshPending: false,
     lastOutputRefreshAt: 0,
+    reportInFlight: false,
   };
 }
 
@@ -93,11 +97,13 @@ export function scheduleScreenTail(ac: Activity, s: AgentSession): void {
     // The agent's own terminal: the window's only one, or the one its tab
     // names after the agent. With several and none named for it, there is no
     // telling which is the agent's, and a side shell's `[y/N]` must not mark
-    // the agent as needing you — so no tail, as the cursor-row history
-    // already keeps to the agent's own terminal.
+    // the agent as needing you — so no tail (`undefined`, not empty: the
+    // cursor-row history, which keeps to the agent's own terminal, is then
+    // what is searched).
     const own = screens.length <= 1
       ? screens
       : screens.filter((sc) => s.terminalTitle && sc.name === s.terminalTitle);
+    if (own.length === 0) return;
     const tail: string[] = [];
     for (const sc of own) {
       tail.push(...sc.lines.map((l) => l.trim()).filter((l) => l !== "").slice(-recentLineCount(ac.agentState)));
@@ -276,12 +282,94 @@ export function onTerminalExit(ac: Activity, payload: HookEventMap["terminal_exi
     s.lastOutputAt = null;
     s.state = "unknown";
     s.recentLines = [];
+    s.reported = undefined;
     s.workedSinceSeen = false;
     s.burstStartAt = undefined;
     // The terminal is gone, so any running OSC marker is stale — clear it so
     // a command that never emitted its "done" marker (killed, detached)
     // doesn't leave the row stuck "working".
     s.oscRunning = null;
+    sweepAttention(ac.attention);
+    ac.dock.redraw();
+  }
+}
+
+// =============================================================================
+// What agents report about themselves
+//
+// Claude Code keeps a record of each running process in its session registry
+// (`<config>/sessions/<pid>.json`) with its status: `busy` while it works,
+// `waiting` the moment it asks you something (and why: `permission prompt`),
+// `idle` at its prompt. For a workspace with Claude in it, that is the state —
+// better than anything read off the screen, which cannot tell a question from
+// a line that merely looks like one, nor a blinking cursor from work.
+// =============================================================================
+
+// How often the registry is read: one directory listing and a few small files.
+export const AGENT_REPORT_MS = 1500;
+
+/** The Claude CLI's config directory: `$CLAUDE_CONFIG_DIR`, or `~/.claude`. */
+function claudeConfigDir(): string {
+  return editor.getEnv("CLAUDE_CONFIG_DIR") || editor.pathJoin(editor.getHomeDir(), ".claude");
+}
+
+const WINDOWS = editor.getEnv("OS") === "Windows_NT";
+
+/** Read the registry and set each local workspace's `reported` from the live
+ *  process working in its root, or clear it when there is none. A workspace
+ *  on another machine has its agents' records there, so it keeps reading its
+ *  screen. Redraws and announces when a state changed. */
+export async function refreshAgentReports(ac: Activity): Promise<void> {
+  // A pid is checked with `ps`, which Windows lacks.
+  if (WINDOWS || ac.reportInFlight) return;
+  ac.reportInFlight = true;
+  try {
+    await readAgentReports(ac);
+  } finally {
+    ac.reportInFlight = false;
+  }
+}
+
+async function readAgentReports(ac: Activity): Promise<void> {
+  const local = [...allSessions(ac.sessions)].filter((s) => !s.discovered && !s.pending && !s.remote);
+  if (local.length === 0) return;
+  const dir = editor.pathJoin(claudeConfigDir(), "sessions");
+  const records: string[] = [];
+  try {
+    for (const entry of editor.readDir(editor.localPath(dir))) {
+      if (!entry.is_file || !/^\d+\.json$/.test(entry.name)) continue;
+      const text = editor.readFile(editor.localPath(editor.pathJoin(dir, entry.name)));
+      if (text) records.push(text);
+    }
+  } catch {
+    // No registry: nothing reports.
+  }
+  const roots = new Set(local.map((s) => liveNormPath(s.root)));
+  const reports = parseClaudeReports(records).filter((r) => roots.has(r.cwd));
+  let alive = new Set<number>();
+  if (reports.length > 0) {
+    // A session that crashed leaves its record; only a running process counts.
+    const ps = await editor.spawnHostProcess("ps", ["-o", "pid=", "-p", [...new Set(reports.map((r) => r.pid))].join(",")]);
+    alive = new Set(ps.stdout.split("\n").map((l) => Number(l.trim())).filter((n) => n > 0));
+  }
+  const byCwd = latestReportByCwd(reports, alive);
+  let changed = false;
+  for (const s of local) {
+    // The session may have gone while `ps` ran.
+    if (getSession(ac.sessions, s.id) !== s) continue;
+    const before = sessionState(ac.agentState, s);
+    const r = byCwd.get(liveNormPath(s.root));
+    const next = r
+      ? { state: r.state, status: r.status, reason: r.waitingFor ?? null, since: r.since, pid: r.pid }
+      : undefined;
+    const same = (s.reported === undefined && next === undefined) ||
+      (s.reported !== undefined && next !== undefined && s.reported.status === next.status &&
+        s.reported.since === next.since && s.reported.pid === next.pid && s.reported.reason === next.reason);
+    if (same) continue;
+    s.reported = next;
+    if (sessionState(ac.agentState, s) !== before) changed = true;
+  }
+  if (changed) {
     sweepAttention(ac.attention);
     ac.dock.redraw();
   }

@@ -304,9 +304,7 @@ export async function loadDetectionRules(rs: AgentStateRules): Promise<Detection
 // The most recent line of the agent terminal that reads as a question for
 // the user, with the rule that matched it — or null when none does.
 export function agentQuestionMatch(rs: AgentStateRules, s: AgentSession): { line: string; rule: string; index: number } | null {
-  // The bottom of the screen last, so it is read first: it is where a TUI's
-  // prompt actually is.
-  const lines = [...(s.recentLines ?? []), ...(s.screenTail ?? [])];
+  const lines = questionLines(s);
   for (let i = lines.length - 1; i >= 0; i--) {
     const idx = rs.compiled.patterns.findIndex((re) => re.test(lines[i]));
     if (idx >= 0) {
@@ -317,8 +315,30 @@ export function agentQuestionMatch(rs: AgentStateRules, s: AgentSession): { line
   return null;
 }
 
-// The question line alone (the notice's repeat guard keys on it).
+// The lines a question is looked for in: the bottom of the screen once it
+// has been read — it is what the agent shows now — else the cursor-row
+// history. Not both: the history keeps lines from screens a full-screen TUI
+// has long since redrawn over, and one of them (a first-run "Press Enter to
+// continue") kept an agent "waiting on you" for good. While a read is on
+// its way the history is not trusted either.
+function questionLines(s: AgentSession): string[] {
+  if (s.screenTail !== undefined) return s.screenTail;
+  if (s.screenTailPending) return [];
+  return s.recentLines ?? [];
+}
+
+// What the agent is waiting for, in words: its own reason when it reports
+// one, else the line on screen that a rule matched.
+export function agentQuestion(rs: AgentStateRules, s: AgentSession): string | null {
+  if (s.reported) return s.reported.state === "blocked" ? (s.reported.reason ?? s.reported.status) : null;
+  return agentQuestionMatch(rs, s)?.line ?? null;
+}
+
+// The question alone, as the notice's repeat guard keys on it. A reported
+// wait is keyed on when it began too: every permission prompt has the same
+// reason, and the second one is news.
 export function agentQuestionLine(rs: AgentStateRules, s: AgentSession): string | null {
+  if (s.reported) return s.reported.state === "blocked" ? `${s.reported.reason ?? s.reported.status}@${s.reported.since}` : null;
   return agentQuestionMatch(rs, s)?.line ?? null;
 }
 
@@ -332,7 +352,16 @@ export function explainState(rs: AgentStateRules, s: AgentSession): StateExplana
   const secs = (ms: number): string => `${(ms / 1000).toFixed(1)}s`;
   const q = agentQuestionMatch(rs, s);
   const reasons: string[] = [];
-  if (s.discovered) reasons.push("on-disk worktree with no live window");
+  if (s.reported && !s.discovered && !s.pending) {
+    const r = s.reported;
+    reasons.push(
+      `the agent reports "${r.status}"${r.reason ? ` (${r.reason})` : ""} since ${secs(Date.now() - r.since)} ago (Claude Code session registry, pid ${r.pid})`,
+    );
+    if (r.state !== "blocked" && r.state !== "working") {
+      if (s.workedSinceSeen && s.id !== editor.activeWindow()) reasons.push("it worked while another window was active, and has not been viewed");
+      else reasons.push("no unseen work since the window was last viewed");
+    }
+  } else if (s.discovered) reasons.push("on-disk worktree with no live window");
   else if (s.pending) reasons.push("workspace still being created");
   else if (s.oscRunning === true) reasons.push("shell integration marks a command as running (OSC 133/9;4)");
   else if (age === null && s.terminalId === null) reasons.push("no agent terminal in this window");
@@ -359,8 +388,8 @@ export function explainState(rs: AgentStateRules, s: AgentSession): StateExplana
   return {
     state,
     reasons,
-    question: q?.line ?? null,
-    rule: q ? q.rule : null,
+    question: agentQuestion(rs, s),
+    rule: s.reported ? null : q ? q.rule : null,
     outputAgeMs: age,
     osc: s.oscRunning ?? null,
     unseenWork: s.workedSinceSeen === true,
@@ -374,6 +403,13 @@ export function explainState(rs: AgentStateRules, s: AgentSession): StateExplana
 // single source of truth — the stored `state` field is just a cache of
 // this for persistence/sorting.
 export function sessionState(rs: AgentStateRules, s: AgentSession): AgentState {
+  // What the agent says about itself is the answer, when it says anything:
+  // working, or waiting on you. At rest, whether it left work you have not
+  // seen is still ours to say.
+  if (s.reported) {
+    if (s.reported.state === "blocked" || s.reported.state === "working") return s.reported.state;
+    return s.workedSinceSeen && s.id !== editor.activeWindow() ? "done" : "idle";
+  }
   // An explicit OSC activity signal (shell integration / progress) is
   // authoritative over the output-timing heuristic: a command running keeps
   // the workspace "working" even while it prints nothing.

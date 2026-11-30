@@ -116,8 +116,10 @@ import {
 } from "./lib/live_sessions.ts";
 import {
   createActivity,
+  AGENT_REPORT_MS,
   onTerminalExit,
   onTerminalOutput,
+  refreshAgentReports,
 } from "./orchestrator/activity.ts";
 import {
   createAgentStateRules,
@@ -395,6 +397,11 @@ function createContext(dock: DockView, formView: FormView) {
 }
 
 const ctx = createContext(dockLink, formHandle);
+
+// What running agents report about themselves (Claude Code's session
+// registry), read for every local workspace.
+registerHandler("orchestrator_agent_report_tick", () => void refreshAgentReports(ctx.activity));
+editor.setInterval(AGENT_REPORT_MS, "orchestrator_agent_report_tick");
 
 // The modes and keys of the dialogs the modules own.
 registerExplain(ctx.explain);

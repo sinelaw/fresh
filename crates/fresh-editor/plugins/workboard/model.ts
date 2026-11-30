@@ -337,7 +337,12 @@ export function cardAge(card: Card, now: number): number {
   return card.ws.kind === "detected" && card.ws.updatedAt !== undefined ? now - card.ws.updatedAt : now - card.since;
 }
 
-/** Projects: one group per project, alphabetical, each sorted by urgency.
+/** The project key of a card with no directory and no project: a session
+ *  that did not say where it works. */
+const NO_PROJECT = "path:";
+
+/** Projects: one group per project, alphabetical, each sorted by urgency;
+ *  sessions with no directory last, since they belong to no project.
  *  Two projects that would read the same (`api` here and `api` there) are
  *  told apart by their identity, which names the host or the path. */
 export function projectGroups(cards: readonly Card[]): Group[] {
@@ -353,7 +358,8 @@ export function projectGroups(cards: readonly Card[]): Group[] {
     tone: null,
     cards: members.sort(byUrgency),
   }));
-  return groups.sort((a, b) => a.label.localeCompare(b.label));
+  const last = (g: Group) => (g.id === `project:${NO_PROJECT}` ? 1 : 0);
+  return groups.sort((a, b) => last(a) - last(b) || a.label.localeCompare(b.label));
 }
 
 /** A folder's full name, its ancestors first: `Work / Billing`. */
@@ -373,13 +379,14 @@ export function folderPath(folderId: string, folders: readonly FolderLike[]): st
 
 /** Folders: the dock's folders in the dock's order, then the workspaces
  *  filed in none of them. Members keep the dock's order: the user arranged
- *  them, so this lens does not re-sort. Empty folders are left out. */
+ *  them, so this lens does not re-sort. An empty folder is listed too: it
+ *  is where a workspace dragged onto it goes, and leaving it out left no
+ *  way to fill it from the board. */
 export function folderGroups(cards: readonly Card[], folders: readonly FolderLike[]): Group[] {
   const known = new Set(folders.map((f) => f.folderId));
   const groups: Group[] = [];
   for (const f of folders) {
     const members = cards.filter((c) => c.ws.folderId === f.folderId);
-    if (members.length === 0) continue;
     groups.push({ id: `folder:${f.folderId}`, label: folderPath(f.folderId, folders), tone: null, cards: members });
   }
   const loose = cards.filter((c) => inEditor(c.ws) && (c.ws.folderId === null || !known.has(c.ws.folderId)));
@@ -487,6 +494,12 @@ export function trackSince(
 
 const LENS_IDS = new Set<string>(LENSES.map((l) => l.id));
 const COLUMN_IDS = new Set<string>(COLUMNS.map((c) => c.id));
+
+/** Whether `x` names a lens — `setLens` is reachable from scripts, which
+ *  can pass anything. */
+export function isLensId(x: unknown): x is LensId {
+  return typeof x === "string" && LENS_IDS.has(x);
+}
 
 /** Read saved state back, dropping anything malformed rather than failing:
  *  a hand-edited or older file must not stop the board from opening. */

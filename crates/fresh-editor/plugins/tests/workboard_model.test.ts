@@ -1,4 +1,4 @@
-/** Workboard's sorting, grouping and Board placement (`lib/workboard_model.ts`). */
+/** Workboard's sorting, grouping and Board placement (`workboard/model.ts`). */
 import {
   autoColumn,
   beaconText,
@@ -10,6 +10,7 @@ import {
   folderGroups,
   formatAge,
   inboxGroups,
+  isLensId,
   itemSubject,
   nextAttention,
   normalizeSaved,
@@ -19,7 +20,7 @@ import {
   type WorkboardSource,
   type WorkspaceLike,
   withoutCovered,
-} from "../lib/workboard_model.ts";
+} from "../workboard/model.ts";
 
 let failures = 0;
 function eq(actual: unknown, expected: unknown, name: string): void {
@@ -101,6 +102,8 @@ eq(byRemote.map((g) => [g.label, g.cards.length]), [["acme/api", 2], ["notes", 1
 const twinA = card(ws("ta", "idle", { project: { id: "root:/a/app", label: "app" } }));
 const twinB = card(ws("tb", "idle", { project: { id: "root:/b/app", label: "app" } }));
 eq(projectGroups([twinA, twinB]).map((g) => g.label), ["/a/app", "/b/app"], "projects: two projects that read the same are told apart by their identity");
+const nowhere = card(ws("nowhere", "idle", { root: "", projectPath: "" }));
+eq(projectGroups([nowhere, card(ws("zz", "idle", { root: "/w/zz", projectPath: "/w/zz" })), card(ws("aa", "idle", { root: "/w/aa", projectPath: "/w/aa" }))]).map((g) => g.label), ["aa", "zz", "No directory"], "projects: sessions with no directory come last");
 
 // ── Folders ────────────────────────────────────────────────────────────────
 
@@ -113,8 +116,9 @@ const inBilling = card(ws("inv", "working", { folderId: "f2" }));
 const inWork = card(ws("ops", "idle", { folderId: "f1" }));
 const lost = card(ws("old", "idle", { folderId: "gone" }));
 const fg = folderGroups([inBilling, rate, inWork, lost], folders);
-eq(fg.map((g) => g.label), ["Work", "Work / Billing", "Not in a folder"], "folders: dock order, full names, empty left out");
-eq(names(fg[2].cards), ["rate-limit", "old"], "folders: unfiled and unknown folders land together");
+eq(fg.map((g) => g.label), ["Work", "Work / Billing", "Empty", "Not in a folder"], "folders: dock order, full names, an empty folder listed as somewhere to drop");
+eq(fg[2].cards.length, 0, "folders: the empty folder has no cards");
+eq(names(fg[3].cards), ["rate-limit", "old"], "folders: unfiled and unknown folders land together");
 
 // ── Board ──────────────────────────────────────────────────────────────────
 
@@ -159,6 +163,7 @@ const s3 = trackSince(s2, [{ ...a1, agentState: "blocked" }], 9000);
 eq(s3.get(cardKey(a1)), { state: "blocked", since: 9000 }, "since: a new state restarts the clock");
 eq(trackSince(s3, [], 10000).size, 0, "since: a gone workspace is forgotten");
 
+
 eq([formatAge(3000), formatAge(42_000), formatAge(4 * 60_000), formatAge(5 * 3600_000), formatAge(3 * 86400_000)], [
   "<1m",
   "<1m",
@@ -176,6 +181,7 @@ eq(
   "saved: malformed pins are dropped",
 );
 eq(normalizeSaved({ lens: "timeline" }).lens, "inbox", "saved: an unknown lens falls back to Inbox");
+eq([isLensId("board"), isLensId("nope"), isLensId(undefined)], [true, false, false], "lens: only the four lens ids are lenses");
 
 // ── Sources ────────────────────────────────────────────────────────────────
 
@@ -196,7 +202,7 @@ eq(cardAge(card(old1, 9000), 10_000), 9000, "age: a found session counts from it
 eq(cardAge(extCard, 10_000), 10_000, "age: a running one from when it entered its state");
 
 const fgOut = folderGroups([inWork, extCard, card(old1)], folders);
-eq(fgOut.map((g) => g.label), ["Work", "Outside the editor"], "folders: sessions outside the editor have their own group");
+eq(fgOut.map((g) => g.label), ["Work", "Work / Billing", "Empty", "Outside the editor"], "folders: sessions outside the editor have their own group");
 
 eq(beaconText([extCard]), "", "beacon: counts only what the editor holds");
 eq(nextAttention([extCard, tabs], -1)?.ws.name, "tab-names", "jump: never to a session outside the editor");

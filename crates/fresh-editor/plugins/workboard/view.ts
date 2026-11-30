@@ -29,7 +29,7 @@ import {
   treeNode,
   type TreeNode,
   type WidgetSpec,
-} from "./widgets.ts";
+} from "../lib/widgets.ts";
 import {
   type AgentState,
   type Card,
@@ -44,7 +44,7 @@ import {
   LENSES,
   type LensId,
   projectOf,
-} from "./workboard_model.ts";
+} from "./model.ts";
 
 /** The glyph and colour for each state — the Orchestrator dock's own, so a
  *  workspace reads the same on both. */
@@ -93,6 +93,10 @@ export interface ViewInput {
   selected: ReadonlyMap<string, string>;
   /** Group ids the user folded in the list lenses. */
   collapsed: ReadonlySet<string>;
+  /** A line for the user (why a card did not open), shown above the key
+   *  hints: the board covers the status bar, so a reason sent there alone
+   *  went unseen. */
+  notice?: string | null;
 }
 
 /** What a card says about itself, one short phrase. */
@@ -142,8 +146,10 @@ export function gitText(card: Card): string {
   return parts.join(" · ");
 }
 
+/** The project a card is filed under in the Projects lens — a create that
+ *  failed included: it was being made in that project, and the cell left
+ *  blank read as if it belonged to none. */
 export function projectName(card: Card): string {
-  if (card.ws.pending?.phase === "error") return "";
   return projectOf(card.ws);
 }
 
@@ -187,10 +193,14 @@ export function listSpec(lens: LensId, groups: readonly Group[], input: ViewInpu
   let selectedIndex = -1;
   for (const g of groups) {
     const tone = g.tone ? STATE_MARK[g.tone].fg : ACCENT;
+    // The Inbox's groups are sections (NEEDS YOU … DETECTED), set in
+    // capitals alike; the other lenses' are names — a project, a folder —
+    // and keep their own spelling.
+    const heading = lens === "inbox" ? g.label.toUpperCase() : g.label;
     nodes.push(
       treeNode(
         styledRow([
-          { text: g.tone ? g.label.toUpperCase() : g.label, style: { fg: tone, bold: true } },
+          { text: heading, style: { fg: tone, bold: true } },
           { text: `  ${g.cards.length}`, style: { fg: DIM } },
         ]),
         { hasChildren: true },
@@ -253,10 +263,12 @@ export function columnSpec(group: Group, input: ViewInput): WidgetSpec {
   const chosen = input.selected.get(key);
   const nodes = group.cards.map((card) =>
     treeNode(
+      // The pin mark before the name, not after: a narrow column cuts a
+      // long name short, and the mark went with it.
       styledRow([
         mark(card),
-        { text: ` ${card.ws.name}`, style: card.ws.active ? { bold: true } : {} },
         ...(card.pin ? [{ text: ` ${PIN_GLYPH}`, style: { fg: ACCENT } }] : []),
+        { text: ` ${card.ws.name}`, style: card.ws.active ? { bold: true } : {} },
       ]),
       {
         flush: true,
@@ -320,7 +332,8 @@ export function panelSpec(input: ViewInput): WidgetSpec {
   // The trees fill the panel's height themselves; only the empty-board
   // message needs a spacer to keep the hints at the bottom.
   const filler = input.cards.length === 0 ? [flexSpacer()] : [];
-  return col(headerSpec(input.lens, input.cards), divider(), body, ...filler, hintBar(hints(input.lens)));
+  const notice = input.notice ? [label(input.notice, { style: { fg: STATE_MARK.blocked.fg, bold: true } })] : [];
+  return col(headerSpec(input.lens, input.cards), divider(), body, ...filler, ...notice, hintBar(hints(input.lens)));
 }
 
 /** Every tree in `spec`, by key, with its item keys: what an event's
