@@ -272,6 +272,9 @@ fn visible_pieces(buf: &Buffer, painted: Vec<PaintedImage>) -> Vec<(PieceKey, Im
     out
 }
 
+/// A frame's pieces and virtual placements.
+type Shown = (Vec<(PieceKey, ImageDraw)>, Vec<ImageDraw>);
+
 struct KittyImage {
     id: u32,
     image: Weak<ImageData>,
@@ -324,7 +327,7 @@ pub(crate) struct ImageCompositor {
     /// The pieces and virtual placements a running slide pushes out, taken
     /// from what was on screen in its area when it began to show the
     /// outgoing content, unmoved.
-    outgoing: HashMap<AnimationId, (Vec<(PieceKey, ImageDraw)>, Vec<ImageDraw>)>,
+    outgoing: HashMap<AnimationId, Shown>,
     /// The images the last frame could have sent ahead but didn't, weakly:
     /// whether one is ready to go now is read off it when asked
     /// ([`Self::wants_frame`]), never remembered.
