@@ -6375,3 +6375,152 @@ fn kitty_graphics_image_slides_with_its_pane_on_a_tab_switch() {
     assert_eq!(placements.cells(), vec![(home.0, home.1 - 2)]);
     assert!(moved_frames > 0, "no frame caught the slide");
 }
+
+/// The columns an outer kitty draws each placement over, from the frames'
+/// image output so far: (first column, row) → how many columns. A
+/// placement given its cells (`c`) takes that many; one at its own size
+/// takes its source width (`w`) in `cell_w`-pixel cells.
+fn outer_kitty_extents(out: &[u8], cell_w: u32) -> Vec<((u16, u16), u32)> {
+    let out = String::from_utf8_lossy(out);
+    let mut before = "";
+    let mut shown = std::collections::HashMap::new();
+    for (n, chunk) in out.split("\x1b_G").enumerate() {
+        if n > 0 {
+            let control = &chunk[..chunk.find(&[';', '\x1b'][..]).unwrap_or(chunk.len())];
+            let key = |k: &str| {
+                control
+                    .split(',')
+                    .find_map(|kv| kv.strip_prefix(k).and_then(|v| v.strip_prefix('=')))
+                    .map(str::to_string)
+            };
+            match key("a").as_deref() {
+                Some("p") if key("U").is_none() => {
+                    let cup = before.rsplit("\x1b[").next().unwrap();
+                    let (row, col) = cup.strip_suffix('H').unwrap().split_once(';').unwrap();
+                    let at = (
+                        col.parse::<u16>().unwrap() - 1,
+                        row.parse::<u16>().unwrap() - 1,
+                    );
+                    let cols = match key("c") {
+                        Some(c) => c.parse().unwrap(),
+                        None => key("w").unwrap().parse::<u32>().unwrap().div_ceil(cell_w),
+                    };
+                    shown.insert((key("i"), key("p")), (at, cols));
+                }
+                Some("d") => {
+                    let (i, p) = (key("i"), key("p"));
+                    shown.retain(|(si, sp), _| !(*si == i && (p.is_none() || *sp == p)));
+                }
+                _ => {}
+            }
+        }
+        before = chunk;
+    }
+    let mut v: Vec<_> = shown.into_values().collect();
+    v.sort();
+    v
+}
+
+/// A terminal showing a 60×20 px image at its own size (no `c`/`r`) at
+/// column 31 — cells 30..36 with the 10×20 px cells it is laid out with —
+/// on an outer kitty whose font then shrinks to 4×8 px cells, where at its
+/// own size it would span 15 columns. Returns the harness, the image's
+/// screen row and the image output so far.
+fn natural_size_image_after_a_font_change() -> Option<(EditorTestHarness, u16, Vec<u8>)> {
+    let mut harness = harness_or_skip(80, 24)?;
+    harness
+        .editor_mut()
+        .configure_terminal_graphics(|name| (name == "TERM").then(|| "xterm-kitty".to_string()));
+    harness.editor_mut().graphics_host().set_cell_size(10, 20);
+    harness.editor_mut().open_terminal();
+    let raw = [0u8, 0, 255].repeat(60 * 20);
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    std::io::Write::write_all(&mut z, &raw).unwrap();
+    let payload = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        z.finish().unwrap(),
+    );
+    let cmd = format!(
+        "echo; printf '\\033[31G\\033_Ga=T,f=24,s=60,v=20,o=z,q=2;{payload}\\033\\\\'; echo; echo IMG_$((40+2))\n"
+    );
+    harness
+        .editor_mut()
+        .active_window_mut()
+        .send_terminal_input(cmd.as_bytes());
+    harness.wait_until(image_done).unwrap();
+    let mut out = harness.editor_mut().take_graphics_output();
+    let img = screen_row_of(&harness, "IMG_42").unwrap() - 1;
+    assert_eq!(outer_kitty_extents(&out, 10), vec![((30, img), 6)]);
+    harness.editor_mut().graphics_host().set_cell_size(4, 8);
+    harness.render().unwrap();
+    out.extend(harness.editor_mut().take_graphics_output());
+    Some((harness, img, out))
+}
+
+/// An image at its own size keeps the cells it was laid out in when the
+/// outer terminal's cell size changes (its font did), as kitty keeps a
+/// placement's cells on a font change. It used to go to the outer kitty
+/// without a size, which drew it at its old size in pixels: over the cells
+/// below and beside it, past its pane.
+#[test]
+#[cfg_attr(target_os = "windows", ignore)] // Uses a Unix shell's printf
+fn natural_size_image_keeps_its_cells_when_the_outer_cell_size_changes() {
+    let _sh = pin_posix_shell();
+    let Some((_harness, img, out)) = natural_size_image_after_a_font_change() else {
+        return;
+    };
+    assert_eq!(outer_kitty_extents(&out, 4), vec![((30, img), 6)]);
+}
+
+/// A layer over the cells beside an image — the drop zone of a tab dragged
+/// to the pane's right half, from column 40 — has nothing of it showing
+/// through, after the outer cell size changed too: it used to be drawn at
+/// its old size in pixels, past its cells and into the drop zone, where the
+/// cover check (which knows only the image's cells) could not hide it.
+#[test]
+#[cfg_attr(target_os = "windows", ignore)] // Uses a Unix shell's printf
+fn drop_zone_hides_all_of_an_image_beside_it() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    let _sh = pin_posix_shell();
+    let Some((mut harness, _img, mut out)) = natural_size_image_after_a_font_change() else {
+        return;
+    };
+    let screen = harness.screen_to_string();
+    let tab_col = screen.lines().nth(1).unwrap().find("Terminal").unwrap() as u16;
+    let zone_bg = |h: &EditorTestHarness| h.buffer()[(60u16, 12u16)].bg;
+    let plain_bg = zone_bg(&harness);
+    let at = |kind, column, row| MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::empty(),
+    };
+    harness
+        .send_mouse(at(MouseEventKind::Down(MouseButton::Left), tab_col, 1))
+        .unwrap();
+    for col in [tab_col + 2, 50, 70, 78] {
+        harness
+            .send_mouse(at(MouseEventKind::Drag(MouseButton::Left), col, 10))
+            .unwrap();
+        harness.render().unwrap();
+    }
+    assert_ne!(
+        zone_bg(&harness),
+        plain_bg,
+        "no drop zone over the right half"
+    );
+    out.extend(harness.editor_mut().take_graphics_output());
+    let extents = outer_kitty_extents(&out, 4);
+    assert!(
+        !extents.is_empty(),
+        "the image is still shown left of the zone"
+    );
+    for ((x, _), cols) in extents {
+        assert!(
+            u32::from(x) + cols <= 40,
+            "drawn over columns {x}..{} under the drop zone:\n{}",
+            u32::from(x) + cols,
+            harness.screen_to_string()
+        );
+    }
+}
