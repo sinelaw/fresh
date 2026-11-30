@@ -1,109 +1,62 @@
-//! E2E coverage for `Dev Container: Run Lifecycle Command`.
+//! E2E coverage for `Dev Container: Run Lifecycle Command`, on every OS.
 //!
-//! Reproduces a bug where the `prompt_confirmed` handler in
-//! `devcontainer.ts` reads `data.value` while the runtime delivers
-//! `{ prompt_type, input, selected_index }`. The handler's early-return
-//! on `!cmdName` swallows the request and the lifecycle command never
-//! runs.
+//! One run of `initializeCommand` from the palette, with no container,
+//! guards three things:
 //!
-//! Why `initializeCommand` and not `postCreateCommand`: per the dev-
-//! container spec, `initializeCommand` is the *host-side* prologue —
-//! the plugin's own comment in `devcontainer_run_lifecycle` calls it
-//! out as "surface it in the picker so users can re-run it on demand."
-//! That makes a no-container "Run Lifecycle" of `initializeCommand`
-//! semantically valid; using `postCreateCommand` would be a host-side
-//! run of a command the spec defines as container-side. The same
-//! field-name bug trips both, so we pick the one that models a real
-//! supported flow.
+//! - The `prompt_confirmed` handler reaches the spawn. It used to read
+//!   `data.value` while the runtime delivers `{ prompt_type, input,
+//!   selected_index }`, and its early return on a missing name swallowed
+//!   the request, so the command never ran.
+//! - A string command runs through the host's shell (#3876): `cmd.exe` on
+//!   Windows, which has no `sh`, and `sh` elsewhere.
+//! - It runs in the workspace. Without a working directory it ran wherever
+//!   the editor process was, and on Windows `cmd.exe` cannot use the
+//!   verbatim `\\?\` workspace path, so it fell back to `C:\Windows`.
 //!
-//! No fake `devcontainer`/`docker` CLI is required: the lifecycle
-//! handler invokes the chosen command directly via
-//! `editor.spawnProcess` (here, `sh -c "<initializeCommand>"`). The
-//! command writes a sentinel file inside the test tempdir; presence
-//! of the file proves the handler reached the spawn path. The harness
-//! routes spawns through the local `ProcessSpawner`, so the test runs
-//! anywhere `sh` is on PATH.
+//! Why `initializeCommand`: per the dev-container spec it is the host-side
+//! prologue, the one hook that runs with no container, so it is the one
+//! the palette can run here. The container hooks are covered with the fake
+//! CLI in `devcontainer_spec_conformance`.
 //!
-//! Without the fix the sentinel never appears and `wait_until` hangs
-//! until nextest's external timeout fires (intentional — CONTRIBUTING
-//! forbids in-test timeouts).
+//! The command, `echo "ran ok"> lifecycle-ran.txt`, works in `sh` and
+//! `cmd.exe` alike, and its relative path is what checks the directory.
+//! Its quotes check that the command reaches `cmd.exe` as written: passed
+//! as an ordinary argument, `"` arrived as `\"` (cmd writes the quotes
+//! into the file, `sh` drops them; neither writes a backslash).
+//!
+//! Without a fix the marker never appears and `wait_until` hangs until
+//! nextest's external timeout fires (intentional — CONTRIBUTING forbids
+//! in-test timeouts).
 
 #![cfg(feature = "plugins")]
 
 use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness};
 use crossterm::event::{KeyCode, KeyModifiers};
 use std::fs;
-use std::path::Path;
 
-/// Build a workspace whose `devcontainer.json` declares an
-/// `initializeCommand` that touches `sentinel`. Returns the workspace
-/// `TempDir` (kept alive by the caller) and its path.
-fn set_up_workspace(sentinel: &Path) -> (tempfile::TempDir, std::path::PathBuf) {
+#[test]
+fn run_lifecycle_runs_initialize_command_in_the_workspace() {
     fresh::i18n::set_locale("en");
 
     let temp = tempfile::tempdir().unwrap();
-    // Canonicalize to dodge macOS `/var` → `/private/var` symlink
-    // surprises when comparing paths the spawned shell sees.
+    // Canonicalized: on Windows this is the verbatim `\\?\C:\...` form a
+    // real session's folder has; on macOS it resolves `/var` →
+    // `/private/var`.
     let workspace = temp.path().canonicalize().unwrap();
-
     let dc = workspace.join(".devcontainer");
     fs::create_dir_all(&dc).unwrap();
-    let dc_json = format!(
-        r#"{{
-            "name": "fake",
-            "image": "ubuntu:22.04",
-            "initializeCommand": "touch {}"
-        }}"#,
-        sentinel.display()
-    );
-    fs::write(dc.join("devcontainer.json"), dc_json).unwrap();
-
+    let dc_json = serde_json::json!({
+        "name": "fake",
+        "image": "ubuntu:22.04",
+        "initializeCommand": "echo \"ran ok\"> lifecycle-ran.txt",
+    });
+    fs::write(dc.join("devcontainer.json"), dc_json.to_string()).unwrap();
     let plugins_dir = workspace.join("plugins");
     fs::create_dir_all(&plugins_dir).unwrap();
     copy_plugin_lib(&plugins_dir);
     copy_plugin(&plugins_dir, "devcontainer");
+    let marker = workspace.join("lifecycle-ran.txt");
 
-    (temp, workspace)
-}
-
-/// Wait until the `Dev Container: Run Lifecycle Command` palette entry
-/// is registered with its localized name. Mirrors
-/// `devcontainer_ports_panel.rs`'s readiness check so a pending plugin
-/// load surfaces a diagnostic instead of a silent hang.
-fn wait_for_run_lifecycle_command(harness: &mut EditorTestHarness) {
-    let want_key = "%cmd.run_lifecycle";
-    let want_localized = "Dev Container: Run Lifecycle Command";
-    harness
-        .wait_until(|h| {
-            let reg = h.editor().command_registry().read().unwrap();
-            reg.get_all()
-                .iter()
-                .any(|c| c.name == want_key && c.get_localized_name() == want_localized)
-        })
-        .unwrap();
-}
-
-/// Drives the bug: `Run Lifecycle` → confirm `initializeCommand` →
-/// expect the sentinel file. The handler's wrong field name keeps it
-/// from ever calling `spawnProcess`, so the sentinel never appears.
-///
-/// Unix-only: the test's `initializeCommand` is `sh -c "touch <path>"`,
-/// which doesn't survive the round-trip through `cmd.exe` on
-/// Windows (backslash paths get treated as escapes). The bug being
-/// guarded is in the plugin's prompt-handler field name (`data.input`
-/// vs `data.value`), which is platform-agnostic — so the Linux/macOS
-/// runs of this test are already a sufficient regression guard.
-#[cfg(unix)]
-#[test]
-fn run_lifecycle_executes_initialize_command() {
-    let sentinel_temp = tempfile::tempdir().unwrap();
-    let sentinel = sentinel_temp
-        .path()
-        .canonicalize()
-        .unwrap()
-        .join("lifecycle.marker");
-
-    let (_workspace_temp, workspace) = set_up_workspace(&sentinel);
     let mut harness = EditorTestHarness::with_working_dir(160, 40, workspace).unwrap();
     harness.tick_and_render().unwrap();
 
@@ -120,7 +73,17 @@ fn run_lifecycle_executes_initialize_command() {
         plugin_names
     );
 
-    wait_for_run_lifecycle_command(&mut harness);
+    // Wait for the palette entry with its localized name, so a pending
+    // plugin load shows up as this wait rather than a silent hang later.
+    harness
+        .wait_until(|h| {
+            let reg = h.editor().command_registry().read().unwrap();
+            reg.get_all().iter().any(|c| {
+                c.name == "%cmd.run_lifecycle"
+                    && c.get_localized_name() == "Dev Container: Run Lifecycle Command"
+            })
+        })
+        .unwrap();
 
     // First palette: pick `Dev Container: Run Lifecycle Command`.
     harness
@@ -138,8 +101,8 @@ fn run_lifecycle_executes_initialize_command() {
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
 
-    // Second prompt: lifecycle picker. `initializeCommand` is the
-    // only defined entry, so it's the default selection.
+    // Second prompt: the lifecycle picker. `initializeCommand` is the
+    // only defined hook, so it is the default selection.
     harness
         .wait_until(|h| h.screen_to_string().contains("initializeCommand"))
         .unwrap();
@@ -147,8 +110,14 @@ fn run_lifecycle_executes_initialize_command() {
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
 
-    // The handler should now spawn `sh -c "touch <sentinel>"`. With
-    // the bug, the handler returns early on the wrong field name and
-    // the sentinel never appears.
-    harness.wait_until(|_| sentinel.exists()).unwrap();
+    harness.wait_until(|_| marker.is_file()).unwrap();
+    // The file can exist before the shell has written it.
+    harness
+        .wait_until(|_| fs::read_to_string(&marker).is_ok_and(|text| text.contains("ran ok")))
+        .unwrap();
+    let written = fs::read_to_string(&marker).unwrap();
+    assert!(
+        !written.contains('\\'),
+        "the command must reach the shell as written; it wrote {written:?}"
+    );
 }

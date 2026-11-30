@@ -15,6 +15,7 @@ This directory contains production-ready plugins for the editor. Plugins are wri
 | `lsp_help.ts` | Install instructions when a language server is missing (all languages whose helper only offers install help) |
 | `search_replace.ts` | Search and replace functionality |
 | `path_complete.ts` | Path completion in prompts |
+| `open_in_default_app.ts` | Open in Default App: opens a file in the app this computer uses for its type, from the file explorer's and tabs' right-click menus and the command palette |
 
 ### Orchestrator
 
@@ -22,6 +23,17 @@ This directory contains production-ready plugins for the editor. Plugins are wri
 |--------|-------------|
 | `orchestrator.ts` | Parallel workspaces and coding-agent sessions: the dock, new-workspace dialog and lifecycle |
 | `workboard.ts` | Every Orchestrator workspace on one full-screen board: an attention inbox, project and folder lenses, a self-sorting kanban, and a status-bar beacon. See [`docs/features/workboard.md`](../../../docs/features/workboard.md) |
+
+`orchestrator.ts` wires the plugin together and is its public API; the dock,
+the New Workspace form, creating workspaces and the rest are modules in
+`orchestrator/`, which the plugin bundles as it does `lib/` (see the code map
+at the top of `orchestrator.ts`). The modules keep no module-level mutable
+state: each exports a state type and a `create…()` factory, and the entry
+builds them all into one context. `workboard.ts` keeps its model, view and
+session sources in `workboard/` the same way; they are pure, so they hold no
+state at all. A plugin's own folder is copied with it by
+the test harness's `copy_plugin`, and left out of an embedded build once the
+plugin is precompiled.
 
 ### Git Integration
 

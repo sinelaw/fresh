@@ -16,6 +16,7 @@ pub mod calibration_wizard;
 pub(crate) mod chrome;
 pub(crate) mod click_geometry;
 mod click_handlers;
+pub mod client_pane;
 mod clipboard;
 mod closed_files;
 mod composite_buffer_actions;
@@ -26,6 +27,9 @@ mod diagnostic_jumps;
 pub(crate) mod diff_baselines;
 mod editor_accessors;
 mod editor_init;
+mod engine_data;
+pub use engine_data::WebMenu;
+mod agent_resume;
 mod event_apply;
 pub mod event_debug;
 mod event_debug_actions;
@@ -81,6 +85,7 @@ pub(crate) mod plugin_timers;
 mod popup_actions;
 mod popup_dialogs;
 mod popup_overlay_actions;
+mod program_resume;
 mod prompt_actions;
 mod prompt_lifecycle;
 mod recovery_actions;
@@ -103,6 +108,7 @@ mod split_actions;
 mod stdin_stream;
 mod tab_drag;
 mod terminal;
+pub(crate) mod terminal_images;
 pub(crate) mod tree_move_preview;
 pub use terminal::PluginTerminalSpec;
 mod terminal_input;
@@ -170,6 +176,14 @@ pub fn editor_tick(
     // Repair any LSP document whose change stream was broken while its server
     // was not draining commands, so diagnostics recover without needing the
     // user to type again (#3038).
+    // A terminal program that began a synchronized update and went quiet
+    // (or died) before ending it: show what it held back once the update
+    // times out, as kitty does.
+    for window in editor.windows.values() {
+        if window.expire_terminal_syncs() {
+            needs_render = true;
+        }
+    }
     for window in editor.windows.values_mut() {
         if window.resync_desynced_lsp_documents() {
             needs_render = true;
@@ -235,6 +249,8 @@ pub fn editor_tick(
     if editor.poll_stdin_streaming() {
         needs_render = true;
     }
+
+    editor.check_program_resume_records();
 
     if let Err(e) = editor.auto_recovery_save_dirty_buffers() {
         tracing::debug!("Auto-recovery-save error: {}", e);
@@ -546,6 +562,33 @@ impl OpenMachine {
     }
 }
 
+/// Opens a file in the app the system uses for its type. The editor's is
+/// [`default_system_opener`]; tests substitute one that launches nothing.
+pub type SystemOpener =
+    std::sync::Arc<dyn Fn(&std::path::Path) -> Result<(), String> + Send + Sync>;
+
+/// Runs the system's launcher for `path` and waits for it to finish, which
+/// is what says whether the file opened: an error is a launcher that could
+/// not be started or that failed. Some launchers stay until the app they
+/// started closes, so this is called off the editor thread.
+///
+/// The launcher is started here, not through the window's `ProcessSpawner`:
+/// it has to run on the machine the user sees, whatever window the file is
+/// in, and only files on this computer reach it (`files_are_on_this_computer`).
+pub fn default_system_opener() -> SystemOpener {
+    std::sync::Arc::new(|path: &std::path::Path| {
+        #[cfg(feature = "runtime")]
+        {
+            open::that(path).map_err(|e| e.to_string())
+        }
+        #[cfg(not(feature = "runtime"))]
+        {
+            let _ = path;
+            Err("not available in this build".to_string())
+        }
+    })
+}
+
 /// The main editor struct - manages multiple buffers, clipboard, and rendering
 pub struct Editor {
     /// Every connection this editor has open, and the only owner of any of
@@ -606,6 +649,30 @@ pub struct Editor {
     /// `TerminalManager` via `WindowResources` so ids are unique across
     /// windows.
     pub(crate) terminal_id_alloc: crate::services::terminal::TerminalIdAllocator,
+
+    /// The outer terminal's graphics, shared with every terminal: how their
+    /// programs' images reach the screen, and its cell size in pixels.
+    pub(crate) graphics_host: crate::services::terminal::GraphicsHost,
+
+    /// The colors terminal panes are drawn in, for their programs' color
+    /// queries; refreshed from the theme every frame.
+    pub(crate) terminal_colors: crate::services::terminal::TerminalColors,
+
+    /// What of terminal programs' images is on the outer terminal, so each
+    /// frame sends only the changes (see `terminal_images`).
+    pub(crate) terminal_images: crate::app::terminal_images::ImageCompositor,
+
+    /// The last frame's image output for the outer terminal, to write after
+    /// the frame's cells (`take_graphics_output`).
+    pub(crate) graphics_output: Vec<u8>,
+    /// Whether frames are drawn on an outer terminal that can be sent
+    /// images (the terminal UI, daemon mode), which
+    /// `configure_terminal_graphics` says. Otherwise (the GUI, the web UI)
+    /// terminal images are always drawn into the cells, as half blocks.
+    pub(crate) outer_terminal_graphics: bool,
+    /// The window the last frame drew (see the terminal fitting in
+    /// `Editor::render`).
+    pub(crate) last_framed_window: Option<fresh_core::WindowId>,
 
     /// Configuration.
     ///
@@ -866,6 +933,20 @@ pub struct Editor {
     /// Test override for the system clipboard a terminal paste reads; see
     /// `Clipboard::paste_for_terminal`. `None` reads the real one.
     pub(super) system_clipboard_probe: Option<fn() -> crate::services::clipboard::SystemClipboard>,
+    /// The `Buffer::version` each buffer had when `buffer_modified` was last
+    /// fired for it. A buffer missing from the map has not been looked at
+    /// yet: it is recorded, and nothing is announced for it, so opening a
+    /// file is not reported as an edit to it. Entries for closed buffers are
+    /// dropped on the next pass. See
+    /// `Editor::fire_buffer_modified_for_changed_buffers`.
+    pub(crate) plugin_buffer_versions: std::collections::HashMap<BufferId, u64>,
+    /// Test override for `clipboard::PASTE_INLINE_WAIT`, the budget
+    /// `paste()` gives the clipboard read before it falls back to the
+    /// placeholder path. A test that must exercise one of the two paths
+    /// sets this rather than racing the real budget: a long one turns the
+    /// wait into "block until the read answers" (the fast path), a zero one
+    /// into "never wait" (the placeholder path).
+    pub(super) paste_inline_wait: Option<std::time::Duration>,
 
     // split_manager and split_view_states moved onto `Window`. Access
     // via `Editor::split_manager()` / `split_manager_mut()` and
@@ -1067,6 +1148,8 @@ pub struct Editor {
     /// Key: "plugin_name:token_name" (e.g., "git_statusbar:branch"); value: display title.
     /// Global and lifetime-checked. Per-buffer values live on each `Window`.
     status_bar_token_registry: Mutex<HashMap<String, String>>,
+    /// Values plugins publish for web skins (`set_skin_value`), by "plugin:name".
+    skin_values: std::collections::BTreeMap<String, String>,
 
     /// Registry of plugin-provided config schemas, keyed by plugin name.
     /// Each value is the validated JSON schema describing
@@ -1182,6 +1265,17 @@ pub struct Editor {
     /// still open their targets long after it has exited.
     #[cfg(feature = "plugins")]
     line_targets: std::collections::HashMap<fresh_core::BufferId, Vec<fresh_core::api::LineTarget>>,
+
+    /// Plugins' items for the file explorer's and the tabs' right-click
+    /// menus (`addFileExplorerMenuItem` / `addTabMenuItem`), in the order
+    /// they were added. Editor-wide, like the plugins; each menu copies the
+    /// ones it offers when it opens.
+    plugin_context_menu_items: Vec<fresh_core::api::PluginContextMenuItem>,
+
+    /// Opens a file in the app the system uses for its type
+    /// (`openInSystemApp`); tests replace it so they launch nothing.
+    #[cfg(feature = "plugins")]
+    system_opener: SystemOpener,
 
     /// Pending plugin action receivers (for async action execution)
     #[cfg(feature = "plugins")]
@@ -1321,14 +1415,6 @@ pub struct Editor {
     /// Request a full terminal clear and redraw on the next frame
     full_redraw_requested: bool,
 
-    /// When true, the render pipeline computes chrome *layout* (menu, dropdown,
-    /// command palette / suggestions) and records it on the layout caches as
-    /// usual, but SKIPS drawing those chrome layers into the cell buffer. Hosts
-    /// that render chrome from the semantic model instead of cells (the web /
-    /// Tauri frontends) set this so they get pane-only cells with no chrome to
-    /// hide. The TUI/GUI leave it `false` and draw chrome to cells as before.
-    /// See docs/internal/web-ui.md.
-    pub(crate) suppress_chrome_cells: bool,
     /// The status bar's elements for the frame being rendered.
     ///
     /// Kept because reading a rectangle
@@ -1632,6 +1718,12 @@ pub struct Editor {
     /// pane jumps animate unconditionally; same-pane jumps animate when
     /// the cursor moved more than two rows or at least ten columns.
     pub(crate) previous_cursor_screen_pos: Option<((u16, u16), LeafId)>,
+    /// Where the last frame's caret is when the frame drew it into its own
+    /// cells and showed no hardware cursor (several cursors — see
+    /// `char_style::CursorPaint`). The frontend parks the hidden hardware
+    /// cursor here after drawing ([`Editor::hidden_caret`]), so input methods
+    /// and screen readers that follow it still find the caret.
+    pub(crate) hidden_caret: Option<(u16, u16)>,
     /// ID of the most recent cursor-jump animation, kept so successive jumps
     /// cancel the prior one instead of stacking trail effects.
     pub(crate) cursor_jump_animation: Option<crate::view::animation::AnimationId>,
@@ -2159,28 +2251,6 @@ impl Editor {
         );
     }
 
-    /// Width (in cells) of the line-number gutter for a given split leaf, or 0
-    /// when that split hides line numbers. The same value the renderer uses, so
-    /// a frontend can peel the gutter off the buffer text at the exact column.
-    pub fn leaf_gutter_width(&self, leaf: fresh_core::LeafId, buffer_id: BufferId) -> u16 {
-        let Some(w) = self.windows.get(&self.active_window) else {
-            return 0;
-        };
-        let Some((_, view_states)) = w.buffers.splits() else {
-            return 0;
-        };
-        let Some(vs) = view_states.get(&leaf) else {
-            return 0;
-        };
-        if !vs.buffer_tab_state().show_line_numbers {
-            return 0;
-        }
-        match w.buffers.get(&buffer_id) {
-            Some(state) => vs.buffer_tab_state().viewport.gutter_width(&state.buffer) as u16,
-            None => 0,
-        }
-    }
-
     /// Get the display name for a buffer (filename or virtual buffer name)
     pub fn get_buffer_display_name(&self, buffer_id: BufferId) -> String {
         // Check composite buffers first
@@ -2313,10 +2383,26 @@ impl Editor {
         None
     }
 
+    /// Set (or, with an empty value, remove) a value published for web skins
+    /// (`PluginCommand::SetSkinValue`), sent to web clients as `skinValues`.
+    pub(crate) fn set_skin_value(&mut self, key: String, value: String) {
+        if value.is_empty() {
+            self.skin_values.remove(&key);
+        } else {
+            self.skin_values.insert(key, value);
+        }
+    }
+
+    /// The values plugins published for web skins, by "plugin:name".
+    pub fn skin_values(&self) -> &std::collections::BTreeMap<String, String> {
+        &self.skin_values
+    }
+
     /// Remove every registry entry and per-buffer value belonging to a plugin.
     /// Called when a plugin is unloaded.
     fn remove_plugin_status_bar_elements(&mut self, plugin_name: &str) {
         let prefix = format!("{}:", plugin_name);
+        self.skin_values.retain(|k, _| !k.starts_with(&prefix));
         self.status_bar_token_registry
             .lock()
             .unwrap()

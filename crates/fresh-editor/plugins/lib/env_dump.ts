@@ -6,8 +6,8 @@
 /** The line `ENV_DUMP` prints before the env records. Whatever the login
  *  shell's rc files wrote to stdout comes before it and is dropped, so their
  *  output is never read as, or merged into, a variable. The same marker is
- *  `ENV_DUMP_MARKER` in services/env_provider.rs, and the fake docker in
- *  scripts/fake-devcontainer matches it. */
+ *  `ENV_DUMP_MARKER` in services/env_provider.rs, and the fake docker
+ *  (src/bin/fake_devcontainer.rs) matches it. */
 const ENV_DUMP_MARKER = "__FRESH_ENV_DUMP_5d0b7a__";
 
 /** Shell command that prints the marker line, then the environment.

@@ -38,7 +38,7 @@
 //! `app/mod.rs:uri_to_path` — those need to know about the active
 //! authority's host↔container path mapping.
 
-#![cfg(all(unix, feature = "plugins"))]
+#![cfg(feature = "plugins")]
 
 use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness, HarnessOptions};
 use crate::common::tracing::init_tracing_from_env;

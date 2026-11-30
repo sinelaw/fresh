@@ -18,9 +18,10 @@
 //               no id. Relies on the orchestrator's one-agent-per-worktree
 //               model, where "latest in this cwd" is unambiguous.
 //
-// Matched by argv0 basename. Flags are each agent's documented resume
-// interface; entries are easy to add and intended to become user-overridable.
-// `{id}` in a template is replaced with the minted uuid (array slot only).
+// Matched by the agent word's base name, past launchers such as `env` or
+// `npx` (see `findAgent` in `agent_launch.ts`). Flags are each agent's
+// documented resume interface. `{id}` in a template is replaced with the
+// session id (array slot only).
 export interface AgentResumeSpec {
   // A command that already names its session is not given a minted id — the
   // agent rejects the combination — and is resumed by what it names:
@@ -31,6 +32,9 @@ export interface AgentResumeSpec {
     resumeArgs: string[];
     idFlags?: string[];
     sessionFlags?: string[];
+    // Flags that continue the named session under a new id (`--fork-session`),
+    // which Fresh can't know: such a command is resumed as the newest instead.
+    forkFlags?: string[];
     // Where the agent writes the conversation for a minted id, once there is
     // one. Its absence after the agent exits means it quit before the
     // conversation began, so there is nothing to resume (the editor offers a
@@ -39,7 +43,9 @@ export interface AgentResumeSpec {
     // That config folder, from the environment and the home folder.
     configDir?: (env: (name: string) => string, home: string) => string;
   };
-  continue?: { resumeArgs: string[] };
+  // `byId` rejoins a known session (`{id}`), for a session found on disk
+  // rather than launched by Fresh; `idPattern` is what such an id looks like.
+  continue?: { resumeArgs: string[]; byId?: string[]; idPattern?: RegExp };
 }
 // How an agent takes an initial prompt on the command line: as a trailing
 // positional (`claude "prompt"`) or behind a flag (`opencode --prompt "…"`,
@@ -66,7 +72,8 @@ export interface AgentEntry {
   id: string;
   // Human label for the preset button. Falls back to `id` when omitted.
   label?: string;
-  // Resolves a path/args form (e.g. `/usr/bin/claude --foo`) to this entry.
+  // Matches the agent word's base name: no directory, `.exe`, npm scope or
+  // version, so `@anthropic-ai/claude-code` and `claude.exe` count.
   match: RegExp;
   // Resume strategy across editor restarts (see `resolveAgentLaunch`).
   spec: AgentResumeSpec;

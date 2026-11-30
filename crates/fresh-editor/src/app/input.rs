@@ -398,7 +398,8 @@ impl Editor {
         match crate::view::shell::input::key(&fresh_input_parser::KeyPress::new(key_event)) {
             Some(input) => {
                 let d = self.shell_dispatch(input);
-                tracing::debug!(
+                // Once per keystroke: `trace` (#3899).
+                tracing::trace!(
                     target: "fresh::keys",
                     ?code,
                     ?modifiers,

@@ -734,6 +734,10 @@ pub struct PluginTrackedState {
     /// Ids of the edit rule sets from `editor.registerEditRules`. Dropped on
     /// unload, so a disabled or reloaded plugin's rules stop applying.
     pub edit_rule_ids: Vec<String>,
+    /// Whether the plugin added right-click menu items
+    /// (`addFileExplorerMenuItem` / `addTabMenuItem`). They are dropped on
+    /// unload, so a reloaded plugin does not show each item twice.
+    pub has_context_menu_items: bool,
 }
 
 /// Forget a background process id (it exited or a kill was requested), so
@@ -1799,6 +1803,19 @@ impl JsEditorApi {
                 key,
                 value,
             })
+            .is_ok()
+    }
+
+    /// Publish a named value for web UI skins. A skin's `furniture.html` shows
+    /// it with `data-bind="<plugin name>:<name>"` (as text), or as a CSS custom
+    /// property with `data-bind-var="--prop:<plugin name>:<name>"` (numbers stay
+    /// unitless, for gauges and bars). Values are editor-wide, not persisted,
+    /// and dropped when the plugin unloads; an empty `value` removes one.
+    /// Publishing the same value again costs no redraw.
+    pub fn set_skin_value(&self, name: String, value: String) -> bool {
+        let key = format!("{}:{}", self.plugin_name, name);
+        self.command_sender
+            .send(PluginCommand::SetSkinValue { key, value })
             .is_ok()
     }
 
@@ -8032,6 +8049,173 @@ impl JsEditorApi {
             .is_ok()
     }
 
+    #[plugin_api(section = "Popups & Menus")]
+    /// Add an item to the file explorer's right-click menu. It is offered
+    /// when a single entry of `scope`'s kind is selected (never on the
+    /// project root), after the editor's own items, in the order plugins
+    /// added them.
+    ///
+    /// Choosing it calls `handler` with a `FileExplorerMenuTarget`: the
+    /// entry's kind and its `WindowPath`, which the file APIs and
+    /// `openInSystemApp` take as is. Items are dropped when the plugin is
+    /// unloaded.
+    ///
+    /// The options are checked when the call is made; options that don't
+    /// match the type (for example a misspelled field name or an unknown
+    /// `scope`) make the call throw, as does a `handler` name another plugin
+    /// has already registered (with a menu item, `registerCommand` or a
+    /// timer). Returns whether the item was sent to the editor.
+    ///
+    /// @param opts - The item
+    ///
+    /// @example
+    /// registerHandler("myPluginReveal", (target: FileExplorerMenuTarget) => {
+    ///   editor.setStatus(target.path.value);
+    /// });
+    /// editor.addFileExplorerMenuItem({
+    ///   label: editor.t("menu.reveal"),
+    ///   scope: "file",
+    ///   handler: "myPluginReveal",
+    /// });
+    #[plugin_api(ts_return = "boolean")]
+    pub fn add_file_explorer_menu_item<'js>(
+        &self,
+        ctx: fresh_js::Ctx<'js>,
+        opts: fresh_core::api::FileExplorerMenuItemOptions,
+    ) -> fresh_js::Result<bool> {
+        self.add_context_menu_item(
+            &ctx,
+            opts.label,
+            fresh_core::api::PluginContextMenuPlacement::FileExplorer(opts.scope),
+            opts.handler,
+            opts.context,
+        )
+    }
+
+    #[plugin_api(section = "Popups & Menus")]
+    /// Add an item to the tabs' right-click menu. It is offered on the tabs
+    /// `scope` names, after the editor's own items, in the order plugins
+    /// added them.
+    ///
+    /// Choosing it calls `handler` with a `TabMenuTarget`: the tab's window,
+    /// split and buffer, and the `WindowPath` of the file it shows. Items are
+    /// dropped when the plugin is unloaded.
+    ///
+    /// The options are checked when the call is made; options that don't
+    /// match the type make the call throw, as does a `handler` name another
+    /// plugin has already registered (with a menu item, `registerCommand` or
+    /// a timer). Returns whether the item was sent to the editor.
+    ///
+    /// @param opts - The item
+    #[plugin_api(ts_return = "boolean")]
+    pub fn add_tab_menu_item<'js>(
+        &self,
+        ctx: fresh_js::Ctx<'js>,
+        opts: fresh_core::api::TabMenuItemOptions,
+    ) -> fresh_js::Result<bool> {
+        self.add_context_menu_item(
+            &ctx,
+            opts.label,
+            fresh_core::api::PluginContextMenuPlacement::Tab(opts.scope),
+            opts.handler,
+            opts.context,
+        )
+    }
+
+    /// Shared body of the two menu-item methods above.
+    #[plugin_api(skip)]
+    #[qjs(skip)]
+    fn add_context_menu_item<'js>(
+        &self,
+        ctx: &fresh_js::Ctx<'js>,
+        label: String,
+        placement: fresh_core::api::PluginContextMenuPlacement,
+        handler_name: String,
+        context: Option<String>,
+    ) -> fresh_js::Result<bool> {
+        // The host calls the handler by name when the item is chosen, and a
+        // name resolves to one plugin (as for `registerCommand` and timers):
+        // another plugin's is refused rather than taken over.
+        let owner = self
+            .registered_actions
+            .borrow()
+            .get(&handler_name)
+            .map(|h| h.plugin_name.clone());
+        if let Some(owner) = owner.filter(|owner| *owner != self.plugin_name) {
+            let msg = format!("handler '{handler_name}' is already registered by plugin '{owner}'");
+            return Err(ctx.throw(fresh_js::String::from_str(ctx.clone(), &msg)?.into_value()));
+        }
+        self.registered_actions.borrow_mut().insert(
+            handler_name.clone(),
+            PluginHandler {
+                plugin_name: self.plugin_name.clone(),
+                handler_name: handler_name.clone(),
+            },
+        );
+        self.plugin_tracked_state
+            .borrow_mut()
+            .entry(self.plugin_name.clone())
+            .or_default()
+            .has_context_menu_items = true;
+        Ok(self
+            .command_sender
+            .send(PluginCommand::AddContextMenuItem {
+                item: fresh_core::api::PluginContextMenuItem {
+                    plugin_name: self.plugin_name.clone(),
+                    label,
+                    handler: handler_name,
+                    placement,
+                    context,
+                },
+            })
+            .is_ok())
+    }
+
+    #[plugin_api(section = "Files")]
+    /// Open a file in the app this computer uses for its type, as a file
+    /// manager's double click would: an image viewer for a picture, a PDF
+    /// reader for a PDF. The editor carries on meanwhile. Resolves once the
+    /// system's launcher has finished, with `{ kind: "failed" }` if it could
+    /// not open the file; a launcher that stays until its app closes keeps
+    /// the promise pending until then.
+    ///
+    /// Only for files on this computer: a `LocalPath`, or a path of a
+    /// window whose files are here (a local window, or a container's, which
+    /// shares this computer's files). A path of a window on another machine
+    /// opens nothing and resolves with `{ kind: "notLocal" }`; such a window
+    /// has a `remote` entry in `listWindows()`.
+    ///
+    /// @param path - The file: a `WindowPath` (as a file explorer or tab
+    /// menu item's handler receives), an absolute `LocalPath`, or a path of
+    /// the active window, relative to its folder or absolute
+    #[plugin_api(
+        async_promise,
+        js_name = "openInSystemApp",
+        ts_return = "OpenInSystemAppResult"
+    )]
+    #[qjs(rename = "_openInSystemAppStart")]
+    pub fn open_in_system_app_start(
+        &self,
+        _ctx: fresh_js::Ctx<'_>,
+        #[plugin_api(ts_type = "string | LocalPath | WindowPath | AuthorityPath")]
+        path: fresh_core::api::PluginPath,
+    ) -> u64 {
+        use fresh_core::api::{FileLocation, PluginPath, WindowPath};
+        let path = match path {
+            PluginPath::Local(path) => FileLocation::ThisComputer(path),
+            PluginPath::Authority { window, path } => FileLocation::InWindow(WindowPath {
+                window: fresh_core::WindowId(window.unwrap_or_else(|| self.active_window())),
+                value: path,
+            }),
+        };
+        let id = self.alloc_request_id();
+        let _ = self.command_sender.send(PluginCommand::OpenInSystemApp {
+            path,
+            request_id: id,
+        });
+        id
+    }
+
     // See `PluginCommand::SetLspMenuContributions`.
     #[plugin_api(section = "Languages & LSP")]
     /// Contribute (or replace, or clear) menu rows for the LSP-Servers
@@ -10117,6 +10301,8 @@ impl JsEditorApi {
             command: None,
             title: None,
             resume: None,
+            resume_requires: None,
+            relaunch: None,
             env: None,
             allow_script: None,
         });
@@ -10138,6 +10324,8 @@ impl JsEditorApi {
             command: opts.command,
             title: opts.title,
             resume: opts.resume,
+            resume_requires: opts.resume_requires,
+            relaunch: opts.relaunch,
             env: opts.env,
             allow_script: opts.allow_script.unwrap_or(false),
             request_id: id,
@@ -10175,6 +10363,7 @@ impl JsEditorApi {
                 title: opts.title,
                 resume: opts.resume,
                 resume_requires: opts.resume_requires,
+                relaunch: opts.relaunch,
                 env: opts.env,
                 allow_script: opts.allow_script.unwrap_or(false),
                 adopt_window: opts.adopt_window.map(fresh_core::WindowId),
@@ -11596,6 +11785,15 @@ impl QuickJsBackend {
                 });
             }
 
+            // Drop the plugin's right-click menu items.
+            if tracked.has_context_menu_items {
+                let _ = self
+                    .command_sender
+                    .send(PluginCommand::RemoveContextMenuItems {
+                        plugin_name: plugin_name.to_string(),
+                    });
+            }
+
             // Drop the plugin's edit rules (all of its sets at once).
             if !tracked.edit_rule_ids.is_empty() {
                 let _ = self
@@ -11855,7 +12053,9 @@ impl QuickJsBackend {
         self.services
             .set_js_execution_state(format!("action '{}' (fn: {})", action_name, function_name));
 
-        tracing::info!(
+        // Every action — including each tick of a plugin's `setInterval` —
+        // comes through here, so these lines are `trace` (#3899).
+        tracing::trace!(
             "start_action: BEGIN '{}' -> function '{}'",
             action_name,
             function_name
@@ -11916,12 +12116,9 @@ impl QuickJsBackend {
             None => format!(
                 r#"
             (function() {{
-                console.log('[JS] start_action: calling {fn}');
                 try {{
                     if (typeof {fn} === 'function') {{
-                        console.log('[JS] start_action: {action} is a function, invoking...');
                         {fn}{args};
-                        console.log('[JS] start_action: {action} invoked (may be async)');
                     }} else {{
                         console.error('[JS] Action {action} is not defined as a global function');
                     }}
@@ -11936,18 +12133,18 @@ impl QuickJsBackend {
             ),
         };
 
-        tracing::info!("start_action: evaluating JS code");
+        tracing::trace!("start_action: evaluating JS code");
         context.with(|ctx| {
             if let Err(e) = ctx.eval::<fresh_js::Value, _>(code.as_bytes()) {
                 log_js_error(&ctx, e, &format!("action {}", action_name));
             }
-            tracing::info!("start_action: running pending microtasks");
+            tracing::trace!("start_action: running pending microtasks");
             // Run any immediate microtasks
             let count = run_pending_jobs_checked(&ctx, &format!("start_action {}", action_name));
-            tracing::info!("start_action: executed {} pending jobs", count);
+            tracing::trace!("start_action: executed {} pending jobs", count);
         });
 
-        tracing::info!("start_action: END '{}'", action_name);
+        tracing::trace!("start_action: END '{}'", action_name);
 
         // Clear execution state (action started, may still be running async)
         self.services.clear_js_execution_state();
@@ -12078,7 +12275,8 @@ impl QuickJsBackend {
         result_json: &str,
     ) {
         let id = callback_id.as_u64();
-        tracing::debug!("resolve_callback: starting for callback_id={}", id);
+        // Every awaited host call resolves here: `trace` (#3899).
+        tracing::trace!("resolve_callback: starting for callback_id={}", id);
 
         // Find the plugin name and then context for this callback
         let plugin_name = {
@@ -12185,7 +12383,7 @@ impl QuickJsBackend {
 
             // IMPORTANT: Run pending jobs to process Promise continuations
             let job_count = run_pending_jobs_checked(&ctx, &format!("resolve_callback {}", id));
-            tracing::info!(
+            tracing::trace!(
                 "resolve_callback: executed {} pending jobs for callback_id={}",
                 job_count,
                 id

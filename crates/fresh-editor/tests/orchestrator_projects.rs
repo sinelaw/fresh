@@ -25,7 +25,7 @@
 #![cfg(all(unix, feature = "plugins"))]
 
 use crate::common::dormant_ssh::local_shell_ssh_on_path;
-use crate::common::global_state::{isolated_dir_context, PathPin};
+use crate::common::global_state::{isolated_dir_context, pin_path_with_dir_first, PathPin};
 use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness, HarnessOptions};
 use crate::common::launch_form::{
     choose_terminal_agent, focus_stop, open_new_workspace_form, FORM_TITLE,
@@ -67,6 +67,8 @@ struct World {
     _ssh: Option<PathPin>,
     /// The bare repository, used as the project's URL.
     url: String,
+    /// The user's home, where `~/notes` and `~/code/app` are.
+    home: std::path::PathBuf,
     h: EditorTestHarness,
 }
 
@@ -86,6 +88,7 @@ fn world(setup: Setup) -> World {
     let base = tmp.path().canonicalize().unwrap();
     let (dir_context, data_pin) = isolated_dir_context(&base);
     let home = base.join("home");
+    let home_dir = home.clone();
 
     // The "remote": a bare repository with one commit.
     let seed_repo = base.join("seed");
@@ -150,7 +153,7 @@ fn world(setup: Setup) -> World {
         reg.get_all().iter().any(|c| c.get_localized_name() == "Orchestrator: Projects")
     })
     .unwrap();
-    World { _tmp: tmp, _data_pin: data_pin, _ssh: ssh, url, h }
+    World { _tmp: tmp, _data_pin: data_pin, _ssh: ssh, url, home: home_dir, h }
 }
 
 fn screen(h: &EditorTestHarness) -> String {
@@ -522,6 +525,154 @@ fn machine_rows_forget_and_pick_a_folder() {
     press(&mut w.h, "[   Use this folder");
     wait_for(&mut w.h, "On: Local");
     assert!(screen(&w.h).contains("Change…"), "{}", screen(&w.h));
+}
+
+/// Cloning onto a folder that already holds files fails and leaves the
+/// folder as it was. It used to be wiped: the clean-up after a failed clone
+/// removed whatever was at the target unless it was a repository with
+/// commits, and the place question never checked the target first.
+#[test]
+fn a_clone_onto_a_folder_with_files_fails_and_keeps_them() {
+    let mut w = world(Setup::default());
+    add_by_url(&mut w);
+    forget_local(&mut w.h);
+    press(&mut w.h, "[ Pick folder…");
+    wait_for(&mut w.h, "(•) It's already there");
+    stop(&mut w.h, "Where:");
+    key(&mut w.h, KeyCode::Left);
+    wait_for(&mut w.h, "(•) Clone it");
+    stop(&mut w.h, "Clone into:");
+    retype(&mut w.h, "~/notes");
+    wait_for(&mut w.h, "[~/notes");
+    press(&mut w.h, "[   Clone");
+    wait_for(&mut w.h, "already exists");
+
+    let todo = w.home.join("notes").join("todo.md");
+    assert_eq!(fs::read_to_string(&todo).unwrap(), "todo\n", "the folder's files are kept");
+    assert!(screen(&w.h).contains("On: no machine yet"), "nothing was saved:\n{}", screen(&w.h));
+}
+
+/// The `.fresh-clone-*` staging folders directly in `dir`.
+fn staging_folders(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with(".fresh-clone-"))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A clone that starts and then fails leaves the target as it was. An
+/// empty folder passes the check before the clone, so the clone really runs
+/// and fails (its remote is gone); the clean-up used to remove the target
+/// itself, and now removes only the staging folder the clone went into.
+#[test]
+fn a_clone_that_fails_after_starting_leaves_the_target_alone() {
+    let mut w = world(Setup::default());
+    add_by_url(&mut w);
+    forget_local(&mut w.h);
+    fs::remove_dir_all(&w.url).unwrap();
+    let empty = w.home.join("empty");
+    fs::create_dir_all(&empty).unwrap();
+
+    press(&mut w.h, "[ Pick folder…");
+    wait_for(&mut w.h, "(•) It's already there");
+    stop(&mut w.h, "Where:");
+    key(&mut w.h, KeyCode::Left);
+    wait_for(&mut w.h, "(•) Clone it");
+    stop(&mut w.h, "Clone into:");
+    retype(&mut w.h, "~/empty");
+    wait_for(&mut w.h, "[~/empty");
+    press(&mut w.h, "[   Clone");
+    wait_for(&mut w.h, "clone failed");
+
+    assert!(empty.is_dir(), "the empty target folder is still there");
+    assert!(fs::read_dir(&empty).unwrap().next().is_none(), "and still empty");
+    assert!(staging_folders(&w.home).is_empty(), "no staging folder is left: {:?}", staging_folders(&w.home));
+    assert!(screen(&w.h).contains("On: no machine yet"), "nothing was saved:\n{}", screen(&w.h));
+}
+
+/// Closing Add Project while its clone runs doesn't stop the clone: it
+/// finishes, the project is added, and the status bar says so. `git clone`
+/// is held by a shim on `$PATH` until the dialog is closed.
+#[test]
+fn closing_add_project_mid_clone_still_adds_the_project() {
+    let shim = tempfile::tempdir().unwrap();
+    let gate = shim.path().join("hold");
+    let real_git = String::from_utf8(Command::new("sh").args(["-c", "command -v git"]).output().unwrap().stdout)
+        .unwrap()
+        .trim()
+        .to_string();
+    let script = format!(
+        "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = clone ] && while [ -e '{}' ]; do sleep 0.05; done; done\nexec '{}' \"$@\"\n",
+        gate.display(),
+        real_git,
+    );
+    let shim_git = shim.path().join("git");
+    fs::write(&shim_git, script).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&shim_git, fs::Permissions::from_mode(0o755)).unwrap();
+    let _path = pin_path_with_dir_first(shim.path());
+
+    // The shim holds a clone only while the gate exists, so setting up the
+    // world (which clones too) runs before it is closed.
+    let mut w = world(Setup::default());
+    fs::write(&gate, "").unwrap();
+    open_add_project(&mut w.h);
+    add_from(&mut w.h, true);
+    stop(&mut w.h, "URL:");
+    let url = w.url.clone();
+    w.h.type_text(&url).unwrap();
+    wait_for(&mut w.h, "Clone and add");
+    press(&mut w.h, "[   Clone and add");
+    wait_for(&mut w.h, "cloning");
+
+    key(&mut w.h, KeyCode::Esc);
+    w.h.wait_until(|h| !h.screen_to_string().contains(ADD_TITLE)).unwrap();
+    assert!(!w.home.join("src").join("app").exists(), "still cloning:\n{}", screen(&w.h));
+
+    fs::remove_file(&gate).unwrap();
+    wait_for(&mut w.h, "Cloned app to ~/src/app on Local");
+    assert!(w.home.join("src").join("app").join(".git").exists());
+    assert!(staging_folders(&w.home.join("src")).is_empty());
+    open_projects(&mut w.h);
+    wait_for(&mut w.h, "Known projects (1)");
+}
+
+/// Adding a remote that is already a project, at another path on the same
+/// machine, is refused: it used to rename the existing project to the new
+/// name and repoint its clone, with no word.
+#[test]
+fn adding_a_known_remote_elsewhere_is_refused_and_keeps_the_project() {
+    let mut w = world(Setup::default());
+    add_by_url(&mut w);
+    press(&mut w.h, "[ + Add project");
+    wait_for(&mut w.h, ADD_TITLE);
+    add_from(&mut w.h, true);
+    stop(&mut w.h, "URL:");
+    let url = w.url.clone();
+    w.h.type_text(&url).unwrap();
+    wait_for(&mut w.h, "✓ reachable");
+    stop(&mut w.h, "Name:");
+    retype(&mut w.h, "renamed");
+    stop(&mut w.h, "Path:");
+    retype(&mut w.h, "~/code/app");
+    wait_for(&mut w.h, "existing clone");
+    press(&mut w.h, "[   Add");
+    wait_for(&mut w.h, "already the project app");
+
+    key(&mut w.h, KeyCode::Esc);
+    w.h.wait_until(|h| !h.screen_to_string().contains(ADD_TITLE)).unwrap();
+    if !screen(&w.h).contains(PROJECTS_TITLE) {
+        open_projects(&mut w.h);
+    }
+    let s = screen(&w.h);
+    assert!(s.contains("Known projects (1)"), "{s}");
+    assert!(!s.contains("renamed"), "the project keeps its name:\n{s}");
+    press(&mut w.h, "[ ▹ Machines (advanced)");
+    wait_for(&mut w.h, "Local: ~/src/app");
 }
 
 /// Remove asks in place; Cancel keeps the project, Remove takes it off the

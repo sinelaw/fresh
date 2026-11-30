@@ -37,6 +37,9 @@
 //! `backing_file_history_end` tracks the byte offset where scrollback ends in the
 //! backing file, used for truncation when re-entering terminal mode.
 
+use super::colors::TerminalColors;
+use super::graphics::scrollback::{ScrollbackImages, WrittenRow};
+use super::graphics::{self, GraphicsHost, ImageDraw, TerminalGraphics, ViewRow};
 use crate::model::filesystem::FileSystem;
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Scroll;
@@ -85,6 +88,9 @@ struct PtyWriteListener {
     /// the terminal manager after each read and forwarded to the editor's
     /// clipboard, so a copy made inside the terminal reaches the host.
     pending_clipboard: Arc<Mutex<Vec<String>>>,
+    /// The pane's colors, for answering color queries (OSC 4/10/11/12).
+    /// Shared with the editor, which can swap in its own.
+    colors: Arc<Mutex<TerminalColors>>,
 }
 
 impl PtyWriteListener {
@@ -93,6 +99,20 @@ impl PtyWriteListener {
             write_queue: Arc::new(Mutex::new(Vec::new())),
             pending_title: Arc::new(Mutex::new(None)),
             pending_clipboard: Arc::new(Mutex::new(Vec::new())),
+            colors: Arc::new(Mutex::new(TerminalColors::new())),
+        }
+    }
+
+    /// The color a query for `index` names: the 256-color palette the pane
+    /// is drawn with, or the pane's foreground (also the cursor) and
+    /// background.
+    fn queried_color(&self, index: usize) -> Option<(u8, u8, u8)> {
+        use alacritty_terminal::vte::ansi::{Color, NamedColor};
+        let pane = self.colors.lock().ok()?.get();
+        match index {
+            0..=255 => color_to_rgb(&Color::Indexed(index as u8)),
+            i if i == NamedColor::Background as usize => Some(pane.background),
+            _ => Some(pane.foreground),
         }
     }
 }
@@ -127,6 +147,17 @@ impl EventListener for PtyWriteListener {
             Event::ClipboardStore(_, text) => {
                 if let Ok(mut queue) = self.pending_clipboard.lock() {
                     queue.push(text);
+                }
+            }
+            // A program asked a color (OSC 4/10/11/12 with `?`): answer with
+            // the color the pane is drawn in. Queued with the other replies,
+            // in order.
+            Event::ColorRequest(index, format) => {
+                if let Some((r, g, b)) = self.queried_color(index) {
+                    let answer = format(alacritty_terminal::vte::ansi::Rgb { r, g, b });
+                    if let Ok(mut queue) = self.write_queue.lock() {
+                        queue.push(answer);
+                    }
                 }
             }
             // Other events (ClipboardLoad, etc.) are ignored for now.
@@ -496,6 +527,11 @@ pub struct TerminalState {
     /// writers run on the UI thread, which first has a view reading the file
     /// lazily load the bytes past the history end (`pin_terminal_view_tail`).
     backing_file_tail_end: Option<u64>,
+    /// Where the next line of scrollback goes in the backing file, once any
+    /// tail is cut out: the history end, plus what the read loop streamed
+    /// after a tail. Places the image cells of each line written
+    /// (`TerminalGraphics::scrollback_written`) where the file will have it.
+    scrollback_write_at: u64,
     /// Queue of data to write back to the PTY (for DSR responses, etc.)
     pty_write_queue: Arc<Mutex<Vec<String>>>,
     /// Pending title set by the program via OSC 0/1/2 (shared with the
@@ -514,6 +550,17 @@ pub struct TerminalState {
     /// lifecycle, OSC 9;4 progress) — the emulator drops these, so we sniff
     /// them from the raw stream too. Drives the workspace working/idle dot.
     osc_activity: OscActivityScanner,
+    /// Images programs draw with the kitty graphics protocol: the commands
+    /// taken out of the PTY output before the emulator sees it, and where the
+    /// images are in the grid.
+    graphics: TerminalGraphics,
+    /// The pane's colors, shared with the event listener that answers color
+    /// queries.
+    colors: Arc<Mutex<TerminalColors>>,
+    /// OSC 7577 state; `None` when this terminal got no token.
+    program_resume: Option<crate::services::program_resume::ResumeTracker>,
+    program_resume_scanner: crate::services::program_resume::ReportScanner,
+    program_resume_clock: fn() -> u64,
 }
 
 /// What `append_visible_screen` re-attached ahead of the first visible
@@ -621,6 +668,7 @@ impl TerminalState {
         let pty_write_queue = listener.write_queue.clone();
         let pending_title = listener.pending_title.clone();
         let pending_clipboard = listener.pending_clipboard.clone();
+        let colors = listener.colors.clone();
         let term = Term::new(config, &size, listener);
 
         Self {
@@ -637,13 +685,93 @@ impl TerminalState {
             pending_reflow_resync: false,
             backing_file_history_end: 0,
             backing_file_tail_end: None,
+            scrollback_write_at: 0,
             pty_write_queue,
             pending_title,
             pending_clipboard,
             cwd: None,
             osc7: Osc7Scanner::default(),
             osc_activity: OscActivityScanner::default(),
+            graphics: TerminalGraphics::default(),
+            colors,
+            program_resume: None,
+            program_resume_scanner: Default::default(),
+            program_resume_clock: crate::services::program_resume::unix_now,
         }
+    }
+
+    /// Connect this terminal to the outer terminal's graphics, so programs
+    /// in it can show kitty graphics there (see [`super::graphics`]).
+    pub fn set_graphics_host(&mut self, host: GraphicsHost) {
+        self.graphics.set_host(host);
+    }
+
+    /// End a synchronized update (`CSI ? 2026 h`) whose time is up, applying
+    /// what it held back — kitty's rule, so a program that dies mid-update
+    /// does not freeze its terminal. Whether one did.
+    pub fn expire_sync(&mut self) -> bool {
+        let due = self
+            .parser
+            .sync_timeout()
+            .sync_timeout()
+            .is_some_and(|deadline| std::time::Instant::now() >= deadline);
+        if due {
+            self.parser.stop_sync(&mut self.term);
+            self.dirty = true;
+        }
+        due
+    }
+
+    /// The program runs on another machine (over SSH, in a container): its
+    /// image transfers can't name files or shared memory here.
+    pub fn set_remote_program(&mut self, remote: bool) {
+        self.graphics.set_remote(remote);
+    }
+
+    /// Answer programs' color queries with these colors (see
+    /// [`super::colors`]).
+    pub fn set_colors(&mut self, colors: TerminalColors) {
+        if let Ok(mut c) = self.colors.lock() {
+            *c = colors;
+        }
+    }
+
+    pub fn enable_program_resume(
+        &mut self,
+        tracker: crate::services::program_resume::ResumeTracker,
+    ) {
+        self.program_resume = Some(tracker);
+    }
+
+    pub fn adopt_program_resume(
+        &mut self,
+        pid: u32,
+        record: crate::services::program_resume::ResumeRecord,
+    ) {
+        if let Some(tracker) = self.program_resume.as_mut() {
+            tracker.adopt(pid, record);
+        }
+    }
+
+    pub fn program_resume_command(
+        &mut self,
+        now: std::time::Instant,
+    ) -> Option<crate::services::program_resume::ResumeRecord> {
+        self.program_resume.as_mut()?.current(now)
+    }
+
+    /// Whether the OSC 7577 records changed since the last call.
+    pub fn poll_program_resume(&mut self, now: std::time::Instant) -> bool {
+        let Some(tracker) = self.program_resume.as_mut() else {
+            return false;
+        };
+        tracker.observe_exits(now);
+        tracker.take_changed()
+    }
+
+    /// For tests.
+    pub fn set_program_resume_clock(&mut self, clock: fn() -> u64) {
+        self.program_resume_clock = clock;
     }
 
     /// The terminal's current working directory as last reported by the shell
@@ -687,6 +815,10 @@ impl TerminalState {
     pub fn process_output(&mut self, data: &[u8]) {
         use alacritty_terminal::grid::Dimensions;
 
+        // A synchronized update that timed out ends before anything new is
+        // parsed, so what it held lands ahead of what follows.
+        self.expire_sync();
+
         let history_before = self.term.grid().history_size();
         let alt_before = self.term.mode().contains(TermMode::ALT_SCREEN);
 
@@ -703,7 +835,26 @@ impl TerminalState {
         // stream — the emulator discards them too.
         self.osc_activity.feed(data);
 
-        self.parser.advance(&mut self.term, data);
+        if let Some(tracker) = self.program_resume.as_mut() {
+            let mut reports = Vec::new();
+            self.program_resume_scanner.feed(data, &mut reports);
+            if !reports.is_empty() {
+                let now = (self.program_resume_clock)();
+                for report in &reports {
+                    tracker.handle_payload(report, now);
+                }
+            }
+        }
+
+        // Graphics commands are run in order with the rest of the output,
+        // their replies queued among the emulator's own.
+        let replies = &self.pty_write_queue;
+        self.graphics
+            .feed(data, &mut self.term, &mut self.parser, &mut |reply| {
+                if let Ok(mut queue) = replies.lock() {
+                    queue.push(reply);
+                }
+            });
         // The parser may have emitted OSC title events (0/1/2) into the
         // listener's pending slot during `advance`. Apply the latest so
         // the stored title reflects what the program requested.
@@ -714,6 +865,11 @@ impl TerminalState {
         }
 
         let alt_after = self.term.mode().contains(TermMode::ALT_SCREEN);
+        if !alt_after {
+            // What a program placed on the alternate screen left with it —
+            // even when it came and went within this one read.
+            self.graphics.left_alt_screen();
+        }
         if alt_before && !alt_after && self.pending_reflow_resync {
             // Returned from the alternate screen after a width resize happened
             // while it was active: the primary grid (now back in view) was
@@ -734,6 +890,7 @@ impl TerminalState {
             if history_after < history_before {
                 self.synced_history_lines = 0;
                 self.synced_logical_lines = 0;
+                self.graphics.history_cleared(&self.term);
             }
             // History reached the grid's hard cap, so the emulator started
             // evicting its own oldest rows — the origin `synced_history_lines`
@@ -747,6 +904,39 @@ impl TerminalState {
         }
 
         self.dirty = true;
+    }
+
+    /// The images to draw over the screen as it is shown now (scrolled back
+    /// or not). Positions are screen cells and may lie partly off screen.
+    pub fn image_draws(&self) -> Vec<ImageDraw> {
+        self.graphics.draws(&self.term)
+    }
+
+    /// The images to draw over a scroll-back view of this terminal, whose
+    /// rows show the backing file's bytes as `rows` say (see
+    /// [`graphics::scrollback`]). Positions are the view's cells and may lie
+    /// partly outside it.
+    pub fn scrollback_image_draws(&self, rows: &[ViewRow]) -> Vec<ImageDraw> {
+        self.graphics.scrollback_draws(rows)
+    }
+
+    /// The scroll-back view was loaded from the backing file as
+    /// [`Self::write_backing_file_tail`] last left it: its images are the
+    /// ones of that tail until it is loaded again, whatever tails are written
+    /// and cut meanwhile.
+    pub fn scrollback_view_loaded(&mut self) {
+        self.graphics.view_loaded();
+    }
+
+    /// The images the program holds, placed or not (see
+    /// [`TerminalGraphics::held_images`]).
+    pub fn held_images(&self) -> Vec<std::sync::Arc<graphics::image::ImageData>> {
+        self.graphics.held_images()
+    }
+
+    /// The outer terminal's graphics, as this terminal was told of them.
+    pub fn graphics_host(&self) -> &GraphicsHost {
+        self.graphics.host()
     }
 
     /// Resize the terminal.
@@ -772,6 +962,9 @@ impl TerminalState {
     pub fn resize(&mut self, cols: u16, rows: u16) {
         if cols != self.cols || rows != self.rows {
             let cols_changed = cols != self.cols;
+            if cols < self.cols {
+                self.graphics.narrowing(&mut self.term, usize::from(cols));
+            }
             self.cols = cols;
             self.rows = rows;
             let size = TermSize::new(cols as usize, rows as usize);
@@ -846,9 +1039,9 @@ impl TerminalState {
 
     /// Check if cursor is visible
     pub fn cursor_visible(&self) -> bool {
-        // alacritty_terminal doesn't expose cursor visibility directly
-        // We'll assume it's always visible for now
-        true
+        // DECTCEM (`CSI ? 25 l` / `h`): full-screen programs hide the cursor
+        // while they draw, and some for good.
+        self.term.mode().contains(TermMode::SHOW_CURSOR)
     }
 
     /// Snapshot of the cursor row's text content as a plain string.
@@ -912,6 +1105,15 @@ impl TerminalState {
             let cell = &row_data[Column(col)];
             let c = cell.c;
 
+            if graphics::is_image_cell(c) {
+                // A piece of an image, drawn over the cell by the frame.
+                cells.push(TerminalCell {
+                    bg: color_to_rgb(&cell.bg),
+                    ..TerminalCell::default()
+                });
+                continue;
+            }
+
             // Convert colors
             let fg = color_to_rgb(&cell.fg);
             let bg = color_to_rgb(&cell.bg);
@@ -956,7 +1158,7 @@ impl TerminalState {
                     .flags
                     .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
                 {
-                    line.push(cell.c);
+                    line.push(graphics::plain_char(cell.c));
                 }
             }
             if !self.row_wraps(Line(row)) || row + 1 == rows {
@@ -1131,7 +1333,11 @@ impl TerminalState {
                 continue;
             }
             // Row k ends a logical line spanning rows [line_start ..= k].
-            self.write_logical_line(writer, line_start, k, history)?;
+            let lines = (line_start..=k).map(|j| Line(-((history - j) as i32)));
+            let (len, rows) = self.write_logical_line(writer, lines)?;
+            self.graphics
+                .scrollback_written(self.scrollback_write_at, rows, len);
+            self.scrollback_write_at += len as u64 + 1;
             written += 1;
             self.synced_logical_lines += 1;
             k += 1;
@@ -1213,6 +1419,16 @@ impl TerminalState {
     /// past the prepended rows so the exit frame still lands on the live grid's
     /// row 0.
     pub fn append_visible_screen<W: Write>(&self, writer: &mut W) -> io::Result<PrependedHead> {
+        self.append_visible_screen_images(writer)
+            .map(|(head, _)| head)
+    }
+
+    /// [`Self::append_visible_screen`], also saying what image cells the
+    /// lines written have, by where they start in what was written.
+    fn append_visible_screen_images<W: Write>(
+        &self,
+        writer: &mut W,
+    ) -> io::Result<(PrependedHead, ScrollbackImages)> {
         use alacritty_terminal::grid::Dimensions;
 
         let rows = self.rows as i32;
@@ -1235,30 +1451,42 @@ impl TerminalState {
         let mut row = 0i32;
         let mut first_logical = true;
         let mut prefix_bytes = 0usize;
+        let mut written = 0u64;
+        let mut images = ScrollbackImages::default();
         while row < rows {
             if self.row_wraps(Line(row)) && row + 1 < rows {
                 row += 1;
                 continue;
             }
-            if first_logical && prefix_rows > 0 {
+            let visible = (start..=row).map(Line);
+            let (len, rows) = if first_logical && prefix_rows > 0 {
                 // The first visible logical line continues a line whose head
-                // rows are in history; prepend them so the full line is stored.
-                prefix_bytes =
-                    self.write_prefixed_visible_logical_line(writer, prefix_rows, start, row)?;
+                // rows are in history (oldest, `-prefix_rows`, to newest,
+                // `-1`); prepend them so the full line is stored. Everything
+                // before the first visible row is prepended in-history
+                // content: the byte where that row starts (relative to the
+                // line start in the backing file) is the first cell of the
+                // live grid's row 0.
+                let head = (1..=prefix_rows).rev().map(|j| Line(-(j as i32)));
+                let (len, rows) = self.write_logical_line(writer, head.chain(visible))?;
+                prefix_bytes = rows[prefix_rows].start;
+                (len, rows)
             } else {
-                // `write_logical_line` indexes via the history convention, so
-                // pass visible rows through directly (offset 0 == oldest here
-                // is just row).
-                self.write_visible_logical_line(writer, start, row)?;
-            }
+                self.write_logical_line(writer, visible)?
+            };
+            images.insert(written, rows, len);
+            written += len as u64 + 1;
             first_logical = false;
             row += 1;
             start = row;
         }
-        Ok(PrependedHead {
-            rows: prefix_rows,
-            bytes: prefix_bytes,
-        })
+        Ok((
+            PrependedHead {
+                rows: prefix_rows,
+                bytes: prefix_bytes,
+            },
+            images,
+        ))
     }
 
     /// True if the last cell of `line` carries the `WRAPLINE` flag, i.e. the row
@@ -1275,71 +1503,27 @@ impl TerminalState {
             .contains(Flags::WRAPLINE)
     }
 
-    /// Write history rows `line_start..=line_end` (oldest-relative `k` indices,
-    /// with `history` the current history size) as one joined logical line.
+    /// Write grid rows `lines` (history or screen, in order) as one joined
+    /// logical line. Returns the length of the text written (without the
+    /// line ending) and where each row starts in it, with its image cells.
     fn write_logical_line<W: Write>(
         &self,
         writer: &mut W,
-        line_start: usize,
-        line_end: usize,
-        history: usize,
-    ) -> io::Result<()> {
-        let mut sgr = SgrState::default();
-        let mut out = String::with_capacity((line_end - line_start + 1) * self.cols as usize * 2);
-        for k in line_start..=line_end {
-            let line_idx = -((history - k) as i32);
-            self.append_row_cells(Line(line_idx), &mut sgr, &mut out);
-        }
-        Self::finish_logical_line(&mut out, &sgr);
-        writeln!(writer, "{}", out)
-    }
-
-    /// Write visible rows `line_start..=line_end` (0-based screen rows) as one
-    /// joined logical line.
-    fn write_visible_logical_line<W: Write>(
-        &self,
-        writer: &mut W,
-        line_start: i32,
-        line_end: i32,
-    ) -> io::Result<()> {
+        lines: impl Iterator<Item = Line>,
+    ) -> io::Result<(usize, Vec<WrittenRow>)> {
         let mut sgr = SgrState::default();
         let mut out = String::with_capacity(self.cols as usize * 2);
-        for row in line_start..=line_end {
-            self.append_row_cells(Line(row), &mut sgr, &mut out);
-        }
-        Self::finish_logical_line(&mut out, &sgr);
-        writeln!(writer, "{}", out)
-    }
-
-    /// Write one logical line made of `prefix_rows` history rows (the head of
-    /// an in-progress wrapped line, oldest first: `Line(-prefix_rows)` ..=
-    /// `Line(-1)`) joined with visible rows `vis_start..=vis_end`. Used by
-    /// `append_visible_screen` to capture a line taller than the pane in full.
-    fn write_prefixed_visible_logical_line<W: Write>(
-        &self,
-        writer: &mut W,
-        prefix_rows: usize,
-        vis_start: i32,
-        vis_end: i32,
-    ) -> io::Result<usize> {
-        let mut sgr = SgrState::default();
-        let mut out = String::with_capacity(
-            (prefix_rows + (vis_end - vis_start) as usize + 1) * self.cols as usize * 2,
-        );
-        // History rows from oldest (`-prefix_rows`) to newest (`-1`).
-        for j in (1..=prefix_rows).rev() {
-            self.append_row_cells(Line(-(j as i32)), &mut sgr, &mut out);
-        }
-        // Everything before this offset is prepended in-history content;
-        // the byte at `prefix_bytes` (relative to the line start in the
-        // backing file) is the first cell of the live grid's row 0.
-        let prefix_bytes = out.len();
-        for row in vis_start..=vis_end {
-            self.append_row_cells(Line(row), &mut sgr, &mut out);
+        let mut rows = Vec::new();
+        for line in lines {
+            rows.push(WrittenRow {
+                start: out.len(),
+                images: self.graphics.row_images(&self.term, line),
+            });
+            self.append_row_cells(line, &mut sgr, &mut out);
         }
         Self::finish_logical_line(&mut out, &sgr);
         writeln!(writer, "{}", out)?;
-        Ok(prefix_bytes)
+        Ok((out.len(), rows))
     }
 
     /// Close out an in-progress logical line: emit a final SGR reset if any
@@ -1465,7 +1649,7 @@ impl TerminalState {
                 sgr.underline = underline;
             }
 
-            out.push(cell.c);
+            out.push(graphics::plain_char(cell.c));
         }
     }
 
@@ -1482,6 +1666,7 @@ impl TerminalState {
     /// Call this after flushing scrollback to record the file position.
     pub fn set_backing_file_history_end(&mut self, offset: u64) {
         self.backing_file_history_end = offset;
+        self.scrollback_write_at = offset;
     }
 
     /// The read loop streamed scrollback to the backing file, which is now
@@ -1490,6 +1675,7 @@ impl TerminalState {
     pub fn scrollback_streamed(&mut self, file_len: u64) {
         if self.backing_file_tail_end.is_none() {
             self.backing_file_history_end = file_len;
+            self.scrollback_write_at = file_len;
         }
     }
 
@@ -1519,12 +1705,16 @@ impl TerminalState {
         file: &mut impl BackingFile,
     ) -> io::Result<PrependedHead> {
         self.cut_backing_file_tail(file)?;
+        self.scrollback_write_at = file.size()?;
         let mut scrollback = Vec::new();
         self.flush_new_scrollback(&mut scrollback)?;
         file.append(&scrollback)?;
         self.backing_file_history_end = file.size()?;
+        self.scrollback_write_at = self.backing_file_history_end;
         let mut screen = Vec::new();
-        let head = self.append_visible_screen(&mut screen)?;
+        let (head, images) = self.append_visible_screen_images(&mut screen)?;
+        self.graphics
+            .tail_written(self.backing_file_history_end, images);
         // Claimed before it is written: a part-written tail is cut off too
         self.backing_file_tail_end = Some(u64::MAX);
         let appended = file.append(&screen);
@@ -1550,6 +1740,7 @@ impl TerminalState {
         self.pending_reflow_resync = false;
         self.backing_file_history_end = 0;
         self.backing_file_tail_end = None;
+        self.scrollback_write_at = 0;
     }
 }
 
@@ -2814,5 +3005,49 @@ mod tests {
                 prop_assert_eq!(printed_lines(&file), printed);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod color_query_tests {
+    use super::*;
+
+    #[test]
+    fn a_program_can_hide_the_cursor() {
+        let mut t = TerminalState::new(20, 5);
+        assert!(t.cursor_visible());
+        t.process_output(b"\x1b[?25l");
+        assert!(!t.cursor_visible());
+        t.process_output(b"\x1b[?25h");
+        assert!(t.cursor_visible());
+    }
+    use crate::services::terminal::PaneColors;
+
+    #[test]
+    fn color_queries_get_the_pane_colors_in_order() {
+        let mut t = TerminalState::new(20, 5);
+        let colors = TerminalColors::new();
+        colors.set(PaneColors {
+            foreground: (0x11, 0x22, 0x33),
+            background: (0xfe, 0xfd, 0xfc),
+        });
+        t.set_colors(colors.clone());
+        t.process_output(b"\x1b]11;?\x1b\\\x1b]10;?\x07\x1b]4;1;?\x07\x1b[c");
+        assert_eq!(
+            t.drain_pty_write_queue(),
+            vec![
+                "\x1b]11;rgb:fefe/fdfd/fcfc\x1b\\".to_string(),
+                "\x1b]10;rgb:1111/2222/3333\x07".to_string(),
+                "\x1b]4;1;rgb:cdcd/3131/3131\x07".to_string(),
+                "\x1b[?62;22c".to_string(),
+            ]
+        );
+        // A theme change is seen by the next question.
+        colors.set(PaneColors::default());
+        t.process_output(b"\x1b]11;?\x07");
+        assert_eq!(
+            t.drain_pty_write_queue(),
+            vec!["\x1b]11;rgb:0000/0000/0000\x07".to_string()]
+        );
     }
 }

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::{get_terminal_size, ClientExitReason};
+use super::{get_terminal_size, send_cell_size, ClientExitReason};
 use crate::server::ipc::ClientConnection;
 use crate::server::protocol::ClientControl;
 use crate::services::fd_wait::wait_readable;
@@ -54,6 +54,10 @@ pub fn relay_loop(
         conn.write_control(&msg)?;
     }
 
+    // The cell size in pixels, for the images programs in the editor's
+    // terminals show.
+    send_cell_size(conn)?;
+
     loop {
         // Check for resize
         if resize_flag.swap(false, Ordering::SeqCst) {
@@ -64,6 +68,7 @@ pub fn relay_loop(
                 })
                 .unwrap();
                 conn.write_control(&resize_msg)?;
+                send_cell_size(conn)?;
             }
         }
 
@@ -124,7 +129,7 @@ pub fn relay_loop(
             match conn.read_data(&mut data_buf) {
                 Ok(0) => {
                     // Server closed connection
-                    return Ok(ClientExitReason::ServerQuit);
+                    return Ok(server_ended(conn, &mut ctrl_buf));
                 }
                 Ok(n) => {
                     stdout.write_all(&data_buf[..n])?;
@@ -144,7 +149,7 @@ pub fn relay_loop(
                 match conn.control.try_read(&mut ctrl_read) {
                     Ok(0) => {
                         // Control stream closed by the server.
-                        return Ok(ClientExitReason::ServerQuit);
+                        return Ok(server_ended(conn, &mut ctrl_buf));
                     }
                     Ok(n) => ctrl_buf.extend_from_slice(&ctrl_read[..n]),
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
@@ -195,8 +200,28 @@ pub fn relay_loop(
 
         // Check for socket errors
         if ready.hung_up(1) {
-            return Ok(ClientExitReason::ServerQuit);
+            return Ok(server_ended(conn, &mut ctrl_buf));
         }
+    }
+}
+
+/// The daemon writes `Quit` before closing, so unread control bytes (and
+/// `ctrl_buf`) are searched for it.
+fn server_ended(conn: &mut ClientConnection, ctrl_buf: &mut Vec<u8>) -> ClientExitReason {
+    let mut chunk = [0u8; 4096];
+    while let Ok(n @ 1..) = conn.control.try_read(&mut chunk) {
+        ctrl_buf.extend_from_slice(&chunk[..n]);
+    }
+    let said_quit = ctrl_buf.split(|&b| b == b'\n').any(|line| {
+        matches!(
+            serde_json::from_slice::<crate::server::protocol::ServerControl>(line),
+            Ok(crate::server::protocol::ServerControl::Quit { .. })
+        )
+    });
+    if said_quit {
+        ClientExitReason::ServerQuit
+    } else {
+        ClientExitReason::ServerGone
     }
 }
 
@@ -242,6 +267,7 @@ fn suspend_client(stdout: &mut io::Stdout, conn: &mut ClientConnection) -> io::R
         return Err(io::Error::other(format!("enable_raw_mode failed: {}", e)));
     }
     crate::services::stderr_redirect::redirect_to_log();
+    crate::services::program_resume::refresh_resume();
 
     // Echo our current size back so the server is guaranteed to tick a
     // render (Resize always flips `needs_render`) without waiting on input.

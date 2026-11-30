@@ -10,7 +10,7 @@ The **dock** is the column on the left that lists your workspaces. Pick one to s
 
 ## The dock
 
-Open or close it from **View → Orchestrator Dock**, with **Orchestrator: Toggle Dock**, or with the dock's `×`. `Alt+O` moves the keyboard into the dock and back out again, opening it if it is hidden. In the dock, `↑` and `↓` switch workspaces as you move.
+Open or close it from **View → Orchestrator Dock**, with **Orchestrator: Toggle Dock**, or with the dock's `×`. **Orchestrator: Open** opens it with the keyboard in its search, to find a workspace by name in any project. `Alt+O` moves the keyboard into the dock and back out again, opening it if it is hidden. In the dock, `↑` and `↓` switch workspaces as you move.
 
 Each row shows the workspace's state at its right edge, in one column down the dock, so you can tell at a glance where you are needed. A remote workspace's machine (`⇅` SSH, `⎈` Kubernetes, `⬢` dev container) is shown just to its left, with the git summary (`↑2 +14`) before both:
 
@@ -22,6 +22,8 @@ Each row shows the workspace's state at its right edge, in one column down the d
 | *(blank)* | Idle |
 | **!** | Creating it failed; the row says why and offers **Retry** |
 | *(blank)* | A worktree on disk with no workspace open yet (shown with **All worktrees**) |
+
+For Claude Code, the state is the one Claude reports about itself: working, waiting on you (and why, such as a permission prompt), or at rest. For other agents it is read from their terminal: output means working, and a question on screen means waiting. **Orchestrator: Explain State** says which applied.
 
 When a background workspace needs you, the status bar says so. **Orchestrator: Jump to Attention** takes you to it, and **Orchestrator: Jump Back** returns you to where you were.
 
@@ -63,7 +65,7 @@ A new workspace shows up in the dock straight away, with its progress while the 
 
 A switch at the top of the dialog starts the agent **Here**, in the current workspace, instead of a new one; **Run Agent…** opens the same dialog. See [Scripting the Editor](./scripting.md#agents) for what an agent started this way can do.
 
-When you are done with a workspace, its row menu can **Archive** it or **Delete** it; both ask first. Archive stops it and sets its worktree aside, and a script can bring it back (see [Scripting the Editor](./scripting.md)). Delete lets you choose whether its worktree goes too; the branch is always kept.
+A row's menu can **Stop** a workspace's agent (shown while one is running; the workspace and its files stay). When you are done with a workspace, the same menu can **Archive** it or **Delete** it. All three ask first, and a row says **Archiving…** or **Deleting…** while that runs. Archive stops it and sets its worktree aside, and a script can bring it back (see [Scripting the Editor](./scripting.md)). Delete lets you choose whether its worktree goes too; the branch is always kept.
 
 ## Projects and machines
 

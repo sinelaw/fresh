@@ -39,6 +39,13 @@ name = "event_debug"
 path = "src/bin/event_debug.rs"
 required-features = ["dev-bins", "runtime"]
 
+# The fake `devcontainer` / `docker` CLI the dev-container tests put on
+# `PATH`, on every platform. Test-only: never installed.
+[[bin]]
+name = "fake-devcontainer"
+path = "src/bin/fake_devcontainer.rs"
+required-features = ["test-fakes"]
+
 [[bin]]
 name = "measure_startup"
 path = "src/bin/measure_startup.rs"
@@ -65,11 +72,6 @@ required-features = ["web"]
 [[test]]
 name = "all_tests"
 path = "tests/all_tests.rs"
-
-[[test]]
-name = "scene_parity"
-path = "tests/scene_parity.rs"
-required-features = ["web"]
 
 [features]
 default = ["plugins", "runtime", "embed-plugins", "precompiled-plugins", "tree-sitter", "http", "self-update", "oxc"]
@@ -106,6 +108,9 @@ precompiled-plugins = ["embed-plugins", "dep:fresh-parser-js"]
 # Feature for optional development binaries (generate_schema, event_debug)
 # Includes ratatui for theme type definitions needed by schema generation
 dev-bins = ["dep:ratatui", "dep:vt100"]
+# Builds the test-only fakes (`fake-devcontainer`) the e2e tests run. No
+# dependencies of its own, so any test configuration can turn it on.
+test-fakes = []
 # Builds the `fresh-console-shim` bin (fresh-gui.com). Windows only; pass it
 # alongside `gui` when building the Windows GUI release.
 windows-console-shim = []
@@ -144,6 +149,8 @@ runtime = [
     "dep:alacritty_terminal",
     "dep:vte",  # see the vte entry below: keeps build/test feature resolution identical
     "dep:portable-pty",
+    "dep:png",
+    "dep:flate2",
     "dep:trash",
     "dep:open",
 
@@ -167,7 +174,7 @@ self-update = ["http", "fresh-update/engine"]
 # is self-contained. Opt-in (not in `default`) because it embeds ~140 KiB of
 # HTML and pulls in the sha1 WebSocket-handshake dep. Requires the full
 # editor `runtime`.
-web = ["runtime", "dep:sha1"]
+web = ["runtime", "dep:sha1", "dep:sysinfo"]
 # GUI mode - native window with GPU-accelerated rendering via wgpu
 # All windowing/GPU dependencies live in the fresh-gui crate.
 gui = [
@@ -191,7 +198,6 @@ wasm = [
     "syntect/yaml-load",  # yaml-rust is pure Rust, WASM-compatible
     "syntect/default-syntaxes",
     "syntect/default-themes",
-
 ]
 
 [dependencies]
@@ -205,6 +211,8 @@ fresh-core.workspace = true
 fresh-editor-core = { workspace = true, default-features = false }
 # The retained UI tree; see docs/internal/retained-mode-ui.md.
 fresh-ui.workspace = true
+# Positions that follow edits (overlays, virtual text, folds, margins...).
+fresh-markers.workspace = true
 fresh-update.workspace = true
 # Provides the shared `Language` / `HighlightCategory` types (small, always
 # needed by the syntect grammar catalog). The heavy tree-sitter grammar
@@ -307,6 +315,11 @@ alacritty_terminal = { version = "0.26", optional = true }
 # alacritty_terminal, so builds without a terminal do not gain a dependency.
 vte = { version = "0.15", features = ["default"], optional = true }
 portable-pty = { version = "0.9", optional = true }
+# Decoding images that programs in a terminal show with the kitty graphics
+# protocol, for outer terminals that can't draw them from the original data
+# (sixel, half-block cells). Both are already in the dependency graph.
+png = { version = "0.18", optional = true }
+flate2 = { version = "1", optional = true }
 
 # Session persistence / client-server IPC
 interprocess = { version = "2.2", features = ["tokio"] }
@@ -320,6 +333,7 @@ vt100 = { version = "0.16", optional = true }
 
 # GUI mode — all windowing/GPU deps are encapsulated in fresh-gui
 fresh-gui = { workspace = true, optional = true }
+sysinfo = { version = "0.33", default-features = false, features = ["system"], optional = true }
 
 [dev-dependencies]
 # Also a normal dependency; declared here so integration tests can reach
@@ -341,6 +355,7 @@ notify = { version = "8.2", default-features = false, features = ["macos_kqueue"
 fresh-winterm.workspace = true
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Networking_WinSock",
     "Win32_System_Threading",
     "Win32_System_Console",
     "Win32_System_LibraryLoader",

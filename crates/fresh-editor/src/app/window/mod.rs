@@ -129,10 +129,9 @@ pub struct ExitedTerminal {
     pub log_path: Option<PathBuf>,
     /// Launch argv (`Window::terminal_commands`), absent for a plain shell.
     pub command: Option<Vec<String>>,
-    /// Agent-resume argv (`Window::terminal_resume_commands`) — the argv that
-    /// rejoins the agent's conversation (`claude --resume <id>`) instead of
-    /// starting a fresh one. Absent for non-agent terminals.
-    pub resume: Option<Vec<String>>,
+    /// How the agent rejoins its conversation (`Window::terminal_agent_resume`).
+    /// Absent for non-agent terminals.
+    pub agent_resume: Option<crate::workspace::AgentResume>,
     /// Whether the dead terminal was ephemeral (plugin/Orchestrator-created).
     pub ephemeral: bool,
     /// Whether the dead terminal's child held a script capability token, so a
@@ -163,9 +162,6 @@ pub struct ExitedTerminal {
     /// that named no such path: without one there is no telling, and it is
     /// offered a resume as it always was.
     pub nothing_to_resume: bool,
-    /// The terminal's `resume_requires` path, carried so a workspace save
-    /// keeps it for the next restore.
-    pub resume_requires: Option<std::path::PathBuf>,
 }
 
 impl ExitedTerminal {
@@ -176,8 +172,9 @@ impl ExitedTerminal {
         // An *empty* resume vector is the plain-shell restore marker, not a
         // rejoinable agent — fall through to the launch command rather than
         // reporting no program at all.
-        self.resume
+        self.agent_resume
             .as_ref()
+            .map(|r| &r.argv)
             .filter(|argv| !argv.is_empty())
             .or(self.command.as_ref())
             .and_then(|argv| argv.first())
@@ -196,7 +193,10 @@ impl ExitedTerminal {
     /// <id>` then fails with "No conversation found", and offering it is
     /// offering a second failure.
     pub fn resumes_agent(&self) -> bool {
-        self.resume.as_ref().is_some_and(|argv| !argv.is_empty()) && !self.nothing_to_resume
+        self.agent_resume
+            .as_ref()
+            .is_some_and(|r| !r.argv.is_empty())
+            && !self.nothing_to_resume
     }
 }
 
@@ -294,6 +294,97 @@ impl TerminalBuffer {
         self.scrollback_splits.remove(&split);
         self.drag_scrollback_splits.remove(&split);
     }
+}
+
+/// Scroll one view of a buffer by `delta` lines (negative = up, positive =
+/// down) — the body of [`Window::scroll_split_by_lines`]. After scrolling,
+/// skips ensure_visible and snaps the viewport top to a fold boundary if the
+/// new top byte landed inside a collapsed fold.
+fn scroll_view_by_lines(
+    state: &mut crate::state::EditorState,
+    view_state: &mut crate::view::split::BufferViewState,
+    delta: i32,
+) {
+    let top_byte_before = view_state.viewport.top_byte();
+    if let Some(rows) = flat_scroll_rows(view_state, state) {
+        view_state
+            .viewport
+            .scroll_flat_rows(&rows, &state.buffer, delta as isize);
+        view_state.viewport.set_skip_ensure_visible();
+        return;
+    }
+    let soft_breaks = state.collect_soft_break_positions(view_state.is_page_view());
+    let virtual_lines = state.collect_virtual_line_positions(view_state.is_page_view());
+    // Resolved before the mutable buffer borrow below: the
+    // row-space path needs only `&Buffer`.
+    let scroll_geometry = wrap_scroll_geometry(view_state, state);
+    let hidden_ranges = collapsed_hidden_ranges(view_state, state);
+    if let Some(geometry) = scroll_geometry {
+        // Row arithmetic off the wrap index: no text is read, so a
+        // wheel event on a file that is one enormous line costs the
+        // same as on any other. The byte-walking fallback below only
+        // runs before the index has been built for this geometry.
+        let index = state
+            .wrap_indices
+            .get(&geometry)
+            .expect("geometry resolved from a built index");
+        view_state
+            .viewport
+            .scroll_visual_rows(index, &state.buffer, delta as isize);
+    } else if delta < 0 {
+        let lines_to_scroll = delta.unsigned_abs() as usize;
+        view_state.viewport.scroll_up(
+            &mut state.buffer,
+            &soft_breaks,
+            &virtual_lines,
+            &hidden_ranges,
+            lines_to_scroll,
+        );
+    } else {
+        let lines_to_scroll = delta as usize;
+        view_state.viewport.scroll_down(
+            &mut state.buffer,
+            &soft_breaks,
+            &virtual_lines,
+            &hidden_ranges,
+            lines_to_scroll,
+        );
+    }
+    view_state.viewport.set_skip_ensure_visible();
+
+    let buffer = &mut state.buffer;
+    // Resolved first, from the folds and viewport as they are;
+    // the viewport is written after.
+    let snap_to = (!view_state.folds.is_empty())
+        .then(|| {
+            let top_line = buffer.get_line_number(view_state.viewport.top_byte());
+            let range = view_state
+                .folds
+                .resolved_ranges(buffer, &state.marker_list)
+                .into_iter()
+                .find(|r| top_line >= r.start_line && top_line <= r.end_line)?;
+            let target_line = if delta >= 0 {
+                range.end_line.saturating_add(1)
+            } else {
+                range.header_line
+            };
+            Some(
+                buffer
+                    .line_start_offset(target_line)
+                    .unwrap_or_else(|| buffer.len()),
+            )
+        })
+        .flatten();
+    if let Some(target_byte) = snap_to {
+        view_state.viewport.set_top_byte(target_byte);
+        view_state.viewport.set_top_view_line_offset(0);
+    }
+    tracing::trace!(
+        "scroll_split_by_lines: delta={}, top_byte {} -> {}",
+        delta,
+        top_byte_before,
+        view_state.viewport.top_byte()
+    );
 }
 
 /// An LSP completion candidate together with the server that offered it.
@@ -781,6 +872,12 @@ pub struct Window {
     /// window that exists has been laid out at least once.
     pub(crate) pane_rects: crate::view::shell::geometry::PaneRects,
 
+    /// The size the frame last gave each pane's terminal, by (pane,
+    /// terminal buffer): see `Window::fit_terminals_to_panes`. Only ever
+    /// compared with the frame's own next layout, never with the PTY.
+    pub(crate) frame_fitted_terminals:
+        std::collections::HashMap<(crate::model::event::LeafId, BufferId), (u16, u16)>,
+
     /// Editor-global resources shared by `Arc` clone (config, theme
     /// registry, keybindings, command registry, filesystem authority,
     /// the buffer-id allocator, …). See [`WindowResources`] for the
@@ -1154,20 +1251,19 @@ pub struct Window {
     pub terminal_commands:
         std::collections::HashMap<crate::services::terminal::TerminalId, Vec<String>>,
 
-    /// Argv to run on *restore* instead of re-running the launch command,
-    /// for terminals that carry an agent-resume spec (Orchestrator sets this
-    /// to e.g. `claude --resume <id>` / `claude --continue`). Persisted into
-    /// the workspace's `agent_resume`; absent for plain terminals, which
-    /// just re-run their launch command.
-    pub terminal_resume_commands:
-        std::collections::HashMap<crate::services::terminal::TerminalId, Vec<String>>,
+    /// How each agent terminal rejoins its conversation (the Orchestrator's
+    /// `resume`, `resumeRequires` and `relaunch`), persisted as the
+    /// workspace's `agent_resume`. See `app/agent_resume.rs`.
+    pub terminal_agent_resume: std::collections::HashMap<
+        crate::services::terminal::TerminalId,
+        crate::workspace::AgentResume,
+    >,
 
-    /// For an agent terminal whose launcher said so, the path whose
-    /// existence means its resume argv has a conversation to rejoin
-    /// (`CreateWindowWithTerminalOptions::resume_requires`). Checked on exit,
-    /// through this window's own filesystem.
-    pub terminal_resume_requires:
-        std::collections::HashMap<crate::services::terminal::TerminalId, std::path::PathBuf>,
+    /// Shell terminals restored running their OSC 7577 program; they get
+    /// their shell back when it exits.
+    pub program_resumed_terminals: std::collections::HashSet<crate::services::terminal::TerminalId>,
+
+    pub program_resume_polled_at: Option<std::time::Instant>,
 
     /// Terminals whose child was handed a `FRESH_CMD_TOKEN` capability token
     /// (`allowScript`), mapped to the token that terminal's *current*
@@ -1540,70 +1636,29 @@ impl Window {
         }
     }
 
-    /// Item labels of the currently-open native context menu, in display
-    /// order — the single label source for both the TUI renderer and the
-    /// web `context_menu_view` projection.
-    pub(crate) fn context_menu_labels(&self) -> Option<Vec<String>> {
-        use crate::app::types::ContextMenuKind;
-        let (kind, _) = self.open_context_menu()?;
-        Some(match kind {
-            ContextMenuKind::FileExplorer => self
-                .file_explorer_context_menu
-                .as_ref()?
-                .items()
-                .iter()
-                .map(|i| i.label())
-                .collect(),
-            ContextMenuKind::NewTab => self
-                .new_tab_menu
-                .as_ref()?
-                .items()
-                .iter()
-                .map(|i| i.label())
-                .collect(),
-            ContextMenuKind::Tab => self
-                .tab_context_menu
-                .as_ref()?
-                .items()
-                .iter()
-                .map(|i| i.label())
-                .collect(),
-            ContextMenuKind::CloseSplit => self
-                .close_split_menu
-                .as_ref()?
-                .items()
-                .iter()
-                .map(|i| i.label())
-                .collect(),
-        })
-    }
-
-    /// The open native context menu's items for the web, in display order.
-    pub(crate) fn context_menu_items(
-        &self,
-    ) -> Option<Vec<crate::view::scene::ContextMenuItemView>> {
-        use crate::app::types::ContextMenuKind;
-        use crate::view::scene::ContextMenuItemView as V;
-        macro_rules! view {
+    /// The open native context menu's rows, in display order — the editor's
+    /// own, then any plugins added (the explorer's and the tabs' menus).
+    pub(crate) fn context_menu_items(&self) -> Option<Vec<crate::app::types::ContextMenuRow>> {
+        use crate::app::types::{ContextMenuKind, ContextMenuRow};
+        macro_rules! own {
             ($items:expr) => {
                 $items
                     .iter()
-                    .map(|i| V {
+                    .map(|i| ContextMenuRow {
                         label: i.label(),
-                        id: i.id(),
+                        id: i.id().to_string(),
                         destructive: i.destructive(),
+                        disabled: false,
                     })
                     .collect()
             };
         }
         let (kind, _) = self.open_context_menu()?;
         Some(match kind {
-            ContextMenuKind::FileExplorer => {
-                view!(self.file_explorer_context_menu.as_ref()?.items())
-            }
-            ContextMenuKind::NewTab => view!(self.new_tab_menu.as_ref()?.items()),
-            ContextMenuKind::Tab => view!(self.tab_context_menu.as_ref()?.items()),
-            ContextMenuKind::CloseSplit => view!(self.close_split_menu.as_ref()?.items()),
+            ContextMenuKind::FileExplorer => self.file_explorer_context_menu.as_ref()?.rows(),
+            ContextMenuKind::NewTab => own!(self.new_tab_menu.as_ref()?.items()),
+            ContextMenuKind::Tab => self.tab_context_menu.as_ref()?.rows(),
+            ContextMenuKind::CloseSplit => own!(self.close_split_menu.as_ref()?.items()),
         })
     }
 
@@ -2357,88 +2412,27 @@ impl Window {
     pub fn scroll_split_by_lines(&mut self, buffer_id: BufferId, leaf_id: LeafId, delta: i32) {
         self.buffers
             .with_buffer_and_split(buffer_id, leaf_id, |state, view_state| {
-                let top_byte_before = view_state.viewport.top_byte();
-                if let Some(rows) = flat_scroll_rows(view_state, state) {
-                    view_state
-                        .viewport
-                        .scroll_flat_rows(&rows, &state.buffer, delta as isize);
-                    view_state.viewport.set_skip_ensure_visible();
-                    return;
-                }
-                let soft_breaks = state.collect_soft_break_positions(view_state.is_page_view());
-                let virtual_lines = state.collect_virtual_line_positions(view_state.is_page_view());
-                // Resolved before the mutable buffer borrow below: the
-                // row-space path needs only `&Buffer`.
-                let scroll_geometry = wrap_scroll_geometry(view_state, state);
-                let hidden_ranges = collapsed_hidden_ranges(view_state, state);
-                if let Some(geometry) = scroll_geometry {
-                    // Row arithmetic off the wrap index: no text is read, so a
-                    // wheel event on a file that is one enormous line costs the
-                    // same as on any other. The byte-walking fallback below only
-                    // runs before the index has been built for this geometry.
-                    let index = state
-                        .wrap_indices
-                        .get(&geometry)
-                        .expect("geometry resolved from a built index");
-                    view_state
-                        .viewport
-                        .scroll_visual_rows(index, &state.buffer, delta as isize);
-                } else if delta < 0 {
-                    let lines_to_scroll = delta.unsigned_abs() as usize;
-                    view_state.viewport.scroll_up(
-                        &mut state.buffer,
-                        &soft_breaks,
-                        &virtual_lines,
-                        &hidden_ranges,
-                        lines_to_scroll,
-                    );
-                } else {
-                    let lines_to_scroll = delta as usize;
-                    view_state.viewport.scroll_down(
-                        &mut state.buffer,
-                        &soft_breaks,
-                        &virtual_lines,
-                        &hidden_ranges,
-                        lines_to_scroll,
-                    );
-                }
-                view_state.viewport.set_skip_ensure_visible();
-
-                let buffer = &mut state.buffer;
-                // Resolved first, from the folds and viewport as they are;
-                // the viewport is written after.
-                let snap_to = (!view_state.folds.is_empty())
-                    .then(|| {
-                        let top_line = buffer.get_line_number(view_state.viewport.top_byte());
-                        let range = view_state
-                            .folds
-                            .resolved_ranges(buffer, &state.marker_list)
-                            .into_iter()
-                            .find(|r| top_line >= r.start_line && top_line <= r.end_line)?;
-                        let target_line = if delta >= 0 {
-                            range.end_line.saturating_add(1)
-                        } else {
-                            range.header_line
-                        };
-                        Some(
-                            buffer
-                                .line_start_offset(target_line)
-                                .unwrap_or_else(|| buffer.len()),
-                        )
-                    })
-                    .flatten();
-                if let Some(target_byte) = snap_to {
-                    view_state.viewport.set_top_byte(target_byte);
-                    view_state.viewport.set_top_view_line_offset(0);
-                }
-                tracing::trace!(
-                    "scroll_split_by_lines: delta={}, top_byte {} -> {}",
-                    delta,
-                    top_byte_before,
-                    view_state.viewport.top_byte()
-                );
+                scroll_view_by_lines(state, view_state, delta)
             });
         self.scroll_sync_driver = Some(leaf_id);
+    }
+
+    /// Whether `leaf_id`'s view of `buffer_id` is scrolled all the way down:
+    /// one more line down would not move it. Asks the same motion the wheel
+    /// makes, on a copy of the viewport, so "the end" is exactly where
+    /// scrolling stops — wrapping, folds and the last-line clamp included.
+    /// `false` when the split doesn't show the buffer.
+    pub fn split_view_at_end(&mut self, buffer_id: BufferId, leaf_id: LeafId) -> bool {
+        self.buffers
+            .with_buffer_and_split(buffer_id, leaf_id, |state, view_state| {
+                let saved = view_state.viewport.clone();
+                scroll_view_by_lines(state, view_state, 1);
+                let at_end = view_state.viewport.top_byte() == saved.top_byte()
+                    && view_state.viewport.top_view_line_offset() == saved.top_view_line_offset();
+                view_state.viewport = saved;
+                at_end
+            })
+            .unwrap_or(false)
     }
 
     /// Scroll the Live Grep overlay's preview pane by `delta` lines
@@ -2626,6 +2620,8 @@ impl Window {
             terminal_manager: crate::services::terminal::TerminalManager::new(
                 id,
                 resources.terminal_id_alloc.clone(),
+                resources.graphics_host.clone(),
+                resources.terminal_colors.clone(),
             ),
             terminal_buffers: HashMap::new(),
             terminal_backing_files: HashMap::new(),
@@ -2681,6 +2677,7 @@ impl Window {
             terminal_height: 24,
             dock_cols: 0,
             pane_rects: Default::default(),
+            frame_fitted_terminals: Default::default(),
             preview: None,
             terminal_link_hover: None,
             seen_byte_ranges: HashMap::new(),
@@ -2760,8 +2757,9 @@ impl Window {
             pending_dir_poll_rx: None,
             ephemeral_terminals: std::collections::HashSet::new(),
             terminal_commands: std::collections::HashMap::new(),
-            terminal_resume_commands: std::collections::HashMap::new(),
-            terminal_resume_requires: std::collections::HashMap::new(),
+            terminal_agent_resume: std::collections::HashMap::new(),
+            program_resumed_terminals: std::collections::HashSet::new(),
+            program_resume_polled_at: None,
             terminal_script_tokens: std::collections::HashMap::new(),
             exited_terminals: HashMap::new(),
             plugin_dev_workspaces: HashMap::new(),
@@ -2838,26 +2836,37 @@ impl Window {
     /// after the cwd in ways not worth re-deriving, and the id alone is
     /// unique.
     ///
-    /// `None` — can't tell — when the folder the path would be in is not
-    /// there at all. That is what a launcher that guessed the agent's
-    /// storage wrong (another config dir, a changed layout) looks like, and a
-    /// wrong "no conversation" would turn a working Resume into a re-launch
-    /// for good; callers fall back to their pre-check behaviour instead.
+    /// `Some(false)` once the folder the path would be in (or, for a missing
+    /// folder, the one above it) is readable and the path isn't there: a
+    /// first run that quit at its trust prompt leaves no `projects` folder at
+    /// all. `None`, can't tell, when not even that is there, and while a
+    /// remote workspace still runs on its local stand-in (before reconnect),
+    /// whose filesystem isn't the one the path is on.
     pub fn resume_target_exists(&self, path: &std::path::Path) -> Option<bool> {
         use crate::model::host_path::HostPath;
         let fs = &self.authority().filesystem;
+        let placeholder = matches!(
+            self.authority_spec,
+            crate::services::authority::SessionAuthoritySpec::RemoteAgent(_)
+        ) && fs.remote_connection_info().is_none();
+        if placeholder {
+            return None;
+        }
         let exists = |p: &std::path::Path| fs.exists(HostPath::from_os_str(p.as_os_str()));
+        let readable = |p: &std::path::Path| p.parent().is_some_and(|d| exists(d));
         let spelled = path.to_string_lossy();
         let Some((dir, rest)) = spelled.split_once("/*/") else {
             if exists(path) {
                 return Some(true);
             }
-            return path.parent().filter(|d| exists(d)).map(|_| false);
+            return readable(path).then_some(false);
         };
-        let entries = fs
-            .read_dir(HostPath::from_os_str(std::ffi::OsStr::new(dir)))
-            .ok()?;
-        Some(entries.iter().any(|e| exists(&e.path.as_path().join(rest))))
+        let dir = std::path::Path::new(dir);
+        match fs.read_dir(HostPath::from_os_str(dir.as_os_str())) {
+            Ok(entries) => Some(entries.iter().any(|e| exists(&e.path.as_path().join(rest)))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => readable(dir).then_some(false),
+            Err(_) => None,
+        }
     }
 
     /// The conversation a terminal's resume needs is known not to be there.
@@ -3216,22 +3225,6 @@ impl Window {
         )
     }
 
-    /// `leaf`'s tab model, as `pane_strips` builds it, for the web scene.
-    pub(crate) fn pane_tabs(&self, leaf: LeafId) -> Vec<crate::view::shell::tabs::Tab> {
-        use crate::view::split::TabTarget;
-        let Some((mgr, vs_map)) = self.buffers.splits() else {
-            return Vec::new();
-        };
-        let targets = match vs_map.get(&leaf) {
-            Some(vs) => vs.open_buffers.clone(),
-            None => mgr
-                .buffer_for_split(leaf)
-                .map(|b| vec![TabTarget::Buffer(b)])
-                .unwrap_or_default(),
-        };
-        self.strip_tabs(&targets, &self.group_names())
-    }
-
     /// The tab model for a strip of `targets`.
     fn strip_tabs(
         &self,
@@ -3284,7 +3277,7 @@ impl Window {
 
     /// Each pane's tab strip, as content — what the tab painter read off the
     /// window on its way to the cells, read once into a value the tree lays
-    /// out (`shell::tabs::strip`) and the web reads back (`tab_bar_view`).
+    /// out (`shell::tabs::strip`).
     ///
     /// Only panes with a strip row: an inner leaf of a buffer group has none
     /// (`PaneChrome::resolve`), and its group's tabs are on the pane that
@@ -5096,7 +5089,8 @@ impl Window {
         let lsp = &mut self.lsp;
 
         if lsp.try_spawn(&language, file_path.as_deref()) != LspSpawnResult::Spawned {
-            tracing::debug!(
+            // Every edit of a buffer with no server lands here: `trace` (#3899).
+            tracing::trace!(
                 "send_lsp_changes_for_buffer: LSP not running for {} (auto_start disabled)",
                 language
             );
@@ -5884,14 +5878,17 @@ mod exited_terminal_tests {
             backing_path: None,
             log_path: None,
             command: command.map(argv),
-            resume: resume.map(argv),
+            agent_resume: resume.map(|r| crate::workspace::AgentResume {
+                argv: argv(r),
+                requires: None,
+                relaunch: None,
+            }),
             ephemeral: true,
             script_access: false,
             title: None,
             auto_title: None,
             held_by_trust: false,
             nothing_to_resume: false,
-            resume_requires: None,
         }
     }
 

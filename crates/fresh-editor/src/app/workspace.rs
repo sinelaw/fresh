@@ -31,6 +31,7 @@ use crate::state::EditorState;
 
 use crate::model::event::{BufferId, LeafId, SplitDirection, SplitId};
 use crate::services::terminal::TerminalId;
+
 use crate::state::ViewMode;
 use crate::view::split::{SplitNode, SplitViewState};
 use crate::workspace::{
@@ -99,14 +100,18 @@ fn load_window_workspace(
     }
 }
 
-/// Where a dead terminal's last screen begins in its restored transcript: the
-/// first of its last `rows` lines. The backing file ends with the screen the
-/// exit captured, a line per row (rows a long line wrapped across share one),
-/// so this is where the exit path pinned its viewport, or just above it.
-fn last_screen_start(buffer: &mut crate::model::buffer::Buffer, rows: usize) -> usize {
+/// Where a dead terminal's last screen is in its restored transcript: the
+/// first of its last `rows` lines, and where its output ends. The backing
+/// file ends with the screen the exit captured, a line per row (rows a long
+/// line wrapped across share one), so the first is where the exit path pinned
+/// its viewport, or just above it. The second is where the cursor goes: after
+/// the screen's last text, not on the blank rows below it, so a pane shorter
+/// than the screen still shows how the output ended, and one as tall shows
+/// the whole screen.
+fn last_screen(buffer: &mut crate::model::buffer::Buffer, rows: usize) -> (usize, usize) {
     let len = buffer.len();
     if len == 0 || rows == 0 {
-        return 0;
+        return (0, len);
     }
     // A final newline leaves an empty line after the last row; step over it.
     let ends_with_newline = buffer
@@ -119,7 +124,18 @@ fn last_screen_start(buffer: &mut crate::model::buffer::Buffer, rows: usize) -> 
             break;
         }
     }
-    iter.current_position()
+    let top = iter.current_position();
+    // One screen of text, read once.
+    let end = buffer
+        .get_text_range_mut(top, len - top)
+        .ok()
+        .and_then(|screen| {
+            screen
+                .iter()
+                .rposition(|b| !matches!(b, b'\n' | b'\r' | b' '))
+        })
+        .map_or(top, |last| top + last + 1);
+    (top, end)
 }
 
 /// Resolve a saved fold's header_line against the current buffer, using
@@ -1090,45 +1106,24 @@ impl crate::app::window::Window {
             );
         }
 
-        // Decide what to run in the restored terminal:
-        //  1. an agent-resume argv (rejoin the conversation), when present
-        //     and resume is enabled — `claude --resume <id>` / `--continue`;
-        //  2. else the launch command (re-run the agent / shell);
-        //  3. else the configured shell.
-        // The resume argv runs as the PTY child through the authority's
-        // wrapper, exactly like a launch command (mirrors
-        // `spawn_terminal_session`).
-        // An agent that quit before its conversation began has nothing to
-        // rejoin (`AgentResume::requires` is not there): it comes back from
-        // its launch command, as a restart of it would.
-        let nothing_to_resume = terminal
-            .agent_resume
-            .as_ref()
-            .and_then(|r| r.requires.as_deref())
-            .is_some_and(|p| self.resume_target_missing(p));
-        let resume_argv = terminal
-            .agent_resume
-            .as_ref()
-            .map(|r| &r.argv)
-            .filter(|argv| {
-                !argv.is_empty()
-                    && self.resources.config.terminal.resume_agents
-                    && !nothing_to_resume
-            });
-        let spawn_argv =
-            resume_argv.or_else(|| terminal.command.as_ref().filter(|argv| !argv.is_empty()));
-        // Run the resume/launch argv through the workspace's backend (local →
-        // directly; container → `docker exec … <argv>`) so a restored agent
-        // rejoins *inside* its backend, not on the host. For a dormant remote
-        // workspace the live authority is still the local placeholder until
-        // reconnect — `terminal_command` composes with whatever backend is
-        // live, so the reconnect-on-activate step re-runs it in the real one.
-        let wrapper_for_spawn = match spawn_argv {
-            Some(argv) => self.authority().terminal_command(argv),
-            None => self.resolved_terminal_wrapper(),
+        // What runs: an agent terminal as `Window::agent_start` decides
+        // (resume, launch, or a fresh start); otherwise a program that
+        // reported how to resume it (OSC 7577), else the launch command,
+        // else the configured shell. Run through the authority's wrapper,
+        // exactly like a launch command (mirrors `spawn_terminal_session`).
+        let launch_argv = terminal.command.as_ref().filter(|argv| !argv.is_empty());
+        let (_, agent_argv) = self.agent_start(
+            predicted_id,
+            terminal.agent_resume.as_ref(),
+            launch_argv,
+            terminal.cwd.as_deref(),
+        );
+        let mut program_resume = self.program_resume_plan(terminal);
+        let spawn_argv = if terminal.agent_resume.is_some() {
+            agent_argv
+        } else {
+            program_resume.as_ref().map(|p| p.argv()).or(launch_argv)
         };
-        let wrapper_for_spawn = self.apply_remote_terminal_env(wrapper_for_spawn);
-        let env_delta = self.terminal_env_delta(&wrapper_for_spawn);
         // A terminal saved with the script grant comes back holding it: mint a
         // token bound to *this* (restored) window and stamp it into the child's
         // environment. The saved workspace records only that the grant existed
@@ -1141,24 +1136,53 @@ impl crate::app::window::Window {
         // A saved cwd that has since been removed would otherwise land the
         // shell in $HOME (portable-pty's fallback); the workspace root is
         // the better guess. `manages_cwd` wrappers ignore this value.
-        let cwd = match terminal.cwd.as_ref() {
+        let default_cwd = match terminal.cwd.as_ref() {
             Some(dir) if !dir.is_dir() => Some(self.root.clone()),
             other => other.cloned(),
         };
-        let terminal_id = match self.terminal_manager.spawn(
-            terminal.cols,
-            terminal.rows,
+        let cwd = match &program_resume {
+            Some(plan) => Some(plan.cwd.clone()),
+            None => default_cwd.clone(),
+        };
+        let spawned = self.spawn_restored_terminal(
+            terminal,
+            spawn_argv,
             cwd,
-            Some(log_path.clone()),
-            Some(backing_path.clone()),
-            // Restore: this terminal's own saved transcript — keep streaming
-            // into it so the restored buffer keeps its scrollback.
-            crate::services::terminal::BackingMode::Continue,
-            wrapper_for_spawn,
-            env_delta,
-            extra_env,
-        ) {
+            &log_path,
+            &backing_path,
+            extra_env.clone(),
+        );
+        let terminal_id = match spawned {
             Ok(id) => id,
+            // E.g. uninstalled, or only on a PATH the shell's rc files set:
+            // keep the terminal rather than lose it. Not a retry (spec).
+            Err(e) if program_resume.is_some() => {
+                tracing::warn!(
+                    "Terminal {}: could not resume {:?} ({}); starting it as before",
+                    terminal.terminal_index,
+                    program_resume.as_ref().map(|p| p.argv()),
+                    e
+                );
+                program_resume = None;
+                match self.spawn_restored_terminal(
+                    terminal,
+                    launch_argv,
+                    default_cwd,
+                    &log_path,
+                    &backing_path,
+                    extra_env,
+                ) {
+                    Ok(id) => id,
+                    Err(e) => {
+                        tracing::warn!(
+                            "Failed to restore terminal {}: {}",
+                            terminal.terminal_index,
+                            e
+                        );
+                        return None;
+                    }
+                }
+            }
             Err(e) => {
                 tracing::warn!(
                     "Failed to restore terminal {}: {}",
@@ -1180,21 +1204,23 @@ impl crate::app::window::Window {
             self.terminal_backing_files.remove(&predicted_id);
         }
 
+        if let Some(plan) = &program_resume {
+            self.program_resumed(terminal_id, plan, launch_argv.is_none());
+        }
+
         // Carry the restore markers forward (even the empty-vec plain-shell
         // marker) so a later save re-persists them and the workspace keeps
         // restoring — and resuming — across multiple restarts.
         if let Some(argv) = terminal.command.as_ref() {
             self.terminal_commands.insert(terminal_id, argv.clone());
         }
-        if let Some(resume) = terminal.agent_resume.as_ref() {
-            if let Some(path) = resume.requires.as_ref() {
-                self.terminal_resume_requires
-                    .insert(terminal_id, path.clone());
-            }
-            if !resume.argv.is_empty() {
-                self.terminal_resume_commands
-                    .insert(terminal_id, resume.argv.clone());
-            }
+        if let Some(record) = terminal
+            .agent_resume
+            .as_ref()
+            .filter(|r| !r.argv.is_empty())
+        {
+            self.terminal_agent_resume
+                .insert(terminal_id, record.clone());
         }
 
         // Create buffer for this terminal
@@ -1206,6 +1232,45 @@ impl crate::app::window::Window {
         self.load_terminal_backing_file_as_buffer(buffer_id, &backing_path);
 
         Some(buffer_id)
+    }
+
+    /// Spawn the PTY for a restored terminal: `argv` through the workspace's
+    /// backend (local → directly; container → `docker exec … <argv>`) so a
+    /// restored agent rejoins *inside* its backend, not on the host, or the
+    /// configured shell when there is none. For a dormant remote workspace
+    /// the live authority is still the local placeholder until reconnect —
+    /// `terminal_command` composes with whatever backend is live, so the
+    /// reconnect-on-activate step re-runs it in the real one.
+    fn spawn_restored_terminal(
+        &mut self,
+        terminal: &SerializedTerminalWorkspace,
+        argv: Option<&Vec<String>>,
+        cwd: Option<PathBuf>,
+        log_path: &Path,
+        backing_path: &Path,
+        extra_env: std::collections::HashMap<String, String>,
+    ) -> Result<crate::services::terminal::TerminalId, String> {
+        let wrapper = match argv {
+            Some(argv) => self.authority().terminal_command(argv),
+            None => self.resolved_terminal_wrapper(),
+        };
+        let wrapper = self.apply_remote_terminal_env(wrapper);
+        let env_delta = self.terminal_env_delta(&wrapper);
+        self.terminal_manager
+            .set_program_resume(self.resources.config.terminal.resume_programs);
+        self.terminal_manager.spawn(
+            terminal.cols,
+            terminal.rows,
+            cwd,
+            Some(log_path.to_path_buf()),
+            Some(backing_path.to_path_buf()),
+            // Restore: this terminal's own saved transcript — keep streaming
+            // into it so the restored buffer keeps its scrollback.
+            crate::services::terminal::BackingMode::Continue,
+            wrapper,
+            env_delta,
+            extra_env,
+        )
     }
 
     /// Rebuild a terminal whose process had already quit at save time: restore
@@ -1226,28 +1291,16 @@ impl crate::app::window::Window {
         held_by_trust: bool,
     ) -> Option<BufferId> {
         let command = terminal.command.clone().filter(|argv| !argv.is_empty());
-        let resume = terminal
-            .agent_resume
-            .as_ref()
-            .map(|r| r.argv.clone())
-            .filter(|argv| !argv.is_empty());
+        let agent_resume = terminal.agent_resume.clone().filter(|r| !r.argv.is_empty());
         // Carry the launch/resume argv forward under the reserved id so a
         // *later* save re-persists them and the terminal stays restartable
         // across any number of restarts.
         if let Some(argv) = command.as_ref() {
             self.terminal_commands.insert(terminal_id, argv.clone());
         }
-        if let Some(argv) = resume.as_ref() {
-            self.terminal_resume_commands
-                .insert(terminal_id, argv.clone());
-        }
-        let resume_requires = terminal
-            .agent_resume
-            .as_ref()
-            .and_then(|r| r.requires.clone());
-        if let Some(path) = resume_requires.as_ref() {
-            self.terminal_resume_requires
-                .insert(terminal_id, path.clone());
+        if let Some(record) = agent_resume.as_ref() {
+            self.terminal_agent_resume
+                .insert(terminal_id, record.clone());
         }
 
         // Build the buffer the normal way, then drop the live binding the way
@@ -1280,7 +1333,12 @@ impl crate::app::window::Window {
                 backing_path: Some(backing_path),
                 log_path: Some(log_path),
                 command,
-                resume,
+                // Nothing to rejoin when the conversation it needs isn't there.
+                nothing_to_resume: agent_resume
+                    .as_ref()
+                    .and_then(|r| r.requires.as_deref())
+                    .is_some_and(|p| self.resume_target_missing(p)),
+                agent_resume,
                 // A restored terminal is re-persisted by the branch above on
                 // the next save, so it must not be treated as throwaway.
                 ephemeral: false,
@@ -1293,11 +1351,6 @@ impl crate::app::window::Window {
                 // the launch/resume argv above do.
                 auto_title: terminal.auto_title.clone(),
                 held_by_trust,
-                // Nothing to rejoin when the conversation it needs isn't there.
-                nothing_to_resume: resume_requires
-                    .as_deref()
-                    .is_some_and(|p| self.resume_target_missing(p)),
-                resume_requires,
             },
         );
         Some(buffer_id)
@@ -1625,8 +1678,7 @@ impl crate::app::window::Window {
             .filter_map(|&buffer_id| {
                 let rows = self.exited_terminals.get(&buffer_id)?.rows as usize;
                 let state = self.buffers.get_mut(&buffer_id)?;
-                let top = last_screen_start(&mut state.buffer, rows);
-                Some((buffer_id, (top, state.buffer.len())))
+                Some((buffer_id, last_screen(&mut state.buffer, rows)))
             })
             .collect();
 
@@ -2858,14 +2910,7 @@ impl crate::app::window::Window {
                         root.join(format!("fresh-terminal-{}.txt", terminal_id.0))
                     });
 
-                let agent_resume = self
-                    .terminal_resume_commands
-                    .get(&terminal_id)
-                    .filter(|argv| !argv.is_empty())
-                    .map(|argv| crate::workspace::AgentResume {
-                        argv: argv.clone(),
-                        requires: self.terminal_resume_requires.get(&terminal_id).cloned(),
-                    });
+                let agent_resume = self.terminal_agent_resume.get(&terminal_id).cloned();
                 // Only an *explicit* title is worth persisting; auto-named
                 // tabs re-derive theirs from the live process after restore.
                 let title = self
@@ -2893,6 +2938,8 @@ impl crate::app::window::Window {
                     // process — there is nothing to carry.
                     auto_title: None,
                     script_access: self.terminal_has_script_access(terminal_id),
+                    program_resume: handle
+                        .and_then(|h| h.program_resume_command(self.resources.time_source.now())),
                 });
             }
         }
@@ -2930,14 +2977,7 @@ impl crate::app::window::Window {
                     root.join(format!("fresh-terminal-{}.txt", exited.terminal_id.0))
                 }),
                 command: exited.command.clone(),
-                agent_resume: exited
-                    .resume
-                    .as_ref()
-                    .filter(|argv| !argv.is_empty())
-                    .map(|argv| crate::workspace::AgentResume {
-                        argv: argv.clone(),
-                        requires: exited.resume_requires.clone(),
-                    }),
+                agent_resume: exited.agent_resume.clone(),
                 // One held back only by a Blocked folder (#3778) is saved as
                 // the live terminal it was, so it runs again once trusted.
                 exited: (!exited.held_by_trust).then_some(crate::workspace::ExitedTerminalState {
@@ -2951,6 +2991,7 @@ impl crate::app::window::Window {
                 // from (#3074).
                 auto_title: exited.auto_title.clone(),
                 script_access: exited.script_access,
+                program_resume: None,
             });
         }
 
@@ -3679,4 +3720,28 @@ fn get_expanded_dirs(
     }
 
     expanded
+}
+
+#[cfg(test)]
+mod last_screen_tests {
+    use super::last_screen;
+    use crate::model::buffer::Buffer;
+
+    #[test]
+    fn a_dead_terminal_opens_on_its_last_screen_with_the_cursor_after_its_output() {
+        // History, then a four-row screen: two rows of output, two blank.
+        let text = "old 1\nold 2\nAGENT\nRUNNING\n\n\n";
+        let mut buffer = Buffer::from_str_test(text);
+        let (top, end) = last_screen(&mut buffer, 4);
+        assert_eq!(&text[top..], "AGENT\nRUNNING\n\n\n");
+        assert_eq!(&text[top..end], "AGENT\nRUNNING");
+    }
+
+    #[test]
+    fn a_blank_last_screen_puts_the_cursor_at_its_top() {
+        let text = "old\n\n\n";
+        let mut buffer = Buffer::from_str_test(text);
+        let (top, end) = last_screen(&mut buffer, 2);
+        assert_eq!((top, end), (4, 4));
+    }
 }

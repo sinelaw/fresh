@@ -167,9 +167,32 @@ const colors = {
 /// `Dev Container:` command.
 let lastParseError: { path: string; message: string } | null = null;
 
+/// Why a parsed config cannot be used, or null when it can. Checks the
+/// fields whose value decides how a command runs, so the rest of the plugin
+/// never meets a value outside its type.
+function configProblem(parsed: unknown): string | null {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return "devcontainer.json must be a JSON object";
+  }
+  const probe = (parsed as Record<string, unknown>).userEnvProbe;
+  if (
+    probe !== undefined &&
+    probe !== "none" &&
+    probe !== "loginShell" &&
+    probe !== "interactiveShell" &&
+    probe !== "loginInteractiveShell"
+  ) {
+    return `userEnvProbe must be "none", "loginShell", "interactiveShell" or "loginInteractiveShell", not ${JSON.stringify(probe)}`;
+  }
+  return null;
+}
+
 function tryParse(path: string, content: string): boolean {
   try {
-    config = editor.parseJsonc(content) as DevContainerConfig;
+    const parsed = editor.parseJsonc(content) as unknown;
+    const problem = configProblem(parsed);
+    if (problem !== null) throw new Error(problem);
+    config = parsed as DevContainerConfig;
     configPath = path;
     lastParseError = null;
     return true;
@@ -682,37 +705,33 @@ function devcontainer_open_config(): void {
 }
 registerHandler("devcontainer_open_config", devcontainer_open_config);
 
+/// Offer the hooks that can run from this window: `initializeCommand` (on
+/// the host) always, the container hooks only while attached to a container.
 function devcontainer_run_lifecycle(): void {
   if (!config) {
     editor.setStatus(editor.t("status.no_config"));
     return;
   }
-
-  // `initializeCommand` is the host-side prologue per the dev-container
-  // spec — surface it in the picker so users can re-run it on demand.
-  // The automatic attach flow runs it separately (see runDevcontainerUp)
-  // before `devcontainer up`, so the CLI-driven hooks that follow don't
-  // re-run it.
-  const lifecycle: [string, LifecycleCommand | undefined][] = [
-    ["initializeCommand", config.initializeCommand],
-    ["onCreateCommand", config.onCreateCommand],
-    ["updateContentCommand", config.updateContentCommand],
-    ["postCreateCommand", config.postCreateCommand],
-    ["postStartCommand", config.postStartCommand],
-    ["postAttachCommand", config.postAttachCommand],
-  ];
-
-  const defined = lifecycle.filter(([, v]) => v !== undefined);
+  const window = activeWindowRef();
+  const cfg = config;
+  const defined = LIFECYCLE_HOOKS.filter((hook) => cfg[hook] !== undefined);
   if (defined.length === 0) {
     editor.setStatus(editor.t("status.no_lifecycle"));
     return;
   }
+  const runnable = defined.filter(
+    (hook) => hookMachine(hook) === "host" || window.containerId !== null,
+  );
+  if (runnable.length === 0) {
+    editor.setStatus(editor.t("status.lifecycle_requires_container"));
+    return;
+  }
 
-  const suggestions: PromptSuggestion[] = defined.map(([name, cmd]) => ({
-    id: name,
-    text: name,
-    description: formatLifecycleCommand(cmd!),
-    value: name,
+  const suggestions: PromptSuggestion[] = runnable.map((hook) => ({
+    id: hook,
+    text: hook,
+    description: formatLifecycleCommand(cfg[hook]!),
+    value: hook,
   }));
 
   editor.startPrompt(editor.t("prompt.run_lifecycle"), "devcontainer-lifecycle");
@@ -722,103 +741,444 @@ registerHandler("devcontainer_run_lifecycle", devcontainer_run_lifecycle);
 
 
 
-/// Critical bug from interactive walkthrough: lifecycle command
-/// stdout/stderr were captured in `result.stdout` / `result.stderr`
-/// and then discarded — the user only saw a status line like
-/// `postCreateCommand failed (exit 1)` with zero way to see the
-/// real error. Now we surface the full output via the shared
-/// panel slot.
-///
-/// Always render (even on success) so users can see what the
-/// command actually did. Status line keeps the at-a-glance
-/// summary; the panel carries the detail.
-async function surfaceLifecycleResult(
-  cmdName: string,
-  label: string | null,
-  cmdline: string,
-  result: CommandResult,
-): Promise<void> {
-  // Status line: the at-a-glance signal. Detail lands in the
-  // panel slot below.
-  if (result.code === 0) {
-    editor.setStatus(editor.t("status.completed", { name: cmdName }));
-  } else if (label !== null) {
-    editor.setStatus(
-      editor.t("status.failed_sub", {
-        name: cmdName,
-        label,
-        code: String(result.code),
-      }),
-    );
-  } else {
-    editor.setStatus(
-      editor.t("status.failed", {
-        name: cmdName,
-        code: String(result.code),
-      }),
-    );
+// =============================================================================
+// Where commands run
+// =============================================================================
+//
+// Every process this plugin starts runs on one of two machines. Each is a
+// value that fixes everything about a run (the shell for a command string,
+// the working directory, the environment), and a process can only be started
+// through one, so none of those is ever left to a default:
+//
+//   - `Host`, this computer: `initializeCommand`, `devcontainer up` and
+//     `docker`. Its shell is the one for the platform the local authority
+//     reports, and every process runs in the window's folder.
+//   - `Container`, the container a window is attached to: the other
+//     lifecycle hooks. They run through the window's own authority, in the
+//     container's `remoteWorkspaceFolder`, with the probed and configured
+//     environment.
+//
+// Which machine a lifecycle hook runs on is fixed by its name, as the spec
+// fixes it (`hookMachine`).
+//
+// Every command captures its window (`WindowRef`) when it starts and works
+// from that, never from the active window, which can change while it awaits
+// (the rule `search_replace.ts` follows too). What a command does to its
+// window (status line, Remote Indicator, popups, splits, authority) acts on
+// the active window, so it goes through `inWindow`.
+
+/// A window, as a command found it when it started.
+interface WindowRef {
+  id: number;
+  /// Its folder, as the editor names it: buffer paths and state keys.
+  root: string;
+  /// The container it is attached to, from its authority label.
+  containerId: string | null;
+}
+
+const CONTAINER_LABEL_PREFIX = "Container:";
+
+/// The container id in an authority label, or null for any other authority.
+function containerIdOfLabel(label: string): string | null {
+  if (!label.startsWith(CONTAINER_LABEL_PREFIX)) return null;
+  const id = label.slice(CONTAINER_LABEL_PREFIX.length);
+  return id.length > 0 ? id : null;
+}
+
+/// The active window, for a command that is starting.
+function activeWindowRef(): WindowRef {
+  return {
+    id: editor.activeWindow(),
+    root: editor.getCwd(),
+    containerId: containerIdOfLabel(editor.getAuthorityLabel()),
+  };
+}
+
+/// Effects that came due while their window was in the background.
+const deferredEffects = new Map<number, Array<() => void>>();
+
+/// Run `effect` while `window` is the active window: now if it is,
+/// otherwise when the user returns to it.
+function inWindow(window: WindowRef, effect: () => void): void {
+  if (editor.activeWindow() === window.id) {
+    effect();
+    return;
   }
+  const queued = deferredEffects.get(window.id);
+  if (queued) queued.push(effect);
+  else deferredEffects.set(window.id, [effect]);
+}
 
-  const headerLine = label !== null
-    ? `--- ${cmdName} (${label}) — exit ${result.code} ---\n`
-    : `--- ${cmdName} — exit ${result.code} ---\n`;
-  const cmdLineText = `$ ${cmdline}\n`;
-  const stdoutBlock = result.stdout.length > 0 ? result.stdout : "";
-  const stderrBlock = result.stderr.length > 0
-    ? (result.stdout.length > 0 ? "\n--- stderr ---\n" : "") + result.stderr
-    : "";
-  const body = stdoutBlock + stderrBlock;
-  const text = headerLine + cmdLineText
-    + (body.length > 0 ? body : "(no output)\n");
+function runDeferredEffects(windowId: number): void {
+  const queued = deferredEffects.get(windowId);
+  if (!queued) return;
+  deferredEffects.delete(windowId);
+  for (const effect of queued) effect();
+}
 
-  await openVirtualInPanelSlot({
-    name: "*Dev Container Lifecycle*",
-    mode: "devcontainer-info",
-    entries: [{ text, properties: { type: "log" } }],
+function setWindowStatus(window: WindowRef, message: string): void {
+  inWindow(window, () => editor.setStatus(message));
+}
+
+/// A program and its arguments, started without a shell.
+interface Invocation {
+  program: string;
+  args: string[];
+}
+
+/// How a machine runs a command string.
+type Shell = "posix" | "cmd";
+
+/// The shell of a machine that reports `platform`. The values are
+/// `platform_label`'s: "linux", "macos" or "windows" for this computer,
+/// "other" for the remaining (Unix-like) systems Fresh builds for, and
+/// "linux" for anything reached over a transport, containers included.
+function shellForPlatform(platform: string): Shell {
+  switch (platform) {
+    case "windows":
+      return "cmd";
+    case "linux":
+    case "macos":
+    case "other":
+      return "posix";
+    default:
+      throw new Error(`devcontainer: unknown machine platform "${platform}"`);
+  }
+}
+
+/// `cmd` run through `shell`. On Windows this is `cmd.exe /d /s /c`, which
+/// is how the dev-container CLI runs a string command there (Node's
+/// `shell: true`); the host spawn hands cmd a final `/c <command>` as its
+/// raw command line, so quotes in it arrive as written. Everywhere else
+/// `sh -c`.
+function shellInvocation(shell: Shell, cmd: string): Invocation {
+  return shell === "cmd"
+    ? { program: "cmd", args: ["/d", "/s", "/c", cmd] }
+    : { program: "sh", args: ["-c", cmd] };
+}
+
+/// `inv` with `env` set, through POSIX `env`. Empty `env` leaves it as is.
+///
+/// GNU `env` does not take `--` as the end of options (it dies with
+/// `env: '--': No such file or directory`); it reads K=V words until the
+/// first that is not one, so this is unambiguous as long as the program
+/// name has no `=`.
+function withEnv(env: Record<string, string>, inv: Invocation): Invocation {
+  const keys = Object.keys(env);
+  if (keys.length === 0) return inv;
+  return {
+    program: "env",
+    args: [...keys.map((k) => `${k}=${env[k]}`), inv.program, ...inv.args],
+  };
+}
+
+/// A Windows path without its verbatim `\\?\` prefix (`\\?\C:\x` is
+/// `C:\x`, `\\?\UNC\server\share` is `\\server\share`).
+function withoutVerbatimPrefix(path: string): string {
+  if (path.startsWith("\\\\?\\UNC\\")) {
+    return "\\\\" + path.slice("\\\\?\\UNC\\".length);
+  }
+  if (/^\\\\\?\\[A-Za-z]:\\/.test(path)) {
+    return path.slice("\\\\?\\".length);
+  }
+  return path;
+}
+
+/// This computer's own authority, opened to ask which platform it is.
+const LOCAL_AUTHORITY: AuthorityPayload = {
+  filesystem: { kind: "local" },
+  spawner: { kind: "local" },
+  terminal_wrapper: { kind: "host-shell" },
+};
+
+/// This computer. Made only by `openHost`.
+interface Host {
+  readonly shell: Shell;
+  /// The window's folder as this computer's programs take it, and the
+  /// working directory of every process `run` starts. On Windows the
+  /// editor's verbatim `\\?\C:\...` form becomes `C:\...`: `cmd.exe`, which
+  /// runs `.cmd` shims such as npm's `devcontainer.cmd`, cannot use a
+  /// verbatim path as its working directory, and the dev-container CLI and
+  /// Docker record a workspace as `C:\...`.
+  readonly workspace: string;
+  run(inv: Invocation): ProcessHandle<SpawnResult>;
+}
+
+async function openHost(window: WindowRef): Promise<Host> {
+  const machine = await editor.openMachine(LOCAL_AUTHORITY);
+  const shell = shellForPlatform(machine.platform);
+  await machine.close();
+  const workspace = shell === "cmd" ? withoutVerbatimPrefix(window.root) : window.root;
+  return {
+    shell,
+    workspace,
+    run: (inv) => editor.spawnHostProcess(inv.program, inv.args, workspace),
+  };
+}
+
+/// Whether two of this computer's paths name the same place, prefix-wise:
+/// `path` lies under `dir`. On Windows the comparison ignores the
+/// separator, the verbatim prefix and case: `pathJoin` gives
+/// `//?/C:/proj/...` where a buffer's path may be `\\?\C:\proj\...` or
+/// `C:\proj\...`.
+function hostPathIsUnder(host: Host, path: string, dir: string): boolean {
+  if (host.shell === "posix") return path.startsWith(dir);
+  const key = (p: string): string =>
+    withoutVerbatimPrefix(p.replace(/\//g, "\\")).toLowerCase();
+  return key(path).startsWith(key(dir));
+}
+
+/// The container a window is attached to. Made only by `openContainer`.
+interface Container {
+  /// The id from the authority label, which `docker` accepts.
+  readonly id: string;
+  /// Its `remoteWorkspaceFolder`, recorded at attach: where its commands run.
+  readonly workspace: string;
+  /// The window's own authority, which runs commands in the container.
+  /// The caller closes it.
+  readonly machine: FreshMachine;
+}
+
+type ContainerLookup =
+  | { kind: "attached"; container: Container }
+  | { kind: "not_attached" }
+  /// Attached, but its workspace folder was not recorded (an attach made
+  /// by an older Fresh). Rebuilding records it.
+  | { kind: "workspace_unknown" };
+
+async function openContainer(window: WindowRef): Promise<ContainerLookup> {
+  if (window.containerId === null) return { kind: "not_attached" };
+  const workspace = readRemoteWorkspace(window.root);
+  if (workspace === null) return { kind: "workspace_unknown" };
+  const machine = await editor.openMachine({ kind: "window", window: window.id });
+  return {
+    kind: "attached",
+    container: { id: window.containerId, workspace, machine },
+  };
+}
+
+/// `docker <args>` on the host, or null when there is no `docker` to run.
+/// Probes with `docker --version` rather than `which docker`: native
+/// Windows has no `which` (same reasoning as `resolveDevcontainerBin`).
+async function hostDocker(host: Host, args: string[]): Promise<SpawnResult | null> {
+  const probe = await host.run({ program: "docker", args: ["--version"] });
+  if (probe.exit_code !== 0) return null;
+  return await host.run({ program: "docker", args });
+}
+
+// =============================================================================
+// Lifecycle commands
+// =============================================================================
+
+type LifecycleHook =
+  | "initializeCommand"
+  | "onCreateCommand"
+  | "updateContentCommand"
+  | "postCreateCommand"
+  | "postStartCommand"
+  | "postAttachCommand";
+
+/// Every hook, in the spec's order.
+const LIFECYCLE_HOOKS: readonly LifecycleHook[] = [
+  "initializeCommand",
+  "onCreateCommand",
+  "updateContentCommand",
+  "postCreateCommand",
+  "postStartCommand",
+  "postAttachCommand",
+];
+
+/// Where a hook runs, per the spec: `initializeCommand` on the host, before
+/// there is a container; the rest in the container.
+function hookMachine(hook: LifecycleHook): "host" | "container" {
+  return hook === "initializeCommand" ? "host" : "container";
+}
+
+function parseLifecycleHook(name: string): LifecycleHook | null {
+  return (LIFECYCLE_HOOKS as readonly string[]).includes(name)
+    ? (name as LifecycleHook)
+    : null;
+}
+
+/// Somewhere lifecycle commands run. Made only by `hostRunner` and
+/// `containerRunner`.
+interface CommandRunner {
+  readonly shell: Shell;
+  run(inv: Invocation): PromiseLike<CommandResult>;
+}
+
+function hostRunner(host: Host): CommandRunner {
+  return {
+    shell: host.shell,
+    run: async (inv) => {
+      const r = await host.run(inv);
+      return { code: r.exit_code, stdout: r.stdout, stderr: r.stderr };
+    },
+  };
+}
+
+/// Runs in `container`, in its workspace folder, with `env` set.
+function containerRunner(container: Container, env: Record<string, string>): CommandRunner {
+  const shell = shellForPlatform(container.machine.platform);
+  if (shell !== "posix") {
+    // A container reports "linux" (`platform_label`), and `withEnv` is POSIX.
+    throw new Error(`devcontainer: container reports platform "${container.machine.platform}"`);
+  }
+  return {
+    shell,
+    run: (inv) => {
+      const wrapped = withEnv(env, inv);
+      return container.machine.run(wrapped.program, wrapped.args, container.workspace);
+    },
+  };
+}
+
+/// One command a lifecycle hook ran.
+interface LifecycleRun {
+  /// The entry's name in an object-form hook; null for a string or array.
+  label: string | null;
+  cmdline: string;
+  result: CommandResult;
+}
+
+/// Run a hook's command as the spec says: a string through the machine's
+/// shell, an array as a program and its arguments, an object's entries all
+/// at once (the stage succeeds only if every one does).
+async function runLifecycleCommand(
+  runner: CommandRunner,
+  cmd: LifecycleCommand,
+): Promise<LifecycleRun[]> {
+  const entries: Array<[string | null, string | string[]]> =
+    typeof cmd === "string" || Array.isArray(cmd) ? [[null, cmd]] : Object.entries(cmd);
+  return Promise.all(
+    entries.map(async ([label, entry]): Promise<LifecycleRun> => {
+      if (typeof entry === "string") {
+        return { label, cmdline: entry, result: await runner.run(shellInvocation(runner.shell, entry)) };
+      }
+      const [program, ...args] = entry;
+      const cmdline = entry.join(" ");
+      if (program === undefined) {
+        return { label, cmdline, result: { code: -1, stdout: "", stderr: "empty command array\n" } };
+      }
+      return { label, cmdline, result: await runner.run({ program, args }) };
+    }),
+  );
+}
+
+/// The status line for a hook's runs: done, or the first failure.
+function lifecycleStatus(hook: LifecycleHook, runs: LifecycleRun[]): string {
+  const failed = runs.find((r) => r.result.code !== 0);
+  if (!failed) return editor.t("status.completed", { name: hook });
+  return failed.label !== null
+    ? editor.t("status.failed_sub", { name: hook, label: failed.label, code: String(failed.result.code) })
+    : editor.t("status.failed", { name: hook, code: String(failed.result.code) });
+}
+
+/// Show a hook's runs: the status line, and every command's output in the
+/// panel slot (failures first), even on success, so the user can see what
+/// it did.
+function surfaceLifecycleRuns(window: WindowRef, hook: LifecycleHook, runs: LifecycleRun[]): void {
+  const sorted = [...runs].sort(
+    (a, b) => Number(a.result.code === 0) - Number(b.result.code === 0),
+  );
+  const sections = sorted.map(({ label, cmdline, result: r }) => {
+    const header = label !== null
+      ? `--- ${hook} (${label}) — exit ${r.code} ---\n`
+      : `--- ${hook} — exit ${r.code} ---\n`;
+    const stderrBlock = r.stderr.length > 0
+      ? (r.stdout.length > 0 ? "\n--- stderr ---\n" : "") + r.stderr
+      : "";
+    const body = r.stdout + stderrBlock;
+    return header + `$ ${cmdline}\n` + (body.length > 0 ? body : "(no output)\n");
+  });
+  const status = lifecycleStatus(hook, runs);
+  inWindow(window, () => {
+    editor.setStatus(status);
+    void openVirtualInPanelSlot({
+      name: "*Dev Container Lifecycle*",
+      mode: "devcontainer-info",
+      entries: [{ text: sections.join("\n"), properties: { type: "log" } }],
+    });
   });
 }
 
-/// Per-workspace storage for `remoteWorkspaceFolder` captured at
-/// attach time. The plugin module re-loads after `setAuthority`'s
-/// restart, losing in-memory state, so we persist via plugin
-/// global state. Read back via `lifecycleCwd()` when running
-/// lifecycle commands.
-function remoteWorkspaceKey(): string {
-  return "remote-workspace:" + editor.getCwd();
+/// Run `hook` from the palette, on the machine the spec puts it on.
+async function runLifecycleHook(
+  window: WindowRef,
+  cfg: DevContainerConfig,
+  hook: LifecycleHook,
+  cmd: LifecycleCommand,
+): Promise<void> {
+  setWindowStatus(window, editor.t("status.running", { name: hook }));
+  if (hookMachine(hook) === "host") {
+    const host = await openHost(window);
+    surfaceLifecycleRuns(window, hook, await runLifecycleCommand(hostRunner(host), cmd));
+    return;
+  }
+  const lookup = await openContainer(window);
+  switch (lookup.kind) {
+    case "not_attached":
+      setWindowStatus(window, editor.t("status.lifecycle_requires_container"));
+      return;
+    case "workspace_unknown":
+      setWindowStatus(window, editor.t("status.container_workspace_unknown"));
+      return;
+    case "attached": {
+      const { container } = lookup;
+      try {
+        const env = await effectiveLifecycleEnv(window, cfg, container);
+        const runs = await runLifecycleCommand(containerRunner(container, env), cmd);
+        surfaceLifecycleRuns(window, hook, runs);
+      } finally {
+        await container.machine.close();
+      }
+      return;
+    }
+  }
 }
 
-function writeRemoteWorkspace(value: string | null): void {
-  editor.setGlobalState(remoteWorkspaceKey(), value);
+/// `remoteWorkspaceFolder` as `devcontainer up` reported it, per window
+/// folder, recorded at attach. Plugin global state, because the plugin
+/// instance that runs lifecycle commands later is not the one that attached.
+function remoteWorkspaceKey(root: string): string {
+  return "remote-workspace:" + root;
 }
 
-function readRemoteWorkspace(): string | null {
-  const raw = editor.getGlobalState(remoteWorkspaceKey()) as unknown;
+function writeRemoteWorkspace(root: string, value: string): void {
+  editor.setGlobalState(remoteWorkspaceKey(root), value);
+}
+
+function readRemoteWorkspace(root: string): string | null {
+  const raw = editor.getGlobalState(remoteWorkspaceKey(root)) as unknown;
   return typeof raw === "string" && raw.length > 0 ? raw : null;
 }
 
-/// Pick the cwd to pass to lifecycle-command `runOnTarget` calls.
-/// When attached to a Container authority, returns the recorded
-/// `remoteWorkspaceFolder` so `docker exec -w` lands inside the
-/// container. Otherwise returns undefined so the runtime fills
-/// in the editor's host working_dir (the local-authority path).
-function lifecycleCwd(): string | undefined {
-  if (editor.getAuthorityLabel().startsWith("Container:")) {
-    return readRemoteWorkspace() ?? undefined;
+/// The `bash` flags for the configured `userEnvProbe`, or null for "none".
+/// Unset is `loginInteractiveShell`, the spec's default. `tryParse` rejects
+/// any other value, so the switch is exhaustive.
+function userEnvProbeFlags(cfg: DevContainerConfig): string[] | null {
+  const probe = cfg.userEnvProbe ?? "loginInteractiveShell";
+  switch (probe) {
+    case "none":
+      return null;
+    case "loginShell":
+      return ["-l"];
+    case "interactiveShell":
+      return ["-i"];
+    case "loginInteractiveShell":
+      return ["-l", "-i"];
   }
-  return undefined;
 }
 
-/// Per-workspace cache of the `userEnvProbe` result. Spec says
-/// the tool runs the probe shell once at attach and applies the
-/// captured env to every subsequent remote process. We persist
-/// across the post-attach restart via plugin global state so the
-/// reloaded plugin instance reuses the same snapshot.
-function userEnvProbeKey(): string {
-  return "user-env-probe:" + editor.getCwd();
+/// The `userEnvProbe` result, per window folder. The spec has the tool run
+/// the probe once at attach and apply it to every later process; global
+/// state keeps it for the plugin instance after the attach.
+function userEnvProbeKey(root: string): string {
+  return "user-env-probe:" + root;
 }
 
-function readCachedProbedEnv(): Record<string, string> | null {
-  const raw = editor.getGlobalState(userEnvProbeKey()) as unknown;
+function readCachedProbedEnv(root: string): Record<string, string> | null {
+  const raw = editor.getGlobalState(userEnvProbeKey(root)) as unknown;
   if (raw && typeof raw === "object" && !Array.isArray(raw)) {
     const out: Record<string, string> = {};
     for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
@@ -829,238 +1189,96 @@ function readCachedProbedEnv(): Record<string, string> | null {
   return null;
 }
 
-function writeCachedProbedEnv(env: Record<string, string>): void {
-  editor.setGlobalState(userEnvProbeKey(), env as unknown);
+function writeCachedProbedEnv(root: string, env: Record<string, string>): void {
+  editor.setGlobalState(userEnvProbeKey(root), env as unknown);
 }
 
-/// Run the `userEnvProbe` shell (per spec) and capture its env.
-/// Caches the result so subsequent calls are free. Returns `{}`
-/// when probe is unset / "none" / failed.
-async function getOrComputeProbedEnv(): Promise<Record<string, string>> {
-  const cached = readCachedProbedEnv();
+/// The env the configured probe shell has in `container`, computed once
+/// per window folder. Empty when the probe is "none" or fails.
+async function getOrComputeProbedEnv(
+  window: WindowRef,
+  cfg: DevContainerConfig,
+  container: Container,
+): Promise<Record<string, string>> {
+  const cached = readCachedProbedEnv(window.root);
   if (cached !== null) return cached;
 
-  const probe = config?.userEnvProbe;
-  if (!probe || probe === "none") {
-    writeCachedProbedEnv({});
+  const flags = userEnvProbeFlags(cfg);
+  if (flags === null) {
+    writeCachedProbedEnv(window.root, {});
     return {};
   }
-
-  // Map enum → bash flags. `loginShell` = `bash -lc`,
-  // `interactiveShell` = `bash -ic`, etc. The probe runs `env`
-  // and we parse stdout into KEY=VALUE pairs.
-  const flagMap: Record<string, string[]> = {
-    loginShell: ["-l"],
-    loginInteractiveShell: ["-l", "-i"],
-    interactiveShell: ["-i"],
-  };
-  const flags = flagMap[probe] ?? [];
-  const cwd = lifecycleCwd() ?? "";
-  // The probe shell needs `remoteEnv` applied too so users can put
-  // BASH_ENV / ENV / NODE_OPTIONS / etc. there and have the probe
-  // pick them up. Without this, bash's non-interactive-login
-  // semantics (`BASH_ENV` sourcing) wouldn't see the user's
-  // configured rc file.
-  const baseEnv: Record<string, string> = config?.remoteEnv ?? {};
-  const [bin, probeArgs] = wrapWithEnv(baseEnv, "bash", [...flags, "-c", ENV_DUMP]);
-  const result = await editor.runOnTarget(bin, probeArgs, cwd);
+  // The probe shell gets `remoteEnv` too, so BASH_ENV / ENV / NODE_OPTIONS
+  // and the like set there reach the shell's startup files.
+  const probe = withEnv(cfg.remoteEnv ?? {}, { program: "bash", args: [...flags, "-c", ENV_DUMP] });
+  const result = await container.machine.run(probe.program, probe.args, container.workspace);
   if (result.code !== 0) {
-    editor.debug(
-      `devcontainer: userEnvProbe (${probe}) failed: ${result.stderr.trim()}`,
-    );
-    writeCachedProbedEnv({});
+    editor.debug(`devcontainer: userEnvProbe failed: ${result.stderr.trim()}`);
+    writeCachedProbedEnv(window.root, {});
     return {};
   }
   const env: Record<string, string> = {};
   for (const [key, value] of parseEnvDump(result.stdout)) {
     env[key] = value;
   }
-  writeCachedProbedEnv(env);
+  writeCachedProbedEnv(window.root, env);
   return env;
 }
 
-/// Build the merged env passed to lifecycle commands per spec:
-///   userEnvProbe-captured ∪ remoteEnv (remoteEnv overrides probe).
-/// Skipped when not attached to a Container — remoteEnv is a
-/// container-side concept, the local case relies on whatever env
-/// the editor itself has.
-async function effectiveLifecycleEnv(): Promise<Record<string, string>> {
-  if (!editor.getAuthorityLabel().startsWith("Container:")) return {};
-  const probed = await getOrComputeProbedEnv();
-  const out: Record<string, string> = { ...probed };
-  if (config?.remoteEnv) {
-    for (const [k, v] of Object.entries(config.remoteEnv)) {
-      out[k] = v;
-    }
-  }
-  return out;
+/// The env of a container lifecycle command, per spec: the probed env with
+/// `remoteEnv` over it.
+async function effectiveLifecycleEnv(
+  window: WindowRef,
+  cfg: DevContainerConfig,
+  container: Container,
+): Promise<Record<string, string>> {
+  const probed = await getOrComputeProbedEnv(window, cfg, container);
+  return { ...probed, ...(cfg.remoteEnv ?? {}) };
 }
 
-/// Probe the just-launched container's user-shell env so the docker
-/// authority's spawner can apply it to every `docker exec` (including
-/// the LSP `command_exists` probe and the LSP server spawn itself).
+/// Probe the just-started container's user-shell env, for the docker
+/// authority's spawner to apply to every `docker exec` (the LSP
+/// `command_exists` probe and the LSP server included).
 ///
-/// Why before the install: the spawner is built from this payload, and an
-/// installed authority cannot be amended without installing a second one.
+/// Before the install, because the spawner is built from the payload and an
+/// installed authority cannot be amended. `bash` with the configured
+/// `userEnvProbe` flags matches what an attached terminal sees, `PATH`
+/// additions from `~/.profile` and `~/.bashrc` included.
 ///
-/// Why bash login-interactive: per the dev-container spec, the
-/// default `userEnvProbe` is `loginInteractiveShell`. `bash -lic env`
-/// matches what an attached terminal would see — including PATH
-/// additions from `~/.profile`, `~/.bashrc`, and friends. Custom
-/// `userEnvProbe` settings (`loginShell`, `interactiveShell`, `none`)
-/// are honoured.
-///
-/// Failures (no bash, probe times out, exit non-zero) degrade
-/// gracefully: we return `[]` and the user gets the bare
-/// container-default PATH back — same behaviour as before this fix,
-/// no regression.
+/// The container's authority does not exist yet, so this addresses the
+/// container through the host's `docker`. A failed probe gives `[]`: the
+/// container's default env, as before this probe existed.
 async function captureContainerLoginEnv(
-  result: DevcontainerUpResult,
+  cfg: DevContainerConfig,
+  host: Host,
+  up: UpSuccess,
 ): Promise<Array<[string, string]>> {
-  if (!result.containerId) return [];
-  const probe = config?.userEnvProbe ?? "loginInteractiveShell";
-  if (probe === "none") return [];
+  const flags = userEnvProbeFlags(cfg);
+  if (flags === null) return [];
 
-  const flagMap: Record<string, string[]> = {
-    loginShell: ["-l"],
-    loginInteractiveShell: ["-l", "-i"],
-    interactiveShell: ["-i"],
-  };
-  const flags = flagMap[probe];
-  if (!flags) return [];
-
-  // Compose `docker exec -i [-u USER] [-w WORKSPACE] <id> bash ...`
-  // by hand: at this point the authority hasn't been installed yet,
-  // so `editor.runOnTarget` would route to the host. Use
-  // `spawnHostProcess` and address the container directly via the
-  // host docker CLI.
   const dockerArgs: string[] = ["exec", "-i"];
-  if (result.remoteUser) {
-    dockerArgs.push("-u", result.remoteUser);
+  if (up.remoteUser !== null) {
+    dockerArgs.push("-u", up.remoteUser);
   }
-  if (result.remoteWorkspaceFolder) {
-    dockerArgs.push("-w", result.remoteWorkspaceFolder);
-  }
-  dockerArgs.push(result.containerId, "bash", ...flags, "-c", ENV_DUMP);
+  dockerArgs.push("-w", up.remoteWorkspaceFolder);
+  dockerArgs.push(up.containerId, "bash", ...flags, "-c", ENV_DUMP);
 
-  const probeResult = await editor.spawnHostProcess("docker", dockerArgs);
+  const probeResult = await host.run({ program: "docker", args: dockerArgs });
   if (probeResult.exit_code !== 0) {
     editor.debug(
-      `devcontainer: container userEnvProbe (${probe}) failed exit=${probeResult.exit_code}: ${probeResult.stderr.trim()}`,
+      `devcontainer: container userEnvProbe failed exit=${probeResult.exit_code}: ${probeResult.stderr.trim()}`,
     );
     return [];
   }
 
-  // Filter to a small allowlist of high-value entries. Forwarding the
-  // entire `env` dump risks shadowing useful container defaults
-  // (`HOSTNAME`, `_`, …) and balloons the `docker exec` arg list.
-  // `PATH` is the one that drives the LSP fix; the others are common
-  // setup the user's shell exports and a non-shell exec wouldn't.
+  // A small allowlist: the whole dump would shadow useful container
+  // defaults (`HOSTNAME`, `_`, …) and balloon the `docker exec` arguments.
   const wanted = new Set(["PATH", "HOME", "LANG", "LC_ALL", "SHELL", "USER", "LOGNAME"]);
   const out: Array<[string, string]> = [];
   for (const [key, value] of parseEnvDump(probeResult.stdout)) {
     if (wanted.has(key)) out.push([key, value]);
   }
   return out;
-}
-
-/// Wrap `[bin, args]` with an `env K1=V1 K2=V2 bin args...`
-/// invocation when `env` is non-empty. Returns the original pair
-/// when env is empty (no wrapper needed).
-///
-/// Note: GNU `env` doesn't recognize `--` as an options
-/// terminator (it dies with `env: '--': No such file or directory`).
-/// `env` parses K=V pairs greedily until it hits a non-K=V word,
-/// which it treats as the command. As long as `bin` doesn't
-/// contain `=`, this is unambiguous.
-function wrapWithEnv(
-  env: Record<string, string>,
-  bin: string,
-  args: string[],
-): [string, string[]] {
-  const keys = Object.keys(env);
-  if (keys.length === 0) return [bin, args];
-  const envArgs = keys.map((k) => `${k}=${env[k]}`);
-  return ["env", [...envArgs, bin, ...args]];
-}
-
-/// Spec: object-form lifecycle commands run their entries in
-/// parallel; the stage waits for all to complete; the stage
-/// succeeds iff every entry exited 0. Implementation:
-/// `Promise.all` over an array of per-entry promises, each
-/// reporting its exit code. We aggregate failures into a single
-/// status message at the end.
-async function runLifecycleObjectForm(
-  cmdName: string,
-  cmd: Record<string, string | string[]>,
-): Promise<void> {
-  const entries = Object.entries(cmd);
-  if (entries.length === 0) {
-    editor.setStatus(editor.t("status.completed", { name: cmdName }));
-    return;
-  }
-  editor.setStatus(editor.t("status.running", { name: cmdName }));
-
-  const cwd = lifecycleCwd() ?? "";
-  const env = await effectiveLifecycleEnv();
-  const results = await Promise.all(
-    entries.map(async ([label, subcmd]) => {
-      let origBin: string;
-      let origArgs: string[];
-      let cmdline: string;
-      if (Array.isArray(subcmd)) {
-        [origBin, ...origArgs] = subcmd;
-        cmdline = [origBin, ...origArgs].join(" ");
-      } else {
-        origBin = "sh";
-        origArgs = ["-c", subcmd as string];
-        cmdline = subcmd as string;
-      }
-      const [bin, args] = wrapWithEnv(env, origBin, origArgs);
-      const r = await editor.runOnTarget(bin, args, cwd);
-      return { label, cmdline, result: r };
-    }),
-  );
-
-  // Render every entry's output into the panel slot in one
-  // batched message — N separate calls would flicker the panel
-  // across N intermediate states. Failed entries first so the
-  // user sees the failures even if stdout is enormous.
-  const sorted = [...results].sort(
-    (a, b) => Number(a.result.code === 0) - Number(b.result.code === 0),
-  );
-  const sections = sorted.map(({ label, cmdline, result: r }) => {
-    const header = `--- ${cmdName} (${label}) — exit ${r.code} ---\n`;
-    const cmdLine = `$ ${cmdline}\n`;
-    const stdoutBlock = r.stdout.length > 0 ? r.stdout : "";
-    const stderrBlock = r.stderr.length > 0
-      ? (r.stdout.length > 0 ? "\n--- stderr ---\n" : "") + r.stderr
-      : "";
-    const body = stdoutBlock + stderrBlock;
-    return header + cmdLine + (body.length > 0 ? body : "(no output)\n");
-  });
-  await openVirtualInPanelSlot({
-    name: "*Dev Container Lifecycle*",
-    mode: "devcontainer-info",
-    entries: [{ text: sections.join("\n"), properties: { type: "log" } }],
-  });
-
-  const failed = results.filter((r) => r.result.code !== 0);
-  if (failed.length === 0) {
-    editor.setStatus(editor.t("status.completed", { name: cmdName }));
-    return;
-  }
-  // Surface the first failure in the status message — same key
-  // the old sequential path used so existing translations keep
-  // working.
-  const first = failed[0];
-  editor.setStatus(
-    editor.t("status.failed_sub", {
-      name: cmdName,
-      label: first.label,
-      code: String(first.result.code),
-    }),
-  );
 }
 
 function devcontainer_show_features(): void {
@@ -1106,38 +1324,38 @@ function parseDockerPortOutput(stdout: string): Record<string, string> {
   return map;
 }
 
+/// The container's published ports, from `docker port <id>`: a map from
+/// "<container-port>/<proto>" to "<host>:<host-port>". Empty for a window
+/// with no container, or when `docker` cannot answer (logged).
+async function containerPortBindings(window: WindowRef): Promise<Record<string, string>> {
+  if (window.containerId === null) return {};
+  const host = await openHost(window);
+  const res = await hostDocker(host, ["port", window.containerId]);
+  if (res === null) {
+    editor.debug("devcontainer: no docker CLI on the host; showing configured ports only");
+    return {};
+  }
+  if (res.exit_code !== 0) {
+    editor.debug(`devcontainer: docker port exited ${res.exit_code}: ${res.stderr.trim()}`);
+    return {};
+  }
+  return parseDockerPortOutput(res.stdout);
+}
+
 async function devcontainer_show_ports(): Promise<void> {
   if (!config || !config.forwardPorts || config.forwardPorts.length === 0) {
     editor.setStatus(editor.t("status.no_ports"));
     return;
   }
+  const window = activeWindowRef();
+  const cfg = config;
+  const forwardPorts = config.forwardPorts;
 
-  // When attached to a container, merge runtime bindings from
-  // `docker port <id>` into the prompt descriptions so the user sees
-  // which configured ports actually reached the host. Off-container
-  // the runtime side is unavailable; fall back to config-only.
-  let runtime: Record<string, string> = {};
-  const authorityLabel = editor.getAuthorityLabel();
-  const prefix = "Container:";
-  if (authorityLabel.startsWith(prefix)) {
-    const containerId = authorityLabel.slice(prefix.length);
-    if (containerId.length > 0) {
-      const which = await editor.spawnHostProcess("which", ["docker"]);
-      if (which.exit_code === 0) {
-        const res = await editor.spawnHostProcess(
-          "docker",
-          ["port", containerId],
-          editor.getCwd(),
-        );
-        if (res.exit_code === 0) {
-          runtime = parseDockerPortOutput(res.stdout);
-        }
-      }
-    }
-  }
+  // While attached, show which configured ports reached the host.
+  const runtime = await containerPortBindings(window);
 
-  const suggestions: PromptSuggestion[] = config.forwardPorts.map((port) => {
-    const attrs = config!.portsAttributes?.[String(port)];
+  const suggestions: PromptSuggestion[] = forwardPorts.map((port) => {
+    const attrs = cfg.portsAttributes?.[String(port)];
     const proto = attrs?.protocol ?? "tcp";
     let desc = proto;
     if (attrs?.label) desc += ` · ${attrs.label}`;
@@ -1161,8 +1379,8 @@ async function devcontainer_show_ports(): Promise<void> {
     const portStr = slash >= 0 ? key.slice(0, slash) : key;
     const portNum = Number(portStr);
     const alreadyListed =
-      config.forwardPorts.some((p) => String(p) === portStr) ||
-      (!Number.isNaN(portNum) && config.forwardPorts.some((p) => p === portNum));
+      forwardPorts.some((p) => String(p) === portStr) ||
+      (!Number.isNaN(portNum) && forwardPorts.some((p) => p === portNum));
     if (alreadyListed) continue;
     suggestions.push({
       id: `runtime:${key}`,
@@ -1171,8 +1389,10 @@ async function devcontainer_show_ports(): Promise<void> {
     });
   }
 
-  editor.startPrompt(editor.t("prompt.ports"), "devcontainer-ports");
-  editor.setPromptSuggestions(suggestions);
+  inWindow(window, () => {
+    editor.startPrompt(editor.t("prompt.ports"), "devcontainer-ports");
+    editor.setPromptSuggestions(suggestions);
+  });
 }
 registerHandler("devcontainer_show_ports", devcontainer_show_ports);
 
@@ -1207,31 +1427,16 @@ type PortRow = {
   source: "configured" | "runtime";
 };
 
-async function gatherForwardedPortRows(): Promise<PortRow[]> {
-  let runtime: Record<string, string> = {};
-  const authorityLabel = editor.getAuthorityLabel();
-  const prefix = "Container:";
-  if (authorityLabel.startsWith(prefix)) {
-    const containerId = authorityLabel.slice(prefix.length);
-    if (containerId.length > 0) {
-      const which = await editor.spawnHostProcess("which", ["docker"]);
-      if (which.exit_code === 0) {
-        const res = await editor.spawnHostProcess(
-          "docker",
-          ["port", containerId],
-          editor.getCwd(),
-        );
-        if (res.exit_code === 0) {
-          runtime = parseDockerPortOutput(res.stdout);
-        }
-      }
-    }
-  }
+async function gatherForwardedPortRows(
+  window: WindowRef,
+  cfg: DevContainerConfig,
+): Promise<PortRow[]> {
+  const runtime = await containerPortBindings(window);
 
   const rows: PortRow[] = [];
-  const configured = config?.forwardPorts ?? [];
+  const configured = cfg.forwardPorts ?? [];
   for (const port of configured) {
-    const attrs = config?.portsAttributes?.[String(port)];
+    const attrs = cfg.portsAttributes?.[String(port)];
     const protocol = attrs?.protocol ?? "tcp";
     const key = `${port}/${protocol.toLowerCase()}`;
     const binding = runtime[key] ?? "";
@@ -1368,11 +1573,12 @@ function buildPortsPanelEntries(rows: PortRow[]): TextPropertyEntry[] {
   return entries;
 }
 
-async function renderPortsPanel(): Promise<void> {
-  if (portsPanelBufferId === null) return;
-  const rows = await gatherForwardedPortRows();
+async function renderPortsPanel(window: WindowRef, cfg: DevContainerConfig): Promise<void> {
+  const rows = await gatherForwardedPortRows(window, cfg);
   const entries = buildPortsPanelEntries(rows);
-  editor.setVirtualBufferContent(portsPanelBufferId, entries);
+  inWindow(window, () => {
+    if (portsPanelBufferId !== null) editor.setVirtualBufferContent(portsPanelBufferId, entries);
+  });
 }
 
 async function devcontainer_show_forwarded_ports_panel(): Promise<void> {
@@ -1381,23 +1587,24 @@ async function devcontainer_show_forwarded_ports_panel(): Promise<void> {
     return;
   }
 
-  // Bug #6 retest: route through the shared panel slot rather
-  // than `createVirtualBufferInSplit` (which always splits) and
-  // drop the flag-based dedupe (which left state stale when the
-  // user closed the panel manually with `q`).
-  const rows = await gatherForwardedPortRows();
+  const window = activeWindowRef();
+  const rows = await gatherForwardedPortRows(window, config);
   const entries = buildPortsPanelEntries(rows);
-  const result = await openVirtualInPanelSlot({
-    name: "*Dev Container Ports*",
-    mode: "devcontainer-ports",
-    entries,
+  // Through the shared panel slot (Bug #6 retest), which checks the live
+  // split list on each call rather than trusting module state.
+  inWindow(window, () => {
+    void openVirtualInPanelSlot({
+      name: "*Dev Container Ports*",
+      mode: "devcontainer-ports",
+      entries,
+    }).then((result) => {
+      if (result === null) return;
+      portsPanelOpen = true;
+      portsPanelBufferId = result.bufferId;
+      portsPanelSplitId = result.splitId;
+      editor.setStatus(editor.t("status.ports_panel_opened"));
+    });
   });
-  if (result !== null) {
-    portsPanelOpen = true;
-    portsPanelBufferId = result.bufferId;
-    portsPanelSplitId = result.splitId;
-    editor.setStatus(editor.t("status.ports_panel_opened"));
-  }
 }
 registerHandler(
   "devcontainer_show_forwarded_ports_panel",
@@ -1405,9 +1612,10 @@ registerHandler(
 );
 
 async function devcontainer_refresh_ports_panel(): Promise<void> {
-  if (!portsPanelOpen) return;
-  await renderPortsPanel();
-  editor.setStatus(editor.t("status.ports_panel_refreshed"));
+  if (!portsPanelOpen || !config) return;
+  const window = activeWindowRef();
+  await renderPortsPanel(window, config);
+  setWindowStatus(window, editor.t("status.ports_panel_refreshed"));
 }
 registerHandler(
   "devcontainer_refresh_ports_panel",
@@ -1551,43 +1759,68 @@ function enterFailedAttach(errText: string): void {
 // already-attached session still runs on the host, not inside the
 // container that is about to be destroyed.
 
-interface DevcontainerUpResult {
-  outcome?: string;
-  containerId?: string;
-  remoteUser?: string;
-  remoteWorkspaceFolder?: string;
+/// What a successful `devcontainer up` reported. Every field the attach
+/// needs is present; `parseDevcontainerUpOutput` is the only way to get one.
+interface UpSuccess {
+  containerId: string;
+  /// The user to exec as; null means the container's own default.
+  remoteUser: string | null;
+  remoteWorkspaceFolder: string;
 }
 
-function parseDevcontainerUpOutput(stdout: string): DevcontainerUpResult | null {
+type UpOutcome =
+  | { kind: "success"; up: UpSuccess }
+  | { kind: "failure"; error: string };
+
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+/// Read `devcontainer up`'s result: the last JSON line on its stdout.
+function parseDevcontainerUpOutput(stdout: string): UpOutcome {
+  let json: Record<string, unknown> | null = null;
   const lines = stdout.split("\n");
-  for (let i = lines.length - 1; i >= 0; i--) {
+  for (let i = lines.length - 1; i >= 0 && json === null; i--) {
     const line = lines[i].trim();
     if (!line.startsWith("{")) continue;
     try {
-      return JSON.parse(line) as DevcontainerUpResult;
+      const value = JSON.parse(line) as unknown;
+      if (value && typeof value === "object" && !Array.isArray(value)) {
+        json = value as Record<string, unknown>;
+      }
     } catch {
       continue;
     }
   }
-  return null;
+  if (json === null || json.outcome !== "success") {
+    return { kind: "failure", error: editor.t("status.rebuild_parse_failed") };
+  }
+  const containerId = nonEmptyString(json.containerId);
+  if (containerId === null) {
+    return { kind: "failure", error: editor.t("status.rebuild_missing_container_id") };
+  }
+  const remoteWorkspaceFolder = nonEmptyString(json.remoteWorkspaceFolder);
+  if (remoteWorkspaceFolder === null) {
+    return { kind: "failure", error: editor.t("status.rebuild_missing_workspace_folder") };
+  }
+  return {
+    kind: "success",
+    up: { containerId, remoteUser: nonEmptyString(json.remoteUser), remoteWorkspaceFolder },
+  };
 }
 
+/// The authority for a container `devcontainer up` started, for the window
+/// whose folder is `hostRoot`.
 function buildContainerAuthorityPayload(
-  result: DevcontainerUpResult,
+  up: UpSuccess,
   baseEnv: Array<[string, string]>,
-  hostWorkspace: string | null,
-): AuthorityPayload | null {
-  if (!result.containerId) return null;
-  const user = result.remoteUser ?? null;
-  const workspace = result.remoteWorkspaceFolder ?? null;
-
+  hostRoot: string,
+): AuthorityPayload {
   const args: string[] = ["exec", "-it"];
-  if (user) {
-    args.push("-u", user);
+  if (up.remoteUser !== null) {
+    args.push("-u", up.remoteUser);
   }
-  if (workspace) {
-    args.push("-w", workspace);
-  }
+  args.push("-w", up.remoteWorkspaceFolder);
   // Apply the captured userEnvProbe env to the integrated terminal too, so it
   // matches what LSP / runOnTarget get inside the container (issue #2355; see
   // docs/internal/uniform-env-activation-design.md). Mirrors the spawner's
@@ -1598,31 +1831,15 @@ function buildContainerAuthorityPayload(
   for (const [k, v] of baseEnv) {
     args.push("-e", `${k}=${v}`);
   }
-  args.push(result.containerId, "bash", "-l");
-
-  const shortId = result.containerId.slice(0, 12);
-
-  // Plumb the host↔container workspace mapping through to the
-  // authority. Without this, every LSP URI carrying a workspace path
-  // is mis-translated at the host/container boundary: didOpen sends
-  // host paths to the in-container LSP, and Goto-Definition responses
-  // come back with container paths the editor opens verbatim on the
-  // host. Both roots must be present and absolute for the mapping to
-  // be useful — when either is missing we leave path_translation
-  // unset and accept the (broken) status quo rather than installing a
-  // half-mapping that translates one direction.
-  const path_translation =
-    hostWorkspace && workspace
-      ? { host_root: hostWorkspace, remote_root: workspace }
-      : undefined;
+  args.push(up.containerId, "bash", "-l");
 
   return {
     filesystem: { kind: "local" },
     spawner: {
       kind: "docker-exec",
-      container_id: result.containerId,
-      user,
-      workspace,
+      container_id: up.containerId,
+      user: up.remoteUser,
+      workspace: up.remoteWorkspaceFolder,
       env: baseEnv,
     },
     terminal_wrapper: {
@@ -1631,299 +1848,265 @@ function buildContainerAuthorityPayload(
       args,
       manages_cwd: true,
     },
-    display_label: "Container:" + shortId,
-    path_translation,
+    display_label: CONTAINER_LABEL_PREFIX + up.containerId.slice(0, 12),
+    // The host↔container workspace mapping, so LSP URIs carrying a
+    // workspace path translate at the boundary: didOpen would otherwise send
+    // host paths to the in-container server, and Goto-Definition would come
+    // back with container paths the editor opens on the host.
+    path_translation: { host_root: hostRoot, remote_root: up.remoteWorkspaceFolder },
   };
 }
 
-/// Run `initializeCommand` on the host before container lifecycle
-/// hooks. Per the dev-container spec this is the "host-side
-/// prologue" — it runs before `devcontainer up` and has no
-/// container to be in. The `devcontainer` CLI does not invoke it
-/// automatically; Fresh is the layer that has to.
-///
-/// Returns `true` on success or when no initializeCommand is defined;
-/// `false` and sets a user-visible failure status when the command
-/// exits non-zero, so callers can short-circuit the attach.
-async function runInitializeCommand(): Promise<boolean> {
-  const cmd = config?.initializeCommand;
-  if (!cmd) {
-    return true;
-  }
-
-  editor.setStatus(editor.t("status.running", { name: "initializeCommand" }));
-  const cwd = editor.getCwd();
-
-  async function runOne(bin: string, args: string[]): Promise<number> {
-    const res = await editor.spawnHostProcess(bin, args, cwd);
-    return res.exit_code;
-  }
-
-  let exitCode: number;
-  if (typeof cmd === "string") {
-    exitCode = await runOne("sh", ["-c", cmd]);
-  } else if (Array.isArray(cmd)) {
-    const [bin, ...rest] = cmd;
-    exitCode = await runOne(bin, rest);
-  } else {
-    // Object form: run each named subcommand sequentially, bail on
-    // first failure. Matches the semantics of the per-hook runner
-    // in devcontainer_on_lifecycle_confirmed below.
-    exitCode = 0;
-    for (const [label, subcmd] of Object.entries(cmd)) {
-      let bin: string;
-      let args: string[];
-      if (Array.isArray(subcmd)) {
-        [bin, ...args] = subcmd;
-      } else {
-        bin = "sh";
-        args = ["-c", subcmd as string];
-      }
-      editor.setStatus(
-        editor.t("status.running_sub", { name: "initializeCommand", label }),
-      );
-      const res = await runOne(bin, args);
-      if (res !== 0) {
-        exitCode = res;
-        editor.setStatus(
-          editor.t("status.failed_sub", {
-            name: "initializeCommand",
-            label,
-            code: String(res),
-          }),
-        );
-        return false;
-      }
-    }
-  }
-
-  if (exitCode !== 0) {
-    editor.setStatus(
-      editor.t("status.failed", {
-        name: "initializeCommand",
-        code: String(exitCode),
-      }),
-    );
-    return false;
-  }
-  return true;
+/// Run `initializeCommand` on the host before `devcontainer up`. Per the
+/// spec it is the host-side prologue, and the CLI does not run it: Fresh
+/// has to. True when it succeeded or there is none; on failure the
+/// window's status line says which command failed.
+async function runInitializeCommand(
+  window: WindowRef,
+  cfg: DevContainerConfig,
+  host: Host,
+): Promise<boolean> {
+  const cmd = cfg.initializeCommand;
+  if (cmd === undefined) return true;
+  setWindowStatus(window, editor.t("status.running", { name: "initializeCommand" }));
+  const runs = await runLifecycleCommand(hostRunner(host), cmd);
+  if (runs.every((r) => r.result.code === 0)) return true;
+  setWindowStatus(window, lifecycleStatus("initializeCommand", runs));
+  return false;
 }
 
-/// Resolve a spawnable devcontainer CLI command name, or null when
-/// none is found. Probes by running `<candidate> --version` through
-/// the same spawn machinery the actual `devcontainer up` uses, instead
-/// of shelling out to `which`: native Windows ships no `which` utility
-/// at all, so that probe reported "CLI Not Found" there regardless of
-/// installation method (#2201) — and even on Unix it answers the wrong
-/// question ("can `which` find the name?" rather than "can we spawn
-/// it?").
-///
-/// `devcontainer.cmd` covers npm's Windows shim: process spawning
-/// resolves `.exe` from PATH (e.g. Bun's shim) but never `.cmd`, which
-/// needs to be named explicitly. Probing it on platforms where it
-/// doesn't exist is a fast spawn failure — same fire-all-candidates
-/// pattern as dashboard's `openUrl`.
-async function resolveDevcontainerBin(): Promise<string | null> {
-  for (const bin of ["devcontainer", "devcontainer.cmd"]) {
-    const probe = await editor.spawnHostProcess(bin, ["--version"]);
-    if (probe.exit_code === 0) {
-      return bin;
-    }
-  }
-  return null;
+/// The dev-container CLI to run on `host`, or null when there is none.
+/// Probes by running `devcontainer --version` through the same spawn the
+/// attach uses, instead of asking `which`: Windows has no `which`, so that
+/// probe said "CLI Not Found" there however the CLI was installed (#2201),
+/// and even on Unix it answers the wrong question. On Windows the host
+/// spawn finds npm's `devcontainer.cmd` and Bun's `devcontainer.exe` by
+/// that one name, as a shell would.
+async function resolveDevcontainerBin(host: Host): Promise<string | null> {
+  const probe = await host.run({ program: "devcontainer", args: ["--version"] });
+  return probe.exit_code === 0 ? "devcontainer" : null;
 }
 
-async function runDevcontainerUp(extraArgs: string[]): Promise<void> {
-  const cwd = editor.getCwd();
-  const devcontainerBin = await resolveDevcontainerBin();
+/// An attach in progress, for one window. At most one per window
+/// (`attaches`); it ends when its authority is installed, or when it fails
+/// or is cancelled.
+interface AttachSession {
+  readonly window: WindowRef;
+  readonly cfg: DevContainerConfig;
+  /// The running `devcontainer up`, while it runs.
+  up: ProcessHandle<SpawnResult> | null;
+  /// The finished attach, waiting to be installed: `up` succeeded while
+  /// the user was in another window.
+  pending: { payload: AuthorityPayload; remoteWorkspaceFolder: string } | null;
+  cancelled: boolean;
+}
+
+const attaches = new Map<number, AttachSession>();
+
+function failAttach(session: AttachSession, errText: string): void {
+  inWindow(session.window, () => enterFailedAttach(errText));
+}
+
+function setSessionIndicator(session: AttachSession, label: string): void {
+  inWindow(session.window, () =>
+    editor.setRemoteIndicatorState({ kind: "connecting", label }),
+  );
+}
+
+/// Install a finished attach's authority, if its window is the active one
+/// and it was not cancelled. Otherwise it waits for the window.
+function installAttach(session: AttachSession): void {
+  const pending = session.pending;
+  if (pending === null) return;
+  if (session.cancelled) {
+    attaches.delete(session.window.id);
+    return;
+  }
+  if (editor.activeWindow() !== session.window.id) return;
+  attaches.delete(session.window.id);
+  // The breadcrumb lets the `authority_changed` that follows tell a container
+  // that came up from one that did not (surfaced as FailedAttach).
+  writeAttachAttempt(session.window.root);
+  // For the lifecycle commands run in the container later (`openContainer`).
+  writeRemoteWorkspace(session.window.root, pending.remoteWorkspaceFolder);
+  editor.setAuthority(pending.payload);
+}
+
+/// Attach `window` to its dev container: run `initializeCommand` and
+/// `devcontainer up` on the host, then install the container's authority.
+async function runDevcontainerUp(
+  window: WindowRef,
+  cfg: DevContainerConfig,
+  extraArgs: string[],
+): Promise<void> {
+  if (attaches.has(window.id)) {
+    setWindowStatus(window, editor.t("status.attach_in_progress"));
+    return;
+  }
+  const session: AttachSession = {
+    window,
+    cfg,
+    up: null,
+    pending: null,
+    cancelled: false,
+  };
+  attaches.set(window.id, session);
+  try {
+    await attach(session, extraArgs);
+  } finally {
+    // A session with an authority waiting for its window stays until
+    // `installAttach` takes it.
+    if (session.pending === null && attaches.get(window.id) === session) {
+      attaches.delete(window.id);
+    }
+  }
+}
+
+async function attach(session: AttachSession, extraArgs: string[]): Promise<void> {
+  const { window, cfg } = session;
+  const host = await openHost(window);
+  const devcontainerBin = await resolveDevcontainerBin(host);
+  if (session.cancelled) return;
   if (devcontainerBin === null) {
-    showCliNotFoundPopup();
+    inWindow(window, showCliNotFoundPopup);
     return;
   }
 
-  // The Remote Indicator goes into "Connecting · <phase>" for the
-  // duration of the attach so users see progress; cleared (or
-  // replaced with FailedAttach) by the explicit transitions below.
-  editor.setRemoteIndicatorState({
-    kind: "connecting",
-    label: editor.t("indicator.phase_initialize"),
+  setSessionIndicator(session, editor.t("indicator.phase_initialize"));
+  const initialized = await runInitializeCommand(window, cfg, host);
+  if (session.cancelled) return;
+  if (!initialized) {
+    failAttach(session, editor.t("indicator.error_initialize"));
+    return;
+  }
+
+  setSessionIndicator(session, editor.t("indicator.phase_build"));
+  setWindowStatus(window, editor.t("status.rebuilding"));
+
+  // `devcontainer up`'s stderr (progress and errors) goes to a log file
+  // under the workspace; its stdout (the result JSON) comes back here.
+  //   - "Show Build Logs" is just `openFile(path)`.
+  //   - Auto-revert (2s poll) shows the lines as they arrive.
+  //   - Under the workspace, the bind mount keeps it reachable from the
+  //     container.
+  //   - `.fresh-cache/.gitignore = *` keeps it out of git.
+  const logPath = prepareBuildLogFile(window.root);
+  if (logPath === null) {
+    failAttach(session, editor.t("status.build_log_prepare_failed"));
+    return;
+  }
+  rememberLastBuildLogPath(window.root, logPath);
+  inWindow(window, () => {
+    // Session-restored logs from earlier runs would sit next to this one
+    // with nothing to say which is live.
+    closeStaleBuildLogBuffers(window, host);
+    // In a split below, so the user keeps the buffer they were editing.
+    openBuildLogInSplit(logPath);
   });
 
-  // initializeCommand runs on the host BEFORE `devcontainer up`, per
-  // spec. Bail the attach if it fails; the user shouldn't get an
-  // attached container after their host-side prologue errored.
-  if (!(await runInitializeCommand())) {
-    enterFailedAttach(editor.t("indicator.error_initialize"));
-    return;
+  const upArgs = ["up", "--workspace-folder", host.workspace, ...extraArgs];
+  switch (host.shell) {
+    case "cmd":
+      // No `sh` to redirect stderr with (#3876): run the CLI directly and
+      // write its stderr to the log when it exits. The log fills in at the
+      // end instead of streaming. Created empty now for the split to show.
+      editor.writeFile(editor.localPath(logPath), "");
+      session.up = host.run({ program: devcontainerBin, args: upArgs });
+      break;
+    case "posix":
+      // `sh -c 'exec "$BIN" "$@" 2> "$LOG"' sh <log> <bin> <args...>`:
+      // positional arguments, so the log path, CLI and workspace are never
+      // interpolated into the script. On a POSIX host the editor's path is
+      // the host's.
+      session.up = host.run({
+        program: "sh",
+        args: [
+          "-c",
+          'LOG="$1"; BIN="$2"; shift 2; exec "$BIN" "$@" 2> "$LOG"',
+          "sh",
+          logPath,
+          devcontainerBin,
+          ...upArgs,
+        ],
+      });
+      break;
   }
-
-  editor.setRemoteIndicatorState({
-    kind: "connecting",
-    label: editor.t("indicator.phase_build"),
-  });
-  editor.setStatus(editor.t("status.rebuilding"));
-
-  // Redirect `devcontainer up`'s stderr into a workspace-scoped log
-  // file; let stdout flow back through the existing pipe so we parse
-  // the success JSON from `result.stdout` as before. This mirrors
-  // the CLI's stream contract: stdout = machine-readable result;
-  // stderr = human-readable progress / errors. The log file holds
-  // exactly the "progress/errors" half.
-  //
-  // Rationale for the file:
-  //   - "Show Build Logs" is just `openFile(path)` — no new API.
-  //   - Fresh's auto-revert (2s poll) streams lines into the buffer
-  //     as they arrive; user sees live progress without special
-  //     plumbing.
-  //   - Path is under the workspace, so bind-mount coincidence keeps
-  //     it reachable post-attach (container auth sees the same file).
-  //   - `.fresh-cache/.gitignore = *` self-ignores the cache dir
-  //     without forcing users to touch their own `.gitignore`.
-  const logPath = await prepareBuildLogFile(cwd);
-  if (!logPath) {
-    enterFailedAttach(editor.t("status.build_log_prepare_failed"));
-    return;
-  }
-  rememberLastBuildLogPath(logPath);
-  // Drop any session-restored build logs from previous runs before
-  // opening the fresh one. Without this, `Show Build Logs` after a
-  // cold restart would race the freshly-minted timestamp file against
-  // a stale one in another split, with no visual cue which is which.
-  closeStaleBuildLogBuffers(cwd);
-  // Open the log in a split below so the user sees lines stream in
-  // (auto-revert polls every 2s) without losing the buffer they were
-  // editing. `split_horizontal` duplicates the current buffer into a
-  // new split and focuses it; openFile then swaps the new split's
-  // buffer for the log. Non-fatal if either step fails — the build
-  // continues either way.
-  openBuildLogInSplit(logPath);
-
-  // `sh -c 'exec "$BIN" "$@" 2> "$LOG"' sh <log> <bin> <args...>` —
-  // positional-arg form so the log path, resolved CLI, and cwd never
-  // get string-interpolated into the script body. $1 is the log path,
-  // $2 the CLI resolved by the probe above (kept consistent so the
-  // binary we checked is the binary we run); `shift 2` drops both and
-  // `$@` is the devcontainer invocation.
-  const shellScript = 'LOG="$1"; BIN="$2"; shift 2; exec "$BIN" "$@" 2> "$LOG"';
-  const args = [
-    "-c",
-    shellScript,
-    "sh",
-    logPath,
-    devcontainerBin,
-    "up",
-    "--workspace-folder",
-    cwd,
-    ...extraArgs,
-  ];
-  const handle = editor.spawnHostProcess("sh", args);
-  attachInFlight = handle;
-  attachCancelled = false;
   let result: SpawnResult;
   try {
-    result = await handle;
+    result = await session.up;
   } finally {
-    attachInFlight = null;
+    session.up = null;
   }
+  // `devcontainer_cancel_attach` already put the indicator back to Local;
+  // the kill's non-zero exit is not a failure.
+  if (session.cancelled) return;
 
-  // Cancel path: `devcontainer_cancel_attach` set `attachCancelled`
-  // and flipped the indicator back to Local already. The non-zero
-  // exit coming out of `Child::start_kill()` is not an error.
-  if (attachCancelled) {
-    attachCancelled = false;
-    return;
+  if (host.shell === "cmd") {
+    editor.replaceFile(editor.localPath(logPath), result.stderr);
   }
 
   if (result.exit_code !== 0) {
-    // On failure the log file holds the stderr trace — surface its
-    // last non-empty line as a human-readable status blurb. This
-    // is purely cosmetic; exit_code drove the branch.
-    const logText = editor.readFile(editor.authorityPath(logPath)) ?? "";
-    const errText = extractLastNonEmptyLine(logText)
-      ?? `exit ${result.exit_code}`;
-    enterFailedAttach(errText);
+    // The log's last line is the CLI's error; the exit code drove the
+    // branch, this only words it.
+    const logText = editor.readFile(editor.localPath(logPath));
+    const lastLine = typeof logText === "string" ? extractLastNonEmptyLine(logText) : null;
+    failAttach(session, lastLine ?? `exit ${result.exit_code}`);
     return;
   }
 
-  const parsed = parseDevcontainerUpOutput(result.stdout);
-  if (!parsed || parsed.outcome !== "success" || !parsed.containerId) {
-    enterFailedAttach(editor.t("status.rebuild_parse_failed"));
+  const outcome = parseDevcontainerUpOutput(result.stdout);
+  if (outcome.kind === "failure") {
+    failAttach(session, outcome.error);
     return;
   }
+  const { up } = outcome;
 
-  // Capture the in-container `userEnvProbe` env BEFORE we hand the
-  // payload to setAuthority. setAuthority restarts the editor; once
-  // the new editor's spawner is wired with the captured PATH, LSP
-  // `command_exists` and `spawn_stdio` see the same binaries the
-  // user's interactive shell sees (e.g. `pylsp` installed by a
-  // `postCreateCommand` into `~/.local/bin`). Per spec, when
-  // `userEnvProbe` is unset the default is `loginInteractiveShell`.
-  const baseEnv = await captureContainerLoginEnv(parsed);
+  // The in-container `userEnvProbe` env goes into the payload: the
+  // spawner is built from it, so LSP `command_exists` and the server spawn
+  // see the binaries the user's shell sees (e.g. `pylsp` installed into
+  // `~/.local/bin` by a `postCreateCommand`).
+  const baseEnv = await captureContainerLoginEnv(cfg, host, up);
+  if (session.cancelled) return;
 
-  // Capture the host workspace path so the authority can translate
-  // LSP URIs at the host↔container boundary. `editor.getCwd()` is
-  // the production host workspace today; we read it just before
-  // setAuthority so the value matches the editor that's about to be
-  // rebuilt.
-  const hostWorkspace = editor.getCwd();
-  const payload = buildContainerAuthorityPayload(parsed, baseEnv, hostWorkspace);
-  if (!payload) {
-    enterFailedAttach(editor.t("status.rebuild_missing_container_id"));
-    return;
-  }
-
-  // setAuthority fires the restart flow in core. The status message
-  // we set here won't survive the restart; the plugin will re-init
-  // with the new authority active and print status.detected again.
-  //
-  // Write the attempt breadcrumb immediately before so the post-
-  // restart plugin instance can detect "attach was in flight" and
-  // decide between success (container authority live) and silent
-  // failure (no authority landed — surfaces as FailedAttach).
-  writeAttachAttempt();
-  // Persist `remoteWorkspaceFolder` so the post-restart plugin
-  // instance can pass it as the cwd to lifecycle commands: a
-  // command run without one does not land in `workspaceFolder`
-  // for configs where it differs from the host workspace path.
-  // See `lifecycleCwd()`.
-  writeRemoteWorkspace(parsed.remoteWorkspaceFolder ?? null);
-  editor.setAuthority(payload);
+  session.pending = {
+    payload: buildContainerAuthorityPayload(up, baseEnv, window.root),
+    remoteWorkspaceFolder: up.remoteWorkspaceFolder,
+  };
+  installAttach(session);
 }
 
 // Lay out `.fresh-cache/devcontainer-logs/<timestamp>.log` under the
-// workspace. Returns the log path on success, null on failure
-// (mkdir denied, etc.). The directory carries its own
-// `.gitignore = *` so the cache never leaks into a commit without
-// the user touching their top-level `.gitignore`.
-async function prepareBuildLogFile(cwd: string): Promise<string | null> {
-  const cacheDir = `${cwd}/.fresh-cache`;
-  const logDir = `${cacheDir}/devcontainer-logs`;
-  const mkRes = await editor.spawnHostProcess("mkdir", ["-p", logDir]);
-  if (mkRes.exit_code !== 0) {
-    editor.debug(
-      `devcontainer: mkdir -p ${logDir} failed: ${mkRes.stderr.trim()}`,
-    );
+// workspace, on this computer (a host process writes it). Returns the log
+// path, or null when the folder cannot be made. The folder carries its own
+// `.gitignore = *` so the cache never reaches a commit.
+//
+// The folder is made with `editor.createDir`, not by spawning `mkdir -p`:
+// on Windows `mkdir` is a `cmd.exe` builtin, so spawning it failed with
+// "program not found" (#3876). Paths are built with `editor.pathJoin`, not
+// `${root}/...`: Windows takes a `/` inside a verbatim `\\?\C:\...` path
+// literally.
+function prepareBuildLogFile(root: string): string | null {
+  const cacheDir = editor.pathJoin(root, ".fresh-cache");
+  const logDir = editor.pathJoin(cacheDir, "devcontainer-logs");
+  if (!editor.createDir(editor.localPath(logDir))) {
+    editor.debug(`devcontainer: creating ${logDir} failed`);
     return null;
   }
-  const cacheIgnore = `${cacheDir}/.gitignore`;
-  if (editor.readFile(editor.authorityPath(cacheIgnore)) === null) {
-    // writeFile failure is non-fatal — worst case the user sees
-    // `.fresh-cache/` in `git status` once.
-    editor.writeFile(editor.authorityPath(cacheIgnore), "*\n");
-  }
-  // `toISOString()` → "2026-04-21T12:34:56.789Z"; strip the ms+Z
-  // and swap separators that are awkward in filenames on some
-  // platforms.
+  // `writeFile` only creates, so an existing `.gitignore` stays. A failure
+  // costs only `.fresh-cache/` showing in `git status`.
+  editor.writeFile(editor.localPath(editor.pathJoin(cacheDir, ".gitignore")), "*\n");
+  // `toISOString()` → "2026-04-21T12:34:56.789Z"; drop the ms and Z, and
+  // the separators some file systems refuse.
   const ts = new Date()
     .toISOString()
     .replace(/\.\d+Z$/, "")
     .replace(/:/g, "-")
     .replace("T", "_");
-  return `${logDir}/build-${ts}.log`;
+  return editor.pathJoin(logDir, `build-${ts}.log`);
 }
 
-function lastBuildLogKey(): string {
-  return "last-build-log:" + editor.getCwd();
+function lastBuildLogKey(root: string): string {
+  return "last-build-log:" + root;
 }
 
 /// Open the build log file in a horizontal split below the current
@@ -2054,33 +2237,27 @@ function openBuildLogInSplit(path: string): void {
   openFileInPanelSlot(path);
 }
 
-/// Close every open build-log buffer for this workspace before the new
-/// attach mints its own log. Without this, a session-restored buffer
-/// (whose contents are stale from the previous run) sits next to the
-/// fresh streaming log and the user has to guess which one is live.
+/// Close the window's open build-log buffers before an attach opens its
+/// own. A session-restored log from an earlier run would otherwise sit next
+/// to the live one with nothing to say which is which.
 ///
-/// Pure heuristic: any buffer whose path lives under
-/// `<cwd>/.fresh-cache/devcontainer-logs/` is a build log. The
-/// directory is plugin-owned (see `prepareBuildLogFile`), so the
-/// false-positive surface is empty unless a user puts arbitrary files
-/// there themselves — at which point closing them on attach is also
-/// the right call.
-function closeStaleBuildLogBuffers(cwd: string): void {
-  const prefix = editor.pathJoin(cwd, ".fresh-cache", "devcontainer-logs");
-  const buffers = editor.listBuffers();
-  for (const b of buffers) {
-    if (b.path && b.path.startsWith(prefix)) {
+/// Any buffer under `<root>/.fresh-cache/devcontainer-logs/` is a build log:
+/// the folder is the plugin's (see `prepareBuildLogFile`).
+function closeStaleBuildLogBuffers(window: WindowRef, host: Host): void {
+  const dir = editor.pathJoin(window.root, ".fresh-cache", "devcontainer-logs");
+  for (const b of editor.listBuffers(window.id)) {
+    if (b.path && hostPathIsUnder(host, b.path, dir)) {
       editor.closeBuffer(b.id);
     }
   }
 }
 
-function rememberLastBuildLogPath(path: string): void {
-  editor.setGlobalState(lastBuildLogKey(), path);
+function rememberLastBuildLogPath(root: string, path: string): void {
+  editor.setGlobalState(lastBuildLogKey(root), path);
 }
 
-function readLastBuildLogPath(): string | null {
-  const raw = editor.getGlobalState(lastBuildLogKey()) as unknown;
+function readLastBuildLogPath(root: string): string | null {
+  const raw = editor.getGlobalState(lastBuildLogKey(root)) as unknown;
   return typeof raw === "string" && raw.length > 0 ? raw : null;
 }
 
@@ -2098,7 +2275,7 @@ async function devcontainer_attach(): Promise<void> {
     editor.setStatus(editor.t("status.no_config"));
     return;
   }
-  await runDevcontainerUp([]);
+  await runDevcontainerUp(activeWindowRef(), config, []);
 }
 registerHandler("devcontainer_attach", devcontainer_attach);
 
@@ -2107,105 +2284,92 @@ async function devcontainer_rebuild(): Promise<void> {
     editor.setStatus(editor.t("status.no_config"));
     return;
   }
-  await runDevcontainerUp(["--remove-existing-container"]);
+  await runDevcontainerUp(activeWindowRef(), config, ["--remove-existing-container"]);
 }
 registerHandler("devcontainer_rebuild", devcontainer_rebuild);
 
-/// Retry a previously-failed attach. Thin wrapper around
-/// `devcontainer_attach` — exists so the Remote Indicator popup's
-/// FailedAttach branch can dispatch something named `retry_attach`
-/// without hard-coding an implementation detail. Also the natural
-/// single call site if we ever want to add backoff or attempt
-/// counting.
+/// Retry a failed attach: what the FailedAttach popup's Retry and the
+/// Remote Indicator run.
 async function devcontainer_retry_attach(): Promise<void> {
-  // Drop the stale FailedAttach state before the new attempt so
-  // the popup shows the freshly-entered Connecting state
-  // immediately; setRemoteIndicatorState inside runDevcontainerUp
-  // will override again.
+  // Drop the FailedAttach state first, so the indicator shows the new
+  // attempt from its start.
   editor.clearRemoteIndicatorState();
   await devcontainer_attach();
 }
 registerHandler("devcontainer_retry_attach", devcontainer_retry_attach);
 
 async function devcontainer_detach(): Promise<void> {
-  // Honor `shutdownAction` per spec: default for image/Dockerfile
-  // is `stopContainer`. Stop the container BEFORE clearing
-  // authority — clearing the authority drops our spawner, so we'd
-  // lose the easy way to issue `docker stop` against the right
-  // daemon. Use `spawnHostProcess` because the container is about
-  // to disappear; routing through the soon-to-be-cleared container
-  // authority makes no sense.
-  await stopContainerIfShutdownActionRequires();
-  editor.clearAuthority();
+  const window = activeWindowRef();
+  // `shutdownAction` first: the container is addressed through the host's
+  // `docker`, by the id the window's authority names.
+  if (window.containerId !== null && config) {
+    await stopContainerIfShutdownActionRequires(window, window.containerId, config);
+  }
+  inWindow(window, () => editor.clearAuthority());
 }
 registerHandler("devcontainer_detach", devcontainer_detach);
 
-/// If `shutdownAction` says to stop the container (default for
-/// image/Dockerfile), spawn `docker stop <id>` on the host.
-/// No-op for `none` / `stopCompose` (compose has its own
-/// teardown the plugin doesn't drive). Failures are logged but
-/// don't block the detach itself — the user's intent is to stop
-/// using the container, and forcing them to keep it because
-/// `docker stop` errored would be worse than leaving an orphan.
-async function stopContainerIfShutdownActionRequires(): Promise<void> {
-  const action = config?.shutdownAction ?? "stopContainer";
-  if (action !== "stopContainer") return;
+/// The configured `shutdownAction`, or the spec's default for the kind of
+/// config: `stopCompose` for Docker Compose, `stopContainer` otherwise.
+function shutdownAction(cfg: DevContainerConfig): string {
+  if (cfg.shutdownAction !== undefined) return cfg.shutdownAction;
+  return cfg.dockerComposeFile !== undefined ? "stopCompose" : "stopContainer";
+}
 
-  const label = editor.getAuthorityLabel();
-  const prefix = "Container:";
-  if (!label.startsWith(prefix)) return;
-  const containerId = label.slice(prefix.length);
-  if (containerId.length === 0) return;
-
-  const which = await editor.spawnHostProcess("which", ["docker"]);
-  if (which.exit_code !== 0) {
-    editor.debug(`devcontainer: docker not on PATH; skipping shutdownAction=stopContainer`);
-    return;
-  }
-  const result = await editor.spawnHostProcess("docker", ["stop", containerId]);
-  if (result.exit_code !== 0) {
+/// `docker stop <id>` on the host when `shutdownAction` is `stopContainer`.
+/// `none` and `stopCompose` (Compose's own teardown, which the plugin does
+/// not drive) do nothing. A failure is logged and does not block the
+/// detach: keeping the user in a container because `docker stop` failed
+/// would be worse than leaving it running.
+async function stopContainerIfShutdownActionRequires(
+  window: WindowRef,
+  containerId: string,
+  cfg: DevContainerConfig,
+): Promise<void> {
+  if (shutdownAction(cfg) !== "stopContainer") return;
+  const host = await openHost(window);
+  const result = await hostDocker(host, ["stop", containerId]);
+  if (result === null) {
+    editor.debug("devcontainer: no docker CLI on the host; skipping shutdownAction=stopContainer");
+  } else if (result.exit_code !== 0) {
     editor.debug(
       `devcontainer: docker stop ${containerId} exited ${result.exit_code}: ${result.stderr.trim()}`,
     );
   }
 }
 
-/// Abort an in-flight attach by killing the `devcontainer up` host
-/// spawn. No-op when nothing is in flight. The indicator is flipped
-/// back to Local immediately — cancel is a user-initiated revert,
-/// not a failure, so we don't go through FailedAttach.
+/// Cancel this window's attach. Cancelling is the user going back to
+/// Local, not a failure: the indicator returns to Local at once.
 async function devcontainer_cancel_attach(): Promise<void> {
-  const handle = attachInFlight;
-  if (!handle) {
+  const session = attaches.get(editor.activeWindow());
+  if (!session || session.cancelled) {
     editor.setStatus(editor.t("status.cancel_nothing_in_flight"));
     return;
   }
-  // Order matters: set the flag before kill() so the awaiting
-  // runDevcontainerUp sees `attachCancelled = true` when the
-  // terminal event arrives, and takes the silent-return path
-  // instead of painting FailedAttach on top of the Local we're
-  // about to install.
-  attachCancelled = true;
+  // Flag first, so the attach sees it when the killed `up` returns and
+  // does not paint FailedAttach over Local. The window is free again at
+  // once rather than when `up` returns: on Windows, killing npm's
+  // `devcontainer.cmd` stops `cmd.exe` but not the Node process under it,
+  // and `up` settles only when that exits.
+  session.cancelled = true;
+  attaches.delete(session.window.id);
   editor.setRemoteIndicatorState({ kind: "local" });
   editor.setStatus(editor.t("status.attach_cancelled"));
-  // `.kill()` returns a Promise<boolean> from the TS wrapper — we
-  // don't need the boolean; the kill is fire-and-forget.
-  void handle.kill();
+  if (session.up !== null) void session.up.kill();
 }
 registerHandler("devcontainer_cancel_attach", devcontainer_cancel_attach);
 
-/// Open the build log from the most recent `devcontainer up` in a
-/// buffer. The path was remembered across restarts via
-/// `setGlobalState`, so this works both during Connecting (log is
-/// still being appended — Fresh's auto-revert shows live updates)
-/// and after a FailedAttach / successful attach.
+/// Open the build log of this folder's last `devcontainer up`. Remembered
+/// across restarts, so it works while the build runs (auto-revert shows new
+/// lines) and after it failed or attached.
 async function devcontainer_show_build_logs(): Promise<void> {
-  const path = readLastBuildLogPath();
-  if (!path) {
+  const path = readLastBuildLogPath(editor.getCwd());
+  if (path === null) {
     editor.setStatus(editor.t("status.no_build_log"));
     return;
   }
-  if (editor.readFile(editor.authorityPath(path)) === null) {
+  // A missing file reads back as `undefined`, not `null`.
+  if (typeof editor.readFile(editor.localPath(path)) !== "string") {
     editor.setStatus(editor.t("status.build_log_missing"));
     return;
   }
@@ -2213,67 +2377,42 @@ async function devcontainer_show_build_logs(): Promise<void> {
 }
 registerHandler("devcontainer_show_build_logs", devcontainer_show_build_logs);
 
-/// Show a one-shot snapshot of the attached container's stdout/stderr
-/// via `docker logs --tail 1000 <id>`. The log is rendered into a
-/// read-only virtual buffer split; closing the split discards the
-/// snapshot (re-run the command for a refresh).
+/// Show the last 1000 lines of the attached container's output
+/// (`docker logs`), as a snapshot in the panel slot.
 ///
-/// Host-side by design: we talk to the `docker` CLI from outside the
-/// container so this works even when the container is mid-reboot or
-/// has no shell. The container id comes from the active authority's
-/// display label ("Container:<shortid>") rather than re-parsing the
-/// `devcontainer up` JSON — plugins own the authority surface, core
-/// owns the label.
+/// Through the host's `docker`, so it works while the container is
+/// restarting or has no shell. The container id is the one the window's
+/// authority label names.
 async function devcontainer_show_logs(): Promise<void> {
-  const authorityLabel = editor.getAuthorityLabel();
-  const prefix = "Container:";
-  if (!authorityLabel.startsWith(prefix)) {
+  const window = activeWindowRef();
+  if (window.containerId === null) {
     editor.setStatus(editor.t("status.logs_require_container"));
     return;
   }
-  const containerId = authorityLabel.slice(prefix.length);
-  if (containerId.length === 0) {
-    editor.setStatus(editor.t("status.logs_require_container"));
-    return;
-  }
-
-  const which = await editor.spawnHostProcess("which", ["docker"]);
-  if (which.exit_code !== 0) {
-    editor.setStatus(editor.t("status.logs_docker_missing"));
-    return;
-  }
-
   editor.setStatus(editor.t("status.logs_loading"));
-  const res = await editor.spawnHostProcess(
-    "docker",
-    ["logs", "--tail", "1000", containerId],
-    editor.getCwd(),
-  );
-
-  // `docker logs` emits container stdout on our stdout and container
-  // stderr on our stderr — merge them with a leading marker so the
-  // user can tell them apart in the buffer.
-  const mergedParts: string[] = [];
-  if (res.stdout.length > 0) {
-    mergedParts.push(res.stdout);
+  const host = await openHost(window);
+  const res = await hostDocker(host, ["logs", "--tail", "1000", window.containerId]);
+  if (res === null) {
+    setWindowStatus(window, editor.t("status.logs_docker_missing"));
+    return;
   }
-  if (res.stderr.length > 0) {
-    mergedParts.push("--- stderr ---\n" + res.stderr);
-  }
-  const merged = mergedParts.join("\n").length > 0
-    ? mergedParts.join("\n")
-    : editor.t("status.logs_empty");
 
-  // Bug #6 retest: was always splitting on every invocation
-  // (no dedupe at all). Route through the shared panel slot.
-  const result = await openVirtualInPanelSlot({
-    name: "*Dev Container Logs*",
-    mode: "devcontainer-info",
-    entries: [{ text: merged, properties: { type: "log" } }],
+  // `docker logs` gives the container's stdout on stdout and its stderr on
+  // stderr; keep them apart with a marker.
+  const parts: string[] = [];
+  if (res.stdout.length > 0) parts.push(res.stdout);
+  if (res.stderr.length > 0) parts.push("--- stderr ---\n" + res.stderr);
+  const merged = parts.length > 0 ? parts.join("\n") : editor.t("status.logs_empty");
+
+  inWindow(window, () => {
+    void openVirtualInPanelSlot({
+      name: "*Dev Container Logs*",
+      mode: "devcontainer-info",
+      entries: [{ text: merged, properties: { type: "log" } }],
+    }).then((result) => {
+      if (result !== null) editor.setStatus(editor.t("status.logs_shown"));
+    });
   });
-  if (result !== null) {
-    editor.setStatus(editor.t("status.logs_shown"));
-  }
 }
 registerHandler("devcontainer_show_logs", devcontainer_show_logs);
 
@@ -2306,7 +2445,8 @@ function devcontainer_scaffold_config(): void {
     return;
   }
 
-  const workspaceName = cwd.split("/").filter(Boolean).pop() ?? "workspace";
+  // Split on both separators: a Windows cwd uses `\` (#3876).
+  const workspaceName = cwd.split(/[\\/]/).filter(Boolean).pop() ?? "workspace";
   const template =
     JSON.stringify(
       {
@@ -2349,18 +2489,18 @@ registerHandler("devcontainer_scaffold_config", devcontainer_scaffold_config);
 
 type AttachDecision = "attached" | "dismissed";
 
-function attachDecisionKey(): string {
-  return "attach:" + editor.getCwd();
+function attachDecisionKey(root: string): string {
+  return "attach:" + root;
 }
 
-function readAttachDecision(): AttachDecision | null {
-  const raw = editor.getGlobalState(attachDecisionKey()) as unknown;
+function readAttachDecision(root: string): AttachDecision | null {
+  const raw = editor.getGlobalState(attachDecisionKey(root)) as unknown;
   if (raw === "attached" || raw === "dismissed") return raw;
   return null;
 }
 
-function writeAttachDecision(value: AttachDecision): void {
-  editor.setGlobalState(attachDecisionKey(), value);
+function writeAttachDecision(root: string, value: AttachDecision): void {
+  editor.setGlobalState(attachDecisionKey(root), value);
 }
 
 
@@ -2372,20 +2512,20 @@ function writeAttachDecision(value: AttachDecision): void {
 /// The key carries the epoch-ms timestamp of the attempt so stale
 /// entries from long-dormant sessions don't bleed into a fresh
 /// attach years later.
-function attachAttemptKey(): string {
-  return "attach-attempt:" + editor.getCwd();
+function attachAttemptKey(root: string): string {
+  return "attach-attempt:" + root;
 }
 
-function writeAttachAttempt(): void {
-  editor.setGlobalState(attachAttemptKey(), String(Date.now()));
+function writeAttachAttempt(root: string): void {
+  editor.setGlobalState(attachAttemptKey(root), String(Date.now()));
 }
 
-function clearAttachAttempt(): void {
-  editor.setGlobalState(attachAttemptKey(), null);
+function clearAttachAttempt(root: string): void {
+  editor.setGlobalState(attachAttemptKey(root), null);
 }
 
-function readAttachAttemptMs(): number | null {
-  const raw = editor.getGlobalState(attachAttemptKey()) as unknown;
+function readAttachAttemptMs(root: string): number | null {
+  const raw = editor.getGlobalState(attachAttemptKey(root)) as unknown;
   if (typeof raw === "string") {
     const n = Number(raw);
     return Number.isFinite(n) ? n : null;
@@ -2397,25 +2537,21 @@ function readAttachAttemptMs(): number | null {
 /// Called from `authority_changed`, and from init for a relaunch mid-attach or
 /// a container that failed before any authority changed. Idempotent: the
 /// breadcrumb is cleared either way, so the second caller finds nothing to do.
-function settleAttachAttempt(): boolean {
-  const attemptMs = readAttachAttemptMs();
+function settleAttachAttempt(window: WindowRef): boolean {
+  const attemptMs = readAttachAttemptMs(window.root);
   if (attemptMs === null) return false;
+  clearAttachAttempt(window.root);
 
   // Stale breadcrumbs (> 30 min) are dropped.
   const MAX_AGE_MS = 30 * 60 * 1000;
-  if (Date.now() - attemptMs > MAX_AGE_MS) {
-    clearAttachAttempt();
-    return false;
-  }
-  if (editor.getAuthorityLabel().length > 0) {
-    // A container authority came up.
+  if (Date.now() - attemptMs > MAX_AGE_MS) return false;
+  if (window.containerId !== null) {
+    // The container's authority came up.
     editor.clearRemoteIndicatorState();
-    clearAttachAttempt();
     return false;
   }
   // No container landed. Surface it with the same popup as an in-flight failure.
   enterFailedAttach(editor.t("indicator.error_restart_recovery"));
-  clearAttachAttempt();
   return true;
 }
 
@@ -2436,8 +2572,9 @@ function showAttachPrompt(): void {
 
 function devcontainer_on_attach_popup(data: ActionPopupResultData): void {
   if (data.popup_id !== "devcontainer-attach") return;
+  const root = editor.getCwd();
   if (data.action_id === "attach") {
-    writeAttachDecision("attached");
+    writeAttachDecision(root, "attached");
     // Fire and forget: runDevcontainerUp's setAuthority call restarts
     // the editor, so nothing after this runs anyway.
     void devcontainer_attach();
@@ -2445,7 +2582,7 @@ function devcontainer_on_attach_popup(data: ActionPopupResultData): void {
     // Persistent ignore: write to plugin global state so the next
     // editor restart in this workspace finds the breadcrumb and
     // skips the popup entirely.
-    writeAttachDecision("dismissed");
+    writeAttachDecision(root, "dismissed");
   } else {
     // `dismiss_once` (or the legacy `dismiss` id from older
     // popups whose state is replayed mid-session): nothing to record.
@@ -2461,38 +2598,11 @@ registerHandler("devcontainer_on_attach_popup", devcontainer_on_attach_popup);
 
 editor.on("prompt_confirmed", async (data) => {
   if (data.prompt_type !== "devcontainer-lifecycle") return;
-
-  const cmdName = data.input;
-  if (!config || !cmdName) return;
-
-  const cmd = (config as Record<string, unknown>)[cmdName] as LifecycleCommand | undefined;
-  if (!cmd) return;
-
-  // cwd: when attached to a Container, pass the in-container
-  // `remoteWorkspaceFolder` so `docker exec -w` lands inside
-  // the container. When local, pass "" — the runtime treats
-  // empty-string cwd the same as omitted (both fall back to
-  // working_dir). Avoids passing literal `undefined` through
-  // the QuickJS bridge, which the marshaller rejects with
-  // "Error converting from js 'undefined' into type 'string'".
-  const cwd = lifecycleCwd() ?? "";
-  const env = await effectiveLifecycleEnv();
-  if (typeof cmd === "string") {
-    editor.setStatus(editor.t("status.running", { name: cmdName }));
-    const [bin, args] = wrapWithEnv(env, "sh", ["-c", cmd]);
-    const result = await editor.runOnTarget(bin, args, cwd);
-    await surfaceLifecycleResult(cmdName, null, cmd, result);
-  } else if (Array.isArray(cmd)) {
-    const [origBin, ...origArgs] = cmd;
-    const [bin, args] = wrapWithEnv(env, origBin, origArgs);
-    editor.setStatus(editor.t("status.running", { name: cmdName }));
-    const result = await editor.runOnTarget(bin, args, cwd);
-    await surfaceLifecycleResult(cmdName, null, [origBin, ...origArgs].join(" "), result);
-  } else {
-    // Object form: see the rewritten parallel branch in
-    // `runLifecycleObjectForm`.
-    await runLifecycleObjectForm(cmdName, cmd);
-  }
+  const hook = parseLifecycleHook(data.input);
+  if (!config || hook === null) return;
+  const cmd = config[hook];
+  if (cmd === undefined) return;
+  await runLifecycleHook(activeWindowRef(), config, hook, cmd);
 });
 editor.on("action_popup_result", (data) => {
   if (data.popup_id === "devcontainer-cli-help") {
@@ -2515,16 +2625,21 @@ editor.on("action_popup_result", (data) => {
     devcontainer_on_failed_attach_popup(data);
   }
 });
-editor.on("authority_changed", (data) => {
-  registerCommands();
+editor.on("authority_changed", () => {
+  // A window switch fires this before `active_window_changed`, so the
+  // config may still be the previous window's: load this one's first.
+  followActiveWindowFolder();
+  // A folder without a usable config keeps what `setUpForCwd` gave it:
+  // nothing, or the recovery commands for a broken config.
+  if (config) registerCommands();
+  const window = activeWindowRef();
   // Attaching does not restart the editor, so this is where an attach's
   // outcome is learned.
-  settleAttachAttempt();
-  const label = (data as { label?: string } | undefined)?.label ?? "";
-  if (label.startsWith("Container:")) {
-    void runAutoForwardSweep();
+  settleAttachAttempt(window);
+  if (window.containerId !== null && config) {
+    void runAutoForwardSweep(window, config);
   } else {
-    notifiedPorts.clear();
+    notifiedPorts.delete(window.id);
   }
 });
 
@@ -2539,10 +2654,10 @@ editor.on("authority_changed", (data) => {
 /// the spec'd `onAutoForward: notify` toast.
 
 
-/// Set of `port/protocol` keys we've already fired the
-/// `onAutoForward: notify` toast for in the current attach
-/// session. Cleared on detach so a re-attach re-notifies.
-const notifiedPorts = new Set<string>();
+/// Per window, the `port/protocol` keys the `onAutoForward: notify` toast
+/// already fired for in its current attach. Cleared on detach so a
+/// re-attach notifies again.
+const notifiedPorts = new Map<number, Set<string>>();
 
 /// Bug #4 (L171): emit the spec'd `onAutoForward: notify` toast
 /// for ports that are both declared in `forwardPorts` AND
@@ -2553,19 +2668,25 @@ const notifiedPorts = new Set<string>();
 /// effort — it requires either a host-side userspace forwarder
 /// (the VS Code approach) or `appPort`/runArgs glue when starting
 /// the container, both of which are larger than this commit.
-async function runAutoForwardSweep(): Promise<void> {
-  if (!config?.forwardPorts || config.forwardPorts.length === 0) return;
-  const rows = await gatherForwardedPortRows();
+async function runAutoForwardSweep(window: WindowRef, cfg: DevContainerConfig): Promise<void> {
+  if (!cfg.forwardPorts || cfg.forwardPorts.length === 0) return;
+  const rows = await gatherForwardedPortRows(window, cfg);
+  let notified = notifiedPorts.get(window.id);
+  if (!notified) {
+    notified = new Set<string>();
+    notifiedPorts.set(window.id, notified);
+  }
   for (const row of rows) {
     if (row.source !== "configured") continue;
     if (!row.binding) continue;
-    const attrs = config.portsAttributes?.[row.port];
+    const attrs = cfg.portsAttributes?.[row.port];
     if (attrs?.onAutoForward !== "notify") continue;
     const key = `${row.port}/${row.protocol.toLowerCase()}`;
-    if (notifiedPorts.has(key)) continue;
-    notifiedPorts.add(key);
+    if (notified.has(key)) continue;
+    notified.add(key);
     const labelSuffix = attrs.label ? ` (${attrs.label})` : "";
-    editor.setStatus(
+    setWindowStatus(
+      window,
       editor.t("status.port_forwarded", {
         port: row.port,
         label: labelSuffix,
@@ -2640,7 +2761,7 @@ function registerCommands(): void {
   // not already attached, `detach` / `show_forwarded_ports_panel` /
   // `show_logs` only when attached. `authority_changed` runs this on every
   // transition; attaching does not reload the plugin.
-  const attached = editor.getAuthorityLabel().startsWith("Container:");
+  const attached = activeWindowRef().containerId !== null;
   // Drop any stale state-gated registrations from the previous
   // mode before re-registering. `editor.unregisterCommand` is a
   // no-op when the name isn't registered, so this is safe to call
@@ -2822,11 +2943,12 @@ const attachOfferedIn = new Set<string>();
 // snapshot and we don't re-prompt a user who already attached.
 function devcontainer_maybe_show_attach_prompt(): void {
   if (!config) return;
+  const window = activeWindowRef();
   const authorityLabel = editor.getAuthorityLabel();
   const alreadyAttached = authorityLabel.length > 0;
 
   // Surface a failed attach if `authority_changed` did not get to it first.
-  if (settleAttachAttempt()) {
+  if (settleAttachAttempt(window)) {
     // Not the attach prompt too; a second popup would bury the failure.
     return;
   }
@@ -2840,14 +2962,13 @@ function devcontainer_maybe_show_attach_prompt(): void {
   // Persistent dismissal (`Ignore (always in this directory)`)
   // OR a successful prior attach — both are recorded in plugin
   // global state and survive editor restarts. Skip the popup.
-  const previousDecision = readAttachDecision();
+  const previousDecision = readAttachDecision(window.root);
   if (previousDecision !== null) return;
   // Offered once per folder per editor session: `Ignore (once)` and a
   // popup closed unanswered are not asked again until the next restart
   // (or plugin reload), and switching back to this folder doesn't re-ask.
-  const cwd = editor.getCwd();
-  if (attachOfferedIn.has(cwd)) return;
-  attachOfferedIn.add(cwd);
+  if (attachOfferedIn.has(window.root)) return;
+  attachOfferedIn.add(window.root);
   showAttachPrompt();
 }
 
@@ -2855,7 +2976,7 @@ function devcontainer_maybe_show_attach_prompt(): void {
 /// typed elsewhere while the background editor is up, an Orchestrator
 /// session) gets that folder's config, commands and attach offer, just
 /// as a first launch there would (#3779).
-function devcontainer_on_active_window_changed(): void {
+function followActiveWindowFolder(): void {
   const cwd = editor.getCwd();
   if (cwd === detectedCwd) return;
   detectedCwd = cwd;
@@ -2863,6 +2984,16 @@ function devcontainer_on_active_window_changed(): void {
   configPath = null;
   unregisterConfigCommands();
   if (setUpForCwd()) devcontainer_maybe_show_attach_prompt();
+}
+
+function devcontainer_on_active_window_changed(): void {
+  followActiveWindowFolder();
+  // What came due for this window while it was in the background: its
+  // status, indicator and popups, then an attach that finished meanwhile.
+  const windowId = editor.activeWindow();
+  runDeferredEffects(windowId);
+  const session = attaches.get(windowId);
+  if (session) installAttach(session);
 }
 
 setUpForCwd();

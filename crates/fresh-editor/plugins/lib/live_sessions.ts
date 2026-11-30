@@ -289,13 +289,69 @@ export function registryTmuxPanes(records: string[], alive: Set<number>): Map<st
   return panes;
 }
 
+/** What one running `claude` says about itself in its registry record: where
+ *  it runs, its status in the dock's vocabulary and in its own word, why it
+ *  waits (`permission prompt`), and since when. The CLI keeps this current
+ *  as it goes — `busy` while it works, `waiting` the moment it asks you
+ *  something, `idle` at its prompt — so it is the agent's own answer to
+ *  what reading its screen can only guess. */
+export interface ClaudeReport {
+  pid: number;
+  cwd: string;
+  state: LiveState;
+  status: string;
+  waitingFor?: string;
+  since: number;
+}
+
+/** Every registry record that names its process, directory and status.
+ *  Which processes still run is the caller's to check: a session that
+ *  crashed leaves its file behind. */
+export function parseClaudeReports(records: string[]): ClaudeReport[] {
+  const out: ClaudeReport[] = [];
+  for (const text of records) {
+    const e = asRecord(parseJson(text));
+    if (!e) continue;
+    const pid = num(e.pid);
+    const cwd = str(e.cwd);
+    const status = str(e.status);
+    if (pid === undefined || !cwd || !status) continue;
+    const waitingFor = str(e.waitingFor);
+    out.push({
+      pid,
+      cwd: liveNormPath(cwd),
+      state: claudeState(status),
+      status,
+      ...(waitingFor ? { waitingFor } : {}),
+      since: when(e.statusUpdatedAt) ?? when(e.updatedAt) ?? when(e.startedAt) ?? 0,
+    });
+  }
+  return out;
+}
+
+/** Each directory's report: among the processes still running, the one
+ *  updated last — a directory can hold more than one `claude`, and the one
+ *  that changed most recently is the one on screen. */
+export function latestReportByCwd(reports: readonly ClaudeReport[], alive: ReadonlySet<number>): Map<string, ClaudeReport> {
+  const out = new Map<string, ClaudeReport>();
+  for (const r of reports) {
+    if (!alive.has(r.pid)) continue;
+    const had = out.get(r.cwd);
+    if (!had || r.since > had.since) out.set(r.cwd, r);
+  }
+  return out;
+}
+
 /** `tmux attach` argv that lands on `pane`: its session, then its window and
  *  the pane itself. `TMUX` is cleared so it works from a terminal that is
- *  itself inside tmux (tmux refuses a nested attach otherwise). */
+ *  itself inside tmux (tmux refuses a nested attach otherwise). `-u`: the
+ *  editor's terminal speaks UTF-8, whatever the locale says — without it a
+ *  machine with no UTF-8 `LANG` (a container, a bare SSH session) gets every
+ *  non-ASCII character of the agent's screen as `_`. */
 export function tmuxAttachArgv(pane: string): string[] {
   const [session, rest] = [pane.slice(0, pane.lastIndexOf(":")), pane.slice(pane.lastIndexOf(":") + 1)];
   const [win, p] = rest.split(".");
-  return ["env", "-u", "TMUX", "tmux", "attach-session", "-t", session, ";", "select-window", "-t", win, ";", "select-pane", "-t", p];
+  return ["env", "-u", "TMUX", "tmux", "-u", "attach-session", "-t", session, ";", "select-window", "-t", win, ";", "select-pane", "-t", p];
 }
 
 /** One SSH connection Claude Desktop saved: `{name, sshHost, sshPort?,
@@ -726,6 +782,10 @@ export type LivePlan =
       label: string;
       /** Argv for the workspace's terminal; absent means a plain shell. */
       command?: string[];
+      /** What a restore runs instead of `command`: rejoin the conversation,
+       *  or (`relaunch`) start the agent afresh when resuming is off. */
+      resume?: string[];
+      relaunch?: string[];
       /** Why no agent was attached, for the status bar. */
       note?: string;
       /** It stops the copy running elsewhere and continues the session
@@ -815,6 +875,7 @@ export function livePlan(s: LiveSession, env: LivePlanEnv, materialize: boolean)
           root: s.cwd,
           label: s.title,
           command: [env.claude, "--resume", s.id],
+          ...claudeRestore(s.id, env),
         };
       }
       if (s.jobId && s.cwd) {
@@ -834,12 +895,25 @@ export function livePlan(s: LiveSession, env: LivePlanEnv, materialize: boolean)
             ? inPlace(s)
             : { kind: "browser", url: `claude://code/continue?session=${encodeURIComponent(s.desktopId)}` };
         }
-        return { kind: "workspace", root: s.cwd, label: s.title, command: takeoverArgv(s.id, env.claude), takeover: true };
+        // A restore resumes the conversation; the copy was stopped once.
+        return {
+          kind: "workspace",
+          root: s.cwd,
+          label: s.title,
+          command: takeoverArgv(s.id, env.claude),
+          ...claudeRestore(s.id, env),
+          takeover: true,
+        };
       }
       return inPlace(s);
     case "codex-local":
       return inPlace(s);
   }
+}
+
+/** How a workspace opened on Claude conversation `id` comes back. */
+function claudeRestore(id: string, env: LivePlanEnv): { resume: string[]; relaunch: string[] } {
+  return { resume: [env.claude, "--resume", id], relaunch: [env.claude] };
 }
 
 /** Take a Claude session over where it runs: stop the copy running now, if

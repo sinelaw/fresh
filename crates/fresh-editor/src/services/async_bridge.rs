@@ -633,6 +633,76 @@ pub struct AsyncBridge {
     receiver: std::sync::Arc<std::sync::Mutex<mpsc::Receiver<AsyncMessage>>>,
 }
 
+/// A pipe whose read end the main loop waits on alongside its input, so a
+/// background thread can end that wait early.
+///
+/// One per process ([`wake_pipe`]), shared by every bridge: each window has
+/// its own bridge, and the loop waits on one descriptor for all of them. It
+/// is never closed, so the descriptor number the loop holds always names it.
+///
+/// There is no state to keep in step: a byte in the pipe means "look at the
+/// channels". A sender queues its message *before* writing the byte, and the
+/// loop empties the pipe *before* reading the channels, so a message is never
+/// left waiting for a wake that already came and went. A full pipe drops the
+/// write, which is fine: a wake is already pending. At worst the loop wakes
+/// once more than it had to.
+#[cfg(unix)]
+struct WakePipe {
+    read: std::os::fd::OwnedFd,
+    write: std::os::fd::OwnedFd,
+}
+
+#[cfg(unix)]
+impl WakePipe {
+    fn new() -> std::io::Result<Self> {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        let mut fds = [0; 2];
+        // SAFETY: `fds` has room for the two descriptors pipe(2) writes.
+        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: pipe(2) just opened both and nothing else owns them.
+        let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        for fd in [read.as_raw_fd(), write.as_raw_fd()] {
+            // SAFETY: fcntl on descriptors this function owns.
+            unsafe {
+                let flags = libc::fcntl(fd, libc::F_GETFL);
+                libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
+        }
+        Ok(Self { read, write })
+    }
+
+    fn wake(&self) {
+        use std::os::fd::AsRawFd;
+        let byte = 1u8;
+        // SAFETY: a one-byte write from a local to a descriptor we own. The
+        // result is ignored: a full pipe already holds a wake.
+        unsafe {
+            libc::write(self.write.as_raw_fd(), std::ptr::addr_of!(byte).cast(), 1);
+        }
+    }
+}
+
+/// The process's wake pipe, made on first use; `None` if it could not be
+/// made (the loop then finds messages on its next tick, as it always did).
+#[cfg(unix)]
+fn wake_pipe() -> Option<&'static WakePipe> {
+    static PIPE: std::sync::OnceLock<Option<WakePipe>> = std::sync::OnceLock::new();
+    PIPE.get_or_init(|| WakePipe::new().ok()).as_ref()
+}
+
+/// Empty a wake pipe's read end (see [`AsyncBridge::wake_fd`]), so the next
+/// wait blocks until the next wake.
+#[cfg(unix)]
+pub fn drain_wake_fd(fd: std::os::fd::RawFd) {
+    let mut buf = [0u8; 64];
+    // SAFETY: reads into a local buffer from a non-blocking descriptor; stops
+    // at the first read that returns no bytes (empty, EAGAIN, or closed).
+    while unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
+}
+
 impl AsyncBridge {
     /// Create a new async bridge with an unbounded channel
     ///
@@ -646,6 +716,28 @@ impl AsyncBridge {
             sender,
             receiver: std::sync::Arc::new(std::sync::Mutex::new(receiver)),
         }
+    }
+
+    /// End the main loop's wait for input now, so what was just sent is
+    /// handled without waiting for a key or the wait's timeout. Call it
+    /// after sending: the loop reads the channel after it empties the pipe.
+    ///
+    /// For senders whose messages should show at once (a terminal's
+    /// output); everything else is picked up on the loop's next tick.
+    pub fn wake(&self) {
+        #[cfg(unix)]
+        if let Some(pipe) = wake_pipe() {
+            pipe.wake();
+        }
+    }
+
+    /// The descriptor [`Self::wake`] makes readable (the same for every
+    /// bridge), for the main loop to wait on with its input; empty it with
+    /// [`drain_wake_fd`].
+    #[cfg(unix)]
+    pub fn wake_fd(&self) -> Option<std::os::fd::RawFd> {
+        use std::os::fd::AsRawFd;
+        wake_pipe().map(|p| p.read.as_raw_fd())
     }
 
     /// Get a cloneable sender for async tasks
@@ -685,6 +777,30 @@ impl Default for AsyncBridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn every_bridge_wakes_the_one_descriptor_the_loop_waits_on() {
+        use std::time::Duration;
+        // A window's bridge and the editor's are different bridges.
+        let editor = AsyncBridge::new();
+        let window = AsyncBridge::new();
+        let fd = editor.wake_fd().expect("a wake pipe");
+        assert_eq!(window.wake_fd(), Some(fd));
+        let readable = |ms| {
+            crate::services::fd_wait::wait_readable(&[fd], Duration::from_millis(ms))
+                .unwrap()
+                .readable(0)
+        };
+        // Many wakes, more than the pipe holds: none blocks.
+        for _ in 0..100_000 {
+            window.wake();
+        }
+        assert!(readable(1000));
+        drain_wake_fd(fd);
+        // (Other tests in this process may wake it too, so "drained" is not
+        // asserted as "stays unreadable".)
+    }
 
     #[test]
     fn test_async_bridge_send_receive() {

@@ -636,6 +636,14 @@ type CreateTerminalOptions = {
   */
   resume?: Array<string>;
   /**
+  * See `CreateWindowWithTerminalOptions.resumeRequires`.
+  */
+  resumeRequires?: string;
+  /**
+  * See `CreateWindowWithTerminalOptions.relaunch`.
+  */
+  relaunch?: Array<string>;
+  /**
   * When set, the host mints an unforgeable capability token bound
   * to the TARGET window (the active window, or `windowId` when
   * set) and injects it into the spawned terminal as
@@ -982,6 +990,15 @@ type CreateWindowWithTerminalOptions = {
   */
   resumeRequires?: string;
   /**
+  * Argv that starts the agent afresh, for when its conversation is not
+  * to be resumed: `terminal.resume_agents` is off, or another terminal
+  * in the workspace would rejoin the same "latest" conversation. It must
+  * not name a session `command` already used (`claude --session-id <id>`
+  * is refused once that conversation exists) nor replay the start
+  * prompt. Omitted, `command` is used.
+  */
+  relaunch?: Array<string>;
+  /**
   * Extra environment variables to set in the spawned
   * terminal's child process, on top of the inherited/activated
   * env. Applied after the editor's control vars (`TERM`,
@@ -1256,6 +1273,14 @@ type FileExplorerDecoration = {
 };
 ```
 
+### `FileExplorerEntryKind`
+
+The kind of file explorer entry a menu item was chosen on.
+
+```typescript
+type FileExplorerEntryKind = "file" | "directory";
+```
+
 ### `FileExplorerLeadingSlot`
 
 Leading-slot content for a file explorer row.
@@ -1274,6 +1299,67 @@ type FileExplorerLeadingSlot = {
   * Minimum display width reserved for the leading slot.
   */
   minWidth: number;
+};
+```
+
+### `FileExplorerMenuItemOptions`
+
+Options for `editor.addFileExplorerMenuItem`: one plugin item in the
+file explorer's right-click menu.
+
+```typescript
+type FileExplorerMenuItemOptions = {
+  /**
+  * Item label, already translated by the plugin (`editor.t(…)`).
+  */
+  label: string;
+  /**
+  * Which entries the item is offered for.
+  */
+  scope: FileExplorerMenuScope;
+  /**
+  * Name of the handler (see `registerHandler`) called with a
+  * `FileExplorerMenuTarget` when the item is chosen.
+  */
+  handler: string;
+  /**
+  * A context the item depends on, as `setContext` sets it and
+  * `registerCommand`'s `context` names it: while it is not set in the
+  * window, the item is shown greyed out and cannot be chosen. Omit for an
+  * item that is always available.
+  */
+  context?: string;
+};
+```
+
+### `FileExplorerMenuScope`
+
+Which file explorer entries a plugin's right-click menu item is offered
+for (see `addFileExplorerMenuItem`). The item shows only when exactly
+one entry is selected and it is of this kind; the project root is never
+offered.
+
+```typescript
+type FileExplorerMenuScope = "file" | "directory" | "fileOrDirectory";
+```
+
+### `FileExplorerMenuTarget`
+
+What a file explorer menu item's handler is called with: the entry it
+was chosen on.
+
+```typescript
+type FileExplorerMenuTarget = {
+  /**
+  * Whether the entry is a file or a folder.
+  */
+  kind: FileExplorerEntryKind;
+  /**
+  * The entry as the explorer shows it, on the filesystem of the window
+  * whose explorer it is (`path.window`). A symbolic link is not resolved;
+  * `findBufferByPath` finds the entry's buffer if it is open.
+  */
+  path: WindowPath;
 };
 ```
 
@@ -1779,7 +1865,9 @@ interface EditorConfig {
     terminal_auto_title?: boolean;
     /**
     * Cursor shape: block, bar or underline, blinking or steady.
-    * Default: the terminal's own style.
+    * Default: the terminal's own style. With several cursors, all
+    * of them, the primary included, are drawn as steady blocks so they look
+    * alike: a terminal can draw only one cursor in this shape.
     *
     * Default: `"default"`
     */
@@ -2085,6 +2173,15 @@ interface EditorConfig {
     * Default: `true`
     */
     skip_session_restore_when_files_passed?: boolean;
+    /**
+    * In a terminal that can reopen its tabs' programs after it restarts
+    * (the OSC 7577 Program Resume protocol), tell it how to bring Fresh
+    * back: the same workspace, files or daemon. Has no effect in other
+    * terminals. Default: true
+    *
+    * Default: `true`
+    */
+    resume_in_terminal?: boolean;
     /**
     * Files whose cursor, scroll and folds are never remembered, because other tools
     * rewrite them. Plain names match exactly; `*`/`?` globs match the full path if they
@@ -3048,8 +3145,9 @@ Integrated terminal settings.
 ```typescript
 interface TerminalConfig {
     /**
-    * Jump back to the live terminal when new output arrives while you're in
-    * scrollback (default: true).
+    * Return to the live terminal when new output arrives while your
+    * scrollback view is at its end (default: true). A view scrolled up into
+    * history keeps its place; scrolling back to the end resumes.
     *
     * Default: `true`
     */
@@ -3076,6 +3174,24 @@ interface TerminalConfig {
     */
     resume_agents?: boolean;
     /**
+    * Let programs in terminals say how to resume them (the OSC 7577
+    * Program Resume protocol, e.g. an editor reopening its session), and
+    * when restoring a workspace bring each terminal back running its
+    * program. The shell returns when the program quits. Off: terminals
+    * get no token and nothing is recorded or resumed. Default: true
+    *
+    * Default: `true`
+    */
+    resume_programs?: boolean;
+    /**
+    * Also resume terminals' programs (see `resume_programs`) when Fresh
+    * runs as root. Off by default: a restore would start, as root, whatever
+    * a program asked for. Default: false
+    *
+    * Default: `false`
+    */
+    resume_programs_as_root?: boolean;
+    /**
     * Dragging in a terminal selects text for Ctrl+C, switching to scrollback
     * (Ctrl+Space returns). A click only focuses. Default: true
     *
@@ -3090,6 +3206,34 @@ interface TerminalConfig {
     * Default: `"requested"`
     */
     mouse_forwarding?: TerminalMouseForwarding;
+    /**
+    * Let programs in the terminal show images with the kitty graphics
+    * protocol (`kitten icat`, yazi, timg, Neovim image plugins…). Off: their
+    * image commands are ignored and get no reply, so they fall back to
+    * text. Default: true
+    *
+    * Default: `true`
+    */
+    kitty_graphics?: boolean;
+    /**
+    * Whether programs that ask if the terminal can show images are told it
+    * can. `auto` (default): only when images are drawn as real images (kitty
+    * graphics or sixel), so programs keep their own text rendering where
+    * Fresh could only draw half blocks. `always` / `never`. Images a program
+    * sends without asking are shown either way.
+    *
+    * Default: `"auto"`
+    */
+    advertise_image_support?: TerminalImageAdvertising;
+    /**
+    * How images that programs show with the kitty graphics protocol are
+    * drawn. `auto` (default) picks by terminal: kitty graphics in kitty,
+    * Ghostty and WezTerm, sixel in foot, Windows Terminal, iTerm2 and
+    * Konsole, half blocks elsewhere.
+    *
+    * Default: `"auto"`
+    */
+    graphics?: TerminalGraphics;
     /**
     * Close a shell's tab (and its pane, if it was the only tab) when the
     * shell exits (`exit`, Ctrl+D) instead of keeping it as read-only
@@ -3110,9 +3254,31 @@ interface TerminalConfig {
   }
 ```
 
+### `FreshConfig.TerminalGraphics`
+
+How terminal programs' images are drawn.
+
+Default: `"auto"`
+
+```typescript
+type TerminalGraphics = "auto" | "kitty" | "sixel" | "half_blocks";
+```
+
+### `FreshConfig.TerminalImageAdvertising`
+
+Whether programs asking for image support are told the terminal has it.
+
+Default: `"auto"`
+
+```typescript
+type TerminalImageAdvertising = "auto" | "always" | "never";
+```
+
 ### `FreshConfig.TerminalMouseForwarding`
 
 When programs in the terminal get mouse events.
+
+Default: `"requested"`
 
 ```typescript
 type TerminalMouseForwarding = "requested" | "alt_screen";
@@ -3671,6 +3837,21 @@ final text.
 
 ```typescript
 type OffsetUnit = "byte" | "char";
+```
+
+### `OpenInSystemAppResult`
+
+How `openInSystemApp` went.
+
+```typescript
+type OpenInSystemAppResult = {
+  "kind": "opened";
+} | {
+  "kind": "notLocal";
+} | {
+  "kind": "failed";
+  error: string;
+};
 ```
 
 ### `OverlayColorSpec`
@@ -4446,6 +4627,73 @@ title uses `prompt_fg` + bold).
 type StyledText = {
   text: string;
   style?: Partial<OverlayOptions>;
+};
+```
+
+### `TabMenuItemOptions`
+
+Options for `editor.addTabMenuItem`: one plugin item in the tabs'
+right-click menu.
+
+```typescript
+type TabMenuItemOptions = {
+  /**
+  * Item label, already translated by the plugin (`editor.t(…)`).
+  */
+  label: string;
+  /**
+  * Which tabs the item is offered for.
+  */
+  scope: TabMenuScope;
+  /**
+  * Name of the handler (see `registerHandler`) called with a
+  * `TabMenuTarget` when the item is chosen.
+  */
+  handler: string;
+  /**
+  * A context the item depends on, as `setContext` sets it and
+  * `registerCommand`'s `context` names it: while it is not set in the
+  * window, the item is shown greyed out and cannot be chosen. Omit for an
+  * item that is always available.
+  */
+  context?: string;
+};
+```
+
+### `TabMenuScope`
+
+Which tabs a plugin's right-click menu item is offered for (see
+`addTabMenuItem`).
+
+```typescript
+type TabMenuScope = "fileTab" | "anyTab";
+```
+
+### `TabMenuTarget`
+
+What a tab menu item's handler is called with: the tab it was chosen
+on.
+
+```typescript
+type TabMenuTarget = {
+  /**
+  * The window the tab is in. Act there: read its buffers with
+  * `listBuffers(windowId)`.
+  */
+  windowId: number;
+  /**
+  * The split (pane) whose tab bar the tab is in.
+  */
+  splitId: number;
+  /**
+  * The buffer the tab shows.
+  */
+  bufferId: number;
+  /**
+  * The file backing the tab, on its window's filesystem, or `null` for
+  * a tab no file backs. Never `null` for a `"fileTab"` item.
+  */
+  path: WindowPath | null;
 };
 ```
 

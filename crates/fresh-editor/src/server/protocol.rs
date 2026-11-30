@@ -69,14 +69,18 @@ impl ClientHello {
         let mut env = HashMap::new();
 
         // Collect terminal-relevant environment variables
-        for key in &[
+        for key in [
             "TERM",
             "COLORTERM",
             "LANG",
             "LC_ALL",
             "FRESH_COLOR_MODE",
             "WT_SESSION",
-        ] {
+        ]
+        .iter()
+        // And what tells how this terminal can show images.
+        .chain(crate::services::terminal::graphics::HOST_ENV_VARS)
+        {
             env.insert(key.to_string(), std::env::var(key).ok());
         }
 
@@ -167,6 +171,11 @@ pub enum ClientControl {
     Hello(ClientHello),
     /// Terminal was resized
     Resize { cols: u16, rows: u16 },
+    /// The terminal's cell size in pixels, for laying out the images that
+    /// programs in the editor's terminals show. Sent when the terminal
+    /// reports it (`TIOCGWINSZ`), as relaying starts and after each resize.
+    /// A server that doesn't know it ignores it.
+    CellSize { width: u16, height: u16 },
     /// This terminal is a Linux console whose mouse the client forwards from
     /// GPM. GPM cannot draw its pointer over a full-screen program, so the
     /// editor draws one itself while this terminal is the one in use.
@@ -379,6 +388,10 @@ mod tests {
             ClientControl::Resize {
                 cols: 100,
                 rows: 50,
+            },
+            ClientControl::CellSize {
+                width: 9,
+                height: 18,
             },
             ClientControl::Ping,
             ClientControl::Detach,

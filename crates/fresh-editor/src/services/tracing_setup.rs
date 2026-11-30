@@ -6,6 +6,7 @@
 use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
+use tracing_subscriber::filter::{filter_fn, LevelFilter};
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::{fmt, EnvFilter};
 
@@ -22,7 +23,7 @@ pub struct TracingHandles {
 ///
 /// This sets up:
 /// - File-based logging with the given log file
-/// - Environment-based filtering (RUST_LOG) with DEBUG default
+/// - Environment-based filtering: `RUST_LOG` when set, else [`DEFAULT_LOG_FILTER`]
 /// - Warning log layer that captures WARN+ to a separate file
 /// - Status log layer that captures status messages to a separate file
 ///
@@ -44,6 +45,19 @@ pub fn init_global(log_file_path: &Path) -> Option<TracingHandles> {
 /// The editor's default log filter, as a `RUST_LOG`-style directive string.
 pub const DEFAULT_LOG_FILTER: &str = "debug,swc_ecma_transforms_base=info,swc_common=info";
 
+/// The log filter for a `RUST_LOG` value: the value itself when it is set
+/// and parses, [`DEFAULT_LOG_FILTER`] otherwise.
+///
+/// `RUST_LOG` replaces the default rather than being added to it, so it can
+/// lower the level as well as raise it — `RUST_LOG=warn` keeps only
+/// problems, `RUST_LOG=off` turns the log off (#3899).
+fn log_filter(rust_log: Option<&str>) -> EnvFilter {
+    rust_log
+        .filter(|v| !v.trim().is_empty())
+        .and_then(|v| EnvFilter::try_new(v).ok())
+        .unwrap_or_else(|| EnvFilter::new(DEFAULT_LOG_FILTER))
+}
+
 /// Build a subscriber with file logging and optional warning/status layers.
 ///
 /// This is the core subscriber configuration shared between production and tests.
@@ -52,12 +66,21 @@ pub fn build_subscriber(
     warning_layer: Option<WarningLogLayer>,
     status_layer: Option<StatusLogLayer>,
 ) -> impl tracing::Subscriber + Send + Sync {
-    let env_filter = EnvFilter::from_default_env()
-        .add_directive(tracing::Level::DEBUG.into())
-        // Suppress noisy SWC debug logs
-        .add_directive("swc_ecma_transforms_base=info".parse().unwrap())
-        .add_directive("swc_common=info".parse().unwrap());
+    let rust_log = std::env::var(EnvFilter::DEFAULT_ENV).ok();
+    build_subscriber_with_filter(
+        log_file,
+        warning_layer,
+        status_layer,
+        log_filter(rust_log.as_deref()),
+    )
+}
 
+fn build_subscriber_with_filter(
+    log_file: File,
+    warning_layer: Option<WarningLogLayer>,
+    status_layer: Option<StatusLogLayer>,
+    env_filter: EnvFilter,
+) -> impl tracing::Subscriber + Send + Sync {
     let span_events = if std::env::var("FRESH_LOG_SPANS").is_ok() {
         fmt::format::FmtSpan::CLOSE
     } else {
@@ -68,11 +91,13 @@ pub fn build_subscriber(
         .with_writer(Arc::new(log_file))
         .with_span_events(span_events);
 
+    // `RUST_LOG` governs the log file only. The warning and status layers
+    // back editor features (the warnings indicator, Show Status Log), so
+    // they keep their own fixed filters whatever `RUST_LOG` says.
     tracing_subscriber::registry()
-        .with(fmt_layer)
-        .with(env_filter)
-        .with(warning_layer)
-        .with(status_layer)
+        .with(fmt_layer.with_filter(env_filter))
+        .with(warning_layer.map(|l| l.with_filter(LevelFilter::WARN)))
+        .with(status_layer.map(|l| l.with_filter(filter_fn(|m| m.target() == "status"))))
 }
 
 #[cfg(test)]
@@ -229,5 +254,88 @@ mod tests {
             contents.contains("Second warning"),
             "Log should contain second warning"
         );
+    }
+
+    /// What `filter` lets through: (debug, info, warn) for an ordinary
+    /// target, and (debug, info) for `swc_common`, which the default quiets.
+    fn enabled(filter: EnvFilter) -> ((bool, bool, bool), (bool, bool)) {
+        use tracing::Level;
+        let subscriber = tracing_subscriber::registry().with(filter);
+        tracing::subscriber::with_default(subscriber, || {
+            (
+                (
+                    tracing::enabled!(target: "fresh", Level::DEBUG),
+                    tracing::enabled!(target: "fresh", Level::INFO),
+                    tracing::enabled!(target: "fresh", Level::WARN),
+                ),
+                (
+                    tracing::enabled!(target: "swc_common", Level::DEBUG),
+                    tracing::enabled!(target: "swc_common", Level::INFO),
+                ),
+            )
+        })
+    }
+
+    #[test]
+    fn test_log_filter_default_when_rust_log_unset_or_empty() {
+        let default = ((true, true, true), (false, true));
+        assert_eq!(enabled(log_filter(None)), default);
+        assert_eq!(enabled(log_filter(Some(""))), default);
+        assert_eq!(enabled(log_filter(Some("  "))), default);
+    }
+
+    #[test]
+    fn test_log_filter_rust_log_can_lower_the_level() {
+        assert_eq!(
+            enabled(log_filter(Some("warn"))),
+            ((false, false, true), (false, false))
+        );
+        assert_eq!(
+            enabled(log_filter(Some("off"))),
+            ((false, false, false), (false, false))
+        );
+    }
+
+    #[test]
+    fn test_log_filter_rust_log_can_raise_the_level() {
+        assert_eq!(
+            enabled(log_filter(Some("trace"))),
+            ((true, true, true), (true, true))
+        );
+    }
+
+    #[test]
+    fn test_warning_log_kept_when_rust_log_is_off() {
+        // The warnings indicator must not depend on the file's verbosity.
+        let warning_log_path = NamedTempFile::new().unwrap().into_temp_path();
+        let status_log_path = NamedTempFile::new().unwrap().into_temp_path();
+        let (warning_layer, warning_handle) =
+            super::super::warning_log::create_with_path(warning_log_path.to_path_buf()).unwrap();
+        let (status_layer, _status_handle) =
+            super::super::status_log::create_with_path(status_log_path.to_path_buf()).unwrap();
+        let log_file = NamedTempFile::new().unwrap();
+        let subscriber = build_subscriber_with_filter(
+            log_file.reopen().unwrap(),
+            Some(warning_layer),
+            Some(status_layer),
+            log_filter(Some("off")),
+        );
+
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!("still reported");
+            tracing::info!(target: "status", "still in the status log");
+        });
+
+        assert!(warning_handle
+            .receiver
+            .recv_timeout(Duration::from_secs(1))
+            .is_ok());
+        assert!(std::fs::read_to_string(&warning_log_path)
+            .unwrap()
+            .contains("still reported"));
+        assert!(std::fs::read_to_string(&status_log_path)
+            .unwrap()
+            .contains("still in the status log"));
+        assert_eq!(std::fs::read_to_string(log_file.path()).unwrap(), "");
     }
 }

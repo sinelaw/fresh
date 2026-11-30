@@ -1203,6 +1203,125 @@ type AddMenuItemOptions = {
 	before?: string;
 };
 /**
+* Options for `editor.addFileExplorerMenuItem`: one plugin item in the
+* file explorer's right-click menu.
+*/
+type FileExplorerMenuItemOptions = {
+	/**
+	* Item label, already translated by the plugin (`editor.t(…)`).
+	*/
+	label: string;
+	/**
+	* Which entries the item is offered for.
+	*/
+	scope: FileExplorerMenuScope;
+	/**
+	* Name of the handler (see `registerHandler`) called with a
+	* `FileExplorerMenuTarget` when the item is chosen.
+	*/
+	handler: string;
+	/**
+	* A context the item depends on, as `setContext` sets it and
+	* `registerCommand`'s `context` names it: while it is not set in the
+	* window, the item is shown greyed out and cannot be chosen. Omit for an
+	* item that is always available.
+	*/
+	context?: string;
+};
+/**
+* Which file explorer entries a plugin's right-click menu item is offered
+* for (see `addFileExplorerMenuItem`). The item shows only when exactly
+* one entry is selected and it is of this kind; the project root is never
+* offered.
+*/
+type FileExplorerMenuScope = "file" | "directory" | "fileOrDirectory";
+/**
+* The kind of file explorer entry a menu item was chosen on.
+*/
+type FileExplorerEntryKind = "file" | "directory";
+/**
+* What a file explorer menu item's handler is called with: the entry it
+* was chosen on.
+*/
+type FileExplorerMenuTarget = {
+	/**
+	* Whether the entry is a file or a folder.
+	*/
+	kind: FileExplorerEntryKind;
+	/**
+	* The entry as the explorer shows it, on the filesystem of the window
+	* whose explorer it is (`path.window`). A symbolic link is not resolved;
+	* `findBufferByPath` finds the entry's buffer if it is open.
+	*/
+	path: WindowPath;
+};
+/**
+* Options for `editor.addTabMenuItem`: one plugin item in the tabs'
+* right-click menu.
+*/
+type TabMenuItemOptions = {
+	/**
+	* Item label, already translated by the plugin (`editor.t(…)`).
+	*/
+	label: string;
+	/**
+	* Which tabs the item is offered for.
+	*/
+	scope: TabMenuScope;
+	/**
+	* Name of the handler (see `registerHandler`) called with a
+	* `TabMenuTarget` when the item is chosen.
+	*/
+	handler: string;
+	/**
+	* A context the item depends on, as `setContext` sets it and
+	* `registerCommand`'s `context` names it: while it is not set in the
+	* window, the item is shown greyed out and cannot be chosen. Omit for an
+	* item that is always available.
+	*/
+	context?: string;
+};
+/**
+* Which tabs a plugin's right-click menu item is offered for (see
+* `addTabMenuItem`).
+*/
+type TabMenuScope = "fileTab" | "anyTab";
+/**
+* What a tab menu item's handler is called with: the tab it was chosen
+* on.
+*/
+type TabMenuTarget = {
+	/**
+	* The window the tab is in. Act there: read its buffers with
+	* `listBuffers(windowId)`.
+	*/
+	windowId: number;
+	/**
+	* The split (pane) whose tab bar the tab is in.
+	*/
+	splitId: number;
+	/**
+	* The buffer the tab shows.
+	*/
+	bufferId: number;
+	/**
+	* The file backing the tab, on its window's filesystem, or `null` for
+	* a tab no file backs. Never `null` for a `"fileTab"` item.
+	*/
+	path: WindowPath | null;
+};
+/**
+* How `openInSystemApp` went.
+*/
+type OpenInSystemAppResult = {
+	"kind": "opened";
+} | {
+	"kind": "notLocal";
+} | {
+	"kind": "failed";
+	error: string;
+};
+/**
 * Plugin-contributed row in the LSP-Servers popup, passed to
 * `editor.setLspMenuContributions`.
 */
@@ -1550,6 +1669,15 @@ type CreateWindowWithTerminalOptions = {
 	*/
 	resumeRequires?: string;
 	/**
+	* Argv that starts the agent afresh, for when its conversation is not
+	* to be resumed: `terminal.resume_agents` is off, or another terminal
+	* in the workspace would rejoin the same "latest" conversation. It must
+	* not name a session `command` already used (`claude --session-id <id>`
+	* is refused once that conversation exists) nor replay the start
+	* prompt. Omitted, `command` is used.
+	*/
+	relaunch?: Array<string>;
+	/**
 	* Extra environment variables to set in the spawned
 	* terminal's child process, on top of the inherited/activated
 	* env. Applied after the editor's control vars (`TERM`,
@@ -1747,6 +1875,14 @@ type CreateTerminalOptions = {
 	* exception `createWindowWithTerminal` relies on.
 	*/
 	resume?: Array<string>;
+	/**
+	* See `CreateWindowWithTerminalOptions.resumeRequires`.
+	*/
+	resumeRequires?: string;
+	/**
+	* See `CreateWindowWithTerminalOptions.relaunch`.
+	*/
+	relaunch?: Array<string>;
 	/**
 	* When set, the host mints an unforgeable capability token bound
 	* to the TARGET window (the active window, or `windowId` when
@@ -4399,7 +4535,9 @@ interface EditorConfig {
 		terminal_auto_title?: boolean;
 		/**
 		* Cursor shape: block, bar or underline, blinking or steady.
-		* Default: the terminal's own style.
+		* Default: the terminal's own style. With several cursors, all
+		* of them, the primary included, are drawn as steady blocks so they look
+		* alike: a terminal can draw only one cursor in this shape.
 		*
 		* Default: `"default"`
 		*/
@@ -4705,6 +4843,15 @@ interface EditorConfig {
 		* Default: `true`
 		*/
 		skip_session_restore_when_files_passed?: boolean;
+		/**
+		* In a terminal that can reopen its tabs' programs after it restarts
+		* (the OSC 7577 Program Resume protocol), tell it how to bring Fresh
+		* back: the same workspace, files or daemon. Has no effect in other
+		* terminals. Default: true
+		*
+		* Default: `true`
+		*/
+		resume_in_terminal?: boolean;
 		/**
 		* Files whose cursor, scroll and folds are never remembered, because other tools
 		* rewrite them. Plain names match exactly; `*`/`?` globs match the full path if they
@@ -5451,8 +5598,9 @@ interface StatusBarConfig {
 	*/
 interface TerminalConfig {
 		/**
-		* Jump back to the live terminal when new output arrives while you're in
-		* scrollback (default: true).
+		* Return to the live terminal when new output arrives while your
+		* scrollback view is at its end (default: true). A view scrolled up into
+		* history keeps its place; scrolling back to the end resumes.
 		*
 		* Default: `true`
 		*/
@@ -5479,6 +5627,24 @@ interface TerminalConfig {
 		*/
 		resume_agents?: boolean;
 		/**
+		* Let programs in terminals say how to resume them (the OSC 7577
+		* Program Resume protocol, e.g. an editor reopening its session), and
+		* when restoring a workspace bring each terminal back running its
+		* program. The shell returns when the program quits. Off: terminals
+		* get no token and nothing is recorded or resumed. Default: true
+		*
+		* Default: `true`
+		*/
+		resume_programs?: boolean;
+		/**
+		* Also resume terminals' programs (see `resume_programs`) when Fresh
+		* runs as root. Off by default: a restore would start, as root, whatever
+		* a program asked for. Default: false
+		*
+		* Default: `false`
+		*/
+		resume_programs_as_root?: boolean;
+		/**
 		* Dragging in a terminal selects text for Ctrl+C, switching to scrollback
 		* (Ctrl+Space returns). A click only focuses. Default: true
 		*
@@ -5493,6 +5659,34 @@ interface TerminalConfig {
 		* Default: `"requested"`
 		*/
 		mouse_forwarding?: TerminalMouseForwarding;
+		/**
+		* Let programs in the terminal show images with the kitty graphics
+		* protocol (`kitten icat`, yazi, timg, Neovim image plugins…). Off: their
+		* image commands are ignored and get no reply, so they fall back to
+		* text. Default: true
+		*
+		* Default: `true`
+		*/
+		kitty_graphics?: boolean;
+		/**
+		* Whether programs that ask if the terminal can show images are told it
+		* can. `auto` (default): only when images are drawn as real images (kitty
+		* graphics or sixel), so programs keep their own text rendering where
+		* Fresh could only draw half blocks. `always` / `never`. Images a program
+		* sends without asking are shown either way.
+		*
+		* Default: `"auto"`
+		*/
+		advertise_image_support?: TerminalImageAdvertising;
+		/**
+		* How images that programs show with the kitty graphics protocol are
+		* drawn. `auto` (default) picks by terminal: kitty graphics in kitty,
+		* Ghostty and WezTerm, sixel in foot, Windows Terminal, iTerm2 and
+		* Konsole, half blocks elsewhere.
+		*
+		* Default: `"auto"`
+		*/
+		graphics?: TerminalGraphics;
 		/**
 		* Close a shell's tab (and its pane, if it was the only tab) when the
 		* shell exits (`exit`, Ctrl+D) instead of keeping it as read-only
@@ -5512,7 +5706,21 @@ interface TerminalConfig {
 		pass_ctrl_v_without_text?: boolean;
 	}
 	/**
+	* How terminal programs' images are drawn.
+	*
+	* Default: `"auto"`
+	*/
+type TerminalGraphics = "auto" | "kitty" | "sixel" | "half_blocks";
+	/**
+	* Whether programs asking for image support are told the terminal has it.
+	*
+	* Default: `"auto"`
+	*/
+type TerminalImageAdvertising = "auto" | "always" | "never";
+	/**
 	* When programs in the terminal get mouse events.
+	*
+	* Default: `"requested"`
 	*/
 type TerminalMouseForwarding = "requested" | "alt_screen";
 	/**
@@ -5779,6 +5987,15 @@ interface EditorAPI {
 	* The full token key sent to the editor is "plugin_name:token_name".
 	*/
 	setStatusBarValue(bufferId: number, tokenName: string, value: string): boolean;
+	/**
+	* Publish a named value for web UI skins. A skin's `furniture.html` shows
+	* it with `data-bind="<plugin name>:<name>"` (as text), or as a CSS custom
+	* property with `data-bind-var="--prop:<plugin name>:<name>"` (numbers stay
+	* unitless, for gauges and bars). Values are editor-wide, not persisted,
+	* and dropped when the plugin unloads; an empty `value` removes one.
+	* Publishing the same value again costs no redraw.
+	*/
+	setSkinValue(name: string, value: string): boolean;
 	/**
 	* Translate a string - reads plugin name from __pluginName__ global
 	* Args is optional - can be omitted, undefined, null, or an object
@@ -8196,6 +8413,72 @@ interface EditorAPI {
 	*/
 	addMenuItem(opts: AddMenuItemOptions): boolean;
 	/**
+	* Add an item to the file explorer's right-click menu. It is offered
+	* when a single entry of `scope`'s kind is selected (never on the
+	* project root), after the editor's own items, in the order plugins
+	* added them.
+	* 
+	* Choosing it calls `handler` with a `FileExplorerMenuTarget`: the
+	* entry's kind and its `WindowPath`, which the file APIs and
+	* `openInSystemApp` take as is. Items are dropped when the plugin is
+	* unloaded.
+	* 
+	* The options are checked when the call is made; options that don't
+	* match the type (for example a misspelled field name or an unknown
+	* `scope`) make the call throw, as does a `handler` name another plugin
+	* has already registered (with a menu item, `registerCommand` or a
+	* timer). Returns whether the item was sent to the editor.
+	* 
+	* @param opts - The item
+	* 
+	* @example
+	* registerHandler("myPluginReveal", (target: FileExplorerMenuTarget) => {
+	*   editor.setStatus(target.path.value);
+	* });
+	* editor.addFileExplorerMenuItem({
+	*   label: editor.t("menu.reveal"),
+	*   scope: "file",
+	*   handler: "myPluginReveal",
+	* });
+	*/
+	addFileExplorerMenuItem(opts: FileExplorerMenuItemOptions): boolean;
+	/**
+	* Add an item to the tabs' right-click menu. It is offered on the tabs
+	* `scope` names, after the editor's own items, in the order plugins
+	* added them.
+	* 
+	* Choosing it calls `handler` with a `TabMenuTarget`: the tab's window,
+	* split and buffer, and the `WindowPath` of the file it shows. Items are
+	* dropped when the plugin is unloaded.
+	* 
+	* The options are checked when the call is made; options that don't
+	* match the type make the call throw, as does a `handler` name another
+	* plugin has already registered (with a menu item, `registerCommand` or
+	* a timer). Returns whether the item was sent to the editor.
+	* 
+	* @param opts - The item
+	*/
+	addTabMenuItem(opts: TabMenuItemOptions): boolean;
+	/**
+	* Open a file in the app this computer uses for its type, as a file
+	* manager's double click would: an image viewer for a picture, a PDF
+	* reader for a PDF. The editor carries on meanwhile. Resolves once the
+	* system's launcher has finished, with `{ kind: "failed" }` if it could
+	* not open the file; a launcher that stays until its app closes keeps
+	* the promise pending until then.
+	* 
+	* Only for files on this computer: a `LocalPath`, or a path of a
+	* window whose files are here (a local window, or a container's, which
+	* shares this computer's files). A path of a window on another machine
+	* opens nothing and resolves with `{ kind: "notLocal" }`; such a window
+	* has a `remote` entry in `listWindows()`.
+	* 
+	* @param path - The file: a `WindowPath` (as a file explorer or tab
+	* menu item's handler receives), an absolute `LocalPath`, or a path of
+	* the active window, relative to its folder or absolute
+	*/
+	openInSystemApp(path: string | LocalPath | WindowPath | AuthorityPath): Promise<OpenInSystemAppResult>;
+	/**
 	* Contribute (or replace, or clear) menu rows for the LSP-Servers
 	* popup. Pass an empty `items` to clear this plugin's slice for
 	* the given language.
@@ -9363,10 +9646,19 @@ interface HookEventMap {
 		lines_removed: number;
 	};
 	/**
-	* Fired after any edit changes a buffer's content — including the bulk
-	* edits (multi-cursor typing, a whole-buffer replace, and the undo or redo
-	* of either) that fire no `after_insert` / `after_delete`. Carries no
-	* positions: it says the buffer changed, so re-read it.
+	* Fired after any edit changes a buffer's content, whoever made it —
+	* typing, a bulk edit (multi-cursor typing, a replace, the undo or redo of
+	* either) that fires no `after_insert` / `after_delete`, an LSP code action
+	* or rename, your own `insertText` / `replaceRange` / `replaceInBuffer`,
+	* the on-save formatter.
+	*
+	* Carries no positions: it says the buffer changed, so re-read it. It is
+	* coalesced — a buffer edited several times before the editor next looks is
+	* reported once — so treat it as "something changed" and never as a count
+	* of edits.
+	*
+	* Your own edits are included, so a handler that edits the buffer it was
+	* told about is called again. Guard it with a flag of your own.
 	*/
 	buffer_modified: {
 		buffer_id: number;

@@ -1,0 +1,12 @@
+{
+  "name": "fresh-web-poc-e2e",
+  "private": true,
+  "type": "module",
+  "description": "End-to-end browser tests for the fresh-poc web client (see playwright.config.mjs)",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.61.1"
+  }
+}

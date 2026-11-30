@@ -486,6 +486,8 @@ impl Window {
             let env_delta = self.terminal_env_delta(&wrapper);
             (wrapper, env_delta)
         };
+        self.terminal_manager
+            .set_program_resume(self.resources.config.terminal.resume_programs);
         match self.terminal_manager.spawn(
             cols,
             rows,
@@ -1182,27 +1184,10 @@ impl Window {
             let backing_path = self.terminal_backing_files.get(&old_id).cloned();
             let log_path = self.terminal_log_files.get(&old_id).cloned();
 
-            // Same argv precedence as workspace restore: an agent-resume argv
-            // first (rejoin the conversation), then the launch command, else
-            // the plain interactive shell.
-            let resume_argv = self
-                .terminal_resume_commands
-                .get(&old_id)
-                .filter(|argv| !argv.is_empty() && self.resources.config.terminal.resume_agents)
-                .cloned();
-            let launch_argv = self
-                .terminal_commands
-                .get(&old_id)
-                .filter(|argv| !argv.is_empty())
-                .cloned();
+            let agent_resume = self.terminal_agent_resume.get(&old_id).cloned();
+            let launch_argv = self.terminal_commands.get(&old_id).cloned();
             let ephemeral = self.ephemeral_terminals.contains(&old_id);
             let script_access = self.terminal_has_script_access(old_id);
-            // An agent with no conversation to rejoin is re-run from its
-            // launch command here too, as on restore and on restart.
-            let relaunch = self
-                .terminal_resume_requires
-                .get(&old_id)
-                .is_some_and(|p| self.resume_target_missing(p));
 
             let spawn = RespawnSpec {
                 old_id,
@@ -1211,11 +1196,10 @@ impl Window {
                 cwd,
                 backing_path,
                 log_path,
-                resume_argv,
+                agent_resume,
                 launch_argv,
                 ephemeral,
                 script_access,
-                relaunch,
             };
             match self.respawn_terminal_pty(buffer_id, spawn) {
                 Some(_) => revived += 1,
@@ -1255,13 +1239,12 @@ impl Window {
             return None;
         }
 
-        // An agent with no conversation to resume is run again from its
-        // launch command, while its resume argv is kept for once there is one.
-        let spawn_argv = if spec.relaunch {
-            spec.launch_argv.as_ref().or(spec.resume_argv.as_ref())
-        } else {
-            spec.resume_argv.as_ref().or(spec.launch_argv.as_ref())
-        };
+        let (_, spawn_argv) = self.agent_start(
+            spec.old_id,
+            spec.agent_resume.as_ref(),
+            spec.launch_argv.as_ref(),
+            spec.cwd.as_deref(),
+        );
         let wrapper = match spawn_argv {
             Some(argv) => self.authority().terminal_command(argv),
             None => self.resolved_terminal_wrapper(),
@@ -1278,6 +1261,8 @@ impl Window {
             HashMap::new()
         };
 
+        self.terminal_manager
+            .set_program_resume(self.resources.config.terminal.resume_programs);
         let new_id = match self.terminal_manager.spawn(
             spec.cols,
             spec.rows,
@@ -1311,15 +1296,11 @@ impl Window {
         // values come from the caller's spec rather than the maps, so this is
         // correct even when the exit path already dropped the old entries.
         self.rekey_terminal_script_token(spec.old_id, new_id);
-        // What a resume needs carries over to the reborn terminal.
-        if let Some(path) = self.terminal_resume_requires.remove(&spec.old_id) {
-            self.terminal_resume_requires.insert(new_id, path);
-        }
         if new_id != spec.old_id {
             self.terminal_backing_files.remove(&spec.old_id);
             self.terminal_log_files.remove(&spec.old_id);
             self.terminal_commands.remove(&spec.old_id);
-            self.terminal_resume_commands.remove(&spec.old_id);
+            self.terminal_agent_resume.remove(&spec.old_id);
             self.ephemeral_terminals.remove(&spec.old_id);
         }
         if let Some(p) = spec.backing_path {
@@ -1331,8 +1312,9 @@ impl Window {
         if let Some(c) = spec.launch_argv {
             self.terminal_commands.insert(new_id, c);
         }
-        if let Some(c) = spec.resume_argv {
-            self.terminal_resume_commands.insert(new_id, c);
+        // Kept whatever this start chose, so a later one can still resume.
+        if let Some(r) = spec.agent_resume {
+            self.terminal_agent_resume.insert(new_id, r);
         }
         if spec.ephemeral {
             self.ephemeral_terminals.insert(new_id);
@@ -1380,13 +1362,13 @@ impl Window {
         &mut self,
         terminal_id: TerminalId,
         command: Option<Vec<String>>,
-        resume: Option<Vec<String>>,
+        agent_resume: Option<crate::workspace::AgentResume>,
     ) {
         if let Some(argv) = command {
             self.terminal_commands.insert(terminal_id, argv);
         }
-        if let Some(argv) = resume.filter(|a| !a.is_empty()) {
-            self.terminal_resume_commands.insert(terminal_id, argv);
+        if let Some(record) = agent_resume {
+            self.terminal_agent_resume.insert(terminal_id, record);
         }
     }
 
@@ -1418,15 +1400,7 @@ impl Window {
         // has no dead terminal left to describe.
         let exited = self.exited_terminals.remove(&buffer_id)?;
 
-        // Same gate as workspace restore: `terminal.resume_agents` off means
-        // re-run the launch command instead of rejoining the conversation.
-        let resume_argv = exited
-            .resume
-            .clone()
-            .filter(|argv| !argv.is_empty() && self.resources.config.terminal.resume_agents);
-        let launch_argv = exited.command.clone().filter(|argv| !argv.is_empty());
-        let relaunch = exited.nothing_to_resume;
-
+        // What it runs is decided as on restore (`Window::agent_start`).
         let spec = RespawnSpec {
             old_id: exited.terminal_id,
             cols: exited.cols,
@@ -1434,11 +1408,10 @@ impl Window {
             cwd: exited.cwd.clone(),
             backing_path: exited.backing_path.clone(),
             log_path: exited.log_path.clone(),
-            resume_argv,
-            launch_argv,
+            agent_resume: exited.agent_resume.clone(),
+            launch_argv: exited.command.clone(),
             ephemeral: exited.ephemeral,
             script_access: exited.script_access,
-            relaunch,
         };
         let Some(new_id) = self.respawn_terminal_pty(buffer_id, spec) else {
             // Put the record back so the user can retry the restart.
@@ -1484,7 +1457,7 @@ struct RespawnSpec {
     cwd: Option<PathBuf>,
     backing_path: Option<PathBuf>,
     log_path: Option<PathBuf>,
-    resume_argv: Option<Vec<String>>,
+    agent_resume: Option<crate::workspace::AgentResume>,
     launch_argv: Option<Vec<String>>,
     ephemeral: bool,
     /// Whether the terminal being reborn held a script capability token. The
@@ -1492,11 +1465,6 @@ struct RespawnSpec {
     /// [`Window::remint_terminal_script_env`]) rather than inheriting the dead
     /// one's, which it could not see anyway.
     script_access: bool,
-    /// Run the launch argv even though a resume argv is held: the agent has
-    /// no conversation to rejoin (see `ExitedTerminal::nothing_to_resume`).
-    /// The resume argv is still registered for the reborn terminal, for once
-    /// there is one.
-    relaunch: bool,
 }
 
 impl Editor {
@@ -2135,6 +2103,66 @@ impl Editor {
         }
     }
 
+    /// A wheel-down that leaves the focused terminal's scrollback view at its
+    /// end resumes following the live grid: the bottom of the snapshot is
+    /// where the grid was when the view was taken, and the grid has moved on
+    /// since — this is how a terminal emulator's scrolled-up view returns to
+    /// the live output.
+    ///
+    /// Only for the focused split, and only while the editor pane owns the
+    /// keyboard — [`Editor::enter_terminal_mode`] acts on the focused split
+    /// and takes the keyboard, so resuming while the file explorer or a
+    /// prompt has focus would steal it. Never for a terminal whose process
+    /// has exited (there is no live grid to return to), nor while a
+    /// selection is pending (resuming would discard it).
+    pub(crate) fn resume_terminal_at_scrollback_end(&mut self, pane: LeafId, buffer_id: BufferId) {
+        let resume = self.focused_terminal_scrollback_at_end(buffer_id)
+            && self.active_window().effective_active_split() == pane;
+        if resume {
+            self.enter_terminal_mode();
+        }
+    }
+
+    /// Whether the focused split is reading terminal `buffer_id`'s scrollback
+    /// with its view at the end — not scrolled up into history — while the
+    /// editor pane owns the keyboard and nothing pins the view (a pending
+    /// selection, an exited process). Such a view is following the terminal
+    /// as far as the user is concerned, so returning it to the live grid
+    /// loses nothing; a view scrolled up is one the user is reading.
+    pub(crate) fn focused_terminal_scrollback_at_end(&mut self, buffer_id: BufferId) -> bool {
+        let win = self.active_window();
+        let leaf = win.effective_active_split();
+        if win.key_context != crate::input::keybindings::KeyContext::Normal
+            || win.active_buffer() != buffer_id
+            || !win.split_terminal_scrollback(leaf, buffer_id)
+            || win.exited_terminals.contains_key(&buffer_id)
+            || self.terminal_selection_pins_view()
+        {
+            return false;
+        }
+        let win = self.active_window_mut();
+        win.split_view_on_live_frame(buffer_id, leaf) || win.split_view_at_end(buffer_id, leaf)
+    }
+
+    /// Whether a text selection in the focused pane pins its terminal view:
+    /// a drag that just started on the live grid
+    /// (`PointerDrag::TerminalPress`), an in-progress selection drag, or a
+    /// completed selection waiting to be copied. Resuming the live grid
+    /// would destroy it — the exact case drag-to-select exists for.
+    pub(crate) fn terminal_selection_pins_view(&self) -> bool {
+        let win = self.active_window();
+        matches!(
+            win.mouse_state.drag,
+            Some(
+                crate::app::types::PointerDrag::Selection(_)
+                    | crate::app::types::PointerDrag::TerminalPress { .. }
+            )
+        ) || (win.buffers.splits().is_some() && {
+            let c = win.focused_view().cursors.primary();
+            c.anchor.is_some_and(|a| a != c.position)
+        })
+    }
+
     /// Get terminal content for rendering
     pub fn get_terminal_content(
         &self,
@@ -2418,6 +2446,87 @@ impl Window {
         )
     }
 
+    /// End the synchronized updates of this window's terminals that timed
+    /// out. Whether any did (their screens changed).
+    pub(crate) fn expire_terminal_syncs(&self) -> bool {
+        let mut expired = false;
+        for id in self.terminal_manager.terminal_ids() {
+            if let Some(handle) = self.terminal_manager.get(id) {
+                if let Ok(mut state) = handle.state.lock() {
+                    expired |= state.expire_sync();
+                }
+            }
+        }
+        expired
+    }
+
+    /// Whether `leaf`'s scroll-back view of terminal `buffer_id` starts at or
+    /// past the frame the live grid showed when the view was taken — the
+    /// snapshot's last screen, which is its end as far as reading goes. The
+    /// snapshot ends with a newline, so a grid as tall as the pane leaves one
+    /// empty line to scroll to below it; that does not make the view
+    /// "scrolled up".
+    pub(crate) fn split_view_on_live_frame(&mut self, buffer_id: BufferId, leaf: LeafId) -> bool {
+        let Some(terminal_id) = self.get_terminal_id(buffer_id) else {
+            return false;
+        };
+        let Some(frame_start) = self
+            .terminal_manager
+            .get(terminal_id)
+            .and_then(|handle| handle.state.lock().ok())
+            .map(|state| state.backing_file_history_end() as usize)
+        else {
+            return false;
+        };
+        self.buffers
+            .with_buffer_and_split(buffer_id, leaf, |state, view| {
+                view.viewport.top_byte() >= frame_start.min(state.buffer.len())
+            })
+            .unwrap_or(false)
+    }
+
+    /// Size each terminal on screen to the grid the layout just gave its
+    /// pane (its content slot and scrollbar column — the cells the live grid
+    /// is painted into), when that grid is new. Run by every frame after it
+    /// lays the panes out: a pane's chrome can change without a resize event
+    /// (a tab bar toggled, a buffer becoming a terminal), and the program
+    /// must be told the size it is shown at.
+    ///
+    /// Only when the frame's own grid for that pane and terminal changed
+    /// since the frame last sized it (`frame_fitted_terminals`), as a resize
+    /// event would: a terminal follows the view last used, and another view
+    /// of it (a web client's, at its own size) must not be overruled every
+    /// frame by this one. The record is what this frame asked for, compared
+    /// only with what it asks for next, so it cannot disagree with anything.
+    pub(crate) fn fit_terminals_to_panes(&mut self) {
+        // One size per terminal: one shown in two panes of different sizes
+        // takes the last one's, as `resize_visible_terminals` does, rather
+        // than being resized back and forth every frame.
+        let mut fits: Vec<(crate::model::event::LeafId, BufferId, (u16, u16))> = Vec::new();
+        for (leaf, buffer, _) in self.visible_panes() {
+            if !self.terminal_buffers.contains_key(&buffer) {
+                continue;
+            }
+            let Some(grid) = self.pane_rects.grid(leaf) else {
+                continue;
+            };
+            if grid.width == 0 || grid.height == 0 {
+                continue;
+            }
+            fits.retain(|(_, b, _)| *b != buffer);
+            fits.push((leaf, buffer, (grid.width, grid.height)));
+        }
+        // What the frame no longer shows, it no longer remembers: a pane that
+        // shows the terminal again is sized again.
+        self.frame_fitted_terminals
+            .retain(|(leaf, buffer), _| fits.iter().any(|(l, b, _)| l == leaf && b == buffer));
+        for (leaf, buffer, size) in fits {
+            if self.frame_fitted_terminals.insert((leaf, buffer), size) != Some(size) {
+                self.resize_terminal(buffer, size.0, size.1);
+            }
+        }
+    }
+
     /// Resize all this window's visible terminal PTYs to match their
     /// current split dimensions, and re-pin the scroll-back view's grid
     /// wrap column to the same pane width. Reads the panes as the last
@@ -2430,44 +2539,34 @@ impl Window {
         }
         let visible_buffers = self.visible_panes();
 
-        // (split, terminal buffer, pty cols, pty rows, grid cols). Collected
-        // first because applying it needs `&mut self` for both the terminal
-        // manager and the split view states.
-        let mut plan: Vec<(crate::model::event::LeafId, BufferId, u16, u16, u16)> = Vec::new();
+        // (split, terminal buffer, grid cols, grid rows). Collected first
+        // because applying it needs `&mut self` for both the terminal manager
+        // and the split view states.
+        let mut plan: Vec<(crate::model::event::LeafId, BufferId, u16, u16)> = Vec::new();
         for (split_id, buffer_id, split_area) in visible_buffers {
             if self.terminal_buffers.contains_key(&buffer_id) {
-                // A split hides its scrollbar (grid reclaims the column)
-                // whenever it shows the live PTY grid: every terminal split
-                // except one that is in read-only scrollback. Mirror the
-                // renderer's `terminal_showing_live_grid` gate so the PTY width
-                // matches the rendered `content_rect`.
-                let showing_live_grid = !self.split_terminal_scrollback(split_id, buffer_id);
-                let scrollbar_cols = if showing_live_grid { 0 } else { 1 };
-                // The column count this pane lays terminal content out at,
-                // whichever view it shows: the live grid is drawn at exactly
-                // this width, and a split in scroll-back reserves the scrollbar
-                // column out of it, which puts the text `content_rect` at the
-                // same width. That shared value is what the scroll-back view
-                // must wrap at.
-                let grid_cols = split_area.width.saturating_sub(1);
-                // Tab bar takes 1 row; reserve 1 row for chrome and the
-                // scrollbar column (when shown) on the right.
-                let content_height = split_area.height.saturating_sub(2);
-                let content_width = grid_cols.saturating_sub(scrollbar_cols);
-
-                plan.push((
-                    split_id,
-                    buffer_id,
-                    content_width,
-                    content_height,
-                    grid_cols,
-                ));
+                // The terminal's grid is the pane's content slot together with
+                // its scrollbar column: the live grid hides the bar and paints
+                // into all of it, so a program is told exactly the cells it is
+                // shown in; scroll-back shows the bar over the same grid
+                // without resizing the PTY (a resize would reflow the history
+                // being read, and make the shell redraw). Before the first
+                // layout there is no slot yet: estimate it from the pane's box
+                // (a tab row, a scrollbar row).
+                let (cols, rows) = match self.pane_rects.grid(split_id) {
+                    Some(grid) if grid.width > 0 && grid.height > 0 => (grid.width, grid.height),
+                    _ => (
+                        split_area.width.saturating_sub(1),
+                        split_area.height.saturating_sub(2),
+                    ),
+                };
+                plan.push((split_id, buffer_id, cols, rows));
             }
         }
 
-        for (split_id, buffer_id, content_width, content_height, grid_cols) in plan {
-            if content_width > 0 && content_height > 0 {
-                self.resize_terminal(buffer_id, content_width, content_height);
+        for (split_id, buffer_id, grid_cols, grid_rows) in plan {
+            if grid_cols > 0 && grid_rows > 0 {
+                self.resize_terminal(buffer_id, grid_cols, grid_rows);
             }
 
             // Re-pin the grid wrap column of this split's scroll-back view.
@@ -2580,7 +2679,11 @@ impl Window {
                     path: &backing_file,
                 };
                 match state.write_backing_file_tail(&mut file) {
-                    Ok(head) => prepended = head,
+                    Ok(head) => {
+                        prepended = head;
+                        // The buffer is reloaded with this tail just below.
+                        state.scrollback_view_loaded();
+                    }
                     Err(e) => {
                         tracing::error!("Failed to append visible screen to backing file: {}", e)
                     }
@@ -2750,6 +2853,16 @@ impl Window {
     /// Window-local in every respect — reads `terminal_manager`,
     /// `terminal_link_hover` and `resources.theme` from `self`; the caller
     /// picks the window and has decided the pane is not in scroll-back.
+    ///
+    /// Returns the cursor's cell (column, row) in `content_rect` when the
+    /// terminal's cursor is to be shown (the terminal shows it, in the focused
+    /// live split) — painted into the cells only when `cursor_visible_if_active`.
+    /// A web view draws it as its own caret instead, so it has one cursor,
+    /// where the terminal's is.
+    ///
+    /// The program's images go over the grid: recorded for the outer
+    /// terminal to draw when `images_to_screen` (the frame) and it can, else
+    /// painted into the cells (see `terminal_images`).
     pub fn paint_terminal_grid(
         &self,
         buf: &mut ratatui::buffer::Buffer,
@@ -2757,21 +2870,16 @@ impl Window {
         buffer_id: BufferId,
         content_rect: ratatui::layout::Rect,
         cursor_visible_if_active: bool,
-    ) {
-        let Some(terminal_id) = self.get_terminal_id(buffer_id) else {
-            return;
-        };
-        let Some(handle) = self.terminal_manager.get(terminal_id) else {
-            return;
-        };
-        let Ok(state) = handle.state.lock() else {
-            return;
-        };
+        images_to_screen: bool,
+    ) -> Option<(u16, u16)> {
+        let terminal_id = self.get_terminal_id(buffer_id)?;
+        let handle = self.terminal_manager.get(terminal_id)?;
+        let state = handle.state.lock().ok()?;
         let cursor_pos = state.cursor_position();
-        let cursor_visible = state.cursor_visible()
+        let cursor_shown = state.cursor_visible()
             && split_id == self.effective_active_split()
-            && self.focused_terminal_live()
-            && cursor_visible_if_active;
+            && self.focused_terminal_live();
+        let cursor_visible = cursor_shown && cursor_visible_if_active;
         let (_, rows) = state.size();
         let mut content = Vec::with_capacity(rows as usize);
         for row in 0..rows {
@@ -2785,6 +2893,7 @@ impl Window {
         let theme = self.resources.theme.read().unwrap();
         use crate::view::theme::ThemeStyle;
         use ratatui::style::Style;
+        let terminal_bg = Style::default().theme_bg(&theme, "ui.terminal_bg");
         render::render_terminal_content(
             &content,
             cursor_pos,
@@ -2792,8 +2901,90 @@ impl Window {
             content_rect,
             buf,
             Style::default().theme_fg(&theme, "ui.terminal_fg"),
-            Style::default().theme_bg(&theme, "ui.terminal_bg"),
+            terminal_bg,
             link_highlight,
+        );
+        // Images last, and with the terminal unlocked: decoding one can take
+        // a while, and the PTY reader must not wait for it.
+        let draws = state.image_draws();
+        let host = state.graphics_host().clone();
+        if images_to_screen {
+            host.record_held(state.held_images());
+        }
+        drop(state);
+        crate::app::terminal_images::paint_pane_images(
+            buf,
+            content_rect,
+            draws,
+            &host,
+            images_to_screen,
+            terminal_bg.bg,
+        );
+        let inside = cursor_pos.0 < content_rect.width && cursor_pos.1 < content_rect.height;
+        (cursor_shown && inside).then_some(cursor_pos)
+    }
+
+    /// Paint the program's images over a terminal pane in scroll-back, whose
+    /// text pass drew `rows` into `content_rect` (`gutter` columns of it
+    /// left of the text): each image where its rows are in the view, cropped
+    /// to the pane, recorded for the outer terminal when `images_to_screen`
+    /// as [`Self::paint_terminal_grid`] does.
+    ///
+    /// The view shows the terminal's backing file, laid out in rows of the
+    /// grid's width, so the file bytes each row shows say which grid row it
+    /// is (see `services::terminal::graphics::scrollback`).
+    pub fn paint_terminal_scrollback_images(
+        &self,
+        buf: &mut ratatui::buffer::Buffer,
+        buffer_id: BufferId,
+        content_rect: ratatui::layout::Rect,
+        rows: &[crate::app::types::ViewLineMapping],
+        gutter: u16,
+        images_to_screen: bool,
+    ) {
+        use crate::services::terminal::graphics::ViewRow;
+        let Some(handle) = self
+            .get_terminal_id(buffer_id)
+            .and_then(|id| self.terminal_manager.get(id))
+        else {
+            return;
+        };
+        let view_rows: Vec<ViewRow> = rows
+            .iter()
+            .take(usize::from(content_rect.height))
+            .enumerate()
+            .filter(|(_, row)| !row.is_plugin_virtual)
+            .map(|(i, row)| ViewRow {
+                screen_row: i as u16,
+                byte: row.first_source_byte().unwrap_or(row.line_end_byte) as u64,
+            })
+            .collect();
+        let Ok(state) = handle.state.lock() else {
+            return;
+        };
+        let draws = state.scrollback_image_draws(&view_rows);
+        if draws.is_empty() {
+            return;
+        }
+        let host = state.graphics_host().clone();
+        if images_to_screen {
+            host.record_held(state.held_images());
+        }
+        drop(state);
+        let gutter = gutter.min(content_rect.width);
+        let area = ratatui::layout::Rect {
+            x: content_rect.x + gutter,
+            width: content_rect.width - gutter,
+            ..content_rect
+        };
+        let editor_bg = self.resources.theme.read().unwrap().editor_bg;
+        crate::app::terminal_images::paint_pane_images(
+            buf,
+            area,
+            draws,
+            &host,
+            images_to_screen,
+            Some(editor_bg),
         );
     }
 }
@@ -2889,9 +3080,11 @@ pub mod render {
         // `set_string` can add text attributes but not clear them, so the
         // default keys' attributes here would reach cells that carry colors
         // of their own. Those go on default-colored cells, below.
-        let mut ground = Style::default();
-        ground.fg = default_fg.fg;
-        ground.bg = default_bg.bg;
+        let ground = Style {
+            fg: default_fg.fg,
+            bg: default_bg.bg,
+            ..Style::default()
+        };
         buf.set_style(area, ground);
 
         for (row_idx, row) in content.iter().enumerate() {

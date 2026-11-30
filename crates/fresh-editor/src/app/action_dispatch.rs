@@ -1489,7 +1489,8 @@ impl Editor {
                 }
             }
             Action::PluginAction(action_name) => {
-                tracing::debug!("handle_action: PluginAction('{}')", action_name);
+                // `trace`: plugin timers dispatch through here every tick (#3899).
+                tracing::trace!("handle_action: PluginAction('{}')", action_name);
                 // Execute the plugin callback via TypeScript plugin thread
                 // Use non-blocking version to avoid deadlock with async plugin ops
                 #[cfg(feature = "plugins")]

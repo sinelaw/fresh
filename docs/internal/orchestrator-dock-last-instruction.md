@@ -76,9 +76,10 @@ its mode.
 - `config_changed` compares `auto_open_dock` (normalised as the host reads it:
   `false` → never, `true` / unknown → auto) with `lastDockMode`, adopts the
   new value, and on `always` shows the dock unfocused; on `never` it closes
-  it. The plugin's own `saveSetting` does not fire `config_changed`. A modal
-  picker on screen is left alone; the value is on disk, so the next start
-  follows it.
+  it. The plugin's own `saveSetting` does not fire `config_changed`.
+- **Orchestrator: Open** opens a closed dock for its search but does not
+  write the setting: finding a workspace is not an instruction about how the
+  editor should start.
 - The hook does not say which keys changed, so a value written another way
   (a hand edit, another Fresh process sharing the user config) is adopted at
   the next Settings save or config reload, opening or closing the dock then.

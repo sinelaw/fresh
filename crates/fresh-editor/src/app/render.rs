@@ -284,23 +284,381 @@ impl crate::view::shell::fold::ProvenanceSink for FoldProvenance {
 }
 
 impl Editor {
+    /// The caret's cell when the last frame painted it into its cells and
+    /// showed no hardware cursor (several cursors). A frontend drawing to a
+    /// real terminal moves the hidden cursor here after `draw`: ratatui hides
+    /// a cursor it was not given and leaves it wherever the last cell write
+    /// ended, which is not where an input method or screen reader should
+    /// look.
+    pub fn hidden_caret(&self) -> Option<(u16, u16)> {
+        self.hidden_caret
+    }
+}
+
+impl Editor {
     /// Ask for another frame because plugin work was deferred out of this one.
     /// The drawing itself never blocks on the plugin lock — every hook site
     /// inside the draw uses `try_read` and skips on contention — so anything
     /// skipped has to be guaranteed a retry. (The pre-layout drain at the top
     /// of `render` does take the lock; it runs before any drawing, which is the
     /// point of doing it there.)
-    fn request_plugin_render(&mut self) {
+    pub(crate) fn request_plugin_render(&mut self) {
         #[cfg(feature = "plugins")]
         {
             self.plugin_render_requested = true;
         }
     }
 
+    /// Offer the plugins, through `lines_changed`, the lines `split_id` shows
+    /// of `buffer_id` in `split_area` that they have not been offered yet;
+    /// returns how many were offered.
+    ///
+    /// Reads the split's viewport as it stands, so a caller that swapped in
+    /// another view's scroll — a web client's pane, which is scrolled and
+    /// sized independently of the editor's own (`client_pane.rs`) — offers the
+    /// lines *that* view is about to draw. Without that, a web view scrolled
+    /// past the editor's own screenful draws lines no plugin ever decorated.
+    pub(crate) fn offer_visible_lines(
+        &mut self,
+        split_id: LeafId,
+        buffer_id: BufferId,
+        split_area: ratatui::layout::Rect,
+    ) -> usize {
+        // Get viewport from SplitViewState (the authoritative source)
+        let viewport_top_byte = self
+            .active_window()
+            .split_view_states()
+            .get(&split_id)
+            .map(|vs| vs.buffer_tab_state().viewport.top_byte())
+            .unwrap_or(0);
+
+        // Whether this buffer is being composed in any split, read from
+        // the live view states rather than from the plugin snapshot.
+        // Travels with the batch (see `HookArgs::LinesChanged`) because
+        // the lines below are marked seen as soon as they are handed
+        // over: a consumer that had to re-derive this from
+        // `getBufferInfo()` would be reading a mirror that is refreshed
+        // on the editor thread's own schedule, and would silently drop
+        // its only decoration pass whenever it read too early (#2968).
+        let composing_in_any_split = self.active_window().split_view_states().values().any(|vs| {
+            vs.buffer_state(buffer_id)
+                .map(|bs| matches!(bs.view_mode, crate::state::ViewMode::PageView))
+                .unwrap_or(false)
+        });
+
+        let __active_id = self.active_window;
+        let __win = self
+            .windows
+            .get_mut(&__active_id)
+            .expect("active window must exist");
+        // Take a disjoint mut borrow on `seen_byte_ranges` (a sibling
+        // field on Window, not part of WindowBuffers) so the closure
+        // below can update it alongside the buffer + view-state
+        // mutations.
+        let seen_ranges_for_win = &mut __win.seen_byte_ranges;
+        let plugin_manager = &self.plugin_manager;
+        let estimated_line_length = self.config.editor.estimated_line_length;
+        let mut hooks_deferred = false;
+        let added = __win
+            .buffers
+            .with_buffer_and_view_states(buffer_id, |state, _vs_map| {
+                // Both hooks go through `try_read`: the draw computes
+                // the payload and hands it off, but never waits on the
+                // plugin lock. On contention nothing is marked seen, so
+                // the same lines are offered again next frame — the
+                // payload is deferred, not lost.
+                let Ok(pm_guard) = plugin_manager.try_read() else {
+                    hooks_deferred = true;
+                    return 0;
+                };
+                // `render_start` has a tiny payload (just the
+                // buffer id) — fire unconditionally so third-party
+                // plugins listening for it still work.
+                pm_guard.run_hook(
+                    "render_start",
+                    crate::services::plugins::hooks::HookArgs::RenderStart { buffer_id },
+                );
+
+                let visible_count = split_area.height as usize;
+                // What the pane can show, in bytes at four per column:
+                // the offer covers the visible rows, and a row holds a
+                // pane's width. Bounding the offer by the screen rather
+                // than by a flat constant is what keeps it screen-sized
+                // on a file whose lines are megabytes long.
+                let offer_budget = (split_area.width as usize)
+                    .saturating_mul(visible_count.max(1))
+                    .saturating_mul(4)
+                    .saturating_add(1024)
+                    .min(PLUGIN_LINE_OFFER_BYTES);
+
+                let top_byte = viewport_top_byte;
+                let seen_byte_ranges = seen_ranges_for_win.entry(buffer_id).or_default();
+
+                // Where the walk starts. Normally the viewport's top
+                // line; for a composing buffer, backed up to the start
+                // of the blank-line-delimited run that line belongs to
+                // — see `flow_run_start` for why a reflowing renderer
+                // needs that and nothing else does.
+                let walk_start = if composing_in_any_split {
+                    flow_run_start(&state.buffer, top_byte)
+                } else {
+                    top_byte
+                };
+
+                // Every line the walk saw, in order, paired with
+                // whether it had been offered before. Two passes over
+                // it below: one to decide what to send, one to build
+                // the payload. Only a composing buffer keeps more than
+                // the viewport here.
+                struct WalkedLine {
+                    line_number: usize,
+                    byte_start: usize,
+                    byte_end: usize,
+                    content: String,
+                    seen: bool,
+                }
+                // Source lines to cover the viewport with. One per row,
+                // except that a conceal spanning a line break renders
+                // two source lines as one row — which is how compose
+                // mode reflows a paragraph. The renderer sizes its own
+                // token build the same way, from the same helper, so
+                // the lines this offers the plugin are exactly the ones
+                // the frame will draw; without it the bottom block of a
+                // reflowed viewport is never offered and so never
+                // flows. Self-correcting rather than predictive: the
+                // joins it measures are the ones already on screen, so
+                // a document opens at one line per row and settles over
+                // the next frames as its blocks join.
+                let rows =
+                    crate::view::ui::split_rendering::transforms::join_adjusted_visible_count(
+                        &state.buffer,
+                        &state.conceals,
+                        &state.marker_list,
+                        &[],
+                        top_byte,
+                        visible_count,
+                        composing_in_any_split,
+                    );
+                // A split with no rows draws nothing, so it has nothing
+                // to offer — and the walk below has no stopping rule.
+                if rows == 0 {
+                    return 0;
+                }
+
+                let mut walked: Vec<WalkedLine> = Vec::new();
+                let mut line_number = state.buffer.get_line_number(walk_start);
+                // Capped per read *and* in total: the walk offers the
+                // plugins the lines under the viewport, and on a file
+                // that is one enormous line "a line" is the file. The
+                // reader's own 100 KB piece cap still made this a
+                // multi-megabyte read every frame — for text no plugin
+                // can decorate, since only the first screenful of it is
+                // ever drawn.
+                let buffer_len = state.buffer.len();
+                let mut iter = state
+                    .buffer
+                    .line_iterator(walk_start, estimated_line_length)
+                    .with_max_line_bytes(offer_budget);
+                let mut walked_bytes = 0usize;
+                // End of the last line walked, so the embedded-region
+                // probe below covers exactly the lines we iterated.
+                let mut walked_end = walk_start;
+                // Lines walked ahead of the viewport's own top line:
+                // the run's lead-in, which must not eat the viewport's
+                // line budget.
+                let mut lead_in = 0usize;
+                while let Some((line_start, line_content)) = iter.next_line() {
+                    let byte_end = line_start + line_content.len();
+                    walked_end = byte_end;
+                    walked_bytes += line_content.len();
+                    let blank = line_is_blank(&line_content);
+                    if line_start < top_byte {
+                        lead_in += 1;
+                    }
+                    // A piece that stopped short of its line's own
+                    // terminator is the front of a line, not a line:
+                    // the read cap above cut it. Counting it as one
+                    // would number every line below it wrongly, and
+                    // there is nothing below it to offer anyway —
+                    // only the part that fits on screen is ever drawn.
+                    let complete = line_content.ends_with('\n') || byte_end >= buffer_len;
+                    walked.push(WalkedLine {
+                        line_number,
+                        byte_start: line_start,
+                        byte_end,
+                        seen: seen_byte_ranges.contains(&(line_start, byte_end)),
+                        content: line_content,
+                    });
+                    if !complete {
+                        break;
+                    }
+                    line_number += 1;
+
+                    if walked_bytes >= offer_budget {
+                        break;
+                    }
+                    if walked.len() < lead_in + rows {
+                        continue;
+                    }
+                    // The viewport is covered. A composing buffer walks
+                    // on to the end of the run it stopped inside, so a
+                    // batch never carries half a paragraph — bounded,
+                    // because a file whose lines never blank out must
+                    // not turn one frame into a walk over the buffer.
+                    if !composing_in_any_split
+                        || blank
+                        || walked.len() >= lead_in + rows + FLOW_RUN_MAX_LINES
+                    {
+                        break;
+                    }
+                }
+
+                // What to send. A line the plugin has not been offered
+                // before, always; and for a composing buffer, every
+                // other line of that line's run as well, so a per-line
+                // pass that flows a paragraph sees all of it at once
+                // (`markdown_compose`'s joins and block wrap). Runs are
+                // delimited by blank lines, which is markdown's own
+                // paragraph rule and the only one that does not need a
+                // grammar.
+                let mut send: Vec<bool> = walked.iter().map(|l| !l.seen).collect();
+                if composing_in_any_split {
+                    let mut i = 0;
+                    while i < walked.len() {
+                        if line_is_blank(&walked[i].content) {
+                            i += 1;
+                            continue;
+                        }
+                        let start = i;
+                        while i < walked.len() && !line_is_blank(&walked[i].content) {
+                            i += 1;
+                        }
+                        // A run longer than the cap is not closed here,
+                        // so it is left to the plain unseen-lines rule:
+                        // the consumer sees a line whose predecessor is
+                        // missing and treats it as a block head, which
+                        // is wrong-but-stable rather than unbounded work
+                        // on every scroll step.
+                        if i - start <= FLOW_RUN_MAX_LINES && send[start..i].iter().any(|s| *s) {
+                            send[start..i].iter_mut().for_each(|s| *s = true);
+                        }
+                    }
+                }
+
+                let mut new_lines: Vec<crate::services::plugins::hooks::LineInfo> = Vec::new();
+                let mut fresh_ranges: Vec<(usize, usize)> = Vec::new();
+                for (line, send) in walked.into_iter().zip(send) {
+                    if !send {
+                        continue;
+                    }
+                    fresh_ranges.push((line.byte_start, line.byte_end));
+                    new_lines.push(crate::services::plugins::hooks::LineInfo {
+                        line_number: line.line_number,
+                        byte_start: line.byte_start,
+                        byte_end: line.byte_end,
+                        content: line.content,
+                        region: None,
+                        table: None,
+                    });
+                }
+
+                let count = new_lines.len();
+                if !new_lines.is_empty() {
+                    // What the grammar says about each reported line's
+                    // place in the document's structure: whether it sits
+                    // inside an embedded-language region (a Markdown
+                    // fence, a Vue `<script>`), and where it sits in a
+                    // table. These are the properties a decoration
+                    // plugin cannot work out for itself — region
+                    // membership is not derivable from a line's own text
+                    // at all, and a table's first/last row needs the
+                    // neighbouring lines, which an edit-sized batch does
+                    // not contain. Attached here, alongside the live
+                    // coordinates, so a consumer never has to store
+                    // structure of its own.
+                    //
+                    // One lookup answers both, read off the highlight
+                    // cache this frame's highlight pass then hits. It
+                    // costs nothing for syntaxes with neither (the
+                    // overwhelming majority), and each list is skipped
+                    // when it has nothing to report.
+                    let structure = state
+                        .highlighter
+                        .structure_lines_in(&state.buffer, walk_start..walked_end);
+                    if !structure.regions.is_empty() {
+                        let mut next = 0usize;
+                        for line in new_lines.iter_mut() {
+                            // Both sides ascend by line start, so one
+                            // forward walk pairs them.
+                            while next < structure.regions.len()
+                                && structure.regions[next].0 < line.byte_start
+                            {
+                                next += 1;
+                            }
+                            if structure
+                                .regions
+                                .get(next)
+                                .is_some_and(|r| r.0 == line.byte_start)
+                            {
+                                line.region = Some(structure.regions[next].1);
+                            }
+                        }
+                    }
+                    if !structure.tables.is_empty() {
+                        let mut next = 0usize;
+                        for line in new_lines.iter_mut() {
+                            while next < structure.tables.len()
+                                && structure.tables[next].0 < line.byte_start
+                            {
+                                next += 1;
+                            }
+                            if structure
+                                .tables
+                                .get(next)
+                                .is_some_and(|t| t.0 == line.byte_start)
+                            {
+                                line.table = Some(structure.tables[next].1);
+                            }
+                        }
+                    }
+                    pm_guard.run_hook(
+                        "lines_changed",
+                        crate::services::plugins::hooks::HookArgs::LinesChanged {
+                            buffer_id,
+                            lines: new_lines,
+                            epoch: state.buffer.version(),
+                            is_composing_in_any_split: composing_in_any_split,
+                        },
+                    );
+                    for range in fresh_ranges {
+                        seen_byte_ranges.insert(range);
+                    }
+                }
+                count
+            })
+            .unwrap_or(0);
+        if hooks_deferred {
+            self.request_plugin_render();
+        }
+        added
+    }
+
     /// Render the editor to the terminal
     pub fn render(&mut self, frame: &mut Frame) {
         let _span = tracing::info_span!("render").entered();
         let size = frame.area();
+        // `terminal.graphics` may have changed since the last frame.
+        self.apply_terminal_graphics_setting();
+        // Terminal programs that ask the pane's colors get the theme's.
+        {
+            let theme = self.theme.read().unwrap();
+            self.terminal_colors.set_from_theme(
+                theme.terminal_fg,
+                theme.terminal_bg,
+                theme.editor_fg,
+                theme.editor_bg,
+            );
+        }
 
         {
             let _s = tracing::info_span!("pre_layout_drain").entered();
@@ -469,6 +827,15 @@ impl Editor {
         // Retained for the callers that ask between frames where a pane is —
         // the same rects this frame paints with. See `Window::pane_rects`.
         self.active_window_mut().set_pane_rects(pane_rects.clone());
+        // Terminals are told the size of the cells they are about to be
+        // painted into. A window the frame did not draw last time may have had
+        // its terminals sized elsewhere (another window's preview of it): the
+        // frame forgets what it asked of them before and sizes them afresh.
+        let window = self.active_window;
+        if self.last_framed_window.replace(window) != Some(window) {
+            self.active_window_mut().frame_fitted_terminals.clear();
+        }
+        self.active_window_mut().fit_terminals_to_panes();
         // The shell's BACKGROUND band: everything the tree owns that is not a
         // `Layer`, painted *before* every legacy painter so they land on top
         // of it — the mirror of the overlay band at the end of this method.
@@ -565,327 +932,7 @@ impl Editor {
 
             let mut total_new_lines = 0usize;
             for (split_id, buffer_id, split_area) in visible_buffers {
-                // Get viewport from SplitViewState (the authoritative source)
-                let viewport_top_byte = self
-                    .active_window()
-                    .split_view_states()
-                    .get(&split_id)
-                    .map(|vs| vs.buffer_tab_state().viewport.top_byte())
-                    .unwrap_or(0);
-
-                // Whether this buffer is being composed in any split, read from
-                // the live view states rather than from the plugin snapshot.
-                // Travels with the batch (see `HookArgs::LinesChanged`) because
-                // the lines below are marked seen as soon as they are handed
-                // over: a consumer that had to re-derive this from
-                // `getBufferInfo()` would be reading a mirror that is refreshed
-                // on the editor thread's own schedule, and would silently drop
-                // its only decoration pass whenever it read too early (#2968).
-                let composing_in_any_split =
-                    self.active_window().split_view_states().values().any(|vs| {
-                        vs.buffer_state(buffer_id)
-                            .map(|bs| matches!(bs.view_mode, crate::state::ViewMode::PageView))
-                            .unwrap_or(false)
-                    });
-
-                let __active_id = self.active_window;
-                let __win = self
-                    .windows
-                    .get_mut(&__active_id)
-                    .expect("active window must exist");
-                // Take a disjoint mut borrow on `seen_byte_ranges` (a sibling
-                // field on Window, not part of WindowBuffers) so the closure
-                // below can update it alongside the buffer + view-state
-                // mutations.
-                let seen_ranges_for_win = &mut __win.seen_byte_ranges;
-                let plugin_manager = &self.plugin_manager;
-                let estimated_line_length = self.config.editor.estimated_line_length;
-                let mut hooks_deferred = false;
-                let added = __win
-                    .buffers
-                    .with_buffer_and_view_states(buffer_id, |state, _vs_map| {
-                        // Both hooks go through `try_read`: the draw computes
-                        // the payload and hands it off, but never waits on the
-                        // plugin lock. On contention nothing is marked seen, so
-                        // the same lines are offered again next frame — the
-                        // payload is deferred, not lost.
-                        let Ok(pm_guard) = plugin_manager.try_read() else {
-                            hooks_deferred = true;
-                            return 0;
-                        };
-                        // `render_start` has a tiny payload (just the
-                        // buffer id) — fire unconditionally so third-party
-                        // plugins listening for it still work.
-                        pm_guard.run_hook(
-                            "render_start",
-                            crate::services::plugins::hooks::HookArgs::RenderStart { buffer_id },
-                        );
-
-                        let visible_count = split_area.height as usize;
-                        // What the pane can show, in bytes at four per column:
-                        // the offer covers the visible rows, and a row holds a
-                        // pane's width. Bounding the offer by the screen rather
-                        // than by a flat constant is what keeps it screen-sized
-                        // on a file whose lines are megabytes long.
-                        let offer_budget = (split_area.width as usize)
-                            .saturating_mul(visible_count.max(1))
-                            .saturating_mul(4)
-                            .saturating_add(1024)
-                            .min(PLUGIN_LINE_OFFER_BYTES);
-
-                        let top_byte = viewport_top_byte;
-                        let seen_byte_ranges = seen_ranges_for_win.entry(buffer_id).or_default();
-
-                        // Where the walk starts. Normally the viewport's top
-                        // line; for a composing buffer, backed up to the start
-                        // of the blank-line-delimited run that line belongs to
-                        // — see `flow_run_start` for why a reflowing renderer
-                        // needs that and nothing else does.
-                        let walk_start = if composing_in_any_split {
-                            flow_run_start(&state.buffer, top_byte)
-                        } else {
-                            top_byte
-                        };
-
-                        // Every line the walk saw, in order, paired with
-                        // whether it had been offered before. Two passes over
-                        // it below: one to decide what to send, one to build
-                        // the payload. Only a composing buffer keeps more than
-                        // the viewport here.
-                        struct WalkedLine {
-                            line_number: usize,
-                            byte_start: usize,
-                            byte_end: usize,
-                            content: String,
-                            seen: bool,
-                        }
-                        // Source lines to cover the viewport with. One per row,
-                        // except that a conceal spanning a line break renders
-                        // two source lines as one row — which is how compose
-                        // mode reflows a paragraph. The renderer sizes its own
-                        // token build the same way, from the same helper, so
-                        // the lines this offers the plugin are exactly the ones
-                        // the frame will draw; without it the bottom block of a
-                        // reflowed viewport is never offered and so never
-                        // flows. Self-correcting rather than predictive: the
-                        // joins it measures are the ones already on screen, so
-                        // a document opens at one line per row and settles over
-                        // the next frames as its blocks join.
-                        let rows = crate::view::ui::split_rendering::transforms::join_adjusted_visible_count(
-                            &state.buffer,
-                            &state.conceals,
-                            &state.marker_list,
-                            &[],
-                            top_byte,
-                            visible_count,
-                            composing_in_any_split,
-                        );
-                        // A split with no rows draws nothing, so it has nothing
-                        // to offer — and the walk below has no stopping rule.
-                        if rows == 0 {
-                            return 0;
-                        }
-
-                        let mut walked: Vec<WalkedLine> = Vec::new();
-                        let mut line_number = state.buffer.get_line_number(walk_start);
-                        // Capped per read *and* in total: the walk offers the
-                        // plugins the lines under the viewport, and on a file
-                        // that is one enormous line "a line" is the file. The
-                        // reader's own 100 KB piece cap still made this a
-                        // multi-megabyte read every frame — for text no plugin
-                        // can decorate, since only the first screenful of it is
-                        // ever drawn.
-                        let buffer_len = state.buffer.len();
-                        let mut iter = state
-                            .buffer
-                            .line_iterator(walk_start, estimated_line_length)
-                            .with_max_line_bytes(offer_budget);
-                        let mut walked_bytes = 0usize;
-                        // End of the last line walked, so the embedded-region
-                        // probe below covers exactly the lines we iterated.
-                        let mut walked_end = walk_start;
-                        // Lines walked ahead of the viewport's own top line:
-                        // the run's lead-in, which must not eat the viewport's
-                        // line budget.
-                        let mut lead_in = 0usize;
-                        while let Some((line_start, line_content)) = iter.next_line() {
-                            let byte_end = line_start + line_content.len();
-                            walked_end = byte_end;
-                            walked_bytes += line_content.len();
-                            let blank = line_is_blank(&line_content);
-                            if line_start < top_byte {
-                                lead_in += 1;
-                            }
-                            // A piece that stopped short of its line's own
-                            // terminator is the front of a line, not a line:
-                            // the read cap above cut it. Counting it as one
-                            // would number every line below it wrongly, and
-                            // there is nothing below it to offer anyway —
-                            // only the part that fits on screen is ever drawn.
-                            let complete =
-                                line_content.ends_with('\n') || byte_end >= buffer_len;
-                            walked.push(WalkedLine {
-                                line_number,
-                                byte_start: line_start,
-                                byte_end,
-                                seen: seen_byte_ranges.contains(&(line_start, byte_end)),
-                                content: line_content,
-                            });
-                            if !complete {
-                                break;
-                            }
-                            line_number += 1;
-
-                            if walked_bytes >= offer_budget {
-                                break;
-                            }
-                            if walked.len() < lead_in + rows {
-                                continue;
-                            }
-                            // The viewport is covered. A composing buffer walks
-                            // on to the end of the run it stopped inside, so a
-                            // batch never carries half a paragraph — bounded,
-                            // because a file whose lines never blank out must
-                            // not turn one frame into a walk over the buffer.
-                            if !composing_in_any_split
-                                || blank
-                                || walked.len() >= lead_in + rows + FLOW_RUN_MAX_LINES
-                            {
-                                break;
-                            }
-                        }
-
-                        // What to send. A line the plugin has not been offered
-                        // before, always; and for a composing buffer, every
-                        // other line of that line's run as well, so a per-line
-                        // pass that flows a paragraph sees all of it at once
-                        // (`markdown_compose`'s joins and block wrap). Runs are
-                        // delimited by blank lines, which is markdown's own
-                        // paragraph rule and the only one that does not need a
-                        // grammar.
-                        let mut send: Vec<bool> = walked.iter().map(|l| !l.seen).collect();
-                        if composing_in_any_split {
-                            let mut i = 0;
-                            while i < walked.len() {
-                                if line_is_blank(&walked[i].content) {
-                                    i += 1;
-                                    continue;
-                                }
-                                let start = i;
-                                while i < walked.len() && !line_is_blank(&walked[i].content) {
-                                    i += 1;
-                                }
-                                // A run longer than the cap is not closed here,
-                                // so it is left to the plain unseen-lines rule:
-                                // the consumer sees a line whose predecessor is
-                                // missing and treats it as a block head, which
-                                // is wrong-but-stable rather than unbounded work
-                                // on every scroll step.
-                                if i - start <= FLOW_RUN_MAX_LINES
-                                    && send[start..i].iter().any(|s| *s)
-                                {
-                                    send[start..i].iter_mut().for_each(|s| *s = true);
-                                }
-                            }
-                        }
-
-                        let mut new_lines: Vec<crate::services::plugins::hooks::LineInfo> =
-                            Vec::new();
-                        let mut fresh_ranges: Vec<(usize, usize)> = Vec::new();
-                        for (line, send) in walked.into_iter().zip(send) {
-                            if !send {
-                                continue;
-                            }
-                            fresh_ranges.push((line.byte_start, line.byte_end));
-                            new_lines.push(crate::services::plugins::hooks::LineInfo {
-                                line_number: line.line_number,
-                                byte_start: line.byte_start,
-                                byte_end: line.byte_end,
-                                content: line.content,
-                                region: None,
-                                table: None,
-                            });
-                        }
-
-                        let count = new_lines.len();
-                        if !new_lines.is_empty() {
-                            // What the grammar says about each reported line's
-                            // place in the document's structure: whether it sits
-                            // inside an embedded-language region (a Markdown
-                            // fence, a Vue `<script>`), and where it sits in a
-                            // table. These are the properties a decoration
-                            // plugin cannot work out for itself — region
-                            // membership is not derivable from a line's own text
-                            // at all, and a table's first/last row needs the
-                            // neighbouring lines, which an edit-sized batch does
-                            // not contain. Attached here, alongside the live
-                            // coordinates, so a consumer never has to store
-                            // structure of its own.
-                            //
-                            // One lookup answers both, read off the highlight
-                            // cache this frame's highlight pass then hits. It
-                            // costs nothing for syntaxes with neither (the
-                            // overwhelming majority), and each list is skipped
-                            // when it has nothing to report.
-                            let structure = state
-                                .highlighter
-                                .structure_lines_in(&state.buffer, walk_start..walked_end);
-                            if !structure.regions.is_empty() {
-                                let mut next = 0usize;
-                                for line in new_lines.iter_mut() {
-                                    // Both sides ascend by line start, so one
-                                    // forward walk pairs them.
-                                    while next < structure.regions.len()
-                                        && structure.regions[next].0 < line.byte_start
-                                    {
-                                        next += 1;
-                                    }
-                                    if structure
-                                        .regions
-                                        .get(next)
-                                        .is_some_and(|r| r.0 == line.byte_start)
-                                    {
-                                        line.region = Some(structure.regions[next].1);
-                                    }
-                                }
-                            }
-                            if !structure.tables.is_empty() {
-                                let mut next = 0usize;
-                                for line in new_lines.iter_mut() {
-                                    while next < structure.tables.len()
-                                        && structure.tables[next].0 < line.byte_start
-                                    {
-                                        next += 1;
-                                    }
-                                    if structure
-                                        .tables
-                                        .get(next)
-                                        .is_some_and(|t| t.0 == line.byte_start)
-                                    {
-                                        line.table = Some(structure.tables[next].1);
-                                    }
-                                }
-                            }
-                            pm_guard.run_hook(
-                                "lines_changed",
-                                crate::services::plugins::hooks::HookArgs::LinesChanged {
-                                    buffer_id,
-                                    lines: new_lines,
-                                    epoch: state.buffer.version(),
-                                    is_composing_in_any_split: composing_in_any_split,
-                                },
-                            );
-                            for range in fresh_ranges {
-                                seen_byte_ranges.insert(range);
-                            }
-                        }
-                        count
-                    })
-                    .unwrap_or(0);
-                if hooks_deferred {
-                    self.request_plugin_render();
-                }
-                total_new_lines += added;
+                total_new_lines += self.offer_visible_lines(split_id, buffer_id, split_area);
             }
             let hooks_elapsed = hooks_start.elapsed();
             tracing::trace!(
@@ -958,10 +1005,6 @@ impl Editor {
         self.paint_shell();
 
         let palette = self.shell_palette();
-        let paints = match self.suppress_chrome_cells {
-            true => crate::view::shell::fold::Paints::HostsOnly,
-            false => crate::view::shell::fold::Paints::All,
-        };
         let ui = self
             .shell_ui
             .take()
@@ -999,7 +1042,6 @@ impl Editor {
             frame.buffer_mut(),
             &palette,
             &mut body,
-            paints,
             Some(&mut provenance),
         );
         drop(body);
@@ -1268,6 +1310,14 @@ impl Editor {
         // whose ink resolved to literal colours files nothing — defect
         // `Paint::Lit` in `docs/internal/retained-mode-ui.md` "Smaller residue".
 
+        // What of the terminals' images the frame left uncovered, judged on
+        // the colors the panes painted, once every layer that can cover them
+        // is on (popups, menus, the dock) — but before the keyboard-capture
+        // dimming below, which restyles every cell outside the focused
+        // terminal and would read as covering every other pane's images.
+        self.terminal_images
+            .collect(frame.buffer_mut(), &self.graphics_host);
+
         // Keyboard-capture dimming reads already-painted cells, so it runs
         // after the main draw. (The GPM pointer goes on after the color
         // conversion, at the end of the frame.)
@@ -1280,13 +1330,15 @@ impl Editor {
         // wins, and a layer painted over a cursor ends it. Nothing here asks
         // whether something covered the cell; that was answered when the
         // list was painted.
-        if let Some(c) = self
-            .shell_ui
-            .as_ref()
-            .and_then(|ui| ui.spec().cursor)
-            .filter(|c| c.visible)
-        {
-            frame.set_cursor_position((c.pos.x.max(0) as u16, c.pos.y.max(0) as u16));
+        //
+        // A cursor placed hidden — a pane that painted its carets into its
+        // cells — is not shown, but its cell is remembered so the frontend can
+        // park the hidden hardware cursor there after the draw.
+        let cursor = self.shell_ui.as_ref().and_then(|ui| ui.spec().cursor);
+        let cell = |c: fresh_ui::CursorSpec| (c.pos.x.max(0) as u16, c.pos.y.max(0) as u16);
+        self.hidden_caret = cursor.filter(|c| !c.visible).map(cell);
+        if let Some(c) = cursor.filter(|c| c.visible) {
+            frame.set_cursor_position(cell(c));
         }
 
         // Frame-buffer animations run after the main draw so they mutate the
@@ -1311,6 +1363,13 @@ impl Editor {
 
         // The GPM pointer, over the colors the terminal will actually show.
         self.render_gpm_pointer(frame);
+
+        // The images for the outer terminal, written after the frame's
+        // cells (`take_graphics_output`).
+        let images = self
+            .terminal_images
+            .finish_frame(frame.buffer_mut(), &self.graphics_host);
+        self.graphics_output.extend(images);
 
         // **What this frame's settle decided reaches the editor with this
         // frame**, not with the next input. The settle moves the tree's focus
@@ -1425,27 +1484,6 @@ impl Editor {
                 _ => None,
             },
         })
-    }
-
-    /// Where layout put each search-option toggle, read off the retained tree.
-    ///
-    /// The read-back the web projection uses. `None` when the row is hidden —
-    /// the toggles have no element then, so there is nothing to read.
-    pub(crate) fn search_option_spans_now(
-        &self,
-    ) -> Option<
-        Vec<(
-            crate::view::shell::search_options::SearchOption,
-            ratatui::layout::Rect,
-        )>,
-    > {
-        if !self.active_prompt_has_search_options() {
-            return None;
-        }
-        let ui = self.shell_ui.as_ref()?;
-        let frame = self.active_chrome().last_frame;
-        let size = ratatui::layout::Rect::new(0, 0, frame.width, frame.height);
-        Some(crate::view::shell::search_options::option_spans(ui, size))
     }
 
     /// Where a popup opened from a status-bar element goes: above that
@@ -1595,28 +1633,6 @@ impl Editor {
         match self.shell_ui.as_ref() {
             Some(ui) => crate::view::shell::popup::rects_of(ui, total),
             None => vec![ratatui::layout::Rect::default(); total],
-        }
-    }
-
-    /// Where the tree put each popup's content slot — inside the frame, past
-    /// the description. Indexed the same way as [`Self::popup_rects`].
-    pub(crate) fn popup_content_rects(&self) -> Vec<ratatui::layout::Rect> {
-        let (_, total) = self.popup_counts();
-        match self.shell_ui.as_ref() {
-            Some(ui) => crate::view::shell::popup::inner_rects_of(ui, total),
-            None => vec![ratatui::layout::Rect::default(); total],
-        }
-    }
-
-    /// How far each popup's content viewport has scrolled, indexed like
-    /// [`Self::popup_rects`]. `None` where the window is not the tree's — a
-    /// list popup keeps its own, moved by the selection — or where the tree
-    /// did not place the popup.
-    pub(crate) fn popup_scroll_offsets(&self) -> Vec<Option<usize>> {
-        let (_, total) = self.popup_counts();
-        match self.shell_ui.as_ref() {
-            Some(ui) => crate::view::shell::popup::scroll_offsets_of(ui, total),
-            None => vec![None; total],
         }
     }
 
@@ -3493,21 +3509,6 @@ impl Editor {
         })
     }
 
-    /// Shell descriptions of projection rows `indices`, for the web.
-    pub(crate) fn explorer_row_descriptions(
-        &self,
-        indices: &[usize],
-    ) -> Vec<(usize, crate::view::shell::file_explorer::Row)> {
-        let Some(rows) = self.explorer_rows(self.explorer_focused()) else {
-            return Vec::new();
-        };
-        indices
-            .iter()
-            .filter(|&&i| i < rows.projection.rows.len())
-            .map(|&i| (i, rows.describe(i, false)))
-            .collect()
-    }
-
     /// The explorer's projection plus what a row description reads. `None`
     /// while the tree is still being built.
     fn explorer_rows(&self, focused: bool) -> Option<ExplorerRows> {
@@ -3698,8 +3699,12 @@ impl Editor {
             .splits
             .as_ref()
             .map(|s| (s.root.count_leaves(), s.active));
+        // What this layout measured, kept beside the tree that laid it out —
+        // readers ask between frames which element a status-bar cell is.
+        self.shell_frame_status_bar = shell.status_bar_items.clone();
         ui.lay_out(crate::view::shell::frame::frame_tree(shell), size);
-        tracing::debug!(
+        // Once per frame, so `trace` (#3899).
+        tracing::trace!(
             target: "fresh::keys",
             w = size.w,
             h = size.h,
@@ -3762,7 +3767,31 @@ impl Editor {
             .collect()
     }
 
+    /// Settle the editor state a frame's description reads, then describe it.
+    ///
+    /// Two halves, so describing has no side effects of its own: what each
+    /// pane's bars show is *input* to the description — settled here, first,
+    /// by [`Self::settle_frame_inputs`] — and what the tree laid out (the
+    /// measured status bar among it) is recorded where the tree is laid out
+    /// ([`Self::lay_out_shell`]), not by the description.
     pub(crate) fn shell_frame(
+        &mut self,
+        split: (Option<ratatui::layout::Rect>, ratatui::layout::Rect),
+    ) -> crate::view::shell::frame::Frame {
+        self.settle_frame_inputs();
+        self.describe_shell_frame(split)
+    }
+
+    /// The editor state a frame's description reads but does not own: what
+    /// every visible pane's bars show this frame, settled on the panes'
+    /// handles for the bars' leaves to paint (design §3.7.6).
+    pub(crate) fn settle_frame_inputs(&mut self) {
+        let pane_chrome = self.pane_chrome();
+        self.settle_pane_bars(&pane_chrome);
+    }
+
+    /// The frame's description, from editor state already settled.
+    fn describe_shell_frame(
         &mut self,
         split: (Option<ratatui::layout::Rect>, ratatui::layout::Rect),
     ) -> crate::view::shell::frame::Frame {
@@ -3792,8 +3821,7 @@ impl Editor {
         let win_status_bar = self.active_window().status_bar_visible;
         let search_options = self.search_options_content();
         // The menu, as content: its labels and the open chain. Where each
-        // label sits and how wide each box is are the tree's to decide, and
-        // the web reads them back off it (`menu_view`).
+        // label sits and how wide each box is are the tree's to decide.
         // Expand the config menus' dynamic submenus once per theme registry
         // rather than per frame: `all_menus_expanded` reuses this cache, and
         // without it every frame rescanned the themes directory and parsed
@@ -3828,7 +3856,6 @@ impl Editor {
         let status_bar_items = status_row
             .then(|| self.status_bar_description(chrome_area.width))
             .flatten();
-        self.shell_frame_status_bar = status_bar_items.clone();
         let menu_keys = self.menu_shortcuts();
         let suggestions = self.suggestions_description();
         // A fullscreen card is placed on the whole frame, the dock beside the
@@ -3844,9 +3871,6 @@ impl Editor {
         // borrowed: a description is a value, and this one is a handful of
         // nodes.
         let pane_chrome = self.pane_chrome();
-        // What every bar shows this frame, settled on the panes' handles for
-        // the bars' leaves to paint (design §3.7.6).
-        self.settle_pane_bars(&pane_chrome);
         let groups = self.active_window().pane_groups();
         let interiors = self.pane_interiors();
         let strips = self.pane_strips(&pane_chrome);
@@ -4454,13 +4478,19 @@ impl Editor {
     /// tree is where rectangles come from. The fold is what skips the cells.
     fn open_context_menu_for_shell(&self) -> Option<crate::view::shell::context_menu::Menu> {
         let (_, core) = self.active_window().open_context_menu()?;
-        let items = self.active_window().context_menu_labels()?;
+        let (items, disabled) = self
+            .active_window()
+            .context_menu_items()?
+            .into_iter()
+            .map(|item| (item.label, item.disabled))
+            .unzip();
         Some(crate::view::shell::context_menu::Menu {
             x: core.position.0,
             y: core.position.1,
             width: core.width,
             highlighted: core.highlighted,
             items,
+            disabled,
         })
     }
 
@@ -4485,37 +4515,6 @@ impl Editor {
             .find(|(r, _)| *r == region)
             .map(|(_, rect)| rect)
             .unwrap_or_default()
-    }
-
-    /// Where the open context menu landed, read off the retained tree.
-    ///
-    /// The partner of [`Self::shell_region_now`] for a surface that is not a
-    /// host region: layout placed the menu (its anchor point, pulled inside
-    /// the frame by `Fit::CLAMP`) and this reads the answer back. The web
-    /// `Scene` draws its own menu and needs the cells it covers; asking here
-    /// is what keeps the two frontends on one rectangle.
-    pub(crate) fn shell_menu_rect(&self) -> Option<fresh_ui::Rect> {
-        crate::view::shell::context_menu::menu_rect(self.shell_ui.as_ref()?.spec())
-    }
-
-    /// The status bar's screen area THIS instant, derived from live state:
-    /// the same visibility conditions and vertical frame split `render`
-    /// uses ([`Self::shell_frame`]; asserted against the paint pass in
-    /// debug builds). `None` when the bar is hidden (toggled off, or a
-    /// suggestions / file-browser popup takes the bottom rows) — gated on
-    /// the CONDITIONS, not the chunk height: on a tiny terminal the paint
-    /// pass runs over the same squeezed (possibly zero-height) rect and
-    /// records the same (empty) layout, so returning it keeps the parity
-    /// oracle exact.
-    pub(crate) fn status_bar_area_now(&self) -> Option<ratatui::layout::Rect> {
-        let flags = self.bottom_row_flags();
-        if !self.active_window().status_bar_visible
-            || flags.has_suggestions
-            || flags.has_file_browser
-        {
-            return None;
-        }
-        Some(self.shell_region_now(crate::view::shell::frame::HostRegion::StatusBar))
     }
 
     /// The menu's content this frame: the bar's labels and the open dropdown
@@ -5380,7 +5379,7 @@ impl Editor {
         // below — they touch only `self.config`/`self.theme`/
         // `self.ansi_background`, which Rust splits from `self.windows` as
         // distinct fields.
-        let session_mode = self.session_mode || !self.software_cursor_only;
+        let hardware_cursor = self.session_mode || !self.software_cursor_only;
         let show_tilde = false; // preview hides tilde markers
         let highlight_current_column = self.config.editor.highlight_current_column;
         let screen_width = buf.area.width;
@@ -5445,7 +5444,7 @@ impl Editor {
             compose_width,
             compose_column_guides,
             buffer_id,
-            session_mode,
+            hardware_cursor,
             &rulers,
             show_line_numbers,
             highlight_current_line,
@@ -5622,6 +5621,7 @@ impl Editor {
         let shell = self.shell_frame(split).resolve_dock(size.width);
         let mut ui = self.shell_ui.take()?;
         crate::view::shell::geometry::stats::note_shell_layout();
+        self.shell_frame_status_bar = shell.status_bar_items.clone();
         ui.layout_only(
             crate::view::shell::frame::frame_tree(shell),
             fresh_ui::Size::new(size.width, size.height),

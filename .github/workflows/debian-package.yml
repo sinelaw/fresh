@@ -80,7 +80,8 @@ jobs:
           persist-credentials: false
 
       # A `3.0 (quilt)` source package: the orig tarball is the tree as
-      # committed. The package version follows the workspace's.
+      # committed less debian/copyright's Files-Excluded, like Salsa's
+      # repacked one. The package version follows the workspace's.
       - name: Make the orig tarball and the source tree
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -91,9 +92,13 @@ jobs:
           test "$version" = "${cargo_version}-1"
           upstream=${version%-*}
           mkdir -p /build
-          git archive --prefix="fresh-editor-$upstream/" HEAD | xz -T0 > "/build/fresh-editor_$upstream.orig.tar.xz"
+          excluded=$(awk '/^Files-Excluded:/ { f = 1; next } f && /^ / { print ":(exclude)" $1; next } { f = 0 }' debian/copyright)
+          test -n "$excluded"
+          git archive --prefix="fresh-editor-$upstream/" HEAD -- . $excluded | xz -T0 > "/build/fresh-editor_$upstream.orig.tar.xz"
           tar -xf "/build/fresh-editor_$upstream.orig.tar.xz" -C /build
-          cp debian/changelog "/build/fresh-editor-$upstream/debian/changelog"
+          cp -r debian "/build/fresh-editor-$upstream/"
+          # Salsa's patches fix the released orig; this tree has them already.
+          rm -rf "/build/fresh-editor-$upstream/debian/patches"
           echo "SRC=/build/fresh-editor-$upstream" >> "$GITHUB_ENV"
 
       - name: Install build dependencies
@@ -118,12 +123,15 @@ jobs:
           test "$(dpkg --print-architecture)" = "${{ matrix.arch }}"
           dpkg-deb --field /build/fresh-editor_*.deb Depends Recommends Suggests Built-Using Static-Built-Using
           apt-get install -y --no-install-recommends autopkgtest
+          # Installed here, not handed to autopkgtest: from 6.6 it refuses to
+          # install local binaries on a testbed it can't revert, as `null` is.
+          apt-get install -y --no-install-recommends /build/fresh-editor_*.deb
           apt-get purge -y esbuild
           # The tests need only debian/; autopkgtest would copy the whole built
           # tree, target/ included.
           mkdir /autopkgtest-src
           cp -r "$SRC/debian" /autopkgtest-src/
-          autopkgtest /build/fresh-editor_*.deb /autopkgtest-src -- null
+          autopkgtest --no-built-binaries /autopkgtest-src -- null
 
       - name: Stage release assets
         if: ${{ inputs.release && matrix.suite == 'testing' }}

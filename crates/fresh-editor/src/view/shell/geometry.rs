@@ -52,7 +52,7 @@ use crate::model::event::{BufferId, LeafId};
 use crate::view::split::SplitNode;
 
 use super::msg::UiMsg;
-use super::splits::{content_key, leaf_key, overlay, Splits};
+use super::splits::{content_key, leaf_key, overlay, vscroll_key, Splits};
 
 /// The two rectangles a pane is: the box it fills, and its content slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +63,12 @@ pub struct PaneRect {
     /// The content slot (`content_key`): past the strip, beside the vertical
     /// bar, above the horizontal one. What the buffer is laid out in.
     pub content: Rect,
+    /// The content slot together with the vertical bar beside it, when the
+    /// pane shows one: the cells a view may claim by hiding its bar. A
+    /// terminal's grid is this wide whichever view it shows, so dropping
+    /// into scroll-back (which shows the bar) or back to the live grid
+    /// (which hides it) never resizes its PTY.
+    pub grid: Rect,
 }
 
 /// Where the frame put every pane it placed, by the pane.
@@ -101,7 +107,21 @@ impl PaneRects {
                 // box and no content node would be a description bug, and
                 // a zero rect there is what the painter does with it.
                 let content = at(content_key(id)).unwrap_or_default();
-                Some((id, PaneRect { pane, content }))
+                let bar = at(vscroll_key(id))
+                    .filter(|bar| bar.x == content.right() && bar.y == content.y)
+                    .map_or(0, |bar| bar.width);
+                let grid = Rect {
+                    width: content.width + bar,
+                    ..content
+                };
+                Some((
+                    id,
+                    PaneRect {
+                        pane,
+                        content,
+                        grid,
+                    },
+                ))
             })
             .collect();
         Self { by_pane }
@@ -132,6 +152,12 @@ impl PaneRects {
     /// `pane`'s content slot, if the tree placed it.
     pub fn content(&self, pane: LeafId) -> Option<Rect> {
         self.by_pane.get(&pane).map(|r| r.content)
+    }
+
+    /// `pane`'s content slot with its vertical bar's column(s), if the tree
+    /// placed it (see [`PaneRect::grid`]).
+    pub fn grid(&self, pane: LeafId) -> Option<Rect> {
+        self.by_pane.get(&pane).map(|r| r.grid)
     }
 
     /// `leaves`, each with the box it fills, in the order given — the shape

@@ -27,8 +27,10 @@ mod relay_unix;
 /// Reason the client exited
 #[derive(Debug)]
 pub enum ClientExitReason {
-    /// Server closed the connection normally
+    /// The server said `Quit`: the editor quit, or this client detached
     ServerQuit,
+    /// The server vanished without a `Quit` (crashed, or was killed)
+    ServerGone,
     /// User requested detach
     Detached,
     /// Version mismatch between client and server
@@ -77,6 +79,39 @@ pub fn run_client_relay(
 /// arboard handle (critical on X11/Wayland where the owner must stay alive).
 fn set_client_clipboard(text: &str, use_osc52: bool, use_system_clipboard: bool) {
     crate::services::clipboard::copy_to_system_clipboard(text, use_osc52, use_system_clipboard);
+}
+
+/// The terminal's cell size in pixels, when it reports its size in pixels.
+pub fn get_cell_size() -> Option<(u16, u16)> {
+    #[cfg(unix)]
+    {
+        let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+        let result = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut size) };
+        if result == -1 || size.ws_col == 0 || size.ws_row == 0 {
+            return None;
+        }
+        let (w, h) = (size.ws_xpixel / size.ws_col, size.ws_ypixel / size.ws_row);
+        (w > 0 && h > 0).then_some((w, h))
+    }
+
+    #[cfg(windows)]
+    {
+        None
+    }
+}
+
+/// Tell the server the terminal's cell size in pixels, if it is known.
+#[cfg(unix)]
+fn send_cell_size(conn: &crate::server::ipc::ClientConnection) -> io::Result<()> {
+    if let Some((width, height)) = get_cell_size() {
+        let msg = serde_json::to_string(&crate::server::protocol::ClientControl::CellSize {
+            width,
+            height,
+        })
+        .unwrap_or_default();
+        conn.write_control(&msg)?;
+    }
+    Ok(())
 }
 
 /// Get current terminal size

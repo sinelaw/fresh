@@ -76,6 +76,8 @@
 //! - `../app/terminal.rs`: Mode switching logic
 //! - `../app/session.rs`: Session save/restore integration
 
+pub mod colors;
+pub mod graphics;
 pub mod manager;
 pub mod path_link;
 pub mod pty;
@@ -83,6 +85,8 @@ pub mod term;
 #[cfg(windows)]
 pub mod windows_shell;
 
+pub use colors::{PaneColors, TerminalColors};
+pub use graphics::{GraphicsBackend, GraphicsHost, ImageAdvertising, ImageDraw, PaintedImage};
 pub use manager::{detect_shell, BackingMode, TerminalId, TerminalIdAllocator, TerminalManager};
 pub use term::{BackingFile, BackingFileAt, PrependedHead, TerminalCell, TerminalState};
 #[cfg(windows)]

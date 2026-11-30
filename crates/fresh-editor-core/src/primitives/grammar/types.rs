@@ -175,6 +175,13 @@ impl GrammarEntry {
     }
 }
 
+/// The syntax set [`GrammarRegistry::defaults_only`] starts from — syntect's
+/// defaults plus the embedded grammars — as the uncompressed packdump
+/// `build.rs` compiles (`syntect::dumps::from_uncompressed_data` loads it).
+pub fn default_packdump() -> &'static [u8] {
+    include_bytes!(concat!(env!("OUT_DIR"), "/default_syntaxes.packdump"))
+}
+
 /// Syntect grammars folded into another language's catalog entry as a
 /// dialect, keyed by the dialect's own `file_extensions`.
 const SYNTECT_DIALECTS: &[(&str, &str)] = &[("TypeScriptReact", "TypeScript")];
@@ -524,10 +531,8 @@ impl GrammarRegistry {
         // build-time packdump. This avoids the expensive into_builder() + build()
         // cycle at runtime (~12s → ~300ms).
         tracing::info!("defaults_only: loading pre-compiled syntax packdump...");
-        let syntax_set: SyntaxSet = syntect::dumps::from_uncompressed_data(include_bytes!(
-            concat!(env!("OUT_DIR"), "/default_syntaxes.packdump")
-        ))
-        .expect("Failed to load pre-compiled syntax packdump");
+        let syntax_set: SyntaxSet = syntect::dumps::from_uncompressed_data(default_packdump())
+            .expect("Failed to load pre-compiled syntax packdump");
         tracing::info!(
             "defaults_only: loaded ({} syntaxes)",
             syntax_set.syntaxes().len()
@@ -1476,11 +1481,6 @@ impl GrammarRegistry {
         self.catalog_gen
     }
 
-    /// Look up a grammar entry by display name, language ID, or short alias
-    /// (case-insensitive). All aliases — built-in and user-config-declared —
-    /// are indexed directly in `catalog_by_name` during `rebuild_catalog` /
-    /// `register_alias` / `apply_language_config`, so a single lookup covers
-    /// every case.
     /// The syntect grammar a declared region's language resolves to (see
     /// `DeclaredRegion`): the catalog entry for the path, so a region
     /// named by a file picks the grammar the editor would open that file
@@ -1488,29 +1488,20 @@ impl GrammarRegistry {
     /// grammar or the token is not a path at all (`py`), the grammar
     /// the token, its basename or its extension names. Plain text is not
     /// an answer: `None` leaves the rows as they are.
+    #[cfg(feature = "runtime")]
     pub fn embedded_syntax_index(&self, language: &str) -> Option<usize> {
-        if let Some(index) = self
-            .find_by_path(Path::new(language), None)
+        self.find_by_path(Path::new(language), None)
             .and_then(|entry| entry.syntect_for_path(Path::new(language)))
-        {
-            return Some(index);
-        }
-        let plain = self.syntax_set.find_syntax_plain_text();
-        let basename = language.rsplit(['/', '\\']).next().unwrap_or(language);
-        let extension = basename.rsplit_once('.').map(|(_, ext)| ext);
-        std::iter::once(language)
-            .chain((basename != language).then_some(basename))
-            .chain(extension)
-            .find_map(|candidate| self.syntax_set.find_syntax_by_token(candidate))
-            .filter(|found| !std::ptr::eq(*found, plain))
-            .and_then(|found| {
-                self.syntax_set
-                    .syntaxes()
-                    .iter()
-                    .position(|s| std::ptr::eq(s, found))
+            .or_else(|| {
+                fresh_highlight::embedding::find_embedded_syntax(&self.syntax_set, language)
             })
     }
 
+    /// Look up a grammar entry by display name, language ID, or short alias
+    /// (case-insensitive). All aliases — built-in and user-config-declared —
+    /// are indexed directly in `catalog_by_name` during `rebuild_catalog` /
+    /// `register_alias` / `apply_language_config`, so a single lookup covers
+    /// every case.
     pub fn find_by_name(&self, name: &str) -> Option<&GrammarEntry> {
         self.catalog_by_name
             .get(&name.to_lowercase())
