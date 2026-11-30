@@ -288,8 +288,19 @@ impl Editor {
         // behind the grid (which sits at the start, and blinked there). The
         // grid does not paint the cursor into the cells: the view draws it
         // as its caret, so there is one cursor.
-        if win.is_terminal_buffer(buffer) && !win.split_terminal_scrollback(leaf, buffer) {
-            caret = win.paint_terminal_grid(&mut cells, leaf, buffer, area, false, false);
+        if win.is_terminal_buffer(buffer) {
+            if win.split_terminal_scrollback(leaf, buffer) {
+                let gutter = win
+                    .buffers
+                    .get(&buffer)
+                    .map(|s| s.margins.left_total_width() as u16)
+                    .unwrap_or(0);
+                win.paint_terminal_scrollback_images(
+                    &mut cells, buffer, area, &rows, gutter, false,
+                );
+            } else {
+                caret = win.paint_terminal_grid(&mut cells, leaf, buffer, area, false, false);
+            }
         }
         crate::app::shell_host::settle_pane_view(
             self,

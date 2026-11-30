@@ -38,7 +38,8 @@
 //! backing file, used for truncation when re-entering terminal mode.
 
 use super::colors::TerminalColors;
-use super::graphics::{self, GraphicsHost, ImageDraw, TerminalGraphics};
+use super::graphics::scrollback::{ScrollbackImages, WrittenRow};
+use super::graphics::{self, GraphicsHost, ImageDraw, TerminalGraphics, ViewRow};
 use crate::model::filesystem::FileSystem;
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Scroll;
@@ -526,6 +527,11 @@ pub struct TerminalState {
     /// writers run on the UI thread, which first has a view reading the file
     /// lazily load the bytes past the history end (`pin_terminal_view_tail`).
     backing_file_tail_end: Option<u64>,
+    /// Where the next line of scrollback goes in the backing file, once any
+    /// tail is cut out: the history end, plus what the read loop streamed
+    /// after a tail. Places the image cells of each line written
+    /// (`TerminalGraphics::scrollback_written`) where the file will have it.
+    scrollback_write_at: u64,
     /// Queue of data to write back to the PTY (for DSR responses, etc.)
     pty_write_queue: Arc<Mutex<Vec<String>>>,
     /// Pending title set by the program via OSC 0/1/2 (shared with the
@@ -679,6 +685,7 @@ impl TerminalState {
             pending_reflow_resync: false,
             backing_file_history_end: 0,
             backing_file_tail_end: None,
+            scrollback_write_at: 0,
             pty_write_queue,
             pending_title,
             pending_clipboard,
@@ -903,6 +910,22 @@ impl TerminalState {
     /// or not). Positions are screen cells and may lie partly off screen.
     pub fn image_draws(&self) -> Vec<ImageDraw> {
         self.graphics.draws(&self.term)
+    }
+
+    /// The images to draw over a scroll-back view of this terminal, whose
+    /// rows show the backing file's bytes as `rows` say (see
+    /// [`graphics::scrollback`]). Positions are the view's cells and may lie
+    /// partly outside it.
+    pub fn scrollback_image_draws(&self, rows: &[ViewRow]) -> Vec<ImageDraw> {
+        self.graphics.scrollback_draws(rows)
+    }
+
+    /// The scroll-back view was loaded from the backing file as
+    /// [`Self::write_backing_file_tail`] last left it: its images are the
+    /// ones of that tail until it is loaded again, whatever tails are written
+    /// and cut meanwhile.
+    pub fn scrollback_view_loaded(&mut self) {
+        self.graphics.view_loaded();
     }
 
     /// The images the program holds, placed or not (see
@@ -1310,7 +1333,11 @@ impl TerminalState {
                 continue;
             }
             // Row k ends a logical line spanning rows [line_start ..= k].
-            self.write_logical_line(writer, line_start, k, history)?;
+            let lines = (line_start..=k).map(|j| Line(-((history - j) as i32)));
+            let (len, rows) = self.write_logical_line(writer, lines)?;
+            self.graphics
+                .scrollback_written(self.scrollback_write_at, rows, len);
+            self.scrollback_write_at += len as u64 + 1;
             written += 1;
             self.synced_logical_lines += 1;
             k += 1;
@@ -1392,6 +1419,16 @@ impl TerminalState {
     /// past the prepended rows so the exit frame still lands on the live grid's
     /// row 0.
     pub fn append_visible_screen<W: Write>(&self, writer: &mut W) -> io::Result<PrependedHead> {
+        self.append_visible_screen_images(writer)
+            .map(|(head, _)| head)
+    }
+
+    /// [`Self::append_visible_screen`], also saying what image cells the
+    /// lines written have, by where they start in what was written.
+    fn append_visible_screen_images<W: Write>(
+        &self,
+        writer: &mut W,
+    ) -> io::Result<(PrependedHead, ScrollbackImages)> {
         use alacritty_terminal::grid::Dimensions;
 
         let rows = self.rows as i32;
@@ -1414,30 +1451,42 @@ impl TerminalState {
         let mut row = 0i32;
         let mut first_logical = true;
         let mut prefix_bytes = 0usize;
+        let mut written = 0u64;
+        let mut images = ScrollbackImages::default();
         while row < rows {
             if self.row_wraps(Line(row)) && row + 1 < rows {
                 row += 1;
                 continue;
             }
-            if first_logical && prefix_rows > 0 {
+            let visible = (start..=row).map(Line);
+            let (len, rows) = if first_logical && prefix_rows > 0 {
                 // The first visible logical line continues a line whose head
-                // rows are in history; prepend them so the full line is stored.
-                prefix_bytes =
-                    self.write_prefixed_visible_logical_line(writer, prefix_rows, start, row)?;
+                // rows are in history (oldest, `-prefix_rows`, to newest,
+                // `-1`); prepend them so the full line is stored. Everything
+                // before the first visible row is prepended in-history
+                // content: the byte where that row starts (relative to the
+                // line start in the backing file) is the first cell of the
+                // live grid's row 0.
+                let head = (1..=prefix_rows).rev().map(|j| Line(-(j as i32)));
+                let (len, rows) = self.write_logical_line(writer, head.chain(visible))?;
+                prefix_bytes = rows[prefix_rows].start;
+                (len, rows)
             } else {
-                // `write_logical_line` indexes via the history convention, so
-                // pass visible rows through directly (offset 0 == oldest here
-                // is just row).
-                self.write_visible_logical_line(writer, start, row)?;
-            }
+                self.write_logical_line(writer, visible)?
+            };
+            images.insert(written, rows, len);
+            written += len as u64 + 1;
             first_logical = false;
             row += 1;
             start = row;
         }
-        Ok(PrependedHead {
-            rows: prefix_rows,
-            bytes: prefix_bytes,
-        })
+        Ok((
+            PrependedHead {
+                rows: prefix_rows,
+                bytes: prefix_bytes,
+            },
+            images,
+        ))
     }
 
     /// True if the last cell of `line` carries the `WRAPLINE` flag, i.e. the row
@@ -1454,71 +1503,27 @@ impl TerminalState {
             .contains(Flags::WRAPLINE)
     }
 
-    /// Write history rows `line_start..=line_end` (oldest-relative `k` indices,
-    /// with `history` the current history size) as one joined logical line.
+    /// Write grid rows `lines` (history or screen, in order) as one joined
+    /// logical line. Returns the length of the text written (without the
+    /// line ending) and where each row starts in it, with its image cells.
     fn write_logical_line<W: Write>(
         &self,
         writer: &mut W,
-        line_start: usize,
-        line_end: usize,
-        history: usize,
-    ) -> io::Result<()> {
-        let mut sgr = SgrState::default();
-        let mut out = String::with_capacity((line_end - line_start + 1) * self.cols as usize * 2);
-        for k in line_start..=line_end {
-            let line_idx = -((history - k) as i32);
-            self.append_row_cells(Line(line_idx), &mut sgr, &mut out);
-        }
-        Self::finish_logical_line(&mut out, &sgr);
-        writeln!(writer, "{}", out)
-    }
-
-    /// Write visible rows `line_start..=line_end` (0-based screen rows) as one
-    /// joined logical line.
-    fn write_visible_logical_line<W: Write>(
-        &self,
-        writer: &mut W,
-        line_start: i32,
-        line_end: i32,
-    ) -> io::Result<()> {
+        lines: impl Iterator<Item = Line>,
+    ) -> io::Result<(usize, Vec<WrittenRow>)> {
         let mut sgr = SgrState::default();
         let mut out = String::with_capacity(self.cols as usize * 2);
-        for row in line_start..=line_end {
-            self.append_row_cells(Line(row), &mut sgr, &mut out);
-        }
-        Self::finish_logical_line(&mut out, &sgr);
-        writeln!(writer, "{}", out)
-    }
-
-    /// Write one logical line made of `prefix_rows` history rows (the head of
-    /// an in-progress wrapped line, oldest first: `Line(-prefix_rows)` ..=
-    /// `Line(-1)`) joined with visible rows `vis_start..=vis_end`. Used by
-    /// `append_visible_screen` to capture a line taller than the pane in full.
-    fn write_prefixed_visible_logical_line<W: Write>(
-        &self,
-        writer: &mut W,
-        prefix_rows: usize,
-        vis_start: i32,
-        vis_end: i32,
-    ) -> io::Result<usize> {
-        let mut sgr = SgrState::default();
-        let mut out = String::with_capacity(
-            (prefix_rows + (vis_end - vis_start) as usize + 1) * self.cols as usize * 2,
-        );
-        // History rows from oldest (`-prefix_rows`) to newest (`-1`).
-        for j in (1..=prefix_rows).rev() {
-            self.append_row_cells(Line(-(j as i32)), &mut sgr, &mut out);
-        }
-        // Everything before this offset is prepended in-history content;
-        // the byte at `prefix_bytes` (relative to the line start in the
-        // backing file) is the first cell of the live grid's row 0.
-        let prefix_bytes = out.len();
-        for row in vis_start..=vis_end {
-            self.append_row_cells(Line(row), &mut sgr, &mut out);
+        let mut rows = Vec::new();
+        for line in lines {
+            rows.push(WrittenRow {
+                start: out.len(),
+                images: self.graphics.row_images(&self.term, line),
+            });
+            self.append_row_cells(line, &mut sgr, &mut out);
         }
         Self::finish_logical_line(&mut out, &sgr);
         writeln!(writer, "{}", out)?;
-        Ok(prefix_bytes)
+        Ok((out.len(), rows))
     }
 
     /// Close out an in-progress logical line: emit a final SGR reset if any
@@ -1661,6 +1666,7 @@ impl TerminalState {
     /// Call this after flushing scrollback to record the file position.
     pub fn set_backing_file_history_end(&mut self, offset: u64) {
         self.backing_file_history_end = offset;
+        self.scrollback_write_at = offset;
     }
 
     /// The read loop streamed scrollback to the backing file, which is now
@@ -1669,6 +1675,7 @@ impl TerminalState {
     pub fn scrollback_streamed(&mut self, file_len: u64) {
         if self.backing_file_tail_end.is_none() {
             self.backing_file_history_end = file_len;
+            self.scrollback_write_at = file_len;
         }
     }
 
@@ -1698,12 +1705,16 @@ impl TerminalState {
         file: &mut impl BackingFile,
     ) -> io::Result<PrependedHead> {
         self.cut_backing_file_tail(file)?;
+        self.scrollback_write_at = file.size()?;
         let mut scrollback = Vec::new();
         self.flush_new_scrollback(&mut scrollback)?;
         file.append(&scrollback)?;
         self.backing_file_history_end = file.size()?;
+        self.scrollback_write_at = self.backing_file_history_end;
         let mut screen = Vec::new();
-        let head = self.append_visible_screen(&mut screen)?;
+        let (head, images) = self.append_visible_screen_images(&mut screen)?;
+        self.graphics
+            .tail_written(self.backing_file_history_end, images);
         // Claimed before it is written: a part-written tail is cut off too
         self.backing_file_tail_end = Some(u64::MAX);
         let appended = file.append(&screen);
@@ -1729,6 +1740,7 @@ impl TerminalState {
         self.pending_reflow_resync = false;
         self.backing_file_history_end = 0;
         self.backing_file_tail_end = None;
+        self.scrollback_write_at = 0;
     }
 }
 

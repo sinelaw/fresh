@@ -144,7 +144,7 @@ Programs size images in pixels, so the terminal reports its size in pixels (`TIO
 Limitations:
 
 *   Animation (`a=f`, `a=a`, `a=c`) is not supported.
-*   Images are not shown in the read-only scrollback view or restored with a session.
+*   Images show in scrollback mode too, where their lines are, for as long as the program's image is still in the terminal's history. They are not restored with a session.
 *   An image goes away once every cell it covers has been overwritten or erased (writing over part of it doesn't remove it). kitty keeps an image through line and character erases until the screen is cleared.
 *   When the program runs on another machine (an SSH or container terminal), images must be sent inline: file and shared-memory transfers are refused, since they would name this machine's files.
 

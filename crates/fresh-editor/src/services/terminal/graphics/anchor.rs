@@ -17,6 +17,7 @@
 
 use super::kitty::{GridView, Place};
 use super::placeholder::{diacritic_index, PlaceholderCell, PLACEHOLDER};
+use super::scrollback::{MarkedCell, RowImages};
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
@@ -246,6 +247,28 @@ pub(super) fn scan_screen<L: EventListener>(
         }
     }
     (origins, placeholders)
+}
+
+/// The image cells of grid row `line` (screen or history), for the
+/// scroll-back view (see [`super::scrollback`]).
+pub(super) fn row_images<L: EventListener>(term: &Term<L>, line: Line) -> RowImages {
+    let cells = &term.grid()[line];
+    let mut images = RowImages::default();
+    for col in 0..term.columns() {
+        let cell = &cells[Column(col)];
+        if let Some((placement, dx, dy)) = cell.zerowidth().and_then(parse_marker) {
+            images.marked.push(MarkedCell {
+                col: col as u16,
+                placement,
+                dx,
+                dy,
+            });
+        }
+        if let Some(p) = placeholder_cell(cell, col as u16, 0) {
+            images.placeholders.push(p);
+        }
+    }
+    images
 }
 
 /// A program-written placeholder cell (`U+10EEEE`): its image id from its

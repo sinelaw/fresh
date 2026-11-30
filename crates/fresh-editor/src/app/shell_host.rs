@@ -460,10 +460,30 @@ impl<'a> BodyPainter<'a> {
                 // an embed is not the input target.
                 win.paint_terminal_grid(buf, leaf, buffer_id, rect, active, !self.embed);
             }
-        } else if active {
-            // The fade is the frame's affordance for scrolling; an embed
-            // does not scroll.
-            shade_pane_edges(self.editor, leaf, buffer_id, rect, buf);
+        } else {
+            if active {
+                // The fade is the frame's affordance for scrolling; an embed
+                // does not scroll.
+                shade_pane_edges(self.editor, leaf, buffer_id, rect, buf);
+            }
+            // A terminal in scroll-back shows its program's images where
+            // their rows are in the view the text pass just settled. After
+            // the fade: what the images record of the cells under them is
+            // what the frame shows.
+            if let Some(win) = self.editor.windows.get(&window) {
+                if win.is_terminal_buffer(buffer_id) {
+                    if let Some(view) = win.pane_view(leaf) {
+                        win.paint_terminal_scrollback_images(
+                            buf,
+                            buffer_id,
+                            rect,
+                            &view.rows,
+                            view.gutter_width,
+                            !self.embed,
+                        );
+                    }
+                }
+            }
         }
     }
 }

@@ -171,6 +171,11 @@ impl KittyGraphics {
         !self.placements.is_empty()
     }
 
+    /// Whether placement `pid` (an id the grid's markers carry) is held.
+    pub(crate) fn has_placement(&self, pid: u32) -> bool {
+        self.placements.contains_key(&pid)
+    }
+
     /// Handle one command (what followed `ESC _ G`).
     pub(crate) fn handle(&mut self, raw: &[u8], grid: &dyn GridView) -> Outcome {
         if !self.host.accepts_images() {

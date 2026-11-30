@@ -39,16 +39,19 @@ pub mod kitty;
 pub mod placeholder;
 pub mod render;
 pub mod scanner;
+pub mod scrollback;
 pub mod zlib;
 
 pub use host::{GraphicsBackend, GraphicsHost, ImageAdvertising, PaintedImage, HOST_ENV_VARS};
 pub use image::ImageDraw;
+pub use scrollback::ViewRow;
 
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::term::Term;
 use alacritty_terminal::vte::ansi::{Processor, Timeout};
 use scanner::{InterceptScanner, Piece};
+use scrollback::{RowImages, ScrollbackImages, WrittenRow};
 
 /// The answer to a primary device attributes query (`CSI c`): a VT220
 /// (62) with ANSI color (22).
@@ -70,6 +73,17 @@ pub struct TerminalGraphics {
     /// how many may be made before the next.
     placements_since_gc: usize,
     gc_threshold: usize,
+    /// The image cells of the lines written to the backing file as
+    /// scrollback, by where they start in it (see [`scrollback`]).
+    history_images: ScrollbackImages,
+    /// Those of the screen tail last written to the file, and where it
+    /// starts.
+    tail_images: (u64, ScrollbackImages),
+    /// Those of the tail the scroll-back view was loaded with, and where it
+    /// starts: the view keeps showing that tail while later ones (a
+    /// checkpoint's) are written and cut, and the history streamed after it
+    /// is not in the view.
+    view_images: Option<(u64, ScrollbackImages)>,
 }
 
 impl Default for TerminalGraphics {
@@ -79,6 +93,9 @@ impl Default for TerminalGraphics {
             kitty: kitty::KittyGraphics::default(),
             placements_since_gc: 0,
             gc_threshold: GC_MIN_PLACEMENTS,
+            history_images: ScrollbackImages::default(),
+            tail_images: (0, ScrollbackImages::default()),
+            view_images: None,
         }
     }
 }
@@ -220,6 +237,16 @@ impl TerminalGraphics {
             .mode()
             .contains(alacritty_terminal::term::TermMode::ALT_SCREEN);
         self.kitty.retain_anchored(&alive, alt);
+        // Lines in the backing file keep showing a placement only while it
+        // is anywhere in the grid, as kitty drops an image with its last
+        // cell.
+        let kitty = &self.kitty;
+        let keep = |cell: &scrollback::MarkedCell| kitty.has_placement(cell.placement);
+        self.history_images.retain(keep);
+        self.tail_images.1.retain(keep);
+        if let Some((_, view)) = self.view_images.as_mut() {
+            view.retain(keep);
+        }
         self.placements_since_gc = 0;
         self.gc_threshold = (alive.len() * 2).max(GC_MIN_PLACEMENTS);
     }
@@ -237,6 +264,52 @@ impl TerminalGraphics {
             return Vec::new();
         }
         let (origins, placeholders) = anchor::scan_screen(term);
+        self.kitty.draws(&origins, &placeholders)
+    }
+
+    /// The image cells of grid row `line`, for a line about to be written
+    /// to the backing file; empty while nothing is placed.
+    pub(crate) fn row_images<L: EventListener>(
+        &self,
+        term: &Term<L>,
+        line: alacritty_terminal::index::Line,
+    ) -> RowImages {
+        if !self.kitty.has_placements() {
+            return RowImages::default();
+        }
+        anchor::row_images(term, line)
+    }
+
+    /// A line of scrollback was written to the backing file at byte `at`:
+    /// `rows` are its grid rows, `text_len` its length without the line
+    /// ending.
+    pub(crate) fn scrollback_written(&mut self, at: u64, rows: Vec<WrittenRow>, text_len: usize) {
+        self.history_images.insert(at, rows, text_len);
+    }
+
+    /// The screen was written to the backing file as its tail, at byte
+    /// `at`, with these image cells (positions relative to `at`).
+    pub(crate) fn tail_written(&mut self, at: u64, images: ScrollbackImages) {
+        self.tail_images = (at, images);
+    }
+
+    /// The scroll-back view was loaded with the tail last written.
+    pub fn view_loaded(&mut self) {
+        self.view_images = Some(self.tail_images.clone());
+    }
+
+    /// What to draw over the scroll-back view, whose rows show the backing
+    /// file's bytes as `rows` say. Positions are the view's cells and may lie
+    /// partly outside it.
+    pub fn scrollback_draws(&self, rows: &[ViewRow]) -> Vec<ImageDraw> {
+        if !self.kitty.has_placements() {
+            return Vec::new();
+        }
+        let lookup = |byte: u64| match &self.view_images {
+            Some((start, tail)) if byte >= *start => tail.row_at(byte - start),
+            _ => self.history_images.row_at(byte),
+        };
+        let (origins, placeholders) = scrollback::scan_view(rows, lookup);
         self.kitty.draws(&origins, &placeholders)
     }
 }
@@ -504,6 +577,154 @@ mod tests {
         assert_eq!(positions(&t), vec![((0, 1), [0, 0, 3, 2])]);
         t.process_output(b"\x1b[2;1H\x1b[2K\x1b[3;1H\x1b[2K");
         assert!(positions(&t).is_empty(), "{:?}", positions(&t));
+    }
+
+    /// The read loop's part: stream what scrolled off into `file`.
+    fn stream(t: &mut TerminalState, file: &mut Vec<u8>) {
+        t.flush_new_scrollback(file).unwrap();
+        t.scrollback_streamed(file.len() as u64);
+    }
+
+    /// A scroll-back view of `file` from its line `top` on, one row per
+    /// line (every line here fits a row): where each row starts in it.
+    fn view_rows(file: &[u8], top: usize, height: usize) -> Vec<ViewRow> {
+        let mut starts = vec![0u64];
+        starts.extend(
+            file.iter()
+                .enumerate()
+                .filter(|(_, &b)| b == b'\n')
+                .map(|(i, _)| i as u64 + 1),
+        );
+        starts.pop();
+        starts
+            .into_iter()
+            .skip(top)
+            .take(height)
+            .enumerate()
+            .map(|(row, byte)| ViewRow {
+                screen_row: row as u16,
+                byte,
+            })
+            .collect()
+    }
+
+    fn view_positions(t: &TerminalState, rows: &[ViewRow]) -> Vec<((i32, i32), [u16; 4])> {
+        t.scrollback_image_draws(rows)
+            .iter()
+            .map(|d| (d.at, d.part))
+            .collect()
+    }
+
+    fn line_of(file: &[u8], text: &str) -> usize {
+        String::from_utf8_lossy(file)
+            .lines()
+            .position(|l| l.contains(text))
+            .unwrap()
+    }
+
+    #[test]
+    fn an_image_in_history_is_drawn_where_its_lines_are_in_the_scrollback_view() {
+        let mut t = terminal();
+        let mut file = Vec::new();
+        t.process_output(b"top\r\nab");
+        show(&mut t, "");
+        t.process_output(b"\r\nafter");
+        for n in 0..15 {
+            t.process_output(format!("\r\nline {n}").as_bytes());
+            stream(&mut t, &mut file);
+        }
+        // Scrolled off the grid's screen: nothing to draw there.
+        assert!(positions(&t).is_empty());
+        t.write_backing_file_tail(&mut file).unwrap();
+        t.scrollback_view_loaded();
+
+        // Viewed from the top: rows 1-3 of the view, after "ab".
+        let ab = line_of(&file, "ab");
+        assert_eq!(ab, 1);
+        let all = view_rows(&file, 0, 10);
+        assert_eq!(view_positions(&t, &all), vec![((2, 1), [0, 0, 3, 3])]);
+        // Scrolled down two lines: its top row is above the view.
+        assert_eq!(
+            view_positions(&t, &view_rows(&file, 2, 10)),
+            vec![((2, -1), [0, 0, 3, 3])]
+        );
+        // Below it: none of it in view.
+        assert!(view_positions(&t, &view_rows(&file, 4, 10)).is_empty());
+    }
+
+    #[test]
+    fn an_image_on_the_screen_tail_is_drawn_from_the_tail() {
+        let mut t = terminal();
+        let mut file = Vec::new();
+        for n in 0..12 {
+            t.process_output(format!("line {n}\r\n").as_bytes());
+            stream(&mut t, &mut file);
+        }
+        t.process_output(b"xy");
+        show(&mut t, "");
+        stream(&mut t, &mut file);
+        let live = positions(&t);
+        assert_eq!(live.len(), 1);
+        t.write_backing_file_tail(&mut file).unwrap();
+        t.scrollback_view_loaded();
+        // The view opens at the tail, which is the screen as it was.
+        let tail = t.backing_file_history_end() as usize;
+        let top = String::from_utf8_lossy(&file[..tail]).lines().count();
+        assert_eq!(view_positions(&t, &view_rows(&file, top, 10)), live);
+        // One line further up, one row further down.
+        let ((x, y), part) = live[0];
+        assert_eq!(
+            view_positions(&t, &view_rows(&file, top - 1, 10)),
+            vec![((x, y + 1), part)]
+        );
+    }
+
+    /// A checkpoint writes the tail anew while a split reads the old one
+    /// (`pin_terminal_view_tail` keeps its bytes): that view keeps its
+    /// images, and once it is loaded again the new lines have theirs.
+    #[test]
+    fn a_view_keeps_the_images_of_the_tail_it_was_loaded_with() {
+        let mut t = terminal();
+        let mut file = Vec::new();
+        t.process_output(b"ab");
+        show(&mut t, "");
+        stream(&mut t, &mut file);
+        t.write_backing_file_tail(&mut file).unwrap();
+        t.scrollback_view_loaded();
+        let shown = file.clone();
+        let before = view_positions(&t, &view_rows(&shown, 0, 10));
+        assert_eq!(before, vec![((2, 0), [0, 0, 3, 3])]);
+
+        // Output streams after the tail; a checkpoint rewrites it.
+        for n in 0..20 {
+            t.process_output(format!("\r\nline {n}").as_bytes());
+            stream(&mut t, &mut file);
+        }
+        t.write_backing_file_tail(&mut file).unwrap();
+        assert_eq!(view_positions(&t, &view_rows(&shown, 0, 10)), before);
+
+        // Loaded again, the image is in history, at the top of the file.
+        t.scrollback_view_loaded();
+        assert_eq!(view_positions(&t, &view_rows(&file, 0, 10)), before);
+        // And the lines after the old tail map to their own rows, without
+        // images.
+        let n = line_of(&file, "line 5");
+        assert!(view_positions(&t, &view_rows(&file, n, 10)).is_empty());
+    }
+
+    #[test]
+    fn an_image_cleared_from_the_grid_leaves_the_scrollback_view_too() {
+        let mut t = terminal();
+        let mut file = Vec::new();
+        show(&mut t, "");
+        for n in 0..15 {
+            t.process_output(format!("\r\nline {n}").as_bytes());
+            stream(&mut t, &mut file);
+        }
+        t.process_output(b"\x1b[H\x1b[2J\x1b[3J");
+        t.write_backing_file_tail(&mut file).unwrap();
+        t.scrollback_view_loaded();
+        assert!(view_positions(&t, &view_rows(&file, 0, 10)).is_empty());
     }
 
     /// Timing harness, not a check: a document viewer re-placing one page
