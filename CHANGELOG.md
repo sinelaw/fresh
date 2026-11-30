@@ -9,7 +9,7 @@ For live updates on Fresh, [follow me on X](https://x.com/TheNoamLewis).
 ### Features
 
 * **Images in the integrated terminal** - programs using the kitty graphics protocol (e.g. `kitten icat`) show images, drawn as kitty, sixel or half-block output depending on the outer terminal (#3888, #3890, #3897)
-* **Program Resume** - Fresh tells supporting terminals how to reopen it after a restart, and its own terminals bring back the program that was running in them; both sides can be turned off in Settings (#3880)
+* **Program Resume (OSC 7577)** - Fresh tells supporting terminals how to reopen it after a restart, and its own terminals bring back the program that was running in them; both sides can be turned off in Settings (#3880)
 * **Open in Default App** - the explorer and tab right-click menus can open a file in the system's app, and plugins can add their own items to these menus (#3838)
 * **Orchestrator dock** - pin workspaces to the top, group them by when you last worked in them, and act on a row from its hover menu; "Orchestrator: Open" now opens the dock's search instead of a separate picker (#3826, #3898, #1971)
 * **macOS Command shortcuts work in terminals** that forward the Command key (#482, requested by @deadcoder0904; #3879 by @yairchu)
