@@ -37,6 +37,10 @@ pub enum HighlightCategory {
     /// and any "changed" marker rows. Background fill from
     /// `editor.diff_modify_bg`.
     Changed,
+    /// A version-control conflict marker line (`<<<<<<<`, `=======`,
+    /// ...), which the highlighter takes away from the grammar.
+    /// Coloured as a conflicted file is in the file explorer.
+    ConflictMarker,
 }
 
 /// A highlighted span of text with color information.
@@ -81,6 +85,7 @@ impl HighlightCategory {
             Self::Inserted => "editor.diff_add_bg",
             Self::Deleted => "editor.diff_remove_bg",
             Self::Changed => "editor.diff_modify_bg",
+            Self::ConflictMarker => "ui.file_status_conflicted_fg",
         }
     }
 
@@ -104,6 +109,7 @@ impl HighlightCategory {
             Self::Inserted => "Diff Inserted",
             Self::Deleted => "Diff Deleted",
             Self::Changed => "Diff Changed",
+            Self::ConflictMarker => "Conflict Marker",
         }
     }
 
@@ -137,6 +143,7 @@ pub fn highlight_color(category: HighlightCategory, theme: &crate::theme::Theme)
         HighlightCategory::Type => theme.syntax_type,
         HighlightCategory::Variable => theme.syntax_variable,
         HighlightCategory::VariableBuiltin => theme.syntax_variable_builtin,
+        HighlightCategory::ConflictMarker => theme.file_status_conflicted_fg,
         // Diff categories don't have a dedicated fg — they're a bg
         // wash on top of the buffer's default fg. Return the editor
         // foreground so cells keep readable contrast.

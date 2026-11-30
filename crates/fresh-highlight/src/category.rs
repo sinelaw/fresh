@@ -27,11 +27,14 @@ pub enum Category {
     /// `meta.diff.range.*` / `markup.changed.*`: hunk headers and changed
     /// lines in a diff.
     Changed,
+    /// A version-control conflict marker line (`<<<<<<<`, `=======`, ...);
+    /// see [`crate::conflict`].
+    ConflictMarker,
 }
 
 impl Category {
     /// Every category, in [`Category::index`] order.
-    pub const ALL: [Category; 17] = [
+    pub const ALL: [Category; 18] = [
         Category::Attribute,
         Category::Comment,
         Category::Constant,
@@ -49,6 +52,7 @@ impl Category {
         Category::Inserted,
         Category::Deleted,
         Category::Changed,
+        Category::ConflictMarker,
     ];
 
     /// The category's position in [`Category::ALL`].
@@ -85,6 +89,9 @@ impl Category {
             Self::Inserted => "editor.diff_add_bg",
             Self::Deleted => "editor.diff_remove_bg",
             Self::Changed => "editor.diff_modify_bg",
+            // The colour a conflicted file has in the file explorer, which
+            // the merge-conflict plugin marks markers with too.
+            Self::ConflictMarker => "ui.file_status_conflicted_fg",
         }
     }
 }

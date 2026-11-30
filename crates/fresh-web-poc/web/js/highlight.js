@@ -34,6 +34,8 @@ const THEME_KEYS = {
   "ui.terminal_bg": v("terminal-bg"),
   "ui.terminal_fg": v("terminal-fg"),
   "ui.accent_fg": v("emphasis"),
+  // Conflict marker lines (the highlighter's ConflictMarker category).
+  "ui.file_status_conflicted_fg": v("error"),
   "syntax.keyword": v("syntax-keyword"),
   "syntax.string": v("syntax-string"),
   "syntax.comment": v("syntax-comment"),

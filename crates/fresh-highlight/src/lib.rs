@@ -8,12 +8,14 @@
 //! [`highlighted_prefix`]). [`embedding`] holds the embedded-language
 //! regions (Markdown fences, Vue blocks, diff hunks) and how their language
 //! is found, [`structure`] the roles lines play in a region or a table,
-//! [`declared`] the regions a caller declares in a document no grammar
+//! [`conflict`] the version-control conflict markers every host colours
+//! itself, [`declared`] the regions a caller declares in a document no grammar
 //! parses, and [`RowWash`] the filling of rows a diff category washes.
 //! [`build_syntax_set`] adds grammars to a syntax set.
 
 mod build;
 mod category;
+pub mod conflict;
 pub mod declared;
 pub mod embedding;
 mod highlighter;

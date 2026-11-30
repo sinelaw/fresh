@@ -42,7 +42,13 @@
 //! over it. Those parsers are part of the parse state too, and the regions
 //! move with edits, so the rows past an edit keep the regions they were in
 //! and a parse converges there as it does elsewhere.
+//!
+//! A grammar host's conflict marker lines ([`crate::conflict`]) are not
+//! parsed: they are coloured as markers, and while a conflict is open the
+//! state it opened in is part of the parse state, so every side of it is
+//! parsed from there.
 
+use crate::conflict::{ConflictMarker, ConflictStep};
 use crate::declared::{self, DeclaredRegion, Region, RegionStatus, MAX_STREAMS};
 use crate::embedding::{
     diff_change, fence_language, find_embedded_syntax, is_diff_source_row, scopes_contain,
@@ -551,6 +557,9 @@ struct State {
     /// A declared host's live parsers, by stream, the most recently fed
     /// last; at most [`MAX_STREAMS`]. Empty for a grammar host.
     streams: Vec<(u32, Embedded)>,
+    /// While a conflict is open, the state it opened in, which each of its
+    /// sides is parsed from ([`crate::conflict`]).
+    conflict: Option<Box<State>>,
 }
 
 /// An embedded region's child parser.
@@ -582,6 +591,26 @@ impl State {
             scopes: ScopeStack::new(),
             embedded: None,
             streams: Vec::new(),
+            conflict: None,
+        }
+    }
+
+    /// Take a conflict marker's `step`.
+    fn step_conflict(&mut self, step: ConflictStep) {
+        match step {
+            ConflictStep::Open => {
+                // An opening marker inside a conflict opens it afresh.
+                self.conflict = None;
+                self.conflict = Some(Box::new(self.clone()));
+            }
+            ConflictStep::Restart => {
+                if let Some(opening) = self.conflict.take() {
+                    *self = (*opening).clone();
+                    self.conflict = Some(opening);
+                }
+            }
+            ConflictStep::Keep => {}
+            ConflictStep::Close => self.conflict = None,
         }
     }
 
@@ -1041,8 +1070,17 @@ impl Parser<'_> {
             push_run(&mut runs, range, cat, background)
         });
         let before = self.open_blocks(&state.scopes);
-        match row {
-            Row::Grammar if self.embedding.is_empty() => {
+        // A grammar host's conflict markers are not the grammar's to parse.
+        let marker = match row {
+            Row::Grammar => ConflictMarker::of(content, state.conflict.is_some()),
+            Row::Declared(_) => None,
+        };
+        match (row, marker) {
+            (_, Some(marker)) => {
+                state.step_conflict(marker.step());
+                wash.emit(0..end, Category::ConflictMarker, None);
+            }
+            (Row::Grammar, None) if self.embedding.is_empty() => {
                 self.spans(
                     &mut state.parse,
                     &mut state.scopes,
@@ -1052,8 +1090,10 @@ impl Parser<'_> {
                     |range, cat| wash.emit(range, cat, None),
                 )?;
             }
-            Row::Grammar => self.host_line(state, &input, end, &mut wash)?,
-            Row::Declared(region) => self.declared_row(state, region, &input, end, &mut wash)?,
+            (Row::Grammar, None) => self.host_line(state, &input, end, &mut wash)?,
+            (Row::Declared(region), None) => {
+                self.declared_row(state, region, &input, end, &mut wash)?
+            }
         }
         wash.finish();
         let after = self.open_blocks(&state.scopes);

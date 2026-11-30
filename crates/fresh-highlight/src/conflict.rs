@@ -1,0 +1,156 @@
+//! Version-control conflict markers, which a merge leaves in a file of any
+//! language (issue #3910).
+//!
+//! A conflict is a run of lines that no grammar knows:
+//!
+//! ```text
+//! <<<<<<< ours
+//! our side
+//! ||||||| base          (diff3 / zdiff3 only)
+//! the common ancestor
+//! =======
+//! their side
+//! >>>>>>> theirs
+//! ```
+//!
+//! Fed to a grammar, a marker line is read as code: `<<<<<<<` opens a shell
+//! here-document, the `'` in `>>>>>>> branch 'topic'` opens a string, and the
+//! colours of everything after are wrong. So the highlighters take marker
+//! lines away from the grammar and colour them [`Category::ConflictMarker`].
+//!
+//! The sides are alternatives to one another, not a sequence, so each is
+//! parsed from the state the grammar was in before `<<<<<<<`: a side that
+//! leaves a construct open does not leak into the next. After `>>>>>>>` the
+//! parse goes on from where the last side left it.
+//!
+//! git-mediate's split marker (`~~~~~~~`), which cuts the sides of a conflict
+//! into matching parts, is a marker too; the part after it goes on from the
+//! one before it, so it leaves the parse state as it is.
+//!
+//! Only `<<<<<<<` opens a conflict. The other markers count as markers only
+//! inside one, since `=======` and `~~~~~~~` are also ordinary text outside
+//! a conflict (a Markdown heading's underline, a code fence).
+//!
+//! [`Category::ConflictMarker`]: crate::Category::ConflictMarker
+
+/// How many marker characters a marker is: git's default
+/// `conflict-marker-size`. Markers of other lengths (the longer ones git
+/// writes for a conflict nested in a conflict's side) are left to the
+/// grammar.
+pub const MARKER_LEN: usize = 7;
+
+/// A conflict marker line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictMarker {
+    /// `<<<<<<<`: opens a conflict; our side follows.
+    Open,
+    /// `|||||||`: the common ancestor's side follows.
+    Base,
+    /// `=======`: their side follows.
+    Theirs,
+    /// `~~~~~~~`: git-mediate's split, into the next part of the same side.
+    Split,
+    /// `>>>>>>>`: closes the conflict.
+    Close,
+}
+
+/// What a marker line does to the parse state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictStep {
+    /// Keep a copy of the state as the conflict's opening state.
+    Open,
+    /// Go back to the conflict's opening state: a new side starts.
+    Restart,
+    /// Leave the state as it is.
+    Keep,
+    /// Drop the opening state: the conflict is over.
+    Close,
+}
+
+impl ConflictMarker {
+    /// The marker `line` (its content, without the line terminator) is, if
+    /// any; `in_conflict`: whether a conflict is open before it.
+    ///
+    /// A marker is [`MARKER_LEN`] marker characters at the start of the
+    /// line, then the line's end or whitespace (and, after it, a label such
+    /// as `HEAD` or a branch name), as git recognises them.
+    pub fn of(line: &str, in_conflict: bool) -> Option<Self> {
+        let bytes = line.as_bytes();
+        let first = *bytes.first()?;
+        let marker = match first {
+            b'<' => Self::Open,
+            b'|' => Self::Base,
+            b'=' => Self::Theirs,
+            b'~' => Self::Split,
+            b'>' => Self::Close,
+            _ => return None,
+        };
+        if marker != Self::Open && !in_conflict {
+            return None;
+        }
+        if bytes.len() < MARKER_LEN || bytes[..MARKER_LEN].iter().any(|&b| b != first) {
+            return None;
+        }
+        match bytes.get(MARKER_LEN) {
+            None | Some(b' ' | b'\t' | b'\r' | b'\n') => Some(marker),
+            Some(_) => None,
+        }
+    }
+
+    /// What the marker does to the parse state.
+    pub fn step(self) -> ConflictStep {
+        match self {
+            Self::Open => ConflictStep::Open,
+            Self::Base | Self::Theirs => ConflictStep::Restart,
+            Self::Split => ConflictStep::Keep,
+            Self::Close => ConflictStep::Close,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ConflictMarker::{self, *};
+
+    #[test]
+    fn markers_are_recognised_with_and_without_labels() {
+        for (line, marker) in [
+            ("<<<<<<< HEAD", Open),
+            ("<<<<<<<", Open),
+            ("||||||| merged common ancestors", Base),
+            ("|||||||", Base),
+            ("=======", Theirs),
+            ("~~~~~~~", Split),
+            (">>>>>>> branch 'topic'", Close),
+            (">>>>>>>\t1234abcd", Close),
+            ("=======\r", Theirs),
+        ] {
+            assert_eq!(ConflictMarker::of(line, true), Some(marker), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn only_an_opening_marker_counts_outside_a_conflict() {
+        assert_eq!(ConflictMarker::of("<<<<<<< HEAD", false), Some(Open));
+        for line in ["|||||||", "=======", "~~~~~~~", ">>>>>>> x"] {
+            assert_eq!(ConflictMarker::of(line, false), None, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn other_lines_are_not_markers() {
+        for line in [
+            "",
+            "<<<<<<",
+            "<<<<<<<<",
+            "========",
+            "<<<<<<<x",
+            " <<<<<<< HEAD",
+            "=====",
+            "a = b",
+            "<<<<<<=",
+        ] {
+            assert_eq!(ConflictMarker::of(line, true), None, "{line:?}");
+        }
+    }
+}

@@ -43,6 +43,7 @@ use crate::primitives::highlighter::{
 };
 use crate::theme::Theme;
 use fresh_core::hooks::{RegionLine, TableLine, TableRole};
+use fresh_highlight::conflict::{ConflictMarker, ConflictStep};
 use fresh_highlight::{highlighted_prefix, scope_to_category, Category, MAX_LINE_BYTES};
 use fresh_markers::marker::{MarkerId, MarkerList};
 use std::collections::HashMap;
@@ -72,6 +73,7 @@ fn highlight_category(category: Category) -> HighlightCategory {
         Category::Inserted => HighlightCategory::Inserted,
         Category::Deleted => HighlightCategory::Deleted,
         Category::Changed => HighlightCategory::Changed,
+        Category::ConflictMarker => HighlightCategory::ConflictMarker,
     }
 }
 
@@ -489,6 +491,11 @@ struct ParseSnapshot {
     /// A declared-region host's live parsers, most recently fed last;
     /// empty for every grammar host. See `DeclaredRegion::streams`.
     streams: Vec<(u32, EmbeddedParseState)>,
+    /// While a version-control conflict is open, the snapshot it opened
+    /// in, which each of its sides is parsed from (see
+    /// `fresh_highlight::conflict`). Part of the state identity, so a
+    /// parse converges only where it agrees on the conflict too.
+    conflict: Option<Box<ParseSnapshot>>,
 }
 
 impl ParseSnapshot {
@@ -498,6 +505,26 @@ impl ParseSnapshot {
             scopes: syntect::parsing::ScopeStack::new(),
             embedded: None,
             streams: Vec::new(),
+            conflict: None,
+        }
+    }
+
+    /// Take a conflict marker's `step`.
+    fn step_conflict(&mut self, step: ConflictStep) {
+        match step {
+            ConflictStep::Open => {
+                // An opening marker inside a conflict opens it afresh.
+                self.conflict = None;
+                self.conflict = Some(Box::new(self.clone()));
+            }
+            ConflictStep::Restart => {
+                if let Some(opening) = self.conflict.take() {
+                    *self = (*opening).clone();
+                    self.conflict = Some(opening);
+                }
+            }
+            ConflictStep::Keep => {}
+            ConflictStep::Close => self.conflict = None,
         }
     }
 
@@ -1286,6 +1313,19 @@ impl TextMateEngine {
     ) -> bool {
         if self.declared_host {
             return self.parse_declared_row(snapshot, prepared, current_offset, on_span);
+        }
+        // A conflict marker line is not the grammar's to parse: a `'` in
+        // a branch name would open a string, `<<<<<<<` a here-document.
+        let content = &prepared.line_for_syntect[..prepared.line_content_len];
+        if let Some(marker) = ConflictMarker::of(content, snapshot.conflict.is_some()) {
+            snapshot.step_conflict(marker.step());
+            on_span(
+                current_offset,
+                current_offset + prepared.line_content_len,
+                HighlightCategory::ConflictMarker,
+                None,
+            );
+            return true;
         }
         if self.embedding.is_empty() {
             return self
@@ -6624,5 +6664,101 @@ diff --git a/has space.py b/has space.py
             tm.notify_delete(top + 10, 1);
             assert_eq!(view(tm, &buffer, top), 0, "{top}: after undo, highlighted");
         }
+    }
+
+    /// Every byte's category in `content` highlighted in one go as
+    /// `file`'s language.
+    fn categories_of(file: &str, content: &str) -> Vec<Option<HighlightCategory>> {
+        let registry =
+            GrammarRegistry::load(&crate::primitives::grammar::LocalGrammarLoader::embedded_only());
+        let mut engine = HighlightEngine::for_file(Path::new(file), None, &registry);
+        let buffer = Buffer::from_str(content, 0, test_fs());
+        let theme = Theme::load_builtin(theme::THEME_LIGHT).unwrap();
+        engine.highlight_viewport(&buffer, 0, buffer.len(), &theme, 0);
+        (0..content.len())
+            .map(|at| engine.category_at_position(at))
+            .collect()
+    }
+
+    /// Conflict marker lines are coloured as markers and not parsed: the
+    /// `'` in a branch name opens no string and `<<<<<<<` no here-document,
+    /// so every side's comments stay comments (issue #3910).
+    #[test]
+    fn test_conflict_markers_are_not_parsed() {
+        let content = "\
+x=1
+<<<<<<< HEAD
+# ours
+||||||| merged common ancestors
+# base
+=======
+# theirs
+>>>>>>> branch 'topic'
+# after
+";
+        let categories = categories_of("script.sh", content);
+        let mut at = 0;
+        for line in content.lines() {
+            let expected = match line.as_bytes()[0] {
+                b'<' | b'|' | b'=' | b'>' => Some(HighlightCategory::ConflictMarker),
+                b'#' => Some(HighlightCategory::Comment),
+                _ => None,
+            };
+            if expected.is_some() {
+                for (i, category) in categories[at..at + line.len()].iter().enumerate() {
+                    assert_eq!(*category, expected, "{line:?} at {i}");
+                }
+            }
+            at += line.len() + 1;
+        }
+    }
+
+    /// Each side of a conflict parses from where the conflict opened, so a
+    /// string one side leaves open does not swallow the next; `=======`
+    /// outside a conflict is left to the grammar.
+    #[test]
+    fn test_conflict_sides_parse_from_where_the_conflict_opened() {
+        let content = "<<<<<<< ours\ns = \"\"\"open\n=======\nt = 2\n>>>>>>> theirs\nu = 3\n";
+        let categories = categories_of("a.py", content);
+        let alone = categories_of("a.py", "t = 2\n");
+        let theirs = content.find("t = 2").unwrap();
+        assert_eq!(&categories[theirs..theirs + 6], &alone[..]);
+        let after = content.find("u = 3").unwrap();
+        assert_eq!(&categories[after..after + 6], &alone[..]);
+
+        let heading = categories_of("README.md", "Title\n=======\n");
+        assert!(heading
+            .iter()
+            .all(|c| *c != Some(HighlightCategory::ConflictMarker)));
+    }
+
+    /// Typing a conflict's opening marker in, then deleting it, leaves what
+    /// a cold parse of each text gives.
+    #[test]
+    fn test_conflict_marker_edits_match_a_cold_parse() {
+        let registry =
+            GrammarRegistry::load(&crate::primitives::grammar::LocalGrammarLoader::embedded_only());
+        let theme = Theme::load_builtin(theme::THEME_LIGHT).unwrap();
+        let without = "x = 1\ns = 'a'\n=======\nt = \"\"\"b\n>>>>>>> theirs\nu = 3\n";
+        let marker = "<<<<<<< ours\n";
+        let at = without.find("s = ").unwrap();
+        let with = format!("{}{marker}{}", &without[..at], &without[at..]);
+
+        let mut engine = HighlightEngine::for_file(Path::new("a.py"), None, &registry);
+        let categories = |engine: &mut HighlightEngine, content: &str| {
+            let buffer = Buffer::from_str(content, 0, test_fs());
+            engine.highlight_viewport(&buffer, 0, buffer.len(), &theme, 0);
+            (0..content.len())
+                .map(|at| engine.category_at_position(at))
+                .collect::<Vec<_>>()
+        };
+        categories(&mut engine, without);
+        engine.notify_insert(at, marker.len());
+        assert_eq!(categories(&mut engine, &with), categories_of("a.py", &with));
+        engine.notify_delete(at, marker.len());
+        assert_eq!(
+            categories(&mut engine, without),
+            categories_of("a.py", without)
+        );
     }
 }
