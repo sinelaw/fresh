@@ -110,6 +110,7 @@
         "indentation_guide": "none",
         "indentation_guide_glyph": "▏",
         "rainbow_indentation": false,
+        "external_image_programs": true,
         "whitespace_show": true,
         "whitespace_spaces_leading": false,
         "whitespace_spaces_inner": false,
@@ -698,6 +699,12 @@
           "description": "Color indentation guides by level, using the theme's `indent_rainbow_1`–`6`\ncolors. Default: false",
           "type": "boolean",
           "default": false,
+          "x-section": "Display"
+        },
+        "external_image_programs": {
+          "description": "Draw images in buffers with an external program that shows pictures\nin kitty (by default `kitten icat`): an image on a line of its own in\nMarkdown compose view, and an image file opened as its picture. Off:\nno program is run, the Markdown line names the image, and image files\nopen as their bytes. Images that programs in terminals show are not\naffected (`terminal.kitty_graphics`). Default: true",
+          "type": "boolean",
+          "default": true,
           "x-section": "Display"
         },
         "whitespace_show": {

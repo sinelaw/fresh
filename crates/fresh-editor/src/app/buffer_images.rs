@@ -129,6 +129,13 @@ impl Editor {
                 .unwrap()
                 .reject_callback(callback_id, why);
         };
+        if !self.config.editor.external_image_programs {
+            reject(
+                self,
+                "images in buffers are turned off (editor.external_image_programs)".into(),
+            );
+            return;
+        }
         let host = self.active_window().resources.graphics_host.clone();
         if !host.accepts_images() {
             reject(self, "images are turned off (terminal.graphics)".into());
@@ -282,6 +289,10 @@ impl crate::app::window::Window {
         view: &crate::view::shell::buffer_host::PaneView,
         to_screen: bool,
     ) {
+        // Turned off: pictures already placed go too, not only new ones.
+        if !self.resources.config.editor.external_image_programs {
+            return;
+        }
         let Some(placed) = images.placed.get(&buffer_id) else {
             return;
         };

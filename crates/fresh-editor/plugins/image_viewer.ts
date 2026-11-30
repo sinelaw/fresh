@@ -14,6 +14,9 @@ const editor = getEditor();
  * (`placeProgramImage`): as kitty graphics, sixel or colored half blocks,
  * depending on the terminal Fresh runs in.
  *
+ * Off with the editor's External Image Programs setting (Settings → Editor →
+ * Display, `editor.external_image_programs`): image files open as bytes.
+ *
  * When the program can't draw the file — not installed, an untrusted
  * workspace, a format it doesn't read — the file stays open as it would
  * without this plugin, and the status bar says why. Files on another
@@ -61,6 +64,12 @@ function settings(): Settings {
   };
 }
 
+/** The editor's switch for drawing images with external programs
+ * (Settings → Editor → Display). */
+function externalImageProgramsOn(): boolean {
+  return editor.getConfig()?.editor?.external_image_programs !== false;
+}
+
 /** Whether `windowId`'s files are on this computer. */
 function isLocal(windowId: number): boolean {
   const window = editor.listWindows().find((w) => w.id === windowId);
@@ -69,7 +78,7 @@ function isLocal(windowId: number): boolean {
 
 async function showPicture(path: string, fileBuffer: number, windowId: number): Promise<void> {
   const s = settings();
-  if (!s.command) return;
+  if (!s.command || !externalImageProgramsOn()) return;
   const ext = editor.pathExtname(path).toLowerCase().replace(/^\./, "");
   if (!s.extensions.includes(ext) || !isLocal(windowId)) return;
 

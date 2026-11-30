@@ -1347,6 +1347,16 @@ pub struct EditorConfig {
     #[schemars(extend("x-section" = "Display"))]
     pub rainbow_indentation: bool,
 
+    /// Draw images in buffers with an external program that shows pictures
+    /// in kitty (by default `kitten icat`): an image on a line of its own in
+    /// Markdown compose view, and an image file opened as its picture. Off:
+    /// no program is run, the Markdown line names the image, and image files
+    /// open as their bytes. Images that programs in terminals show are not
+    /// affected (`terminal.kitty_graphics`). Default: true
+    #[serde(default = "default_true")]
+    #[schemars(extend("x-section" = "Display"))]
+    pub external_image_programs: bool,
+
     // ===== Whitespace =====
     /// Master switch for whitespace markers (·, →). When off, none are shown,
     /// whatever the settings below say. Default: true
@@ -1882,6 +1892,7 @@ impl Default for EditorConfig {
             indentation_guide: IndentationGuideMode::None,
             indentation_guide_glyph: default_indentation_guide_glyph(),
             rainbow_indentation: false,
+            external_image_programs: true,
             whitespace_show: true,
             whitespace_spaces_leading: false,
             whitespace_spaces_inner: false,

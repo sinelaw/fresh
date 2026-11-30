@@ -621,6 +621,38 @@ function filesAreLocal(): boolean {
   return window === undefined || !window.remote;
 }
 
+/** The editor's switch for drawing images with external programs
+ * (Settings → Editor → Display, `editor.external_image_programs`). Off: no
+ * program runs and an image line names the image. */
+function externalImageProgramsOn(): boolean {
+  return editor.getConfig()?.editor?.external_image_programs !== false;
+}
+
+/** The pictures cache let go of: placed pictures stay shown, the handles
+ * are released. */
+function forgetPictures(): void {
+  for (const entry of pictureCache.values()) {
+    if (entry !== null && entry !== "pending") editor.releaseProgramImage(entry.handle);
+  }
+  pictureCache.clear();
+}
+
+let lastImagesOn = externalImageProgramsOn();
+// Turned off or on: the active composed buffer's image lines are drawn again
+// (others are as they are next shown), as pictures or as the lines naming
+// them.
+editor.on("config_changed", () => {
+  const on = externalImageProgramsOn();
+  if (on === lastImagesOn) return;
+  lastImagesOn = on;
+  forgetPictures();
+  const bufferId = editor.getActiveBufferId();
+  if (isComposingInAnySplit(bufferId)) {
+    editor.clearVirtualTextNamespace(bufferId, IMAGE_NS);
+    editor.refreshLines(bufferId);
+  }
+});
+
 /** The local file an image link names, or null for a URL, a file that isn't
  * there, one not of an image type, or a document on another machine. A
  * relative path is the document's folder's. */
@@ -644,18 +676,13 @@ function localImagePath(bufferId: number, target: string): string | null {
  * null while there is none: no program for it, it failed, or it is still
  * running (then `bufferId`'s lines are redrawn when it is done). */
 function picture(bufferId: number, path: string, width: number): Picture | null {
+  if (!externalImageProgramsOn()) return null;
   const tool = rendererFor(IMAGE_RENDERER);
   if (!tool) return null;
   const key = [tool.command, tool.args.join("\u0001"), path, String(width)].join("\u0000");
   const hit = pictureCache.get(key);
   if (hit !== undefined) return hit === "pending" ? null : hit;
-  if (pictureCache.size >= PICTURE_CACHE_LIMIT) {
-    // Pictures already placed stay shown; the handles are let go.
-    for (const entry of pictureCache.values()) {
-      if (entry !== null && entry !== "pending") editor.releaseProgramImage(entry.handle);
-    }
-    pictureCache.clear();
-  }
+  if (pictureCache.size >= PICTURE_CACHE_LIMIT) forgetPictures();
   pictureCache.set(key, "pending");
   const values: Record<string, string> = { file: path, width: String(width), height: String(IMAGE_MAX_ROWS) };
   const args = tool.args.map((a) => a.replace(/\{(file|width|height)\}/g, (_m, name: string) => values[name]));

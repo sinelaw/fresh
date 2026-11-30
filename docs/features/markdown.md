@@ -82,6 +82,7 @@ An image on a line of its own, `![alt](path)`, is shown in compose mode as its p
 - The picture moves with its line as you edit, and goes away in source mode.
 - Without the program (kitty not installed, or an untrusted [workspace](./workspace-trust.md)), the line naming the image is shown instead, and the status bar says what to install, as for the other renderers. `chafa -f kitty` or `timg -pk` work in its place.
 - Its arguments take `{file}` (the image), `{width}` and `{height}` (the columns and rows the picture may fill).
+- To never run an external program for images, turn off **External Image Programs** under **Settings → Editor → Display** (`editor.external_image_programs`). Image lines then name the image, and image files open as bytes.
 
 ### Configuring the renderers
 

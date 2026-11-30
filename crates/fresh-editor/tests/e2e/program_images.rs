@@ -15,13 +15,14 @@ use crate::common::tracing::init_tracing_from_env;
 use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::config::{Config, PluginConfig};
 
-/// A program that draws the red picture, whatever it is asked to draw.
+/// A program that draws the red picture, whatever it is asked to draw, and
+/// leaves a `ran` file beside itself, so a test can tell it was run.
 fn stub_drawer(dir: &std::path::Path) -> String {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join("stub-drawer");
     std::fs::write(
         &path,
-        "#!/bin/sh\nprintf '\\033_Ga=T,f=24,s=2,v=2,c=4,r=2,q=2;/wAA/wAA/wAA/wAA\\033\\\\'\n",
+        "#!/bin/sh\n: > \"$(dirname \"$0\")/ran\"\nprintf '\\033_Ga=T,f=24,s=2,v=2,c=4,r=2,q=2;/wAA/wAA/wAA/wAA\\033\\\\'\n",
     )
     .unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -75,6 +76,15 @@ fn harness(
     plugin: &str,
     settings: serde_json::Value,
 ) -> (EditorTestHarness, tempfile::TempDir, std::path::PathBuf) {
+    harness_with(plugin, settings, |_| {})
+}
+
+/// [`harness`], with the editor's config changed by `configure` first.
+fn harness_with(
+    plugin: &str,
+    settings: serde_json::Value,
+    configure: impl FnOnce(&mut Config),
+) -> (EditorTestHarness, tempfile::TempDir, std::path::PathBuf) {
     init_tracing_from_env();
     let temp_dir = tempfile::TempDir::new().unwrap();
     let project_root = temp_dir.path().join("project");
@@ -92,6 +102,7 @@ fn harness(
             settings,
         },
     );
+    configure(&mut config);
     let h = EditorTestHarness::create(
         100,
         30,
@@ -354,4 +365,58 @@ fn a_picture_scrolled_in_from_the_bottom_shows_what_is_in_view() {
         steps += 1;
         assert!(steps < 60, "never scrolled to the picture");
     }
+}
+
+/// With External Image Programs off (Settings → Editor → Display), no
+/// program is run: an image line keeps the line naming the image.
+#[test]
+fn with_external_image_programs_off_compose_names_the_image() {
+    let tools = tempfile::TempDir::new().unwrap();
+    let drawer = stub_drawer(tools.path());
+    let (mut h, _tmp, root) = harness_with(
+        "markdown_compose",
+        serde_json::json!({ "renderers": {
+            "image": { "command": drawer, "args": ["{file}"] },
+        }}),
+        |config| config.editor.external_image_programs = false,
+    );
+    std::fs::write(root.join("red.png"), b"not read by the stub").unwrap();
+    let md = root.join("test.md");
+    std::fs::write(&md, "# Title\n\n![red](red.png)\n\nAfter.\n").unwrap();
+    h.open_file(&md).unwrap();
+    h.wait_for_screen_contains("test.md").unwrap();
+    h.run_palette_command("Markdown: Toggle Compose").unwrap();
+    h.wait_for_prompt_closed().unwrap();
+    h.wait_for_screen_contains("Image: red — red.png").unwrap();
+    // Nothing still to come: the plugin has done all it will.
+    h.wait_for_async_quiescence(10).unwrap();
+    assert!(picture_rows(&h).is_empty());
+    assert!(
+        !tools.path().join("ran").exists(),
+        "the image program was run"
+    );
+}
+
+/// With External Image Programs off, an image file opens as its bytes, with
+/// no program run and nothing said about it.
+#[test]
+fn with_external_image_programs_off_an_image_file_opens_as_bytes() {
+    let tools = tempfile::TempDir::new().unwrap();
+    let drawer = stub_drawer(tools.path());
+    let (mut h, _tmp, root) = harness_with(
+        "image_viewer",
+        serde_json::json!({ "command": drawer, "args": ["{file}"] }),
+        |config| config.editor.external_image_programs = false,
+    );
+    let png = root.join("red.png");
+    std::fs::write(&png, b"\x89PNG\r\n\x1a\nnot really").unwrap();
+    h.open_file(&png).unwrap();
+    h.wait_for_screen_contains("not really").unwrap();
+    h.wait_for_async_quiescence(10).unwrap();
+    assert!(picture_rows(&h).is_empty());
+    assert!(!h.screen_to_string().contains("not shown as a picture"));
+    assert!(
+        !tools.path().join("ran").exists(),
+        "the image program was run"
+    );
 }
