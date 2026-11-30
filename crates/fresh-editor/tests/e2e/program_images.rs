@@ -76,7 +76,9 @@ fn harness(
     plugin: &str,
     settings: serde_json::Value,
 ) -> (EditorTestHarness, tempfile::TempDir, std::path::PathBuf) {
-    harness_with(plugin, settings, |_| {})
+    harness_with(plugin, settings, |config| {
+        config.editor.external_image_programs = true
+    })
 }
 
 /// [`harness`], with the editor's config changed by `configure` first.
@@ -367,8 +369,9 @@ fn a_picture_scrolled_in_from_the_bottom_shows_what_is_in_view() {
     }
 }
 
-/// With External Image Programs off (Settings → Editor → Display), no
-/// program is run: an image line keeps the line naming the image.
+/// With External Image Programs off (Settings → Editor → Display), as it is
+/// by default, no program is run: an image line keeps the line naming the
+/// image.
 #[test]
 fn with_external_image_programs_off_compose_names_the_image() {
     let tools = tempfile::TempDir::new().unwrap();
@@ -378,7 +381,7 @@ fn with_external_image_programs_off_compose_names_the_image() {
         serde_json::json!({ "renderers": {
             "image": { "command": drawer, "args": ["{file}"] },
         }}),
-        |config| config.editor.external_image_programs = false,
+        |_| {},
     );
     std::fs::write(root.join("red.png"), b"not read by the stub").unwrap();
     let md = root.join("test.md");
@@ -397,8 +400,8 @@ fn with_external_image_programs_off_compose_names_the_image() {
     );
 }
 
-/// With External Image Programs off, an image file opens as its bytes, with
-/// no program run and nothing said about it.
+/// With External Image Programs off, as it is by default, an image file
+/// opens as its bytes, with no program run and nothing said about it.
 #[test]
 fn with_external_image_programs_off_an_image_file_opens_as_bytes() {
     let tools = tempfile::TempDir::new().unwrap();
@@ -406,7 +409,7 @@ fn with_external_image_programs_off_an_image_file_opens_as_bytes() {
     let (mut h, _tmp, root) = harness_with(
         "image_viewer",
         serde_json::json!({ "command": drawer, "args": ["{file}"] }),
-        |config| config.editor.external_image_programs = false,
+        |_| {},
     );
     let png = root.join("red.png");
     std::fs::write(&png, b"\x89PNG\r\n\x1a\nnot really").unwrap();

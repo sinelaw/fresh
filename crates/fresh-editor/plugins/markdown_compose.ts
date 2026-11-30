@@ -622,10 +622,10 @@ function filesAreLocal(): boolean {
 }
 
 /** The editor's switch for drawing images with external programs
- * (Settings → Editor → Display, `editor.external_image_programs`). Off: no
- * program runs and an image line names the image. */
+ * (Settings → Editor → Display, `editor.external_image_programs`; off by
+ * default). Off: no program runs and an image line names the image. */
 function externalImageProgramsOn(): boolean {
-  return editor.getConfig()?.editor?.external_image_programs !== false;
+  return editor.getConfig()?.editor?.external_image_programs === true;
 }
 
 /** The pictures cache let go of: placed pictures stay shown, the handles

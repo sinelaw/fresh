@@ -1352,8 +1352,9 @@ pub struct EditorConfig {
     /// Markdown compose view, and an image file opened as its picture. Off:
     /// no program is run, the Markdown line names the image, and image files
     /// open as their bytes. Images that programs in terminals show are not
-    /// affected (`terminal.kitty_graphics`). Default: true
-    #[serde(default = "default_true")]
+    /// affected (`terminal.kitty_graphics`). Off by default: it runs a
+    /// program on files a document points to. Default: false
+    #[serde(default)]
     #[schemars(extend("x-section" = "Display"))]
     pub external_image_programs: bool,
 
@@ -1892,7 +1893,7 @@ impl Default for EditorConfig {
             indentation_guide: IndentationGuideMode::None,
             indentation_guide_glyph: default_indentation_guide_glyph(),
             rainbow_indentation: false,
-            external_image_programs: true,
+            external_image_programs: false,
             whitespace_show: true,
             whitespace_spaces_leading: false,
             whitespace_spaces_inner: false,
