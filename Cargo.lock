@@ -1436,7 +1436,7 @@ dependencies = [
 
 [[package]]
 name = "fresh-core"
-version = "0.5.9"
+version = "0.5.10"
 dependencies = [
  "anyhow",
  "fresh-js",
@@ -1453,7 +1453,7 @@ dependencies = [
 
 [[package]]
 name = "fresh-editor"
-version = "0.5.9"
+version = "0.5.10"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -1524,7 +1524,7 @@ dependencies = [
 
 [[package]]
 name = "fresh-editor-core"
-version = "0.5.9"
+version = "0.5.10"
 dependencies = [
  "anyhow",
  "chardetng",
@@ -1563,7 +1563,7 @@ dependencies = [
 
 [[package]]
 name = "fresh-gui"
-version = "0.5.9"
+version = "0.5.10"
 dependencies = [
  "anyhow",
  "block2",
@@ -1583,7 +1583,7 @@ dependencies = [
 
 [[package]]
 name = "fresh-highlight"
-version = "0.5.9"
+version = "0.5.10"
 dependencies = [
  "bincode",
  "proptest",
@@ -1592,7 +1592,7 @@ dependencies = [
 
 [[package]]
 name = "fresh-highlight-wasm"
-version = "0.5.9"
+version = "0.5.10"
 dependencies = [
  "fresh-highlight",
  "fresh-markers",
@@ -1604,7 +1604,7 @@ dependencies = [
 
 [[package]]
 name = "fresh-i18n"
-version = "0.5.9"
+version = "0.5.10"
 dependencies = [
  "once_cell",
  "serde_json",
@@ -1612,7 +1612,7 @@ dependencies = [
 
 [[package]]
 name = "fresh-input-parser"
-version = "0.5.9"
+version = "0.5.10"
 dependencies = [
  "crossterm",
  "fresh-winterm",
@@ -1624,7 +1624,7 @@ dependencies = [
 
 [[package]]
 name = "fresh-js"
-version = "0.5.9"
+version = "0.5.10"
 dependencies = [
  "fresh-js-macros",
  "fresh-quickjs-sys",
@@ -1636,7 +1636,7 @@ dependencies = [
 
 [[package]]
 name = "fresh-js-macros"
-version = "0.5.9"
+version = "0.5.10"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1645,7 +1645,7 @@ dependencies = [
 
 [[package]]
 name = "fresh-languages"
-version = "0.5.9"
+version = "0.5.10"
 dependencies = [
  "tree-sitter",
  "tree-sitter-go",
@@ -1658,7 +1658,7 @@ dependencies = [
 
 [[package]]
 name = "fresh-markers"
-version = "0.5.9"
+version = "0.5.10"
 dependencies = [
  "proptest",
  "tracing",
@@ -1666,7 +1666,7 @@ dependencies = [
 
 [[package]]
 name = "fresh-parser-js"
-version = "0.5.9"
+version = "0.5.10"
 dependencies = [
  "anyhow",
  "oxc_allocator",
@@ -1683,7 +1683,7 @@ dependencies = [
 
 [[package]]
 name = "fresh-plugin-api-macros"
-version = "0.5.9"
+version = "0.5.10"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1692,7 +1692,7 @@ dependencies = [
 
 [[package]]
 name = "fresh-plugin-runtime"
-version = "0.5.9"
+version = "0.5.10"
 dependencies = [
  "anyhow",
  "fresh-core",
@@ -1717,7 +1717,7 @@ dependencies = [
 
 [[package]]
 name = "fresh-quickjs-sys"
-version = "0.5.9"
+version = "0.5.10"
 dependencies = [
  "bindgen",
  "cc",
@@ -1725,7 +1725,7 @@ dependencies = [
 
 [[package]]
 name = "fresh-ui"
-version = "0.5.9"
+version = "0.5.10"
 dependencies = [
  "crossterm",
  "proptest",
@@ -1736,7 +1736,7 @@ dependencies = [
 
 [[package]]
 name = "fresh-update"
-version = "0.5.9"
+version = "0.5.10"
 dependencies = [
  "base64",
  "flate2",
@@ -1756,7 +1756,7 @@ dependencies = [
 
 [[package]]
 name = "fresh-web-poc"
-version = "0.5.9"
+version = "0.5.10"
 dependencies = [
  "anyhow",
  "axum",
@@ -1778,7 +1778,7 @@ dependencies = [
 
 [[package]]
 name = "fresh-winterm"
-version = "0.5.9"
+version = "0.5.10"
 dependencies = [
  "crossterm",
  "tracing",
