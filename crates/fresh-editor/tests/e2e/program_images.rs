@@ -209,9 +209,16 @@ fn an_image_file_opens_as_its_picture() {
     let png = root.join("red.png");
     std::fs::write(&png, b"\x89PNG\r\n\x1a\nnot really").unwrap();
     h.open_file(&png).unwrap();
-    let path = png.to_string_lossy().into_owned();
+    // Under a line with its name (below the tab bar, which names it too).
     h.wait_until(|h| {
-        row_of(h, &path).is_some_and(|line| picture_rows(h) == vec![(line + 1, 4), (line + 2, 4)])
+        let name_row = h
+            .screen_to_string()
+            .lines()
+            .enumerate()
+            .skip(2)
+            .find(|(_, l)| l.contains("red.png"))
+            .map(|(r, _)| r as u16);
+        name_row.is_some_and(|line| picture_rows(h) == vec![(line + 1, 4), (line + 2, 4)])
     })
     .unwrap();
     // The bytes are not shown: the file's buffer gave way to the picture.

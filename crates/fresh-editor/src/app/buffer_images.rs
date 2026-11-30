@@ -23,8 +23,11 @@ use crate::view::virtual_text::{VirtualTextId, VirtualTextNamespace, VirtualText
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-/// Pictures kept for handles not yet shown; past it the oldest handles go.
-const MAX_CAPTURED: usize = 64;
+/// Pictures kept for handles; past it the least recently used go. A plugin
+/// lets its handles go when it is done with them (`releaseProgramImage`), so
+/// this only bounds one that doesn't. A picture already shown stays shown:
+/// its placement holds it.
+const MAX_CAPTURED: usize = 512;
 /// How long a program may take to draw.
 const CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -35,6 +38,9 @@ struct Placed {
     first_line: VirtualTextId,
     image: Arc<CapturedImage>,
     rows: Reserved,
+    /// Drawn only in panes showing the buffer in compose view, as its blank
+    /// lines are.
+    compose_only: bool,
 }
 
 /// The rows a picture takes: blank lines under its line, after the line's
@@ -70,6 +76,23 @@ impl BufferImages {
             }
         }
         handle
+    }
+
+    /// The picture for `handle`, which counts as using it.
+    fn take_for_use(&mut self, handle: u64) -> Option<Arc<CapturedImage>> {
+        let image = self.captured.get(&handle).cloned()?;
+        if let Some(at) = self.order.iter().position(|&h| h == handle) {
+            self.order.remove(at);
+            self.order.push_back(handle);
+        }
+        Some(image)
+    }
+
+    /// `releaseProgramImage`: the plugin is done with `handle`.
+    pub(crate) fn release(&mut self, handle: u64) {
+        if self.captured.remove(&handle).is_some() {
+            self.order.retain(|&h| h != handle);
+        }
     }
 }
 
@@ -183,7 +206,8 @@ impl Editor {
         over_line: bool,
         epoch: Option<u64>,
     ) {
-        let Some(image) = self.buffer_images.captured.get(&handle).cloned() else {
+        let Some(image) = self.buffer_images.take_for_use(handle) else {
+            tracing::debug!("placeProgramImage: no picture for handle {handle}");
             return;
         };
         let Some(state) = self
@@ -232,6 +256,7 @@ impl Editor {
             first_line,
             image,
             rows,
+            compose_only,
         });
         // And so are the buffers that are.
         let windows = &self.windows;
@@ -284,7 +309,13 @@ impl crate::app::window::Window {
             rows_above: pane_state.map_or(0, |v| v.viewport.top_view_line_offset()),
         };
         let mut draws = Vec::new();
+        let composing = pane_state.is_some_and(|v| v.is_page_view());
         for p in placed {
+            // A pane that doesn't draw its blank lines doesn't draw it: rows
+            // can't say whether they were left out or are below the pane.
+            if p.compose_only && !composing {
+                continue;
+            }
             let Some(anchor) = state.virtual_texts.position_of(p.first_line) else {
                 continue;
             };

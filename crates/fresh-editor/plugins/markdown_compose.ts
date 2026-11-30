@@ -607,14 +607,31 @@ type Picture = { handle: number; cols: number; rows: number };
 const pictureCache = new Map<string, Picture | null | "pending">();
 const PICTURE_CACHE_LIMIT = 100;
 
-/** The local file an image link names, or null for a URL or a file that
- * isn't there. A relative path is the document's folder's. */
+/** Image files the `image` program is run on. Others (an `.svg`, a `.pdf`)
+ * keep the line naming them: a document can name any file, and a program
+ * that falls back to a general converter for formats it doesn't read itself
+ * shouldn't be handed whatever a document points at. */
+const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"]);
+
+/** Whether the active window's files are on this computer, where the `image`
+ * program runs. */
+function filesAreLocal(): boolean {
+  const id = editor.activeWindow();
+  const window = editor.listWindows().find((w) => w.id === id);
+  return window === undefined || !window.remote;
+}
+
+/** The local file an image link names, or null for a URL, a file that isn't
+ * there, one not of an image type, or a document on another machine. A
+ * relative path is the document's folder's. */
 function localImagePath(bufferId: number, target: string): string | null {
   // `![alt](path "title")` and `![alt](<path with spaces>)`.
   let path = target.trim();
   const angled = path.match(/^<([^>]+)>/);
   path = angled ? angled[1] : path.split(/\s+/)[0];
   if (!path || /^[a-z][a-z0-9+.-]*:/i.test(path)) return null;
+  const ext = editor.pathExtname(path).toLowerCase().replace(/^\./, "");
+  if (!IMAGE_EXTENSIONS.has(ext) || !filesAreLocal()) return null;
   if (!editor.pathIsAbsolute(path)) {
     const doc = editor.getBufferPath(bufferId);
     if (!doc) return null;
@@ -632,7 +649,13 @@ function picture(bufferId: number, path: string, width: number): Picture | null 
   const key = [tool.command, tool.args.join("\u0001"), path, String(width)].join("\u0000");
   const hit = pictureCache.get(key);
   if (hit !== undefined) return hit === "pending" ? null : hit;
-  if (pictureCache.size >= PICTURE_CACHE_LIMIT) pictureCache.clear();
+  if (pictureCache.size >= PICTURE_CACHE_LIMIT) {
+    // Pictures already placed stay shown; the handles are let go.
+    for (const entry of pictureCache.values()) {
+      if (entry !== null && entry !== "pending") editor.releaseProgramImage(entry.handle);
+    }
+    pictureCache.clear();
+  }
   pictureCache.set(key, "pending");
   const values: Record<string, string> = { file: path, width: String(width), height: String(IMAGE_MAX_ROWS) };
   const args = tool.args.map((a) => a.replace(/\{(file|width|height)\}/g, (_m, name: string) => values[name]));

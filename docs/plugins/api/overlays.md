@@ -277,7 +277,8 @@ size in cells, which is at most `cols` × `rows` (`kitten icat --place
 drawn: the program could not be started (not installed, or refused in
 an untrusted workspace), it took over 10 seconds, or it drew no image
 (its output, usually its own error, is the message). Handles of
-pictures not shown anywhere are let go once many more are made.
+pictures are kept until `releaseProgramImage` lets them go (or, for a
+plugin that never does, until many newer ones push them out).
 
 ```typescript
 captureProgramImage(command: string, args: string[], cols: number, rows: number): Promise<{
@@ -293,6 +294,21 @@ captureProgramImage(command: string, args: string[], cols: number, rows: number)
 | `args` | Its arguments |
 | `cols` | Columns of room for the picture |
 | `rows` | Rows of room for the picture |
+
+### `releaseProgramImage`
+
+Let go of a handle from `captureProgramImage` once it will not be
+placed again. A picture already shown with it stays shown. Handles not
+let go are kept until many newer ones push the least recently used
+out, after which placing them shows nothing.
+
+```typescript
+releaseProgramImage(handle: number): boolean;
+```
+
+| Parameter | Description |
+|-----------|-------------|
+| `handle` | The handle `captureProgramImage` resolved with |
 
 ### `placeProgramImage`
 

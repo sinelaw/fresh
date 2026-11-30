@@ -10,7 +10,7 @@ const editor = getEditor();
  * GIF, WebP, BMP and TIFF (and anything ImageMagick reads, where that is
  * installed). It runs in a terminal no pane shows, sized to the pane the file
  * opened in (`captureProgramImage`), and what it draws is shown in a
- * read-only buffer that takes the file's place, under a line naming the file
+ * read-only buffer that takes the file's place, under a line with the file's name
  * (`placeProgramImage`): as kitty graphics, sixel or colored half blocks,
  * depending on the terminal Fresh runs in.
  *
@@ -94,9 +94,13 @@ async function showPicture(path: string, fileBuffer: number, windowId: number): 
     editingDisabled: true,
     showLineNumbers: false,
     highlightCurrentLine: false,
-    entries: [{ text: `${path}\n` }],
+    // The name, not the whole path: a path wider than the pane would wrap,
+    // and the picture under it is placed for a one-row line.
+    entries: [{ text: `${name}\n` }],
   });
   editor.placeProgramImage(bufferId, 0, drawn.handle, PICTURE_NS, false);
+  // Placed, the picture is held by its placement: the handle isn't needed.
+  editor.releaseProgramImage(drawn.handle);
   // The picture takes the file's place.
   editor.closeBuffer(fileBuffer);
 }

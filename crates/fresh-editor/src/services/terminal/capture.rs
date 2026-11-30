@@ -118,10 +118,7 @@ pub fn capture(req: &CaptureRequest) -> Result<CapturedImage, String> {
     loop {
         let now = Instant::now();
         if now >= deadline {
-            #[allow(clippy::let_underscore_must_use)]
-            let _ = child.kill();
-            #[allow(clippy::let_underscore_must_use)]
-            let _ = child.wait();
+            stop(&mut child);
             return Err(format!(
                 "{} took over {} ms; stopped",
                 req.command,
@@ -158,11 +155,9 @@ pub fn capture(req: &CaptureRequest) -> Result<CapturedImage, String> {
             exited = matches!(child.try_wait(), Ok(Some(_)));
         }
     }
-    // A program still running when its output closed is done with it.
-    #[allow(clippy::let_underscore_must_use)]
-    let _ = child.kill();
-    #[allow(clippy::let_underscore_must_use)]
-    let _ = child.wait();
+    // A program still running when its output closed is done with it, and
+    // so is anything it left behind.
+    stop(&mut child);
     state.expire_sync();
 
     let draws: Vec<ImageDraw> = state
@@ -180,6 +175,30 @@ pub fn capture(req: &CaptureRequest) -> Result<CapturedImage, String> {
         });
     }
     Ok(bounded(draws))
+}
+
+/// Stop the program and everything it started, and reap it.
+///
+/// portable-pty starts it as the leader of a session of its own, so its
+/// process group is the program and whatever it spawned: killing only the
+/// program would leave a child that keeps the terminal open, and the thread
+/// reading it, behind.
+fn stop(child: &mut Box<dyn portable_pty::Child + Send + Sync>) {
+    #[cfg(unix)]
+    if let Some(pid) = child.process_id().and_then(|pid| i32::try_from(pid).ok()) {
+        // Already gone (it exited and was reaped) is the only failure, and
+        // fine.
+        #[allow(clippy::let_underscore_must_use)]
+        let _ = nix::sys::signal::killpg(
+            nix::unistd::Pid::from_raw(pid),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+    }
+    // Errors here mean it has exited already, which is what was wanted.
+    #[allow(clippy::let_underscore_must_use)]
+    let _ = child.kill();
+    #[allow(clippy::let_underscore_must_use)]
+    let _ = child.wait();
 }
 
 /// The draws moved to the top-left of the rectangle that holds them all,

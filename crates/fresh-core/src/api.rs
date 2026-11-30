@@ -6371,6 +6371,10 @@ pub enum PluginCommand {
         callback_id: JsCallbackId,
     },
 
+    /// A plugin is done with a handle from `CaptureProgramImage`; a picture
+    /// it placed stays shown.
+    ReleaseProgramImage { handle: u64 },
+
     /// Show a captured image under the line holding `position` (or from its
     /// own row on, with `over_line`), on blank virtual lines added for it in
     /// `namespace`. It goes with them: clearing

@@ -2430,6 +2430,10 @@ impl Editor {
                 self.handle_capture_program_image(command, args, cwd, cols, rows, callback_id);
             }
 
+            PluginCommand::ReleaseProgramImage { handle } => {
+                self.buffer_images.release(handle);
+            }
+
             PluginCommand::PlaceProgramImage {
                 buffer_id,
                 handle,

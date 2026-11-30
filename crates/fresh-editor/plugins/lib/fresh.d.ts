@@ -7607,7 +7607,8 @@ interface EditorAPI {
 	* drawn: the program could not be started (not installed, or refused in
 	* an untrusted workspace), it took over 10 seconds, or it drew no image
 	* (its output, usually its own error, is the message). Handles of
-	* pictures not shown anywhere are let go once many more are made.
+	* pictures are kept until `releaseProgramImage` lets them go (or, for a
+	* plugin that never does, until many newer ones push them out).
 	* 
 	* @param command - The program, found on PATH
 	* @param args - Its arguments
@@ -7619,6 +7620,15 @@ interface EditorAPI {
 		cols: number;
 		rows: number;
 	}>;
+	/**
+	* Let go of a handle from `captureProgramImage` once it will not be
+	* placed again. A picture already shown with it stays shown. Handles not
+	* let go are kept until many newer ones push the least recently used
+	* out, after which placing them shows nothing.
+	* 
+	* @param handle - The handle `captureProgramImage` resolved with
+	*/
+	releaseProgramImage(handle: number): boolean;
 	/**
 	* Show a picture from `captureProgramImage` in a buffer, under the line
 	* holding `position`, at the column the buffer's text starts — or in
