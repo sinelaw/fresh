@@ -9,6 +9,7 @@ on:
       - 'crates/fresh-web-poc/**'
       - 'crates/fresh-highlight*/**'
       - 'crates/fresh-markers/**'
+      - 'crates/fresh-workspace-protocol/**'
       - '.github/workflows/web-poc.yml'
   push:
     branches:
