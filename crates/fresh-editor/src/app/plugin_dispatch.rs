@@ -2013,6 +2013,16 @@ impl Editor {
                 self.handle_show_action_popup(popup_id, title, message, actions, buffer_id);
             }
 
+            PluginCommand::ShowConfirm {
+                id,
+                title,
+                message,
+                detail,
+                buttons,
+            } => {
+                self.handle_show_confirm(id, title, message, detail, buttons);
+            }
+
             PluginCommand::SetLspMenuContributions {
                 plugin_id,
                 language,
@@ -4908,6 +4918,37 @@ impl Editor {
                 serde_json::to_string(&result).unwrap_or_default(),
             );
         }
+    }
+
+    /// A plugin's question in the editor's own confirmation dialog: the same
+    /// card the quit and delete prompts use, drawn over everything the frame
+    /// holds — a floating plugin panel included, which is what an action
+    /// popup (drawn under that panel) cannot be.
+    fn handle_show_confirm(
+        &mut self,
+        id: String,
+        title: String,
+        message: String,
+        detail: String,
+        buttons: Vec<fresh_core::api::ConfirmButton>,
+    ) {
+        use crate::view::confirm::{Choice, Confirm, Tone};
+        let choices = buttons
+            .into_iter()
+            .map(|b| {
+                let tone = match b.destructive {
+                    Some(true) => Tone::Destructive,
+                    _ => Tone::Safe,
+                };
+                Choice::new(b.label, b.id, tone)
+            })
+            .collect();
+        let confirm = Confirm::new(title, message.clone(), choices).detail(detail);
+        self.start_confirm_prompt(
+            message,
+            crate::view::prompt::PromptType::PluginConfirm { id },
+            confirm,
+        );
     }
 
     fn handle_show_action_popup(

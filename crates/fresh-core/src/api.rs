@@ -5907,6 +5907,21 @@ pub enum PluginCommand {
         buffer_id: Option<usize>,
     },
 
+    /// Ask a question in the editor's confirmation dialog: a card in the
+    /// middle of the frame, over everything else (a floating panel
+    /// included), with one button per answer. The answer fires the
+    /// `confirm_result` hook with this `id` and the chosen button's id.
+    ShowConfirm {
+        /// Names the question in `confirm_result`.
+        id: String,
+        title: String,
+        message: String,
+        /// A quieter second paragraph (a path, a name); empty for none.
+        detail: String,
+        /// The answers, in order of consequence; the last is what Esc means.
+        buttons: Vec<ConfirmButton>,
+    },
+
     /// Contribute (or replace, or clear) a set of menu rows for the
     /// LSP-Servers popup (the popup opened by clicking the LSP
     /// indicator). Each plugin owns its own slice keyed by
@@ -7421,6 +7436,44 @@ pub enum OpenInSystemAppResult {
     Failed { error: String },
 }
 
+/// One answer in a `showConfirm` dialog.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct ConfirmButton {
+    /// Returned as `button_id` in the `confirm_result` event. Unique among
+    /// the dialog's buttons.
+    pub id: String,
+    /// What the button says, spelled in full ("Open in Browser", not "(o)").
+    pub label: String,
+    /// The answer loses work or deletes something. A destructive button is
+    /// never the one the dialog opens on.
+    #[serde(default)]
+    #[ts(optional)]
+    pub destructive: Option<bool>,
+}
+
+/// Options for showConfirm
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct ConfirmOptions {
+    /// Names the question in the `confirm_result` event.
+    pub id: String,
+    /// The dialog's title.
+    pub title: String,
+    /// The question.
+    pub message: String,
+    /// A quieter second paragraph: a path, a file list, a name.
+    #[serde(default)]
+    #[ts(optional)]
+    pub detail: Option<String>,
+    /// The answers, in order of consequence, the retreat last: Esc chooses
+    /// the last button. The dialog opens on the first one that is not
+    /// destructive.
+    pub buttons: Vec<ConfirmButton>,
+}
+
 /// Options for showActionPopup
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
@@ -8344,6 +8397,8 @@ mod fromjs_impls {
         ActionSpec,
         ActionPopupAction,
         ActionPopupOptions,
+        ConfirmButton,
+        ConfirmOptions,
         AddMenuItemOptions,
         FileExplorerMenuItemOptions,
         TabMenuItemOptions,

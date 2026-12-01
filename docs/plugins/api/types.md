@@ -514,6 +514,60 @@ type CompareSide = {
 };
 ```
 
+### `ConfirmButton`
+
+One answer in a `showConfirm` dialog.
+
+```typescript
+type ConfirmButton = {
+  /**
+  * Returned as `button_id` in the `confirm_result` event. Unique among
+  * the dialog's buttons.
+  */
+  id: string;
+  /**
+  * What the button says, spelled in full ("Open in Browser", not "(o)").
+  */
+  label: string;
+  /**
+  * The answer loses work or deletes something. A destructive button is
+  * never the one the dialog opens on.
+  */
+  destructive?: boolean;
+};
+```
+
+### `ConfirmOptions`
+
+Options for showConfirm
+
+```typescript
+type ConfirmOptions = {
+  /**
+  * Names the question in the `confirm_result` event.
+  */
+  id: string;
+  /**
+  * The dialog's title.
+  */
+  title: string;
+  /**
+  * The question.
+  */
+  message: string;
+  /**
+  * A quieter second paragraph: a path, a file list, a name.
+  */
+  detail?: string;
+  /**
+  * The answers, in order of consequence, the retreat last: Esc chooses
+  * the last button. The dialog opens on the first one that is not
+  * destructive.
+  */
+  buttons: Array<ConfirmButton>;
+};
+```
+
 ### `CreatePreparingWindowOptions`
 
 Options for `createPreparingWindow` — a workspace opened before its

@@ -1154,6 +1154,52 @@ type ActionPopupOptions = {
 	buffer_id?: number;
 };
 /**
+* One answer in a `showConfirm` dialog.
+*/
+type ConfirmButton = {
+	/**
+	* Returned as `button_id` in the `confirm_result` event. Unique among
+	* the dialog's buttons.
+	*/
+	id: string;
+	/**
+	* What the button says, spelled in full ("Open in Browser", not "(o)").
+	*/
+	label: string;
+	/**
+	* The answer loses work or deletes something. A destructive button is
+	* never the one the dialog opens on.
+	*/
+	destructive?: boolean;
+};
+/**
+* Options for showConfirm
+*/
+type ConfirmOptions = {
+	/**
+	* Names the question in the `confirm_result` event.
+	*/
+	id: string;
+	/**
+	* The dialog's title.
+	*/
+	title: string;
+	/**
+	* The question.
+	*/
+	message: string;
+	/**
+	* A quieter second paragraph: a path, a file list, a name.
+	*/
+	detail?: string;
+	/**
+	* The answers, in order of consequence, the retreat last: Esc chooses
+	* the last button. The dialog opens on the first one that is not
+	* destructive.
+	*/
+	buttons: Array<ConfirmButton>;
+};
+/**
 * Options for `editor.addMenuItem` — one plugin-contributed row in an
 * existing menu bar menu.
 *
@@ -8503,6 +8549,26 @@ interface EditorAPI {
 	*/
 	showActionPopup(opts: ActionPopupOptions): boolean;
 	/**
+	* Ask a question in the editor's confirmation dialog
+	* 
+	* The dialog is the one the editor asks its own questions in (quit with
+	* unsaved changes, delete a file): a card in the middle of the frame,
+	* over everything else — a floating panel such as a full-screen board
+	* included — with one button per answer. List the answers in order of
+	* consequence with the retreat last: Esc chooses the last button, and
+	* the dialog never opens on a `destructive` one.
+	* 
+	* The answer fires `confirm_result` with the dialog's `id` and the
+	* chosen button's id. Opening another prompt or dialog replaces this
+	* one, which then answers `""`.
+	* 
+	* Button ids must be unique, and there must be at least one; otherwise
+	* the call throws, as do options that don't match the type.
+	* 
+	* @param opts - The dialog's id, title, message, optional detail, and buttons
+	*/
+	showConfirm(opts: ConfirmOptions): boolean;
+	/**
 	* Contribute a row to one of the menu bar's menus (e.g. a "Show Dock"
 	* toggle under "View"). The target menu and the neighbour named by
 	* `after` / `before` are matched by stable id (a menu `id`, an item's
@@ -10001,6 +10067,13 @@ interface HookEventMap {
 	action_popup_result: {
 		popup_id: string;
 		action_id: string;
+	};
+	/** The user answered a dialog opened with `editor.showConfirm`:
+	*  `button_id` is the chosen button's id (Esc chooses the last one), or
+	*  `""` when the dialog went away unanswered. */
+	confirm_result: {
+		id: string;
+		button_id: string;
 	};
 	/**
 	* User clicked a plugin-registered status-bar token. Subscribers

@@ -22,8 +22,6 @@ import {
   flexSpacer,
   hintBar,
   label,
-  labeledSection,
-  popup,
   row,
   spacer,
   styledRow,
@@ -183,53 +181,6 @@ export interface ViewInput {
   /** The notice reports something done (a page opened in the browser)
    *  rather than something that failed: drawn plain, not as an alarm. */
   noticeIsInfo?: boolean;
-  /** A card waiting on the user's word before it opens outside the
-   *  editor: its name and where it opens (`your browser`). */
-  confirm?: { name: string; where: string } | null;
-  /** The board's inner size, in cells, to centre the confirmation in:
-   *  the board covers the screen, so this is the screen less its frame. */
-  inner?: { width: number; height: number };
-}
-
-/** Widget keys of the open-outside confirmation. */
-export const CONFIRM_KEY = "wb-confirm";
-export const CONFIRM_OPEN_KEY = "wb-confirm-open";
-export const CONFIRM_CANCEL_KEY = "wb-confirm-cancel";
-
-/** The confirmation a card that opens outside the editor asks first: a
- *  box over the top of the board, the board still behind it. */
-export const CONFIRM_WIDTH = 64;
-/** Rows the confirmation takes: its frame and three lines. */
-export const CONFIRM_HEIGHT = 5;
-
-export function confirmSpec(
-  confirm: { name: string; where: string },
-  inner?: { width: number; height: number },
-): WidgetSpec {
-  const box = labeledSection({
-    label: "Open outside Fresh?",
-    widthCols: CONFIRM_WIDTH,
-    child: col(
-      label([
-        { text: confirm.name, style: { bold: true } },
-        { text: ` opens in ${confirm.where}.` },
-      ], { wrap: true }),
-      label("The board stays open.", { style: { fg: DIM } }),
-      row(
-        button(`Open in ${confirm.where}`, { key: CONFIRM_OPEN_KEY, intent: "primary" }),
-        spacer(2),
-        button("Cancel", { key: CONFIRM_CANCEL_KEY }),
-      ),
-    ),
-  });
-  // Centred on the board when its size is known, else under the lens bar.
-  const anchor: [number, number] | undefined = inner
-    ? [
-      Math.max(0, Math.floor((inner.height - CONFIRM_HEIGHT) / 2)),
-      Math.max(0, Math.floor((inner.width - CONFIRM_WIDTH) / 2)),
-    ]
-    : undefined;
-  return popup(row(box), { key: CONFIRM_KEY, anchor });
 }
 
 /** What a card says about itself, one short phrase. */
@@ -555,8 +506,7 @@ export function boardSpec(groups: readonly Group[], input: ViewInput): WidgetSpe
   return row(...groups.flatMap((g, i) => (i === 0 ? [columnSpec(g, input)] : [spacer(2), columnSpec(g, input)])));
 }
 
-export function hints(lens: LensId, confirming = false): HintEntry[] {
-  if (confirming) return [{ keys: "Enter", label: "choose" }, { keys: "←/→", label: "button" }, { keys: "Esc", label: "cancel" }];
+export function hints(lens: LensId): HintEntry[] {
   const out: HintEntry[] = [
     { keys: "Enter", label: "open" },
     { keys: "n", label: "next waiting" },
@@ -581,16 +531,14 @@ export function panelSpec(input: ViewInput): WidgetSpec {
   const filler = input.cards.length === 0 ? [flexSpacer()] : [];
   const noticeStyle = input.noticeIsInfo ? { fg: ACCENT } : { fg: STATE_MARK.blocked.fg, bold: true };
   const notice = input.notice ? [label(` ${input.notice}`, { style: noticeStyle })] : [];
-  const confirm = input.confirm ? [confirmSpec(input.confirm, input.inner)] : [];
   return col(
     headerSpec(input.lens, input.cards, iconsFor(input)),
     divider({ style: { fg: RULE } }),
-    ...confirm,
     body,
     ...filler,
     ...notice,
     divider({ style: { fg: RULE } }),
-    hintBar(hints(input.lens, !!input.confirm)),
+    hintBar(hints(input.lens)),
   );
 }
 

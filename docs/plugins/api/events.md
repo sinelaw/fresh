@@ -693,6 +693,19 @@ action_popup_result: {
 };
 ```
 
+#### `confirm_result`
+
+The user answered a dialog opened with `editor.showConfirm`:
+ `button_id` is the chosen button's id (Esc chooses the last one), or
+ `""` when the dialog went away unanswered.
+
+```typescript
+confirm_result: {
+  id: string;
+  button_id: string;
+};
+```
+
 #### `status_bar_token_clicked`
 
 User clicked a plugin-registered status-bar token. Subscribers
