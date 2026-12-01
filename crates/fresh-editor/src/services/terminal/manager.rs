@@ -472,7 +472,13 @@ impl TerminalManager {
         extra_env: HashMap<String, String>,
     ) -> Result<TerminalHandle, String> {
         let (px_width, px_height) = pixel_size(&self.graphics, cols, rows);
-        let pty_pair = open_pty(cols, rows, px_width, px_height)?;
+        let pty_pair = open_pty(
+            terminal_wrapper.pty.as_ref(),
+            cols,
+            rows,
+            px_width,
+            px_height,
+        )?;
         let cwd_is_local = !terminal_wrapper.manages_cwd;
 
         // OSC 7577: the token must stay on this machine, with this user.
@@ -706,18 +712,22 @@ impl TerminalManager {
 /// Open a native PTY of the given size, mapping the platform error into a
 /// human-readable string (with a ConPTY hint on Windows).
 pub(super) fn open_pty(
+    host: Option<&crate::services::authority::PtyHost>,
     cols: u16,
     rows: u16,
     pixel_width: u16,
     pixel_height: u16,
 ) -> Result<portable_pty::PtyPair, String> {
-    native_pty_system()
-        .openpty(PtySize {
-            rows,
-            cols,
-            pixel_width,
-            pixel_height,
-        })
+    let size = PtySize {
+        rows,
+        cols,
+        pixel_width,
+        pixel_height,
+    };
+    match host {
+        Some(host) => host.0.openpty(size),
+        None => native_pty_system().openpty(size),
+    }
         .map_err(|e| {
             #[cfg(windows)]
             {
@@ -749,6 +759,7 @@ fn build_shell_command(
         command: shell,
         args: cmd_args,
         manages_cwd: skip_cwd,
+        ..
     } = terminal_wrapper;
     tracing::info!("Spawning terminal with shell: {}", shell);
 

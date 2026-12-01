@@ -141,6 +141,20 @@ pub struct TerminalWrapper {
     /// authorities this is false so the host shell honours the per-
     /// terminal cwd the editor passes in.
     pub manages_cwd: bool,
+    /// Where the terminal's PTY is opened: this machine's (none), or another
+    /// party's, such as a workspace server running the terminal on its host.
+    pub pty: Option<PtyHost>,
+}
+
+/// A source of PTYs other than this machine's: the terminal manager opens
+/// the terminal through it instead of `native_pty_system()`.
+#[derive(Clone)]
+pub struct PtyHost(pub Arc<dyn portable_pty::PtySystem + Send + Sync>);
+
+impl std::fmt::Debug for PtyHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PtyHost(..)")
+    }
 }
 
 impl TerminalWrapper {
@@ -151,6 +165,7 @@ impl TerminalWrapper {
             command: crate::services::terminal::manager::detect_shell(),
             args: Vec::new(),
             manages_cwd: false,
+            pty: None,
         }
     }
 
@@ -167,6 +182,7 @@ impl TerminalWrapper {
             command: "ssh".to_string(),
             args: build_ssh_terminal_args(params, remote_dir),
             manages_cwd: true,
+            pty: None,
         }
     }
 
@@ -181,6 +197,7 @@ impl TerminalWrapper {
             command: "kubectl".to_string(),
             args: build_kube_terminal_args(target, base_env),
             manages_cwd: true,
+            pty: None,
         }
     }
 
@@ -529,6 +546,19 @@ impl Authority {
         let Some((cmd, rest)) = argv.split_first() else {
             return self.terminal_wrapper.clone();
         };
+        // A terminal opened somewhere else (a workspace server) runs the
+        // argv there, wherever its PTY comes from.
+        let mut wrapper = self.terminal_command_here(cmd, rest, argv);
+        wrapper.pty = self.terminal_wrapper.pty.clone();
+        wrapper
+    }
+
+    fn terminal_command_here(
+        &self,
+        cmd: &String,
+        rest: &[String],
+        argv: &[String],
+    ) -> TerminalWrapper {
         match &self.command_wrap {
             CommandWrap::Direct => {
                 // Local: the command is the PTY child; cwd is the terminal's.
@@ -536,6 +566,7 @@ impl Authority {
                     command: cmd.clone(),
                     args: rest.to_vec(),
                     manages_cwd: false,
+                    pty: None,
                 }
             }
             CommandWrap::Prefix(prefix) => {
@@ -548,6 +579,7 @@ impl Authority {
                     command: prefix[0].clone(),
                     args,
                     manages_cwd: true,
+                    pty: None,
                 }
             }
             CommandWrap::Ssh { params, remote_dir } => {
@@ -558,6 +590,7 @@ impl Authority {
                     command: "ssh".to_string(),
                     args: build_ssh_agent_terminal_args(params, remote_dir.as_deref(), argv),
                     manages_cwd: true,
+                    pty: None,
                 }
             }
             CommandWrap::Kube { target, base_env } => {
@@ -568,6 +601,7 @@ impl Authority {
                     command: "kubectl".to_string(),
                     args: build_kube_agent_terminal_args(target, base_env, argv),
                     manages_cwd: true,
+                    pty: None,
                 }
             }
         }
@@ -813,6 +847,7 @@ impl Authority {
                 command,
                 args,
                 manages_cwd,
+                pty: None,
             },
         };
 
@@ -1616,6 +1651,7 @@ mod tests {
                 "bash".into(),
             ],
             manages_cwd: true,
+            pty: None,
         };
         let override_shell = crate::config::TerminalShellConfig {
             command: "/usr/local/bin/fish".into(),

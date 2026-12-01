@@ -17,6 +17,10 @@
 //! - **Language servers**: [`ServerLongRunningSpawner`], each server a
 //!   process the workspace server pipes to us (`proc.pipe`), so the
 //!   editor's own LSP client talks to it as to a local child.
+//! - **Terminals**: [`ServerPty`], a PTY system whose terminals the server
+//!   runs on its host (`term.*`): shared with every client of the
+//!   workspace, and still running when the editor goes. The editor's own
+//!   emulator draws them.
 //!
 //! What the server refuses because its workspace is restricted is retried
 //! once the editor's own trust allows it: trusting here trusts the server's
@@ -28,10 +32,10 @@ use std::sync::Arc;
 
 use anyhow::{anyhow, Context};
 use fresh_workspace_protocol::client::{error_code, Client, Killer, Pipe};
-use fresh_workspace_protocol::msg;
+use fresh_workspace_protocol::msg::{self, Event, Route};
 use tokio::io::AsyncBufReadExt;
 
-use crate::services::authority::{Authority, CommandWrap, TerminalWrapper};
+use crate::services::authority::{Authority, CommandWrap, PtyHost, TerminalWrapper};
 use crate::services::env_provider::EnvProvider;
 use crate::services::remote::{
     shell_quote, AgentChannel, AgentResponse, ChildIn, ChildOut, ExternalChild, LongRunningSpawner,
@@ -207,6 +211,309 @@ impl LongRunningSpawner for ServerLongRunningSpawner {
     }
 }
 
+// ---- terminals ---------------------------------------------------------------
+
+/// The program a terminal wrapper names for "the user's shell, as the
+/// server starts it": a terminal running anything else runs that command
+/// line in the shell instead.
+pub const SERVER_SHELL: &str = "fresh-workspace-server-shell";
+
+/// Terminals on the workspace server's host: a PTY whose output is the
+/// server's `term.data`, whose input is `term.input`, and whose size is
+/// `term.resize`. The editor's own emulator draws it, as any terminal.
+pub struct ServerPty {
+    client: Client,
+    trust: Arc<WorkspaceTrust>,
+    runtime: LiveRuntime,
+}
+
+/// One server terminal, shared by its master, slave and child ends.
+struct TermShared {
+    client: Client,
+    trust: Arc<WorkspaceTrust>,
+    runtime: LiveRuntime,
+    /// Its id on the server, once the slave started it.
+    term: std::sync::Mutex<Option<u64>>,
+    size: std::sync::Mutex<portable_pty::PtySize>,
+    output: std::sync::Mutex<Option<std::sync::mpsc::Sender<Vec<u8>>>>,
+    reader: std::sync::Mutex<Option<std::sync::mpsc::Receiver<Vec<u8>>>>,
+    /// Set when it ended.
+    ended: (std::sync::Mutex<bool>, std::sync::Condvar),
+}
+
+impl TermShared {
+    fn term(&self) -> Option<u64> {
+        *self.term.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn end(&self) {
+        self.output.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let (lock, cv) = &self.ended;
+        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        cv.notify_all();
+    }
+
+    fn has_ended(&self) -> bool {
+        *self.ended.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl portable_pty::PtySystem for ServerPty {
+    fn openpty(&self, size: portable_pty::PtySize) -> anyhow::Result<portable_pty::PtyPair> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let shared = Arc::new(TermShared {
+            client: self.client.clone(),
+            trust: self.trust.clone(),
+            runtime: self.runtime.clone(),
+            term: std::sync::Mutex::new(None),
+            size: std::sync::Mutex::new(size),
+            output: std::sync::Mutex::new(Some(tx)),
+            reader: std::sync::Mutex::new(Some(rx)),
+            ended: (std::sync::Mutex::new(false), std::sync::Condvar::new()),
+        });
+        Ok(portable_pty::PtyPair {
+            slave: Box::new(ServerSlave(shared.clone())),
+            master: Box::new(ServerMaster(shared)),
+        })
+    }
+}
+
+struct ServerSlave(Arc<TermShared>);
+
+impl portable_pty::SlavePty for ServerSlave {
+    fn spawn_command(
+        &self,
+        cmd: portable_pty::CommandBuilder,
+    ) -> anyhow::Result<Box<dyn portable_pty::Child + Send + Sync>> {
+        let sh = &self.0;
+        let argv: Vec<String> = cmd
+            .get_argv()
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        // The user's shell as the server starts it, or a command line in it.
+        let command = match argv.split_first() {
+            None => None,
+            Some((p, _)) if p == SERVER_SHELL => None,
+            Some(_) => Some(
+                argv.iter()
+                    .map(|a| shell_quote(a))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
+        };
+        let size = *sh.size.lock().unwrap_or_else(|e| e.into_inner());
+        let req = msg::TermOpen {
+            cols: size.cols,
+            rows: size.rows,
+            name: None,
+            command,
+        };
+        let client = sh.client.clone();
+        let trust = sh.trust.clone();
+        let opened = sh.runtime.block_on(async move {
+            match client.call(&req).await {
+                // The editor's trust allows a terminal: so does the
+                // server's workspace, now.
+                Err(e)
+                    if error_code(&e) == Some("untrusted")
+                        && trust.level() == TrustLevel::Trusted =>
+                {
+                    client.call(&msg::WorkspaceTrust {}).await?;
+                    client.call(&req).await
+                }
+                other => other,
+            }
+        })?;
+        let id = opened.term;
+        *sh.term.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
+        // Its output, until it ends.
+        let mut events = sh.client.follow(Route::Term(id));
+        let fwd = sh.clone();
+        let _forward = sh.runtime.spawn(async move {
+            use base64::Engine;
+            while let Some(ev) = events.recv().await {
+                match ev {
+                    Event::TermData(d) => {
+                        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&d.data)
+                        {
+                            let out = fwd.output.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Some(tx) = out.as_ref() {
+                                let _ = tx.send(bytes);
+                            }
+                        }
+                    }
+                    Event::TermExit { .. } => break,
+                    _ => {}
+                }
+            }
+            fwd.client.unfollow(Route::Term(id));
+            fwd.end();
+        });
+        Ok(Box::new(ServerChild(sh.clone())))
+    }
+}
+
+struct ServerMaster(Arc<TermShared>);
+
+/// A terminal's output, read on the terminal manager's reader thread.
+struct ServerReader {
+    rx: std::sync::mpsc::Receiver<Vec<u8>>,
+    pending: Vec<u8>,
+}
+
+impl std::io::Read for ServerReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.pending.is_empty() {
+            match self.rx.recv() {
+                Ok(bytes) => self.pending = bytes,
+                // It ended.
+                Err(_) => return Ok(0),
+            }
+        }
+        let n = buf.len().min(self.pending.len());
+        buf[..n].copy_from_slice(&self.pending[..n]);
+        self.pending.drain(..n);
+        Ok(n)
+    }
+}
+
+/// A terminal's input, written on the terminal manager's writer thread.
+struct ServerWriter(Arc<TermShared>);
+
+impl std::io::Write for ServerWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        use base64::Engine;
+        let Some(term) = self.0.term() else {
+            return Err(std::io::Error::other("the terminal has not started"));
+        };
+        let req = msg::TermInput {
+            term,
+            data: String::new(),
+            data64: Some(base64::engine::general_purpose::STANDARD.encode(buf)),
+        };
+        let client = self.0.client.clone();
+        self.0
+            .runtime
+            .block_on(async move { client.call(&req).await })
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl portable_pty::MasterPty for ServerMaster {
+    fn resize(&self, size: portable_pty::PtySize) -> anyhow::Result<()> {
+        *self.0.size.lock().unwrap_or_else(|e| e.into_inner()) = size;
+        if let Some(term) = self.0.term() {
+            let client = self.0.client.clone();
+            let req = msg::TermResize {
+                term,
+                cols: size.cols,
+                rows: size.rows,
+            };
+            self.0
+                .runtime
+                .block_on(async move { client.call(&req).await })?;
+        }
+        Ok(())
+    }
+
+    fn get_size(&self) -> anyhow::Result<portable_pty::PtySize> {
+        Ok(*self.0.size.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    fn try_clone_reader(&self) -> anyhow::Result<Box<dyn std::io::Read + Send>> {
+        let rx = self
+            .0
+            .reader
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .ok_or_else(|| anyhow!("a server terminal's output has one reader"))?;
+        Ok(Box::new(ServerReader {
+            rx,
+            pending: Vec::new(),
+        }))
+    }
+
+    fn take_writer(&self) -> anyhow::Result<Box<dyn std::io::Write + Send>> {
+        Ok(Box::new(ServerWriter(self.0.clone())))
+    }
+
+    #[cfg(unix)]
+    fn process_group_leader(&self) -> Option<libc::pid_t> {
+        None
+    }
+
+    #[cfg(unix)]
+    fn as_raw_fd(&self) -> Option<std::os::unix::io::RawFd> {
+        None
+    }
+
+    #[cfg(unix)]
+    fn tty_name(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+}
+
+/// A server terminal's shell, as the terminal manager waits for and kills
+/// it.
+struct ServerChild(Arc<TermShared>);
+
+impl std::fmt::Debug for ServerChild {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ServerChild({:?})", self.0.term())
+    }
+}
+
+impl portable_pty::ChildKiller for ServerChild {
+    fn kill(&mut self) -> std::io::Result<()> {
+        if let Some(term) = self.0.term() {
+            let client = self.0.client.clone();
+            self.0
+                .runtime
+                .block_on(async move { client.call(&msg::TermClose { term }).await })
+                .map_err(|e| std::io::Error::other(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
+        Box::new(ServerChild(self.0.clone()))
+    }
+}
+
+impl portable_pty::Child for ServerChild {
+    fn try_wait(&mut self) -> std::io::Result<Option<portable_pty::ExitStatus>> {
+        Ok(self
+            .0
+            .has_ended()
+            .then(|| portable_pty::ExitStatus::with_exit_code(0)))
+    }
+
+    fn wait(&mut self) -> std::io::Result<portable_pty::ExitStatus> {
+        let (lock, cv) = &self.0.ended;
+        let mut ended = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while !*ended {
+            ended = cv.wait(ended).unwrap_or_else(|e| e.into_inner());
+        }
+        Ok(portable_pty::ExitStatus::with_exit_code(0))
+    }
+
+    fn process_id(&self) -> Option<u32> {
+        None
+    }
+
+    #[cfg(windows)]
+    fn as_raw_handle(&self) -> Option<std::os::windows::io::RawHandle> {
+        None
+    }
+}
+
 /// Connect to the workspace server at `addr` (`host:port`), open the folder
 /// `root` on its machine as a workspace, and assemble the [`Authority`]
 /// that reaches it. Runs on (and keeps) a runtime of its own.
@@ -274,7 +581,18 @@ pub fn connect(
             filesystem: Arc::new(filesystem),
             process_spawner,
             long_running_spawner: long_running,
-            terminal_wrapper: TerminalWrapper::host_shell(),
+            // The user's shell on the server's host, as the server starts
+            // it; an agent's command line runs in it (`terminal_command`).
+            terminal_wrapper: TerminalWrapper {
+                command: SERVER_SHELL.to_string(),
+                args: Vec::new(),
+                manages_cwd: true,
+                pty: Some(PtyHost(Arc::new(ServerPty {
+                    client: client.clone(),
+                    trust: trust.clone(),
+                    runtime: rt.clone(),
+                }))),
+            },
             display_label: label,
             path_translation: None,
             workspace_trust: trust,

@@ -123,6 +123,7 @@ impl Authority {
                         build_ssh_agent_terminal_args(params, Some(&dir), &argv)
                     },
                     manages_cwd: true,
+                    pty: None,
                 }
             }
             // No command: the authority's own shell.
