@@ -628,6 +628,11 @@ impl Editor {
         // carried by the MoveCursor event — see Cursor::virtual_lines_below).
         if virtual_lines_below > 0 {
             self.active_cursors_mut().primary_mut().virtual_lines_below = virtual_lines_below;
+        } else if click_target.wrap_end {
+            // Past the content of a row wrapped inside a run: the caret is
+            // drawn at the end of the clicked row, not at the start of the
+            // row below that draws the byte (see Cursor::wrap_end_at).
+            self.active_cursors_mut().primary_mut().wrap_end_at = Some(target_position);
         }
 
         // Start text selection drag for potential mouse drag

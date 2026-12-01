@@ -19,6 +19,9 @@ pub(crate) struct SelectionContext {
     pub block_rects: Vec<(usize, usize, usize, usize)>,
     pub cursor_positions: Vec<usize>,
     pub primary_cursor_position: usize,
+    /// Whether the primary cursor is drawn at the end of the row above its
+    /// byte (`Cursor::at_wrap_end`): the row whose `wrap_end` it is claims it.
+    pub primary_at_wrap_end: bool,
     /// The primary cursor's selection range, when it has a non-empty one.
     /// Drives occurrence highlighting: a selection suppresses the cursor-word
     /// highlight and highlights its own matches instead (issue #3011).

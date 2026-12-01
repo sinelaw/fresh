@@ -185,10 +185,12 @@ impl crate::app::window::Window {
                 .primary();
             let row = self
                 .current_pane_view(split_id)
-                .and_then(|view| view.find_visual_row(primary.position));
+                .and_then(|view| view.cursor_row(primary.position, primary.at_wrap_end()));
             let col = primary
                 .sticky_column
-                .or_else(|| self.byte_to_visual_column(split_id, primary.position))
+                .or_else(|| {
+                    self.cursor_visual_column(split_id, primary.position, primary.at_wrap_end())
+                })
                 .unwrap_or(0);
             (row, col)
         };
@@ -420,6 +422,13 @@ impl crate::app::window::Window {
             }
         }
 
+        // Entries queued by a previous action whose events never applied must
+        // not leak into this action's cursor moves.
+        let active_buffer = self.active_buffer();
+        if let Some(state) = self.buffers.get_mut(&active_buffer) {
+            state.pending_wrap_end.clear();
+        }
+
         // First, collect cursor data we need (to avoid borrow conflicts).
         // Use the *effective* active split + buffer so that cursor motion in
         // a focused buffer-group panel reads the panel's own cursors and
@@ -462,6 +471,7 @@ impl crate::app::window::Window {
                         cursor.anchor,
                         cursor.sticky_column,
                         cursor.deselect_on_move,
+                        cursor.at_wrap_end(),
                         at_line_ending,
                         at_line_start,
                     )
@@ -470,6 +480,8 @@ impl crate::app::window::Window {
         };
 
         let mut events = Vec::new();
+        // Cursors this action leaves at a wrap end (`Cursor::wrap_end_at`).
+        let mut wrap_ends = Vec::new();
 
         for (
             cursor_id,
@@ -477,11 +489,12 @@ impl crate::app::window::Window {
             anchor,
             sticky_column,
             deselect_on_move,
+            at_wrap_end,
             at_line_ending,
             at_line_start,
         ) in cursor_data
         {
-            let (new_pos, new_sticky) = match &visual_action {
+            let (new_pos, new_sticky, new_wrap_end) = match &visual_action {
                 VisualAction::UpDown {
                     direction,
                     is_select,
@@ -505,8 +518,12 @@ impl crate::app::window::Window {
                         position
                     };
 
-                    // Calculate current visual column from cached layout
-                    let current_visual_col = self.byte_to_visual_column(split_id, from_pos)?;
+                    // Calculate current visual column from cached layout.
+                    // A motion that starts from the selection's other edge
+                    // does not start from the caret, so not from its wrap end.
+                    let wrap_end_here = at_wrap_end && from_pos == position;
+                    let current_visual_col =
+                        self.cursor_visual_column(split_id, from_pos, wrap_end_here)?;
 
                     let goal_visual_col = if let Some(sticky) = sticky_column {
                         sticky
@@ -514,8 +531,14 @@ impl crate::app::window::Window {
                         current_visual_col
                     };
 
-                    match self.move_visual_line(split_id, from_pos, goal_visual_col, *direction) {
-                        Some((pos, goal)) => (pos, Some(goal)),
+                    match self.move_cursor_visual_line(
+                        split_id,
+                        from_pos,
+                        wrap_end_here,
+                        goal_visual_col,
+                        *direction,
+                    ) {
+                        Some((pos, goal, wrap_end)) => (pos, Some(goal), wrap_end),
                         None => {
                             // Target visual row is past the cached view-line
                             // mappings — the destination row isn't in the
@@ -535,7 +558,7 @@ impl crate::app::window::Window {
                                 *direction,
                                 _estimated_line_length,
                             ) {
-                                Some((pos, goal)) => (pos, Some(goal)),
+                                Some((pos, goal)) => (pos, Some(goal), false),
                                 // Either wrap is off, or this cursor is at the
                                 // buffer's edge. Both are cases the byte-based
                                 // movers answer — including the edge, where
@@ -557,22 +580,30 @@ impl crate::app::window::Window {
                 VisualAction::LineEnd { .. } => {
                     // Allow advancing to next visual segment only if not at a physical line ending
                     let allow_advance = !at_line_ending;
-                    match self.visual_line_end(split_id, position, allow_advance) {
+                    match self.cursor_line_end(split_id, position, at_wrap_end, allow_advance) {
+                        // A row wrapped inside a run ends past its last
+                        // character, which is also the first byte of the row
+                        // below: the cursor goes there and is drawn on this
+                        // row (`Cursor::wrap_end_at`), so text typed at `End`
+                        // goes after the row's last character, not before it.
+                        Some((end_pos, true)) => (end_pos, None, true),
                         // The row reports its end as the last source byte it
                         // drew, which is one cell short when that byte is a
                         // content character — every row a compose-mode soft
                         // break wrapped, since the break consumes the space it
                         // fell on. The row owns and draws the position past it
                         // (`end_exclusive`), so the caret stays on the row.
-                        Some(end_pos) => (self.step_past_row_end_char(end_pos), None),
+                        Some((end_pos, false)) => {
+                            (self.step_past_row_end_char(end_pos), None, false)
+                        }
                         None => return None,
                     }
                 }
                 VisualAction::LineStart { .. } => {
                     // Allow advancing to previous visual segment only if not at a physical line start
                     let allow_advance = !at_line_start;
-                    match self.visual_line_start(split_id, position, allow_advance) {
-                        Some(start_pos) => (start_pos, None),
+                    match self.cursor_line_start(split_id, position, at_wrap_end, allow_advance) {
+                        Some(start_pos) => (start_pos, None, false),
                         None => return None,
                     }
                 }
@@ -602,6 +633,15 @@ impl crate::app::window::Window {
                 old_sticky_column: sticky_column,
                 new_sticky_column: new_sticky,
             });
+            if new_wrap_end {
+                wrap_ends.push((cursor_id, new_pos));
+            }
+        }
+
+        if !wrap_ends.is_empty() {
+            if let Some(state) = self.buffers.get_mut(&active_buffer) {
+                state.pending_wrap_end.extend(wrap_ends);
+            }
         }
 
         if events.is_empty() {

@@ -97,6 +97,9 @@ impl PaneView {
             if let Some(end) = row.end_exclusive.as_mut() {
                 *end = map(*end)?;
             }
+            if let Some(end) = row.wrap_end.as_mut() {
+                *end = map(*end)?;
+            }
         }
         Some(view)
     }
@@ -165,39 +168,62 @@ impl PaneView {
             .position(|m| m.end_exclusive == Some(byte_pos))
     }
 
-    /// The visual column of `byte_pos` within its row.
-    pub fn byte_to_visual_column(&self, byte_pos: usize) -> Option<usize> {
-        let row = self.rows.get(self.find_visual_row(byte_pos)?)?;
-        for (visual_col, &char_idx) in row.visual_to_char.iter().enumerate() {
-            if let Some(source_byte) = row.char_source_bytes.get(char_idx).and_then(|b| *b) {
-                if source_byte == byte_pos {
-                    return Some(visual_col);
-                }
-                // Past the byte: the previous column is the one.
-                if source_byte > byte_pos {
-                    return Some(visual_col.saturating_sub(1));
-                }
+    /// Which visual row a cursor at `byte_pos` is on. `wrap_end` is
+    /// `Cursor::at_wrap_end`: such a cursor sits past the last character of
+    /// the row whose `wrap_end` it is, not at the start of the row below that
+    /// draws its byte.
+    pub fn cursor_row(&self, byte_pos: usize, wrap_end: bool) -> Option<usize> {
+        if wrap_end {
+            if let Some(idx) = self.rows.iter().position(|m| m.wrap_end == Some(byte_pos)) {
+                return Some(idx);
             }
         }
-        // At or past the end of the row: the column just after the last
-        // *source-backed* cell. Trailing cells that map to no source byte are
-        // purely visual (indentation guides synthesised on a blank line
-        // inside an indented block); counting them would push the column
-        // right by one per guide, so a Down onto the next line would land one
-        // column too far (issue #2564).
-        let last_real_col = row
-            .visual_to_char
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, &char_idx)| {
-                row.char_source_bytes
-                    .get(char_idx)
-                    .is_some_and(|b| b.is_some())
-            })
-            .map(|(visual_col, _)| visual_col + 1)
-            .unwrap_or(0);
-        Some(last_real_col)
+        self.find_visual_row(byte_pos)
+    }
+
+    /// The visual column of `byte_pos` within its row.
+    pub fn byte_to_visual_column(&self, byte_pos: usize) -> Option<usize> {
+        self.cursor_visual_column(byte_pos, false)
+    }
+
+    /// The visual column of a cursor at `byte_pos` within its row (see
+    /// [`Self::cursor_row`] for `wrap_end`).
+    pub fn cursor_visual_column(&self, byte_pos: usize, wrap_end: bool) -> Option<usize> {
+        let row = self.rows.get(self.cursor_row(byte_pos, wrap_end)?)?;
+        if !(wrap_end && row.wrap_end == Some(byte_pos)) {
+            if let Some(col) = column_of_byte(row, byte_pos) {
+                return Some(col);
+            }
+        }
+        Some(content_end_column(row))
+    }
+
+    /// Move by one visual row from a cursor at `current_pos` (see
+    /// [`Self::cursor_row`] for `wrap_end`), aiming for `goal_visual_col`.
+    /// Returns the new position, the goal column, and whether the new
+    /// position is a wrap end the caret is drawn at.
+    pub fn move_cursor_visual_line(
+        &self,
+        current_pos: usize,
+        wrap_end: bool,
+        goal_visual_col: usize,
+        direction: i8,
+    ) -> Option<(usize, usize, bool)> {
+        let current_row = self.cursor_row(current_pos, wrap_end)?;
+        let target_row = self.visual_row_step(current_row, direction)?;
+        let target = self.rows.get(target_row)?;
+        // Past the content of a row wrapped inside a run: the end of that row,
+        // as `End` takes it, not its last character.
+        if let Some(end) = target.wrap_end {
+            if goal_visual_col >= content_end_column(target) {
+                return Some((end, goal_visual_col, true));
+            }
+        }
+        Some((
+            Self::position_at_goal(target, goal_visual_col),
+            goal_visual_col,
+            false,
+        ))
     }
 
     /// The position one visual row up (`-1`) or down (`1`) from
@@ -209,8 +235,14 @@ impl PaneView {
         goal_visual_col: usize,
         direction: i8,
     ) -> Option<(usize, usize)> {
+        self.move_cursor_visual_line(current_pos, false, goal_visual_col, direction)
+            .map(|(pos, goal, _)| (pos, goal))
+    }
+
+    /// The row one visual row up or down from `current_row`, stepping over
+    /// plugin-virtual rows; `None` at the edge of the rows on screen.
+    fn visual_row_step(&self, current_row: usize, direction: i8) -> Option<usize> {
         let rows = &self.rows;
-        let current_row = self.find_visual_row(current_pos)?;
 
         // Walk past purely-virtual rows (markdown_compose table borders and
         // separators, live-diff deletion lines). They are plugin-injected and
@@ -248,26 +280,38 @@ impl PaneView {
             }
             break;
         }
+        Some(target_row)
+    }
 
-        let target = rows.get(target_row)?;
-        // The byte at the goal column; past the end of the row's content,
-        // the row's end; a column with no source byte (padding on a wrapped
-        // continuation), the nearest column that has one.
-        let new_pos = if goal_visual_col >= target.visual_to_char.len() {
+    /// The byte at the goal column; past the end of the row's content, the
+    /// row's end; a column with no source byte (padding on a wrapped
+    /// continuation), the nearest column that has one.
+    fn position_at_goal(target: &ViewLineMapping, goal_visual_col: usize) -> usize {
+        if goal_visual_col >= target.visual_to_char.len() {
             target.line_end_byte
         } else {
             target
                 .source_byte_at_visual_col(goal_visual_col)
                 .or_else(|| target.nearest_source_byte(goal_visual_col))
                 .unwrap_or(target.line_end_byte)
-        };
-        Some((new_pos, goal_visual_col))
+        }
     }
 
     /// The start of the visual row showing `byte_pos`; with `allow_advance`,
     /// a cursor already at that start moves to the previous row's start.
     pub fn visual_line_start(&self, byte_pos: usize, allow_advance: bool) -> Option<usize> {
-        let row_idx = self.find_visual_row(byte_pos)?;
+        self.cursor_line_start(byte_pos, false, allow_advance)
+    }
+
+    /// [`Self::visual_line_start`] for a cursor (see [`Self::cursor_row`] for
+    /// `wrap_end`).
+    pub fn cursor_line_start(
+        &self,
+        byte_pos: usize,
+        wrap_end: bool,
+        allow_advance: bool,
+    ) -> Option<usize> {
+        let row_idx = self.cursor_row(byte_pos, wrap_end)?;
         let row = self.rows.get(row_idx)?;
         let row_start = row.first_source_byte()?;
         if allow_advance && byte_pos == row_start && row_idx > 0 {
@@ -288,6 +332,74 @@ impl PaneView {
             Some(row.line_end_byte)
         }
     }
+
+    /// Where `End` takes a cursor at `byte_pos` (see [`Self::cursor_row`] for
+    /// `wrap_end`), and whether that is a wrap end the caret is drawn at.
+    ///
+    /// The end of a row wrapped inside a run is the position past its last
+    /// character, which is the first byte of the row below: `End` goes there
+    /// and says so, where [`Self::visual_line_end`] stops on the last
+    /// character. A cursor already at that end advances to the next row's.
+    pub fn cursor_line_end(
+        &self,
+        byte_pos: usize,
+        wrap_end: bool,
+        allow_advance: bool,
+    ) -> Option<(usize, bool)> {
+        let row_idx = self.cursor_row(byte_pos, wrap_end)?;
+        let row = self.rows.get(row_idx)?;
+        let at_end = match row.wrap_end {
+            Some(end) => wrap_end && byte_pos == end,
+            None => byte_pos == row.line_end_byte,
+        };
+        let target = if allow_advance && at_end && row_idx + 1 < self.rows.len() {
+            self.rows.get(row_idx + 1)?
+        } else {
+            row
+        };
+        Some(match target.wrap_end {
+            Some(end) => (end, true),
+            None => (target.line_end_byte, false),
+        })
+    }
+}
+
+/// The column of `byte_pos` among the cells `row` drew, or `None` when it is
+/// at or past the end of the row's content.
+fn column_of_byte(row: &ViewLineMapping, byte_pos: usize) -> Option<usize> {
+    for (visual_col, &char_idx) in row.visual_to_char.iter().enumerate() {
+        if let Some(source_byte) = row.char_source_bytes.get(char_idx).and_then(|b| *b) {
+            if source_byte == byte_pos {
+                return Some(visual_col);
+            }
+            // Past the byte: the previous column is the one.
+            if source_byte > byte_pos {
+                return Some(visual_col.saturating_sub(1));
+            }
+        }
+    }
+    None
+}
+
+/// The column just past the last source-backed cell of `row`.
+fn content_end_column(row: &ViewLineMapping) -> usize {
+    // At or past the end of the row: the column just after the last
+    // *source-backed* cell. Trailing cells that map to no source byte are
+    // purely visual (indentation guides synthesised on a blank line
+    // inside an indented block); counting them would push the column
+    // right by one per guide, so a Down onto the next line would land one
+    // column too far (issue #2564).
+    row.visual_to_char
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, &char_idx)| {
+            row.char_source_bytes
+                .get(char_idx)
+                .is_some_and(|b| b.is_some())
+        })
+        .map(|(visual_col, _)| visual_col + 1)
+        .unwrap_or(0)
 }
 
 /// The leaf: the pane's content in the render tree.
@@ -778,6 +890,7 @@ mod tests {
             line_end_byte: start + n,
             is_plugin_virtual: false,
             end_exclusive: None,
+            wrap_end: None,
         }
     }
 

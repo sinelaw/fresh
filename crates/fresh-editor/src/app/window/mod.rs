@@ -3483,7 +3483,21 @@ impl Window {
     /// drawn byte through the buffer as it is now (except across a tab,
     /// whose width the cells alone know).
     pub fn byte_to_visual_column(&self, split_id: LeafId, byte_pos: usize) -> Option<usize> {
+        self.cursor_visual_column(split_id, byte_pos, false)
+    }
+
+    /// [`Self::byte_to_visual_column`] for a cursor: one at a wrap end
+    /// (`Cursor::at_wrap_end`) is at the end of the row above its byte.
+    pub fn cursor_visual_column(
+        &self,
+        split_id: LeafId,
+        byte_pos: usize,
+        wrap_end: bool,
+    ) -> Option<usize> {
         let (view, mapped) = self.pane_view_now(split_id)?;
+        if wrap_end {
+            return view.cursor_visual_column(byte_pos, true);
+        }
         if mapped {
             if let Some(col) = self.column_through_typed_text(split_id, &view, byte_pos) {
                 return Some(col);
@@ -3535,6 +3549,51 @@ impl Window {
     ) -> Option<(usize, usize)> {
         self.current_pane_view(split_id)?
             .move_visual_line(current_pos, goal_visual_col, direction)
+    }
+
+    /// [`Self::move_visual_line`] for a cursor, `wrap_end` being
+    /// `Cursor::at_wrap_end`. Also returns whether the new position is a wrap
+    /// end the caret is drawn at.
+    pub fn move_cursor_visual_line(
+        &self,
+        split_id: LeafId,
+        current_pos: usize,
+        wrap_end: bool,
+        goal_visual_col: usize,
+        direction: i8,
+    ) -> Option<(usize, usize, bool)> {
+        self.current_pane_view(split_id)?.move_cursor_visual_line(
+            current_pos,
+            wrap_end,
+            goal_visual_col,
+            direction,
+        )
+    }
+
+    /// The start of the visual row a cursor is on (`wrap_end` being
+    /// `Cursor::at_wrap_end`); see [`Self::visual_line_start`].
+    pub fn cursor_line_start(
+        &self,
+        split_id: LeafId,
+        byte_pos: usize,
+        wrap_end: bool,
+        allow_advance: bool,
+    ) -> Option<usize> {
+        self.current_pane_view(split_id)?
+            .cursor_line_start(byte_pos, wrap_end, allow_advance)
+    }
+
+    /// Where `End` takes a cursor, and whether that is a wrap end the caret
+    /// is drawn at; see `PaneView::cursor_line_end`.
+    pub fn cursor_line_end(
+        &self,
+        split_id: LeafId,
+        byte_pos: usize,
+        wrap_end: bool,
+        allow_advance: bool,
+    ) -> Option<(usize, bool)> {
+        self.current_pane_view(split_id)?
+            .cursor_line_end(byte_pos, wrap_end, allow_advance)
     }
 
     /// Get the start byte position of the visual row containing the given byte position.
