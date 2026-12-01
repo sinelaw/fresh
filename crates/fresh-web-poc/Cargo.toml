@@ -25,7 +25,6 @@ axum = "0.8"
 futures-util = "0.3"
 portable-pty = "0.9"
 base64 = "0.22"
-ignore = "0.4"
 globset = "0.4"
 regex = "1"
 

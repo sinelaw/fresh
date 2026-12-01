@@ -48,16 +48,15 @@ terminal's shell (or agent command) through its terminal wrapper.
 Nothing in the server touches the disk or spawns a program except through it;
 the one exception is reading the client's own files under `FRESH_POC_WEB`.
 
-Processes are run and stopped as the editor runs and stops them. `proc.kill`
-kills the process the spawner started (here, or through the remote agent on
-an SSH host); its own children are not signalled, and a container's `docker
-exec` is not stopped in the container. A language server ends with its
-local client (end of input to the server on the host). Closing a terminal
-kills its local end, which hangs up a shell reached through `ssh -t`. A
-remote agent command runs in the user's login shell there; other programs
-take the host's environment as the editor's spawner gives it. A
-disconnected client's processes, and on `SIGINT`/`SIGTERM` everything the
-server started, are stopped this way.
+Processes are run and stopped as the editor runs and stops them: a
+killed process is stopped with its process group on its host — here, through
+the remote agent on an SSH host, or in the container (the editor's spawners,
+`services/remote/process_group.rs`) — and so is a language server when it
+is stopped. Closing a terminal kills its local end, which hangs up a shell
+reached through `ssh -t`. A remote agent command runs in the user's login
+shell there; other programs take the host's environment as the editor's
+spawner gives it. A disconnected client's processes, and on
+`SIGINT`/`SIGTERM` everything the server started, are stopped this way.
 
 **Documents** (`src/docs.rs`) are the editor's lazy piece-tree `Buffer`
 behind a windowed API: a client asks for runs of lines around a byte offset
@@ -161,7 +160,8 @@ is told of the files they match that the workspace creates, writes,
 renames or deletes (`fs.*`, saves), and of the changes it sees on disk to
 open documents' files; other changes made outside the editor are not seen
 (the host's tree is not watched).
-**Ignore rules** (`Ignores` in `src/workspace.rs`) are git's:
+**Ignore rules** are git's, through the editor's `GitIgnores`
+(`fresh::services::gitignore`; the editor's file explorer matches the same way):
 `.git/info/exclude`, the root's `.gitignore` and every nested `.gitignore`,
 a deeper file deciding over a shallower one, and nothing inside an ignored
 folder is ever included again. They are read through the filesystem; file

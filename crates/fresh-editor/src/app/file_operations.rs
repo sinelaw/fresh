@@ -1821,6 +1821,21 @@ pub(crate) fn load_gitignore_via_fs(fs: &dyn FileSystem, explorer: &mut FileTree
     explorer.load_gitignore_from_bytes(dir, &bytes, meta.modified);
 }
 
+/// Install the repository at `root`'s `.git/info/exclude` (when it has one)
+/// into the explorer's ignore rules, reading through `fs`.
+pub(crate) fn load_git_exclude_via_fs(
+    fs: &dyn FileSystem,
+    explorer: &mut FileTreeView,
+    root: &Path,
+) {
+    let exclude = fs.at(root.as_host()).join_rel(".git/info/exclude");
+    if let Ok(bytes) = fs.read_file(exclude.as_host_path()) {
+        explorer
+            .ignore_patterns_mut()
+            .load_exclude_from_bytes(root, &bytes);
+    }
+}
+
 impl crate::app::window::Window {
     /// Notify this window's LSP servers about a newly opened file.
     ///
