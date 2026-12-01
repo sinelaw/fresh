@@ -5298,6 +5298,7 @@ pub mod tests {
             item_height: 1,
             card_borders: false,
             toggle_on_click: false,
+            wheel_step: None,
             columns: Vec::new(),
             indent_cols: 2,
             key: key.map(|s| s.to_string()),

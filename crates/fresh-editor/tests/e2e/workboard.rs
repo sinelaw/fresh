@@ -241,3 +241,132 @@ fn a_registered_source_is_listed_and_opened_through_its_plugin() {
     h.wait_until(|h| h.screen_to_string().contains("test-source opened s1"))
         .unwrap();
 }
+
+/// A plugin that adds `n` parked sessions (`row-00` …) and, when
+/// `outside` is set, says they open outside the editor — as a Codex Cloud
+/// task opens its page in the browser.
+fn many_source_plugin(n: usize, outside: bool) -> String {
+    format!(
+        r#"/// <reference path="./lib/fresh.d.ts" />
+const editor = getEditor();
+function register(): void {{
+  editor.getPluginApi("workboard")?.registerSource({{
+    id: "many",
+    label: "Many",
+    kind: "running",
+    list: () => Array.from({{ length: {n} }}, (_, i) => ({{
+      id: `r${{i}}`,
+      title: `row-${{String(i).padStart(2, "0")}}`,
+      state: "idle",
+      where: "cloud",
+    }})),
+    open: (id: string) => {{
+      editor.setStatus(`many opened ${{id}}`);
+      return null;
+    }},
+    opensOutside: () => {outside},
+  }});
+}}
+register();
+registerHandler("many_register", register);
+editor.on("ready", "many_register");
+"#
+    )
+}
+
+fn board_with_source(plugin: &str, config: Config) -> (tempfile::TempDir, EditorTestHarness) {
+    let (tmp, root) = setup();
+    fs::write(root.join("plugins").join("zz_many.ts"), plugin).unwrap();
+    let mut h = EditorTestHarness::with_config_and_working_dir(120, 30, config, root).unwrap();
+    h.render().unwrap();
+    open_board(&mut h);
+    h.wait_until(|h| h.screen_to_string().contains("row-00"))
+        .unwrap();
+    (tmp, h)
+}
+
+/// The screen row `needle` is drawn on.
+fn row_of(h: &EditorTestHarness, needle: &str) -> u16 {
+    pos_of(h, needle).1
+}
+
+/// One wheel notch moves the board's lists one row — the Inbox's table and
+/// the Board's columns of cards alike — whether the editor walks a notch's
+/// lines one at a time (smooth scrolling) or delivers them at once.
+#[test]
+fn a_wheel_notch_scrolls_the_board_one_row() {
+    for smooth in [false, true] {
+        let mut config = Config::default();
+        config.editor.smooth_scroll = smooth;
+        config.editor.mouse_wheel_scroll_lines = 3;
+        let (_tmp, mut h) = board_with_source(&many_source_plugin(60, false), config);
+        // A card the window shows with room to move up: the Board's columns
+        // hold a handful of four-row cards.
+        for (lens, needle) in [('1', "row-05"), ('4', "row-03")] {
+            press(&mut h, lens);
+            h.wait_until(|h| h.screen_to_string().contains(needle))
+                .unwrap();
+            let (col, _) = pos_of(&h, needle);
+            for _ in 0..2 {
+                let before = row_of(&h, needle);
+                h.mouse_scroll_down(col, before).unwrap();
+                // Let a walk, if one were armed, play out.
+                for _ in 0..10 {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    h.render().unwrap();
+                }
+                let after = row_of(&h, needle);
+                assert_eq!(
+                    before - after,
+                    1,
+                    "lens {lens}, smooth {smooth}: one notch, one row:\n{}",
+                    h.screen_to_string()
+                );
+            }
+        }
+    }
+}
+
+/// A session that opens outside the editor (a cloud task's page in the
+/// browser) leaves the board up, on that card, and says it opened.
+#[test]
+fn a_card_that_opens_outside_the_editor_keeps_the_board_open() {
+    let (_tmp, mut h) = board_with_source(&many_source_plugin(3, true), Config::default());
+    let (col, row) = pos_of(&h, "row-01");
+    past_double_click(&h);
+    h.mouse_click(col, row).unwrap();
+    h.mouse_click(col, row).unwrap();
+    h.wait_until(|h| {
+        h.screen_to_string()
+            .contains("Opened row-01 outside the editor")
+    })
+    .unwrap();
+    assert!(
+        h.screen_to_string().contains("1 Inbox"),
+        "the board stays open:\n{}",
+        h.screen_to_string()
+    );
+    // Still focused on the card: Enter opens it again, from the keyboard.
+    past_double_click(&h);
+    h.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    h.send_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    h.wait_until(|h| {
+        h.screen_to_string()
+            .contains("Opened row-02 outside the editor")
+    })
+    .unwrap();
+}
+
+/// A click on a session's row selects it, as it does a workspace's: Enter
+/// right after opens the row clicked.
+#[test]
+fn a_click_selects_a_session_row() {
+    let (_tmp, mut h) = board_with_source(&many_source_plugin(3, false), Config::default());
+    let (col, row) = pos_of(&h, "row-02");
+    past_double_click(&h);
+    h.mouse_click(col, row).unwrap();
+    past_double_click(&h);
+    h.send_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    h.wait_until(|h| h.screen_to_string().contains("many opened r2"))
+        .unwrap();
+}

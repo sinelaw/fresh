@@ -685,6 +685,7 @@ mod tests {
             item_height: 1,
             card_borders: false,
             toggle_on_click,
+            wheel_step: None,
             indent_cols: 2,
             columns: Vec::new(),
             key: Some("t".into()),

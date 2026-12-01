@@ -37,6 +37,10 @@ pub struct Dispatch<M> {
     /// Whether a node claimed the event, so nothing behind this tree should
     /// also act on it.
     pub claimed: bool,
+    /// A wheel moved a window that takes a notch whole
+    /// ([`Node::wheel_notch`](crate::Node::wheel_notch)): the notch is spent,
+    /// and a host walking it line by line has nothing left to deliver.
+    pub wheel_whole: bool,
 }
 
 impl<M> std::ops::Deref for Dispatch<M> {
@@ -116,8 +120,13 @@ impl<M: 'static> Ui<M> {
     /// call; the tree is not rebuilt by it.
     pub fn dispatch(&mut self, input: Input) -> Dispatch<M> {
         let mut out = Vec::new();
+        self.wheel_whole = false;
         let claimed = self.route_input(input, &mut out);
-        Dispatch { msgs: out, claimed }
+        Dispatch {
+            msgs: out,
+            claimed,
+            wheel_whole: std::mem::take(&mut self.wheel_whole),
+        }
     }
 
     /// **A pointer event a pointer-blocking modal let nothing answer is the
@@ -1380,8 +1389,21 @@ impl<M: 'static> Ui<M> {
                 Axis::Vertical => (scroll.y, max.y),
                 Axis::Horizontal => (scroll.x, max.x),
             };
-            let next = (at + wheel.delta).clamp(0, limit.max(0));
+            // A window that takes a notch whole moves its own amount, in the
+            // notch's direction, whatever the host said the notch was worth.
+            let notch = match axis == own_axis {
+                true => self.wheel_notch_of(r),
+                false => 0,
+            };
+            let delta = match notch {
+                0 => wheel.delta,
+                n => wheel.delta.signum() * n as i32,
+            };
+            let next = (at + delta).clamp(0, limit.max(0));
             if next != at {
+                if notch > 0 {
+                    self.wheel_whole = true;
+                }
                 // The reader is choosing where to look: a standing follow
                 // (`Anchor::follow`) gives way until its owner asks again.
                 if let Some(a) = self.arena.get(n).and_then(|e| e.desc.anchor.clone()) {
@@ -1404,6 +1426,18 @@ impl<M: 'static> Ui<M> {
             }
         }
         Chain::Nothing
+    }
+
+    /// How far one wheel notch moves the window `r` is, from its description:
+    /// `0` when it takes the host's notch. See `Node::wheel_notch`.
+    fn wheel_notch_of(&self, r: RenderId) -> u16 {
+        let Some(el) = self.render.get(r).and_then(|n| self.arena.get(n.element)) else {
+            return 0;
+        };
+        match &resolve(&el.desc).desc {
+            Desc::Viewport(p) => p.notch,
+            _ => 0,
+        }
     }
 
     /// The one part of a layer that cannot live on the render object: a

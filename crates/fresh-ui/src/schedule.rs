@@ -498,6 +498,9 @@ pub struct Ui<M> {
     pub(crate) captured: Option<ElementId>,
     /// The drag the capture is, if it is one ([`crate::Event::start_drag`]).
     pub(crate) drag: Option<crate::hit::Drag>,
+    /// Set while a dispatch moves a window that takes a wheel notch whole;
+    /// read back into [`crate::Dispatch::wheel_whole`].
+    pub(crate) wheel_whole: bool,
     /// The elements a press landed on, which button it was, and which press
     /// of a run it was — the last so the `Click` it completes can report it.
     pub(crate) press: Option<(Vec<ElementId>, crate::event::MouseButton, u8)>,
@@ -585,6 +588,7 @@ impl<M: 'static> Ui<M> {
             pointer: None,
             captured: None,
             drag: None,
+            wheel_whole: false,
             press: None,
             focus: None,
             focus_selection: crate::event::SelectionOnFocus::None,

@@ -45,18 +45,18 @@ Nothing on a workspace says it was merged, so **Shipped** is reached only by han
 
 Besides the Orchestrator's workspaces, the board lists:
 
-- **Agents running outside the editor**: the Claude Code and Codex sessions the Orchestrator dock lists under its external sessions (in a terminal, in Claude Desktop or an editor extension, in the cloud), except those a workspace already stands for. They are placed by their state like workspaces: a waiting one is in **Needs you** with its question. `Enter` opens one as the dock's **Open** does.
+- **Agents running outside the editor**: the Claude Code and Codex sessions the Orchestrator dock lists under its external sessions (in a terminal, in Claude Desktop or an editor extension, in the cloud), except those a workspace already stands for. They are placed by their state like workspaces: a waiting one is in **Needs you** with its question. `Enter` opens one as the dock's **Open** does. One that opens outside the editor (a Codex Cloud task's page in the browser, a session in Claude Desktop) leaves the board open on its card.
 - **Detected sessions**: what the Orchestrator's **Import sessions** finds on every reachable machine (Claude Code and Codex transcripts, tmux and other multiplexer panes, other orchestrators' worktrees) and was active in the last 14 days. A session whose directory is already on the board, as a workspace or a running session, is left out: that card is the one for the work. `Enter` opens the New Workspace form filled in to resume it, as Import sessions does.
 
 Both are refreshed when the board opens and periodically while it is open. The status-bar beacon and **Next Waiting Agent** count only the editor's own workspaces, since there is nowhere in the editor to jump to for the others.
 
 ## Keys
 
-The cards are ordinary lists and trees, so they answer the keys and the mouse the way every list in Fresh does: `↑` `↓` move, a click selects, the wheel scrolls, `Enter` opens. On the Board, `←` `→` move to the card beside, in the next column that has cards: empty columns are skipped.
+The cards are ordinary lists and trees, so they answer the keys and the mouse the way every list in Fresh does: `↑` `↓` move, a click selects, a double click or `Enter` opens. The wheel scrolls one row per notch, in every lens. On the Board, `←` `→` move to the card beside, in the next column that has cards: empty columns are skipped.
 
 | Key | Action |
 | --- | --- |
-| `Enter` | Open the workspace and close the board (if it cannot be opened, the board stays, with the reason in the status bar) |
+| `Enter` | Open the workspace and close the board (if it cannot be opened, the board stays, with the reason; a session that opens outside the editor, such as a cloud task's page, also leaves the board open) |
 | `n` | Move to the next card that needs you: each waiting one, then each finished one, then round again |
 | `Tab` / `Shift+Tab`, `1`–`4` | Change lens (or click a lens button) |
 | `Shift+←` `Shift+→`, `<` `>` | Board: move (pin) the card one column left or right |
@@ -97,6 +97,8 @@ const unregister = board?.registerSource({
   refresh: () => fetchMySessions(),
   refreshMs: 60_000,
   open: (id) => attach(id),   // return a string to show why it could not open
+  opensOutside: (id) => false, // true when opening shows nothing in the editor
+                               // (a browser page): the board then stays open
 });
 ```
 

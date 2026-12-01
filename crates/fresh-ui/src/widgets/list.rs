@@ -361,6 +361,8 @@ pub struct List<M> {
     autofocus: bool,
     scrollbar: bool,
     stable_gutter: bool,
+    /// How far one wheel notch moves the window. See [`List::wheel_notch`].
+    wheel_notch: u16,
     bar_hidden: bool,
     overlay: bool,
     bar_theme: Option<String>,
@@ -505,6 +507,7 @@ impl<M: 'static> List<M> {
             bar_hidden: false,
             overlay: false,
             stable_gutter: false,
+            wheel_notch: 0,
             bar_theme: None,
             row_theme: None,
             row_height: RowHeight::default(),
@@ -736,6 +739,14 @@ impl<M: 'static> List<M> {
     /// Show how far through the list the window is.
     pub fn scrollbar(mut self) -> Self {
         self.scrollbar = true;
+        self
+    }
+
+    /// One wheel notch moves the window `units` of its offset — rows for an
+    /// item window, cells for one with [`row_heights`](Self::row_heights) —
+    /// see [`Node::wheel_notch`](crate::Node::wheel_notch).
+    pub fn wheel_notch(mut self, units: u16) -> Self {
+        self.wheel_notch = units;
         self
     }
 
@@ -1193,6 +1204,9 @@ impl<M: 'static> Component<M> for List<M> {
         }
         if let Some(a) = anchor.clone() {
             body = body.anchor_to(a);
+        }
+        if self.wheel_notch > 0 {
+            body = body.wheel_notch(self.wheel_notch);
         }
         if self.overlay {
             body = body.scrollbar_revealed(!self.bar_hidden);

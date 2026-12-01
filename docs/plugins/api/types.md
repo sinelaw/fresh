@@ -6120,6 +6120,15 @@ type WidgetSpec = {
   */
   toggleOnClick: boolean;
   /**
+  * How far one mouse-wheel notch scrolls the tree: rows of a
+  * one-row-per-node tree, screen rows of a bordered-card tree.
+  * Omitted: the editor's `mouse_wheel_scroll_lines`, walked a line
+  * at a time. Set (`1`) for a surface read row by row — a board of
+  * cards, a table — where three rows a notch skip what was being
+  * followed.
+  */
+  wheelStep?: number | null;
+  /**
   * **A table.** Columns declared here turn every node that carries
   * `cells` into a row of them: the host measures the cells, fits the
   * columns to the width layout gives the tree (the widest gives

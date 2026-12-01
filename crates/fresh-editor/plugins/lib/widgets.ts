@@ -767,6 +767,11 @@ export function tree(options: {
    * expansion (and selects it), not only a click on the `▶`/`▼` glyph.
    * The toggle fires `expand` with `payload: { index, key, expanded }`. */
   toggleOnClick?: boolean;
+  /** How far one mouse-wheel notch scrolls the tree: rows of a
+   * one-row-per-node tree, screen rows of a bordered-card tree. Omitted:
+   * the editor's `mouse_wheel_scroll_lines`. `1` suits a surface read row
+   * by row — a board of cards, a table. */
+  wheelStep?: number;
   /** **A table**: the columns of the rows that carry `cells`. The host
    * measures the cells, fits the columns to the width layout gives the
    * tree (the widest column gives first), elides each cell at its
@@ -788,6 +793,7 @@ export function tree(options: {
     cardBorders: options.cardBorders ?? false,
     indentCols: options.indentCols ?? 2,
     toggleOnClick: options.toggleOnClick ?? false,
+    ...(options.wheelStep !== undefined ? { wheelStep: options.wheelStep } : {}),
     columns: (options.columns ?? []).map((c) => ({
       title: c.title,
       elide: c.elide ?? "tail",

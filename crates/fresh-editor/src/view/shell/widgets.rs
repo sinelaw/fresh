@@ -1147,6 +1147,8 @@ struct TreeRows {
     columns: Vec<fresh_core::api::TableColumn>,
     reveal: Option<bool>,
     visible_rows: Option<u32>,
+    /// How far one wheel notch scrolls it; `None` is the host's notch.
+    wheel_step: Option<u16>,
     /// The surface fills (`Ctx::fill`): a table takes the width it is given.
     fill: bool,
     /// The row the pointer is over, selected or not: `RowState` says `Hover`
@@ -1395,6 +1397,10 @@ fn tree_rows_plain(p: &TreeRows) -> Node<UiMsg> {
     // A selection the window does not contain is *no* selection here,
     // not the element's own — see the `List` arm above.
     let list = list.selection(visible.iter().position(|&a| a as i32 == sel_abs));
+    let list = match p.wheel_step {
+        Some(step) if step > 0 => list.wheel_notch(step),
+        _ => list,
+    };
     // A table keeps its scrollbar's column whether the bar is there or
     // not: its rows' room must not change when the list grows past its
     // window, and the header above the list reserves the same column.
@@ -1458,6 +1464,8 @@ struct CardTreeRows {
     hovered_item_key: String,
     reveal: Option<bool>,
     visible_rows: Option<u32>,
+    /// How far one wheel notch scrolls it; `None` is the host's notch.
+    wheel_step: Option<u16>,
 }
 
 /// A `card_borders` plugin `Tree`, from its props alone.
@@ -1700,6 +1708,10 @@ fn tree_rows_cards(p: &CardTreeRows) -> Node<UiMsg> {
     let list = match p.slot == Slot::Dock {
         true => list,
         false => list.scrollbar_gutter(),
+    };
+    let list = match p.wheel_step {
+        Some(step) if step > 0 => list.wheel_notch(step),
+        _ => list,
     };
     let node = keyed(fresh_ui::ComponentExt::node(list), state_key(key));
     // **As wide as the panel, not as wide as its rows.** The rows
@@ -2876,6 +2888,7 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
             item_height,
             card_borders,
             toggle_on_click: _,
+            wheel_step,
             columns: _,
         } if *card_borders => {
             let crate::widgets::kinds::tree::Resolved {
@@ -2923,6 +2936,7 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
                 hovered_item_key: cx.hovered_item_key.clone(),
                 reveal: cx.scrollbar_reveal,
                 visible_rows: *visible_rows,
+                wheel_step: *wheel_step,
             };
             let rows = keyed(fresh_ui::memo(props, tree_rows_cards), rows_key(key));
             // **The memo is what the enclosing column sizes**, not the window
@@ -2947,6 +2961,7 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
             item_height,
             card_borders,
             toggle_on_click: _,
+            wheel_step,
             columns,
         } if !*card_borders => {
             let crate::widgets::kinds::tree::Resolved {
@@ -2977,6 +2992,7 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
                 columns: columns.clone(),
                 reveal: cx.scrollbar_reveal,
                 visible_rows: *visible_rows,
+                wheel_step: *wheel_step,
                 fill: cx.fill,
                 // Only a tree whose rows change under the pointer carries
                 // it: the memo compares this, and a pointer moving over any
@@ -6257,6 +6273,7 @@ pub(crate) mod tests {
             item_height: 1,
             card_borders: false,
             toggle_on_click: false,
+            wheel_step: None,
             columns: Vec::new(),
             indent_cols: 2,
         }
@@ -6331,6 +6348,7 @@ pub(crate) mod tests {
                     item_height: 1,
                     card_borders: true,
                     toggle_on_click,
+                    wheel_step: None,
                     columns,
                 },
                 other => other,
@@ -7463,6 +7481,7 @@ pub(crate) mod tests {
             item_height: 3,
             card_borders: true,
             toggle_on_click: false,
+            wheel_step: None,
             columns: Vec::new(),
         }
     }

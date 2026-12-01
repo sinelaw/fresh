@@ -104,6 +104,11 @@ export interface WorkboardSource {
   /** Enter or a double click on the item. Return a reason to show when it
    *  could not be opened. */
   open(id: string): void | string | null | Promise<void | string | null>;
+  /** Whether opening the item shows nothing in the editor — a page in the
+   *  browser, another app. The board then stays open, on the item, rather
+   *  than closing onto an editor that has nothing new to show. Omitted:
+   *  every item opens in the editor, and the board closes. */
+  opensOutside?(id: string): boolean;
 }
 
 /** The Workboard's surface, reachable through

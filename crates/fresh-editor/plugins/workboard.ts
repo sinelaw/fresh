@@ -81,6 +81,7 @@ interface OrchestratorLike {
   /** Agents running outside the editor that no workspace stands for. */
   listExternalSessions?(): LiveSession[];
   openExternalSession?(key: string): Promise<boolean>;
+  externalSessionOpensOutside?(key: string): boolean;
 }
 
 /** Looked up on every use: plugins load in no fixed order, and the
@@ -303,6 +304,20 @@ function refreshSources(maxAge?: number): void {
   }
 }
 
+/** Whether opening `card` shows nothing in the editor (its source says it
+ *  opens in the browser or another app), so the board should stay up. */
+function opensOutside(card: Card): boolean {
+  const ref = card.ws.source;
+  const src = ref && sources.get(ref.id);
+  if (!src?.opensOutside) return false;
+  try {
+    return src.opensOutside(ref.item);
+  } catch (e) {
+    editor.debug(`workboard: source ${src.id} failed to say where it opens: ${e}`);
+    return false;
+  }
+}
+
 /** Open a source's card: null when it opened, else the reason it did not. */
 async function openSourceCard(card: Card): Promise<string | null> {
   const ref = card.ws.source!;
@@ -329,6 +344,9 @@ registerSource({
     const ok = await orchestrator()?.openExternalSession?.(key);
     return ok ? null : "it is no longer running";
   },
+  // A Codex Cloud task opens its page in the browser, a Desktop session
+  // its app: nothing in the editor to close the board onto.
+  opensOutside: (key) => orchestrator()?.externalSessionOpensOutside?.(key) ?? false,
 });
 
 /** Sessions the `agent-discovery` scan found on disk or in a multiplexer,
@@ -402,7 +420,7 @@ function cardByKey(key: string | null | undefined): Card | null {
 
 /** A notice shown on the board until `until` (epoch ms): why a card did
  *  not open. The board covers the status bar, so it says so itself. */
-let notice: { text: string; until: number } | null = null;
+let notice: { text: string; until: number; info?: boolean } | null = null;
 const NOTICE_MS = 8000;
 
 /** Whether the user turned on Nerd Font icons: the board draws its tabs,
@@ -424,6 +442,7 @@ function viewInput() {
     collapsed,
     notice: notice?.text ?? null,
     nerd: nerdFont(),
+    noticeIsInfo: notice?.info ?? false,
   };
 }
 
@@ -629,8 +648,24 @@ function selectNextWaiting(): void {
 /** Open `card` and close the board. When it cannot be opened, the board
  *  comes back on the same card with the reason in the status bar: the user
  *  was choosing from it, and dropping them back in the editor lost their
- *  place for nothing. */
+ *  place for nothing. A card that opens outside the editor (a cloud task's
+ *  page in the browser) leaves the board up and focused on it: closing it
+ *  dropped the user into an editor with nothing new to show. */
 async function openCard(card: Card): Promise<void> {
+  if (opensOutside(card)) {
+    const why = await openSourceCard(card);
+    // The board covers the status bar, so it says what happened itself.
+    const text = why === null
+      ? `Opened ${card.ws.name} outside the editor`
+      : `Could not open ${card.ws.name}${why ? `: ${why}` : ""}`;
+    editor.setStatus(`Workboard: ${text}`);
+    notice = { text, until: Date.now() + NOTICE_MS, info: why === null };
+    if (!panel) openBoard();
+    const again = cardByKey(card.key);
+    if (again) reveal(again);
+    render();
+    return;
+  }
   // Closed first: opening may show something of its own (the New
   // Workspace form, for a found session) that the board would cover.
   closeBoard();

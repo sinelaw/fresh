@@ -233,6 +233,18 @@ pub(crate) struct Applied {
     /// per notch, so the notch's remaining lines are not walked: a replay
     /// would forward it again. See `Editor::arm_wheel_walk`.
     pub wheel_forwarded: bool,
+    /// A wheel notch moved a window that takes a notch whole (a tree with
+    /// `wheel_step`): it moved its own amount for the notch's first line,
+    /// so the notch's remaining lines are not walked either.
+    pub wheel_whole: bool,
+}
+
+impl Applied {
+    /// Whether the notch this event carried is spent, so its remaining
+    /// lines must not be walked. See `Editor::arm_wheel_walk`.
+    pub fn notch_spent(&self) -> bool {
+        self.wheel_forwarded || self.wheel_whole
+    }
 }
 
 /// The split grid's painter, for the length of one fold.
@@ -1942,6 +1954,7 @@ impl Editor {
         // claiming the pointer, and a dismissal closes a menu while leaving a
         // right-click to go on and open the next one.
         let claimed = result.claimed;
+        let wheel_whole = result.wheel_whole;
         // **Claiming and changing are different things**, and both answers are
         // needed. A hover moves a highlight without claiming — the event goes
         // on to the plugin `mouse_move` hook, the terminal-link tracker and
@@ -1959,7 +1972,8 @@ impl Editor {
         let changed = tree_stale || !result.msgs.is_empty();
         let mut msgs = result.msgs;
         msgs.extend(settled);
-        let applied = self.apply_shell_messages(msgs, facts);
+        let mut applied = self.apply_shell_messages(msgs, facts);
+        applied.wheel_whole = wheel_whole;
         // **A drag ends when the tree's does**, after its drop was applied:
         // dropped, released off every row, or its row gone before the
         // release — the tree knows which drag is held, and nothing else

@@ -4511,6 +4511,7 @@ mod tests {
             item_height: 2,
             card_borders: true,
             toggle_on_click: false,
+            wheel_step: None,
             columns: Vec::new(),
         };
         assert_eq!(
@@ -4545,6 +4546,7 @@ mod tests {
                 item_height: 1,
                 card_borders: false,
                 toggle_on_click: false,
+                wheel_step: None,
                 columns: Vec::new(),
             },
             other => other,
@@ -5099,6 +5101,7 @@ mod tests {
             item_height: 1,
             card_borders: cards,
             toggle_on_click: false,
+            wheel_step: None,
             columns: Vec::new(),
         }
     }

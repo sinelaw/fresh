@@ -178,6 +178,9 @@ export interface ViewInput {
   notice?: string | null;
   /** Draw Nerd Font icons (`editor.nerd_font_icons`). */
   nerd?: boolean;
+  /** The notice reports something done (a page opened in the browser)
+   *  rather than something that failed: drawn plain, not as an alarm. */
+  noticeIsInfo?: boolean;
 }
 
 /** What a card says about itself, one short phrase. */
@@ -390,6 +393,9 @@ export function listSpec(lens: LensId, groups: readonly Group[], input: ViewInpu
     selectedIndex,
     expandedKeys: groups.filter((g) => !input.collapsed.has(g.id)).map((g) => groupItemKey(g.id)),
     toggleOnClick: true,
+    // A notch moves one row: the board is read row by row, and the
+    // editor's three-line notch skipped past what was being followed.
+    wheelStep: 1,
     columns: [
       { title: "", maxWidth: 1 },
       { title: "Workspace" },
@@ -489,6 +495,8 @@ export function columnSpec(group: Group, input: ViewInput): WidgetSpec {
       itemHeight: 2,
       cardBorders: true,
       indentCols: 1,
+      // A notch moves one screen row, as in the list lenses.
+      wheelStep: 1,
     }),
   );
 }
@@ -521,7 +529,8 @@ export function panelSpec(input: ViewInput): WidgetSpec {
   // The trees fill the panel's height themselves; only the empty-board
   // message needs a spacer to keep the hints at the bottom.
   const filler = input.cards.length === 0 ? [flexSpacer()] : [];
-  const notice = input.notice ? [label(` ${input.notice}`, { style: { fg: STATE_MARK.blocked.fg, bold: true } })] : [];
+  const noticeStyle = input.noticeIsInfo ? { fg: ACCENT } : { fg: STATE_MARK.blocked.fg, bold: true };
+  const notice = input.notice ? [label(` ${input.notice}`, { style: noticeStyle })] : [];
   return col(
     headerSpec(input.lens, input.cards, iconsFor(input)),
     divider({ style: { fg: RULE } }),
