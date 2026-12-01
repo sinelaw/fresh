@@ -1,6 +1,6 @@
 # Workboard
 
-> **Palette:** `Workboard: Open`, `Workboard: Next Waiting Agent` · **Menu:** View → Workboard
+> **Palette:** `Workboard: Open`, `Workboard: Next Waiting Agent` · **Menu:** View → Workboard · **Orchestrator dock:** the **Board** button beside **+ New**
 >
 > **Needs:** the [Orchestrator](./orchestrator.md) plugin, which provides the workspaces it shows.
 
@@ -45,7 +45,7 @@ Nothing on a workspace says it was merged, so **Shipped** is reached only by han
 
 Besides the Orchestrator's workspaces, the board lists:
 
-- **Agents running outside the editor**: the Claude Code and Codex sessions the Orchestrator dock lists under its external sessions (in a terminal, in Claude Desktop or an editor extension, in the cloud), except those a workspace already stands for. They are placed by their state like workspaces: a waiting one is in **Needs you** with its question. `Enter` opens one as the dock's **Open** does. One that opens outside the editor (a Codex Cloud task's page in the browser, a session in Claude Desktop) leaves the board open on its card.
+- **Agents running outside the editor**: the Claude Code and Codex sessions the Orchestrator dock lists under its external sessions (in a terminal, in Claude Desktop or an editor extension, in the cloud), except those a workspace already stands for. They are placed by their state like workspaces: a waiting one is in **Needs you** with its question. `Enter` opens one as the dock's **Open** does. One that opens outside the editor (a Codex Cloud task's page in the browser, a session in Claude Desktop) asks first, in a dialog over the board, so a stray double click does not launch a program; once opened, the board stays open on its card. `Esc` or **Cancel** answers no without closing the board.
 - **Detected sessions**: what the Orchestrator's **Import sessions** finds on every reachable machine (Claude Code and Codex transcripts, tmux and other multiplexer panes, other orchestrators' worktrees) and was active in the last 14 days. A session whose directory is already on the board, as a workspace or a running session, is left out: that card is the one for the work. `Enter` opens the New Workspace form filled in to resume it, as Import sessions does.
 
 Both are refreshed when the board opens and periodically while it is open. The status-bar beacon and **Next Waiting Agent** count only the editor's own workspaces, since there is nowhere in the editor to jump to for the others.
@@ -56,7 +56,7 @@ The cards are ordinary lists and trees, so they answer the keys and the mouse th
 
 | Key | Action |
 | --- | --- |
-| `Enter` | Open the workspace and close the board (if it cannot be opened, the board stays, with the reason; a session that opens outside the editor, such as a cloud task's page, also leaves the board open) |
+| `Enter` | Open the workspace and close the board (if it cannot be opened, the board stays, with the reason; a session that opens outside the editor, such as a cloud task's page, asks first and leaves the board open) |
 | `n` | Move to the next card that needs you: each waiting one, then each finished one, then round again |
 | `Tab` / `Shift+Tab`, `1`–`4` | Change lens (or click a lens button) |
 | `Shift+←` `Shift+→`, `<` `>` | Board: move (pin) the card one column left or right |
@@ -97,8 +97,8 @@ const unregister = board?.registerSource({
   refresh: () => fetchMySessions(),
   refreshMs: 60_000,
   open: (id) => attach(id),   // return a string to show why it could not open
-  opensOutside: (id) => false, // true when opening shows nothing in the editor
-                               // (a browser page): the board then stays open
+  opensOutside: (id) => null, // or where it opens ("your browser") when that is
+                              // outside the editor: the board asks first, then stays open
 });
 ```
 

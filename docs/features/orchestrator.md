@@ -93,7 +93,7 @@ The dock is closed the first time you run Fresh. After that, it remembers whethe
 
 ## See also
 
-- [Workboard](./workboard.md): every workspace and agent on one full-screen board, sorted by what needs you.
+- [Workboard](./workboard.md): every workspace and agent on one full-screen board, sorted by what needs you. Open it with the **Board** button beside **+ New** at the top of the dock.
 - [Daemon Mode](./session-persistence.md): the background editor the workspaces run in, and how a bare `fresh` attaches to it.
 - [Scripting the Editor](./scripting.md): create, move and tidy up workspaces from a script or from an agent.
 - [Remote Editing (SSH)](./ssh.md): how remote workspaces work.

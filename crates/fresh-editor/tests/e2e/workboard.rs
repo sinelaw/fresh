@@ -246,6 +246,7 @@ fn a_registered_source_is_listed_and_opened_through_its_plugin() {
 /// `outside` is set, says they open outside the editor — as a Codex Cloud
 /// task opens its page in the browser.
 fn many_source_plugin(n: usize, outside: bool) -> String {
+    let where_ = if outside { "\"your browser\"" } else { "null" };
     format!(
         r#"/// <reference path="./lib/fresh.d.ts" />
 const editor = getEditor();
@@ -264,7 +265,7 @@ function register(): void {{
       editor.setStatus(`many opened ${{id}}`);
       return null;
     }},
-    opensOutside: () => {outside},
+    opensOutside: () => ({where_}),
   }});
 }}
 register();
@@ -328,17 +329,47 @@ fn a_wheel_notch_scrolls_the_board_one_row() {
 }
 
 /// A session that opens outside the editor (a cloud task's page in the
-/// browser) leaves the board up, on that card, and says it opened.
+/// browser) asks first, over the board: Esc says no and leaves the board
+/// up; saying yes opens it and the board stays up, on that card.
 #[test]
-fn a_card_that_opens_outside_the_editor_keeps_the_board_open() {
+fn a_card_that_opens_outside_the_editor_asks_first_and_keeps_the_board_open() {
     let (_tmp, mut h) = board_with_source(&many_source_plugin(3, true), Config::default());
     let (col, row) = pos_of(&h, "row-01");
     past_double_click(&h);
     h.mouse_click(col, row).unwrap();
     h.mouse_click(col, row).unwrap();
-    h.wait_until(|h| {
+    h.wait_until(|h| h.screen_to_string().contains("Open outside Fresh?"))
+        .unwrap();
+    assert!(
         h.screen_to_string()
-            .contains("Opened row-01 outside the editor")
+            .contains("row-01 opens in your browser"),
+        "the dialog names the card and where it opens:\n{}",
+        h.screen_to_string()
+    );
+
+    // Esc: no — the dialog goes, the board stays, nothing opened.
+    h.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    h.wait_until(|h| !h.screen_to_string().contains("Open outside Fresh?"))
+        .unwrap();
+    let screen = h.screen_to_string();
+    assert!(
+        screen.contains("1 Inbox"),
+        "Esc keeps the board open:\n{screen}"
+    );
+    assert!(
+        !screen.contains("Opened row-01"),
+        "nothing opened:\n{screen}"
+    );
+
+    // Enter on the card asks again; Enter on the dialog's Open opens it, and
+    // the board stays up.
+    h.send_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    h.wait_until(|h| h.screen_to_string().contains("Open outside Fresh?"))
+        .unwrap();
+    h.send_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    h.wait_until(|h| {
+        let s = h.screen_to_string();
+        s.contains("Opened row-01 outside the editor") && !s.contains("Open outside Fresh?")
     })
     .unwrap();
     assert!(
@@ -346,15 +377,33 @@ fn a_card_that_opens_outside_the_editor_keeps_the_board_open() {
         "the board stays open:\n{}",
         h.screen_to_string()
     );
-    // Still focused on the card: Enter opens it again, from the keyboard.
-    past_double_click(&h);
+
+    // Still on the card, and Esc with no dialog up closes the board.
+    h.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    h.wait_until(|h| !h.screen_to_string().contains("1 Inbox"))
+        .unwrap();
+}
+
+/// The dialog's Cancel button says no, as Esc does.
+#[test]
+fn the_open_outside_dialog_cancels_from_its_button() {
+    let (_tmp, mut h) = board_with_source(&many_source_plugin(3, true), Config::default());
+    // The first card is the project's own workspace; the sessions follow.
     h.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
     h.send_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-    h.wait_until(|h| {
-        h.screen_to_string()
-            .contains("Opened row-02 outside the editor")
-    })
-    .unwrap();
+    h.wait_until(|h| h.screen_to_string().contains("Open outside Fresh?"))
+        .unwrap();
+    let (col, row) = pos_of(&h, "Cancel");
+    past_double_click(&h);
+    h.mouse_click(col + 1, row).unwrap();
+    h.wait_until(|h| !h.screen_to_string().contains("Open outside Fresh?"))
+        .unwrap();
+    let screen = h.screen_to_string();
+    assert!(
+        screen.contains("1 Inbox"),
+        "the board stays open:\n{screen}"
+    );
+    assert!(!screen.contains("Opened"), "nothing opened:\n{screen}");
 }
 
 /// A click on a session's row selects it, as it does a workspace's: Enter
@@ -369,4 +418,106 @@ fn a_click_selects_a_session_row() {
     h.send_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
     h.wait_until(|h| h.screen_to_string().contains("many opened r2"))
         .unwrap();
+}
+
+fn open_dock(h: &mut EditorTestHarness) {
+    run_command(h, "Toggle Dock");
+    h.wait_until(|h| {
+        let s = h.screen_to_string();
+        s.contains("+ New") && s.contains("[ Board ]")
+    })
+    .unwrap();
+}
+
+/// The Orchestrator dock has a Board button beside `+ New` that opens the
+/// Workboard.
+#[test]
+fn the_dock_board_button_opens_the_workboard() {
+    let (_tmp, root) = setup();
+    let mut h =
+        EditorTestHarness::with_config_and_working_dir(120, 30, Config::default(), root).unwrap();
+    h.render().unwrap();
+    open_dock(&mut h);
+    let (col, row) = pos_of(&h, "[ Board ]");
+    h.mouse_click(col + 2, row).unwrap();
+    h.wait_until(|h| {
+        let s = h.screen_to_string();
+        s.contains("1 Inbox") && s.contains("4 Board")
+    })
+    .unwrap();
+}
+
+/// A few sessions that read like real ones, for the screenshots below.
+const SCENE_PLUGIN: &str = r#"/// <reference path="./lib/fresh.d.ts" />
+const editor = getEditor();
+function register(): void {
+  editor.getPluginApi("workboard")?.registerSource({
+    id: "scene",
+    label: "Codex",
+    kind: "running",
+    list: () => [
+      { id: "a", title: "fix flaky login test", agent: "codex", state: "blocked", where: "cloud", question: "Allow network access to npm?" },
+      { id: "b", title: "add CSV export", agent: "codex", state: "done", where: "cloud", status: "codex cloud" },
+      { id: "c", title: "upgrade to React 19", agent: "codex", state: "working", where: "cloud", status: "codex cloud" },
+      { id: "d", title: "docs: API examples", agent: "claude", state: "idle", where: "cloud", status: "claude.ai" },
+    ],
+    open: () => null,
+    opensOutside: () => "your browser",
+  });
+}
+register();
+registerHandler("scene_register", register);
+editor.on("ready", "scene_register");
+"#;
+
+/// Screenshots of the open-outside confirmation and the dock's Board
+/// button, as SVG, into `$WORKBOARD_SHOTS`. Not a test: run by hand with
+/// `WORKBOARD_SHOTS=dir cargo test … workboard_screenshots -- --ignored`.
+#[test]
+#[ignore]
+fn workboard_screenshots() {
+    let Ok(dir) = std::env::var("WORKBOARD_SHOTS") else {
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    fs::create_dir_all(&dir).unwrap();
+    let shot = |h: &mut EditorTestHarness, name: &str| {
+        h.render().unwrap();
+        crate::common::blog_showcase::render_showcase_frame(
+            h.buffer(),
+            // The renderer always draws a cursor: put it on the frame's
+            // bottom-right corner, where it reads as nothing.
+            (h.buffer().area.width - 1, h.buffer().area.height - 1),
+            None,
+            None,
+            &dir.join(format!("{name}.svg")),
+        )
+        .unwrap();
+    };
+
+    let (_tmp, root) = setup();
+    fs::write(root.join("plugins").join("zz_scene.ts"), SCENE_PLUGIN).unwrap();
+    let mut h =
+        EditorTestHarness::with_config_and_working_dir(120, 30, Config::default(), root).unwrap();
+    h.render().unwrap();
+    open_dock(&mut h);
+    shot(&mut h, "dock-board-button");
+
+    let (col, row) = pos_of(&h, "[ Board ]");
+    h.mouse_click(col + 2, row).unwrap();
+    h.wait_until(|h| h.screen_to_string().contains("fix flaky login test"))
+        .unwrap();
+    press(&mut h, '1');
+    let (col, row) = pos_of(&h, "add CSV export");
+    past_double_click(&h);
+    h.mouse_click(col, row).unwrap();
+    h.mouse_click(col, row).unwrap();
+    h.wait_until(|h| h.screen_to_string().contains("Open outside Fresh?"))
+        .unwrap();
+    shot(&mut h, "workboard-open-outside-confirm");
+
+    h.send_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    h.wait_until(|h| h.screen_to_string().contains("outside the editor"))
+        .unwrap();
+    shot(&mut h, "workboard-opened-outside");
 }

@@ -894,11 +894,12 @@ export type OrchestratorApi = DiscoveryHost & {
    *  session's page, or start teleporting it (the checkout is asked for).
    *  Resolves `false` when no session has that key. */
   openExternalSession(key: string): Promise<boolean>;
-  /** Whether `openExternalSession(key)` would show nothing in the editor:
-   *  it opens a page in the browser (a Codex Cloud task) or another app
-   *  (Claude Desktop). A caller covering the editor (the Workboard) stays
-   *  up for those. `false` for an unknown key. */
-  externalSessionOpensOutside(key: string): boolean;
+  /** Where `openExternalSession(key)` takes the user when it shows nothing
+   *  in the editor: `"your browser"` (a Codex Cloud task's page) or
+   *  `"Claude Desktop"`. Null when it opens in the editor, or for an
+   *  unknown key. A caller covering the editor (the Workboard) asks first
+   *  and stays up for those. */
+  externalSessionOpensOutside(key: string): string | null;
 };
 
 declare global {
@@ -1363,9 +1364,11 @@ editor.exportPluginApi("orchestrator", {
     await openLiveSession(ctx.dockUi, key, { dive: true });
     return true;
   },
-  externalSessionOpensOutside: (key: string): boolean => {
+  externalSessionOpensOutside: (key: string): string | null => {
     const s = liveByKey(ctx.external, key);
-    return !!s && externalPlan(ctx.external, s).kind === "browser";
+    const plan = s ? externalPlan(ctx.external, s) : null;
+    if (plan?.kind !== "browser") return null;
+    return plan.url.startsWith("claude://") ? "Claude Desktop" : "your browser";
   },
 });
 

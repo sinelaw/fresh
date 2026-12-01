@@ -2383,6 +2383,10 @@ export function routeDockEvent(dk: DockUi, e: WidgetEvt): boolean {
     if (e.widget_key === "pick-new") { movePickNew(dk); return true; }
     if (e.widget_key === "pick-cancel") { endMovePick(dk); return true; }
   }
+  if (e.event_type === "activate" && e.widget_key === "open-workboard") {
+    editor.getPluginApi("workboard")?.open();
+    return true;
+  }
   if (e.event_type === "activate" && e.widget_key === "new-session") {
     {
       // `+ New` goes straight to the dialog — a centered modal in its

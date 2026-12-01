@@ -1284,6 +1284,11 @@ export function buildDockSpec(dk: DockUi): WidgetSpec {
     dockTitleRow(),
     row(
       button(editor.t("dock.new"), { intent: "primary", key: "new-session" }),
+      // The Workboard, when it is loaded: every workspace and agent
+      // session on one full-screen board.
+      ...(editor.getPluginApi("workboard")
+        ? [spacer(1), button(editor.t("dock.workboard"), { key: "open-workboard" })]
+        : []),
       flexSpacer(),
       // `/ search`: the key and the word. Mouse-only — the keyboard has
       // `/` — so the Tab ring stays the title (the Menu), `+ New`, the field,

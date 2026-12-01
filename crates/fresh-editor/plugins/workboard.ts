@@ -60,6 +60,8 @@ import {
   COLUMN_KEY_PREFIX,
   COLUMN_KEYS,
   columnKey,
+  CONFIRM_CANCEL_KEY,
+  CONFIRM_OPEN_KEY,
   groupIdOf,
   LENS_KEY_PREFIX,
   LIST_KEY_PREFIX,
@@ -81,7 +83,7 @@ interface OrchestratorLike {
   /** Agents running outside the editor that no workspace stands for. */
   listExternalSessions?(): LiveSession[];
   openExternalSession?(key: string): Promise<boolean>;
-  externalSessionOpensOutside?(key: string): boolean;
+  externalSessionOpensOutside?(key: string): string | null;
 }
 
 /** Looked up on every use: plugins load in no fixed order, and the
@@ -304,17 +306,17 @@ function refreshSources(maxAge?: number): void {
   }
 }
 
-/** Whether opening `card` shows nothing in the editor (its source says it
- *  opens in the browser or another app), so the board should stay up. */
-function opensOutside(card: Card): boolean {
+/** Where opening `card` takes the user when it shows nothing in the
+ *  editor (`"your browser"`), as its source says; null when it opens here. */
+function opensOutside(card: Card): string | null {
   const ref = card.ws.source;
   const src = ref && sources.get(ref.id);
-  if (!src?.opensOutside) return false;
+  if (!src?.opensOutside) return null;
   try {
-    return src.opensOutside(ref.item);
+    return src.opensOutside(ref.item) || null;
   } catch (e) {
     editor.debug(`workboard: source ${src.id} failed to say where it opens: ${e}`);
-    return false;
+    return null;
   }
 }
 
@@ -346,7 +348,7 @@ registerSource({
   },
   // A Codex Cloud task opens its page in the browser, a Desktop session
   // its app: nothing in the editor to close the board onto.
-  opensOutside: (key) => orchestrator()?.externalSessionOpensOutside?.(key) ?? false,
+  opensOutside: (key) => orchestrator()?.externalSessionOpensOutside?.(key) ?? null,
 });
 
 /** Sessions the `agent-discovery` scan found on disk or in a multiplexer,
@@ -421,6 +423,10 @@ function cardByKey(key: string | null | undefined): Card | null {
 /** A notice shown on the board until `until` (epoch ms): why a card did
  *  not open. The board covers the status bar, so it says so itself. */
 let notice: { text: string; until: number; info?: boolean } | null = null;
+/** A card that opens outside the editor, waiting on the confirmation drawn
+ *  over the board: launching a program is not something a stray double
+ *  click should do. */
+let confirming: { key: string; where: string } | null = null;
 const NOTICE_MS = 8000;
 
 /** Whether the user turned on Nerd Font icons: the board draws its tabs,
@@ -443,6 +449,8 @@ function viewInput() {
     notice: notice?.text ?? null,
     nerd: nerdFont(),
     noticeIsInfo: notice?.info ?? false,
+    confirm: confirmingCard(),
+    inner: boardInner(),
   };
 }
 
@@ -592,6 +600,7 @@ function focusLensStart(): void {
 }
 
 function closeBoard(): void {
+  confirming = null;
   if (!panel) return;
   panel.unmount();
   panel = null;
@@ -649,26 +658,82 @@ function selectNextWaiting(): void {
  *  comes back on the same card with the reason in the status bar: the user
  *  was choosing from it, and dropping them back in the editor lost their
  *  place for nothing. A card that opens outside the editor (a cloud task's
- *  page in the browser) leaves the board up and focused on it: closing it
- *  dropped the user into an editor with nothing new to show. */
+ *  page in the browser) asks first, over the board, and opening it leaves
+ *  the board up and focused on it: closing it dropped the user into an
+ *  editor with nothing new to show. */
 async function openCard(card: Card): Promise<void> {
-  if (opensOutside(card)) {
-    const why = await openSourceCard(card);
-    // The board covers the status bar, so it says what happened itself.
-    const text = why === null
-      ? `Opened ${card.ws.name} outside the editor`
-      : `Could not open ${card.ws.name}${why ? `: ${why}` : ""}`;
-    editor.setStatus(`Workboard: ${text}`);
-    notice = { text, until: Date.now() + NOTICE_MS, info: why === null };
-    if (!panel) openBoard();
-    const again = cardByKey(card.key);
-    if (again) reveal(again);
-    render();
+  const where = opensOutside(card);
+  if (where) {
+    askToOpenOutside(card, where);
     return;
   }
   // Closed first: opening may show something of its own (the New
   // Workspace form, for a found session) that the board would cover.
   closeBoard();
+  await finishOpen(card);
+}
+
+/** The board's inner size: it covers the screen, less its one-cell frame. */
+function boardInner(): { width: number; height: number } | undefined {
+  const screen = editor.getScreenSize();
+  if (!(screen.width > 0 && screen.height > 0)) return undefined;
+  return { width: screen.width - 2, height: screen.height - 2 };
+}
+
+/** The card the confirmation asks about, with where it opens, while it
+ *  is still on the board. */
+function confirmingCard(): { name: string; where: string } | null {
+  if (!confirming) return null;
+  const card = cardByKey(confirming.key);
+  if (!card) {
+    confirming = null;
+    return null;
+  }
+  return { name: card.ws.name, where: confirming.where };
+}
+
+function askToOpenOutside(card: Card, where: string): void {
+  confirming = { key: card.key, where };
+  current = card.key;
+  render();
+  panel?.mutate({ kind: "setFocusKey", widgetKey: CONFIRM_OPEN_KEY });
+}
+
+/** Close the confirmation, back to the card it asked about. */
+function dismissConfirm(): void {
+  if (!confirming) return;
+  const card = cardByKey(confirming.key);
+  confirming = null;
+  render();
+  if (card) reveal(card);
+}
+
+/** The confirmation said yes: open the card outside the editor. The board
+ *  stays up and focused on the card, and says what happened. */
+async function openOutsideConfirmed(): Promise<void> {
+  const card = confirming && cardByKey(confirming.key);
+  confirming = null;
+  if (!card) {
+    render();
+    return;
+  }
+  reveal(card);
+  const why = await openSourceCard(card);
+  // The board covers the status bar, so it says what happened itself.
+  const text = why === null
+    ? `Opened ${card.ws.name} outside the editor`
+    : `Could not open ${card.ws.name}${why ? `: ${why}` : ""}`;
+  editor.setStatus(`Workboard: ${text}`);
+  notice = { text, until: Date.now() + NOTICE_MS, info: why === null };
+  if (!panel) openBoard();
+  const again = cardByKey(card.key);
+  if (again) reveal(again);
+  render();
+}
+
+/** Open `card`, the board already closed; when it cannot be opened, bring
+ *  the board back on it with the reason. */
+async function finishOpen(card: Card): Promise<void> {
   let why: string | null;
   if (card.ws.source) {
     why = await openSourceCard(card);
@@ -749,9 +814,16 @@ editor.on("widget_event", (e) => {
   // Esc, the [×], or a click outside: the host has already unmounted it.
   if (e.event_type === "cancel") {
     panel = null;
+    confirming = null;
     return;
   }
   const payload = (e.payload ?? {}) as Record<string, unknown>;
+  if (e.widget_key === CONFIRM_OPEN_KEY || e.widget_key === CONFIRM_CANCEL_KEY) {
+    if (e.event_type !== "activate") return;
+    if (e.widget_key === CONFIRM_OPEN_KEY) void openOutsideConfirmed();
+    else dismissConfirm();
+    return;
+  }
   if (e.widget_key.startsWith(LENS_KEY_PREFIX)) {
     if (e.event_type === "activate") setLens(e.widget_key.slice(LENS_KEY_PREFIX.length) as LensId);
     return;
@@ -766,6 +838,11 @@ editor.on("widget_event", (e) => {
   const item = eventItem(e.widget_key, payload);
   switch (e.event_type) {
     case "select": {
+      // A click on the board behind the confirmation answers it: no.
+      if (confirming && item && cardKeyOf(item) !== confirming.key) {
+        confirming = null;
+        render();
+      }
       const key = item && cardKeyOf(item);
       if (key) {
         selected.set(e.widget_key, key);
@@ -802,17 +879,25 @@ editor.on("widget_event", (e) => {
   }
 });
 
-registerHandler("workboard_next_lens", () => cycleLens(1));
-registerHandler("workboard_prev_lens", () => cycleLens(-1));
-registerHandler("workboard_lens_1", () => setLens("inbox"));
-registerHandler("workboard_lens_2", () => setLens("projects"));
-registerHandler("workboard_lens_3", () => setLens("folders"));
-registerHandler("workboard_lens_4", () => setLens("board"));
-registerHandler("workboard_pin_left", () => pin(-1));
-registerHandler("workboard_pin_right", () => pin(1));
-registerHandler("workboard_unpin", unpin);
-registerHandler("workboard_select_next_waiting", selectNextWaiting);
-registerHandler("workboard_close", closeBoard);
+/** A board key, ignored while the confirmation is up: it is answered
+ *  first (Enter, a click, or Esc). */
+const boardKey = (f: () => void) => () => {
+  if (!confirming) f();
+};
+registerHandler("workboard_next_lens", boardKey(() => cycleLens(1)));
+registerHandler("workboard_prev_lens", boardKey(() => cycleLens(-1)));
+registerHandler("workboard_lens_1", boardKey(() => setLens("inbox")));
+registerHandler("workboard_lens_2", boardKey(() => setLens("projects")));
+registerHandler("workboard_lens_3", boardKey(() => setLens("folders")));
+registerHandler("workboard_lens_4", boardKey(() => setLens("board")));
+registerHandler("workboard_pin_left", boardKey(() => pin(-1)));
+registerHandler("workboard_pin_right", boardKey(() => pin(1)));
+registerHandler("workboard_unpin", boardKey(unpin));
+registerHandler("workboard_select_next_waiting", boardKey(selectNextWaiting));
+registerHandler("workboard_close", boardKey(closeBoard));
+// Esc answers the confirmation (no) and leaves the board up; with nothing
+// to answer, it closes the board as it always has.
+registerHandler("workboard_escape", () => (confirming ? dismissConfirm() : closeBoard()));
 
 // Only the board's own commands. Moving, opening (Enter), folding (←/→ on
 // a heading) and stepping between Board columns (←/→ on a card) are the
@@ -838,6 +923,9 @@ editor.defineMode(
     ["p", "workboard_unpin"],
     ["n", "workboard_select_next_waiting"],
     ["q", "workboard_close"],
+    // Dialog-wide, so it reaches the board ahead of the panel's own Esc,
+    // which would close the board under an open confirmation.
+    ["Escape", "workboard_escape", "shortcut"],
   ],
   true,
   false,

@@ -104,11 +104,13 @@ export interface WorkboardSource {
   /** Enter or a double click on the item. Return a reason to show when it
    *  could not be opened. */
   open(id: string): void | string | null | Promise<void | string | null>;
-  /** Whether opening the item shows nothing in the editor — a page in the
-   *  browser, another app. The board then stays open, on the item, rather
-   *  than closing onto an editor that has nothing new to show. Omitted:
-   *  every item opens in the editor, and the board closes. */
-  opensOutside?(id: string): boolean;
+  /** Where opening the item takes the user when that is outside the
+   *  editor — `"your browser"`, `"Claude Desktop"` — or null when it opens
+   *  in the editor. An item that opens outside asks first (a stray double
+   *  click should not launch a program), and the board stays open on it
+   *  rather than closing onto an editor with nothing new to show.
+   *  Omitted: every item opens in the editor, and the board closes. */
+  opensOutside?(id: string): string | null;
 }
 
 /** The Workboard's surface, reachable through
