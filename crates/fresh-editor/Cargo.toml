@@ -149,6 +149,7 @@ runtime = [
     "dep:alacritty_terminal",
     "dep:vte",  # see the vte entry below: keeps build/test feature resolution identical
     "dep:portable-pty",
+    "dep:fresh-workspace-protocol",
     "dep:png",
     "dep:flate2",
     "dep:trash",
@@ -213,6 +214,8 @@ fresh-editor-core = { workspace = true, default-features = false }
 fresh-ui.workspace = true
 # Positions that follow edits (overlays, virtual text, folds, margins...).
 fresh-markers.workspace = true
+# The protocol and client of the workspace server (`fresh --workspace-server`).
+fresh-workspace-protocol = { workspace = true, features = ["client"], optional = true }
 fresh-update.workspace = true
 # Provides the shared `Language` / `HighlightCategory` types (small, always
 # needed by the syntect grammar catalog). The heavy tree-sitter grammar

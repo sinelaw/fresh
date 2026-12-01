@@ -50,4 +50,5 @@ pub mod tracing_setup;
 #[cfg(all(unix, feature = "runtime"))]
 pub mod tty_input;
 pub mod warning_log;
+pub mod workspace_server;
 pub mod workspace_trust;
