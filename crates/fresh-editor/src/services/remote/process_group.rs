@@ -97,10 +97,12 @@ impl HostGroup {
     ) -> (Self, (String, Vec<String>)) {
         let stem = Self::stem();
         let quoted = super::spawner::shell_quote(&stem);
+        // `kill -s SIG -- -PGID`: the form every POSIX `sh` takes (dash
+        // refuses `kill -KILL -- -PGID`).
         let stop = format!(
             "F={quoted}; touch \"$F.kill\"; \
              if [ -f \"$F.pid\" ]; then p=$(cat \"$F.pid\"); \
-             kill -KILL -- \"-$p\" 2>/dev/null || kill -KILL \"$p\" 2>/dev/null; \
+             kill -s KILL -- \"-$p\" 2>/dev/null || kill -s KILL \"$p\" 2>/dev/null; \
              rm -f \"$F.pid\" \"$F.kill\"; fi; true"
         );
         let mut wrapped = vec!["-c".to_string(), WRAP_SCRIPT.to_string(), stem];
