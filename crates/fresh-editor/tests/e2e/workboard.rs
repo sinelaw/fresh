@@ -50,7 +50,9 @@ fn open_board(h: &mut EditorTestHarness) {
     run_command(h, "Workboard: Open");
     h.wait_until(|h| {
         let s = h.screen_to_string();
-        s.contains("Workboard")
+        // The board is frameless — no title — so it is known by its own
+        // lens-switch hint.
+        s.contains("Tab/1-4")
             && s.contains("Inbox")
             && s.contains("Folders")
             && s.contains("homeproj")
@@ -181,14 +183,14 @@ fn a_click_selects_a_card_and_a_double_click_opens_it() {
     past_double_click(&h);
     h.render().unwrap();
     assert!(
-        h.screen_to_string().contains("1 Inbox"),
+        h.screen_to_string().contains("Tab/1-4"),
         "a single click leaves the board open:\n{}",
         h.screen_to_string()
     );
 
     h.mouse_click(col, row).unwrap();
     h.mouse_click(col, row).unwrap();
-    h.wait_until(|h| !h.screen_to_string().contains("1 Inbox"))
+    h.wait_until(|h| !h.screen_to_string().contains("Tab/1-4"))
         .unwrap();
 }
 

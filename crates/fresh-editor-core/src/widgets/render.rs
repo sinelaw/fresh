@@ -422,6 +422,17 @@ fn collect_tabbable(spec: &WidgetSpec, out: &mut Vec<String>) {
     }
 }
 
+/// The ring of a card at rest: the popup border ink, so a column of cards
+/// reads as quiet outlines and the selected one — in
+/// [`KEY_CARD_SELECTED_FG`], heavy — is the one that stands out. Drawn in
+/// the text colour, every card's ring was as loud as the selection's.
+pub const KEY_CARD_RING_FG: &str = "ui.popup_border_fg";
+
+/// The ring of the selected card: the accent the editor's key hints and
+/// section legends wear, so the selection is the brightest frame in a list
+/// whose other frames are in [`KEY_CARD_RING_FG`].
+pub const KEY_CARD_SELECTED_FG: &str = "ui.help_key_fg";
+
 /// Style one row of a selected *card* so selection reads in any
 /// theme — even when colours are too subtle: a *heavy* box border
 /// (colour-independent marker), bold, and an accent fg on the
@@ -446,7 +457,7 @@ pub fn mark_list_card_selected(entry: &mut TextPropertyEntry) {
     if head.starts_with('┏') || head.starts_with('┗') {
         // Top / bottom rows are pure border, so a whole-row fg tints
         // the corner-to-corner run.
-        style.fg = Some(OverlayColorSpec::theme_key("ui.popup_border_fg"));
+        style.fg = Some(OverlayColorSpec::theme_key(KEY_CARD_SELECTED_FG));
         entry.style = Some(style);
     } else {
         // Side rows hold the session text between two vertical border
@@ -460,12 +471,18 @@ pub fn mark_list_card_selected(entry: &mut TextPropertyEntry) {
         let bar_len = bar.len_utf8();
         let first = entry.text.find(bar);
         let last = entry.text.rfind(bar);
-        for pos in [first, last].into_iter().flatten().collect::<HashSet<_>>() {
+        let bars: HashSet<usize> = [first, last].into_iter().flatten().collect();
+        // The resting card's ring ink (`ring_side_overlays`) sits on these
+        // same glyphs; the selection's replaces it rather than stacking.
+        entry.inline_overlays.retain(|o| {
+            !(o.unit == OffsetUnit::Byte && o.end - o.start == bar_len && bars.contains(&o.start))
+        });
+        for pos in bars {
             entry.inline_overlays.push(InlineOverlay {
                 start: pos,
                 end: pos + bar_len,
                 style: OverlayOptions {
-                    fg: Some(OverlayColorSpec::theme_key("ui.popup_border_fg")),
+                    fg: Some(OverlayColorSpec::theme_key(KEY_CARD_SELECTED_FG)),
                     bold: true,
                     ..Default::default()
                 },
@@ -3248,6 +3265,28 @@ pub fn render_tree_row(
     }
 }
 
+/// Ink a card content row's two side bars `│` in [`KEY_CARD_RING_FG`]. The
+/// bars are the row's first and last; everything between keeps its own ink.
+fn ring_side_overlays(e: &mut TextPropertyEntry) {
+    let bar = '│';
+    let bars: HashSet<usize> = [e.text.find(bar), e.text.rfind(bar)]
+        .into_iter()
+        .flatten()
+        .collect();
+    for pos in bars {
+        e.inline_overlays.push(InlineOverlay {
+            start: pos,
+            end: pos + bar.len_utf8(),
+            style: OverlayOptions {
+                fg: Some(OverlayColorSpec::theme_key(KEY_CARD_RING_FG)),
+                ..Default::default()
+            },
+            properties: Default::default(),
+            unit: OffsetUnit::Byte,
+        });
+    }
+}
+
 /// Whether a node renders as a bordered card when the parent Tree has
 /// `card_borders`: a leaf carrying continuation lines and no checkbox
 /// glyph. Folder headers (`has_children`) and checkable rows keep the
@@ -3283,7 +3322,12 @@ fn render_tree_card(node: &TreeNode, item_height: u32, panel_width: u32) -> Rend
             text.push('─');
         }
         text.push(right);
-        TextPropertyEntry::text(text)
+        let mut e = TextPropertyEntry::text(text);
+        e.style = Some(OverlayOptions {
+            fg: Some(OverlayColorSpec::theme_key(KEY_CARD_RING_FG)),
+            ..Default::default()
+        });
+        e
     };
     let content_row = |src: TextPropertyEntry| -> TextPropertyEntry {
         let mut src = src;
@@ -3351,6 +3395,7 @@ fn render_tree_card(node: &TreeNode, item_height: u32, panel_width: u32) -> Rend
         }
         let mut e = wrap_entry_between(src, inner_width, "│", "│");
         strip_trailing_newline(&mut e);
+        ring_side_overlays(&mut e);
         if !indent.is_empty() {
             e.text.insert_str(0, &indent);
             for o in e.inline_overlays.iter_mut() {

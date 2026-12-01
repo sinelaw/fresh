@@ -6625,6 +6625,7 @@ impl Editor {
             scrollbar_flash_until: None,
             fullscreen: false,
             fill: false,
+            frameless: false,
             focus_marker,
             label_align,
             // The native modal frame is a centered-modal affordance; the dock
@@ -6738,6 +6739,7 @@ impl Editor {
             scrollbar_flash_until: None,
             fullscreen: false,
             fill: false,
+            frameless: false,
             focus_marker: false,
             label_align: Default::default(),
             title: None,
@@ -7059,6 +7061,13 @@ impl Editor {
             // changes, so no relayout.
             "fill" => {
                 fwp.fill = arg != 0.0;
+                false
+            }
+            // Draw a centered panel without its ring, title or `[×]`.
+            // `arg != 0` enables it. Only how the box paints changes, so no
+            // relayout.
+            "frameless" => {
+                fwp.frameless = arg != 0.0;
                 false
             }
             other => {
