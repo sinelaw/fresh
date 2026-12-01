@@ -23,7 +23,7 @@ mod lsp;
 mod lsp_edit;
 mod lsp_shapes;
 mod orchestrator;
-mod ot;
+use fresh_workspace_protocol::ot;
 mod process;
 mod session;
 mod skins;

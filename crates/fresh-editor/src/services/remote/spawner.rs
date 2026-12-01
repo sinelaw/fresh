@@ -46,7 +46,6 @@ use std::borrow::Cow;
 use std::path::Path;
 use std::process::ExitStatus;
 use std::sync::Arc;
-use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
 
 /// Resolve a program name to a spawnable form for a *local* child.
 ///
@@ -761,10 +760,10 @@ impl ProcessSpawner for RemoteProcessSpawner {
 /// a cgroup to the `docker` CLI PID doesn't constrain the container-
 /// side server it exec'd.
 pub struct StdioChild {
-    inner: tokio::process::Child,
-    stdin: Option<ChildStdin>,
-    stdout: Option<ChildStdout>,
-    stderr: Option<ChildStderr>,
+    inner: Proc,
+    stdin: Option<ChildIn>,
+    stdout: Option<ChildOut>,
+    stderr: Option<ChildOut>,
     spawned_locally: bool,
     /// The child leads a process group here ([`super::lead_group`]), so
     /// stopping it stops what it started too.
@@ -773,6 +772,30 @@ pub struct StdioChild {
     /// `kubectl exec`) whose death does not stop it: stopped with its group
     /// there. Taken once it was stopped.
     host_group: Option<super::HostGroup>,
+}
+
+/// A child's standard input, wherever the child runs.
+pub type ChildIn = Box<dyn tokio::io::AsyncWrite + Send + Unpin>;
+/// A child's standard output or error, wherever the child runs.
+pub type ChildOut = Box<dyn tokio::io::AsyncRead + Send + Unpin>;
+
+/// A long-lived process that is not a child of this one: one the workspace
+/// server runs on its host and pipes to us. Stopping it is the server's.
+#[async_trait::async_trait]
+pub trait ExternalChild: Send {
+    /// Its exit status if it has ended, without waiting.
+    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>>;
+    /// Wait for it to end.
+    async fn wait(&mut self) -> std::io::Result<ExitStatus>;
+    /// Stop it (with its process group, on its host) and wait for it.
+    async fn kill(&mut self) -> std::io::Result<()>;
+    /// Stop it without waiting: it is being dropped.
+    fn start_kill(&mut self);
+}
+
+enum Proc {
+    Local(tokio::process::Child),
+    External(Box<dyn ExternalChild>),
 }
 
 impl StdioChild {
@@ -787,15 +810,34 @@ impl StdioChild {
     /// by [`ProcessLimits::apply_to_command`] is applied to the child's
     /// PID before the spawner returns.
     pub fn from_tokio_child(mut child: tokio::process::Child, spawned_locally: bool) -> Self {
-        let stdin = child.stdin.take();
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
+        let stdin = child.stdin.take().map(|s| Box::new(s) as ChildIn);
+        let stdout = child.stdout.take().map(|s| Box::new(s) as ChildOut);
+        let stderr = child.stderr.take().map(|s| Box::new(s) as ChildOut);
         Self {
-            inner: child,
+            inner: Proc::Local(child),
             stdin,
             stdout,
             stderr,
             spawned_locally,
+            leads_group: false,
+            host_group: None,
+        }
+    }
+
+    /// A process that is not ours (one the workspace server runs and pipes
+    /// to us), with its streams.
+    pub fn from_external(
+        child: Box<dyn ExternalChild>,
+        stdin: ChildIn,
+        stdout: ChildOut,
+        stderr: Option<ChildOut>,
+    ) -> Self {
+        Self {
+            inner: Proc::External(child),
+            stdin: Some(stdin),
+            stdout: Some(stdout),
+            stderr,
+            spawned_locally: false,
             leads_group: false,
             host_group: None,
         }
@@ -817,7 +859,10 @@ impl StdioChild {
 
     /// Whether the child is still running.
     fn running(&mut self) -> bool {
-        matches!(self.inner.try_wait(), Ok(None))
+        match &mut self.inner {
+            Proc::Local(c) => matches!(c.try_wait(), Ok(None)),
+            Proc::External(c) => matches!(c.try_wait(), Ok(None)),
+        }
     }
 
     /// Construct a `StdioChild` for a locally-spawned child while
@@ -830,32 +875,36 @@ impl StdioChild {
         post_spawn: PostSpawnAction,
     ) -> Self {
         let out = Self::from_tokio_child(child, true);
-        if let Some(pid) = out.inner.id() {
+        if let Some(pid) = out.id() {
             post_spawn.apply_to_child(pid);
         }
         out
     }
 
     /// Take the stdin stream. Returns `None` after the first call.
-    pub fn take_stdin(&mut self) -> Option<ChildStdin> {
+    pub fn take_stdin(&mut self) -> Option<ChildIn> {
         self.stdin.take()
     }
 
     /// Take the stdout stream. Returns `None` after the first call.
-    pub fn take_stdout(&mut self) -> Option<ChildStdout> {
+    pub fn take_stdout(&mut self) -> Option<ChildOut> {
         self.stdout.take()
     }
 
     /// Take the stderr stream. Returns `None` after the first call.
-    pub fn take_stderr(&mut self) -> Option<ChildStderr> {
+    pub fn take_stderr(&mut self) -> Option<ChildOut> {
         self.stderr.take()
     }
 
     /// PID of the immediate child process. For local spawns this is
-    /// the LSP server itself; for docker/ssh this is the CLI wrapper.
+    /// the LSP server itself; for docker/ssh this is the CLI wrapper; a
+    /// process the workspace server runs has none here.
     /// Use [`Self::spawned_locally`] to tell which.
     pub fn id(&self) -> Option<u32> {
-        self.inner.id()
+        match &self.inner {
+            Proc::Local(c) => c.id(),
+            Proc::External(_) => None,
+        }
     }
 
     /// `true` when the child PID names the real target process. Callers
@@ -873,7 +922,7 @@ impl StdioChild {
             return Ok(());
         }
         if self.leads_group {
-            if let Some(pid) = self.inner.id() {
+            if let Some(pid) = self.id() {
                 super::kill_group(pid);
             }
         }
@@ -883,12 +932,18 @@ impl StdioChild {
                 tracing::debug!("StdioChild::kill: stopping the host group: {e}");
             }
         }
-        self.inner.kill().await
+        match &mut self.inner {
+            Proc::Local(c) => c.kill().await,
+            Proc::External(c) => c.kill().await,
+        }
     }
 
-    /// Await exit. Forwards to [`tokio::process::Child::wait`].
+    /// Wait for the child to end.
     pub async fn wait(&mut self) -> std::io::Result<ExitStatus> {
-        self.inner.wait().await
+        match &mut self.inner {
+            Proc::Local(c) => c.wait().await,
+            Proc::External(c) => c.wait().await,
+        }
     }
 }
 
@@ -901,9 +956,12 @@ impl Drop for StdioChild {
             return;
         }
         if self.leads_group {
-            if let Some(pid) = self.inner.id() {
+            if let Some(pid) = self.id() {
                 super::kill_group(pid);
             }
+        }
+        if let Proc::External(c) = &mut self.inner {
+            c.start_kill();
         }
         if let Some(group) = self.host_group.take() {
             let spawned = std::thread::Builder::new()

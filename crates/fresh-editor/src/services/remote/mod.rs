@@ -40,9 +40,10 @@ pub use protocol::{
 };
 pub use spawner::{
     build_kube_agent_terminal_args, build_kube_terminal_args, build_ssh_agent_terminal_args,
-    build_ssh_terminal_args, ssh_remote_env_launcher, LocalLongRunningSpawner, LocalProcessSpawner,
-    LongRunningSpawner, ProcessSpawner, RawSpawnResult, RemoteLongRunningSpawner,
-    RemoteProcessSpawner, SpawnError, SpawnResult, StdioChild, SSH_EXEC_LOGIN_SHELL,
+    build_ssh_terminal_args, ssh_remote_env_launcher, ChildIn, ChildOut, ExternalChild,
+    LocalLongRunningSpawner, LocalProcessSpawner, LongRunningSpawner, ProcessSpawner,
+    RawSpawnResult, RemoteLongRunningSpawner, RemoteProcessSpawner, SpawnError, SpawnResult,
+    StdioChild, SSH_EXEC_LOGIN_SHELL,
 };
 /// How every local spawn names its program (`PATH` order and `.cmd` shims on
 /// Windows). Crate-internal.

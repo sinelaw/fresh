@@ -1,10 +1,14 @@
-//! Processes run on the workspace's host for a client (a plugin's
-//! `runOnTarget`, `spawnProcess`), and paths a client watches.
+//! Processes run on the workspace's host for a client — run to their end
+//! (a plugin's `runOnTarget`, `spawnProcess`), or piped (`proc.pipe`: a
+//! client's language server, the editor's remote agent) — and paths a
+//! client watches.
 
 use crate::authority::runtime;
 use crate::hub::Room;
 use crate::workspace::Workspace;
 use anyhow::Result;
+use base64::Engine;
+use fresh::services::remote::{ChildIn, ChildOut};
 use serde_json::json;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -13,11 +17,29 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
-/// A running process: who started it, and what kills it (taken once it was
-/// killed).
+/// A running process: who started it, what kills it (taken once it was
+/// killed), and a piped one's standard input (taken once closed).
 struct Running {
     client: u64,
     kill: Option<oneshot::Sender<()>>,
+    stdin: Option<Arc<tokio::sync::Mutex<ChildIn>>>,
+}
+
+/// Forward a pipe's output stream to its client as `proc.data`, until it
+/// ends.
+async fn forward(room: Room, client: u64, id: u64, stream: &'static str, mut out: ChildOut) {
+    use tokio::io::AsyncReadExt;
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        match out.read(&mut buf).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => room.send(
+                client,
+                &json!({"ev": "proc.data", "proc": id, "stream": stream,
+                        "data": base64::engine::general_purpose::STANDARD.encode(&buf[..n])}),
+            ),
+        }
+    }
 }
 
 type Table = Arc<Mutex<HashMap<u64, Running>>>;
@@ -62,6 +84,7 @@ impl Procs {
             Running {
                 client,
                 kill: Some(tx),
+                stdin: None,
             },
         );
         let spawner = ws.authority.editor().process_spawner.clone();
@@ -92,6 +115,121 @@ impl Procs {
             );
         });
         Ok(id)
+    }
+
+    /// Start `program` piped to `client`: its output comes as `proc.data`
+    /// events and its end as `proc.exit`, and `proc.write` feeds its input.
+    /// `feed` is written to its input first (the agent's source, for the
+    /// agent's bootstrap).
+    #[allow(clippy::too_many_arguments)]
+    pub fn pipe(
+        &self,
+        room: Room,
+        ws: &Workspace,
+        client: u64,
+        program: &str,
+        args: &[String],
+        env: Vec<(String, String)>,
+        cwd: Option<&str>,
+        feed: Option<&[u8]>,
+    ) -> Result<u64> {
+        use tokio::io::AsyncWriteExt;
+        let cwd = cwd
+            .map(|c| ws.resolve(c))
+            .unwrap_or_else(|| ws.root.clone());
+        let mut child = ws.authority.spawn_stdio(program, args, env, &cwd)?;
+        let mut stdin = child
+            .take_stdin()
+            .ok_or_else(|| anyhow::anyhow!("{program}: no standard input"))?;
+        if let Some(bytes) = feed {
+            runtime().block_on(async {
+                stdin.write_all(bytes).await?;
+                stdin.flush().await
+            })?;
+        }
+        let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+        let (tx, rx) = oneshot::channel::<()>();
+        self.running.lock().unwrap().insert(
+            id,
+            Running {
+                client,
+                kill: Some(tx),
+                stdin: Some(Arc::new(tokio::sync::Mutex::new(stdin))),
+            },
+        );
+        let out = child
+            .take_stdout()
+            .map(|o| runtime().spawn(forward(room.clone(), client, id, "out", o)));
+        let err = child
+            .take_stderr()
+            .map(|e| runtime().spawn(forward(room.clone(), client, id, "err", e)));
+        let running = self.running.clone();
+        runtime().spawn(async move {
+            let killed = tokio::select! {
+                status = child.wait() => {
+                    // Its output may still be in flight: it goes first.
+                    for t in [out, err].into_iter().flatten() {
+                        let _ = t.await;
+                    }
+                    running.lock().unwrap().remove(&id);
+                    room.send(client, &json!({"ev": "proc.exit", "proc": id,
+                        "code": status.ok().and_then(|s| s.code())}));
+                    return;
+                }
+                k = rx => k.is_ok(),
+            };
+            if killed {
+                // With its process group, on its host.
+                let _ = child.kill().await;
+            }
+            for t in [out, err].into_iter().flatten() {
+                let _ = t.await;
+            }
+            running.lock().unwrap().remove(&id);
+            room.send(
+                client,
+                &json!({"ev": "proc.exit", "proc": id, "code": null}),
+            );
+        });
+        Ok(id)
+    }
+
+    /// Write `data` to piped process `id`'s standard input.
+    pub fn write(&self, id: u64, data: &[u8]) -> Result<()> {
+        use tokio::io::AsyncWriteExt;
+        let stdin = self
+            .running
+            .lock()
+            .unwrap()
+            .get(&id)
+            .and_then(|r| r.stdin.clone())
+            .ok_or_else(|| {
+                crate::error::err(
+                    crate::error::Code::NotFound,
+                    format!("no input for process {id}"),
+                )
+            })?;
+        runtime().block_on(async {
+            let mut w = stdin.lock().await;
+            w.write_all(data).await?;
+            w.flush().await
+        })?;
+        Ok(())
+    }
+
+    /// End piped process `id`'s standard input.
+    pub fn close_stdin(&self, id: u64) -> Result<()> {
+        use tokio::io::AsyncWriteExt;
+        let stdin = self
+            .running
+            .lock()
+            .unwrap()
+            .get_mut(&id)
+            .and_then(|r| r.stdin.take());
+        if let Some(stdin) = stdin {
+            runtime().block_on(async { stdin.lock().await.shutdown().await })?;
+        }
+        Ok(())
     }
 
     /// Kill process `id`. Returns whether it was running.

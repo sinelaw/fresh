@@ -96,10 +96,11 @@ impl Authority {
         &self,
         program: &str,
         args: &[String],
+        env: Vec<(String, String)>,
         cwd: &Path,
     ) -> anyhow::Result<StdioChild> {
         let spawner = self.conn.authority.long_running_spawner.clone();
-        Ok(runtime().block_on(spawner.spawn_stdio(program, args, Vec::new(), Some(cwd), None))?)
+        Ok(runtime().block_on(spawner.spawn_stdio(program, args, env, Some(cwd), None))?)
     }
 
     /// The user's shell in `cwd` on the host, to be started on a PTY:

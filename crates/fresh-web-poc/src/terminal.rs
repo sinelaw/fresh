@@ -453,10 +453,10 @@ impl Terms {
         Ok(v)
     }
 
-    pub fn input(&self, id: u64, data: &str) -> Result<()> {
+    pub fn input(&self, id: u64, data: &[u8]) -> Result<()> {
         let mut m = self.map.lock().unwrap();
         let t = m.get_mut(&id).ok_or_else(|| not_found(id))?;
-        t.writer.write_all(data.as_bytes())?;
+        t.writer.write_all(data)?;
         t.writer.flush()?;
         Ok(())
     }

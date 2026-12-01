@@ -126,7 +126,9 @@ impl Server {
         on_notify: OnNotify,
         on_request: OnRequest,
     ) -> Result<Arc<Self>> {
-        let mut child = ws.authority.spawn_stdio(&cmd[0], &cmd[1..], &ws.root)?;
+        let mut child = ws
+            .authority
+            .spawn_stdio(&cmd[0], &cmd[1..], Vec::new(), &ws.root)?;
         let mut stdin = Blocking(child.take_stdin().ok_or_else(|| anyhow!("no stdin"))?);
         let stdout = Blocking(child.take_stdout().ok_or_else(|| anyhow!("no stdout"))?);
         if let Some(mut stderr) = child.take_stderr() {

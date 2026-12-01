@@ -23,6 +23,7 @@ use crate::orchestrator::{now_ms, Meta, Record};
 use crate::workspace::{self, Workspace};
 use crate::{lsp, lsp_edit, lsp_shapes, ot, process, terminal};
 use anyhow::Result;
+use base64::Engine;
 use fresh_core::file_uri::{file_uri_to_path, path_to_file_uri};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -332,7 +333,9 @@ impl Session {
         // An untrusted workspace runs nothing of its own: no processes, no
         // terminals, no language servers, until the user trusts it.
         let trusted = self.trusted();
-        if !trusted && (op.starts_with("proc.") || op.starts_with("lsp.")) {
+        // What only acts on a process already started (its input, killing
+        // it) needs no trust; starting one does.
+        if !trusted && (matches!(op, "proc.run" | "proc.pipe") || op.starts_with("lsp.")) {
             fail!(
                 Untrusted,
                 "workspace is restricted: trust it to run processes, terminals and language servers"
@@ -583,7 +586,19 @@ impl Session {
             }
             "term.input" => {
                 self.worked();
-                self.terms.input(u(m, "term")?, s(m, "data")?)?;
+                // `data64`: bytes that need not be text.
+                let bytes = match m.get("data64").and_then(Value::as_str) {
+                    Some(b) => base64::engine::general_purpose::STANDARD
+                        .decode(b)
+                        .map_err(|e| {
+                            crate::error::err(
+                                crate::error::Code::BadRequest,
+                                format!("data64: {e}"),
+                            )
+                        })?,
+                    None => s(m, "data")?.as_bytes().to_vec(),
+                };
+                self.terms.input(u(m, "term")?, &bytes)?;
                 json!({})
             }
             "term.resize" => {
@@ -612,6 +627,53 @@ impl Session {
                 json!({ "proc": self.procs.run(self.room.clone(), ws, client, s(m, "program")?, &args, cwd)? })
             }
             "proc.kill" => json!({ "killed": self.procs.kill(u(m, "proc")?) }),
+            "proc.pipe" => {
+                let args: Vec<String> = m
+                    .get("args")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let env: Vec<(String, String)> = m
+                    .get("env")
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(|e| {
+                        crate::error::err(crate::error::Code::BadRequest, format!("env: {e}"))
+                    })?
+                    .unwrap_or_default();
+                let cwd = m.get("cwd").and_then(Value::as_str);
+                json!({ "proc": self.procs.pipe(self.room.clone(), ws, client, s(m, "program")?, &args, env, cwd, None)? })
+            }
+            // The editor's own remote agent, for a client that reads the
+            // workspace's files through it: the server's program, not the
+            // workspace's, so a restricted workspace runs it too.
+            "agent.open" => {
+                let source = fresh::services::remote::AGENT_SOURCE;
+                let bootstrap = format!(
+                    "import sys;exec(sys.stdin.buffer.read({}).decode())",
+                    source.len()
+                );
+                let args = vec!["-u".to_string(), "-c".to_string(), bootstrap];
+                json!({ "proc": self.procs.pipe(self.room.clone(), ws, client, "python3", &args, Vec::new(), None, Some(source.as_bytes()))? })
+            }
+            "proc.write" => {
+                let data = base64::engine::general_purpose::STANDARD
+                    .decode(s(m, "data")?)
+                    .map_err(|e| {
+                        crate::error::err(crate::error::Code::BadRequest, format!("data: {e}"))
+                    })?;
+                self.procs.write(u(m, "proc")?, &data)?;
+                json!({})
+            }
+            "proc.close_stdin" => {
+                self.procs.close_stdin(u(m, "proc")?)?;
+                json!({})
+            }
 
             "lsp.call" => self.lsp_call(m)?,
             "lsp.status" => self.lsp.status(),

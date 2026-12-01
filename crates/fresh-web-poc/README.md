@@ -259,13 +259,23 @@ Operations:
   writes)
 - `term.open` (`{cols, rows, name, command, resume}`: the login shell, or
   `command` in it — an agent session — and `resume`, the command that takes
-  it up again when the server restarts), `term.input`, `term.resize`,
+  it up again when the server restarts), `term.input` (`{term, data}` as text, or `data64` as base64 bytes), `term.resize`,
   `term.attach` (the replay, and `{name, command, agent, title, state}`),
   `term.close`
 - `proc.run` (`{program, args, cwd}`: answers `{proc}`; `proc.exit`
   says how it ended), `proc.kill` (`{proc}`: the process and its process
   group are stopped on the host; answers `{killed}`, whether it was
-  running)
+  running; a piped process too), `proc.pipe` (`{program, args, cwd,
+  env}`: a process whose standard streams are piped to the client —
+  `proc.data` events `{proc, stream: "out"|"err", data}` (base64), then
+  `proc.exit` `{proc, code}`; answers `{proc}`), `proc.write` (`{proc,
+  data}`, base64, to its input) and `proc.close_stdin` (`{proc}`)
+- `agent.open`: the editor's remote agent on the workspace's host as a
+  piped process (answers `{proc}`; its first output line says it is
+  ready), for a client that reaches the workspace's files and runs its
+  one-shot processes through the agent protocol, as the terminal editor
+  does. The server's own program, so it runs in a restricted workspace too
+  (`proc.run` and `proc.pipe` do not)
 - `lsp.call` (any request about a document: `{doc, method, params,
   pos}`; or about the workspace, such as `workspace/symbol`: `{language,
   method, params}`, to that language's running server), `lsp.status` (`{language:

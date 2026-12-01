@@ -1764,6 +1764,7 @@ dependencies = [
  "fresh-core",
  "fresh-editor",
  "fresh-editor-core",
+ "fresh-workspace-protocol",
  "futures-util",
  "globset",
  "portable-pty",
@@ -1781,6 +1782,17 @@ dependencies = [
  "crossterm",
  "tracing",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "fresh-workspace-protocol"
+version = "0.5.10"
+dependencies = [
+ "anyhow",
+ "base64",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
