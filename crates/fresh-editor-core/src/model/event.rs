@@ -1110,6 +1110,111 @@ impl EventLog {
         &self.entries[range]
     }
 
+    /// Carry the undo history across an edit someone else made to the text
+    /// (another client of a shared document): each recorded edit is moved to
+    /// where its text now is, so undoing it undoes it there. The history is
+    /// cut at the newest edit that cannot be moved — one the other edit
+    /// overlaps, or a bulk edit (a snapshot of the whole text) — and redo
+    /// history is dropped.
+    pub fn shift_for_external_edit(&mut self, prim: &crate::model::journal::Prim) {
+        use crate::model::journal::Prim;
+        // The other edit, as (position, bytes deleted, bytes inserted), in
+        // the text after the entry being looked at.
+        let (mut q, d, i) = match prim {
+            Prim::Ins { pos, text } => (*pos, 0, text.len()),
+            Prim::Del { pos, len } => (*pos, *len, 0),
+        };
+        if d == 0 && i == 0 {
+            return;
+        }
+        self.entries.truncate(self.current_index);
+        if self.saved_at_index.is_some_and(|s| s > self.current_index) {
+            self.saved_at_index = None;
+        }
+        self.snapshots.clear();
+        // A position that is not inside the other edit's deletion, moved
+        // past it.
+        let point = |p: usize, q: usize| -> usize {
+            if p >= q + d {
+                p - d + i
+            } else if p > q {
+                q
+            } else {
+                p
+            }
+        };
+        let mut cut = None;
+        for idx in (0..self.current_index).rev() {
+            match &mut self.entries[idx].event {
+                Event::Insert { position, text, .. } => {
+                    // The inserted text is at p..p+l now.
+                    let (p, l) = (*position, text.len());
+                    let before = if d == 0 { q <= p } else { q + d <= p };
+                    if before {
+                        *position = p - d + i;
+                    } else if q < p + l {
+                        cut = Some(idx);
+                        break;
+                    } else {
+                        // After it: before it was inserted, the other edit
+                        // was l bytes further back.
+                        q -= l;
+                    }
+                }
+                Event::Delete { range, .. } => {
+                    // The deleted text was at p; it is gone.
+                    let (p, l) = (range.start, range.len());
+                    let before = if d == 0 { q < p } else { q + d <= p };
+                    if before {
+                        let np = p - d + i;
+                        *range = np..np + l;
+                    } else if q < p {
+                        cut = Some(idx);
+                        break;
+                    } else {
+                        q += l;
+                    }
+                }
+                Event::MoveCursor {
+                    old_position,
+                    new_position,
+                    old_anchor,
+                    new_anchor,
+                    ..
+                } => {
+                    *old_position = point(*old_position, q);
+                    *new_position = point(*new_position, q);
+                    for a in [old_anchor, new_anchor].into_iter().flatten() {
+                        *a = point(*a, q);
+                    }
+                }
+                Event::AddCursor {
+                    position, anchor, ..
+                }
+                | Event::RemoveCursor {
+                    position, anchor, ..
+                } => {
+                    *position = point(*position, q);
+                    if let Some(a) = anchor {
+                        *a = point(*a, q);
+                    }
+                }
+                Event::SetAnchor { position, .. } => *position = point(*position, q),
+                Event::BulkEdit { .. } | Event::Batch { .. } => {
+                    cut = Some(idx);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if let Some(idx) = cut {
+            let gone = idx + 1;
+            self.entries.drain(..gone);
+            self.current_index -= gone;
+            self.saved_at_index = self.saved_at_index.and_then(|s| s.checked_sub(gone));
+        }
+    }
+
     /// Clear all events (for testing or reset)
     pub fn clear(&mut self) {
         self.entries.clear();
@@ -1638,5 +1743,60 @@ mod tests {
         // UTF-8 text keeps the plain-string form logs have always used.
         let text = EditText::from("é");
         assert_eq!(serde_json::to_string(&text).unwrap(), "\"é\"");
+    }
+}
+
+#[cfg(test)]
+mod external_edit_tests {
+    use super::*;
+    use crate::model::journal::Prim;
+
+    fn insert(position: usize, text: &str) -> Event {
+        Event::Insert {
+            position,
+            text: text.to_string().into(),
+            cursor_id: CursorId(0),
+        }
+    }
+
+    fn position_of(log: &EventLog, i: usize) -> usize {
+        match &log.entries()[i].event {
+            Event::Insert { position, .. } => *position,
+            Event::Delete { range, .. } => range.start,
+            e => panic!("{e:?}"),
+        }
+    }
+
+    #[test]
+    fn edits_move_past_an_edit_before_them_and_stay_before_one_after() {
+        let mut log = EventLog::new();
+        log.append(insert(10, "abc"));
+        log.append(insert(20, "x"));
+        // Someone inserted 5 bytes at 0: both move.
+        log.shift_for_external_edit(&Prim::Ins {
+            pos: 0,
+            text: "12345".into(),
+        });
+        assert_eq!((position_of(&log, 0), position_of(&log, 1)), (15, 25));
+        // Someone deleted after both: neither moves.
+        log.shift_for_external_edit(&Prim::Del { pos: 40, len: 2 });
+        assert_eq!((position_of(&log, 0), position_of(&log, 1)), (15, 25));
+        // An edit between them: the newer one moves, the older does not.
+        log.shift_for_external_edit(&Prim::Ins {
+            pos: 19,
+            text: "zz".into(),
+        });
+        assert_eq!((position_of(&log, 0), position_of(&log, 1)), (15, 27));
+    }
+
+    #[test]
+    fn history_is_cut_at_an_edit_the_other_one_overlaps() {
+        let mut log = EventLog::new();
+        log.append(insert(0, "hello"));
+        log.append(insert(100, "x"));
+        // Deleting inside "hello": that entry and everything older go.
+        log.shift_for_external_edit(&Prim::Del { pos: 1, len: 2 });
+        assert_eq!(log.entries().len(), 1);
+        assert_eq!(position_of(&log, 0), 98);
     }
 }

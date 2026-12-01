@@ -135,6 +135,11 @@ impl crate::app::window::Window {
     /// [`Self::changed_on_disk`], forgetting what was saved to `path` once
     /// the file turns out to hold something else.
     pub(crate) fn detect_change_on_disk(&mut self, path: &Path) -> Option<std::time::SystemTime> {
+        // A workspace server's document: the server follows its file, and
+        // refuses a save over a change it has not taken in.
+        if self.is_shared_doc_path(path) {
+            return None;
+        }
         let changed = self.changed_on_disk(path);
         if changed.is_some() {
             self.forget_saved_content(path);
@@ -227,8 +232,8 @@ impl Editor {
             .file_path()
             .map(|p| p.to_path_buf());
 
-        let recovery_dir = self.dir_context.recovery_dir();
-        match self.active_state_mut().buffer.save(&recovery_dir) {
+        let active = self.active_buffer();
+        match self.write_buffer(active) {
             Ok(()) => self.finalize_save(path).map(|()| SaveProgress::Saved),
             Err(e) => match e.downcast::<SudoSaveRequired>() {
                 // The prompt takes the temp file over: it lives as long as
@@ -287,6 +292,24 @@ impl Editor {
                     }
                 }
             },
+        }
+    }
+
+    /// Write buffer `id` of the active window to its file: through the
+    /// workspace server when it is one of the server's documents, else
+    /// itself.
+    pub(crate) fn write_buffer(&mut self, id: BufferId) -> anyhow::Result<()> {
+        if let Some(r) = self.save_shared_doc(self.active_window, id) {
+            return r;
+        }
+        let recovery_dir = self.dir_context.recovery_dir();
+        match self
+            .windows
+            .get_mut(&self.active_window)
+            .and_then(|w| w.buffers.get_mut(&id))
+        {
+            Some(state) => state.buffer.save(&recovery_dir),
+            None => Ok(()),
         }
     }
 
@@ -464,14 +487,8 @@ impl Editor {
                 changed_on_disk.push(path);
                 continue;
             }
-            if let Some(state) = self
-                .windows
-                .get_mut(&self.active_window)
-                .map(|w| &mut w.buffers)
-                .expect("active window present")
-                .get_mut(&id)
-            {
-                match state.buffer.save(&self.dir_context.recovery_dir()) {
+            if self.active_window().buffers.contains_key(&id) {
+                match self.write_buffer(id) {
                     Ok(()) => {
                         self.finalize_save_buffer(id, Some(path), true)?;
                         count += 1;
@@ -645,16 +662,10 @@ impl Editor {
                 }
                 ExitSave::Write(path) => path,
             };
-            let Some(state) = self
-                .windows
-                .get_mut(&self.active_window)
-                .map(|w| &mut w.buffers)
-                .expect("active window present")
-                .get_mut(&entry.buffer)
-            else {
+            if !self.active_window().buffers.contains_key(&entry.buffer) {
                 continue;
-            };
-            match state.buffer.save(&self.dir_context.recovery_dir()) {
+            }
+            match self.write_buffer(entry.buffer) {
                 Ok(()) => {
                     self.finalize_save_buffer(entry.buffer, Some(path), true)?;
                     outcome.saved += 1;
@@ -721,12 +732,10 @@ impl Editor {
                 continue;
             }
             let result = self
-                .windows
-                .get_mut(&self.active_window)
-                .map(|w| &mut w.buffers)
-                .expect("active window present")
-                .get_mut(&id)
-                .map(|state| state.buffer.save(&self.dir_context.recovery_dir()));
+                .active_window()
+                .buffers
+                .contains_key(&id)
+                .then(|| self.write_buffer(id));
             match result {
                 Some(Ok(())) => {
                     self.finalize_save_buffer(id, Some(path), true)?;
@@ -754,6 +763,12 @@ impl Editor {
                 return Ok(false);
             }
         };
+
+        // A workspace server's document: the server reverts it, for every
+        // client.
+        if self.revert_shared_doc(self.active_buffer()) {
+            return Ok(true);
+        }
 
         if !path.exists() {
             self.active_window_mut().status_message =
@@ -1457,6 +1472,9 @@ impl Editor {
         buffer_id: BufferId,
         path: &Path,
     ) -> anyhow::Result<()> {
+        if self.revert_shared_doc(buffer_id) {
+            return Ok(());
+        }
         // Preserve user settings before reloading
         // TODO: Consider moving line numbers to SplitViewState (per-view setting)
         // Get cursors from split view states for this buffer (find any split showing it)

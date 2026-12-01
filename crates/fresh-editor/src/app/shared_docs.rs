@@ -1,0 +1,302 @@
+//! File buffers that are replicas of a workspace server's documents.
+//!
+//! When a window works through a workspace server (`fresh
+//! --workspace-server`), every file buffer it opens is that server's
+//! document of the file, held by every client of the workspace at once —
+//! browsers and other editors. The buffer stays the editor's own: its
+//! undo, cursors, decorations and plugins are untouched. What is shared is
+//! the text, kept in step the way the server's other clients keep it:
+//!
+//! - The buffer records each change to its text (`TextBuffer`'s journal:
+//!   every way the text changes ends in one of its few mutation methods, so
+//!   no editing code knows about any of this).
+//! - Each tick sends what was recorded as one `doc.edit`, made against the
+//!   last version seen; one is in flight at a time, the next waits for the
+//!   server's `doc.ops` naming this client, which is its acknowledgement.
+//! - Another client's `doc.ops` is transformed past what this client has
+//!   not had acknowledged (the server ordered it first) and applied as
+//!   edits — through the path a plugin's edits take, so every split's
+//!   cursors, search overlays, plugin markers and the language server
+//!   follow — but not recorded for undo; the undo history is shifted past
+//!   it instead.
+//! - The server follows the file on disk and sends its changes as edits,
+//!   so the editor's own polling is off for these buffers.
+//! - Saving is the server's (`doc.save`, after every edit is sent);
+//!   closing releases the document.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use fresh_workspace_protocol::msg::Event;
+use fresh_workspace_protocol::ot::{transform_seqs, Prim};
+
+use crate::app::window::Window;
+use crate::app::Editor;
+use crate::model::event::BufferId;
+use crate::services::workspace_server::SharedDocs;
+use crate::state::EditorState;
+
+/// How long a save waits for the edits before it to be acknowledged.
+const FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// One buffer's sync with its document on the server.
+pub(crate) struct DocSync {
+    docs: Arc<SharedDocs>,
+    doc: u64,
+    /// The last version of the server's log this replica holds.
+    version: u64,
+    /// Sent, not yet acknowledged.
+    inflight: Option<Vec<Prim>>,
+    /// Made after `inflight`, not sent yet.
+    pending: Vec<Prim>,
+    events: tokio::sync::mpsc::UnboundedReceiver<Event>,
+}
+
+impl DocSync {
+    fn settled(&self) -> bool {
+        self.inflight.is_none() && self.pending.is_empty()
+    }
+}
+
+impl Window {
+    /// Make a file buffer about to be shown a replica of the workspace
+    /// server's document of `path`, when this window works through one:
+    /// open it there, take its text from there when the server holds
+    /// unsaved edits, and start recording the buffer's changes. A huge
+    /// file (read from disk as it is viewed) is not shared.
+    pub(crate) fn open_shared_doc(&self, state: &mut EditorState, path: &Path) -> Option<DocSync> {
+        let docs = self.authority().shared_docs.clone()?;
+        if state.buffer.is_large_file() {
+            return None;
+        }
+        let opened = match docs.open(path) {
+            Ok(o) => o,
+            Err(e) => {
+                tracing::warn!("workspace server: {} is not shared: {e}", path.display());
+                return None;
+            }
+        };
+        let mut version = opened.info.version;
+        if let Some(text) = opened.text {
+            // Another client's unsaved edits: the server's text, not the
+            // file's.
+            state.buffer.replace_content(&text.text);
+            state.buffer.set_modified(true);
+            version = text.version;
+        }
+        state.buffer.start_journal();
+        Some(DocSync {
+            docs,
+            doc: opened.info.doc,
+            version,
+            inflight: None,
+            pending: Vec::new(),
+            events: opened.events,
+        })
+    }
+
+    /// The buffer is closing: release its document (giving up its unsaved
+    /// edits, which the user chose not to save, when no other client holds
+    /// it).
+    pub(crate) fn leave_shared_doc(&mut self, buffer_id: BufferId) {
+        if let Some(sync) = self.shared_docs.remove(&buffer_id) {
+            let discard = self
+                .buffers
+                .get(&buffer_id)
+                .is_some_and(|s| s.buffer.is_modified());
+            sync.docs.close(sync.doc, discard);
+        }
+    }
+}
+
+impl Window {
+    /// Whether the file at `path` is open here as a shared document.
+    pub(crate) fn is_shared_doc_path(&self, path: &Path) -> bool {
+        self.shared_docs.keys().any(|b| {
+            self.buffers
+                .get(b)
+                .and_then(|s| s.buffer.file_path())
+                .is_some_and(|p| p == path)
+        })
+    }
+}
+
+impl Editor {
+    /// Keep every shared buffer in step with its document: send what was
+    /// edited here, apply what was edited elsewhere. Whether anything
+    /// changed on screen.
+    pub(crate) fn sync_shared_docs(&mut self) -> bool {
+        let mut changed = false;
+        let targets: Vec<(fresh_core::WindowId, BufferId)> = self
+            .windows
+            .iter()
+            .flat_map(|(w, win)| win.shared_docs.keys().map(move |b| (*w, *b)))
+            .collect();
+        for (w, b) in targets {
+            changed |= self.sync_shared_doc(w, b);
+        }
+        changed
+    }
+
+    fn sync_shared_doc(&mut self, window: fresh_core::WindowId, buffer: BufferId) -> bool {
+        let Some(win) = self.windows.get_mut(&window) else {
+            return false;
+        };
+        // What was edited here since the last tick.
+        let local = win
+            .buffers
+            .get_mut(&buffer)
+            .map(|s| s.buffer.take_journal())
+            .unwrap_or_default();
+        let Some(sync) = win.shared_docs.get_mut(&buffer) else {
+            return false;
+        };
+        sync.pending.extend(local);
+
+        // What the server sequenced since.
+        let me = sync.docs.client_id();
+        let mut remote: Vec<Prim> = Vec::new();
+        let mut saved_elsewhere = false;
+        while let Ok(ev) = sync.events.try_recv() {
+            match ev {
+                Event::DocOps(o) if o.version <= sync.version => {}
+                Event::DocOps(o) if o.client == me => {
+                    sync.version = o.version;
+                    sync.inflight = None;
+                }
+                Event::DocOps(o) => {
+                    // Ordered before what this client has not had
+                    // acknowledged: it goes first, and ours moves past it.
+                    let mut incoming = o.ops;
+                    if let Some(inflight) = sync.inflight.take() {
+                        let (ours, theirs) = transform_seqs(&inflight, &incoming, false);
+                        sync.inflight = Some(ours);
+                        incoming = theirs;
+                    }
+                    if !sync.pending.is_empty() {
+                        let (ours, theirs) = transform_seqs(&sync.pending, &incoming, false);
+                        sync.pending = ours;
+                        incoming = theirs;
+                    }
+                    remote.extend(incoming);
+                    sync.version = o.version;
+                }
+                Event::Other(v) if v.get("ev").and_then(|e| e.as_str()) == Some("doc.saved") => {
+                    saved_elsewhere = true;
+                }
+                Event::Other(v) => {
+                    if let Some(ev) = v.get("ev").and_then(|e| e.as_str()) {
+                        tracing::info!("workspace server: {ev} for buffer {buffer:?}");
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let changed = !remote.is_empty();
+        if changed {
+            self.with_window_retargeted(window, |ed| {
+                for p in &remote {
+                    match p {
+                        Prim::Ins { pos, text } => {
+                            ed.insert_text_in_buffer(buffer, *pos, text.clone(), false)
+                        }
+                        Prim::Del { pos, len } => {
+                            ed.delete_range_in_buffer(buffer, *pos..pos + len, false)
+                        }
+                    }
+                    if let Some(log) = ed.active_window_mut().event_logs.get_mut(&buffer) {
+                        log.shift_for_external_edit(p);
+                    }
+                }
+            });
+        }
+
+        let Some(win) = self.windows.get_mut(&window) else {
+            return changed;
+        };
+        if changed {
+            // Applying them recorded them; they are not this client's.
+            if let Some(s) = win.buffers.get_mut(&buffer) {
+                s.buffer.take_journal();
+            }
+        }
+        let Some(sync) = win.shared_docs.get_mut(&buffer) else {
+            return changed;
+        };
+        // Saved by another client, with nothing of ours unsent: the buffer
+        // is as the file is.
+        if saved_elsewhere && sync.settled() {
+            if let Some(s) = win.buffers.get_mut(&buffer) {
+                s.buffer.clear_modified();
+                s.buffer.mark_saved_snapshot();
+            }
+            if let Some(log) = win.event_logs.get_mut(&buffer) {
+                log.mark_saved();
+            }
+        }
+        // Send what is waiting, once nothing is in flight.
+        if sync.inflight.is_none() && !sync.pending.is_empty() {
+            let ops = std::mem::take(&mut sync.pending);
+            sync.docs.edit(sync.doc, sync.version, ops.clone());
+            sync.inflight = Some(ops);
+        }
+        changed
+    }
+
+    /// Revert the active buffer when it is a shared document: the server
+    /// reads its file again and sends the change to every client as edits
+    /// (so cursors, markers and undo carry through it here, too). `false`
+    /// when it is not shared.
+    pub(crate) fn revert_shared_doc(&mut self, buffer: BufferId) -> bool {
+        let Some(sync) = self.active_window().shared_docs.get(&buffer) else {
+            return false;
+        };
+        sync.docs.reload(sync.doc);
+        true
+    }
+
+    /// Save buffer `buffer` of `window` when it is a shared document: once
+    /// every edit made to it here is acknowledged, the server writes it to
+    /// its file. `None` when it is not shared.
+    pub(crate) fn save_shared_doc(
+        &mut self,
+        window: fresh_core::WindowId,
+        buffer: BufferId,
+    ) -> Option<anyhow::Result<()>> {
+        let (docs, doc) = self
+            .windows
+            .get(&window)?
+            .shared_docs
+            .get(&buffer)
+            .map(|s| (s.docs.clone(), s.doc))?;
+        let deadline = std::time::Instant::now() + FLUSH_TIMEOUT;
+        loop {
+            self.sync_shared_doc(window, buffer);
+            let settled = self
+                .windows
+                .get(&window)
+                .and_then(|w| w.shared_docs.get(&buffer))
+                .is_none_or(DocSync::settled);
+            if settled {
+                break;
+            }
+            if std::time::Instant::now() > deadline {
+                return Some(Err(anyhow::anyhow!(
+                    "Cannot save: the workspace server did not acknowledge the edits"
+                )));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        Some(docs.save(doc).map(|_| {
+            if let Some(s) = self
+                .windows
+                .get_mut(&window)
+                .and_then(|w| w.buffers.get_mut(&buffer))
+            {
+                s.buffer.clear_modified();
+                s.buffer.mark_saved_snapshot();
+            }
+        }))
+    }
+}

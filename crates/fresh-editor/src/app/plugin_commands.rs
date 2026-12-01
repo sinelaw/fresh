@@ -1395,6 +1395,21 @@ impl Editor {
         position: usize,
         text: String,
     ) {
+        self.insert_text_in_buffer(buffer_id, position, text, true);
+    }
+
+    /// Insert `text` at `position` in buffer `buffer_id` of the active
+    /// window, with everything an edit carries along (every split's cursors,
+    /// search overlays, plugin markers, the language server), recorded for
+    /// undo when `record_undo` — not when someone else made it (another
+    /// client of a shared document).
+    pub(crate) fn insert_text_in_buffer(
+        &mut self,
+        buffer_id: BufferId,
+        position: usize,
+        text: String,
+        record_undo: bool,
+    ) {
         let text_len = text.len();
         let event = Event::Insert {
             position,
@@ -1419,8 +1434,10 @@ impl Editor {
         {
             // Apply to buffer with dummy cursors (real cursors adjusted below)
             state.apply(&mut Cursors::default(), &event);
-            if let Some(log) = self.active_window_mut().event_logs.get_mut(&buffer_id) {
-                log.append(event);
+            if record_undo {
+                if let Some(log) = self.active_window_mut().event_logs.get_mut(&buffer_id) {
+                    log.append(event);
+                }
             }
             true
         } else {
@@ -1462,6 +1479,17 @@ impl Editor {
         buffer_id: BufferId,
         range: std::ops::Range<usize>,
     ) {
+        self.delete_range_in_buffer(buffer_id, range, true);
+    }
+
+    /// Delete `range` in buffer `buffer_id` of the active window; see
+    /// [`Self::insert_text_in_buffer`].
+    pub(crate) fn delete_range_in_buffer(
+        &mut self,
+        buffer_id: BufferId,
+        range: std::ops::Range<usize>,
+        record_undo: bool,
+    ) {
         let delete_start = range.start;
         let delete_len = range.end.saturating_sub(range.start);
         let deleted_text = self
@@ -1492,8 +1520,10 @@ impl Editor {
         {
             // Apply to buffer with dummy cursors (real cursors adjusted below)
             state.apply(&mut Cursors::default(), &event);
-            if let Some(log) = self.active_window_mut().event_logs.get_mut(&buffer_id) {
-                log.append(event);
+            if record_undo {
+                if let Some(log) = self.active_window_mut().event_logs.get_mut(&buffer_id) {
+                    log.append(event);
+                }
             }
             true
         } else {

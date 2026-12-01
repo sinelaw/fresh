@@ -1538,6 +1538,7 @@ dependencies = [
  "fresh-i18n",
  "fresh-languages",
  "fresh-markers",
+ "fresh-workspace-protocol",
  "jsonc-parser",
  "libc",
  "nix 0.31.3",

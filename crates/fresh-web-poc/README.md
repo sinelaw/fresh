@@ -174,6 +174,27 @@ keymaps, search, the palette and every decoration and marker live there,
 and features are client plugins (`web/plugins/`) on a browser-native panel
 API. See `PLAN.md` for how each editor feature is ported.
 
+## The terminal editor as a client
+
+`fresh --workspace-server 127.0.0.1:8090 [DIR]` runs the terminal editor
+as another thick client of this server, next to any browsers: it opens DIR
+(default: the current directory, a path on the server's machine) as a
+workspace and keeps everything of its own — buffers, undo, layout, keymaps,
+plugins, its language-server client — while the workspace is the server's
+(`crates/fresh-editor/src/services/workspace_server.rs`):
+
+- files and one-shot processes through the editor's remote agent, which
+  the server runs on the workspace's host (`agent.open`);
+- language servers as processes the server pipes to it (`proc.pipe`);
+- terminals as the server's (`term.*`), drawn by the editor's emulator;
+- every file buffer a replica of the server's document
+  (`crates/fresh-editor/src/app/shared_docs.rs`): the buffer records its
+  changes, sends them as `doc.edit`, applies other clients' `doc.ops` as
+  edits (cursors, markers and undo follow them), and saves, reverts and
+  closes through the server. Huge files are not shared.
+
+The message types and the client are `crates/fresh-workspace-protocol`.
+
 ## Protocol
 
 `POST /api` with a JSON object `{op, client, ...}` answers `{"ok": ...}` or

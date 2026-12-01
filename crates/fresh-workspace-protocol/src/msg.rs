@@ -255,6 +255,14 @@ pub struct DocSave {
 }
 request!(DocSave, "doc.save", DocInfo);
 
+/// Replace the document's text, every client's unsaved edits included,
+/// with its file's (sent to every client as edits).
+#[derive(Debug, Clone, Serialize)]
+pub struct DocReload {
+    pub doc: u64,
+}
+request!(DocReload, "doc.reload", Value);
+
 /// Stop holding the document; `discard` gives up unsaved edits when no
 /// other client holds it.
 #[derive(Debug, Clone, Serialize)]

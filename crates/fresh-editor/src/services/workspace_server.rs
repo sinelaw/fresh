@@ -17,6 +17,10 @@
 //! - **Language servers**: [`ServerLongRunningSpawner`], each server a
 //!   process the workspace server pipes to us (`proc.pipe`), so the
 //!   editor's own LSP client talks to it as to a local child.
+//! - **Documents**: [`SharedDocs`]. A file buffer is a replica of the
+//!   server's document of that file: its edits go to the server, the other
+//!   clients' come back and are applied as edits (see
+//!   `app/shared_docs.rs`), and saving is the server's.
 //! - **Terminals**: [`ServerPty`], a PTY system whose terminals the server
 //!   runs on its host (`term.*`): shared with every client of the
 //!   workspace, and still running when the editor goes. The editor's own
@@ -211,6 +215,146 @@ impl LongRunningSpawner for ServerLongRunningSpawner {
     }
 }
 
+// ---- documents -------------------------------------------------------------
+
+/// A request to the server, in the one ordered queue.
+struct Job {
+    op: &'static str,
+    args: serde_json::Value,
+    reply: Option<tokio::sync::oneshot::Sender<anyhow::Result<serde_json::Value>>>,
+}
+
+/// The documents the editor holds on the workspace server. Every request
+/// that changes one goes through one queue, in the order made, so an edit
+/// always reaches the server before the save that follows it.
+pub struct SharedDocs {
+    client: Client,
+    runtime: LiveRuntime,
+    queue: tokio::sync::mpsc::UnboundedSender<Job>,
+}
+
+/// A document just opened: what it is, its text when the server holds
+/// unsaved edits (read it from there, not from disk), and its events.
+pub struct OpenedDoc {
+    pub info: msg::DocInfo,
+    pub text: Option<msg::Text>,
+    pub events: tokio::sync::mpsc::UnboundedReceiver<Event>,
+}
+
+/// How long the editor waits for the server to answer an open or a save.
+const DOC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+impl SharedDocs {
+    fn new(client: Client, runtime: LiveRuntime) -> Arc<Self> {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Job>();
+        let c = client.clone();
+        let _queue = runtime.spawn(async move {
+            while let Some(job) = rx.recv().await {
+                let r = c.request(job.op, job.args).await;
+                match job.reply {
+                    // Whoever asked may have given up waiting.
+                    Some(reply) => {
+                        #[allow(clippy::let_underscore_must_use)]
+                        let _ = reply.send(r);
+                    }
+                    None => {
+                        if let Err(e) = r {
+                            tracing::warn!("workspace server: {}: {e}", job.op);
+                        }
+                    }
+                }
+            }
+        });
+        Arc::new(SharedDocs {
+            client,
+            runtime,
+            queue: tx,
+        })
+    }
+
+    /// This client's id: the one the server names for its own edits.
+    pub fn client_id(&self) -> u64 {
+        self.client.id()
+    }
+
+    fn enqueue<R: msg::Request>(
+        &self,
+        req: &R,
+        reply: Option<tokio::sync::oneshot::Sender<anyhow::Result<serde_json::Value>>>,
+    ) -> anyhow::Result<()> {
+        self.queue
+            .send(Job {
+                op: R::OP,
+                args: serde_json::to_value(req)?,
+                reply,
+            })
+            .map_err(|_| anyhow!("the workspace server's connection is gone"))
+    }
+
+    /// Send `req` in order and wait for its reply (on the calling thread,
+    /// which must not be one of the runtime's).
+    fn call<R: msg::Request>(&self, req: &R) -> anyhow::Result<R::Reply> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.enqueue(req, Some(tx))?;
+        let v = self
+            .runtime
+            .block_on(async { tokio::time::timeout(DOC_TIMEOUT, rx).await })
+            .map_err(|_| anyhow!("{}: the workspace server did not answer", R::OP))?
+            .map_err(|_| anyhow!("the workspace server's connection is gone"))??;
+        Ok(serde_json::from_value(v)?)
+    }
+
+    /// Open (or join) the document of the file at `path`.
+    pub fn open(&self, path: &Path) -> anyhow::Result<OpenedDoc> {
+        let info = self.call(&msg::DocOpen {
+            path: path.to_string_lossy().into_owned(),
+        })?;
+        // Its events from the server's answer on: any that came before this
+        // were kept for whoever follows it.
+        let events = self.client.follow(Route::Doc(info.doc));
+        let text = if info.modified && !info.large {
+            Some(self.call(&msg::DocText {
+                doc: info.doc,
+                start: 0,
+                end: info.len,
+            })?)
+        } else {
+            None
+        };
+        Ok(OpenedDoc { info, text, events })
+    }
+
+    /// Send an edit made against version `base`; the server's `doc.ops`
+    /// for it is the acknowledgement.
+    pub fn edit(&self, doc: u64, base: u64, ops: Vec<fresh_workspace_protocol::ot::Prim>) {
+        if let Err(e) = self.enqueue(&msg::DocEdit { doc, base, ops }, None) {
+            tracing::warn!("workspace server: an edit was not sent: {e}");
+        }
+    }
+
+    /// Have the server write the document to its file, after every edit
+    /// sent before.
+    pub fn save(&self, doc: u64) -> anyhow::Result<msg::DocInfo> {
+        self.call(&msg::DocSave { doc, force: false })
+    }
+
+    /// Have the server read the document's file again: its text replaces
+    /// every client's, as edits.
+    pub fn reload(&self, doc: u64) {
+        if let Err(e) = self.enqueue(&msg::DocReload { doc }, None) {
+            tracing::warn!("workspace server: a reload was not sent: {e}");
+        }
+    }
+
+    /// Stop holding the document; `discard` gives up its unsaved edits.
+    pub fn close(&self, doc: u64, discard: bool) {
+        self.client.unfollow(Route::Doc(doc));
+        if let Err(e) = self.enqueue(&msg::DocClose { doc, discard }, None) {
+            tracing::debug!("workspace server: a close was not sent: {e}");
+        }
+    }
+}
+
 // ---- terminals ---------------------------------------------------------------
 
 /// The program a terminal wrapper names for "the user's shell, as the
@@ -338,7 +482,9 @@ impl portable_pty::SlavePty for ServerSlave {
                         if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&d.data)
                         {
                             let out = fwd.output.lock().unwrap_or_else(|e| e.into_inner());
+                            // A reader that went away: the terminal is closing.
                             if let Some(tx) = out.as_ref() {
+                                #[allow(clippy::let_underscore_must_use)]
                                 let _ = tx.send(bytes);
                             }
                         }
@@ -548,6 +694,9 @@ pub fn connect(
             ..
         } = pipe;
         let _drain = tokio::spawn(async move {
+            // The agent's diagnostics are not read; this only keeps its
+            // stream from filling up.
+            #[allow(clippy::let_underscore_must_use)]
             let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
         });
         let mut reader = tokio::io::BufReader::new(stdout);
@@ -598,6 +747,7 @@ pub fn connect(
             workspace_trust: trust,
             env_provider: env,
             command_wrap: CommandWrap::Direct,
+            shared_docs: Some(SharedDocs::new(client.clone(), rt.clone())),
         };
         Ok::<_, anyhow::Error>((authority, client, channel))
     })?;

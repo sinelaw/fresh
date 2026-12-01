@@ -384,6 +384,11 @@ pub struct Authority {
     /// backend and the agent-resume terminal command compose — see
     /// `docs/internal/PER_SESSION_BACKENDS_DESIGN.md`.
     pub command_wrap: CommandWrap,
+    /// The workspace server whose documents this authority's file buffers
+    /// are (`fresh --workspace-server`): each buffer a replica of one,
+    /// edited together with the server's other clients. `None` for every
+    /// other backend.
+    pub shared_docs: Option<Arc<crate::services::workspace_server::SharedDocs>>,
 }
 
 /// How [`Authority::terminal_command`] composes an interactive argv with the
@@ -555,7 +560,7 @@ impl Authority {
 
     fn terminal_command_here(
         &self,
-        cmd: &String,
+        cmd: &str,
         rest: &[String],
         argv: &[String],
     ) -> TerminalWrapper {
@@ -563,7 +568,7 @@ impl Authority {
             CommandWrap::Direct => {
                 // Local: the command is the PTY child; cwd is the terminal's.
                 TerminalWrapper {
-                    command: cmd.clone(),
+                    command: cmd.to_owned(),
                     args: rest.to_vec(),
                     manages_cwd: false,
                     pty: None,
@@ -630,6 +635,7 @@ impl Authority {
             path_translation: None,
             workspace_trust: trust,
             env_provider: env,
+            shared_docs: None,
             // Local: commands run directly as the PTY child, no backend wrap.
             command_wrap: CommandWrap::Direct,
         }
@@ -668,6 +674,7 @@ impl Authority {
             path_translation: None,
             workspace_trust: trust,
             env_provider: env,
+            shared_docs: None,
             // An agent argv (`claude --resume <id>`) runs on the *remote* host
             // rooted at `remote_dir` via a `cd <dir>; exec <argv>` shell hop —
             // not on the local machine. See [`CommandWrap::Ssh`].
@@ -707,6 +714,7 @@ impl Authority {
             path_translation: None,
             workspace_trust: trust,
             env_provider: env,
+            shared_docs: None,
             // An agent argv runs *inside the pod* rooted at the target's
             // workspace via a `cd <ws>; exec <argv>` shell hop — not on the
             // local machine. See [`CommandWrap::Kube`].
@@ -870,6 +878,7 @@ impl Authority {
             path_translation,
             workspace_trust: trust,
             env_provider: env,
+            shared_docs: None,
             command_wrap,
         })
     }
