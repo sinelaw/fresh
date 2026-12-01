@@ -405,6 +405,13 @@ function cardByKey(key: string | null | undefined): Card | null {
 let notice: { text: string; until: number } | null = null;
 const NOTICE_MS = 8000;
 
+/** Whether the user turned on Nerd Font icons: the board draws its tabs,
+ *  marks and fields from them when so, plain Unicode otherwise. */
+function nerdFont(): boolean {
+  const cfg = (editor.getConfig() ?? {}) as { editor?: { nerd_font_icons?: boolean } };
+  return cfg.editor?.nerd_font_icons === true;
+}
+
 function viewInput() {
   const now = Date.now();
   if (notice && notice.until <= now) notice = null;
@@ -416,6 +423,7 @@ function viewInput() {
     selected,
     collapsed,
     notice: notice?.text ?? null,
+    nerd: nerdFont(),
   };
 }
 
@@ -544,6 +552,10 @@ function openBoard(): void {
   // that tall, not as tall as the rows, so the trees fill it and scroll.
   editor.floatingPanelControl(panel.id(), "fullscreen", 1);
   editor.floatingPanelControl(panel.id(), "fill", 1);
+  // No frame: the board is the whole screen, a view of its own rather than
+  // a dialog over the editor, and a ring around the screen parts it from
+  // nothing. Esc closes it, as the hints say.
+  editor.floatingPanelControl(panel.id(), "frameless", 1);
   focusLensStart();
 }
 

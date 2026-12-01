@@ -6796,6 +6796,8 @@ pub enum PluginCommand {
     /// - "fullscreen" — a centered panel renders over the *entire* frame
     ///   (covering the dimmed dock) when `arg != 0`, instead of laying
     ///   into the chrome area beside the dock. No-op when no dock is up.
+    /// - "frameless" — a centered panel is drawn without its ring, title
+    ///   and `[×]` when `arg != 0`: the content area is the whole box.
     /// - "sidebar" — re-anchor a dock or centered panel as a sidebar
     ///   section under the file explorer; `arg` is the requested body
     ///   rows. "dock" and "center" re-anchor a section back out.

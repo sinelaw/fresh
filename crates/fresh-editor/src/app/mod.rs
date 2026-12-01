@@ -2040,6 +2040,14 @@ pub(crate) struct FloatingWidgetState {
     /// draws nothing; a box with a height has height to fill. Ignored for
     /// every other placement.
     pub fill: bool,
+    /// When true, a `Centered` panel is drawn without its ring: no border,
+    /// no title, no `[×]` — the content area is the whole box. Set via
+    /// `FloatingPanelControl{op: "frameless"}`. For a full-screen surface
+    /// that is a view of its own rather than a dialog over the editor (the
+    /// Workboard), where a frame around the whole screen is a border with
+    /// nothing outside it to part from. Esc still closes it. Ignored for
+    /// every other placement.
+    pub frameless: bool,
     /// When true, every focusable control of this panel reserves a
     /// two-column gutter for the
     /// `▸ ` focus marker so focus is legible from a plain capture and
@@ -2496,6 +2504,7 @@ mod tests {
             scrollbar_flash_until: None,
             fullscreen: false,
             fill: false,
+            frameless: false,
             focus_marker: false,
             label_align: Default::default(),
             title: None,

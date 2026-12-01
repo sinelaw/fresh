@@ -111,26 +111,53 @@ eq(table.nodes.some((x: Any) => x.draggable), false, "inbox: cards are not dragg
 
 const board = panelSpec(input({ lens: "board" }));
 eq(all(board, "labeledSection").length, 0, "board: no frame around a column (the cards are the boxes)");
-const headings = all(board, "label").filter((l: Any) => l.segments?.length === 2 && /^  \d+$/.test(l.segments[1].text));
+const headingText = (l: Any) => l.segments.map((s: Any) => s.text).join("").trim();
+const headings = all(board, "label").filter((l: Any) => /  \d+$/.test(l.segments?.at(-1)?.text ?? ""));
 eq(
-  headings.map((l: Any) => `${l.segments[0].text}${l.segments[1].text}`),
+  headings.map(headingText),
   ["Backlog  1", "Needs me  1", "Working  1", "Review  1", "Shipped  0"],
   "board: five columns, each headed by its name and count",
 );
+eq(
+  all(board, "divider").length,
+  2 + 5,
+  "board: a rule under the header, one under each column's name, one over the hints",
+);
+{
+  const nerdBoard = panelSpec(input({ lens: "board", nerd: true }));
+  const nerdHeadings = all(nerdBoard, "label").filter((l: Any) => /  \d+$/.test(l.segments?.at(-1)?.text ?? ""));
+  eq(nerdHeadings.map(headingText), [" Backlog  1", " Needs me  1", " Working  1", " Review  1", " Shipped  0"], "board: with Nerd Font icons, each column wears its icon");
+  eq(JSON.stringify(board).includes(""), false, "board: without them, no Nerd Font glyph at all");
+}
 const trees = all(board, "tree");
 eq(trees.map((t: Any) => t.key), ["backlog", "needs", "working", "review"].map(columnKey), "board: one tree per column with cards");
 eq(
-  all(board, "label").some((l: Any) => l.segments?.[0]?.text === "empty"),
+  all(board, "label").some((l: Any) => l.segments?.[0]?.text.trim() === "nothing here"),
   true,
   "board: an empty column has no list to focus, only a word",
 );
 eq(trees.every((t: Any) => t.cardBorders && t.itemHeight === 2), true, "board: two-line bordered cards");
-eq(trees[1].nodes[0].extraLines[0].segments[0].text, "api · asking · <1m", "board: a card's second line says where and how long");
+{
+  // A card row is two groups the host spaces apart; this joins them with
+  // a `|` where the gap goes.
+  const segText = (e: Any) => {
+    const t = e.segments.map((s: Any) => s.text);
+    return e.properties?.align === "between" ? `${t.slice(0, -1).join("").trim()} | ${t.at(-1).trim()}` : t.join("").trim();
+  };
+  const asking = trees[1].nodes[0];
+  eq(segText(asking.text), "● rate-limit | <1m", "board: a card's first line is its mark, its name and how long");
+  eq(asking.text.properties.align, "between", "board: the age sits flush right on the card");
+  eq(segText(asking.extraLines[0]), "Postgres or Redis?", "board: a waiting agent's second line is its question");
+  const review = trees[3].nodes[0];
+  eq(segText(review.extraLines[0]), "api · tab-names | ±1", "board: otherwise, where it is and what changed");
+  const nerdReview = all(panelSpec(input({ lens: "board", nerd: true })), "tree")[3].nodes[0];
+  eq(segText(nerdReview.extraLines[0]), " api   tab-names | ±1", "board: with Nerd Font icons, the project and branch wear theirs");
+}
 const pinned = panelSpec(input({ lens: "board", cards: [{ ...cards[3], pin: "shipped" }] }));
 eq(all(pinned, "tree").find((t: Any) => t.key === columnKey("shipped")).nodes[0].text.segments.some((s: Any) => s.text.includes("⊙")), true, "board: a pinned card wears the pin");
 {
   const segs = all(pinned, "tree").find((t: Any) => t.key === columnKey("shipped")).nodes[0].text.segments.map((s: Any) => s.text);
-  eq(segs.findIndex((t: string) => t.includes("⊙")) < segs.findIndex((t: string) => t.trim() !== "" && !t.includes("⊙") && segs.indexOf(t) > 0), true, "board: the pin comes before the name, so a cut-short name keeps it");
+  eq(segs.findIndex((t: string) => t.includes("⊙")) < segs.indexOf(cards[3].ws.name), true, "board: the pin comes before the name, so a cut-short name keeps it");
 }
 
 // ── Sizes are the host's ───────────────────────────────────────────────────
@@ -143,12 +170,25 @@ for (const lens of ["inbox", "projects", "folders", "board"] as const) {
 // ── Header, empty state, and reading events back ───────────────────────────
 
 const buttons = all(inbox, "button");
-eq(buttons.map((b: Any) => [b.label, b.intent]), [
-  ["1 Inbox", "primary"],
-  ["2 Projects", "normal"],
-  ["3 Folders", "normal"],
-  ["4 Board", "normal"],
+eq(buttons.map((b: Any) => [b.label.trim(), b.intent]), [
+  ["Inbox", "primary"],
+  ["Projects", "normal"],
+  ["Folders", "normal"],
+  ["Board", "normal"],
 ], "header: lens buttons, the current one primary");
+eq(buttons.every((b: Any) => b.bare && !b.focusable), true, "header: the lenses are tabs, not framed buttons, and stay out of the focus ring");
+eq(buttons[0].style.bg, "ui.tab_active_bg", "header: the current lens is filled like the editor's active tab");
+eq(
+  all(inbox, "label").filter((l: Any) => /^ \d$/.test(l.segments?.[0]?.text ?? "")).map((l: Any) => l.segments[0].text.trim()),
+  ["1", "2", "3", "4"],
+  "header: each lens tab shows the number key that chooses it",
+);
+{
+  const nerdButtons = all(panelSpec(input({ nerd: true })), "button");
+  eq(nerdButtons.map((b: Any) => b.label.trim()), [" Inbox", " Projects", " Folders", " Board"], "header: with Nerd Font icons, each lens wears its icon");
+  const caps = all(panelSpec(input({ nerd: true })), "label").filter((l: Any) => l.text === "" || l.text === "");
+  eq(caps.length, 2, "header: the current lens has rounded caps, as the editor's tabs do");
+}
 eq(all(panelSpec(input({ cards: [] })), "tree").length, 0, "empty: no tree, a message instead");
 
 const keys = treeItemKeys(board);
