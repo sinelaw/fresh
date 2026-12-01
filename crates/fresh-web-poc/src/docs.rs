@@ -135,9 +135,10 @@ pub fn encoding_named(name: &str) -> Option<Encoding> {
 }
 
 /// Primitives that turn `old` into `new`, for following a change made on
-/// disk through the edit log: line hunks (Myers), each trimmed to the
-/// characters that differ, last hunk first so every position is one in the
-/// text the earlier primitives leave.
+/// disk through the edit log: the editor's line hunks
+/// ([`fresh_core::diff::compute_line_diff`]), each trimmed to the characters
+/// that differ, last hunk first so every position is one in the text the
+/// earlier primitives leave.
 pub fn diff_prims(old: &str, new: &str) -> Vec<Prim> {
     fn starts(t: &str) -> Vec<usize> {
         let mut v = vec![0];
@@ -147,15 +148,12 @@ pub fn diff_prims(old: &str, new: &str) -> Vec<Prim> {
         v
     }
     let (os, ns) = (starts(old), starts(new));
-    let diff = similar::TextDiff::from_lines(old, new);
     let mut out = Vec::new();
-    for op in diff.ops().iter().rev() {
-        let (tag, or, nr) = op.as_tag_tuple();
-        if tag == similar::DiffTag::Equal {
-            continue;
-        }
-        let a = &old[os[or.start]..os[or.end]];
-        let b = &new[ns[nr.start]..ns[nr.end]];
+    for h in fresh_core::diff::compute_line_diff(old, new).iter().rev() {
+        let (o0, o1) = (h.old_start as usize, (h.old_start + h.old_count) as usize);
+        let (n0, n1) = (h.new_start as usize, (h.new_start + h.new_count) as usize);
+        let a = &old[os[o0]..os[o1]];
+        let b = &new[ns[n0]..ns[n1]];
         let pre: usize = a
             .chars()
             .zip(b.chars())
@@ -169,7 +167,7 @@ pub fn diff_prims(old: &str, new: &str) -> Vec<Prim> {
             .take_while(|(x, y)| x == y)
             .map(|(x, _)| x.len_utf8())
             .sum();
-        let pos = os[or.start] + pre;
+        let pos = os[o0] + pre;
         let del = a.len() - pre - suf;
         let ins = &b[pre..b.len() - suf];
         if del > 0 {

@@ -1,27 +1,23 @@
 //! Processes run on the workspace's host for a client (a plugin's
 //! `runOnTarget`, `spawnProcess`), and paths a client watches.
 
-use crate::authority::{Authority, HostProc};
+use crate::authority::runtime;
 use crate::hub::Room;
 use crate::workspace::Workspace;
 use anyhow::Result;
 use serde_json::json;
 use std::collections::HashMap;
-use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tokio::sync::oneshot;
 
-/// A running process: the local child (the program here, or the `ssh` or
-/// `docker` client reaching it) and the process on the host.
+/// A running process: who started it, and what kills it (taken once it was
+/// killed).
 struct Running {
     client: u64,
-    child: Child,
-    authority: Arc<dyn Authority>,
-    host: HostProc,
-    stopped: bool,
+    kill: Option<oneshot::Sender<()>>,
 }
 
 type Table = Arc<Mutex<HashMap<u64, Running>>>;
@@ -32,30 +28,21 @@ pub struct Procs {
     next: AtomicU64,
 }
 
-/// Stop process `id` on its host, then its local child. The local child
-/// lives as long as the host process (or the link to it), so only one still
-/// running is stopped. Returns whether it was running.
+/// Kill process `id` through the spawner that started it. Returns whether
+/// it was running (and not already killed).
 fn stop(running: &Table, id: u64) -> bool {
-    let target = {
-        let mut m = running.lock().unwrap();
-        m.get_mut(&id).and_then(|r| {
-            let alive = matches!(r.child.try_wait(), Ok(None));
-            r.stopped |= alive;
-            alive.then(|| (r.authority.clone(), r.host.clone()))
-        })
-    };
-    let Some((authority, host)) = target else {
-        return false;
-    };
-    authority.stop(&host);
-    if let Some(r) = running.lock().unwrap().get_mut(&id) {
-        let _ = r.child.kill();
-    }
-    true
+    let kill = running
+        .lock()
+        .unwrap()
+        .get_mut(&id)
+        .and_then(|r| r.kill.take());
+    kill.is_some_and(|k| k.send(()).is_ok())
 }
 
 impl Procs {
-    /// Start `program`; its result is sent to `client` as `proc.exit`.
+    /// Start `program` through the host's spawner; its result is sent to
+    /// `client` as `proc.exit` (with the reason in `stderr` when it could
+    /// not be started).
     pub fn run(
         &self,
         room: Room,
@@ -68,62 +55,37 @@ impl Procs {
         let cwd = cwd
             .map(|c| ws.resolve(c))
             .unwrap_or_else(|| ws.root.clone());
-        let (mut cmd, host) = ws.authority.command(program, args, &cwd);
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
         let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
-        // A program that can't be started fails the request itself.
-        let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("{program}: {e}"))?;
-        let mut out = child.stdout.take();
-        let mut err = child.stderr.take();
-        let out_t = std::thread::spawn(move || {
-            let mut s = Vec::new();
-            if let Some(o) = out.as_mut() {
-                let _ = o.read_to_end(&mut s);
-            }
-            String::from_utf8_lossy(&s).into_owned()
-        });
-        let err_t = std::thread::spawn(move || {
-            let mut s = Vec::new();
-            if let Some(o) = err.as_mut() {
-                let _ = o.read_to_end(&mut s);
-            }
-            String::from_utf8_lossy(&s).into_owned()
-        });
+        let (tx, rx) = oneshot::channel();
         self.running.lock().unwrap().insert(
             id,
             Running {
                 client,
-                child,
-                authority: ws.authority.clone(),
-                host,
-                stopped: false,
+                kill: Some(tx),
             },
         );
+        let spawner = ws.authority.editor().process_spawner.clone();
         let running = self.running.clone();
-        std::thread::spawn(move || {
-            // Its exit code; none when a signal ended it, or it was stopped.
-            let code: Option<i32> = loop {
-                let status = {
-                    let mut m = running.lock().unwrap();
-                    match m.get_mut(&id) {
-                        Some(r) => r.child.try_wait().ok().flatten(),
-                        None => break None,
-                    }
-                };
-                if let Some(s) = status {
-                    break s.code();
-                }
-                std::thread::sleep(Duration::from_millis(10));
+        let (program, args) = (program.to_string(), args.to_vec());
+        let cwd = cwd.to_string_lossy().into_owned();
+        runtime().spawn(async move {
+            let result = spawner
+                .spawn_cancellable(program.clone(), args, Some(cwd), None, rx)
+                .await;
+            let killed = running
+                .lock()
+                .unwrap()
+                .remove(&id)
+                .is_none_or(|r| r.kill.is_none());
+            // Its exit code; none when a signal ended it, or it was killed.
+            let (code, stdout, stderr) = match result {
+                Ok(o) => (
+                    (!killed && o.exit_code != -1).then_some(o.exit_code),
+                    o.stdout,
+                    o.stderr,
+                ),
+                Err(e) => (None, String::new(), format!("{program}: {e}")),
             };
-            let ended = running.lock().unwrap().remove(&id);
-            // A stop that raced the process's own end leaves its marker.
-            if let Some(r) = ended.filter(|r| r.stopped) {
-                r.authority.release(&r.host);
-            }
-            let stdout = out_t.join().unwrap_or_default();
-            let stderr = err_t.join().unwrap_or_default();
             room.send(
                 client,
                 &json!({"ev": "proc.exit", "proc": id, "code": code, "stdout": stdout, "stderr": stderr}),
@@ -132,15 +94,13 @@ impl Procs {
         Ok(id)
     }
 
-    /// Kill process `id` and its process group on the host. Returns whether
-    /// it was running.
+    /// Kill process `id`. Returns whether it was running.
     pub fn kill(&self, id: u64) -> bool {
         stop(&self.running, id)
     }
 
     /// A client disconnected: nobody is left to report its processes to,
-    /// so they are killed (and reaped by their waiting threads), in the
-    /// background, since a stop may take a round trip to the host.
+    /// so they are killed.
     pub fn drop_client(&self, client: u64) {
         let ids: Vec<u64> = self
             .running
@@ -150,19 +110,20 @@ impl Procs {
             .filter(|(_, r)| r.client == client)
             .map(|(id, _)| *id)
             .collect();
-        let running = self.running.clone();
-        std::thread::spawn(move || {
-            for id in ids {
-                stop(&running, id);
-            }
-        });
+        for id in ids {
+            stop(&self.running, id);
+        }
     }
 
-    /// Kill every process, and wait for it.
+    /// Kill every process, and wait (a while) for them to end.
     pub fn stop_all(&self) {
         let ids: Vec<u64> = self.running.lock().unwrap().keys().copied().collect();
         for id in ids {
             stop(&self.running, id);
+        }
+        let end = Instant::now() + Duration::from_secs(5);
+        while self.count() > 0 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 

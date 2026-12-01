@@ -21,7 +21,7 @@ any of these hosts, and moves between them (see Orchestrator).
 | Flag | Meaning |
 |---|---|
 | *(none)* | Local: files, processes and terminals on this machine. |
-| `--ssh [user@]host[:port]` | The workspace is on another machine. Files go through the editor's remote agent (a Python script bootstrapped over one `ssh` connection: ranged reads, line counting, walking and searching on the remote side). Processes, terminals and language servers run there through `ssh` with the same port, identity and options; `BatchMode` is on for processes, so key-based login is required. Needs `python3` on the remote. |
+| `--ssh [user@]host[:port]` | The workspace is on another machine. Files go through the editor's remote agent (a Python script bootstrapped over one `ssh` connection: ranged reads, line counting, walking and searching on the remote side). The connection is the editor's (`connect_ssh_authority`: the agent must answer before the workspace opens, and it reconnects). Processes run through the agent; terminals and language servers through `ssh` with the same port, identity and options. The connection runs with `BatchMode`, so key-based login is required. Needs `python3` on the remote. |
 | `--container NAME_OR_ID` | A devcontainer-style workspace: files are read on this machine; processes, terminals and language servers run in the running container through `docker exec`. `DIR` must be bind-mounted at the same path in the container; this is checked at start. |
 | `--agent` | The remote agent run locally without `ssh`: the whole remote file path minus the transport, for testing it. Processes are local. |
 | `--slow-network` | Adds network-like delays to every filesystem call (any authority). |
@@ -35,26 +35,29 @@ reload.
 
 **The server is the data authority.** It holds workspaces
 (`src/orchestrator.rs`), each a root on a host reached through its own
-`Authority` (`src/authority.rs`): `Local`, `Ssh`, `Container` or `Agent`.
+`Authority` (`src/authority.rs`), which is the editor's own authority
+(`fresh::services::authority::Authority`) for that host: this machine, SSH,
+a container, or the remote agent run locally.
 Each workspace (`src/session.rs`) owns its trust, documents, terminals,
 processes, watches and language servers; nothing is shared between two. The authority supplies the host's filesystem (the
 editor's `FileSystem` trait: `StdFileSystem` or the agent's
-`RemoteFileSystem`) and builds every process — a client's `proc.run`, a
-terminal's shell, a language server and the probe that finds the servers.
+`RemoteFileSystem`) and runs every process, through the editor's spawners:
+a client's `proc.run`, git and the language-server probe through its
+one-shot spawner, language servers through its long-running spawner, and a
+terminal's shell (or agent command) through its terminal wrapper.
 Nothing in the server touches the disk or spawns a program except through it;
 the one exception is reading the client's own files under `FRESH_POC_WEB`.
 
-Every process is one `sh` script on the host, built the same way for every
-authority. On another host (SSH, container) the program runs in the user's
-login environment there (`$SHELL -l`, its stdout output discarded), so `PATH`
-is an interactive login's; on this machine it inherits the server's
-environment. The script records its pid in `/tmp/fresh-poc-*.pid` on the
-host and leads its own process group (sshd and `docker exec` start it as a
-session; locally the server starts it as a group), so killing a process
-signals its whole group on the host (`SIGKILL`), closing a terminal hangs up
-its shell there (`SIGHUP`, passed on to its jobs), and a process stopped
-before its script ran exits at once. A disconnected client's processes, and
-on `SIGINT`/`SIGTERM` everything the server started, are stopped this way.
+Processes are run and stopped as the editor runs and stops them. `proc.kill`
+kills the process the spawner started (here, or through the remote agent on
+an SSH host); its own children are not signalled, and a container's `docker
+exec` is not stopped in the container. A language server ends with its
+local client (end of input to the server on the host). Closing a terminal
+kills its local end, which hangs up a shell reached through `ssh -t`. A
+remote agent command runs in the user's login shell there; other programs
+take the host's environment as the editor's spawner gives it. A
+disconnected client's processes, and on `SIGINT`/`SIGTERM` everything the
+server started, are stopped this way.
 
 **Documents** (`src/docs.rs`) are the editor's lazy piece-tree `Buffer`
 behind a windowed API: a client asks for runs of lines around a byte offset

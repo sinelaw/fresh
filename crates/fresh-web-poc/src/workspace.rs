@@ -37,7 +37,7 @@ pub fn data_dir(home: &Path) -> PathBuf {
 
 pub struct Workspace {
     pub root: PathBuf,
-    pub authority: Arc<dyn Authority>,
+    pub authority: Arc<Authority>,
 }
 
 /// Ignore rules as git applies them: `.git/info/exclude`, then the root's
@@ -462,14 +462,14 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::authority::Local;
+    use crate::authority::Authority;
 
     fn local_ws() -> (tempfile::TempDir, Workspace) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let ws = Workspace {
             root,
-            authority: Arc::new(Local::new()),
+            authority: Arc::new(Authority::local()),
         };
         (dir, ws)
     }
