@@ -118,7 +118,7 @@ porting, not yet; Skip = with the reason.
 | Disconnected / unreachable host: listed with why, Retry | Present | Not reconnected in the background |
 | Archive (worktree to `.archived/`, unarchive) | Later | Close and Delete Worktree is there |
 | Delete worktree (branch kept) | Present | `git worktree remove --force` |
-| Stop (kill the agent's process group) | Adapt | Closing a terminal hangs up its process group; per-row Stop: Later |
+| Stop (kill the agent's process group) | Adapt | Closing a terminal kills its local end (a hang-up through `ssh -t`); per-row Stop: Later |
 | PR pills (gh) | Skip | Needs `gh` and network; out of scope |
 | Git summary (↑ ahead, + changes) | Later | Branch only (read from `.git/HEAD`, no process) |
 | Explain State, detection rules file / URL, Reload Detection Rules | Later | The rules are built in |

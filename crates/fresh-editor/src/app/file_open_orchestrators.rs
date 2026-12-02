@@ -1262,6 +1262,9 @@ impl crate::app::window::Window {
             .configure_for_line_numbers(self.resources.config.editor.line_numbers);
         state.apply_occurrence_highlight(self.resources.config.editor.highlight_occurrences);
 
+        // A workspace server's document, when this window works through one.
+        let shared = self.open_shared_doc(&mut state, path);
+
         self.buffers.insert(buffer_id, state);
         self.event_logs
             .insert(buffer_id, crate::model::event::EventLog::new());
@@ -1303,6 +1306,12 @@ impl crate::app::window::Window {
         // Notify LSP about the newly opened file (skip for binary files)
         if !is_binary {
             self.notify_lsp_file_opened(path, buffer_id, &mut metadata);
+        }
+
+        // The server follows a shared document's file: no polling here.
+        if let Some(sync) = shared {
+            metadata.auto_revert_enabled = false;
+            self.shared_docs.insert(buffer_id, sync);
         }
 
         // Store metadata for this buffer

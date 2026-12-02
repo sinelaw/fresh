@@ -59,6 +59,8 @@ wasm = [
 fresh-core.workspace = true
 fresh-i18n.workspace = true
 fresh-markers.workspace = true
+# The edit primitives a buffer's journal records (`model::journal`).
+fresh-workspace-protocol.workspace = true
 fresh-languages = { workspace = true, optional = true }
 fresh-highlight = { workspace = true, optional = true }
 

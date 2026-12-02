@@ -135,55 +135,9 @@ pub fn encoding_named(name: &str) -> Option<Encoding> {
 }
 
 /// Primitives that turn `old` into `new`, for following a change made on
-/// disk through the edit log: line hunks (Myers), each trimmed to the
-/// characters that differ, last hunk first so every position is one in the
-/// text the earlier primitives leave.
-pub fn diff_prims(old: &str, new: &str) -> Vec<Prim> {
-    fn starts(t: &str) -> Vec<usize> {
-        let mut v = vec![0];
-        for l in t.split_inclusive('\n') {
-            v.push(v[v.len() - 1] + l.len());
-        }
-        v
-    }
-    let (os, ns) = (starts(old), starts(new));
-    let diff = similar::TextDiff::from_lines(old, new);
-    let mut out = Vec::new();
-    for op in diff.ops().iter().rev() {
-        let (tag, or, nr) = op.as_tag_tuple();
-        if tag == similar::DiffTag::Equal {
-            continue;
-        }
-        let a = &old[os[or.start]..os[or.end]];
-        let b = &new[ns[nr.start]..ns[nr.end]];
-        let pre: usize = a
-            .chars()
-            .zip(b.chars())
-            .take_while(|(x, y)| x == y)
-            .map(|(x, _)| x.len_utf8())
-            .sum();
-        let suf: usize = a[pre..]
-            .chars()
-            .rev()
-            .zip(b[pre..].chars().rev())
-            .take_while(|(x, y)| x == y)
-            .map(|(x, _)| x.len_utf8())
-            .sum();
-        let pos = os[or.start] + pre;
-        let del = a.len() - pre - suf;
-        let ins = &b[pre..b.len() - suf];
-        if del > 0 {
-            out.push(Prim::Del { pos, len: del });
-        }
-        if !ins.is_empty() {
-            out.push(Prim::Ins {
-                pos,
-                text: ins.to_string(),
-            });
-        }
-    }
-    out
-}
+/// disk through the edit log: the editor's own (a journaling buffer records
+/// a restored snapshot the same way).
+pub use fresh_editor_core::model::journal::diff_prims;
 
 fn count_newlines(b: &[u8]) -> usize {
     b.iter().filter(|&&c| c == b'\n').count()

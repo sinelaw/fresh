@@ -9,6 +9,14 @@ on:
       - 'crates/fresh-web-poc/**'
       - 'crates/fresh-highlight*/**'
       - 'crates/fresh-markers/**'
+      - 'crates/fresh-workspace-protocol/**'
+      # The terminal editor's side of the server, which the server's
+      # end-to-end tests drive (src/e2e.rs).
+      - 'crates/fresh-editor/src/services/workspace_server.rs'
+      - 'crates/fresh-editor/src/services/remote/**'
+      - 'crates/fresh-editor/src/services/authority/**'
+      - 'crates/fresh-editor/src/app/shared_docs.rs'
+      - 'crates/fresh-editor-core/src/model/**'
       - '.github/workflows/web-poc.yml'
   push:
     branches:
@@ -47,6 +55,12 @@ jobs:
 
       - name: Build fresh-poc
         run: cargo build -p fresh-web-poc
+      # The server's tests, the end-to-end ones included: the protocol's
+      # client and the terminal editor (its workspace-server authority, and
+      # an Editor sharing a document) against a server on a real port. The
+      # editor's agent needs python3, which the runner has.
+      - name: Run the server's tests
+        run: cargo test -p fresh-web-poc
       # web/test's unit tests load the highlighter module the build above
       # made for the server (support.mjs: FRESH_HIGHLIGHT_WASM).
       - name: Run the web client's unit tests

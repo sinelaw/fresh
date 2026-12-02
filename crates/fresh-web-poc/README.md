@@ -21,7 +21,7 @@ any of these hosts, and moves between them (see Orchestrator).
 | Flag | Meaning |
 |---|---|
 | *(none)* | Local: files, processes and terminals on this machine. |
-| `--ssh [user@]host[:port]` | The workspace is on another machine. Files go through the editor's remote agent (a Python script bootstrapped over one `ssh` connection: ranged reads, line counting, walking and searching on the remote side). Processes, terminals and language servers run there through `ssh` with the same port, identity and options; `BatchMode` is on for processes, so key-based login is required. Needs `python3` on the remote. |
+| `--ssh [user@]host[:port]` | The workspace is on another machine. Files go through the editor's remote agent (a Python script bootstrapped over one `ssh` connection: ranged reads, line counting, walking and searching on the remote side). The connection is the editor's (`connect_ssh_authority`: the agent must answer before the workspace opens, and it reconnects). Processes run through the agent; terminals and language servers through `ssh` with the same port, identity and options. The connection runs with `BatchMode`, so key-based login is required. Needs `python3` on the remote. |
 | `--container NAME_OR_ID` | A devcontainer-style workspace: files are read on this machine; processes, terminals and language servers run in the running container through `docker exec`. `DIR` must be bind-mounted at the same path in the container; this is checked at start. |
 | `--agent` | The remote agent run locally without `ssh`: the whole remote file path minus the transport, for testing it. Processes are local. |
 | `--slow-network` | Adds network-like delays to every filesystem call (any authority). |
@@ -35,26 +35,28 @@ reload.
 
 **The server is the data authority.** It holds workspaces
 (`src/orchestrator.rs`), each a root on a host reached through its own
-`Authority` (`src/authority.rs`): `Local`, `Ssh`, `Container` or `Agent`.
+`Authority` (`src/authority.rs`), which is the editor's own authority
+(`fresh::services::authority::Authority`) for that host: this machine, SSH,
+a container, or the remote agent run locally.
 Each workspace (`src/session.rs`) owns its trust, documents, terminals,
 processes, watches and language servers; nothing is shared between two. The authority supplies the host's filesystem (the
 editor's `FileSystem` trait: `StdFileSystem` or the agent's
-`RemoteFileSystem`) and builds every process — a client's `proc.run`, a
-terminal's shell, a language server and the probe that finds the servers.
+`RemoteFileSystem`) and runs every process, through the editor's spawners:
+a client's `proc.run`, git and the language-server probe through its
+one-shot spawner, language servers through its long-running spawner, and a
+terminal's shell (or agent command) through its terminal wrapper.
 Nothing in the server touches the disk or spawns a program except through it;
 the one exception is reading the client's own files under `FRESH_POC_WEB`.
 
-Every process is one `sh` script on the host, built the same way for every
-authority. On another host (SSH, container) the program runs in the user's
-login environment there (`$SHELL -l`, its stdout output discarded), so `PATH`
-is an interactive login's; on this machine it inherits the server's
-environment. The script records its pid in `/tmp/fresh-poc-*.pid` on the
-host and leads its own process group (sshd and `docker exec` start it as a
-session; locally the server starts it as a group), so killing a process
-signals its whole group on the host (`SIGKILL`), closing a terminal hangs up
-its shell there (`SIGHUP`, passed on to its jobs), and a process stopped
-before its script ran exits at once. A disconnected client's processes, and
-on `SIGINT`/`SIGTERM` everything the server started, are stopped this way.
+Processes are run and stopped as the editor runs and stops them: a
+killed process is stopped with its process group on its host — here, through
+the remote agent on an SSH host, or in the container (the editor's spawners,
+`services/remote/process_group.rs`) — and so is a language server when it
+is stopped. Closing a terminal kills its local end, which hangs up a shell
+reached through `ssh -t`. A remote agent command runs in the user's login
+shell there; other programs take the host's environment as the editor's
+spawner gives it. A disconnected client's processes, and on
+`SIGINT`/`SIGTERM` everything the server started, are stopped this way.
 
 **Documents** (`src/docs.rs`) are the editor's lazy piece-tree `Buffer`
 behind a windowed API: a client asks for runs of lines around a byte offset
@@ -158,7 +160,8 @@ is told of the files they match that the workspace creates, writes,
 renames or deletes (`fs.*`, saves), and of the changes it sees on disk to
 open documents' files; other changes made outside the editor are not seen
 (the host's tree is not watched).
-**Ignore rules** (`Ignores` in `src/workspace.rs`) are git's:
+**Ignore rules** are git's, through the editor's `GitIgnores`
+(`fresh::services::gitignore`; the editor's file explorer matches the same way):
 `.git/info/exclude`, the root's `.gitignore` and every nested `.gitignore`,
 a deeper file deciding over a shallower one, and nothing inside an ignored
 folder is ever included again. They are read through the filesystem; file
@@ -170,6 +173,27 @@ so they work on any host.
 keymaps, search, the palette and every decoration and marker live there,
 and features are client plugins (`web/plugins/`) on a browser-native panel
 API. See `PLAN.md` for how each editor feature is ported.
+
+## The terminal editor as a client
+
+`fresh --workspace-server 127.0.0.1:8090 [DIR]` runs the terminal editor
+as another thick client of this server, next to any browsers: it opens DIR
+(default: the current directory, a path on the server's machine) as a
+workspace and keeps everything of its own — buffers, undo, layout, keymaps,
+plugins, its language-server client — while the workspace is the server's
+(`crates/fresh-editor/src/services/workspace_server.rs`):
+
+- files and one-shot processes through the editor's remote agent, which
+  the server runs on the workspace's host (`agent.open`);
+- language servers as processes the server pipes to it (`proc.pipe`);
+- terminals as the server's (`term.*`), drawn by the editor's emulator;
+- every file buffer a replica of the server's document
+  (`crates/fresh-editor/src/app/shared_docs.rs`): the buffer records its
+  changes, sends them as `doc.edit`, applies other clients' `doc.ops` as
+  edits (cursors, markers and undo follow them), and saves, reverts and
+  closes through the server. Huge files are not shared.
+
+The message types and the client are `crates/fresh-workspace-protocol`.
 
 ## Protocol
 
@@ -256,13 +280,23 @@ Operations:
   writes)
 - `term.open` (`{cols, rows, name, command, resume}`: the login shell, or
   `command` in it — an agent session — and `resume`, the command that takes
-  it up again when the server restarts), `term.input`, `term.resize`,
+  it up again when the server restarts), `term.input` (`{term, data}` as text, or `data64` as base64 bytes), `term.resize`,
   `term.attach` (the replay, and `{name, command, agent, title, state}`),
   `term.close`
 - `proc.run` (`{program, args, cwd}`: answers `{proc}`; `proc.exit`
   says how it ended), `proc.kill` (`{proc}`: the process and its process
   group are stopped on the host; answers `{killed}`, whether it was
-  running)
+  running; a piped process too), `proc.pipe` (`{program, args, cwd,
+  env}`: a process whose standard streams are piped to the client —
+  `proc.data` events `{proc, stream: "out"|"err", data}` (base64), then
+  `proc.exit` `{proc, code}`; answers `{proc}`), `proc.write` (`{proc,
+  data}`, base64, to its input) and `proc.close_stdin` (`{proc}`)
+- `agent.open`: the editor's remote agent on the workspace's host as a
+  piped process (answers `{proc}`; its first output line says it is
+  ready), for a client that reaches the workspace's files and runs its
+  one-shot processes through the agent protocol, as the terminal editor
+  does. The server's own program, so it runs in a restricted workspace too
+  (`proc.run` and `proc.pipe` do not)
 - `lsp.call` (any request about a document: `{doc, method, params,
   pos}`; or about the workspace, such as `workspace/symbol`: `{language,
   method, params}`, to that language's running server), `lsp.status` (`{language:

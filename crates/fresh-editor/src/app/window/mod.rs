@@ -564,6 +564,10 @@ pub struct Window {
     /// drops the buffer and its log together.
     pub event_logs: HashMap<BufferId, crate::model::event::EventLog>,
 
+    /// File buffers that are replicas of a workspace server's documents
+    /// (`app/shared_docs.rs`): their sync with the server, by buffer.
+    pub(crate) shared_docs: HashMap<BufferId, crate::app::shared_docs::DocSync>,
+
     /// File buffers restored as **empty placeholders** because this window's
     /// authority is remote: reading their content synchronously during restore
     /// would freeze the single-threaded editor loop over a slow link. The editor
@@ -2757,6 +2761,7 @@ impl Window {
             watched_git_indexes: Vec::new(),
             pending_git_index_rx: None,
             pending_file_poll_rx: None,
+            shared_docs: Default::default(),
             pending_dir_poll_rx: None,
             ephemeral_terminals: std::collections::HashSet::new(),
             terminal_commands: std::collections::HashMap::new(),

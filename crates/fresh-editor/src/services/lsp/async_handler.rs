@@ -16,6 +16,7 @@ use crate::services::async_bridge::{
     LspServerStatus,
 };
 use crate::services::process_limits::ProcessLimits;
+use crate::services::remote::{ChildIn as ChildStdin, ChildOut as ChildStdout};
 use crate::services::runtime::LiveRuntime;
 use lsp_types::{
     notification::{
@@ -41,7 +42,6 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{mpsc as std_mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, oneshot};
 
 /// An LSP range as `((start_line, start_char), (end_line, end_char))`.

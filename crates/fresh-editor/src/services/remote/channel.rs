@@ -67,7 +67,7 @@ pub fn recv_chunk_blocking(
 }
 
 /// Default capacity for the per-request streaming data channel.
-const DEFAULT_DATA_CHANNEL_CAPACITY: usize = 64;
+pub const DEFAULT_DATA_CHANNEL_CAPACITY: usize = 64;
 
 /// Default timeout for remote requests. If a response is not received within
 /// this duration, the request fails with `ChannelError::Timeout` and the

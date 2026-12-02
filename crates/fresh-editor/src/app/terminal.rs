@@ -252,6 +252,7 @@ fn local_direct_wrapper(argv: &[String]) -> TerminalWrapper {
             command: cmd.clone(),
             args: rest.to_vec(),
             manages_cwd: false,
+            pty: None,
         },
         None => TerminalWrapper::host_shell(),
     }

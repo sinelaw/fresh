@@ -21,12 +21,14 @@ members = [
     "crates/fresh-highlight",
     "crates/fresh-highlight-wasm",
     "crates/fresh-markers",
+    "crates/fresh-workspace-protocol",
 ]
 default-members = [
     "crates/fresh-editor",
     "crates/fresh-editor-core",
     "crates/fresh-highlight",
     "crates/fresh-markers",
+    "crates/fresh-workspace-protocol",
     "crates/fresh-ui",
     "crates/fresh-core",
     "crates/fresh-parser-js",
@@ -80,6 +82,7 @@ fresh-editor-core = { version = "0.5.10", path = "crates/fresh-editor-core", def
 fresh-gui = { version = "0.5.10", path = "crates/fresh-gui" }
 fresh-highlight = { version = "0.5.10", path = "crates/fresh-highlight", default-features = false }
 fresh-markers = { version = "0.5.10", path = "crates/fresh-markers" }
+fresh-workspace-protocol = { version = "0.5.10", path = "crates/fresh-workspace-protocol" }
 # `default-features = false` on these two so a member can build them without
 # oxc (their `oxc` feature); members that want it enable it explicitly.
 fresh-parser-js = { version = "0.5.10", path = "crates/fresh-parser-js", default-features = false }
