@@ -1721,7 +1721,7 @@ mod tests {
         let run = json!({"program": "sh", "args": ["-c", "echo ran"]});
         for (op, m) in [
             ("proc.run", run.clone()),
-            ("proc.kill", json!({"proc": 1})),
+            ("proc.pipe", run.clone()),
             ("term.open", json!({})),
             ("lsp.status", json!({})),
             (
@@ -1732,6 +1732,12 @@ mod tests {
             let e = orch.dispatch(c, op, &m).unwrap_err();
             assert_eq!(code_of(&e), Code::Untrusted, "{op}: {e}");
         }
+        // What acts only on a process already started needs no trust: there
+        // is none here to act on.
+        assert_eq!(
+            orch.dispatch(c, "proc.kill", &json!({"proc": 1})).unwrap(),
+            json!({"killed": false})
+        );
         // Files and documents work as ever, without a language server.
         orch.dispatch(c, "doc.open", &json!({"path": "a.py"}))
             .unwrap();
