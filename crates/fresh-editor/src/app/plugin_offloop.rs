@@ -182,8 +182,12 @@ pub(crate) fn discover_sub_repos(
         .into_iter()
         .map(|path| path.to_string_lossy().into_owned())
         .collect();
-        let result = serde_json::to_string(&repos)
-            .map_err(|err| format!("could not serialise repos: {err}"));
+        // A cancelled scan stopped early: its list would read as complete.
+        let result = if cap.cancel.load(Ordering::Relaxed) {
+            Err(format!("{}: scan cancelled", root.display()))
+        } else {
+            serde_json::to_string(&repos).map_err(|err| format!("could not serialise repos: {err}"))
+        };
         cap.settle(callback_id, result);
     });
 }

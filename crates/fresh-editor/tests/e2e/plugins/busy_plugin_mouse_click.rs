@@ -8,16 +8,15 @@
 //! froze for as long as the walk ran.
 //!
 //! The probe plugin here stands in for any plugin that keeps its thread busy:
-//! its `focus_gained` handler does not return until the test lets it go.
+//! its `focus_gained` handler does not return until the test lets it go, which
+//! it does only once the click has been handled. A click that waits for the
+//! plugin thread therefore never returns, and the test hangs until nextest's
+//! own timeout fails it (no timeouts inside tests, per CONTRIBUTING.md).
 
 use crate::common::harness::{copy_plugin_lib, EditorTestHarness};
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use fresh::config::Config;
 use std::fs;
-
-/// The plugin is let go after this long even if the test never does it, so a
-/// regression fails the test instead of hanging it.
-const WATCHDOG: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn probe_plugin(release: &std::path::Path) -> String {
     format!(
@@ -73,14 +72,6 @@ fn mouse_click_does_not_wait_for_a_busy_plugin() {
         .find_text_on_screen("world")
         .expect("the file's text is on screen");
 
-    {
-        let release = release.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(WATCHDOG);
-            let _ = fs::write(release, "");
-        });
-    }
-
     // The focus-in occupies the plugin thread; the click comes right after.
     // Both go straight to the editor so nothing in the harness waits on the
     // plugin in between.
@@ -90,7 +81,7 @@ fn mouse_click_does_not_wait_for_a_busy_plugin() {
         MouseEventKind::Up(MouseButton::Left),
     ] {
         harness
-            .send_mouse_reporting_render(MouseEvent {
+            .send_mouse(MouseEvent {
                 kind,
                 column: col,
                 row,
@@ -98,13 +89,10 @@ fn mouse_click_does_not_wait_for_a_busy_plugin() {
             })
             .unwrap();
     }
-    let plugin_was_released_first = release.exists();
+    // Reaching here means the click did not wait. Let the plugin go before
+    // asserting, so a failed assertion doesn't leave its thread spinning.
     fs::write(&release, "").unwrap();
 
-    assert!(
-        !plugin_was_released_first,
-        "the click waited for the busy plugin thread instead of being handled"
-    );
     assert_eq!(
         harness.cursor_position(),
         "hello ".len(),

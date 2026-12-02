@@ -222,8 +222,9 @@ export function repoRelativePath(repo: GitRepo, absPath: string): string {
 }
 
 /**
- * Directories below `dir` that are git repos (hold a `.git` entry), down to the
- * editor's monorepo depth. Found repos are not descended into (submodules are
+ * Directories below `dir` that are git repos (hold a `.git` entry), down to
+ * `maxDepth` levels (1 = direct children; omitted, the editor's own monorepo
+ * depth). Found repos are not descended into (submodules are
  * git's concern, not rediscovered here); hidden directories and `node_modules`
  * are skipped.
  *
@@ -234,6 +235,10 @@ export function repoRelativePath(repo: GitRepo, absPath: string): string {
  * a large or slow tree held the plugin thread for seconds and froze the
  * editor's mouse clicks behind it (#3922).
  */
-export function discoverSubRepos(editor: EditorAPI, dir: string): Promise<string[]> {
-  return editor.discoverSubRepos(dir);
+export function discoverSubRepos(
+  editor: EditorAPI,
+  dir: string,
+  maxDepth?: number,
+): Promise<string[]> {
+  return editor.discoverSubRepos(dir, maxDepth);
 }
