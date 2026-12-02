@@ -7953,6 +7953,25 @@ impl JsEditorApi {
         Ok(Value::new_undefined(ctx.clone()))
     }
 
+    /// The keys of this plugin's global state, sorted: what `getGlobalState`
+    /// can read. For a plugin that keeps one record per key — so a save
+    /// touches only the record it changed, and two editors running at once
+    /// cannot overwrite each other's records — and needs to find them all.
+    pub fn get_global_state_keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self
+            .state_snapshot
+            .read()
+            .ok()
+            .and_then(|s| {
+                s.plugin_global_states
+                    .get(&self.plugin_name)
+                    .map(|m| m.keys().cloned().collect())
+            })
+            .unwrap_or_default();
+        keys.sort();
+        keys
+    }
+
     // Write-through to snapshot + dispatched to editor; the underlying
     // storage lives on `Session.plugin_state`.
     /// Set per-session state on the **active** session, or on the window
@@ -8193,11 +8212,13 @@ impl JsEditorApi {
     /// such a line on one row.
     ///
     /// The answer fires `confirm_result` with the dialog's `id` and the
-    /// chosen button's id. Opening another prompt or dialog replaces this
-    /// one, which then answers `""`.
+    /// chosen button's id. Another prompt or dialog opened over this one
+    /// replaces it, and it then answers `""`.
     ///
-    /// Button ids must be unique, and there must be at least one; otherwise
-    /// the call throws, as do options that don't match the type.
+    /// Button ids must be unique, there must be at least one, and the last
+    /// (what Esc chooses) must not be `destructive`; otherwise the call
+    /// throws, as do options that don't match the type. A prompt already
+    /// open is cancelled first, as Esc would cancel it.
     ///
     /// @param opts - The dialog's id, title, message, optional detail, and buttons
     #[plugin_api(ts_return = "boolean")]
@@ -8206,9 +8227,15 @@ impl JsEditorApi {
         ctx: fresh_js::Ctx<'js>,
         opts: fresh_core::api::ConfirmOptions,
     ) -> fresh_js::Result<bool> {
-        let problem = match opts.buttons.is_empty() {
-            true => Some("showConfirm: a dialog needs at least one button".to_string()),
-            false => {
+        let problem = match opts.buttons.last() {
+            None => Some("showConfirm: a dialog needs at least one button".to_string()),
+            // Esc chooses the last button: a dialog that would do the
+            // destructive thing on Esc is refused outright.
+            Some(b) if b.destructive == Some(true) => Some(format!(
+                "showConfirm: the last button ({:?}) is what Esc chooses, so it cannot be destructive; put the retreat last",
+                b.id
+            )),
+            Some(_) => {
                 fresh_core::api::first_duplicate_id(opts.buttons.iter().map(|b| b.id.as_str()))
                     .map(|id| format!("showConfirm: duplicate button id {id:?}"))
             }

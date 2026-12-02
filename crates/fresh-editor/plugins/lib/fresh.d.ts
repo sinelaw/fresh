@@ -8463,6 +8463,13 @@ interface EditorAPI {
 	*/
 	getGlobalState(key: string): unknown;
 	/**
+	* The keys of this plugin's global state, sorted: what `getGlobalState`
+	* can read. For a plugin that keeps one record per key — so a save
+	* touches only the record it changed, and two editors running at once
+	* cannot overwrite each other's records — and needs to find them all.
+	*/
+	getGlobalStateKeys(): string[];
+	/**
 	* Set per-session state on the **active** session, or on the window
 	* `windowId` names. Same
 	* shape as `setGlobalState` (`getWindowState` returns the new value
@@ -8566,11 +8573,13 @@ interface EditorAPI {
 	* such a line on one row.
 	* 
 	* The answer fires `confirm_result` with the dialog's `id` and the
-	* chosen button's id. Opening another prompt or dialog replaces this
-	* one, which then answers `""`.
+	* chosen button's id. Another prompt or dialog opened over this one
+	* replaces it, and it then answers `""`.
 	* 
-	* Button ids must be unique, and there must be at least one; otherwise
-	* the call throws, as do options that don't match the type.
+	* Button ids must be unique, there must be at least one, and the last
+	* (what Esc chooses) must not be `destructive`; otherwise the call
+	* throws, as do options that don't match the type. A prompt already
+	* open is cancelled first, as Esc would cancel it.
 	* 
 	* @param opts - The dialog's id, title, message, optional detail, and buttons
 	*/

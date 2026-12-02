@@ -587,7 +587,19 @@ impl Editor {
     /// other's toolbar mounted, and the next toolbar for that plugin found
     /// it and carried a focus the user never gave this session.
     pub(crate) fn set_prompt(&mut self, prompt: crate::view::prompt::Prompt) {
-        self.drop_prompt();
+        // A plugin's question replaced before it was answered still answers:
+        // `""`, so a plugin waiting on it is not left waiting for ever.
+        if let Some(old) = self.drop_prompt() {
+            if let crate::view::prompt::PromptType::PluginConfirm { id } = old.prompt_type {
+                self.plugin_manager.read().unwrap().run_hook(
+                    "confirm_result",
+                    crate::services::plugins::hooks::HookArgs::ConfirmResult {
+                        id,
+                        button_id: String::new(),
+                    },
+                );
+            }
+        }
         self.active_window_mut().prompt = Some(prompt);
         // The prompt takes the keyboard: a key routed before the next frame
         // (one held behind the plugin handler that opened it, #3796) must

@@ -551,6 +551,17 @@ State is automatically isolated per plugin using the plugin's name.
 getGlobalState(key: string): unknown;
 ```
 
+### `getGlobalStateKeys`
+
+The keys of this plugin's global state, sorted: what `getGlobalState`
+can read. For a plugin that keeps one record per key — so a save
+touches only the record it changed, and two editors running at once
+cannot overwrite each other's records — and needs to find them all.
+
+```typescript
+getGlobalStateKeys(): string[];
+```
+
 ### `setWindowState`
 
 Set per-session state on the **active** session, or on the window

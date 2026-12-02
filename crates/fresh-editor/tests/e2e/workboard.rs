@@ -775,3 +775,173 @@ fn the_board_works_without_the_orchestrator() {
     h.wait_until(|h| h.screen_to_string().contains("Buy milk"))
         .unwrap();
 }
+
+/// A project with the Workboard, sharing `dir_context` (the editor's data
+/// directory, where the board's records are saved) with other editors.
+fn shared_editor(
+    temp: &std::path::Path,
+    name: &str,
+    dir_context: &fresh::config_io::DirectoryContext,
+) -> EditorTestHarness {
+    let root = temp.join(name);
+    fs::create_dir_all(root.join("plugins")).unwrap();
+    copy_plugin_lib(&root.join("plugins"));
+    copy_plugin(&root.join("plugins"), "workboard");
+    let mut h = EditorTestHarness::with_shared_dir_context(
+        120,
+        30,
+        Config::default(),
+        root,
+        dir_context.clone(),
+    )
+    .unwrap();
+    h.render().unwrap();
+    h
+}
+
+/// Open the board and get to the Tasks board, wherever it opens.
+fn open_tasks(h: &mut EditorTestHarness) {
+    run_command(h, "Workboard: Open");
+    h.wait_until(|h| h.screen_to_string().contains("Board…"))
+        .unwrap();
+    if !h.screen_to_string().contains("To do") {
+        to_tasks_board(h);
+    }
+}
+
+fn add_card(h: &mut EditorTestHarness, title: &str) {
+    press(h, 'a');
+    h.wait_until(|h| h.screen_to_string().contains("New card"))
+        .unwrap();
+    h.type_text(title).unwrap();
+    ctrl(h, 's');
+    h.wait_until(|h| {
+        let s = h.screen_to_string();
+        s.contains(title) && !s.contains("New card")
+    })
+    .unwrap();
+}
+
+/// Two editors open at once (two projects) each add a card: neither
+/// overwrites the other's, as they did while every card was saved under
+/// one key. A third editor started afterwards has both.
+#[test]
+fn two_editors_at_once_keep_each_others_cards() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let dir_context = fresh::config_io::DirectoryContext::for_testing(temp.path());
+    let mut a = shared_editor(temp.path(), "a", &dir_context);
+    let mut b = shared_editor(temp.path(), "b", &dir_context);
+    open_tasks(&mut a);
+    add_card(&mut a, "Card from A");
+    // B read the saved cards before A added its own.
+    open_tasks(&mut b);
+    add_card(&mut b, "Card from B");
+    assert!(
+        !b.screen_to_string().contains("Card from A"),
+        "B shows what it read when it started"
+    );
+    drop(a);
+    drop(b);
+
+    let mut c = shared_editor(temp.path(), "c", &dir_context);
+    open_tasks(&mut c);
+    c.wait_until(|h| {
+        let s = h.screen_to_string();
+        s.contains("Card from A") && s.contains("Card from B")
+    })
+    .unwrap();
+}
+
+/// The header's board switch follows the board, however it changed:
+/// picked in the switch, then `[` back to Agents.
+#[test]
+fn the_board_switch_follows_the_board() {
+    let (_tmp, root) = setup();
+    let mut h =
+        EditorTestHarness::with_config_and_working_dir(120, 30, Config::default(), root).unwrap();
+    h.render().unwrap();
+    open_board(&mut h);
+    let (col, row) = pos_of(&h, "[Agents");
+    h.mouse_click(col + 2, row).unwrap();
+    h.wait_until(|h| h.screen_to_string().contains("+ New board…"))
+        .unwrap();
+    let (col, row) = pos_of(&h, "Tasks");
+    h.mouse_click(col + 1, row).unwrap();
+    h.wait_until(|h| h.screen_to_string().contains("To do"))
+        .unwrap();
+    press(&mut h, '[');
+    h.wait_until(|h| {
+        let s = h.screen_to_string();
+        s.contains("Inbox") && s.contains("[Agents") && !s.contains("[Tasks")
+    })
+    .unwrap();
+}
+
+/// A plugin's `showConfirm` replaced by another prompt before it is
+/// answered still answers: `""`.
+#[test]
+fn a_replaced_confirmation_answers_empty() {
+    let (_tmp, root) = setup();
+    fs::write(
+        root.join("plugins").join("zz_replaced.ts"),
+        r#"/// <reference path="./lib/fresh.d.ts" />
+const editor = getEditor();
+editor.on("confirm_result", (d) => editor.setStatus(`answered ${d.id} [${d.button_id}]`));
+registerHandler("replaced_ask", () => {
+  editor.showConfirm({ id: "q1", title: "Sure?", message: "Really?", buttons: [{ id: "yes", label: "Yes" }, { id: "no", label: "No" }] });
+  editor.startPrompt("Something else: ", "other");
+});
+editor.registerCommand("Replaced Ask", "x", "replaced_ask", null);
+"#,
+    )
+    .unwrap();
+    let mut h =
+        EditorTestHarness::with_config_and_working_dir(120, 30, Config::default(), root).unwrap();
+    h.render().unwrap();
+    run_command(&mut h, "Replaced Ask");
+    h.wait_until(|h| h.screen_to_string().contains("answered q1 []"))
+        .unwrap();
+}
+
+/// A session whose link is not a web address is not offered: the board
+/// says why instead of asking to run nothing.
+#[test]
+fn a_link_that_is_not_a_web_address_is_refused() {
+    let plugin = many_source_plugin(2, true).replace(
+        r#"{ where: "your browser", url: `https://tasks.example/${id}?tab=diff&v=2`, commands: [["xdg-open", `https://tasks.example/${id}?tab=diff&v=2`]] }"#,
+        r#"{ where: "your browser", url: "file:///etc/passwd", commands: [] }"#,
+    );
+    let (_tmp, mut h) = board_with_source(&plugin, Config::default());
+    let (col, row) = pos_of(&h, "row-01");
+    past_double_click(&h);
+    h.mouse_click(col, row).unwrap();
+    h.mouse_click(col, row).unwrap();
+    h.wait_until(|h| {
+        h.screen_to_string()
+            .contains("Could not open row-01: its link is not a web address")
+    })
+    .unwrap();
+    assert!(
+        !h.screen_to_string().contains("Open outside Fresh?"),
+        "nothing is offered"
+    );
+}
+
+/// `a` on a list lens goes to the Board, where the new card shows.
+#[test]
+fn a_card_added_from_a_list_lens_is_shown() {
+    let (_tmp, root) = setup();
+    let mut h =
+        EditorTestHarness::with_config_and_working_dir(120, 30, Config::default(), root).unwrap();
+    h.render().unwrap();
+    open_board(&mut h);
+    press(&mut h, '1');
+    h.wait_until(|h| h.screen_to_string().contains("PARKED"))
+        .unwrap();
+    add_card(&mut h, "Seen");
+    assert!(
+        h.screen_to_string().contains("Backlog"),
+        "the Board lens is up:\n{}",
+        h.screen_to_string()
+    );
+}

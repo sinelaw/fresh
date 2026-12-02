@@ -796,11 +796,13 @@ user is confirming — and the dialog widens, up to the screen, to keep
 such a line on one row.
 
 The answer fires `confirm_result` with the dialog's `id` and the
-chosen button's id. Opening another prompt or dialog replaces this
-one, which then answers `""`.
+chosen button's id. Another prompt or dialog opened over this one
+replaces it, and it then answers `""`.
 
-Button ids must be unique, and there must be at least one; otherwise
-the call throws, as do options that don't match the type.
+Button ids must be unique, there must be at least one, and the last
+(what Esc chooses) must not be `destructive`; otherwise the call
+throws, as do options that don't match the type. A prompt already
+open is cancelled first, as Esc would cancel it.
 
 ```typescript
 showConfirm(opts: ConfirmOptions): boolean;

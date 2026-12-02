@@ -5,7 +5,7 @@
  * in the item's generic fields, so the board's cards stay one kind of card
  * whatever backend they come from. The wiring (which API to ask, how to open
  * one, how to file one in a folder) is in `workboard.ts`; this is unit-tested
- * without an editor (`tests/workboard_sources.test.ts`).
+ * without an editor (`tests/workboard_model.test.ts`).
  */
 
 import type { AgentState, WorkboardItem } from "./model.ts";

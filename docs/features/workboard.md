@@ -29,7 +29,7 @@ Press `a` (or **+ Card**, or run **Workboard: New Card**) to add a card to the c
 - **notes**, free text, marked on the card with **≡**;
 - its **column**.
 
-`Tab` walks the fields and `Ctrl+S` saves; `Esc` goes back to the board without saving. `Enter` (or `e`) on one of your cards opens it again; `Shift+←` / `Shift+→` (or `<` / `>`) move it a column; `x` (or `Delete`) deletes it, after asking. Your cards are saved with the editor, so they are the same in every project.
+`Tab` walks the fields and `Ctrl+S` saves; `Esc` goes back to the board without saving. `Enter` (or `e`) on one of your cards opens it again; `Shift+←` / `Shift+→` (or `<` / `>`) move it a column; `x` (or `Delete`) deletes it, after asking. Your cards and boards are saved with the editor, so they are the same in every project. Each card and each board is saved on its own, so two Fresh windows open at once (two projects) never overwrite each other's; one shows what the other added the next time it starts.
 
 ## The Agents board
 

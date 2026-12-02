@@ -22,6 +22,7 @@ import {
   isLensId,
   lensesFor,
   nextAttention,
+  normalizeBoard,
   normalizeSaved,
   outsideOpenText,
   parseDue,
@@ -31,10 +32,12 @@ import {
   projectGroups,
   shellQuote,
   shiftColumn,
+  sortBoards,
   tasksBoard,
   trackSince,
   type WorkboardItem,
   type WorkboardSource,
+  windowsQuote,
   withoutCovered,
 } from "../workboard/model.ts";
 import {
@@ -336,10 +339,18 @@ const round = normalizeSaved(JSON.parse(JSON.stringify(migrated)));
 eq(round, migrated, "saved: what is saved reads back the same");
 eq(
   normalizeSaved({ version: 2, board: "nope", boards: [{ id: "x", name: "X", columns: [{ id: "c", name: "C", slot: "bogus" }, { id: "c", name: "dup" }], sources: ["tasks", 3], lens: "folders", pins: { k: "c", j: "gone" } }, { id: "bad" }] }),
-  { version: 2, board: "x", boards: [{ id: "x", name: "X", columns: [{ id: "c", name: "C" }], sources: ["tasks"], lens: "folders", pins: { k: "c" } }] },
+  { version: 2, board: "x", boards: [{ id: "x", name: "X", columns: [{ id: "c", name: "C" }], sources: ["tasks"], lens: "folders", pins: { k: "c" }, order: 0 }] },
   "saved: malformed boards, columns, slots and pins are dropped; an unknown current board falls back",
 );
 eq([isLensId("board"), isLensId("nope"), isLensId(undefined)], [true, false, false], "lens: only the four lens ids are lenses");
+eq(fresh.boards.map((b) => b.order), [0, 1], "saved: each board its place, given once");
+eq(normalizeBoard({ ...agentsBoard(), order: 7 })?.order, 7, "saved: a board saved under its own key reads back with its place");
+eq(normalizeBoard({ id: "x" }), null, "saved: a record that is not a board is not one");
+eq(
+  sortBoards([{ ...tasksBoard(), order: 1 }, { ...agentsBoard(), order: 0 }, { ...tasksBoard(), id: "b", order: 1 }]).map((b) => b.id),
+  ["agents", "b", "tasks"],
+  "saved: boards in the order they were made, by id where two share a place",
+);
 
 // ── Opening outside the editor: what the confirmation shows ────────────────
 
@@ -368,6 +379,16 @@ eq(
   "outside: a URL no command carries is shown on its own",
 );
 eq(outsideOpenText("t", { where: "an app" }), "t opens in an app.", "outside: nothing more to show, nothing more said");
+eq(
+  [windowsQuote("https://x.io/t?a=1&b=2"), windowsQuote("url.dll,FileProtocolHandler"), windowsQuote("a b"), windowsQuote(""), windowsQuote('say "hi"')],
+  ["https://x.io/t?a=1&b=2", "url.dll,FileProtocolHandler", '"a b"', '""', '"say \\"hi\\""'],
+  "quote: Windows-style, & left plain (no cmd reads it)",
+);
+eq(
+  outsideOpenText("t", { where: "your browser", quoting: "windows", commands: [["rundll32", "url.dll,FileProtocolHandler", "https://x.io/?a=1&b=2"]] }).split("\n").at(-1),
+  "  rundll32 url.dll,FileProtocolHandler https://x.io/?a=1&b=2",
+  "outside: on Windows, the command as Windows reads it",
+);
 
 if (failures > 0) {
   console.log(`${failures} failure(s)`);

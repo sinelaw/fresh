@@ -54,6 +54,7 @@ import {
   type LensId,
   lensesFor,
   nextAttention,
+  normalizeBoard,
   normalizeSaved,
   type OutsideOpen,
   outsideOpenText,
@@ -63,6 +64,7 @@ import {
   pinFor,
   type SavedState,
   shiftColumn,
+  sortBoards,
   type SourceFolders,
   stateOf,
   taskColumns,
@@ -136,7 +138,77 @@ const MODE = "workboard";
 const TICK_MS = 1000;
 const BEACON = "attention";
 
-let saved: SavedState = normalizeSaved(editor.getGlobalState(STATE_KEY));
+// ── What the board saves ─────────────────────────────────────────────────
+//
+// **One record per key.** Each board is saved under `board:<id>`, each task
+// under `task:<id>`, and which board is up under `current`. The editor merges
+// a plugin's saved state into its file key by key, so with one record per
+// key a save touches only the records this editor changed: two editors open
+// at once (two projects) cannot overwrite each other's boards or cards, as
+// they did while every board and every card shared one key. Each still sees
+// the other's new records the next time it starts.
+
+const CURRENT_KEY = "current";
+const BOARD_PREFIX = "board:";
+const TASK_PREFIX = "task:";
+/** The tasks as the first version of task cards saved them: one list. */
+const LEGACY_TASKS_KEY = "tasks";
+/** What this editor last read or wrote under each key (as JSON), so a save
+ *  writes only what changed and deletes only what this editor removed. */
+const written = new Map<string, string>();
+
+function records(prefix: string): unknown[] {
+  return editor.getGlobalStateKeys()
+    .filter((k) => k.startsWith(prefix))
+    .map((k) => editor.getGlobalState(k));
+}
+
+/** The saved boards. With none saved yet, the boards an older Workboard
+ *  saved under `state` (or the two every user starts with) — read, and
+ *  never written back: an older editor still reads that key as its own. */
+function loadSaved(): SavedState {
+  const boards = sortBoards(records(BOARD_PREFIX).map(normalizeBoard).filter((b): b is BoardDef => b !== null));
+  if (boards.length === 0) return normalizeSaved(editor.getGlobalState(STATE_KEY));
+  for (const b of boards) written.set(`${BOARD_PREFIX}${b.id}`, JSON.stringify(b));
+  const cur = editor.getGlobalState(CURRENT_KEY);
+  if (typeof cur === "string") written.set(CURRENT_KEY, cur);
+  return { version: 2, board: typeof cur === "string" && boards.some((b) => b.id === cur) ? cur : boards[0].id, boards };
+}
+
+/** Write every record of `want` (key → value) that differs from what was
+ *  last written, and delete the keys under `prefix` this editor wrote that
+ *  `want` no longer has. */
+function writeRecords(prefix: string, want: Map<string, unknown>): void {
+  for (const [k, v] of want) {
+    const json = JSON.stringify(v);
+    if (written.get(k) === json) continue;
+    editor.setGlobalState(k, v);
+    written.set(k, json);
+  }
+  for (const k of [...written.keys()]) {
+    if (k.startsWith(prefix) && !want.has(k)) {
+      editor.setGlobalState(k, null);
+      written.delete(k);
+    }
+  }
+}
+
+// **Read once the editor has handed the saved state over, and never
+// before.** While this module loads, the editor may not have copied its
+// saved plugin state into the plugin runtime yet; a read then finds
+// nothing, and a write then would put the defaults over what was saved.
+// So the board starts from the defaults in memory, reads what was saved on
+// `ready` (or when it is first opened, if that comes sooner), and writes
+// nothing until it has.
+let saved: SavedState = normalizeSaved(undefined);
+let loaded = false;
+
+function ensureLoaded(): void {
+  if (loaded) return;
+  loaded = true;
+  saved = loadSaved();
+  tasks = loadTasks();
+}
 let since = new Map<string, { state: AgentState | null; since: number }>();
 /** The current board's cards. */
 let cards: Card[] = [];
@@ -166,7 +238,12 @@ let itemKeysByTree = new Map<string, string[]>();
 let lastFrame = "";
 
 function save(): void {
-  editor.setGlobalState(STATE_KEY, saved);
+  ensureLoaded();
+  writeRecords(BOARD_PREFIX, new Map(saved.boards.map((b) => [`${BOARD_PREFIX}${b.id}`, b])));
+  if (written.get(CURRENT_KEY) !== saved.board) {
+    editor.setGlobalState(CURRENT_KEY, saved.board);
+    written.set(CURRENT_KEY, saved.board);
+  }
 }
 
 function currentBoard(): BoardDef {
@@ -323,12 +400,25 @@ registerSource({
 // on every project). Its records and their operations are
 // `workboard/tasks.ts`'s.
 
-const TASKS_KEY = "tasks";
-let tasks: Task[] = normalizeTasks(editor.getGlobalState(TASKS_KEY));
+function loadTasks(): Task[] {
+  const own = normalizeTasks(records(TASK_PREFIX));
+  for (const t of own) written.set(`${TASK_PREFIX}${t.id}`, JSON.stringify(t));
+  // Tasks saved as one list move to a key each, and the list goes.
+  const legacy = normalizeTasks(editor.getGlobalState(LEGACY_TASKS_KEY)).filter((t) => !own.some((o) => o.id === t.id));
+  for (const t of legacy) {
+    editor.setGlobalState(`${TASK_PREFIX}${t.id}`, t);
+    written.set(`${TASK_PREFIX}${t.id}`, JSON.stringify(t));
+  }
+  if (editor.getGlobalState(LEGACY_TASKS_KEY) !== undefined) editor.setGlobalState(LEGACY_TASKS_KEY, null);
+  return [...own, ...legacy].sort((a, b) => a.created - b.created || a.id.localeCompare(b.id));
+}
+
+let tasks: Task[] = [];
 
 function setTasks(next: Task[]): void {
+  ensureLoaded();
   tasks = next;
-  editor.setGlobalState(TASKS_KEY, tasks);
+  writeRecords(TASK_PREFIX, new Map(tasks.map((t) => [`${TASK_PREFIX}${t.id}`, t])));
 }
 
 registerSource({
@@ -586,15 +676,27 @@ function viewInput() {
   };
 }
 
+/** The board the header's switch shows, as last told to the host (or as
+ *  the host reported it after a pick). Once the switch has been used the
+ *  host keeps its own choice and reads the spec's no more, so a board
+ *  changed any other way (`[` `]`, a script, a delete) is pushed to it. */
+let pushedPick = -1;
+
 function render(): void {
   if (!panel) return;
   const spec: WidgetSpec = panelSpec(viewInput());
   const frame = JSON.stringify(spec);
-  if (frame === lastFrame) return;
-  lastFrame = frame;
-  itemKeysByTree = treeItemKeys(spec);
-  panel.update(spec);
-  syncHost();
+  if (frame !== lastFrame) {
+    lastFrame = frame;
+    itemKeysByTree = treeItemKeys(spec);
+    panel.update(spec);
+    syncHost();
+  }
+  const pick = saved.boards.findIndex((b) => b.id === saved.board);
+  if (pick !== pushedPick) {
+    panel.setDropdown(BOARD_PICK_KEY, pick);
+    pushedPick = pick;
+  }
 }
 
 /** Bring each tree's host-side cursor and folds into line with the cards.
@@ -701,6 +803,7 @@ function openBoard(): void {
     closeBoard();
     return;
   }
+  ensureLoaded();
   refreshSources(OPEN_REFRESH_MS);
   refresh();
   lastFrame = "";
@@ -709,6 +812,7 @@ function openBoard(): void {
   // A fresh panel has no host-side state yet: everything is pushed anew.
   pushedRow.clear();
   pushedOpen.clear();
+  pushedPick = -1;
   const spec = panelSpec(viewInput());
   itemKeysByTree = treeItemKeys(spec);
   lastFrame = JSON.stringify(spec);
@@ -853,6 +957,12 @@ async function openCard(card: Card): Promise<void> {
     return;
   }
   const outside = opensOutside(card);
+  if (outside?.commands?.length === 0) {
+    // Its backend would run nothing for it: say so rather than ask.
+    say(`Could not open ${card.item.title}: its link is not a web address`);
+    render();
+    return;
+  }
   if (outside) {
     askToOpenOutside(card, outside);
     return;
@@ -1079,6 +1189,9 @@ function addCard(): void {
     editor.setStatus("Workboard: this board shows no hand-made cards; turn them on in Board…");
     return;
   }
+  // A card is shown on the Board lens only: made from a list lens, it
+  // would be made where nobody can see it.
+  if (currentLens() !== "board") setLens("board");
   const board = currentBoard();
   const at = panel ? columnIndexOf(panel.focusKey()) : null;
   const column = board.columns[at ?? 0]?.id ?? board.columns[0].id;
@@ -1206,14 +1319,21 @@ function saveBoard(p: Extract<Page, { kind: "board" }>): void {
   // later shows here too, as it would on the board the editor starts with.
   const others = [...sources.values()].filter((s) => s.kind !== "tasks");
   const all = others.length > 0 && others.every((s) => p.sources.has(s.id));
+  // A source the board names that is not registered now (its plugin off,
+  // or not loaded yet) is kept: the form could not show it, so it was not
+  // turned off.
+  const was = p.board ? saved.boards.find((b) => b.id === p.board)?.sources ?? [] : [];
+  const absent = was.filter((id) => id !== "*" && !sources.has(id));
   const chosen = [
     ...(all ? ["*"] : others.filter((s) => p.sources.has(s.id)).map((s) => s.id)),
     ...[...sources.values()].filter((s) => s.kind === "tasks" && p.sources.has(s.id)).map((s) => s.id),
+    ...absent,
   ];
   if (chosen.length === 0) return showError("Pick at least one kind of card to show.");
   if (p.board === null) {
     const id = freshId(name, saved.boards.map((b) => b.id));
-    saved.boards.push({ id, name, columns: taskColumns(), sources: chosen, lens: "board", pins: {} });
+    const order = Math.max(-1, ...saved.boards.map((b) => b.order ?? 0)) + 1;
+    saved.boards.push({ id, name, columns: taskColumns(), sources: chosen, lens: "board", pins: {}, order });
     page = null;
     switchBoard(id);
     return;
@@ -1381,9 +1501,19 @@ editor.on("widget_event", (e) => {
   const payload = (e.payload ?? {}) as Record<string, unknown>;
   if (e.widget_key === BOARD_PICK_KEY) {
     if (e.event_type !== "change" || typeof payload.index !== "number") return;
-    // The last option is "+ New board…".
-    if (payload.index >= saved.boards.length) boardPage(null);
-    else switchBoard(saved.boards[payload.index].id);
+    // The host shows the pick now; `render` puts the current board back
+    // whenever the pick does not lead to it.
+    pushedPick = payload.index;
+    if (page) {
+      // A page's edits are not thrown away by a click in the header.
+      say("Save or cancel this page first (Ctrl+S / Esc)");
+    } else if (payload.index >= saved.boards.length) {
+      // The last option is "+ New board…".
+      boardPage(null);
+    } else {
+      switchBoard(saved.boards[payload.index].id);
+    }
+    render();
     return;
   }
   if (page) {
@@ -1543,6 +1673,7 @@ for (const event of ["buffer_activated", "after_file_open", "focus_gained"]) {
   editor.on(event, "workboard_paint_beacon");
 }
 registerHandler("workboard_ready", () => {
+  ensureLoaded();
   placeBeacon();
   refresh();
   paintBeacon();
@@ -1589,6 +1720,7 @@ editor.exportPluginApi("workboard", {
     setLens(lens);
   },
   setBoard: (board: string) => {
+    ensureLoaded();
     const b = saved.boards.find((x) => x.id === board || x.name === board);
     if (!b) throw new Error(`workboard: no board ${JSON.stringify(board)} (${saved.boards.map((x) => x.name).join(", ")})`);
     switchBoard(b.id);

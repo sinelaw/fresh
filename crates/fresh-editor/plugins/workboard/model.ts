@@ -106,8 +106,13 @@ export interface OutsideOpen {
   where: string;
   /** The address it opens, when it opens one. */
   url?: string;
-  /** The programs it runs, each as argv, exactly as they will be run. */
+  /** The programs it runs, each as argv, exactly as they will be run.
+   *  An empty list: there is nothing it would run (its link is not one the
+   *  backend opens), and the board says so instead of asking. */
   commands?: string[][];
+  /** How to write the commands for the user to read: as a POSIX shell
+   *  would need them typed (default), or as Windows reads a command line. */
+  quoting?: "posix" | "windows";
 }
 
 /** The part of the Orchestrator's `FolderSummary` a folder lens needs. */
@@ -279,6 +284,9 @@ export interface BoardDef {
   lens: LensId;
   /** Cards the user moved to a column by hand (card key → column id). */
   pins: Record<string, string>;
+  /** Where it sits among the boards: given once, when it is made, so
+   *  removing a board leaves the others' records as they were. */
+  order?: number;
 }
 
 /** Every source a board's `sources` lets in. */
@@ -686,15 +694,24 @@ export function shellQuote(arg: string): string {
   return `'${arg.replace(/'/g, `'\\''`)}'`;
 }
 
+/** One argument as a Windows command line reads it: bare when it has no
+ *  space or quote, else double-quoted with its quotes escaped. No `cmd` is
+ *  involved, so `&` and `|` are plain characters and need no quoting. */
+export function windowsQuote(arg: string): string {
+  if (arg !== "" && !/[\s"]/.test(arg)) return arg;
+  return `"${arg.replace(/"/g, '\\"')}"`;
+}
+
 /** The confirmation's text for opening `name` outside the editor: where it
  *  opens and every command, one per line, as they will run. The URL is
  *  shown on its own only when no command carries it. */
 export function outsideOpenText(name: string, o: OutsideOpen): string {
   const lines = [`${name} opens in ${o.where}.`];
   const cmds = o.commands ?? [];
+  const quote = o.quoting === "windows" ? windowsQuote : shellQuote;
   if (cmds.length > 0) {
     lines.push("", cmds.length === 1 ? "Fresh will run:" : "Fresh will run each of:");
-    for (const argv of cmds) lines.push(`  ${argv.map(shellQuote).join(" ")}`);
+    for (const argv of cmds) lines.push(`  ${argv.map(quote).join(" ")}`);
   }
   if (o.url && !cmds.some((argv) => argv.includes(o.url!))) lines.push("", "URL:", `  ${o.url}`);
   return lines.join("\n");
@@ -723,7 +740,8 @@ function str(x: unknown): string | null {
   return typeof x === "string" && x !== "" ? x : null;
 }
 
-function normalizeBoard(raw: unknown): BoardDef | null {
+/** A saved board read back, or null when it is not one. */
+export function normalizeBoard(raw: unknown): BoardDef | null {
   if (raw === null || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
   const id = str(r.id);
@@ -750,7 +768,20 @@ function normalizeBoard(raw: unknown): BoardDef | null {
       if (typeof v === "string" && columns.some((c) => c.id === v)) pins[k] = v;
     }
   }
-  return { id, name, columns, sources, lens: isLensId(r.lens) ? r.lens : "board", pins };
+  return {
+    id,
+    name,
+    columns,
+    sources,
+    lens: isLensId(r.lens) ? r.lens : "board",
+    pins,
+    ...(typeof r.order === "number" && Number.isFinite(r.order) ? { order: r.order } : {}),
+  };
+}
+
+/** Boards in the order they were made. */
+export function sortBoards(boards: readonly BoardDef[]): BoardDef[] {
+  return [...boards].sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.id.localeCompare(b.id));
 }
 
 /** A pin's key from before cards were keyed by their source: a workspace's
@@ -759,10 +790,12 @@ function migratePinKey(k: string): string {
   return k.startsWith("src:") ? k.slice("src:".length) : `workspaces:${k}`;
 }
 
-/** Read saved state back, dropping anything malformed rather than failing:
- *  a hand-edited or older file must not stop the board from opening. The
- *  state saved before boards existed (`{ lens, pins }`) becomes the Agents
- *  board, with its lens and pins, next to a new Tasks board. */
+/** Read the boards saved under one key, as the Workboard kept them before
+ *  each board had a key of its own — dropping anything malformed rather
+ *  than failing: a hand-edited or older file must not stop the board from
+ *  opening. The state saved before boards existed (`{ lens, pins }`) becomes
+ *  the Agents board, with its lens and pins, next to a new Tasks board.
+ *  Each board gets its place as its `order`. */
 export function normalizeSaved(raw: unknown): SavedState {
   const r = raw !== null && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   if (r.version === 2 && Array.isArray(r.boards)) {
@@ -773,7 +806,7 @@ export function normalizeSaved(raw: unknown): SavedState {
     }
     if (boards.length > 0) {
       const board = typeof r.board === "string" && boards.some((b) => b.id === r.board) ? r.board : boards[0].id;
-      return { version: 2, board, boards };
+      return { version: 2, board, boards: boards.map((b, i) => ({ ...b, order: i })) };
     }
   }
   const agents = agentsBoard();
@@ -783,7 +816,7 @@ export function normalizeSaved(raw: unknown): SavedState {
       if (typeof v === "string" && agents.columns.some((c) => c.id === v)) agents.pins[migratePinKey(k)] = v;
     }
   }
-  return { version: 2, board: agents.id, boards: [agents, tasksBoard()] };
+  return { version: 2, board: agents.id, boards: [{ ...agents, order: 0 }, { ...tasksBoard(), order: 1 }] };
 }
 
 /** An id for a new board or column, unique among `taken`, read from its

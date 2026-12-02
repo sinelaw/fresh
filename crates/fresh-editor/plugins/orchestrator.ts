@@ -209,6 +209,7 @@ import {
   type ExternalUpdate,
   browserCommands,
   createExternalSessions,
+  onWindows,
   externalPlan,
   externalUnrepresented,
   liveByKey,
@@ -901,7 +902,9 @@ export type OrchestratorApi = DiscoveryHost & {
    *  Null when it opens in the editor, or for an unknown key. A caller
    *  covering the editor (the Workboard) shows this and asks first, and
    *  stays up for those. */
-  externalSessionOpensOutside(key: string): { where: string; url: string; commands: string[][] } | null;
+  externalSessionOpensOutside(
+    key: string,
+  ): { where: string; url: string; commands: string[][]; quoting: "posix" | "windows" } | null;
 };
 
 declare global {
@@ -1370,10 +1373,13 @@ editor.exportPluginApi("orchestrator", {
     const s = liveByKey(ctx.external, key);
     const plan = s ? externalPlan(ctx.external, s) : null;
     if (plan?.kind !== "browser") return null;
+    // No commands: the link is not one this editor opens (`isOpenableUrl`),
+    // and the caller says so rather than offering to run nothing.
     return {
       where: plan.url.startsWith("claude://") ? "Claude Desktop" : "your browser",
       url: plan.url,
       commands: browserCommands(plan.url),
+      quoting: onWindows() ? ("windows" as const) : ("posix" as const),
     };
   },
 });

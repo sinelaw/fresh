@@ -4944,6 +4944,12 @@ impl Editor {
             })
             .collect();
         let confirm = Confirm::new(title, message.clone(), choices).detail(detail);
+        // A prompt already open is cancelled the way Esc cancels it, so its
+        // own cleanup runs (a rename's overlay, a plugin's `prompt_cancelled`)
+        // rather than being dropped from under it.
+        if self.active_window().prompt.is_some() {
+            self.cancel_prompt();
+        }
         self.start_confirm_prompt(
             message,
             crate::view::prompt::PromptType::PluginConfirm { id },
