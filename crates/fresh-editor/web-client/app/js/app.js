@@ -1175,7 +1175,8 @@ export class App {
 
   // The buffer for a file, opening its document without showing it.
   async loadFile(path) {
-    const abs = path.startsWith("/") ? path : `${this.root}/${path}`;
+    // Absolute: `/…`, or a Windows drive or share path.
+    const abs = /^(\/|[A-Za-z]:[\\/]|\\\\)/.test(path) ? path : `${this.root}/${path}`;
     const open = [...this.buffers.values()].find((x) => filePath(x.origin).includes(abs));
     if (open) return open;
     return this.adoptDoc(await rpc("doc.open", { path: abs }));

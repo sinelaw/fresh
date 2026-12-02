@@ -37,6 +37,15 @@ function cannotStart(why) {
   $("#app").replaceChildren(p);
 }
 
+/** What a page embedding the client (Fresh Desktop) calls, as `window.fresh`:
+ * files asked to open before the client started wait in `opened`. */
+const embedder = {
+  opened: [],
+  open(path) { embedder.opened.push(path); },
+  modified: () => 0,
+};
+window.fresh = embedder;
+
 async function main() {
   // The module, or why it did not load (a list of at most one).
   /** const loaded: Wasm[] */
@@ -220,6 +229,13 @@ async function main() {
     wasm,
   });
   await app.start(PLUGINS);
+  // For a page that embeds the client (Fresh Desktop): open a file in a tab
+  // (those asked for while it started open now), and how many buffers hold
+  // unsaved edits.
+  const early = embedder.opened;
+  embedder.open = (path) => { openInTab(path, null, 1); };
+  embedder.modified = () => [...app.buffers.values()].filter((b) => b.modified).length;
+  for (const path of early) openInTab(path, null, 1);
 }
 
 main();

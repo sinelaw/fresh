@@ -50,7 +50,7 @@ fresh-editor ──┬─► fresh-core
 
 The crate was introduced when the project was refactored into a Cargo workspace with a modular crate architecture. The settled pattern: plugin-visible **IDs and data models live in `fresh-core`**, while the **behavioral logic lives in `fresh-editor`**.
 
-`fresh-editor` by contrast holds the actual editor: the `fresh` binary and all runtime subsystems (app, input, services, state, client, server, webui, view, model, primitives) and the entire heavy stack (crossterm, ratatui, tokio, syntect, alacritty_terminal, lsp-types, portable-pty, notify).
+`fresh-editor` by contrast holds the actual editor: the `fresh` binary and all runtime subsystems (app, input, services, state, client, server, workspace_server, view, model, primitives) and the entire heavy stack (crossterm, ratatui, tokio, syntect, alacritty_terminal, lsp-types, portable-pty, notify).
 
 ---
 

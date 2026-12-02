@@ -4113,8 +4113,8 @@ pub enum PluginCommand {
         value: String,
     },
 
-    /// Publish a named value for web UI skins: a skin's furniture shows it
-    /// with `data-bind="plugin_name:name"` (docs/features/web-ui-skins.md).
+    /// Publish a named value for skins: a skin's furniture shows it with
+    /// `data-bind="plugin_name:name"`.
     /// Editor-global (not per buffer) and never persisted; an empty value
     /// removes it. `key` is the full "plugin_name:name" form.
     SetSkinValue { key: String, value: String },

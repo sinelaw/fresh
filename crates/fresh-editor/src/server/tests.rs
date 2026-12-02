@@ -70,8 +70,6 @@ mod integration_tests {
             ),
             session_keepalive: None,
             startup_files: Vec::new(),
-            #[cfg(feature = "web")]
-            web_addr: None,
         }
     }
 
@@ -711,8 +709,6 @@ mod integration_tests {
             ),
             session_keepalive: None,
             startup_files: Vec::new(),
-            #[cfg(feature = "web")]
-            web_addr: None,
         };
 
         let (paths_tx, paths_rx) = mpsc::channel();
@@ -886,8 +882,6 @@ mod integration_tests {
             ),
             session_keepalive: None,
             startup_files: Vec::new(),
-            #[cfg(feature = "web")]
-            web_addr: None,
         };
 
         let (paths_tx, paths_rx) = mpsc::channel();
@@ -1640,8 +1634,6 @@ mod integration_tests {
             ),
             session_keepalive: Some(keepalive),
             startup_files: Vec::new(),
-            #[cfg(feature = "web")]
-            web_addr: None,
         };
 
         let dropped_for_thread = dropped.clone();
@@ -1684,202 +1676,5 @@ mod integration_tests {
         let result = handle.join().expect("startup-auth thread panicked");
         std::fs::remove_dir_all(&temp_dir).ok();
         result.expect("startup-auth test failed");
-    }
-
-    /// `fresh --web` hosts the web host INSIDE the session daemon, so a
-    /// browser and a `fresh -a` terminal drive one editor:
-    ///
-    ///   1. a daemon with `web_addr` set boots its editor eagerly (a browser
-    ///      can't be waited for the way a first IPC client can), and a client
-    ///      of the API is served before any terminal attaches;
-    ///   2. input over the API reaches the attached terminal;
-    ///   3. input over the terminal reaches the browser's view.
-    #[cfg(feature = "web")]
-    #[test]
-    fn test_web_bridge_and_tui_client_share_one_editor() {
-        use crate::config::Config;
-        use crate::config_io::DirectoryContext;
-        use crate::server::editor_server::{EditorServer, EditorServerConfig};
-        use std::io::{Read, Write};
-        use std::net::{TcpListener, TcpStream};
-        use std::sync::mpsc;
-
-        /// A minimal WebSocket client of `/api`: the upgrade, masked text
-        /// frames out, unmasked frames in.
-        struct Api(TcpStream);
-        impl Api {
-            fn connect(port: u16) -> Option<Api> {
-                let mut s = TcpStream::connect(("127.0.0.1", port)).ok()?;
-                let req = format!(
-                    "GET /api HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n\
-                     Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
-                     Sec-WebSocket-Version: 13\r\n\r\n"
-                );
-                s.write_all(req.as_bytes()).ok()?;
-                let mut head = Vec::new();
-                let mut b = [0u8; 1];
-                while !head.ends_with(b"\r\n\r\n") {
-                    s.read_exact(&mut b).ok()?;
-                    head.push(b[0]);
-                }
-                String::from_utf8_lossy(&head)
-                    .starts_with("HTTP/1.1 101")
-                    .then_some(Api(s))
-            }
-            fn send(&mut self, v: serde_json::Value) {
-                let payload = v.to_string().into_bytes();
-                let mut f = vec![0x81u8];
-                match payload.len() {
-                    n if n < 126 => f.push(0x80 | n as u8),
-                    n => {
-                        f.push(0x80 | 126);
-                        f.extend_from_slice(&(n as u16).to_be_bytes());
-                    }
-                }
-                let mask = [1u8, 2, 3, 4];
-                f.extend_from_slice(&mask);
-                f.extend(payload.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
-                self.0.write_all(&f).unwrap();
-            }
-            /// The next text message.
-            fn recv(&mut self) -> serde_json::Value {
-                loop {
-                    let mut h = [0u8; 2];
-                    self.0.read_exact(&mut h).unwrap();
-                    let mut len = (h[1] & 0x7f) as usize;
-                    if len == 126 {
-                        let mut l = [0u8; 2];
-                        self.0.read_exact(&mut l).unwrap();
-                        len = u16::from_be_bytes(l) as usize;
-                    } else if len == 127 {
-                        let mut l = [0u8; 8];
-                        self.0.read_exact(&mut l).unwrap();
-                        len = u64::from_be_bytes(l) as usize;
-                    }
-                    let mut body = vec![0u8; len];
-                    self.0.read_exact(&mut body).unwrap();
-                    if h[0] & 0x0f == 0x1 {
-                        return serde_json::from_slice(&body).unwrap();
-                    }
-                }
-            }
-            /// Read until a message `f` accepts. No timeout — the test runner
-            /// provides one, and a hang here is a real regression.
-            fn until(&mut self, f: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
-                loop {
-                    let v = self.recv();
-                    if f(&v) {
-                        return v;
-                    }
-                }
-            }
-        }
-
-        fn view_text(v: &serde_json::Value) -> String {
-            let mut out = String::new();
-            // The rows the event carries: the ones that changed.
-            for row in v["rows"].as_array().into_iter().flatten() {
-                for span in row[1].as_array().into_iter().flatten() {
-                    for g in span["t"].as_array().into_iter().flatten() {
-                        out.push_str(g.as_str().unwrap_or(""));
-                    }
-                }
-                out.push('\n');
-            }
-            out
-        }
-
-        // Grab a free port by binding and releasing it. A racing bind would
-        // surface as a clean error from `EditorServer::run`, not a flaky pass.
-        let port = TcpListener::bind("127.0.0.1:0")
-            .expect("reserve port")
-            .local_addr()
-            .expect("local addr")
-            .port();
-
-        let temp_dir =
-            std::env::temp_dir().join(format!("fresh-web-share-{}-{}", std::process::id(), port));
-        std::fs::create_dir_all(&temp_dir).unwrap();
-        let dir_context = DirectoryContext::for_testing(&temp_dir);
-        let session_name = unique_session_name("web-share");
-
-        let server_config = EditorServerConfig {
-            working_dir: temp_dir.clone(),
-            session_name: Some(session_name.clone()),
-            idle_timeout: Some(Duration::from_secs(30)),
-            editor_config: Config::default(),
-            dir_context,
-            plugins_enabled: false,
-            init_enabled: false,
-            orchestrator_mode: false,
-            startup_authority: None,
-            workspace_trust: std::sync::Arc::new(
-                crate::services::workspace_trust::WorkspaceTrust::permissive(),
-            ),
-            env_provider: std::sync::Arc::new(
-                crate::services::env_provider::EnvProvider::inactive(),
-            ),
-            session_keepalive: None,
-            startup_files: Vec::new(),
-            web_addr: Some(format!("127.0.0.1:{port}")),
-        };
-
-        let (paths_tx, paths_rx) = mpsc::channel();
-        let (shutdown_tx, shutdown_rx) = mpsc::channel();
-        // Editor is not `Send`, so the server is built inside its own thread.
-        let server_handle = thread::spawn(move || {
-            let mut server = EditorServer::new(server_config).unwrap();
-            paths_tx.send(server.socket_paths().clone()).unwrap();
-            shutdown_tx.send(server.shutdown_handle()).unwrap();
-            server.run()
-        });
-        let socket_paths = paths_rx.recv().unwrap();
-        let shutdown_handle = shutdown_rx.recv().unwrap();
-
-        // (1) The API answers before any terminal has ever attached.
-        let mut api = loop {
-            if let Some(a) = Api::connect(port) {
-                break a;
-            }
-            thread::sleep(Duration::from_millis(20));
-        };
-        api.send(serde_json::json!({"op": "commands.list", "id": 0}));
-        let layout = api.until(|v| v["ev"] == "layout");
-        let leaf = layout["layout"]["active"].clone();
-        // A pane is named with its window (pane ids are numbered per window).
-        let window = layout["layout"]["window"].clone();
-        api.send(serde_json::json!({"id": 1, "op": "view.open", "window": window, "leaf": leaf, "width": 60, "height": 10}));
-        let opened = api.until(|v| v["re"] == 1);
-        let view = opened["view"].clone();
-        assert!(view.is_u64(), "a view: {opened}");
-
-        let conn = ClientConnection::connect(&socket_paths).expect("connect terminal client");
-        let hello = ClientHello::new(TermSize::new(80, 24));
-        conn.send_hello(hello).unwrap();
-        let response = conn.read_control().unwrap().unwrap();
-        match serde_json::from_str::<ServerControl>(&response).unwrap() {
-            ServerControl::Hello(h) => assert_eq!(h.protocol_version, PROTOCOL_VERSION),
-            other => panic!("expected Hello, got {other:?}"),
-        }
-
-        // (2) Browser input reaches the attached terminal's rendered frames.
-        api.send(serde_json::json!({"op": "paste", "view": view, "text": "typed-in-the-browser"}));
-        let mut term_output = Vec::new();
-        read_until_contains(&conn, &mut term_output, "typed-in-the-browser");
-
-        // (3) Terminal input reaches the browser's view.
-        conn.write_data(b"typed-in-the-terminal").unwrap();
-        let shared =
-            api.until(|v| v["ev"] == "view" && view_text(v).contains("typed-in-the-terminal"));
-        assert!(
-            view_text(&shared).contains("typed-in-the-browser"),
-            "both transports write to the same buffer"
-        );
-
-        drop(conn);
-        shutdown_handle.store(true, Ordering::SeqCst);
-        drop(server_handle.join());
-        drop(socket_paths.cleanup());
-        std::fs::remove_dir_all(&temp_dir).ok();
     }
 }

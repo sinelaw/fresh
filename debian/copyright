@@ -99,7 +99,8 @@ Files-Excluded:
  crates/fresh-editor/npm-package
  crates/fresh-editor/packaging
  crates/fresh-editor/scripts
- crates/fresh-editor/web-ui/test
+ crates/fresh-editor/web-client/e2e
+ crates/fresh-editor/web-client/app/test
 Comment:
  Audited against the whole source tree (licensecheck, plus the history of
  every file that could be third-party); see debian/README.source. Besides

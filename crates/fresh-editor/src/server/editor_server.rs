@@ -79,14 +79,9 @@ pub struct EditorServerConfig {
     /// Files to open once the editor is up, on top of whatever the workspace
     /// restore brought back. Empty for the detached daemon — a `fresh -a`
     /// client sends its file list as `OpenFiles` after the handshake — and
-    /// populated by `fresh --web FILES…`, which has no client to send it.
+    /// populated by `fresh --web FILES…`, which has no client to send it
+    /// (they open when the first terminal attaches).
     pub startup_files: Vec<crate::server::protocol::FileRequest>,
-    /// When set, the daemon ALSO serves the web UI on this bind address, so a
-    /// browser and any number of `fresh -a` terminals share one editor. This
-    /// is what `fresh --web` runs — the web bridge is a second transport onto
-    /// the same session, not a second editor. `None` = TUI clients only.
-    #[cfg(feature = "web")]
-    pub web_addr: Option<String>,
 }
 
 /// Editor server that manages editor state and client connections
@@ -127,12 +122,6 @@ pub struct EditorServer {
     /// Keepalive paired with the startup authority, held for the server's lifetime.
     #[allow(dead_code)]
     session_keepalive: Option<Box<dyn std::any::Any + Send>>,
-    /// The hosted web bridge (`config.web_addr`), bound in `run` once the
-    /// editor exists. Browsers reach the SAME editor the IPC clients do: the
-    /// bridge is polled in the loop below, its viewport joins the shared-grid
-    /// fit, and it gets the scene pushed alongside the terminal broadcast.
-    #[cfg(feature = "web")]
-    web: Option<crate::webui::WebBridge>,
 }
 
 /// Buffered writer for sending data to a client without blocking the server loop.
@@ -275,8 +264,6 @@ impl EditorServer {
             workspace_trust,
             env_provider,
             session_keepalive,
-            #[cfg(feature = "web")]
-            web: None,
         })
     }
 
@@ -305,7 +292,7 @@ impl EditorServer {
         tracing::info!("Editor server starting for {:?}", self.config.working_dir);
 
         // Bind this process's local control socket, exactly as the TUI
-        // (main.rs), GUI (gui::run) and standalone web (webui::run) paths do.
+        // (main.rs) and GUI (gui::run) paths do.
         // The daemon hosts embedded terminals of its own, and the spawner
         // advertises `FRESH_SESSION` to them only when this socket is bound
         // (`local_control::local_session_id()`). Without it a terminal opened
@@ -334,16 +321,6 @@ impl EditorServer {
         let mut last_activity = Instant::now();
         let mut periodic_deadline: Option<Instant> = None;
 
-        // Bind the web bridge (`--web`) before the loop: unlike a terminal,
-        // a browser can't be waited for, so the editor is built eagerly here
-        // rather than on the first IPC client.
-        #[cfg(feature = "web")]
-        let mut last_web_push = Instant::now();
-        #[cfg(feature = "web")]
-        let mut web_dirty = true;
-        #[cfg(feature = "web")]
-        self.start_web_bridge()?;
-
         loop {
             // Check for shutdown
             if self.shutdown.load(Ordering::SeqCst) {
@@ -351,15 +328,9 @@ impl EditorServer {
                 break;
             }
 
-            // Check idle timeout. A browser on the hosted web bridge counts as
-            // a client: a web-only session has no IPC clients at all, and
-            // without this the daemon would reap itself out from under an open
-            // tab that is merely idle.
+            // Check idle timeout.
             if let Some(timeout) = self.config.idle_timeout {
-                if self.clients.is_empty()
-                    && !self.web_busy()
-                    && self.last_client_activity.elapsed() > timeout
-                {
+                if self.clients.is_empty() && self.last_client_activity.elapsed() > timeout {
                     tracing::info!("Idle timeout reached, shutting down");
                     break;
                 }
@@ -368,9 +339,8 @@ impl EditorServer {
             // Drain nested-forward requests (file/dir opens from a `fresh` run
             // in an embedded terminal, and the `fresh --cmd` command channel)
             // before anything else, exactly like the TUI loop (main.rs), the
-            // GUI tick (gui::EditorApp::tick) and the standalone web loop
-            // (webui::run). The daemon hosts terminals of its own — `fresh
-            // --web` runs here — so an agent workspace spawned in one gets a
+            // GUI tick (gui::EditorApp::tick). The daemon hosts terminals of
+            // its own, so an agent workspace spawned in one gets a
             // `FRESH_SESSION` / `FRESH_CMD_TOKEN` pointing at the in-process
             // control socket. Without this drain the request reached the
             // editor thread's queue and stayed there: the handler thread parked
@@ -397,10 +367,7 @@ impl EditorServer {
                         Ok(client) => {
                             tracing::info!("Client {} connected", client.id);
 
-                            // Initialize the editor on the first-ever client.
-                            // With the web bridge hosted here the editor is
-                            // already up (a browser may have been watching the
-                            // session for hours), so this is the TUI-only path;
+                            // Initialize the editor on the first-ever client;
                             // otherwise the new terminal joins the shared-grid
                             // fit like any other viewport.
                             if self.editor.is_none() {
@@ -433,9 +400,6 @@ impl EditorServer {
             // Process client messages and get input events
             tracing::trace!("[server] main loop: calling process_clients");
             let (input_events, resize_occurred, input_source) = self.process_clients()?;
-            // Whether a terminal sent input this pass (the events are consumed below).
-            #[cfg(feature = "web")]
-            let terminal_input = !input_events.is_empty();
             if let Some(idx) = input_source {
                 self.last_input_client = Some(idx);
             }
@@ -444,17 +408,6 @@ impl EditorServer {
                     "[server] process_clients returned {} events",
                     input_events.len()
                 );
-            }
-
-            // Browser input reaches the same editor, and by the same rules:
-            // applied before the quit/detach checks below so a browser can
-            // quit the session, and folded into `needs_render` so its effect
-            // is broadcast to the attached terminals in this same pass.
-            #[cfg(feature = "web")]
-            let web_input = self.poll_web()?;
-            #[cfg(feature = "web")]
-            if web_input {
-                needs_render = true;
             }
 
             // A quit is a quit; the editor is never rebuilt.
@@ -644,51 +597,18 @@ impl EditorServer {
                 }
             }
 
-            // Push the web clients on the bridge's own (gentler) cadence, at
-            // most 25 times a second. Riding the same `needs_render` signal
-            // keeps them in step with the terminals; `web_dirty` remembers a
-            // frame that fell inside the window so the last keystroke of a
-            // burst still lands. With nothing changing, the bridge still asks
-            // for a slow push (`due`): a skin's machine figures and the clock.
-            #[cfg(feature = "web")]
-            {
-                web_dirty |= needs_render || self.web.as_ref().is_some_and(|b| b.due());
-            }
-
             if needs_render {
                 last_activity = Instant::now();
             }
 
-            // Render and broadcast if needed. (Whether a frame was drawn is
-            // read by the web push below.)
-            #[cfg_attr(not(feature = "web"), allow(unused_variables))]
-            let drew_frame = if needs_render && last_render.elapsed() >= FRAME_DURATION {
+            // Render and broadcast if needed.
+            if needs_render && last_render.elapsed() >= FRAME_DURATION {
                 // The budget runs from the frame's start, as in the
                 // in-process loop: a frame every FRAME_DURATION, not every
                 // FRAME_DURATION plus the time one takes.
                 last_render = Instant::now();
-                let drew = self.render_and_broadcast()?;
+                self.render_and_broadcast()?;
                 needs_render = false;
-                drew
-            } else {
-                false
-            };
-
-            // The web clients: what input changed goes out in this same pass,
-            // so a keystroke is not held back; what changes on its own
-            // (animations, the clock, a deferred highlight) at most 25 times
-            // a second. `web_dirty` remembers a change that fell inside that
-            // window so it still lands. The frame just drawn for the
-            // terminals is the one the push needs, so it is not drawn twice.
-            #[cfg(feature = "web")]
-            {
-                const WEB_PUSH_INTERVAL: Duration = Duration::from_millis(40);
-                let input = web_input || terminal_input;
-                if web_dirty && (input || last_web_push.elapsed() >= WEB_PUSH_INTERVAL) {
-                    self.push_web(drew_frame);
-                    last_web_push = Instant::now();
-                    web_dirty = false;
-                }
             }
 
             let mut wait = if last_activity.elapsed() < ACTIVE_WINDOW {
@@ -705,16 +625,7 @@ impl EditorServer {
                         .max(until_frame),
                 );
             }
-            let wait = wait.max(Duration::from_millis(1));
-            // A browser's input wakes the loop at once; terminals' and the
-            // editor's own events are picked up at the next poll.
-            #[cfg(feature = "web")]
-            match self.web.as_ref() {
-                Some(bridge) => bridge.wait(wait),
-                None => std::thread::sleep(wait),
-            }
-            #[cfg(not(feature = "web"))]
-            std::thread::sleep(wait);
+            std::thread::sleep(wait.max(Duration::from_millis(1)));
         }
 
         // The same shutdown sequence as the normal (non-daemon) exit path in
@@ -763,77 +674,6 @@ impl EditorServer {
         self.size_owner
             .and_then(|id| self.clients.iter().find(|c| c.id == id))
             .or_else(|| self.clients.first())
-    }
-
-    /// True while a browser is connected to the hosted web bridge.
-    fn web_busy(&self) -> bool {
-        #[cfg(feature = "web")]
-        {
-            self.web.as_ref().is_some_and(|b| b.is_busy())
-        }
-        #[cfg(not(feature = "web"))]
-        {
-            false
-        }
-    }
-
-    /// Bind the web bridge asked for by `--web`.
-    ///
-    /// A browser never speaks the IPC handshake; it has to find a session
-    /// already running, so a web-enabled daemon builds its editor eagerly
-    /// here instead of waiting for a first client the way the TUI-only daemon
-    /// does. Until a terminal attaches, the editor's own frame is laid out at
-    /// `webui::DEFAULT_SIZE`.
-    #[cfg(feature = "web")]
-    fn start_web_bridge(&mut self) -> io::Result<()> {
-        let Some(addr) = self.config.web_addr.clone() else {
-            return Ok(());
-        };
-        if self.editor.is_none() {
-            let (cols, rows) = crate::webui::DEFAULT_SIZE;
-            self.term_size = TermSize::new(cols, rows);
-            self.initialize_editor()?;
-        }
-        // `/reset` rebuilds the editor from scratch — fine for the standalone
-        // parity harness that owns its editor, not for a session carrying a
-        // recovery log, a restored workspace and attached terminals. Hence
-        // `allow_reset: false` (and no file list for it to reopen).
-        let bridge = crate::webui::WebBridge::bind(&addr, &[], false)
-            .map_err(|e| io::Error::other(format!("failed to serve the web UI on {addr}: {e}")))?;
-        tracing::info!("Web UI bridge listening on {}", addr);
-        self.web = Some(bridge);
-        Ok(())
-    }
-
-    /// Apply everything the browsers sent this pass. Returns whether the
-    /// editor changed and needs a render.
-    #[cfg(feature = "web")]
-    fn poll_web(&mut self) -> io::Result<bool> {
-        let (Some(bridge), Some(editor)) = (self.web.as_mut(), self.editor.as_mut()) else {
-            return Ok(false);
-        };
-        let poll = bridge.poll(editor);
-        bridge.maintain();
-        if poll.mutated {
-            self.last_client_activity = Instant::now();
-        }
-        Ok(poll.mutated)
-    }
-
-    /// Push each connected browser what changed for it. `drew_frame`: the
-    /// editor's frame was just drawn for the terminals, at the same size, so
-    /// the bridge need not draw it again.
-    #[cfg(feature = "web")]
-    fn push_web(&mut self, drew_frame: bool) {
-        let size = self.term_size;
-        let (Some(bridge), Some(editor)) = (self.web.as_mut(), self.editor.as_mut()) else {
-            return;
-        };
-        if drew_frame {
-            bridge.push_rendered(editor);
-        } else {
-            bridge.push(editor, size.cols, size.rows);
-        }
     }
 
     /// Build the `Editor` from the current configuration and stored authority.
@@ -1245,8 +1085,7 @@ impl EditorServer {
                         client.term_size = TermSize::new(cols, rows);
                         // A terminal being resized is a terminal in use, so it
                         // takes over sizing the session; the main loop
-                        // recomputes the shared grid from it (mins'd against
-                        // any browsers on the hosted web bridge). A client
+                        // recomputes the shared grid from it. A client
                         // also sends one as it starts relaying, which is how a
                         // newly attached terminal gets the session fitted to
                         // it while a one-shot `fresh FILE` client does not.
@@ -1317,13 +1156,12 @@ impl EditorServer {
                         // Track the waiting client
                         if let Some(wait_id) = wait_id {
                             // A viewer is an attached terminal (a client that
-                            // is not itself waiting on a file) or a browser.
-                            let viewed = self.web_busy()
-                                || self
-                                    .clients
-                                    .iter()
-                                    .enumerate()
-                                    .any(|(i, c)| i != idx && c.wait_id.is_none());
+                            // is not itself waiting on a file).
+                            let viewed = self
+                                .clients
+                                .iter()
+                                .enumerate()
+                                .any(|(i, c)| i != idx && c.wait_id.is_none());
                             if let Some(client) = self.clients.get_mut(idx) {
                                 self.waiting_clients.insert(wait_id, client.id);
                                 client.wait_id = Some(wait_id);
@@ -1813,8 +1651,6 @@ mod wave_dismiss_tests {
             env_provider: Arc::new(crate::services::env_provider::EnvProvider::inactive()),
             session_keepalive: None,
             startup_files: Vec::new(),
-            #[cfg(feature = "web")]
-            web_addr: None,
         };
         let mut server = EditorServer::new(config).expect("EditorServer::new");
         server.initialize_editor().expect("initialize_editor");

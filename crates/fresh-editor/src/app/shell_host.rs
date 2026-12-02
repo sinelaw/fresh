@@ -1791,7 +1791,7 @@ impl Editor {
 ///
 /// **Three bodies, two callers.** The TUI reaches them through the tree's own
 /// nodes (`UiFact::SettingsCategory` and its two siblings); the web's native
-/// settings projection reaches them by name, through `webui::apply_settings`.
+/// settings projection reaches them by name, through the settings projection.
 /// They were arms of `handle_settings_mouse` keyed on a `SettingsHit` the
 /// painter's rectangles produced, so deleting those rectangles would have
 /// taken the web's path with them.
@@ -2094,17 +2094,6 @@ impl Editor {
             }
         }
         applied
-    }
-
-    /// Apply a fact that did not come from routing an input over the tree:
-    /// a press on a control the web laid out itself (`app::native_panels`),
-    /// resolved to the fact the tree would have produced for it. Applied as
-    /// that fact is, and the description marked stale after it the same way.
-    #[cfg(feature = "web")]
-    pub(crate) fn apply_native_fact(&mut self, fact: crate::view::shell::msg::UiFact) {
-        let mut applied = Applied::default();
-        self.apply_ui_fact(fact, EventFacts::default(), &mut applied);
-        self.shell_description_stale = true;
     }
 
     /// Whether a wheel notch over a pane's content was taken by a live

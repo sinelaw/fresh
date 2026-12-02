@@ -93,6 +93,33 @@ pub fn serve_command(args: &[&str]) -> Result<()> {
     tokio::runtime::Runtime::new()?.block_on(serve(orch, port))
 }
 
+/// Serve `orch` on `addr` (`host:port`) from a thread of its own, for as
+/// long as the process runs: what `fresh --web` does beside its editor. The
+/// address is bound before this returns, so a taken port is an error here.
+pub fn serve_in_background(orch: Arc<Orchestrator>, addr: &str) -> Result<()> {
+    let listener = std::net::TcpListener::bind(addr)
+        .map_err(|e| anyhow!("cannot serve the web client on {addr}: {e}"))?;
+    listener.set_nonblocking(true)?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("workspace-http")
+        .enable_all()
+        .build()?;
+    std::thread::Builder::new()
+        .name("workspace-http".into())
+        .spawn(move || {
+            let served = runtime.block_on(async move {
+                let listener = tokio::net::TcpListener::from_std(listener)?;
+                axum::serve(listener, router(orch)).await?;
+                Ok::<_, anyhow::Error>(())
+            });
+            if let Err(e) = served {
+                tracing::error!("the web client's server stopped: {e:#}");
+            }
+        })?;
+    Ok(())
+}
+
 /// Requests from clients: `POST /api` (one JSON operation, run on the
 /// blocking pool, since it may wait on a lock, a host or a language server),
 /// `GET /events` (the client's Server-Sent Events stream), skins' files,
@@ -125,12 +152,20 @@ pub(crate) fn router(orch: Arc<Orchestrator>) -> axum::Router {
 }
 
 /// Interrupt or termination.
+#[cfg(unix)]
 async fn stop_signal() -> Result<()> {
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     tokio::select! {
         r = tokio::signal::ctrl_c() => r?,
         _ = term.recv() => {}
     }
+    Ok(())
+}
+
+/// Interrupt (Ctrl+C or Ctrl+Break).
+#[cfg(not(unix))]
+async fn stop_signal() -> Result<()> {
+    tokio::signal::ctrl_c().await?;
     Ok(())
 }
 

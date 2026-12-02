@@ -47,8 +47,9 @@ on:
     paths:
       - 'desktop/**'
       - '.github/workflows/desktop-builds.yml'
-      # The bridge the app drives (its routes, `/quit` among them).
-      - 'crates/fresh-editor/src/webui/**'
+      # The web client the app shows, and the server behind it.
+      - 'crates/fresh-editor/web-client/app/**'
+      - 'crates/fresh-editor/src/workspace_server/**'
 
 jobs:
   build-desktop:

@@ -120,7 +120,7 @@ impl MenuRowStyle {
 pub use fresh_core::menu::MenuContext;
 
 /// Whether a menu item is enabled given the current menu context. Shared by the
-/// TUI renderer and the web API's menus (`Editor::engine_menus`) so both
+/// TUI renderer and the GUI's menus so both
 /// frontends agree on item state from one definition.
 pub(crate) fn is_menu_item_enabled(item: &MenuItem, context: &MenuContext) -> bool {
     match item {
