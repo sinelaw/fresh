@@ -159,6 +159,10 @@ impl Editor {
         // This ensures plugin errors surface quickly instead of causing silent hangs
         self.plugin_manager.write().unwrap().check_thread_health();
 
+        // Buffers shared with a workspace server's other clients: send what
+        // was edited here, apply what was edited there.
+        let synced = self.sync_shared_docs();
+
         // Lazily wire an event-driven reconnect forwarder for each remote
         // window (idempotent; cheap when already wired). This replaces the old
         // per-frame connection-state poll: the forwarder awaits the channel's
@@ -172,7 +176,7 @@ impl Editor {
         self.drive_pending_content_loads();
 
         let Some(bridge) = &self.async_bridge else {
-            return false;
+            return synced;
         };
 
         // Drain editor-global async messages first (plugin runtime
@@ -726,6 +730,7 @@ impl Editor {
         // A frame the last reconcile owes (`Editor::frame_requested`).
         let frame_requested = std::mem::take(&mut self.frame_requested);
         needs_render
+            || synced
             || processed_any_commands
             || plugin_render
             || frame_requested

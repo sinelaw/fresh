@@ -171,11 +171,6 @@ pub fn editor_tick(
     if editor.process_line_scan() {
         needs_render = true;
     }
-    // Buffers shared with a workspace server's other clients: send what
-    // was edited here, apply what was edited there.
-    if editor.sync_shared_docs() {
-        needs_render = true;
-    }
     // Repair any LSP document whose change stream was broken while its server
     // was not draining commands, so diagnostics recover without needing the
     // user to type again (#3038).
