@@ -133,6 +133,33 @@ impl Window {
             sync.docs.close(sync.doc, discard);
         }
     }
+
+    /// The buffer was saved as the file at `path` (Save As): it leaves the
+    /// document of the file it was, if any (whose unsaved edits it took
+    /// with it), and becomes the replica of the new file's.
+    pub(crate) fn move_shared_doc(&mut self, buffer_id: BufferId, path: &Path) {
+        if self.authority().shared_docs.is_none() {
+            return;
+        }
+        if let Some(old) = self.shared_docs.remove(&buffer_id) {
+            old.docs.close(old.doc, true);
+        }
+        let Some(mut state) = self.buffers.remove(&buffer_id) else {
+            return;
+        };
+        // What the journal holds went to the file just written.
+        state.buffer.take_journal();
+        let sync = self.open_shared_doc(&mut state, path);
+        self.buffers.insert(buffer_id, state);
+        if let Some(sync) = sync {
+            let auto_revert = self
+                .buffer_metadata
+                .get(&buffer_id)
+                .is_some_and(|m| m.auto_revert_enabled);
+            sync.set_auto_revert(auto_revert);
+            self.shared_docs.insert(buffer_id, sync);
+        }
+    }
 }
 
 impl Window {

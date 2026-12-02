@@ -921,6 +921,10 @@ impl Editor {
                 self.active_window_mut()
                     .buffer_metadata
                     .insert(active_buffer, metadata);
+                // A workspace server's document: the buffer is the new
+                // file's from now on.
+                self.active_window_mut()
+                    .move_shared_doc(active_buffer, &full_path);
 
                 // Auto-detect language if it's currently "text"
                 // This ensures syntax highlighting works immediately after "Save As"
