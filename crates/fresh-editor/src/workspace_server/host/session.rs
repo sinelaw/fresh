@@ -482,7 +482,9 @@ impl Session {
                     docs::BufferConfig::default(),
                 )?
             }
-            None => docs::Buffer::load_from_file(&path, docs::LARGE_FILE_THRESHOLD, fs)?,
+            None => {
+                docs::Buffer::load_from_file_for_editing(&path, docs::LARGE_FILE_THRESHOLD, fs)?
+            }
         };
         if fresh.is_binary() {
             fail!(Binary, "{} is now a binary file", path.display());
@@ -1282,7 +1284,11 @@ impl Session {
             };
             // The new text, when it may replace the document's.
             let fresh = (now.is_some() && would_reload).then(|| {
-                docs::Buffer::load_from_file(&path, docs::LARGE_FILE_THRESHOLD, fs.clone())
+                docs::Buffer::load_from_file_for_editing(
+                    &path,
+                    docs::LARGE_FILE_THRESHOLD,
+                    fs.clone(),
+                )
             });
             let mut docs = self.docs.lock().unwrap();
             let Ok(d) = docs.get(id) else { continue };

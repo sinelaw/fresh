@@ -213,6 +213,8 @@ impl Editor {
         let mut remote: Vec<Prim> = Vec::new();
         let mut saved_elsewhere = false;
         let mut changed_on_disk = false;
+        // The server read the file again (it follows the file, or a revert).
+        let mut reread = false;
         while let Ok(ev) = sync.events.try_recv() {
             match ev {
                 Event::DocOps(o) if o.version <= sync.version => {}
@@ -236,6 +238,7 @@ impl Editor {
                     }
                     remote.extend(incoming);
                     sync.version = o.version;
+                    reread |= o.client == 0;
                 }
                 Event::Other(v) if v.get("ev").and_then(|e| e.as_str()) == Some("doc.saved") => {
                     saved_elsewhere = true;
@@ -273,6 +276,25 @@ impl Editor {
                     }
                 }
             });
+        }
+
+        // As the editor's own revert tells it: plugins following what is on
+        // disk (the git gutter) look again.
+        if changed && reread {
+            let path = self
+                .windows
+                .get(&window)
+                .and_then(|w| w.buffers.get(&buffer))
+                .and_then(|s| s.buffer.file_path().map(Path::to_path_buf));
+            if let Some(path) = path {
+                self.plugin_manager.read().unwrap().run_hook(
+                    "after_file_revert",
+                    crate::services::plugins::hooks::HookArgs::AfterFileRevert {
+                        buffer_id: buffer,
+                        path,
+                    },
+                );
+            }
         }
 
         let Some(win) = self.windows.get_mut(&window) else {

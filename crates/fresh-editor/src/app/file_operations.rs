@@ -768,6 +768,7 @@ impl Editor {
             {
                 view_state.buffer_tab_state_mut().cursors = restored_cursors;
             }
+            self.active_window_mut().status_message = Some(t!("status.reverted").to_string());
             return Ok(true);
         }
 
