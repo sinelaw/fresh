@@ -444,6 +444,24 @@ impl SharedDocs {
         }
     }
 
+    /// Look at the documents' files now: the editor's file poll paces the
+    /// server's (a server elsewhere follows them itself).
+    pub fn check_disk(&self) {
+        if let Link::InProcess { session } = &self.link {
+            session.check_disk_now();
+        }
+    }
+
+    /// The editor's own save of the document failed part-way through
+    /// writing its file, leaving it at `mtime`.
+    pub fn torn_write(&self, doc: u64, path: std::path::PathBuf, mtime: std::time::SystemTime) {
+        if let Link::InProcess { session } = &self.link {
+            if let Err(e) = session.doc_torn_write(doc, path, mtime) {
+                tracing::debug!("workspace server: torn write not recorded: {e}");
+            }
+        }
+    }
+
     /// Whether the server checks for changes on disk only when saving (one
     /// elsewhere), so a save is not forced over one.
     fn checks_disk_on_save(&self) -> bool {
@@ -510,6 +528,10 @@ trait TermLink: Send + Sync {
     fn input(&self, term: u64, data: &[u8]) -> anyhow::Result<()>;
     fn resize(&self, term: u64, cols: u16, rows: u16) -> anyhow::Result<()>;
     fn close(&self, term: u64) -> anyhow::Result<()>;
+    /// What runs in it, as its PTY tells (a server elsewhere: unknown).
+    fn processes(&self, _term: u64) -> crate::workspace_server::host::terminal::TermProcesses {
+        Default::default()
+    }
 }
 
 /// A server elsewhere's terminals: `term.*` requests, `term.data` events.
@@ -654,6 +676,10 @@ impl TermLink for SessionTerms {
     fn close(&self, term: u64) -> anyhow::Result<()> {
         self.0.term_close(term);
         Ok(())
+    }
+
+    fn processes(&self, term: u64) -> crate::workspace_server::host::terminal::TermProcesses {
+        self.0.term_processes(term).unwrap_or_default()
     }
 }
 
@@ -806,7 +832,9 @@ impl portable_pty::MasterPty for ServerMaster {
 
     #[cfg(unix)]
     fn process_group_leader(&self) -> Option<libc::pid_t> {
-        None
+        self.0
+            .term()
+            .and_then(|t| self.0.link.processes(t).foreground)
     }
 
     #[cfg(unix)]
@@ -816,7 +844,7 @@ impl portable_pty::MasterPty for ServerMaster {
 
     #[cfg(unix)]
     fn tty_name(&self) -> Option<std::path::PathBuf> {
-        None
+        self.0.term().and_then(|t| self.0.link.processes(t).tty)
     }
 }
 
@@ -864,7 +892,7 @@ impl portable_pty::Child for ServerChild {
     }
 
     fn process_id(&self) -> Option<u32> {
-        None
+        self.0.term().and_then(|t| self.0.link.processes(t).pid)
     }
 
     #[cfg(windows)]

@@ -919,6 +919,22 @@ impl Editor {
         }
         self.active_window_mut().last_auto_revert_poll = self.time_source.now();
 
+        // The workspace server follows its documents' files, paced by this
+        // poll: one look per server.
+        let mut servers: Vec<std::sync::Arc<crate::workspace_server::authority::SharedDocs>> =
+            Vec::new();
+        for (b, _) in self.active_window().shared_docs.iter() {
+            if let Some((docs, _)) = self.active_window().shared_doc_of_buffer(*b) {
+                if !servers.iter().any(|d| std::sync::Arc::ptr_eq(d, &docs)) {
+                    servers.push(docs);
+                }
+            }
+        }
+        for docs in servers {
+            docs.check_disk();
+            any_changed = true;
+        }
+
         // Collect paths of open files that need checking. Auto-revert is a
         // per-buffer property, so only poll files whose buffer opts in — this
         // keeps terminal backing files (append-streamed by the PTY reader)

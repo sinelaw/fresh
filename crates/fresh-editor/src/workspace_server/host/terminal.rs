@@ -230,6 +230,16 @@ struct Output {
     taps: Vec<std::sync::mpsc::Sender<TermOut>>,
 }
 
+/// What runs in a terminal (see [`Terms::processes`]).
+#[derive(Debug, Default)]
+pub struct TermProcesses {
+    #[cfg(unix)]
+    pub foreground: Option<libc::pid_t>,
+    #[cfg(unix)]
+    pub tty: Option<std::path::PathBuf>,
+    pub pid: Option<u32>,
+}
+
 /// A terminal's output, to a client in this process.
 #[derive(Debug)]
 pub enum TermOut {
@@ -512,6 +522,22 @@ impl Terms {
             o.taps.push(tx);
         }
         Ok(rx)
+    }
+
+    /// The process group in the foreground of terminal `id`'s PTY (the
+    /// shell, or what it runs), its PTY's device, and the shell's pid: what
+    /// an editor in this process reads of its terminals (their titles,
+    /// folders, programs to resume).
+    pub fn processes(&self, id: u64) -> Result<TermProcesses> {
+        let m = self.map.lock().unwrap();
+        let t = m.get(&id).ok_or_else(|| not_found(id))?;
+        Ok(TermProcesses {
+            #[cfg(unix)]
+            foreground: t.master.process_group_leader(),
+            #[cfg(unix)]
+            tty: t.master.tty_name(),
+            pid: t.child.process_id(),
+        })
     }
 
     pub fn input(&self, id: u64, data: &[u8]) -> Result<()> {

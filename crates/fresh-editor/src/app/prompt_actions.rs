@@ -419,6 +419,13 @@ impl Editor {
                                         .buffer
                                         .record_torn_write(info.dest_path.clone(), after);
                                 }
+                                // A workspace server's document: the server
+                                // follows the file, and knows it too.
+                                if let Some((docs, doc)) =
+                                    self.active_window().shared_doc_of_buffer(buffer_id)
+                                {
+                                    docs.torn_write(doc, info.dest_path.clone(), after);
+                                }
                             }
                             self.set_status_message(
                                 t!("prompt.sudo_save_failed", error = e.to_string()).to_string(),

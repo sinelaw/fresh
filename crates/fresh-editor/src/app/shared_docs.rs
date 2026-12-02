@@ -75,6 +75,16 @@ impl Window {
         if state.buffer.is_large_file() {
             return None;
         }
+        // Nor one whose text is not UTF-8 (the bytes of a file read as
+        // UTF-8 that are not, kept as they are): edits travel as text.
+        let len = state.buffer.len();
+        if state
+            .buffer
+            .get_text_range_mut(0, len)
+            .map_or(true, |b| std::str::from_utf8(&b).is_err())
+        {
+            return None;
+        }
         let opened = match docs.open(path) {
             Ok(o) => o,
             Err(e) => {

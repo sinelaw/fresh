@@ -93,6 +93,10 @@ pub struct Session {
     /// Its host's CPU counters at the last `host.stats` (none before the
     /// first), which the next one's CPU use is measured from.
     cpu: crate::workspace_server::host::skins::CpuSample,
+    /// An editor in this process paces the look at the documents' files
+    /// ([`Self::check_disk_now`]) on its own poll, by its own clock and
+    /// interval: the server's own follower stands aside.
+    paced: AtomicBool,
 }
 
 impl Session {
@@ -160,6 +164,7 @@ impl Session {
                 seen: Mutex::default(),
                 meta: Mutex::new(meta),
                 cpu: crate::workspace_server::host::skins::CpuSample::default(),
+                paced: AtomicBool::new(false),
             }
         });
         session.watches.start(room, ws);
@@ -585,6 +590,11 @@ impl Session {
         self.terms.resize(&self.room, id, cols.max(2), rows.max(2))
     }
 
+    /// What runs in terminal `id`.
+    pub fn term_processes(&self, id: u64) -> Result<terminal::TermProcesses> {
+        self.terms.processes(id)
+    }
+
     /// Stop terminal `id`.
     pub fn term_close(&self, id: u64) {
         self.terms.close(id);
@@ -983,8 +993,36 @@ impl Session {
             let Some(session) = weak.upgrade() else {
                 return;
             };
-            session.check_disk();
+            if !session.paced.load(Ordering::SeqCst) {
+                session.check_disk();
+            }
         });
+    }
+
+    /// Look at the documents' files now, for an editor in this process
+    /// whose poll paces it (the editor's file poll, which it runs instead
+    /// of following the files itself); the server's own follower stops.
+    pub fn check_disk_now(&self) {
+        self.paced.store(true, Ordering::SeqCst);
+        self.check_disk();
+    }
+
+    /// The editor's own save of document `doc` (with sudo) failed part-way
+    /// through writing its file, leaving it at `mtime`: that is no one
+    /// else's change.
+    pub fn doc_torn_write(
+        &self,
+        doc: u64,
+        path: PathBuf,
+        mtime: std::time::SystemTime,
+    ) -> Result<()> {
+        self.docs
+            .lock()
+            .unwrap()
+            .get(doc)?
+            .buffer
+            .record_torn_write(path, mtime);
+        Ok(())
     }
 
     /// One look at every open document's file.
