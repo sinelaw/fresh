@@ -187,11 +187,18 @@ impl Store {
     /// `~/.local/share/fresh/workspace-server/orchestrator-<port>.json` on this machine:
     /// a server is known by its port, so two servers keep two registries.
     pub fn local(port: u16) -> Result<Store> {
+        Self::named(&port.to_string())
+    }
+
+    /// `~/.local/share/fresh/workspace-server/orchestrator-<name>.json` on
+    /// this machine: the registry of a server known by `name` (a session
+    /// daemon's, by its session).
+    pub fn named(name: &str) -> Result<Store> {
         let fs = authority::Authority::local().fs();
         let home = PathBuf::from(fs.home_dir()?);
         Ok(Store {
             fs,
-            path: workspace::data_dir(&home).join(format!("orchestrator-{port}.json")),
+            path: workspace::data_dir(&home).join(format!("orchestrator-{name}.json")),
         })
     }
 

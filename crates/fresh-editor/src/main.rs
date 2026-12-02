@@ -3584,14 +3584,16 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     // the server is asked for), a server in this process holds the folder's
     // documents, the editor's among them, and `--web` serves it, with the web
     // client, to browsers.
-    let workspace_server = (web_addr.is_some()
-        || fresh::workspace_server::authority::local_server_requested())
-    .then(|| {
-        std::sync::Arc::new(
-            fresh::workspace_server::host::orchestrator::Orchestrator::new(false, None)
-                .without_language_servers(),
-        )
-    });
+    let workspace_server =
+        if web_addr.is_some() || fresh::workspace_server::authority::local_server_requested() {
+            Some(std::sync::Arc::new(daemon_workspace_server(
+                args,
+                &working_dir,
+                web_addr.is_some(),
+            )?))
+        } else {
+            None
+        };
     let startup_authority = match (&workspace_server, remote_info.is_some()) {
         (Some(orch), false) => {
             let (authority, keepalive) = fresh::workspace_server::authority::share_documents(
@@ -3675,6 +3677,44 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
         orch.shutdown();
     }
     Ok(())
+}
+
+/// The session daemon's workspace server.
+///
+/// Its registry (the workspaces, folders and machines the browsers opened) is
+/// kept per session, by the session's socket name, so the next daemon for the
+/// same directory (or `--session-name`) finds it whatever port it serves on:
+/// Fresh Desktop picks a new one every launch. With browsers (`serving`) its
+/// workspaces run language servers, as the browsers have no other; without,
+/// the daemon's editor runs its own and the server starts none. (A terminal
+/// attached to a `--web` session runs the editor's language servers too.)
+fn daemon_workspace_server(
+    args: &Args,
+    working_dir: &std::path::Path,
+    serving: bool,
+) -> AnyhowResult<fresh::workspace_server::host::orchestrator::Orchestrator> {
+    use fresh::workspace_server::host::orchestrator::{Orchestrator, Store};
+    let paths = match &args.session_name {
+        Some(name) => SocketPaths::for_session_name(name)?,
+        None => SocketPaths::for_working_dir(working_dir)?,
+    };
+    let name = paths
+        .pid
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "daemon".to_string());
+    let orch = Orchestrator::new(false, Some(Store::named(&format!("session-{name}"))?));
+    let orch = if serving {
+        orch
+    } else {
+        orch.without_language_servers()
+    };
+    // The workspaces kept last time; one that cannot be reached again is
+    // listed as failed, not fatal.
+    if let Err(e) = orch.restore() {
+        tracing::warn!("workspace server: the kept registry was not restored: {e:#}");
+    }
+    Ok(orch)
 }
 
 /// `fresh --web [ADDR]` on a build compiled without the `web` feature.

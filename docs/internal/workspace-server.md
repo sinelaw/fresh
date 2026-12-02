@@ -24,12 +24,14 @@ protocol crate.
 | Command | What runs |
 |---|---|
 | `fresh --cmd serve [--port N] [DIR]` | The server alone, over HTTP, with the web client (`web` feature). `--ssh`, `--container` and `--agent` put the workspace on another host |
-| `fresh --web [ADDR]` | The session daemon on a server in the same process, serving it over HTTP. Browsers and `fresh -a` terminals share the session's documents |
+| `fresh --web [ADDR]` | The session daemon on a server in the same process, serving it over HTTP (Fresh Desktop runs this). Browsers and `fresh -a` terminals share the session's documents. The server runs the language servers the browsers use, and keeps its registry per session (`orchestrator-session-<name>.json`), so the next launch for the directory finds its workspaces whatever port it serves on |
 | `fresh --workspace-server ADDR` | The terminal editor as a client of a running server: files and processes through the server's agent pipe, terminals as server terminals, documents shared |
 | `FRESH_LOCAL_SERVER=1 fresh` | Local mode on a server in the process: the editor reads and writes the disk itself, and its documents are held by the server. Opt-in while its gaps (below) are closed; the `test local mode on the workspace server` CI job runs the editor's tests this way |
 
-A server started for an editor in the same process starts no language
-servers (`Orchestrator::without_language_servers`): the editor runs its own.
+A server started only for an editor in the same process (local mode on the
+server) starts no language servers (`Orchestrator::without_language_servers`):
+the editor runs its own. Under `--web` the server runs them for the browsers,
+so a terminal attached to that session runs a second set.
 
 ## Documents
 
