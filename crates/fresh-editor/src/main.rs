@@ -3593,6 +3593,8 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
                 remote_info
                     .is_none()
                     .then(|| fresh::workspace_server::authority::host_env_of(&authority)),
+                // The editor's configuration: its language servers among it.
+                std::sync::Arc::new(editor_config.clone()),
             )?))
         } else {
             None
@@ -3696,6 +3698,7 @@ fn daemon_workspace_server(
     working_dir: &std::path::Path,
     serving: bool,
     host_env: Option<fresh::workspace_server::host::authority::HostEnv>,
+    config: std::sync::Arc<config::Config>,
 ) -> AnyhowResult<fresh::workspace_server::host::orchestrator::Orchestrator> {
     use fresh::workspace_server::host::orchestrator::{Orchestrator, Store};
     let paths = match &args.session_name {
@@ -3707,7 +3710,8 @@ fn daemon_workspace_server(
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "daemon".to_string());
-    let mut orch = Orchestrator::new(false, Some(Store::named(&format!("session-{name}"))?));
+    let mut orch = Orchestrator::new(false, Some(Store::named(&format!("session-{name}"))?))
+        .with_config(config);
     if let Some(host_env) = host_env {
         orch = orch.with_host_env(host_env);
     }
