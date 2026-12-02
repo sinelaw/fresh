@@ -469,8 +469,70 @@ impl Doc {
         for e in self.log.iter().filter(|e| e.version > base) {
             prims = transform_seqs(&prims, &e.prims, false).0;
         }
+        let applied = match bulk_groups(&prims, self.len()) {
+            Some(groups) => self.apply_bulk(&groups, lsp_positions)?,
+            None => self.apply_each(&prims, lsp_positions)?,
+        };
+        self.version += 1;
+        self.log.push_back(LogEntry {
+            version: self.version,
+            prims,
+        });
+        while self.log.len() > LOG_KEEP {
+            self.log.pop_front();
+        }
+        Ok(applied)
+    }
+
+    /// Apply a long run of edits that do not overlap, last first (as a
+    /// project replace or a replace-all makes them), in one pass over the
+    /// text, as the editor applies them to its own buffer. Each one's
+    /// position holds in the text before any of them, so what a language
+    /// server is told is read before the pass.
+    fn apply_bulk(
+        &mut self,
+        groups: &[(usize, usize, &str)],
+        lsp_positions: bool,
+    ) -> Result<Vec<Applied>> {
         let mut applied = Vec::new();
-        for p in &prims {
+        for &(pos, del, text) in groups {
+            if del > 0 {
+                let gone = self.read(pos, del)?;
+                let lsp = lsp_positions.then(|| {
+                    (
+                        self.buffer.position_to_lsp_position(pos),
+                        self.buffer.position_to_lsp_position(pos + del),
+                        String::new(),
+                    )
+                });
+                applied.push(Applied {
+                    prim: Prim::Del { pos, len: del },
+                    newlines: count_newlines(&gone),
+                    lsp,
+                });
+            }
+            if !text.is_empty() {
+                let lsp = lsp_positions.then(|| {
+                    let at = self.buffer.position_to_lsp_position(pos);
+                    (at, at, text.to_string())
+                });
+                applied.push(Applied {
+                    prim: Prim::Ins {
+                        pos,
+                        text: text.to_string(),
+                    },
+                    newlines: count_newlines(text.as_bytes()),
+                    lsp,
+                });
+            }
+        }
+        self.buffer.apply_bulk_edits(groups);
+        Ok(applied)
+    }
+
+    fn apply_each(&mut self, prims: &[Prim], lsp_positions: bool) -> Result<Vec<Applied>> {
+        let mut applied = Vec::new();
+        for p in prims {
             let len = self.len();
             match p {
                 Prim::Ins { pos, text } => {
@@ -508,14 +570,6 @@ impl Doc {
                     });
                 }
             }
-        }
-        self.version += 1;
-        self.log.push_back(LogEntry {
-            version: self.version,
-            prims,
-        });
-        while self.log.len() > LOG_KEEP {
-            self.log.pop_front();
         }
         Ok(applied)
     }
@@ -855,6 +909,57 @@ mod tests {
     }
 
     #[test]
+    fn a_long_run_of_edits_last_first_applies_as_one_at_a_time() {
+        let text: String = (0..200).map(|i| format!("row {i:03} hello\n")).collect();
+        // Replace every "hello" (last first), insert before every other
+        // row, delete every third row's number.
+        let mut prims = Vec::new();
+        for i in (0..200).rev() {
+            let row = i * 14;
+            prims.push(Prim::Del {
+                pos: row + 8,
+                len: 5,
+            });
+            prims.push(Prim::Ins {
+                pos: row + 8,
+                text: "bye\n".into(),
+            });
+            if i % 3 == 0 {
+                prims.push(Prim::Del {
+                    pos: row + 4,
+                    len: 3,
+                });
+            }
+            if i % 2 == 0 {
+                prims.push(Prim::Ins {
+                    pos: row,
+                    text: "> ".into(),
+                });
+            }
+        }
+        assert!(bulk_groups(&prims, text.len()).is_some());
+        let (_a, mut bulk, a) = doc_with(&text);
+        let (_b, mut each, b) = doc_with(&text);
+        let in_bulk = bulk.get(a).unwrap().edit(0, prims.clone(), true).unwrap();
+        let d = each.get(b).unwrap();
+        let one_by_one = d.apply_each(&prims, true).unwrap();
+        let bulk_doc = bulk.get(a).unwrap();
+        let n = bulk_doc.len();
+        let n2 = d.len();
+        assert_eq!(bulk_doc.read(0, n).unwrap(), d.read(0, n2).unwrap());
+        assert_eq!(in_bulk.len(), one_by_one.len());
+        for (x, y) in in_bulk.iter().zip(&one_by_one) {
+            assert_eq!(x.prim, y.prim);
+            assert_eq!(x.newlines, y.newlines);
+            assert_eq!(x.lsp, y.lsp);
+        }
+        // Out of order: one at a time.
+        let mut shuffled = prims.clone();
+        shuffled.swap(0, 10);
+        assert!(bulk_groups(&shuffled, text.len()).is_none());
+    }
+
+    #[test]
     fn a_window_holds_whole_lines_around_a_position() {
         let text: String = (0..100).map(|i| format!("line {i}\n")).collect();
         let (_d, mut docs, id) = doc_with(&text);
@@ -1102,4 +1207,36 @@ mod tests {
         let at = d.search(&last, 0, false).unwrap().unwrap();
         assert_eq!(at + last.len(), d.len());
     }
+}
+
+/// Fewer edits than this are applied one at a time.
+const BULK_MIN: usize = 64;
+
+/// `prims` as `(position, deleted, inserted)` edits for one bulk pass: a
+/// long run of a delete, an insert, or a delete and an insert at the same
+/// position, each one wholly before the one before it, inside a text of
+/// `len` bytes. `None` for anything else.
+fn bulk_groups(prims: &[Prim], len: usize) -> Option<Vec<(usize, usize, &str)>> {
+    if prims.len() < BULK_MIN {
+        return None;
+    }
+    let mut groups: Vec<(usize, usize, &str)> = Vec::new();
+    let mut i = 0;
+    while i < prims.len() {
+        let (pos, del, text, used) = match (&prims[i], prims.get(i + 1)) {
+            (Prim::Del { pos, len }, Some(Prim::Ins { pos: at, text })) if at == pos => {
+                (*pos, *len, text.as_str(), 2)
+            }
+            (Prim::Del { pos, len }, _) => (*pos, *len, "", 1),
+            (Prim::Ins { pos, text }, _) => (*pos, 0, text.as_str(), 1),
+        };
+        let limit = groups.last().map_or(len, |g| g.0);
+        let before = groups.last().is_none_or(|g| pos < g.0);
+        if !before || pos + del > limit {
+            return None;
+        }
+        groups.push((pos, del, text));
+        i += used;
+    }
+    Some(groups)
 }
