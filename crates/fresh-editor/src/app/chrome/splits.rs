@@ -454,6 +454,14 @@ impl Editor {
                 return Ok(());
             }
         }
+        // Alt-click toggles a cursor at the cell, and every press of a quick
+        // run toggles again: a second Alt-click on the same cell removes the
+        // cursor the first added rather than selecting a word.
+        let alt_click = modifiers.contains(crossterm::event::KeyModifiers::ALT)
+            && !modifiers.intersects(
+                crossterm::event::KeyModifiers::SHIFT | crossterm::event::KeyModifiers::CONTROL,
+            );
+        let clicks = if alt_click { 1 } else { clicks };
         if clicks >= 2 {
             if let Some((buffer_id, byte_pos)) = self.fold_toggle_line_at_screen_position(col, row)
             {

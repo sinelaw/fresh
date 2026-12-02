@@ -322,6 +322,10 @@ impl Editor {
         // terminals intercept Shift+click.
         let extend_selection =
             modifiers.contains(KeyModifiers::SHIFT) || modifiers.contains(KeyModifiers::CONTROL);
+        // Alt-click adds a cursor at the click, or removes the one already
+        // there — as in VS Code and Zed. Only a bare Alt: Shift and Ctrl keep
+        // their meaning of extending the selection.
+        let add_cursor = modifiers.contains(KeyModifiers::ALT) && !extend_selection;
 
         // Calculate clicked position in buffer
         let (toggle_fold_byte, onclick_action, click_target, cursor_snapshot) = if let Some(state) =
@@ -401,10 +405,7 @@ impl Editor {
                     // the primary's selection and leaves the set alone.
                     //
                     // The survivor is the lowest id, as `Esc`
-                    // (`RemoveSecondaryCursors`) keeps it, not the primary:
-                    // the add-cursor commands allocate the next id from the
-                    // cursor count, so a lone survivor with a higher id
-                    // would be overwritten by the next `Ctrl+Alt+Down`.
+                    // (`RemoveSecondaryCursors`) keeps it, not the primary.
                     let kept_id = if extend_selection {
                         vs.buffer_tab_state().cursors.primary_id()
                     } else {
@@ -423,16 +424,17 @@ impl Editor {
                         .unwrap_or(*vs.buffer_tab_state().cursors.primary());
                     // Sorted by id so the logged batch, and which cursor an
                     // undo re-adds last, do not depend on hash order.
-                    let mut removed: Vec<(CursorId, usize, Option<usize>)> = if extend_selection {
-                        Vec::new()
-                    } else {
-                        vs.buffer_tab_state()
-                            .cursors
-                            .iter()
-                            .filter(|(id, _)| *id != kept_id)
-                            .map(|(id, c)| (id, c.position, c.anchor))
-                            .collect()
-                    };
+                    let mut removed: Vec<(CursorId, usize, Option<usize>)> =
+                        if extend_selection || add_cursor {
+                            Vec::new()
+                        } else {
+                            vs.buffer_tab_state()
+                                .cursors
+                                .iter()
+                                .filter(|(id, _)| *id != kept_id)
+                                .map(|(id, c)| (id, c.position, c.anchor))
+                                .collect()
+                        };
                     removed.sort_by_key(|(id, _, _)| id.0);
                     (
                         kept_id,
@@ -480,6 +482,7 @@ impl Editor {
             .filter(|state| {
                 click_target.row_overshoot > 0
                     && !extend_selection
+                    && !add_cursor
                     && state.buffer_settings.virtual_space.cursor_beyond_eol()
                     && cached_mappings
                         .as_ref()
@@ -526,6 +529,10 @@ impl Editor {
                 return self.handle_action(action);
             }
             return Ok(());
+        }
+
+        if add_cursor {
+            return self.toggle_cursor_at_click(split_id, target_position);
         }
 
         // Move cursor to clicked position (respect shift for selection)
@@ -638,6 +645,75 @@ impl Editor {
                 word_end: None,
             }),
         );
+
+        Ok(())
+    }
+    /// Alt-click: add a cursor at `target_position`, or remove the cursor
+    /// already sitting there.
+    ///
+    /// The added cursor becomes the primary, and the press arms a selection
+    /// drag anchored at it, so Alt-drag selects with the new cursor while the
+    /// others keep theirs. Removing is refused for the last cursor — there
+    /// is always one — and then the click does nothing.
+    ///
+    /// Both are single logged events, so `Ctrl+Z` takes back one click at a
+    /// time.
+    fn toggle_cursor_at_click(
+        &mut self,
+        split_id: crate::model::event::LeafId,
+        target_position: usize,
+    ) -> AnyhowResult<()> {
+        use crate::model::event::Event;
+
+        let cursors = self.active_cursors();
+        // Lowest id first, so which of several stacked cursors goes does not
+        // depend on hash order.
+        let existing = cursors
+            .iter()
+            .filter(|(_, c)| c.position == target_position)
+            .min_by_key(|(id, _)| id.0)
+            .map(|(id, c)| (id, c.position, c.anchor));
+
+        let event = match existing {
+            Some(_) if cursors.count() <= 1 => return Ok(()),
+            Some((cursor_id, position, anchor)) => Event::RemoveCursor {
+                cursor_id,
+                position,
+                anchor,
+            },
+            None => Event::AddCursor {
+                cursor_id: cursors.next_id(),
+                position: target_position,
+                anchor: None,
+            },
+        };
+        let added = matches!(event, Event::AddCursor { .. });
+
+        self.active_event_log_mut().append(event.clone());
+        self.apply_event_to_active_buffer(&event);
+
+        if added {
+            // Keep the rows under the pointer, as a plain click does (#3407).
+            if let Some(view_state) = self
+                .active_window_mut()
+                .split_view_states_mut()
+                .get_mut(&split_id)
+            {
+                view_state
+                    .buffer_tab_state_mut()
+                    .viewport
+                    .hold_rows_while_head_at(target_position);
+            }
+            self.active_window_mut().mouse_state.drag = Some(
+                crate::app::types::PointerDrag::Selection(crate::app::types::SelectionDrag {
+                    pane: split_id,
+                    anchor: Some(target_position),
+                    word_end: None,
+                }),
+            );
+        } else {
+            self.active_window_mut().mouse_state.drag = None;
+        }
 
         Ok(())
     }

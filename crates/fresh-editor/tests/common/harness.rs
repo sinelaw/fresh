@@ -1788,6 +1788,25 @@ impl EditorTestHarness {
         Ok(())
     }
 
+    /// Simulate an Alt+click at specific coordinates (adds or removes a
+    /// cursor at the click)
+    pub fn mouse_alt_click(&mut self, col: u16, row: u16) -> anyhow::Result<()> {
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            self.send_mouse(MouseEvent {
+                kind,
+                column: col,
+                row,
+                modifiers: KeyModifiers::ALT,
+            })?;
+        }
+        self.drain_async_work();
+        self.render()?;
+        Ok(())
+    }
+
     /// Simulate a right-click at specific coordinates
     pub fn mouse_right_click(&mut self, col: u16, row: u16) -> anyhow::Result<()> {
         let mouse_down = MouseEvent {

@@ -2369,6 +2369,93 @@ fn test_plain_click_collapses_multiple_cursors() {
     harness.assert_screen_contains("2 cursors");
 }
 
+/// Alt-click adds a cursor at the click and keeps the ones already there;
+/// Alt-clicking a cursor removes it (discussion #3923).
+#[test]
+fn test_alt_click_adds_and_removes_cursors() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    // ≥100 columns so the status bar has room for "N cursors".
+    let mut harness = EditorTestHarness::new(100, 24).unwrap();
+    harness
+        .load_buffer_from_text("foo bar\nfoo baz\nfoo qux\n")
+        .unwrap();
+
+    // Two Alt-clicks at arbitrary places: three cursors in all.
+    let (col, row) = harness.find_text_on_screen("foo baz").unwrap();
+    harness.mouse_alt_click(col + 4, row).unwrap();
+    harness.assert_screen_contains("2 cursors");
+    // The added cursor is the primary.
+    harness.assert_screen_contains("Ln 2, Col 5");
+
+    let (col, row) = harness.find_text_on_screen("foo qux").unwrap();
+    harness.mouse_alt_click(col + 1, row).unwrap();
+    harness.assert_screen_contains("3 cursors");
+    harness.assert_screen_contains("Ln 3, Col 2");
+
+    harness.type_text("|").unwrap();
+    harness.assert_buffer_content("|foo bar\nfoo |baz\nf|oo qux\n");
+
+    // Alt-clicking an existing cursor (now just past the `|` on line 2)
+    // removes it and leaves the others.
+    let (col, row) = harness.find_text_on_screen("foo |baz").unwrap();
+    harness.mouse_alt_click(col + 5, row).unwrap();
+    harness.assert_screen_contains("2 cursors");
+
+    harness.type_text("!").unwrap();
+    harness.assert_buffer_content("|!foo bar\nfoo |baz\nf|!oo qux\n");
+
+    // Undo takes back the edit, then one Alt-click at a time.
+    harness
+        .send_key(KeyCode::Char('z'), KeyModifiers::CONTROL)
+        .unwrap();
+    harness.assert_buffer_content("|foo bar\nfoo |baz\nf|oo qux\n");
+    harness
+        .send_key(KeyCode::Char('z'), KeyModifiers::CONTROL)
+        .unwrap();
+    harness.assert_screen_contains("3 cursors");
+}
+
+/// Alt-clicking the only cursor does nothing: there is always one cursor.
+/// And a cursor added after one was removed by Alt-click does not take the
+/// id of a cursor still in use (which would silently drop it).
+#[test]
+fn test_alt_click_last_cursor_and_id_reuse() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    let mut harness = EditorTestHarness::new(100, 24).unwrap();
+    harness
+        .load_buffer_from_text("aaaa\nbbbb\ncccc\ndddd\n")
+        .unwrap();
+
+    let (col, row) = harness.find_text_on_screen("aaaa").unwrap();
+    // The lone cursor is at the start of the buffer: Alt-clicking it keeps it.
+    harness.mouse_alt_click(col, row).unwrap();
+    let screen = harness.screen_to_string();
+    assert!(
+        !screen.contains("cursors"),
+        "expected a single cursor, got:\n{screen}"
+    );
+
+    // Cursors at b, c, d (ids 1, 2, 3); remove the one at b (id 1).
+    let (bc, br) = harness.find_text_on_screen("bbbb").unwrap();
+    let (cc, cr) = harness.find_text_on_screen("cccc").unwrap();
+    let (dc, dr) = harness.find_text_on_screen("dddd").unwrap();
+    harness.mouse_alt_click(bc + 1, br).unwrap();
+    harness.mouse_alt_click(cc + 1, cr).unwrap();
+    harness.mouse_alt_click(dc + 1, dr).unwrap();
+    harness.assert_screen_contains("4 cursors");
+    harness.mouse_alt_click(bc + 1, br).unwrap();
+    harness.assert_screen_contains("3 cursors");
+
+    // Adding by keyboard now must not overwrite a live cursor. (It used to
+    // take its id from the cursor count, 3 — the cursor at d's.)
+    harness
+        .send_key(KeyCode::Down, KeyModifiers::CONTROL | KeyModifiers::ALT)
+        .unwrap();
+    harness.assert_screen_contains("4 cursors");
+}
+
 /// The status bar's line number must follow the primary cursor when cursors
 /// are added or removed, not only when one is moved (#3167).
 ///

@@ -259,6 +259,13 @@ impl Cursors {
         }
     }
 
+    /// The id the next added cursor should take: one past every id this set
+    /// has ever held, so it can never overwrite a live cursor. (Allocating
+    /// from [`Self::count`] could, once a cursor in the middle was removed.)
+    pub fn next_id(&self) -> CursorId {
+        CursorId(self.next_id)
+    }
+
     /// Remove a cursor by ID
     pub fn remove(&mut self, id: CursorId) -> Option<Cursor> {
         // Can't remove the last cursor
@@ -268,12 +275,13 @@ impl Cursors {
 
         let cursor = self.cursors.remove(&id);
 
-        // If we removed the primary cursor, pick a new primary
+        // If we removed the primary cursor, the most recently added one
+        // left takes over — deterministically, not in hash order.
         if id == self.primary_id {
             self.primary_id = *self
                 .cursors
                 .keys()
-                .next()
+                .max_by_key(|id| id.0)
                 .expect("Should have at least one cursor remaining");
         }
 

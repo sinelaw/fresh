@@ -123,7 +123,10 @@ Edit multiple locations simultaneously:
 | `Ctrl+D` | Add cursor at next occurrence of selection |
 | `Ctrl+Alt+↑` | Add cursor above |
 | `Ctrl+Alt+↓` | Add cursor below |
+| `Alt+Click` | Add a cursor at the click, or remove the cursor there |
 | `Esc` | Remove secondary cursors |
+
+`Alt+Click` keeps the cursors you already have; `Alt`+drag selects with the new cursor. A plain click returns to a single cursor. (Some terminals and window managers reserve `Alt+Click` for themselves — if so, it never reaches Fresh.)
 
 ![Four cursors, one on each client.currency, added with Ctrl+D; the status bar shows the cursor count](/images/editing-multiple-cursors.png)
 
