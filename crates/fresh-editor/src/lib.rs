@@ -37,6 +37,11 @@ pub mod input;
 #[cfg(feature = "runtime")]
 pub mod services;
 
+// The workspace server: its host side, its protocol and client, and the
+// editor as one of its clients (HTTP and the web client with `web`).
+#[cfg(feature = "runtime")]
+pub mod workspace_server;
+
 // Session persistence (client-server architecture)
 #[cfg(feature = "runtime")]
 pub mod client;

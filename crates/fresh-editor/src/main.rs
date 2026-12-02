@@ -185,7 +185,7 @@ struct Cli {
     ssh_url: Option<String>,
 
     /// Open the workspace through a workspace server (`host:port`, e.g. a
-    /// running `fresh-poc`): files, processes and language servers on its
+    /// running `fresh --cmd serve`): files, processes and language servers on its
     /// machine, shared with the browsers attached to it.
     #[arg(long, value_name = "ADDR")]
     workspace_server: Option<String>,
@@ -1719,7 +1719,7 @@ fn connect_workspace_server(
         root.display()
     );
     let (authority, keepalive) =
-        fresh::services::workspace_server::connect(addr, &root, trust.clone(), env.clone())
+        fresh::workspace_server::authority::connect(addr, &root, trust.clone(), env.clone())
             .with_context(|| format!("cannot use the workspace server at {addr}"))?;
     Ok(StartupAuthority {
         authority,
@@ -6858,6 +6858,18 @@ fn real_main() -> AnyhowResult<()> {
             ["script", ..] | ["command", ..] | ["workspace", ..] | ["agent", ..] => {
                 run_cmd_command(&cmd_args)?;
                 return Ok(());
+            }
+            // The workspace server over HTTP, with the web client.
+            ["serve", rest @ ..] => {
+                #[cfg(feature = "web")]
+                return fresh::workspace_server::http::serve_command(rest);
+                #[cfg(not(feature = "web"))]
+                {
+                    let _ = rest;
+                    anyhow::bail!(
+                        "`fresh --cmd serve` needs a build with the `web` feature (cargo build --features web)"
+                    );
+                }
             }
             // `init reload` drives a *running* editor; every other `init`
             // form is the package initializer below. Matched here so the

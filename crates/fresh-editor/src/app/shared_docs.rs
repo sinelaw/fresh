@@ -27,14 +27,14 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use fresh_workspace_protocol::msg::Event;
-use fresh_workspace_protocol::ot::{transform_seqs, Prim};
+use crate::model::ot::{transform_seqs, Prim};
+use crate::workspace_server::protocol::msg::Event;
 
 use crate::app::window::Window;
 use crate::app::Editor;
 use crate::model::event::BufferId;
-use crate::services::workspace_server::SharedDocs;
 use crate::state::EditorState;
+use crate::workspace_server::authority::SharedDocs;
 
 /// How long a save waits for the edits before it to be acknowledged.
 const FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);

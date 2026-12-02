@@ -12,6 +12,9 @@ use std::path::Path;
 #[allow(dead_code)]
 mod release_notes_parse;
 
+#[path = "web-client/build_web_client.rs"]
+mod web_client;
+
 fn main() {
     // Embed git commit hash (gracefully falls back to "unknown" outside git).
     //
@@ -57,6 +60,9 @@ fn main() {
     // feature compiles webui/mod.rs, so only that build needs the page.
     if std::env::var_os("CARGO_FEATURE_WEB").is_some() {
         assemble_webui();
+        // The thick web client the workspace server serves (`fresh --cmd
+        // serve`), and its highlighter built for the browser.
+        web_client::build();
     }
 
     // On Windows, embed the application icon, version info, and (for GUI

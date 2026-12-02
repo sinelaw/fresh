@@ -149,7 +149,8 @@ runtime = [
     "dep:alacritty_terminal",
     "dep:vte",  # see the vte entry below: keeps build/test feature resolution identical
     "dep:portable-pty",
-    "dep:fresh-workspace-protocol",
+    "dep:futures-util",
+    "dep:globset",
     "dep:png",
     "dep:flate2",
     "dep:trash",
@@ -175,7 +176,7 @@ self-update = ["http", "fresh-update/engine"]
 # is self-contained. Opt-in (not in `default`) because it embeds ~140 KiB of
 # HTML and pulls in the sha1 WebSocket-handshake dep. Requires the full
 # editor `runtime`.
-web = ["runtime", "dep:sha1", "dep:sysinfo"]
+web = ["runtime", "dep:sha1", "dep:sysinfo", "dep:axum", "tokio/signal"]
 # GUI mode - native window with GPU-accelerated rendering via wgpu
 # All windowing/GPU dependencies live in the fresh-gui crate.
 gui = [
@@ -214,8 +215,12 @@ fresh-editor-core = { workspace = true, default-features = false }
 fresh-ui.workspace = true
 # Positions that follow edits (overlays, virtual text, folds, margins...).
 fresh-markers.workspace = true
-# The protocol and client of the workspace server (`fresh --workspace-server`).
-fresh-workspace-protocol = { workspace = true, features = ["client"], optional = true }
+# The workspace server (`workspace_server`): joining its language-server
+# probes, and matching the file watchers servers register.
+futures-util = { version = "0.3", optional = true }
+globset = { version = "0.4", optional = true }
+# Its HTTP side (`fresh serve`, the `web` feature).
+axum = { version = "0.8", optional = true }
 fresh-update.workspace = true
 # Provides the shared `Language` / `HighlightCategory` types (small, always
 # needed by the syntect grammar catalog). The heavy tree-sitter grammar
@@ -256,7 +261,7 @@ tracing = { workspace = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
 
 lsp-types = { workspace = true, optional = true }
-tokio = { version = "1.49", features = ["fs", "io-util", "process", "rt", "rt-multi-thread", "sync", "time", "macros"], optional = true }
+tokio = { version = "1.49", features = ["fs", "io-util", "process", "rt", "rt-multi-thread", "sync", "time", "macros", "net"], optional = true }
 async-trait = { version = "0.1", optional = true }
 
 ignore = { version = "0.4", default-features = false, optional = true }

@@ -388,7 +388,7 @@ pub struct Authority {
     /// are (`fresh --workspace-server`): each buffer a replica of one,
     /// edited together with the server's other clients. `None` for every
     /// other backend.
-    pub shared_docs: Option<Arc<crate::services::workspace_server::SharedDocs>>,
+    pub shared_docs: Option<Arc<crate::workspace_server::authority::SharedDocs>>,
 }
 
 /// How [`Authority::terminal_command`] composes an interactive argv with the
