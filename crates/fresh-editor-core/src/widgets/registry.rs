@@ -180,7 +180,12 @@ pub enum WidgetInstanceState {
     /// than a position because cards move between columns under it, and the
     /// selection goes with the card. Authoritative once the user has moved
     /// it; until then the spec's `selected` is the seed.
-    Board { selected: Option<String> },
+    Board {
+        selected: Option<String>,
+        /// The card `←`/`→` last left: stepping back across onto its
+        /// column lands on it again, not on whatever shares its index.
+        back: Option<String>,
+    },
     /// `Text` instance state: host-owned `TextEdit` (value + cursor
     /// row/col + selection anchor + multiline flag), plus a viewport
     /// scroll offset. For multi-line (`rows > 1`) variants that's the

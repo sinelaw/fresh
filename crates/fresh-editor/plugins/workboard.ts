@@ -229,6 +229,11 @@ const pushedRow = new Map<string, number>();
  *  keeps it from there, moving it with the keys and the mouse. */
 let pushedBoard: string | null = null;
 const pushedOpen = new Map<string, string>();
+/** A list tree whose cursor is on a group heading, by tree: the heading's
+ *  item key. Set from `select`, cleared when a card is selected; while set,
+ *  `syncHost` keeps the cursor on the heading rather than putting it back
+ *  on the card last selected. */
+const onHeading = new Map<string, string>();
 /** Groups the user folded, from `expand` events, so a group appearing
  *  later does not reset the others. */
 const collapsed = new Set<string>();
@@ -656,6 +661,16 @@ function taskSource(): WorkboardSource | null {
   return null;
 }
 
+/** What the hints say about the card under the cursor. */
+function focusedInfo() {
+  const card = cardByKey(current);
+  if (!card) return null;
+  return {
+    deletable: !!sources.get(card.source)?.remove,
+    pinned: currentLens() === "board" && !!currentBoard().pins[card.key],
+  };
+}
+
 function viewInput() {
   const now = Date.now();
   if (notice && notice.until <= now) notice = null;
@@ -674,6 +689,9 @@ function viewInput() {
     nerd: nerdFont(),
     page: pageView(),
     canAdd: taskSource() !== null,
+    focused: focusedInfo(),
+    asking: asking !== null,
+    width: editor.getScreenSize().width,
   };
 }
 
@@ -724,7 +742,12 @@ function syncHost(): void {
       }
     }
     const want = selected.get(tree);
-    let row = want ? keys.indexOf(cardItemKey(want)) : -1;
+    const heading = onHeading.get(tree);
+    let row = heading !== undefined ? keys.indexOf(heading) : -1;
+    if (row < 0) {
+      onHeading.delete(tree);
+      row = want ? keys.indexOf(cardItemKey(want)) : -1;
+    }
     if (row < 0) {
       selected.delete(tree);
       row = keys.findIndex((k) => cardKeyOf(k) !== null);
@@ -773,6 +796,7 @@ function reveal(card: Card): void {
   const lens = currentLens();
   const tree = treeOf(card);
   selected.set(tree, card.key);
+  onHeading.delete(tree);
   current = card.key;
   if (lens !== "board") {
     const home = groupsFor(lens, cards, currentBoard(), filing()).find((g) => g.cards.some((c) => c.key === card.key));
@@ -838,7 +862,11 @@ function openBoard(): void {
   // a dialog over the editor, and a ring around the screen parts it from
   // nothing. Esc closes it, as the hints say.
   editor.floatingPanelControl(panel.id(), "frameless", 1);
-  focusLensStart();
+  // Back on the card it was closed on — unless something now waits for
+  // you, which is what the board opens to show.
+  const was = cardByKey(current);
+  if (was && !nextAttention(cards.filter((c) => !c.item.active))) reveal(was);
+  else focusLensStart();
 }
 
 /** On opening a lens, start on what needs you: the first waiting card,
@@ -851,7 +879,9 @@ function focusLensStart(): void {
   const waiting = nextAttention(cards.filter((c) => !c.item.active));
   const start = waiting ?? groupsFor(lens, cards, currentBoard(), filing()).flatMap((g) => g.cards)[0] ?? null;
   if (start) reveal(start);
-  else if (lens !== "board") panel?.mutate({ kind: "setFocusKey", widgetKey: listKey(lens) });
+  // An empty Board still takes the keys: left on the header's board
+  // switch, the arrows would switch boards.
+  else panel?.mutate({ kind: "setFocusKey", widgetKey: lens === "board" ? BOARD_KEY : listKey(lens) });
 }
 
 function closeBoard(): void {
@@ -890,17 +920,25 @@ function lensAt(n: number): void {
 }
 
 /** Show board `id`. */
+/** The card each board was left on, by board id: switching back lands on
+ *  it again. */
+const leftOn = new Map<string, string>();
+
 function switchBoard(id: string): void {
   if (!saved.boards.some((b) => b.id === id)) return;
   page = null;
+  if (current) leftOn.set(saved.board, current);
   saved.board = id;
   save();
   refresh();
   selected.clear();
   pushedRow.clear();
   pushedBoard = null;
+  onHeading.clear();
   render();
-  focusLensStart();
+  const back = cardByKey(leftOn.get(id));
+  if (back) reveal(back);
+  else focusLensStart();
 }
 
 function cycleBoard(delta: number): void {
@@ -920,7 +958,8 @@ function selectNextWaiting(): void {
     ...order.filter((c) => stateOf(c) === "done"),
   ];
   if (wanted.length === 0) {
-    editor.setStatus("Workboard: nothing needs you right now");
+    say("Nothing needs you right now", true);
+    render();
     return;
   }
   const cur = focusedCard()?.key;
@@ -998,16 +1037,24 @@ async function openCard(card: Card): Promise<void> {
 
 const CONFIRM_ID = "workboard-confirm";
 type Asking =
+  | { kind: "discard" }
   | { kind: "open-outside"; key: string; open: OutsideOpen }
   | { kind: "delete-card"; key: string }
   | { kind: "delete-board"; board: string };
 let asking: Asking | null = null;
 
+/** Ask, in the editor's confirmation dialog; the board's hint line says
+ *  the dialog's keys while it is up. */
+function confirm(opts: Parameters<typeof editor.showConfirm>[0]): void {
+  editor.showConfirm(opts);
+  render();
+}
+
 function askToOpenOutside(card: Card, open: OutsideOpen): void {
   asking = { kind: "open-outside", key: card.key, open };
   current = card.key;
   const several = (open.commands?.length ?? 0) > 1;
-  editor.showConfirm({
+  confirm({
     id: CONFIRM_ID,
     title: "Open outside Fresh?",
     message: outsideOpenText(card.item.title, open),
@@ -1025,9 +1072,13 @@ editor.on("confirm_result", (data) => {
   if (data.id !== CONFIRM_ID) return;
   const a = asking;
   asking = null;
+  render();
   if (!a) return;
   const yes = data.button_id === "yes";
   switch (a.kind) {
+    case "discard":
+      if (yes) closePage();
+      return;
     case "open-outside":
       if (yes) void openOutsideConfirmed(a);
       else backTo(a.key);
@@ -1123,6 +1174,9 @@ type Page =
     kind: "card";
     /** The card being edited, or null for a new one. */
     key: string | null;
+    /** The lens a new card was made from: the form shows on the Board,
+     *  and cancelling goes back there. */
+    from?: LensId;
     source: string;
     title: string;
     notes: string;
@@ -1135,6 +1189,17 @@ type Page =
   | { kind: "board"; board: string | null; name: string; sources: Set<string>; error: string };
 
 let page: Page | null = null;
+/** The page as it opened, to tell whether Esc would throw edits away. */
+let pageWas = "";
+
+/** A page's values, comparable. */
+function pageSig(p: Page): string {
+  return JSON.stringify(p, (_k, v) => (v instanceof Set ? [...v].sort() : v), 0).replace(/"error":"[^"]*"/, "");
+}
+
+function pageDirty(): boolean {
+  return page !== null && pageSig(page) !== pageWas;
+}
 
 /** The page as the view draws it. */
 function pageView(): PageView | null {
@@ -1174,6 +1239,7 @@ function pageView(): PageView | null {
 /** Open a page and put the keyboard in its first field. */
 function showPage(next: Page, focus: string): void {
   page = next;
+  pageWas = pageSig(next);
   render();
   panel?.mutate({ kind: "setFocusKey", widgetKey: focus });
 }
@@ -1182,8 +1248,10 @@ function showPage(next: Page, focus: string): void {
 function closePage(): void {
   const was = page;
   page = null;
+  if (was?.kind === "card" && was.key === null && was.from && was.from !== currentLens()) setLens(was.from);
   render();
-  const key = was?.kind === "card" ? was.key : current;
+  // A new card was never on the board: back to the card the cursor was on.
+  const key = was?.kind === "card" && was.key ? was.key : current;
   const card = cardByKey(key);
   if (card) reveal(card);
   else focusLensStart();
@@ -1193,17 +1261,19 @@ function closePage(): void {
 function addCard(): void {
   const src = taskSource();
   if (!src) {
-    editor.setStatus("Workboard: this board shows no hand-made cards; turn them on in Board…");
+    say("This board shows no hand-made cards: turn them on in Board… (M-b)", true);
+    render();
     return;
   }
   // A card is shown on the Board lens only: made from a list lens, it
-  // would be made where nobody can see it.
-  if (currentLens() !== "board") setLens("board");
+  // would be made where nobody can see it. Cancelling goes back.
+  const from = currentLens();
+  if (from !== "board") setLens("board");
   const board = currentBoard();
   const under = panel?.focusKey() === BOARD_KEY ? cardInTree(BOARD_KEY) : null;
   const column = under ? columnOf(under, board) : board.columns[0].id;
   showPage(
-    { kind: "card", key: null, source: src.id, title: "", notes: "", labels: "", due: "", column, error: "" },
+    { kind: "card", key: null, from, source: src.id, title: "", notes: "", labels: "", due: "", column, error: "" },
     PAGE_KEYS.cardTitle,
   );
 }
@@ -1230,8 +1300,8 @@ function saveCard(p: Extract<Page, { kind: "card" }>): void {
   const src = sources.get(p.source);
   const title = p.title.trim();
   const due = parseDue(p.due);
-  if (!title) return showError("A card needs a title.");
-  if (!due) return showError("Due must be a date as YYYY-MM-DD, or empty.");
+  if (!title) return showError("A card needs a title.", PAGE_KEYS.cardTitle);
+  if (!due) return showError("Due must be a date as YYYY-MM-DD, or empty.", PAGE_KEYS.cardDue);
   if (!src?.create || !src.update) return showError("Cards cannot be made here any more.");
   const fields: TaskFields = { title, notes: p.notes, labels: parseLabels(p.labels), due: due.due };
   let key = p.key;
@@ -1257,11 +1327,12 @@ function deleteCard(card: Card | null): void {
   if (!card) return;
   const src = sources.get(card.source);
   if (!src?.remove) {
-    editor.setStatus(`Workboard: ${card.item.title} is not a card the board made; it cannot be deleted here`);
+    say(`${card.item.title} is not a card the board made: it cannot be deleted here`, true);
+    render();
     return;
   }
   asking = { kind: "delete-card", key: card.key };
-  editor.showConfirm({
+  confirm({
     id: CONFIRM_ID,
     title: "Delete card?",
     message: `Delete “${card.item.title}”? This cannot be undone.`,
@@ -1276,11 +1347,26 @@ function deleteCardConfirmed(key: string): void {
   const card = cardByKey(key);
   const src = card && sources.get(card.source);
   if (!card || !src?.remove) return;
+  // The cursor stays where the card was: on the card after it in its
+  // column (or list), else the one before.
+  const near = neighbours(card);
   guarded(src, "remove", () => src.remove!(card.item.id), undefined);
   page = null;
   refresh();
   render();
-  focusLensStart();
+  const next = near.map(cardByKey).find((c) => c !== null);
+  if (next) reveal(next);
+  else focusLensStart();
+}
+
+/** The cards beside `card` where the lens shows it, nearest first: the
+ *  next in its column (or group), then the previous, then the rest. */
+function neighbours(card: Card): string[] {
+  const groups = groupsFor(currentLens(), cards, currentBoard(), filing());
+  const home = groups.find((g) => g.cards.some((c) => c.key === card.key));
+  if (!home) return [];
+  const i = home.cards.findIndex((c) => c.key === card.key);
+  return [...home.cards.slice(i + 1), ...home.cards.slice(0, i).reverse()].map((c) => c.key);
 }
 
 function editColumns(): void {
@@ -1290,7 +1376,8 @@ function editColumns(): void {
 
 function saveColumns(p: Extract<Page, { kind: "columns" }>): void {
   const rows = p.rows.map((r) => ({ ...r, name: r.name.trim() }));
-  if (rows.some((r) => !r.name)) return showError("Every column needs a name.");
+  const blank = rows.find((r) => !r.name);
+  if (blank) return showError("Every column needs a name.", `${PAGE_KEYS.colName}${blank.id}`);
   const board = currentBoard();
   board.columns = rows;
   const ids = rows.map((r) => r.id);
@@ -1319,10 +1406,9 @@ function boardPage(id: string | null): void {
 
 function saveBoard(p: Extract<Page, { kind: "board" }>): void {
   const name = p.name.trim();
-  if (!name) return showError("A board needs a name.");
-  if (saved.boards.some((b) => b.id !== p.board && b.name.toLowerCase() === name.toLowerCase())) {
-    return showError(`There is already a board called ${name}.`);
-  }
+  if (!name) return showError("A board needs a name.", PAGE_KEYS.boardName);
+  const twin = saved.boards.find((b) => b.id !== p.board && b.name.toLowerCase() === name.toLowerCase());
+  if (twin) return showError(`There is already a board called ${twin.name}.`, PAGE_KEYS.boardName);
   // Every backend that is not a task one on: say `*`, so one registered
   // later shows here too, as it would on the board the editor starts with.
   const others = [...sources.values()].filter((s) => s.kind !== "tasks");
@@ -1363,7 +1449,7 @@ function deleteBoard(id: string | null): void {
   if (!b || saved.boards.length <= 1) return;
   const n = tasks.filter((t) => t.board === b.id).length;
   asking = { kind: "delete-board", board: b.id };
-  editor.showConfirm({
+  confirm({
     id: CONFIRM_ID,
     title: "Delete board?",
     message: `Delete the board “${b.name}”${n > 0 ? ` and its ${n} card${n === 1 ? "" : "s"}` : ""}? This cannot be undone.`,
@@ -1377,16 +1463,21 @@ function deleteBoard(id: string | null): void {
 
 function deleteBoardConfirmed(id: string): void {
   if (saved.boards.length <= 1) return;
+  // On to the board beside it in the switch: the next, else the previous.
+  const at = saved.boards.findIndex((b) => b.id === id);
   saved.boards = saved.boards.filter((b) => b.id !== id);
   setTasks(tasks.filter((t) => t.board !== id));
   page = null;
-  switchBoard(saved.boards[0].id);
+  switchBoard(saved.boards[Math.min(Math.max(0, at), saved.boards.length - 1)].id);
 }
 
-function showError(error: string): void {
+/** Say what is wrong with the page, and put the keyboard on the field at
+ *  fault when there is one. */
+function showError(error: string, field?: string): void {
   if (!page) return;
   page.error = error;
   render();
+  if (field) panel?.mutate({ kind: "setFocusKey", widgetKey: field });
 }
 
 function savePage(): void {
@@ -1443,7 +1534,15 @@ function pageEvent(e: { widget_key: string; event_type: string; payload?: unknow
     let i: number;
     if ((i = at(K.colUp)) > 0) [p.rows[i - 1], p.rows[i]] = [p.rows[i], p.rows[i - 1]];
     else if ((i = at(K.colDown)) >= 0 && i < p.rows.length - 1) [p.rows[i], p.rows[i + 1]] = [p.rows[i + 1], p.rows[i]];
-    else if ((i = at(K.colDelete)) >= 0 && p.rows.length > 1) p.rows.splice(i, 1);
+    else if ((i = at(K.colDelete)) >= 0 && p.rows.length > 1) {
+      // Focus goes to the row that took its place (or the new last
+      // one): the removed button's key is gone with its row.
+      p.rows.splice(i, 1);
+      p.error = "";
+      render();
+      panel?.mutate({ kind: "setFocusKey", widgetKey: `${K.colName}${p.rows[Math.min(i, p.rows.length - 1)].id}` });
+      return;
+    }
     else if (key === K.colAdd && p.rows.length < MAX_COLUMNS) {
       const id = freshId("column", [...p.rows.map((r) => r.id), ...currentBoard().columns.map((c) => c.id)]);
       p.rows.push({ id, name: "New column" });
@@ -1479,7 +1578,8 @@ function fileDropped(itemKey: string, target: string): void {
   if (folderId === undefined || folderId === card.item.folder) return;
   const why = guarded(src, "file", () => src.file!(card.item.id, folderId!), null);
   if (why) {
-    editor.setStatus(`Workboard: could not move ${card.item.title}: ${why}`);
+    say(`Could not move ${card.item.title}: ${why}`);
+    render();
     return;
   }
   refresh();
@@ -1508,6 +1608,15 @@ editor.on("widget_event", (e) => {
   }
   const payload = (e.payload ?? {}) as Record<string, unknown>;
   if (e.widget_key === BOARD_PICK_KEY) {
+    // The switch closed without a pick (Esc, a click on it): the keys go
+    // back to the cards. A closed switch takes ←/→ as "the next board",
+    // which a user reaching for the next card does not mean.
+    if (e.event_type === "dropdown_open" && payload.open === false && !page) {
+      const card = cardByKey(current);
+      if (card) reveal(card);
+      else focusLensStart();
+      return;
+    }
     if (e.event_type !== "change" || typeof payload.index !== "number") return;
     // The host shows the pick now; `render` puts the current board back
     // whenever the pick does not lead to it.
@@ -1550,6 +1659,8 @@ editor.on("widget_event", (e) => {
       selected.set(BOARD_KEY, key);
       current = key;
       pushedBoard = key;
+      // The hints say what the keys do to this card.
+      render();
     } else if (e.event_type === "activate") {
       const card = cardByKey(key);
       if (card) void openCard(card);
@@ -1566,6 +1677,9 @@ editor.on("widget_event", (e) => {
       if (key) {
         selected.set(e.widget_key, key);
         current = key;
+        onHeading.delete(e.widget_key);
+      } else if (item && groupIdOf(item) !== null) {
+        onHeading.set(e.widget_key, item);
       }
       if (typeof payload.index === "number") pushedRow.set(e.widget_key, payload.index);
       return;
@@ -1573,6 +1687,13 @@ editor.on("widget_event", (e) => {
     case "activate": {
       const card = cardByKey(item && cardKeyOf(item));
       if (card) void openCard(card);
+      // Enter on a group heading folds or unfolds it, as a click does.
+      const gid = item && groupIdOf(item);
+      if (gid) {
+        collapsed.has(gid) ? collapsed.delete(gid) : collapsed.add(gid);
+        pushedOpen.delete(e.widget_key);
+        syncHost();
+      }
       return;
     }
     case "expand": {
@@ -1627,8 +1748,27 @@ registerHandler(
 );
 registerHandler("workboard_delete_card", boardKey(() => deleteCard(focusedCard())));
 registerHandler("workboard_save_page", savePage);
-// Esc leaves a page for the board; on the board, it closes it.
-registerHandler("workboard_escape", () => (page ? closePage() : closeBoard()));
+// Esc leaves a page for the board — asking first when that would throw
+// edits away; on the board, it closes it.
+registerHandler("workboard_escape", () => {
+  if (!page) return closeBoard();
+  if (!pageDirty()) return closePage();
+  asking = { kind: "discard" };
+  confirm({
+    id: CONFIRM_ID,
+    title: "Discard changes?",
+    message: "Your changes on this page have not been saved.",
+    buttons: [
+      { id: "yes", label: "Discard", destructive: true },
+      { id: "no", label: "Keep editing" },
+    ],
+  });
+});
+registerHandler("workboard_columns", boardKey(editColumns));
+registerHandler("workboard_board_settings", boardKey(() => boardPage(saved.board)));
+// The command palette, over the board: the board's keymap holds every key
+// that reaches it, Ctrl+P included.
+registerHandler("workboard_palette", () => editor.executeAction("command_palette"));
 
 // The board's own commands. Moving, opening (Enter), folding (←/→ on a
 // heading) and stepping between Board columns (←/→ on a card) are the
@@ -1661,6 +1801,9 @@ editor.defineMode(
     ["Delete", "workboard_delete_card"],
     ["M-p", "workboard_unpin"],
     ["M-n", "workboard_select_next_waiting"],
+    ["M-c", "workboard_columns"],
+    ["M-b", "workboard_board_settings"],
+    ["C-p", "workboard_palette", "shortcut"],
     ["C-s", "workboard_save_page", "shortcut"],
     ["Escape", "workboard_escape"],
   ],
@@ -1714,6 +1857,21 @@ editor.registerCommand("Workboard: Open", "Your boards of tasks, workspaces and 
   terminalBypass: true,
 });
 editor.registerCommand("Workboard: New Card", "Add a card to the current board", "workboard_new_card", null, {
+  terminalBypass: true,
+});
+/** A board page from the palette: the board opens first when it is not up. */
+const fromPalette = (f: () => void) => () => {
+  if (!panel) openBoard();
+  if (!page) f();
+};
+registerHandler("workboard_new_board", fromPalette(() => boardPage(null)));
+registerHandler("workboard_edit_columns", fromPalette(editColumns));
+registerHandler("workboard_edit_board", fromPalette(() => boardPage(saved.board)));
+editor.registerCommand("Workboard: New Board", "Make a new board", "workboard_new_board", null, { terminalBypass: true });
+editor.registerCommand("Workboard: Columns", "Rename, reorder, add and remove the current board's columns", "workboard_edit_columns", null, {
+  terminalBypass: true,
+});
+editor.registerCommand("Workboard: Board Settings", "Rename the current board, pick what it shows, or delete it", "workboard_edit_board", null, {
   terminalBypass: true,
 });
 editor.registerCommand(

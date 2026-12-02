@@ -294,8 +294,8 @@ export function pageSpec(page: PageView): WidgetSpec {
           label: "Due",
           labelWidth: FORM_LABEL,
           value: page.due,
-          placeholder: "YYYY-MM-DD, or empty",
-          fieldWidth: 14,
+          placeholder: "YYYY-MM-DD",
+          fieldWidth: 12,
         }),
         dropdown(page.columns, { key: K.cardColumn, label: "Column", labelWidth: FORM_LABEL, selectedIndex: page.column }),
         // Framed: an empty multi-line field is otherwise blank rows.
@@ -396,6 +396,13 @@ export interface ViewInput {
   page?: PageView | null;
   /** Whether the board has a backend cards can be made in. */
   canAdd?: boolean;
+  /** The card under the cursor, as far as the hints need it. */
+  focused?: { deletable: boolean; pinned: boolean } | null;
+  /** A confirmation is up over the board: the hints are its keys. */
+  asking?: boolean;
+  /** The screen's width in cells: the header and the hints drop what does
+   *  not fit rather than run off the edge. */
+  width?: number;
 }
 
 /** What a card says about itself, one short phrase: its agent's question,
@@ -425,10 +432,12 @@ function utf8Len(s: string): number {
  *  row too long for the card fades out at the cut rather than ending in
  *  `…`, as the dock's cards do. */
 function splitRow(left: StyledSegment[], right: StyledSegment[]): TextPropertyEntry {
-  const entry = styledRow([...left, ...right]);
-  entry.properties = right.length === 0
-    ? { fadeTail: true }
-    : { align: "between", splitByte: left.reduce((n, seg) => n + utf8Len(seg.text), 0), fadeTail: true };
+  // With nothing on the right, a blank keeps the margin the card's left
+  // side has: a long name fades out a column short of the border, not
+  // against it.
+  const tail = right.length === 0 ? [{ text: " " }] : right;
+  const entry = styledRow([...left, ...tail]);
+  entry.properties = { align: "between", splitByte: left.reduce((n, seg) => n + utf8Len(seg.text), 0), fadeTail: true };
   return entry;
 }
 
@@ -448,13 +457,31 @@ function detailOf(card: Card): string {
  *  tabs), the buttons that change the board, then the counts of what needs
  *  you, flush right. */
 export function headerSpec(input: ViewInput, icons: Icons = PLAIN_ICONS): WidgetSpec {
+  // While a page is open the header is a title, not controls: nothing in
+  // it may act on the board behind the form, so nothing in it takes the
+  // focus or a click — Tab walks the form's own fields only.
+  if (input.page) {
+    return row(
+      spacer(1),
+      label([
+        { text: input.board.name, style: { bold: true } },
+        { text: "  — save or cancel to go back to the board", style: { fg: DIM } },
+      ]),
+      flexSpacer(),
+    );
+  }
   const capStyle = { fg: "ui.tab_active_bg" };
   const boardIndex = Math.max(0, input.boards.findIndex((b) => b.id === input.board.id));
+  // How much of the header fits: on a narrow screen the chords go first
+  // (the hints say them too), then the tabs' icons. A board name is cut to
+  // `NAME_MAX`, so one long name does not push everything off the edge.
+  const names = [...input.boards.map((b) => clip(b.name, NAME_MAX)), "+ New board…"];
+  const fit = headerFit(input, icons, names);
   // The row starts with a plain cell: a row takes its ground from its
   // first child, and a filled tab there would have painted the whole row.
   const parts: WidgetSpec[] = [
     spacer(1),
-    dropdown([...input.boards.map((b) => b.name), "+ New board…"], { key: BOARD_PICK_KEY, selectedIndex: boardIndex }),
+    dropdown(names, { key: BOARD_PICK_KEY, selectedIndex: boardIndex }),
     spacer(1),
   ];
   // One lens needs no switch: a task board is its columns.
@@ -466,9 +493,9 @@ export function headerSpec(input: ViewInput, icons: Icons = PLAIN_ICONS): Widget
       parts.push(active ? label(icons.capLeft, { style: capStyle }) : spacer(1));
       // The lens's shortcut, in the ink the hint bar gives its keys — said
       // on the tab it chooses, as Alt and the digit choose them.
-      parts.push(label([{ text: ` M-${i + 1}`, style: { fg: ACCENT, bold: true, ...fill } }]));
+      if (fit.chords) parts.push(label([{ text: ` M-${i + 1}`, style: { fg: ACCENT, bold: true, ...fill } }]));
       parts.push(
-        button(` ${withIcon(icons.lens[id], l.label)} `, {
+        button(fit.tight ? (fit.icons ? withIcon(icons.lens[id], l.label) : l.label) : ` ${fit.icons ? withIcon(icons.lens[id], l.label) : l.label} `, {
           key: `${LENS_KEY_PREFIX}${id}`,
           intent: active ? "primary" : "normal",
           bare: true,
@@ -483,18 +510,25 @@ export function headerSpec(input: ViewInput, icons: Icons = PLAIN_ICONS): Widget
       );
       parts.push(active ? label(icons.capRight, { style: capStyle }) : spacer(1));
     });
+    parts.push(spacer(1));
   }
-  const tool = (text: string, key: string) =>
+  // Each tool says its chord, as the lens tabs do: the header is where a
+  // keyboard user looks for how to reach it.
+  const tool = (chord: string, text: string, key: string) => [
+    ...(fit.chords ? [label([{ text: ` ${chord}`, style: { fg: ACCENT, bold: true } }])] : []),
     button(text, {
       key,
       bare: true,
       focusable: false,
       style: { fg: "ui.tab_inactive_fg" },
       hoverStyle: { fg: "ui.tab_active_fg", bg: "ui.tab_hover_bg" },
-    });
-  parts.push(spacer(2));
-  if (input.canAdd) parts.push(tool(" + Card ", ADD_KEY));
-  parts.push(tool(" Columns ", COLUMNS_KEY), tool(" Board… ", BOARD_EDIT_KEY));
+    }),
+  ];
+  // Narrower still, the tools go: their chords stay in the hints.
+  if (fit.tools) {
+    if (input.canAdd) parts.push(...tool("M-a", " + Card ", ADD_KEY));
+    parts.push(...tool("M-c", " Columns ", COLUMNS_KEY), ...tool("M-b", " Board… ", BOARD_EDIT_KEY));
+  }
   parts.push(spacer(2));
   const counts: StyledSegment[] = [];
   const words: Partial<Record<AgentState, string>> = { blocked: "waiting", done: "to review", working: "working" };
@@ -508,6 +542,49 @@ export function headerSpec(input: ViewInput, icons: Icons = PLAIN_ICONS): Widget
   }
   counts.push({ text: " " });
   return row(...parts, flexSpacer(), label(counts));
+}
+
+/** The most of a board's name the header's switch shows. */
+const NAME_MAX = 24;
+
+function clip(s: string, max: number): string {
+  const chars = [...s];
+  return chars.length <= max ? s : `${chars.slice(0, max - 1).join("")}…`;
+}
+
+/** Cells a header part takes, near enough: one per character. */
+const cells = (s: string) => [...s].length;
+
+/** Which of the header's extras fit `input.width`: the chords beside the
+ *  tabs and tools, and the lens icons. Unknown width: everything. */
+export function headerFit(
+  input: ViewInput,
+  icons: Icons,
+  names: string[],
+): { chords: boolean; icons: boolean; tight: boolean; tools: boolean } {
+  const width = input.width ?? 0;
+  const all = { chords: true, icons: true, tight: false, tools: true };
+  if (width <= 0) return all;
+  const measure = (chords: boolean, withIcons: boolean, tight = false, tools_ = true): number => {
+    let n = 1 + Math.max(...names.map(cells)) + 4 + 1;
+    if (input.lenses.length > 1) {
+      for (const id of input.lenses) {
+        const l = LENSES.find((x) => x.id === id)!;
+        n += 2 + (chords ? 4 : 0) + (tight ? 0 : 2) + cells(withIcons ? withIcon(icons.lens[id], l.label) : l.label);
+      }
+      n += 1;
+    }
+    const tools = !tools_ ? [] : [...(input.canAdd ? [" + Card "] : []), " Columns ", " Board… "];
+    for (const t of tools) n += (chords ? 4 : 0) + cells(t);
+    // The counts, flush right: about 12 cells each.
+    const counts = (["blocked", "done", "working"] as AgentState[]).filter((st) => input.cards.some((c) => stateOf(c) === st)).length;
+    return n + 2 + counts * 14;
+  };
+  if (measure(true, true) <= width) return all;
+  if (measure(false, true) <= width) return { ...all, chords: false };
+  if (measure(false, false) <= width) return { ...all, chords: false, icons: false };
+  if (measure(false, false, true) <= width) return { chords: false, icons: false, tight: true, tools: true };
+  return { chords: false, icons: false, tight: true, tools: false };
 }
 
 /** A list lens as one tree drawn as a table: a heading per group, a row
@@ -628,7 +705,17 @@ export function cardLines(card: Card, input: ViewInput): { primary: TextProperty
     second = splitRow([{ text: "   " }, { text: statusText(card), style: { fg: ALARM } }], []);
   } else if (item.labels?.length || item.notes) {
     const chips: StyledSegment[] = [{ text: "   " }];
-    for (const l of item.labels ?? []) chips.push({ text: `${l} `, style: { fg: labelInk(l), bold: true } });
+    // A dim `·` between labels, so `needs review` reads as one label and
+    // `needs · review` as two; and no two neighbours in one ink.
+    let prev = "";
+    (item.labels ?? []).forEach((l, i) => {
+      if (i > 0) chips.push({ text: " · ", style: { fg: DIM } });
+      let ink = labelInk(l);
+      if (ink === prev) ink = LABEL_INKS[(LABEL_INKS.indexOf(ink) + 1) % LABEL_INKS.length];
+      prev = ink;
+      chips.push({ text: l, style: { fg: ink, bold: true } });
+    });
+    if (item.labels?.length) chips.push({ text: " " });
     const notes = item.notes ? [{ text: `${icons.notes} `, style: { fg: DIM } }] : [];
     second = splitRow(chips, notes);
   } else {
@@ -686,17 +773,51 @@ export function boardSpec(groups: readonly Group[], input: ViewInput): WidgetSpe
   });
 }
 
-export function hints(lens: LensId, input: Pick<ViewInput, "lenses" | "canAdd">): HintEntry[] {
-  const out: HintEntry[] = [{ keys: "Enter", label: "open" }];
-  if (lens === "board" && input.canAdd) out.push({ keys: "M-a", label: "add" }, { keys: "M-d", label: "delete" });
+export function hints(
+  lens: LensId,
+  input: Pick<ViewInput, "lenses" | "canAdd" | "focused" | "cards" | "width">,
+): HintEntry[] {
+  const card = input.focused ?? null;
+  const any = input.cards.length > 0;
+  // Each with how much it is worth keeping on a narrow screen: the ones
+  // that say what a key does to this card first, Esc always.
+  const all: { h: HintEntry; keep: number }[] = [];
+  const add = (keys: string, label: string, keep: number) => all.push({ h: { keys, label }, keep });
+  if (any) add("Enter", "open", 9);
+  if (input.canAdd) add("M-a", "add", 8);
+  if (card?.deletable) add("M-d", "delete", 6);
+  if (card?.pinned) add("M-p", "unpin", 6);
   if (input.lenses.length > 1) {
-    out.push({ keys: "M-n", label: "next waiting" }, { keys: `Tab/M-1-${input.lenses.length}`, label: "lens" });
+    add("M-n", "next waiting", 3);
+    add(`Tab/M-1-${input.lenses.length}`, "lens", 5);
   }
-  if (lens === "board") out.push({ keys: "drag/S-←↑↓→", label: "move" });
-  if (lens === "folders") out.push({ keys: "drag", label: "file in folder" });
-  out.push({ keys: "M-←/→", label: "board" }, { keys: "Esc", label: "close" });
-  return out;
+  if (lens === "board" && any) add("drag/S-←↑↓→", "move", 4);
+  if (lens !== "board" && any) add("←/→", "fold", 2);
+  if (lens === "folders") add("drag", "file in folder", 2);
+  add("M-c/M-b", "columns/board", 5);
+  add("M-←/→", "board", 4);
+  add("Esc", "close", 10);
+  return fitHints(all, input.width ?? 0);
 }
+
+/** `all` in order, less the least worth keeping until they fit `width`
+ *  (a hint takes its keys, a space, its label and a two-cell gap). */
+function fitHints(all: { h: HintEntry; keep: number }[], width: number): HintEntry[] {
+  const size = (xs: typeof all) => xs.reduce((n, x) => n + cells(x.h.keys) + 1 + cells(x.h.label) + 2, 2);
+  let xs = all;
+  while (width > 0 && size(xs) > width && xs.length > 1) {
+    const least = xs.reduce((m, x) => (x.keep < m.keep ? x : m));
+    xs = xs.filter((x) => x !== least);
+  }
+  return xs.map((x) => x.h);
+}
+
+/** The confirmation dialog's keys, while one is up over the board. */
+export const ASKING_HINTS: HintEntry[] = [
+  { keys: "Tab/←→", label: "choose" },
+  { keys: "Enter", label: "confirm" },
+  { keys: "Esc", label: "cancel" },
+];
 
 /** The whole panel. */
 export function panelSpec(input: ViewInput): WidgetSpec {
@@ -710,7 +831,7 @@ export function panelSpec(input: ViewInput): WidgetSpec {
       pageSpec(input.page),
       ...notice,
       divider({ style: { fg: RULE } }),
-      hintBar(pageHints(input.page)),
+      hintBar(input.asking ? ASKING_HINTS : pageHints(input.page)),
     );
   }
   const groups = groupsFor(input.lens, input.cards, input.board, input.filing);
@@ -732,7 +853,7 @@ export function panelSpec(input: ViewInput): WidgetSpec {
     ...filler,
     ...notice,
     divider({ style: { fg: RULE } }),
-    hintBar(hints(input.lens, input)),
+    hintBar(input.asking ? ASKING_HINTS : hints(input.lens, input)),
   );
 }
 

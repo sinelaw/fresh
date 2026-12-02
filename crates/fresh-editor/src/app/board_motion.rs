@@ -409,6 +409,7 @@ impl crate::app::Editor {
                 widget_key.clone(),
                 WidgetInstanceState::Board {
                     selected: Some(key.clone()),
+                    back: None,
                 },
             );
         }

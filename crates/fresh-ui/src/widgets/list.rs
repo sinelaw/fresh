@@ -894,7 +894,7 @@ impl<M: 'static> Component<M> for List<M> {
             // token moves — so a wheel since then is not fought, and a layout
             // since then is still answered.
             (Some(token), Some(a), Some(sel)) => {
-                let (top, _) = band_of(sel);
+                let (top, rows) = band_of(sel);
                 let key = self.source.key_of(sel);
                 let armed_on = |t: u64| match self.follow_by_token {
                     true => (None, t),
@@ -907,6 +907,12 @@ impl<M: 'static> Component<M> for List<M> {
                 }
                 let armed = a.clone();
                 let row = s.followed.get_or(armed_on(token), || {
+                    // Armed: the whole band in view once, as a moved
+                    // selection is shown (a row taller than one cell — a
+                    // card — would otherwise show only its first), and its
+                    // top kept in view from then on.
+                    armed.reveal(top + rows.saturating_sub(1));
+                    armed.reveal(top);
                     armed.follow(top);
                     key.clone()
                 });

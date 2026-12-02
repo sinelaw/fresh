@@ -1822,7 +1822,9 @@ fn board_node(
                     l.normalize_widths();
                 }
                 let mut rows = crate::widgets::render::render_board_card(&lines, card_w);
-                let is_selected = selected.as_deref() == Some(card.key.as_str());
+                // While a card is dragged its gap is the place to look, not
+                // the selection it may have left behind.
+                let is_selected = !dragging && selected.as_deref() == Some(card.key.as_str());
                 let hovered = !is_selected && !dragging && cx.hovered_item_key == card.key;
                 for r in rows.iter_mut() {
                     if is_selected {
@@ -1892,6 +1894,17 @@ fn board_node(
             })
             .focusable(false)
             .selection(at)
+            // Keep the selected card in view on every layout, re-armed
+            // whenever it moves: a card moved to another place keeps its
+            // key, which alone does not count as a move to reveal, and a
+            // resize leaves a one-shot reveal answered against the old
+            // height. A wheel still scrolls away until the next move.
+            .follow_selection({
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                (selected.as_deref(), at).hash(&mut h);
+                h.finish()
+            })
             .scrollbar_when(cx.scrollbar_reveal)
             .scrollbar_theme(bar_ink())
             .scrollbar_gutter()
@@ -2723,7 +2736,20 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
             // legend too, which is how the label came out tinted when the
             // whole top row was recoloured. See the card list arm for the
             // other half of the marker and for why it is a redesign.
+            // A box around a field that has the keys says so on its ring,
+            // in the ink a focused field's brackets wear: a multi-line field
+            // has no brackets, and its focused rows differ from the rest by
+            // a shade of background that a dark theme all but hides.
+            let child_focused = cx.is_focused(child.key());
             let (corners, ring) = match site.card_selected {
+                false if child_focused => (
+                    fresh_ui::BorderStyle::Rounded,
+                    cx.surface
+                        .clone()
+                        .with_fg(Paint::key(crate::widgets::render::KEY_FOCUSED_BG))
+                        .plus(Attrs::BOLD)
+                        .to_string(),
+                ),
                 false => (fresh_ui::BorderStyle::Rounded, cx.surface.to_string()),
                 true => (
                     fresh_ui::BorderStyle::Heavy,

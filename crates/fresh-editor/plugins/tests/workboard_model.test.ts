@@ -334,17 +334,18 @@ eq([formatAge(3000), formatAge(42_000), formatAge(4 * 60_000), formatAge(5 * 360
 
 // ── A task's fields as typed ───────────────────────────────────────────────
 
-eq(parseLabels(" bug, urgent ,, bug,docs "), ["bug", "urgent", "docs"], "labels: trimmed, empties and repeats dropped");
+eq(parseLabels(" bug, urgent ,, bug,docs , UI, ui"), ["bug", "urgent", "docs", "UI"], "labels: trimmed, empties and repeats (in any case) dropped");
 eq([parseDue(""), parseDue("2026-12-05"), parseDue("2026-02-30"), parseDue("next week")], [{ due: null }, { due: "2026-12-05" }, null, null], "due: a real date, or empty; anything else is refused");
 const noon = Date.parse("2026-12-02T12:00:00");
 eq(
-  ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-25"].map((d) => dueText(d, noon)),
+  ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-25", "2027-12-25"].map((d) => dueText(d, noon)),
   [
     { text: "2d overdue", tone: "overdue" },
     { text: "due yesterday", tone: "overdue" },
     { text: "due today", tone: "soon" },
     { text: "due tomorrow", tone: "soon" },
     { text: "due Dec 25", tone: "later" },
+    { text: "due Dec 25 2027", tone: "later" },
   ],
   "due: how it reads, and how urgent",
 );

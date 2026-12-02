@@ -13,23 +13,23 @@ You start with two boards:
 
 ## Boards
 
-The board's name, at the top left, switches between boards; its last entry, **+ New board…**, makes one. `Alt+←` and `Alt+→` step to the board before or after. The board reopens on the one you used last.
+The board's name, at the top left, switches between boards; its last entry, **+ New board…** (or **Workboard: New Board**), makes one. `Alt+←` and `Alt+→` step to the board before or after. The board reopens on the one you used last, and each board on the card you left it on.
 
-**Board…** in the header changes the current board: its name, and which kinds of card it shows — your own cards, Orchestrator workspaces, agents running outside the editor, sessions found in history, and any a plugin adds. A new board starts with only your own cards, in To do / Doing / Done. **Delete board** removes a board and the cards made on it (it asks first); workspaces and sessions it showed are not touched.
+**Board…** in the header (`Alt+B`, or **Workboard: Board Settings**) changes the current board: its name, and which kinds of card it shows — your own cards, Orchestrator workspaces, agents running outside the editor, sessions found in history, and any a plugin adds. A new board starts with only your own cards, in To do / Doing / Done. **Delete board** removes a board and the cards made on it (it asks first); workspaces and sessions it showed are not touched.
 
-**Columns** in the header edits the current board's columns: rename one in place, move it with **↑** **↓**, remove it with **✕** (its cards move to the first column), or **+ Add column**. `Ctrl+S` saves.
+**Columns** in the header (`Alt+C`, or **Workboard: Columns**) edits the current board's columns: rename one in place, move it with **↑** **↓**, remove it with **✕** (its cards move to the first column), or **+ Add column**. `Ctrl+S` saves.
 
 ## Cards
 
 Press `Alt+A` (or **+ Card**, or run **Workboard: New Card**) to add a card to the column under the cursor. A card has:
 
 - a **title**;
-- **labels**, typed comma-separated (`bug, urgent`), shown as coloured chips — each label always gets the same colour;
-- a **due date**, `YYYY-MM-DD`, shown on the card as *due tomorrow*, *due Dec 25*, or in red once overdue;
+- **labels**, typed comma-separated (`bug, urgent`; `UI` and `ui` are one label), shown as coloured words with a `·` between them;
+- a **due date**, `YYYY-MM-DD`, shown on the card as *due tomorrow*, *due Dec 25* (with the year when it is not this one), or in red once overdue;
 - **notes**, free text, marked on the card with **≡**;
 - its **column**.
 
-`Tab` walks the fields and `Ctrl+S` saves; `Esc` goes back to the board without saving. `Enter` (or `Alt+E`) on one of your cards opens it again; `Delete` (or `Alt+D`) deletes it, after asking.
+`Tab` walks the fields and `Ctrl+S` saves; a field it cannot save gets the keyboard and says why. `Esc` goes back to the board, asking first if you changed anything. `Enter` (or `Alt+E`) on one of your cards opens it again; `Delete` (or `Alt+D`) deletes it, after asking.
 
 A new card goes to the bottom of its column, and the cards stay in the order you put them. To move one, drag it with the mouse — to another column, or up or down its own. The card leaves a gap where it was; the column under the pointer opens one where it would land, pushing its cards down; drop it, and it takes that place while the gap it left closes. Let go anywhere off the board and it goes back. From the keyboard, `Shift+←` / `Shift+→` move the card under the cursor a column, and `Shift+↑` / `Shift+↓` one place up or down. Your cards and boards are saved with the editor, so they are the same in every project. Each card and each board is saved on its own, so two Fresh windows open at once (two projects) never overwrite each other's; one shows what the other added the next time it starts.
 
@@ -77,21 +77,23 @@ Both are refreshed when the board opens and periodically while it is open. The s
 
 ## Keys
 
-The list lenses are ordinary lists, so they answer the keys and the mouse the way every list in Fresh does: `↑` `↓` move, a click selects, a double click or `Enter` opens. The wheel scrolls one row per notch. The Board lens is a board: `↑` `↓` move within a column, `←` `→` to the card beside in the next column that has cards (empty columns are skipped), `Home` / `End` to a column's ends; each column scrolls on its own, a row per notch.
+The list lenses are ordinary lists, so they answer the keys and the mouse the way every list in Fresh does: `↑` `↓` `Home` `End` move, a click selects, a double click or `Enter` opens; on a heading, `←` `→`, `Enter` or a click fold it. The wheel scrolls one row per notch. The Board lens is a board: `↑` `↓` move within a column, `←` `→` to the card beside in the next column that has cards (empty columns are skipped; stepping back lands on the card you came from), `Home` / `End` to a column's ends; each column scrolls on its own, a row per notch.
 
 | Key | Action |
 | --- | --- |
 | `Enter`, `Alt+E` | Open the card: your own in its editor; a workspace, which closes the board (if it cannot be opened, the board stays, with the reason); a session that opens outside the editor asks first and leaves the board open |
-| `Alt+A` | Add a card to the column under the cursor |
+| `Alt+A` | Add a card to the column under the cursor (from a list lens, on the Board; cancelling goes back) |
+| `Alt+C`, `Alt+B` | The board's columns; the board's settings |
 | `Delete`, `Alt+D` | Delete your card (asks first) |
 | Drag, `Shift+←` `Shift+→` `Shift+↑` `Shift+↓` | Board: move the card to another column, or up or down its own |
 | `Alt+P` | Board: unpin the card |
 | `Alt+←` `Alt+→` | The board before or after |
 | `Alt+N` | Move to the next card that needs you: each waiting one, then each finished one, then round again |
 | `Tab` / `Shift+Tab`, `Alt+1`–`Alt+4` | Change lens (on a board that shows agents) |
-| `Esc` | Close (from a card's page, back to the board) |
+| `Ctrl+P` | The command palette, over the board |
+| `Esc` | Close (from a page, back to the board) |
 
-The board's shortcuts are `Alt` chords rather than plain letters, so a letter typed on the board is never taken as a command.
+The board's shortcuts are `Alt` chords rather than plain letters, so a letter typed on the board is never taken as a command. The header shows each one beside what it does, and the hint line at the bottom what the keys do to the card under the cursor; on a narrow screen both drop what does not fit, `Esc` last.
 
 ## Status-bar beacon
 

@@ -73,7 +73,7 @@ pub fn resolve(
 ) -> Option<At> {
     let cols = columns(spec);
     let stored = match states.get(widget_key) {
-        Some(WidgetInstanceState::Board { selected }) => selected.clone(),
+        Some(WidgetInstanceState::Board { selected, .. }) => selected.clone(),
         _ => None,
     };
     let seed = match spec {
@@ -86,20 +86,32 @@ pub fn resolve(
         .or_else(|| first_card(cols))
 }
 
-/// Select `to`, queueing `select` when the selection moved.
+/// The card `←`/`→` last left on this board (see `WidgetInstanceState`).
+fn back_of(widget_key: &str, states: &HashMap<String, WidgetInstanceState>) -> Option<String> {
+    match states.get(widget_key) {
+        Some(WidgetInstanceState::Board { back, .. }) => back.clone(),
+        _ => None,
+    }
+}
+
+/// Select `to`, queueing `select` when the selection moved. `back` is the
+/// card a step across leaves (`None`: keep the one recorded).
 fn select(
     spec: &WidgetSpec,
     widget_key: &str,
     panel: &mut crate::widgets::WidgetPanelState,
     to: Option<At>,
+    back: Option<String>,
     fx: &mut super::KeyFx,
 ) {
     let Some(to) = to else { return };
     let from = resolve(spec, widget_key, &panel.instance_states);
+    let back = back.or_else(|| back_of(widget_key, &panel.instance_states));
     panel.instance_states.insert(
         widget_key.to_string(),
         WidgetInstanceState::Board {
             selected: Some(to.key.clone()),
+            back,
         },
     );
     if from.as_ref() != Some(&to) {
@@ -111,14 +123,17 @@ fn select(
     }
 }
 
-/// The card `delta` columns from `at` in the next column that has cards,
-/// at the nearest height.
-fn across(cols: &[BoardColumn], at: &At, delta: i32) -> Option<At> {
+/// The card `delta` columns from `at` in the next column that has cards:
+/// `back` when it is in that column (the card a step across came from, so
+/// `→` then `←` returns to it), else the one at the nearest height.
+fn across(cols: &[BoardColumn], at: &At, delta: i32, back: Option<&str>) -> Option<At> {
     let mut c = at.column as i32 + delta;
     while c >= 0 && (c as usize) < cols.len() {
         let col = &cols[c as usize];
         if !col.cards.is_empty() {
-            let i = at.index.min(col.cards.len() - 1);
+            let i = back
+                .and_then(|b| col.cards.iter().position(|x| x.key == b && x.gap.is_none()))
+                .unwrap_or_else(|| at.index.min(col.cards.len() - 1));
             return Some(At {
                 column: c as usize,
                 index: i,
@@ -202,7 +217,26 @@ impl WidgetImpl for Board {
         };
         let cols = columns(spec);
         let Some(at) = resolve(spec, widget_key, &panel.instance_states) else {
-            return super::KeyDisposition::Pass;
+            // A board with no cards still holds the keys it would use: an
+            // arrow passed on walks focus out to whatever is beside it (a
+            // header's dropdown, which takes ←/→ as "the next option").
+            let nav = matches!(
+                key.code(),
+                KeyCode::Up
+                    | KeyCode::Down
+                    | KeyCode::Left
+                    | KeyCode::Right
+                    | KeyCode::Home
+                    | KeyCode::End
+                    | KeyCode::PageUp
+                    | KeyCode::PageDown
+            );
+            let mods = key.mods();
+            return if nav && (mods.is_empty() || mods == KeyModifiers::SHIFT) {
+                super::KeyDisposition::Consumed
+            } else {
+                super::KeyDisposition::Pass
+            };
         };
         let mods = key.mods();
         if mods == KeyModifiers::SHIFT {
@@ -228,8 +262,17 @@ impl WidgetImpl for Board {
         let to = match key.code() {
             KeyCode::Up => within(cols, &at, at.index.saturating_sub(1)),
             KeyCode::Down => within(cols, &at, at.index + 1),
-            KeyCode::Left => across(cols, &at, -1),
-            KeyCode::Right => across(cols, &at, 1),
+            KeyCode::Left | KeyCode::Right => {
+                let back = back_of(widget_key, &panel.instance_states);
+                let dx = if key.code() == KeyCode::Left { -1 } else { 1 };
+                match across(cols, &at, dx, back.as_deref()) {
+                    Some(to) => {
+                        select(spec, widget_key, panel, Some(to), Some(at.key.clone()), fx);
+                        return super::KeyDisposition::Consumed;
+                    }
+                    None => return super::KeyDisposition::Pass,
+                }
+            }
             KeyCode::Home => within(cols, &at, 0),
             KeyCode::End => within(cols, &at, usize::MAX),
             KeyCode::PageUp => within(cols, &at, at.index.saturating_sub(5)),
@@ -247,7 +290,7 @@ impl WidgetImpl for Board {
         // passed on, so the panel can move focus that way.
         match to {
             Some(to) => {
-                select(spec, widget_key, panel, Some(to), fx);
+                select(spec, widget_key, panel, Some(to), None, fx);
                 super::KeyDisposition::Consumed
             }
             None if matches!(key.code(), KeyCode::Left | KeyCode::Right) => {
@@ -275,6 +318,7 @@ impl WidgetImpl for Board {
                         widget_key.to_string(),
                         WidgetInstanceState::Board {
                             selected: Some(k.to_string()),
+                            back: None,
                         },
                     );
                 }
@@ -347,6 +391,7 @@ mod tests {
             "b".into(),
             WidgetInstanceState::Board {
                 selected: Some("d".into()),
+                back: None,
             },
         );
         assert_eq!(resolve(&spec, "b", &states).unwrap().column, 2);
@@ -375,6 +420,7 @@ mod tests {
             "b".into(),
             WidgetInstanceState::Board {
                 selected: Some("zz".into()),
+                back: None,
             },
         );
         assert_eq!(at(&spec, &states), "a");
@@ -391,17 +437,22 @@ mod tests {
             key: "c".into(),
         };
         assert_eq!(
-            across(&columns, &c, 1).unwrap().key,
+            across(&columns, &c, 1, None).unwrap().key,
             "d",
             "over the empty column, at the nearest height"
         );
-        assert_eq!(across(&columns, &c, -1), None, "a wall");
+        assert_eq!(across(&columns, &c, -1, None), None, "a wall");
         let d = At {
             column: 2,
             index: 0,
             key: "d".into(),
         };
-        assert_eq!(across(&columns, &d, -1).unwrap().key, "a");
+        assert_eq!(across(&columns, &d, -1, None).unwrap().key, "a");
+        assert_eq!(
+            across(&columns, &d, -1, Some("c")).unwrap().key,
+            "c",
+            "back onto the card it came from"
+        );
     }
 
     #[test]

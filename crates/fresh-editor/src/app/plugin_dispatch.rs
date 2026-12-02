@@ -6376,6 +6376,7 @@ impl Editor {
                             widget_key.clone(),
                             crate::widgets::WidgetInstanceState::Board {
                                 selected: Some(key),
+                                back: None,
                             },
                         );
                     }

@@ -146,6 +146,15 @@ impl WidgetImpl for Tree {
                 };
                 select_move(spec, widget_key, panel, delta, fx);
             }
+            // The first and last visible rows, as every list goes there.
+            (KeyCode::Home, m) | (KeyCode::End, m) if m.is_empty() => {
+                let delta = if key.code() == KeyCode::Home {
+                    -(1 << 24)
+                } else {
+                    1 << 24
+                };
+                select_move(spec, widget_key, panel, delta, fx);
+            }
             // An arrow that expands, collapses or climbs to a parent is the
             // tree's; one with nothing to do here — a leaf with no parent,
             // or nothing selected — is not, and passes, so the panel moves

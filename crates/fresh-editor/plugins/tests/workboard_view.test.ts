@@ -153,7 +153,7 @@ eq(boardOf(board).columns.flatMap((c: Any) => c.cards).every((c: Any) => c.dragg
   eq(asking.key, "workspaces:ws-rate-limit", "card: keyed by its card key, what select / activate / move name");
   eq(segText(asking.lines[0]), "● rate-limit | <1m", "card: its mark, its name and how long");
   eq(asking.lines[0].properties.align, "between", "card: the age sits flush right");
-  eq(segText(asking.lines[1]), "Postgres or Redis?", "card: a waiting agent's second line is its question");
+  eq(segText(asking.lines[1]), "Postgres or Redis? | ", "card: a waiting agent's second line is its question");
   eq(segText(cardsIn(board, 3)[0].lines[1]), "api · tab-names | ±1", "card: otherwise, where it is and what changed");
   const nerdReview = cardsIn(panelSpec(input({ lens: "board", nerd: true })), 3)[0];
   eq(segText(nerdReview.lines[1]), "\uf401 api  \ue0a0 tab-names | ±1", "card: with Nerd Font icons, the project and branch wear theirs");
@@ -184,9 +184,9 @@ eq(headingsOf(tspec), ["To do  2", "Doing  1", "Done  0"], "tasks: a task board'
   const notes = todo[0];
   eq(segText(notes.lines[0]), "○ Write notes | due yesterday", "task: a plain mark, its title, and when it is due");
   eq(notes.lines[0].segments.at(-1).style.fg, "diagnostic.error_fg", "task: overdue in the alarm ink");
-  eq(segText(notes.lines[1]), "docs urgent | ≡", "task: its labels as chips, and a mark for notes");
+  eq(segText(notes.lines[1]), "docs · urgent | ≡", "task: its labels as chips, and a mark for notes");
   eq(notes.lines[1].segments[1].style.fg, labelInk("docs"), "task: each label wears its own ink, always the same one");
-  eq(segText(todo[1].lines[0]), "○ Plain", "task: no age on a plain card");
+  eq(segText(todo[1].lines[0]), "○ Plain | ", "task: no age on a plain card");
   eq(segText(doing[0].lines[0]), "○ Review PR | due Dec 25", "task: a date further off reads as a date");
 }
 eq(all(tspec, "button").filter((b: Any) => b.key?.startsWith("lens:")).length, 0, "tasks: one lens, so no lens tabs");
@@ -235,8 +235,25 @@ eq(headingsOf(panelSpec(tinput({ cards: [] }))), ["To do  0", "Doing  0", "Done 
 // ── Hints ──────────────────────────────────────────────────────────────────
 
 const hintKeys = (spec: Any) => all(spec, "hintBar")[0].entries.map((e: Any) => e.keys);
-eq(hintKeys(tspec), ["Enter", "M-a", "M-d", "drag/S-←↑↓→", "M-←/→", "Esc"], "hints: a task board — add, delete, move, boards");
-eq(hintKeys(inbox), ["Enter", "M-n", "Tab/M-1-4", "M-←/→", "Esc"], "hints: the Inbox — next waiting, lenses, boards");
+eq(
+  hintKeys(panelSpec(tinput({ focused: { deletable: true, pinned: false } }))),
+  ["Enter", "M-a", "M-d", "drag/S-←↑↓→", "M-c/M-b", "M-←/→", "Esc"],
+  "hints: a task board — add, delete this card, move, columns and board, boards",
+);
+eq(hintKeys(tspec), ["Enter", "M-a", "drag/S-←↑↓→", "M-c/M-b", "M-←/→", "Esc"], "hints: no delete for a card that cannot be deleted");
+eq(
+  hintKeys(panelSpec(input({ lens: "board", focused: { deletable: false, pinned: true } }))),
+  ["Enter", "M-a", "M-p", "M-n", "Tab/M-1-4", "drag/S-←↑↓→", "M-c/M-b", "M-←/→", "Esc"],
+  "hints: unpin, on a pinned card",
+);
+eq(hintKeys(inbox), ["Enter", "M-a", "M-n", "Tab/M-1-4", "←/→", "M-c/M-b", "M-←/→", "Esc"], "hints: the Inbox — next waiting, lenses, fold, boards");
+eq(hintKeys(panelSpec(tinput({ cards: [] }))), ["M-a", "M-c/M-b", "M-←/→", "Esc"], "hints: an empty board — only what does something");
+eq(
+  hintKeys(panelSpec(tinput({ width: 60, focused: { deletable: true, pinned: false } }))),
+  ["Enter", "M-a", "M-d", "Esc"],
+  "hints: a narrow screen keeps what matters most, and Esc",
+);
+eq(hintKeys(panelSpec(tinput({ asking: true }))), ["Tab/←→", "Enter", "Esc"], "hints: a dialog's keys while one is up");
 eq(
   [...hintKeys(tspec), ...hintKeys(inbox)].filter((k: string) => /^[^A-Z]$/.test(k) || /^[a-z0-9[\]<>]( |$)/.test(k)),
   [],

@@ -3562,6 +3562,37 @@ pub fn render_board_gap(
     rows
 }
 
+/// Terminal columns `ch` takes: two for a wide (CJK, emoji) character,
+/// none for a combining mark, one otherwise.
+fn char_cols(ch: char) -> usize {
+    unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0)
+}
+
+/// Terminal columns `s` takes.
+fn col_width(s: &str) -> usize {
+    s.chars().map(char_cols).sum()
+}
+
+/// `s` padded with spaces to `cols` columns (unchanged when wider).
+fn pad_to_cols(mut s: String, cols: usize) -> String {
+    let w = col_width(&s);
+    s.extend(std::iter::repeat_n(' ', cols.saturating_sub(w)));
+    s
+}
+
+/// Byte length of the longest prefix of `s` that fits in `cols` columns.
+fn take_cols(s: &str, cols: usize) -> usize {
+    let mut used = 0;
+    for (i, ch) in s.char_indices() {
+        let w = char_cols(ch);
+        if used + w > cols {
+            return i;
+        }
+        used += w;
+    }
+    s.len()
+}
+
 /// Output of `render_text_input` — the rendered entry plus the
 /// byte offset within `entry.text` where the host should place the
 /// hardware cursor when this input is focused.
@@ -3631,7 +3662,7 @@ pub fn render_text_input(
     placeholder: Option<&str>,
     max_visible_chars: u32,
     field_width: u32,
-    full_width: bool,
+    _full_width: bool,
     scroll_chars: u32,
 ) -> RenderedTextInput {
     // Placeholder visibility: the value-empty state, regardless of
@@ -3671,71 +3702,48 @@ pub fn render_text_input(
         let cursor = if focused { Some(0usize) } else { None };
         (inner, cursor)
     } else if show_placeholder {
-        // Constant-width placeholder: pad / truncate the hint to
-        // the same total_inner width the value would occupy, so
-        // the bracketed field has a stable visual size whether
-        // the user has typed yet or not. Same `pad_extra = 1`
-        // rule as the value path (under `full_width`) so the
-        // closing bracket doesn't shift on focus.
-        let target = field_width as usize;
-        let pad_extra = if focused || full_width { 1 } else { 0 };
-        let total_inner = target + pad_extra;
+        // Constant-width placeholder: pad / truncate the hint to the
+        // same width the value would take, so the bracketed field has
+        // one size whether the user has typed yet or not.
+        let total_inner = field_width as usize + 1;
         let raw = placeholder.unwrap_or("");
-        let raw_chars: Vec<char> = raw.chars().collect();
-        let inner = if raw_chars.len() <= total_inner {
-            let mut s = raw.to_string();
-            while s.chars().count() < total_inner {
-                s.push(' ');
-            }
-            s
+        let inner = if col_width(raw) <= total_inner {
+            pad_to_cols(raw.to_string(), total_inner)
         } else {
-            // Tail-truncate the placeholder with `…` so a long
-            // hint doesn't bleed past the field.
-            let keep = total_inner.saturating_sub(1);
-            let prefix: String = raw_chars.iter().take(keep).collect();
-            format!("{}…", prefix)
+            // Tail-truncate the placeholder with `…` so a long hint
+            // doesn't bleed past the field.
+            let keep = take_cols(raw, total_inner.saturating_sub(1));
+            pad_to_cols(format!("{}…", &raw[..keep]), total_inner)
         };
         let cursor = if focused { Some(0usize) } else { None };
         (inner, cursor)
     } else if field_width > 0 {
-        // Constant-width. Visible value occupies `target` chars;
-        // when focused (or when the caller asked for `full_width`,
-        // which stabilises the visual width across focus
-        // transitions) we add one trailing pad space so the cursor
-        // never lands on the closing bracket.
+        // Constant-width, in terminal columns (a CJK character or an
+        // emoji takes two). The value gets `target` columns and one
+        // trailing pad column follows it, focused or not, so the caret
+        // never lands on the closing bracket and the `]` — with whatever
+        // follows it on the row — stays put as focus comes and goes.
         let target = field_width as usize;
-        let pad_extra = if focused || full_width { 1 } else { 0 };
-        let total_inner = target + pad_extra;
-        let value_chars: Vec<char> = value.chars().collect();
-        if value_chars.len() <= target {
-            // Short or exact-fit value: pad with trailing spaces
-            // to total_inner. Cursor at byte k of value lands at
-            // byte k of inner.
-            // The deficit is known: counting the string again after every
-            // space made this quadratic, and unbounded when a caller asked
-            // for an unbounded width.
-            let mut padded = value.to_string();
-            padded.extend(std::iter::repeat_n(
-                ' ',
-                total_inner.saturating_sub(value_chars.len()),
-            ));
-            (padded, Some(raw_cursor_byte))
+        let total_inner = target + 1;
+        let widths: Vec<usize> = value.chars().map(char_cols).collect();
+        let n = widths.len();
+        if widths.iter().sum::<usize>() <= target {
+            // Short or exact-fit value: pad to the field's width. The
+            // caret at byte k of the value is at byte k of `inner`.
+            (
+                pad_to_cols(value.to_string(), total_inner),
+                Some(raw_cursor_byte),
+            )
         } else {
-            // Long value: a `target`-wide window slides over it,
+            // Long value: a `target`-column window slides over it,
             // following the caret, with `…` on whichever end is cut
-            // off. Before this the field was pinned to the *tail* and
-            // a caret in the hidden head was clamped to the first
-            // visible char — so Home / Left / Ctrl+Left walked the
-            // caret back through text that was never painted, and the
-            // start of a long value could not be seen while editing
-            // it. When focused, a trailing pad space follows the
-            // window (the caret parks there at end-of-value).
-            let n = value_chars.len();
-            // Byte offset of every char boundary, so a window edge
-            // (a char index) slices the value without re-walking it.
+            // off. The view holds still while the caret moves inside it
+            // and slides only when the caret would leave. Unfocused, it
+            // shows the value's start: what the field holds, read from
+            // the beginning.
             let mut char_bytes: Vec<usize> = Vec::with_capacity(n + 1);
             let mut acc = 0usize;
-            for ch in &value_chars {
+            for ch in value.chars() {
                 char_bytes.push(acc);
                 acc += ch.len_utf8();
             }
@@ -3746,45 +3754,59 @@ pub fn render_text_input(
                 .iter()
                 .rposition(|&b| b <= raw_cursor_byte)
                 .unwrap_or(0);
-            // Columns a window starting at `start` can spend on value
-            // chars, and whether it needs a closing `…`: each cut end
-            // costs one column, and the right `…` is only worth
-            // painting if a value char still fits beside it.
+            // The chars from `start` that fit in `cols` columns.
+            let fit = |start: usize, cols: usize| -> usize {
+                let mut used = 0;
+                let mut end = start;
+                while end < n && used + widths[end] <= cols {
+                    used += widths[end];
+                    end += 1;
+                }
+                end
+            };
+            // Where a window starting at `start` ends, and whether it
+            // needs a closing `…`: each cut end costs one column, and
+            // the right `…` is only worth painting if a value char still
+            // fits beside it.
             let window_at = |start: usize| -> (usize, bool) {
                 let budget = target.saturating_sub(usize::from(start > 0));
-                if budget >= 2 && start + budget < n {
-                    (budget - 1, true)
+                let end = fit(start, budget);
+                if end < n && budget >= 2 {
+                    (fit(start, budget - 1), true)
                 } else {
-                    (budget, false)
+                    (end, false)
                 }
             };
-            // Never scroll past the point where the window still ends
-            // at the value's end — no blank columns at the tail.
-            let max_start = n.saturating_sub(target.saturating_sub(1));
-            let mut start = (scroll_chars as usize).min(max_start);
-            // Follow the caret: pull the window back when the caret
-            // walks off the head, push it on when it walks off the
-            // tail, and otherwise leave it exactly where the user left
-            // it. Moving `start` can add or drop an `…`, which changes
-            // the column budget, so re-check — it settles in two
-            // passes.
-            for _ in 0..3 {
-                let (cap, _) = window_at(start);
-                let end = (start + cap).min(n);
+            // Never scroll past the point where the window still ends at
+            // the value's end — no blank columns at the tail.
+            let mut max_start = n;
+            while max_start > 0 && window_at(max_start - 1).0 >= n {
+                max_start -= 1;
+            }
+            let mut start = if focused {
+                (scroll_chars as usize).min(max_start)
+            } else {
+                0
+            };
+            if focused {
+                // Follow the caret: pull the window back when it walks
+                // off the head, push it on when it walks off the tail.
                 if cursor_char < start {
                     start = cursor_char;
-                } else if cursor_char > end || (cursor_char == end && end < n) {
-                    // Park the caret on the window's last column.
-                    start = (cursor_char + 1).saturating_sub(cap).min(max_start);
                 } else {
-                    break;
+                    while start < max_start {
+                        let (end, _) = window_at(start);
+                        if cursor_char < end || (cursor_char == end && end == n) {
+                            break;
+                        }
+                        start += 1;
+                    }
                 }
             }
-            let (cap, right_ellipsis) = window_at(start);
-            let end = (start + cap).min(n);
+            let (end, right_ellipsis) = window_at(start);
             let left_ellipsis = start > 0;
             let (start_byte, end_byte) = (char_bytes[start], char_bytes[end]);
-            let mut s = String::with_capacity(2 * "…".len() + (end_byte - start_byte) + pad_extra);
+            let mut s = String::with_capacity(2 * "…".len() + (end_byte - start_byte) + 2);
             if left_ellipsis {
                 s.push('…');
             }
@@ -3792,13 +3814,11 @@ pub fn render_text_input(
             if right_ellipsis {
                 s.push('…');
             }
-            for _ in 0..pad_extra {
-                s.push(' ');
-            }
-            // Cursor: inside the window it translates straight
-            // through; outside it (a stale offset the follow loop
-            // could not reach, e.g. a 1-column field) it clamps to
-            // the nearest visible edge.
+            let s = pad_to_cols(s, total_inner);
+            // Cursor: inside the window it translates straight through;
+            // outside it (unfocused, or a stale offset the follow could
+            // not reach, e.g. a 1-column field) it clamps to the nearest
+            // visible edge.
             let lead = if left_ellipsis { "…".len() } else { 0 };
             let cursor_in_inner = if raw_cursor_byte <= start_byte {
                 lead
@@ -5103,10 +5123,39 @@ pub mod tests {
 
     #[test]
     fn text_input_field_width_pads_short_value_unfocused() {
-        // field_width=10, unfocused, not full_width → inner is 10
-        // chars (no extra cursor-park pad).
+        // field_width=10, unfocused → inner is 10 + the cursor-park
+        // column, the same as focused: the `]` does not move with focus.
         let r = render_text_input("hi", 2, None, false, "", None, 0, 10, false, 0);
-        assert_eq!(r.entry.text, "[hi        ]");
+        assert_eq!(r.entry.text, "[hi         ]");
+        let f = render_text_input("hi", 2, None, true, "", None, 0, 10, false, 0);
+        assert_eq!(f.entry.text, r.entry.text);
+    }
+
+    #[test]
+    fn text_input_field_width_counts_columns_not_chars() {
+        // Two-column characters: 4 of them fill 8 of the 10 columns.
+        let r = render_text_input("世界世界", -1, None, false, "", None, 0, 10, false, 0);
+        assert_eq!(r.entry.text, "[世界世界   ]");
+        // Too wide for the field: the window ends in `…` and the `]`
+        // still sits at column 12.
+        let long = render_text_input(
+            "日本語のタイトルです",
+            -1,
+            None,
+            false,
+            "",
+            None,
+            0,
+            10,
+            false,
+            0,
+        );
+        assert_eq!(col_width(&long.entry.text), 13, "{}", long.entry.text);
+        assert!(
+            long.entry.text.starts_with("[日本語の…"),
+            "{}",
+            long.entry.text
+        );
     }
 
     #[test]
@@ -5134,9 +5183,23 @@ pub mod tests {
 
     #[test]
     fn text_input_field_width_head_truncates_long_value() {
-        // 30-char value, field_width=10, unfocused → keep last 9
-        // chars + `…`; no pad space.
+        // 30-char value, field_width=10, focused with the caret at
+        // the end → the window shows the tail after a `…`.
         let r = render_text_input(
+            "0123456789abcdefghijklmnopqrst",
+            30,
+            None,
+            true,
+            "",
+            None,
+            0,
+            10,
+            false,
+            0,
+        );
+        assert!(r.entry.text.contains("…lmnopqrst"), "{}", r.entry.text);
+        // Unfocused, the same field reads from the start.
+        let u = render_text_input(
             "0123456789abcdefghijklmnopqrst",
             30,
             None,
@@ -5148,7 +5211,7 @@ pub mod tests {
             false,
             0,
         );
-        assert!(r.entry.text.contains("…lmnopqrst"));
+        assert!(u.entry.text.starts_with("[012345678…"), "{}", u.entry.text);
     }
 
     #[test]

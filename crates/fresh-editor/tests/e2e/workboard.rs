@@ -646,7 +646,7 @@ fn a_task_card_is_made_moved_edited_and_deleted() {
         let s = h.screen_to_string();
         s.contains("Write release notes")
             && s.contains("due Jan 15")
-            && s.contains("docs urgent")
+            && s.contains("docs · urgent")
             && !s.contains("New card")
     })
     .unwrap();
@@ -1080,4 +1080,91 @@ fn a_card_is_dragged_to_another_column_and_down_its_own() {
         a.1 < b.1
     })
     .unwrap();
+}
+
+/// Whether the card titled `title` has the board's selection: its row's
+/// border, left of the title, is the heavy one.
+fn is_selected(h: &EditorTestHarness, title: &str) -> bool {
+    let (x, y) = pos_of(h, title);
+    let screen = h.screen_to_string();
+    let line: Vec<char> = screen
+        .lines()
+        .nth(y as usize)
+        .unwrap_or("")
+        .chars()
+        .collect();
+    line[..(x as usize).min(line.len())]
+        .iter()
+        .rev()
+        .find(|c| matches!(c, '│' | '┃'))
+        == Some(&'┃')
+}
+
+/// Where the keyboard goes as cards come and go: an empty board keeps the
+/// arrows (they do not switch boards), a deleted card leaves the cursor on
+/// the card after it, a page with edits asks before Esc throws them away,
+/// and cancelling a new card goes back to the card the cursor was on.
+#[test]
+fn focus_stays_with_the_cards_through_adds_deletes_and_cancels() {
+    let (_tmp, root) = setup();
+    let mut h =
+        EditorTestHarness::with_config_and_working_dir(120, 30, Config::default(), root).unwrap();
+    h.render().unwrap();
+    open_board(&mut h);
+    to_tasks_board(&mut h);
+
+    // Empty: ← and → are the board's, not the board switch's.
+    h.send_key(KeyCode::Right, KeyModifiers::NONE).unwrap();
+    h.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
+    h.render().unwrap();
+    let s = h.screen_to_string();
+    assert!(
+        s.contains("To do") && !s.contains("Inbox") && !s.contains("New board"),
+        "still on the empty Tasks board:\n{s}"
+    );
+
+    for t in ["Alpha", "Beta", "Gamma"] {
+        add_card(&mut h, t);
+    }
+    h.wait_until(|h| is_selected(h, "Gamma")).unwrap();
+    h.send_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
+    h.wait_until(|h| is_selected(h, "Beta")).unwrap();
+
+    // Beta deleted: the cursor is on Gamma, the card after it.
+    alt(&mut h, KeyCode::Char('d'));
+    h.wait_until(|h| h.screen_to_string().contains("Delete card?"))
+        .unwrap();
+    h.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
+    h.send_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    h.wait_until(|h| !h.screen_to_string().contains("Beta"))
+        .unwrap();
+    h.wait_until(|h| is_selected(h, "Gamma")).unwrap();
+
+    // A new card with a title typed: Esc asks; Esc there keeps editing.
+    alt(&mut h, KeyCode::Char('a'));
+    h.wait_until(|h| h.screen_to_string().contains("New card"))
+        .unwrap();
+    h.type_text("Half").unwrap();
+    h.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    h.wait_until(|h| h.screen_to_string().contains("Discard changes?"))
+        .unwrap();
+    h.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    h.wait_until(|h| {
+        let s = h.screen_to_string();
+        !s.contains("Discard changes?") && s.contains("New card")
+    })
+    .unwrap();
+    // Asked again, Discard: back on the board, on Gamma, and no card made.
+    h.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    h.wait_until(|h| h.screen_to_string().contains("Discard changes?"))
+        .unwrap();
+    h.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
+    h.send_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    h.wait_until(|h| {
+        let s = h.screen_to_string();
+        !s.contains("New card") && !s.contains("Discard changes?")
+    })
+    .unwrap();
+    h.wait_until(|h| is_selected(h, "Gamma")).unwrap();
+    assert!(!h.screen_to_string().contains("Half"));
 }

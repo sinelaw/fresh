@@ -660,7 +660,8 @@ export function parseLabels(text: string): string[] {
   const out: string[] = [];
   for (const raw of text.split(",")) {
     const l = raw.trim();
-    if (l && !out.includes(l)) out.push(l);
+    // `ui` and `UI` are one label: the first spelling stands.
+    if (l && !out.some((o) => o.toLowerCase() === l.toLowerCase())) out.push(l);
   }
   return out;
 }
@@ -692,9 +693,11 @@ export function dueText(due: string, now: number): { text: string; tone: "overdu
   if (days < 0) return { text: days === -1 ? "due yesterday" : `${-days}d overdue`, tone: "overdue" };
   if (days === 0) return { text: "due today", tone: "soon" };
   if (days === 1) return { text: "due tomorrow", tone: "soon" };
-  const [, mo, d] = due.split("-");
+  const [y, mo, d] = due.split("-");
   const month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][Number(mo) - 1];
-  return { text: `due ${month} ${Number(d)}`, tone: "later" };
+  // Another year's date says its year: "Dec 25" alone reads as this one.
+  const year = y === t.slice(0, 4) ? "" : ` ${y}`;
+  return { text: `due ${month} ${Number(d)}${year}`, tone: "later" };
 }
 
 // ── Opening outside the editor ──────────────────────────────────────────────
