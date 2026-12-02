@@ -249,6 +249,9 @@ pub struct Orchestrator {
     /// Network-like delays on every workspace's filesystem.
     slow: bool,
     store: Option<Store>,
+    /// Whether workspaces start language servers (not when the editor in
+    /// this process runs its own).
+    language_servers: bool,
 }
 
 /// How a new workspace's folder is made: a new git worktree, on a new
@@ -339,7 +342,15 @@ impl Orchestrator {
             next: AtomicU64::new(0),
             slow,
             store,
+            language_servers: true,
         }
+    }
+
+    /// Workspaces start no language servers: the editor in this process
+    /// runs its own.
+    pub fn without_language_servers(mut self) -> Self {
+        self.language_servers = false;
+        self
     }
 
     pub fn session(&self, id: u64) -> Option<Arc<Session>> {
@@ -539,7 +550,14 @@ impl Orchestrator {
         }
         let ws = Arc::new(Workspace { root, authority });
         let resume = r.meta.resume.clone();
-        let s = Session::new(r.id, ws, r.trusted, r.meta, self.hub.clone());
+        let s = Session::new(
+            r.id,
+            ws,
+            r.trusted,
+            r.meta,
+            self.hub.clone(),
+            self.language_servers,
+        );
         self.sessions.lock().unwrap().insert(r.id, s.clone());
         // Its agents take up where they left off (a restricted workspace
         // runs none).
@@ -626,7 +644,14 @@ impl Orchestrator {
                         worktree,
                         resume: Vec::new(),
                     };
-                    let s = Session::new(id, ws, o.trusted, meta, self.hub.clone());
+                    let s = Session::new(
+                        id,
+                        ws,
+                        o.trusted,
+                        meta,
+                        self.hub.clone(),
+                        self.language_servers,
+                    );
                     sessions.insert(id, s.clone());
                     (s, true)
                 }

@@ -101,6 +101,7 @@ impl Session {
         trusted: bool,
         meta: Meta,
         hub: Arc<Hub>,
+        language_servers: bool,
     ) -> Arc<Session> {
         let room = Room::new(hub.clone(), id);
         let docs: Arc<Mutex<Docs>> = Arc::default();
@@ -143,7 +144,7 @@ impl Session {
             Session {
                 id,
                 me: weak.clone(),
-                lsp: lsp::Lsp::new(ws.clone(), on_notify, on_request),
+                lsp: lsp::Lsp::new(ws.clone(), on_notify, on_request, language_servers),
                 ws: ws.clone(),
                 hub,
                 room: room.clone(),

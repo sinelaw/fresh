@@ -252,6 +252,38 @@ jobs:
         if: runner.os != 'Linux'
         run: cargo nextest run -j=4 --partition hash:${{ matrix.shard }}/2 --no-fail-fast --locked --all-features --all-targets
 
+  # The editor's tests with local mode on a workspace server in the process
+  # (FRESH_LOCAL_SERVER: documents held by the server, as a browser attached
+  # to it would share them). Not required yet: it reports how far local mode
+  # on the server is from replacing plain local mode.
+  test-local-server:
+    needs: plan
+    runs-on: ubuntu-latest
+    name: test local mode on the workspace server (${{ matrix.shard }}/2)
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          save-if: false
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@c3ec0de9ae7f1019cea21aa96aa0a895b9552063 # v2
+        with:
+          tool: cargo-nextest
+      - name: Run the editor's tests
+        run: cargo nextest run -p fresh-editor -j=4 --partition hash:${{ matrix.shard }}/2 --no-fail-fast --locked --all-features --all-targets
+        env:
+          FRESH_LOCAL_SERVER: "1"
+
   # Fresh as a Debian package would build it, inside a Debian testing
   # container so every system tool is what Debian ships:
   #

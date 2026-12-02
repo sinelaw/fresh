@@ -744,6 +744,8 @@ pub struct Lsp {
     installed: OnceLock<HashSet<String>>,
     on_notify: OnNotify,
     on_request: OnRequest,
+    /// Off: no server is started, and none is offered.
+    enabled: bool,
 }
 
 /// The languages a server is configured for, in the order reported.
@@ -758,13 +760,19 @@ pub const LANGUAGES: &[&str] = &[
 ];
 
 impl Lsp {
-    pub fn new(ws: Arc<Workspace>, on_notify: OnNotify, on_request: OnRequest) -> Self {
+    pub fn new(
+        ws: Arc<Workspace>,
+        on_notify: OnNotify,
+        on_request: OnRequest,
+        enabled: bool,
+    ) -> Self {
         Lsp {
             ws,
             servers: Mutex::default(),
             installed: OnceLock::new(),
             on_notify,
             on_request,
+            enabled,
         }
     }
 
@@ -810,7 +818,7 @@ impl Lsp {
 
     /// Whether `language`'s server is installed on the host.
     pub fn available(&self, language: &str) -> bool {
-        command_for(language).is_some_and(|cmd| self.installed().contains(&cmd[0]))
+        self.enabled && command_for(language).is_some_and(|cmd| self.installed().contains(&cmd[0]))
     }
 
     /// The server for `language`, starting it if it is installed. One

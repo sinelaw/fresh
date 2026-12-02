@@ -988,9 +988,7 @@ impl Editor {
         // constructed with the authority it runs under — production callers
         // that own a non-local authority pass it straight to
         // `with_working_dir_opts` instead.
-        let connection = std::sync::Arc::new(crate::services::authority::Connection::plain(
-            Self::local_authority_with_filesystem(filesystem),
-        ));
+        let connection = Self::local_connection(filesystem, working_dir.as_deref());
         Self::with_working_dir_opts(
             config,
             width,
@@ -1113,9 +1111,7 @@ impl Editor {
             &config.languages,
         );
         crate::config::reload_indent_overrides(&config.languages);
-        let connection = std::sync::Arc::new(crate::services::authority::Connection::plain(
-            Self::local_authority_with_filesystem(filesystem),
-        ));
+        let connection = Self::local_connection(filesystem, working_dir.as_deref());
         let mut editor = Self::with_options(
             config,
             width,
@@ -1157,6 +1153,37 @@ impl Editor {
                 Arc::new(crate::services::env_provider::EnvProvider::inactive()),
             )
         }
+    }
+
+    /// The connection of a local editor on `filesystem`: plain, or, when
+    /// local mode on a workspace server is asked for
+    /// ([`crate::workspace_server::authority::local_server_requested`]), on
+    /// one in this process for `working_dir`, its documents held there.
+    fn local_connection(
+        filesystem: Arc<dyn FileSystem + Send + Sync>,
+        working_dir: Option<&std::path::Path>,
+    ) -> Arc<crate::services::authority::Connection> {
+        let authority = Self::local_authority_with_filesystem(filesystem);
+        #[cfg(feature = "runtime")]
+        if let Some(root) =
+            working_dir.filter(|_| crate::workspace_server::authority::local_server_requested())
+        {
+            // The server holds the folder's documents; its own authority
+            // reads the same disk, so this one goes on serving the rest.
+            let fs = authority.filesystem.clone();
+            match crate::workspace_server::authority::on_local_server(authority, root) {
+                Ok(connection) => return Arc::new(connection),
+                Err(e) => {
+                    tracing::warn!("local mode without a workspace server: {e:#}");
+                    return Arc::new(crate::services::authority::Connection::plain(
+                        Self::local_authority_with_filesystem(fs),
+                    ));
+                }
+            }
+        }
+        #[cfg(not(feature = "runtime"))]
+        let _ = working_dir;
+        Arc::new(crate::services::authority::Connection::plain(authority))
     }
 
     /// Create a new editor with custom options

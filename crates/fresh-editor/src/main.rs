@@ -2085,6 +2085,27 @@ fn initialize_app(args: &Args) -> AnyhowResult<SetupState> {
         )),
         workspace_trust.level() == fresh::services::workspace_trust::TrustLevel::Trusted,
     );
+    // Local mode on a workspace server in this process, when asked for:
+    // the folder's documents are held there.
+    let (authority, remote_session) = if remote_info.is_none()
+        && args.workspace_server.is_none()
+        && fresh::workspace_server::authority::local_server_requested()
+    {
+        let orch = std::sync::Arc::new(
+            fresh::workspace_server::host::orchestrator::Orchestrator::new(false, None)
+                .without_language_servers(),
+        );
+        let (authority, keepalive) = fresh::workspace_server::authority::share_documents(
+            authority,
+            &effective_working_dir,
+            orch,
+        )
+        .context("cannot start the workspace server")?;
+        let keepalive: Box<dyn std::any::Any + Send> = Box::new(keepalive);
+        (authority, Some(keepalive))
+    } else {
+        (authority, remote_session)
+    };
 
     let mut config = if let Some(config_path) = &args.config {
         // Explicit config file overrides layered system

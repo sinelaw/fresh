@@ -1,8 +1,10 @@
 //! An async client of the workspace server.
 //!
-//! Requests are `POST /api`, one connection each (the server is reached on
-//! loopback, or through a tunnel to it). Events come over one long `GET
-//! /events` (Server-Sent Events), read by a task that routes each to whoever
+//! Over HTTP (a server on loopback, or through a tunnel to it), requests
+//! are `POST /api`, one connection each, and events come over one long `GET
+//! /events` (Server-Sent Events). In process ([`Client::in_process`]), the
+//! same requests go straight to the server's [`Orchestrator`] and the
+//! events come off its hub. Either way a task routes each event to whoever
 //! follows its pipe, terminal or document ([`Client::follow`]), or to the
 //! stream of everything else ([`Client::events`]). An event that arrives for
 //! a route before anyone follows it is kept until someone does, since a
@@ -28,6 +30,7 @@ use tokio::net::TcpStream;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 use super::msg::{self, Event, Request, Route};
+use crate::workspace_server::host::{error, orchestrator::Orchestrator};
 
 /// Events kept for a route nobody follows yet, at most.
 const EARLY_KEEP: usize = 4096;
@@ -39,8 +42,49 @@ struct Routes {
     other: Option<UnboundedSender<Event>>,
 }
 
+/// How requests reach the server.
+#[derive(Clone)]
+enum Transport {
+    /// Over HTTP, at `host:port`.
+    Http(String),
+    /// Straight to the server in this process.
+    InProcess(Arc<Orchestrator>),
+}
+
+impl Transport {
+    /// Send `body` (a request with its `op`); the reply's `ok`, or its
+    /// error.
+    async fn send(&self, body: Value) -> Result<Value> {
+        match self {
+            Transport::Http(addr) => post(addr, &body).await,
+            Transport::InProcess(orch) => {
+                let orch = orch.clone();
+                // Requests block (on the disk, on processes): off the
+                // runtime's threads, as the HTTP server runs them.
+                tokio::task::spawn_blocking(move || {
+                    let op = body.get("op").and_then(Value::as_str).unwrap_or_default();
+                    match body.get("client").and_then(Value::as_u64) {
+                        None => Ok(orch.hello(&body)),
+                        Some(client) => orch.dispatch(client, op, &body),
+                    }
+                })
+                .await?
+                .map_err(|e| {
+                    let reply = serde_json::from_value(error::to_json(&e)).unwrap_or_else(|_| {
+                        msg::ErrorReply {
+                            code: "failed".into(),
+                            message: e.to_string(),
+                        }
+                    });
+                    ServerError(reply).into()
+                })
+            }
+        }
+    }
+}
+
 struct Inner {
-    addr: String,
+    transport: Transport,
     client: u64,
     routes: Mutex<Routes>,
     /// Requests that change documents or files go one at a time, in order.
@@ -51,6 +95,11 @@ struct Inner {
 impl Drop for Inner {
     fn drop(&mut self) {
         self.stream.abort();
+        // Over HTTP the server forgets the client when its event stream
+        // closes; in process, it is told.
+        if let Transport::InProcess(orch) = &self.transport {
+            orch.drop_client(self.client);
+        }
     }
 }
 
@@ -84,28 +133,58 @@ impl Client {
     /// Say hello to the server at `addr` (`host:port`), viewing `workspace`,
     /// and start reading events. Must be called inside a Tokio runtime.
     pub async fn connect(addr: &str, workspace: Option<u64>) -> Result<(Client, msg::HelloReply)> {
-        let reply = post(
-            addr,
-            &with_op(msg::Hello::OP, None, &msg::Hello { workspace })?,
-        )
-        .await?;
+        Self::start(Transport::Http(addr.to_string()), workspace).await
+    }
+
+    /// Say hello to the server running in this process, viewing
+    /// `workspace`. Must be called inside a Tokio runtime.
+    pub async fn in_process(
+        orch: Arc<Orchestrator>,
+        workspace: Option<u64>,
+    ) -> Result<(Client, msg::HelloReply)> {
+        Self::start(Transport::InProcess(orch), workspace).await
+    }
+
+    async fn start(
+        transport: Transport,
+        workspace: Option<u64>,
+    ) -> Result<(Client, msg::HelloReply)> {
+        let reply = transport
+            .send(with_op(msg::Hello::OP, None, &msg::Hello { workspace })?)
+            .await?;
         let hello: msg::HelloReply = serde_json::from_value(reply)?;
-        let events = open_events(addr, hello.client).await?;
+        let events = match &transport {
+            Transport::Http(addr) => Events::Http(open_events(addr, hello.client).await?),
+            Transport::InProcess(orch) => Events::InProcess(
+                orch.hub
+                    .take_stream(hello.client)
+                    .ok_or_else(|| anyhow!("the server forgot client {}", hello.client))?,
+            ),
+        };
         let inner = Arc::new_cyclic(|weak: &std::sync::Weak<Inner>| {
             let weak = weak.clone();
             let stream = tokio::spawn(async move {
-                read_events(events, |ev| {
+                let on = |ev| {
                     if let Some(inner) = weak.upgrade() {
                         inner.deliver(ev);
                     }
-                })
-                .await;
+                };
+                match events {
+                    Events::Http(s) => read_events(s, on).await,
+                    Events::InProcess(mut rx) => {
+                        while let Some(line) = rx.recv().await {
+                            if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                                on(Event::parse(v));
+                            }
+                        }
+                    }
+                }
                 if let Some(inner) = weak.upgrade() {
                     inner.ended();
                 }
             });
             Inner {
-                addr: addr.to_string(),
+                transport,
                 client: hello.client,
                 routes: Mutex::new(Routes::default()),
                 ordered: tokio::sync::Mutex::new(()),
@@ -120,9 +199,12 @@ impl Client {
         self.inner.client
     }
 
-    /// The server's address.
+    /// Where the server is: its address, or "in process".
     pub fn addr(&self) -> &str {
-        &self.inner.addr
+        match &self.inner.transport {
+            Transport::Http(addr) => addr,
+            Transport::InProcess(_) => "in process",
+        }
     }
 
     /// Send a typed request.
@@ -136,9 +218,9 @@ impl Client {
         let body = with_op(op, Some(self.inner.client), &args)?;
         if is_ordered(op) {
             let _turn = self.inner.ordered.lock().await;
-            post(&self.inner.addr, &body).await
+            self.inner.transport.send(body).await
         } else {
-            post(&self.inner.addr, &body).await
+            self.inner.transport.send(body).await
         }
     }
 
@@ -451,6 +533,12 @@ impl std::error::Error for ServerError {}
 /// The code of the server's error, when `e` is one.
 pub fn error_code(e: &anyhow::Error) -> Option<&str> {
     e.downcast_ref::<ServerError>().map(|s| s.0.code.as_str())
+}
+
+/// Where a client's events come from.
+enum Events {
+    Http(EventStream),
+    InProcess(tokio::sync::mpsc::UnboundedReceiver<String>),
 }
 
 struct EventStream {

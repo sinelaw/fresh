@@ -34,12 +34,13 @@ use std::path::Path;
 use std::process::ExitStatus;
 use std::sync::Arc;
 
+use crate::workspace_server::host::orchestrator::Orchestrator;
 use crate::workspace_server::protocol::client::{error_code, Client, Killer, Pipe};
 use crate::workspace_server::protocol::msg::{self, Event, Route};
 use anyhow::{anyhow, Context};
 use tokio::io::AsyncBufReadExt;
 
-use crate::services::authority::{Authority, CommandWrap, PtyHost, TerminalWrapper};
+use crate::services::authority::{Authority, CommandWrap, Connection, PtyHost, TerminalWrapper};
 use crate::services::env_provider::EnvProvider;
 use crate::services::remote::{
     shell_quote, AgentChannel, AgentResponse, ChildIn, ChildOut, ExternalChild, LongRunningSpawner,
@@ -51,12 +52,12 @@ use crate::services::workspace_trust::{gate, TrustLevel, WorkspaceTrust};
 use crate::types::ProcessLimits;
 
 /// What keeps a workspace-server session alive: the client (its event
-/// stream), the agent channel over its pipe, and the runtime their tasks run
-/// on. Dropping it ends the session; the server then closes what this client
-/// opened and stops its processes.
+/// stream), the agent channel over its pipe (none in process), and the
+/// runtime their tasks run on. Dropping it ends the session; the server then
+/// closes what this client opened and stops its processes.
 pub struct Keepalive {
     _client: Client,
-    _channel: Arc<AgentChannel>,
+    _channel: Option<Arc<AgentChannel>>,
     _runtime: LiveRuntime,
 }
 
@@ -755,8 +756,184 @@ pub fn connect(
         authority,
         Keepalive {
             _client: client,
-            _channel: channel,
+            _channel: Some(channel),
             _runtime: runtime,
         },
     ))
+}
+
+/// Whether local mode runs on a workspace server in this process: asked for
+/// with `FRESH_LOCAL_SERVER=1`.
+pub fn local_server_requested() -> bool {
+    std::env::var_os("FRESH_LOCAL_SERVER").is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+/// Local mode on a workspace server of its own, in this process (one that
+/// starts no language servers: the editor runs its own): see
+/// [`share_documents`].
+pub fn on_local_server(authority: Authority, root: &Path) -> anyhow::Result<Connection> {
+    let orch = Arc::new(Orchestrator::new(false, None).without_language_servers());
+    let (authority, keepalive) = share_documents(authority, root, orch)?;
+    Ok(Connection {
+        authority,
+        keepalive: std::sync::Mutex::new(Some(Box::new(keepalive))),
+    })
+}
+
+/// Local mode on the workspace server: `authority` (this machine's) keeps
+/// reaching files and processes itself, and its documents are the ones the
+/// server `orch`, running in this process, holds for the folder `root`, so
+/// another client of that server (a browser) edits the same ones.
+pub fn share_documents(
+    mut authority: Authority,
+    root: &Path,
+    orch: Arc<Orchestrator>,
+) -> anyhow::Result<(Authority, Keepalive)> {
+    let runtime = LiveRuntime::multi_thread("workspace-server", 2)
+        .context("cannot start the workspace server's runtime")?;
+    let rt = runtime.clone();
+    let trusted = authority.workspace_trust.level() == TrustLevel::Trusted;
+    let client = runtime.block_on(async move {
+        let (opener, _) = Client::in_process(orch.clone(), None).await?;
+        let opened = opener
+            .call(&msg::WorkspaceOpen {
+                root: root.to_string_lossy().into_owned(),
+                trusted,
+            })
+            .await
+            .with_context(|| format!("cannot open {} on the workspace server", root.display()))?;
+        drop(opener);
+        let (client, _) = Client::in_process(orch, Some(opened.workspace.id)).await?;
+        Ok::<_, anyhow::Error>(client)
+    })?;
+    authority.shared_docs = Some(SharedDocs::new(client.clone(), rt));
+    Ok((
+        authority,
+        Keepalive {
+            _client: client,
+            _channel: None,
+            _runtime: runtime,
+        },
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::keybindings::Action;
+    use crate::model::ot::Prim;
+    use crate::test_api::EditorTestApi;
+    use std::time::{Duration, Instant};
+
+    /// Wait (up to 15 s) until `f` holds; whether it did.
+    fn until(mut f: impl FnMut() -> bool) -> bool {
+        let end = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < end {
+            if f() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    async fn text_of(c: &Client, doc: u64) -> String {
+        let info = c
+            .request("doc.info", serde_json::json!({ "doc": doc }))
+            .await
+            .unwrap();
+        c.call(&msg::DocText {
+            doc,
+            start: 0,
+            end: info["len"].as_u64().unwrap() as usize,
+        })
+        .await
+        .unwrap()
+        .text
+    }
+
+    /// Local mode on a server in the process: the editor reaches the disk
+    /// itself, and its document is the one the server holds, which another
+    /// client of that server (a browser, over HTTP) edits with it.
+    #[test]
+    fn a_local_editor_shares_its_documents_through_a_server_in_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("a.txt"), "hello\n").unwrap();
+        let orch = Arc::new(Orchestrator::new(false, None).without_language_servers());
+        let authority = Authority::local(
+            Arc::new(WorkspaceTrust::permissive()),
+            Arc::new(EnvProvider::inactive()),
+        );
+        let (authority, _keep) = share_documents(authority, &root, orch.clone()).unwrap();
+
+        let state_dir = tempfile::tempdir().unwrap();
+        let mut ed = crate::app::Editor::for_test(
+            fresh_editor_core::config::Config::default(),
+            80,
+            24,
+            Some(root.clone()),
+            crate::config_io::DirectoryContext::for_testing(state_dir.path()),
+            crate::view::color_support::ColorCapability::TrueColor,
+            Arc::new(fresh_editor_core::model::filesystem::StdFileSystem),
+            None,
+            None,
+            false,
+            false,
+            false,
+        )
+        .unwrap();
+        let window = ed.active_window_id();
+        ed.set_session_authority(window, authority);
+        let path = root.join("a.txt");
+        ed.open_file(&path).unwrap();
+        let tick = |ed: &mut crate::app::Editor| {
+            crate::app::editor_tick(ed, || Ok(())).unwrap();
+        };
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (other, _) = rt.block_on(Client::in_process(orch, None)).unwrap();
+        let doc = rt
+            .block_on(other.call(&msg::DocOpen {
+                path: path.to_string_lossy().into_owned(),
+            }))
+            .unwrap()
+            .doc;
+
+        ed.dispatch(Action::InsertChar('X'));
+        assert!(
+            until(|| {
+                tick(&mut ed);
+                rt.block_on(text_of(&other, doc)) == "Xhello\n"
+            }),
+            "the server has the editor's edit"
+        );
+
+        let version = rt
+            .block_on(other.request("doc.info", serde_json::json!({ "doc": doc })))
+            .unwrap()["version"]
+            .as_u64()
+            .unwrap();
+        rt.block_on(other.call(&msg::DocEdit {
+            doc,
+            base: version,
+            ops: vec![Prim::Ins {
+                pos: 7,
+                text: "world\n".into(),
+            }],
+        }))
+        .unwrap();
+        assert!(
+            until(|| {
+                tick(&mut ed);
+                ed.buffer_text() == "Xhello\nworld\n"
+            }),
+            "the editor has the other client's edit: {:?}",
+            ed.buffer_text()
+        );
+    }
 }
