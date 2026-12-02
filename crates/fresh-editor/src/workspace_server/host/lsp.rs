@@ -1399,7 +1399,7 @@ impl Lsp {
     /// new one, or `None` when it is not installed or did not start (its
     /// status then says why). The user asked for it: it starts even when
     /// not set to start by itself.
-    pub fn restart(&self, language: &str) -> Option<Arc<Server>> {
+    pub fn restart(&self, language: &str, file_path: Option<&Path>) -> Option<Arc<Server>> {
         if !self.available(language) {
             return None;
         }
@@ -1408,7 +1408,7 @@ impl Lsp {
             old.stop();
         }
         let mut manager = self.shared.manager.lock().unwrap();
-        let (started, why) = manager.manual_restart(language, None);
+        let (started, why) = manager.manual_restart(language, file_path);
         let slot = if started {
             self.bound(&manager, language)
         } else {

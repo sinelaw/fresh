@@ -78,9 +78,9 @@ impl crate::services::lsp::manager::SharedServers for SessionServers {
         }
     }
 
-    fn restart(&self, language: &str) {
+    fn restart(&self, language: &str, file_path: Option<&Path>) {
         if let Some(s) = self.0.upgrade() {
-            if let Err(e) = s.lsp_restart(language) {
+            if let Err(e) = s.lsp_restart(language, file_path) {
                 tracing::warn!("workspace server: {language} not restarted: {e}");
             }
         }
@@ -1072,7 +1072,7 @@ impl Session {
             }
             "lsp.restart" => {
                 let r: msg::LspRestart = args(op, m)?;
-                self.lsp_restart(&r.language)?
+                self.lsp_restart(&r.language, None)?
             }
             "lsp.stop" => {
                 let r: msg::LspStop = args(op, m)?;
@@ -1639,14 +1639,14 @@ impl Session {
     /// Start `language`'s server again (`lsp.restart`): the running one is
     /// stopped, a new one starts and is handed every open document of the
     /// language. Every client gets `lsp.status`.
-    fn lsp_restart(&self, language: &str) -> Result<Value> {
+    fn lsp_restart(&self, language: &str, file_path: Option<&Path>) -> Result<Value> {
         if !self.lsp.available(language) {
             fail!(
                 NoLanguageServer,
                 "no {language} language server on the workspace's host"
             );
         }
-        let started = self.lsp.restart(language).is_some();
+        let started = self.lsp.restart(language, file_path).is_some();
         {
             let mut docs = self.docs.lock().unwrap();
             let ids: Vec<u64> = docs

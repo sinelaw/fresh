@@ -242,10 +242,15 @@ fn test_code_action_undo_sends_did_change() -> anyhow::Result<()> {
          Last didChange: {}",
         last_change_body
     );
-    // Positive check: the reverted original content should be present.
+    // Positive check: the reverted original content should be present, as
+    // the whole text or as the incremental change that puts the 5 back (a
+    // workspace server sends the edit itself).
+    let whole = last_change_body.contains("let x = 5");
+    let incremental =
+        last_change_body.contains(r#""text":"5""#) && !last_change_body.contains(r#""text":"42""#);
     assert!(
-        last_change_body.contains("let x = 5"),
-        "After undo, the last didChange should contain the reverted 'let x = 5'.\n\
+        whole || incremental,
+        "After undo, the last didChange should put back the reverted 'let x = 5'.\n\
          Last didChange: {}",
         last_change_body
     );

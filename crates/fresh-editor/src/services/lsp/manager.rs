@@ -383,8 +383,9 @@ pub trait SharedServers: Send + Sync {
         file_path: Option<&Path>,
         manual: bool,
     ) -> Vec<ServerHandle>;
-    /// Start `language`'s servers again.
-    fn restart(&self, language: &str);
+    /// Start `language`'s servers again (for the file at `file_path`, whose
+    /// workspace root they are started in).
+    fn restart(&self, language: &str, file_path: Option<&Path>);
     /// Stop `language`'s servers.
     fn shutdown(&self, language: &str);
     /// `language`'s servers are configured as `configs` from now on.
@@ -1729,7 +1730,7 @@ impl LspManager {
             self.allowed_languages.insert(language.to_string());
             self.handles
                 .retain(|sh| !sh.handle.scope().accepts(language));
-            shared.restart(language);
+            shared.restart(language, file_path);
             let started = self.force_spawn(language, file_path).is_some();
             return (started, format!("Restarted the {language} language server"));
         }
