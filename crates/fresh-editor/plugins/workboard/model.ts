@@ -131,15 +131,16 @@ export function shellQuote(arg: string): string {
 }
 
 /** The confirmation's text for opening `name` outside the editor: where it
- *  opens, the URL, and every command, one per line, as they will run. */
+ *  opens and every command, one per line, as they will run. The URL is
+ *  shown on its own only when no command carries it. */
 export function outsideOpenText(name: string, o: OutsideOpen): string {
   const lines = [`${name} opens in ${o.where}.`];
-  if (o.url) lines.push("", "URL:", `  ${o.url}`);
   const cmds = o.commands ?? [];
   if (cmds.length > 0) {
     lines.push("", cmds.length === 1 ? "Fresh will run:" : "Fresh will run each of:");
     for (const argv of cmds) lines.push(`  ${argv.map(shellQuote).join(" ")}`);
   }
+  if (o.url && !cmds.some((argv) => argv.includes(o.url!))) lines.push("", "URL:", `  ${o.url}`);
   return lines.join("\n");
 }
 

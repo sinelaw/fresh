@@ -318,12 +318,29 @@ export function liveInfoLines(xs: ExternalSessions, s: LiveSession): string[] {
   return lines;
 }
 
+// This computer's platform, as its machine reports it ("linux", "macos",
+// "windows", "other"); null until the machine has answered, shortly after
+// load. It picks the one opener `browserCommands` runs.
+let hostPlatform: string | null = null;
+void editor
+  .openMachine({ filesystem: { kind: "local" }, spawner: { kind: "local" }, terminal_wrapper: { kind: "host-shell" } })
+  .then((m) => {
+    hostPlatform = m.platform;
+    void m.close();
+  })
+  .catch(() => {});
+
 // The programs that open a URL with the platform's opener, each as argv:
 // what `openInBrowser` runs, and what a confirmation shows before it does.
-// On Unix both openers are run; only one exists on a given machine, and
-// the other fails harmlessly.
+// One opener — `open` on macOS, `xdg-open` elsewhere on Unix — once the
+// platform is known; both, as before, in the moment before it is (only
+// the one that exists does anything, and the other fails harmlessly).
 export function browserCommands(url: string): string[][] {
-  if (editor.getEnv("OS") === "Windows_NT") return [["cmd", "/c", "start", "", url]];
+  if (editor.getEnv("OS") === "Windows_NT" || hostPlatform === "windows") {
+    return [["cmd", "/c", "start", "", url]];
+  }
+  if (hostPlatform === "macos") return [["open", url]];
+  if (hostPlatform !== null) return [["xdg-open", url]];
   return [["xdg-open", url], ["open", url]];
 }
 

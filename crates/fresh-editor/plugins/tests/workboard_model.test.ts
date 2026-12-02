@@ -238,14 +238,11 @@ eq(
   [
     "add CSV export opens in your browser.",
     "",
-    "URL:",
-    "  https://chatgpt.com/codex/tasks/t1?x=1&y=2",
-    "",
     "Fresh will run each of:",
     "  xdg-open 'https://chatgpt.com/codex/tasks/t1?x=1&y=2'",
     "  open 'https://chatgpt.com/codex/tasks/t1?x=1&y=2'",
   ],
-  "outside: the URL and every command, exactly as they will run",
+  "outside: every command, exactly as it will run; the URL is not repeated",
 );
 eq(
   outsideOpenText("t", { where: "Windows", commands: [["cmd", "/c", "start", "", "https://x.io/"]] }).split("\n").slice(-2),
@@ -253,6 +250,11 @@ eq(
   "outside: one command, its empty argument shown",
 );
 eq(outsideOpenText("t", { where: "an app" }), "t opens in an app.", "outside: nothing more to show, nothing more said");
+eq(
+  outsideOpenText("t", { where: "an app", url: "app://x" }).split("\n"),
+  ["t opens in an app.", "", "URL:", "  app://x"],
+  "outside: a URL no command carries is shown on its own",
+);
 
 if (failures > 0) {
   console.log(`${failures} failure(s)`);
