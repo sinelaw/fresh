@@ -38,6 +38,63 @@ editor.defineConfigBoolean("color_names", {
 let refreshInFlight = false;
 let refreshPending = false;
 
+/**
+ * Nested repos below the workspace root, from the last scan, and the root it
+ * was taken under. A refresh decorates from this list instead of scanning:
+ * the scan lists and stats every directory three levels down, which on a
+ * home directory or a slow filesystem takes seconds, and the events that
+ * refresh most (open, save, revert) can't add or remove a repo anyway.
+ * `null` until the first scan lands.
+ */
+let subRepoCache: { cwd: string; repos: string[] } | null = null;
+let scanInFlight = false;
+let scanPending = false;
+
+function sameRepos(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  const set = new Set(a);
+  return b.every((r) => set.has(r));
+}
+
+/**
+ * Re-discover the nested repos, and refresh the decorations if the set
+ * changed. Run where a repo can have appeared or gone since the last scan:
+ * startup, coming back to the editor (a `git clone` in a terminal) and
+ * explorer create/rename/delete. Independent of the refresh guard, so badges
+ * for a save don't wait behind a long scan.
+ */
+async function rescanSubRepos(): Promise<void> {
+  if (scanInFlight) {
+    scanPending = true;
+    return;
+  }
+  scanInFlight = true;
+  try {
+    const cwd = editor.getCwd();
+    const repos = await discoverSubRepos(editor, cwd);
+    const previous = subRepoCache;
+    subRepoCache = { cwd, repos };
+    if (!previous || previous.cwd !== cwd || !sameRepos(previous.repos, repos)) {
+      await refreshGitExplorerDecorations();
+    }
+  } catch (err) {
+    // Keep the last list; the next rescan event tries again.
+    editor.debug(`git_explorer: sub-repo scan failed: ${err}`);
+  } finally {
+    scanInFlight = false;
+    if (scanPending) {
+      scanPending = false;
+      void rescanSubRepos();
+    }
+  }
+}
+
+/** Refresh the badges now, and re-discover the nested repos as well. */
+function refreshAndRescan(): void {
+  void refreshGitExplorerDecorations();
+  void rescanSubRepos();
+}
+
 function statusToDecoration(status: string, staged: boolean) {
   switch (status) {
     case "A":
@@ -184,13 +241,20 @@ async function refreshGitExplorerDecorations() {
     if (rootResult.code === 0 && rootResult.stdout.trim()) {
       await addRepoGroup(rootResult.stdout.trim());
     }
-    // Always also discover nested sub-repos below cwd. A monorepo whose root
-    // is *itself* a repo can still vendor independent git repos; those files
+    // Also decorate the nested sub-repos below cwd. A monorepo whose root is
+    // *itself* a repo can still vendor independent git repos; those files
     // must be decorated from their own repo's status, not left blank because
     // the outer `git status` (which only sees the sub-repo dir as untracked)
     // stops at the boundary (#2592). When the root is not a repo this is the
-    // sole discovery path (plain monorepo/multi-repo layout).
-    const subRepos = await discoverSubRepos(editor, cwd);
+    // sole source (plain monorepo/multi-repo layout). The list comes from the
+    // last scan; with none for this cwd yet, start one — it refreshes again
+    // when it lands.
+    let subRepos: string[] = [];
+    if (subRepoCache && subRepoCache.cwd === cwd) {
+      subRepos = subRepoCache.repos;
+    } else if (!scanInFlight) {
+      void rescanSubRepos();
+    }
     for (const subDir of subRepos) {
       const subRootResult = await editor.runOnTarget("git", ["rev-parse", "--show-toplevel"], subDir);
       if (subRootResult.code !== 0) continue;
@@ -238,13 +302,13 @@ editor.on("after_file_revert", () => {
   refreshGitExplorerDecorations();
 });
 editor.on("after_file_explorer_change", () => {
-  refreshGitExplorerDecorations();
+  refreshAndRescan();
 });
 editor.on("editor_initialized", () => {
-  refreshGitExplorerDecorations();
+  refreshAndRescan();
 });
 editor.on("focus_gained", () => {
-  refreshGitExplorerDecorations();
+  refreshAndRescan();
 });
 // `color_names` is read inside the refresh, so without this the setting
 // changes nothing until the next file open/save/explorer change — the
@@ -253,4 +317,4 @@ editor.on("config_changed", () => {
   refreshGitExplorerDecorations();
 });
 
-refreshGitExplorerDecorations();
+refreshAndRescan();
