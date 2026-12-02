@@ -569,6 +569,30 @@ impl Server {
             .map(|sh| f(&sh.handle))
     }
 
+    /// `f` on every handle serving its language (the editor tells all of a
+    /// language's servers of a document, each through its own client):
+    /// none when there is none, else the first failure or `Ok`.
+    fn on_language_handles<E>(
+        &self,
+        shared: &Shared,
+        f: impl Fn(&LspHandle) -> Result<(), E>,
+    ) -> Option<Result<(), E>> {
+        let manager = shared.manager.lock().unwrap();
+        let handles = manager.get_handles(&self.language);
+        if handles.is_empty() {
+            return None;
+        }
+        let mut result = Ok(());
+        for sh in handles {
+            if let Err(e) = f(&sh.handle) {
+                if result.is_ok() {
+                    result = Err(e);
+                }
+            }
+        }
+        Some(result)
+    }
+
     /// Wait (a while) for room in the client's queue to it, so a burst of
     /// edits to a server that is behind is not dropped.
     fn wait_for_room(&self, shared: &Shared) {
@@ -596,7 +620,9 @@ impl Server {
             ("textDocument/didOpen", Some(uri)) => {
                 let text = doc["text"].as_str().unwrap_or_default().to_string();
                 let language = doc["languageId"].as_str().unwrap_or(&self.language);
-                let sent = self.on_handle(&shared, |h| h.did_open(uri, text, language.to_string()));
+                let sent = self.on_language_handles(&shared, |h| {
+                    h.did_open(uri.clone(), text.clone(), language.to_string())
+                });
                 if matches!(sent, Some(Ok(()))) {
                     shared
                         .versions
@@ -618,7 +644,8 @@ impl Server {
                 // Numbered under the lock, so versions follow the order
                 // the changes were queued in.
                 let mut versions = shared.versions.lock().unwrap();
-                let sent = self.on_handle(&shared, |h| h.did_change(uri, changes));
+                let sent = self
+                    .on_language_handles(&shared, |h| h.did_change(uri.clone(), changes.clone()));
                 if matches!(sent, Some(Ok(()))) {
                     if let Some(vs) = versions.get_mut(&uri_text) {
                         vs.changed(doc["version"].as_u64());
@@ -628,11 +655,11 @@ impl Server {
             }
             ("textDocument/didSave", Some(uri)) => {
                 let text = params["text"].as_str().map(str::to_string);
-                self.on_handle(&shared, |h| h.did_save(uri, text))
+                self.on_language_handles(&shared, |h| h.did_save(uri.clone(), text.clone()))
             }
             ("textDocument/didClose", Some(uri)) => {
                 shared.versions.lock().unwrap().remove(&uri_text);
-                self.on_handle(&shared, |h| h.did_close(uri))
+                self.on_language_handles(&shared, |h| h.did_close(uri.clone()))
             }
             _ => self.on_handle(&shared, |h| {
                 h.send_notification(method.to_string(), Some(params.clone()))

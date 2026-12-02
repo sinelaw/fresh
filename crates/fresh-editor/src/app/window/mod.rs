@@ -5022,8 +5022,13 @@ impl Window {
             return false;
         }
         // The workspace server tells its servers of its document's edits;
-        // the hints of the edited text are asked for here, as below.
+        // the diagnostics and hints of the edited text are asked for here,
+        // as below.
         if self.lsp_synced_by_server(buffer_id) {
+            self.scheduled_diagnostic_pull = Some((
+                buffer_id,
+                std::time::Instant::now() + std::time::Duration::from_millis(1000),
+            ));
             if self.resources.config.editor.enable_inlay_hints {
                 self.scheduled_inlay_hints_request = Some((
                     buffer_id,
