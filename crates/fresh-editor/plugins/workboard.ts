@@ -1,78 +1,115 @@
 /// <reference path="./lib/fresh.d.ts" />
 
 /**
- * Workboard — every Orchestrator workspace and coding-agent session on one
- * full-screen board, arranged through switchable lenses:
+ * Workboard — named boards of cards, on one full-screen panel. A card is the
+ * same thing whatever it stands for: an Orchestrator workspace, a coding
+ * agent running outside the editor, a session found in history, a task the
+ * user wrote down, or anything another plugin lists. Each of those is a
+ * *backend* implementing one interface (`WorkboardSource`, registered with
+ * `registerSource`); the board knows nothing more about any of them than
+ * what that interface says.
+ *
+ * A board has columns the user edits and picks which backends feed it. The
+ * editor starts with two: **Agents** (workspaces and every agent session, in
+ * Backlog / Needs me / Working / Review / Shipped, placed by agent state) and
+ * **Tasks** (hand-made cards in To do / Doing / Done). A board fed by agents
+ * also has the agent lenses:
  *
  *   Inbox     what needs you first: waiting agents, then finished work to
  *             review, then what is running, then what is parked
- *   Projects  grouped by the repo each workspace was cut from
- *   Folders   the dock's own folders, so your hand-made arrangement is a lens
- *   Board     a kanban board that fills itself from agent state; `<` / `>`
- *             pin a card to another column, and the pin is remembered
+ *   Projects  grouped by the repo each one works in
+ *   Folders   the folders of the backends that file theirs (the dock's)
+ *   Board     the board's columns
  *
  * Plus a status-bar beacon (`● 2 waiting  ✓ 1 done`) that is empty while
  * nothing needs you; clicking it jumps to the agent that has waited longest.
  *
- * Everything it shows comes from other plugins' APIs: the workspaces from
- * the Orchestrator's, and sessions from registered sources — the editor's
- * own two (agents running outside the editor, from `live-sessions` through
- * the Orchestrator; sessions found by a scan, from `agent-discovery`) and any
- * a plugin adds with `registerSource` on this plugin's API. Projects are
- * resolved by `lib/project_identity.ts`, as the session scan resolves them.
- * It keeps only its own lens and pins. Sorting, grouping and layout are pure
- * and live in the plugin's own modules: `workboard/model.ts`,
- * `workboard/view.ts` and `workboard/sources.ts`.
+ * The editor's own backends: `workspaces` (the Orchestrator's), `external`
+ * (agents running outside the editor, from `live-sessions` through the
+ * Orchestrator), `detected` (sessions a scan found, from `agent-discovery`)
+ * and `tasks` (hand-made cards, saved with the editor). Projects are resolved
+ * by `lib/project_identity.ts`, as the session scan resolves them. Sorting,
+ * grouping and layout are pure and live in the plugin's own modules:
+ * `workboard/model.ts`, `workboard/view.ts`, and the backends' mappings in
+ * `workboard/workspaces.ts`, `workboard/sources.ts` and `workboard/tasks.ts`.
  */
 
 import type { LiveSession } from "./lib/live_sessions.ts";
 import { resolveProjects } from "./lib/project_identity.ts";
-import { FloatingWidgetPanel, type WidgetSpec } from "./lib/widgets.ts";
+import { FloatingWidgetPanel, focusAdvance, type WidgetSpec } from "./lib/widgets.ts";
 import { WindowMachines } from "./lib/window_machines.ts";
 import {
   type AgentState,
   beaconText,
+  type BoardDef,
+  boardIncludes,
   type Card,
   cardKey,
+  type ColumnDef,
   columnOf,
-  effectiveState,
   type FolderLike,
+  freshId,
   groupsFor,
-  inEditor,
   isLensId,
-  itemSubject,
-  LENSES,
   type LensId,
+  lensesFor,
   nextAttention,
   normalizeSaved,
   type OutsideOpen,
   outsideOpenText,
+  parseDue,
+  parseFolderGroupId,
+  parseLabels,
+  pinFor,
   type SavedState,
-  shiftPin,
+  shiftColumn,
+  type SourceFolders,
+  stateOf,
+  taskColumns,
+  type TaskFields,
   trackSince,
   type WorkboardApi,
+  type WorkboardItem,
   type WorkboardSource,
-  type WorkspaceLike,
   withoutCovered,
 } from "./workboard/model.ts";
 import { detectedItems, liveSessionItem, parseDetectedItemId } from "./workboard/sources.ts";
 import {
+  createTask,
+  moveTask,
+  normalizeTasks,
+  rehomeTasks,
+  removeTask,
+  type Task,
+  taskItem,
+  updateTask,
+} from "./workboard/tasks.ts";
+import {
+  ADD_KEY,
+  BOARD_EDIT_KEY,
+  BOARD_PICK_KEY,
+  CARD_TREE_KEYS,
   cardItemKey,
   cardKeyOf,
-  COLUMN_KEY_PREFIX,
   COLUMN_KEYS,
+  columnIndexOf,
   columnKey,
+  COLUMNS_KEY,
   groupIdOf,
   LENS_KEY_PREFIX,
   LIST_KEY_PREFIX,
   listKey,
+  MAX_COLUMNS,
+  PAGE_KEYS,
+  type PageView,
   panelSpec,
   treeItemKeys,
 } from "./workboard/view.ts";
+import { workspaceItem, type WorkspaceLike, workspaceState } from "./workboard/workspaces.ts";
 
 const editor = getEditor();
 
-// ── The Orchestrator's surface, as far as this plugin uses it ──────────────
+// ── The Orchestrator's surface, as far as the workspaces backend uses it ───
 
 interface OrchestratorLike {
   listWorkspaces(): WorkspaceLike[];
@@ -100,9 +137,12 @@ const TICK_MS = 1000;
 const BEACON = "attention";
 
 let saved: SavedState = normalizeSaved(editor.getGlobalState(STATE_KEY));
-let since = new Map<string, { state: AgentState; since: number }>();
+let since = new Map<string, { state: AgentState | null; since: number }>();
+/** The current board's cards. */
 let cards: Card[] = [];
-let folders: FolderLike[] = [];
+/** Every backend's cards, whatever board is up: what the beacon counts and
+ *  Next Waiting Agent jumps among. */
+let everyCard: Card[] = [];
 let panel: FloatingWidgetPanel | null = null;
 /** Which card each tree's cursor is on (tree key → card key), from the
  *  host's `select` events and from `reveal`. The host keeps a tree's cursor
@@ -129,52 +169,212 @@ function save(): void {
   editor.setGlobalState(STATE_KEY, saved);
 }
 
-/** Refresh `cards` from the Orchestrator and the sources. Questions are
- *  asked only of the workspaces that are waiting — the only ones that have
- *  one. */
-function refresh(): void {
-  const orch = orchestrator();
-  let list: WorkspaceLike[] = [];
-  folders = [];
-  try {
-    list = orch?.listWorkspaces().filter((w) => w.kind !== "discovered") ?? [];
-    folders = orch?.listFolders() ?? [];
-  } catch (e) {
-    editor.debug(`workboard: listWorkspaces failed: ${e}`);
-    return;
+function currentBoard(): BoardDef {
+  return saved.boards.find((b) => b.id === saved.board) ?? saved.boards[0];
+}
+
+// ── Backends ───────────────────────────────────────────────────────────────
+
+const sources = new Map<string, WorkboardSource>();
+/** When each source last had `refresh` called. */
+const refreshedAt = new Map<string, number>();
+const DEFAULT_REFRESH_MS = 30_000;
+/** Opening the board refreshes any source this stale. */
+const OPEN_REFRESH_MS = 10_000;
+
+function registerSource(source: WorkboardSource): () => void {
+  sources.set(source.id, source);
+  refreshedAt.delete(source.id);
+  // Only with the board up: the editor's own backends register while this
+  // module loads, before the state a refresh reads exists. The next tick
+  // lists them anyway.
+  if (panel) {
+    refreshSources();
+    refresh();
+    render();
   }
-  const questions = new Map<string, string>();
-  for (const src of sources.values()) {
-    let items;
-    try {
-      items = src.list();
-    } catch (e) {
-      editor.debug(`workboard: source ${src.id} failed to list: ${e}`);
-      continue;
-    }
-    for (const item of items) {
-      const ws = itemSubject(src, item);
-      list.push(ws);
-      if (item.question) questions.set(cardKey(ws), item.question);
-    }
-  }
-  list = withoutCovered(list.map(withProject));
+  return () => {
+    if (sources.get(source.id) !== source) return;
+    sources.delete(source.id);
+    refreshedAt.delete(source.id);
+    refresh();
+    render();
+  };
+}
+
+/** Ask each source for fresh items once its interval (or `maxAge`, when
+ *  given) has passed; redraw as each answers. */
+function refreshSources(maxAge?: number): void {
   const now = Date.now();
-  since = trackSince(since, list, now);
-  cards = list.map((ws) => {
-    const key = cardKey(ws);
-    let question = questions.get(key) ?? null;
-    // Only the open board shows questions, and each one costs the
-    // Orchestrator a full listing: the beacon needs none.
-    if (orch && panel && inEditor(ws) && ws.kind !== "pending" && effectiveState(ws) === "blocked") {
-      try {
-        question = orch.getWorkspace(ws.workspaceId || ws.windowId)?.explain?.question?.trim() || null;
-      } catch {
-        question = null;
-      }
+  for (const src of sources.values()) {
+    if (!src.refresh) continue;
+    const last = refreshedAt.get(src.id);
+    if (last !== undefined && now - last < (maxAge ?? src.refreshMs ?? DEFAULT_REFRESH_MS)) continue;
+    refreshedAt.set(src.id, now);
+    void Promise.resolve()
+      .then(() => src.refresh!())
+      .catch((e) => editor.debug(`workboard: source ${src.id} failed to refresh: ${e}`))
+      .finally(() => {
+        refresh();
+        paintBeacon();
+        render();
+      });
+  }
+}
+
+/** A backend's call, guarded: one backend failing must not take the board
+ *  down with it. */
+function guarded<T>(src: WorkboardSource, what: string, f: () => T, fallback: T): T {
+  try {
+    return f();
+  } catch (e) {
+    editor.debug(`workboard: source ${src.id} failed to ${what}: ${e}`);
+    return fallback;
+  }
+}
+
+// The workspaces backend: the Orchestrator's workspaces. What a workspace
+// says about itself is `workboard/workspaces.ts`'s; here is only which API
+// to ask and how to open or file one.
+
+/** How to reach each listed workspace, by its item id. */
+const workspaceTargets = new Map<string, string | number>();
+
+registerSource({
+  id: "workspaces",
+  label: "Orchestrator workspaces",
+  kind: "running",
+  list: () => {
+    const orch = orchestrator();
+    if (!orch) return [];
+    workspaceTargets.clear();
+    return orch.listWorkspaces()
+      .filter((w) => w.kind !== "discovered")
+      .map((ws) => {
+        // Only the open board shows questions, and each one costs the
+        // Orchestrator a full listing: the beacon needs none.
+        let question: string | null = null;
+        if (panel && ws.kind !== "pending" && workspaceState(ws) === "blocked") {
+          try {
+            question = orch.getWorkspace(ws.workspaceId || ws.windowId)?.explain?.question?.trim() || null;
+          } catch {
+            question = null;
+          }
+        }
+        const machine = ws.backend ? (ws.windowId >= 0 ? `window:${ws.windowId}` : null) : "local";
+        const item = workspaceItem(ws, question, machine);
+        workspaceTargets.set(item.id, ws.workspaceId || ws.windowId);
+        return item;
+      });
+  },
+  open: async (id, options) => {
+    const target = workspaceTargets.get(id);
+    if (target === undefined) return "it is gone";
+    const ok = await orchestrator()?.focusWorkspace(target, options?.asJump ? { asJump: true } : undefined);
+    return ok ? null : "";
+  },
+  folders: () => orchestrator()?.listFolders() ?? [],
+  file: (id, folderId) => {
+    const target = workspaceTargets.get(id);
+    if (target === undefined) return "it is gone";
+    orchestrator()?.moveWorkspace(target, folderId);
+    return null;
+  },
+});
+
+/** Agents running outside the editor: the `live-sessions` plugin finds them
+ *  and the Orchestrator keeps those no workspace stands for, as its dock
+ *  lists them. Opening one does what the dock row's Open does. */
+registerSource({
+  id: "external",
+  label: "Agents running outside the editor",
+  kind: "running",
+  list: () => (orchestrator()?.listExternalSessions?.() ?? []).map(liveSessionItem),
+  refresh: () => (editor.getPluginApi("live-sessions") as { refresh(): Promise<void> } | null)?.refresh(),
+  refreshMs: 60_000,
+  open: async (key) => {
+    const ok = await orchestrator()?.openExternalSession?.(key);
+    return ok ? null : "it is no longer running";
+  },
+  // A Codex Cloud task opens its page in the browser, a Desktop session
+  // its app: nothing in the editor to close the board onto.
+  opensOutside: (key) => orchestrator()?.externalSessionOpensOutside?.(key) ?? null,
+});
+
+/** Sessions the `agent-discovery` scan found on disk or in a multiplexer,
+ *  on every reachable machine. Opening one imports it, as the Import
+ *  sessions dialog's Enter does. */
+registerSource({
+  id: "detected",
+  label: "Sessions found in history",
+  kind: "history",
+  list: () => detectedItems(editor.getPluginApi("agent-discovery")?.detectedSessions() ?? [], Date.now()),
+  refresh: () => editor.getPluginApi("agent-discovery")?.scan(),
+  refreshMs: 5 * 60_000,
+  open: (id) => {
+    const api = editor.getPluginApi("agent-discovery");
+    const ref = parseDetectedItemId(id);
+    if (!api || !ref) return "session import is not available";
+    return api.importSession(ref.machineKey, ref.sessionId, ref.tool || undefined);
+  },
+});
+
+// The tasks backend: cards the user makes, saved with the editor (the same
+// on every project). Its records and their operations are
+// `workboard/tasks.ts`'s.
+
+const TASKS_KEY = "tasks";
+let tasks: Task[] = normalizeTasks(editor.getGlobalState(TASKS_KEY));
+
+function setTasks(next: Task[]): void {
+  tasks = next;
+  editor.setGlobalState(TASKS_KEY, tasks);
+}
+
+registerSource({
+  id: "tasks",
+  label: "Hand-made cards",
+  kind: "tasks",
+  list: () => tasks.map(taskItem),
+  move: (id, column) => {
+    setTasks(moveTask(tasks, id, column, Date.now()));
+    return true;
+  },
+  create: (board, column, fields) => {
+    const made = createTask(tasks, board, column, fields, Date.now());
+    setTasks(made.tasks);
+    return made.id;
+  },
+  update: (id, fields) => setTasks(updateTask(tasks, id, fields, Date.now())),
+  remove: (id) => setTasks(removeTask(tasks, id)),
+});
+
+// ── Cards ──────────────────────────────────────────────────────────────────
+
+/** Refresh `cards` (the board's) and `everyCard` from every backend. */
+function refresh(): void {
+  const board = currentBoard();
+  const listed: Card[] = [];
+  const now = Date.now();
+  for (const src of sources.values()) {
+    const items = guarded(src, "list", () => src.list(), [] as WorkboardItem[]);
+    for (const item of items) {
+      const key = cardKey(src.id, item.id);
+      listed.push({ key, source: src.id, kind: src.kind, item: withProject(item), since: now, pin: null });
     }
-    return { key, ws, since: since.get(key)?.since ?? now, pin: saved.pins[key] ?? null, question };
-  });
+  }
+  const all = withoutCovered(listed);
+  since = trackSince(since, all, now);
+  for (const c of all) c.since = since.get(c.key)?.since ?? now;
+  everyCard = all;
+  cards = all
+    .filter((c) => boardIncludes(board, { id: c.source, kind: c.kind }))
+    .filter((c) => c.item.board === undefined || c.item.board === board.id)
+    .map((c) => ({ ...c, pin: board.pins[c.key] ?? null }));
+}
+
+function cardByKey(key: string | null | undefined): Card | null {
+  return key ? cards.find((c) => c.key === key) ?? null : null;
 }
 
 // ── Projects ──────────────────────────────────────────────────────────────
@@ -194,12 +394,12 @@ const windowMachines = new WindowMachines(editor);
 editor.on("window_closed", ({ id }) => windowMachines.close(id));
 let localMachine: Promise<FreshMachine> | null = null;
 
-/** The machine `ws`'s directory is on: this computer, or for a workspace on
- *  a remote backend, its window's. Null for a directory elsewhere (a cloud
- *  session, an SSH host's) — its source names its project, if anyone does. */
-function machineOf(ws: WorkspaceLike): string | null {
-  if (inEditor(ws)) return ws.backend ? (ws.windowId >= 0 ? `window:${ws.windowId}` : null) : "local";
-  return ws.where ? null : "local";
+/** The machine an item's directory is on: this computer unless the item
+ *  says otherwise, or runs elsewhere (a cloud session, an SSH host's) — then
+ *  its backend names its project, if anyone does. */
+function machineOf(item: WorkboardItem): string | null {
+  if (item.machine !== undefined) return item.machine;
+  return item.where ? null : "local";
 }
 
 function openMachine(machine: string): Promise<FreshMachine> {
@@ -215,18 +415,18 @@ function openMachine(machine: string): Promise<FreshMachine> {
   return localMachine;
 }
 
-/** `ws` with its project, when resolved; a resolution is started for its
- *  directory when it is due. A source's own project stands. */
-function withProject(ws: WorkspaceLike): WorkspaceLike {
-  if (ws.project || ws.root === "") return ws;
-  const machine = machineOf(ws);
-  if (machine === null) return ws;
-  const project = projects.get(`${machine}\n${ws.root}`);
+/** `item` with its project, when resolved; a resolution is started for its
+ *  directory when it is due. A backend's own project stands. */
+function withProject(item: WorkboardItem): WorkboardItem {
+  if (item.project || !item.cwd) return item;
+  const machine = machineOf(item);
+  if (machine === null) return item;
+  const project = projects.get(`${machine}\n${item.cwd}`);
   // Asked again even when an answer is cached: `queueResolve` waits out
   // `RESOLVE_AGAIN_MS`, and a repository that has since gained a remote
   // moves under it.
-  queueResolve(machine, ws.root);
-  return project ? { ...ws, project } : ws;
+  queueResolve(machine, item.cwd);
+  return project ? { ...item, project } : item;
 }
 
 const dueByMachine = new Map<string, Set<string>>();
@@ -264,112 +464,6 @@ function pumpResolve(machine: string): void {
     });
 }
 
-// ── Sources ───────────────────────────────────────────────────────────────
-
-const sources = new Map<string, WorkboardSource>();
-/** When each source last had `refresh` called. */
-const refreshedAt = new Map<string, number>();
-const DEFAULT_REFRESH_MS = 30_000;
-/** Opening the board refreshes any source this stale. */
-const OPEN_REFRESH_MS = 10_000;
-
-function registerSource(source: WorkboardSource): () => void {
-  sources.set(source.id, source);
-  refreshedAt.delete(source.id);
-  if (panel) refreshSources();
-  return () => {
-    if (sources.get(source.id) !== source) return;
-    sources.delete(source.id);
-    refreshedAt.delete(source.id);
-    refresh();
-    render();
-  };
-}
-
-/** Ask each source for fresh items once its interval (or `maxAge`, when
- *  given) has passed; redraw as each answers. */
-function refreshSources(maxAge?: number): void {
-  const now = Date.now();
-  for (const src of sources.values()) {
-    if (!src.refresh) continue;
-    const last = refreshedAt.get(src.id);
-    if (last !== undefined && now - last < (maxAge ?? src.refreshMs ?? DEFAULT_REFRESH_MS)) continue;
-    refreshedAt.set(src.id, now);
-    void Promise.resolve()
-      .then(() => src.refresh!())
-      .catch((e) => editor.debug(`workboard: source ${src.id} failed to refresh: ${e}`))
-      .finally(() => {
-        refresh();
-        paintBeacon();
-        render();
-      });
-  }
-}
-
-/** What opening `card` does when it shows nothing in the editor (where,
- *  the URL, the commands), as its source says; null when it opens here. */
-function opensOutside(card: Card): OutsideOpen | null {
-  const ref = card.ws.source;
-  const src = ref && sources.get(ref.id);
-  if (!src?.opensOutside) return null;
-  try {
-    const o = src.opensOutside(ref.item);
-    return o && o.where ? o : null;
-  } catch (e) {
-    editor.debug(`workboard: source ${src.id} failed to say where it opens: ${e}`);
-    return null;
-  }
-}
-
-/** Open a source's card: null when it opened, else the reason it did not. */
-async function openSourceCard(card: Card): Promise<string | null> {
-  const ref = card.ws.source!;
-  const src = sources.get(ref.id);
-  if (!src) return "its source is gone";
-  try {
-    return (await src.open(ref.item)) || null;
-  } catch (e) {
-    return (e instanceof Error ? e.message : String(e)) || "it failed";
-  }
-}
-
-/** Agents running outside the editor: the `live-sessions` plugin finds them
- *  and the Orchestrator keeps those no workspace stands for, as its dock
- *  lists them. Opening one does what the dock row's Open does. */
-registerSource({
-  id: "external",
-  label: "Running outside the editor",
-  kind: "running",
-  list: () => (orchestrator()?.listExternalSessions?.() ?? []).map(liveSessionItem),
-  refresh: () => (editor.getPluginApi("live-sessions") as { refresh(): Promise<void> } | null)?.refresh(),
-  refreshMs: 60_000,
-  open: async (key) => {
-    const ok = await orchestrator()?.openExternalSession?.(key);
-    return ok ? null : "it is no longer running";
-  },
-  // A Codex Cloud task opens its page in the browser, a Desktop session
-  // its app: nothing in the editor to close the board onto.
-  opensOutside: (key) => orchestrator()?.externalSessionOpensOutside?.(key) ?? null,
-});
-
-/** Sessions the `agent-discovery` scan found on disk or in a multiplexer,
- *  on every reachable machine. Opening one imports it, as the Import
- *  sessions dialog's Enter does. */
-registerSource({
-  id: "detected",
-  label: "Detected",
-  kind: "history",
-  list: () => detectedItems(editor.getPluginApi("agent-discovery")?.detectedSessions() ?? [], Date.now()),
-  refresh: () => editor.getPluginApi("agent-discovery")?.scan(),
-  refreshMs: 5 * 60_000,
-  open: (id) => {
-    const api = editor.getPluginApi("agent-discovery");
-    const ref = parseDetectedItemId(id);
-    if (!api || !ref) return "session import is not available";
-    return api.importSession(ref.machineKey, ref.sessionId, ref.tool || undefined);
-  },
-});
-
 // ── Beacon ─────────────────────────────────────────────────────────────────
 
 editor.defineConfigBoolean("status_bar_beacon", {
@@ -399,38 +493,33 @@ function placeBeacon(): void {
 function paintBeacon(): void {
   const buf = editor.getActiveBufferId();
   if (!buf) return;
-  editor.setStatusBarValue(buf, BEACON, beaconEnabled() ? beaconText(cards) : "");
+  editor.setStatusBarValue(buf, BEACON, beaconEnabled() ? beaconText(everyCard) : "");
 }
 
 /** Jump to the agent that has waited longest, else the oldest finished
  *  work nobody has looked at. */
 async function jumpNext(): Promise<void> {
   refresh();
-  const card = nextAttention(cards, editor.activeWindow());
+  const card = nextAttention(everyCard);
   if (!card) {
     editor.setStatus("Workboard: nothing needs you right now");
     return;
   }
   // As a jump, so Orchestrator: Jump Back returns to where this came from.
-  await orchestrator()?.focusWorkspace(card.ws.workspaceId || card.ws.windowId, { asJump: true });
+  await sources.get(card.source)?.open?.(card.item.id, { asJump: true });
 }
 
 // ── The board panel ───────────────────────────────────────────────────────
 
-function cardByKey(key: string | null | undefined): Card | null {
-  return key ? cards.find((c) => c.key === key) ?? null : null;
-}
-
 /** A notice shown on the board until `until` (epoch ms): why a card did
  *  not open. The board covers the status bar, so it says so itself. */
 let notice: { text: string; until: number; info?: boolean } | null = null;
-/** A card that opens outside the editor, waiting on the editor's
- *  confirmation dialog: launching a program is not something a stray double
- *  click should do. */
-let confirming: { key: string; open: OutsideOpen } | null = null;
-/** The confirmation's `showConfirm` id. */
-const CONFIRM_ID = "workboard-open-outside";
 const NOTICE_MS = 8000;
+
+function say(text: string, info = false): void {
+  editor.setStatus(`Workboard: ${text}`);
+  notice = { text, until: Date.now() + NOTICE_MS, info };
+}
 
 /** Whether the user turned on Nerd Font icons: the board draws its tabs,
  *  marks and fields from them when so, plain Unicode otherwise. */
@@ -439,19 +528,61 @@ function nerdFont(): boolean {
   return cfg.editor?.nerd_font_icons === true;
 }
 
+/** Every backend as a board's lenses and settings ask about it. */
+function sourceInfo() {
+  return [...sources.values()].map((s) => ({ id: s.id, kind: s.kind, hasFolders: !!s.folders }));
+}
+
+/** The lenses the current board offers. */
+function boardLenses(): LensId[] {
+  return lensesFor(currentBoard(), sourceInfo());
+}
+
+/** The lens the current board shows: its own, while it offers it. */
+function currentLens(): LensId {
+  const lenses = boardLenses();
+  const b = currentBoard();
+  return lenses.includes(b.lens) ? b.lens : lenses[0];
+}
+
+/** The backends that file the current board's cards in folders. */
+function filing(): SourceFolders[] {
+  const board = currentBoard();
+  const out: SourceFolders[] = [];
+  for (const s of sources.values()) {
+    if (!s.folders || !boardIncludes(board, s)) continue;
+    out.push({ source: s.id, folders: guarded(s, "list folders", () => s.folders!(), [] as FolderLike[]) });
+  }
+  return out;
+}
+
+/** A backend cards can be made in, on the current board. */
+function taskSource(): WorkboardSource | null {
+  const board = currentBoard();
+  for (const s of sources.values()) {
+    if (s.kind === "tasks" && s.create && boardIncludes(board, s)) return s;
+  }
+  return null;
+}
+
 function viewInput() {
   const now = Date.now();
   if (notice && notice.until <= now) notice = null;
   return {
-    lens: saved.lens,
+    board: currentBoard(),
+    boards: saved.boards.map((b) => ({ id: b.id, name: b.name })),
+    lenses: boardLenses(),
+    lens: currentLens(),
     cards,
-    folders,
+    filing: filing(),
     now,
     selected,
     collapsed,
     notice: notice?.text ?? null,
-    nerd: nerdFont(),
     noticeIsInfo: notice?.info ?? false,
+    nerd: nerdFont(),
+    page: pageView(),
+    canAdd: taskSource() !== null,
   };
 }
 
@@ -516,20 +647,29 @@ function insideFolded(keys: readonly string[], row: number): boolean {
   return false;
 }
 
-/** The workspace the cursor is on, whichever lens shows it: what a lens
- *  switch keeps the cursor on. Set from every `select` the host reports
- *  and by `reveal`. */
+/** The card the cursor is on, whichever lens shows it: what a lens switch
+ *  keeps the cursor on. Set from every `select` the host reports and by
+ *  `reveal`. */
 let current: string | null = null;
+
+/** The tree `card` shows in, on the current lens. */
+function treeOf(card: Card): string {
+  const lens = currentLens();
+  if (lens !== "board") return listKey(lens);
+  const board = currentBoard();
+  return columnKey(Math.max(0, board.columns.findIndex((c) => c.id === columnOf(card, board))));
+}
 
 /** Put the cursor on `card` in the tree that shows it, unfold the group it
  *  sits in, and focus that tree — the host scrolls the selection into view. */
 function reveal(card: Card): void {
   if (!panel) return;
-  const tree = saved.lens === "board" ? columnKey(columnOf(card)) : listKey(saved.lens);
+  const lens = currentLens();
+  const tree = treeOf(card);
   selected.set(tree, card.key);
   current = card.key;
-  if (saved.lens !== "board") {
-    const home = groupsFor(saved.lens, cards, folders).find((g) => g.cards.some((c) => c.key === card.key));
+  if (lens !== "board") {
+    const home = groupsFor(lens, cards, currentBoard(), filing()).find((g) => g.cards.some((c) => c.key === card.key));
     if (home) collapsed.delete(home.id);
   }
   render();
@@ -561,13 +701,10 @@ function openBoard(): void {
     closeBoard();
     return;
   }
-  if (!orchestrator()) {
-    editor.setStatus("Workboard needs the Orchestrator plugin, which is not loaded");
-    return;
-  }
   refreshSources(OPEN_REFRESH_MS);
   refresh();
   lastFrame = "";
+  page = null;
   panel = new FloatingWidgetPanel();
   // A fresh panel has no host-side state yet: everything is pushed anew.
   pushedRow.clear();
@@ -591,39 +728,67 @@ function openBoard(): void {
  *  else the first card. */
 function focusLensStart(): void {
   // What needs you first; with nothing waiting, the lens's first card — a
-  // tree must hold the focus, or the board's keys (pin, unpin, next) would
-  // have no card to act on.
-  const start = nextAttention(cards, -1) ??
-    groupsFor(saved.lens, cards, folders).flatMap((g) => g.cards)[0] ??
-    null;
+  // tree must hold the focus, or the board's keys would have no card to act
+  // on.
+  const lens = currentLens();
+  const waiting = nextAttention(cards.filter((c) => !c.item.active));
+  const start = waiting ?? groupsFor(lens, cards, currentBoard(), filing()).flatMap((g) => g.cards)[0] ?? null;
   if (start) reveal(start);
-  else if (saved.lens !== "board") panel?.mutate({ kind: "setFocusKey", widgetKey: listKey(saved.lens) });
+  else if (lens !== "board") panel?.mutate({ kind: "setFocusKey", widgetKey: listKey(lens) });
 }
 
 function closeBoard(): void {
   if (!panel) return;
+  page = null;
   panel.unmount();
   panel = null;
 }
 
-// ── Keys and events ───────────────────────────────────────────────────────
+// ── Lenses and boards ───────────────────────────────────────────────────────
 
 function setLens(lens: LensId): void {
   // Saved and reopened on, so an unknown name would break every later open.
-  if (!isLensId(lens)) return;
-  if (lens === saved.lens) return;
-  saved.lens = lens;
+  if (!isLensId(lens) || !boardLenses().includes(lens)) return;
+  const board = currentBoard();
+  if (lens === currentLens()) return;
+  board.lens = lens;
   save();
   render();
-  // The same workspace stays under the cursor, wherever this lens files it.
+  // The same card stays under the cursor, wherever this lens files it.
   const keep = cardByKey(current);
   if (keep) reveal(keep);
   else focusLensStart();
 }
 
 function cycleLens(delta: number): void {
-  const i = LENSES.findIndex((l) => l.id === saved.lens);
-  setLens(LENSES[(i + delta + LENSES.length) % LENSES.length].id);
+  const lenses = boardLenses();
+  const i = lenses.indexOf(currentLens());
+  setLens(lenses[(i + delta + lenses.length) % lenses.length]);
+}
+
+/** The `n`th lens the board offers (from the digit keys). */
+function lensAt(n: number): void {
+  const l = boardLenses()[n];
+  if (l) setLens(l);
+}
+
+/** Show board `id`. */
+function switchBoard(id: string): void {
+  if (!saved.boards.some((b) => b.id === id)) return;
+  page = null;
+  saved.board = id;
+  save();
+  refresh();
+  selected.clear();
+  pushedRow.clear();
+  render();
+  focusLensStart();
+}
+
+function cycleBoard(delta: number): void {
+  const i = saved.boards.findIndex((b) => b.id === saved.board);
+  const n = saved.boards.length;
+  switchBoard(saved.boards[(i + delta + n) % n].id);
 }
 
 /** Step the cursor to the next card that wants you: every waiting agent,
@@ -631,10 +796,10 @@ function cycleLens(delta: number): void {
  *  them, and round again. From a card that wants nothing, the first one
  *  after it — waiting before finished. */
 function selectNextWaiting(): void {
-  const order = groupsFor(saved.lens, cards, folders).flatMap((g) => g.cards);
+  const order = groupsFor(currentLens(), cards, currentBoard(), filing()).flatMap((g) => g.cards);
   const wanted = [
-    ...order.filter((c) => effectiveState(c.ws) === "blocked"),
-    ...order.filter((c) => effectiveState(c.ws) === "done"),
+    ...order.filter((c) => stateOf(c) === "blocked"),
+    ...order.filter((c) => stateOf(c) === "done"),
   ];
   if (wanted.length === 0) {
     editor.setStatus("Workboard: nothing needs you right now");
@@ -648,20 +813,45 @@ function selectNextWaiting(): void {
   }
   const i = order.findIndex((c) => c.key === cur);
   const rest = [...order.slice(i + 1), ...order.slice(0, i + 1)];
-  reveal(
-    rest.find((c) => effectiveState(c.ws) === "blocked") ?? rest.find((c) => effectiveState(c.ws) === "done") ??
-      wanted[0],
-  );
+  reveal(rest.find((c) => stateOf(c) === "blocked") ?? rest.find((c) => stateOf(c) === "done") ?? wanted[0]);
 }
 
-/** Open `card` and close the board. When it cannot be opened, the board
- *  comes back on the same card with the reason in the status bar: the user
- *  was choosing from it, and dropping them back in the editor lost their
- *  place for nothing. A card that opens outside the editor (a cloud task's
- *  page in the browser) asks first, in the editor's confirmation dialog, and opening it leaves
- *  the board up and focused on it: closing it dropped the user into an
- *  editor with nothing new to show. */
+// ── Opening a card ──────────────────────────────────────────────────────────
+
+/** Open a card through its backend: null when it opened, else the reason
+ *  it did not. */
+async function openThroughBackend(card: Card): Promise<string | null> {
+  const src = sources.get(card.source);
+  if (!src?.open) return "nothing opens it";
+  try {
+    return (await src.open(card.item.id)) || null;
+  } catch (e) {
+    return (e instanceof Error ? e.message : String(e)) || "it failed";
+  }
+}
+
+/** What opening `card` does when it shows nothing in the editor (where,
+ *  the URL, the commands), as its backend says; null when it opens here. */
+function opensOutside(card: Card): OutsideOpen | null {
+  const src = sources.get(card.source);
+  if (!src?.opensOutside) return null;
+  const o = guarded(src, "say where it opens", () => src.opensOutside!(card.item.id), null);
+  return o && o.where ? o : null;
+}
+
+/** Open `card`. A card the user makes opens in the card editor. One that
+ *  opens outside the editor (a cloud task's page in the browser) asks
+ *  first, in the editor's confirmation dialog, showing exactly what will
+ *  run, and leaves the board up and focused on it. Anything else opens and
+ *  closes the board; when it cannot be opened, the board comes back on the
+ *  same card with the reason — the user was choosing from it, and dropping
+ *  them back in the editor lost their place for nothing. */
 async function openCard(card: Card): Promise<void> {
+  const src = sources.get(card.source);
+  if (src?.update) {
+    editCard(card);
+    return;
+  }
   const outside = opensOutside(card);
   if (outside) {
     askToOpenOutside(card, outside);
@@ -670,52 +860,75 @@ async function openCard(card: Card): Promise<void> {
   // Closed first: opening may show something of its own (the New
   // Workspace form, for a found session) that the board would cover.
   closeBoard();
-  await finishOpen(card);
+  const why = await openThroughBackend(card);
+  if (why === null) return;
+  say(`Could not open ${card.item.title}${why ? `: ${why}` : ""}`);
+  if (!panel) openBoard();
+  const again = cardByKey(card.key);
+  if (again) reveal(again);
+  render();
 }
 
-/** Ask, in the editor's own confirmation dialog (drawn over the board),
- *  before opening `card` outside the editor, showing the URL and the exact
- *  commands that will run. The answer arrives as `confirm_result`. */
+// The editor's confirmation dialog, which draws over the board. One open
+// at a time; `asking` says what it is about.
+
+const CONFIRM_ID = "workboard-confirm";
+type Asking =
+  | { kind: "open-outside"; key: string; open: OutsideOpen }
+  | { kind: "delete-card"; key: string }
+  | { kind: "delete-board"; board: string };
+let asking: Asking | null = null;
+
 function askToOpenOutside(card: Card, open: OutsideOpen): void {
-  confirming = { key: card.key, open };
+  asking = { kind: "open-outside", key: card.key, open };
   current = card.key;
   const several = (open.commands?.length ?? 0) > 1;
   editor.showConfirm({
     id: CONFIRM_ID,
     title: "Open outside Fresh?",
-    message: outsideOpenText(card.ws.name, open),
+    message: outsideOpenText(card.item.title, open),
     detail: several
       ? "Only the opener this system has does anything; the others fail harmlessly. The board stays open."
       : "The board stays open.",
     buttons: [
-      { id: "open", label: `Open in ${open.where}` },
-      { id: "cancel", label: "Cancel" },
+      { id: "yes", label: `Open in ${open.where}` },
+      { id: "no", label: "Cancel" },
     ],
   });
 }
 
-/** The confirmation said no: back to the card it asked about. */
-function dismissConfirm(): void {
-  if (!confirming) return;
-  const card = cardByKey(confirming.key);
-  confirming = null;
-  if (card) reveal(card);
-}
-
 editor.on("confirm_result", (data) => {
   if (data.id !== CONFIRM_ID) return;
-  // Esc chooses Cancel, the last button; only Open opens.
-  if (data.button_id === "open") void openOutsideConfirmed();
-  else dismissConfirm();
+  const a = asking;
+  asking = null;
+  if (!a) return;
+  const yes = data.button_id === "yes";
+  switch (a.kind) {
+    case "open-outside":
+      if (yes) void openOutsideConfirmed(a);
+      else backTo(a.key);
+      return;
+    case "delete-card":
+      if (yes) deleteCardConfirmed(a.key);
+      else backTo(a.key);
+      return;
+    case "delete-board":
+      if (yes) deleteBoardConfirmed(a.board);
+      return;
+  }
 });
+
+/** Back to the card a question was about. */
+function backTo(key: string): void {
+  const card = cardByKey(key);
+  if (card && !page) reveal(card);
+}
 
 /** The confirmation said yes: open the card outside the editor. The board
  *  stays up and focused on the card, and says what happened. */
-async function openOutsideConfirmed(): Promise<void> {
-  const asked = confirming;
-  const card = asked && cardByKey(asked.key);
-  confirming = null;
-  if (!asked || !card) {
+async function openOutsideConfirmed(asked: { key: string; open: OutsideOpen }): Promise<void> {
+  const card = cardByKey(asked.key);
+  if (!card) {
     render();
     return;
   }
@@ -729,88 +942,425 @@ async function openOutsideConfirmed(): Promise<void> {
     else void openCard(card);
     return;
   }
-  const why = await openSourceCard(card);
-  // The board covers the status bar, so it says what happened itself.
-  const text = why === null
-    ? `Opened ${card.ws.name} outside the editor`
-    : `Could not open ${card.ws.name}${why ? `: ${why}` : ""}`;
-  editor.setStatus(`Workboard: ${text}`);
-  notice = { text, until: Date.now() + NOTICE_MS, info: why === null };
+  const why = await openThroughBackend(card);
+  say(
+    why === null
+      ? `Opened ${card.item.title} outside the editor`
+      : `Could not open ${card.item.title}${why ? `: ${why}` : ""}`,
+    why === null,
+  );
   if (!panel) openBoard();
   const again = cardByKey(card.key);
   if (again) reveal(again);
   render();
 }
 
-/** Open `card`, the board already closed; when it cannot be opened, bring
- *  the board back on it with the reason. */
-async function finishOpen(card: Card): Promise<void> {
-  let why: string | null;
-  if (card.ws.source) {
-    why = await openSourceCard(card);
-  } else {
-    const ok = await orchestrator()?.focusWorkspace(card.ws.workspaceId || card.ws.windowId);
-    why = ok ? null : "";
-  }
-  if (why === null) return;
-  const text = `Could not open ${card.ws.name}${why ? `: ${why}` : ""}`;
-  editor.setStatus(`Workboard: ${text}`);
-  notice = { text, until: Date.now() + NOTICE_MS };
-  if (!panel) openBoard();
-  const again = cardByKey(card.key);
-  if (again) reveal(again);
-  render();
-}
+// ── Moving cards between columns ─────────────────────────────────────────────
 
-function pin(delta: number): void {
-  if (saved.lens !== "board") {
-    editor.setStatus("Workboard: switch to the Board lens (4) to pin cards to a column");
+/** Move the card under the cursor one column left or right. A backend that
+ *  keeps its cards' columns (tasks) stores the move; any other card is
+ *  pinned there, on this board, and moving it back where it goes on its own
+ *  removes the pin. */
+function move(delta: number): void {
+  if (currentLens() !== "board") {
+    editor.setStatus("Workboard: switch to the Board lens to move cards between columns");
     return;
   }
   const card = focusedCard();
   if (!card) return;
-  const next = shiftPin(card, delta);
-  if (next === null) delete saved.pins[card.key];
-  else saved.pins[card.key] = next;
-  card.pin = next;
-  save();
-  reveal(card);
+  const board = currentBoard();
+  const to = shiftColumn(card, board, delta);
+  if (!to || to === columnOf(card, board)) return;
+  placeCard(card, to);
+}
+
+function placeCard(card: Card, column: string): void {
+  const board = currentBoard();
+  const src = sources.get(card.source);
+  if (src?.move) {
+    guarded(src, "move", () => src.move!(card.item.id, column), false);
+  } else {
+    const pin = pinFor(card, board, column);
+    if (pin === null) delete board.pins[card.key];
+    else board.pins[card.key] = pin;
+    save();
+  }
+  refresh();
+  reveal(cardByKey(card.key) ?? card);
 }
 
 function unpin(): void {
   const card = focusedCard();
-  if (!card || saved.lens !== "board" || !card.pin) return;
-  delete saved.pins[card.key];
-  card.pin = null;
+  const board = currentBoard();
+  if (!card || currentLens() !== "board" || !board.pins[card.key]) return;
+  delete board.pins[card.key];
   save();
-  reveal(card);
+  refresh();
+  reveal(cardByKey(card.key) ?? card);
 }
 
+// ── Pages: a card, a board's columns, a board ──────────────────────────────
+
+type Page =
+  | {
+    kind: "card";
+    /** The card being edited, or null for a new one. */
+    key: string | null;
+    source: string;
+    title: string;
+    notes: string;
+    labels: string;
+    due: string;
+    column: string;
+    error: string;
+  }
+  | { kind: "columns"; rows: ColumnDef[]; error: string }
+  | { kind: "board"; board: string | null; name: string; sources: Set<string>; error: string };
+
+let page: Page | null = null;
+
+/** The page as the view draws it. */
+function pageView(): PageView | null {
+  if (!page) return null;
+  const board = currentBoard();
+  switch (page.kind) {
+    case "card": {
+      const p = page;
+      return {
+        kind: "card",
+        isNew: p.key === null,
+        title: p.title,
+        notes: p.notes,
+        labels: p.labels,
+        due: p.due,
+        columns: board.columns.map((c) => c.name),
+        column: Math.max(0, board.columns.findIndex((c) => c.id === p.column)),
+        error: p.error,
+      };
+    }
+    case "columns":
+      return { kind: "columns", board: board.name, rows: page.rows.map((r) => ({ id: r.id, name: r.name })), error: page.error };
+    case "board": {
+      const p = page;
+      return {
+        kind: "board",
+        isNew: p.board === null,
+        name: p.name,
+        sources: [...sources.values()].map((s) => ({ id: s.id, label: s.label, on: p.sources.has(s.id) })),
+        canDelete: p.board !== null && saved.boards.length > 1,
+        error: p.error,
+      };
+    }
+  }
+}
+
+/** Open a page and put the keyboard in its first field. */
+function showPage(next: Page, focus: string): void {
+  page = next;
+  render();
+  panel?.mutate({ kind: "setFocusKey", widgetKey: focus });
+}
+
+/** Leave the page, back to the board on the card it was about. */
+function closePage(): void {
+  const was = page;
+  page = null;
+  render();
+  const key = was?.kind === "card" ? was.key : current;
+  const card = cardByKey(key);
+  if (card) reveal(card);
+  else focusLensStart();
+}
+
+/** A new card on the current board, in the column under the cursor. */
+function addCard(): void {
+  const src = taskSource();
+  if (!src) {
+    editor.setStatus("Workboard: this board shows no hand-made cards; turn them on in Board…");
+    return;
+  }
+  const board = currentBoard();
+  const at = panel ? columnIndexOf(panel.focusKey()) : null;
+  const column = board.columns[at ?? 0]?.id ?? board.columns[0].id;
+  showPage(
+    { kind: "card", key: null, source: src.id, title: "", notes: "", labels: "", due: "", column, error: "" },
+    PAGE_KEYS.cardTitle,
+  );
+}
+
+function editCard(card: Card): void {
+  const i = card.item;
+  showPage(
+    {
+      kind: "card",
+      key: card.key,
+      source: card.source,
+      title: i.title,
+      notes: i.notes ?? "",
+      labels: (i.labels ?? []).join(", "),
+      due: i.due ?? "",
+      column: columnOf(card, currentBoard()),
+      error: "",
+    },
+    PAGE_KEYS.cardTitle,
+  );
+}
+
+function saveCard(p: Extract<Page, { kind: "card" }>): void {
+  const src = sources.get(p.source);
+  const title = p.title.trim();
+  const due = parseDue(p.due);
+  if (!title) return showError("A card needs a title.");
+  if (!due) return showError("Due must be a date as YYYY-MM-DD, or empty.");
+  if (!src?.create || !src.update) return showError("Cards cannot be made here any more.");
+  const fields: TaskFields = { title, notes: p.notes, labels: parseLabels(p.labels), due: due.due };
+  let key = p.key;
+  if (key === null) {
+    const id = guarded(src, "create", () => src.create!(currentBoard().id, p.column, fields), "");
+    if (!id) return showError("The card could not be made.");
+    key = cardKey(src.id, id);
+  } else {
+    const card = cardByKey(key);
+    if (!card) return showError("The card is gone.");
+    guarded(src, "update", () => src.update!(card.item.id, fields), undefined);
+    if (columnOf(card, currentBoard()) !== p.column) guarded(src, "move", () => src.move?.(card.item.id, p.column), false);
+  }
+  page = null;
+  refresh();
+  render();
+  const card = cardByKey(key);
+  if (card) reveal(card);
+}
+
+/** Ask, then delete the card under the cursor (or the one being edited). */
+function deleteCard(card: Card | null): void {
+  if (!card) return;
+  const src = sources.get(card.source);
+  if (!src?.remove) {
+    editor.setStatus(`Workboard: ${card.item.title} is not a card the board made; it cannot be deleted here`);
+    return;
+  }
+  asking = { kind: "delete-card", key: card.key };
+  editor.showConfirm({
+    id: CONFIRM_ID,
+    title: "Delete card?",
+    message: `Delete “${card.item.title}”? This cannot be undone.`,
+    buttons: [
+      { id: "yes", label: "Delete", destructive: true },
+      { id: "no", label: "Cancel" },
+    ],
+  });
+}
+
+function deleteCardConfirmed(key: string): void {
+  const card = cardByKey(key);
+  const src = card && sources.get(card.source);
+  if (!card || !src?.remove) return;
+  guarded(src, "remove", () => src.remove!(card.item.id), undefined);
+  page = null;
+  refresh();
+  render();
+  focusLensStart();
+}
+
+function editColumns(): void {
+  const rows = currentBoard().columns.map((c) => ({ ...c }));
+  showPage({ kind: "columns", rows, error: "" }, `${PAGE_KEYS.colName}${rows[0].id}`);
+}
+
+function saveColumns(p: Extract<Page, { kind: "columns" }>): void {
+  const rows = p.rows.map((r) => ({ ...r, name: r.name.trim() }));
+  if (rows.some((r) => !r.name)) return showError("Every column needs a name.");
+  const board = currentBoard();
+  board.columns = rows;
+  const ids = rows.map((r) => r.id);
+  // Pins to a column that is gone go with it; a card the board made moves
+  // to the first column.
+  for (const [k, v] of Object.entries(board.pins)) if (!ids.includes(v)) delete board.pins[k];
+  setTasks(rehomeTasks(tasks, board.id, ids, ids[0]));
+  save();
+  selected.clear();
+  pushedRow.clear();
+  page = null;
+  refresh();
+  render();
+  focusLensStart();
+}
+
+function boardPage(id: string | null): void {
+  const b = id ? saved.boards.find((x) => x.id === id) : null;
+  const on = new Set<string>();
+  for (const s of sources.values()) {
+    if (b ? boardIncludes(b, s) : s.kind === "tasks") on.add(s.id);
+  }
+  showPage({ kind: "board", board: b?.id ?? null, name: b?.name ?? "", sources: on, error: "" }, PAGE_KEYS.boardName);
+}
+
+function saveBoard(p: Extract<Page, { kind: "board" }>): void {
+  const name = p.name.trim();
+  if (!name) return showError("A board needs a name.");
+  if (saved.boards.some((b) => b.id !== p.board && b.name.toLowerCase() === name.toLowerCase())) {
+    return showError(`There is already a board called ${name}.`);
+  }
+  // Every backend that is not a task one on: say `*`, so one registered
+  // later shows here too, as it would on the board the editor starts with.
+  const others = [...sources.values()].filter((s) => s.kind !== "tasks");
+  const all = others.length > 0 && others.every((s) => p.sources.has(s.id));
+  const chosen = [
+    ...(all ? ["*"] : others.filter((s) => p.sources.has(s.id)).map((s) => s.id)),
+    ...[...sources.values()].filter((s) => s.kind === "tasks" && p.sources.has(s.id)).map((s) => s.id),
+  ];
+  if (chosen.length === 0) return showError("Pick at least one kind of card to show.");
+  if (p.board === null) {
+    const id = freshId(name, saved.boards.map((b) => b.id));
+    saved.boards.push({ id, name, columns: taskColumns(), sources: chosen, lens: "board", pins: {} });
+    page = null;
+    switchBoard(id);
+    return;
+  }
+  const b = saved.boards.find((x) => x.id === p.board);
+  if (b) {
+    b.name = name;
+    b.sources = chosen;
+  }
+  save();
+  page = null;
+  refresh();
+  render();
+  focusLensStart();
+}
+
+function deleteBoard(id: string | null): void {
+  const b = id ? saved.boards.find((x) => x.id === id) : null;
+  if (!b || saved.boards.length <= 1) return;
+  const n = tasks.filter((t) => t.board === b.id).length;
+  asking = { kind: "delete-board", board: b.id };
+  editor.showConfirm({
+    id: CONFIRM_ID,
+    title: "Delete board?",
+    message: `Delete the board “${b.name}”${n > 0 ? ` and its ${n} card${n === 1 ? "" : "s"}` : ""}? This cannot be undone.`,
+    detail: "Workspaces and agent sessions it shows are not touched: they stay on every other board that shows them.",
+    buttons: [
+      { id: "yes", label: "Delete board", destructive: true },
+      { id: "no", label: "Cancel" },
+    ],
+  });
+}
+
+function deleteBoardConfirmed(id: string): void {
+  if (saved.boards.length <= 1) return;
+  saved.boards = saved.boards.filter((b) => b.id !== id);
+  setTasks(tasks.filter((t) => t.board !== id));
+  page = null;
+  switchBoard(saved.boards[0].id);
+}
+
+function showError(error: string): void {
+  if (!page) return;
+  page.error = error;
+  render();
+}
+
+function savePage(): void {
+  if (!page) return;
+  switch (page.kind) {
+    case "card":
+      return saveCard(page);
+    case "columns":
+      return saveColumns(page);
+    case "board":
+      return saveBoard(page);
+  }
+}
+
+/** A widget event on a page. */
+function pageEvent(e: { widget_key: string; event_type: string; payload?: unknown }): void {
+  const p = page;
+  if (!p) return;
+  const K = PAGE_KEYS;
+  const payload = (e.payload ?? {}) as Record<string, unknown>;
+  const value = typeof payload.value === "string" ? payload.value : null;
+  const key = e.widget_key;
+  if (e.event_type === "change") {
+    if (p.kind === "card") {
+      if (key === K.cardTitle && value !== null) p.title = value;
+      else if (key === K.cardNotes && value !== null) p.notes = value;
+      else if (key === K.cardLabels && value !== null) p.labels = value;
+      else if (key === K.cardDue && value !== null) p.due = value;
+      else if (key === K.cardColumn && typeof payload.index === "number") {
+        p.column = currentBoard().columns[payload.index]?.id ?? p.column;
+      }
+    } else if (p.kind === "columns" && key.startsWith(K.colName) && value !== null) {
+      const row = p.rows.find((r) => r.id === key.slice(K.colName.length));
+      if (row) row.name = value;
+    } else if (p.kind === "board" && key === K.boardName && value !== null) {
+      p.name = value;
+    }
+    return;
+  }
+  if (e.event_type === "toggle" && p.kind === "board" && key.startsWith(K.boardSource)) {
+    const id = key.slice(K.boardSource.length);
+    if (payload.checked === true) p.sources.add(id);
+    else p.sources.delete(id);
+    render();
+    return;
+  }
+  if (e.event_type !== "activate") return;
+  if (key === K.cardSave || key === K.colsSave || key === K.boardSave) return savePage();
+  if (key === K.cardCancel || key === K.colsCancel || key === K.boardCancel) return closePage();
+  if (key === K.cardDelete && p.kind === "card") return deleteCard(cardByKey(p.key));
+  if (key === K.boardDelete && p.kind === "board") return deleteBoard(p.board);
+  if (p.kind === "columns") {
+    const at = (prefix: string) => (key.startsWith(prefix) ? p.rows.findIndex((r) => r.id === key.slice(prefix.length)) : -1);
+    let i: number;
+    if ((i = at(K.colUp)) > 0) [p.rows[i - 1], p.rows[i]] = [p.rows[i], p.rows[i - 1]];
+    else if ((i = at(K.colDown)) >= 0 && i < p.rows.length - 1) [p.rows[i], p.rows[i + 1]] = [p.rows[i + 1], p.rows[i]];
+    else if ((i = at(K.colDelete)) >= 0 && p.rows.length > 1) p.rows.splice(i, 1);
+    else if (key === K.colAdd && p.rows.length < MAX_COLUMNS) {
+      const id = freshId("column", [...p.rows.map((r) => r.id), ...currentBoard().columns.map((c) => c.id)]);
+      p.rows.push({ id, name: "New column" });
+      render();
+      panel?.mutate({ kind: "setFocusKey", widgetKey: `${K.colName}${id}` });
+      return;
+    } else return;
+    p.error = "";
+    render();
+  }
+}
+
+// ── Folders: filing by drag ──────────────────────────────────────────────────
+
 /** Folders lens: a card dropped on a folder heading, or on a card filed in
- *  one, is filed in that folder ("Not in a folder" unfiles it). */
+ *  one, is filed in that folder by its backend ("Not in a folder" unfiles
+ *  it). Only within one backend's folders. */
 function fileDropped(itemKey: string, target: string): void {
   const card = cardByKey(cardKeyOf(itemKey));
-  if (!card || !inEditor(card.ws)) return;
+  const src = card && sources.get(card.source);
+  if (!card || !src?.file || card.item.folder === undefined) return;
   const gid = groupIdOf(target);
   let folderId: string | null | undefined;
   if (gid !== null) {
-    if (!gid.startsWith("folder:")) return;
-    folderId = gid.slice("folder:".length) || null;
+    const f = parseFolderGroupId(gid);
+    if (!f || f.source !== card.source) return;
+    folderId = f.folderId || null;
   } else {
-    folderId = cardByKey(cardKeyOf(target))?.ws.folderId;
+    const other = cardByKey(cardKeyOf(target));
+    if (!other || other.source !== card.source) return;
+    folderId = other.item.folder;
   }
-  if (folderId === undefined || folderId === card.ws.folderId) return;
-  try {
-    orchestrator()?.moveWorkspace(card.ws.workspaceId || card.ws.windowId, folderId);
-  } catch (e) {
-    editor.setStatus(`Workboard: could not move ${card.ws.name}: ${e instanceof Error ? e.message : e}`);
+  if (folderId === undefined || folderId === card.item.folder) return;
+  const why = guarded(src, "file", () => src.file!(card.item.id, folderId!), null);
+  if (why) {
+    editor.setStatus(`Workboard: could not move ${card.item.title}: ${why}`);
     return;
   }
   refresh();
-  reveal(cards.find((c) => c.key === card.key) ?? card);
+  reveal(cardByKey(card.key) ?? card);
 }
 
-const isTree = (key: string) => key.startsWith(LIST_KEY_PREFIX) || key.startsWith(COLUMN_KEY_PREFIX);
+// ── Keys and events ───────────────────────────────────────────────────────
+
+const isTree = (key: string) => (CARD_TREE_KEYS as readonly string[]).includes(key);
 
 /** The item an event on a tree names: its `key`, else its `index` read back
  *  against the keys last pushed. */
@@ -825,9 +1375,26 @@ editor.on("widget_event", (e) => {
   // Esc, the [×], or a click outside: the host has already unmounted it.
   if (e.event_type === "cancel") {
     panel = null;
+    page = null;
     return;
   }
   const payload = (e.payload ?? {}) as Record<string, unknown>;
+  if (e.widget_key === BOARD_PICK_KEY) {
+    if (e.event_type !== "change" || typeof payload.index !== "number") return;
+    // The last option is "+ New board…".
+    if (payload.index >= saved.boards.length) boardPage(null);
+    else switchBoard(saved.boards[payload.index].id);
+    return;
+  }
+  if (page) {
+    pageEvent(e);
+    return;
+  }
+  if (e.event_type === "activate") {
+    if (e.widget_key === ADD_KEY) return addCard();
+    if (e.widget_key === COLUMNS_KEY) return editColumns();
+    if (e.widget_key === BOARD_EDIT_KEY) return boardPage(saved.board);
+  }
   if (e.widget_key.startsWith(LENS_KEY_PREFIX)) {
     if (e.event_type === "activate") setLens(e.widget_key.slice(LENS_KEY_PREFIX.length) as LensId);
     return;
@@ -871,29 +1438,54 @@ editor.on("widget_event", (e) => {
       return;
     }
     case "drop":
-      if (saved.lens === "folders" && typeof payload.key === "string" && typeof payload.target === "string") {
+      if (currentLens() === "folders" && typeof payload.key === "string" && typeof payload.target === "string") {
         fileDropped(payload.key, payload.target);
       }
       return;
   }
 });
 
-registerHandler("workboard_next_lens", () => cycleLens(1));
-registerHandler("workboard_prev_lens", () => cycleLens(-1));
-registerHandler("workboard_lens_1", () => setLens("inbox"));
-registerHandler("workboard_lens_2", () => setLens("projects"));
-registerHandler("workboard_lens_3", () => setLens("folders"));
-registerHandler("workboard_lens_4", () => setLens("board"));
-registerHandler("workboard_pin_left", () => pin(-1));
-registerHandler("workboard_pin_right", () => pin(1));
-registerHandler("workboard_unpin", unpin);
-registerHandler("workboard_select_next_waiting", selectNextWaiting);
-registerHandler("workboard_close", closeBoard);
+/** A board key: does nothing while a page is open. A page's text field
+ *  takes typed letters before any binding sees them, but a focused button
+ *  does not, and a letter must not act on the board behind the form. */
+const boardKey = (f: () => void) => () => {
+  if (!page) f();
+};
+/** Tab: on a page, the next field; on the board, the next lens. */
+const tab = (delta: number) => () => {
+  if (page) panel?.command(focusAdvance(delta));
+  else cycleLens(delta);
+};
+registerHandler("workboard_next_lens", tab(1));
+registerHandler("workboard_prev_lens", tab(-1));
+for (let i = 0; i < 4; i++) registerHandler(`workboard_lens_${i + 1}`, boardKey(() => lensAt(i)));
+registerHandler("workboard_pin_left", boardKey(() => move(-1)));
+registerHandler("workboard_pin_right", boardKey(() => move(1)));
+registerHandler("workboard_unpin", boardKey(unpin));
+registerHandler("workboard_select_next_waiting", boardKey(selectNextWaiting));
+registerHandler("workboard_close", boardKey(closeBoard));
+registerHandler("workboard_prev_board", boardKey(() => cycleBoard(-1)));
+registerHandler("workboard_next_board", boardKey(() => cycleBoard(1)));
+registerHandler("workboard_add_card", boardKey(addCard));
+registerHandler(
+  "workboard_edit_card",
+  boardKey(() => {
+    const card = focusedCard();
+    if (card) void openCard(card);
+  }),
+);
+registerHandler("workboard_delete_card", boardKey(() => deleteCard(focusedCard())));
+registerHandler("workboard_save_page", savePage);
+// Esc leaves a page for the board; on the board, it closes it.
+registerHandler("workboard_escape", () => (page ? closePage() : closeBoard()));
 
-// Only the board's own commands. Moving, opening (Enter), folding (←/→ on
-// a heading) and stepping between Board columns (←/→ on a card) are the
-// trees' and the panel's own keys. Tab switches lens rather than walking
-// the focus ring, so it is declared a dialog-wide shortcut.
+// The board's own commands. Moving, opening (Enter), folding (←/→ on a
+// heading) and stepping between Board columns (←/→ on a card) are the
+// trees' and the panel's own keys. The board's keys are not scoped to the
+// card trees: an empty board has none to focus, and a first card must be
+// addable on it. Tab is dialog-wide — the lens switch on the board, the
+// next field on a page.
+const onColumns = `on:${COLUMN_KEYS.join(",")}`;
 editor.defineMode(
   MODE,
   [
@@ -904,16 +1496,24 @@ editor.defineMode(
     ["2", "workboard_lens_2"],
     ["3", "workboard_lens_3"],
     ["4", "workboard_lens_4"],
+    ["[", "workboard_prev_board"],
+    ["]", "workboard_next_board"],
     ["<", "workboard_pin_left"],
     [">", "workboard_pin_right"],
     // Shift+←/→ move the card under the cursor, on the Board's columns only:
     // there a card's text never pans (the tree passes the chord on), and in
     // the list lenses Shift+←/→ keep panning a long row.
-    ["S-Left", "workboard_pin_left", `on:${COLUMN_KEYS.join(",")}`],
-    ["S-Right", "workboard_pin_right", `on:${COLUMN_KEYS.join(",")}`],
+    ["S-Left", "workboard_pin_left", onColumns],
+    ["S-Right", "workboard_pin_right", onColumns],
+    ["a", "workboard_add_card"],
+    ["e", "workboard_edit_card"],
+    ["x", "workboard_delete_card"],
+    ["Delete", "workboard_delete_card"],
     ["p", "workboard_unpin"],
     ["n", "workboard_select_next_waiting"],
     ["q", "workboard_close"],
+    ["C-s", "workboard_save_page", "shortcut"],
+    ["Escape", "workboard_escape"],
   ],
   true,
   false,
@@ -930,14 +1530,13 @@ registerHandler("workboard_tick", () => {
   ticks++;
   if (!panel && ticks % IDLE_TICKS !== 0) return;
   // Sources are asked only while the board shows them: the beacon counts
-  // workspaces alone.
+  // what is in hand.
   if (panel) refreshSources();
   refresh();
   paintBeacon();
   render();
 });
 editor.setInterval(TICK_MS, "workboard_tick");
-
 
 registerHandler("workboard_paint_beacon", paintBeacon);
 for (const event of ["buffer_activated", "after_file_open", "focus_gained"]) {
@@ -957,7 +1556,14 @@ editor.on("status_bar_token_clicked", (data) => {
 
 registerHandler("workboard_toggle", openBoard);
 registerHandler("workboard_jump_next", () => void jumpNext());
-editor.registerCommand("Workboard: Open", "Every workspace and agent session on one board", "workboard_toggle", null, {
+registerHandler("workboard_new_card", () => {
+  if (!panel) openBoard();
+  addCard();
+});
+editor.registerCommand("Workboard: Open", "Your boards of tasks, workspaces and agent sessions", "workboard_toggle", null, {
+  terminalBypass: true,
+});
+editor.registerCommand("Workboard: New Card", "Add a card to the current board", "workboard_new_card", null, {
   terminalBypass: true,
 });
 editor.registerCommand(
@@ -978,9 +1584,14 @@ editor.exportPluginApi("workboard", {
     // A script can pass anything; saying so beats a board that will not
     // open on the bad lens it would otherwise have saved.
     if (!isLensId(lens)) {
-      throw new Error(`workboard: unknown lens ${JSON.stringify(lens)} (${LENSES.map((l) => l.id).join(", ")})`);
+      throw new Error(`workboard: unknown lens ${JSON.stringify(lens)} (inbox, projects, folders, board)`);
     }
     setLens(lens);
+  },
+  setBoard: (board: string) => {
+    const b = saved.boards.find((x) => x.id === board || x.name === board);
+    if (!b) throw new Error(`workboard: no board ${JSON.stringify(board)} (${saved.boards.map((x) => x.name).join(", ")})`);
+    switchBoard(b.id);
   },
   registerSource,
 } satisfies WorkboardApi);

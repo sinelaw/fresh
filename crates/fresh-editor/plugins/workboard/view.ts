@@ -2,6 +2,11 @@
  * Workboard's panel, as a widget spec. Pure — it only builds descriptions —
  * so its structure is unit-tested (`tests/workboard_view.test.ts`).
  *
+ * **One card, whatever it stands for.** A workspace, an agent running
+ * outside the editor, a session found in history and a hand-made task are
+ * drawn by the same code from the same fields (`WorkboardItem`); what a
+ * workspace has to say about itself its backend has already said in them.
+ *
  * The host owns everything interactive here (see
  * `docs/internal/widget-controls-own-interaction.md`): selection, scrolling,
  * folding, focus moving between Board columns, and every size. Nothing in
@@ -10,21 +15,29 @@
  *
  *   * the list lenses are one `tree` drawn as a table — group headings span
  *     the row, cards are cells the host fits to the panel;
- *   * the Board is a `row` of columns (a heading over a tree) that split the width
- *     between them, its cards bordered as the dock draws them;
- *   * the lens switch is a row of buttons, the counts a styled label.
+ *   * the Board is a `row` of columns (a heading over a tree) that split the
+ *     width between them, its cards bordered as the dock draws them;
+ *   * the header is the board switch, the lens tabs and the counts;
+ *   * editing a card, a board's columns or the board itself is a page that
+ *     takes the body's place: the board covers the screen, so a dialog of
+ *     its own would have nowhere to go.
  */
 
 import {
   button,
   col,
   divider,
+  dropdown,
   flexSpacer,
   hintBar,
   label,
+  labeledSection,
   row,
   spacer,
   styledRow,
+  text,
+  textArea,
+  toggle,
   tree,
   treeNode,
   type TreeNode,
@@ -32,19 +45,21 @@ import {
 } from "../lib/widgets.ts";
 import {
   type AgentState,
+  type BoardDef,
   type Card,
-  type ColumnId,
-  COLUMNS,
-  effectiveState,
-  type FolderLike,
   cardAge,
+  type ColumnDef,
+  dueText,
   formatAge,
   type Group,
   groupsFor,
-  inEditor,
+  isAgentCard,
   LENSES,
   type LensId,
   projectOf,
+  type Slot,
+  type SourceFolders,
+  stateOf,
 } from "./model.ts";
 
 /** The glyph and colour for each state — the Orchestrator dock's own, so a
@@ -59,6 +74,7 @@ export const STATE_MARK: Record<AgentState, { glyph: string; fg: string }> = {
 
 const DIM = "ui.menu_disabled_fg";
 const ACCENT = "ui.help_key_fg";
+const ALARM = STATE_MARK.blocked.fg;
 /** Hairlines: the rule under the header and under each column's name. */
 const RULE = "ui.popup_border_fg";
 
@@ -68,11 +84,14 @@ const RULE = "ui.popup_border_fg";
  *  icons the plain set goes without — a word follows them anyway. */
 export interface Icons {
   state: Record<AgentState, string>;
+  /** A plain card's mark (a task: no agent state). */
+  task: string;
   lens: Record<LensId, string>;
-  column: Record<ColumnId, string>;
+  column: Record<Slot, string>;
   project: string;
   branch: string;
   pin: string;
+  notes: string;
   /** The rounded caps around the current lens, as the editor's own tabs
    *  wear them in a theme with `chrome.nerd_font` caps. */
   capLeft: string;
@@ -87,70 +106,106 @@ export const PLAIN_ICONS: Icons = {
     idle: STATE_MARK.idle.glyph,
     unknown: STATE_MARK.unknown.glyph,
   },
+  task: "○",
   lens: { inbox: "", projects: "", folders: "", board: "" },
-  column: { backlog: "", needs: "", working: "", review: "", shipped: "" },
+  column: { backlog: "", needs: "", working: "", review: "", done: "" },
   project: "",
   branch: "",
   pin: "⊙",
+  notes: "≡",
   capLeft: " ",
   capRight: " ",
 };
 
 export const NERD_ICONS: Icons = {
+  // Written as escapes: the glyphs are in Unicode's private-use area, and an
+  // editor or a tool that does not draw them can drop them unseen.
   state: {
-    blocked: "", // nf-fa-question_circle: an agent asking
-    done: "", // nf-fa-check_circle
-    working: "", // nf-fa-play_circle
-    idle: "", // nf-fa-pause_circle_o
-    unknown: "", // nf-fa-question_circle_o
+    blocked: "\uf059", // nf-fa-question_circle: an agent asking
+    done: "\uf058", // nf-fa-check_circle
+    working: "\uf144", // nf-fa-play_circle
+    idle: "\uf28c", // nf-fa-pause_circle_o
+    unknown: "\uf29c", // nf-fa-question_circle_o
   },
+  task: "\uf10c", // nf-fa-circle_o
   lens: {
-    inbox: "", // nf-fa-inbox
-    projects: "", // nf-oct-repo
-    folders: "", // nf-fa-folder
-    board: "", // nf-fa-columns
+    inbox: "\uf01c", // nf-fa-inbox
+    projects: "\uf401", // nf-oct-repo
+    folders: "\uf07b", // nf-fa-folder
+    board: "\uf0db", // nf-fa-columns
   },
   column: {
-    backlog: "", // nf-fa-archive
-    needs: "", // nf-fa-bell
-    working: "", // nf-fa-gear
-    review: "", // nf-fa-eye
-    shipped: "", // nf-fa-rocket
+    backlog: "\uf187", // nf-fa-archive
+    needs: "\uf0f3", // nf-fa-bell
+    working: "\uf013", // nf-fa-gear
+    review: "\uf06e", // nf-fa-eye
+    done: "\uf135", // nf-fa-rocket
   },
-  project: "", // nf-oct-repo
-  branch: "", // powerline branch
-  pin: "", // nf-oct-pin
-  capLeft: "",
-  capRight: "",
+  project: "\uf401", // nf-oct-repo
+  branch: "\ue0a0", // powerline branch
+  pin: "\uf435", // nf-oct-pin
+  notes: "\uf0f6", // nf-fa-file_text_o
+  capLeft: "\ue0b6",
+  capRight: "\ue0b4",
 };
 
 const iconsFor = (input: { nerd?: boolean }): Icons => (input.nerd ? NERD_ICONS : PLAIN_ICONS);
 
-/** A column's colour: the state its cards are in, so the Board's headings
- *  read in the same inks as the cards' marks and the Inbox's sections. */
-export const COLUMN_TONE: Record<ColumnId, string> = {
+/** A column's colour, by what it is for: the state its cards are in, so the
+ *  Board's headings read in the same inks as the cards' marks and the
+ *  Inbox's sections. A column for nothing in particular is quiet. */
+export const SLOT_TONE: Record<Slot, string> = {
   backlog: DIM,
   needs: STATE_MARK.blocked.fg,
   working: STATE_MARK.working.fg,
   review: "diagnostic.info_fg",
-  shipped: STATE_MARK.done.fg,
+  done: STATE_MARK.done.fg,
 };
+
+/** The inks a label chip can wear: each label always gets the same one. */
+const LABEL_INKS = [
+  "diagnostic.info_fg",
+  "diagnostic.warning_fg",
+  "ui.file_status_added_fg",
+  "diagnostic.error_fg",
+  "ui.help_key_fg",
+];
+
+export function labelInk(name: string): string {
+  let h = 0;
+  for (const ch of name) h = (h * 31 + ch.codePointAt(0)!) >>> 0;
+  return LABEL_INKS[h % LABEL_INKS.length];
+}
 
 /** `icon text`, or just `text` when the icon set has none for it. */
 const withIcon = (icon: string, text: string): string => (icon ? `${icon} ${text}` : text);
 
 /** Widget keys. Each lens has its own list tree, so each keeps its own
- *  selection, scroll and folds. */
+ *  selection, scroll and folds; a Board column's tree is keyed by its
+ *  position, so the keys the board's bindings are scoped to are fixed. */
 export const LIST_KEY_PREFIX = "wb-list:";
 export const COLUMN_KEY_PREFIX = "wb-col:";
 export const LENS_KEY_PREFIX = "lens:";
 export const CARD_PREFIX = "card:";
 export const GROUP_PREFIX = "group:";
+export const BOARD_PICK_KEY = "wb-board";
+export const ADD_KEY = "wb-add";
+export const COLUMNS_KEY = "wb-columns";
+export const BOARD_EDIT_KEY = "wb-board-edit";
+/** The most columns a board shows. */
+export const MAX_COLUMNS = 24;
 
 export const listKey = (lens: LensId) => `${LIST_KEY_PREFIX}${lens}`;
-export const columnKey = (id: string) => `${COLUMN_KEY_PREFIX}${id}`;
+export const columnKey = (index: number) => `${COLUMN_KEY_PREFIX}${index}`;
 export const cardItemKey = (cardKey: string) => `${CARD_PREFIX}${cardKey}`;
 export const groupItemKey = (groupId: string) => `${GROUP_PREFIX}${groupId}`;
+
+/** The column index a Board tree's key names, or null for another key. */
+export function columnIndexOf(treeKey: string): number | null {
+  if (!treeKey.startsWith(COLUMN_KEY_PREFIX)) return null;
+  const n = Number(treeKey.slice(COLUMN_KEY_PREFIX.length));
+  return Number.isInteger(n) ? n : null;
+}
 
 /** The card key an item key names, or `null` for a group heading. */
 export function cardKeyOf(itemKey: string): string | null {
@@ -162,10 +217,173 @@ export function groupIdOf(itemKey: string): string | null {
   return itemKey.startsWith(GROUP_PREFIX) ? itemKey.slice(GROUP_PREFIX.length) : null;
 }
 
+// ── Pages: editing in the board's place ─────────────────────────────────────
+
+/** Widget keys of the pages. */
+export const PAGE_KEYS = {
+  cardTitle: "card-title",
+  cardNotes: "card-notes",
+  cardLabels: "card-labels",
+  cardDue: "card-due",
+  cardColumn: "card-column",
+  cardSave: "card-save",
+  cardCancel: "card-cancel",
+  cardDelete: "card-delete",
+  colName: "col-name:",
+  colUp: "col-up:",
+  colDown: "col-down:",
+  colDelete: "col-del:",
+  colAdd: "col-add",
+  colsSave: "cols-save",
+  colsCancel: "cols-cancel",
+  boardName: "board-name",
+  boardSource: "board-src:",
+  boardSave: "board-save",
+  boardCancel: "board-cancel",
+  boardDelete: "board-delete",
+} as const;
+
+/** A page as the view draws it: the form's values as the user has them. */
+export type PageView =
+  | {
+    kind: "card";
+    isNew: boolean;
+    title: string;
+    notes: string;
+    labels: string;
+    due: string;
+    columns: string[];
+    column: number;
+    error: string;
+  }
+  | { kind: "columns"; board: string; rows: { id: string; name: string }[]; error: string }
+  | {
+    kind: "board";
+    isNew: boolean;
+    name: string;
+    sources: { id: string; label: string; on: boolean }[];
+    canDelete: boolean;
+    error: string;
+  };
+
+const FORM_LABEL = 8;
+
+function formButtons(...buttons: WidgetSpec[]): WidgetSpec {
+  return row(spacer(1), ...buttons.flatMap((b, i) => (i === 0 ? [b] : [spacer(2), b])));
+}
+
+function errorLine(error: string): WidgetSpec[] {
+  return error ? [label(` ${error}`, { style: { fg: ALARM, bold: true } })] : [];
+}
+
+function heading(text: string): WidgetSpec {
+  return label([{ text: ` ${text}`, style: { bold: true, fg: ACCENT } }]);
+}
+
+export function pageSpec(page: PageView): WidgetSpec {
+  const K = PAGE_KEYS;
+  switch (page.kind) {
+    case "card":
+      return col(
+        heading(page.isNew ? "New card" : "Edit card"),
+        spacer(0),
+        text({ key: K.cardTitle, label: "Title", labelWidth: FORM_LABEL, value: page.title, fullWidth: true }),
+        text({
+          key: K.cardLabels,
+          label: "Labels",
+          labelWidth: FORM_LABEL,
+          value: page.labels,
+          placeholder: "comma-separated, e.g. bug, urgent",
+          fullWidth: true,
+        }),
+        text({
+          key: K.cardDue,
+          label: "Due",
+          labelWidth: FORM_LABEL,
+          value: page.due,
+          placeholder: "YYYY-MM-DD, or empty",
+          fieldWidth: 14,
+        }),
+        dropdown(page.columns, { key: K.cardColumn, label: "Column", labelWidth: FORM_LABEL, selectedIndex: page.column }),
+        // Framed: an empty multi-line field is otherwise blank rows.
+        labeledSection({
+          label: "Notes",
+          child: textArea({ key: K.cardNotes, value: page.notes, rows: 8, fullWidth: true, placeholder: "Anything worth keeping with the card" }),
+        }),
+        ...errorLine(page.error),
+        spacer(0),
+        formButtons(
+          button("Save", { key: K.cardSave, intent: "primary" }),
+          button("Cancel", { key: K.cardCancel }),
+          ...(page.isNew ? [] : [button("Delete", { key: K.cardDelete, intent: "danger" })]),
+        ),
+        flexSpacer(),
+      );
+    case "columns":
+      return col(
+        heading(`Columns of ${page.board}`),
+        label(" Rename a column in place; ↑ ↓ reorder; ✕ removes it (its cards move to the first column).", {
+          style: { fg: DIM },
+        }),
+        spacer(0),
+        ...page.rows.map((r, i) =>
+          row(
+            spacer(1),
+            text({ key: `${K.colName}${r.id}`, value: r.name, fieldWidth: 28 }),
+            spacer(1),
+            button("↑", { key: `${K.colUp}${r.id}`, disabled: i === 0 }),
+            spacer(1),
+            button("↓", { key: `${K.colDown}${r.id}`, disabled: i === page.rows.length - 1 }),
+            spacer(1),
+            button("✕", { key: `${K.colDelete}${r.id}`, disabled: page.rows.length === 1, intent: "danger" }),
+          )
+        ),
+        row(spacer(1), button("+ Add column", { key: K.colAdd, disabled: page.rows.length >= MAX_COLUMNS })),
+        ...errorLine(page.error),
+        spacer(0),
+        formButtons(button("Save", { key: K.colsSave, intent: "primary" }), button("Cancel", { key: K.colsCancel })),
+        flexSpacer(),
+      );
+    case "board":
+      return col(
+        heading(page.isNew ? "New board" : "Board settings"),
+        spacer(0),
+        text({ key: K.boardName, label: "Name", labelWidth: FORM_LABEL, value: page.name, fieldWidth: 32 }),
+        spacer(0),
+        label(" Show cards from:", { style: { fg: DIM } }),
+        ...page.sources.map((s) => row(spacer(2), toggle(s.on, s.label, { key: `${K.boardSource}${s.id}` }))),
+        ...errorLine(page.error),
+        spacer(0),
+        formButtons(
+          button(page.isNew ? "Create" : "Save", { key: K.boardSave, intent: "primary" }),
+          button("Cancel", { key: K.boardCancel }),
+          ...(page.canDelete ? [button("Delete board", { key: K.boardDelete, intent: "danger" })] : []),
+        ),
+        flexSpacer(),
+      );
+  }
+}
+
+export function pageHints(page: PageView): HintEntry[] {
+  return [
+    { keys: "Tab", label: "next field" },
+    { keys: "C-s", label: page.kind === "board" && page.isNew ? "create" : "save" },
+    { keys: "Esc", label: "back to the board" },
+  ];
+}
+
+// ── The board ────────────────────────────────────────────────────────────────
+
 export interface ViewInput {
+  board: BoardDef;
+  /** Every board, for the switch. */
+  boards: readonly { id: string; name: string }[];
+  /** The lenses this board offers, in order. */
+  lenses: readonly LensId[];
   lens: LensId;
   cards: readonly Card[];
-  folders: readonly FolderLike[];
+  /** The folders of the backends that file their cards. */
+  filing: readonly SourceFolders[];
   now: number;
   /** The selected card per tree (a tree's widget key → card key): where
    *  each tree's cursor is, as the host last reported it. */
@@ -176,65 +394,27 @@ export interface ViewInput {
    *  hints: the board covers the status bar, so a reason sent there alone
    *  went unseen. */
   notice?: string | null;
-  /** Draw Nerd Font icons (`editor.nerd_font_icons`). */
-  nerd?: boolean;
   /** The notice reports something done (a page opened in the browser)
    *  rather than something that failed: drawn plain, not as an alarm. */
   noticeIsInfo?: boolean;
+  /** Draw Nerd Font icons (`editor.nerd_font_icons`). */
+  nerd?: boolean;
+  /** A page in the body's place, while one is open. */
+  page?: PageView | null;
+  /** Whether the board has a backend cards can be made in. */
+  canAdd?: boolean;
 }
 
-/** What a card says about itself, one short phrase. */
+/** What a card says about itself, one short phrase: its agent's question,
+ *  else what its backend says. */
 export function statusText(card: Card): string {
-  if (card.question) return card.question;
-  if (card.ws.kind === "pending") {
-    const p = card.ws.pending;
-    if (p?.phase === "error") return `failed: ${p.message}`;
-    if (p?.phase === "paused") return "not resumed (retry from the dock)";
-    return p?.message || "starting…";
-  }
-  // A session outside the editor: its agent and where it runs.
-  if (!inEditor(card.ws)) {
-    const { title, note } = card.ws;
-    return note && title && !note.includes(title) ? `${title} · ${note}` : note || title;
-  }
-  switch (effectiveState(card.ws)) {
-    case "done":
-      return "finished, not looked at";
-    case "unknown":
-      return "no agent output";
-    default:
-      return card.ws.title && !card.ws.name.includes(card.ws.title) ? card.ws.title : "";
-  }
+  return card.item.question ?? card.item.status ?? "";
 }
 
 /** A card whose status line should catch the eye: an agent asking, or a
  *  create that failed. */
 function alarming(card: Card): boolean {
-  return card.question !== null || card.ws.pending?.phase === "error";
-}
-
-/** Branch and working-tree state: `feat/x · 2 changed ↑1`. */
-export function gitText(card: Card): string {
-  // A create that failed has no checkout of its own yet: what git reports
-  // is the placeholder's surroundings, not this workspace.
-  if (card.ws.pending?.phase === "error") return "";
-  const g = card.ws.git;
-  const parts: string[] = [];
-  const branch = g?.branch ?? card.ws.branch;
-  if (branch) parts.push(branch);
-  const changes: string[] = [];
-  if ((g?.dirty ?? 0) > 0) changes.push(`${g!.dirty} changed`);
-  if ((g?.ahead ?? 0) > 0) changes.push(`↑${g!.ahead}`);
-  if ((g?.behind ?? 0) > 0) changes.push(`↓${g!.behind}`);
-  if (changes.length > 0) parts.push(changes.join(" "));
-  return parts.join(" · ");
-}
-
-/** The project a card is filed under in the Projects lens — a create that
- *  failed included: it was being made in that project, and the cell left
- *  blank read as if it belonged to none. */
-export function projectName(card: Card): string {
-  return projectOf(card.ws);
+  return card.item.question !== undefined || card.item.alarm === true;
 }
 
 /** Bytes of `s` in UTF-8: the unit a card row's `splitByte` is in. */
@@ -260,74 +440,81 @@ function splitRow(left: StyledSegment[], right: StyledSegment[]): TextPropertyEn
 }
 
 function mark(card: Card, icons: Icons): { text: string; style: Partial<OverlayOptions> } {
-  const st = effectiveState(card.ws);
+  const st = stateOf(card);
+  if (st === null) return { text: icons.task, style: { fg: DIM } };
   return { text: icons.state[st], style: { fg: STATE_MARK[st].fg, bold: true } };
 }
 
-/** The working tree's state alone — `2 changed ↑1` — for a card's corner. */
-export function changesText(card: Card): string {
-  if (card.ws.pending?.phase === "error") return "";
-  const g = card.ws.git;
-  const out: string[] = [];
-  if ((g?.dirty ?? 0) > 0) out.push(`±${g!.dirty}`);
-  if ((g?.ahead ?? 0) > 0) out.push(`↑${g!.ahead}`);
-  if ((g?.behind ?? 0) > 0) out.push(`↓${g!.behind}`);
-  return out.join(" ");
+/** The quieter detail a card's second line carries: its branch, else what
+ *  its backend says, else the agent that runs it. */
+function detailOf(card: Card): string {
+  return card.item.detail ?? card.item.branch ?? card.item.agent ?? "";
 }
 
-/** The branch a card is on, `""` when it has none to say. */
-function branchOf(card: Card): string {
-  if (card.ws.pending?.phase === "error") return "";
-  return card.ws.git?.branch ?? card.ws.branch ?? "";
-}
-
-/** The lens switch, drawn the way the editor draws its tabs: the current
- *  lens a filled tab (with rounded caps when the theme's Nerd Font chrome
- *  has them), the others plain words in the inactive-tab ink. Then the
- *  counts of what needs you, flush right. */
-export function headerSpec(lens: LensId, cards: readonly Card[], icons: Icons = PLAIN_ICONS): WidgetSpec {
+/** The board switch, the lens tabs (drawn the way the editor draws its
+ *  tabs), the buttons that change the board, then the counts of what needs
+ *  you, flush right. */
+export function headerSpec(input: ViewInput, icons: Icons = PLAIN_ICONS): WidgetSpec {
   const capStyle = { fg: "ui.tab_active_bg" };
+  const boardIndex = Math.max(0, input.boards.findIndex((b) => b.id === input.board.id));
   // The row starts with a plain cell: a row takes its ground from its
   // first child, and a filled tab there would have painted the whole row.
-  const tabs: WidgetSpec[] = [spacer(1)];
-  LENSES.forEach((l, i) => {
-    const active = l.id === lens;
-    const fill = active ? { bg: "ui.tab_active_bg" } : {};
-    tabs.push(active ? label(icons.capLeft, { style: capStyle }) : spacer(1));
-    // The lens's number key, in the ink the hint bar gives its keys — the
-    // shortcut said on the tab it chooses, as `1`–`4` choose them.
-    tabs.push(label([{ text: ` ${i + 1}`, style: { fg: ACCENT, bold: true, ...fill } }]));
-    tabs.push(
-      button(` ${withIcon(icons.lens[l.id], l.label)} `, {
-        key: `${LENS_KEY_PREFIX}${l.id}`,
-        intent: active ? "primary" : "normal",
-        bare: true,
-        // Clicked, or chosen with 1–4 / Tab; Tab is the lens switch, so the
-        // buttons stay out of the focus ring and focus stays on the cards.
-        focusable: false,
-        style: active
-          ? { fg: "ui.tab_active_fg", bg: "ui.tab_active_bg", bold: true }
-          : { fg: "ui.tab_inactive_fg" },
-        hoverStyle: active
-          ? { fg: "ui.tab_active_fg", bg: "ui.tab_active_bg", bold: true }
-          : { fg: "ui.tab_active_fg", bg: "ui.tab_hover_bg" },
-      }),
-    );
-    tabs.push(active ? label(icons.capRight, { style: capStyle }) : spacer(1));
-  });
+  const parts: WidgetSpec[] = [
+    spacer(1),
+    dropdown([...input.boards.map((b) => b.name), "+ New board…"], { key: BOARD_PICK_KEY, selectedIndex: boardIndex }),
+    spacer(1),
+  ];
+  // One lens needs no switch: a task board is its columns.
+  if (input.lenses.length > 1) {
+    input.lenses.forEach((id, i) => {
+      const l = LENSES.find((x) => x.id === id)!;
+      const active = id === input.lens;
+      const fill = active ? { bg: "ui.tab_active_bg" } : {};
+      parts.push(active ? label(icons.capLeft, { style: capStyle }) : spacer(1));
+      // The lens's number key, in the ink the hint bar gives its keys — the
+      // shortcut said on the tab it chooses, as the digits choose them.
+      parts.push(label([{ text: ` ${i + 1}`, style: { fg: ACCENT, bold: true, ...fill } }]));
+      parts.push(
+        button(` ${withIcon(icons.lens[id], l.label)} `, {
+          key: `${LENS_KEY_PREFIX}${id}`,
+          intent: active ? "primary" : "normal",
+          bare: true,
+          // Clicked, or chosen with the digits / Tab; Tab is the lens switch,
+          // so the tabs stay out of the focus ring and focus stays on cards.
+          focusable: false,
+          style: active ? { fg: "ui.tab_active_fg", bg: "ui.tab_active_bg", bold: true } : { fg: "ui.tab_inactive_fg" },
+          hoverStyle: active
+            ? { fg: "ui.tab_active_fg", bg: "ui.tab_active_bg", bold: true }
+            : { fg: "ui.tab_active_fg", bg: "ui.tab_hover_bg" },
+        }),
+      );
+      parts.push(active ? label(icons.capRight, { style: capStyle }) : spacer(1));
+    });
+  }
+  const tool = (text: string, key: string) =>
+    button(text, {
+      key,
+      bare: true,
+      focusable: false,
+      style: { fg: "ui.tab_inactive_fg" },
+      hoverStyle: { fg: "ui.tab_active_fg", bg: "ui.tab_hover_bg" },
+    });
+  parts.push(spacer(2));
+  if (input.canAdd) parts.push(tool(" + Card ", ADD_KEY));
+  parts.push(tool(" Columns ", COLUMNS_KEY), tool(" Board… ", BOARD_EDIT_KEY));
+  parts.push(spacer(2));
   const counts: StyledSegment[] = [];
   const words: Partial<Record<AgentState, string>> = { blocked: "waiting", done: "to review", working: "working" };
   for (const st of ["blocked", "done", "working"] as AgentState[]) {
-    const n = cards.filter((c) => effectiveState(c.ws) === st).length;
+    const n = input.cards.filter((c) => stateOf(c) === st).length;
     if (n === 0) continue;
     const m = STATE_MARK[st];
     if (counts.length > 0) counts.push({ text: "   " });
     counts.push({ text: `${icons.state[st]} ${n}`, style: { fg: m.fg, bold: true } });
     counts.push({ text: ` ${words[st]}`, style: { fg: DIM } });
   }
-  if (counts.length === 0) counts.push({ text: "nothing needs you", style: { fg: DIM } });
   counts.push({ text: " " });
-  return row(...tabs, flexSpacer(), label(counts));
+  return row(...parts, flexSpacer(), label(counts));
 }
 
 /** A list lens as one tree drawn as a table: a heading per group, a row
@@ -346,12 +533,12 @@ export function listSpec(lens: LensId, groups: readonly Group[], input: ViewInpu
     // The Inbox's groups are sections (NEEDS YOU … DETECTED), set in
     // capitals alike, each led by its state's mark; the other lenses' are
     // names — a project, a folder — and keep their own spelling.
-    const heading = lens === "inbox" ? g.label.toUpperCase() : g.label;
+    const head = lens === "inbox" ? g.label.toUpperCase() : g.label;
     const icon = lens === "inbox" ? (g.tone ? icons.state[g.tone] : "") : groupIcon;
     nodes.push(
       treeNode(
         styledRow([
-          { text: withIcon(icon, heading), style: { fg: tone, bold: true } },
+          { text: withIcon(icon, head), style: { fg: tone, bold: true } },
           { text: `  ${g.cards.length}`, style: { fg: DIM } },
         ]),
         { hasChildren: true },
@@ -360,20 +547,20 @@ export function listSpec(lens: LensId, groups: readonly Group[], input: ViewInpu
     itemKeys.push(groupItemKey(g.id));
     for (const card of g.cards) {
       if (card.key === chosen) selectedIndex = nodes.length;
-      const branch = branchOf(card);
-      const changes = changesText(card);
+      const branch = card.item.branch ?? "";
+      const changes = card.item.changes ?? "";
       nodes.push(
-        treeNode(styledRow([{ text: card.ws.name }]), {
+        treeNode(styledRow([{ text: card.item.title }]), {
           depth: 1,
           // Folders is the lens you arrange by hand: drag a card onto
-          // another folder (or onto a card in it) to file it there.
-          // Only a workspace has a folder to be filed in.
-          draggable: lens === "folders" && inEditor(card.ws),
+          // another folder (or onto a card in it) to file it there. Only
+          // a card its backend files can be.
+          draggable: lens === "folders" && card.item.folder !== undefined,
           cells: [
             mark(card, icons),
-            { text: card.ws.name, style: card.ws.active ? { bold: true, fg: ACCENT } : { bold: true } },
-            { text: statusText(card), style: { fg: alarming(card) ? STATE_MARK.blocked.fg : DIM } },
-            { text: withIcon(icons.project, projectName(card)), style: { fg: DIM } },
+            { text: card.item.title, style: card.item.active ? { bold: true, fg: ACCENT } : { bold: true } },
+            { text: statusText(card), style: { fg: alarming(card) ? ALARM : DIM } },
+            { text: withIcon(icons.project, projectOf(card.item)), style: { fg: DIM } },
             {
               text: [branch ? withIcon(icons.branch, branch) : "", changes].filter(Boolean).join("  "),
               style: { fg: DIM },
@@ -398,7 +585,7 @@ export function listSpec(lens: LensId, groups: readonly Group[], input: ViewInpu
     wheelStep: 1,
     columns: [
       { title: "", maxWidth: 1 },
-      { title: "Workspace" },
+      { title: "Name" },
       { title: "Status" },
       { title: "Project" },
       { title: "Branch" },
@@ -407,21 +594,20 @@ export function listSpec(lens: LensId, groups: readonly Group[], input: ViewInpu
   });
 }
 
-/** A Board card's two lines:
+/** A Board card's two lines, the same for every backend:
  *
  *   ╭───────────────────────────────╮
- *   │ rate-limit                 4m │   state, pin, name       age
- *   │  api   rate-limit       ±2 ↑1 │   project, branch    changes
+ *   │ ● rate-limit               4m │   mark, pin, title          age or due
+ *   │   api   rate-limit     ±2 ↑1 │   project, detail       corner badge
  *   ╰───────────────────────────────╯
  *
- *  A waiting agent's second line is its question instead, in the alarm ink:
- *  what it asks is what you open the card for. */
+ *  A card that asks something (an agent's question, a failed create) has
+ *  that as its second line, in the alarm ink: it is what you open it for.
+ *  A card with labels or notes (a task) shows those instead of a project. */
 export function cardLines(card: Card, input: ViewInput): { primary: TextPropertyEntry; second: TextPropertyEntry } {
   const icons = iconsFor(input);
-  const name: StyledSegment = {
-    text: card.ws.name,
-    style: card.ws.active ? { bold: true, fg: ACCENT } : { bold: true },
-  };
+  const item = card.item;
+  const name: StyledSegment = { text: item.title, style: item.active ? { bold: true, fg: ACCENT } : { bold: true } };
   const m = mark(card, icons);
   const left: StyledSegment[] = [
     { text: " " },
@@ -431,23 +617,36 @@ export function cardLines(card: Card, input: ViewInput): { primary: TextProperty
     ...(card.pin ? [{ text: `${icons.pin} `, style: { fg: ACCENT } }] : []),
     name,
   ];
-  const age = formatAge(cardAge(card, input.now));
-  const primary = splitRow(left, age ? [{ text: `${age} `, style: { fg: DIM } }] : []);
+  let right: StyledSegment[];
+  if (item.due) {
+    const d = dueText(item.due, input.now);
+    const fg = d.tone === "overdue" ? ALARM : d.tone === "soon" ? STATE_MARK.working.fg : DIM;
+    right = [{ text: `${d.text} `, style: { fg, bold: d.tone !== "later" } }];
+  } else {
+    // A plain card's age is how long ago it was made or moved: of little
+    // use on a to-do list, so it says nothing.
+    const age = isAgentCard(card) ? formatAge(cardAge(card, input.now)) : "";
+    right = age ? [{ text: `${age} `, style: { fg: DIM } }] : [];
+  }
+  const primary = splitRow(left, right);
 
   let second: TextPropertyEntry;
-  if (card.question || card.ws.pending?.phase === "error") {
-    const alarm = { fg: STATE_MARK.blocked.fg };
-    second = splitRow([{ text: "   " }, { text: statusText(card), style: alarm }], []);
+  if (alarming(card)) {
+    second = splitRow([{ text: "   " }, { text: statusText(card), style: { fg: ALARM } }], []);
+  } else if (item.labels?.length || item.notes) {
+    const chips: StyledSegment[] = [{ text: "   " }];
+    for (const l of item.labels ?? []) chips.push({ text: `${l} `, style: { fg: labelInk(l), bold: true } });
+    const notes = item.notes ? [{ text: `${icons.notes} `, style: { fg: DIM } }] : [];
+    second = splitRow(chips, notes);
   } else {
     const where: StyledSegment[] = [{ text: "   " }];
-    const project = projectName(card);
-    if (project) where.push({ text: withIcon(icons.project, project), style: { fg: DIM } });
-    const detail = inEditor(card.ws) ? branchOf(card) : card.ws.title;
+    if (isAgentCard(card)) where.push({ text: withIcon(icons.project, projectOf(item)), style: { fg: DIM } });
+    const detail = detailOf(card);
     if (detail) {
       if (where.length > 1) where.push({ text: icons.branch ? "  " : " · ", style: { fg: DIM } });
-      where.push({ text: inEditor(card.ws) ? withIcon(icons.branch, detail) : detail, style: { fg: DIM } });
+      where.push({ text: item.branch === detail ? withIcon(icons.branch, detail) : detail, style: { fg: DIM } });
     }
-    const changes = inEditor(card.ws) ? changesText(card) : "";
+    const changes = item.changes ?? "";
     second = splitRow(where, changes ? [{ text: `${changes} `, style: { fg: STATE_MARK.working.fg } }] : []);
   }
   return { primary, second };
@@ -455,13 +654,13 @@ export function cardLines(card: Card, input: ViewInput): { primary: TextProperty
 
 /** One Board column: its name and count over a hairline in its own ink,
  *  then a tree of two-line cards. */
-export function columnSpec(group: Group, input: ViewInput): WidgetSpec {
+export function columnSpec(group: Group, def: ColumnDef | undefined, index: number, input: ViewInput): WidgetSpec {
   const icons = iconsFor(input);
-  const id = group.id as ColumnId;
-  const tone = COLUMN_TONE[id] ?? DIM;
-  const heading = label([
+  const tone = def?.slot ? SLOT_TONE[def.slot] : DIM;
+  const icon = def?.slot ? icons.column[def.slot] : "";
+  const head = label([
     { text: " " },
-    ...(icons.column[id] ? [{ text: `${icons.column[id]} `, style: { fg: tone } }] : []),
+    ...(icon ? [{ text: `${icon} `, style: { fg: tone } }] : []),
     { text: group.label, style: { bold: true } },
     { text: `  ${group.cards.length}`, style: { fg: DIM } },
   ]);
@@ -471,25 +670,25 @@ export function columnSpec(group: Group, input: ViewInput): WidgetSpec {
   // board stopped there with the cursor nowhere to be seen. With nothing to
   // focus, the arrow goes on to the next column that has cards.
   if (group.cards.length === 0) {
-    return col(heading, rule, label([{ text: " nothing here", style: { fg: DIM, italic: true } }]));
+    return col(head, rule, label([{ text: " nothing here", style: { fg: DIM, italic: true } }]));
   }
-  const key = columnKey(group.id);
+  const key = columnKey(index);
   const chosen = input.selected.get(key);
   const nodes = group.cards.map((card) => {
     const { primary, second } = cardLines(card, input);
     return treeNode(primary, { flush: true, extraLines: [second] });
   });
-  const index = group.cards.findIndex((c) => c.key === chosen);
+  const at = group.cards.findIndex((c) => c.key === chosen);
   // A heading over the cards, no frame: the cards are the boxes, and a
   // frame around each column on top of them was a border too many.
   return col(
-    heading,
+    head,
     rule,
     tree({
       key,
       nodes,
       itemKeys: group.cards.map((c) => cardItemKey(c.key)),
-      selectedIndex: index >= 0 ? index : group.cards.length > 0 ? 0 : -1,
+      selectedIndex: at >= 0 ? at : 0,
       // Bordered cards, as the dock draws them; the host draws a card's
       // second line only in this mode.
       itemHeight: 2,
@@ -503,42 +702,59 @@ export function columnSpec(group: Group, input: ViewInput): WidgetSpec {
 
 export function boardSpec(groups: readonly Group[], input: ViewInput): WidgetSpec {
   // A gutter between columns stands in for the frames that used to part them.
-  return row(...groups.flatMap((g, i) => (i === 0 ? [columnSpec(g, input)] : [spacer(2), columnSpec(g, input)])));
+  return row(
+    ...groups.slice(0, MAX_COLUMNS).flatMap((g, i) => {
+      const spec = columnSpec(g, input.board.columns[i], i, input);
+      return i === 0 ? [spec] : [spacer(2), spec];
+    }),
+  );
 }
 
-export function hints(lens: LensId): HintEntry[] {
-  const out: HintEntry[] = [
-    { keys: "Enter", label: "open" },
-    { keys: "n", label: "next waiting" },
-    { keys: "Tab/1-4", label: "lens" },
-  ];
-  if (lens === "board") out.push({ keys: "S-←/→", label: "move" }, { keys: "p", label: "unpin" });
+export function hints(lens: LensId, input: Pick<ViewInput, "lenses" | "canAdd">): HintEntry[] {
+  const out: HintEntry[] = [{ keys: "Enter", label: "open" }];
+  if (lens === "board" && input.canAdd) out.push({ keys: "a", label: "add" }, { keys: "x", label: "delete" });
+  if (input.lenses.length > 1) out.push({ keys: "n", label: "next waiting" }, { keys: `Tab/1-${input.lenses.length}`, label: "lens" });
+  if (lens === "board") out.push({ keys: "S-←/→", label: "move" });
   if (lens === "folders") out.push({ keys: "drag", label: "file in folder" });
-  out.push({ keys: "Esc", label: "close" });
+  out.push({ keys: "[ ]", label: "board" }, { keys: "Esc", label: "close" });
   return out;
 }
 
 /** The whole panel. */
 export function panelSpec(input: ViewInput): WidgetSpec {
-  const groups = groupsFor(input.lens, input.cards, input.folders);
-  const body = input.cards.length === 0
-    ? label(" No workspaces yet. Create one from the Orchestrator dock (+ New).", { style: { fg: DIM } })
+  const icons = iconsFor(input);
+  const noticeStyle = input.noticeIsInfo ? { fg: ACCENT } : { fg: ALARM, bold: true };
+  const notice = input.notice ? [label(` ${input.notice}`, { style: noticeStyle })] : [];
+  if (input.page) {
+    return col(
+      headerSpec(input, icons),
+      divider({ style: { fg: RULE } }),
+      pageSpec(input.page),
+      ...notice,
+      divider({ style: { fg: RULE } }),
+      hintBar(pageHints(input.page)),
+    );
+  }
+  const groups = groupsFor(input.lens, input.cards, input.board, input.filing);
+  // The Board always shows its columns — they are where a first card goes.
+  // A list lens with nothing to list says so.
+  const empty = input.lens !== "board" && groups.every((g) => g.cards.length === 0);
+  const body = empty
+    ? label(" Nothing here yet.", { style: { fg: DIM } })
     : input.lens === "board"
     ? boardSpec(groups, input)
     : listSpec(input.lens, groups, input);
-  // The trees fill the panel's height themselves; only the empty-board
-  // message needs a spacer to keep the hints at the bottom.
-  const filler = input.cards.length === 0 ? [flexSpacer()] : [];
-  const noticeStyle = input.noticeIsInfo ? { fg: ACCENT } : { fg: STATE_MARK.blocked.fg, bold: true };
-  const notice = input.notice ? [label(` ${input.notice}`, { style: noticeStyle })] : [];
+  // The trees fill the panel's height themselves; only the empty message
+  // needs a spacer to keep the hints at the bottom.
+  const filler = empty ? [flexSpacer()] : [];
   return col(
-    headerSpec(input.lens, input.cards, iconsFor(input)),
+    headerSpec(input, icons),
     divider({ style: { fg: RULE } }),
     body,
     ...filler,
     ...notice,
     divider({ style: { fg: RULE } }),
-    hintBar(hints(input.lens)),
+    hintBar(hints(input.lens, input)),
   );
 }
 
@@ -557,5 +773,8 @@ export function treeItemKeys(spec: WidgetSpec): Map<string, string[]> {
   return out;
 }
 
-/** Tree keys of the Board's columns, left to right. */
-export const COLUMN_KEYS: readonly string[] = COLUMNS.map((c) => columnKey(c.id));
+/** Tree keys of a Board's columns, left to right: the keys the board's
+ *  card bindings are scoped to. */
+export const COLUMN_KEYS: readonly string[] = Array.from({ length: MAX_COLUMNS }, (_, i) => columnKey(i));
+/** Every card tree's key, across lenses. */
+export const CARD_TREE_KEYS: readonly string[] = [...LENSES.map((l) => listKey(l.id)), ...COLUMN_KEYS];

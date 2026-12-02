@@ -602,3 +602,176 @@ fn a_url_that_changes_under_the_confirmation_is_asked_about_again() {
     })
     .unwrap();
 }
+
+/// From the Agents board, `]` goes on to the Tasks board: its own columns,
+/// To do / Doing / Done, and no lens tabs.
+fn to_tasks_board(h: &mut EditorTestHarness) {
+    press(h, ']');
+    h.wait_until(|h| {
+        let s = h.screen_to_string();
+        s.contains("To do") && s.contains("Doing") && s.contains("Done") && !s.contains("Inbox")
+    })
+    .unwrap();
+}
+
+fn ctrl(h: &mut EditorTestHarness, ch: char) {
+    h.send_key(KeyCode::Char(ch), KeyModifiers::CONTROL)
+        .unwrap();
+}
+
+/// A hand-made card, all from the keyboard: `a` opens the card page, its
+/// fields take a title, labels and a due date, Ctrl+S saves; Shift+→ moves
+/// it to Doing, which it keeps across a reopen; Enter edits it; `x` asks,
+/// and deletes it on a yes.
+#[test]
+fn a_task_card_is_made_moved_edited_and_deleted() {
+    let (_tmp, root) = setup();
+    let mut h =
+        EditorTestHarness::with_config_and_working_dir(120, 30, Config::default(), root).unwrap();
+    h.render().unwrap();
+    open_board(&mut h);
+    to_tasks_board(&mut h);
+
+    press(&mut h, 'a');
+    h.wait_until(|h| h.screen_to_string().contains("New card"))
+        .unwrap();
+    h.type_text("Write release notes").unwrap();
+    h.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+    h.type_text("docs, urgent").unwrap();
+    h.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+    h.type_text("2099-01-15").unwrap();
+    ctrl(&mut h, 's');
+    h.wait_until(|h| {
+        let s = h.screen_to_string();
+        s.contains("Write release notes")
+            && s.contains("due Jan 15")
+            && s.contains("docs urgent")
+            && !s.contains("New card")
+    })
+    .unwrap();
+    assert!(
+        pos_of(&h, "Write release notes").0 < pos_of(&h, "Doing").0,
+        "a new card goes in the first column:\n{}",
+        h.screen_to_string()
+    );
+
+    // Shift+→: the card moves to Doing, and stays there across a reopen.
+    h.send_key(KeyCode::Right, KeyModifiers::SHIFT).unwrap();
+    h.wait_until(|h| pos_of(h, "Write release notes").0 >= pos_of(h, "Doing").0)
+        .unwrap();
+    h.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    h.wait_until(|h| !h.screen_to_string().contains("To do"))
+        .unwrap();
+    run_command(&mut h, "Workboard: Open");
+    h.wait_until(|h| h.screen_to_string().contains("Write release notes"))
+        .unwrap();
+    assert!(
+        pos_of(&h, "Write release notes").0 >= pos_of(&h, "Doing").0,
+        "the board reopens on the Tasks board, the card still in Doing:\n{}",
+        h.screen_to_string()
+    );
+
+    // Enter opens the card's page, with what was typed; Esc goes back.
+    h.send_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    h.wait_until(|h| {
+        let s = h.screen_to_string();
+        s.contains("Edit card") && s.contains("docs, urgent") && s.contains("2099-01-15")
+    })
+    .unwrap();
+    h.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    h.wait_until(|h| !h.screen_to_string().contains("Edit card"))
+        .unwrap();
+    assert!(
+        h.screen_to_string().contains("To do"),
+        "Esc leaves the page for the board, not the board:\n{}",
+        h.screen_to_string()
+    );
+
+    // `x` asks first; the dialog opens on Cancel, so Enter alone keeps it.
+    press(&mut h, 'x');
+    h.wait_until(|h| h.screen_to_string().contains("Delete card?"))
+        .unwrap();
+    h.send_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    h.wait_until(|h| !h.screen_to_string().contains("Delete card?"))
+        .unwrap();
+    assert!(
+        h.screen_to_string().contains("Write release notes"),
+        "Cancel keeps the card"
+    );
+    press(&mut h, 'x');
+    h.wait_until(|h| h.screen_to_string().contains("Delete card?"))
+        .unwrap();
+    h.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
+    h.send_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    h.wait_until(|h| {
+        let s = h.screen_to_string();
+        !s.contains("Delete card?") && !s.contains("Write release notes")
+    })
+    .unwrap();
+}
+
+/// A board's columns and its name are the user's: the Columns page adds
+/// one, the Board… page renames the board.
+#[test]
+fn a_boards_columns_and_name_are_edited() {
+    let (_tmp, root) = setup();
+    let mut h =
+        EditorTestHarness::with_config_and_working_dir(120, 30, Config::default(), root).unwrap();
+    h.render().unwrap();
+    open_board(&mut h);
+    to_tasks_board(&mut h);
+
+    let (col, row) = pos_of(&h, "Columns");
+    h.mouse_click(col + 1, row).unwrap();
+    h.wait_until(|h| h.screen_to_string().contains("Columns of Tasks"))
+        .unwrap();
+    let (col, row) = pos_of(&h, "+ Add column");
+    h.mouse_click(col + 1, row).unwrap();
+    h.wait_until(|h| h.screen_to_string().contains("New column"))
+        .unwrap();
+    ctrl(&mut h, 's');
+    h.wait_until(|h| {
+        let s = h.screen_to_string();
+        !s.contains("Columns of Tasks") && s.contains("New column  0")
+    })
+    .unwrap();
+
+    let (col, row) = pos_of(&h, "Board…");
+    h.mouse_click(col + 1, row).unwrap();
+    h.wait_until(|h| h.screen_to_string().contains("Board settings"))
+        .unwrap();
+    h.type_text(" list").unwrap();
+    ctrl(&mut h, 's');
+    h.wait_until(|h| {
+        let s = h.screen_to_string();
+        !s.contains("Board settings") && s.contains("Tasks list")
+    })
+    .unwrap();
+}
+
+/// The board needs no Orchestrator: without it, it is a plain task board
+/// — cards can still be made, and the board's lenses say what they can.
+#[test]
+fn the_board_works_without_the_orchestrator() {
+    let temp_dir = tempfile::TempDir::new().unwrap();
+    let root = temp_dir.path().join("plainproj");
+    fs::create_dir(&root).unwrap();
+    let plugins_dir = root.join("plugins");
+    fs::create_dir(&plugins_dir).unwrap();
+    copy_plugin_lib(&plugins_dir);
+    copy_plugin(&plugins_dir, "workboard");
+    let mut h =
+        EditorTestHarness::with_config_and_working_dir(120, 30, Config::default(), root).unwrap();
+    h.render().unwrap();
+    run_command(&mut h, "Workboard: Open");
+    h.wait_until(|h| h.screen_to_string().contains("Agents"))
+        .unwrap();
+    to_tasks_board(&mut h);
+    press(&mut h, 'a');
+    h.wait_until(|h| h.screen_to_string().contains("New card"))
+        .unwrap();
+    h.type_text("Buy milk").unwrap();
+    ctrl(&mut h, 's');
+    h.wait_until(|h| h.screen_to_string().contains("Buy milk"))
+        .unwrap();
+}
