@@ -43,7 +43,8 @@ jobs:
 
       # rust-toolchain.toml overrides the targets parameter above, so we need to explicitly add it
       - name: Add target
-        run: rustup target add ${{ matrix.target }}
+        # wasm32: the `web` feature builds the web client's highlighter for it.
+        run: rustup target add ${{ matrix.target }} wasm32-unknown-unknown
 
       - name: Install musl tools
         run: |
