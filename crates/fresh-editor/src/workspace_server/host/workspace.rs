@@ -464,11 +464,15 @@ mod tests {
         ] {
             ws.write_file(&r.join(p), t).unwrap();
         }
+        // Git's listing, as the editor's Quick Open: the untracked
+        // .gitignore files are project files too.
         let mut found = ws.find_files(&CustomIgnore::default(), "", 100).unwrap();
         found.sort();
         assert_eq!(
             found,
             [
+                ".gitignore",
+                "app/.gitignore",
                 "app/keep.tmp",
                 "app/src/main.rs",
                 "app/sub/local.rs",
