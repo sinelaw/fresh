@@ -49,6 +49,12 @@ fn millis(t: Option<std::time::SystemTime>) -> u64 {
         .unwrap_or(0)
 }
 
+/// A path's modification time through `fs`; `None` when it does not exist
+/// (or the filesystem keeps none).
+pub fn mtime(fs: &Fs, p: &Path) -> Option<std::time::SystemTime> {
+    fs.metadata(host(p).as_host_path()).ok()?.modified
+}
+
 /// A path's modification signature (size, mtime in ms) through `fs`, or
 /// `None` when it does not exist.
 pub fn signature(fs: &Fs, p: &Path) -> Option<(u64, u64)> {

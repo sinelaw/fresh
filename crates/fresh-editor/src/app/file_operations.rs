@@ -45,81 +45,38 @@ fn unnamed_modified_buffers_in(window: &crate::app::window::Window) -> Vec<Buffe
 
 impl crate::app::window::Window {
     /// Whether `path` changed on disk since this window last loaded or saved
-    /// it. Returns the file's current mtime if so.
-    ///
-    /// Any mtime difference counts, not only a newer one: a replacement file
-    /// can carry an *older* timestamp (`cp -p`, `rsync -t`, `tar x`, `mv` of
-    /// an older file) and is still someone else's content (issue #3346) —
-    /// unless the file still holds exactly what this window saved there
-    /// ([`Self::holds_what_was_saved`]), when only the timestamp moved; or
-    /// the mtime is the one this window's own save left when it failed
-    /// part-way through writing the file in place
-    /// ([`Self::torn_by_own_write`]), which changed the file but is no
-    /// one else's change.
+    /// it (see [`crate::services::disk_change::changed_since`]). Returns the
+    /// file's current mtime if so.
     pub(crate) fn changed_on_disk(&self, path: &Path) -> Option<std::time::SystemTime> {
-        let metadata = self.authority().filesystem.metadata(path.as_host()).ok()?;
-        let current_mtime = metadata.modified?;
-        let recorded_mtime = self.file_mod_times.get(path)?;
-        (current_mtime != *recorded_mtime
-            && !self.torn_by_own_write(path, current_mtime)
-            && !self.holds_what_was_saved(path, metadata.size))
-        .then_some(current_mtime)
+        let recorded = *self.file_mod_times.get(path)?;
+        crate::services::disk_change::changed_since(
+            &*self.authority().filesystem,
+            path,
+            recorded,
+            &self.text_buffers(),
+            self.resources.config.editor.large_file_threshold_bytes,
+        )
     }
 
-    /// Whether `path` was last written by a save of one of this window's
-    /// buffers that failed part-way through writing it in place
-    /// ([`TextBuffer::torn_write`]), and hasn't changed since: its mtime is
-    /// still `mtime`, the one that write left.
-    ///
-    /// No mtime is recorded for a failed save, so without this the file's
-    /// own torn write reads as someone else's change: the poll's "changed
-    /// on disk" replaced the save's error, Ctrl+S asked about overwriting
-    /// it, and the quit prompt blamed an outside writer. A later change by
-    /// anyone else moves the mtime on, and counts again.
-    ///
-    /// [`TextBuffer::torn_write`]: crate::model::buffer::TextBuffer::torn_write
+    /// This window's buffers, for [`crate::services::disk_change`].
+    fn text_buffers(&self) -> Vec<&crate::model::buffer::TextBuffer> {
+        self.buffers.as_map().values().map(|s| &s.buffer).collect()
+    }
+
+    /// See [`crate::services::disk_change::torn_by_own_write`].
     pub(crate) fn torn_by_own_write(&self, path: &Path, mtime: std::time::SystemTime) -> bool {
-        self.buffers
-            .as_map()
-            .values()
-            .any(|state| state.buffer.torn_write() == Some((path, mtime)))
+        crate::services::disk_change::torn_by_own_write(&self.text_buffers(), path, mtime)
     }
 
-    /// Whether `path`, whose mtime no longer matches the one recorded,
-    /// still holds exactly the bytes this window's buffer of it last saved.
-    ///
-    /// On a network filesystem the mtime read right after our own write can
-    /// differ from one read later, with no one else touching the file: the
-    /// client's cached attributes give way to the server's, and a skewed
-    /// server clock stamps something else (issue #3380). Telling that from a
-    /// real change takes the content: the file's SHA-256, computed where it
-    /// lives ([`FileSystem::content_digest`] — on a remote host, by the
-    /// agent, so the file isn't downloaded), compared with the digest of
-    /// what the save wrote ([`TextBuffer::saved_content`]). Only for a
-    /// buffer this window saved itself, at or below the large-file threshold, and
-    /// only when the size matches, so a real change almost never costs a
-    /// hash; and a mismatch is remembered ([`Self::forget_saved_content`]),
-    /// so it costs one at most. A revert or reload makes a new buffer, which
-    /// saved nothing.
-    ///
-    /// [`TextBuffer::saved_content`]: crate::model::buffer::TextBuffer::saved_content
+    /// See [`crate::services::disk_change::holds_what_was_saved`].
     pub(crate) fn holds_what_was_saved(&self, path: &Path, size: u64) -> bool {
-        let Some(saved) = self
-            .buffers
-            .as_map()
-            .values()
-            .find(|state| state.buffer.file_path() == Some(path))
-            .and_then(|state| state.buffer.saved_content())
-        else {
-            return false;
-        };
-        if saved.size != size || size > self.resources.config.editor.large_file_threshold_bytes {
-            return false;
-        }
-        self.authority()
-            .filesystem
-            .content_digest(path.as_host())
-            .is_ok_and(|digest| digest == saved)
+        crate::services::disk_change::holds_what_was_saved(
+            &*self.authority().filesystem,
+            &self.text_buffers(),
+            path,
+            size,
+            self.resources.config.editor.large_file_threshold_bytes,
+        )
     }
 
     /// `path` holds something other than what its buffer last saved: stop
@@ -135,10 +92,9 @@ impl crate::app::window::Window {
     /// [`Self::changed_on_disk`], forgetting what was saved to `path` once
     /// the file turns out to hold something else.
     pub(crate) fn detect_change_on_disk(&mut self, path: &Path) -> Option<std::time::SystemTime> {
-        // A workspace server's document: the server follows its file, and
-        // refuses a save over a change it has not taken in.
-        if self.is_shared_doc_path(path) {
-            return None;
+        // A workspace server's document: the server follows its file.
+        if let Some((docs, doc)) = self.shared_doc_of_path(path) {
+            return docs.changed_on_disk(doc);
         }
         let changed = self.changed_on_disk(path);
         if changed.is_some() {
@@ -908,6 +864,10 @@ impl Editor {
             }
             None => return,
         };
+        // A workspace server's document: the server follows its file.
+        if let Some((docs, doc)) = self.active_window().shared_doc_of_buffer(buffer_id) {
+            docs.set_auto_revert(doc, enabled);
+        }
 
         self.active_window_mut().status_message = Some(if enabled {
             t!("status.auto_revert_enabled").to_string()
@@ -970,6 +930,8 @@ impl Editor {
                 .buffers
                 .iter()
                 .filter(|(id, _)| window.buffer_auto_revert_enabled(**id))
+                // The server follows its documents' files.
+                .filter(|(id, _)| !window.shared_docs.contains_key(*id))
                 .filter_map(|(_, state)| state.buffer.file_path().map(PathBuf::from))
                 .collect()
         };

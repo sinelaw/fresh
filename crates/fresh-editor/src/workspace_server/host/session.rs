@@ -402,7 +402,7 @@ impl Session {
         let Some(path) = d.origin.path().map(Path::to_path_buf) else {
             fail!(NotFound, "{} has no file", d.display());
         };
-        let now = workspace::signature(&fs, &path);
+        let now = workspace::mtime(&fs, &path);
         if now.is_none() {
             fail!(NotFound, "{} is not on disk", path.display());
         }
@@ -478,6 +478,66 @@ impl Session {
                 json!({"textDocument": {"uri": uri}}),
             );
         }
+        let ev = json!({"ev": "doc.saved", "doc": d.id, "info": info});
+        for c in &d.clients {
+            self.room.send(*c, &ev);
+        }
+        Ok(info)
+    }
+
+    /// Whether a change of its file on disk replaces document `doc`'s text
+    /// while it has no unsaved edits (else the change is reported).
+    pub fn doc_set_auto_revert(&self, doc: u64, on: bool) -> Result<()> {
+        self.docs.lock().unwrap().get(doc)?.auto_revert = on;
+        Ok(())
+    }
+
+    /// The file's mtime when it changed on disk since document `doc` was
+    /// loaded or last saved, by the editor's rule
+    /// ([`crate::services::disk_change::changed_since`]); none when it has
+    /// not (or is gone, or has no file).
+    pub fn doc_changed_on_disk(&self, doc: u64) -> Result<Option<std::time::SystemTime>> {
+        let mut docs = self.docs.lock().unwrap();
+        let d = docs.get(doc)?;
+        let now = d.disk_now(&self.ws.fs());
+        Ok(match (now, d.disk) {
+            (Some(now), recorded) if Some(now) != recorded => Some(now),
+            _ => None,
+        })
+    }
+
+    /// Document `doc` is written in `encoding` with `line_ending` from now
+    /// on: the format of the editor's buffer of it, which the next save
+    /// converts its text to, as the editor's own save does.
+    pub fn doc_adopt_format(
+        &self,
+        doc: u64,
+        encoding: docs::Encoding,
+        line_ending: docs::LineEnding,
+    ) -> Result<()> {
+        let mut docs = self.docs.lock().unwrap();
+        let d = docs.get(doc)?;
+        if d.buffer.encoding() != encoding {
+            d.buffer.set_encoding(encoding);
+        }
+        if d.buffer.line_ending() != line_ending {
+            d.buffer.set_line_ending(line_ending);
+        }
+        Ok(())
+    }
+
+    /// Document `doc`'s file was written by a client itself (an editor
+    /// saving with sudo) with the document's text: it is saved, as of the
+    /// file now.
+    pub fn doc_saved_externally(&self, doc: u64) -> Result<docs::DocInfo> {
+        let mut docs = self.docs.lock().unwrap();
+        let d = docs.get(doc)?;
+        if let Some(p) = d.origin.path() {
+            d.disk = workspace::mtime(&self.ws.fs(), p);
+        }
+        d.reported = None;
+        d.buffer.set_modified(false);
+        let info = d.info();
         let ev = json!({"ev": "doc.saved", "doc": d.id, "info": info});
         for c in &d.clients {
             self.room.send(*c, &ev);
@@ -911,7 +971,7 @@ impl Session {
         }
     }
 
-    /// Follow every open document's file on disk: its (size, mtime) is
+    /// Follow every open document's file on disk: its mtime is
     /// polled through the workspace's filesystem, and a change the editor
     /// did not make itself (its own saves record what they leave) is
     /// handled by [`Self::disk_changed`]. Stops when the session goes.
@@ -947,17 +1007,41 @@ impl Session {
         seen.sort_by_key(|x| x.0);
         let fs = self.ws.fs();
         for (id, path, disk, would_reload) in seen {
-            let now = workspace::signature(&fs, &path);
-            if now == disk {
+            let actual = workspace::mtime(&fs, &path);
+            if actual == disk {
                 continue;
             }
+            // Whether it changed, by the editor's rule: that may hash the
+            // file against what the document saved, so it is asked of the
+            // document (under the lock) only when the mtime moved.
+            let now = {
+                let mut docs = self.docs.lock().unwrap();
+                let Ok(d) = docs.get(id) else { continue };
+                // Renamed or saved meanwhile: look again next time.
+                if d.origin.path() != Some(path.as_path()) || d.disk != disk {
+                    continue;
+                }
+                let now = d.disk_now(&fs);
+                if now == disk {
+                    // Only the timestamp moved on what it saved: take the
+                    // new one, so it is not hashed again. (Its own torn
+                    // save keeps the mtime it is known by.)
+                    if let Some(a) = actual {
+                        if !crate::services::disk_change::torn_by_own_write(&[&d.buffer], &path, a)
+                        {
+                            d.disk = Some(a);
+                        }
+                    }
+                    continue;
+                }
+                now
+            };
             // The new text, when it may replace the document's.
             let fresh = (now.is_some() && would_reload).then(|| {
                 docs::Buffer::load_from_file(&path, docs::LARGE_FILE_THRESHOLD, fs.clone())
             });
             let mut docs = self.docs.lock().unwrap();
             let Ok(d) = docs.get(id) else { continue };
-            // Renamed or saved meanwhile: look again next time.
             if d.origin.path() != Some(path.as_path()) || d.disk != disk {
                 continue;
             }
@@ -965,7 +1049,7 @@ impl Session {
         }
     }
 
-    /// The file of `d` changed on disk to signature `now`:
+    /// The file of `d` changed on disk, to mtime `now`:
     /// - gone: the document keeps its text, unsaved (`doc.deleted`);
     /// - a huge document reads its unedited text from the file, so it is
     ///   reloaded whatever it holds (`doc.reloaded`, with `lost` when it had
@@ -978,7 +1062,7 @@ impl Session {
     fn disk_changed(
         &self,
         d: &mut docs::Doc,
-        now: Option<(u64, u64)>,
+        now: Option<std::time::SystemTime>,
         fresh: Option<Result<docs::Buffer>>,
     ) {
         if let Some(p) = d.origin.path() {
@@ -1001,7 +1085,9 @@ impl Session {
         }
         let modified = d.buffer.is_modified();
         match fresh {
-            Some(Ok(b)) if !b.is_binary() && (d.buffer.is_large_file() || !modified) => {
+            Some(Ok(b))
+                if !b.is_binary() && (d.buffer.is_large_file() || (!modified && d.auto_revert)) =>
+            {
                 if let Err(e) = self.reload_with(d, b, now) {
                     eprintln!("{}: not followed: {e}", d.display());
                 }
@@ -1022,7 +1108,7 @@ impl Session {
         &self,
         d: &mut docs::Doc,
         mut fresh: docs::Buffer,
-        now: Option<(u64, u64)>,
+        now: Option<std::time::SystemTime>,
     ) -> Result<()> {
         if d.buffer.is_large_file() || fresh.is_large_file() {
             // A huge file: a new buffer and a new log; clients fetch their

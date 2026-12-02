@@ -1308,9 +1308,10 @@ impl crate::app::window::Window {
             self.notify_lsp_file_opened(path, buffer_id, &mut metadata);
         }
 
-        // The server follows a shared document's file: no polling here.
+        // The server follows a shared document's file, by this buffer's
+        // auto-revert setting.
         if let Some(sync) = shared {
-            metadata.auto_revert_enabled = false;
+            sync.set_auto_revert(metadata.auto_revert_enabled);
             self.shared_docs.insert(buffer_id, sync);
         }
 

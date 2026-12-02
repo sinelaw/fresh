@@ -14,7 +14,7 @@
 use crate::model::ot::{transform_seqs, Prim};
 use crate::workspace_server::host::error::{err, Code};
 use crate::workspace_server::host::languages::{self, Language};
-use crate::workspace_server::host::workspace::{host, signature, Fs};
+use crate::workspace_server::host::workspace::{host, mtime, Fs};
 use anyhow::Result;
 use fresh_core::file_uri::{file_uri_to_path, path_to_file_uri};
 use fresh_editor_core::config::LARGE_FILE_THRESHOLD_BYTES;
@@ -83,14 +83,19 @@ pub struct Doc {
     pub language: Option<Language>,
     pub clients: HashSet<u64>,
     pub readonly: bool,
-    /// The file's (size, mtime) when it was loaded or last saved; `None`
-    /// while it does not exist. A save finding anything else refuses unless
-    /// forced, so another writer's change is never overwritten unseen.
-    pub disk: Option<(u64, u64)>,
-    /// The signature of an external change already reported to the
+    /// The file's mtime when it was loaded or last saved; `None` while it
+    /// does not exist. A save finding the file changed since
+    /// ([`Self::disk_now`]) refuses unless forced, so another writer's change
+    /// is never overwritten unseen.
+    pub disk: Option<std::time::SystemTime>,
+    /// The file's mtime at an external change already reported to the
     /// document's clients as conflicting with its unsaved edits, so it is
     /// reported once.
-    pub reported: Option<Option<(u64, u64)>>,
+    pub reported: Option<Option<std::time::SystemTime>>,
+    /// Whether a change on disk replaces its text while it has no unsaved
+    /// edits (the editor's per-buffer auto-revert); off, the change is
+    /// reported instead.
+    pub auto_revert: bool,
 }
 
 /// A document that followed a rename, with where it was.
@@ -152,6 +157,32 @@ fn is_utf8_continuation(b: u8) -> bool {
 impl Doc {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Its file's mtime as the document sees it now: the one recorded
+    /// ([`Self::disk`]) while the file has not changed since it was loaded
+    /// or last saved, by the editor's rule
+    /// ([`crate::services::disk_change::changed_since`]: a moved timestamp
+    /// on the bytes it saved, or the one its own torn save left, is no
+    /// change); else the file's own (none: gone).
+    pub fn disk_now(&self, fs: &Fs) -> Option<std::time::SystemTime> {
+        let path = self.origin.path()?;
+        let now = mtime(fs, path)?;
+        match self.disk {
+            Some(recorded)
+                if crate::services::disk_change::changed_since(
+                    &**fs,
+                    path,
+                    recorded,
+                    &[&self.buffer],
+                    LARGE_FILE_THRESHOLD as u64,
+                )
+                .is_none() =>
+            {
+                Some(recorded)
+            }
+            _ => Some(now),
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -495,7 +526,7 @@ impl Doc {
             );
         };
         let fs = self.buffer.filesystem().clone();
-        if !force && signature(&fs, &path) != self.disk {
+        if !force && self.disk_now(&fs) != self.disk {
             fail!(
                 ChangedOnDisk,
                 "{} changed on disk since it was opened; save with force to overwrite it",
@@ -509,7 +540,7 @@ impl Doc {
             }
         }
         self.buffer.save(recovery)?;
-        self.disk = signature(&fs, &path);
+        self.disk = mtime(&fs, &path);
         self.reported = None;
         Ok(())
     }
@@ -554,7 +585,7 @@ impl Docs {
             Err(e) => return Err(anyhow::anyhow!("{}: {e}", path.display())),
         };
         let readonly = meta.as_ref().is_some_and(|m| m.is_readonly);
-        let disk = signature(&fs, &path);
+        let disk = mtime(&fs, &path);
         let buffer = if meta.is_some() {
             Buffer::load_from_file(&path, LARGE_FILE_THRESHOLD, fs)?
         } else {
@@ -581,6 +612,7 @@ impl Docs {
                 readonly,
                 disk,
                 reported: None,
+                auto_revert: true,
             },
         );
         self.by_path.insert(path, id);
@@ -611,6 +643,7 @@ impl Docs {
                 readonly: false,
                 disk: None,
                 reported: None,
+                auto_revert: true,
             },
         );
         id
@@ -633,7 +666,7 @@ impl Docs {
     /// Save document `id` as the file `path` and bind it there: the text is
     /// written through the document's filesystem (unloaded parts of a huge
     /// file copied from its old file), and the document's path, language
-    /// (detected from the new name, else kept) and disk signature follow.
+    /// (detected from the new name, else kept) and disk mtime follow.
     /// Refused when another document is open on `path`, or when a file is
     /// there and `overwrite` is not given. Returns the path it had.
     pub fn save_as(
@@ -648,7 +681,7 @@ impl Docs {
         }
         let d = self.get(id)?;
         let fs = d.buffer.filesystem().clone();
-        if d.origin.path() != Some(path) && signature(&fs, path).is_some() && !overwrite {
+        if d.origin.path() != Some(path) && mtime(&fs, path).is_some() && !overwrite {
             fail!(Exists, "{} exists", path.display());
         }
         if let Some(parent) = path.parent() {
@@ -659,7 +692,7 @@ impl Docs {
             .canonicalize(host(path).as_host_path())
             .map(PathBuf::from)
             .unwrap_or_else(|_| path.to_path_buf());
-        d.disk = signature(&fs, &path);
+        d.disk = mtime(&fs, &path);
         d.reported = None;
         let old = std::mem::replace(&mut d.origin, Origin::File(path.clone()))
             .path()
@@ -760,7 +793,7 @@ impl Docs {
                 continue;
             };
             let fs = d.buffer.filesystem().clone();
-            if d.origin.path().is_some_and(|p| signature(&fs, p).is_none()) {
+            if d.origin.path().is_some_and(|p| mtime(&fs, p).is_none()) {
                 d.disk = None;
                 d.buffer.set_modified(true);
                 out.push(id);

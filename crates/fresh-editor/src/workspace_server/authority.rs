@@ -381,7 +381,9 @@ impl SharedDocs {
     /// sent before.
     pub fn save(&self, doc: u64) -> anyhow::Result<msg::DocInfo> {
         if let Link::InProcess { session } = &self.link {
-            return session.doc_save(doc, false);
+            // The editor asked whether the file changed first
+            // (`changed_on_disk`), and the user decided.
+            return session.doc_save(doc, !self.checks_disk_on_save());
         }
         self.call(&msg::DocSave { doc, force: false })
     }
@@ -398,6 +400,54 @@ impl SharedDocs {
         if let Err(e) = self.enqueue(&msg::DocReload { doc }, None) {
             tracing::warn!("workspace server: a reload was not sent: {e}");
         }
+    }
+
+    /// Whether a change of its file on disk replaces the document's text
+    /// while it has no unsaved edits (the buffer's auto-revert).
+    pub fn set_auto_revert(&self, doc: u64, on: bool) {
+        if let Link::InProcess { session } = &self.link {
+            if let Err(e) = session.doc_set_auto_revert(doc, on) {
+                tracing::debug!("workspace server: auto-revert not set: {e}");
+            }
+        }
+    }
+
+    /// The file's mtime when it changed on disk since the document was
+    /// loaded or last saved. A server elsewhere answers this itself, by
+    /// refusing a save over such a change: none.
+    pub fn changed_on_disk(&self, doc: u64) -> Option<std::time::SystemTime> {
+        match &self.link {
+            Link::InProcess { session } => session.doc_changed_on_disk(doc).ok().flatten(),
+            Link::Remote { .. } => None,
+        }
+    }
+
+    /// The buffer's format, which the next save writes the document in.
+    pub fn adopt_format(
+        &self,
+        doc: u64,
+        encoding: crate::model::buffer::Encoding,
+        line_ending: crate::model::buffer::LineEnding,
+    ) -> anyhow::Result<()> {
+        match &self.link {
+            Link::InProcess { session } => session.doc_adopt_format(doc, encoding, line_ending),
+            Link::Remote { .. } => Ok(()),
+        }
+    }
+
+    /// The editor wrote the document's file itself (with sudo).
+    pub fn saved_externally(&self, doc: u64) {
+        if let Link::InProcess { session } = &self.link {
+            if let Err(e) = session.doc_saved_externally(doc) {
+                tracing::warn!("workspace server: a save was not recorded: {e}");
+            }
+        }
+    }
+
+    /// Whether the server checks for changes on disk only when saving (one
+    /// elsewhere), so a save is not forced over one.
+    fn checks_disk_on_save(&self) -> bool {
+        matches!(self.link, Link::Remote { .. })
     }
 
     /// Stop holding the document; `discard` gives up its unsaved edits.

@@ -1477,6 +1477,10 @@ impl Editor {
             );
             return;
         }
+        // A workspace server's document: the file holds its text now.
+        if let Some((docs, doc)) = self.active_window().shared_doc_of_buffer(buffer_id) {
+            docs.saved_externally(doc);
+        }
         let old_active = self.active_buffer();
         self.set_active_buffer(buffer_id);
         let finalized = self.finalize_save(Some(path));
