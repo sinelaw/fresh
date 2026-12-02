@@ -64,7 +64,9 @@ fn mouse_click_does_not_wait_for_a_busy_plugin() {
     );
     let mut harness =
         EditorTestHarness::with_config_and_working_dir(100, 30, config, root.clone()).unwrap();
-    harness.wait_for_screen_contains("busy probe loaded").unwrap();
+    harness
+        .wait_for_screen_contains("busy probe loaded")
+        .unwrap();
     harness.open_file(&file).unwrap();
     harness.render().unwrap();
     let (col, row) = harness
