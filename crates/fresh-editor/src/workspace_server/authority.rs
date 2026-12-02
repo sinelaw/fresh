@@ -234,6 +234,8 @@ pub struct SharedDocs {
     /// This client: its id, and its events, routed per document.
     client: Client,
     link: Link,
+    /// A look at the files is under way ([`Self::check_disk`]).
+    checking: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// How the editor's requests reach the server.
@@ -284,6 +286,7 @@ impl SharedDocs {
         Arc::new(SharedDocs {
             client,
             link: Link::Remote { runtime, queue: tx },
+            checking: Arc::default(),
         })
     }
 
@@ -293,6 +296,7 @@ impl SharedDocs {
         Arc::new(SharedDocs {
             client,
             link: Link::InProcess { session },
+            checking: Arc::default(),
         })
     }
 
@@ -444,12 +448,37 @@ impl SharedDocs {
         }
     }
 
-    /// Look at the documents' files now: the editor's file poll paces the
-    /// server's (a server elsewhere follows them itself).
+    /// Look at the documents' files: the editor's file poll paces the
+    /// server's (a server elsewhere follows them itself). Off the editor's
+    /// thread, as its own poll is, one look at a time; what it changes
+    /// arrives as events ([`Self::pump`]).
     pub fn check_disk(&self) {
         if let Link::InProcess { session } = &self.link {
-            session.check_disk_now();
+            if self
+                .checking
+                .swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                return;
+            }
+            let session = session.clone();
+            let checking = self.checking.clone();
+            let started = std::thread::Builder::new()
+                .name("workspace-disk".into())
+                .spawn(move || {
+                    session.check_disk_now();
+                    checking.store(false, std::sync::atomic::Ordering::SeqCst);
+                });
+            if started.is_err() {
+                self.checking
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+            }
         }
+    }
+
+    /// Deliver the server's events so far to the documents' followers, on
+    /// the editor's thread.
+    pub fn pump(&self) {
+        self.client.pump();
     }
 
     /// The editor's own save of the document failed part-way through

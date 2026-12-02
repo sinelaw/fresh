@@ -92,6 +92,16 @@ impl Window {
                 return None;
             }
         };
+        // The server read the file as this buffer did (the same bytes): else
+        // their texts differ from the start, and edits would land apart.
+        if opened.text.is_none() && opened.info.len != state.buffer.len() {
+            tracing::warn!(
+                "workspace server: {} is not shared: read differently there",
+                path.display()
+            );
+            docs.close(opened.info.doc, false);
+            return None;
+        }
         let mut version = opened.info.version;
         if let Some(text) = opened.text {
             // Another client's unsaved edits: the server's text, not the
@@ -153,6 +163,17 @@ impl Editor {
             .iter()
             .flat_map(|(w, win)| win.shared_docs.keys().map(move |b| (*w, *b)))
             .collect();
+        // What the servers in this process did so far, to their documents'
+        // followers.
+        let mut pumped: Vec<Arc<SharedDocs>> = Vec::new();
+        for win in self.windows.values() {
+            for sync in win.shared_docs.values() {
+                if !pumped.iter().any(|d| Arc::ptr_eq(d, &sync.docs)) {
+                    sync.docs.pump();
+                    pumped.push(sync.docs.clone());
+                }
+            }
+        }
         for (w, b) in targets {
             changed |= self.sync_shared_doc(w, b);
         }

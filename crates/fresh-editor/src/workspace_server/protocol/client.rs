@@ -89,12 +89,21 @@ struct Inner {
     routes: Mutex<Routes>,
     /// Requests that change documents or files go one at a time, in order.
     ordered: tokio::sync::Mutex<()>,
-    stream: tokio::task::JoinHandle<()>,
+    /// The task reading the event stream (over HTTP).
+    stream: Option<tokio::task::JoinHandle<()>>,
+    /// In process, the events waiting in the hub, delivered when the client
+    /// is pumped ([`Client::pump`]) on its user's own thread: what the
+    /// server did before a call returned is there for the user's next look.
+    queued: Mutex<
+        Option<tokio::sync::mpsc::UnboundedReceiver<crate::workspace_server::host::hub::Message>>,
+    >,
 }
 
 impl Drop for Inner {
     fn drop(&mut self) {
-        self.stream.abort();
+        if let Some(stream) = &self.stream {
+            stream.abort();
+        }
         // Over HTTP the server forgets the client when its event stream
         // closes; in process, it is told.
         if let Transport::InProcess(orch) = &self.transport {
@@ -163,33 +172,45 @@ impl Client {
         };
         let inner = Arc::new_cyclic(|weak: &std::sync::Weak<Inner>| {
             let weak = weak.clone();
-            let stream = tokio::spawn(async move {
-                let on = |ev| {
-                    if let Some(inner) = weak.upgrade() {
-                        inner.deliver(ev);
-                    }
-                };
-                match events {
-                    Events::Http(s) => read_events(s, on).await,
-                    Events::InProcess(mut rx) => {
-                        while let Some(v) = rx.recv().await {
-                            on(Event::parse(Value::clone(&v)));
+            let (stream, queued) = match events {
+                Events::Http(s) => (
+                    Some(tokio::spawn(async move {
+                        read_events(s, |ev| {
+                            if let Some(inner) = weak.upgrade() {
+                                inner.deliver(ev);
+                            }
+                        })
+                        .await;
+                        if let Some(inner) = weak.upgrade() {
+                            inner.ended();
                         }
-                    }
-                }
-                if let Some(inner) = weak.upgrade() {
-                    inner.ended();
-                }
-            });
+                    })),
+                    None,
+                ),
+                Events::InProcess(rx) => (None, Some(rx)),
+            };
             Inner {
                 transport,
                 client: hello.client,
                 routes: Mutex::new(Routes::default()),
                 ordered: tokio::sync::Mutex::new(()),
                 stream,
+                queued: Mutex::new(queued),
             }
         });
         Ok((Client { inner }, hello))
+    }
+
+    /// In process: deliver the events the server has sent so far to their
+    /// followers, now, on the calling thread. (Over HTTP they are delivered
+    /// as they come.)
+    pub fn pump(&self) {
+        let mut queued = self.inner.queued.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(rx) = queued.as_mut() {
+            while let Ok(v) = rx.try_recv() {
+                self.inner.deliver(Event::parse(Value::clone(&v)));
+            }
+        }
     }
 
     /// This client's id: the one `doc.ops` names for its own edits.

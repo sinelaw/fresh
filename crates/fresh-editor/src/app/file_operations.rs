@@ -932,7 +932,6 @@ impl Editor {
         }
         for docs in servers {
             docs.check_disk();
-            any_changed = true;
         }
 
         // Collect paths of open files that need checking. Auto-revert is a
