@@ -97,6 +97,7 @@ pub fn serve_command(args: &[&str]) -> Result<()> {
 /// long as the process runs: what `fresh --web` does beside its editor. The
 /// address is bound before this returns, so a taken port is an error here.
 pub fn serve_in_background(orch: Arc<Orchestrator>, addr: &str) -> Result<()> {
+    allow_bind_host(addr);
     let listener = std::net::TcpListener::bind(addr)
         .map_err(|e| anyhow!("cannot serve the web client on {addr}: {e}"))?;
     listener.set_nonblocking(true)?;
@@ -137,6 +138,91 @@ async fn serve(orch: Arc<Orchestrator>, port: u16) -> Result<()> {
     Ok(())
 }
 
+// ---- who may ask ------------------------------------------------------------
+//
+// The server runs programs for whoever asks, so only the pages it serves may
+// ask. A page elsewhere in the user's browser can still send it requests: a
+// cross-origin `POST` the browser need not check first (a "simple" request,
+// such as `text/plain`) reaches the server whatever its answer. So:
+// - `/api` takes `application/json` only, which a page elsewhere cannot send
+//   without the browser asking first (CORS preflight), which this server
+//   never grants;
+// - a request naming its page (`Origin`) is from one of this server's;
+// - the `Host` asked for is this machine's loopback name (or the address
+//   the user chose to bind), so a name rebound to 127.0.0.1 by another site
+//   (DNS rebinding) gets nothing.
+
+/// The host the user chose to serve on, beside the loopback names, when
+/// they bound another address (`fresh --web 0.0.0.0:8137`).
+static BIND_HOST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Accept requests for `addr`'s host when it is not a loopback one.
+fn allow_bind_host(addr: &str) {
+    if let Some((host, _)) = addr.rsplit_once(':') {
+        let host = host.trim_matches(['[', ']']);
+        if !is_loopback_name(host) && !host.is_empty() {
+            #[allow(clippy::let_underscore_must_use)]
+            // Set once per process; a second server keeps the first's.
+            let _ = BIND_HOST.set(host.to_string());
+        }
+    }
+}
+
+fn is_loopback_name(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// The host part of a `Host` header (`name:port`, `[v6]:port`, `name`).
+fn host_name(host: &str) -> &str {
+    let h = match host.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or(""),
+        None => host.rsplit_once(':').map_or(host, |(h, _)| h),
+    };
+    h.trim()
+}
+
+/// Whether a request with `headers` may reach the server (`json`: it must
+/// carry JSON, as `/api` requests do).
+fn allowed(headers: &axum::http::HeaderMap, json: bool) -> bool {
+    let header = |name: axum::http::HeaderName| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+    let Some(host) = header(axum::http::header::HOST) else {
+        return false;
+    };
+    let name = host_name(&host);
+    if !is_loopback_name(name) && BIND_HOST.get().is_none_or(|b| !b.eq_ignore_ascii_case(name)) {
+        return false;
+    }
+    if let Some(origin) = header(axum::http::header::ORIGIN) {
+        let same = origin
+            .strip_prefix("http://")
+            .or_else(|| origin.strip_prefix("https://"))
+            .is_some_and(|o| o.eq_ignore_ascii_case(&host));
+        if !same {
+            return false;
+        }
+    }
+    if json {
+        let ct = header(axum::http::header::CONTENT_TYPE).unwrap_or_default();
+        if !ct.trim_start().to_ascii_lowercase().starts_with("application/json") {
+            return false;
+        }
+    }
+    true
+}
+
+fn forbidden() -> axum::response::Response {
+    use axum::response::IntoResponse;
+    (axum::http::StatusCode::FORBIDDEN, "not from this server's pages").into_response()
+}
+
 /// The server's routes.
 pub(crate) fn router(orch: Arc<Orchestrator>) -> axum::Router {
     use axum::routing::{get, post};
@@ -173,9 +259,13 @@ type State = axum::extract::State<Arc<Orchestrator>>;
 
 async fn api(
     axum::extract::State(orch): State,
+    headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
+    if !allowed(&headers, true) {
+        return forbidden();
+    }
     let reply = tokio::task::spawn_blocking(move || {
         match request(&body).and_then(|(op, client, msg)| match client {
             None if op == "hello" => Ok(orch.hello(&msg)),
@@ -234,10 +324,14 @@ impl Drop for ClientGuard {
 
 async fn events(
     axum::extract::State(orch): State,
+    headers: axum::http::HeaderMap,
     axum::extract::Query(q): axum::extract::Query<EventsQuery>,
 ) -> axum::response::Response {
     use axum::response::sse::{Event, KeepAlive, Sse};
     use axum::response::IntoResponse;
+    if !allowed(&headers, false) {
+        return forbidden();
+    }
     let Some(rx) = orch.hub.take_stream(q.client) else {
         return (axum::http::StatusCode::NOT_FOUND, "no such client").into_response();
     };
@@ -313,8 +407,13 @@ async fn builtin_skin_file(
 /// workspace's authority (`src/skins.rs`).
 async fn skin_file(
     axum::extract::State(orch): State,
+    headers: axum::http::HeaderMap,
     axum::extract::Path((ws, id, path)): axum::extract::Path<(u64, String, String)>,
 ) -> axum::response::Response {
+    // Read from the workspace's host: for this server's pages only.
+    if !allowed(&headers, false) {
+        return forbidden();
+    }
     let p = path.clone();
     let found = tokio::task::spawn_blocking(move || {
         let s = orch.session(ws)?;

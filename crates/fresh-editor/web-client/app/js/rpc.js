@@ -72,6 +72,9 @@ function refused(code, detail) { return { kind: "refused", code, detail }; }
 async function send(op, args) {
   const r = await fetch("/api", {
     method: "POST",
+    // JSON, which a page elsewhere cannot send here unasked (the server
+    // takes nothing else).
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ...args, op, client: session.client }),
   });
   const j = await r.json();
