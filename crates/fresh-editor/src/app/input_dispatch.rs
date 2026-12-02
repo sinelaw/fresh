@@ -591,13 +591,7 @@ impl Editor {
         // `""`, so a plugin waiting on it is not left waiting for ever.
         if let Some(old) = self.drop_prompt() {
             if let crate::view::prompt::PromptType::PluginConfirm { id } = old.prompt_type {
-                self.plugin_manager.read().unwrap().run_hook(
-                    "confirm_result",
-                    crate::services::plugins::hooks::HookArgs::ConfirmResult {
-                        id,
-                        button_id: String::new(),
-                    },
-                );
+                self.fire_confirm_result(id, String::new());
             }
         }
         self.active_window_mut().prompt = Some(prompt);
@@ -605,6 +599,15 @@ impl Editor {
         // (one held behind the plugin handler that opened it, #3796) must
         // see it, not the tree laid out before it opened.
         self.shell_description_stale = true;
+    }
+
+    /// Tell the plugin that asked confirmation `id` its answer: the button
+    /// chosen, `""` for none (cancelled, or replaced before it was answered).
+    pub(crate) fn fire_confirm_result(&self, id: String, button_id: String) {
+        self.plugin_manager.read().unwrap().run_hook(
+            "confirm_result",
+            crate::services::plugins::hooks::HookArgs::ConfirmResult { id, button_id },
+        );
     }
 
     /// Take the active window's prompt down, and its toolbar panel with it.

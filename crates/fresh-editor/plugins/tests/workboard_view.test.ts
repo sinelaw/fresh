@@ -146,7 +146,7 @@ eq(boardOf(board).columns[1].accent, "diagnostic.error_fg", "board: a column's r
   eq(nerd, ["\uf187 Backlog  1", "\uf0f3 Needs me  1", "\uf013 Working  1", "\uf06e Review  1", "\uf135 Shipped  0"], "board: with Nerd Font icons, each column wears the icon of what it is for");
   eq(JSON.stringify(board).includes("\uf0f3"), false, "board: without them, no Nerd Font glyph at all");
 }
-eq(boardOf(board).columns[4].emptyText, "nothing here", "board: an empty column says so");
+eq(boardOf(board).columns[4].cards.length, 0, "board: an empty column, which the host says is empty");
 eq(boardOf(board).columns.flatMap((c: Any) => c.cards).every((c: Any) => c.draggable && c.lines.length === 2), true, "board: two-line cards, every one draggable");
 {
   const asking = cardsIn(board, 1)[0];
@@ -248,11 +248,17 @@ eq(
 );
 eq(hintKeys(inbox), ["Enter", "M-a", "M-n", "Tab/M-1-4", "←/→", "M-c/M-b", "M-←/→", "Esc"], "hints: the Inbox — next waiting, lenses, fold, boards");
 eq(hintKeys(panelSpec(tinput({ cards: [] }))), ["M-a", "M-c/M-b", "M-←/→", "Esc"], "hints: an empty board — only what does something");
-eq(
-  hintKeys(panelSpec(tinput({ width: 60, focused: { deletable: true, pinned: false } }))),
-  ["Enter", "M-a", "M-d", "Esc"],
-  "hints: a narrow screen keeps what matters most, and Esc",
-);
+{
+  // The bar fits itself: each hint says how much it is worth keeping.
+  const bar = all(panelSpec(tinput({ focused: { deletable: true, pinned: false } })), "hintBar")[0].entries;
+  const priority = (keys: string) => bar.find((e: Any) => e.keys === keys)?.priority;
+  eq(priority("Esc"), undefined, "hints: Esc is never dropped");
+  eq(
+    ["Enter", "M-a", "M-d"].every((k) => priority(k) > priority("drag/S-←↑↓→") && priority(k) > priority("M-←/→")),
+    true,
+    "hints: on a narrow screen what a key does to this card goes last",
+  );
+}
 eq(hintKeys(panelSpec(tinput({ asking: true }))), ["Tab/←→", "Enter", "Esc"], "hints: a dialog's keys while one is up");
 eq(
   [...hintKeys(tspec), ...hintKeys(inbox)].filter((k: string) => /^[^A-Z]$/.test(k) || /^[a-z0-9[\]<>]( |$)/.test(k)),

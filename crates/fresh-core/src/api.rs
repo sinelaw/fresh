@@ -2246,6 +2246,12 @@ pub struct HintEntry {
     pub keys: String,
     /// The human-readable label for the action.
     pub label: String,
+    /// How much this hint is worth keeping when the bar is too narrow for
+    /// all of them: the lowest go first (the earliest of equals), until the
+    /// rest fit. A hint without one is never dropped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub priority: Option<u8>,
 }
 
 /// Default for `TextInput::cursor_byte` when the plugin doesn't
@@ -3934,8 +3940,9 @@ pub enum WidgetMutation {
     SetChecked { widget_key: String, checked: bool },
     /// Set a `List`'s selected index (instance state).
     SetSelectedIndex { widget_key: String, index: i32 },
-    /// Select the card `key` of a `Board` (instance state), wherever it
-    /// is, scrolling its column to it. A key not on the board is ignored.
+    /// Select the item `key` of a `Board`, `Tree` or `List` (instance
+    /// state) — a board's card or a row's `itemKeys` entry — wherever it is,
+    /// scrolling it into view. A key the widget does not have is ignored.
     SetSelectedKey { widget_key: String, key: String },
     /// Set a `Number` widget's value (instance state). The value is
     /// clamped to the widget's `[min, max]` on the next render.

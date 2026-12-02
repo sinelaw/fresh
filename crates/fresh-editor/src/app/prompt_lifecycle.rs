@@ -932,16 +932,8 @@ impl Editor {
                     );
                 }
                 PromptType::PluginConfirm { id } => {
-                    // Gone unanswered (another prompt took its place): the
-                    // plugin hears so, with no button.
-                    use crate::services::plugins::hooks::HookArgs;
-                    self.plugin_manager.read().unwrap().run_hook(
-                        "confirm_result",
-                        HookArgs::ConfirmResult {
-                            id: id.clone(),
-                            button_id: String::new(),
-                        },
-                    );
+                    // Cancelled: the plugin hears so, with no button.
+                    self.fire_confirm_result(id.clone(), String::new());
                 }
                 PromptType::LspRename { overlay_handle, .. } => {
                     // Remove the rename overlay when cancelling

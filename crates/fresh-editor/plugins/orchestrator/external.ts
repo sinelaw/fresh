@@ -4,6 +4,7 @@
 // plugin reports them: the store, how they group on the dock, and which
 // folder each was filed in.
 
+import { LOCAL_AUTHORITY } from "../lib/open_outside.ts";
 import { type LivePlan, type LiveSession, liveDetail, livePlan, liveSource, liveWhere, unrepresented } from "../lib/live_sessions.ts";
 import { DATE_BUCKETS, type DateBucket, type DockStore, FOLDER_NODE_PREFIX, folderById, folderNodeKey, loadExpanded, saveExpanded } from "./dock_store.ts";
 import { type Sessions, allSessions } from "./sessions.ts";
@@ -323,7 +324,7 @@ export function liveInfoLines(xs: ExternalSessions, s: LiveSession): string[] {
 // load. It picks the one opener `browserCommands` runs.
 let hostPlatform: string | null = null;
 void editor
-  .openMachine({ filesystem: { kind: "local" }, spawner: { kind: "local" }, terminal_wrapper: { kind: "host-shell" } })
+  .openMachine(LOCAL_AUTHORITY)
   .then((m) => {
     hostPlatform = m.platform;
     void m.close();

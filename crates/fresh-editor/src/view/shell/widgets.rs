@@ -1397,10 +1397,8 @@ fn tree_rows_plain(p: &TreeRows) -> Node<UiMsg> {
     // A selection the window does not contain is *no* selection here,
     // not the element's own — see the `List` arm above.
     let list = list.selection(visible.iter().position(|&a| a as i32 == sel_abs));
-    let list = match p.wheel_step {
-        Some(step) if step > 0 => list.wheel_notch(step),
-        _ => list,
-    };
+    // A notch of 0 is the host's own.
+    let list = list.wheel_notch(p.wheel_step.unwrap_or(0));
     // A table keeps its scrollbar's column whether the bar is there or
     // not: its rows' room must not change when the list grows past its
     // window, and the header above the list reserves the same column.
@@ -1709,10 +1707,8 @@ fn tree_rows_cards(p: &CardTreeRows) -> Node<UiMsg> {
         true => list,
         false => list.scrollbar_gutter(),
     };
-    let list = match p.wheel_step {
-        Some(step) if step > 0 => list.wheel_notch(step),
-        _ => list,
-    };
+    // A notch of 0 is the host's own.
+    let list = list.wheel_notch(p.wheel_step.unwrap_or(0));
     let node = keyed(fresh_ui::ComponentExt::node(list), state_key(key));
     // **As wide as the panel, not as wide as its rows.** The rows
     // arrive pre-rendered at the runtime's wrap width, so a window
@@ -1850,7 +1846,7 @@ fn board_node(
             .iter()
             .map(|c| match &c.gap {
                 Some(g) => g.rows as u16,
-                None => (c.lines.len().max(1) + 2) as u16,
+                None => crate::widgets::render::board_card_rows(&c.lines) as u16,
             })
             .collect();
         let body: Node<UiMsg> = if column.cards.is_empty() {
@@ -2292,9 +2288,10 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
         }
         // The formatter is the runtime's own: what a hint row *says* is domain
         // knowledge and does not move.
-        WidgetSpec::HintBar { entries, .. } => {
-            entry_row(&crate::widgets::render_hint_bar(entries), &cx.surface)
-        }
+        WidgetSpec::HintBar { entries, .. } => entry_row(
+            &crate::widgets::render_hint_bar(entries, Some(width as u32)),
+            &cx.surface,
+        ),
         // A static row: the same formatter as the runtime, no hit.
         WidgetSpec::Label {
             text,

@@ -9,20 +9,21 @@
  *
  * The host owns everything interactive here (see
  * `docs/internal/widget-controls-own-interaction.md`): selection, scrolling,
- * folding, focus moving between Board columns, and every size. Nothing in
- * this file measures text or the screen — the panel is mounted with the
- * `"fill"` control, so the trees left to size themselves fill its height:
+ * folding, moving cards, and every size. The panel is mounted with the
+ * `"fill"` control, so what sizes itself fills its height:
  *
  *   * the list lenses are one `tree` drawn as a table — group headings span
  *     the row, cards are cells the host fits to the panel;
- *   * the Board is a `row` of columns (a heading over a tree) that split the
- *     width between them, its cards bordered as the dock draws them;
- *   * the header is the board switch, the lens tabs and the counts;
+ *   * the Board is the `board` widget: columns that split the width, each
+ *     a heading over its cards, which the host selects, scrolls and drags;
+ *   * the header is the board switch, the lens tabs and the counts — the
+ *     one thing here that measures the screen, to drop what does not fit;
  *   * editing a card, a board's columns or the board itself is a page that
  *     takes the body's place: the board covers the screen, so a dialog of
  *     its own would have nowhere to go.
  */
 
+import { byteLength } from "../lib/text.ts";
 import {
   board,
   type BoardColumn,
@@ -400,9 +401,12 @@ export interface ViewInput {
   focused?: { deletable: boolean; pinned: boolean } | null;
   /** A confirmation is up over the board: the hints are its keys. */
   asking?: boolean;
-  /** The screen's width in cells: the header and the hints drop what does
-   *  not fit rather than run off the edge. */
+  /** The screen's width in cells: the header drops what does not fit
+   *  rather than run off the edge. (The hint bar fits itself.) */
   width?: number;
+  /** A string's width in cells (`editor.stringWidth`); one per character
+   *  where there is no editor to ask. */
+  textWidth?: (s: string) => number;
 }
 
 /** What a card says about itself, one short phrase: its agent's question,
@@ -417,16 +421,6 @@ function alarming(card: Card): boolean {
   return card.item.question !== undefined || card.item.alarm === true;
 }
 
-/** Bytes of `s` in UTF-8: the unit a card row's `splitByte` is in. */
-function utf8Len(s: string): number {
-  let n = 0;
-  for (const ch of s) {
-    const c = ch.codePointAt(0)!;
-    n += c <= 0x7f ? 1 : c <= 0x7ff ? 2 : c <= 0xffff ? 3 : 4;
-  }
-  return n;
-}
-
 /** A card row in two groups, the right one flush against the card's
  *  border: the host knows the card's real width, so it places the gap. A
  *  row too long for the card fades out at the cut rather than ending in
@@ -437,7 +431,7 @@ function splitRow(left: StyledSegment[], right: StyledSegment[]): TextPropertyEn
   // against it.
   const tail = right.length === 0 ? [{ text: " " }] : right;
   const entry = styledRow([...left, ...tail]);
-  entry.properties = { align: "between", splitByte: left.reduce((n, seg) => n + utf8Len(seg.text), 0), fadeTail: true };
+  entry.properties = { align: "between", splitByte: left.reduce((n, seg) => n + byteLength(seg.text), 0), fadeTail: true };
   return entry;
 }
 
@@ -487,7 +481,6 @@ export function headerSpec(input: ViewInput, icons: Icons = PLAIN_ICONS): Widget
   // One lens needs no switch: a task board is its columns.
   if (input.lenses.length > 1) {
     input.lenses.forEach((id, i) => {
-      const l = LENSES.find((x) => x.id === id)!;
       const active = id === input.lens;
       const fill = active ? { bg: "ui.tab_active_bg" } : {};
       parts.push(active ? label(icons.capLeft, { style: capStyle }) : spacer(1));
@@ -495,7 +488,7 @@ export function headerSpec(input: ViewInput, icons: Icons = PLAIN_ICONS): Widget
       // on the tab it chooses, as Alt and the digit choose them.
       if (fit.chords) parts.push(label([{ text: ` M-${i + 1}`, style: { fg: ACCENT, bold: true, ...fill } }]));
       parts.push(
-        button(fit.tight ? (fit.icons ? withIcon(icons.lens[id], l.label) : l.label) : ` ${fit.icons ? withIcon(icons.lens[id], l.label) : l.label} `, {
+        button(lensText(id, fit, icons), {
           key: `${LENS_KEY_PREFIX}${id}`,
           intent: active ? "primary" : "normal",
           bare: true,
@@ -530,6 +523,11 @@ export function headerSpec(input: ViewInput, icons: Icons = PLAIN_ICONS): Widget
     parts.push(...tool("M-c", " Columns ", COLUMNS_KEY), ...tool("M-b", " Board… ", BOARD_EDIT_KEY));
   }
   parts.push(spacer(2));
+  return row(...parts, flexSpacer(), label(countsOf(input, icons)));
+}
+
+/** The counts of what needs you, for the header's right end. */
+function countsOf(input: ViewInput, icons: Icons): StyledSegment[] {
   const counts: StyledSegment[] = [];
   const words: Partial<Record<AgentState, string>> = { blocked: "waiting", done: "to review", working: "working" };
   for (const st of ["blocked", "done", "working"] as AgentState[]) {
@@ -541,7 +539,14 @@ export function headerSpec(input: ViewInput, icons: Icons = PLAIN_ICONS): Widget
     counts.push({ text: ` ${words[st]}`, style: { fg: DIM } });
   }
   counts.push({ text: " " });
-  return row(...parts, flexSpacer(), label(counts));
+  return counts;
+}
+
+/** What lens `id`'s tab says, as much of the header as fits. */
+function lensText(id: LensId, fit: HeaderFit, icons: Icons): string {
+  const name = LENSES.find((x) => x.id === id)!.label;
+  const text = fit.icons ? withIcon(icons.lens[id], name) : name;
+  return fit.tight ? text : ` ${text} `;
 }
 
 /** The most of a board's name the header's switch shows. */
@@ -552,39 +557,39 @@ function clip(s: string, max: number): string {
   return chars.length <= max ? s : `${chars.slice(0, max - 1).join("")}…`;
 }
 
-/** Cells a header part takes, near enough: one per character. */
-const cells = (s: string) => [...s].length;
+/** Which of the header's extras show: the chords beside the tabs and
+ *  tools, the lens icons, the padding inside the tabs, the tools. */
+export type HeaderFit = { chords: boolean; icons: boolean; tight: boolean; tools: boolean };
 
-/** Which of the header's extras fit `input.width`: the chords beside the
- *  tabs and tools, and the lens icons. Unknown width: everything. */
-export function headerFit(
-  input: ViewInput,
-  icons: Icons,
-  names: string[],
-): { chords: boolean; icons: boolean; tight: boolean; tools: boolean } {
+/** The most of the header that fits `input.width`, dropping (in turn) the
+ *  chords, the icons, the tabs' padding and the tools. Unknown width:
+ *  everything. */
+export function headerFit(input: ViewInput, icons: Icons, names: string[]): HeaderFit {
+  const cells = input.textWidth ?? ((s: string) => [...s].length);
   const width = input.width ?? 0;
-  const all = { chords: true, icons: true, tight: false, tools: true };
-  if (width <= 0) return all;
-  const measure = (chords: boolean, withIcons: boolean, tight = false, tools_ = true): number => {
+  const fits: HeaderFit[] = [
+    { chords: true, icons: true, tight: false, tools: true },
+    { chords: false, icons: true, tight: false, tools: true },
+    { chords: false, icons: false, tight: false, tools: true },
+    { chords: false, icons: false, tight: true, tools: true },
+    { chords: false, icons: false, tight: true, tools: false },
+  ];
+  // What `headerSpec` lays out, cell for cell: the switch (its widest name,
+  // with its caret), a tab per lens with its caps, each tool, the counts.
+  const measure = (fit: HeaderFit): number => {
+    const chord = fit.chords ? 4 : 0;
     let n = 1 + Math.max(...names.map(cells)) + 4 + 1;
     if (input.lenses.length > 1) {
-      for (const id of input.lenses) {
-        const l = LENSES.find((x) => x.id === id)!;
-        n += 2 + (chords ? 4 : 0) + (tight ? 0 : 2) + cells(withIcons ? withIcon(icons.lens[id], l.label) : l.label);
-      }
+      for (const id of input.lenses) n += 2 + chord + cells(lensText(id, fit, icons));
       n += 1;
     }
-    const tools = !tools_ ? [] : [...(input.canAdd ? [" + Card "] : []), " Columns ", " Board… "];
-    for (const t of tools) n += (chords ? 4 : 0) + cells(t);
-    // The counts, flush right: about 12 cells each.
-    const counts = (["blocked", "done", "working"] as AgentState[]).filter((st) => input.cards.some((c) => stateOf(c) === st)).length;
-    return n + 2 + counts * 14;
+    if (fit.tools) {
+      for (const t of [...(input.canAdd ? [" + Card "] : []), " Columns ", " Board… "]) n += chord + cells(t);
+    }
+    return n + 2 + countsOf(input, icons).reduce((w, seg) => w + cells(seg.text), 0);
   };
-  if (measure(true, true) <= width) return all;
-  if (measure(false, true) <= width) return { ...all, chords: false };
-  if (measure(false, false) <= width) return { ...all, chords: false, icons: false };
-  if (measure(false, false, true) <= width) return { chords: false, icons: false, tight: true, tools: true };
-  return { chords: false, icons: false, tight: true, tools: false };
+  if (width <= 0) return fits[0];
+  return fits.find((f) => measure(f) <= width) ?? fits[fits.length - 1];
 }
 
 /** A list lens as one tree drawn as a table: a heading per group, a row
@@ -752,7 +757,6 @@ export function boardColumn(group: Group, def: ColumnDef | undefined, input: Vie
       { text: `  ${group.cards.length}`, style: { fg: DIM } },
     ]),
     accent: tone === DIM ? RULE : tone,
-    emptyText: "nothing here",
     cards: group.cards.map((card) => {
       const { primary, second } = cardLines(card, input);
       return { key: card.key, lines: [primary, second], draggable: true };
@@ -773,16 +777,15 @@ export function boardSpec(groups: readonly Group[], input: ViewInput): WidgetSpe
   });
 }
 
-export function hints(
-  lens: LensId,
-  input: Pick<ViewInput, "lenses" | "canAdd" | "focused" | "cards" | "width">,
-): HintEntry[] {
+export function hints(lens: LensId, input: Pick<ViewInput, "lenses" | "canAdd" | "focused" | "cards">): HintEntry[] {
   const card = input.focused ?? null;
   const any = input.cards.length > 0;
-  // Each with how much it is worth keeping on a narrow screen: the ones
-  // that say what a key does to this card first, Esc always.
-  const all: { h: HintEntry; keep: number }[] = [];
-  const add = (keys: string, label: string, keep: number) => all.push({ h: { keys, label }, keep });
+  // Each with how much it is worth keeping on a narrow screen — the bar
+  // drops the least first: what a key does to this card goes last, and
+  // Esc never.
+  const all: HintEntry[] = [];
+  const add = (keys: string, label: string, priority?: number) =>
+    all.push(priority === undefined ? { keys, label } : { keys, label, priority });
   if (any) add("Enter", "open", 9);
   if (input.canAdd) add("M-a", "add", 8);
   if (card?.deletable) add("M-d", "delete", 6);
@@ -796,20 +799,8 @@ export function hints(
   if (lens === "folders") add("drag", "file in folder", 2);
   add("M-c/M-b", "columns/board", 5);
   add("M-←/→", "board", 4);
-  add("Esc", "close", 10);
-  return fitHints(all, input.width ?? 0);
-}
-
-/** `all` in order, less the least worth keeping until they fit `width`
- *  (a hint takes its keys, a space, its label and a two-cell gap). */
-function fitHints(all: { h: HintEntry; keep: number }[], width: number): HintEntry[] {
-  const size = (xs: typeof all) => xs.reduce((n, x) => n + cells(x.h.keys) + 1 + cells(x.h.label) + 2, 2);
-  let xs = all;
-  while (width > 0 && size(xs) > width && xs.length > 1) {
-    const least = xs.reduce((m, x) => (x.keep < m.keep ? x : m));
-    xs = xs.filter((x) => x !== least);
-  }
-  return xs.map((x) => x.h);
+  add("Esc", "close");
+  return all;
 }
 
 /** The confirmation dialog's keys, while one is up over the board. */

@@ -3602,6 +3602,12 @@ type HintEntry = {
   * The human-readable label for the action.
   */
   label: string;
+  /**
+  * How much this hint is worth keeping when the bar is too narrow for
+  * all of them: the lowest go first (the earliest of equals), until the
+  * rest fit. A hint without one is never dropped.
+  */
+  priority?: number;
 };
 ```
 

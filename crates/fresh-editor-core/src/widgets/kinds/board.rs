@@ -38,6 +38,40 @@ fn columns(spec: &WidgetSpec) -> &[BoardColumn] {
     }
 }
 
+/// The columns of the board `widget_key` within `spec`; `None` when that
+/// widget is not a board.
+pub fn columns_of<'a>(spec: &'a WidgetSpec, widget_key: &str) -> Option<&'a [BoardColumn]> {
+    match crate::widgets::actions::find_widget_by_key(spec, widget_key)? {
+        WidgetSpec::Board { columns, .. } => Some(columns),
+        _ => None,
+    }
+}
+
+/// Select the card `key` on the board `widget_key` of `panel` — a click, a
+/// drop, the plugin's `SetSelectedKey` — forgetting the card `←`/`→` last
+/// left. `false`, and nothing changed, when the card is not on that board.
+pub fn select_key(
+    panel: &mut crate::widgets::WidgetPanelState,
+    widget_key: &str,
+    key: &str,
+) -> bool {
+    if columns_of(&panel.spec, widget_key).is_none_or(|cols| locate(cols, key).is_none()) {
+        return false;
+    }
+    set_selected(panel, widget_key, key);
+    true
+}
+
+fn set_selected(panel: &mut crate::widgets::WidgetPanelState, widget_key: &str, key: &str) {
+    panel.instance_states.insert(
+        widget_key.to_string(),
+        WidgetInstanceState::Board {
+            selected: Some(key.to_string()),
+            back: None,
+        },
+    );
+}
+
 /// Where the card `key` is, if it is on the board.
 pub fn locate(cols: &[BoardColumn], key: &str) -> Option<At> {
     cols.iter().enumerate().find_map(|(c, col)| {
@@ -55,10 +89,10 @@ pub fn locate(cols: &[BoardColumn], key: &str) -> Option<At> {
 /// The first card of the board, column by column.
 fn first_card(cols: &[BoardColumn]) -> Option<At> {
     cols.iter().enumerate().find_map(|(c, col)| {
-        col.cards.first().map(|x| At {
+        col.cards.iter().position(|x| x.gap.is_none()).map(|i| At {
             column: c,
-            index: 0,
-            key: x.key.clone(),
+            index: i,
+            key: col.cards[i].key.clone(),
         })
     })
 }
@@ -94,33 +128,34 @@ fn back_of(widget_key: &str, states: &HashMap<String, WidgetInstanceState>) -> O
     }
 }
 
-/// Select `to`, queueing `select` when the selection moved. `back` is the
-/// card a step across leaves (`None`: keep the one recorded).
+/// The `{ key, column }` payload `select` and `activate` carry for `at`.
+fn card_payload(cols: &[BoardColumn], at: &At) -> serde_json::Value {
+    json!({ "key": at.key, "column": cols[at.column].key })
+}
+
+/// Move the selection `from` → `to`, queueing `select` when it moved.
+/// `back` is the card a step across leaves (`None`: keep the one recorded).
 fn select(
-    spec: &WidgetSpec,
+    cols: &[BoardColumn],
     widget_key: &str,
     panel: &mut crate::widgets::WidgetPanelState,
-    to: Option<At>,
+    from: &At,
+    to: At,
     back: Option<String>,
     fx: &mut super::KeyFx,
 ) {
-    let Some(to) = to else { return };
-    let from = resolve(spec, widget_key, &panel.instance_states);
     let back = back.or_else(|| back_of(widget_key, &panel.instance_states));
+    if *from != to {
+        fx.events
+            .push(("select".to_string(), card_payload(cols, &to)));
+    }
     panel.instance_states.insert(
         widget_key.to_string(),
         WidgetInstanceState::Board {
-            selected: Some(to.key.clone()),
+            selected: Some(to.key),
             back,
         },
     );
-    if from.as_ref() != Some(&to) {
-        let column = columns(spec)[to.column].key.clone();
-        fx.events.push((
-            "select".to_string(),
-            json!({ "key": to.key, "column": column }),
-        ));
-    }
 }
 
 /// The card `delta` columns from `at` in the next column that has cards:
@@ -207,7 +242,7 @@ impl WidgetImpl for Board {
         spec: &WidgetSpec,
         widget_key: &str,
         panel: &mut crate::widgets::WidgetPanelState,
-        _viewport: super::Viewport,
+        viewport: super::Viewport,
         key: &crate::keys::KeySeq,
         fx: &mut super::KeyFx,
     ) -> super::KeyDisposition {
@@ -259,45 +294,39 @@ impl WidgetImpl for Board {
         if !mods.is_empty() {
             return super::KeyDisposition::Pass;
         }
+        // A page is a window of cards less one, so the card at the edge
+        // stays in view as the context of the next.
+        let page = viewport.items.saturating_sub(1).max(1) as usize;
         let to = match key.code() {
             KeyCode::Up => within(cols, &at, at.index.saturating_sub(1)),
             KeyCode::Down => within(cols, &at, at.index + 1),
             KeyCode::Left | KeyCode::Right => {
                 let back = back_of(widget_key, &panel.instance_states);
                 let dx = if key.code() == KeyCode::Left { -1 } else { 1 };
-                match across(cols, &at, dx, back.as_deref()) {
-                    Some(to) => {
-                        select(spec, widget_key, panel, Some(to), Some(at.key.clone()), fx);
-                        return super::KeyDisposition::Consumed;
-                    }
-                    None => return super::KeyDisposition::Pass,
-                }
+                // A move against a wall (no column that has cards that
+                // way) is passed on, so the panel can move focus that way.
+                let Some(to) = across(cols, &at, dx, back.as_deref()) else {
+                    return super::KeyDisposition::Pass;
+                };
+                let left = Some(at.key.clone());
+                select(cols, widget_key, panel, &at, to, left, fx);
+                return super::KeyDisposition::Consumed;
             }
             KeyCode::Home => within(cols, &at, 0),
             KeyCode::End => within(cols, &at, usize::MAX),
-            KeyCode::PageUp => within(cols, &at, at.index.saturating_sub(5)),
-            KeyCode::PageDown => within(cols, &at, at.index + 5),
+            KeyCode::PageUp => within(cols, &at, at.index.saturating_sub(page)),
+            KeyCode::PageDown => within(cols, &at, at.index + page),
             KeyCode::Enter => {
-                fx.events.push((
-                    "activate".to_string(),
-                    json!({ "key": at.key, "column": cols[at.column].key }),
-                ));
+                fx.events
+                    .push(("activate".to_string(), card_payload(cols, &at)));
                 return super::KeyDisposition::Consumed;
             }
             _ => return super::KeyDisposition::Pass,
         };
-        // A move against a wall (←/→ with no column that has cards) is
-        // passed on, so the panel can move focus that way.
-        match to {
-            Some(to) => {
-                select(spec, widget_key, panel, Some(to), None, fx);
-                super::KeyDisposition::Consumed
-            }
-            None if matches!(key.code(), KeyCode::Left | KeyCode::Right) => {
-                super::KeyDisposition::Pass
-            }
-            None => super::KeyDisposition::Consumed,
+        if let Some(to) = to {
+            select(cols, widget_key, panel, &at, to, None, fx);
         }
+        super::KeyDisposition::Consumed
     }
 
     /// A press on a card selects it; the hit's own `select` (or, on a
@@ -314,13 +343,7 @@ impl WidgetImpl for Board {
         if event_type == "select" {
             if let Some(k) = payload.get("key").and_then(|v| v.as_str()) {
                 if locate(columns(spec), k).is_some() {
-                    panel.instance_states.insert(
-                        widget_key.to_string(),
-                        WidgetInstanceState::Board {
-                            selected: Some(k.to_string()),
-                            back: None,
-                        },
-                    );
+                    set_selected(panel, widget_key, k);
                 }
             }
         }
@@ -335,10 +358,7 @@ pub fn activate_event(
     panel: &crate::widgets::WidgetPanelState,
 ) -> Option<(String, serde_json::Value)> {
     let at = resolve(spec, widget_key, &panel.instance_states)?;
-    Some((
-        "activate".to_string(),
-        json!({ "key": at.key, "column": columns(spec)[at.column].key }),
-    ))
+    Some(("activate".to_string(), card_payload(columns(spec), &at)))
 }
 
 #[cfg(test)]

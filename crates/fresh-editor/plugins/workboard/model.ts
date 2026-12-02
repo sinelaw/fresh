@@ -25,6 +25,10 @@
  * only on a board one of whose backends lists such cards.
  */
 
+import { commandLine, type OutsideOpen } from "../lib/open_outside.ts";
+
+export type { OutsideOpen };
+
 export type AgentState = "working" | "blocked" | "done" | "idle" | "unknown";
 
 // ── Backends: what feeds a board ─────────────────────────────────────────────
@@ -101,21 +105,6 @@ export interface TaskFields {
   notes: string;
   labels: string[];
   due: string | null;
-}
-
-/** What opening an item outside the editor does, for its confirmation. */
-export interface OutsideOpen {
-  /** Where it opens: `"your browser"`, `"Claude Desktop"`. */
-  where: string;
-  /** The address it opens, when it opens one. */
-  url?: string;
-  /** The programs it runs, each as argv, exactly as they will be run.
-   *  An empty list: there is nothing it would run (its link is not one the
-   *  backend opens), and the board says so instead of asking. */
-  commands?: string[][];
-  /** How to write the commands for the user to read: as a POSIX shell
-   *  would need them typed (default), or as Windows reads a command line. */
-  quoting?: "posix" | "windows";
 }
 
 /** The part of the Orchestrator's `FolderSummary` a folder lens needs. */
@@ -372,14 +361,6 @@ export function columnOf(card: Card, board: BoardDef): string {
 export function autoColumn(card: Card, board: BoardDef): string {
   const slot = autoSlot(card);
   return board.columns.find((c) => c.slot === slot)?.id ?? board.columns[0]?.id ?? "";
-}
-
-/** Move `card` one column left (`-1`) or right (`+1`) of where it shows:
- *  the column it goes to. */
-export function shiftColumn(card: Card, board: BoardDef, delta: number): string {
-  const ids = board.columns.map((c) => c.id);
-  const at = Math.max(0, ids.indexOf(columnOf(card, board)));
-  return ids[Math.max(0, Math.min(ids.length - 1, at + delta))] ?? "";
 }
 
 /** The pin a card has once moved to `column`: none when that is where it
@@ -702,31 +683,15 @@ export function dueText(due: string, now: number): { text: string; tone: "overdu
 
 // ── Opening outside the editor ──────────────────────────────────────────────
 
-/** One argument as a POSIX shell would need it written: bare when it is
- *  plain, else single-quoted — so a URL's `?` and `&` read as part of it. */
-export function shellQuote(arg: string): string {
-  if (/^[\w@%+=:,./-]+$/.test(arg)) return arg;
-  return `'${arg.replace(/'/g, `'\\''`)}'`;
-}
-
-/** One argument as a Windows command line reads it: bare when it has no
- *  space or quote, else double-quoted with its quotes escaped. No `cmd` is
- *  involved, so `&` and `|` are plain characters and need no quoting. */
-export function windowsQuote(arg: string): string {
-  if (arg !== "" && !/[\s"]/.test(arg)) return arg;
-  return `"${arg.replace(/"/g, '\\"')}"`;
-}
-
 /** The confirmation's text for opening `name` outside the editor: where it
  *  opens and every command, one per line, as they will run. The URL is
  *  shown on its own only when no command carries it. */
 export function outsideOpenText(name: string, o: OutsideOpen): string {
   const lines = [`${name} opens in ${o.where}.`];
   const cmds = o.commands ?? [];
-  const quote = o.quoting === "windows" ? windowsQuote : shellQuote;
   if (cmds.length > 0) {
     lines.push("", cmds.length === 1 ? "Fresh will run:" : "Fresh will run each of:");
-    for (const argv of cmds) lines.push(`  ${argv.map(quote).join(" ")}`);
+    for (const argv of cmds) lines.push(`  ${commandLine(argv, o.quoting)}`);
   }
   if (o.url && !cmds.some((argv) => argv.includes(o.url!))) lines.push("", "URL:", `  ${o.url}`);
   return lines.join("\n");

@@ -35,6 +35,7 @@
  */
 
 import type { LiveSession } from "./lib/live_sessions.ts";
+import { LOCAL_AUTHORITY } from "./lib/open_outside.ts";
 import { resolveProjects } from "./lib/project_identity.ts";
 import { FloatingWidgetPanel, focusAdvance, type WidgetSpec } from "./lib/widgets.ts";
 import { WindowMachines } from "./lib/window_machines.ts";
@@ -214,20 +215,15 @@ let cards: Card[] = [];
  *  Next Waiting Agent jumps among. */
 let everyCard: Card[] = [];
 let panel: FloatingWidgetPanel | null = null;
-/** Which card each tree's cursor is on (tree key → card key), from the
- *  host's `select` events and from `reveal`. The host keeps a tree's cursor
- *  as a row *index*, so when cards move between rows (one starts waiting and
- *  jumps up the Inbox) the host's cursor stays on the row and lands on
- *  another card. `syncHost` puts it back on this card after every render;
- *  it is the card, not the row, that the keys act on. */
+/** Which card each tree's cursor is on (tree key → card key, the Board's
+ *  too), from the host's `select` events and from `reveal`: the card, not
+ *  the row, is what the keys act on. The host's cursor follows its item as
+ *  the cards move; `syncHost` moves it on when that card leaves the tree. */
 const selected = new Map<string, string>();
-/** What `syncHost` last told the host, per tree: the cursor's row and the
- *  open groups. A host-side change (an arrow key, a fold) arrives as an
- *  event and updates these too, so nothing is pushed back needlessly. */
-const pushedRow = new Map<string, number>();
-/** The card last pushed to the Board widget as its selection; the host
- *  keeps it from there, moving it with the keys and the mouse. */
-let pushedBoard: string | null = null;
+/** What `syncHost` last told the host, per tree: the item the cursor is on
+ *  and the open groups. A host-side change (an arrow key, a fold) arrives as
+ *  an event and updates these too, so nothing is pushed back needlessly. */
+const pushed = new Map<string, string>();
 const pushedOpen = new Map<string, string>();
 /** A list tree whose cursor is on a group heading, by tree: the heading's
  *  item key. Set from `select`, cleared when a card is selected; while set,
@@ -501,11 +497,7 @@ function machineOf(item: WorkboardItem): string | null {
 function openMachine(machine: string): Promise<FreshMachine> {
   if (machine.startsWith("window:")) return windowMachines.get(Number(machine.slice("window:".length)));
   if (!localMachine) {
-    localMachine = editor.openMachine({
-      filesystem: { kind: "local" },
-      spawner: { kind: "local" },
-      terminal_wrapper: { kind: "host-shell" },
-    });
+    localMachine = editor.openMachine(LOCAL_AUTHORITY);
     localMachine.catch(() => (localMachine = null));
   }
   return localMachine;
@@ -615,6 +607,7 @@ const NOTICE_MS = 8000;
 function say(text: string, info = false): void {
   editor.setStatus(`Workboard: ${text}`);
   notice = { text, until: Date.now() + NOTICE_MS, info };
+  render();
 }
 
 /** Whether the user turned on Nerd Font icons: the board draws its tabs,
@@ -692,6 +685,7 @@ function viewInput() {
     focused: focusedInfo(),
     asking: asking !== null,
     width: editor.getScreenSize().width,
+    textWidth: (s: string) => editor.stringWidth(s),
   };
 }
 
@@ -718,14 +712,29 @@ function render(): void {
   }
 }
 
+/** Forget what the host was told, so the next `syncHost` tells it all:
+ *  for a fresh panel, or once the trees' cards are a different set. */
+function resetHostSync(): void {
+  pushed.clear();
+  pushedOpen.clear();
+  pushedPick = -1;
+}
+
+/** Tell the host to put `tree`'s cursor on `item`, unless it was told. */
+function pushSelection(tree: string, item: string): void {
+  if (!panel || pushed.get(tree) === item) return;
+  panel.mutate({ kind: "setSelectedKey", widgetKey: tree, key: item });
+  pushed.set(tree, item);
+}
+
 /** Bring each tree's host-side cursor and folds into line with the cards.
  *
  *  Once a tree has state of its own the host keeps it and stops reading the
  *  spec's `selectedIndex` / `expandedKeys` (as `pkg.ts` documents), so a
- *  re-render alone cannot move them: a cursor stays on its row while the
- *  cards move under it, and a group that appears later stays folded. Each
- *  tree's cursor goes back on its card — the first card when its card has
- *  left the tree — and its folds are pushed when the groups change. */
+ *  re-render alone cannot move them: a group that appears later stays
+ *  folded, and a cursor whose card left the tree stays on its row. Each
+ *  tree's cursor goes on its card — the first card when its card has left
+ *  the tree — and its folds are pushed when the groups change. */
 function syncHost(): void {
   if (!panel) return;
   for (const [tree, keys] of itemKeysByTree) {
@@ -757,16 +766,10 @@ function syncHost(): void {
     // A card inside a folded group is not on screen: leave the cursor where
     // the host has it rather than put it on a hidden row.
     if (list && insideFolded(keys, row)) continue;
-    if (pushedRow.get(tree) !== row) {
-      panel.setSelectedIndex(tree, row);
-      pushedRow.set(tree, row);
-    }
+    pushSelection(tree, keys[row]);
   }
   const want = selected.get(BOARD_KEY);
-  if (currentLens() === "board" && want && cardByKey(want) && pushedBoard !== want) {
-    panel.mutate({ kind: "setSelectedKey", widgetKey: BOARD_KEY, key: want });
-    pushedBoard = want;
-  }
+  if (currentLens() === "board" && want && cardByKey(want)) pushSelection(BOARD_KEY, want);
 }
 
 /** Whether row `row` of a list tree sits under a folded group heading. */
@@ -805,9 +808,8 @@ function reveal(card: Card): void {
   render();
   // The spec may be unchanged (the card was already the tree's), but the
   // host's cursor may not be on it: push it regardless.
-  pushedRow.delete(tree);
+  pushed.delete(tree);
   pushedOpen.delete(tree);
-  pushedBoard = null;
   syncHost();
   panel.mutate({ kind: "setFocusKey", widgetKey: tree });
 }
@@ -846,10 +848,7 @@ function openBoard(): void {
   page = null;
   panel = new FloatingWidgetPanel();
   // A fresh panel has no host-side state yet: everything is pushed anew.
-  pushedRow.clear();
-  pushedBoard = null;
-  pushedOpen.clear();
-  pushedPick = -1;
+  resetHostSync();
   const spec = panelSpec(viewInput());
   itemKeysByTree = treeItemKeys(spec);
   lastFrame = JSON.stringify(spec);
@@ -919,11 +918,11 @@ function lensAt(n: number): void {
   if (l) setLens(l);
 }
 
-/** Show board `id`. */
 /** The card each board was left on, by board id: switching back lands on
  *  it again. */
 const leftOn = new Map<string, string>();
 
+/** Show board `id`. */
 function switchBoard(id: string): void {
   if (!saved.boards.some((b) => b.id === id)) return;
   page = null;
@@ -932,9 +931,8 @@ function switchBoard(id: string): void {
   save();
   refresh();
   selected.clear();
-  pushedRow.clear();
-  pushedBoard = null;
   onHeading.clear();
+  resetHostSync();
   render();
   const back = cardByKey(leftOn.get(id));
   if (back) reveal(back);
@@ -959,7 +957,6 @@ function selectNextWaiting(): void {
   ];
   if (wanted.length === 0) {
     say("Nothing needs you right now", true);
-    render();
     return;
   }
   const cur = focusedCard()?.key;
@@ -1013,7 +1010,6 @@ async function openCard(card: Card): Promise<void> {
   if (outside?.commands?.length === 0) {
     // Its backend would run nothing for it: say so rather than ask.
     say(`Could not open ${card.item.title}: its link is not a web address`);
-    render();
     return;
   }
   if (outside) {
@@ -1024,12 +1020,21 @@ async function openCard(card: Card): Promise<void> {
   // Workspace form, for a found session) that the board would cover.
   closeBoard();
   const why = await openThroughBackend(card);
-  if (why === null) return;
-  say(`Could not open ${card.item.title}${why ? `: ${why}` : ""}`);
+  if (why !== null) backOnBoard(card, couldNotOpen(card, why));
+}
+
+/** Why `card` did not open, as the board says it. */
+function couldNotOpen(card: Card, why: string): string {
+  return `Could not open ${card.item.title}${why ? `: ${why}` : ""}`;
+}
+
+/** Put the board back up on `card` — opening it may have closed the board —
+ *  saying `text` there. */
+function backOnBoard(card: Card, text: string, info = false): void {
   if (!panel) openBoard();
   const again = cardByKey(card.key);
   if (again) reveal(again);
-  render();
+  say(text, info);
 }
 
 // The editor's confirmation dialog, which draws over the board. One open
@@ -1118,16 +1123,8 @@ async function openOutsideConfirmed(asked: { key: string; open: OutsideOpen }): 
     return;
   }
   const why = await openThroughBackend(card);
-  say(
-    why === null
-      ? `Opened ${card.item.title} outside the editor`
-      : `Could not open ${card.item.title}${why ? `: ${why}` : ""}`,
-    why === null,
-  );
-  if (!panel) openBoard();
-  const again = cardByKey(card.key);
-  if (again) reveal(again);
-  render();
+  if (why === null) backOnBoard(card, `Opened ${card.item.title} outside the editor`, true);
+  else backOnBoard(card, couldNotOpen(card, why));
 }
 
 // ── Moving cards between columns ─────────────────────────────────────────────
@@ -1194,7 +1191,8 @@ let pageWas = "";
 
 /** A page's values, comparable. */
 function pageSig(p: Page): string {
-  return JSON.stringify(p, (_k, v) => (v instanceof Set ? [...v].sort() : v), 0).replace(/"error":"[^"]*"/, "");
+  const { error: _error, ...values } = p;
+  return JSON.stringify(values, (_k, v) => (v instanceof Set ? [...v].sort() : v));
 }
 
 function pageDirty(): boolean {
@@ -1262,7 +1260,6 @@ function addCard(): void {
   const src = taskSource();
   if (!src) {
     say("This board shows no hand-made cards: turn them on in Board… (M-b)", true);
-    render();
     return;
   }
   // A card is shown on the Board lens only: made from a list lens, it
@@ -1328,7 +1325,6 @@ function deleteCard(card: Card | null): void {
   const src = sources.get(card.source);
   if (!src?.remove) {
     say(`${card.item.title} is not a card the board made: it cannot be deleted here`, true);
-    render();
     return;
   }
   asking = { kind: "delete-card", key: card.key };
@@ -1387,8 +1383,8 @@ function saveColumns(p: Extract<Page, { kind: "columns" }>): void {
   setTasks(rehomeTasks(tasks, board.id, ids, ids[0]));
   save();
   selected.clear();
-  pushedRow.clear();
-  pushedBoard = null;
+  onHeading.clear();
+  resetHostSync();
   page = null;
   refresh();
   render();
@@ -1579,7 +1575,6 @@ function fileDropped(itemKey: string, target: string): void {
   const why = guarded(src, "file", () => src.file!(card.item.id, folderId!), null);
   if (why) {
     say(`Could not move ${card.item.title}: ${why}`);
-    render();
     return;
   }
   refresh();
@@ -1646,8 +1641,8 @@ editor.on("widget_event", (e) => {
     if (e.event_type === "activate") setLens(e.widget_key.slice(LENS_KEY_PREFIX.length) as LensId);
     return;
   }
-  // Focus moving into another tree (←/→ between the Board's columns) moves
-  // the cursor without a `select`: the card it lands on is current now.
+  // Focus arriving on a tree or the Board (Tab, a click on the header and
+  // back) comes without a `select`: the card it lands on is current now.
   if (e.event_type === "focus" && (isTree(e.focus_key) || e.focus_key === BOARD_KEY)) {
     const landed = cardInTree(e.focus_key);
     if (landed) current = landed.key;
@@ -1658,7 +1653,7 @@ editor.on("widget_event", (e) => {
     if (e.event_type === "select") {
       selected.set(BOARD_KEY, key);
       current = key;
-      pushedBoard = key;
+      pushed.set(BOARD_KEY, key);
       // The hints say what the keys do to this card.
       render();
     } else if (e.event_type === "activate") {
@@ -1681,7 +1676,7 @@ editor.on("widget_event", (e) => {
       } else if (item && groupIdOf(item) !== null) {
         onHeading.set(e.widget_key, item);
       }
-      if (typeof payload.index === "number") pushedRow.set(e.widget_key, payload.index);
+      if (item) pushed.set(e.widget_key, item);
       return;
     }
     case "activate": {
@@ -1772,7 +1767,7 @@ registerHandler("workboard_palette", () => editor.executeAction("command_palette
 
 // The board's own commands. Moving, opening (Enter), folding (←/→ on a
 // heading) and stepping between Board columns (←/→ on a card) are the
-// trees' and the panel's own keys. The board's keys are not scoped to the
+// widgets' own keys — the list trees' and the Board's. The board's keys are not scoped to the
 // card trees: an empty board has none to focus, and a first card must be
 // addable on it. Tab is dialog-wide — the lens switch on the board, the
 // next field on a page.
@@ -1849,21 +1844,19 @@ editor.on("status_bar_token_clicked", (data) => {
 
 registerHandler("workboard_toggle", openBoard);
 registerHandler("workboard_jump_next", () => void jumpNext());
-registerHandler("workboard_new_card", () => {
+/** A board page from the palette: the board opens first when it is not up,
+ *  and a page already open is not replaced. */
+const fromPalette = (f: () => void) => () => {
   if (!panel) openBoard();
-  addCard();
-});
+  if (!page) f();
+};
+registerHandler("workboard_new_card", fromPalette(addCard));
 editor.registerCommand("Workboard: Open", "Your boards of tasks, workspaces and agent sessions", "workboard_toggle", null, {
   terminalBypass: true,
 });
 editor.registerCommand("Workboard: New Card", "Add a card to the current board", "workboard_new_card", null, {
   terminalBypass: true,
 });
-/** A board page from the palette: the board opens first when it is not up. */
-const fromPalette = (f: () => void) => () => {
-  if (!panel) openBoard();
-  if (!page) f();
-};
 registerHandler("workboard_new_board", fromPalette(() => boardPage(null)));
 registerHandler("workboard_edit_columns", fromPalette(editColumns));
 registerHandler("workboard_edit_board", fromPalette(() => boardPage(saved.board)));

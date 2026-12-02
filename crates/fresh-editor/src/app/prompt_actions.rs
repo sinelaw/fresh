@@ -321,13 +321,7 @@ impl Editor {
             PromptType::PluginConfirm { id } => {
                 // A button writes its id into the prompt's input; that is
                 // the answer, whatever it says.
-                self.plugin_manager.read().unwrap().run_hook(
-                    "confirm_result",
-                    HookArgs::ConfirmResult {
-                        id: id.clone(),
-                        button_id: input,
-                    },
-                );
+                self.fire_confirm_result(id.clone(), input);
             }
             PromptType::ConfirmRevert => {
                 let input_lower = input.trim().to_lowercase();

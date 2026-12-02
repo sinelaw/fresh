@@ -2,6 +2,7 @@
  *  workspaces and tasks backends (`workboard/workspaces.ts`,
  *  `workboard/tasks.ts`): sorting, grouping, placement on a board's own
  *  columns, saved state, and a task's fields. */
+import { shellQuote, windowsQuote } from "../lib/open_outside.ts";
 import {
   agentsBoard,
   autoColumn,
@@ -30,14 +31,11 @@ import {
   parseLabels,
   pinFor,
   projectGroups,
-  shellQuote,
-  shiftColumn,
   sortBoards,
   tasksBoard,
   trackSince,
   type WorkboardItem,
   type WorkboardSource,
-  windowsQuote,
   withoutCovered,
 } from "../workboard/model.ts";
 import {
@@ -131,7 +129,7 @@ eq(pending("error").item.status, "failed: x", "workspace: a failed create says w
 eq(pending("error").item.alarm, true, "workspace: and says it as an alarm");
 eq(wcard(ws("t", "done")).item.status, "finished, not looked at", "workspace: finished work says so");
 eq(wcard(ws("g", "idle", { git: { branch: "feat/x", dirty: 2, ahead: 1 } })).item.changes, "±2 ↑1", "workspace: its working tree in the corner");
-eq(wcard(ws("g", "idle", { git: { branch: "feat/x" } })).item.detail, "feat/x", "workspace: its branch is the detail");
+eq(wcard(ws("g", "idle", { git: { branch: "feat/x" } })).item.branch, "feat/x", "workspace: its branch, which the card's second line shows");
 eq(rate.item.question, "Postgres or Redis?", "workspace: a waiting agent's question");
 eq([wcard(ws("l", "idle")).item.attention, wcard(ws("d", "idle", { kind: "discovered" })).item.attention], [true, false], "workspace: a live one is somewhere to jump to; a discovered one is not");
 
@@ -200,9 +198,6 @@ const plain: BoardDef = { ...tasksBoard(), columns: [{ id: "a", name: "A" }, { i
 eq(columnOf(rate, plain), "a", "board: with no column for its state, the first column");
 
 const movable = wcard(ws("m", "working"));
-eq(shiftColumn(movable, agents, 1), "review", "move: right one column");
-eq(shiftColumn(movable, agents, -1), "needs", "move: left one column");
-eq(shiftColumn({ ...movable, pin: "shipped" }, agents, 1), "shipped", "move: the last column is a wall");
 eq(pinFor(movable, agents, "review"), "review", "pin: moving off its own column pins it");
 eq(pinFor({ ...movable, pin: "review" }, agents, "working"), null, "pin: moving back onto the automatic column clears the pin");
 

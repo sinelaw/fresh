@@ -85,6 +85,7 @@ import {
   type WidgetSpec,
   type WidgetEvt,
 } from "./lib/widgets.ts";
+import type { OutsideOpen } from "./lib/open_outside.ts";
 import { WindowMachines } from "./lib/window_machines.ts";
 import { BIG_FILE_ARGS } from "./lib/git_repo.ts";
 import { AGENT_REGISTRY, type AgentEntry } from "./lib/agent_registry.ts";
@@ -904,7 +905,7 @@ export type OrchestratorApi = DiscoveryHost & {
    *  stays up for those. */
   externalSessionOpensOutside(
     key: string,
-  ): { where: string; url: string; commands: string[][]; quoting: "posix" | "windows" } | null;
+  ): (OutsideOpen & { url: string; commands: string[][] }) | null;
 };
 
 declare global {

@@ -6364,22 +6364,7 @@ impl Editor {
             }
             WidgetMutation::SetSelectedKey { widget_key, key } => {
                 if let Some(panel) = self.widget_registry.get_mut(panel_key) {
-                    let on_board = crate::widgets::find_widget_by_key(&panel.spec, &widget_key)
-                        .is_some_and(|spec| match spec {
-                            fresh_core::api::WidgetSpec::Board { columns, .. } => {
-                                crate::widgets::kinds::board::locate(columns, &key).is_some()
-                            }
-                            _ => false,
-                        });
-                    if on_board {
-                        panel.instance_states.insert(
-                            widget_key.clone(),
-                            crate::widgets::WidgetInstanceState::Board {
-                                selected: Some(key),
-                                back: None,
-                            },
-                        );
-                    }
+                    panel.set_selected_key(&widget_key, &key);
                 }
             }
             WidgetMutation::SetNumber { widget_key, value } => {

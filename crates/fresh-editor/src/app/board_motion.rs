@@ -20,13 +20,14 @@
 //! rows rather than slowing the motion; with `editor.animations` off every
 //! gap is at its end at once.
 
-use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use fresh_core::api::{BoardCard, BoardColumn, BoardGap, WidgetSpec};
 
 use crate::view::shell::widgets::Slot;
-use crate::widgets::{PanelKey, WidgetInstanceState};
+use crate::widgets::kinds::board::columns_of;
+use crate::widgets::PanelKey;
 
 /// How long a gap takes to open or close all the way.
 const SLIDE: Duration = Duration::from_millis(160);
@@ -68,6 +69,13 @@ impl Slide {
     fn done(&self, now: Instant, animations: bool) -> bool {
         !animations || now.saturating_duration_since(self.start) >= SLIDE
     }
+
+    /// Head for `to` rows from wherever it has got to.
+    fn toward(&mut self, to: f32, now: Instant, animations: bool) {
+        self.from = self.rows(now, animations);
+        self.to = to;
+        self.start = now;
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -75,8 +83,16 @@ struct Dropped {
     at: Place,
     /// The spec the panel had when the card was dropped: once the plugin
     /// sends another, its placement is the card's.
-    spec: usize,
+    spec: Rc<WidgetSpec>,
     since: Instant,
+}
+
+impl Dropped {
+    /// The plugin has sent the board since the drop (`now`: the panel's
+    /// spec, `None` once the panel is gone).
+    fn answered(&self, now: Option<&Rc<WidgetSpec>>) -> bool {
+        now.is_none_or(|s| !Rc::ptr_eq(s, &self.spec))
+    }
 }
 
 /// One card's drag on one board, and what is still sliding after it.
@@ -103,40 +119,57 @@ pub(crate) struct BoardMotion {
     released: bool,
 }
 
-/// What a board event's payload says about where it is: the place a drop
-/// there means, given the card being dragged.
-fn place_of(cols: &[BoardColumn], dragged: &str, payload: &serde_json::Value) -> Option<Place> {
-    let column = payload.get("column")?.as_str()?.to_string();
+/// The end of column `column`, given the card being dragged: after its last
+/// card but that one.
+fn end_of(cols: &[BoardColumn], dragged: &str, column: &str) -> Option<Place> {
     let col = cols.iter().find(|c| c.key == column)?;
-    let real = |c: &&BoardCard| c.gap.is_none() && c.key != dragged;
+    let index = col
+        .cards
+        .iter()
+        .filter(|c| c.gap.is_none() && c.key != dragged)
+        .count();
+    Some(Place {
+        column: column.to_string(),
+        index,
+    })
+}
+
+/// What a board event's payload says about where it is: the place a drop
+/// there means, given the card being dragged. `None` on that card itself.
+fn place_of(cols: &[BoardColumn], dragged: &str, payload: &serde_json::Value) -> Option<Place> {
+    let column = payload.get("column")?.as_str()?;
     if payload.get("gap").is_some() {
         let index = payload.get("index")?.as_u64()? as usize;
-        return Some(Place { column, index });
+        return Some(Place {
+            column: column.to_string(),
+            index,
+        });
     }
     if payload.get("end").is_some() {
-        let index = col.cards.iter().filter(real).count();
-        return Some(Place { column, index });
+        return end_of(cols, dragged, column);
     }
     let key = payload.get("key")?.as_str()?;
     if key == dragged {
         return None;
     }
-    let index = col.cards.iter().filter(real).position(|c| c.key == key)?;
-    Some(Place { column, index })
+    let col = cols.iter().find(|c| c.key == column)?;
+    let index = col
+        .cards
+        .iter()
+        .filter(|c| c.gap.is_none() && c.key != dragged)
+        .position(|c| c.key == key)?;
+    Some(Place {
+        column: column.to_string(),
+        index,
+    })
 }
 
-fn board_columns<'a>(spec: &'a WidgetSpec, widget_key: &str) -> Option<&'a [BoardColumn]> {
-    match crate::widgets::find_widget_by_key(spec, widget_key)? {
-        WidgetSpec::Board { columns, .. } => Some(columns),
-        _ => None,
-    }
+/// The card key a board event is on, if it is on one.
+fn event_card(event: &crate::widgets::WidgetEvent) -> Option<&str> {
+    event.payload.get("key").and_then(|v| v.as_str())
 }
 
 impl BoardMotion {
-    fn card_key(&self) -> &str {
-        &self.card.key
-    }
-
     /// Point the open gap at `to`: the one open now closes from wherever it
     /// has got to, and one opens at `to` — reopening from its own height if
     /// it was still closing. Over the card's own place, nothing opens.
@@ -148,24 +181,12 @@ impl BoardMotion {
         let full = self.height as f32;
         for s in self.slides.iter_mut() {
             if s.to > 0.0 && Some(&s.at) != to.as_ref() {
-                *s = Slide {
-                    at: s.at.clone(),
-                    from: s.rows(now, animations),
-                    to: 0.0,
-                    start: now,
-                };
+                s.toward(0.0, now, animations);
             }
         }
         if let Some(at) = &to {
             match self.slides.iter_mut().find(|s| &s.at == at) {
-                Some(s) => {
-                    *s = Slide {
-                        at: at.clone(),
-                        from: s.rows(now, animations),
-                        to: full,
-                        start: now,
-                    }
-                }
+                Some(s) => s.toward(full, now, animations),
                 None => self.slides.push(Slide {
                     at: at.clone(),
                     from: 0.0,
@@ -175,6 +196,30 @@ impl BoardMotion {
             }
         }
         self.target = to;
+    }
+
+    /// Let the card go at `to` (`spec`: the panel's spec as it is now). It
+    /// takes the gap it opened there, whole, and is drawn there until the
+    /// plugin answers; every other gap — the one it left too — closes.
+    fn drop_at(&mut self, to: Place, spec: Rc<WidgetSpec>, now: Instant, animations: bool) {
+        self.released = true;
+        self.lifted = false;
+        self.slides.retain(|s| s.at != to);
+        for s in self.slides.iter_mut() {
+            s.toward(0.0, now, animations);
+        }
+        self.slides.push(Slide {
+            at: self.source.clone(),
+            from: self.height as f32,
+            to: 0.0,
+            start: now,
+        });
+        self.target = None;
+        self.dropped = Some(Dropped {
+            at: to,
+            spec,
+            since: now,
+        });
     }
 
     fn sliding(&self, now: Instant, animations: bool) -> bool {
@@ -193,13 +238,13 @@ impl crate::app::Editor {
         let Some(panel_key) = self.panel_key_of_slot(&slot) else {
             return;
         };
-        let Some(key) = event.payload.get("key").and_then(|v| v.as_str()) else {
+        let Some(key) = event_card(event) else {
             return;
         };
         let Some(cols) = self
             .widget_registry
             .get(&panel_key)
-            .and_then(|p| board_columns(&p.spec, &event.widget_key))
+            .and_then(|p| columns_of(&p.spec, &event.widget_key))
         else {
             return;
         };
@@ -207,7 +252,7 @@ impl crate::app::Editor {
             return;
         };
         let card = cols[at.column].cards[at.index].clone();
-        let height = card.lines.len().max(1) as u32 + 2;
+        let height = crate::widgets::render::board_card_rows(&card.lines);
         let source = Place {
             column: cols[at.column].key.clone(),
             index: cols[at.column].cards[..at.index]
@@ -231,18 +276,29 @@ impl crate::app::Editor {
         });
     }
 
-    /// The motion of the drag `event` belongs to, if one is held on its
-    /// board.
-    fn held_board(&mut self, slot: Slot, event: &crate::widgets::WidgetEvent) -> bool {
+    /// Whether `event` is on the board a card is held on (picked up, not yet
+    /// let go).
+    fn held_board(&self, slot: Slot, event: &crate::widgets::WidgetEvent) -> bool {
         self.board_motion
             .as_ref()
             .is_some_and(|m| !m.released && m.slot == slot && m.widget_key == event.widget_key)
     }
 
-    fn board_place(&self, event: &crate::widgets::WidgetEvent) -> Option<Place> {
+    /// The motion, and the columns of its board as the plugin has them.
+    fn held_columns(&self) -> Option<(&BoardMotion, &[BoardColumn])> {
         let m = self.board_motion.as_ref()?;
-        let cols = board_columns(&self.widget_registry.get(&m.panel_key)?.spec, &m.widget_key)?;
-        place_of(cols, m.card_key(), &event.payload)
+        let cols = columns_of(&self.widget_registry.get(&m.panel_key)?.spec, &m.widget_key)?;
+        Some((m, cols))
+    }
+
+    /// The place `event` is on, for the held card: on the card itself, its
+    /// own place.
+    fn board_place(&self, event: &crate::widgets::WidgetEvent) -> Option<Place> {
+        let (m, cols) = self.held_columns()?;
+        if event_card(event) == Some(m.card.key.as_str()) {
+            return Some(m.source.clone());
+        }
+        place_of(cols, &m.card.key, &event.payload)
     }
 
     /// The pointer came onto a place on the board while a card is held.
@@ -252,13 +308,7 @@ impl crate::app::Editor {
         if !self.held_board(slot, event) {
             return;
         }
-        let own = event.payload.get("key").and_then(|v| v.as_str())
-            == self.board_motion.as_ref().map(|m| m.card_key());
-        let place = match own {
-            // Back on the card itself (before it was lifted): its own place.
-            true => self.board_motion.as_ref().map(|m| m.source.clone()),
-            false => self.board_place(event),
-        };
+        let place = self.board_place(event);
         if let Some(m) = self.board_motion.as_mut() {
             m.pending = place;
         }
@@ -271,31 +321,16 @@ impl crate::app::Editor {
         if !self.held_board(slot, event) {
             return;
         }
-        let own = event.payload.get("key").and_then(|v| v.as_str())
-            == self.board_motion.as_ref().map(|m| m.card_key());
-        let place = match own {
-            true => self.board_motion.as_ref().map(|m| m.source.clone()),
-            false => self.board_place(event),
-        };
-        let column_end = event.payload.get("end").is_some();
-        let end_of = |p: &Place, this: &Self| {
-            let m = this.board_motion.as_ref()?;
-            let cols = board_columns(&this.widget_registry.get(&m.panel_key)?.spec, &m.widget_key)?;
-            place_of(
-                cols,
-                m.card_key(),
-                &serde_json::json!({ "column": p.column, "end": true }),
-            )
-        };
-        let Some(m) = self.board_motion.as_ref() else {
+        let place = self.board_place(event);
+        let Some((m, cols)) = self.held_columns() else {
             return;
         };
         if m.pending.is_none() || m.pending != place {
             return;
         }
-        let next = match column_end {
+        let next = match event.payload.get("end").is_some() {
             true => None,
-            false => place.as_ref().and_then(|p| end_of(p, self)),
+            false => place.and_then(|p| end_of(cols, &m.card.key, &p.column)),
         };
         if let Some(m) = self.board_motion.as_mut() {
             m.pending = next;
@@ -333,88 +368,38 @@ impl crate::app::Editor {
         if !self.held_board(slot, event) {
             return false;
         }
-        let own = event.payload.get("key").and_then(|v| v.as_str())
-            == self.board_motion.as_ref().map(|m| m.card_key());
-        let lifted = self.board_motion.as_ref().is_some_and(|m| m.lifted);
-        if own && !lifted {
-            self.board_cancel();
-            return true;
-        }
-        let place = match own {
-            true => None,
-            false => self.board_place(event),
-        };
-        let Some(m) = self.board_motion.as_ref() else {
+        let place = self.board_place(event);
+        let Some((m, cols)) = self.held_columns() else {
             return false;
         };
-        let Some(to) = place.filter(|p| *p != m.source) else {
+        let click = !m.lifted && event_card(event) == Some(m.card.key.as_str());
+        let to = place.filter(|p| *p != m.source);
+        let from = cols.iter().position(|c| c.key == m.source.column);
+        let into = to
+            .as_ref()
+            .and_then(|to| cols.iter().position(|c| c.key == to.column));
+        let (Some(to), Some(from), Some(into)) = (to, from, into) else {
             self.board_cancel();
-            return false;
+            return click;
         };
-        let now = self.time_source().now();
-        let animations = self.board_animations();
+        let (name, payload) =
+            crate::widgets::kinds::board::move_event(cols, &m.card.key, from, into, to.index);
         let (panel_key, widget_key, key) = (
             m.panel_key.clone(),
             m.widget_key.clone(),
             m.card.key.clone(),
         );
-        let spec_ptr = self
-            .widget_registry
-            .get(&panel_key)
-            .map(|p| std::rc::Rc::as_ptr(&p.spec) as usize)
-            .unwrap_or(0);
-        let Some(cols) = self
-            .widget_registry
-            .get(&panel_key)
-            .and_then(|p| board_columns(&p.spec, &widget_key))
-            .map(|c| c.to_vec())
-        else {
+        let now = self.time_source().now();
+        let animations = self.board_animations();
+        let Some(panel) = self.widget_registry.get_mut(&panel_key) else {
             return false;
         };
-        let from = cols.iter().position(|c| c.key == m.source.column);
-        let into = cols.iter().position(|c| c.key == to.column);
-        let (Some(from), Some(into)) = (from, into) else {
-            self.board_cancel();
-            return false;
-        };
-        if let Some(m) = self.board_motion.as_mut() {
-            m.released = true;
-            m.lifted = false;
-            // The card takes the gap it opened, whole: that one stops here.
-            m.slides.retain(|s| s.at != to);
-            for s in m.slides.iter_mut() {
-                *s = Slide {
-                    at: s.at.clone(),
-                    from: s.rows(now, animations),
-                    to: 0.0,
-                    start: now,
-                };
-            }
-            m.slides.push(Slide {
-                at: m.source.clone(),
-                from: m.height as f32,
-                to: 0.0,
-                start: now,
-            });
-            m.target = None;
-            m.dropped = Some(Dropped {
-                at: to.clone(),
-                spec: spec_ptr,
-                since: now,
-            });
-        }
+        let spec = panel.spec.clone();
         // The moved card is the selection, wherever the plugin puts it.
-        if let Some(panel) = self.widget_registry.get_mut(&panel_key) {
-            panel.instance_states.insert(
-                widget_key.clone(),
-                WidgetInstanceState::Board {
-                    selected: Some(key.clone()),
-                    back: None,
-                },
-            );
+        crate::widgets::kinds::board::select_key(panel, &widget_key, &key);
+        if let Some(m) = self.board_motion.as_mut() {
+            m.drop_at(to, spec, now, animations);
         }
-        let (name, payload) =
-            crate::widgets::kinds::board::move_event(&cols, &key, from, into, to.index);
         self.fire_widget_event(&panel_key, widget_key, name, payload);
         self.shell_description_stale = true;
         false
@@ -437,20 +422,26 @@ impl crate::app::Editor {
         self.shell_description_stale = true;
     }
 
+    /// Whether the plugin has answered the motion's drop, if it had one.
+    fn board_answered(&self, m: &BoardMotion) -> bool {
+        m.dropped
+            .as_ref()
+            .is_some_and(|d| d.answered(self.widget_registry.get(&m.panel_key).map(|p| &p.spec)))
+    }
+
     /// Forget a motion that has nothing left to show. True while one still
     /// owes frames.
     pub(crate) fn step_board_motion(&mut self) -> bool {
         let now = self.time_source().now();
         let animations = self.board_animations();
+        let answered = self
+            .board_motion
+            .as_ref()
+            .is_some_and(|m| self.board_answered(m));
         let Some(m) = self.board_motion.as_mut() else {
             return false;
         };
-        let spec_now = self
-            .widget_registry
-            .get(&m.panel_key)
-            .map(|p| std::rc::Rc::as_ptr(&p.spec) as usize);
         if let Some(d) = &m.dropped {
-            let answered = spec_now.is_none_or(|p| p != d.spec);
             if answered || now.saturating_duration_since(d.since) >= SETTLE {
                 m.dropped = None;
                 self.shell_description_stale = true;
@@ -491,33 +482,19 @@ impl crate::app::Editor {
     pub(crate) fn with_board_motion(
         &self,
         key: &PanelKey,
-        mut spec: std::rc::Rc<WidgetSpec>,
-        states: HashMap<String, WidgetInstanceState>,
-    ) -> (
-        std::rc::Rc<WidgetSpec>,
-        HashMap<String, WidgetInstanceState>,
-    ) {
+        mut spec: Rc<WidgetSpec>,
+    ) -> Rc<WidgetSpec> {
         let Some(m) = self.board_motion.as_ref().filter(|m| &m.panel_key == key) else {
-            return (spec, states);
+            return spec;
         };
+        if !m.lifted && m.slides.is_empty() && m.dropped.is_none() {
+            return spec;
+        }
         let now = self.time_source().now();
         let animations = self.board_animations();
-        let answered = m.dropped.as_ref().is_some_and(|d| {
-            self.widget_registry
-                .get(key)
-                .is_none_or(|p| std::rc::Rc::as_ptr(&p.spec) as usize != d.spec)
-        });
-        if !m.lifted && m.slides.is_empty() && m.dropped.is_none() {
-            return (spec, states);
-        }
-        splice_board(
-            std::rc::Rc::make_mut(&mut spec),
-            m,
-            now,
-            animations,
-            answered,
-        );
-        (spec, states)
+        let answered = self.board_answered(m);
+        splice_board(Rc::make_mut(&mut spec), m, now, animations, answered);
+        spec
     }
 }
 
@@ -527,27 +504,27 @@ enum Laid {
     Gap(BoardGap),
 }
 
-/// Lay `m` into the board it names inside `spec`. False when there is no
-/// such board.
+/// Lay `m` into the board it names inside `spec`.
 fn splice_board(
     spec: &mut WidgetSpec,
     m: &BoardMotion,
     now: Instant,
     animations: bool,
     answered: bool,
-) -> bool {
+) {
     let WidgetSpec::Board {
         columns,
         key: Some(key),
         ..
     } = &mut *spec
     else {
-        return spec
-            .children_mut()
-            .any(|c| splice_board(c, m, now, animations, answered));
+        for c in spec.children_mut() {
+            splice_board(c, m, now, animations, answered);
+        }
+        return;
     };
     if *key != m.widget_key {
-        return false;
+        return;
     }
     // The card out of wherever the plugin has it.
     let mut card = m.card.clone();
@@ -626,7 +603,6 @@ fn splice_board(
         };
         col.cards.insert(i, item);
     }
-    true
 }
 
 #[cfg(test)]
@@ -674,13 +650,17 @@ mod tests {
         }
     }
 
-    fn drawn(m: &BoardMotion, now: Instant, answered: bool) -> Vec<Vec<String>> {
-        let mut spec = WidgetSpec::Board {
+    fn spec() -> WidgetSpec {
+        WidgetSpec::Board {
             columns: cols(),
             selected: None,
             key: Some("board".into()),
-        };
-        assert!(splice_board(&mut spec, m, now, true, answered));
+        }
+    }
+
+    fn drawn(m: &BoardMotion, now: Instant, answered: bool) -> Vec<Vec<String>> {
+        let mut spec = spec();
+        splice_board(&mut spec, m, now, true, answered);
         let WidgetSpec::Board { columns, .. } = spec else {
             unreachable!()
         };
@@ -770,21 +750,7 @@ mod tests {
             index: 0,
         };
         m.retarget(Some(to.clone()), t0, true);
-        // As `board_drop` leaves it.
-        m.lifted = false;
-        m.released = true;
-        m.slides.retain(|s| s.at != to);
-        m.slides.push(Slide {
-            at: m.source.clone(),
-            from: 4.0,
-            to: 0.0,
-            start: t0,
-        });
-        m.dropped = Some(Dropped {
-            at: to,
-            spec: 0,
-            since: t0,
-        });
+        m.drop_at(to, Rc::new(spec()), t0, true);
         assert_eq!(
             drawn(&m, t0, false),
             vec![vec!["a", "[4]", "c"], vec!["b", "d", "e"]],

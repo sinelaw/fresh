@@ -84,6 +84,19 @@ pub(crate) struct WidgetDrag {
     pub on_preview_row: bool,
 }
 
+impl WidgetDrag {
+    /// The press this drag began with, as the click a release back on it
+    /// turns out to have been.
+    fn into_click(self) -> crate::view::shell::msg::UiFact {
+        crate::view::shell::msg::UiFact::WidgetHit {
+            slot: self.slot,
+            event: self.press,
+            byte: self.byte,
+            clicks: self.clicks,
+        }
+    }
+}
+
 impl crate::app::Editor {
     /// Tell the plugin where the held drag is, if that changed since it was
     /// last told: `drag`, `{ key, target }` — the row lifted and the row under
@@ -2610,13 +2623,7 @@ impl Editor {
             UiFact::WidgetDrop { slot, event } if event.widget_kind == "board" => {
                 if self.board_drop(slot, &event) {
                     if let Some(drag) = self.widget_drag.clone() {
-                        let click = UiFact::WidgetHit {
-                            slot,
-                            event: drag.press,
-                            byte: drag.byte,
-                            clicks: drag.clicks,
-                        };
-                        self.apply_ui_fact(click, ev, applied);
+                        self.apply_ui_fact(drag.into_click(), ev, applied);
                     }
                 }
             }
@@ -2694,13 +2701,7 @@ impl Editor {
                 };
                 if from == to {
                     if !drag.strayed {
-                        let click = UiFact::WidgetHit {
-                            slot,
-                            event: drag.press,
-                            byte: drag.byte,
-                            clicks: drag.clicks,
-                        };
-                        self.apply_ui_fact(click, ev, applied);
+                        self.apply_ui_fact(drag.into_click(), ev, applied);
                     }
                     return;
                 }

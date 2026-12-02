@@ -100,7 +100,7 @@ export function workspaceItem(ws: WorkspaceLike, question: string | null, machin
     state,
     // Its project is resolved from its root, as the Projects lens files it.
     ...(ws.root ? { cwd: ws.root } : {}),
-    ...(branch ? { branch, detail: branch } : {}),
+    ...(branch ? { branch } : {}),
     ...(question ? { question } : {}),
     status: workspaceStatus(ws),
     ...(failed ? { alarm: true } : {}),
