@@ -245,7 +245,7 @@ async fn events(
     let stream = futures_util::stream::unfold((rx, guard), |(mut rx, guard)| async move {
         let msg = rx.recv().await?;
         Some((
-            Ok::<_, std::convert::Infallible>(Event::default().data(msg)),
+            Ok::<_, std::convert::Infallible>(Event::default().data(msg.to_string())),
             (rx, guard),
         ))
     });

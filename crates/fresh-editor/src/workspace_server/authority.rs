@@ -34,7 +34,9 @@ use std::path::Path;
 use std::process::ExitStatus;
 use std::sync::Arc;
 
-use crate::workspace_server::host::orchestrator::Orchestrator;
+use crate::workspace_server::host::authority::HostSpec;
+use crate::workspace_server::host::orchestrator::{Open, Orchestrator};
+use crate::workspace_server::host::session::Session;
 use crate::workspace_server::protocol::client::{error_code, Client, Killer, Pipe};
 use crate::workspace_server::protocol::msg::{self, Event, Route};
 use anyhow::{anyhow, Context};
@@ -229,9 +231,22 @@ struct Job {
 /// that changes one goes through one queue, in the order made, so an edit
 /// always reaches the server before the save that follows it.
 pub struct SharedDocs {
+    /// This client: its id, and its events, routed per document.
     client: Client,
-    runtime: LiveRuntime,
-    queue: tokio::sync::mpsc::UnboundedSender<Job>,
+    link: Link,
+}
+
+/// How the editor's requests reach the server.
+enum Link {
+    /// A server elsewhere: JSON requests, one queue in the order made, on
+    /// the client's runtime.
+    Remote {
+        runtime: LiveRuntime,
+        queue: tokio::sync::mpsc::UnboundedSender<Job>,
+    },
+    /// The server in this process: its workspace's session, called
+    /// directly. The calls are made in order, on the editor's thread.
+    InProcess { session: Arc<Session> },
 }
 
 /// A document just opened: what it is, its text when the server holds
@@ -268,8 +283,16 @@ impl SharedDocs {
         });
         Arc::new(SharedDocs {
             client,
-            runtime,
-            queue: tx,
+            link: Link::Remote { runtime, queue: tx },
+        })
+    }
+
+    /// The documents of `session`, the server's in this process, held as
+    /// `client` (its events come through it).
+    fn in_process(client: Client, session: Arc<Session>) -> Arc<Self> {
+        Arc::new(SharedDocs {
+            client,
+            link: Link::InProcess { session },
         })
     }
 
@@ -283,7 +306,10 @@ impl SharedDocs {
         req: &R,
         reply: Option<tokio::sync::oneshot::Sender<anyhow::Result<serde_json::Value>>>,
     ) -> anyhow::Result<()> {
-        self.queue
+        let Link::Remote { queue, .. } = &self.link else {
+            return Err(anyhow!("{}: not a remote server", R::OP));
+        };
+        queue
             .send(Job {
                 op: R::OP,
                 args: serde_json::to_value(req)?,
@@ -295,10 +321,12 @@ impl SharedDocs {
     /// Send `req` in order and wait for its reply (on the calling thread,
     /// which must not be one of the runtime's).
     fn call<R: msg::Request>(&self, req: &R) -> anyhow::Result<R::Reply> {
+        let Link::Remote { runtime, .. } = &self.link else {
+            return Err(anyhow!("{}: not a remote server", R::OP));
+        };
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.enqueue(req, Some(tx))?;
-        let v = self
-            .runtime
+        let v = runtime
             .block_on(async { tokio::time::timeout(DOC_TIMEOUT, rx).await })
             .map_err(|_| anyhow!("{}: the workspace server did not answer", R::OP))?
             .map_err(|_| anyhow!("the workspace server's connection is gone"))??;
@@ -307,6 +335,16 @@ impl SharedDocs {
 
     /// Open (or join) the document of the file at `path`.
     pub fn open(&self, path: &Path) -> anyhow::Result<OpenedDoc> {
+        if let Link::InProcess { session } = &self.link {
+            let info = session.doc_open(self.client.id(), &path.to_string_lossy())?;
+            let events = self.client.follow(Route::Doc(info.doc));
+            let text = if info.modified && !info.large {
+                Some(session.doc_text(info.doc, 0, info.len)?)
+            } else {
+                None
+            };
+            return Ok(OpenedDoc { info, text, events });
+        }
         let info = self.call(&msg::DocOpen {
             path: path.to_string_lossy().into_owned(),
         })?;
@@ -328,6 +366,12 @@ impl SharedDocs {
     /// Send an edit made against version `base`; the server's `doc.ops`
     /// for it is the acknowledgement.
     pub fn edit(&self, doc: u64, base: u64, ops: Vec<crate::model::ot::Prim>) {
+        if let Link::InProcess { session } = &self.link {
+            if let Err(e) = session.doc_edit(self.client.id(), doc, base, ops) {
+                tracing::warn!("workspace server: an edit was refused: {e}");
+            }
+            return;
+        }
         if let Err(e) = self.enqueue(&msg::DocEdit { doc, base, ops }, None) {
             tracing::warn!("workspace server: an edit was not sent: {e}");
         }
@@ -336,12 +380,21 @@ impl SharedDocs {
     /// Have the server write the document to its file, after every edit
     /// sent before.
     pub fn save(&self, doc: u64) -> anyhow::Result<msg::DocInfo> {
+        if let Link::InProcess { session } = &self.link {
+            return session.doc_save(doc, false);
+        }
         self.call(&msg::DocSave { doc, force: false })
     }
 
     /// Have the server read the document's file again: its text replaces
     /// every client's, as edits.
     pub fn reload(&self, doc: u64) {
+        if let Link::InProcess { session } = &self.link {
+            if let Err(e) = session.doc_reload(doc, None) {
+                tracing::warn!("workspace server: a reload failed: {e}");
+            }
+            return;
+        }
         if let Err(e) = self.enqueue(&msg::DocReload { doc }, None) {
             tracing::warn!("workspace server: a reload was not sent: {e}");
         }
@@ -350,6 +403,10 @@ impl SharedDocs {
     /// Stop holding the document; `discard` gives up its unsaved edits.
     pub fn close(&self, doc: u64, discard: bool) {
         self.client.unfollow(Route::Doc(doc));
+        if let Link::InProcess { session } = &self.link {
+            session.doc_close(self.client.id(), doc, discard);
+            return;
+        }
         if let Err(e) = self.enqueue(&msg::DocClose { doc, discard }, None) {
             tracing::debug!("workspace server: a close was not sent: {e}");
         }
@@ -791,22 +848,14 @@ pub fn share_documents(
 ) -> anyhow::Result<(Authority, Keepalive)> {
     let runtime = LiveRuntime::multi_thread("workspace-server", 2)
         .context("cannot start the workspace server's runtime")?;
-    let rt = runtime.clone();
     let trusted = authority.workspace_trust.level() == TrustLevel::Trusted;
-    let client = runtime.block_on(async move {
-        let (opener, _) = Client::in_process(orch.clone(), None).await?;
-        let opened = opener
-            .call(&msg::WorkspaceOpen {
-                root: root.to_string_lossy().into_owned(),
-                trusted,
-            })
-            .await
-            .with_context(|| format!("cannot open {} on the workspace server", root.display()))?;
-        drop(opener);
-        let (client, _) = Client::in_process(orch, Some(opened.workspace.id)).await?;
-        Ok::<_, anyhow::Error>(client)
-    })?;
-    authority.shared_docs = Some(SharedDocs::new(client.clone(), rt));
+    let root_str = root.to_string_lossy();
+    let (session, _) = orch
+        .open(&Open::new(HostSpec::Local, &root_str, trusted))
+        .with_context(|| format!("cannot open {} on the workspace server", root.display()))?;
+    // A client of it, for the events about what this editor holds.
+    let (client, _) = runtime.block_on(Client::in_process(orch, Some(session.id)))?;
+    authority.shared_docs = Some(SharedDocs::in_process(client.clone(), session));
     Ok((
         authority,
         Keepalive {

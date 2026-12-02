@@ -203,17 +203,34 @@ pub struct DocOpen {
 request!(DocOpen, "doc.open", DocInfo);
 
 /// What a document is, at a version.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DocInfo {
     pub doc: u64,
     pub path: Option<String>,
+    /// Kept for its unsaved text, with no file yet.
+    #[serde(default)]
+    pub untitled: Option<u64>,
     pub len: usize,
     pub version: u64,
+    /// Its line count, once known (a large file's is counted in the
+    /// background).
+    #[serde(default)]
+    pub lines: Option<usize>,
     /// Too large to be held whole: read from disk as it is viewed.
     #[serde(default)]
     pub large: bool,
     #[serde(default)]
     pub modified: bool,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub syntax: Option<String>,
+    #[serde(default)]
+    pub comment: Option<String>,
+    #[serde(default)]
+    pub encoding: String,
+    #[serde(default)]
+    pub line_ending: String,
     #[serde(default)]
     pub readonly: bool,
 }
@@ -227,7 +244,7 @@ pub struct DocText {
 }
 request!(DocText, "doc.text", Text);
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Text {
     pub text: String,
     pub version: u64,
@@ -270,7 +287,15 @@ pub struct DocClose {
     pub doc: u64,
     pub discard: bool,
 }
-request!(DocClose, "doc.close", Value);
+request!(DocClose, "doc.close", Closed);
+
+/// A document let go: whether it was dropped, and else how many other
+/// clients still hold it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Closed {
+    pub dropped: bool,
+    pub others: usize,
+}
 
 // ---- events ----------------------------------------------------------------
 

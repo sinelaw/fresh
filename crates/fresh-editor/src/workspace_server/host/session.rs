@@ -23,6 +23,7 @@ use crate::workspace_server::host::hub::{Hub, Room};
 use crate::workspace_server::host::languages;
 use crate::workspace_server::host::orchestrator::{now_ms, Meta, Record};
 use crate::workspace_server::host::workspace::{self, Workspace};
+use crate::workspace_server::protocol::msg;
 use anyhow::Result;
 use base64::Engine;
 use fresh_core::file_uri::{file_uri_to_path, path_to_file_uri};
@@ -330,6 +331,155 @@ impl Session {
         });
     }
 
+    // ---- documents: the typed API -------------------------------------
+    //
+    // What `dispatch` parses a JSON request into, and what a client in the
+    // same process (the editor) calls directly.
+
+    /// A new untitled document, held by `client`.
+    pub fn doc_new(&self, client: u64) -> docs::DocInfo {
+        let mut docs = self.docs.lock().unwrap();
+        let id = docs.create(client, self.ws.fs());
+        docs.get(id)
+            .map(|d| d.info())
+            .unwrap_or_else(|_| unreachable!())
+    }
+
+    /// Join the untitled document number `n`, kept for its unsaved text.
+    pub fn doc_join_untitled(&self, client: u64, n: u64) -> Result<docs::DocInfo> {
+        let mut docs = self.docs.lock().unwrap();
+        let id = docs.join_untitled(client, n)?;
+        docs.get(id).map(|d| d.info())
+    }
+
+    /// Open (or join) the document of the file at `path` (relative: to the
+    /// workspace's root) for `client`.
+    pub fn doc_open(&self, client: u64, path: &str) -> Result<docs::DocInfo> {
+        let mut docs = self.docs.lock().unwrap();
+        let path = self.ws.resolve(path);
+        let (id, new) = docs.open(client, &path, self.ws.fs())?;
+        let d = docs.get(id)?;
+        if new && d.buffer.line_count().is_none() {
+            index_lines(self.docs.clone(), self.room.clone(), id);
+        }
+        if new && self.trusted() {
+            self.lsp_open(d)?;
+        }
+        Ok(d.info())
+    }
+
+    /// `client` lets document `doc` go; `discard` gives up its unsaved
+    /// edits, unless other clients still hold it.
+    pub fn doc_close(&self, client: u64, doc: u64, discard: bool) -> msg::Closed {
+        let mut docs = self.docs.lock().unwrap();
+        match docs.close(client, doc, discard) {
+            Some(d) => {
+                self.lsp_close(&d);
+                msg::Closed {
+                    dropped: true,
+                    others: 0,
+                }
+            }
+            None => msg::Closed {
+                dropped: false,
+                others: docs.get(doc).map(|d| d.clients.len()).unwrap_or(0),
+            },
+        }
+    }
+
+    /// Give up every client's unsaved edits for the file as it is on disk
+    /// now; with `encoding`, read in that encoding instead of the detected
+    /// one.
+    pub fn doc_reload(&self, doc: u64, encoding: Option<&str>) -> Result<docs::DocInfo> {
+        let mut docs = self.docs.lock().unwrap();
+        let d = docs.get(doc)?;
+        let fs = self.ws.fs();
+        let Some(path) = d.origin.path().map(Path::to_path_buf) else {
+            fail!(NotFound, "{} has no file", d.display());
+        };
+        let now = workspace::signature(&fs, &path);
+        if now.is_none() {
+            fail!(NotFound, "{} is not on disk", path.display());
+        }
+        let fresh = match encoding {
+            Some(name) => {
+                let Some(enc) = docs::encoding_named(name) else {
+                    fail!(BadRequest, "no encoding {name}");
+                };
+                if d.buffer.is_large_file() {
+                    fail!(BadRequest, "{} is a large file, read as it is viewed; it is read in the detected encoding", path.display());
+                }
+                docs::Buffer::load_from_file_with_encoding(
+                    &path,
+                    enc,
+                    fs,
+                    docs::BufferConfig::default(),
+                )?
+            }
+            None => docs::Buffer::load_from_file(&path, docs::LARGE_FILE_THRESHOLD, fs)?,
+        };
+        if fresh.is_binary() {
+            fail!(Binary, "{} is now a binary file", path.display());
+        }
+        self.reload_with(d, fresh, now)?;
+        Ok(d.info())
+    }
+
+    /// What document `doc` is now.
+    pub fn doc_info(&self, doc: u64) -> Result<docs::DocInfo> {
+        Ok(self.docs.lock().unwrap().get(doc)?.info())
+    }
+
+    /// The text between byte offsets `start` and `end`, and its version.
+    pub fn doc_text(&self, doc: u64, start: usize, end: usize) -> Result<msg::Text> {
+        let mut docs = self.docs.lock().unwrap();
+        let d = docs.get(doc)?;
+        Ok(msg::Text {
+            text: d.text(start, end)?,
+            version: d.version,
+        })
+    }
+
+    /// `client`'s edit against version `base`: sequenced, told to the
+    /// language server and broadcast (`doc.ops`, the sender's
+    /// acknowledgement). The version it made.
+    pub fn doc_edit(&self, client: u64, doc: u64, base: u64, prims: Vec<ot::Prim>) -> Result<u64> {
+        self.worked();
+        let mut docs = self.docs.lock().unwrap();
+        let d = docs.get(doc)?;
+        let ops = self.sequence(d, base, prims)?;
+        self.broadcast_ops(d, client, ops);
+        Ok(d.version)
+    }
+
+    /// Write document `doc` to its file. Refused when the file changed on
+    /// disk since it was read or last saved, unless `force`.
+    pub fn doc_save(&self, doc: u64, force: bool) -> Result<docs::DocInfo> {
+        let mut docs = self.docs.lock().unwrap();
+        let d = docs.get(doc)?;
+        let change = if d.disk.is_some() {
+            lsp::FileChange::Changed
+        } else {
+            lsp::FileChange::Created
+        };
+        d.save(&self.ws.recovery_dir(), force)?;
+        if let Some(p) = d.origin.path() {
+            self.files_changed(&[(p.to_path_buf(), change)]);
+        }
+        let info = d.info();
+        if let Some((server, uri)) = self.lsp_of(d) {
+            server.notify(
+                "textDocument/didSave",
+                json!({"textDocument": {"uri": uri}}),
+            );
+        }
+        let ev = json!({"ev": "doc.saved", "doc": d.id, "info": info});
+        for c in &d.clients {
+            self.room.send(*c, &ev);
+        }
+        Ok(info)
+    }
+
     pub fn dispatch(&self, client: u64, op: &str, m: &Value) -> Result<Value> {
         let ws = &self.ws;
         // An untrusted workspace runs nothing of its own: no processes, no
@@ -420,84 +570,22 @@ impl Session {
                 json!({})
             }
 
-            "doc.new" => {
-                let mut docs = self.docs.lock().unwrap();
-                let id = docs.create(client, ws.fs());
-                docs.get(id)?.info()
-            }
-            "doc.open" => {
-                let mut docs = self.docs.lock().unwrap();
+            "doc.new" => json!(self.doc_new(client)),
+            "doc.open" => json!(match m.get("untitled").and_then(Value::as_u64) {
                 // An untitled document kept for its unsaved text.
-                if let Some(n) = m.get("untitled").and_then(Value::as_u64) {
-                    let id = docs.join_untitled(client, n)?;
-                    return docs.get(id).map(|d| d.info());
-                }
-                let path = ws.resolve(s(m, "path")?);
-                let (id, new) = docs.open(client, &path, ws.fs())?;
-                let d = docs.get(id)?;
-                if new && d.buffer.line_count().is_none() {
-                    index_lines(self.docs.clone(), self.room.clone(), id);
-                }
-                if new && trusted {
-                    self.lsp_open(d)?;
-                }
-                d.info()
-            }
+                Some(n) => self.doc_join_untitled(client, n)?,
+                None => self.doc_open(client, s(m, "path")?)?,
+            }),
             "doc.close" => {
                 // `discard`: give up unsaved changes, unless other clients
                 // still hold the document (`others` says how many).
-                let id = u(m, "doc")?;
                 let discard = m.get("discard").and_then(Value::as_bool).unwrap_or(false);
-                let mut docs = self.docs.lock().unwrap();
-                match docs.close(client, id, discard) {
-                    Some(d) => {
-                        self.lsp_close(&d);
-                        json!({ "dropped": true, "others": 0 })
-                    }
-                    None => {
-                        let others = docs.get(id).map(|d| d.clients.len()).unwrap_or(0);
-                        json!({ "dropped": false, "others": others })
-                    }
-                }
+                json!(self.doc_close(client, u(m, "doc")?, discard))
             }
             "doc.reload" => {
-                // Give up unsaved edits (every client's) for the file as it
-                // is on disk now; with `encoding`, read in that encoding
-                // instead of the detected one.
-                let mut docs = self.docs.lock().unwrap();
-                let d = docs.get(u(m, "doc")?)?;
-                let fs = ws.fs();
-                let Some(path) = d.origin.path().map(Path::to_path_buf) else {
-                    fail!(NotFound, "{} has no file", d.display());
-                };
-                let now = workspace::signature(&fs, &path);
-                if now.is_none() {
-                    fail!(NotFound, "{} is not on disk", path.display());
-                }
-                let fresh = match m.get("encoding").and_then(Value::as_str) {
-                    Some(name) => {
-                        let Some(enc) = docs::encoding_named(name) else {
-                            fail!(BadRequest, "no encoding {name}");
-                        };
-                        if d.buffer.is_large_file() {
-                            fail!(BadRequest, "{} is a large file, read as it is viewed; it is read in the detected encoding", path.display());
-                        }
-                        docs::Buffer::load_from_file_with_encoding(
-                            &path,
-                            enc,
-                            fs,
-                            docs::BufferConfig::default(),
-                        )?
-                    }
-                    None => docs::Buffer::load_from_file(&path, docs::LARGE_FILE_THRESHOLD, fs)?,
-                };
-                if fresh.is_binary() {
-                    fail!(Binary, "{} is now a binary file", path.display());
-                }
-                self.reload_with(d, fresh, now)?;
-                d.info()
+                json!(self.doc_reload(u(m, "doc")?, m.get("encoding").and_then(Value::as_str))?)
             }
-            "doc.info" => self.docs.lock().unwrap().get(u(m, "doc")?)?.info(),
+            "doc.info" => json!(self.doc_info(u(m, "doc")?)?),
             "doc.formats" => json!({
                 "languages": languages::catalog(),
                 "encodings": docs::Encoding::all().iter().map(|e| json!({"name": e.display_name(), "description": e.description()})).collect::<Vec<_>>(),
@@ -520,11 +608,11 @@ impl Session {
                     usize::try_from(bytes).unwrap_or(usize::MAX),
                 )?
             }
-            "doc.text" => {
-                let mut docs = self.docs.lock().unwrap();
-                let d = docs.get(u(m, "doc")?)?;
-                json!({ "text": d.text(u(m, "start")? as usize, u(m, "end")? as usize)?, "version": d.version })
-            }
+            "doc.text" => json!(self.doc_text(
+                u(m, "doc")?,
+                u(m, "start")? as usize,
+                u(m, "end")? as usize
+            )?),
             "doc.search" => {
                 let backward = m.get("backward").and_then(Value::as_bool).unwrap_or(false);
                 let at = self.docs.lock().unwrap().get(u(m, "doc")?)?.search(
@@ -541,34 +629,12 @@ impl Session {
                 json!({ "pos": d.buffer.resolve_line_byte_offset(u(m, "line")? as usize) })
             }
             "doc.edit" => {
-                self.worked();
-                self.edit(client, m)?
+                let prims: Vec<ot::Prim> = serde_json::from_value(arg(m, "ops")?.clone())?;
+                json!({ "version": self.doc_edit(client, u(m, "doc")?, u(m, "base")?, prims)? })
             }
             "doc.save" => {
-                let mut docs = self.docs.lock().unwrap();
-                let d = docs.get(u(m, "doc")?)?;
                 let force = m.get("force").and_then(Value::as_bool).unwrap_or(false);
-                let change = if d.disk.is_some() {
-                    lsp::FileChange::Changed
-                } else {
-                    lsp::FileChange::Created
-                };
-                d.save(&ws.recovery_dir(), force)?;
-                if let Some(p) = d.origin.path() {
-                    self.files_changed(&[(p.to_path_buf(), change)]);
-                }
-                let info = d.info();
-                if let Some((server, uri)) = self.lsp_of(d) {
-                    server.notify(
-                        "textDocument/didSave",
-                        json!({"textDocument": {"uri": uri}}),
-                    );
-                }
-                let ev = json!({"ev": "doc.saved", "doc": d.id, "info": info});
-                for c in &d.clients {
-                    self.room.send(*c, &ev);
-                }
-                info
+                json!(self.doc_save(u(m, "doc")?, force)?)
             }
             "doc.save_as" => self.save_as(m)?,
 
@@ -739,17 +805,6 @@ impl Session {
             .open(self.room.clone(), &self.ws, size, name, command, resume)?;
         self.publish_status();
         Ok(id)
-    }
-
-    fn edit(&self, client: u64, m: &Value) -> Result<Value> {
-        let id = u(m, "doc")?;
-        let base = u(m, "base")?;
-        let prims: Vec<ot::Prim> = serde_json::from_value(arg(m, "ops")?.clone())?;
-        let mut docs = self.docs.lock().unwrap();
-        let d = docs.get(id)?;
-        let ops = self.sequence(d, base, prims)?;
-        self.broadcast_ops(d, client, ops);
-        Ok(json!({ "version": d.version }))
     }
 
     /// Sequence an edit against log version `base` and tell the language
@@ -1019,7 +1074,7 @@ impl Session {
         }
         let info = d.info();
         self.send_to(d, &json!({"ev": "doc.info", "doc": d.id, "info": info}));
-        Ok(info)
+        Ok(json!(info))
     }
 
     /// Save a document as a file and bind it there (`doc.save_as {doc,
@@ -1054,7 +1109,7 @@ impl Session {
         let info = d.info();
         self.send_to(d, &json!({"ev": "doc.renamed", "doc": id, "from": from.map(|p| p.to_string_lossy().into_owned()), "info": info}));
         self.send_to(d, &json!({"ev": "doc.saved", "doc": id, "info": info}));
-        Ok(info)
+        Ok(json!(info))
     }
 
     fn send_to(&self, d: &docs::Doc, ev: &Value) {
@@ -1687,13 +1742,18 @@ mod tests {
 
     /// A client of the first workspace with its event stream open, as after
     /// `GET /events`.
-    pub fn client(orch: &Orchestrator) -> (u64, tokio::sync::mpsc::UnboundedReceiver<String>) {
+    pub fn client(
+        orch: &Orchestrator,
+    ) -> (
+        u64,
+        tokio::sync::mpsc::UnboundedReceiver<crate::workspace_server::host::hub::Message>,
+    ) {
         let id = orch.hello(&json!({}))["client"].as_u64().unwrap();
         (id, orch.hub.take_stream(id).unwrap())
     }
 
     pub fn event(
-        rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<crate::workspace_server::host::hub::Message>,
         ev: &str,
         within: Duration,
     ) -> Option<Value> {
@@ -1701,9 +1761,8 @@ mod tests {
         while Instant::now() < end {
             match rx.try_recv() {
                 Ok(m) => {
-                    let v: Value = serde_json::from_str(&m).unwrap();
-                    if v["ev"] == ev {
-                        return Some(v);
+                    if m["ev"] == ev {
+                        return Some(Value::clone(&m));
                     }
                 }
                 Err(_) => std::thread::sleep(Duration::from_millis(10)),
@@ -2238,7 +2297,9 @@ mod tests {
         let hello = orch.hello(&json!({}));
         assert_eq!(&hello["workspace"]["servers"]["python"]["offers"], offers);
         // Registered later: offered from then on, until unregistered.
-        let offered = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>| {
+        let offered = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<
+            crate::workspace_server::host::hub::Message,
+        >| {
             let ev = event(rx, "lsp.status", Duration::from_secs(5)).unwrap();
             ev["status"]["python"]["offers"]
                 .as_array()
@@ -2343,7 +2404,10 @@ mod tests {
             .unwrap();
         // Waits for a report of `expected` (a report may come twice: asked
         // as the document opened and as the server said it offers pulls).
-        let expect = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>, expected: &[&str]| {
+        let expect = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<
+            crate::workspace_server::host::hub::Message,
+        >,
+                      expected: &[&str]| {
             let end = Instant::now() + Duration::from_secs(10);
             let mut last = vec![];
             while Instant::now() < end {
@@ -2538,6 +2602,6 @@ mod tests {
             (w["first_line"].clone(), w["text"].clone()),
             (json!(700_002), json!("line 00700000\n"))
         );
-        assert_eq!(d.info()["lines"], json!(n + 3));
+        assert_eq!(d.info().lines, Some(n + 3));
     }
 }

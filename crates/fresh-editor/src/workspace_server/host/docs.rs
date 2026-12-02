@@ -134,6 +134,7 @@ pub fn encoding_named(name: &str) -> Option<Encoding> {
         .find(|e| e.display_name() == name)
 }
 
+pub use crate::workspace_server::protocol::msg::DocInfo;
 /// Primitives that turn `old` into `new`, for following a change made on
 /// disk through the edit log: the editor's own (a journaling buffer records
 /// a restored snapshot the same way).
@@ -191,23 +192,23 @@ impl Doc {
         languages::of_path(path, self.buffer.first_line_lossy().as_deref())
     }
 
-    pub fn info(&self) -> Value {
-        json!({
-            "doc": self.id,
-            "path": self.origin.path().map(|p| p.to_string_lossy()),
-            "untitled": self.origin.untitled(),
-            "len": self.len(),
-            "version": self.version,
-            "lines": self.buffer.line_count(),
-            "large": self.buffer.is_large_file(),
-            "modified": self.buffer.is_modified(),
-            "language": self.language_id(),
-            "syntax": self.language.as_ref().and_then(|l| l.syntax.as_deref()),
-            "comment": self.language.as_ref().and_then(|l| l.comment.as_deref()),
-            "encoding": self.buffer.encoding().display_name(),
-            "line_ending": self.buffer.line_ending().display_name(),
-            "readonly": self.readonly,
-        })
+    pub fn info(&self) -> DocInfo {
+        DocInfo {
+            doc: self.id,
+            path: self.origin.path().map(|p| p.to_string_lossy().into_owned()),
+            untitled: self.origin.untitled(),
+            len: self.len(),
+            version: self.version,
+            lines: self.buffer.line_count(),
+            large: self.buffer.is_large_file(),
+            modified: self.buffer.is_modified(),
+            language: self.language_id().map(str::to_string),
+            syntax: self.language.as_ref().and_then(|l| l.syntax.clone()),
+            comment: self.language.as_ref().and_then(|l| l.comment.clone()),
+            encoding: self.buffer.encoding().display_name().to_string(),
+            line_ending: self.buffer.line_ending().display_name().to_string(),
+            readonly: self.readonly,
+        }
     }
 
     fn read(&mut self, start: usize, len: usize) -> Result<Vec<u8>> {

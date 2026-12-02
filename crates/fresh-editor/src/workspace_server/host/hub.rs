@@ -11,6 +11,10 @@
 //! client.
 
 use serde_json::Value;
+
+/// An event as a client receives it: a value in memory, shared by every
+/// client it goes to (HTTP writes it out as JSON at its own edge).
+pub type Message = Arc<Value>;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -19,8 +23,8 @@ use tokio::sync::mpsc::{
 };
 
 struct Slot {
-    tx: Sender<String>,
-    rx: Option<Receiver<String>>,
+    tx: Sender<Message>,
+    rx: Option<Receiver<Message>>,
     /// The workspace the client views.
     workspace: Option<u64>,
 }
@@ -48,7 +52,7 @@ impl Hub {
     }
 
     /// The receiving end of `client`'s events, once: the stream takes it.
-    pub fn take_stream(&self, client: u64) -> Option<Receiver<String>> {
+    pub fn take_stream(&self, client: u64) -> Option<Receiver<Message>> {
         self.clients.lock().unwrap().get_mut(&client)?.rx.take()
     }
 
@@ -84,14 +88,14 @@ impl Hub {
 
     pub fn send(&self, client: u64, ev: &Value) {
         if let Some(s) = self.clients.lock().unwrap().get(&client) {
-            let _ = s.tx.send(ev.to_string());
+            let _ = s.tx.send(Arc::new(ev.clone()));
         }
     }
 
     /// To every client (`workspace` `None`), or every one viewing
     /// `workspace`.
     fn broadcast_to(&self, workspace: Option<u64>, ev: &Value) {
-        let msg = ev.to_string();
+        let msg: Message = Arc::new(ev.clone());
         for s in self.clients.lock().unwrap().values() {
             if workspace.is_none() || s.workspace == workspace {
                 let _ = s.tx.send(msg.clone());

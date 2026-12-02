@@ -172,10 +172,8 @@ impl Client {
                 match events {
                     Events::Http(s) => read_events(s, on).await,
                     Events::InProcess(mut rx) => {
-                        while let Some(line) = rx.recv().await {
-                            if let Ok(v) = serde_json::from_str::<Value>(&line) {
-                                on(Event::parse(v));
-                            }
+                        while let Some(v) = rx.recv().await {
+                            on(Event::parse(Value::clone(&v)));
                         }
                     }
                 }
@@ -538,7 +536,7 @@ pub fn error_code(e: &anyhow::Error) -> Option<&str> {
 /// Where a client's events come from.
 enum Events {
     Http(EventStream),
-    InProcess(tokio::sync::mpsc::UnboundedReceiver<String>),
+    InProcess(tokio::sync::mpsc::UnboundedReceiver<crate::workspace_server::host::hub::Message>),
 }
 
 struct EventStream {

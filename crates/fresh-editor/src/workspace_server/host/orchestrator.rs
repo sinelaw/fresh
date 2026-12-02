@@ -1199,16 +1199,24 @@ mod tests {
     }
 
     /// A client viewing workspace `ws`, with its event stream open.
-    fn client(orch: &Orchestrator, ws: u64) -> (u64, UnboundedReceiver<String>) {
+    fn client(
+        orch: &Orchestrator,
+        ws: u64,
+    ) -> (
+        u64,
+        UnboundedReceiver<crate::workspace_server::host::hub::Message>,
+    ) {
         let hello = orch.hello(&json!({ "workspace": ws }));
         let id = hello["client"].as_u64().unwrap();
         (id, orch.hub.take_stream(id).unwrap())
     }
 
-    fn events(rx: &mut UnboundedReceiver<String>) -> Vec<Value> {
+    fn events(
+        rx: &mut UnboundedReceiver<crate::workspace_server::host::hub::Message>,
+    ) -> Vec<Value> {
         let mut out = Vec::new();
         while let Ok(m) = rx.try_recv() {
-            out.push(serde_json::from_str(&m).unwrap());
+            out.push(Value::clone(&m));
         }
         out
     }
