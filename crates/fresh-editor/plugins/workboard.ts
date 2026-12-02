@@ -64,6 +64,8 @@ import {
   parseFolderGroupId,
   parseLabels,
   pinFor,
+  pinOf,
+  setPin,
   type SavedState,
   sortBoards,
   type SourceFolders,
@@ -452,7 +454,8 @@ function refresh(): void {
     const items = guarded(src, "list", () => src.list(), [] as WorkboardItem[]);
     for (const item of items) {
       const key = cardKey(src.id, item.id);
-      listed.push({ key, source: src.id, kind: src.kind, item: withProject(item), since: now, pin: null });
+      const aliases = item.aliases?.map((a) => cardKey(src.id, a));
+      listed.push({ key, source: src.id, kind: src.kind, item: withProject(item), since: now, pin: null, ...(aliases ? { aliases } : {}) });
     }
   }
   const all = withoutCovered(listed);
@@ -462,7 +465,7 @@ function refresh(): void {
   cards = all
     .filter((c) => boardIncludes(board, { id: c.source, kind: c.kind }))
     .filter((c) => c.item.board === undefined || c.item.board === board.id)
-    .map((c) => ({ ...c, pin: board.pins[c.key] ?? null }));
+    .map((c) => ({ ...c, pin: pinOf(board, c) }));
 }
 
 function cardByKey(key: string | null | undefined): Card | null {
@@ -654,13 +657,24 @@ function taskSource(): WorkboardSource | null {
   return null;
 }
 
+/** The card the cursor was last on, if this lens shows it: the Inbox,
+ *  say, files no hand-made card, and one it does not show is not under
+ *  the cursor (nor a card to land back on). */
+function shownCurrent(): Card | null {
+  const card = cardByKey(current);
+  if (!card || currentLens() === "board") return card;
+  return groupsFor(currentLens(), cards, currentBoard(), filing()).some((g) => g.cards.some((c) => c.key === card.key))
+    ? card
+    : null;
+}
+
 /** What the hints say about the card under the cursor. */
 function focusedInfo() {
-  const card = cardByKey(current);
+  const card = shownCurrent();
   if (!card) return null;
   return {
     deletable: !!sources.get(card.source)?.remove,
-    pinned: currentLens() === "board" && !!currentBoard().pins[card.key],
+    pinned: currentLens() === "board" && pinOf(currentBoard(), card) !== null,
   };
 }
 
@@ -863,7 +877,7 @@ function openBoard(): void {
   editor.floatingPanelControl(panel.id(), "frameless", 1);
   // Back on the card it was closed on — unless something now waits for
   // you, which is what the board opens to show.
-  const was = cardByKey(current);
+  const was = shownCurrent();
   if (was && !nextAttention(cards.filter((c) => !c.item.active))) reveal(was);
   else focusLensStart();
 }
@@ -901,7 +915,7 @@ function setLens(lens: LensId): void {
   save();
   render();
   // The same card stays under the cursor, wherever this lens files it.
-  const keep = cardByKey(current);
+  const keep = shownCurrent();
   if (keep) reveal(keep);
   else focusLensStart();
 }
@@ -1145,9 +1159,7 @@ function boardMove(key: string, to: string, index: number): void {
     const below = there.slice(Math.max(0, index)).find((c) => c.source === card.source);
     guarded(src, "move", () => src.move!(card.item.id, to, below ? below.item.id : null), false);
   } else if (to !== columnOf(card, board)) {
-    const pin = pinFor(card, board, to);
-    if (pin === null) delete board.pins[card.key];
-    else board.pins[card.key] = pin;
+    setPin(board, card, pinFor(card, board, to));
     save();
   }
   refresh();
@@ -1157,8 +1169,8 @@ function boardMove(key: string, to: string, index: number): void {
 function unpin(): void {
   const card = focusedCard();
   const board = currentBoard();
-  if (!card || currentLens() !== "board" || !board.pins[card.key]) return;
-  delete board.pins[card.key];
+  if (!card || currentLens() !== "board" || pinOf(board, card) === null) return;
+  setPin(board, card, null);
   save();
   refresh();
   reveal(cardByKey(card.key) ?? card);
@@ -1388,7 +1400,10 @@ function saveColumns(p: Extract<Page, { kind: "columns" }>): void {
   page = null;
   refresh();
   render();
-  focusLensStart();
+  // Back on the card the page was opened from, wherever its column went.
+  const keep = shownCurrent();
+  if (keep) reveal(keep);
+  else focusLensStart();
 }
 
 function boardPage(id: string | null): void {
@@ -1541,7 +1556,9 @@ function pageEvent(e: { widget_key: string; event_type: string; payload?: unknow
     }
     else if (key === K.colAdd && p.rows.length < MAX_COLUMNS) {
       const id = freshId("column", [...p.rows.map((r) => r.id), ...currentBoard().columns.map((c) => c.id)]);
-      p.rows.push({ id, name: "New column" });
+      // Empty, so what is typed is its name (a prefilled one was typed
+      // after); saving it unnamed says so, on this field.
+      p.rows.push({ id, name: "" });
       render();
       panel?.mutate({ kind: "setFocusKey", widgetKey: `${K.colName}${id}` });
       return;
@@ -1607,7 +1624,7 @@ editor.on("widget_event", (e) => {
     // back to the cards. A closed switch takes ←/→ as "the next board",
     // which a user reaching for the next card does not mean.
     if (e.event_type === "dropdown_open" && payload.open === false && !page) {
-      const card = cardByKey(current);
+      const card = shownCurrent();
       if (card) reveal(card);
       else focusLensStart();
       return;

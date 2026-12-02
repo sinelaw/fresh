@@ -615,6 +615,27 @@ fn to_tasks_board(h: &mut EditorTestHarness) {
     .unwrap();
 }
 
+/// On a board too narrow for "nothing here", each empty column's
+/// placeholder is cut to its column, as the headings are: none runs on into
+/// the gutter and the next.
+#[test]
+fn a_narrow_boards_empty_columns_keep_apart() {
+    let (_tmp, root) = setup();
+    let mut h =
+        EditorTestHarness::with_config_and_working_dir(120, 30, Config::default(), root).unwrap();
+    h.render().unwrap();
+    open_board(&mut h);
+    to_tasks_board(&mut h);
+    h.resize(36, 20).unwrap();
+    h.wait_until(|h| h.screen_to_string().contains("nothing …"))
+        .unwrap();
+    let s = h.screen_to_string();
+    assert!(
+        !s.contains("her nothing") && !s.contains("hernothing"),
+        "placeholders run together:\n{s}"
+    );
+}
+
 fn ctrl(h: &mut EditorTestHarness, ch: char) {
     h.send_key(KeyCode::Char(ch), KeyModifiers::CONTROL)
         .unwrap();
@@ -645,8 +666,9 @@ fn a_task_card_is_made_moved_edited_and_deleted() {
     h.wait_until(|h| {
         let s = h.screen_to_string();
         s.contains("Release notes")
-            && s.contains("due Jan 15")
-            && s.contains("docs · urgent")
+            // The due date leads the card's second line, its labels after
+            // (cut to the card's width).
+            && s.contains("due Jan 15 2099  docs · urg")
             && !s.contains("New card")
     })
     .unwrap();
@@ -728,12 +750,14 @@ fn a_boards_columns_and_name_are_edited() {
         .unwrap();
     let (col, row) = pos_of(&h, "+ Add column");
     h.mouse_click(col + 1, row).unwrap();
-    h.wait_until(|h| h.screen_to_string().contains("New column"))
+    // The new row is empty and focused: what is typed is its name.
+    h.wait_until(|h| h.screen_to_string().contains("Column name"))
         .unwrap();
+    h.type_text("QA").unwrap();
     ctrl(&mut h, 's');
     h.wait_until(|h| {
         let s = h.screen_to_string();
-        !s.contains("Columns of Tasks") && s.contains("New column  0")
+        !s.contains("Columns of Tasks") && s.contains("QA  0")
     })
     .unwrap();
 

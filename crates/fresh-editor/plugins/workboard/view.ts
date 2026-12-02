@@ -323,7 +323,7 @@ export function pageSpec(page: PageView): WidgetSpec {
         ...page.rows.map((r, i) =>
           row(
             spacer(1),
-            text({ key: `${K.colName}${r.id}`, value: r.name, fieldWidth: 28 }),
+            text({ key: `${K.colName}${r.id}`, value: r.name, fieldWidth: 28, placeholder: "Column name" }),
             spacer(1),
             button("↑", { key: `${K.colUp}${r.id}`, disabled: i === 0 }),
             spacer(1),
@@ -342,7 +342,7 @@ export function pageSpec(page: PageView): WidgetSpec {
       return col(
         heading(page.isNew ? "New board" : "Board settings"),
         spacer(0),
-        text({ key: K.boardName, label: "Name", labelWidth: FORM_LABEL, value: page.name, fieldWidth: 32 }),
+        text({ key: K.boardName, label: "Name", labelWidth: FORM_LABEL, value: page.name, fieldWidth: 32, placeholder: "Board name" }),
         spacer(0),
         label(" Show cards from:", { style: { fg: DIM } }),
         ...page.sources.map((s) => row(spacer(2), toggle(s.on, s.label, { key: `${K.boardSource}${s.id}` }))),
@@ -485,8 +485,10 @@ export function headerSpec(input: ViewInput, icons: Icons = PLAIN_ICONS): Widget
       const fill = active ? { bg: "ui.tab_active_bg" } : {};
       parts.push(active ? label(icons.capLeft, { style: capStyle }) : spacer(1));
       // The lens's shortcut, in the ink the hint bar gives its keys — said
-      // on the tab it chooses, as Alt and the digit choose them.
-      if (fit.chords) parts.push(label([{ text: ` M-${i + 1}`, style: { fg: ACCENT, bold: true, ...fill } }]));
+      // on the tab it chooses, as Alt and the digit choose them. On the
+      // active tab's fill that ink is unreadable: there it takes the tab's.
+      const ink = active ? "ui.tab_active_fg" : ACCENT;
+      if (fit.chords) parts.push(label([{ text: ` M-${i + 1}`, style: { fg: ink, bold: true, ...fill } }]));
       parts.push(
         button(lensText(id, fit, icons), {
           key: `${LENS_KEY_PREFIX}${id}`,
@@ -692,24 +694,26 @@ export function cardLines(card: Card, input: ViewInput): { primary: TextProperty
     ...(card.pin ? [{ text: `${icons.pin} `, style: { fg: ACCENT } }] : []),
     name,
   ];
-  let right: StyledSegment[];
+  // A plain card's age is how long ago it was made or moved: of little
+  // use on a to-do list, so it says nothing.
+  const age = isAgentCard(card) ? formatAge(cardAge(card, input.now)) : "";
+  const primary = splitRow(left, age ? [{ text: `${age} `, style: { fg: DIM } }] : []);
+
+  // The due date leads the second line, so the first is the title's (a
+  // column is narrow: `due Dec 5` beside it left a few letters of it) and
+  // what runs out of room is the last label, not the date.
+  let due: StyledSegment | null = null;
   if (item.due) {
     const d = dueText(item.due, input.now);
     const fg = d.tone === "overdue" ? ALARM : d.tone === "soon" ? STATE_MARK.working.fg : DIM;
-    right = [{ text: `${d.text} `, style: { fg, bold: d.tone !== "later" } }];
-  } else {
-    // A plain card's age is how long ago it was made or moved: of little
-    // use on a to-do list, so it says nothing.
-    const age = isAgentCard(card) ? formatAge(cardAge(card, input.now)) : "";
-    right = age ? [{ text: `${age} `, style: { fg: DIM } }] : [];
+    due = { text: d.text, style: { fg, bold: d.tone !== "later" } };
   }
-  const primary = splitRow(left, right);
-
   let second: TextPropertyEntry;
   if (alarming(card)) {
     second = splitRow([{ text: "   " }, { text: statusText(card), style: { fg: ALARM } }], []);
-  } else if (item.labels?.length || item.notes) {
+  } else if (item.labels?.length || item.notes || due) {
     const chips: StyledSegment[] = [{ text: "   " }];
+    if (due) chips.push(due, ...(item.labels?.length ? [{ text: "  " }] : []));
     // A dim `·` between labels, so `needs review` reads as one label and
     // `needs · review` as two; and no two neighbours in one ink.
     let prev = "";

@@ -1861,8 +1861,14 @@ fn board_node(
                 italic: true,
                 ..Default::default()
             });
+            // Cut to the column, as its heading is: unclipped, a narrow
+            // board's placeholders run on into the gutter and the next one.
             col()
-                .child(entry_row(&e, &cx.surface))
+                .child(entry_row_elided(
+                    &e,
+                    &cx.surface,
+                    fresh_ui::desc::Elide::Tail,
+                ))
                 .h(Sizing::Flex(1))
                 .w(Sizing::Auto)
         } else {

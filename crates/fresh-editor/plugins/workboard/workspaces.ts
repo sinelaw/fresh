@@ -96,6 +96,9 @@ export function workspaceItem(ws: WorkspaceLike, question: string | null, machin
   const state = workspaceState(ws);
   return {
     id: workspaceItemId(ws),
+    // Its folder, which outlives its id: a window not saved on exit (it
+    // was opened on a file, or it crashed) comes back with a new id.
+    ...(ws.workspaceId !== "" && ws.root ? { aliases: [`root:${ws.root}`] } : {}),
     title: ws.name,
     state,
     // Its project is resolved from its root, as the Projects lens files it.

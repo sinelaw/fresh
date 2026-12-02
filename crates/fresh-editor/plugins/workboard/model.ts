@@ -39,6 +39,10 @@ export type AgentState = "working" | "blocked" | "done" | "idle" | "unknown";
 export interface WorkboardItem {
   /** Unique within its source, stable across `list()` calls. */
   id: string;
+  /** Other ids the same thing has gone by, for one whose id can change
+   *  between runs (a workspace whose window was not saved gets a new one):
+   *  what the board saved under them — a pin — is still its. */
+  aliases?: string[];
   title: string;
   /** An agent's state: the card's mark, its Inbox section, the column it
    *  goes to on its own. Omitted for a plain card (a task), which has no
@@ -194,6 +198,8 @@ export interface Card {
   since: number;
   /** The column this board's user pinned it to, if any. */
   pin: string | null;
+  /** Its item's aliases, as card keys: where its pin may also be saved. */
+  aliases?: string[];
 }
 
 export function cardKey(source: string, id: string): string {
@@ -361,6 +367,27 @@ export function columnOf(card: Card, board: BoardDef): string {
 export function autoColumn(card: Card, board: BoardDef): string {
   const slot = autoSlot(card);
   return board.columns.find((c) => c.slot === slot)?.id ?? board.columns[0]?.id ?? "";
+}
+
+/** The keys `card`'s pin is saved under: its own and its aliases'. A pin
+ *  is written under all of them, so it is found again when the card comes
+ *  back under another id. */
+function pinKeys(card: Pick<Card, "key" | "aliases">): string[] {
+  return [card.key, ...(card.aliases ?? [])];
+}
+
+/** The column `card` is pinned to on `board`, under any of its keys. */
+export function pinOf(board: BoardDef, card: Pick<Card, "key" | "aliases">): string | null {
+  for (const k of pinKeys(card)) if (board.pins[k]) return board.pins[k];
+  return null;
+}
+
+/** Pin `card` to `column` on `board` (`null`: unpin it), under every key. */
+export function setPin(board: BoardDef, card: Pick<Card, "key" | "aliases">, column: string | null): void {
+  for (const k of pinKeys(card)) {
+    if (column === null) delete board.pins[k];
+    else board.pins[k] = column;
+  }
 }
 
 /** The pin a card has once moved to `column`: none when that is where it

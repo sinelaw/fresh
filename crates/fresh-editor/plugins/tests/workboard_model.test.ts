@@ -30,6 +30,8 @@ import {
   parseFolderGroupId,
   parseLabels,
   pinFor,
+  pinOf,
+  setPin,
   projectGroups,
   sortBoards,
   tasksBoard,
@@ -200,6 +202,16 @@ eq(columnOf(rate, plain), "a", "board: with no column for its state, the first c
 const movable = wcard(ws("m", "working"));
 eq(pinFor(movable, agents, "review"), "review", "pin: moving off its own column pins it");
 eq(pinFor({ ...movable, pin: "review" }, agents, "working"), null, "pin: moving back onto the automatic column clears the pin");
+{
+  // A workspace that comes back under a new id (its window was not saved)
+  // keeps its pin: it is saved under its folder too.
+  const board = { ...agents, pins: {} as Record<string, string> };
+  setPin(board, { key: "workspaces:ws-1", aliases: ["workspaces:root:/p"] }, "review");
+  eq(pinOf(board, { key: "workspaces:ws-2", aliases: ["workspaces:root:/p"] }), "review", "pin: found again under a new id, by its folder");
+  setPin(board, { key: "workspaces:ws-2", aliases: ["workspaces:root:/p"] }, null);
+  eq(pinOf(board, { key: "workspaces:ws-2", aliases: ["workspaces:root:/p"] }), null, "pin: unpinned under every key");
+  eq(wcard(ws("g", "idle")).item.aliases?.[0]?.startsWith("root:"), true, "workspace: its folder is an alias of its id");
+}
 
 // ── Tasks: plain cards ─────────────────────────────────────────────────────
 

@@ -182,12 +182,12 @@ eq(headingsOf(tspec), ["To do  2", "Doing  1", "Done  0"], "tasks: a task board'
 {
   const [todo, doing] = [cardsIn(tspec, 0), cardsIn(tspec, 1)];
   const notes = todo[0];
-  eq(segText(notes.lines[0]), "○ Write notes | due yesterday", "task: a plain mark, its title, and when it is due");
-  eq(notes.lines[0].segments.at(-1).style.fg, "diagnostic.error_fg", "task: overdue in the alarm ink");
-  eq(segText(notes.lines[1]), "docs · urgent | ≡", "task: its labels as chips, and a mark for notes");
-  eq(notes.lines[1].segments[1].style.fg, labelInk("docs"), "task: each label wears its own ink, always the same one");
+  eq(segText(notes.lines[0]), "○ Write notes | ", "task: a plain mark and its title, the whole first line");
+  eq(segText(notes.lines[1]), "due yesterday  docs · urgent | ≡", "task: when it is due, its labels as chips, and a mark for notes");
+  eq(notes.lines[1].segments[1].style.fg, "diagnostic.error_fg", "task: overdue in the alarm ink");
+  eq(notes.lines[1].segments[3].style.fg, labelInk("docs"), "task: each label wears its own ink, always the same one");
   eq(segText(todo[1].lines[0]), "○ Plain | ", "task: no age on a plain card");
-  eq(segText(doing[0].lines[0]), "○ Review PR | due Dec 25", "task: a date further off reads as a date");
+  eq(segText(doing[0].lines[1]), "due Dec 25 | ", "task: a date further off reads as a date");
 }
 eq(all(tspec, "button").filter((b: Any) => b.key?.startsWith("lens:")).length, 0, "tasks: one lens, so no lens tabs");
 eq(statusText(taskCards[0]), "", "tasks: a plain card has no status");
@@ -216,6 +216,11 @@ eq(
   all(inbox, "label").filter((l: Any) => /^ M-\d$/.test(l.segments?.[0]?.text ?? "")).map((l: Any) => l.segments[0].text.trim()),
   ["M-1", "M-2", "M-3", "M-4"],
   "header: each lens tab shows the Alt chord that chooses it",
+);
+eq(
+  all(inbox, "label").filter((l: Any) => /^ M-\d$/.test(l.segments?.[0]?.text ?? "")).map((l: Any) => l.segments[0].style.fg),
+  ["ui.tab_active_fg", "ui.help_key_fg", "ui.help_key_fg", "ui.help_key_fg"],
+  "header: the active tab's chord takes the tab's ink, readable on its fill",
 );
 {
   const nerdButtons = all(panelSpec(input({ nerd: true })), "button").filter((b: Any) => b.key?.startsWith("lens:"));
