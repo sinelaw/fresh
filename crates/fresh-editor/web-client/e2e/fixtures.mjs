@@ -15,7 +15,7 @@ import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import net from "node:net";
 
-const WORKSPACE = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const WORKSPACE = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 
 /** The fresh binary the suite runs (`fresh --cmd serve`). */
 export function binary() {

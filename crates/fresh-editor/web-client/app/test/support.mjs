@@ -16,7 +16,7 @@ import { Decor } from "../js/decor.js";
 import { layoutOf } from "../js/layout.js";
 import { EMPTY } from "../js/paint.js";
 
-const workspace = fileURLToPath(new URL("../../../../", import.meta.url));
+const workspace = fileURLToPath(new URL("../../../../../", import.meta.url));
 
 // The module, loaded once; clusters are measured by it from then on.
 /** let loaded: Wasm[] */
