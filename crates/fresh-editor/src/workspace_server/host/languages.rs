@@ -7,14 +7,50 @@ use fresh_editor_core::primitives::grammar::{GrammarEntry, GrammarRegistry};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, OnceLock};
 
-/// The editor's built-in grammars, loaded once.
-static REGISTRY: LazyLock<Arc<GrammarRegistry>> = LazyLock::new(GrammarRegistry::defaults_only);
+/// The languages as the user's configuration has them: the editor's
+/// grammars with the user's language settings applied (their file globs
+/// and names, the grammar files they point at), as the editor builds its
+/// registry before its first lookup, and their per-language settings.
+struct Table {
+    registry: Arc<GrammarRegistry>,
+    config: HashMap<String, LanguageConfig>,
+}
 
-/// The editor's default per-language settings, by language id.
-static LANGUAGE_CONFIG: LazyLock<HashMap<String, LanguageConfig>> =
-    LazyLock::new(|| Config::default().languages);
+impl Table {
+    fn new(config: &Config) -> Self {
+        let mut registry = GrammarRegistry::defaults_only();
+        GrammarRegistry::apply_languages(&mut registry, &config.languages);
+        Table {
+            registry,
+            config: config.languages.clone(),
+        }
+    }
+}
+
+static TABLE: OnceLock<Table> = OnceLock::new();
+
+/// The table, from the configuration given to [`configure`], else the
+/// user's (as the editor loads it), else the defaults.
+fn table() -> &'static Table {
+    TABLE.get_or_init(|| {
+        let config = crate::config_io::DirectoryContext::from_system()
+            .map(|dirs| {
+                Config::load_with_layers(&dirs, &std::env::current_dir().unwrap_or_default())
+            })
+            .unwrap_or_default();
+        Table::new(&config)
+    })
+}
+
+/// The languages from `config` (the editor's, when it hosts the server):
+/// once, before the first document; later calls change nothing.
+pub fn configure(config: &Config) {
+    #[allow(clippy::let_underscore_must_use)]
+    // Set once per process: a second server keeps the first's languages.
+    let _ = TABLE.set(Table::new(config));
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Language {
@@ -35,11 +71,12 @@ impl Language {
     fn of_entry(entry: &GrammarEntry, path: Option<&Path>) -> Self {
         let syntax = path
             .map_or(entry.engines.syntect, |p| entry.syntect_for_path(p))
-            .map(|index| REGISTRY.syntax_set().syntaxes()[index].name.clone());
+            .map(|index| table().registry.syntax_set().syntaxes()[index].name.clone());
         Language {
             id: entry.language_id.clone(),
             syntax,
-            comment: LANGUAGE_CONFIG
+            comment: table()
+                .config
                 .get(&entry.language_id)
                 .and_then(|config| config.comment_prefix.clone()),
         }
@@ -49,14 +86,16 @@ impl Language {
 /// The language of the file at `path`, whose first line is `first_line`
 /// (for a shebang, when the name says nothing).
 pub fn of_path(path: &Path, first_line: Option<&str>) -> Option<Language> {
-    REGISTRY
+    table()
+        .registry
         .find_by_path(path, first_line)
         .map(|entry| Language::of_entry(entry, Some(path)))
 }
 
 /// The language of id `id`, for a document of the file at `path` (if any).
 pub fn by_id(id: &str, path: Option<&Path>) -> Option<Language> {
-    REGISTRY
+    table()
+        .registry
         .catalog()
         .iter()
         .find(|entry| entry.language_id == id)
@@ -66,7 +105,7 @@ pub fn by_id(id: &str, path: Option<&Path>) -> Option<Language> {
 /// Every language a document can be set to (`doc.formats`), by display
 /// name: `{language, syntax, name}`.
 pub fn catalog() -> Vec<Value> {
-    let mut entries: Vec<&GrammarEntry> = REGISTRY.catalog().iter().collect();
+    let mut entries: Vec<&GrammarEntry> = table().registry.catalog().iter().collect();
     entries.sort_by_key(|entry| entry.display_name.to_lowercase());
     entries
         .into_iter()

@@ -369,6 +369,7 @@ impl Orchestrator {
     /// Workspaces configure their language servers from `config` (an
     /// editor hosting the server in its process gives its own).
     pub fn with_config(mut self, config: Arc<Config>) -> Self {
+        crate::workspace_server::host::languages::configure(&config);
         self.config = Some(config);
         self
     }

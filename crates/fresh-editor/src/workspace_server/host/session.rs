@@ -97,6 +97,9 @@ pub struct Session {
     /// ([`Self::check_disk_now`]) on its own poll, by its own clock and
     /// interval: the server's own follower stands aside.
     paced: AtomicBool,
+    /// The user's patterns for files a project listing leaves out (the
+    /// editor's `file_explorer.custom_ignore_patterns`).
+    custom_ignore: crate::view::file_tree::ignore::CustomIgnore,
 }
 
 impl Session {
@@ -165,6 +168,10 @@ impl Session {
                 meta: Mutex::new(meta),
                 cpu: crate::workspace_server::host::skins::CpuSample::default(),
                 paced: AtomicBool::new(false),
+                custom_ignore: crate::view::file_tree::ignore::CustomIgnore::new(
+                    &ws.root,
+                    &config.file_explorer.custom_ignore_patterns,
+                ),
             }
         });
         session.watches.start(room, ws);
@@ -551,6 +558,38 @@ impl Session {
         Ok(info)
     }
 
+    /// Matches of a project search in the documents with unsaved edits,
+    /// searched as they are (the editor's open-buffer search,
+    /// [`docs::BufferSearch`]), by their files' paths.
+    fn search_open_docs(
+        &self,
+        query: &str,
+        regex: bool,
+        case: bool,
+        whole: bool,
+        max: usize,
+    ) -> Result<HashMap<PathBuf, Vec<crate::model::buffer::SearchMatch>>> {
+        let q = crate::model::buffer::SearchQuery::new(query, regex, whole, case)
+            .map_err(|e| err(Code::BadRequest, e.to_string()))?;
+        let mut docs = self.docs.lock().unwrap();
+        let ids: Vec<u64> = docs.docs.keys().copied().collect();
+        let mut out = HashMap::new();
+        for id in ids {
+            let Ok(d) = docs.get(id) else { continue };
+            if !d.buffer.is_modified() || d.buffer.is_large_file() {
+                continue;
+            }
+            let Some(path) = d.origin.path().map(Path::to_path_buf) else {
+                continue;
+            };
+            let mut search =
+                crate::model::buffer::BufferSearch::new(q.clone(), None, true, max, &d.buffer);
+            search.run(&mut d.buffer, None)?;
+            out.insert(path, search.into_found());
+        }
+        Ok(out)
+    }
+
     // ---- terminals: the typed API -------------------------------------
 
     /// A terminal of `size` running `builder` exactly (its program,
@@ -661,7 +700,9 @@ impl Session {
                 self.files_changed(&[(p, change)]);
                 json!({})
             }
-            "fs.find" => json!({ "files": ws.find_files(s(m, "query")?, 100)? }),
+            "fs.find" => {
+                json!({ "files": ws.find_files(&self.custom_ignore, s(m, "query")?, 100)? })
+            }
             "fs.create" => {
                 let p = ws.resolve(s(m, "path")?);
                 ws.create(&p, m.get("dir").and_then(Value::as_bool).unwrap_or(false))?;
@@ -682,13 +723,15 @@ impl Session {
                 self.files_changed(&[(to.clone(), lsp::FileChange::Created)]);
                 json!({ "path": to.to_string_lossy() })
             }
-            "search.project" => ws.search(
-                s(m, "query")?,
-                m.get("regex").and_then(Value::as_bool).unwrap_or(false),
-                m.get("case").and_then(Value::as_bool).unwrap_or(false),
-                m.get("whole").and_then(Value::as_bool).unwrap_or(false),
-                m.get("max").and_then(Value::as_u64).unwrap_or(5000) as usize,
-            )?,
+            "search.project" => {
+                let query = s(m, "query")?;
+                let regex = m.get("regex").and_then(Value::as_bool).unwrap_or(false);
+                let case = m.get("case").and_then(Value::as_bool).unwrap_or(false);
+                let whole = m.get("whole").and_then(Value::as_bool).unwrap_or(false);
+                let max = m.get("max").and_then(Value::as_u64).unwrap_or(5000) as usize;
+                let open = self.search_open_docs(query, regex, case, whole, max)?;
+                ws.search(&self.custom_ignore, query, regex, case, whole, max, &open)?
+            }
             "fs.watch" => {
                 json!({ "watch": self.watches.add(ws, client, ws.resolve(s(m, "path")?)) })
             }

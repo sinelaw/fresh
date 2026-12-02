@@ -13,20 +13,21 @@
 //! ([`crate::workspace_server::host::authority`]).
 
 use crate::services::gitignore::GitIgnores;
+use crate::services::project_files;
+use crate::view::file_tree::ignore::CustomIgnore;
 use crate::workspace_server::host::authority::Authority;
 use anyhow::Result;
-use fresh_editor_core::model::filesystem::{EntryType, FileSearchOptions, FileSystem, WalkOptions};
+use fresh_editor_core::model::buffer::SearchMatch;
+use fresh_editor_core::model::filesystem::{EntryType, FileSearchOptions, FileSystem};
 use fresh_editor_core::model::host_path::HostPathBuf;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 pub type Fs = Arc<dyn FileSystem + Send + Sync>;
-
-/// Folders never walked: version control internals and build output.
-const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", ".hg", ".svn"];
 
 /// Where the server keeps what it keeps on a host, under its home folder
 /// `home`.
@@ -239,70 +240,74 @@ impl Workspace {
         signature(&self.fs(), p)
     }
 
-    /// Every file under the root as (absolute path, relative path): hidden
-    /// and ignored files left out. The walk runs on the host's side; the
-    /// ignore rules are read after it, through the filesystem too.
-    fn files(&self, max: usize, mut f: impl FnMut(&Path, &str) -> bool) -> Result<()> {
+    /// Every project file under the root as (absolute path, relative path),
+    /// as the editor lists them ([`project_files::for_each_file_blocking`]:
+    /// git's listing in a work tree, else a walk; hidden and ignored files,
+    /// and what `custom` matches, left out), at most `max`.
+    fn files(
+        &self,
+        custom: &CustomIgnore,
+        max: usize,
+        mut f: impl FnMut(&Path, &str) -> bool,
+    ) -> Result<()> {
         let cancel = AtomicBool::new(false);
-        let opts = WalkOptions {
-            skip_dirs: SKIP_DIRS,
-            max_entries: max,
-            ..WalkOptions::default()
-        };
-        let mut all: Vec<(PathBuf, String)> = Vec::new();
-        self.fs()
-            .walk(host(&self.root).as_host_path(), &opts, &cancel, &mut |e| {
-                if matches!(e.entry_type, EntryType::File) {
-                    all.push((e.path.to_host_path_buf().into(), e.rel.to_string()));
-                }
-                true
-            })?;
-        let mut ignores = GitIgnores::new(&self.root, self.fs());
-        for (abs, rel) in all {
-            if !ignores.is_ignored(&abs, false) && !f(&abs, &rel) {
-                break;
-            }
-        }
+        let mut seen = 0usize;
+        let spawner = self.authority.editor().process_spawner.clone();
+        // The git listing runs `git` on a runtime: the request's own (a
+        // server's requests run on its blocking pool), else the host's.
+        // Only asked whether one is current, not kept.
+        #[allow(clippy::disallowed_types)]
+        let _host_runtime = tokio::runtime::Handle::try_current()
+            .is_err()
+            .then(|| crate::workspace_server::host::authority::runtime().enter());
+        project_files::for_each_file_blocking(
+            &spawner,
+            &*self.fs(),
+            &self.root,
+            custom,
+            &cancel,
+            &mut |path, rel, _link| {
+                seen += 1;
+                seen <= max && f(path.as_path(), rel)
+            },
+        )?;
         Ok(())
     }
 
-    /// Files whose relative path matches `query`: every space-separated term
-    /// a subsequence of it, best (contiguous, then shortest) first.
-    pub fn find_files(&self, query: &str, limit: usize) -> Result<Vec<String>> {
-        let terms: Vec<Vec<char>> = query
-            .to_lowercase()
-            .split_whitespace()
-            .map(|t| t.chars().collect())
-            .collect();
-        let mut hits: Vec<(usize, usize, String)> = Vec::new();
-        self.files(500_000, |_, rel| {
-            let lower = rel.to_lowercase();
-            let mut contiguous = 0;
-            for t in &terms {
-                let mut it = lower.chars();
-                if !t.iter().all(|c| it.any(|x| x == *c)) {
-                    return true;
-                }
-                if lower.contains(&t.iter().collect::<String>()) {
-                    contiguous += 1;
-                }
+    /// Files whose relative path matches `query`, best first, by the
+    /// editor's fuzzy matcher (Quick Open's).
+    pub fn find_files(
+        &self,
+        custom: &CustomIgnore,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<String>> {
+        let mut hits: Vec<(i32, usize, String)> = Vec::new();
+        self.files(custom, 500_000, |_, rel| {
+            let m = crate::input::fuzzy::fuzzy_match(query, rel);
+            if m.matched {
+                hits.push((-m.score, rel.len(), rel.to_string()));
             }
-            hits.push((terms.len() - contiguous, rel.len(), rel.to_string()));
             true
         })?;
         hits.sort();
         Ok(hits.into_iter().take(limit).map(|(_, _, r)| r).collect())
     }
 
-    /// Matches of `pattern` across the workspace: each file searched by the
-    /// filesystem (on the host's side for a remote one).
+    /// Matches of `pattern` across the workspace's files on disk, each
+    /// searched by the filesystem (on the host's side for a remote one),
+    /// but for the files in `open`, whose matches `open` holds (searched in
+    /// their documents, unsaved edits and all): the editor's project search.
+    #[allow(clippy::too_many_arguments)]
     pub fn search(
         &self,
+        custom: &CustomIgnore,
         pattern: &str,
         is_regex: bool,
         case: bool,
         whole: bool,
         max: usize,
+        open: &HashMap<PathBuf, Vec<SearchMatch>>,
     ) -> Result<Value> {
         if is_regex {
             if let Err(e) = regex::Regex::new(pattern) {
@@ -311,7 +316,7 @@ impl Workspace {
         }
         let fs = self.fs();
         let mut paths = Vec::new();
-        self.files(200_000, |abs, rel| {
+        self.files(custom, 200_000, |abs, rel| {
             paths.push((abs.to_path_buf(), rel.to_string()));
             true
         })?;
@@ -327,17 +332,22 @@ impl Workspace {
                 truncated = true;
                 break;
             }
-            let opts = FileSearchOptions {
-                fixed_string: !is_regex,
-                case_sensitive: case,
-                whole_word: whole,
-                max_matches: left,
-            };
-            let found = match fs.search_file(host(&abs).as_host_path(), pattern, &opts) {
-                Ok(found) => found,
-                Err(e) => {
-                    unsearched.push(json!({"path": rel, "why": e.to_string()}));
-                    continue;
+            let found = match open.get(&abs) {
+                Some(found) => found.iter().take(left).cloned().collect(),
+                None => {
+                    let opts = FileSearchOptions {
+                        fixed_string: !is_regex,
+                        case_sensitive: case,
+                        whole_word: whole,
+                        max_matches: left,
+                    };
+                    match fs.search_file(host(&abs).as_host_path(), pattern, &opts) {
+                        Ok(found) => found,
+                        Err(e) => {
+                            unsearched.push(json!({"path": rel, "why": e.to_string()}));
+                            continue;
+                        }
+                    }
                 }
             };
             if !found.is_empty() {
@@ -436,7 +446,7 @@ mod tests {
         ] {
             ws.write_file(&r.join(p), t).unwrap();
         }
-        let mut found = ws.find_files("", 100).unwrap();
+        let mut found = ws.find_files(&CustomIgnore::default(), "", 100).unwrap();
         found.sort();
         assert_eq!(
             found,
@@ -447,7 +457,17 @@ mod tests {
                 "other/dist/kept.rs"
             ]
         );
-        let res = ws.search("needle", false, false, false, 100).unwrap();
+        let res = ws
+            .search(
+                &CustomIgnore::default(),
+                "needle",
+                false,
+                false,
+                false,
+                100,
+                &HashMap::new(),
+            )
+            .unwrap();
         let mut hits: Vec<&str> = res["matches"]
             .as_array()
             .unwrap()
@@ -486,6 +506,15 @@ mod tests {
     fn find_and_search_follow_ignore_rules() {
         let (_d, ws) = local_ws();
         let r = &ws.root;
+        // A git work tree: the listing is git's (the editor's).
+        let git = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(r)
+            .status();
+        if !git.is_ok_and(|s| s.success()) {
+            eprintln!("git is not available: skipped");
+            return;
+        }
         for (p, t) in [
             (".gitignore", "build/\n*.log\n!keep.log\n"),
             (".git/info/exclude", "secret.txt\n"),
@@ -500,13 +529,25 @@ mod tests {
         ] {
             ws.write_file(&r.join(p), t).unwrap();
         }
+        let mut rs = ws.find_files(&CustomIgnore::default(), "rs", 10).unwrap();
+        rs.sort();
+        assert_eq!(rs, ["src/lib.rs", "src/main.rs"]);
         assert_eq!(
-            ws.find_files("rs", 10).unwrap(),
-            ["src/lib.rs", "src/main.rs"]
+            ws.find_files(&CustomIgnore::default(), "smn", 10).unwrap(),
+            ["src/main.rs"]
         );
-        assert_eq!(ws.find_files("smn", 10).unwrap(), ["src/main.rs"]);
 
-        let res = ws.search("needle", false, false, false, 100).unwrap();
+        let res = ws
+            .search(
+                &CustomIgnore::default(),
+                "needle",
+                false,
+                false,
+                false,
+                100,
+                &HashMap::new(),
+            )
+            .unwrap();
         let mut hits: Vec<(String, u64)> = res["matches"]
             .as_array()
             .unwrap()
@@ -529,14 +570,64 @@ mod tests {
             ]
         );
         assert_eq!(res["files"], 3);
-        let whole = ws.search("needle", false, false, true, 100).unwrap();
+        let whole = ws
+            .search(
+                &CustomIgnore::default(),
+                "needle",
+                false,
+                false,
+                true,
+                100,
+                &HashMap::new(),
+            )
+            .unwrap();
         assert_eq!(whole["matches"].as_array().unwrap().len(), 3);
-        let case = ws.search("NEEDLE", false, true, false, 100).unwrap();
+        let case = ws
+            .search(
+                &CustomIgnore::default(),
+                "NEEDLE",
+                false,
+                true,
+                false,
+                100,
+                &HashMap::new(),
+            )
+            .unwrap();
         assert_eq!(case["matches"].as_array().unwrap().len(), 1);
-        let re = ws.search(r"fn \w+\(", true, false, false, 100).unwrap();
+        let re = ws
+            .search(
+                &CustomIgnore::default(),
+                r"fn \w+\(",
+                true,
+                false,
+                false,
+                100,
+                &HashMap::new(),
+            )
+            .unwrap();
         assert_eq!(re["matches"].as_array().unwrap().len(), 2);
-        assert!(ws.search("(", true, false, false, 100).is_err());
-        let capped = ws.search("needle", false, false, false, 2).unwrap();
+        assert!(ws
+            .search(
+                &CustomIgnore::default(),
+                "(",
+                true,
+                false,
+                false,
+                100,
+                &HashMap::new()
+            )
+            .is_err());
+        let capped = ws
+            .search(
+                &CustomIgnore::default(),
+                "needle",
+                false,
+                false,
+                false,
+                2,
+                &HashMap::new(),
+            )
+            .unwrap();
         assert_eq!(capped["matches"].as_array().unwrap().len(), 2);
         assert_eq!(capped["truncated"], true);
     }

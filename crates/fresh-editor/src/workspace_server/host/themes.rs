@@ -13,9 +13,14 @@ use fresh_editor_core::theme::{ThemeFile, ThemeLoader, ThemeRegistry};
 use serde_json::{json, Value};
 use std::sync::OnceLock;
 
+/// The editor's themes: the built-in ones and the user's own (their themes
+/// folder), loaded as the editor loads them.
 fn registry() -> &'static ThemeRegistry {
     static REGISTRY: OnceLock<ThemeRegistry> = OnceLock::new();
-    REGISTRY.get_or_init(|| ThemeLoader::embedded_only().load_all(&[]))
+    REGISTRY.get_or_init(|| match crate::config_io::DirectoryContext::from_system() {
+        Ok(dirs) => ThemeLoader::new(dirs.themes_dir()).load_all(&[]),
+        Err(_) => ThemeLoader::embedded_only().load_all(&[]),
+    })
 }
 
 /// `theme.list`: every theme's key and display name, in the editor's order,
