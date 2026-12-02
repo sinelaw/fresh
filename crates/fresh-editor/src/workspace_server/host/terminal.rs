@@ -225,6 +225,16 @@ struct Output {
     end: u64,
     exited: bool,
     activity: Activity,
+    /// Clients in this process that take the bytes as they come
+    /// ([`Terms::tap`]).
+    taps: Vec<std::sync::mpsc::Sender<TermOut>>,
+}
+
+/// A terminal's output, to a client in this process.
+#[derive(Debug)]
+pub enum TermOut {
+    Data(Vec<u8>),
+    Exit,
 }
 
 /// The last lines of text on the screen, roughly: the tail of the stream
@@ -367,6 +377,23 @@ impl Terms {
         command: Option<&str>,
         resume: Option<&str>,
     ) -> Result<u64> {
+        let builder = ws.authority.terminal(&ws.root, command);
+        self.open_command(room, builder, size, name, command, resume)
+    }
+
+    /// A terminal running `builder` as given (its program, arguments,
+    /// folder and environment): what an editor in this process asks for
+    /// its own terminals. `command` and `resume` are as [`Self::open`]
+    /// records them.
+    pub fn open_command(
+        &self,
+        room: Room,
+        builder: portable_pty::CommandBuilder,
+        size: (u16, u16),
+        name: Option<&str>,
+        command: Option<&str>,
+        resume: Option<&str>,
+    ) -> Result<u64> {
         let (cols, rows) = size;
         let pair = native_pty_system()
             .openpty(PtySize {
@@ -376,7 +403,6 @@ impl Terms {
                 pixel_height: 0,
             })
             .map_err(|e| anyhow!("{e}"))?;
-        let builder = ws.authority.terminal(&ws.root, command);
         let child = pair
             .slave
             .spawn_command(builder)
@@ -390,6 +416,7 @@ impl Terms {
             end: 0,
             exited: false,
             activity: Activity::new(Instant::now()),
+            taps: Vec::new(),
         }));
         {
             let out = out.clone();
@@ -408,13 +435,21 @@ impl Terms {
                             o.replay.drain(..over);
                             o.end += n as u64;
                             o.activity.scan(&buf[..n], Instant::now());
+                            o.taps
+                                .retain(|t| t.send(TermOut::Data(buf[..n].to_vec())).is_ok());
                             room.broadcast(
                                 &json!({"ev": "term.data", "term": id, "at": at, "data": b64(&buf[..n])}),
                             );
                         }
                     }
                 }
-                out.lock().unwrap().exited = true;
+                {
+                    let mut o = out.lock().unwrap();
+                    o.exited = true;
+                    for t in o.taps.drain(..) {
+                        let _ = t.send(TermOut::Exit);
+                    }
+                }
                 room.broadcast(&json!({"ev": "term.exit", "term": id}));
             });
         }
@@ -454,6 +489,29 @@ impl Terms {
         v["cols"] = json!(t.size.0);
         v["rows"] = json!(t.size.1);
         Ok(v)
+    }
+
+    /// Terminal `id`'s output as bytes, for a client in this process: what
+    /// the replay buffer holds, then each read as it comes, then its exit.
+    pub fn tap(&self, id: u64) -> Result<std::sync::mpsc::Receiver<TermOut>> {
+        let out = self
+            .map
+            .lock()
+            .unwrap()
+            .get(&id)
+            .map(|t| t.out.clone())
+            .ok_or_else(|| not_found(id))?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut o = out.lock().unwrap();
+        if !o.replay.is_empty() {
+            let _ = tx.send(TermOut::Data(o.replay.iter().copied().collect()));
+        }
+        if o.exited {
+            let _ = tx.send(TermOut::Exit);
+        } else {
+            o.taps.push(tx);
+        }
+        Ok(rx)
     }
 
     pub fn input(&self, id: u64, data: &[u8]) -> Result<()> {

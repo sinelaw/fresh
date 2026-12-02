@@ -167,8 +167,13 @@ impl Session {
         session
     }
 
+    /// Whether the workspace may run things: trusted here, and by its
+    /// host's trust (an editor hosting the server in its process brings
+    /// its own, which then decides; a server's own hosts trust everything).
     pub fn trusted(&self) -> bool {
         self.trusted.load(Ordering::SeqCst)
+            && self.ws.authority.editor().workspace_trust.level()
+                == crate::services::workspace_trust::TrustLevel::Trusted
     }
 
     /// The workspace's name: its root folder's.
@@ -480,6 +485,50 @@ impl Session {
         Ok(info)
     }
 
+    // ---- terminals: the typed API -------------------------------------
+
+    /// A terminal of `size` running `builder` exactly (its program,
+    /// arguments, folder and environment): an editor in this process's own
+    /// terminal, which the workspace's other clients see too.
+    pub fn term_spawn(
+        &self,
+        size: (u16, u16),
+        builder: portable_pty::CommandBuilder,
+    ) -> Result<u64> {
+        if !self.trusted() {
+            fail!(
+                Untrusted,
+                "workspace is restricted: trust it to run terminals"
+            );
+        }
+        let id = self
+            .terms
+            .open_command(self.room.clone(), builder, size, None, None, None)?;
+        self.publish_status();
+        Ok(id)
+    }
+
+    /// Terminal `id`'s output as bytes (see [`terminal::Terms::tap`]).
+    pub fn term_tap(&self, id: u64) -> Result<std::sync::mpsc::Receiver<terminal::TermOut>> {
+        self.terms.tap(id)
+    }
+
+    /// Bytes typed into terminal `id`.
+    pub fn term_input(&self, id: u64, data: &[u8]) -> Result<()> {
+        self.worked();
+        self.terms.input(id, data)
+    }
+
+    /// Size terminal `id`.
+    pub fn term_resize(&self, id: u64, cols: u16, rows: u16) -> Result<()> {
+        self.terms.resize(&self.room, id, cols.max(2), rows.max(2))
+    }
+
+    /// Stop terminal `id`.
+    pub fn term_close(&self, id: u64) {
+        self.terms.close(id);
+    }
+
     pub fn dispatch(&self, client: u64, op: &str, m: &Value) -> Result<Value> {
         let ws = &self.ws;
         // An untrusted workspace runs nothing of its own: no processes, no
@@ -495,6 +544,13 @@ impl Session {
         }
         Ok(match op {
             "workspace.trust" => {
+                // The host's trust too: an editor hosting the server keeps
+                // the project's decision there (a server's own hosts trust
+                // everything already).
+                let host = &self.ws.authority.editor().workspace_trust;
+                if host.level() != crate::services::workspace_trust::TrustLevel::Trusted {
+                    host.set_level(crate::services::workspace_trust::TrustLevel::Trusted);
+                }
                 if !self.trusted.swap(true, Ordering::SeqCst) {
                     // Documents opened while restricted get their language
                     // servers now.

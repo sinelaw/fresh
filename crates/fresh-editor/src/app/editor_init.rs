@@ -1158,7 +1158,7 @@ impl Editor {
     /// The connection of a local editor on `filesystem`: plain, or, when
     /// local mode on a workspace server is asked for
     /// ([`crate::workspace_server::authority::local_server_requested`]), on
-    /// one in this process for `working_dir`, its documents held there.
+    /// one in this process for `working_dir`.
     fn local_connection(
         filesystem: Arc<dyn FileSystem + Send + Sync>,
         working_dir: Option<&std::path::Path>,
@@ -1168,8 +1168,8 @@ impl Editor {
         if let Some(root) =
             working_dir.filter(|_| crate::workspace_server::authority::local_server_requested())
         {
-            // The server holds the folder's documents; its own authority
-            // reads the same disk, so this one goes on serving the rest.
+            // The editor's files, processes, terminals and documents are
+            // the server's; its local host reaches this filesystem.
             let fs = authority.filesystem.clone();
             match crate::workspace_server::authority::on_local_server(authority, root) {
                 Ok(connection) => return Arc::new(connection),

@@ -464,6 +464,27 @@ impl SessionScope {
 }
 
 impl Authority {
+    /// Another handle onto this same backend: the same filesystem, spawners,
+    /// trust and environment objects (not copies of them). For the editor on
+    /// a workspace server in its own process, whose authority is the
+    /// server workspace's own. Carries no shared documents.
+    pub fn share(&self) -> Authority {
+        Authority {
+            filesystem: self.filesystem.clone(),
+            process_spawner: self.process_spawner.clone(),
+            long_running_spawner: self.long_running_spawner.clone(),
+            terminal_wrapper: self.terminal_wrapper.clone(),
+            display_label: self.display_label.clone(),
+            path_translation: self.path_translation.clone(),
+            workspace_trust: self.workspace_trust.clone(),
+            env_provider: self.env_provider.clone(),
+            command_wrap: self.command_wrap.clone(),
+            shared_docs: None,
+        }
+    }
+}
+
+impl Authority {
     /// Build a local authority from a per-session [`SessionScope`] — the
     /// canonical per-session local constructor. Equivalent to
     /// [`Self::local`] but takes the scope as a unit so callers can't pass a

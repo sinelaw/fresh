@@ -259,6 +259,8 @@ pub struct Orchestrator {
     /// Whether workspaces start language servers (not when the editor in
     /// this process runs its own).
     language_servers: bool,
+    /// The trust and environment the hosts' programs run with.
+    host_env: authority::HostEnv,
 }
 
 /// How a new workspace's folder is made: a new git worktree, on a new
@@ -350,7 +352,15 @@ impl Orchestrator {
             slow,
             store,
             language_servers: true,
+            host_env: authority::HostEnv::default(),
         }
+    }
+
+    /// Hosts run their programs with `host_env`'s trust and environment:
+    /// an editor hosting the server in its process gives its own.
+    pub fn with_host_env(mut self, host_env: authority::HostEnv) -> Self {
+        self.host_env = host_env;
+        self
     }
 
     /// Workspaces start no language servers: the editor in this process
@@ -404,13 +414,13 @@ impl Orchestrator {
     /// kept.
     fn reach(&self, host: &HostSpec) -> Result<Arc<Authority>> {
         if *host == HostSpec::Local {
-            return Ok(Arc::new(authority::Authority::local()));
+            return Ok(Arc::new(authority::Authority::local_with(&self.host_env)));
         }
         let key = host.label();
         if let Some(a) = self.reached.lock().unwrap().get(&key) {
             return Ok(a.clone());
         }
-        let a = authority::connect(host, None, self.slow)
+        let a = authority::connect(host, None, self.slow, &self.host_env)
             .map_err(|e| err(Code::Failed, format!("cannot reach {key}: {e}")))?;
         self.reached.lock().unwrap().insert(key, a.clone());
         Ok(a)
@@ -537,8 +547,13 @@ impl Orchestrator {
 
     /// Reach a record's host, find its root there and start following it.
     fn start(&self, r: Record) -> Result<Arc<Session>> {
-        let authority = authority::connect(&r.meta.host, Some(Path::new(&r.root)), self.slow)
-            .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
+        let authority = authority::connect(
+            &r.meta.host,
+            Some(Path::new(&r.root)),
+            self.slow,
+            &self.host_env,
+        )
+        .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
         let root = PathBuf::from(&r.root);
         if !authority
             .fs()
@@ -599,7 +614,7 @@ impl Orchestrator {
             );
         }
         self.check_folder(o.folder)?;
-        let mut authority = authority::connect(&o.host, None, self.slow)
+        let mut authority = authority::connect(&o.host, None, self.slow, &self.host_env)
             .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
         let fs = authority.fs();
         if o.root.trim().is_empty() {
@@ -626,7 +641,7 @@ impl Orchestrator {
         };
         if matches!(o.host, HostSpec::Container { .. }) {
             // Its programs and terminals run at the folder, now known.
-            authority = authority::connect(&o.host, Some(&root), self.slow)
+            authority = authority::connect(&o.host, Some(&root), self.slow, &self.host_env)
                 .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
             check_mounted(&authority, &root)?;
         }
@@ -1005,7 +1020,7 @@ impl Orchestrator {
                 // (default: this machine), to import as workspaces.
                 self.known(client)?;
                 let host = host_in(m)?;
-                let authority = authority::connect(&host, None, self.slow)
+                let authority = authority::connect(&host, None, self.slow, &self.host_env)
                     .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
                 let fs = authority.fs();
                 let home = PathBuf::from(fs.home_dir()?);

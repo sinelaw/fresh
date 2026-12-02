@@ -34,7 +34,7 @@ use std::path::Path;
 use std::process::ExitStatus;
 use std::sync::Arc;
 
-use crate::workspace_server::host::authority::HostSpec;
+use crate::workspace_server::host::authority::{HostEnv, HostSpec};
 use crate::workspace_server::host::orchestrator::{Open, Orchestrator};
 use crate::workspace_server::host::session::Session;
 use crate::workspace_server::protocol::client::{error_code, Client, Killer, Pipe};
@@ -420,20 +420,196 @@ impl SharedDocs {
 /// line in the shell instead.
 pub const SERVER_SHELL: &str = "fresh-workspace-server-shell";
 
-/// Terminals on the workspace server's host: a PTY whose output is the
-/// server's `term.data`, whose input is `term.input`, and whose size is
-/// `term.resize`. The editor's own emulator draws it, as any terminal.
+/// Terminals on the workspace server's host: a PTY whose output, input and
+/// size are the server terminal's. The editor's own emulator draws it, as
+/// any terminal.
 pub struct ServerPty {
+    link: Arc<dyn TermLink>,
+}
+
+impl ServerPty {
+    /// Terminals of a server elsewhere, through `client`.
+    fn remote(client: Client, trust: Arc<WorkspaceTrust>, runtime: LiveRuntime) -> Self {
+        ServerPty {
+            link: Arc::new(RemoteTerms {
+                client,
+                trust,
+                runtime,
+            }),
+        }
+    }
+
+    /// Terminals of `session`, the server's in this process.
+    fn in_process(session: Arc<Session>) -> Self {
+        ServerPty {
+            link: Arc::new(SessionTerms(session)),
+        }
+    }
+}
+
+/// How the editor reaches the server's terminals.
+trait TermLink: Send + Sync {
+    /// Start a terminal of `size` running `cmd`; its output goes to `to`,
+    /// which is ended when it ends.
+    fn open(
+        &self,
+        size: portable_pty::PtySize,
+        cmd: portable_pty::CommandBuilder,
+        to: Arc<TermShared>,
+    ) -> anyhow::Result<u64>;
+    fn input(&self, term: u64, data: &[u8]) -> anyhow::Result<()>;
+    fn resize(&self, term: u64, cols: u16, rows: u16) -> anyhow::Result<()>;
+    fn close(&self, term: u64) -> anyhow::Result<()>;
+}
+
+/// A server elsewhere's terminals: `term.*` requests, `term.data` events.
+struct RemoteTerms {
     client: Client,
     trust: Arc<WorkspaceTrust>,
     runtime: LiveRuntime,
 }
 
+impl TermLink for RemoteTerms {
+    /// The server starts the user's shell itself (`cmd` is
+    /// [`SERVER_SHELL`]), or a command line in it: the command's program
+    /// and arguments, in the server's folder and environment.
+    fn open(
+        &self,
+        size: portable_pty::PtySize,
+        cmd: portable_pty::CommandBuilder,
+        to: Arc<TermShared>,
+    ) -> anyhow::Result<u64> {
+        let argv: Vec<String> = cmd
+            .get_argv()
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let command = match argv.split_first() {
+            None => None,
+            Some((p, _)) if p == SERVER_SHELL => None,
+            Some(_) => Some(
+                argv.iter()
+                    .map(|a| shell_quote(a))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
+        };
+        let req = msg::TermOpen {
+            cols: size.cols,
+            rows: size.rows,
+            name: None,
+            command,
+        };
+        let client = self.client.clone();
+        let trust = self.trust.clone();
+        let opened = self.runtime.block_on(async move {
+            match client.call(&req).await {
+                // The editor's trust allows a terminal: so does the
+                // server's workspace, now.
+                Err(e)
+                    if error_code(&e) == Some("untrusted")
+                        && trust.level() == TrustLevel::Trusted =>
+                {
+                    client.call(&msg::WorkspaceTrust {}).await?;
+                    client.call(&req).await
+                }
+                other => other,
+            }
+        })?;
+        let id = opened.term;
+        // Its output, until it ends.
+        let mut events = self.client.follow(Route::Term(id));
+        let client = self.client.clone();
+        let _forward = self.runtime.spawn(async move {
+            use base64::Engine;
+            while let Some(ev) = events.recv().await {
+                match ev {
+                    Event::TermData(d) => {
+                        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&d.data)
+                        {
+                            to.deliver(bytes);
+                        }
+                    }
+                    Event::TermExit { .. } => break,
+                    _ => {}
+                }
+            }
+            client.unfollow(Route::Term(id));
+            to.end();
+        });
+        Ok(id)
+    }
+
+    fn input(&self, term: u64, data: &[u8]) -> anyhow::Result<()> {
+        use base64::Engine;
+        let req = msg::TermInput {
+            term,
+            data: String::new(),
+            data64: Some(base64::engine::general_purpose::STANDARD.encode(data)),
+        };
+        let client = self.client.clone();
+        self.runtime
+            .block_on(async move { client.call(&req).await })?;
+        Ok(())
+    }
+
+    fn resize(&self, term: u64, cols: u16, rows: u16) -> anyhow::Result<()> {
+        let client = self.client.clone();
+        let req = msg::TermResize { term, cols, rows };
+        self.runtime
+            .block_on(async move { client.call(&req).await })?;
+        Ok(())
+    }
+
+    fn close(&self, term: u64) -> anyhow::Result<()> {
+        let client = self.client.clone();
+        self.runtime
+            .block_on(async move { client.call(&msg::TermClose { term }).await })?;
+        Ok(())
+    }
+}
+
+/// The terminals of the server in this process: its session, called.
+struct SessionTerms(Arc<Session>);
+
+impl TermLink for SessionTerms {
+    fn open(
+        &self,
+        size: portable_pty::PtySize,
+        cmd: portable_pty::CommandBuilder,
+        to: Arc<TermShared>,
+    ) -> anyhow::Result<u64> {
+        let id = self.0.term_spawn((size.cols, size.rows), cmd)?;
+        let out = self.0.term_tap(id)?;
+        std::thread::Builder::new()
+            .name("workspace-term".into())
+            .spawn(move || {
+                use crate::workspace_server::host::terminal::TermOut;
+                while let Ok(TermOut::Data(bytes)) = out.recv() {
+                    to.deliver(bytes);
+                }
+                to.end();
+            })?;
+        Ok(id)
+    }
+
+    fn input(&self, term: u64, data: &[u8]) -> anyhow::Result<()> {
+        self.0.term_input(term, data)
+    }
+
+    fn resize(&self, term: u64, cols: u16, rows: u16) -> anyhow::Result<()> {
+        self.0.term_resize(term, cols, rows)
+    }
+
+    fn close(&self, term: u64) -> anyhow::Result<()> {
+        self.0.term_close(term);
+        Ok(())
+    }
+}
+
 /// One server terminal, shared by its master, slave and child ends.
 struct TermShared {
-    client: Client,
-    trust: Arc<WorkspaceTrust>,
-    runtime: LiveRuntime,
+    link: Arc<dyn TermLink>,
     /// Its id on the server, once the slave started it.
     term: std::sync::Mutex<Option<u64>>,
     size: std::sync::Mutex<portable_pty::PtySize>,
@@ -446,6 +622,16 @@ struct TermShared {
 impl TermShared {
     fn term(&self) -> Option<u64> {
         *self.term.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Output read from the terminal, to its reader.
+    fn deliver(&self, bytes: Vec<u8>) {
+        let out = self.output.lock().unwrap_or_else(|e| e.into_inner());
+        // A reader that went away: the terminal is closing.
+        if let Some(tx) = out.as_ref() {
+            #[allow(clippy::let_underscore_must_use)]
+            let _ = tx.send(bytes);
+        }
     }
 
     fn end(&self) {
@@ -464,9 +650,7 @@ impl portable_pty::PtySystem for ServerPty {
     fn openpty(&self, size: portable_pty::PtySize) -> anyhow::Result<portable_pty::PtyPair> {
         let (tx, rx) = std::sync::mpsc::channel();
         let shared = Arc::new(TermShared {
-            client: self.client.clone(),
-            trust: self.trust.clone(),
-            runtime: self.runtime.clone(),
+            link: self.link.clone(),
             term: std::sync::Mutex::new(None),
             size: std::sync::Mutex::new(size),
             output: std::sync::Mutex::new(Some(tx)),
@@ -488,72 +672,9 @@ impl portable_pty::SlavePty for ServerSlave {
         cmd: portable_pty::CommandBuilder,
     ) -> anyhow::Result<Box<dyn portable_pty::Child + Send + Sync>> {
         let sh = &self.0;
-        let argv: Vec<String> = cmd
-            .get_argv()
-            .iter()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        // The user's shell as the server starts it, or a command line in it.
-        let command = match argv.split_first() {
-            None => None,
-            Some((p, _)) if p == SERVER_SHELL => None,
-            Some(_) => Some(
-                argv.iter()
-                    .map(|a| shell_quote(a))
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            ),
-        };
         let size = *sh.size.lock().unwrap_or_else(|e| e.into_inner());
-        let req = msg::TermOpen {
-            cols: size.cols,
-            rows: size.rows,
-            name: None,
-            command,
-        };
-        let client = sh.client.clone();
-        let trust = sh.trust.clone();
-        let opened = sh.runtime.block_on(async move {
-            match client.call(&req).await {
-                // The editor's trust allows a terminal: so does the
-                // server's workspace, now.
-                Err(e)
-                    if error_code(&e) == Some("untrusted")
-                        && trust.level() == TrustLevel::Trusted =>
-                {
-                    client.call(&msg::WorkspaceTrust {}).await?;
-                    client.call(&req).await
-                }
-                other => other,
-            }
-        })?;
-        let id = opened.term;
+        let id = sh.link.open(size, cmd, sh.clone())?;
         *sh.term.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
-        // Its output, until it ends.
-        let mut events = sh.client.follow(Route::Term(id));
-        let fwd = sh.clone();
-        let _forward = sh.runtime.spawn(async move {
-            use base64::Engine;
-            while let Some(ev) = events.recv().await {
-                match ev {
-                    Event::TermData(d) => {
-                        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&d.data)
-                        {
-                            let out = fwd.output.lock().unwrap_or_else(|e| e.into_inner());
-                            // A reader that went away: the terminal is closing.
-                            if let Some(tx) = out.as_ref() {
-                                #[allow(clippy::let_underscore_must_use)]
-                                let _ = tx.send(bytes);
-                            }
-                        }
-                    }
-                    Event::TermExit { .. } => break,
-                    _ => {}
-                }
-            }
-            fwd.client.unfollow(Route::Term(id));
-            fwd.end();
-        });
         Ok(Box::new(ServerChild(sh.clone())))
     }
 }
@@ -587,19 +708,12 @@ struct ServerWriter(Arc<TermShared>);
 
 impl std::io::Write for ServerWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        use base64::Engine;
         let Some(term) = self.0.term() else {
             return Err(std::io::Error::other("the terminal has not started"));
         };
-        let req = msg::TermInput {
-            term,
-            data: String::new(),
-            data64: Some(base64::engine::general_purpose::STANDARD.encode(buf)),
-        };
-        let client = self.0.client.clone();
         self.0
-            .runtime
-            .block_on(async move { client.call(&req).await })
+            .link
+            .input(term, buf)
             .map_err(|e| std::io::Error::other(e.to_string()))?;
         Ok(buf.len())
     }
@@ -613,15 +727,7 @@ impl portable_pty::MasterPty for ServerMaster {
     fn resize(&self, size: portable_pty::PtySize) -> anyhow::Result<()> {
         *self.0.size.lock().unwrap_or_else(|e| e.into_inner()) = size;
         if let Some(term) = self.0.term() {
-            let client = self.0.client.clone();
-            let req = msg::TermResize {
-                term,
-                cols: size.cols,
-                rows: size.rows,
-            };
-            self.0
-                .runtime
-                .block_on(async move { client.call(&req).await })?;
+            self.0.link.resize(term, size.cols, size.rows)?;
         }
         Ok(())
     }
@@ -677,10 +783,9 @@ impl std::fmt::Debug for ServerChild {
 impl portable_pty::ChildKiller for ServerChild {
     fn kill(&mut self) -> std::io::Result<()> {
         if let Some(term) = self.0.term() {
-            let client = self.0.client.clone();
             self.0
-                .runtime
-                .block_on(async move { client.call(&msg::TermClose { term }).await })
+                .link
+                .close(term)
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
         }
         Ok(())
@@ -794,11 +899,11 @@ pub fn connect(
                 command: SERVER_SHELL.to_string(),
                 args: Vec::new(),
                 manages_cwd: true,
-                pty: Some(PtyHost(Arc::new(ServerPty {
-                    client: client.clone(),
-                    trust: trust.clone(),
-                    runtime: rt.clone(),
-                }))),
+                pty: Some(PtyHost(Arc::new(ServerPty::remote(
+                    client.clone(),
+                    trust.clone(),
+                    rt.clone(),
+                )))),
             },
             display_label: label,
             path_translation: None,
@@ -825,35 +930,53 @@ pub fn local_server_requested() -> bool {
     std::env::var_os("FRESH_LOCAL_SERVER").is_some_and(|v| !v.is_empty() && v != "0")
 }
 
-/// Local mode on a workspace server of its own, in this process (one that
-/// starts no language servers: the editor runs its own): see
-/// [`share_documents`].
+/// Local mode: the editor on a workspace server of its own, in this
+/// process (see [`on_server`]), whose local host is the one `authority`
+/// reaches (its filesystem, trust and environment). The server starts no
+/// language servers: the editor runs its own.
 pub fn on_local_server(authority: Authority, root: &Path) -> anyhow::Result<Connection> {
-    let orch = Arc::new(Orchestrator::new(false, None).without_language_servers());
-    let (authority, keepalive) = share_documents(authority, root, orch)?;
+    let orch = Arc::new(
+        Orchestrator::new(false, None)
+            .without_language_servers()
+            .with_host_env(host_env_of(&authority)),
+    );
+    let (authority, keepalive) = on_server(orch, root)?;
     Ok(Connection {
         authority,
         keepalive: std::sync::Mutex::new(Some(Box::new(keepalive))),
     })
 }
 
-/// Local mode on the workspace server: `authority` (this machine's) keeps
-/// reaching files and processes itself, and its documents are the ones the
-/// server `orch`, running in this process, holds for the folder `root`, so
-/// another client of that server (a browser) edits the same ones.
-pub fn share_documents(
-    mut authority: Authority,
-    root: &Path,
-    orch: Arc<Orchestrator>,
-) -> anyhow::Result<(Authority, Keepalive)> {
+/// The host environment a server takes from an editor's local `authority`:
+/// its trust, environment and filesystem.
+pub fn host_env_of(authority: &Authority) -> HostEnv {
+    HostEnv {
+        trust: authority.workspace_trust.clone(),
+        env: authority.env_provider.clone(),
+        filesystem: Some(authority.filesystem.clone()),
+    }
+}
+
+/// The editor on a workspace server in its own process, as a library: no
+/// port, no requests, direct calls. Its authority is the server
+/// workspace's own (the same filesystem, spawners, trust and environment
+/// objects: `orch` must have been made with the editor's, see
+/// `Orchestrator::with_host_env`), its terminals are the server's, and its
+/// documents are the ones the server holds for the folder `root`, so the
+/// server's other clients (browsers) see and edit the same.
+pub fn on_server(orch: Arc<Orchestrator>, root: &Path) -> anyhow::Result<(Authority, Keepalive)> {
     let runtime = LiveRuntime::multi_thread("workspace-server", 2)
         .context("cannot start the workspace server's runtime")?;
-    let trusted = authority.workspace_trust.level() == TrustLevel::Trusted;
+    // Trusted here: the host's trust, the editor's, decides
+    // (`Session::trusted`).
     let root_str = root.to_string_lossy();
     let (session, _) = orch
-        .open(&Open::new(HostSpec::Local, &root_str, trusted))
+        .open(&Open::new(HostSpec::Local, &root_str, true))
         .with_context(|| format!("cannot open {} on the workspace server", root.display()))?;
-    // A client of it, for the events about what this editor holds.
+    let mut authority = session.ws.authority.editor().share();
+    authority.terminal_wrapper.pty =
+        Some(PtyHost(Arc::new(ServerPty::in_process(session.clone()))));
+    // A client of it, for the events about the documents this editor holds.
     let (client, _) = runtime.block_on(Client::in_process(orch, Some(session.id)))?;
     authority.shared_docs = Some(SharedDocs::in_process(client.clone(), session));
     Ok((
@@ -909,12 +1032,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         std::fs::write(root.join("a.txt"), "hello\n").unwrap();
-        let orch = Arc::new(Orchestrator::new(false, None).without_language_servers());
         let authority = Authority::local(
             Arc::new(WorkspaceTrust::permissive()),
             Arc::new(EnvProvider::inactive()),
         );
-        let (authority, _keep) = share_documents(authority, &root, orch.clone()).unwrap();
+        let orch = Arc::new(
+            Orchestrator::new(false, None)
+                .without_language_servers()
+                .with_host_env(host_env_of(&authority)),
+        );
+        let (authority, _keep) = on_server(orch.clone(), &root).unwrap();
 
         let state_dir = tempfile::tempdir().unwrap();
         let mut ed = crate::app::Editor::for_test(

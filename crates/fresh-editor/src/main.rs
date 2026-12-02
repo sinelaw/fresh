@@ -2085,23 +2085,21 @@ fn initialize_app(args: &Args) -> AnyhowResult<SetupState> {
         workspace_trust.level() == fresh::services::workspace_trust::TrustLevel::Trusted,
     );
     // Local mode on a workspace server in this process, when asked for:
-    // the folder's documents are held there.
+    // the editor's files, processes, terminals and documents are the
+    // server's.
     let (authority, remote_session) = if remote_info.is_none()
         && args.workspace_server.is_none()
         && fresh::workspace_server::authority::local_server_requested()
     {
-        let orch = std::sync::Arc::new(
-            fresh::workspace_server::host::orchestrator::Orchestrator::new(false, None)
-                .without_language_servers(),
-        );
-        let (authority, keepalive) = fresh::workspace_server::authority::share_documents(
+        let fresh::services::authority::Connection {
             authority,
-            &effective_working_dir,
-            orch,
+            keepalive,
+        } = fresh::workspace_server::authority::on_local_server(authority, &effective_working_dir)
+            .context("cannot start the workspace server")?;
+        (
+            authority,
+            keepalive.into_inner().unwrap_or_else(|e| e.into_inner()),
         )
-        .context("cannot start the workspace server")?;
-        let keepalive: Box<dyn std::any::Any + Send> = Box::new(keepalive);
-        (authority, Some(keepalive))
     } else {
         (authority, remote_session)
     };
@@ -3590,18 +3588,23 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
                 args,
                 &working_dir,
                 web_addr.is_some(),
+                // Its local host is this editor's (a remote session's
+                // server keeps one of its own).
+                remote_info
+                    .is_none()
+                    .then(|| fresh::workspace_server::authority::host_env_of(&authority)),
             )?))
         } else {
             None
         };
     let startup_authority = match (&workspace_server, remote_info.is_some()) {
         (Some(orch), false) => {
-            let (authority, keepalive) = fresh::workspace_server::authority::share_documents(
-                authority,
-                &working_dir,
-                orch.clone(),
-            )
-            .context("cannot start the workspace server")?;
+            // The daemon's editor on its server: the authority it was
+            // given is now the server's local host.
+            drop(authority);
+            let (authority, keepalive) =
+                fresh::workspace_server::authority::on_server(orch.clone(), &working_dir)
+                    .context("cannot start the workspace server")?;
             Some(std::sync::Arc::new(
                 fresh::services::authority::Connection {
                     authority,
@@ -3692,6 +3695,7 @@ fn daemon_workspace_server(
     args: &Args,
     working_dir: &std::path::Path,
     serving: bool,
+    host_env: Option<fresh::workspace_server::host::authority::HostEnv>,
 ) -> AnyhowResult<fresh::workspace_server::host::orchestrator::Orchestrator> {
     use fresh::workspace_server::host::orchestrator::{Orchestrator, Store};
     let paths = match &args.session_name {
@@ -3703,7 +3707,10 @@ fn daemon_workspace_server(
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "daemon".to_string());
-    let orch = Orchestrator::new(false, Some(Store::named(&format!("session-{name}"))?));
+    let mut orch = Orchestrator::new(false, Some(Store::named(&format!("session-{name}"))?));
+    if let Some(host_env) = host_env {
+        orch = orch.with_host_env(host_env);
+    }
     let orch = if serving {
         orch
     } else {

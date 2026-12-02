@@ -62,7 +62,16 @@ impl Authority {
 
     /// This machine.
     pub fn local() -> Self {
-        Self::new("local".into(), EditorAuthority::local(trust(), env()), None)
+        Self::local_with(&HostEnv::default())
+    }
+
+    /// This machine, its programs run with `with`'s trust and environment.
+    pub fn local_with(with: &HostEnv) -> Self {
+        let mut authority = EditorAuthority::local(with.trust.clone(), with.env.clone());
+        if let Some(fs) = &with.filesystem {
+            authority.filesystem = fs.clone();
+        }
+        Self::new("local".into(), authority, None)
     }
 
     /// The editor's authority this host is.
@@ -140,16 +149,31 @@ impl Authority {
     }
 }
 
-/// The trust the editor's authority is built with, which its spawners gate
-/// on. Allows everything: this server gates every process on its
-/// workspace's own trust (`Session::trusted`) before it asks.
-fn trust() -> Arc<WorkspaceTrust> {
-    Arc::new(WorkspaceTrust::permissive())
+/// The trust and environment a host's programs run with: its authority's
+/// spawners gate on the trust and take the environment.
+///
+/// A server of its own trusts everything here (it gates every process on
+/// its workspace's own trust, `Session::trusted`, before it asks) and runs
+/// programs in the host's own environment. An editor hosting the server in
+/// its process gives its own: the trust the user decided for the project,
+/// and the environment recipe they activated.
+#[derive(Clone)]
+pub struct HostEnv {
+    pub trust: Arc<WorkspaceTrust>,
+    pub env: Arc<EnvProvider>,
+    /// This machine's filesystem as the editor reaches it (none: the
+    /// real one).
+    pub filesystem: Option<Fs>,
 }
 
-/// No environment recipe: a program takes the host's own environment.
-fn env() -> Arc<EnvProvider> {
-    Arc::new(EnvProvider::inactive())
+impl Default for HostEnv {
+    fn default() -> Self {
+        HostEnv {
+            trust: Arc::new(WorkspaceTrust::permissive()),
+            env: Arc::new(EnvProvider::inactive()),
+            filesystem: None,
+        }
+    }
 }
 
 /// Which host a workspace is on, as the command line and `workspace.open`
@@ -191,7 +215,14 @@ impl HostSpec {
 /// filesystem call. `root` is the workspace's folder there, where a
 /// container runs its programs and terminals (`docker exec -w`); a container
 /// is not a connection, so it is reached again once the folder is known.
-pub fn connect(spec: &HostSpec, root: Option<&Path>, slow: bool) -> anyhow::Result<Arc<Authority>> {
+pub fn connect(
+    spec: &HostSpec,
+    root: Option<&Path>,
+    slow: bool,
+    with: &HostEnv,
+) -> anyhow::Result<Arc<Authority>> {
+    let trust = || with.trust.clone();
+    let env = || with.env.clone();
     use anyhow::anyhow;
     let root = root.map(|r| r.to_string_lossy().into_owned());
     let mut host = match spec {
@@ -258,7 +289,7 @@ pub fn connect(spec: &HostSpec, root: Option<&Path>, slow: bool) -> anyhow::Resu
             authority.filesystem = Arc::new(rfs);
             Authority::new("agent".into(), authority, Some(Box::new(rt)))
         }
-        HostSpec::Local => Authority::local(),
+        HostSpec::Local => Authority::local_with(with),
     };
     if slow {
         let fs = host.conn.authority.filesystem.clone();
@@ -287,6 +318,7 @@ mod tests {
             &HostSpec::Container { id: "dev-1".into() },
             Some(Path::new("/w")),
             false,
+            &HostEnv::default(),
         )
         .unwrap();
         let shell = argv(&a.terminal(Path::new("/w"), None));
