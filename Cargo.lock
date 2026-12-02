@@ -1480,6 +1480,7 @@ dependencies = [
  "fresh-ui",
  "fresh-update",
  "fresh-winterm",
+ "fresh-workspace-protocol",
  "ignore",
  "include_dir",
  "insta",
@@ -1537,6 +1538,7 @@ dependencies = [
  "fresh-i18n",
  "fresh-languages",
  "fresh-markers",
+ "fresh-workspace-protocol",
  "jsonc-parser",
  "libc",
  "nix 0.31.3",
@@ -1764,14 +1766,13 @@ dependencies = [
  "fresh-core",
  "fresh-editor",
  "fresh-editor-core",
+ "fresh-workspace-protocol",
  "futures-util",
  "globset",
- "ignore",
  "portable-pty",
  "regex",
  "serde",
  "serde_json",
- "similar",
  "tempfile",
  "tokio",
 ]
@@ -1783,6 +1784,17 @@ dependencies = [
  "crossterm",
  "tracing",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "fresh-workspace-protocol"
+version = "0.5.10"
+dependencies = [
+ "anyhow",
+ "base64",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

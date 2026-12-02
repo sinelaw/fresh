@@ -9,6 +9,7 @@ mod bookmarks;
 pub mod buffer_capabilities;
 mod buffer_close;
 mod buffer_config_resolve;
+mod buffer_edits;
 mod buffer_groups;
 pub(crate) mod buffer_images;
 mod buffer_management;
@@ -101,6 +102,7 @@ mod search_ops;
 mod search_scan;
 mod settings_actions;
 mod settings_prompts;
+pub(crate) mod shared_docs;
 mod shell_command;
 pub(crate) mod shell_host;
 pub(crate) mod shell_style;
@@ -173,6 +175,11 @@ pub fn editor_tick(
         needs_render = true;
     }
     if editor.process_line_scan() {
+        needs_render = true;
+    }
+    // Buffers shared with a workspace server's other clients: send what
+    // was edited here, apply what was edited there.
+    if editor.sync_shared_docs() {
         needs_render = true;
     }
     // Repair any LSP document whose change stream was broken while its server

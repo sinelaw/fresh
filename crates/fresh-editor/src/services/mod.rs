@@ -14,6 +14,8 @@ pub mod env_provider;
 pub mod fd_wait;
 pub mod file_watcher;
 pub mod fs;
+/// Git's ignore rules, as git applies them (the explorer, file finding).
+pub mod gitignore;
 #[cfg(target_os = "linux")]
 pub use fresh_input_parser::gpm;
 /// Outbound HTTP(S); the only place `ureq`/TLS is used (gated by `http`).
@@ -48,4 +50,5 @@ pub mod tracing_setup;
 #[cfg(all(unix, feature = "runtime"))]
 pub mod tty_input;
 pub mod warning_log;
+pub mod workspace_server;
 pub mod workspace_trust;

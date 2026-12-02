@@ -14,7 +14,6 @@
 //! glance: the title a program sets (OSC 0/2), the bell, and when output last
 //! came, from which a terminal's state is read ([`State`]).
 
-use crate::authority::{Authority, HostProc};
 use crate::hub::Room;
 use crate::workspace::Workspace;
 use anyhow::{anyhow, Result};
@@ -275,9 +274,6 @@ struct Term {
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn Child + Send + Sync>,
     size: (u16, u16),
-    authority: Arc<dyn Authority>,
-    /// The shell on the host.
-    host: HostProc,
     /// The name it was opened with.
     name: String,
     /// The command it runs, `None` for an interactive shell.
@@ -377,7 +373,7 @@ impl Terms {
                 pixel_height: 0,
             })
             .map_err(|e| anyhow!("{e}"))?;
-        let (builder, host) = ws.authority.shell_command(&ws.root, command);
+        let builder = ws.authority.terminal(&ws.root, command);
         let child = pair
             .slave
             .spawn_command(builder)
@@ -394,7 +390,6 @@ impl Terms {
         }));
         {
             let out = out.clone();
-            let (authority, host) = (ws.authority.clone(), host.clone());
             std::thread::spawn(move || {
                 let mut buf = [0u8; 32768];
                 loop {
@@ -418,9 +413,6 @@ impl Terms {
                 }
                 out.lock().unwrap().exited = true;
                 room.broadcast(&json!({"ev": "term.exit", "term": id}));
-                // The shell's pid file outlives it (the shell replaced the
-                // script that would have removed it).
-                authority.release(&host);
             });
         }
         let name = name
@@ -435,8 +427,6 @@ impl Terms {
                 master: pair.master,
                 child,
                 size: (cols, rows),
-                authority: ws.authority.clone(),
-                host,
                 name,
                 command: command.map(str::to_string),
                 resume: resume.map(str::to_string),
@@ -463,10 +453,10 @@ impl Terms {
         Ok(v)
     }
 
-    pub fn input(&self, id: u64, data: &str) -> Result<()> {
+    pub fn input(&self, id: u64, data: &[u8]) -> Result<()> {
         let mut m = self.map.lock().unwrap();
         let t = m.get_mut(&id).ok_or_else(|| not_found(id))?;
-        t.writer.write_all(data.as_bytes())?;
+        t.writer.write_all(data)?;
         t.writer.flush()?;
         Ok(())
     }
@@ -494,18 +484,10 @@ impl Terms {
     pub fn close(&self, id: u64) {
         let term = self.map.lock().unwrap().remove(&id);
         if let Some(mut t) = term {
-            // A hang-up to the shell on the host (it passes it on to its
-            // jobs), then the local end. The local child lives as long as
-            // the shell (or the link to it): only a running one is stopped.
-            let running = matches!(t.child.try_wait(), Ok(None));
-            if running {
-                t.authority.stop(&t.host);
-            }
+            // The local end: the shell (or the `ssh`/`docker` client
+            // reaching it, whose PTY hangs up the shell on the host).
             let _ = t.child.kill();
             let _ = t.child.wait();
-            if running {
-                t.authority.release(&t.host);
-            }
         }
     }
 

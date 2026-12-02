@@ -61,6 +61,7 @@ pub fn capture(req: &CaptureRequest) -> Result<CapturedImage, String> {
     let term_rows = rows.saturating_add(1);
     let (cw, ch) = req.cell;
     let pair = super::manager::open_pty(
+        None,
         cols,
         term_rows,
         cols.saturating_mul(cw),

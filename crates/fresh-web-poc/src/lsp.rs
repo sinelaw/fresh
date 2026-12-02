@@ -11,7 +11,7 @@
 //! server asks of the workspace (`workspace/applyEdit`) is answered by the
 //! workspace's handler.
 
-use crate::authority::{Authority, HostProc};
+use crate::authority::runtime;
 use crate::workspace::Workspace;
 use anyhow::{anyhow, Result};
 use fresh_core::file_uri::{file_uri_to_path, path_to_file_uri};
@@ -19,11 +19,11 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+use tokio::sync::oneshot;
 
 /// Called with every notification a server sends (`method`, `params`).
 pub type OnNotify = Arc<dyn Fn(&str, ServerEvent) + Send + Sync>;
@@ -66,12 +66,33 @@ pub struct Server {
     ended: Arc<AtomicBool>,
     capabilities: Arc<Mutex<Capabilities>>,
     next_id: AtomicI64,
-    child: Mutex<Child>,
-    authority: Arc<dyn Authority>,
-    host: HostProc,
+    /// Kills the process (the server here, or the `ssh`/`docker` client
+    /// reaching it); dropped, it kills it too.
+    kill: Mutex<Option<oneshot::Sender<()>>>,
+    /// How its process exited, once it did.
+    exit: Arc<Mutex<Option<String>>>,
 }
 
-fn write_msg(w: &mut ChildStdin, msg: &Value) -> std::io::Result<()> {
+/// A stream of a process the editor's spawner started (an async one), read
+/// or written from a thread of this server.
+struct Blocking<T>(T);
+
+impl<T: tokio::io::AsyncRead + Unpin> Read for Blocking<T> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        runtime().block_on(tokio::io::AsyncReadExt::read(&mut self.0, buf))
+    }
+}
+
+impl<T: tokio::io::AsyncWrite + Unpin> Write for Blocking<T> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        runtime().block_on(tokio::io::AsyncWriteExt::write(&mut self.0, buf))
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        runtime().block_on(tokio::io::AsyncWriteExt::flush(&mut self.0))
+    }
+}
+
+fn write_msg(w: &mut impl Write, msg: &Value) -> std::io::Result<()> {
     let body = msg.to_string();
     write!(w, "Content-Length: {}\r\n\r\n{}", body.len(), body)?;
     w.flush()
@@ -105,14 +126,37 @@ impl Server {
         on_notify: OnNotify,
         on_request: OnRequest,
     ) -> Result<Arc<Self>> {
-        let (mut command, host) = ws.authority.command(&cmd[0], &cmd[1..], &ws.root);
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let mut stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
-        let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
+        let mut child = ws
+            .authority
+            .spawn_stdio(&cmd[0], &cmd[1..], Vec::new(), &ws.root)?;
+        let mut stdin = Blocking(child.take_stdin().ok_or_else(|| anyhow!("no stdin"))?);
+        let stdout = Blocking(child.take_stdout().ok_or_else(|| anyhow!("no stdout"))?);
+        if let Some(mut stderr) = child.take_stderr() {
+            // Read and dropped, so a full pipe never stalls the server.
+            runtime().spawn(async move {
+                let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+            });
+        }
+        let (kill, killed) = oneshot::channel::<()>();
+        let exit: Arc<Mutex<Option<String>>> = Arc::default();
+        {
+            let exit = exit.clone();
+            runtime().spawn(async move {
+                let stop = tokio::select! {
+                    status = child.wait() => {
+                        *exit.lock().unwrap() = Some(match status {
+                            Ok(s) => s.to_string(),
+                            Err(e) => e.to_string(),
+                        });
+                        false
+                    }
+                    _ = killed => true,
+                };
+                if stop {
+                    let _ = child.kill().await;
+                }
+            });
+        }
         let (queue, rx): (Sender<Value>, Receiver<Value>) = channel();
         let pending: Arc<Mutex<HashMap<i64, Sender<Value>>>> = Arc::default();
         let ended = Arc::new(AtomicBool::new(false));
@@ -127,9 +171,8 @@ impl Server {
             ended: ended.clone(),
             capabilities: capabilities.clone(),
             next_id: AtomicI64::new(1),
-            child: Mutex::new(child),
-            authority: ws.authority.clone(),
-            host,
+            kill: Mutex::new(Some(kill)),
+            exit,
         });
 
         let on_offers = on_notify.clone();
@@ -358,9 +401,9 @@ impl Server {
 
     /// Why it ended, as its process says.
     fn ending(&self) -> String {
-        match self.child.lock().unwrap().try_wait() {
-            Ok(Some(status)) => format!("the {} language server exited ({status})", self.language),
-            _ => format!("the {} language server stopped answering", self.language),
+        match self.exit.lock().unwrap().as_deref() {
+            Some(status) => format!("the {} language server exited ({status})", self.language),
+            None => format!("the {} language server stopped answering", self.language),
         }
     }
 
@@ -392,17 +435,8 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        // The local child lives as long as the server on the host (or the
-        // link to it): only a running one is stopped there.
-        let mut child = self.child.lock().unwrap();
-        let running = matches!(child.try_wait(), Ok(None));
-        if running {
-            self.authority.stop(&self.host);
-        }
-        let _ = child.kill();
-        let _ = child.wait();
-        if running {
-            self.authority.release(&self.host);
+        if let Some(kill) = self.kill.lock().unwrap().take() {
+            let _ = kill.send(());
         }
     }
 }
@@ -723,19 +757,6 @@ pub const LANGUAGES: &[&str] = &[
     "go",
 ];
 
-/// A shell script printing, one per line, each of `programs` found on the
-/// `PATH`.
-fn probe_script(programs: &[String]) -> String {
-    let words: Vec<String> = programs
-        .iter()
-        .map(|p| format!("'{}'", p.replace('\'', "'\\''")))
-        .collect();
-    format!(
-        "for p in {}; do command -v \"$p\" >/dev/null 2>&1 && echo \"$p\"; done; true",
-        words.join(" ")
-    )
-}
-
 impl Lsp {
     pub fn new(ws: Arc<Workspace>, on_notify: OnNotify, on_request: OnRequest) -> Self {
         Lsp {
@@ -755,27 +776,20 @@ impl Lsp {
                 .collect();
             programs.sort();
             programs.dedup();
-            self.ws
-                .authority
-                .command("sh", &["-c".into(), probe_script(&programs)], &self.ws.root)
-                .0
-                .stdin(Stdio::null())
-                .stderr(Stdio::null())
-                .output()
-                .map(|o| {
-                    String::from_utf8_lossy(&o.stdout)
-                        .lines()
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_else(|e| {
-                    // No server can be found: say why, where it is seen.
-                    eprintln!(
-                        "{}: could not look for language servers: {e}",
-                        self.ws.root.display()
-                    );
-                    HashSet::new()
-                })
+            // Asked of the spawner that starts the servers, so a program is
+            // found on the `PATH` it will be started with.
+            let spawner = self.ws.authority.editor().long_running_spawner.clone();
+            runtime().block_on(async {
+                let found = futures_util::future::join_all(
+                    programs.iter().map(|p| spawner.command_exists(p)),
+                )
+                .await;
+                programs
+                    .into_iter()
+                    .zip(found)
+                    .filter_map(|(p, ok)| ok.then_some(p))
+                    .collect()
+            })
         })
     }
 

@@ -184,6 +184,12 @@ struct Cli {
     #[arg(long, hide = true, value_name = "URL")]
     ssh_url: Option<String>,
 
+    /// Open the workspace through a workspace server (`host:port`, e.g. a
+    /// running `fresh-poc`): files, processes and language servers on its
+    /// machine, shared with the browsers attached to it.
+    #[arg(long, value_name = "ADDR")]
+    workspace_server: Option<String>,
+
     // === Deprecated flags from pre-subcommand CLI (hidden, with warnings) ===
     /// [deprecated: use `fresh config show`]
     #[arg(long, hide = true)]
@@ -270,6 +276,8 @@ struct Args {
     /// when the client saw an `ssh://` / scp-style remote in
     /// `files`.  Populated only for the daemon side.
     ssh_url: Option<String>,
+    /// The workspace server to work through (`--workspace-server`).
+    workspace_server: Option<String>,
     /// Forwarded to the detached daemon by `spawn_server_detached` when the
     /// client was a bare `fresh` and `auto_attach` was on.  Populated
     /// only for the daemon side.
@@ -633,6 +641,7 @@ impl From<Cli> for Args {
             init,
             server: cli.server,
             ssh_url: cli.ssh_url,
+            workspace_server: cli.workspace_server,
             orchestrator_mode: cli.orchestrator_mode,
             attach,
             list_sessions,
@@ -716,7 +725,7 @@ struct SetupState {
     /// startup never blocks on a container.
     authority: fresh::services::authority::Authority,
     /// Remote session resources - must be kept alive for remote editing
-    _remote_session: Option<RemoteSession>,
+    _remote_session: Option<Box<dyn std::any::Any + Send>>,
     /// Key translator for input calibration
     key_translator: KeyTranslator,
     #[cfg(target_os = "linux")]
@@ -1666,7 +1675,9 @@ struct RemoteSession {
 /// connection handle and its reconnect task).
 struct StartupAuthority {
     authority: fresh::services::authority::Authority,
-    remote_session: Option<RemoteSession>,
+    /// What keeps the session's connection alive (SSH, or a workspace
+    /// server).
+    remote_session: Option<Box<dyn std::any::Any + Send>>,
 }
 
 /// Pick the startup authority. Per principle 6, defaults to
@@ -1686,6 +1697,34 @@ fn create_startup_authority(
             remote_session: None,
         })
     }
+}
+
+/// Reach the workspace server at `addr` and open, on its machine, the
+/// folder this launch names: the one directory given, else the current
+/// directory (the server is usually on this machine, so the path means the
+/// same there).
+fn connect_workspace_server(
+    addr: &str,
+    file_locations: &[FileLocation],
+    trust: &std::sync::Arc<fresh::services::workspace_trust::WorkspaceTrust>,
+    env: &std::sync::Arc<fresh::services::env_provider::EnvProvider>,
+) -> AnyhowResult<StartupAuthority> {
+    let cwd = std::env::current_dir().context("no current directory")?;
+    let root = match file_locations {
+        [one] if one.path.is_dir() => cwd.join(&one.path),
+        _ => cwd,
+    };
+    eprintln!(
+        "Connecting to the workspace server at {addr} for {}...",
+        root.display()
+    );
+    let (authority, keepalive) =
+        fresh::services::workspace_server::connect(addr, &root, trust.clone(), env.clone())
+            .with_context(|| format!("cannot use the workspace server at {addr}"))?;
+    Ok(StartupAuthority {
+        authority,
+        remote_session: Some(Box::new(keepalive)),
+    })
 }
 
 /// Establish SSH connection to remote host and return `Authority::ssh`.
@@ -1777,11 +1816,11 @@ fn connect_remote(
             trust.clone(),
             env.clone(),
         ),
-        remote_session: Some(RemoteSession {
+        remote_session: Some(Box::new(RemoteSession {
             _connection: connection,
             _runtime: rt,
             _reconnect_handle: reconnect_handle,
-        }),
+        })),
     })
 }
 
@@ -1974,7 +2013,12 @@ fn initialize_app(args: &Args) -> AnyhowResult<SetupState> {
     let StartupAuthority {
         authority,
         remote_session,
-    } = create_startup_authority(&remote_info, &workspace_trust, &env_provider)?;
+    } = match args.workspace_server.as_deref() {
+        Some(addr) => {
+            connect_workspace_server(addr, &file_locations, &workspace_trust, &env_provider)?
+        }
+        None => create_startup_authority(&remote_info, &workspace_trust, &env_provider)?,
+    };
     tracing::info!("Startup authority ready");
 
     let mut working_dir = None;
@@ -3600,8 +3644,7 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
         Vec::new()
     };
 
-    let session_keepalive: Option<Box<dyn std::any::Any + Send>> =
-        remote_session.map(|rs| Box::new(rs) as Box<dyn std::any::Any + Send>);
+    let session_keepalive: Option<Box<dyn std::any::Any + Send>> = remote_session;
     let startup_authority = if remote_info.is_some() {
         Some(std::sync::Arc::new(
             fresh::services::authority::Connection::plain(authority),
@@ -7006,9 +7049,7 @@ fn real_main() -> AnyhowResult<()> {
     // The startup session's keepalive travels with its connection.
     let mut current_authority = std::sync::Arc::new(fresh::services::authority::Connection {
         authority: startup_authority,
-        keepalive: std::sync::Mutex::new(
-            remote_session.map(|rs| Box::new(rs) as Box<dyn std::any::Any + Send>),
-        ),
+        keepalive: std::sync::Mutex::new(remote_session),
     });
 
     // The tracing log paths the status bar's and the warning indicator's

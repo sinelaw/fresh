@@ -1,27 +1,45 @@
-//! Processes run on the workspace's host for a client (a plugin's
-//! `runOnTarget`, `spawnProcess`), and paths a client watches.
+//! Processes run on the workspace's host for a client — run to their end
+//! (a plugin's `runOnTarget`, `spawnProcess`), or piped (`proc.pipe`: a
+//! client's language server, the editor's remote agent) — and paths a
+//! client watches.
 
-use crate::authority::{Authority, HostProc};
+use crate::authority::runtime;
 use crate::hub::Room;
 use crate::workspace::Workspace;
 use anyhow::Result;
+use base64::Engine;
+use fresh::services::remote::{ChildIn, ChildOut};
 use serde_json::json;
 use std::collections::HashMap;
-use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tokio::sync::oneshot;
 
-/// A running process: the local child (the program here, or the `ssh` or
-/// `docker` client reaching it) and the process on the host.
+/// A running process: who started it, what kills it (taken once it was
+/// killed), and a piped one's standard input (taken once closed).
 struct Running {
     client: u64,
-    child: Child,
-    authority: Arc<dyn Authority>,
-    host: HostProc,
-    stopped: bool,
+    kill: Option<oneshot::Sender<()>>,
+    stdin: Option<Arc<tokio::sync::Mutex<ChildIn>>>,
+}
+
+/// Forward a pipe's output stream to its client as `proc.data`, until it
+/// ends.
+async fn forward(room: Room, client: u64, id: u64, stream: &'static str, mut out: ChildOut) {
+    use tokio::io::AsyncReadExt;
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        match out.read(&mut buf).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => room.send(
+                client,
+                &json!({"ev": "proc.data", "proc": id, "stream": stream,
+                        "data": base64::engine::general_purpose::STANDARD.encode(&buf[..n])}),
+            ),
+        }
+    }
 }
 
 type Table = Arc<Mutex<HashMap<u64, Running>>>;
@@ -32,30 +50,21 @@ pub struct Procs {
     next: AtomicU64,
 }
 
-/// Stop process `id` on its host, then its local child. The local child
-/// lives as long as the host process (or the link to it), so only one still
-/// running is stopped. Returns whether it was running.
+/// Kill process `id` through the spawner that started it. Returns whether
+/// it was running (and not already killed).
 fn stop(running: &Table, id: u64) -> bool {
-    let target = {
-        let mut m = running.lock().unwrap();
-        m.get_mut(&id).and_then(|r| {
-            let alive = matches!(r.child.try_wait(), Ok(None));
-            r.stopped |= alive;
-            alive.then(|| (r.authority.clone(), r.host.clone()))
-        })
-    };
-    let Some((authority, host)) = target else {
-        return false;
-    };
-    authority.stop(&host);
-    if let Some(r) = running.lock().unwrap().get_mut(&id) {
-        let _ = r.child.kill();
-    }
-    true
+    let kill = running
+        .lock()
+        .unwrap()
+        .get_mut(&id)
+        .and_then(|r| r.kill.take());
+    kill.is_some_and(|k| k.send(()).is_ok())
 }
 
 impl Procs {
-    /// Start `program`; its result is sent to `client` as `proc.exit`.
+    /// Start `program` through the host's spawner; its result is sent to
+    /// `client` as `proc.exit` (with the reason in `stderr` when it could
+    /// not be started).
     pub fn run(
         &self,
         room: Room,
@@ -68,62 +77,38 @@ impl Procs {
         let cwd = cwd
             .map(|c| ws.resolve(c))
             .unwrap_or_else(|| ws.root.clone());
-        let (mut cmd, host) = ws.authority.command(program, args, &cwd);
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
         let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
-        // A program that can't be started fails the request itself.
-        let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("{program}: {e}"))?;
-        let mut out = child.stdout.take();
-        let mut err = child.stderr.take();
-        let out_t = std::thread::spawn(move || {
-            let mut s = Vec::new();
-            if let Some(o) = out.as_mut() {
-                let _ = o.read_to_end(&mut s);
-            }
-            String::from_utf8_lossy(&s).into_owned()
-        });
-        let err_t = std::thread::spawn(move || {
-            let mut s = Vec::new();
-            if let Some(o) = err.as_mut() {
-                let _ = o.read_to_end(&mut s);
-            }
-            String::from_utf8_lossy(&s).into_owned()
-        });
+        let (tx, rx) = oneshot::channel();
         self.running.lock().unwrap().insert(
             id,
             Running {
                 client,
-                child,
-                authority: ws.authority.clone(),
-                host,
-                stopped: false,
+                kill: Some(tx),
+                stdin: None,
             },
         );
+        let spawner = ws.authority.editor().process_spawner.clone();
         let running = self.running.clone();
-        std::thread::spawn(move || {
-            // Its exit code; none when a signal ended it, or it was stopped.
-            let code: Option<i32> = loop {
-                let status = {
-                    let mut m = running.lock().unwrap();
-                    match m.get_mut(&id) {
-                        Some(r) => r.child.try_wait().ok().flatten(),
-                        None => break None,
-                    }
-                };
-                if let Some(s) = status {
-                    break s.code();
-                }
-                std::thread::sleep(Duration::from_millis(10));
+        let (program, args) = (program.to_string(), args.to_vec());
+        let cwd = cwd.to_string_lossy().into_owned();
+        runtime().spawn(async move {
+            let result = spawner
+                .spawn_cancellable(program.clone(), args, Some(cwd), None, rx)
+                .await;
+            let killed = running
+                .lock()
+                .unwrap()
+                .remove(&id)
+                .is_none_or(|r| r.kill.is_none());
+            // Its exit code; none when a signal ended it, or it was killed.
+            let (code, stdout, stderr) = match result {
+                Ok(o) => (
+                    (!killed && o.exit_code != -1).then_some(o.exit_code),
+                    o.stdout,
+                    o.stderr,
+                ),
+                Err(e) => (None, String::new(), format!("{program}: {e}")),
             };
-            let ended = running.lock().unwrap().remove(&id);
-            // A stop that raced the process's own end leaves its marker.
-            if let Some(r) = ended.filter(|r| r.stopped) {
-                r.authority.release(&r.host);
-            }
-            let stdout = out_t.join().unwrap_or_default();
-            let stderr = err_t.join().unwrap_or_default();
             room.send(
                 client,
                 &json!({"ev": "proc.exit", "proc": id, "code": code, "stdout": stdout, "stderr": stderr}),
@@ -132,15 +117,128 @@ impl Procs {
         Ok(id)
     }
 
-    /// Kill process `id` and its process group on the host. Returns whether
-    /// it was running.
+    /// Start `program` piped to `client`: its output comes as `proc.data`
+    /// events and its end as `proc.exit`, and `proc.write` feeds its input.
+    /// `feed` is written to its input first (the agent's source, for the
+    /// agent's bootstrap).
+    #[allow(clippy::too_many_arguments)]
+    pub fn pipe(
+        &self,
+        room: Room,
+        ws: &Workspace,
+        client: u64,
+        program: &str,
+        args: &[String],
+        env: Vec<(String, String)>,
+        cwd: Option<&str>,
+        feed: Option<&[u8]>,
+    ) -> Result<u64> {
+        use tokio::io::AsyncWriteExt;
+        let cwd = cwd
+            .map(|c| ws.resolve(c))
+            .unwrap_or_else(|| ws.root.clone());
+        let mut child = ws.authority.spawn_stdio(program, args, env, &cwd)?;
+        let mut stdin = child
+            .take_stdin()
+            .ok_or_else(|| anyhow::anyhow!("{program}: no standard input"))?;
+        if let Some(bytes) = feed {
+            runtime().block_on(async {
+                stdin.write_all(bytes).await?;
+                stdin.flush().await
+            })?;
+        }
+        let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+        let (tx, rx) = oneshot::channel::<()>();
+        self.running.lock().unwrap().insert(
+            id,
+            Running {
+                client,
+                kill: Some(tx),
+                stdin: Some(Arc::new(tokio::sync::Mutex::new(stdin))),
+            },
+        );
+        let out = child
+            .take_stdout()
+            .map(|o| runtime().spawn(forward(room.clone(), client, id, "out", o)));
+        let err = child
+            .take_stderr()
+            .map(|e| runtime().spawn(forward(room.clone(), client, id, "err", e)));
+        let running = self.running.clone();
+        runtime().spawn(async move {
+            let killed = tokio::select! {
+                status = child.wait() => {
+                    // Its output may still be in flight: it goes first.
+                    for t in [out, err].into_iter().flatten() {
+                        let _ = t.await;
+                    }
+                    running.lock().unwrap().remove(&id);
+                    room.send(client, &json!({"ev": "proc.exit", "proc": id,
+                        "code": status.ok().and_then(|s| s.code())}));
+                    return;
+                }
+                k = rx => k.is_ok(),
+            };
+            if killed {
+                // With its process group, on its host.
+                let _ = child.kill().await;
+            }
+            for t in [out, err].into_iter().flatten() {
+                let _ = t.await;
+            }
+            running.lock().unwrap().remove(&id);
+            room.send(
+                client,
+                &json!({"ev": "proc.exit", "proc": id, "code": null}),
+            );
+        });
+        Ok(id)
+    }
+
+    /// Write `data` to piped process `id`'s standard input.
+    pub fn write(&self, id: u64, data: &[u8]) -> Result<()> {
+        use tokio::io::AsyncWriteExt;
+        let stdin = self
+            .running
+            .lock()
+            .unwrap()
+            .get(&id)
+            .and_then(|r| r.stdin.clone())
+            .ok_or_else(|| {
+                crate::error::err(
+                    crate::error::Code::NotFound,
+                    format!("no input for process {id}"),
+                )
+            })?;
+        runtime().block_on(async {
+            let mut w = stdin.lock().await;
+            w.write_all(data).await?;
+            w.flush().await
+        })?;
+        Ok(())
+    }
+
+    /// End piped process `id`'s standard input.
+    pub fn close_stdin(&self, id: u64) -> Result<()> {
+        use tokio::io::AsyncWriteExt;
+        let stdin = self
+            .running
+            .lock()
+            .unwrap()
+            .get_mut(&id)
+            .and_then(|r| r.stdin.take());
+        if let Some(stdin) = stdin {
+            runtime().block_on(async { stdin.lock().await.shutdown().await })?;
+        }
+        Ok(())
+    }
+
+    /// Kill process `id`. Returns whether it was running.
     pub fn kill(&self, id: u64) -> bool {
         stop(&self.running, id)
     }
 
     /// A client disconnected: nobody is left to report its processes to,
-    /// so they are killed (and reaped by their waiting threads), in the
-    /// background, since a stop may take a round trip to the host.
+    /// so they are killed.
     pub fn drop_client(&self, client: u64) {
         let ids: Vec<u64> = self
             .running
@@ -150,19 +248,20 @@ impl Procs {
             .filter(|(_, r)| r.client == client)
             .map(|(id, _)| *id)
             .collect();
-        let running = self.running.clone();
-        std::thread::spawn(move || {
-            for id in ids {
-                stop(&running, id);
-            }
-        });
+        for id in ids {
+            stop(&self.running, id);
+        }
     }
 
-    /// Kill every process, and wait for it.
+    /// Kill every process, and wait (a while) for them to end.
     pub fn stop_all(&self) {
         let ids: Vec<u64> = self.running.lock().unwrap().keys().copied().collect();
         for id in ids {
             stop(&self.running, id);
+        }
+        let end = Instant::now() + Duration::from_secs(5);
+        while self.count() > 0 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 

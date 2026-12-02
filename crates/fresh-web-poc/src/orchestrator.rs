@@ -187,7 +187,7 @@ impl Store {
     /// `~/.local/share/fresh-poc/orchestrator-<port>.json` on this machine:
     /// a server is known by its port, so two servers keep two registries.
     pub fn local(port: u16) -> Result<Store> {
-        let fs = authority::Local::new().fs();
+        let fs = authority::Authority::local().fs();
         let home = PathBuf::from(fs.home_dir()?);
         Ok(Store {
             fs,
@@ -244,7 +244,7 @@ pub struct Orchestrator {
     machines: Mutex<Vec<Machine>>,
     /// Hosts reached to browse their folders, by label: a connection is
     /// made once and kept.
-    reached: Mutex<BTreeMap<String, Arc<dyn Authority>>>,
+    reached: Mutex<BTreeMap<String, Arc<Authority>>>,
     next: AtomicU64,
     /// Network-like delays on every workspace's filesystem.
     slow: bool,
@@ -306,17 +306,14 @@ fn under_home(home: &Path, path: &str) -> PathBuf {
 
 /// Run `git` with `args` in `cwd` on the host; its output, or its last
 /// line of complaint.
-fn git(authority: &dyn Authority, args: &[&str], cwd: &Path) -> Result<String> {
+fn git(authority: &Authority, args: &[&str], cwd: &Path) -> Result<String> {
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     let out = authority
-        .command("git", &args, cwd)
-        .0
-        .stdin(std::process::Stdio::null())
-        .output()
+        .run("git", &args, cwd)
         .map_err(|e| err(Code::Failed, format!("cannot run git: {e}")))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let line = stderr
+    if out.exit_code != 0 {
+        let line = out
+            .stderr
             .lines()
             .rfind(|l| !l.trim().is_empty())
             .unwrap_or("git failed");
@@ -327,7 +324,7 @@ fn git(authority: &dyn Authority, args: &[&str], cwd: &Path) -> Result<String> {
         };
         return Err(err(code, line.trim().to_string()));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    Ok(out.stdout.trim().to_string())
 }
 
 impl Orchestrator {
@@ -374,7 +371,7 @@ impl Orchestrator {
     /// `~/.ssh/config` not declared under the same name.
     pub fn all_machines(&self) -> Vec<Machine> {
         let mut out = self.machines();
-        let fs = authority::Local::new().fs();
+        let fs = authority::Authority::local().fs();
         if let Ok(home) = fs.home_dir() {
             for m in ssh_config_hosts(&fs, &PathBuf::from(home)) {
                 if !out.iter().any(|d| d.name == m.name) {
@@ -387,15 +384,15 @@ impl Orchestrator {
 
     /// `host`'s authority: this machine's, or a connection made once and
     /// kept.
-    fn reach(&self, host: &HostSpec) -> Result<Arc<dyn Authority>> {
+    fn reach(&self, host: &HostSpec) -> Result<Arc<Authority>> {
         if *host == HostSpec::Local {
-            return Ok(Arc::new(authority::Local::new()));
+            return Ok(Arc::new(authority::Authority::local()));
         }
         let key = host.label();
         if let Some(a) = self.reached.lock().unwrap().get(&key) {
             return Ok(a.clone());
         }
-        let a = authority::connect(host, self.slow)
+        let a = authority::connect(host, None, self.slow)
             .map_err(|e| err(Code::Failed, format!("cannot reach {key}: {e}")))?;
         self.reached.lock().unwrap().insert(key, a.clone());
         Ok(a)
@@ -416,7 +413,7 @@ impl Orchestrator {
             return Ok(json!({ "repo": false, "folder": false }));
         }
         Ok(
-            match git(&*authority, &["rev-parse", "--show-toplevel"], &dir) {
+            match git(&authority, &["rev-parse", "--show-toplevel"], &dir) {
                 Ok(top) => json!({ "repo": true, "folder": true, "toplevel": top }),
                 Err(_) => json!({ "repo": false, "folder": true }),
             },
@@ -522,7 +519,7 @@ impl Orchestrator {
 
     /// Reach a record's host, find its root there and start following it.
     fn start(&self, r: Record) -> Result<Arc<Session>> {
-        let authority = authority::connect(&r.meta.host, self.slow)
+        let authority = authority::connect(&r.meta.host, Some(Path::new(&r.root)), self.slow)
             .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
         let root = PathBuf::from(&r.root);
         if !authority
@@ -538,7 +535,7 @@ impl Orchestrator {
             );
         }
         if matches!(r.meta.host, HostSpec::Container { .. }) {
-            check_mounted(&*authority, &root)?;
+            check_mounted(&authority, &root)?;
         }
         let ws = Arc::new(Workspace { root, authority });
         let resume = r.meta.resume.clone();
@@ -577,7 +574,7 @@ impl Orchestrator {
             );
         }
         self.check_folder(o.folder)?;
-        let authority = authority::connect(&o.host, self.slow)
+        let mut authority = authority::connect(&o.host, None, self.slow)
             .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
         let fs = authority.fs();
         if o.root.trim().is_empty() {
@@ -596,14 +593,17 @@ impl Orchestrator {
         }
         let worktree = match &o.worktree {
             Some(plan) => {
-                let (dir, wt) = make_worktree(&*authority, &fs, &root, plan)?;
+                let (dir, wt) = make_worktree(&authority, &fs, &root, plan)?;
                 root = dir;
                 Some(wt)
             }
             None => None,
         };
         if matches!(o.host, HostSpec::Container { .. }) {
-            check_mounted(&*authority, &root)?;
+            // Its programs and terminals run at the folder, now known.
+            authority = authority::connect(&o.host, Some(&root), self.slow)
+                .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
+            check_mounted(&authority, &root)?;
         }
         let ws = Arc::new(Workspace { root, authority });
         let (session, added) = {
@@ -681,7 +681,7 @@ impl Orchestrator {
         if let (true, Some(wt)) = (remove_worktree, worktree) {
             let root = session.ws.root.to_string_lossy().into_owned();
             git(
-                &*session.ws.authority,
+                &session.ws.authority,
                 &["-C", &wt.repo, "worktree", "remove", "--force", &root],
                 Path::new(&wt.repo),
             )?;
@@ -973,7 +973,7 @@ impl Orchestrator {
                 // (default: this machine), to import as workspaces.
                 self.known(client)?;
                 let host = host_in(m)?;
-                let authority = authority::connect(&host, self.slow)
+                let authority = authority::connect(&host, None, self.slow)
                     .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
                 let fs = authority.fs();
                 let home = PathBuf::from(fs.home_dir()?);
@@ -1047,7 +1047,7 @@ fn failed_entry(r: &Record, why: &str) -> Value {
 /// `~/.local/share/fresh-poc/worktrees/<repo>/<name>` on the host. Returns
 /// the worktree's folder.
 fn make_worktree(
-    authority: &dyn Authority,
+    authority: &Authority,
     fs: &Fs,
     project: &Path,
     plan: &WorktreePlan,
@@ -1132,36 +1132,24 @@ fn make_worktree(
 /// A container workspace's files are read here and its processes run in the
 /// container, against the same paths: its root must be bind-mounted at its
 /// own path there.
-fn check_mounted(authority: &dyn Authority, root: &Path) -> Result<()> {
+fn check_mounted(authority: &Authority, root: &Path) -> Result<()> {
     let seen = authority
-        .command(
-            "sh",
-            &[
-                "-c".into(),
-                "if test -d \"$1\"; then echo folder; else echo absent; fi".into(),
-                "sh".into(),
-                root.to_string_lossy().into(),
-            ],
+        .run(
+            "test",
+            &["-d".into(), root.to_string_lossy().into()],
             Path::new("/"),
         )
-        .0
-        .stdin(std::process::Stdio::null())
-        .output()
         .map_err(|e| anyhow!("{}: cannot run docker: {e}", authority.name()))?;
-    match String::from_utf8_lossy(&seen.stdout).trim() {
-        "folder" => Ok(()),
-        "absent" => fail!(
+    // `test` answers 0 or 1; anything else is docker's own failure.
+    match seen.exit_code {
+        0 => Ok(()),
+        1 => fail!(
             BadRequest,
             "{}: {} is not a folder in the container; bind-mount it at the same path",
             authority.name(),
             root.display()
         ),
-        _ => fail!(
-            Failed,
-            "{}: {}",
-            authority.name(),
-            String::from_utf8_lossy(&seen.stderr).trim()
-        ),
+        _ => fail!(Failed, "{}: {}", authority.name(), seen.stderr.trim()),
     }
 }
 
@@ -1216,7 +1204,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(ssh.join("extra.conf"), "Host jump\n  Port 2222\n").unwrap();
-        let fs = authority::Local::new().fs();
+        let fs = authority::Authority::local().fs();
         let names: Vec<String> = ssh_config_hosts(&fs, home.path())
             .into_iter()
             .map(|m| {

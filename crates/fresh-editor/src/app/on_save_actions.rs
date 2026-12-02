@@ -707,11 +707,8 @@ impl Editor {
     /// Write `buffer_id` again after an on-save action changed it, and mark
     /// its undo history saved there.
     fn resave_buffer(&mut self, buffer_id: BufferId) -> anyhow::Result<()> {
-        let recovery_dir = self.dir_context.recovery_dir();
+        self.write_buffer(buffer_id)?;
         let window = self.active_window_mut();
-        if let Some(state) = window.buffers.get_mut(&buffer_id) {
-            state.buffer.save(&recovery_dir)?;
-        }
         if let Some(log) = window.event_logs.get_mut(&buffer_id) {
             log.mark_saved();
         }

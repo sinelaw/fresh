@@ -197,6 +197,9 @@ impl Editor {
         // pending entry that points at a half-torn-down buffer.
         self.cancel_pending_pastes_for_buffer(id);
 
+        // A workspace server's document: release it there.
+        self.active_window_mut().leave_shared_doc(id);
+
         // A group showing this buffer in a panel it borrowed closes first, so
         // no panel is left on a buffer that is gone.
         self.close_groups_borrowing(id);

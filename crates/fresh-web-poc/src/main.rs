@@ -17,13 +17,15 @@ mod authority;
 #[macro_use]
 mod error;
 mod docs;
+#[cfg(test)]
+mod e2e;
 mod hub;
 mod languages;
 mod lsp;
 mod lsp_edit;
 mod lsp_shapes;
 mod orchestrator;
-mod ot;
+use fresh_workspace_protocol::ot;
 mod process;
 mod session;
 mod skins;
@@ -193,16 +195,7 @@ fn main() -> Result<()> {
 /// the client's syntax highlighter and its grammars (`/hl/`), and the
 /// client's own files.
 async fn serve(orch: Arc<Orchestrator>, port: u16) -> Result<()> {
-    use axum::routing::{get, post};
-    let router = axum::Router::new()
-        .route("/api", post(api))
-        .route("/events", get(events))
-        .route("/skins/{id}/{*path}", get(builtin_skin_file))
-        .route("/workspaces/{ws}/skins/{id}/{*path}", get(skin_file))
-        .route("/hl/highlight.wasm", get(highlight_wasm))
-        .route("/hl/syntaxes.packdump", get(syntaxes_packdump))
-        .fallback(get(static_file))
-        .with_state(orch.clone());
+    let router = router(orch.clone());
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     tokio::select! {
         r = axum::serve(listener, router) => r?,
@@ -211,6 +204,20 @@ async fn serve(orch: Arc<Orchestrator>, port: u16) -> Result<()> {
     // Everything started on the hosts ends with the server.
     tokio::task::spawn_blocking(move || orch.shutdown()).await?;
     Ok(())
+}
+
+/// The server's routes.
+fn router(orch: Arc<Orchestrator>) -> axum::Router {
+    use axum::routing::{get, post};
+    axum::Router::new()
+        .route("/api", post(api))
+        .route("/events", get(events))
+        .route("/skins/{id}/{*path}", get(builtin_skin_file))
+        .route("/workspaces/{ws}/skins/{id}/{*path}", get(skin_file))
+        .route("/hl/highlight.wasm", get(highlight_wasm))
+        .route("/hl/syntaxes.packdump", get(syntaxes_packdump))
+        .fallback(get(static_file))
+        .with_state(orch)
 }
 
 /// Interrupt or termination.

@@ -2426,6 +2426,11 @@ impl crate::app::window::Window {
                 &mut view,
                 root_path.as_path(),
             );
+            crate::app::file_operations::load_git_exclude_via_fs(
+                self.authority().filesystem.as_ref(),
+                &mut view,
+                root_path.as_path(),
+            );
         }
         // Pending session-restore values win; otherwise fall back to config so
         // the setting survives across sessions (fixes #569).

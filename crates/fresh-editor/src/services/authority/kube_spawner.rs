@@ -32,7 +32,7 @@ use tokio::process::Command;
 
 use crate::services::process_hidden::HideWindow;
 use crate::services::remote::{
-    kubectl_exec_argv, KubeTarget, LongRunningSpawner, SpawnError, StdioChild,
+    kubectl_exec_argv, HostGroup, KubeTarget, LongRunningSpawner, SpawnError, StdioChild,
 };
 use crate::services::workspace_trust::{gate, WorkspaceTrust};
 
@@ -145,6 +145,19 @@ impl LongRunningSpawner for KubectlLongRunningSpawner {
         }
 
         let (cmd, cargs) = self.compose(command, args, &env, cwd);
+        // Recorded in the pod, so stopping the server stops it (and what it
+        // started) there: the `kubectl` client's death does not.
+        let target = self.target.clone();
+        let (group, (cmd, cargs)) = HostGroup::wrap(&cmd, &cargs, move |script| {
+            let mut a = vec!["kubectl".to_string()];
+            a.extend(kubectl_exec_argv(
+                &target,
+                &[],
+                "sh",
+                &["-c".to_string(), script.to_string()],
+            ));
+            a
+        });
         let argv = kubectl_exec_argv(&self.target, &["-i"], &cmd, &cargs);
 
         let child = Command::new("kubectl")
@@ -159,7 +172,7 @@ impl LongRunningSpawner for KubectlLongRunningSpawner {
 
         // `spawned_locally = false`: the host-only resource-control path must
         // skip itself — the child PID is the `kubectl` wrapper, not the server.
-        Ok(StdioChild::from_tokio_child(child, false))
+        Ok(StdioChild::from_tokio_child(child, false).with_host_group(group))
     }
 
     async fn command_exists(&self, command: &str) -> bool {
