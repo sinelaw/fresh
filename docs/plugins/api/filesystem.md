@@ -82,6 +82,28 @@ for (const e of entries) {
 readDir(path: string | LocalPath | WindowPath | AuthorityPath): DirEntry[];
 ```
 
+### `discoverSubRepos`
+
+Find the git repos nested below `root` (async). Resolves with the path
+of every directory, down to `maxDepth` levels (1 = direct children),
+holding a `.git` entry. A found repo is not descended into, and hidden
+directories and `node_modules` are skipped. `root` itself is not
+reported, and a missing `root` resolves empty.
+
+Runs on the active window's filesystem, off the plugin thread. Prefer it
+to a `readDir`/`fileExists` walk, which holds the plugin thread for
+every directory read — on a large tree or a slow filesystem that is
+seconds in which no hook, command or response reaches any plugin.
+
+```typescript
+discoverSubRepos(root: string, maxDepth?: number | null): Promise<string[]>;
+```
+
+| Parameter | Description |
+|-----------|-------------|
+| `root` | Directory to scan below |
+| `maxDepth` | Levels to scan; omit for the editor's own monorepo depth, the one its git index watching uses |
+
 ### `createDir`
 
 Create a directory (and all parent directories) recursively on the

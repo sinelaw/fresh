@@ -1138,7 +1138,7 @@ pub struct Editor {
     /// Plugin manager, wrapped in `Arc<RwLock<>>` so windows can fire
     /// hooks (`run_hook`) via WindowResources without holding an
     /// `&mut Editor` reference. `&self` methods (run_hook,
-    /// deliver_response, has_hook_handlers, …) take a read lock; the
+    /// deliver_response, has_subscribers, …) take a read lock; the
     /// few `&mut self` methods (process_commands, check_thread_health,
     /// test_inject_command) take a write lock.
     plugin_manager: std::rc::Rc<RwLock<PluginManager>>,

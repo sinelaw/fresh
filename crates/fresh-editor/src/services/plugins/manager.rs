@@ -479,29 +479,11 @@ impl PluginManager {
             .and_then(|m| m.list_plugins_request().ok())
     }
 
-    /// Check if any handlers are registered for a hook.
-    ///
-    /// Blocking call (round-trips through the plugin thread). Suitable for
-    /// rare events (mouse clicks, command dispatch). For per-render gating
-    /// use `has_subscribers` instead — it reads a shared registry directly.
-    pub fn has_hook_handlers(&self, hook_name: &str) -> bool {
-        #[cfg(feature = "plugins")]
-        {
-            self.inner
-                .as_ref()
-                .map(|m| m.has_hook_handlers(hook_name))
-                .unwrap_or(false)
-        }
-        #[cfg(not(feature = "plugins"))]
-        {
-            let _ = hook_name;
-            false
-        }
-    }
-
-    /// Non-blocking variant of `has_hook_handlers`. Reads the shared
-    /// `event_handlers` registry directly — safe to call on the hot
-    /// render path. Returns `false` when plugins are disabled.
+    /// Does any loaded plugin subscribe to `hook_name`? Reads the shared
+    /// `event_handlers` registry directly, so it never waits on the plugin
+    /// thread — safe on the editor thread even while a plugin is busy
+    /// (#3922: a blocking round-trip here froze mouse clicks for as long as
+    /// a plugin handler ran). Returns `false` when plugins are disabled.
     pub fn has_subscribers(&self, hook_name: &str) -> bool {
         #[cfg(feature = "plugins")]
         {

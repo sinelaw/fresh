@@ -6357,6 +6357,17 @@ pub enum PluginCommand {
         callback_id: JsCallbackId,
     },
 
+    /// Find the git repos nested below a directory, off the editor and plugin
+    /// threads. Resolves with their paths.
+    DiscoverSubRepos {
+        /// Directory to scan below. A missing path resolves empty.
+        root: String,
+        /// Levels below `root` to scan (1 = direct children); `None` is the
+        /// editor's own monorepo depth.
+        max_depth: Option<u32>,
+        callback_id: JsCallbackId,
+    },
+
     /// Run a program in a terminal no pane shows and keep the images it
     /// draws with the kitty graphics protocol (`kitten icat`, `chafa -f
     /// kitty`). Resolves with `{ handle, cols, rows }`, rejects with why

@@ -190,7 +190,7 @@ async function refreshGitExplorerDecorations() {
     // the outer `git status` (which only sees the sub-repo dir as untracked)
     // stops at the boundary (#2592). When the root is not a repo this is the
     // sole discovery path (plain monorepo/multi-repo layout).
-    const subRepos = discoverSubRepos(editor, cwd);
+    const subRepos = await discoverSubRepos(editor, cwd);
     for (const subDir of subRepos) {
       const subRootResult = await editor.runOnTarget("git", ["rev-parse", "--show-toplevel"], subDir);
       if (subRootResult.code !== 0) continue;

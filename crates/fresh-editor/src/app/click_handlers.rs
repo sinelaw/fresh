@@ -199,7 +199,7 @@ impl Editor {
             .plugin_manager
             .read()
             .unwrap()
-            .has_hook_handlers("mouse_click")
+            .has_subscribers("mouse_click")
         {
             self.plugin_manager.read().unwrap().run_hook(
                 "mouse_click",

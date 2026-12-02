@@ -16,17 +16,6 @@
 /** A resolved git repository. `root` is a real `rev-parse --show-toplevel`. */
 export type GitRepo = { readonly root: string };
 
-/**
- * Number of subdirectory levels scanned below a non-repo workspace root when
- * discovering nested sub-repos (level 1 = direct children of the root).
- *
- * This is the monorepo depth *contract*: the Rust index watcher
- * (`app/git_index.rs::resolve_git_indexes_blocking`) scans the SAME levels for
- * a different purpose (watching each repo's index for change events). The two
- * serve different runtimes and cannot share code, so this constant is the
- * canonical value both sides must agree on — keep them in sync.
- */
-export const MONOREPO_MAX_DEPTH = 3;
 
 /**
  * Candidate directory to *probe* for the active buffer's repo: the active
@@ -233,40 +222,18 @@ export function repoRelativePath(repo: GitRepo, absPath: string): string {
 }
 
 /**
- * Recursively discover directories containing a `.git` entry, `maxDepth`
- * levels below `dir` (level 1 = direct children). Stops descending into a
- * directory once its `.git` is found (a repo's internals are git's own
- * concern — submodules are managed by git, not rediscovered here). Skips
- * hidden directories and `node_modules`.
+ * Directories below `dir` that are git repos (hold a `.git` entry), down to the
+ * editor's monorepo depth. Found repos are not descended into (submodules are
+ * git's concern, not rediscovered here); hidden directories and `node_modules`
+ * are skipped.
  *
- * This is the single TypeScript implementation of monorepo sub-repo discovery
- * (only the file-explorer decorations need it — every other feature resolves a
- * single repo from the active buffer/file). A parallel BFS for *index
- * watching* lives in Rust (`app/git_index.rs`); both scan levels
- * 1..=MONOREPO_MAX_DEPTH.
+ * This is the single implementation of monorepo sub-repo discovery: the scan
+ * runs in the host, off the plugin thread, and is the same one the editor's
+ * git index watching uses, so the two always agree on which repos exist. Do
+ * not reimplement it here with `readDir`/`fileExists` — a synchronous walk of
+ * a large or slow tree held the plugin thread for seconds and froze the
+ * editor's mouse clicks behind it (#3922).
  */
-export function discoverSubRepos(
-  editor: EditorAPI,
-  dir: string,
-  maxDepth: number = MONOREPO_MAX_DEPTH,
-): string[] {
-  if (maxDepth <= 0) return [];
-  const repos: string[] = [];
-  const entries = editor.readDir(editor.authorityPath(dir));
-  for (const entry of entries) {
-    if (
-      entry.name.startsWith(".") ||
-      entry.name === "node_modules" ||
-      !entry.is_dir
-    ) {
-      continue;
-    }
-    const subDir = editor.pathJoin(dir, entry.name);
-    if (editor.fileExists(editor.authorityPath(editor.pathJoin(subDir, ".git")))) {
-      repos.push(subDir);
-    } else {
-      repos.push(...discoverSubRepos(editor, subDir, maxDepth - 1));
-    }
-  }
-  return repos;
+export function discoverSubRepos(editor: EditorAPI, dir: string): Promise<string[]> {
+  return editor.discoverSubRepos(dir);
 }
