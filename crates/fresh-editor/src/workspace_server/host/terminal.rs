@@ -237,6 +237,10 @@ pub struct TermProcesses {
     pub foreground: Option<libc::pid_t>,
     #[cfg(unix)]
     pub tty: Option<std::path::PathBuf>,
+    /// Its PTY master's descriptor, in the server's process (a client in
+    /// the same process reads the foreground process group from it).
+    #[cfg(unix)]
+    pub master_fd: Option<std::os::unix::io::RawFd>,
     pub pid: Option<u32>,
 }
 
@@ -536,6 +540,8 @@ impl Terms {
             foreground: t.master.process_group_leader(),
             #[cfg(unix)]
             tty: t.master.tty_name(),
+            #[cfg(unix)]
+            master_fd: t.master.as_raw_fd(),
             pid: t.child.process_id(),
         })
     }

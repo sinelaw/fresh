@@ -943,9 +943,13 @@ impl portable_pty::MasterPty for ServerMaster {
             .and_then(|t| self.0.link.processes(t).foreground)
     }
 
+    /// The server's PTY master, when the server is in this process (it
+    /// stays open while the terminal does).
     #[cfg(unix)]
     fn as_raw_fd(&self) -> Option<std::os::unix::io::RawFd> {
-        None
+        self.0
+            .term()
+            .and_then(|t| self.0.link.processes(t).master_fd)
     }
 
     #[cfg(unix)]
