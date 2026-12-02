@@ -387,6 +387,14 @@ pub trait SharedServers: Send + Sync {
     fn restart(&self, language: &str);
     /// Stop `language`'s servers.
     fn shutdown(&self, language: &str);
+    /// `language`'s servers are configured as `configs` from now on.
+    fn configure(&self, language: &str, configs: Vec<LspServerConfig>);
+    /// `language`'s server `server_name` crashed: handled there as this
+    /// manager would (restarted with backoff, or given up on); what to
+    /// tell the user.
+    fn crashed(&self, language: &str, server_name: &str) -> String;
+    /// The restarts due there, started: as [`LspManager::process_pending_restarts`].
+    fn process_pending_restarts(&self) -> Vec<(String, bool, String)>;
 }
 
 /// A named LSP handle with feature filter metadata and per-server capabilities.
@@ -920,11 +928,15 @@ impl LspManager {
 
     /// Set configuration for a language (single server).
     pub fn set_language_config(&mut self, language: String, config: LspServerConfig) {
-        self.config.insert(language, vec![config]);
+        self.set_language_configs(language, vec![config]);
     }
 
     /// Set configurations for a language (one or more servers).
     pub fn set_language_configs(&mut self, language: String, configs: Vec<LspServerConfig>) {
+        // Attached: the servers are started there, by its configuration.
+        if let Some(shared) = &self.shared {
+            shared.configure(&language, configs.clone());
+        }
         self.config.insert(language, configs);
     }
 
@@ -1548,13 +1560,12 @@ impl LspManager {
     ///
     /// Returns a message describing the action taken (for UI notification)
     pub fn handle_server_crash(&mut self, language: &str, server_name: &str) -> String {
-        // Attached: the server's set restarts there; this manager takes the
-        // new handles when it next asks.
+        // Attached: the crash is the server's to handle (with the same
+        // backoff); this manager takes the new handles when it next asks.
         if let Some(shared) = self.shared.clone() {
             self.handles
                 .retain(|sh| !sh.handle.scope().accepts(language));
-            shared.restart(language);
-            return format!("{server_name} ({language}) restarted by the workspace server");
+            return shared.crashed(language, server_name);
         }
         // Check if the crashed server is a universal handle
         if self
@@ -1652,6 +1663,16 @@ impl LspManager {
     ///
     /// Returns list of (language, success, message) for each restart attempted
     pub fn process_pending_restarts(&mut self) -> Vec<(String, bool, String)> {
+        // Attached: they are pending there; started, they are taken from
+        // there when next asked for.
+        if let Some(shared) = self.shared.clone() {
+            let done = shared.process_pending_restarts();
+            for (language, _, _) in &done {
+                self.handles
+                    .retain(|sh| !sh.handle.scope().accepts(language));
+            }
+            return done;
+        }
         let now = Instant::now();
         let mut results = Vec::new();
 

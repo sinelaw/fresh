@@ -192,6 +192,11 @@ impl Editor {
         let Some(win) = self.windows.get_mut(&window) else {
             return false;
         };
+        // What the server did so far, delivered (a save waiting on the
+        // server's acknowledgement of its edits looks here alone).
+        if let Some(sync) = win.shared_docs.get(&buffer) {
+            sync.docs.pump();
+        }
         // What was edited here since the last tick.
         let local = win
             .buffers

@@ -49,12 +49,32 @@ impl crate::services::lsp::manager::SharedServers for SessionServers {
     fn servers_for(
         &self,
         language: &str,
-        _file_path: Option<&Path>,
+        file_path: Option<&Path>,
         manual: bool,
     ) -> Vec<crate::services::lsp::manager::ServerHandle> {
         match self.0.upgrade() {
-            Some(s) if s.trusted() => s.lsp.handles_for(language, manual),
+            Some(s) if s.trusted() => s.lsp.handles_for(language, file_path, manual),
             _ => Vec::new(),
+        }
+    }
+
+    fn configure(&self, language: &str, configs: Vec<crate::types::LspServerConfig>) {
+        if let Some(s) = self.0.upgrade() {
+            s.lsp.configure(language, configs);
+        }
+    }
+
+    fn crashed(&self, language: &str, server_name: &str) -> String {
+        match self.0.upgrade() {
+            Some(s) => s.lsp.crashed(language, server_name),
+            None => String::new(),
+        }
+    }
+
+    fn process_pending_restarts(&self) -> Vec<(String, bool, String)> {
+        match self.0.upgrade() {
+            Some(s) => s.lsp.process_pending_restarts(),
+            None => Vec::new(),
         }
     }
 

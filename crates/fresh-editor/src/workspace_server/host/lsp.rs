@@ -1208,6 +1208,12 @@ impl Lsp {
     /// stopped or failed) stays as it is; the host is looked at only to
     /// start one.
     pub fn server(&self, language: &str) -> Option<Arc<Server>> {
+        self.server_at(language, None)
+    }
+
+    /// [`Self::server`], its workspace root found from the file at
+    /// `file_path` (the server's `root_markers`) when it is started now.
+    pub fn server_at(&self, language: &str, file_path: Option<&Path>) -> Option<Arc<Server>> {
         let known = self.shared.slots.lock().unwrap().get(language).cloned();
         match known {
             Some(slot) => slot.running(),
@@ -1217,7 +1223,7 @@ impl Lsp {
                     return slot.running(); // started meanwhile
                 }
                 let mut manager = self.shared.manager.lock().unwrap();
-                let slot = match manager.try_spawn(language, None) {
+                let slot = match manager.try_spawn(language, file_path) {
                     LspSpawnResult::Spawned => self.bound(&manager, language),
                     LspSpawnResult::Failed => {
                         Slot::Failed(format!("the {language} language server did not start"))
@@ -1236,6 +1242,48 @@ impl Lsp {
         }
     }
 
+    /// `language`'s servers are configured as `configs` from now on (an
+    /// attached editor's configuration changed).
+    pub fn configure(&self, language: &str, configs: Vec<LspServerConfig>) {
+        self.shared
+            .manager
+            .lock()
+            .unwrap()
+            .set_language_configs(language.to_string(), configs);
+        // Its probe of the programs on the host is taken again.
+        *self.installed.lock().unwrap() = None;
+    }
+
+    /// `language`'s server `server_name` crashed: the client's own crash
+    /// handling (restart with backoff, or give up); its slot is let go, to
+    /// bind the restarted one when next asked for.
+    pub fn crashed(&self, language: &str, server_name: &str) -> String {
+        let message = self
+            .shared
+            .manager
+            .lock()
+            .unwrap()
+            .handle_server_crash(language, server_name);
+        self.shared.slots.lock().unwrap().remove(language);
+        message
+    }
+
+    /// The restarts due, started (the client's backoff); their slots are
+    /// let go, to bind the new servers when next asked for.
+    pub fn process_pending_restarts(&self) -> Vec<(String, bool, String)> {
+        let done = self
+            .shared
+            .manager
+            .lock()
+            .unwrap()
+            .process_pending_restarts();
+        let mut slots = self.shared.slots.lock().unwrap();
+        for (language, _, _) in &done {
+            slots.remove(language);
+        }
+        done
+    }
+
     /// An editor in this process uses these servers: what their client
     /// reports for it goes to `bridge` (see `Shared::route`).
     pub fn attach_editor(&self, bridge: AsyncBridge) {
@@ -1245,11 +1293,16 @@ impl Lsp {
     /// `language`'s servers, as an attached editor's manager takes them
     /// (`SharedServers::servers_for`): started here if they are not yet
     /// (`manual`: whatever their auto-start).
-    pub fn handles_for(&self, language: &str, manual: bool) -> Vec<ServerHandle> {
+    pub fn handles_for(
+        &self,
+        language: &str,
+        file_path: Option<&Path>,
+        manual: bool,
+    ) -> Vec<ServerHandle> {
         if manual {
             self.shared.manager.lock().unwrap().allow_language(language);
         }
-        if self.server(language).is_none() {
+        if self.server_at(language, file_path).is_none() {
             return Vec::new();
         }
         self.shared
