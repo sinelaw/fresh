@@ -593,7 +593,7 @@ impl Docs {
         let readonly = meta.as_ref().is_some_and(|m| m.is_readonly);
         let disk = mtime(&fs, &path);
         let buffer = if meta.is_some() {
-            Buffer::load_from_file(&path, LARGE_FILE_THRESHOLD, fs)?
+            Buffer::load_from_file_for_editing(&path, LARGE_FILE_THRESHOLD, fs)?
         } else {
             let mut b = Buffer::empty(fs);
             b.set_file_path(path.clone());

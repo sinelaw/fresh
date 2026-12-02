@@ -4244,6 +4244,9 @@ impl Editor {
         // meaningful cursor positions to restore on undo, so we pass empty
         // cursor lists.
         let mut saved_path: Option<std::path::PathBuf> = None;
+        // A document the workspace server holds is saved by the server,
+        // once it has the replace's edits (below).
+        let shared = self.active_window().shared_docs.contains_key(&buffer_id);
         let bulk_edit_event = if let Some(state) = self
             .windows
             .get_mut(&self.active_window)
@@ -4283,7 +4286,9 @@ impl Editor {
             // it as an external change, and reverts the buffer from disk,
             // wiping the event log we're about to append (see bug #1).
             if let Some(path) = state.buffer.file_path().map(|p| p.to_path_buf()) {
-                if let Err(e) = state
+                if shared {
+                    saved_path = Some(path);
+                } else if let Err(e) = state
                     .buffer
                     .save_to_file(&path, &self.dir_context.recovery_dir())
                 {
@@ -4292,8 +4297,9 @@ impl Editor {
                         format!("Failed to save file {:?}: {}", path, e),
                     );
                     return;
+                } else {
+                    saved_path = Some(path);
                 }
-                saved_path = Some(path);
             }
 
             Some(Event::BulkEdit {
@@ -4318,6 +4324,15 @@ impl Editor {
         // change.  Without this, `handle_file_changed` → `revert_buffer_by_id`
         // would run and reset the event log we're about to append to,
         // making the replace silently un-undoable (bug #1).
+        if shared && saved_path.is_some() {
+            if let Some(Err(e)) = self.save_shared_doc(self.active_window, buffer_id) {
+                self.plugin_manager.read().unwrap().reject_callback(
+                    callback_id,
+                    format!("Failed to save file {:?}: {}", file_path, e),
+                );
+                return;
+            }
+        }
         if let Some(ref path) = saved_path {
             self.watch_file(path);
         }
