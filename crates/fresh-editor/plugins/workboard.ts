@@ -1622,26 +1622,28 @@ editor.defineMode(
     ["Tab", "workboard_next_lens", "shortcut"],
     ["S-Tab", "workboard_prev_lens", "shortcut"],
     ["BackTab", "workboard_prev_lens", "shortcut"],
-    ["1", "workboard_lens_1"],
-    ["2", "workboard_lens_2"],
-    ["3", "workboard_lens_3"],
-    ["4", "workboard_lens_4"],
-    ["[", "workboard_prev_board"],
-    ["]", "workboard_next_board"],
-    ["<", "workboard_pin_left"],
-    [">", "workboard_pin_right"],
+    // The board's own shortcuts are Alt chords, not plain characters: a
+    // plain letter is text — a tree's type-ahead, a field's input — and a
+    // shortcut on one acts when the user meant to type.
+    ["M-1", "workboard_lens_1"],
+    ["M-2", "workboard_lens_2"],
+    ["M-3", "workboard_lens_3"],
+    ["M-4", "workboard_lens_4"],
+    // Alt+←/→, not Alt+[ / Alt+]: a terminal sends Alt+[ as the start of
+    // an escape sequence.
+    ["M-Left", "workboard_prev_board"],
+    ["M-Right", "workboard_next_board"],
     // Shift+←/→ move the card under the cursor, on the Board's columns only:
     // there a card's text never pans (the tree passes the chord on), and in
     // the list lenses Shift+←/→ keep panning a long row.
     ["S-Left", "workboard_pin_left", onColumns],
     ["S-Right", "workboard_pin_right", onColumns],
-    ["a", "workboard_add_card"],
-    ["e", "workboard_edit_card"],
-    ["x", "workboard_delete_card"],
+    ["M-a", "workboard_add_card"],
+    ["M-e", "workboard_edit_card"],
+    ["M-d", "workboard_delete_card"],
     ["Delete", "workboard_delete_card"],
-    ["p", "workboard_unpin"],
-    ["n", "workboard_select_next_waiting"],
-    ["q", "workboard_close"],
+    ["M-p", "workboard_unpin"],
+    ["M-n", "workboard_select_next_waiting"],
     ["C-s", "workboard_save_page", "shortcut"],
     ["Escape", "workboard_escape"],
   ],

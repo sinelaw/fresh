@@ -210,9 +210,9 @@ eq(lensButtons.map((b: Any) => [b.label.trim(), b.intent]), [
 eq(lensButtons.every((b: Any) => b.bare && !b.focusable), true, "header: the lenses are tabs, not framed buttons, and stay out of the focus ring");
 eq(lensButtons[0].style.bg, "ui.tab_active_bg", "header: the current lens is filled like the editor's active tab");
 eq(
-  all(inbox, "label").filter((l: Any) => /^ \d$/.test(l.segments?.[0]?.text ?? "")).map((l: Any) => l.segments[0].text.trim()),
-  ["1", "2", "3", "4"],
-  "header: each lens tab shows the number key that chooses it",
+  all(inbox, "label").filter((l: Any) => /^ M-\d$/.test(l.segments?.[0]?.text ?? "")).map((l: Any) => l.segments[0].text.trim()),
+  ["M-1", "M-2", "M-3", "M-4"],
+  "header: each lens tab shows the Alt chord that chooses it",
 );
 {
   const nerdButtons = all(panelSpec(input({ nerd: true })), "button").filter((b: Any) => b.key?.startsWith("lens:"));
@@ -232,8 +232,13 @@ eq(headingsOf(panelSpec(tinput({ cards: [] }))), ["To do  0", "Doing  0", "Done 
 // ── Hints ──────────────────────────────────────────────────────────────────
 
 const hintKeys = (spec: Any) => all(spec, "hintBar")[0].entries.map((e: Any) => e.keys);
-eq(hintKeys(tspec), ["Enter", "a", "x", "S-←/→", "[ ]", "Esc"], "hints: a task board — add, delete, move, boards");
-eq(hintKeys(inbox), ["Enter", "n", "Tab/1-4", "[ ]", "Esc"], "hints: the Inbox — next waiting, lenses, boards");
+eq(hintKeys(tspec), ["Enter", "M-a", "M-d", "S-←/→", "M-←/→", "Esc"], "hints: a task board — add, delete, move, boards");
+eq(hintKeys(inbox), ["Enter", "M-n", "Tab/M-1-4", "M-←/→", "Esc"], "hints: the Inbox — next waiting, lenses, boards");
+eq(
+  [...hintKeys(tspec), ...hintKeys(inbox)].filter((k: string) => /^[^A-Z]$/.test(k) || /^[a-z0-9[\]<>]( |$)/.test(k)),
+  [],
+  "hints: no shortcut is a plain character — they are Alt chords",
+);
 
 // ── Pages ──────────────────────────────────────────────────────────────────
 

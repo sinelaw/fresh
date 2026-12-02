@@ -471,9 +471,9 @@ export function headerSpec(input: ViewInput, icons: Icons = PLAIN_ICONS): Widget
       const active = id === input.lens;
       const fill = active ? { bg: "ui.tab_active_bg" } : {};
       parts.push(active ? label(icons.capLeft, { style: capStyle }) : spacer(1));
-      // The lens's number key, in the ink the hint bar gives its keys — the
-      // shortcut said on the tab it chooses, as the digits choose them.
-      parts.push(label([{ text: ` ${i + 1}`, style: { fg: ACCENT, bold: true, ...fill } }]));
+      // The lens's shortcut, in the ink the hint bar gives its keys — said
+      // on the tab it chooses, as Alt and the digit choose them.
+      parts.push(label([{ text: ` M-${i + 1}`, style: { fg: ACCENT, bold: true, ...fill } }]));
       parts.push(
         button(` ${withIcon(icons.lens[id], l.label)} `, {
           key: `${LENS_KEY_PREFIX}${id}`,
@@ -712,11 +712,13 @@ export function boardSpec(groups: readonly Group[], input: ViewInput): WidgetSpe
 
 export function hints(lens: LensId, input: Pick<ViewInput, "lenses" | "canAdd">): HintEntry[] {
   const out: HintEntry[] = [{ keys: "Enter", label: "open" }];
-  if (lens === "board" && input.canAdd) out.push({ keys: "a", label: "add" }, { keys: "x", label: "delete" });
-  if (input.lenses.length > 1) out.push({ keys: "n", label: "next waiting" }, { keys: `Tab/1-${input.lenses.length}`, label: "lens" });
+  if (lens === "board" && input.canAdd) out.push({ keys: "M-a", label: "add" }, { keys: "M-d", label: "delete" });
+  if (input.lenses.length > 1) {
+    out.push({ keys: "M-n", label: "next waiting" }, { keys: `Tab/M-1-${input.lenses.length}`, label: "lens" });
+  }
   if (lens === "board") out.push({ keys: "S-←/→", label: "move" });
   if (lens === "folders") out.push({ keys: "drag", label: "file in folder" });
-  out.push({ keys: "[ ]", label: "board" }, { keys: "Esc", label: "close" });
+  out.push({ keys: "M-←/→", label: "board" }, { keys: "Esc", label: "close" });
   return out;
 }
 

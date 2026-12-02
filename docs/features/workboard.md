@@ -13,7 +13,7 @@ You start with two boards:
 
 ## Boards
 
-The board's name, at the top left, switches between boards; its last entry, **+ New board…**, makes one. `[` and `]` step to the board before or after. The board reopens on the one you used last.
+The board's name, at the top left, switches between boards; its last entry, **+ New board…**, makes one. `Alt+←` and `Alt+→` step to the board before or after. The board reopens on the one you used last.
 
 **Board…** in the header changes the current board: its name, and which kinds of card it shows — your own cards, Orchestrator workspaces, agents running outside the editor, sessions found in history, and any a plugin adds. A new board starts with only your own cards, in To do / Doing / Done. **Delete board** removes a board and the cards made on it (it asks first); workspaces and sessions it showed are not touched.
 
@@ -21,7 +21,7 @@ The board's name, at the top left, switches between boards; its last entry, **+ 
 
 ## Cards
 
-Press `a` (or **+ Card**, or run **Workboard: New Card**) to add a card to the column under the cursor. A card has:
+Press `Alt+A` (or **+ Card**, or run **Workboard: New Card**) to add a card to the column under the cursor. A card has:
 
 - a **title**;
 - **labels**, typed comma-separated (`bug, urgent`), shown as coloured chips — each label always gets the same colour;
@@ -29,13 +29,13 @@ Press `a` (or **+ Card**, or run **Workboard: New Card**) to add a card to the c
 - **notes**, free text, marked on the card with **≡**;
 - its **column**.
 
-`Tab` walks the fields and `Ctrl+S` saves; `Esc` goes back to the board without saving. `Enter` (or `e`) on one of your cards opens it again; `Shift+←` / `Shift+→` (or `<` / `>`) move it a column; `x` (or `Delete`) deletes it, after asking. Your cards and boards are saved with the editor, so they are the same in every project. Each card and each board is saved on its own, so two Fresh windows open at once (two projects) never overwrite each other's; one shows what the other added the next time it starts.
+`Tab` walks the fields and `Ctrl+S` saves; `Esc` goes back to the board without saving. `Enter` (or `Alt+E`) on one of your cards opens it again; `Shift+←` / `Shift+→` move it a column; `Delete` (or `Alt+D`) deletes it, after asking. Your cards and boards are saved with the editor, so they are the same in every project. Each card and each board is saved on its own, so two Fresh windows open at once (two projects) never overwrite each other's; one shows what the other added the next time it starts.
 
 ## The Agents board
 
 The state symbols are the Orchestrator dock's own: **●** waiting on you, **✓** finished work you haven't looked at, **\*** working, **·** idle. The time on each card is how long it has been in that state, counted from when the Workboard first saw it.
 
-A board that shows agents has three more ways to look at them. `Tab` / `Shift+Tab` cycle through the lenses, and `1`–`4` pick one directly. The card under the cursor stays under it when you switch, scrolled into view.
+A board that shows agents has three more ways to look at them. `Tab` / `Shift+Tab` cycle through the lenses, and `Alt+1`–`Alt+4` pick one directly. The card under the cursor stays under it when you switch, scrolled into view.
 
 | Lens | What it shows |
 | --- | --- |
@@ -62,7 +62,7 @@ A card you made stays in the column you put it in. Any other card goes to a colu
 | Idle and clean | Backlog |
 | Found in history | Backlog |
 
-On a board whose columns are not for any of these, such a card goes to the first column. Nothing on a workspace says it was merged, so **Shipped** is reached only by hand: `Shift+←` / `Shift+→` (or `<` / `>`) pin a card one column left or right. A pinned card shows **⊙** and stays where you put it while its agent's state changes. Press `p` to unpin it. Moving a card back onto its own column removes the pin. Pins are saved per board and survive restarts.
+On a board whose columns are not for any of these, such a card goes to the first column. Nothing on a workspace says it was merged, so **Shipped** is reached only by hand: `Shift+←` / `Shift+→` pin a card one column left or right. A pinned card shows **⊙** and stays where you put it while its agent's state changes. Press `Alt+P` to unpin it. Moving a card back onto its own column removes the pin. Pins are saved per board and survive restarts.
 
 ### Sessions outside the editor
 
@@ -79,15 +79,17 @@ The cards are ordinary lists and trees, so they answer the keys and the mouse th
 
 | Key | Action |
 | --- | --- |
-| `Enter`, `e` | Open the card: your own in its editor; a workspace, which closes the board (if it cannot be opened, the board stays, with the reason); a session that opens outside the editor asks first and leaves the board open |
-| `a` | Add a card to the column under the cursor |
-| `x`, `Delete` | Delete your card (asks first) |
-| `Shift+←` `Shift+→`, `<` `>` | Board: move the card one column left or right |
-| `p` | Board: unpin the card |
-| `[` `]` | The board before or after |
-| `n` | Move to the next card that needs you: each waiting one, then each finished one, then round again |
-| `Tab` / `Shift+Tab`, `1`–`4` | Change lens (on a board that shows agents) |
-| `Esc` / `q` | Close (from a card's page, `Esc` goes back to the board) |
+| `Enter`, `Alt+E` | Open the card: your own in its editor; a workspace, which closes the board (if it cannot be opened, the board stays, with the reason); a session that opens outside the editor asks first and leaves the board open |
+| `Alt+A` | Add a card to the column under the cursor |
+| `Delete`, `Alt+D` | Delete your card (asks first) |
+| `Shift+←` `Shift+→` | Board: move the card one column left or right |
+| `Alt+P` | Board: unpin the card |
+| `Alt+←` `Alt+→` | The board before or after |
+| `Alt+N` | Move to the next card that needs you: each waiting one, then each finished one, then round again |
+| `Tab` / `Shift+Tab`, `Alt+1`–`Alt+4` | Change lens (on a board that shows agents) |
+| `Esc` | Close (from a card's page, back to the board) |
+
+The board's shortcuts are `Alt` chords rather than plain letters, so a letter typed on the board is never taken as a command.
 
 ## Status-bar beacon
 

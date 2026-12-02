@@ -52,12 +52,17 @@ fn open_board(h: &mut EditorTestHarness) {
         let s = h.screen_to_string();
         // The board is frameless — no title — so it is known by its own
         // lens-switch hint.
-        s.contains("Tab/1-4")
+        s.contains("Tab/M-1-4")
             && s.contains("Inbox")
             && s.contains("Folders")
             && s.contains("homeproj")
     })
     .unwrap();
+}
+
+/// The board's shortcuts are Alt chords.
+fn alt(h: &mut EditorTestHarness, code: KeyCode) {
+    h.send_key(code, KeyModifiers::ALT).unwrap();
 }
 
 fn press(h: &mut EditorTestHarness, ch: char) {
@@ -76,7 +81,7 @@ fn board_opens_on_the_inbox_and_switches_lens() {
     h.wait_until(|h| h.screen_to_string().contains("PARKED"))
         .unwrap();
 
-    press(&mut h, '4');
+    alt(&mut h, KeyCode::Char('4'));
     h.wait_until(|h| {
         let s = h.screen_to_string();
         s.contains("Backlog  1") && s.contains("Needs me  0") && s.contains("Shipped  0")
@@ -84,7 +89,7 @@ fn board_opens_on_the_inbox_and_switches_lens() {
     .unwrap();
 
     // Projects groups the workspace under its repository's directory.
-    press(&mut h, '2');
+    alt(&mut h, KeyCode::Char('2'));
     h.wait_until(|h| !h.screen_to_string().contains("Backlog  1"))
         .unwrap();
     let screen = h.screen_to_string();
@@ -103,11 +108,11 @@ fn a_pinned_card_stays_put_across_a_reopen() {
         EditorTestHarness::with_config_and_working_dir(120, 30, Config::default(), root).unwrap();
     h.render().unwrap();
     open_board(&mut h);
-    press(&mut h, '4');
+    alt(&mut h, KeyCode::Char('4'));
     h.wait_until(|h| h.screen_to_string().contains("Backlog  1"))
         .unwrap();
 
-    press(&mut h, '>');
+    h.send_key(KeyCode::Right, KeyModifiers::SHIFT).unwrap();
     h.wait_until(|h| {
         let s = h.screen_to_string();
         s.contains("Backlog  0") && s.contains("Needs me  1") && s.contains("⊙")
@@ -125,7 +130,7 @@ fn a_pinned_card_stays_put_across_a_reopen() {
     })
     .unwrap();
 
-    press(&mut h, 'p');
+    alt(&mut h, KeyCode::Char('p'));
     h.wait_until(|h| {
         let s = h.screen_to_string();
         s.contains("Backlog  1") && !s.contains("⊙")
@@ -183,14 +188,14 @@ fn a_click_selects_a_card_and_a_double_click_opens_it() {
     past_double_click(&h);
     h.render().unwrap();
     assert!(
-        h.screen_to_string().contains("Tab/1-4"),
+        h.screen_to_string().contains("Tab/M-1-4"),
         "a single click leaves the board open:\n{}",
         h.screen_to_string()
     );
 
     h.mouse_click(col, row).unwrap();
     h.mouse_click(col, row).unwrap();
-    h.wait_until(|h| !h.screen_to_string().contains("Tab/1-4"))
+    h.wait_until(|h| !h.screen_to_string().contains("Tab/M-1-4"))
         .unwrap();
 }
 
@@ -311,7 +316,7 @@ fn a_wheel_notch_scrolls_the_board_one_row() {
         // A card the window shows with room to move up: the Board's columns
         // hold a handful of four-row cards.
         for (lens, needle) in [('1', "row-05"), ('4', "row-03")] {
-            press(&mut h, lens);
+            alt(&mut h, KeyCode::Char(lens));
             h.wait_until(|h| h.screen_to_string().contains(needle))
                 .unwrap();
             let (col, _) = pos_of(&h, needle);
@@ -525,7 +530,7 @@ fn workboard_screenshots() {
     h.mouse_click(col + 2, row).unwrap();
     h.wait_until(|h| h.screen_to_string().contains("fix flaky login test"))
         .unwrap();
-    press(&mut h, '1');
+    alt(&mut h, KeyCode::Char('1'));
     let (col, row) = pos_of(&h, "add CSV export");
     past_double_click(&h);
     h.mouse_click(col, row).unwrap();
@@ -606,7 +611,7 @@ fn a_url_that_changes_under_the_confirmation_is_asked_about_again() {
 /// From the Agents board, `]` goes on to the Tasks board: its own columns,
 /// To do / Doing / Done, and no lens tabs.
 fn to_tasks_board(h: &mut EditorTestHarness) {
-    press(h, ']');
+    alt(h, KeyCode::Right);
     h.wait_until(|h| {
         let s = h.screen_to_string();
         s.contains("To do") && s.contains("Doing") && s.contains("Done") && !s.contains("Inbox")
@@ -632,7 +637,7 @@ fn a_task_card_is_made_moved_edited_and_deleted() {
     open_board(&mut h);
     to_tasks_board(&mut h);
 
-    press(&mut h, 'a');
+    alt(&mut h, KeyCode::Char('a'));
     h.wait_until(|h| h.screen_to_string().contains("New card"))
         .unwrap();
     h.type_text("Write release notes").unwrap();
@@ -688,7 +693,7 @@ fn a_task_card_is_made_moved_edited_and_deleted() {
     );
 
     // `x` asks first; the dialog opens on Cancel, so Enter alone keeps it.
-    press(&mut h, 'x');
+    alt(&mut h, KeyCode::Char('d'));
     h.wait_until(|h| h.screen_to_string().contains("Delete card?"))
         .unwrap();
     h.send_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
@@ -698,7 +703,7 @@ fn a_task_card_is_made_moved_edited_and_deleted() {
         h.screen_to_string().contains("Write release notes"),
         "Cancel keeps the card"
     );
-    press(&mut h, 'x');
+    alt(&mut h, KeyCode::Char('d'));
     h.wait_until(|h| h.screen_to_string().contains("Delete card?"))
         .unwrap();
     h.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
@@ -767,7 +772,7 @@ fn the_board_works_without_the_orchestrator() {
     h.wait_until(|h| h.screen_to_string().contains("Agents"))
         .unwrap();
     to_tasks_board(&mut h);
-    press(&mut h, 'a');
+    alt(&mut h, KeyCode::Char('a'));
     h.wait_until(|h| h.screen_to_string().contains("New card"))
         .unwrap();
     h.type_text("Buy milk").unwrap();
@@ -810,7 +815,7 @@ fn open_tasks(h: &mut EditorTestHarness) {
 }
 
 fn add_card(h: &mut EditorTestHarness, title: &str) {
-    press(h, 'a');
+    alt(h, KeyCode::Char('a'));
     h.wait_until(|h| h.screen_to_string().contains("New card"))
         .unwrap();
     h.type_text(title).unwrap();
@@ -869,7 +874,7 @@ fn the_board_switch_follows_the_board() {
     h.mouse_click(col + 1, row).unwrap();
     h.wait_until(|h| h.screen_to_string().contains("To do"))
         .unwrap();
-    press(&mut h, '[');
+    alt(&mut h, KeyCode::Left);
     h.wait_until(|h| {
         let s = h.screen_to_string();
         s.contains("Inbox") && s.contains("[Agents") && !s.contains("[Tasks")
@@ -935,7 +940,7 @@ fn a_card_added_from_a_list_lens_is_shown() {
         EditorTestHarness::with_config_and_working_dir(120, 30, Config::default(), root).unwrap();
     h.render().unwrap();
     open_board(&mut h);
-    press(&mut h, '1');
+    alt(&mut h, KeyCode::Char('1'));
     h.wait_until(|h| h.screen_to_string().contains("PARKED"))
         .unwrap();
     add_card(&mut h, "Seen");
