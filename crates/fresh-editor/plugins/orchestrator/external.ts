@@ -318,15 +318,18 @@ export function liveInfoLines(xs: ExternalSessions, s: LiveSession): string[] {
   return lines;
 }
 
-// Open a URL with the platform's opener. Fire-and-forget: only one of the
-// Unix openers exists on a given machine, and the other fails harmlessly.
+// The programs that open a URL with the platform's opener, each as argv:
+// what `openInBrowser` runs, and what a confirmation shows before it does.
+// On Unix both openers are run; only one exists on a given machine, and
+// the other fails harmlessly.
+export function browserCommands(url: string): string[][] {
+  if (editor.getEnv("OS") === "Windows_NT") return [["cmd", "/c", "start", "", url]];
+  return [["xdg-open", url], ["open", url]];
+}
+
+// Open a URL with the platform's opener. Fire-and-forget.
 function openInBrowser(url: string): void {
-  if (editor.getEnv("OS") === "Windows_NT") {
-    editor.spawnHostProcess("cmd", ["/c", "start", "", url]);
-    return;
-  }
-  editor.spawnHostProcess("xdg-open", [url]);
-  editor.spawnHostProcess("open", [url]);
+  for (const [cmd, ...args] of browserCommands(url)) editor.spawnHostProcess(cmd, args);
 }
 
 // What opening `s` does, with this editor's settings.

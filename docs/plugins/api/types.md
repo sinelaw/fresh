@@ -552,7 +552,9 @@ type ConfirmOptions = {
   */
   title: string;
   /**
-  * The question.
+  * The question. Wraps as prose, except a line indented by two spaces,
+  * which is shown verbatim (a URL, a command) and widens the dialog to
+  * keep it on one row.
   */
   message: string;
   /**

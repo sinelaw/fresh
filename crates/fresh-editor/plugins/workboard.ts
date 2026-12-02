@@ -45,6 +45,8 @@ import {
   type LensId,
   nextAttention,
   normalizeSaved,
+  type OutsideOpen,
+  outsideOpenText,
   type SavedState,
   shiftPin,
   trackSince,
@@ -81,7 +83,7 @@ interface OrchestratorLike {
   /** Agents running outside the editor that no workspace stands for. */
   listExternalSessions?(): LiveSession[];
   openExternalSession?(key: string): Promise<boolean>;
-  externalSessionOpensOutside?(key: string): string | null;
+  externalSessionOpensOutside?(key: string): OutsideOpen | null;
 }
 
 /** Looked up on every use: plugins load in no fixed order, and the
@@ -304,14 +306,15 @@ function refreshSources(maxAge?: number): void {
   }
 }
 
-/** Where opening `card` takes the user when it shows nothing in the
- *  editor (`"your browser"`), as its source says; null when it opens here. */
-function opensOutside(card: Card): string | null {
+/** What opening `card` does when it shows nothing in the editor (where,
+ *  the URL, the commands), as its source says; null when it opens here. */
+function opensOutside(card: Card): OutsideOpen | null {
   const ref = card.ws.source;
   const src = ref && sources.get(ref.id);
   if (!src?.opensOutside) return null;
   try {
-    return src.opensOutside(ref.item) || null;
+    const o = src.opensOutside(ref.item);
+    return o && o.where ? o : null;
   } catch (e) {
     editor.debug(`workboard: source ${src.id} failed to say where it opens: ${e}`);
     return null;
@@ -424,7 +427,7 @@ let notice: { text: string; until: number; info?: boolean } | null = null;
 /** A card that opens outside the editor, waiting on the editor's
  *  confirmation dialog: launching a program is not something a stray double
  *  click should do. */
-let confirming: { key: string; where: string } | null = null;
+let confirming: { key: string; open: OutsideOpen } | null = null;
 /** The confirmation's `showConfirm` id. */
 const CONFIRM_ID = "workboard-open-outside";
 const NOTICE_MS = 8000;
@@ -659,9 +662,9 @@ function selectNextWaiting(): void {
  *  the board up and focused on it: closing it dropped the user into an
  *  editor with nothing new to show. */
 async function openCard(card: Card): Promise<void> {
-  const where = opensOutside(card);
-  if (where) {
-    askToOpenOutside(card, where);
+  const outside = opensOutside(card);
+  if (outside) {
+    askToOpenOutside(card, outside);
     return;
   }
   // Closed first: opening may show something of its own (the New
@@ -671,18 +674,21 @@ async function openCard(card: Card): Promise<void> {
 }
 
 /** Ask, in the editor's own confirmation dialog (drawn over the board),
- *  before opening `card` outside the editor. The answer arrives as
- *  `confirm_result`. */
-function askToOpenOutside(card: Card, where: string): void {
-  confirming = { key: card.key, where };
+ *  before opening `card` outside the editor, showing the URL and the exact
+ *  commands that will run. The answer arrives as `confirm_result`. */
+function askToOpenOutside(card: Card, open: OutsideOpen): void {
+  confirming = { key: card.key, open };
   current = card.key;
+  const several = (open.commands?.length ?? 0) > 1;
   editor.showConfirm({
     id: CONFIRM_ID,
     title: "Open outside Fresh?",
-    message: `${card.ws.name} opens in ${where}.`,
-    detail: "The board stays open.",
+    message: outsideOpenText(card.ws.name, open),
+    detail: several
+      ? "Only the opener this system has does anything; the others fail harmlessly. The board stays open."
+      : "The board stays open.",
     buttons: [
-      { id: "open", label: `Open in ${where}` },
+      { id: "open", label: `Open in ${open.where}` },
       { id: "cancel", label: "Cancel" },
     ],
   });
@@ -706,13 +712,23 @@ editor.on("confirm_result", (data) => {
 /** The confirmation said yes: open the card outside the editor. The board
  *  stays up and focused on the card, and says what happened. */
 async function openOutsideConfirmed(): Promise<void> {
-  const card = confirming && cardByKey(confirming.key);
+  const asked = confirming;
+  const card = asked && cardByKey(asked.key);
   confirming = null;
-  if (!card) {
+  if (!asked || !card) {
     render();
     return;
   }
   reveal(card);
+  // What was confirmed is what runs: if the session changed while the
+  // dialog was up (a new URL, or it now opens in the editor), ask again
+  // with what it would do now rather than run something not shown.
+  const now = opensOutside(card);
+  if (JSON.stringify(now) !== JSON.stringify(asked.open)) {
+    if (now) askToOpenOutside(card, now);
+    else void openCard(card);
+    return;
+  }
   const why = await openSourceCard(card);
   // The board covers the status bar, so it says what happened itself.
   const text = why === null

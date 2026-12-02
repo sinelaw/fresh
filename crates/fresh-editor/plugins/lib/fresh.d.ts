@@ -1185,7 +1185,9 @@ type ConfirmOptions = {
 	*/
 	title: string;
 	/**
-	* The question.
+	* The question. Wraps as prose, except a line indented by two spaces,
+	* which is shown verbatim (a URL, a command) and widens the dialog to
+	* keep it on one row.
 	*/
 	message: string;
 	/**
@@ -8557,6 +8559,11 @@ interface EditorAPI {
 	* included — with one button per answer. List the answers in order of
 	* consequence with the retreat last: Esc chooses the last button, and
 	* the dialog never opens on a `destructive` one.
+	* 
+	* The message and detail wrap as prose. A line of either indented by two
+	* spaces is shown verbatim — use it for a path, a URL or a command the
+	* user is confirming — and the dialog widens, up to the screen, to keep
+	* such a line on one row.
 	* 
 	* The answer fires `confirm_result` with the dialog's `id` and the
 	* chosen button's id. Opening another prompt or dialog replaces this

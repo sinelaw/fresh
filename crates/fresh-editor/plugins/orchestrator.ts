@@ -207,6 +207,7 @@ import {
 } from "./orchestrator/explain.ts";
 import {
   type ExternalUpdate,
+  browserCommands,
   createExternalSessions,
   externalPlan,
   externalUnrepresented,
@@ -894,12 +895,13 @@ export type OrchestratorApi = DiscoveryHost & {
    *  session's page, or start teleporting it (the checkout is asked for).
    *  Resolves `false` when no session has that key. */
   openExternalSession(key: string): Promise<boolean>;
-  /** Where `openExternalSession(key)` takes the user when it shows nothing
-   *  in the editor: `"your browser"` (a Codex Cloud task's page) or
-   *  `"Claude Desktop"`. Null when it opens in the editor, or for an
-   *  unknown key. A caller covering the editor (the Workboard) asks first
-   *  and stays up for those. */
-  externalSessionOpensOutside(key: string): string | null;
+  /** What `openExternalSession(key)` does when it shows nothing in the
+   *  editor: where it opens (`"your browser"` for a Codex Cloud task's page,
+   *  `"Claude Desktop"`), the URL, and the exact programs it runs (argv).
+   *  Null when it opens in the editor, or for an unknown key. A caller
+   *  covering the editor (the Workboard) shows this and asks first, and
+   *  stays up for those. */
+  externalSessionOpensOutside(key: string): { where: string; url: string; commands: string[][] } | null;
 };
 
 declare global {
@@ -1364,11 +1366,15 @@ editor.exportPluginApi("orchestrator", {
     await openLiveSession(ctx.dockUi, key, { dive: true });
     return true;
   },
-  externalSessionOpensOutside: (key: string): string | null => {
+  externalSessionOpensOutside: (key: string) => {
     const s = liveByKey(ctx.external, key);
     const plan = s ? externalPlan(ctx.external, s) : null;
     if (plan?.kind !== "browser") return null;
-    return plan.url.startsWith("claude://") ? "Claude Desktop" : "your browser";
+    return {
+      where: plan.url.startsWith("claude://") ? "Claude Desktop" : "your browser",
+      url: plan.url,
+      commands: browserCommands(plan.url),
+    };
   },
 });
 

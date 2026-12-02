@@ -7462,7 +7462,9 @@ pub struct ConfirmOptions {
     pub id: String,
     /// The dialog's title.
     pub title: String,
-    /// The question.
+    /// The question. Wraps as prose, except a line indented by two spaces,
+    /// which is shown verbatim (a URL, a command) and widens the dialog to
+    /// keep it on one row.
     pub message: String,
     /// A quieter second paragraph: a path, a file list, a name.
     #[serde(default)]

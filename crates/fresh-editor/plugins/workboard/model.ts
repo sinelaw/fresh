@@ -104,13 +104,43 @@ export interface WorkboardSource {
   /** Enter or a double click on the item. Return a reason to show when it
    *  could not be opened. */
   open(id: string): void | string | null | Promise<void | string | null>;
-  /** Where opening the item takes the user when that is outside the
-   *  editor — `"your browser"`, `"Claude Desktop"` — or null when it opens
-   *  in the editor. An item that opens outside asks first (a stray double
-   *  click should not launch a program), and the board stays open on it
-   *  rather than closing onto an editor with nothing new to show.
-   *  Omitted: every item opens in the editor, and the board closes. */
-  opensOutside?(id: string): string | null;
+  /** What opening the item does when that is outside the editor, or null
+   *  when it opens in the editor. An item that opens outside asks first,
+   *  showing exactly what will run (a stray double click should not launch
+   *  a program), and the board stays open on it rather than closing onto an
+   *  editor with nothing new to show. Omitted: every item opens in the
+   *  editor, and the board closes. */
+  opensOutside?(id: string): OutsideOpen | null;
+}
+
+/** What opening an item outside the editor does, for its confirmation. */
+export interface OutsideOpen {
+  /** Where it opens: `"your browser"`, `"Claude Desktop"`. */
+  where: string;
+  /** The address it opens, when it opens one. */
+  url?: string;
+  /** The programs it runs, each as argv, exactly as they will be run. */
+  commands?: string[][];
+}
+
+/** One argument as a POSIX shell would need it written: bare when it is
+ *  plain, else single-quoted — so a URL's `?` and `&` read as part of it. */
+export function shellQuote(arg: string): string {
+  if (/^[\w@%+=:,./-]+$/.test(arg)) return arg;
+  return `'${arg.replace(/'/g, `'\\''`)}'`;
+}
+
+/** The confirmation's text for opening `name` outside the editor: where it
+ *  opens, the URL, and every command, one per line, as they will run. */
+export function outsideOpenText(name: string, o: OutsideOpen): string {
+  const lines = [`${name} opens in ${o.where}.`];
+  if (o.url) lines.push("", "URL:", `  ${o.url}`);
+  const cmds = o.commands ?? [];
+  if (cmds.length > 0) {
+    lines.push("", cmds.length === 1 ? "Fresh will run:" : "Fresh will run each of:");
+    for (const argv of cmds) lines.push(`  ${argv.map(shellQuote).join(" ")}`);
+  }
+  return lines.join("\n");
 }
 
 /** The Workboard's surface, reachable through

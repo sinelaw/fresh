@@ -14,7 +14,9 @@ import {
   itemSubject,
   nextAttention,
   normalizeSaved,
+  outsideOpenText,
   projectGroups,
+  shellQuote,
   shiftPin,
   trackSince,
   type WorkboardSource,
@@ -219,6 +221,38 @@ eq(
 // ── Keys ───────────────────────────────────────────────────────────────────
 
 eq(cardKey({ workspaceId: "", root: "/w/x" }), "root:/w/x", "key: falls back to the root");
+
+// ── Opening outside the editor: what the confirmation shows ────────────────
+
+eq(shellQuote("xdg-open"), "xdg-open", "quote: a plain word stays bare");
+eq(shellQuote("https://example.com/a/b"), "https://example.com/a/b", "quote: a plain URL stays bare");
+eq(shellQuote("https://x.io/t?a=1&b=2"), "'https://x.io/t?a=1&b=2'", "quote: ? and & are quoted");
+eq(shellQuote(""), "''", "quote: an empty argument shows as ''");
+eq(shellQuote("it's"), "'it'\\''s'", "quote: a single quote is escaped the POSIX way");
+eq(
+  outsideOpenText("add CSV export", {
+    where: "your browser",
+    url: "https://chatgpt.com/codex/tasks/t1?x=1&y=2",
+    commands: [["xdg-open", "https://chatgpt.com/codex/tasks/t1?x=1&y=2"], ["open", "https://chatgpt.com/codex/tasks/t1?x=1&y=2"]],
+  }).split("\n"),
+  [
+    "add CSV export opens in your browser.",
+    "",
+    "URL:",
+    "  https://chatgpt.com/codex/tasks/t1?x=1&y=2",
+    "",
+    "Fresh will run each of:",
+    "  xdg-open 'https://chatgpt.com/codex/tasks/t1?x=1&y=2'",
+    "  open 'https://chatgpt.com/codex/tasks/t1?x=1&y=2'",
+  ],
+  "outside: the URL and every command, exactly as they will run",
+);
+eq(
+  outsideOpenText("t", { where: "Windows", commands: [["cmd", "/c", "start", "", "https://x.io/"]] }).split("\n").slice(-2),
+  ["Fresh will run:", "  cmd /c start '' https://x.io/"],
+  "outside: one command, its empty argument shown",
+);
+eq(outsideOpenText("t", { where: "an app" }), "t opens in an app.", "outside: nothing more to show, nothing more said");
 
 if (failures > 0) {
   console.log(`${failures} failure(s)`);

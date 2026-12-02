@@ -246,7 +246,14 @@ fn a_registered_source_is_listed_and_opened_through_its_plugin() {
 /// `outside` is set, says they open outside the editor — as a Codex Cloud
 /// task opens its page in the browser.
 fn many_source_plugin(n: usize, outside: bool) -> String {
-    let where_ = if outside { "\"your browser\"" } else { "null" };
+    // What opening a row does: its page in the browser, through the opener
+    // command the dialog has to show exactly.
+    let where_ = match outside {
+        true => {
+            r#"{ where: "your browser", url: `https://tasks.example/${id}?tab=diff&v=2`, commands: [["xdg-open", `https://tasks.example/${id}?tab=diff&v=2`]] }"#
+        }
+        false => "null",
+    };
     format!(
         r#"/// <reference path="./lib/fresh.d.ts" />
 const editor = getEditor();
@@ -265,7 +272,7 @@ function register(): void {{
       editor.setStatus(`many opened ${{id}}`);
       return null;
     }},
-    opensOutside: () => ({where_}),
+    opensOutside: (id: string) => ({where_}),
   }});
 }}
 register();
@@ -340,6 +347,13 @@ fn a_card_that_opens_outside_the_editor_asks_first_and_keeps_the_board_open() {
     h.mouse_click(col, row).unwrap();
     h.wait_until(|h| h.screen_to_string().contains("Open outside Fresh?"))
         .unwrap();
+    // The URL and the exact command, quoted as a shell would need it.
+    let screen = h.screen_to_string();
+    assert!(
+        screen.contains("https://tasks.example/r1?tab=diff&v=2")
+            && screen.contains("xdg-open 'https://tasks.example/r1?tab=diff&v=2'"),
+        "the dialog shows the URL and the command it runs:\n{screen}"
+    );
     assert!(
         h.screen_to_string()
             .contains("row-01 opens in your browser"),
@@ -462,7 +476,11 @@ function register(): void {
       { id: "d", title: "docs: API examples", agent: "claude", state: "idle", where: "cloud", status: "claude.ai" },
     ],
     open: () => null,
-    opensOutside: () => "your browser",
+    opensOutside: (id: string) => ({
+      where: "your browser",
+      url: `https://chatgpt.com/codex/tasks/task_${id}9f2c`,
+      commands: [["xdg-open", `https://chatgpt.com/codex/tasks/task_${id}9f2c`], ["open", `https://chatgpt.com/codex/tasks/task_${id}9f2c`]],
+    }),
   });
 }
 register();
@@ -520,4 +538,67 @@ fn workboard_screenshots() {
     h.wait_until(|h| h.screen_to_string().contains("outside the editor"))
         .unwrap();
     shot(&mut h, "workboard-opened-outside");
+}
+
+/// A session whose URL changes while its confirmation is up: Open does not
+/// run the new one unseen — it asks again with the URL as it is now, and
+/// only that confirmation opens it.
+const SHIFTING_PLUGIN: &str = r#"/// <reference path="./lib/fresh.d.ts" />
+const editor = getEditor();
+let asked = 0;
+function register(): void {
+  editor.getPluginApi("workboard")?.registerSource({
+    id: "shift",
+    label: "Shift",
+    kind: "running",
+    list: () => [{ id: "s", title: "shifting-task", state: "idle", where: "cloud" }],
+    open: () => { editor.setStatus("shift opened"); return null; },
+    opensOutside: () => {
+      const url = asked++ === 0 ? "https://tasks.example/first" : "https://tasks.example/second";
+      return { where: "your browser", url, commands: [["xdg-open", url]] };
+    },
+  });
+}
+register();
+registerHandler("shift_register", register);
+editor.on("ready", "shift_register");
+"#;
+
+#[test]
+fn a_url_that_changes_under_the_confirmation_is_asked_about_again() {
+    let (_tmp, root) = setup();
+    fs::write(root.join("plugins").join("zz_shift.ts"), SHIFTING_PLUGIN).unwrap();
+    let mut h =
+        EditorTestHarness::with_config_and_working_dir(120, 30, Config::default(), root).unwrap();
+    h.render().unwrap();
+    open_board(&mut h);
+    h.wait_until(|h| h.screen_to_string().contains("shifting-task"))
+        .unwrap();
+    let (col, row) = pos_of(&h, "shifting-task");
+    past_double_click(&h);
+    h.mouse_click(col, row).unwrap();
+    h.mouse_click(col, row).unwrap();
+    h.wait_until(|h| h.screen_to_string().contains("tasks.example/first"))
+        .unwrap();
+
+    // Open: the URL is not the one shown any more, so it asks again.
+    h.send_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    h.wait_until(|h| {
+        let s = h.screen_to_string();
+        s.contains("Open outside Fresh?") && s.contains("tasks.example/second")
+    })
+    .unwrap();
+    assert!(
+        !h.screen_to_string().contains("Opened shifting-task"),
+        "nothing ran on the first confirmation:\n{}",
+        h.screen_to_string()
+    );
+
+    // Confirmed as shown: now it opens.
+    h.send_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    h.wait_until(|h| {
+        h.screen_to_string()
+            .contains("Opened shifting-task outside the editor")
+    })
+    .unwrap();
 }
