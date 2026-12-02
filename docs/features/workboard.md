@@ -1,6 +1,6 @@
 # Workboard
 
-> **Palette:** `Workboard: Open`, `Workboard: New Card`, `Workboard: Next Waiting Agent` · **Menu:** View → Workboard · **Orchestrator dock:** the **Board** button beside **+ New**
+> **Palette:** `Workboard: Open`, `Workboard: Next Waiting Agent` · **Menu:** View → Workboard · **Orchestrator dock:** the **Board** button beside **+ New**
 
 The Workboard is a full-screen kanban board, Trello-style: named boards, columns you edit, and cards you move between them. A card can be a task you wrote down, or one of the things the editor knows about: an [Orchestrator](./orchestrator.md) workspace and its coding agent, an agent running outside the editor, or a session found in your agents' history. They are all the same kind of card, drawn the same way; only where they come from differs.
 
@@ -21,7 +21,7 @@ The board's name, at the top left, switches between boards; its last entry, **+ 
 
 ## Cards
 
-Press `Alt+A` (or **+ Card**, or run **Workboard: New Card**) to add a card to the column under the cursor. A card has:
+Press `Alt+A` (or **+ Card**) to add a card to the column under the cursor. A card has:
 
 - a **title**;
 - **labels**, typed comma-separated (`bug, urgent`; `UI` and `ui` are one label), shown as coloured words with a `·` between them;

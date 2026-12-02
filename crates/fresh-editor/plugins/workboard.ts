@@ -1850,11 +1850,7 @@ const fromPalette = (f: () => void) => () => {
   if (!panel) openBoard();
   if (!page) f();
 };
-registerHandler("workboard_new_card", fromPalette(addCard));
 editor.registerCommand("Workboard: Open", "Your boards of tasks, workspaces and agent sessions", "workboard_toggle", null, {
-  terminalBypass: true,
-});
-editor.registerCommand("Workboard: New Card", "Add a card to the current board", "workboard_new_card", null, {
   terminalBypass: true,
 });
 registerHandler("workboard_new_board", fromPalette(() => boardPage(null)));
