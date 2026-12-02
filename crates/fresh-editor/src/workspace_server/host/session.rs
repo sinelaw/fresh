@@ -1605,7 +1605,8 @@ impl Session {
         let (Some(lang), Some(uri)) = (d.language_id().map(String::from), d.uri()) else {
             return Ok(());
         };
-        if let Some(server) = self.lsp.server(&lang) {
+        // Started for this file: its workspace root is found from it.
+        if let Some(server) = self.lsp.server_at(&lang, d.origin.path()) {
             let text = d.full_text()?;
             server.notify(
                 "textDocument/didOpen",

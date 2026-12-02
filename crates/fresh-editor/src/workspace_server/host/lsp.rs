@@ -1242,6 +1242,25 @@ impl Lsp {
         }
     }
 
+    /// `language`'s servers started as the user asked (the editor's Start
+    /// LSP): every configured one, even one disabled or not to start by
+    /// itself, as the client starts them on a manual start.
+    fn start_manually(&self, language: &str, file_path: Option<&Path>) -> Option<Arc<Server>> {
+        let mut slots = self.shared.slots.lock().unwrap();
+        if let Some(running) = slots.get(language).and_then(Slot::running) {
+            return Some(running);
+        }
+        let mut manager = self.shared.manager.lock().unwrap();
+        manager.allow_language(language);
+        let slot = match manager.force_spawn(language, file_path) {
+            Some(_) => self.bound(&manager, language),
+            None => Slot::Failed(format!("the {language} language server did not start")),
+        };
+        let running = slot.running();
+        slots.insert(language.to_string(), slot);
+        running
+    }
+
     /// `language`'s servers are configured as `configs` from now on (an
     /// attached editor's configuration changed).
     pub fn configure(&self, language: &str, configs: Vec<LspServerConfig>) {
@@ -1299,10 +1318,12 @@ impl Lsp {
         file_path: Option<&Path>,
         manual: bool,
     ) -> Vec<ServerHandle> {
-        if manual {
-            self.shared.manager.lock().unwrap().allow_language(language);
-        }
-        if self.server_at(language, file_path).is_none() {
+        let started = if manual {
+            self.start_manually(language, file_path)
+        } else {
+            self.server_at(language, file_path)
+        };
+        if started.is_none() {
             return Vec::new();
         }
         self.shared
