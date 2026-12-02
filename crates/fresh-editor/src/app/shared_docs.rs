@@ -329,6 +329,11 @@ impl Editor {
             return false;
         };
         sync.docs.reload(sync.doc);
+        // The file's text is the buffer's when the revert returns, as the
+        // editor's own revert leaves it (a server in this process has
+        // sent it already).
+        let window = self.active_window;
+        self.sync_shared_doc(window, buffer);
         true
     }
 

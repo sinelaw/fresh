@@ -48,6 +48,11 @@ impl crate::app::window::Window {
     /// it (see [`crate::services::disk_change::changed_since`]). Returns the
     /// file's current mtime if so.
     pub(crate) fn changed_on_disk(&self, path: &Path) -> Option<std::time::SystemTime> {
+        // A workspace server's document: the server follows its file.
+        #[cfg(feature = "runtime")]
+        if let Some((docs, doc)) = self.shared_doc_of_path(path) {
+            return docs.changed_on_disk(doc);
+        }
         let recorded = *self.file_mod_times.get(path)?;
         crate::services::disk_change::changed_since(
             &*self.authority().filesystem,
@@ -720,13 +725,12 @@ impl Editor {
             }
         };
 
-        // A workspace server's document: the server reverts it, for every
-        // client.
-        if self.revert_shared_doc(self.active_buffer()) {
-            return Ok(true);
-        }
-
-        if !path.exists() {
+        if !path.exists()
+            && !self
+                .active_window()
+                .shared_docs
+                .contains_key(&self.active_buffer())
+        {
             self.active_window_mut().status_message =
                 Some(t!("status.file_not_exists", path = path.display().to_string()).to_string());
             return Ok(false);
@@ -746,6 +750,26 @@ impl Editor {
             })
             .unwrap_or((0, 0));
         let old_cursors = self.active_cursors().clone();
+
+        // A workspace server's document: the server reverts it, for every
+        // client; the cursors stay where they were (clamped to the new
+        // text), as the editor's own revert leaves them.
+        if self.revert_shared_doc(self.active_buffer()) {
+            let new_file_size = self.active_state().buffer.len();
+            let mut restored_cursors = old_cursors;
+            restored_cursors.map(|cursor| {
+                cursor.position = cursor.position.min(new_file_size);
+                cursor.clear_selection();
+            });
+            if let Some(view_state) = self
+                .active_window_mut()
+                .split_view_states_mut()
+                .get_mut(&active_split)
+            {
+                view_state.buffer_tab_state_mut().cursors = restored_cursors;
+            }
+            return Ok(true);
+        }
 
         // Preserve user settings before reloading
         let old_buffer_settings = self.active_state().buffer_settings.clone();

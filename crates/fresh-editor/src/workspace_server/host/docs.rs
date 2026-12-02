@@ -165,14 +165,14 @@ impl Doc {
     /// ([`crate::services::disk_change::changed_since`]: a moved timestamp
     /// on the bytes it saved, or the one its own torn save left, is no
     /// change); else the file's own (none: gone).
-    pub fn disk_now(&self, fs: &Fs) -> Option<std::time::SystemTime> {
-        let path = self.origin.path()?;
-        let now = mtime(fs, path)?;
+    pub fn disk_now(&mut self, fs: &Fs) -> Option<std::time::SystemTime> {
+        let path = self.origin.path()?.to_path_buf();
+        let now = mtime(fs, &path)?;
         match self.disk {
             Some(recorded)
                 if crate::services::disk_change::changed_since(
                     &**fs,
-                    path,
+                    &path,
                     recorded,
                     &[&self.buffer],
                     LARGE_FILE_THRESHOLD as u64,
@@ -180,6 +180,12 @@ impl Doc {
                 .is_none() =>
             {
                 Some(recorded)
+            }
+            Some(recorded) if recorded != now => {
+                // The file holds something else than what was saved: it is
+                // not compared (hashed) again, as the editor forgets it.
+                self.buffer.forget_saved_content();
+                Some(now)
             }
             _ => Some(now),
         }
