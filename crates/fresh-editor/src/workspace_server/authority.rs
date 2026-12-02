@@ -350,7 +350,8 @@ impl SharedDocs {
             return Ok(OpenedDoc { info, text, events });
         }
         let info = self.call(&msg::DocOpen {
-            path: path.to_string_lossy().into_owned(),
+            path: Some(path.to_string_lossy().into_owned()),
+            untitled: None,
         })?;
         // Its events from the server's answer on: any that came before this
         // were kept for whoever follows it.
@@ -401,7 +402,13 @@ impl SharedDocs {
             }
             return;
         }
-        if let Err(e) = self.enqueue(&msg::DocReload { doc }, None) {
+        if let Err(e) = self.enqueue(
+            &msg::DocReload {
+                doc,
+                encoding: None,
+            },
+            None,
+        ) {
             tracing::warn!("workspace server: a reload was not sent: {e}");
         }
     }
@@ -669,6 +676,7 @@ impl TermLink for RemoteTerms {
             rows: size.rows,
             name: None,
             command,
+            resume: None,
         };
         let client = self.client.clone();
         let trust = self.trust.clone();
@@ -1018,6 +1026,7 @@ pub fn connect(
             .call(&msg::WorkspaceOpen {
                 root: root.to_string_lossy().into_owned(),
                 trusted: trust.level() == TrustLevel::Trusted,
+                ..Default::default()
             })
             .await
             .with_context(|| format!("cannot open {} on the workspace server", root.display()))?;
@@ -1252,7 +1261,8 @@ mod tests {
         let (other, _) = rt.block_on(Client::in_process(orch, None)).unwrap();
         let doc = rt
             .block_on(other.call(&msg::DocOpen {
-                path: path.to_string_lossy().into_owned(),
+                path: Some(path.to_string_lossy().into_owned()),
+                untitled: None,
             }))
             .unwrap()
             .doc;

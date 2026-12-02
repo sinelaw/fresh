@@ -80,20 +80,10 @@ pub fn epoch_ms(t: std::time::SystemTime) -> u64 {
         .unwrap_or(0)
 }
 
-pub fn arg<'a>(m: &'a Value, k: &str) -> Result<&'a Value> {
-    m.get(k)
-        .filter(|v| !v.is_null())
-        .ok_or_else(|| err(Code::BadRequest, format!("missing {k}")))
-}
-pub fn u(m: &Value, k: &str) -> Result<u64> {
-    arg(m, k)?
-        .as_u64()
-        .ok_or_else(|| err(Code::BadRequest, format!("{k} is not a number")))
-}
-pub fn s<'a>(m: &'a Value, k: &str) -> Result<&'a str> {
-    arg(m, k)?
-        .as_str()
-        .ok_or_else(|| err(Code::BadRequest, format!("{k} is not a string")))
+/// A request's arguments, as its protocol type (`msg`) has them: what the
+/// client sends is what is read here.
+pub fn args<T: serde::de::DeserializeOwned>(op: &str, m: &Value) -> Result<T> {
+    serde_json::from_value(m.clone()).map_err(|e| err(Code::BadRequest, format!("{op}: {e}")))
 }
 
 /// Each document's diagnostics counts (errors, warnings), from its latest
@@ -727,278 +717,347 @@ impl Session {
                     .broadcast(&json!({"ev": "workspace.trusted", "lsp": self.lsp.languages()}));
                 // Every client's list says so now, not at the next look.
                 self.publish_status();
-                json!({})
+                json!(msg::Empty {})
             }
             "workspace.seen" => {
                 self.seen();
-                json!({})
+                json!(msg::Empty {})
             }
             "host.stats" => crate::workspace_server::host::skins::host_stats(ws, &self.cpu),
             "fs.list" => {
-                let p = m
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .map(|p| ws.resolve(p))
-                    .unwrap_or(ws.root.clone());
-                json!({ "entries": ws.list_dir(&p)? })
+                let r: msg::FsList = args(op, m)?;
+                let p = r.path.map(|p| ws.resolve(&p)).unwrap_or(ws.root.clone());
+                json!(msg::Entries {
+                    entries: ws.list_dir(&p)?
+                })
             }
-            "fs.stat" => ws.stat(&ws.resolve(s(m, "path")?)),
-            "fs.read" => json!({ "text": ws.read_file(&ws.resolve(s(m, "path")?), 16 << 20)? }),
+            "fs.stat" => {
+                let r: msg::FsStat = args(op, m)?;
+                ws.stat(&ws.resolve(&r.path))
+            }
+            "fs.read" => {
+                let r: msg::FsRead = args(op, m)?;
+                json!(msg::FileText {
+                    text: ws.read_file(&ws.resolve(&r.path), 16 << 20)?
+                })
+            }
             "fs.write" => {
-                let p = ws.resolve(s(m, "path")?);
+                let r: msg::FsWrite = args(op, m)?;
+                let p = ws.resolve(&r.path);
                 let change = self.change_to(&p);
-                ws.write_file(&p, s(m, "text")?)?;
+                ws.write_file(&p, &r.text)?;
                 self.files_changed(&[(p, change)]);
-                json!({})
+                json!(msg::Empty {})
             }
             "fs.find" => {
-                json!({ "files": ws.find_files(&self.custom_ignore, s(m, "query")?, 100)? })
+                let r: msg::FsFind = args(op, m)?;
+                json!(msg::Files {
+                    files: ws.find_files(&self.custom_ignore, &r.query, 100)?
+                })
             }
             "fs.create" => {
-                let p = ws.resolve(s(m, "path")?);
-                ws.create(&p, m.get("dir").and_then(Value::as_bool).unwrap_or(false))?;
+                let r: msg::FsCreate = args(op, m)?;
+                let p = ws.resolve(&r.path);
+                ws.create(&p, r.dir)?;
                 self.files_changed(&[(p, lsp::FileChange::Created)]);
-                json!({})
+                json!(msg::Empty {})
             }
             "fs.rename" => {
-                let (from, to) = (ws.resolve(s(m, "from")?), ws.resolve(s(m, "to")?));
-                self.rename(&from, &to)?;
-                json!({})
+                let r: msg::FsRename = args(op, m)?;
+                self.rename(&ws.resolve(&r.from), &ws.resolve(&r.to))?;
+                json!(msg::Empty {})
             }
             "fs.delete" => {
-                self.delete(&ws.resolve(s(m, "path")?))?;
-                json!({})
+                let r: msg::FsDelete = args(op, m)?;
+                self.delete(&ws.resolve(&r.path))?;
+                json!(msg::Empty {})
             }
             "fs.copy" => {
-                let to = ws.copy(&ws.resolve(s(m, "from")?), &ws.resolve(s(m, "to")?))?;
+                let r: msg::FsCopy = args(op, m)?;
+                let to = ws.copy(&ws.resolve(&r.from), &ws.resolve(&r.to))?;
                 self.files_changed(&[(to.clone(), lsp::FileChange::Created)]);
-                json!({ "path": to.to_string_lossy() })
+                json!(msg::Copied {
+                    path: to.to_string_lossy().into_owned()
+                })
             }
             "search.project" => {
-                let query = s(m, "query")?;
-                let regex = m.get("regex").and_then(Value::as_bool).unwrap_or(false);
-                let case = m.get("case").and_then(Value::as_bool).unwrap_or(false);
-                let whole = m.get("whole").and_then(Value::as_bool).unwrap_or(false);
-                let max = m.get("max").and_then(Value::as_u64).unwrap_or(5000) as usize;
-                let open = self.search_open_docs(query, regex, case, whole, max)?;
-                ws.search(&self.custom_ignore, query, regex, case, whole, max, &open)?
+                let r: msg::SearchProject = args(op, m)?;
+                let open = self.search_open_docs(&r.query, r.regex, r.case, r.whole, r.max)?;
+                ws.search(
+                    &self.custom_ignore,
+                    &r.query,
+                    r.regex,
+                    r.case,
+                    r.whole,
+                    r.max,
+                    &open,
+                )?
             }
             "fs.watch" => {
-                json!({ "watch": self.watches.add(ws, client, ws.resolve(s(m, "path")?)) })
+                let r: msg::FsWatch = args(op, m)?;
+                json!(msg::Watching {
+                    watch: self.watches.add(ws, client, ws.resolve(&r.path))
+                })
             }
             "fs.unwatch" => {
-                self.watches.remove(u(m, "watch")?);
-                json!({})
+                let r: msg::FsUnwatch = args(op, m)?;
+                self.watches.remove(r.watch);
+                json!(msg::Empty {})
             }
 
-            "doc.new" => json!(self.doc_new(client)),
-            "doc.open" => json!(match m.get("untitled").and_then(Value::as_u64) {
-                // An untitled document kept for its unsaved text.
-                Some(n) => self.doc_join_untitled(client, n)?,
-                None => self.doc_open(client, s(m, "path")?)?,
-            }),
+            "doc.new" => {
+                let _: msg::DocNew = args(op, m)?;
+                json!(self.doc_new(client))
+            }
+            "doc.open" => {
+                let r: msg::DocOpen = args(op, m)?;
+                json!(match (r.untitled, r.path) {
+                    // An untitled document kept for its unsaved text.
+                    (Some(n), _) => self.doc_join_untitled(client, n)?,
+                    (None, Some(path)) => self.doc_open(client, &path)?,
+                    (None, None) => fail!(BadRequest, "doc.open: a path or an untitled number"),
+                })
+            }
             "doc.close" => {
                 // `discard`: give up unsaved changes, unless other clients
                 // still hold the document (`others` says how many).
-                let discard = m.get("discard").and_then(Value::as_bool).unwrap_or(false);
-                json!(self.doc_close(client, u(m, "doc")?, discard))
+                let r: msg::DocClose = args(op, m)?;
+                json!(self.doc_close(client, r.doc, r.discard))
             }
             "doc.reload" => {
-                json!(self.doc_reload(u(m, "doc")?, m.get("encoding").and_then(Value::as_str))?)
+                let r: msg::DocReload = args(op, m)?;
+                json!(self.doc_reload(r.doc, r.encoding.as_deref())?)
             }
-            "doc.info" => json!(self.doc_info(u(m, "doc")?)?),
-            "doc.formats" => json!({
-                "languages": languages::catalog(),
-                "encodings": docs::Encoding::all().iter().map(|e| json!({"name": e.display_name(), "description": e.description()})).collect::<Vec<_>>(),
-                "line_endings": docs::LINE_ENDINGS.map(|l| l.display_name()),
-            }),
-            "doc.set" => self.set_format(m)?,
+            "doc.info" => {
+                let r: msg::DocInfoGet = args(op, m)?;
+                json!(self.doc_info(r.doc)?)
+            }
+            "doc.formats" => {
+                let _: msg::DocFormats = args(op, m)?;
+                json!(msg::Formats {
+                    languages: languages::catalog(),
+                    encodings: docs::Encoding::all()
+                        .iter()
+                        .map(|e| msg::EncodingName {
+                            name: e.display_name().to_string(),
+                            description: e.description().to_string(),
+                        })
+                        .collect(),
+                    line_endings: docs::LINE_ENDINGS
+                        .iter()
+                        .map(|l| l.display_name().to_string())
+                        .collect(),
+                })
+            }
+            "doc.set" => json!(self.set_format(args(op, m)?)?),
             "doc.window" => {
                 // Lines before and after `around` in one read, so both halves
                 // are of one version, at most `bytes` on either side.
+                let r: msg::DocWindow = args(op, m)?;
                 let mut docs = self.docs.lock().unwrap();
-                let d = docs.get(u(m, "doc")?)?;
-                let before = m.get("before").and_then(Value::as_u64).unwrap_or(100) as usize;
-                let after = m.get("after").and_then(Value::as_u64).unwrap_or(400) as usize;
+                let d = docs.get(r.doc)?;
                 // No cap asked for: as much as one read returns.
-                let bytes = m.get("bytes").and_then(Value::as_u64).unwrap_or(u64::MAX);
+                let bytes = r.bytes.unwrap_or(u64::MAX);
                 d.window(
-                    u(m, "around")? as usize,
-                    before,
-                    after,
+                    r.around,
+                    r.before,
+                    r.after,
                     usize::try_from(bytes).unwrap_or(usize::MAX),
                 )?
             }
-            "doc.text" => json!(self.doc_text(
-                u(m, "doc")?,
-                u(m, "start")? as usize,
-                u(m, "end")? as usize
-            )?),
+            "doc.text" => {
+                let r: msg::DocText = args(op, m)?;
+                json!(self.doc_text(r.doc, r.start, r.end)?)
+            }
             "doc.search" => {
-                let backward = m.get("backward").and_then(Value::as_bool).unwrap_or(false);
-                let at = self.docs.lock().unwrap().get(u(m, "doc")?)?.search(
-                    s(m, "query")?,
-                    u(m, "from")? as usize,
-                    backward,
-                )?;
-                json!({ "pos": at })
+                let r: msg::DocSearch = args(op, m)?;
+                let at = self
+                    .docs
+                    .lock()
+                    .unwrap()
+                    .get(r.doc)?
+                    .search(&r.query, r.from, r.backward)?;
+                json!(msg::Found { pos: at })
             }
             "doc.line_start" => {
+                let r: msg::DocLineStart = args(op, m)?;
                 let mut docs = self.docs.lock().unwrap();
-                let d = docs.get(u(m, "doc")?)?;
+                let d = docs.get(r.doc)?;
                 // Reads the one chunk holding the line when it is not loaded.
-                json!({ "pos": d.buffer.resolve_line_byte_offset(u(m, "line")? as usize) })
+                json!(msg::Found {
+                    pos: d.buffer.resolve_line_byte_offset(r.line)
+                })
             }
             "doc.edit" => {
-                let prims: Vec<ot::Prim> = serde_json::from_value(arg(m, "ops")?.clone())?;
-                json!({ "version": self.doc_edit(client, u(m, "doc")?, u(m, "base")?, prims)? })
+                let r: msg::DocEdit = args(op, m)?;
+                json!(msg::Edited {
+                    version: self.doc_edit(client, r.doc, r.base, r.ops)?
+                })
             }
             "doc.save" => {
-                let force = m.get("force").and_then(Value::as_bool).unwrap_or(false);
-                json!(self.doc_save(u(m, "doc")?, force)?)
+                let r: msg::DocSave = args(op, m)?;
+                json!(self.doc_save(r.doc, r.force)?)
             }
-            "doc.save_as" => self.save_as(m)?,
+            "doc.save_as" => json!(self.save_as(args(op, m)?)?),
             "doc.adopt_format" => {
-                let (enc, le) = (s(m, "encoding")?, s(m, "line_ending")?);
-                let Some(encoding) = docs::encoding_named(enc) else {
-                    fail!(BadRequest, "no encoding {enc}");
+                let r: msg::DocAdoptFormat = args(op, m)?;
+                let Some(encoding) = docs::encoding_named(&r.encoding) else {
+                    fail!(BadRequest, "no encoding {}", r.encoding);
                 };
-                let Some(line_ending) = docs::line_ending_named(le) else {
-                    fail!(BadRequest, "no line ending {le}");
+                let Some(line_ending) = docs::line_ending_named(&r.line_ending) else {
+                    fail!(BadRequest, "no line ending {}", r.line_ending);
                 };
-                self.doc_adopt_format(u(m, "doc")?, encoding, line_ending)?;
-                json!({})
+                self.doc_adopt_format(r.doc, encoding, line_ending)?;
+                json!(msg::Empty {})
             }
             "doc.set_auto_revert" => {
-                let on = m.get("on").and_then(Value::as_bool).unwrap_or(true);
-                self.doc_set_auto_revert(u(m, "doc")?, on)?;
-                json!({})
+                let r: msg::DocSetAutoRevert = args(op, m)?;
+                self.doc_set_auto_revert(r.doc, r.on)?;
+                json!(msg::Empty {})
             }
-            "doc.changed_on_disk" => json!(msg::ChangedOnDisk {
-                mtime_ms: self.doc_changed_on_disk(u(m, "doc")?)?.map(epoch_ms),
-            }),
-            "doc.saved_externally" => json!(self.doc_saved_externally(u(m, "doc")?)?),
+            "doc.changed_on_disk" => {
+                let r: msg::DocChangedOnDisk = args(op, m)?;
+                json!(msg::ChangedOnDisk {
+                    mtime_ms: self.doc_changed_on_disk(r.doc)?.map(epoch_ms),
+                })
+            }
+            "doc.saved_externally" => {
+                let r: msg::DocSavedExternally = args(op, m)?;
+                json!(self.doc_saved_externally(r.doc)?)
+            }
             "doc.torn_write" => {
-                let mtime = std::time::UNIX_EPOCH + Duration::from_millis(u(m, "mtime_ms")?);
-                self.doc_torn_write(u(m, "doc")?, ws.resolve(s(m, "path")?), mtime)?;
-                json!({})
+                let r: msg::DocTornWrite = args(op, m)?;
+                let mtime = std::time::UNIX_EPOCH + Duration::from_millis(r.mtime_ms);
+                self.doc_torn_write(r.doc, ws.resolve(&r.path), mtime)?;
+                json!(msg::Empty {})
             }
 
             "term.open" => {
-                let cols = m.get("cols").and_then(Value::as_u64).unwrap_or(80) as u16;
-                let rows = m.get("rows").and_then(Value::as_u64).unwrap_or(24) as u16;
-                let name = m.get("name").and_then(Value::as_str);
-                let command = m
-                    .get("command")
-                    .and_then(Value::as_str)
-                    .filter(|c| !c.trim().is_empty());
-                let resume = m
-                    .get("resume")
-                    .and_then(Value::as_str)
-                    .filter(|c| !c.trim().is_empty());
-                json!({ "term": self.open_terminal((cols, rows), name, command, resume)? })
+                let r: msg::TermOpen = args(op, m)?;
+                let nonblank = |c: Option<String>| c.filter(|c| !c.trim().is_empty());
+                let (command, resume) = (nonblank(r.command), nonblank(r.resume));
+                json!(msg::TermOpened {
+                    term: self.open_terminal(
+                        (r.cols, r.rows),
+                        r.name.as_deref(),
+                        command.as_deref(),
+                        resume.as_deref(),
+                    )?
+                })
             }
             "term.input" => {
                 self.worked();
+                let r: msg::TermInput = args(op, m)?;
                 // `data64`: bytes that need not be text.
-                let bytes = match m.get("data64").and_then(Value::as_str) {
+                let bytes = match r.data64 {
                     Some(b) => base64::engine::general_purpose::STANDARD
                         .decode(b)
-                        .map_err(|e| {
-                            crate::workspace_server::host::error::err(
-                                crate::workspace_server::host::error::Code::BadRequest,
-                                format!("data64: {e}"),
-                            )
-                        })?,
-                    None => s(m, "data")?.as_bytes().to_vec(),
+                        .map_err(|e| err(Code::BadRequest, format!("data64: {e}")))?,
+                    None => r.data.into_bytes(),
                 };
-                self.terms.input(u(m, "term")?, &bytes)?;
-                json!({})
+                self.terms.input(r.term, &bytes)?;
+                json!(msg::Empty {})
             }
             "term.resize" => {
-                let (c, r) = (u(m, "cols")? as u16, u(m, "rows")? as u16);
-                self.terms
-                    .resize(&self.room, u(m, "term")?, c.max(2), r.max(2))?;
-                json!({})
+                let r: msg::TermResize = args(op, m)?;
+                self.term_resize(r.term, r.cols, r.rows)?;
+                json!(msg::Empty {})
             }
-            "term.attach" => self.terms.attach(u(m, "term")?)?,
+            "term.attach" => {
+                let r: msg::TermAttach = args(op, m)?;
+                self.terms.attach(r.term)?
+            }
             "term.close" => {
-                self.terms.close(u(m, "term")?);
-                json!({})
+                let r: msg::TermClose = args(op, m)?;
+                self.terms.close(r.term);
+                json!(msg::Empty {})
             }
 
             "proc.run" => {
-                let args: Vec<String> = m
-                    .get("args")
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|v| v.as_str().map(String::from))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let cwd = m.get("cwd").and_then(Value::as_str);
-                json!({ "proc": self.procs.run(self.room.clone(), ws, client, s(m, "program")?, &args, cwd)? })
+                let r: msg::ProcRun = args(op, m)?;
+                json!(msg::PipeOpened {
+                    proc: self.procs.run(
+                        self.room.clone(),
+                        ws,
+                        client,
+                        &r.program,
+                        &r.args,
+                        r.cwd.as_deref()
+                    )?
+                })
             }
-            "proc.kill" => json!({ "killed": self.procs.kill(u(m, "proc")?) }),
+            "proc.kill" => {
+                let r: msg::ProcKill = args(op, m)?;
+                json!(msg::Killed {
+                    killed: self.procs.kill(r.proc)
+                })
+            }
             "proc.pipe" => {
-                let args: Vec<String> = m
-                    .get("args")
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|v| v.as_str().map(String::from))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let env: Vec<(String, String)> = m
-                    .get("env")
-                    .cloned()
-                    .map(serde_json::from_value)
-                    .transpose()
-                    .map_err(|e| {
-                        crate::workspace_server::host::error::err(
-                            crate::workspace_server::host::error::Code::BadRequest,
-                            format!("env: {e}"),
-                        )
-                    })?
-                    .unwrap_or_default();
-                let cwd = m.get("cwd").and_then(Value::as_str);
-                json!({ "proc": self.procs.pipe(self.room.clone(), ws, client, s(m, "program")?, &args, env, cwd, None)? })
+                let r: msg::ProcPipe = args(op, m)?;
+                json!(msg::PipeOpened {
+                    proc: self.procs.pipe(
+                        self.room.clone(),
+                        ws,
+                        client,
+                        &r.program,
+                        &r.args,
+                        r.env,
+                        r.cwd.as_deref(),
+                        None
+                    )?
+                })
             }
             // The editor's own remote agent, for a client that reads the
             // workspace's files through it: the server's program, not the
             // workspace's, so a restricted workspace runs it too.
             "agent.open" => {
+                let _: msg::AgentOpen = args(op, m)?;
                 let source = crate::services::remote::AGENT_SOURCE;
                 let bootstrap = format!(
                     "import sys;exec(sys.stdin.buffer.read({}).decode())",
                     source.len()
                 );
                 let args = vec!["-u".to_string(), "-c".to_string(), bootstrap];
-                json!({ "proc": self.procs.pipe(self.room.clone(), ws, client, "python3", &args, Vec::new(), None, Some(source.as_bytes()))? })
+                json!(msg::PipeOpened {
+                    proc: self.procs.pipe(
+                        self.room.clone(),
+                        ws,
+                        client,
+                        "python3",
+                        &args,
+                        Vec::new(),
+                        None,
+                        Some(source.as_bytes())
+                    )?
+                })
             }
             "proc.write" => {
+                let r: msg::ProcWrite = args(op, m)?;
                 let data = base64::engine::general_purpose::STANDARD
-                    .decode(s(m, "data")?)
-                    .map_err(|e| {
-                        crate::workspace_server::host::error::err(
-                            crate::workspace_server::host::error::Code::BadRequest,
-                            format!("data: {e}"),
-                        )
-                    })?;
-                self.procs.write(u(m, "proc")?, &data)?;
-                json!({})
+                    .decode(&r.data)
+                    .map_err(|e| err(Code::BadRequest, format!("data: {e}")))?;
+                self.procs.write(r.proc, &data)?;
+                json!(msg::Empty {})
             }
             "proc.close_stdin" => {
-                self.procs.close_stdin(u(m, "proc")?)?;
-                json!({})
+                let r: msg::ProcCloseStdin = args(op, m)?;
+                self.procs.close_stdin(r.proc)?;
+                json!(msg::Empty {})
             }
 
-            "lsp.call" => self.lsp_call(m)?,
-            "lsp.status" => self.lsp.status(),
-            "lsp.restart" => self.lsp_restart(s(m, "language")?)?,
-            "lsp.stop" => self.lsp_stop(s(m, "language")?),
+            "lsp.call" => self.lsp_call(args(op, m)?)?,
+            "lsp.status" => {
+                let _: msg::LspStatus = args(op, m)?;
+                self.lsp.status()
+            }
+            "lsp.restart" => {
+                let r: msg::LspRestart = args(op, m)?;
+                self.lsp_restart(&r.language)?
+            }
+            "lsp.stop" => {
+                let r: msg::LspStop = args(op, m)?;
+                self.lsp_stop(&r.language)
+            }
 
             _ => fail!(UnknownOp, "unknown op {op}"),
         })
@@ -1319,10 +1378,10 @@ impl Session {
     /// `didOpen`), and the `line_ending` and `encoding` the next save
     /// writes (the document is then modified). Every client holding it gets
     /// `doc.info`.
-    fn set_format(&self, m: &Value) -> Result<Value> {
+    fn set_format(&self, r: msg::DocSet) -> Result<docs::DocInfo> {
         let mut docs = self.docs.lock().unwrap();
-        let d = docs.get(u(m, "doc")?)?;
-        if let Some(name) = m.get("line_ending").and_then(Value::as_str) {
+        let d = docs.get(r.doc)?;
+        if let Some(name) = r.line_ending.as_deref() {
             let Some(le) = docs::line_ending_named(name) else {
                 fail!(BadRequest, "no line ending {name}");
             };
@@ -1348,7 +1407,7 @@ impl Session {
                 d.buffer.set_line_ending(le);
             }
         }
-        if let Some(name) = m.get("encoding").and_then(Value::as_str) {
+        if let Some(name) = r.encoding.as_deref() {
             let Some(enc) = docs::encoding_named(name) else {
                 fail!(BadRequest, "no encoding {name}");
             };
@@ -1356,9 +1415,9 @@ impl Session {
                 d.buffer.set_encoding(enc);
             }
         }
-        if let Some(lang) = m.get("language") {
+        if let Some(lang) = &r.language {
             let lang = lang
-                .as_str()
+                .as_deref()
                 .map(|id| {
                     languages::by_id(id, d.origin.path())
                         .ok_or_else(|| err(Code::BadRequest, format!("no language {id}")))
@@ -1374,7 +1433,7 @@ impl Session {
         }
         let info = d.info();
         self.send_to(d, &json!({"ev": "doc.info", "doc": d.id, "info": info}));
-        Ok(json!(info))
+        Ok(info)
     }
 
     /// Save a document as a file and bind it there (`doc.save_as {doc,
@@ -1383,10 +1442,10 @@ impl Session {
     /// The language server sees the old URI closed and the new one opened;
     /// the document's clients get `doc.renamed` (`from`: the old path, or
     /// null) and `doc.saved`.
-    fn save_as(&self, m: &Value) -> Result<Value> {
-        let path = self.ws.resolve(s(m, "path")?);
-        let overwrite = m.get("overwrite").and_then(Value::as_bool).unwrap_or(false);
-        let id = u(m, "doc")?;
+    fn save_as(&self, r: msg::DocSaveAs) -> Result<docs::DocInfo> {
+        let path = self.ws.resolve(&r.path);
+        let overwrite = r.overwrite;
+        let id = r.doc;
         let mut docs = self.docs.lock().unwrap();
         if docs.get(id)?.origin.path() == Some(path.as_path()) {
             fail!(
@@ -1409,7 +1468,7 @@ impl Session {
         let info = d.info();
         self.send_to(d, &json!({"ev": "doc.renamed", "doc": id, "from": from.map(|p| p.to_string_lossy().into_owned()), "info": info}));
         self.send_to(d, &json!({"ev": "doc.saved", "doc": id, "info": info}));
-        Ok(json!(info))
+        Ok(info)
     }
 
     fn send_to(&self, d: &docs::Doc, ev: &Value) {
@@ -1816,11 +1875,13 @@ impl Session {
     /// of the text. A request about the workspace (`workspace/symbol`)
     /// names a `language` instead of a document, and goes to that
     /// language's running server.
-    fn lsp_call(&self, m: &Value) -> Result<Value> {
-        let method = s(m, "method")?.to_string();
-        let mut params = m.get("params").cloned().unwrap_or(json!({}));
-        if m.get("doc").is_none() {
-            let language = s(m, "language")?;
+    fn lsp_call(&self, r: msg::LspCall) -> Result<Value> {
+        let method = r.method;
+        let mut params = r.params.unwrap_or(json!({}));
+        let Some(doc) = r.doc else {
+            let Some(language) = r.language.as_deref() else {
+                fail!(BadRequest, "lsp.call: a doc or a language");
+            };
             let server = self.lsp.running(language).ok_or_else(|| {
                 err(
                     Code::NoLanguageServer,
@@ -1829,10 +1890,10 @@ impl Session {
             })?;
             let r = server.request(&method, params, Duration::from_secs(20))?;
             return Ok(plain(&server, &method, r));
-        }
+        };
         let server = {
             let mut docs = self.docs.lock().unwrap();
-            let d = docs.get(u(m, "doc")?)?;
+            let d = docs.get(doc)?;
             let (server, uri) = self.lsp_of(d).ok_or_else(|| {
                 err(
                     Code::NoLanguageServer,
@@ -1840,8 +1901,8 @@ impl Session {
                 )
             })?;
             params["textDocument"] = json!({"uri": uri});
-            if let Some(p) = m.get("pos").and_then(Value::as_u64) {
-                let (l, c) = d.buffer.position_to_lsp_position(p as usize);
+            if let Some(p) = r.pos {
+                let (l, c) = d.buffer.position_to_lsp_position(p);
                 params["position"] = json!({"line": l, "character": c});
             }
             server

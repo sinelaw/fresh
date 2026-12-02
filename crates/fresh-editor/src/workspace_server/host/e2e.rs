@@ -129,8 +129,12 @@ fn two_clients_edit_one_document_concurrently_and_converge() {
         let (a, _) = Client::connect(&s.addr, None).await.unwrap();
         let (b, _) = Client::connect(&s.addr, None).await.unwrap();
         let path = s.path("a.txt").to_string_lossy().into_owned();
-        let da = a.call(&msg::DocOpen { path: path.clone() }).await.unwrap();
-        let db = b.call(&msg::DocOpen { path }).await.unwrap();
+        let open = msg::DocOpen {
+            path: Some(path),
+            untitled: None,
+        };
+        let da = a.call(&open).await.unwrap();
+        let db = b.call(&open).await.unwrap();
         assert_eq!(da.doc, db.doc, "one document, held by both");
         let mut seen = a.follow(Route::Doc(da.doc));
         // Both edit the same version at once.
@@ -333,7 +337,8 @@ fn the_editor_and_another_client_share_a_document() {
     let (other, _) = rt.block_on(Client::connect(&s.addr, None)).unwrap();
     let doc = rt
         .block_on(other.call(&msg::DocOpen {
-            path: path.to_string_lossy().into_owned(),
+            path: Some(path.to_string_lossy().into_owned()),
+            untitled: None,
         }))
         .unwrap()
         .doc;

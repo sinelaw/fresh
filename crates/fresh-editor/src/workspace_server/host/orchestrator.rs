@@ -27,8 +27,9 @@ use crate::config::Config;
 use crate::workspace_server::host::authority::{self, Authority, HostSpec};
 use crate::workspace_server::host::error::{err, Code};
 use crate::workspace_server::host::hub::Hub;
-use crate::workspace_server::host::session::{s, u, Session};
+use crate::workspace_server::host::session::{args, Session};
 use crate::workspace_server::host::workspace::{self, Fs, Workspace};
+use crate::workspace_server::protocol::msg;
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -169,12 +170,14 @@ struct Saved {
 }
 
 /// The host a request names (`host`; this machine when it names none).
-fn host_in(m: &Value) -> Result<HostSpec> {
-    match m.get("host") {
-        Some(h) => serde_json::from_value(h.clone())
-            .map_err(|e| err(Code::BadRequest, format!("host: {e}"))),
-        None => Ok(HostSpec::Local),
-    }
+/// A change to the dock's folders.
+enum Folder {
+    /// A folder at this path (its parents too).
+    Create(String),
+    /// A folder renamed or moved: from, to.
+    Rename(String, String),
+    /// A folder gone; its workspaces move to its parent.
+    Delete(String),
 }
 
 /// Where the registry is kept: a file read and written through a
@@ -413,14 +416,20 @@ impl Orchestrator {
         use crate::workspace_server::host::settings;
         let root = self.config_root(client);
         Ok(match op {
-            "keymap.get" => serde_json::to_value(settings::keymap(&self.config_for(&root)))?,
-            "settings.get" => serde_json::to_value(settings::settings(&self.config_for(&root))?)?,
+            "keymap.get" => {
+                let _: msg::KeymapGet = args(op, m)?;
+                serde_json::to_value(settings::keymap(&self.config_for(&root)))?
+            }
+            "settings.get" => {
+                let _: msg::SettingsGet = args(op, m)?;
+                serde_json::to_value(settings::settings(&self.config_for(&root))?)?
+            }
             _ => {
+                let r: msg::SettingsSet = args(op, m)?;
                 let Some(dirs) = self.directories() else {
                     fail!(Failed, "the editor's config folder cannot be found");
                 };
-                let value = m.get("value").cloned().unwrap_or(Value::Null);
-                settings::set(dirs, &root, &self.config_for(&root), s(m, "name")?, value)?;
+                settings::set(dirs, &root, &self.config_for(&root), &r.name, r.value)?;
                 self.hub.broadcast(&json!({ "ev": "settings.changed" }));
                 serde_json::to_value(settings::settings(&self.config_for(&root))?)?
             }
@@ -815,22 +824,23 @@ impl Orchestrator {
     }
 
     /// A workspace's name, folder or pin.
-    fn set(&self, id: u64, m: &Value) -> Result<Value> {
-        if let Some(folder) = m.get("folder").and_then(Value::as_str) {
+    fn set(&self, r: msg::WorkspaceSet) -> Result<Value> {
+        let id = r.workspace;
+        if let Some(folder) = &r.folder {
             self.check_folder(folder)?;
         }
         let edit = |meta: &mut Meta| {
-            if let Some(n) = m.get("name") {
+            if let Some(n) = &r.name {
                 meta.name = n
-                    .as_str()
+                    .as_deref()
                     .map(str::trim)
                     .filter(|n| !n.is_empty())
                     .map(str::to_string);
             }
-            if let Some(f) = m.get("folder").and_then(Value::as_str) {
-                meta.folder = f.to_string();
+            if let Some(f) = &r.folder {
+                meta.folder = f.clone();
             }
-            if let Some(p) = m.get("pinned").and_then(Value::as_bool) {
+            if let Some(p) = r.pinned {
                 meta.pinned = p;
             }
         };
@@ -864,7 +874,7 @@ impl Orchestrator {
     /// Change the folders: `create` one (and its parents), `rename` one
     /// (its subfolders and workspaces follow), `delete` one (its
     /// subfolders and workspaces move up to its parent).
-    fn folder(&self, op: &str, m: &Value) -> Result<Value> {
+    fn folder(&self, op: Folder) -> Result<Value> {
         let clean = |p: &str| -> Result<String> {
             let parts: Vec<&str> = p.split('/').map(str::trim).collect();
             if parts.iter().any(|x| x.is_empty()) {
@@ -889,8 +899,8 @@ impl Orchestrator {
         let (from, to) = {
             let mut folders = self.folders.lock().unwrap();
             match op {
-                "folder.create" => {
-                    let path = clean(s(m, "path")?)?;
+                Folder::Create(path) => {
+                    let path = clean(&path)?;
                     let mut at = String::new();
                     for part in path.split('/') {
                         at = if at.is_empty() {
@@ -904,8 +914,8 @@ impl Orchestrator {
                     }
                     (None, None)
                 }
-                "folder.rename" => {
-                    let (from, to) = (s(m, "from")?.to_string(), clean(s(m, "to")?)?);
+                Folder::Rename(from, to) => {
+                    let to = clean(&to)?;
                     if !folders.contains(&from) {
                         fail!(NotFound, "no folder {from}");
                     }
@@ -919,8 +929,7 @@ impl Orchestrator {
                     }
                     (Some(from), Some(to))
                 }
-                _ => {
-                    let from = s(m, "path")?.to_string();
+                Folder::Delete(from) => {
                     if !folders.contains(&from) {
                         fail!(NotFound, "no folder {from}");
                     }
@@ -979,7 +988,9 @@ impl Orchestrator {
     /// one; none when it was closed (the client offers the others). The
     /// one request made before the client has an id.
     pub fn hello(&self, m: &Value) -> Value {
-        let session = match m.get("workspace").and_then(Value::as_u64) {
+        // A malformed hello views the first workspace, as one naming none.
+        let hello: msg::Hello = serde_json::from_value(m.clone()).unwrap_or_default();
+        let session = match hello.workspace {
             Some(id) => self.session(id),
             None => self.sessions.lock().unwrap().values().next().cloned(),
         };
@@ -995,92 +1006,118 @@ impl Orchestrator {
 
     /// Request `op` of client `client` (every request but `hello`).
     pub fn dispatch(&self, client: u64, op: &str, m: &Value) -> Result<Value> {
-        let flag = |k: &str| m.get(k).and_then(Value::as_bool).unwrap_or(false);
-        let text = |k: &str| {
-            m.get(k)
-                .and_then(Value::as_str)
+        // Blank text is no text.
+        let text = |t: &Option<String>| {
+            t.as_deref()
                 .filter(|c| !c.trim().is_empty())
+                .map(str::to_string)
         };
         Ok(match op {
             "machine.list" => {
                 self.known(client)?;
-                json!({ "machines": self.all_machines() })
+                let _: msg::MachineList = args(op, m)?;
+                json!(msg::Machines {
+                    machines: self.all_machines().into_iter().map(|m| json!(m)).collect()
+                })
             }
             "machine.add" => {
                 self.known(client)?;
-                let machine: Machine = serde_json::from_value(m.clone())
+                let r: msg::MachineAdd = args(op, m)?;
+                let machine: Machine = serde_json::from_value(r.machine)
                     .map_err(|e| err(Code::BadRequest, format!("machine: {e}")))?;
-                json!({ "machines": self.add_machine(machine)? })
+                json!(msg::Machines {
+                    machines: self
+                        .add_machine(machine)?
+                        .into_iter()
+                        .map(|m| json!(m))
+                        .collect()
+                })
             }
             "machine.remove" => {
                 self.known(client)?;
-                json!({ "machines": self.remove_machine(s(m, "name")?) })
+                let r: msg::MachineRemove = args(op, m)?;
+                json!(msg::Machines {
+                    machines: self
+                        .remove_machine(&r.name)
+                        .into_iter()
+                        .map(|m| json!(m))
+                        .collect()
+                })
             }
             "machine.git" => {
                 self.known(client)?;
-                let host = host_in(m)?;
-                self.git_of(&host, m.get("path").and_then(Value::as_str).unwrap_or(""))?
+                let r: msg::MachineGit = args(op, m)?;
+                self.git_of(&r.host.unwrap_or(HostSpec::Local), &r.path)?
             }
             "machine.browse" => {
                 self.known(client)?;
-                let host = host_in(m)?;
-                self.browse(&host, m.get("path").and_then(Value::as_str).unwrap_or(""))?
+                let r: msg::MachineBrowse = args(op, m)?;
+                self.browse(&r.host.unwrap_or(HostSpec::Local), &r.path)?
             }
             "workspace.open" => {
                 self.known(client)?;
-                let host = host_in(m)?;
-                let worktree = m
-                    .get("worktree")
-                    .filter(|w| w.is_object())
-                    .map(|w| WorktreePlan {
-                        branch: w
-                            .get("branch")
-                            .and_then(Value::as_str)
-                            .filter(|b| !b.trim().is_empty()),
-                        base: w
-                            .get("base")
-                            .and_then(Value::as_str)
-                            .filter(|b| !b.trim().is_empty()),
-                    });
+                let r: msg::WorkspaceOpen = args(op, m)?;
+                let worktree = r.worktree.as_ref().map(|w| WorktreePlan {
+                    branch: w.branch.as_deref().filter(|b| !b.trim().is_empty()),
+                    base: w.base.as_deref().filter(|b| !b.trim().is_empty()),
+                });
+                let (agent, agent_resume, name) =
+                    (text(&r.agent), text(&r.agent_resume), text(&r.name));
                 let (session, agent) = self.open(&Open {
-                    host,
-                    root: s(m, "root")?,
-                    trusted: flag("trusted"),
-                    agent: text("agent"),
-                    agent_resume: text("agent_resume"),
+                    host: r.host.clone().unwrap_or(HostSpec::Local),
+                    root: &r.root,
+                    trusted: r.trusted,
+                    agent: agent.as_deref(),
+                    agent_resume: agent_resume.as_deref(),
                     worktree,
-                    name: text("name"),
-                    folder: m.get("folder").and_then(Value::as_str).unwrap_or(""),
+                    name: name.as_deref(),
+                    folder: &r.folder,
                 })?;
+                // The entry is the dock's whole record of it.
                 json!({ "workspace": session.entry(), "agent": agent })
             }
             "workspace.close" => {
                 self.known(client)?;
-                self.close(u(m, "workspace")?, flag("discard"), flag("remove_worktree"))?;
-                json!({})
+                let r: msg::WorkspaceClose = args(op, m)?;
+                self.close(r.workspace, r.discard, r.remove_worktree)?;
+                json!(msg::Empty {})
             }
             "workspace.retry" => {
                 self.known(client)?;
-                json!({ "workspace": self.retry(u(m, "workspace")?)? })
+                let r: msg::WorkspaceRetry = args(op, m)?;
+                json!({ "workspace": self.retry(r.workspace)? })
             }
             "workspace.set" => {
                 self.known(client)?;
-                json!({ "workspace": self.set(u(m, "workspace")?, m)? })
+                let r: msg::WorkspaceSet = args(op, m)?;
+                json!({ "workspace": self.set(r)? })
             }
             "agents.scan" => {
                 // Agent sessions run outside the editor on a host
                 // (default: this machine), to import as workspaces.
                 self.known(client)?;
-                let host = host_in(m)?;
+                let r: msg::AgentsScan = args(op, m)?;
+                let host = r.host.unwrap_or(HostSpec::Local);
                 let authority = authority::connect(&host, None, self.slow, &self.host_env)
                     .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
                 let fs = authority.fs();
                 let home = PathBuf::from(fs.home_dir()?);
                 json!({ "sessions": crate::workspace_server::host::agents::scan(&fs, &home) })
             }
-            "folder.create" | "folder.rename" | "folder.delete" => {
+            "folder.create" => {
                 self.known(client)?;
-                self.folder(op, m)?
+                let r: msg::FolderCreate = args(op, m)?;
+                self.folder(Folder::Create(r.path))?
+            }
+            "folder.rename" => {
+                self.known(client)?;
+                let r: msg::FolderRename = args(op, m)?;
+                self.folder(Folder::Rename(r.from, r.to))?
+            }
+            "folder.delete" => {
+                self.known(client)?;
+                let r: msg::FolderDelete = args(op, m)?;
+                self.folder(Folder::Delete(r.path))?
             }
             // Skins and themes: a user's own come from the viewed
             // workspace's host; without one, the built-in ones.
@@ -1089,9 +1126,18 @@ impl Orchestrator {
                 let session = self.viewed(client).ok();
                 let ws = session.as_ref().map(|s| &*s.ws);
                 match op {
-                    "skin.list" => crate::workspace_server::host::skins::list(ws),
-                    "theme.list" => crate::workspace_server::host::themes::list(ws),
-                    _ => crate::workspace_server::host::themes::get(ws, s(m, "key")?)?,
+                    "skin.list" => {
+                        let _: msg::SkinList = args(op, m)?;
+                        crate::workspace_server::host::skins::list(ws)
+                    }
+                    "theme.list" => {
+                        let _: msg::ThemeList = args(op, m)?;
+                        crate::workspace_server::host::themes::list(ws)
+                    }
+                    _ => {
+                        let r: msg::ThemeGet = args(op, m)?;
+                        crate::workspace_server::host::themes::get(ws, &r.key)?
+                    }
                 }
             }
             // The editor's keymap and settings, for the client's workspace
