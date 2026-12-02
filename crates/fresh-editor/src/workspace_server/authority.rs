@@ -528,6 +528,19 @@ impl SharedDocs {
         }
     }
 
+    /// The workspace's language servers, for the editor's window whose
+    /// client messages go to `bridge` (a server in this process only: one
+    /// elsewhere runs them for its own clients).
+    pub fn language_servers(
+        &self,
+        bridge: &crate::services::async_bridge::AsyncBridge,
+    ) -> Option<Arc<dyn crate::services::lsp::manager::SharedServers>> {
+        match &self.link {
+            Link::InProcess { session } => Some(session.language_servers(bridge.clone())),
+            Link::Remote { .. } => None,
+        }
+    }
+
     /// Deliver the server's events so far to the documents' followers, on
     /// the editor's thread.
     pub fn pump(&self) {
@@ -1095,14 +1108,19 @@ pub fn local_server_requested() -> bool {
 
 /// Local mode: the editor on a workspace server of its own, in this
 /// process (see [`on_server`]), whose local host is the one `authority`
-/// reaches (its filesystem, trust and environment). The server starts no
-/// language servers: the editor runs its own.
-pub fn on_local_server(authority: Authority, root: &Path) -> anyhow::Result<Connection> {
-    let orch = Arc::new(
-        Orchestrator::new(false, None)
-            .without_language_servers()
-            .with_host_env(host_env_of(&authority)),
-    );
+/// reaches (its filesystem, trust and environment), configured as the
+/// editor is (`config`; none: the user's, as loaded from disk). The
+/// editor's windows use its language servers.
+pub fn on_local_server(
+    authority: Authority,
+    root: &Path,
+    config: Option<&crate::config::Config>,
+) -> anyhow::Result<Connection> {
+    let mut orch = Orchestrator::new(false, None).with_host_env(host_env_of(&authority));
+    if let Some(config) = config {
+        orch = orch.with_config(Arc::new(config.clone()));
+    }
+    let orch = Arc::new(orch);
     let (authority, keepalive) = on_server(orch, root)?;
     Ok(Connection {
         authority,
@@ -1199,11 +1217,7 @@ mod tests {
             Arc::new(WorkspaceTrust::permissive()),
             Arc::new(EnvProvider::inactive()),
         );
-        let orch = Arc::new(
-            Orchestrator::new(false, None)
-                .without_language_servers()
-                .with_host_env(host_env_of(&authority)),
-        );
+        let orch = Arc::new(Orchestrator::new(false, None).with_host_env(host_env_of(&authority)));
         let (authority, _keep) = on_server(orch.clone(), &root).unwrap();
 
         let state_dir = tempfile::tempdir().unwrap();

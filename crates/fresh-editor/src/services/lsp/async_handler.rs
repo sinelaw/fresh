@@ -4905,6 +4905,27 @@ pub struct LspHandle {
     /// holding the text as it was at save time. Re-sent by
     /// `retry_pending_saves` once the server has room again (#3038).
     pending_saves: Arc<std::sync::Mutex<PendingSaves>>,
+
+    /// Shared by every clone of the handle: the server is shut down when
+    /// the last one goes (a workspace server and the editor in its process
+    /// hold the same handles).
+    alive: Arc<()>,
+}
+
+impl Clone for LspHandle {
+    fn clone(&self) -> Self {
+        Self {
+            id: self.id,
+            scope: self.scope.clone(),
+            command_tx: self.command_tx.clone(),
+            state: self.state.clone(),
+            runtime: self.runtime.clone(),
+            document_versions: self.document_versions.clone(),
+            desynced: self.desynced.clone(),
+            pending_saves: self.pending_saves.clone(),
+            alive: self.alive.clone(),
+        }
+    }
 }
 
 /// `didSave` notifications awaiting a retry, by document path: the URI to send
@@ -5087,6 +5108,7 @@ impl LspHandle {
             document_versions,
             desynced,
             pending_saves: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            alive: Arc::new(()),
         })
     }
 
@@ -5837,6 +5859,10 @@ impl LspHandle {
 #[allow(clippy::let_underscore_must_use)] // Best-effort cleanup in Drop; failures are not actionable
 impl Drop for LspHandle {
     fn drop(&mut self) {
+        // Another holder still uses the server.
+        if Arc::strong_count(&self.alive) > 1 {
+            return;
+        }
         // Best-effort shutdown on drop
         // Use try_send instead of blocking_send to avoid panicking if:
         // 1. The tokio runtime is shut down
@@ -6750,6 +6776,7 @@ mod tests {
                 1i64,
             )]))),
             desynced: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            alive: Arc::new(()),
             pending_saves: Arc::new(std::sync::Mutex::new(HashMap::new())),
         };
         (handle, command_rx, path)
@@ -6852,6 +6879,7 @@ mod tests {
                     document_versions: versions.clone(),
                     desynced: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
                     pending_saves: Arc::new(std::sync::Mutex::new(HashMap::new())),
+                    alive: Arc::new(()),
                 };
                 Self {
                     handle,

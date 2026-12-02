@@ -257,9 +257,6 @@ pub struct Orchestrator {
     /// Network-like delays on every workspace's filesystem.
     slow: bool,
     store: Option<Store>,
-    /// Whether workspaces start language servers (not when the editor in
-    /// this process runs its own).
-    language_servers: bool,
     /// The editor's configuration its workspaces' language servers are
     /// configured from; when none is given, each workspace's is loaded as
     /// the editor loads it for that folder.
@@ -359,7 +356,6 @@ impl Orchestrator {
             next: AtomicU64::new(0),
             slow,
             store,
-            language_servers: true,
             config: None,
             dirs: None,
             host_env: authority::HostEnv::default(),
@@ -435,13 +431,6 @@ impl Orchestrator {
     /// an editor hosting the server in its process gives its own.
     pub fn with_host_env(mut self, host_env: authority::HostEnv) -> Self {
         self.host_env = host_env;
-        self
-    }
-
-    /// Workspaces start no language servers: the editor in this process
-    /// runs its own.
-    pub fn without_language_servers(mut self) -> Self {
-        self.language_servers = false;
         self
     }
 
@@ -648,15 +637,7 @@ impl Orchestrator {
         let ws = Arc::new(Workspace { root, authority });
         let resume = r.meta.resume.clone();
         let config = self.config_for(&ws.root);
-        let s = Session::new(
-            r.id,
-            ws,
-            r.trusted,
-            r.meta,
-            self.hub.clone(),
-            self.language_servers,
-            &config,
-        );
+        let s = Session::new(r.id, ws, r.trusted, r.meta, self.hub.clone(), &config);
         self.sessions.lock().unwrap().insert(r.id, s.clone());
         // Its agents take up where they left off (a restricted workspace
         // runs none).
@@ -744,15 +725,7 @@ impl Orchestrator {
                         resume: Vec::new(),
                     };
                     let config = self.config_for(&ws.root);
-                    let s = Session::new(
-                        id,
-                        ws,
-                        o.trusted,
-                        meta,
-                        self.hub.clone(),
-                        self.language_servers,
-                        &config,
-                    );
+                    let s = Session::new(id, ws, o.trusted, meta, self.hub.clone(), &config);
                     sessions.insert(id, s.clone());
                     (s, true)
                 }

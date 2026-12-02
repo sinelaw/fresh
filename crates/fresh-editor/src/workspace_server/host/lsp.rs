@@ -25,7 +25,9 @@
 use crate::config::Config;
 use crate::services::async_bridge::{AsyncBridge, AsyncMessage, LspServerStatus};
 use crate::services::lsp::async_handler::{LspHandle, ServerRequestHook};
-use crate::services::lsp::manager::{configure_lsp_servers, LspManager, LspSpawnResult};
+use crate::services::lsp::manager::{
+    configure_lsp_servers, LspManager, LspSpawnResult, ServerHandle,
+};
 use crate::types::LspServerConfig;
 use crate::workspace_server::host::authority::runtime;
 use crate::workspace_server::host::workspace::Workspace;
@@ -126,9 +128,142 @@ struct Shared {
     versions: Mutex<HashMap<String, Versions>>,
     on_notify: OnNotify,
     on_request: OnRequest,
+    /// The editors in this process using these servers
+    /// ([`Lsp::attach_editor`]): the bridges they read their client's
+    /// messages from.
+    editors: Mutex<Vec<AsyncBridge>>,
+}
+
+/// Hand `m` to an attached editor (one that went away takes nothing).
+fn send_to(editor: &AsyncBridge, m: AsyncMessage) {
+    #[allow(clippy::let_underscore_must_use)]
+    let _ = editor.sender().send(m);
+    editor.wake();
+}
+
+/// A copy of `m` for an attached editor, for the messages both it and the
+/// server read (the rest go to one or the other whole).
+fn copy_for_editor(m: &AsyncMessage) -> Option<AsyncMessage> {
+    Some(match m {
+        AsyncMessage::LspInitialized {
+            language,
+            server_name,
+            capabilities,
+        } => AsyncMessage::LspInitialized {
+            language: language.clone(),
+            server_name: server_name.clone(),
+            capabilities: capabilities.clone(),
+        },
+        AsyncMessage::LspDynamicCapabilities {
+            language,
+            server_name,
+            register,
+            registrations,
+        } => AsyncMessage::LspDynamicCapabilities {
+            language: language.clone(),
+            server_name: server_name.clone(),
+            register: *register,
+            registrations: registrations.clone(),
+        },
+        AsyncMessage::LspDiagnostics {
+            uri,
+            diagnostics,
+            server_name,
+        } => AsyncMessage::LspDiagnostics {
+            uri: uri.clone(),
+            diagnostics: diagnostics.clone(),
+            server_name: server_name.clone(),
+        },
+        AsyncMessage::LspCustomNotification {
+            language,
+            server_name,
+            method,
+            params,
+        } => AsyncMessage::LspCustomNotification {
+            language: language.clone(),
+            server_name: server_name.clone(),
+            method: method.clone(),
+            params: params.clone(),
+        },
+        AsyncMessage::LspServerRequest {
+            language,
+            server_command,
+            method,
+            params,
+        } => AsyncMessage::LspServerRequest {
+            language: language.clone(),
+            server_command: server_command.clone(),
+            method: method.clone(),
+            params: params.clone(),
+        },
+        AsyncMessage::LspDiagnosticRefresh { language } => AsyncMessage::LspDiagnosticRefresh {
+            language: language.clone(),
+        },
+        AsyncMessage::LspInlayHintRefresh { language } => AsyncMessage::LspInlayHintRefresh {
+            language: language.clone(),
+        },
+        AsyncMessage::LspSemanticTokensRefresh { language } => {
+            AsyncMessage::LspSemanticTokensRefresh {
+                language: language.clone(),
+            }
+        }
+        AsyncMessage::LspStatusUpdate {
+            language,
+            server_name,
+            status,
+            message,
+        } => AsyncMessage::LspStatusUpdate {
+            language: language.clone(),
+            server_name: server_name.clone(),
+            status: *status,
+            message: message.clone(),
+        },
+        AsyncMessage::LspError {
+            language,
+            error,
+            stderr_log_path,
+        } => AsyncMessage::LspError {
+            language: language.clone(),
+            error: error.clone(),
+            stderr_log_path: stderr_log_path.clone(),
+        },
+        _ => return None,
+    })
 }
 
 impl Shared {
+    /// Route what the client reported: the server's own answers to it,
+    /// what both read to both (a copy to the editors), and the rest (the
+    /// answers to an attached editor's requests, its progress and logs) to
+    /// the editor that attached last.
+    fn route(&self, m: AsyncMessage) {
+        let editors = self.editors.lock().unwrap().clone();
+        let Some(editor) = editors.last() else {
+            self.handle(m);
+            return;
+        };
+        if let AsyncMessage::PluginLspResponse { request_id, .. } = &m {
+            if !self.pending.lock().unwrap().contains_key(request_id) {
+                send_to(editor, m);
+                return;
+            }
+            self.handle(m);
+            return;
+        }
+        match copy_for_editor(&m) {
+            Some(copy) => {
+                for e in editors.iter().rev().skip(1) {
+                    if let Some(c) = copy_for_editor(&m) {
+                        send_to(e, c);
+                    }
+                }
+                send_to(editor, copy);
+                self.handle(m);
+            }
+            None => send_to(editor, m),
+        }
+    }
+
     /// `language`'s server, while one runs.
     fn running(&self, language: &str) -> Option<Arc<Server>> {
         self.slots
@@ -376,7 +511,7 @@ fn pump(shared: Weak<Shared>, bridge: AsyncBridge) {
         }
         wait = PUMP_SOON;
         for m in messages {
-            s.handle(m);
+            s.route(m);
         }
     }
 }
@@ -928,8 +1063,6 @@ pub struct Lsp {
     /// configured ones probed at once, the first time it is asked (with
     /// one command each), one configured later when it is asked about.
     installed: Mutex<Option<HashMap<String, bool>>>,
-    /// Off: no server is started, and none is offered.
-    enabled: bool,
 }
 
 impl Lsp {
@@ -939,7 +1072,6 @@ impl Lsp {
         config: &Config,
         on_notify: OnNotify,
         on_request: OnRequest,
-        enabled: bool,
     ) -> Self {
         let root_uri = path_to_file_uri(&ws.root).and_then(|u| u.parse().ok());
         // One client per workspace, its own bridge drained by its pump.
@@ -957,9 +1089,6 @@ impl Lsp {
         // A document goes to its language's server: no server serves all
         // of them here.
         manager.set_universal_configs(Vec::new());
-        if !enabled {
-            manager.set_globally_enabled(false);
-        }
         let shared = Arc::new(Shared {
             manager: Mutex::new(manager),
             slots: Mutex::default(),
@@ -968,6 +1097,7 @@ impl Lsp {
             versions: Mutex::default(),
             on_notify,
             on_request,
+            editors: Mutex::default(),
         });
         let hook: ServerRequestHook = {
             let shared = Arc::downgrade(&shared);
@@ -984,7 +1114,6 @@ impl Lsp {
             ws,
             shared,
             installed: Mutex::new(None),
-            enabled,
         }
     }
 
@@ -1063,9 +1192,6 @@ impl Lsp {
 
     /// The languages whose server is installed on the host.
     pub fn languages(&self) -> Vec<String> {
-        if !self.enabled {
-            return vec![];
-        }
         self.configured()
             .into_iter()
             .filter(|l| self.available(l))
@@ -1074,7 +1200,7 @@ impl Lsp {
 
     /// Whether `language`'s server is installed on the host.
     pub fn available(&self, language: &str) -> bool {
-        self.enabled && self.programs(language).iter().any(|p| self.installed(p))
+        self.programs(language).iter().any(|p| self.installed(p))
     }
 
     /// The server for `language`, starting it if it is installed (and set
@@ -1108,6 +1234,32 @@ impl Lsp {
             }
             None => None,
         }
+    }
+
+    /// An editor in this process uses these servers: what their client
+    /// reports for it goes to `bridge` (see `Shared::route`).
+    pub fn attach_editor(&self, bridge: AsyncBridge) {
+        self.shared.editors.lock().unwrap().push(bridge);
+    }
+
+    /// `language`'s servers, as an attached editor's manager takes them
+    /// (`SharedServers::servers_for`): started here if they are not yet
+    /// (`manual`: whatever their auto-start).
+    pub fn handles_for(&self, language: &str, manual: bool) -> Vec<ServerHandle> {
+        if manual {
+            self.shared.manager.lock().unwrap().allow_language(language);
+        }
+        if self.server(language).is_none() {
+            return Vec::new();
+        }
+        self.shared
+            .manager
+            .lock()
+            .unwrap()
+            .get_handles(language)
+            .into_iter()
+            .cloned()
+            .collect()
     }
 
     /// `language`'s server the client just started (or has), as a slot.

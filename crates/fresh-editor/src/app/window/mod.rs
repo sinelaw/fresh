@@ -1513,6 +1513,16 @@ pub(crate) fn build_window_lsp(
     lsp.set_workspace_trust(authority.workspace_trust.clone());
 
     configure_lsp_servers(&mut lsp, &resources.config);
+    // On a workspace server in this process: its language servers, one set
+    // for the workspace, not a second one here.
+    #[cfg(feature = "runtime")]
+    if let Some(shared) = authority
+        .shared_docs
+        .as_ref()
+        .and_then(|docs| docs.language_servers(bridge))
+    {
+        lsp.attach(shared);
+    }
     lsp
 }
 
@@ -5011,6 +5021,10 @@ impl Window {
         if changes.is_empty() {
             return false;
         }
+        // The workspace server tells its servers of its document's edits.
+        if self.lsp_synced_by_server(buffer_id) {
+            return false;
+        }
 
         let metadata = match self.buffer_metadata.get(&buffer_id) {
             Some(m) => m,
@@ -5248,6 +5262,10 @@ impl Window {
     /// survives the reopen. `didClose` is what makes the task forget the
     /// version, so the next open is accepted (#3038).
     pub(crate) fn notify_lsp_buffer_closed(&mut self, buffer_id: BufferId) {
+        // The workspace server closes its document there when it goes.
+        if self.lsp_synced_by_server(buffer_id) {
+            return;
+        }
         let Some(metadata) = self.buffer_metadata.get(&buffer_id) else {
             return;
         };

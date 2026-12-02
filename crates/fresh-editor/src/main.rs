@@ -2094,8 +2094,12 @@ fn initialize_app(args: &Args) -> AnyhowResult<SetupState> {
         let fresh::services::authority::Connection {
             authority,
             keepalive,
-        } = fresh::workspace_server::authority::on_local_server(authority, &effective_working_dir)
-            .context("cannot start the workspace server")?;
+        } = fresh::workspace_server::authority::on_local_server(
+            authority,
+            &effective_working_dir,
+            None,
+        )
+        .context("cannot start the workspace server")?;
         (
             authority,
             keepalive.into_inner().unwrap_or_else(|e| e.into_inner()),
@@ -3587,7 +3591,6 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
             Some(std::sync::Arc::new(daemon_workspace_server(
                 args,
                 &working_dir,
-                web_addr.is_some(),
                 // Its local host is this editor's (a remote session's
                 // server keeps one of its own).
                 remote_info
@@ -3689,14 +3692,12 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
 /// Its registry (the workspaces, folders and machines the browsers opened) is
 /// kept per session, by the session's socket name, so the next daemon for the
 /// same directory (or `--session-name`) finds it whatever port it serves on:
-/// Fresh Desktop picks a new one every launch. With browsers (`serving`) its
-/// workspaces run language servers, as the browsers have no other; without,
-/// the daemon's editor runs its own and the server starts none. (A terminal
-/// attached to a `--web` session runs the editor's language servers too.)
+/// Fresh Desktop picks a new one every launch. Its workspaces run the
+/// language servers, one set for the browsers and the daemon's editor alike
+/// (the editor's windows attach to them).
 fn daemon_workspace_server(
     args: &Args,
     working_dir: &std::path::Path,
-    serving: bool,
     host_env: Option<fresh::workspace_server::host::authority::HostEnv>,
     config: std::sync::Arc<config::Config>,
 ) -> AnyhowResult<fresh::workspace_server::host::orchestrator::Orchestrator> {
@@ -3715,11 +3716,6 @@ fn daemon_workspace_server(
     if let Some(host_env) = host_env {
         orch = orch.with_host_env(host_env);
     }
-    let orch = if serving {
-        orch
-    } else {
-        orch.without_language_servers()
-    };
     // The workspaces kept last time; one that cannot be reached again is
     // listed as failed, not fatal.
     if let Err(e) = orch.restore() {

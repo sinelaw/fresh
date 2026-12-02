@@ -41,6 +41,38 @@ const STATUS_EVERY: Duration = Duration::from_millis(1000);
 /// are pulled from a server that is asked for them.
 const PULL_AFTER: Duration = Duration::from_millis(400);
 
+/// A session's language servers, as an attached editor's manager takes
+/// them.
+struct SessionServers(std::sync::Weak<Session>);
+
+impl crate::services::lsp::manager::SharedServers for SessionServers {
+    fn servers_for(
+        &self,
+        language: &str,
+        _file_path: Option<&Path>,
+        manual: bool,
+    ) -> Vec<crate::services::lsp::manager::ServerHandle> {
+        match self.0.upgrade() {
+            Some(s) if s.trusted() => s.lsp.handles_for(language, manual),
+            _ => Vec::new(),
+        }
+    }
+
+    fn restart(&self, language: &str) {
+        if let Some(s) = self.0.upgrade() {
+            if let Err(e) = s.lsp_restart(language) {
+                tracing::warn!("workspace server: {language} not restarted: {e}");
+            }
+        }
+    }
+
+    fn shutdown(&self, language: &str) {
+        if let Some(s) = self.0.upgrade() {
+            s.lsp_stop(language);
+        }
+    }
+}
+
 /// `t` as milliseconds since the epoch, as the protocol carries times.
 pub fn epoch_ms(t: std::time::SystemTime) -> u64 {
     t.duration_since(std::time::UNIX_EPOCH)
@@ -116,7 +148,6 @@ impl Session {
         trusted: bool,
         meta: Meta,
         hub: Arc<Hub>,
-        language_servers: bool,
         config: &crate::config::Config,
     ) -> Arc<Session> {
         let room = Room::new(hub.clone(), id);
@@ -160,7 +191,7 @@ impl Session {
             Session {
                 id,
                 me: weak.clone(),
-                lsp: lsp::Lsp::new(ws.clone(), config, on_notify, on_request, language_servers),
+                lsp: lsp::Lsp::new(ws.clone(), config, on_notify, on_request),
                 ws: ws.clone(),
                 hub,
                 room: room.clone(),
@@ -595,6 +626,19 @@ impl Session {
             out.insert(path, search.into_found());
         }
         Ok(out)
+    }
+
+    // ---- language servers: for an editor in this process ---------------
+
+    /// The workspace's language servers for an editor in this process,
+    /// whose client's messages for it go to `bridge`: one set per
+    /// workspace, shared with the server's other clients.
+    pub fn language_servers(
+        self: &Arc<Self>,
+        bridge: crate::services::async_bridge::AsyncBridge,
+    ) -> Arc<dyn crate::services::lsp::manager::SharedServers> {
+        self.lsp.attach_editor(bridge);
+        Arc::new(SessionServers(Arc::downgrade(self)))
     }
 
     // ---- terminals: the typed API -------------------------------------

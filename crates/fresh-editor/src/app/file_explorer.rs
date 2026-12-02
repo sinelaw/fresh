@@ -1679,7 +1679,7 @@ impl Editor {
             // copy+delete for cross-device errors — any other rename failure
             // (permission denied, etc.) must surface as-is so we don't
             // silently succeed via a different codepath.
-            match self.move_path(&src, &dst) {
+            match self.move_path(src, dst) {
                 Ok(()) => PasteOpOutcome::Ok,
                 Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
                     let copy_result = if src_is_dir {

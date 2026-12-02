@@ -144,6 +144,14 @@ impl Window {
         })
     }
 
+    /// Whether the language servers hear of buffer `buffer` from the
+    /// workspace server: they are the server's (this window's manager is
+    /// attached to it) and the buffer is one of its documents, which it
+    /// opens, changes, saves and closes there itself.
+    pub(crate) fn lsp_synced_by_server(&self, buffer: BufferId) -> bool {
+        self.lsp.is_attached() && self.shared_docs.contains_key(&buffer)
+    }
+
     /// The server's document buffer `buffer` is, if it is one.
     pub(crate) fn shared_doc_of_buffer(&self, buffer: BufferId) -> Option<(Arc<SharedDocs>, u64)> {
         self.shared_docs

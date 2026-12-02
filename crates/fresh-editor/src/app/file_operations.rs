@@ -1350,6 +1350,10 @@ impl Editor {
         else {
             return;
         };
+        // The workspace server tells its servers of its document's text.
+        if self.active_window().lsp_synced_by_server(buffer_id) {
+            return;
+        }
 
         // Check if we can spawn LSP (respects auto_start setting)
         let spawn_result = {

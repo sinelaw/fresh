@@ -370,9 +370,29 @@ impl ServerCapabilitySummary {
     }
 }
 
+/// The language servers of a workspace server, for a manager attached to it
+/// ([`LspManager::attach`]): one set per workspace, the editor's and the
+/// server's other clients' alike.
+pub trait SharedServers: Send + Sync {
+    /// The servers of `language`, started there if they are not running yet
+    /// (by its configuration; `manual`: as the user started them, whatever
+    /// their auto-start).
+    fn servers_for(
+        &self,
+        language: &str,
+        file_path: Option<&Path>,
+        manual: bool,
+    ) -> Vec<ServerHandle>;
+    /// Start `language`'s servers again.
+    fn restart(&self, language: &str);
+    /// Stop `language`'s servers.
+    fn shutdown(&self, language: &str);
+}
+
 /// A named LSP handle with feature filter metadata and per-server capabilities.
 /// Wraps an LspHandle with the server's display name, feature routing filter,
 /// and the capabilities reported by this specific server during initialization.
+#[derive(Clone)]
 pub struct ServerHandle {
     /// Display name for this server (e.g., "rust-analyzer", "eslint")
     pub name: String,
@@ -502,6 +522,9 @@ pub struct LspManager {
     /// What the servers spawned from now on consult first for each request
     /// they make of the client; see [`Self::set_server_request_hook`].
     server_request_hook: Option<ServerRequestHook>,
+    /// The workspace server whose language servers this manager uses
+    /// instead of starting its own ([`Self::attach`]).
+    shared: Option<std::sync::Arc<dyn SharedServers>>,
 }
 
 impl LspManager {
@@ -532,6 +555,7 @@ impl LspManager {
             disabled_languages: HashSet::new(),
             globally_enabled: true,
             server_request_hook: None,
+            shared: None,
         }
     }
 
@@ -870,6 +894,18 @@ impl LspManager {
         }
     }
 
+    /// Use `shared`'s language servers instead of starting any here: the
+    /// editor on a workspace server in its process shares the workspace's
+    /// one set with the server's other clients.
+    pub fn attach(&mut self, shared: std::sync::Arc<dyn SharedServers>) {
+        self.shared = Some(shared);
+    }
+
+    /// Whether this manager uses a workspace server's language servers.
+    pub fn is_attached(&self) -> bool {
+        self.shared.is_some()
+    }
+
     /// Set the Tokio runtime and async bridge
     ///
     /// Must be called before spawning any servers
@@ -1198,6 +1234,21 @@ impl LspManager {
             return None;
         }
 
+        // Attached: the workspace server's servers, started there.
+        if let Some(shared) = self.shared.clone() {
+            let manual = self.allowed_languages.contains(language);
+            let got = shared.servers_for(language, file_path, manual);
+            if got.is_empty() {
+                return None;
+            }
+            self.handles.extend(got);
+            return self
+                .handles
+                .iter_mut()
+                .find(|sh| sh.handle.scope().accepts(language))
+                .map(|sh| &mut sh.handle);
+        }
+
         // Get configs for this language
         let configs = match self.config.get(language) {
             Some(configs) if !configs.is_empty() => configs.clone(),
@@ -1497,6 +1548,14 @@ impl LspManager {
     ///
     /// Returns a message describing the action taken (for UI notification)
     pub fn handle_server_crash(&mut self, language: &str, server_name: &str) -> String {
+        // Attached: the server's set restarts there; this manager takes the
+        // new handles when it next asks.
+        if let Some(shared) = self.shared.clone() {
+            self.handles
+                .retain(|sh| !sh.handle.scope().accepts(language));
+            shared.restart(language);
+            return format!("{server_name} ({language}) restarted by the workspace server");
+        }
         // Check if the crashed server is a universal handle
         if self
             .handles
@@ -1644,6 +1703,15 @@ impl LspManager {
     ///
     /// Returns (success, message) tuple
     pub fn manual_restart(&mut self, language: &str, file_path: Option<&Path>) -> (bool, String) {
+        if let Some(shared) = self.shared.clone() {
+            self.disabled_languages.remove(language);
+            self.allowed_languages.insert(language.to_string());
+            self.handles
+                .retain(|sh| !sh.handle.scope().accepts(language));
+            shared.restart(language);
+            let started = self.force_spawn(language, file_path).is_some();
+            return (started, format!("Restarted the {language} language server"));
+        }
         // Clear any existing state
         self.clear_cooldown(language);
 
@@ -1893,6 +1961,17 @@ impl LspManager {
     /// This marks the language as disabled, preventing auto-restart until the user
     /// explicitly restarts it using the restart command.
     pub fn shutdown_server(&mut self, language: &str) -> bool {
+        if let Some(shared) = self.shared.clone() {
+            let found = self
+                .handles
+                .iter()
+                .any(|sh| sh.handle.scope().accepts(language));
+            self.handles
+                .retain(|sh| !sh.handle.scope().accepts(language));
+            self.disabled_languages.insert(language.to_string());
+            shared.shutdown(language);
+            return found;
+        }
         let mut found = false;
         let mut i = 0;
         while i < self.handles.len() {
