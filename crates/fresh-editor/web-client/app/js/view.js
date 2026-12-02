@@ -482,7 +482,9 @@ export class Pane {
     const digits = last.map((n) => String(n).length).at(0) ?? 0;
     const gutter = (nums ? digits + 1 : 0) + 2;
     const avail = cols - gutter;
-    const width = compose ? Math.min(v.opts.composeWidth ?? this.editor.settings().page_width, avail) : avail;
+    // A page width of 0 is the full width (the editor's `page_width`).
+    const page = this.editor.settings().page_width;
+    const width = compose ? Math.min(v.opts.composeWidth ?? (page > 0 ? page : avail), avail) : avail;
     const margin = compose ? Math.max(0, Math.floor((avail - width) / 2)) : 0;
     return { cols, rows, gutter, digits, width, margin, nums };
   }

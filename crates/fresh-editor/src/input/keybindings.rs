@@ -2842,6 +2842,102 @@ impl KeybindingResolver {
         out.into_iter().collect()
     }
 
+    /// Every key and chord that does something in `context`, with what it
+    /// does there: for a client that reads keys itself (the web client) and
+    /// must resolve them as the editor does.
+    ///
+    /// The candidates are what the configuration writes — the user's
+    /// bindings and the active keymap's, in `context` and the contexts it
+    /// falls back to — and each is resolved by [`Self::resolve_chord`] and
+    /// [`Self::resolve`], so precedence is the editor's own. Left out: the
+    /// terminal-equivalent aliases the resolver adds for terminals
+    /// (`Ctrl+7` for `Ctrl+/`), a key that resolves to nothing (`noop`, text
+    /// input, a menu mnemonic switched off), a single key that begins a live
+    /// chord (the chord holds it), and a chord whose prefix is not held.
+    ///
+    /// In the order [`Self::find_keybinding_for_action`] prefers keys:
+    /// single keys before chords, fewer modifiers first, then by key.
+    pub fn effective_bindings(
+        &self,
+        context: KeyContext,
+    ) -> Vec<(Vec<(KeyCode, KeyModifiers)>, Action)> {
+        let chain = Self::context_chain(&context);
+        let mut singles: Vec<(KeyCode, KeyModifiers)> = Vec::new();
+        let mut chords: Vec<Vec<(KeyCode, KeyModifiers)>> = Vec::new();
+        for ctx in &chain {
+            let written = |key: &&(KeyCode, KeyModifiers)| {
+                !self.default_binding_aliases.contains(&(ctx.clone(), **key))
+            };
+            let custom = self.bindings.get(ctx).into_iter().flat_map(|m| m.keys());
+            let defaults = self
+                .default_bindings
+                .get(ctx)
+                .into_iter()
+                .flat_map(|m| m.keys())
+                .filter(written);
+            for key in custom.chain(defaults) {
+                let key = normalize_key(key.0, key.1);
+                if !singles.contains(&key) {
+                    singles.push(key);
+                }
+            }
+            for map in [&self.chord_bindings, &self.default_chord_bindings] {
+                for seq in map.get(ctx).into_iter().flat_map(|m| m.keys()) {
+                    if !chords.contains(seq) {
+                        chords.push(seq.clone());
+                    }
+                }
+            }
+        }
+        let event = |(code, mods): (KeyCode, KeyModifiers)| KeyEvent::new(code, mods);
+        let mut out: Vec<(Vec<(KeyCode, KeyModifiers)>, Action)> = Vec::new();
+        for key in singles {
+            if !matches!(
+                self.resolve_chord(&[], &event(key), context.clone()),
+                ChordResolution::NoMatch
+            ) {
+                continue;
+            }
+            match self.resolve(&event(key), context.clone()) {
+                Action::None | Action::InsertChar(_) => {}
+                action => out.push((vec![key], action)),
+            }
+        }
+        for seq in chords {
+            let Some((last, prefix)) = seq.split_last() else {
+                continue;
+            };
+            // Each key before the last must hold the sequence open.
+            let held = (0..prefix.len()).all(|i| {
+                matches!(
+                    self.resolve_chord(&prefix[..i], &event(prefix[i]), context.clone()),
+                    ChordResolution::Partial
+                )
+            });
+            if !held {
+                continue;
+            }
+            if let ChordResolution::Complete(action) =
+                self.resolve_chord(prefix, &event(*last), context.clone())
+            {
+                if action != Action::None {
+                    out.push((seq.clone(), action));
+                }
+            }
+        }
+        out.sort_by_cached_key(|(seq, _)| {
+            let (code, mods) = seq[0];
+            (
+                seq.len(),
+                mods.bits().count_ones(),
+                mods.bits(),
+                Self::key_code_sort_key(&code),
+                format!("{seq:?}"),
+            )
+        });
+        out
+    }
+
     pub fn find_keybinding_for_action(
         &self,
         action_name: &str,

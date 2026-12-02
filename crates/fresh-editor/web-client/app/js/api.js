@@ -84,7 +84,8 @@ export const hostName = (app) => app.hostName;
 export const trusted = (app) => app.trusted;
 // The settings (a plugin may change them, then saveSettings).
 export const settings = (app) => app.settings;
-// Remember a change a plugin made to the settings (in the browser) and redraw.
+// Keep a change a plugin made to the settings (the editor's in its config,
+// the rest in the browser: settings.js) and redraw.
 export const saveSettings = (app) => app.saveSettings();
 // A plugin's own values this browser remembers, by key (store.js):
 // `recall(key)` is what was remembered (null: nothing), `remember(key,

@@ -175,9 +175,15 @@ entry `ignored` (the explorer dims them). **Watches** poll a path's size and mod
 so they work on any host.
 
 **The client is the editor** (`app/`): layout, views, cursors, undo,
-keymaps, search, the palette and every decoration and marker live there,
-and features are client plugins (`app/plugins/`) on a browser-native panel
-API. See `docs/internal/web-client-plan.md` for how each editor feature is ported.
+search, the palette and every decoration and marker live there, and
+features are client plugins (`app/plugins/`) on a browser-native panel
+API. Its keys and settings are the editor's: the keymap as the editor
+resolves it (`keymap.get`), each action run as the client's command
+(`app/js/keymap.js` maps them; a key whose action the client has no
+command for does nothing, and the client's own commands keep their keys
+only where the editor binds none), and the settings in the editor's config
+(`settings.get` / `settings.set`, `app/js/settings.js`), the browser keeping
+only what the editor has no equivalent of. See `docs/internal/web-client-plan.md` for how each editor feature is ported.
 
 ## The terminal editor as a client
 
@@ -313,6 +319,18 @@ Operations:
   diagnostics are cleared)
 - `theme.list`, `theme.get` (the editor's built-in themes and the skins'
   themes, resolved)
+- `keymap.get`: the editor's keymap as its configuration for the viewed
+  workspace resolves it — the active keymap (`default`, `emacs`, …) with
+  the user's own keybindings over it — as `{keymap, bindings: [{keys,
+  action, args}]}`: every key or chord that does something in a buffer, in
+  the editor's compact syntax (`C-x C-s`, `M-S-<`, `f12`), single keys
+  first and fewer modifiers first (`src/workspace_server/host/settings.rs`)
+- `settings.get`: the editor settings a client has an equivalent of, by
+  name (`keymap`, `theme`, `auto_save`, `rulers`, …), and the keymaps
+  (`{settings, keymaps}`); `settings.set` (`{name, value}`): one of them
+  written to the user's config file through the editor's own writer (the
+  file the terminal editor reads; `bad_request` for another name or a value
+  of the wrong type); every client then hears `settings.changed`
 - `skin.list` (every skin's header), `host.stats` (the host's load, for skin
   readouts); `GET /skins/<id>/<path>` serves a built-in skin's files,
   `GET /workspaces/<ws>/skins/<id>/<path>` any skin's as that workspace
@@ -448,8 +466,9 @@ The themes are the editor's own (`crates/fresh-editor-core/themes`, embedded
 in the binary by the core crate): `theme.list` names them and `theme.get`
 returns one fully resolved by the editor's loader. `app/plugins/themes.js`
 maps a theme's keys onto every variable (`themeVars`), so each theme styles
-the whole UI; `Select Theme…` previews live and the choice is remembered in
-the browser. A plugin sets them with `fresh.setTheme(app, {"--bg": ...})`; a
+the whole UI; `Select Theme…` previews live and the choice is the editor's
+`theme` setting (`settings.set`; a skin's theme, unknown to the terminal
+editor, is kept in the browser). A plugin sets them with `fresh.setTheme(app, {"--bg": ...})`; a
 skin overrides them in its stylesheet (see Skins).
 
 | Variable | What it colours |

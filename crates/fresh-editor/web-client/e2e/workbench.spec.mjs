@@ -12,7 +12,8 @@ test("starts without console errors or page errors", async ({ page }) => {
   await expect(page.locator("#ws-name")).toContainText("project");
   const explorer = page.locator("#sidebar .ui-list-row");
   await expect(explorer).toHaveCount(Object.keys(PROJECT).length);
-  await expect(ed.hint).toHaveText("Ctrl+P commands · Ctrl+O files · Ctrl+` terminal");
+  // The editor's default keymap's keys.
+  await expect(ed.hint).toHaveText("Ctrl+P commands · Ctrl+' files · Alt+` terminal");
   await expect(ed.facts).toContainText("local");
   expect(ed.consoleErrors).toEqual([]);
 });

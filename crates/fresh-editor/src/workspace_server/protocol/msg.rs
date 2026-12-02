@@ -95,6 +95,64 @@ pub struct WorkspaceEntry {
 pub struct WorkspaceTrust {}
 request!(WorkspaceTrust, "workspace.trust", Value);
 
+// ---- the editor's keymap and settings --------------------------------------
+
+/// The keys the editor acts on in a buffer: the active keymap with the
+/// user's own bindings over it, as the editor resolves them (for the
+/// workspace the client views, whose project config may choose the keymap).
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct KeymapGet {}
+request!(KeymapGet, "keymap.get", Keymap);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Keymap {
+    /// The active keymap's name (`default`, `emacs`, …).
+    pub keymap: String,
+    /// Every key or chord that does something, single keys first and
+    /// fewer modifiers first (the first of an action's keys is the one to
+    /// show for it).
+    pub bindings: Vec<KeyBinding>,
+}
+
+/// A key or chord and the editor action it runs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeyBinding {
+    /// In the editor's compact syntax: `C-x C-s`, `M-S-<`, `C-S-left`,
+    /// `f12` (modifiers `C-`, `M-`, `S-`, `Super-`; named keys in lowercase).
+    pub keys: String,
+    /// The action's name (`save`, `menu_open`).
+    pub action: String,
+    /// Its arguments (`{"name": "File"}` for `menu_open`; `{}` for most).
+    #[serde(default)]
+    pub args: serde_json::Map<String, Value>,
+}
+
+/// The editor settings a client has an equivalent of, by name, as the
+/// editor's configuration holds them for the workspace the client views.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct SettingsGet {}
+request!(SettingsGet, "settings.get", Settings);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Settings {
+    /// `keymap`, `theme`, `auto_save`, `rulers`, … (the server's
+    /// `host/settings.rs` names them all, with where each is in the
+    /// configuration).
+    pub settings: std::collections::BTreeMap<String, Value>,
+    /// The keymaps `keymap` can be set to.
+    pub keymaps: Vec<String>,
+}
+
+/// Write one of those settings to the user's config file, the one the
+/// terminal editor reads; answers the settings as they now are, and every
+/// client hears `settings.changed`.
+#[derive(Debug, Clone, Serialize)]
+pub struct SettingsSet {
+    pub name: String,
+    pub value: Value,
+}
+request!(SettingsSet, "settings.set", Settings);
+
 // ---- pipes: processes with their standard streams --------------------------
 
 /// The editor's remote agent on the workspace's host, started by the server

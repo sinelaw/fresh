@@ -132,6 +132,6 @@ export function activate(app) {
   fresh.register(app, "compare.head", { title: "Compare with Last Commit", hidden: false, run: compareHead });
   fresh.register(app, "compare.next", { title: "Compare: Next Difference", hidden: false, run: () => { next(1); } });
   fresh.register(app, "compare.prev", { title: "Compare: Previous Difference", hidden: false, run: () => { next(-1); } });
-  fresh.bindKey(app, "F7", "compare.next");
-  fresh.bindKey(app, "S-F7", "compare.prev");
+  // Their keys are the editor's `compare_next_difference` and
+  // `compare_prev_difference` (keymap.js).
 }

@@ -6,7 +6,9 @@
 
 import { filePath } from "./buffer.js";
 import { rpc, session, failure } from "./rpc.js";
-import { App, loadSettings, loadUserKeys, scrollToFraction, lspPosition, lspOffset } from "./app.js";
+import { App, loadUserKeys, scrollToFraction, lspPosition, lspOffset } from "./app.js";
+import { settingsOf, loadLocal, EDITOR_DEFAULTS } from "./settings.js";
+import { noEditorKeymap } from "./keymap.js";
 import { Editing, selectWord, selectLine, setBlock, toggleFoldAt, wordAt, bracketPair } from "./editing.js";
 import { Terminals } from "./terminal.js";
 import { UIKit } from "./ui.js";
@@ -73,6 +75,12 @@ async function main() {
     params.set("ws", String(ws.id));
     history.replaceState(null, "", `?${params}`);
   }
+  // The editor's settings and keymap (its configuration's, for the
+  // workspace viewed); its defaults, when they cannot be had.
+  const [editorSettings, editorKeymap] = await Promise.all([
+    rpc("settings.get", {}).catch((e) => { console.warn(`settings: ${failure(e)}`); return { settings: EDITOR_DEFAULTS, keymaps: ["default"] }; }),
+    rpc("keymap.get", {}).catch((e) => { console.warn(`keymap: ${failure(e)}`); return noEditorKeymap(); }),
+  ]);
   // What each part asks of the editor: the few functions it needs, not the
   // whole application. Terminals: let the editor take its own keys from a
   // focused terminal (true: it took one), and hear that a terminal's label
@@ -210,7 +218,10 @@ async function main() {
     runInTerminal: (command, resume) => app.runInTerminal(command, resume),
   };
   const app = new App({
-    settings: loadSettings(),
+    settings: settingsOf(editorSettings.settings, loadLocal()),
+    editorSettings: editorSettings.settings,
+    keymaps: editorSettings.keymaps,
+    editorKeymap,
     userKeys: loadUserKeys(),
     session: new Session(),
     workspace: ws,

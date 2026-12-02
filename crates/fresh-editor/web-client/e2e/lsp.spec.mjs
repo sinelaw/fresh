@@ -37,7 +37,7 @@ async function pick(ed, label) {
 test("a code action's command edits through the language server, opening the files it edits", async ({ page }) => {
   const ed = new Editor(page, server());
   await openPython(ed, "command.py");
-  await ed.press("Control+.");
+  await ed.press("Alt+.");
   await pick(ed, "Run the header command");
   await ed.expectLines(["# command", "x = 1"]);
   await expect(ed.status).toHaveText("Applied: Header (2 change(s))");
@@ -52,7 +52,7 @@ test("a code action's command edits through the language server, opening the fil
 test("a lazy code action is resolved before it is applied", async ({ page }) => {
   const ed = new Editor(page, server());
   await openPython(ed, "resolve.py");
-  await ed.press("Control+.");
+  await ed.press("Alt+.");
   await pick(ed, "Add a header");
   await ed.expectLines(["# header", "x = 1"]);
   await expect(ed.status).toHaveText("Applied: Add a header (1 change(s))");
@@ -91,13 +91,13 @@ test("formatting formats the selection when there is one", async ({ page }) => {
   const ed = new Editor(page, server());
   await openPython(ed, "format.py");
   await ed.press("ArrowDown", "Shift+End");
-  await ed.press("Shift+Alt+F");
+  await ed.command("LSP: Format Document");
   await ed.expectLines(["abc", "DEF", "ghi"]);
   await expect(ed.status).toHaveText("Formatted the selection: 1 edit(s)");
   await ed.press("Escape");
   await ed.command("LSP: Format Selection");
   await expect(ed.status).toHaveText("No selection to format");
-  await ed.press("Shift+Alt+F");
+  await ed.command("LSP: Format Document");
   await ed.expectLines(["ABC", "DEF", "GHI"]);
   await expect(ed.status).toHaveText("Formatted: 1 edit(s)");
 });
@@ -135,7 +135,7 @@ test("inlay hints are asked again when the server refreshes them", async ({ page
   await openPython(ed, "hints.py");
   await expect.poll(async () => (await ed.lines())[0]).toMatch(/^x = 1 hint \d+$/);
   const before = (await ed.lines())[0];
-  await ed.press("Control+.");
+  await ed.press("Alt+.");
   await pick(ed, "Refresh inlay hints");
   await expect.poll(async () => (await ed.lines())[0]).not.toBe(before);
   await expect.poll(async () => (await ed.lines())[0]).toMatch(/^x = 1 hint \d+$/);

@@ -6,12 +6,16 @@
 //   Ctrl+F12           go to implementation    (and LSP: Go to Declaration,
 //                                               Go to Type Definition)
 //   Ctrl+Space         completion (also after ".")
-//   Ctrl+K / hover     hover information       F2         rename symbol
-//   Ctrl+.             code actions            Shift+Alt+F format document
+//   Alt+K / hover      hover information       F2         rename symbol
+//   Alt+.              code actions            LSP: Format Document
 //                                              (the selection, when there
 //                                              is one: Format Selection)
 //   Ctrl+Shift+O       document symbols        Ctrl+Shift+M diagnostics panel
 //   ( and ,            signature help
+//
+// Those are the default keymap's: a command the editor has an action for
+// has the editor's keys (keymap.js), the keys given here are kept only for
+// the others (symbols, the diagnostics panel).
 //
 // The palette's `@` lists the file's symbols, its `%` the workspace's
 // (`workspace/symbol`, asked of every running server). Inlay hints

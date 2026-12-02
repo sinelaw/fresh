@@ -24,6 +24,7 @@ pub mod lsp_shapes;
 pub mod orchestrator;
 pub mod process;
 pub mod session;
+pub mod settings;
 pub mod skins;
 pub mod terminal;
 pub mod themes;

@@ -172,6 +172,7 @@ const MENUS = [
     sub("Keymap", [
       check("settings.keymapDefault", "Default", state("keymapDefault")),
       check("settings.keymapEmacs", "Emacs", state("keymapEmacs")),
+      cmd("settings.keymap", "Other…"),
     ]),
     SEP,
     cmd("view.splitRight", "Split Right"),
