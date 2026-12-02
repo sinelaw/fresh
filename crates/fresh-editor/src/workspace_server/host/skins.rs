@@ -362,6 +362,8 @@ mod tests {
     }
 
     #[test]
+    // The built-in skins are the web client's, embedded with it.
+    #[cfg(feature = "web")]
     fn builtin_skins_parse_and_their_themes_resolve() {
         let ws = Workspace {
             root: std::env::temp_dir(),
@@ -385,5 +387,6 @@ mod tests {
         assert!(file(Some(&ws), "bridge", "../index.html").is_none());
         assert!(file(None, "bridge", "skin.css").is_some(), "built in");
     }
+    #[cfg(feature = "web")]
     use std::sync::Arc;
 }

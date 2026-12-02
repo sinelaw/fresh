@@ -888,6 +888,38 @@ impl Docs {
     }
 }
 
+/// Fewer edits than this are applied one at a time.
+const BULK_MIN: usize = 64;
+
+/// `prims` as `(position, deleted, inserted)` edits for one bulk pass: a
+/// long run of a delete, an insert, or a delete and an insert at the same
+/// position, each one wholly before the one before it, inside a text of
+/// `len` bytes. `None` for anything else.
+fn bulk_groups(prims: &[Prim], len: usize) -> Option<Vec<(usize, usize, &str)>> {
+    if prims.len() < BULK_MIN {
+        return None;
+    }
+    let mut groups: Vec<(usize, usize, &str)> = Vec::new();
+    let mut i = 0;
+    while i < prims.len() {
+        let (pos, del, text, used) = match (&prims[i], prims.get(i + 1)) {
+            (Prim::Del { pos, len }, Some(Prim::Ins { pos: at, text })) if at == pos => {
+                (*pos, *len, text.as_str(), 2)
+            }
+            (Prim::Del { pos, len }, _) => (*pos, *len, "", 1),
+            (Prim::Ins { pos, text }, _) => (*pos, 0, text.as_str(), 1),
+        };
+        let limit = groups.last().map_or(len, |g| g.0);
+        let before = groups.last().is_none_or(|g| pos < g.0);
+        if !before || pos + del > limit {
+            return None;
+        }
+        groups.push((pos, del, text));
+        i += used;
+    }
+    Some(groups)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1207,36 +1239,4 @@ mod tests {
         let at = d.search(&last, 0, false).unwrap().unwrap();
         assert_eq!(at + last.len(), d.len());
     }
-}
-
-/// Fewer edits than this are applied one at a time.
-const BULK_MIN: usize = 64;
-
-/// `prims` as `(position, deleted, inserted)` edits for one bulk pass: a
-/// long run of a delete, an insert, or a delete and an insert at the same
-/// position, each one wholly before the one before it, inside a text of
-/// `len` bytes. `None` for anything else.
-fn bulk_groups(prims: &[Prim], len: usize) -> Option<Vec<(usize, usize, &str)>> {
-    if prims.len() < BULK_MIN {
-        return None;
-    }
-    let mut groups: Vec<(usize, usize, &str)> = Vec::new();
-    let mut i = 0;
-    while i < prims.len() {
-        let (pos, del, text, used) = match (&prims[i], prims.get(i + 1)) {
-            (Prim::Del { pos, len }, Some(Prim::Ins { pos: at, text })) if at == pos => {
-                (*pos, *len, text.as_str(), 2)
-            }
-            (Prim::Del { pos, len }, _) => (*pos, *len, "", 1),
-            (Prim::Ins { pos, text }, _) => (*pos, 0, text.as_str(), 1),
-        };
-        let limit = groups.last().map_or(len, |g| g.0);
-        let before = groups.last().is_none_or(|g| pos < g.0);
-        if !before || pos + del > limit {
-            return None;
-        }
-        groups.push((pos, del, text));
-        i += used;
-    }
-    Some(groups)
 }

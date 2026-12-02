@@ -1530,6 +1530,8 @@ mod tests {
         assert!(hello["workspace"].is_null());
         assert_eq!(hello["workspaces"].as_array().unwrap().len(), 1);
         let c = hello["client"].as_u64().unwrap();
+        // (The built-in skins are the web client's, embedded with it.)
+        #[cfg(feature = "web")]
         assert!(orch.dispatch(c, "skin.list", &json!({})).unwrap()["skins"]
             .as_array()
             .is_some_and(|s| !s.is_empty()));
