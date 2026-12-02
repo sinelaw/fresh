@@ -41,6 +41,13 @@ const STATUS_EVERY: Duration = Duration::from_millis(1000);
 /// are pulled from a server that is asked for them.
 const PULL_AFTER: Duration = Duration::from_millis(400);
 
+/// `t` as milliseconds since the epoch, as the protocol carries times.
+pub fn epoch_ms(t: std::time::SystemTime) -> u64 {
+    t.duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 pub fn arg<'a>(m: &'a Value, k: &str) -> Result<&'a Value> {
     m.get(k)
         .filter(|v| !v.is_null())
@@ -807,6 +814,31 @@ impl Session {
                 json!(self.doc_save(u(m, "doc")?, force)?)
             }
             "doc.save_as" => self.save_as(m)?,
+            "doc.adopt_format" => {
+                let (enc, le) = (s(m, "encoding")?, s(m, "line_ending")?);
+                let Some(encoding) = docs::encoding_named(enc) else {
+                    fail!(BadRequest, "no encoding {enc}");
+                };
+                let Some(line_ending) = docs::line_ending_named(le) else {
+                    fail!(BadRequest, "no line ending {le}");
+                };
+                self.doc_adopt_format(u(m, "doc")?, encoding, line_ending)?;
+                json!({})
+            }
+            "doc.set_auto_revert" => {
+                let on = m.get("on").and_then(Value::as_bool).unwrap_or(true);
+                self.doc_set_auto_revert(u(m, "doc")?, on)?;
+                json!({})
+            }
+            "doc.changed_on_disk" => json!(msg::ChangedOnDisk {
+                mtime_ms: self.doc_changed_on_disk(u(m, "doc")?)?.map(epoch_ms),
+            }),
+            "doc.saved_externally" => json!(self.doc_saved_externally(u(m, "doc")?)?),
+            "doc.torn_write" => {
+                let mtime = std::time::UNIX_EPOCH + Duration::from_millis(u(m, "mtime_ms")?);
+                self.doc_torn_write(u(m, "doc")?, ws.resolve(s(m, "path")?), mtime)?;
+                json!({})
+            }
 
             "term.open" => {
                 let cols = m.get("cols").and_then(Value::as_u64).unwrap_or(80) as u16;

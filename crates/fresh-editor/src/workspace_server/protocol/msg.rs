@@ -330,6 +330,59 @@ pub struct DocSave {
 }
 request!(DocSave, "doc.save", DocInfo);
 
+/// The format the next save writes the document in: a client's buffer's
+/// (the editor's encoding and line-ending commands change its buffer's).
+#[derive(Debug, Clone, Serialize)]
+pub struct DocAdoptFormat {
+    pub doc: u64,
+    /// An encoding's name, as `doc.info` gives it.
+    pub encoding: String,
+    /// A line ending's name, as `doc.info` gives it.
+    pub line_ending: String,
+}
+request!(DocAdoptFormat, "doc.adopt_format", Value);
+
+/// Whether a change of the file on disk replaces the document's text while
+/// it has no unsaved edits (else the change is reported).
+#[derive(Debug, Clone, Serialize)]
+pub struct DocSetAutoRevert {
+    pub doc: u64,
+    pub on: bool,
+}
+request!(DocSetAutoRevert, "doc.set_auto_revert", Value);
+
+/// Whether the document's file changed on disk since it was loaded or last
+/// saved, by the editor's rule.
+#[derive(Debug, Clone, Serialize)]
+pub struct DocChangedOnDisk {
+    pub doc: u64,
+}
+request!(DocChangedOnDisk, "doc.changed_on_disk", ChangedOnDisk);
+
+/// The file's mtime (ms since the epoch) when it changed; none when not.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChangedOnDisk {
+    pub mtime_ms: Option<u64>,
+}
+
+/// A client wrote the document's file itself (with sudo): the document is
+/// saved, as of the file now.
+#[derive(Debug, Clone, Serialize)]
+pub struct DocSavedExternally {
+    pub doc: u64,
+}
+request!(DocSavedExternally, "doc.saved_externally", DocInfo);
+
+/// A client's own save of the document failed part-way through writing
+/// `path`, leaving it at `mtime_ms`: no one else's change.
+#[derive(Debug, Clone, Serialize)]
+pub struct DocTornWrite {
+    pub doc: u64,
+    pub path: String,
+    pub mtime_ms: u64,
+}
+request!(DocTornWrite, "doc.torn_write", Value);
+
 /// Replace the document's text, every client's unsaved edits included,
 /// with its file's (sent to every client as edits).
 #[derive(Debug, Clone, Serialize)]
