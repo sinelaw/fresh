@@ -141,7 +141,11 @@ it — `working` (output in the last five seconds, or shell integration, OSC
 lines matches the editor's detection rules: `[y/n]`, "Do you want to…",
 "Esc to cancel", …), `done` (quiet after at least 1.5 s of output nobody
 has looked at), `idle`, `unknown` (no output yet), `exited`. **Language servers** (`src/workspace_server/host/lsp.rs`): one per
-language, kept in sync from the edit log; requests are routed in, and
+language, reached through the editor's own client (`src/services/lsp/`,
+one `LspManager` per workspace) and configured as the editor configures
+them (the `lsp` section of its config, read for the workspace's folder: a
+server starts with the language's first document when it is set to
+`auto_start`, else on `lsp.restart`), kept in sync from the edit log; requests are routed in, and
 diagnostics go out as data tagged with the version they describe. What a
 server asks of the workspace is answered there: an edit it applies
 (`workspace/applyEdit`, `src/workspace_server/host/lsp_edit.rs`) is made to the documents whole

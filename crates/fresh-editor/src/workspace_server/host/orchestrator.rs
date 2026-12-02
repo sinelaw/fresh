@@ -23,6 +23,7 @@
 //! cannot be opened again (its host unreachable, its folder gone) stays
 //! listed with why, to retry or dismiss.
 
+use crate::config::Config;
 use crate::workspace_server::host::authority::{self, Authority, HostSpec};
 use crate::workspace_server::host::error::{err, Code};
 use crate::workspace_server::host::hub::Hub;
@@ -259,6 +260,10 @@ pub struct Orchestrator {
     /// Whether workspaces start language servers (not when the editor in
     /// this process runs its own).
     language_servers: bool,
+    /// The editor's configuration its workspaces' language servers are
+    /// configured from; when none is given, each workspace's is loaded as
+    /// the editor loads it for that folder.
+    config: Option<Arc<Config>>,
     /// The trust and environment the hosts' programs run with.
     host_env: authority::HostEnv,
 }
@@ -352,8 +357,29 @@ impl Orchestrator {
             slow,
             store,
             language_servers: true,
+            config: None,
             host_env: authority::HostEnv::default(),
         }
+    }
+
+    /// Workspaces configure their language servers from `config` (an
+    /// editor hosting the server in its process gives its own).
+    pub fn with_config(mut self, config: Arc<Config>) -> Self {
+        self.config = Some(config);
+        self
+    }
+
+    /// The configuration of a workspace at `root`: the one given, else the
+    /// editor's layers (system, user, the project's) as the editor loads
+    /// them for that folder, else the defaults.
+    fn config_for(&self, root: &Path) -> Arc<Config> {
+        self.config.clone().unwrap_or_else(|| {
+            Arc::new(
+                crate::config_io::DirectoryContext::from_system()
+                    .map(|dirs| Config::load_with_layers(&dirs, root))
+                    .unwrap_or_default(),
+            )
+        })
     }
 
     /// Hosts run their programs with `host_env`'s trust and environment:
@@ -572,6 +598,7 @@ impl Orchestrator {
         }
         let ws = Arc::new(Workspace { root, authority });
         let resume = r.meta.resume.clone();
+        let config = self.config_for(&ws.root);
         let s = Session::new(
             r.id,
             ws,
@@ -579,6 +606,7 @@ impl Orchestrator {
             r.meta,
             self.hub.clone(),
             self.language_servers,
+            &config,
         );
         self.sessions.lock().unwrap().insert(r.id, s.clone());
         // Its agents take up where they left off (a restricted workspace
@@ -666,6 +694,7 @@ impl Orchestrator {
                         worktree,
                         resume: Vec::new(),
                     };
+                    let config = self.config_for(&ws.root);
                     let s = Session::new(
                         id,
                         ws,
@@ -673,6 +702,7 @@ impl Orchestrator {
                         meta,
                         self.hub.clone(),
                         self.language_servers,
+                        &config,
                     );
                     sessions.insert(id, s.clone());
                     (s, true)

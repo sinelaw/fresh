@@ -7,7 +7,7 @@
 //! - Configured via config.json
 
 use crate::services::async_bridge::AsyncBridge;
-use crate::services::lsp::async_handler::LspHandle;
+use crate::services::lsp::async_handler::{LspHandle, ServerRequestHook};
 use crate::types::{FeatureFilter, LspFeature, LspServerConfig};
 use fresh_editor_core::model::host_path::{AsHostPath, PathStyle};
 use lsp_types::{SemanticTokensLegend, Uri};
@@ -220,6 +220,11 @@ pub struct ServerCapabilitySummary {
     /// How the server asked to be told about edits (`textDocumentSync`):
     /// range edits, the whole document, or nothing (#3436).
     pub text_document_sync: crate::services::lsp::sync_policy::ServerSync,
+    /// The `capabilities` of the server's `initialize` answer as it sent
+    /// them (null before it answered), for a host that reads more of them
+    /// than the flags above: the workspace server's adapter
+    /// (`workspace_server::host::lsp`) reads what a server offers from it.
+    pub raw: serde_json::Value,
 }
 
 impl ServerCapabilitySummary {
@@ -493,6 +498,10 @@ pub struct LspManager {
     /// still work — an explicit user action overrides the global opt-out,
     /// matching how manual start already overrides per-server `enabled=false`.
     globally_enabled: bool,
+
+    /// What the servers spawned from now on consult first for each request
+    /// they make of the client; see [`Self::set_server_request_hook`].
+    server_request_hook: Option<ServerRequestHook>,
 }
 
 impl LspManager {
@@ -522,6 +531,7 @@ impl LspManager {
             allowed_languages: HashSet::new(),
             disabled_languages: HashSet::new(),
             globally_enabled: true,
+            server_request_hook: None,
         }
     }
 
@@ -529,6 +539,15 @@ impl LspManager {
     /// server auto-starts for any language (see `try_spawn`).
     pub fn set_globally_enabled(&mut self, enabled: bool) {
         self.globally_enabled = enabled;
+    }
+
+    /// Let `hook` see the requests servers spawned from now on make of the
+    /// client, ahead of the client's own handling, and answer those it
+    /// takes (see [`ServerRequestHook`]). The editor sets none; the
+    /// workspace server, which hosts this client for its documents, answers
+    /// the edits a server asks it to apply.
+    pub fn set_server_request_hook(&mut self, hook: ServerRequestHook) {
+        self.server_request_hook = Some(hook);
     }
 
     /// Wire the long-running spawner from the active `Authority`.
@@ -631,6 +650,11 @@ impl LspManager {
     /// Get the configurations for a specific language (one or more servers).
     pub fn get_configs(&self, language: &str) -> Option<&[LspServerConfig]> {
         self.config.get(language).map(|v| v.as_slice())
+    }
+
+    /// Every language with servers configured (enabled or not).
+    pub fn configured_languages(&self) -> Vec<String> {
+        self.config.keys().cloned().collect()
     }
 
     /// Get the primary (first) configuration for a specific language.
@@ -1297,7 +1321,7 @@ impl LspManager {
                 language
             );
 
-            match LspHandle::spawn(
+            match LspHandle::spawn_hooked(
                 &runtime,
                 &config.command,
                 config.args(),
@@ -1308,6 +1332,7 @@ impl LspManager {
                 config.process_limits.clone(),
                 config.language_id_overrides.clone(),
                 long_running_spawner.clone(),
+                self.server_request_hook.clone(),
             ) {
                 Ok(handle) => {
                     let effective_root = self.resolve_root_uri(language, file_path);
@@ -1413,7 +1438,7 @@ impl LspManager {
             let server_name = config.display_name();
             tracing::info!("Spawning universal LSP server '{}'", server_name);
 
-            match LspHandle::spawn(
+            match LspHandle::spawn_hooked(
                 &runtime,
                 &config.command,
                 config.args(),
@@ -1424,6 +1449,7 @@ impl LspManager {
                 config.process_limits.clone(),
                 config.language_id_overrides.clone(),
                 long_running_spawner.clone(),
+                self.server_request_hook.clone(),
             ) {
                 Ok(handle) => {
                     let effective_root = file_path
@@ -1736,7 +1762,7 @@ impl LspManager {
             LanguageScope::single(language)
         };
 
-        match LspHandle::spawn(
+        match LspHandle::spawn_hooked(
             &runtime,
             &config.command,
             config.args(),
@@ -1747,6 +1773,7 @@ impl LspManager {
             config.process_limits.clone(),
             config.language_id_overrides.clone(),
             long_running_spawner,
+            self.server_request_hook.clone(),
         ) {
             Ok(handle) => {
                 let effective_root = if is_universal {
@@ -1915,6 +1942,33 @@ impl Drop for LspManager {
     fn drop(&mut self) {
         self.shutdown_all();
     }
+}
+
+/// Give `lsp` the servers `config` declares: the `lsp_enabled` master
+/// switch, each language's servers, and the universal ones. Every editor
+/// window's manager is configured this way, and so is each workspace's in
+/// the workspace server.
+pub fn configure_lsp_servers(lsp: &mut LspManager, config: &crate::config::Config) {
+    // Global master switch — gates auto-start of every server below.
+    lsp.set_globally_enabled(config.lsp_enabled);
+
+    // Per-language servers from config.
+    for (language, lsp_configs) in &config.lsp {
+        lsp.set_language_configs(language.clone(), lsp_configs.as_slice().to_vec());
+    }
+
+    // Universal (global) servers — spawned once, shared across languages.
+    let universal_servers: Vec<LspServerConfig> = config
+        .universal_lsp
+        .values()
+        .flat_map(|lc| lc.as_slice().to_vec())
+        .filter(|c| c.enabled)
+        .collect();
+    lsp.set_universal_configs(universal_servers);
+
+    // Project conventions that pick a different server for a language —
+    // `deno lsp` for a workspace with a `deno.json` — live in plugins
+    // (`plugins/deno_lsp.ts`), not here (#2981).
 }
 
 // Language detection by config lives in `fresh-editor-core`: the routing

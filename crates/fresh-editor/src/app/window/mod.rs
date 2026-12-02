@@ -49,7 +49,7 @@ use crate::app::types::ChromeLayout;
 use crate::app::window_resources::WindowResources;
 use crate::model::event::{Event, LeafId};
 use crate::services::lsp::diagnostics::AnchoredDiagnostic;
-use crate::services::lsp::manager::LspManager;
+use crate::services::lsp::manager::{configure_lsp_servers, LspManager};
 use crate::types::LspFeature;
 use crate::view::file_tree::FileTreeView;
 use crate::view::split::{SplitManager, SplitViewState};
@@ -1476,37 +1476,6 @@ impl LspRequestTimeoutRecord {
     pub fn explains_empty_result(&self) -> bool {
         self.at.elapsed() < std::time::Duration::from_secs(5)
     }
-}
-
-/// Apply language-server configuration to a freshly-created
-/// [`LspManager`]: per-language configs, the universal (global)
-/// servers, and the Deno auto-detection override. Shared by every
-/// window's construction so the server set is identical regardless of
-/// how the window came to exist (boot, orchestrator new-session,
-/// disk-restored shell).
-pub(crate) fn configure_lsp_servers(lsp: &mut LspManager, config: &crate::config::Config) {
-    use crate::types::LspServerConfig;
-
-    // Global master switch — gates auto-start of every server below.
-    lsp.set_globally_enabled(config.lsp_enabled);
-
-    // Per-language servers from config.
-    for (language, lsp_configs) in &config.lsp {
-        lsp.set_language_configs(language.clone(), lsp_configs.as_slice().to_vec());
-    }
-
-    // Universal (global) servers — spawned once, shared across languages.
-    let universal_servers: Vec<LspServerConfig> = config
-        .universal_lsp
-        .values()
-        .flat_map(|lc| lc.as_slice().to_vec())
-        .filter(|c| c.enabled)
-        .collect();
-    lsp.set_universal_configs(universal_servers);
-
-    // Project conventions that pick a different server for a language —
-    // `deno lsp` for a workspace with a `deno.json` — live in plugins
-    // (`plugins/deno_lsp.ts`), not here (#2981).
 }
 
 /// Build the [`LspManager`] every window owns: rooted at the window's

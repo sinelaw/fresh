@@ -81,13 +81,21 @@ export async function startServer(files = {}, registry = null, fakeLsp = null) {
   };
   delete env.FRESH_WEB_CLIENT;
   if (fakeLsp !== null) {
+    // The editor's config names it as python's server (in the user's
+    // config, which the server reads as the editor does), started with
+    // the first python file.
     const bin = join(root, "bin");
     mkdirSync(bin);
     const script = resolve(dirname(fileURLToPath(import.meta.url)), "../testdata/fake-lsp.py");
     const quote = (s) => `'${s.replace(/'/g, "'\\''")}'`;
-    writeFileSync(join(bin, "pyright-langserver"), `#!/bin/sh\nexec python3 ${quote(script)} ${quote(JSON.stringify(fakeLsp))}\n`);
-    chmodSync(join(bin, "pyright-langserver"), 0o755);
-    env.PATH = `${bin}:${env.PATH}`;
+    const server = join(bin, "fake-lsp");
+    writeFileSync(server, `#!/bin/sh\nexec python3 ${quote(script)} ${quote(JSON.stringify(fakeLsp))}\n`);
+    chmodSync(server, 0o755);
+    const config = join(env.XDG_CONFIG_HOME, "fresh");
+    mkdirSync(config, { recursive: true });
+    writeFileSync(join(config, "config.json"), JSON.stringify({
+      lsp: { python: { command: server, args: [], enabled: true, auto_start: true } },
+    }));
   }
   const git = (...args) => spawnSync("git", ["-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: project, env, stdio: "ignore" });
   git("init", "-q");

@@ -1,36 +1,50 @@
-//! One language-server connection per language, shared by every client.
+//! One language server per language in a workspace, shared by every client,
+//! reached through the editor's own language-server client.
 //!
 //! A language server expects exactly one client keeping its documents in
-//! sync, so the server owns that connection and drives the sync from its own
-//! edit log: `didOpen` when a document of the language opens, an incremental
-//! `didChange` for every primitive the log sequences. Requests from clients
-//! (hover, definition, completion) are routed in and their replies routed
-//! back to whoever asked. Diagnostics are broadcast as plain data tagged with
-//! the document version they describe; each client anchors them in its own
-//! marker trees. The server keeps no annotations itself. What a language
-//! server asks of the workspace (`workspace/applyEdit`) is answered by the
+//! sync, so the workspace hosts one: the editor's client
+//! (`services::lsp`: an [`LspManager`] and its [`LspHandle`]s), one manager
+//! per workspace, configured from the editor's config as an editor window's
+//! is. It spawns the servers on the workspace's host, initializes them,
+//! keeps each document's versions and answers what the editor answers. This
+//! module only adapts it to the workspace: the session drives the sync from
+//! its edit log (`didOpen` when a document of the language opens, an
+//! incremental `didChange` for every primitive the log sequences), routes
+//! clients' requests (hover, definition, completion) in and their replies
+//! back, and is told what the servers say on their own. Diagnostics are
+//! broadcast as plain data tagged with the document version they describe;
+//! each client anchors them in its own marker trees. What a language server
+//! asks of the workspace (`workspace/applyEdit`) is answered by the
 //! workspace's handler.
+//!
+//! What the workspace needs to know that the editor's client does not keep
+//! is kept here: which methods a server offers (read from its capabilities
+//! as it sent them, and what it registered since), the files it watches,
+//! and the legend of its semantic tokens.
 
+use crate::config::Config;
+use crate::services::async_bridge::{AsyncBridge, AsyncMessage, LspServerStatus};
+use crate::services::lsp::async_handler::{LspHandle, ServerRequestHook};
+use crate::services::lsp::manager::{configure_lsp_servers, LspManager, LspSpawnResult};
+use crate::types::LspServerConfig;
 use crate::workspace_server::host::authority::runtime;
 use crate::workspace_server::host::workspace::Workspace;
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use fresh_core::file_uri::{file_uri_to_path, path_to_file_uri};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
-use tokio::sync::oneshot;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
 
 /// Called with every notification a server sends (`method`, `params`).
 pub type OnNotify = Arc<dyn Fn(&str, ServerEvent) + Send + Sync>;
 
 /// Called with every request a server makes of the workspace (`language`,
-/// `method`, `params`); returns the result it is answered with. Runs on the
-/// thread reading the server, so the server's next messages wait for it.
+/// `method`, `params`); returns the result it is answered with (the editor's
+/// client answers the rest itself; their results are not sent).
 pub type OnRequest = Arc<dyn Fn(&str, &str, &Value) -> Value + Send + Sync>;
 
 /// What a language's server tells the workspace unasked: a notification
@@ -44,311 +58,456 @@ pub enum ServerEvent<'a> {
     Ended,
 }
 
-/// The command for a language's server.
-pub fn command_for(language: &str) -> Option<Vec<String>> {
-    let cmd: &[&str] = match language {
-        "python" => &["pyright-langserver", "--stdio"],
-        "rust" => &["rust-analyzer"],
-        "typescript" | "javascript" => &["typescript-language-server", "--stdio"],
-        "c" | "cpp" => &["clangd"],
-        "go" => &["gopls"],
-        _ => return None,
-    };
-    Some(cmd.iter().map(|s| s.to_string()).collect())
+/// How long a notification waits for room in the client's queue to a
+/// server that is behind, before it is handed over anyway (and the client
+/// records what it could not send).
+const QUEUE_WAIT: Duration = Duration::from_secs(2);
+
+/// How often the client's messages are looked for: soon after the last
+/// ones (a server answering tends to say more), less often while quiet.
+const PUMP_SOON: Duration = Duration::from_millis(1);
+const PUMP_QUIET: Duration = Duration::from_millis(20);
+
+/// The versions a document was sent with, as the editor's client numbers
+/// them (0 at `didOpen`, one more for each `didChange`), paired with the
+/// session's log versions they stand for: a server's diagnostics and edits
+/// name the former, the session the latter.
+#[derive(Default)]
+struct Versions {
+    client: i64,
+    pairs: VecDeque<(i64, u64)>,
 }
 
+impl Versions {
+    /// The pairs kept: a server answers about a recent version.
+    const KEPT: usize = 256;
+
+    fn opened(session: Option<u64>) -> Self {
+        Versions {
+            client: 0,
+            pairs: session.map(|s| (0, s)).into_iter().collect(),
+        }
+    }
+
+    fn changed(&mut self, session: Option<u64>) {
+        self.client += 1;
+        if let Some(s) = session {
+            self.pairs.push_back((self.client, s));
+            if self.pairs.len() > Self::KEPT {
+                self.pairs.pop_front();
+            }
+        }
+    }
+
+    fn session(&self, client: i64) -> Option<u64> {
+        self.pairs
+            .iter()
+            .rev()
+            .find(|(c, _)| *c == client)
+            .map(|(_, s)| *s)
+    }
+}
+
+/// Where a request's answer goes: its result, or why it has none.
+type Answer = Sender<std::result::Result<Value, String>>;
+
+/// What the adapter shares with its servers, its pump and the client's
+/// request hook: the editor's client, and what is kept about it.
+struct Shared {
+    manager: Mutex<LspManager>,
+    /// Each language's server once first asked for. Locked before
+    /// `manager` when both are.
+    slots: Mutex<HashMap<String, Slot>>,
+    /// Requests waiting for their answer, by the id they were sent with:
+    /// the language asked and where the answer goes.
+    pending: Mutex<HashMap<u64, (String, Answer)>>,
+    next_id: AtomicU64,
+    /// Each open document's versions, by URI.
+    versions: Mutex<HashMap<String, Versions>>,
+    on_notify: OnNotify,
+    on_request: OnRequest,
+}
+
+impl Shared {
+    /// `language`'s server, while one runs.
+    fn running(&self, language: &str) -> Option<Arc<Server>> {
+        self.slots
+            .lock()
+            .unwrap()
+            .get(language)
+            .and_then(Slot::running)
+    }
+
+    /// `language`'s server, if it is the editor client's server `name`.
+    fn named(&self, language: &str, name: &str) -> Option<Arc<Server>> {
+        self.running(language).filter(|s| s.name == name)
+    }
+
+    /// The editor client's versions in `edit`'s `documentChanges` as the
+    /// session's (those it has none for are left: the session refuses
+    /// them as stale).
+    fn to_session_versions(&self, edit: &mut Value) {
+        let versions = self.versions.lock().unwrap();
+        for change in edit["documentChanges"].as_array_mut().into_iter().flatten() {
+            let doc = &mut change["textDocument"];
+            let (Some(uri), Some(v)) = (doc["uri"].as_str(), doc["version"].as_i64()) else {
+                continue;
+            };
+            if let Some(s) = versions.get(uri).and_then(|vs| vs.session(v)) {
+                doc["version"] = json!(s);
+            }
+        }
+    }
+
+    /// A request a server made of the client, before the client's own
+    /// handling (see [`ServerRequestHook`]): an edit to apply is the
+    /// workspace's to answer; what it registers is kept before it is
+    /// answered, so it holds for whatever the server does next.
+    fn server_request(
+        &self,
+        language: &str,
+        method: &str,
+        params: Option<&Value>,
+    ) -> Option<Value> {
+        let params = params.cloned().unwrap_or(Value::Null);
+        match method {
+            "workspace/applyEdit" => {
+                let mut params = params;
+                self.to_session_versions(&mut params["edit"]);
+                Some((self.on_request)(language, method, &params))
+            }
+            "client/registerCapability" | "client/unregisterCapability" => {
+                if let Some(server) = self.running(language) {
+                    let mut caps = server.capabilities.lock().unwrap();
+                    if method == "client/registerCapability" {
+                        caps.register(&params);
+                    } else {
+                        caps.unregister(&params);
+                    }
+                }
+                (self.on_notify)(language, ServerEvent::Offers);
+                // The client's own handling answers it, and keeps it too.
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// The language the editor client's server `name` serves, and the
+    /// version (its own numbering) it last sent the document at `uri`.
+    fn served(&self, name: &str, uri: &str) -> Option<(String, Option<i64>)> {
+        let manager = self.manager.lock().unwrap();
+        let sh = manager.all_handles().iter().find(|sh| sh.name == name)?;
+        let path = uri
+            .parse::<lsp_types::Uri>()
+            .ok()
+            .map(|u| PathBuf::from(u.path().as_str()));
+        Some((
+            sh.handle.scope().label().to_string(),
+            path.and_then(|p| sh.handle.document_version(&p)),
+        ))
+    }
+
+    /// `language`'s server ended: it says why, and what was asked of it
+    /// fails now rather than when each times out.
+    fn ended(&self, language: &str, server: &Server) {
+        if server.ended.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let failed: Vec<_> = {
+            let mut pending = self.pending.lock().unwrap();
+            let ids: Vec<u64> = pending
+                .iter()
+                .filter(|(_, (l, _))| l == language)
+                .map(|(id, _)| *id)
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| pending.remove(&id))
+                .collect()
+        };
+        for (_, tx) in failed {
+            #[allow(clippy::let_underscore_must_use)] // its asker may have given up
+            let _ = tx.send(Err(server.ending()));
+        }
+        (self.on_notify)(language, ServerEvent::Ended);
+    }
+
+    /// What the editor's client reported, handed to the session.
+    fn handle(&self, message: AsyncMessage) {
+        match message {
+            AsyncMessage::LspInitialized {
+                language,
+                server_name,
+                capabilities,
+            } => {
+                let raw = capabilities.raw.clone();
+                self.manager.lock().unwrap().set_server_capabilities(
+                    &language,
+                    &server_name,
+                    capabilities,
+                );
+                if let Some(server) = self.named(&language, &server_name) {
+                    server.capabilities.lock().unwrap().initial = Some(raw);
+                    (self.on_notify)(&language, ServerEvent::Offers);
+                }
+            }
+            AsyncMessage::LspDynamicCapabilities {
+                server_name,
+                register,
+                registrations,
+                ..
+            } => {
+                // Kept here already (`server_request`); the client's own
+                // summary follows too.
+                self.manager.lock().unwrap().apply_dynamic_capabilities(
+                    &server_name,
+                    register,
+                    &registrations,
+                );
+            }
+            AsyncMessage::LspDiagnostics {
+                uri,
+                diagnostics,
+                server_name,
+            } => {
+                let Some((language, sent)) = self.served(&server_name, &uri) else {
+                    return;
+                };
+                // The client dropped a report older than what it last sent:
+                // this one is about that version, which the session knows
+                // by its own number.
+                let version = sent.and_then(|v| {
+                    self.versions
+                        .lock()
+                        .unwrap()
+                        .get(&uri)
+                        .and_then(|vs| vs.session(v))
+                });
+                let mut params = json!({"uri": uri, "diagnostics": diagnostics});
+                if let Some(v) = version {
+                    params["version"] = json!(v);
+                }
+                (self.on_notify)(
+                    &language,
+                    ServerEvent::Notification("textDocument/publishDiagnostics", &params),
+                );
+            }
+            AsyncMessage::LspCustomNotification {
+                language,
+                method,
+                params,
+                ..
+            } => {
+                let params = params.unwrap_or(Value::Null);
+                (self.on_notify)(&language, ServerEvent::Notification(&method, &params));
+            }
+            AsyncMessage::LspDiagnosticRefresh { language } => {
+                (self.on_request)(&language, "workspace/diagnostic/refresh", &Value::Null);
+            }
+            AsyncMessage::LspInlayHintRefresh { language } => {
+                (self.on_request)(&language, "workspace/inlayHint/refresh", &Value::Null);
+            }
+            AsyncMessage::LspSemanticTokensRefresh { language } => {
+                (self.on_request)(&language, "workspace/semanticTokens/refresh", &Value::Null);
+            }
+            AsyncMessage::LspServerRequest {
+                language,
+                method,
+                params,
+                ..
+            } => {
+                (self.on_request)(&language, &method, &params.unwrap_or(Value::Null));
+            }
+            AsyncMessage::PluginLspResponse {
+                request_id, result, ..
+            } => {
+                if let Some((_, tx)) = self.pending.lock().unwrap().remove(&request_id) {
+                    #[allow(clippy::let_underscore_must_use)] // its asker may have given up
+                    let _ = tx.send(result);
+                }
+            }
+            // Its output ended, or it never started: it is failed until
+            // restarted (the client sends why next).
+            AsyncMessage::LspStatusUpdate {
+                language,
+                server_name,
+                status: LspServerStatus::Error,
+                ..
+            } => {
+                if let Some(server) = self.named(&language, &server_name) {
+                    self.ended(&language, &server);
+                }
+            }
+            AsyncMessage::LspError {
+                language, error, ..
+            } => {
+                if let Some(server) = self.running_or_ended(&language) {
+                    *server.why.lock().unwrap() = Some(error);
+                    self.ended(&language, &server);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `language`'s server, running or ended (not stopped).
+    fn running_or_ended(&self, language: &str) -> Option<Arc<Server>> {
+        match self.slots.lock().unwrap().get(language) {
+            Some(Slot::Running(s)) => Some(s.clone()),
+            _ => None,
+        }
+    }
+}
+
+/// Hand what the editor's client reports to the session, until the
+/// workspace's servers go.
+fn pump(shared: Weak<Shared>, bridge: AsyncBridge) {
+    let mut wait = PUMP_SOON;
+    loop {
+        let messages = bridge.try_recv_all();
+        let Some(s) = shared.upgrade() else {
+            return;
+        };
+        if messages.is_empty() {
+            drop(s);
+            std::thread::sleep(wait);
+            wait = (wait * 2).min(PUMP_QUIET);
+            continue;
+        }
+        wait = PUMP_SOON;
+        for m in messages {
+            s.handle(m);
+        }
+    }
+}
+
+/// A language's server in the workspace: one of the editor client's
+/// handles, and what is kept about it here.
 pub struct Server {
     pub language: String,
-    queue: Sender<Value>,
-    pending: Arc<Mutex<HashMap<i64, Sender<Value>>>>,
-    /// Its output ended (it exited, or its link went): nothing it was
+    /// The editor client's handle it is, and its server's name.
+    handle_id: u64,
+    name: String,
+    shared: Weak<Shared>,
+    capabilities: Mutex<Capabilities>,
+    /// It ended (exited, or its link went), or was stopped: nothing it is
     /// asked will be answered.
-    ended: Arc<AtomicBool>,
-    capabilities: Arc<Mutex<Capabilities>>,
-    next_id: AtomicI64,
-    /// Kills the process (the server here, or the `ssh`/`docker` client
-    /// reaching it); dropped, it kills it too.
-    kill: Mutex<Option<oneshot::Sender<()>>>,
-    /// How its process exited, once it did.
-    exit: Arc<Mutex<Option<String>>>,
-}
-
-/// A stream of a process the editor's spawner started (an async one), read
-/// or written from a thread of this server.
-struct Blocking<T>(T);
-
-impl<T: tokio::io::AsyncRead + Unpin> Read for Blocking<T> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        runtime().block_on(tokio::io::AsyncReadExt::read(&mut self.0, buf))
-    }
-}
-
-impl<T: tokio::io::AsyncWrite + Unpin> Write for Blocking<T> {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        runtime().block_on(tokio::io::AsyncWriteExt::write(&mut self.0, buf))
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        runtime().block_on(tokio::io::AsyncWriteExt::flush(&mut self.0))
-    }
-}
-
-fn write_msg(w: &mut impl Write, msg: &Value) -> std::io::Result<()> {
-    let body = msg.to_string();
-    write!(w, "Content-Length: {}\r\n\r\n{}", body.len(), body)?;
-    w.flush()
-}
-
-fn read_msg(r: &mut BufReader<impl Read>) -> Option<Value> {
-    let mut len = 0usize;
-    loop {
-        let mut line = String::new();
-        if r.read_line(&mut line).ok()? == 0 {
-            return None;
-        }
-        let line = line.trim_end();
-        if line.is_empty() {
-            break;
-        }
-        if let Some(v) = line.strip_prefix("Content-Length:") {
-            len = v.trim().parse().ok()?;
-        }
-    }
-    let mut body = vec![0u8; len];
-    r.read_exact(&mut body).ok()?;
-    serde_json::from_slice(&body).ok()
+    ended: AtomicBool,
+    /// Why it ended, as the client says.
+    why: Mutex<Option<String>>,
 }
 
 impl Server {
-    fn start(
+    /// `language`'s server, the editor client's `sh`.
+    fn of(
         language: &str,
-        cmd: &[String],
-        ws: &Workspace,
-        on_notify: OnNotify,
-        on_request: OnRequest,
-    ) -> Result<Arc<Self>> {
-        let mut child = ws
-            .authority
-            .spawn_stdio(&cmd[0], &cmd[1..], Vec::new(), &ws.root)?;
-        let mut stdin = Blocking(child.take_stdin().ok_or_else(|| anyhow!("no stdin"))?);
-        let stdout = Blocking(child.take_stdout().ok_or_else(|| anyhow!("no stdout"))?);
-        if let Some(mut stderr) = child.take_stderr() {
-            // Read and dropped, so a full pipe never stalls the server.
-            runtime().spawn(async move {
-                let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
-            });
-        }
-        let (kill, killed) = oneshot::channel::<()>();
-        let exit: Arc<Mutex<Option<String>>> = Arc::default();
-        {
-            let exit = exit.clone();
-            runtime().spawn(async move {
-                let stop = tokio::select! {
-                    status = child.wait() => {
-                        *exit.lock().unwrap() = Some(match status {
-                            Ok(s) => s.to_string(),
-                            Err(e) => e.to_string(),
-                        });
-                        false
-                    }
-                    _ = killed => true,
-                };
-                if stop {
-                    let _ = child.kill().await;
-                }
-            });
-        }
-        let (queue, rx): (Sender<Value>, Receiver<Value>) = channel();
-        let pending: Arc<Mutex<HashMap<i64, Sender<Value>>>> = Arc::default();
-        let ended = Arc::new(AtomicBool::new(false));
-        let capabilities = Arc::new(Mutex::new(Capabilities {
-            root: ws.root.clone(),
-            ..Capabilities::default()
-        }));
-        let server = Arc::new(Server {
+        sh: &crate::services::lsp::manager::ServerHandle,
+        shared: &Arc<Shared>,
+        root: &Path,
+    ) -> Arc<Server> {
+        Arc::new(Server {
             language: language.to_string(),
-            queue,
-            pending: pending.clone(),
-            ended: ended.clone(),
-            capabilities: capabilities.clone(),
-            next_id: AtomicI64::new(1),
-            kill: Mutex::new(Some(kill)),
-            exit,
-        });
-
-        let on_offers = on_notify.clone();
-        // Replies to the server's own requests go out through the writer
-        // thread too, so all writes are ordered.
-        let replies = server.queue.clone();
-        let lang = language.to_string();
-        let pending_r = pending.clone();
-        let caps_r = capabilities.clone();
-        std::thread::spawn(move || {
-            let mut r = BufReader::new(stdout);
-            while let Some(msg) = read_msg(&mut r) {
-                let method = msg.get("method").and_then(Value::as_str);
-                match (method, msg.get("id")) {
-                    (None, Some(id)) => {
-                        if let Some(tx) = id
-                            .as_i64()
-                            .and_then(|i| pending_r.lock().unwrap().remove(&i))
-                        {
-                            let _ = tx.send(msg);
-                        }
-                    }
-                    (Some(m), Some(id)) => {
-                        // A request from the server: its settings are the
-                        // defaults, what it registers is kept here (and
-                        // every client learns what it offers now); the
-                        // rest is the workspace's to answer.
-                        let params = &msg["params"];
-                        let registers = matches!(
-                            m,
-                            "client/registerCapability" | "client/unregisterCapability"
-                        );
-                        let result = match m {
-                            "workspace/configuration" => {
-                                let n = params["items"].as_array().map(|a| a.len()).unwrap_or(0);
-                                Value::Array(vec![Value::Null; n])
-                            }
-                            "client/registerCapability" => {
-                                caps_r.lock().unwrap().register(params);
-                                Value::Null
-                            }
-                            "client/unregisterCapability" => {
-                                caps_r.lock().unwrap().unregister(params);
-                                Value::Null
-                            }
-                            _ => on_request(&lang, m, params),
-                        };
-                        let _ = replies.send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
-                        if registers {
-                            on_notify(&lang, ServerEvent::Offers);
-                        }
-                    }
-                    (Some(m), None) => {
-                        on_notify(&lang, ServerEvent::Notification(m, &msg["params"]))
-                    }
-                    _ => {}
-                }
-            }
-            // Its output ended: what it was asked fails now (the waits'
-            // senders dropped), not when each times out.
-            ended.store(true, Ordering::SeqCst);
-            pending_r.lock().unwrap().clear();
-            on_notify(&lang, ServerEvent::Ended);
-        });
-
-        // The writer: initialize first, then everything queued, in order.
-        let root_uri = path_to_file_uri(&ws.root);
-        let pending_w = pending;
-        let lang = language.to_string();
-        std::thread::spawn(move || {
-            let (tx, init_rx) = channel();
-            pending_w.lock().unwrap().insert(0, tx);
-            let init = json!({
-                "jsonrpc": "2.0", "id": 0, "method": "initialize",
-                "params": {
-                    // The server runs on the workspace's host, where this
-                    // process's id means nothing; it exits when its stdin
-                    // closes.
-                    "processId": null,
-                    "rootUri": root_uri,
-                    "workspaceFolders": root_uri.as_ref().map(|uri| json!([{"uri": uri, "name": "workspace"}])),
-                    "capabilities": {
-                        "textDocument": {
-                            "synchronization": {"didSave": true},
-                            "publishDiagnostics": {"versionSupport": true},
-                            "hover": {"contentFormat": ["markdown", "plaintext"]},
-                            "completion": {"completionItem": {
-                                "snippetSupport": false,
-                                "documentationFormat": ["markdown", "plaintext"],
-                                // Filled in when an item is selected or
-                                // accepted (`completionItem/resolve`).
-                                "resolveSupport": {"properties": ["documentation", "additionalTextEdits"]},
-                            }},
-                            "definition": {"linkSupport": true},
-                            "declaration": {"linkSupport": true},
-                            "typeDefinition": {"linkSupport": true},
-                            "implementation": {"linkSupport": true},
-                            "formatting": {},
-                            "rangeFormatting": {},
-                            "documentHighlight": {},
-                            "inlayHint": {},
-                            "codeLens": {},
-                            // Asked for the whole document, drawn over the
-                            // grammar's colours.
-                            "semanticTokens": {
-                                "dynamicRegistration": true,
-                                "requests": {"full": true},
-                                "tokenTypes": [
-                                    "namespace", "type", "class", "enum", "interface", "struct",
-                                    "typeParameter", "parameter", "variable", "property", "enumMember",
-                                    "event", "function", "method", "macro", "keyword", "modifier",
-                                    "comment", "string", "number", "regexp", "operator", "decorator",
-                                ],
-                                "tokenModifiers": [
-                                    "declaration", "definition", "readonly", "static", "deprecated",
-                                    "abstract", "async", "modification", "documentation", "defaultLibrary",
-                                ],
-                                "formats": ["relative"],
-                                "overlappingTokenSupport": false,
-                                "multilineTokenSupport": false,
-                            },
-                            // Pulled for each open document after it
-                            // opens and after its edits rest.
-                            "diagnostic": {"dynamicRegistration": true, "relatedDocumentSupport": true},
-                            "rename": {"prepareSupport": true},
-                            "codeAction": {
-                                "codeActionLiteralSupport": {"codeActionKind": {"valueSet": [
-                                    "", "quickfix", "refactor", "refactor.extract", "refactor.inline",
-                                    "refactor.rewrite", "source", "source.organizeImports",
-                                ]}},
-                                "dataSupport": true,
-                                // Filled in when it is applied.
-                                "resolveSupport": {"properties": ["edit"]},
-                            },
-                        },
-                        "workspace": {
-                            // Told of the changes the workspace makes to
-                            // files, and those it sees on disk to open ones.
-                            "didChangeWatchedFiles": {"dynamicRegistration": true, "relativePatternSupport": true},
-                            "configuration": true,
-                            "workspaceFolders": true,
-                            "applyEdit": true,
-                            "workspaceEdit": {"documentChanges": true, "failureHandling": "transactional"},
-                            "inlayHint": {"refreshSupport": true},
-                            "codeLens": {"refreshSupport": true},
-                            "semanticTokens": {"refreshSupport": true},
-                            "diagnostics": {"refreshSupport": true},
-                        },
-                    },
-                },
-            });
-            if write_msg(&mut stdin, &init).is_err() {
-                return;
-            }
-            let Ok(init) = init_rx.recv_timeout(Duration::from_secs(60)) else {
-                return;
-            };
-            capabilities.lock().unwrap().initial = Some(init["result"]["capabilities"].clone());
-            on_offers(&lang, ServerEvent::Offers);
-            let _ = write_msg(
-                &mut stdin,
-                &json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
-            );
-            while let Ok(msg) = rx.recv() {
-                if write_msg(&mut stdin, &msg).is_err() {
-                    break;
-                }
-            }
-        });
-        Ok(server)
+            handle_id: sh.handle.id(),
+            name: sh.name.clone(),
+            shared: Arc::downgrade(shared),
+            capabilities: Mutex::new(Capabilities {
+                // Already answered `initialize`: what it said.
+                initial: sh
+                    .capabilities
+                    .initialized
+                    .then(|| sh.capabilities.raw.clone()),
+                root: root.to_path_buf(),
+                ..Capabilities::default()
+            }),
+            ended: AtomicBool::new(false),
+            why: Mutex::new(None),
+        })
     }
 
+    /// `f` on its handle, while the client has it.
+    fn on_handle<R>(&self, shared: &Shared, f: impl FnOnce(&LspHandle) -> R) -> Option<R> {
+        let manager = shared.manager.lock().unwrap();
+        manager
+            .all_handles()
+            .iter()
+            .find(|sh| sh.handle.id() == self.handle_id)
+            .map(|sh| f(&sh.handle))
+    }
+
+    /// Wait (a while) for room in the client's queue to it, so a burst of
+    /// edits to a server that is behind is not dropped.
+    fn wait_for_room(&self, shared: &Shared) {
+        let end = Instant::now() + QUEUE_WAIT;
+        while Instant::now() < end && !self.has_ended() {
+            match self.on_handle(shared, LspHandle::has_command_capacity) {
+                Some(false) => std::thread::sleep(Duration::from_millis(2)),
+                _ => return,
+            }
+        }
+    }
+
+    /// Send it a notification. The documents' (`textDocument/didOpen`,
+    /// `didChange`, `didSave`, `didClose`) go through the client's own
+    /// calls, which number their versions; anything else is sent as given.
     pub fn notify(&self, method: &str, params: Value) {
-        let _ = self
-            .queue
-            .send(json!({"jsonrpc": "2.0", "method": method, "params": params}));
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
+        self.wait_for_room(&shared);
+        let doc = &params["textDocument"];
+        let uri_text = doc["uri"].as_str().unwrap_or_default().to_string();
+        let uri = uri_text.parse::<lsp_types::Uri>().ok();
+        let sent = match (method, uri) {
+            ("textDocument/didOpen", Some(uri)) => {
+                let text = doc["text"].as_str().unwrap_or_default().to_string();
+                let language = doc["languageId"].as_str().unwrap_or(&self.language);
+                let sent = self.on_handle(&shared, |h| h.did_open(uri, text, language.to_string()));
+                if matches!(sent, Some(Ok(()))) {
+                    shared
+                        .versions
+                        .lock()
+                        .unwrap()
+                        .insert(uri_text, Versions::opened(doc["version"].as_u64()));
+                }
+                sent
+            }
+            ("textDocument/didChange", Some(uri)) => {
+                let changes: Vec<lsp_types::TextDocumentContentChangeEvent> =
+                    match serde_json::from_value(params["contentChanges"].clone()) {
+                        Ok(changes) => changes,
+                        Err(e) => {
+                            tracing::warn!("{method}: unreadable changes: {e}");
+                            return;
+                        }
+                    };
+                // Numbered under the lock, so versions follow the order
+                // the changes were queued in.
+                let mut versions = shared.versions.lock().unwrap();
+                let sent = self.on_handle(&shared, |h| h.did_change(uri, changes));
+                if matches!(sent, Some(Ok(()))) {
+                    if let Some(vs) = versions.get_mut(&uri_text) {
+                        vs.changed(doc["version"].as_u64());
+                    }
+                }
+                sent
+            }
+            ("textDocument/didSave", Some(uri)) => {
+                let text = params["text"].as_str().map(str::to_string);
+                self.on_handle(&shared, |h| h.did_save(uri, text))
+            }
+            ("textDocument/didClose", Some(uri)) => {
+                shared.versions.lock().unwrap().remove(&uri_text);
+                self.on_handle(&shared, |h| h.did_close(uri))
+            }
+            _ => self.on_handle(&shared, |h| {
+                h.send_notification(method.to_string(), Some(params.clone()))
+            }),
+        };
+        match sent {
+            Some(Ok(())) => {}
+            Some(Err(e)) => tracing::warn!("{} server: {method}: {e}", self.language),
+            None => tracing::debug!("{} server: {method}: it is gone", self.language),
+        }
     }
 
     /// The methods it answers, as its capabilities say (none until it
@@ -394,15 +553,15 @@ impl Server {
         }
     }
 
-    /// Whether it ended (see `ended`).
+    /// Whether it ended (see `ended`), or the workspace's servers went.
     pub fn has_ended(&self) -> bool {
-        self.ended.load(Ordering::SeqCst)
+        self.ended.load(Ordering::SeqCst) || self.shared.strong_count() == 0
     }
 
-    /// Why it ended, as its process says.
+    /// Why it ended, as the client says.
     fn ending(&self) -> String {
-        match self.exit.lock().unwrap().as_deref() {
-            Some(status) => format!("the {} language server exited ({status})", self.language),
+        match self.why.lock().unwrap().as_deref() {
+            Some(why) => format!("the {} language server ended: {why}", self.language),
             None => format!("the {} language server stopped answering", self.language),
         }
     }
@@ -413,30 +572,49 @@ impl Server {
         if self.has_ended() {
             fail!(LanguageServer, "{method}: {}", self.ending());
         }
-        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let Some(shared) = self.shared.upgrade() else {
+            fail!(LanguageServer, "{method}: {}", self.ending());
+        };
+        // The adapter's own ids: no one else asks through this client.
+        let id = shared.next_id.fetch_add(1, Ordering::SeqCst) + 1;
         let (tx, rx) = channel();
-        self.pending.lock().unwrap().insert(id, tx);
-        let _ = self
-            .queue
-            .send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
-        let reply = rx.recv_timeout(timeout).map_err(|_| {
-            self.pending.lock().unwrap().remove(&id);
-            crate::workspace_server::host::error::err(
-                crate::workspace_server::host::error::Code::LanguageServer,
-                format!("{method}: no reply from {} server", self.language),
-            )
-        })?;
-        if let Some(e) = reply.get("error") {
-            fail!(LanguageServer, "{method}: {e}");
+        shared
+            .pending
+            .lock()
+            .unwrap()
+            .insert(id, (self.language.clone(), tx));
+        let sent = self.on_handle(&shared, |h| {
+            h.send_plugin_request(id, method.to_string(), Some(params))
+        });
+        if !matches!(sent, Some(Ok(()))) {
+            shared.pending.lock().unwrap().remove(&id);
+            fail!(
+                LanguageServer,
+                "{method}: the {} language server cannot be asked now",
+                self.language
+            );
         }
-        Ok(reply["result"].clone())
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        if let Some(kill) = self.kill.lock().unwrap().take() {
-            let _ = kill.send(());
+        // Not kept alive by a wait: the pump goes with the workspace.
+        drop(shared);
+        match rx.recv_timeout(timeout) {
+            Ok(Ok(result)) => Ok(result),
+            Ok(Err(e)) => fail!(LanguageServer, "{method}: {e}"),
+            Err(RecvTimeoutError::Timeout) => {
+                if let Some(shared) = self.shared.upgrade() {
+                    shared.pending.lock().unwrap().remove(&id);
+                    // Its server is told to stop working on it.
+                    #[allow(clippy::let_underscore_must_use)] // best effort
+                    let _ = self.on_handle(&shared, |h| h.cancel_request(id));
+                }
+                fail!(
+                    LanguageServer,
+                    "{method}: no reply from {} server",
+                    self.language
+                )
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                fail!(LanguageServer, "{method}: {}", self.ending())
+            }
         }
     }
 }
@@ -732,104 +910,215 @@ impl Slot {
             Slot::Failed(why) => json!({"kind": "failed", "why": why}),
         }
     }
+
+    /// Its server, told it is stopped: what it is asked fails at once.
+    fn stop(self) {
+        if let Slot::Running(s) = self {
+            s.ended.store(true, Ordering::SeqCst);
+        }
+    }
 }
 
 /// The servers, one per language, started on first use, on the
-/// workspace's host.
+/// workspace's host, by the editor's client the workspace hosts.
 pub struct Lsp {
     ws: Arc<Workspace>,
-    servers: Mutex<HashMap<String, Slot>>,
-    /// The programs of [`LANGUAGES`]' servers found on the host: probed once,
-    /// with one command, the first time it is asked.
-    installed: OnceLock<HashSet<String>>,
-    on_notify: OnNotify,
-    on_request: OnRequest,
+    shared: Arc<Shared>,
+    /// Which of the configured servers' programs are on the host: the
+    /// configured ones probed at once, the first time it is asked (with
+    /// one command each), one configured later when it is asked about.
+    installed: Mutex<Option<HashMap<String, bool>>>,
     /// Off: no server is started, and none is offered.
     enabled: bool,
 }
 
-/// The languages a server is configured for, in the order reported.
-pub const LANGUAGES: &[&str] = &[
-    "python",
-    "rust",
-    "javascript",
-    "typescript",
-    "c",
-    "cpp",
-    "go",
-];
-
 impl Lsp {
+    /// The servers of `ws`, as `config` declares them (`lsp`).
     pub fn new(
         ws: Arc<Workspace>,
+        config: &Config,
         on_notify: OnNotify,
         on_request: OnRequest,
         enabled: bool,
     ) -> Self {
-        Lsp {
-            ws,
-            servers: Mutex::default(),
-            installed: OnceLock::new(),
+        let root_uri = path_to_file_uri(&ws.root).and_then(|u| u.parse().ok());
+        // One client per workspace, its own bridge drained by its pump.
+        let mut manager = LspManager::new(fresh_core::WindowId(0), root_uri);
+        let bridge = AsyncBridge::new();
+        manager.set_runtime(runtime().clone(), bridge.clone());
+        // Its servers run on the workspace's host, as the editor's do on
+        // its authority's.
+        let editor = ws.authority.editor();
+        manager.set_long_running_spawner(editor.long_running_spawner.clone());
+        manager.set_filesystem(editor.filesystem.clone());
+        manager.set_workspace_trust(editor.workspace_trust.clone());
+        manager.set_path_translation(editor.path_translation.clone());
+        configure_lsp_servers(&mut manager, config);
+        // A document goes to its language's server: no server serves all
+        // of them here.
+        manager.set_universal_configs(Vec::new());
+        if !enabled {
+            manager.set_globally_enabled(false);
+        }
+        let shared = Arc::new(Shared {
+            manager: Mutex::new(manager),
+            slots: Mutex::default(),
+            pending: Mutex::default(),
+            next_id: AtomicU64::new(0),
+            versions: Mutex::default(),
             on_notify,
             on_request,
+        });
+        let hook: ServerRequestHook = {
+            let shared = Arc::downgrade(&shared);
+            Arc::new(move |language, method, params| {
+                shared.upgrade()?.server_request(language, method, params)
+            })
+        };
+        shared.manager.lock().unwrap().set_server_request_hook(hook);
+        {
+            let shared = Arc::downgrade(&shared);
+            std::thread::spawn(move || pump(shared, bridge));
+        }
+        Lsp {
+            ws,
+            shared,
+            installed: Mutex::new(None),
             enabled,
         }
     }
 
-    fn installed(&self) -> &HashSet<String> {
-        self.installed.get_or_init(|| {
-            let mut programs: Vec<String> = LANGUAGES
+    /// Whether each of `programs` is on the host, asked of the spawner
+    /// that starts the servers (so a program is found on the `PATH` it will
+    /// be started with).
+    fn probe(&self, programs: Vec<String>) -> Vec<(String, bool)> {
+        let spawner = self.ws.authority.editor().long_running_spawner.clone();
+        runtime().block_on(async {
+            let found =
+                futures_util::future::join_all(programs.iter().map(|p| spawner.command_exists(p)))
+                    .await;
+            programs.into_iter().zip(found).collect()
+        })
+    }
+
+    /// The programs of `language`'s configured, enabled servers.
+    fn programs(&self, language: &str) -> Vec<String> {
+        let manager = self.shared.manager.lock().unwrap();
+        manager
+            .get_configs(language)
+            .unwrap_or_default()
+            .iter()
+            .filter(|c| c.enabled && !c.command.is_empty())
+            .map(|c| c.command.clone())
+            .collect()
+    }
+
+    /// Every language with a configured, enabled server.
+    fn configured(&self) -> Vec<String> {
+        let mut languages: Vec<String> = {
+            let manager = self.shared.manager.lock().unwrap();
+            manager
+                .configured_languages()
+                .into_iter()
+                .filter(|l| {
+                    manager
+                        .get_configs(l)
+                        .is_some_and(|cs| cs.iter().any(|c| c.enabled && !c.command.is_empty()))
+                })
+                .collect()
+        };
+        languages.sort();
+        languages
+    }
+
+    /// Whether `program` is on the host (see `installed`).
+    fn installed(&self, program: &str) -> bool {
+        let mut installed = self.installed.lock().unwrap();
+        let known = installed.get_or_insert_with(|| {
+            let mut programs: Vec<String> = self
+                .configured()
                 .iter()
-                .filter_map(|l| command_for(l).map(|c| c[0].clone()))
+                .flat_map(|l| self.programs(l))
                 .collect();
             programs.sort();
             programs.dedup();
-            // Asked of the spawner that starts the servers, so a program is
-            // found on the `PATH` it will be started with.
-            let spawner = self.ws.authority.editor().long_running_spawner.clone();
-            runtime().block_on(async {
-                let found = futures_util::future::join_all(
-                    programs.iter().map(|p| spawner.command_exists(p)),
-                )
-                .await;
-                programs
-                    .into_iter()
-                    .zip(found)
-                    .filter_map(|(p, ok)| ok.then_some(p))
-                    .collect()
-            })
-        })
+            self.probe(programs).into_iter().collect()
+        });
+        if let Some(found) = known.get(program) {
+            return *found;
+        }
+        let found = self
+            .probe(vec![program.to_string()])
+            .first()
+            .is_some_and(|(_, ok)| *ok);
+        known.insert(program.to_string(), found);
+        found
     }
 
     /// Whether the host was probed for servers yet.
     #[cfg(test)]
     pub fn probed(&self) -> bool {
-        self.installed.get().is_some()
+        self.installed.lock().unwrap().is_some()
     }
 
     /// The languages whose server is installed on the host.
-    pub fn languages(&self) -> Vec<&'static str> {
-        LANGUAGES
-            .iter()
-            .copied()
+    pub fn languages(&self) -> Vec<String> {
+        if !self.enabled {
+            return vec![];
+        }
+        self.configured()
+            .into_iter()
             .filter(|l| self.available(l))
             .collect()
     }
 
     /// Whether `language`'s server is installed on the host.
     pub fn available(&self, language: &str) -> bool {
-        self.enabled && command_for(language).is_some_and(|cmd| self.installed().contains(&cmd[0]))
+        self.enabled && self.programs(language).iter().any(|p| self.installed(p))
     }
 
-    /// The server for `language`, starting it if it is installed. One
-    /// asked for before (running, stopped or failed) stays as it is; the
-    /// host is looked at only to start one.
+    /// The server for `language`, starting it if it is installed (and set
+    /// to start by itself: `auto_start`). One asked for before (running,
+    /// stopped or failed) stays as it is; the host is looked at only to
+    /// start one.
     pub fn server(&self, language: &str) -> Option<Arc<Server>> {
-        let known = self.servers.lock().unwrap().get(language).cloned();
+        let known = self.shared.slots.lock().unwrap().get(language).cloned();
         match known {
             Some(slot) => slot.running(),
-            None if self.available(language) => self.start(language, &command_for(language)?),
+            None if self.available(language) => {
+                let mut slots = self.shared.slots.lock().unwrap();
+                if let Some(slot) = slots.get(language) {
+                    return slot.running(); // started meanwhile
+                }
+                let mut manager = self.shared.manager.lock().unwrap();
+                let slot = match manager.try_spawn(language, None) {
+                    LspSpawnResult::Spawned => self.bound(&manager, language),
+                    LspSpawnResult::Failed => {
+                        Slot::Failed(format!("the {language} language server did not start"))
+                    }
+                    // Not to be started by itself (or not here): asked
+                    // again next time.
+                    LspSpawnResult::NotAutoStart
+                    | LspSpawnResult::NotConfigured
+                    | LspSpawnResult::Disabled => return None,
+                };
+                let running = slot.running();
+                slots.insert(language.to_string(), slot);
+                running
+            }
             None => None,
+        }
+    }
+
+    /// `language`'s server the client just started (or has), as a slot.
+    fn bound(&self, manager: &LspManager, language: &str) -> Slot {
+        match manager
+            .get_handles(language)
+            .into_iter()
+            .find(|sh| !sh.handle.scope().is_universal())
+        {
+            Some(sh) => Slot::Running(Server::of(language, sh, &self.shared, &self.ws.root)),
+            None => Slot::Failed(format!("the {language} language server did not start")),
         }
     }
 
@@ -837,53 +1126,89 @@ impl Lsp {
     /// meanwhile): the new one, or `None` when it did not start (its status
     /// says why).
     pub fn start(&self, language: &str, cmd: &[String]) -> Option<Arc<Server>> {
-        let mut m = self.servers.lock().unwrap();
-        m.entry(language.to_string())
-            .or_insert_with(|| {
-                match Server::start(
-                    language,
-                    cmd,
-                    &self.ws,
-                    self.on_notify.clone(),
-                    self.on_request.clone(),
-                ) {
-                    Ok(s) => Slot::Running(s),
-                    Err(e) => Slot::Failed(format!("{}: {e}", cmd.join(" "))),
-                }
-            })
-            .running()
+        let mut slots = self.shared.slots.lock().unwrap();
+        if let Some(slot) = slots.get(language) {
+            return slot.running();
+        }
+        let (program, args) = cmd.split_first()?;
+        let mut manager = self.shared.manager.lock().unwrap();
+        manager.set_language_config(
+            language.to_string(),
+            LspServerConfig {
+                command: program.clone(),
+                args: Some(args.to_vec()),
+                enabled: true,
+                auto_start: true,
+                ..LspServerConfig::default()
+            },
+        );
+        let slot = if manager.force_spawn(language, None).is_some() {
+            self.bound(&manager, language)
+        } else {
+            Slot::Failed(format!("{}: did not start", cmd.join(" ")))
+        };
+        let running = slot.running();
+        slots.insert(language.to_string(), slot);
+        running
     }
 
     /// Stop `language`'s server; it stays stopped (no file of the
     /// language starts it) until [`Self::restart`].
     pub fn stop(&self, language: &str) {
-        let old = self
-            .servers
-            .lock()
-            .unwrap()
-            .insert(language.to_string(), Slot::Stopped);
-        // Stopped on the host as it is dropped, outside the lock.
-        drop(old);
+        let old = {
+            let mut slots = self.shared.slots.lock().unwrap();
+            self.shared
+                .manager
+                .lock()
+                .unwrap()
+                .shutdown_server(language);
+            slots.insert(language.to_string(), Slot::Stopped)
+        };
+        if let Some(old) = old {
+            old.stop();
+        }
     }
 
     /// Start `language`'s server again (stopping the one running): the
     /// new one, or `None` when it is not installed or did not start (its
-    /// status then says why).
+    /// status then says why). The user asked for it: it starts even when
+    /// not set to start by itself.
     pub fn restart(&self, language: &str) -> Option<Arc<Server>> {
-        let old = self.servers.lock().unwrap().remove(language);
-        drop(old);
-        self.server(language)
+        if !self.available(language) {
+            return None;
+        }
+        let mut slots = self.shared.slots.lock().unwrap();
+        if let Some(old) = slots.remove(language) {
+            old.stop();
+        }
+        let mut manager = self.shared.manager.lock().unwrap();
+        let (started, why) = manager.manual_restart(language, None);
+        let slot = if started {
+            self.bound(&manager, language)
+        } else {
+            Slot::Failed(why)
+        };
+        let running = slot.running();
+        slots.insert(language.to_string(), slot);
+        running
     }
 
-    /// Stop every server (a server is stopped on the host when dropped).
+    /// Stop every server.
     pub fn stop_all(&self) {
-        let servers: Vec<_> = self.servers.lock().unwrap().drain().collect();
-        drop(servers);
+        let old: Vec<Slot> = {
+            let mut slots = self.shared.slots.lock().unwrap();
+            self.shared.manager.lock().unwrap().shutdown_all();
+            slots.drain().map(|(_, s)| s).collect()
+        };
+        for slot in old {
+            slot.stop();
+        }
     }
 
     /// Every running server.
     pub fn all_running(&self) -> Vec<Arc<Server>> {
-        self.servers
+        self.shared
+            .slots
             .lock()
             .unwrap()
             .values()
@@ -893,16 +1218,12 @@ impl Lsp {
 
     /// The server for `language` only if it is already running.
     pub fn running(&self, language: &str) -> Option<Arc<Server>> {
-        self.servers
-            .lock()
-            .unwrap()
-            .get(language)
-            .and_then(Slot::running)
+        self.shared.running(language)
     }
 
     /// Each language's server asked for so far: running, stopped or failed.
     pub fn status(&self) -> Value {
-        let m = self.servers.lock().unwrap();
+        let m = self.shared.slots.lock().unwrap();
         json!(m
             .iter()
             .map(|(k, v)| (k.clone(), v.state()))
