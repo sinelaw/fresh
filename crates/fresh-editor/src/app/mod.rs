@@ -9,6 +9,7 @@ mod bookmarks;
 pub mod buffer_capabilities;
 mod buffer_close;
 mod buffer_config_resolve;
+mod buffer_edits;
 mod buffer_groups;
 pub(crate) mod buffer_images;
 mod buffer_management;
