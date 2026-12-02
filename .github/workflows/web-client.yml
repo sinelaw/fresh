@@ -58,7 +58,7 @@ jobs:
       # a server on a real port. The editor's agent needs python3, which the
       # runner has.
       - name: Run the workspace server's tests
-        run: cargo test -p fresh-editor --features web --lib -- workspace_server::
+        run: cargo test -p fresh-editor --features web --lib -- 'workspace_server::'
       # app/test's unit tests load the highlighter module the build above
       # made for the server (support.mjs: FRESH_HIGHLIGHT_WASM).
       - name: Run the web client's unit tests
