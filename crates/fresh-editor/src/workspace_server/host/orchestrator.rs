@@ -264,6 +264,9 @@ pub struct Orchestrator {
     /// configured from; when none is given, each workspace's is loaded as
     /// the editor loads it for that folder.
     config: Option<Arc<Config>>,
+    /// Where the editor keeps its configuration (the user's config file
+    /// among it); the system's when none is given.
+    dirs: Option<crate::config_io::DirectoryContext>,
     /// The trust and environment the hosts' programs run with.
     host_env: authority::HostEnv,
 }
@@ -358,6 +361,7 @@ impl Orchestrator {
             store,
             language_servers: true,
             config: None,
+            dirs: None,
             host_env: authority::HostEnv::default(),
         }
     }
@@ -369,16 +373,60 @@ impl Orchestrator {
         self
     }
 
+    /// The editor's configuration is kept in `dirs` (not the system's
+    /// directories): for tests.
+    pub fn with_directories(mut self, dirs: crate::config_io::DirectoryContext) -> Self {
+        self.dirs = Some(dirs);
+        self
+    }
+
+    /// Where the editor keeps its configuration, when that can be told.
+    fn directories(&self) -> Option<crate::config_io::DirectoryContext> {
+        self.dirs
+            .clone()
+            .or_else(|| crate::config_io::DirectoryContext::from_system().ok())
+    }
+
     /// The configuration of a workspace at `root`: the one given, else the
     /// editor's layers (system, user, the project's) as the editor loads
     /// them for that folder, else the defaults.
     fn config_for(&self, root: &Path) -> Arc<Config> {
         self.config.clone().unwrap_or_else(|| {
             Arc::new(
-                crate::config_io::DirectoryContext::from_system()
+                self.directories()
                     .map(|dirs| Config::load_with_layers(&dirs, root))
                     .unwrap_or_default(),
             )
+        })
+    }
+
+    /// The folder whose configuration client `client` follows: its
+    /// workspace's root, or the server's own folder when it views none.
+    fn config_root(&self, client: u64) -> PathBuf {
+        match self.viewed(client) {
+            Ok(s) => s.ws.root.clone(),
+            Err(_) => std::env::current_dir().unwrap_or_default(),
+        }
+    }
+
+    /// `keymap.get`, `settings.get` and `settings.set` (see
+    /// [`crate::workspace_server::host::settings`]): the editor's keymap and
+    /// settings as its configuration for the client's workspace has them.
+    fn editor_settings(&self, client: u64, op: &str, m: &Value) -> Result<Value> {
+        use crate::workspace_server::host::settings;
+        let root = self.config_root(client);
+        Ok(match op {
+            "keymap.get" => serde_json::to_value(settings::keymap(&self.config_for(&root)))?,
+            "settings.get" => serde_json::to_value(settings::settings(&self.config_for(&root))?)?,
+            _ => {
+                let Some(dirs) = self.directories() else {
+                    fail!(Failed, "the editor's config folder cannot be found");
+                };
+                let value = m.get("value").cloned().unwrap_or(Value::Null);
+                settings::set(dirs, &root, &self.config_for(&root), s(m, "name")?, value)?;
+                self.hub.broadcast(&json!({ "ev": "settings.changed" }));
+                serde_json::to_value(settings::settings(&self.config_for(&root))?)?
+            }
         })
     }
 
@@ -1071,6 +1119,12 @@ impl Orchestrator {
                     "theme.list" => crate::workspace_server::host::themes::list(ws),
                     _ => crate::workspace_server::host::themes::get(ws, s(m, "key")?)?,
                 }
+            }
+            // The editor's keymap and settings, for the client's workspace
+            // (or the server's folder, viewing none).
+            "keymap.get" | "settings.get" | "settings.set" => {
+                self.known(client)?;
+                self.editor_settings(client, op, m)?
             }
             _ => self.viewed(client)?.dispatch(client, op, m)?,
         })
@@ -1786,6 +1840,45 @@ mod tests {
             .collect();
         assert_eq!(commands, ["echo resumed; sleep 7305"]);
         assert_eq!(terms[0]["resume"], "echo resumed; sleep 7305");
+        orch.shutdown();
+    }
+
+    #[test]
+    fn clients_share_the_editors_keymap_and_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let dirs = crate::config_io::DirectoryContext::for_testing(&tmp.path().join("editor"));
+        let orch = Orchestrator::new(false, None).with_directories(dirs.clone());
+        let w = open(&orch, &root, false);
+        let (a, mut rx) = client(&orch, w.id);
+
+        let km = orch.dispatch(a, "keymap.get", &json!({})).unwrap();
+        assert_eq!(km["keymap"], "default");
+        let s = orch.dispatch(a, "settings.get", &json!({})).unwrap();
+        assert_eq!(s["settings"]["keymap"], "default");
+
+        let set = json!({"name": "keymap", "value": "emacs"});
+        let s = orch.dispatch(a, "settings.set", &set).unwrap();
+        assert_eq!(s["settings"]["keymap"], "emacs");
+        assert!(events(&mut rx)
+            .iter()
+            .any(|e| e["ev"] == "settings.changed"));
+        // In the user's config file, where the terminal editor reads it.
+        let file = std::fs::read_to_string(dirs.config_path()).unwrap();
+        assert!(file.contains("emacs"), "{file}");
+        let km = orch.dispatch(a, "keymap.get", &json!({})).unwrap();
+        assert_eq!(km["keymap"], "emacs");
+        let typed: crate::workspace_server::protocol::msg::Keymap =
+            serde_json::from_value(km).unwrap();
+        assert!(typed
+            .bindings
+            .iter()
+            .any(|b| b.keys == "C-x C-s" && b.action == "save"));
+
+        let other = json!({"name": "lsp", "value": {}});
+        let refused = orch.dispatch(a, "settings.set", &other).unwrap_err();
+        assert_eq!(code_of(&refused), Code::BadRequest);
         orch.shutdown();
     }
 }

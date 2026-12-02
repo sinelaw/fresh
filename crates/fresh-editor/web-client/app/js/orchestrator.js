@@ -339,11 +339,10 @@ export class Orchestrator {
   // (once, after `new`).
   listen() {
     for (const kept of listOf(read(STORE))) Object.assign(this.prefs, kept);
-    this.editor.bindKey("M-o", "orchestrator.focus");
+    // `orchestrator.focus` has the editor's key (`toggle_dock_focus`:
+    // keymap.js); both work from an agent's terminal too (app.js
+    // TERMINAL_COMMANDS).
     this.editor.bindKey("C-M-o", "orchestrator.switch");
-    // From an agent's terminal too.
-    this.editor.passKey("M-o");
-    this.editor.passKey("C-M-o");
     $("#ws-name").addEventListener("click", () => this.toggleDock());
     window.addEventListener("focus", (_e) => { this.seeIfLooked(); });
     document.addEventListener("visibilitychange", (_e) => { this.seeIfLooked(); });

@@ -436,18 +436,10 @@ export function activate(app) {
   fresh.register(app, "search.findSelectionNext", { title: "Find Selection Next", hidden: false, run: () => findSelection(1) });
   fresh.register(app, "search.findSelectionPrevious", { title: "Find Selection Previous", hidden: false, run: () => findSelection(-1) });
   fresh.register(app, "search.clear", { title: "Clear Search Highlights", hidden: false, run: () => clearMarks() });
-  fresh.bindKey(app, "C-M-r", "search.queryReplace");
-  fresh.bindKey(app, "C-F3", "search.findSelectionNext");
-  fresh.bindKey(app, "M-n", "search.findSelectionNext");
-  fresh.bindKey(app, "C-S-F3", "search.findSelectionPrevious");
-  fresh.bindKey(app, "M-p", "search.findSelectionPrevious");
+  // The search commands have the editor's keys (`search`, `replace`,
+  // `find_next`, … : keymap.js).
   // The marks of a search made without the bar go with Escape.
   const clearMarks = () => { const b = buffer(); matches = []; current = -1; if (b) { deco(b).clear(); b.render(); } };
-  fresh.bindKey(app, "C-f", "search.find");
-  fresh.bindKey(app, "C-h", "search.replace");
-  fresh.bindKey(app, "C-r", "search.replace");
-  fresh.bindKey(app, "F3", "search.findNext");
-  fresh.bindKey(app, "S-F3", "search.findPrevious");
   fresh.onBuffer(app, "buffer.changed", (b) => { const a = buffer(); if (findBar() != null && a != null && b.id === a.id) update(); });
   fresh.onBuffer(app, "buffer.activated", (_b) => { if (findBar()) update(); });
   fresh.on(app, "escape", () => { if (findBar()) close(); else clearMarks(); });
@@ -572,6 +564,6 @@ export function activate(app) {
     panel.focus("q");
     if (pq.query) runSearch();
   };
+  // Its key is the editor's `open_live_grep` (keymap.js).
   fresh.register(app, "search.project", { title: "Search in Workspace…", hidden: false, run: openPanel });
-  fresh.bindKey(app, "C-S-f", "search.project");
 }

@@ -2,7 +2,8 @@
 // `theme.get`, fully resolved) mapped onto the page's colour variables.
 // Every theme sets every variable (`VARS`), so a theme styles the whole UI
 // and switching back restores exactly what the previous one replaced. The
-// picker previews live; the choice is remembered in the browser.
+// picker previews live; the choice is the editor's `theme` setting (a
+// skin's theme, which the editor does not know, is kept in the browser).
 
 import { NAMED } from "../js/highlight.js";
 import * as fresh from "../js/api.js";

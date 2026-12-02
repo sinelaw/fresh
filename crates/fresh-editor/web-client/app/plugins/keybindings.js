@@ -77,5 +77,5 @@ export function activate(app) {
       panel.focus("q");
     },
   });
-  fresh.bindKey(app, "C-M-k", "keys.editor");
+  // Its key is the editor's `keyboard_shortcuts` (keymap.js).
 }

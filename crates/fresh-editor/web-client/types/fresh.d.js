@@ -295,8 +295,9 @@
 /** type SessionData = {layout: SavedLayout | Null, recent: String[], sizes: Dict<Number>} */
 
 // The editor's settings: those on or off by name (`flags`), the auto-save
-// delay, the columns ruled, a compose view's width, the keymap, the theme
-// and the zoom.
+// delay, the columns ruled, a compose view's width (0: the full width),
+// the keymap, the theme and the zoom (settings.js: most are the editor's
+// configuration's, a few this browser's).
 /** type Settings = {
  *   flags: Dict<Boolean>,
  *   auto_save_seconds: Number,
@@ -306,6 +307,38 @@
  *   theme: String,
  *   zoom: Number,
  * } */
+// The editor's settings this client has an equivalent of, as its
+// configuration holds them (`settings.get`; src/workspace_server/host/settings.rs
+// names where each is in it), and the keymaps it has.
+/** type EditorSettings = {
+ *   keymap: String,
+ *   theme: String,
+ *   auto_close: Boolean,
+ *   auto_save: Boolean,
+ *   auto_save_seconds: Number,
+ *   highlight_current_line: Boolean,
+ *   highlight_occurrences: Boolean,
+ *   highlight_brackets: Boolean,
+ *   rainbow_brackets: Boolean,
+ *   indentation_guide: String,
+ *   inlay_hints: Boolean,
+ *   rulers: Number[],
+ *   page_width: Number | Null,
+ *   preview_tabs: Boolean,
+ * } */
+/** type EditorSettingsReply = {settings: EditorSettings, keymaps: String[]} */
+// What this browser keeps of the settings (settings.js says why each).
+/** type LocalSettings = {show_whitespace: Boolean, scroll_sync: Boolean, zoom: Number, skin_theme: String | Null} */
+// A setting to write: its name and its value as JSON.
+/** type SettingChange = {name: String, json: String} */
+// The editor's keymap (`keymap.get`): each key or chord in the editor's
+// compact syntax ("C-x C-s", "M-S-<", "f12") with the action it runs and
+// the action's arguments, single keys first and fewer modifiers first.
+/** type EditorBinding = {keys: String, action: String, args: Dict<String>} */
+/** type EditorKeymap = {keymap: String, bindings: EditorBinding[]} */
+// A keymap both ways (keymap.js): key -> command, command -> its keys
+// (the first is the one shown), and the keys that begin a chord.
+/** type Bindings = {byKey: Map<String, String>, byCommand: Map<String, String[]>, prefixes: Set<String>} */
 
 // A cursor moved (`setCursor`, `select`): `center` scrolls it to the middle.
 /** type CursorOptions = {center: Boolean} */
@@ -1045,4 +1078,5 @@
  *   | {ev: "proc.exit", proc: Number, code: Number | Null, stdout: String, stderr: String}
  *   | {ev: "fs.changed", watch: Number, path: String}
  *   | {ev: "workspace.trusted", lsp: String[]}
+ *   | {ev: "settings.changed"}
  */

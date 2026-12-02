@@ -68,11 +68,11 @@ export function activate(app) {
       for (const v of listOf(fresh.activeView(app))) await v.setCursor(Math.min(m.pos, b.length()), { center: true });
     }
   };
+  // Their keys are the editor's `set_bookmark` and `jump_to_bookmark`
+  // (keymap.js).
   for (let n = 0; n <= 9; n++) {
     fresh.register(app, `bookmark.set${n}`, { title: `Bookmark: Toggle ${n}`, hidden: true, run: () => toggle(n) });
     fresh.register(app, `bookmark.jump${n}`, { title: `Bookmark: Jump to ${n}`, hidden: true, run: () => jump(n) });
-    fresh.bindKey(app, `C-S-${n}`, `bookmark.set${n}`);
-    fresh.bindKey(app, `M-${n}`, `bookmark.jump${n}`);
   }
   fresh.register(app, "bookmark.list", {
     title: "Bookmarks: List…",

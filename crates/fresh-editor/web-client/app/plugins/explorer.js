@@ -398,7 +398,7 @@ export function activate(app) {
   fresh.addMenuToggle(app, "Explorer", "explorer.toggleHidden", "Show Hidden Files", () => show.hidden);
   fresh.addMenuToggle(app, "Explorer", "explorer.toggleIgnored", "Show Gitignored Files", () => show.ignored);
   fresh.register(app, "explorer.collapseAll", { title: "Explorer: Collapse All", hidden: false, run: () => { for (const d of [...open]) if (d !== root) collapse(d); render(); } });
-  fresh.bindKey(app, "C-e", "explorer.focus");
-  fresh.bindKey(app, "C-b", "explorer.toggle");
+  // `explorer.focus` and `explorer.toggle` have the editor's keys
+  // (`focus_file_explorer`, `toggle_file_explorer`: keymap.js).
   expand(root).then(() => { render(); });
 }

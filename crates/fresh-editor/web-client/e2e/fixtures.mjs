@@ -214,9 +214,12 @@ export class Editor {
   }
   async type(text) { await this.page.keyboard.type(text); }
 
-  /** Run command `title` from the command palette (F1: the palette's key in every keymap). */
+  /** Run command `title` from the command palette, opened from the View
+   * menu (the palette's key is the keymap's: Ctrl+P in the editor's
+   * default, Alt+X in Emacs). */
   async command(title) {
-    await this.page.keyboard.press("F1");
+    const menu = await this.openMenu("View");
+    await this.menuItem(menu, "Command Palette…").click();
     const input = this.prompt.locator("input");
     await expect(input).toBeFocused();
     await expect(input).toHaveValue(">");

@@ -28,39 +28,19 @@ import { Session } from "./session.js";
 import { Terminals } from "./terminal.js";
 import { Grammars } from "./grammars.js";
 import { read, write } from "./store.js";
+import { bindingsOf, keyText } from "./keymap.js";
+import { settingsOf, editorOf, localOf, saveLocal, changes } from "./settings.js";
 
 // What a copy says when a selection reaches past the held text.
 const UNHELD_COPY = "The selection reaches past the loaded part of the file: nothing copied";
 
-// The settings that are on or off, by name (menus check them, commands
-// toggle them).
-/** const DEFAULT_FLAGS: Dict<Boolean> */
-const DEFAULT_FLAGS = {
-  auto_close: true, auto_save: false, highlight_current_line: true, highlight_occurrences: true, show_whitespace: false,
-  show_indent_guides: true, preview_tabs: true, inlay_hints: true, highlight_brackets: true, rainbow_brackets: true, scroll_sync: false,
-};
-/** const DEFAULT_SETTINGS: Settings */
-const DEFAULT_SETTINGS = { flags: DEFAULT_FLAGS, auto_save_seconds: 30, rulers: [], page_width: 80, keymap: "default", theme: "dark", zoom: 1 };
-// The settings' and the user's key bindings' storage keys (each names its
-// shape: what is kept in another shape is left alone).
-const SETTINGS_KEY = "fresh-web:settings2";
+// The user's own key bindings' storage key (it names their shape: what is
+// kept in another shape is left alone). They bind this client's commands,
+// most of which the editor has no action for, so this browser keeps them;
+// the settings are the editor's (settings.js).
 const KEYS_KEY = "fresh-web:keys";
 
-// The settings and the user's own key bindings this browser remembers.
-/** function loadSettings() => Settings */
-export function loadSettings() {
-  /** const k: Settings | Null */
-  const k = read(SETTINGS_KEY);
-  return k === null ? DEFAULT_SETTINGS : { ...DEFAULT_SETTINGS, ...k, flags: flagsFrom(k.flags ?? {}) };
-}
-// The flags kept, each one not kept at its default.
-/** function flagsFrom(kept: Dict<Boolean>) => Dict<Boolean> */
-function flagsFrom(kept) {
-  /** const flags: Dict<Boolean> */
-  const flags = {};
-  for (const [k, v] of Object.entries(DEFAULT_FLAGS)) flags[k] = kept[k] ?? v;
-  return flags;
-}
+// The user's own key bindings this browser remembers.
 /** function loadUserKeys() => Dict<String> */
 export function loadUserKeys() {
   /** const keys: Dict<String> | Null */
@@ -190,72 +170,12 @@ const FIELD_KEYS = new Set(["C-a", "C-c", "C-v", "C-x", "C-z", "C-S-z", "C-y", "
 // Line endings, as the pickers say them.
 const LINE_ENDINGS = new Map([["LF", "LF — Unix, macOS"], ["CRLF", "CRLF — Windows"], ["CR", "CR — classic Mac"]]);
 
-// The default keymap, key -> command (the menu bar's titles open with
-// Alt and their letter), and the Emacs keys over it when chosen.
-/** const DEFAULT_KEYS: Dict<String> */
-const DEFAULT_KEYS = {
-  "C-s": "file.save", "C-n": "file.new", "C-M-s": "file.saveAll", "C-M-t": "skin.next", "C-z": "edit.undo", "C-y": "edit.redo", "C-S-z": "edit.redo",
-  "C-p": "palette.commands", "C-S-p": "palette.commands", F1: "palette.commands", "C-o": "palette.files", "C-'": "palette.files", "C-;": "palette.buffers", "C-g": "palette.line",
-  "C-`": "terminal.toggle", "C-\\": "view.splitRight", "C-w": "view.closeTab", "C-Tab": "view.nextTab", "C-S-Tab": "view.prevTab", "C-PageDown": "view.nextTab", "C-PageUp": "view.prevTab",
-  "M-Left": "go.back", "M-Right": "go.forward", "M-z": "view.toggleWrap",
-  Left: "cursor.left", Right: "cursor.right", Up: "cursor.up", Down: "cursor.down",
-  "S-Left": "select.left", "S-Right": "select.right", "S-Up": "select.up", "S-Down": "select.down",
-  "C-Left": "cursor.wordLeft", "C-Right": "cursor.wordRight", "C-S-Left": "select.wordLeft", "C-S-Right": "select.wordRight",
-  Home: "cursor.home", End: "cursor.end", "S-Home": "select.home", "S-End": "select.end",
-  "C-Home": "cursor.docStart", "C-End": "cursor.docEnd", "C-S-Home": "select.docStart", "C-S-End": "select.docEnd",
-  PageUp: "cursor.pageUp", PageDown: "cursor.pageDown", "S-PageUp": "select.pageUp", "S-PageDown": "select.pageDown",
-  "C-Up": "view.scrollUp", "C-Down": "view.scrollDown", "C-S-Up": "select.paragraphUp", "C-S-Down": "select.paragraphDown",
-  Enter: "edit.newline", Backspace: "edit.backspace", "C-Backspace": "edit.deleteWordBack", Delete: "edit.delete", "C-Delete": "edit.deleteWordForward",
-  Tab: "edit.indent", "S-Tab": "edit.dedent", Esc: "edit.escape",
-  "C-a": "select.all", "C-l": "select.line", "C-S-k": "edit.deleteLine", "C-S-d": "edit.duplicateLine", "M-Up": "edit.moveLineUp", "M-Down": "edit.moveLineDown",
-  "M-u": "edit.upperCase", "M-l": "edit.lowerCase", "C-t": "edit.transposeChars",
-  "M-S-Up": "select.blockUp", "M-S-Down": "select.blockDown", "M-S-Left": "select.blockLeft", "M-S-Right": "select.blockRight",
-  "C-M-Right": "select.expand", "C-M-Left": "select.shrink",
-  "C-/": "edit.toggleComment", "C-d": "select.nextOccurrence", "C-S-l": "select.allOccurrences", "C-M-Up": "cursor.addAbove", "C-M-Down": "cursor.addBelow",
-  "C-]": "cursor.matchingBracket", "C-{": "fold.toggle", "C-}": "fold.toggle",
-  "F4": "macro.playLast", "F5": "macro.stop", "C-=": "view.zoomIn", "C-+": "view.zoomIn", "C--": "view.zoomOut", "C-0": "view.zoomReset",
-  F10: "menu.open", "M-f": "menu.file", "M-e": "menu.edit", "M-v": "menu.view", "M-s": "menu.selection", "M-g": "menu.go", "M-x": "menu.explorer", "M-h": "menu.help",
-};
-/** const EMACS_KEYS: Dict<String> */
-const EMACS_KEYS = {
-  "C-f": "cursor.right", "C-b": "cursor.left", "C-n": "cursor.down", "C-p": "cursor.up", "C-a": "cursor.home", "C-e": "cursor.end",
-  "M-f": "cursor.wordRight", "M-b": "cursor.wordLeft", "M-<": "cursor.docStart", "M->": "cursor.docEnd", "C-v": "cursor.pageDown", "M-v": "cursor.pageUp",
-  "C-d": "edit.delete", "M-d": "edit.deleteWordForward", "C-k": "edit.killLine", "C-y": "edit.yank", "C-w": "edit.killRegion", "M-w": "edit.copyRegion",
-  "C-/": "edit.undo", "C-_": "edit.undo", "C-g": "edit.escape", "M-x": "palette.commands", "C-Space": "edit.setMark", "M-g": "palette.line",
-  "M-}": "cursor.paragraphDown", "M-{": "cursor.paragraphUp", "C-s": "search.find", "C-r": "search.findPrevious", "M-%": "search.replace",
-};
-// The clipboard's keys are the browser's own (its copy, cut and paste
-// events do the work): not in the keymap, but shown as the commands' keys
-// unless the keymap binds them to something else.
-/** const CLIPBOARD_KEYS: Dict<String> */
-const CLIPBOARD_KEYS = { "C-x": "edit.cut", "C-c": "edit.copy", "C-v": "edit.paste" };
-// The effective keymap, key -> command: the defaults, the plugins', the
-// Emacs keys when chosen (`keymap`), then the user's own.
-/** function keymapOf(
- *   keymap: String,
- *   plugins: Map<String, String>,
- *   user: Dict<String>,
- * ) => Map<String, String> */
-function keymapOf(keymap, plugins, user) {
-  return new Map([...Object.entries(DEFAULT_KEYS), ...plugins, ...Object.entries(keymap === "emacs" ? EMACS_KEYS : {}), ...Object.entries(user)]);
-}
-// A keymap both ways: key -> command (what a key runs), and command -> its
-// keys, in the keymap's order (what menus, the palette and the keybinding
-// editor show), the clipboard's among them.
-/** type Bindings = {byKey: Map<String, String>, byCommand: Map<String, String[]>} */
-/** function bindingsOf(byKey: Map<String, String>) => Bindings */
-function bindingsOf(byKey) {
-  /** const byCommand: Map<String, String[]> */
-  const byCommand = new Map();
-  for (const [k, c] of new Map([...Object.entries(CLIPBOARD_KEYS), ...byKey])) byCommand.set(c, [...(byCommand.get(c) ?? []), k]);
-  return { byKey, byCommand };
-}
-
 // Keys the keymap names its own way.
 const KEY_NAMES = new Map([["ArrowUp", "Up"], ["ArrowDown", "Down"], ["ArrowLeft", "Left"], ["ArrowRight", "Right"], [" ", "Space"], ["Escape", "Esc"]]);
 
-// How a key's modifiers are written for people.
-const MODIFIERS = new Map([["C", "Ctrl"], ["M", "Alt"], ["S", "Shift"]]);
+// The commands a focused terminal leaves to the editor (their keys): its
+// toggle, moving between tabs, and the workspaces'.
+const TERMINAL_COMMANDS = new Set(["terminal.toggle", "view.nextTab", "view.prevTab", "orchestrator.focus", "orchestrator.switch"]);
 // A promise settled later, as what `settle` is given settles.
 /** type Deferred<T> = {promise: Promise<T>, settle: (Promise<T>) => Undefined} */
 /** function deferred<T>() => Deferred<T> */
@@ -382,16 +302,6 @@ export function popup(text, at) {
 
 export function hidePopup() { $("#popup").classList.add("hidden"); }
 
-// A key as menus show it ("C-S-p": Ctrl+Shift+P): a list of at most one
-// (none for what is not a key's name).
-/** function keyText(k: String) => String[] */
-function keyText(k) {
-  const m = /^((?:[CMS]-)*)(.+)$/.exec(k);
-  if (m === null) return [];
-  const key = m[2].length === 1 ? m[2].toUpperCase() : m[2];
-  return [[...m[1].split("-").filter(Boolean).map((x) => MODIFIERS.get(x) ?? x), key].join("+")];
-}
-
 export class App {
   constructor(c) {
     this.buffers = new Map();
@@ -405,9 +315,13 @@ export class App {
     this.hoverTimer = 0; // the hover asked for, after a pause
     this.modes = noModes(); // buffer mode -> its keys
     this.keys = noKeys(); // key -> command, from plugins
-    // Keys a focused terminal leaves to the editor: its toggle, moving
-    // between tabs, and the command palette's keys a shell does not use.
-    this.terminalKeys = new Set(["C-`", "C-Tab", "C-S-Tab", "C-PageDown", "C-PageUp", "F1", "C-S-p"]);
+    // Keys a focused terminal leaves to the editor besides its commands'
+    // (`TERMINAL_COMMANDS`): those parts ask for (`passKey`).
+    /** this.terminalKeys: Set<String> */
+    this.terminalKeys = new Set();
+    // The keys of a chord typed so far (none: no chord is being typed).
+    /** this.chord: String | Null */
+    this.chord = null;
     this.statusItems = noFacts();
     // Processes started (`startProcess`): the results waiting for their
     // exit, and exits that came before the request was answered.
@@ -439,11 +353,24 @@ export class App {
     this.colourNews = new Set(); // buffers whose new colours plugins are yet to hear of
     this.composing = false; // an input method is composing text
     this.log = [];
+    // The editor's settings and keymap as the server last gave them, and
+    // the keymaps it has.
+    /** this.editorSettings: EditorSettings */
+    this.editorSettings = c.editorSettings;
+    /** this.keymaps: String[] */
+    this.keymaps = c.keymaps;
+    /** this.editorKeymap: EditorKeymap */
+    this.editorKeymap = c.editorKeymap;
+    // The settings as the client uses them: the editor's, with what this
+    // browser keeps (settings.js).
     const settings /*: Settings */ = c.settings;
     this.settings = settings;
+    // The settings being written, one after another (saveSettings).
+    /** this.settingWrites: Promise<Undefined> */
+    this.settingWrites = Promise.resolve(undefined);
     this.userKeys = c.userKeys;
     /** this.bindings: Bindings */
-    this.bindings = bindingsOf(keymapOf(settings.keymap, this.keys, this.userKeys));
+    this.bindings = bindingsOf(this.editorKeymap, this.keys, this.userKeys);
     // What this browser remembers of the workspace (session.js).
     /** this.session: Session */
     this.session = c.session;
@@ -1304,7 +1231,7 @@ export class App {
     if (name === "wrap") return v.some((x) => x.opts.wrap);
     if (name === "orchestrator") return this.orchestrator.dockOpen();
     if (name === "terminal") return panesOf(this.layoutTree).some((p) => p.shown.some((x) => terminalOf(x.buf.source).length > 0));
-    if (name === "keymapDefault") return this.settings.keymap !== "emacs";
+    if (name === "keymapDefault") return this.settings.keymap === "default";
     if (name === "keymapEmacs") return this.settings.keymap === "emacs";
     return false;
   }
@@ -1636,6 +1563,7 @@ export class App {
     if (ev.ev === "workspace.removed") { this.orchestrator.removed(ev.workspace); return; }
     if (ev.ev === "workspace.status") { this.orchestrator.statusOf(ev.workspace, ev.status); return; }
     if (ev.ev === "orchestrator.folders") { this.orchestrator.foldersChanged(ev.folders); return; }
+    if (ev.ev === "settings.changed") { onFailure(this.reloadSettings(), (why) => { this.report(`settings: ${why}`); }); return; }
   }
 
   // A process started on the workspace's host: its handle, to wait for its
@@ -1766,22 +1694,46 @@ export class App {
     return false;
   }
 
-  // A key as the keymap names it: "C-S-k", "M-Up", "F12".
   // A key pressed while a terminal has the keyboard: the editor runs the
-  // ones it keeps (`terminalKeys`: the terminal's toggle, moving between
-  // workspaces). True: it took the key.
+  // ones it keeps (`TERMINAL_COMMANDS`' keys: the terminal's toggle,
+  // moving between tabs and workspaces; and `terminalKeys`). True: it took
+  // the key.
   terminalKey(e) {
     const k = e.type === "keydown" ? keyName(e) : "";
-    if (!this.terminalKeys.has(k)) return false;
-    for (const cmd of found(this.keymap().get(k))) { e.preventDefault(); this.run(cmd, undefined); return true; }
+    for (const cmd of found(this.keymap().get(k))) {
+      if (!TERMINAL_COMMANDS.has(cmd) && !this.terminalKeys.has(k)) return false;
+      e.preventDefault();
+      this.run(cmd, undefined);
+      return true;
+    }
     return false;
   }
 
   onKey(e) {
+    if (["Control", "Shift", "Alt", "Meta"].includes(e.key)) return;
     const k = keyName(e);
+    // A chord being typed takes the key, as the editor's does: the chord
+    // runs its command, waits for another key, or ends (the key with it).
+    for (const held of listOf(this.chord)) {
+      e.preventDefault();
+      this.chord = none();
+      this.chordKey(`${held} ${k}`);
+      return;
+    }
     // A buffer's mode (a plugin's panel buffer) takes its keys first.
     for (const b of this.activePane.shown.flatMap((v) => found(modeKey(this.modes, v.buf.mode, k))).slice(0, 1)) { e.preventDefault(); b.run(); return; }
+    if (this.bindings.prefixes.has(k)) { e.preventDefault(); this.chordKey(k); return; }
     for (const cmd of found(this.keymap().get(k))) { e.preventDefault(); this.run(cmd, undefined); }
+  }
+  // The keys `seq` of a chord typed: one that begins a longer chord waits
+  // for the next key; else the chord's command runs, if it has one.
+  /** method chordKey(seq: String) => Undefined */
+  chordKey(seq) {
+    const said = keyText(seq).at(0) ?? seq;
+    if (this.bindings.prefixes.has(seq)) { this.chord = some(seq); this.setStatus(`${said} …`); return; }
+    const cmd = found(this.keymap().get(seq));
+    this.setStatus(cmd.length > 0 ? "" : `${said} does nothing here`);
+    for (const c of cmd) this.run(c, undefined);
   }
 
   bindKey(key, command) {
@@ -1820,10 +1772,11 @@ export class App {
   keyLabel(id) { return this.keyFor(id).slice(0, 1).flatMap(keyText); }
   // `what`, with command `id`'s key when it has one: "Go to Line (Ctrl+G)".
   titled(what, id) { return this.keyLabel(id).map((k) => `${what} (${k})`).at(0) ?? what; }
-  // The keymap changed (a plugin's key, the user's, the Emacs keys): make
-  // it again, and what the top bar says of the keys.
+  // The keymap changed (a plugin's key, the user's, the editor's): make it
+  // again, and what the top bar says of the keys.
   rebind() {
-    this.bindings = bindingsOf(keymapOf(this.settings.keymap, this.keys, this.userKeys));
+    this.bindings = bindingsOf(this.editorKeymap, this.keys, this.userKeys);
+    this.chord = none();
     this.showKeys();
     this.menubar.render();
   }
@@ -2013,6 +1966,14 @@ export class App {
     cmd("settings.autoClose", "Settings: Toggle Auto Close Brackets", toggle("auto_close"));
     cmd("settings.keymapDefault", "Keymap: Default", () => { this.settings.keymap = "default"; this.saveSettings(); });
     cmd("settings.keymapEmacs", "Keymap: Emacs", () => { this.settings.keymap = "emacs"; this.saveSettings(); });
+    // Any of the editor's keymaps (the user's own among them).
+    cmd("settings.keymap", "Keymap: Select…", async () => {
+      const choices = this.keymaps.map((k) => ({ label: k, detail: "", value: k }));
+      for (const k of await pickAmong((o) => { this.prompt.open(o); }, "Keymap", choices, some(this.settings.keymap))) {
+        this.settings.keymap = k;
+        this.saveSettings();
+      }
+    });
     cmd("go.back", "Go Back", () => this.historyStep(-1));
     cmd("go.forward", "Go Forward", () => this.historyStep(1));
     hiddenCmd("view.focusEditor", "View: Focus Editor", () => this.focusPane(P()));
@@ -2199,10 +2160,38 @@ export class App {
     }
   }
 
+  // The settings changed (a command, a plugin): this browser's part is
+  // kept here and the editor's written to its config, the user's file the
+  // terminal editor reads (each setting changed, one write after another),
+  // and the page drawn again. Every client hears of a write
+  // (`settings.changed`) and asks for the settings and keymap again.
   saveSettings() {
-    write(SETTINGS_KEY, this.settings);
+    saveLocal(this.settings);
+    const was = this.editorSettings;
+    const now = editorOf(this.settings, was);
+    this.editorSettings = now;
+    for (const c of changes(was, now)) {
+      this.settingWrites = this.settingWrites
+        .then(() => rpc("settings.set", { name: c.name, value: JSON.parse(c.json) }))
+        .then((_r) => undefined)
+        .catch((e) => { this.report(`settings: ${failure(e)}`); });
+    }
     this.rebind();
     this.renderAll();
+  }
+  // The editor's settings and keymap, asked again once the writes this
+  // page made are done: what another client or this one changed.
+  async reloadSettings() {
+    await this.settingWrites;
+    const [s, k] = await Promise.all([rpc("settings.get", {}), rpc("keymap.get", {})]);
+    const theme = this.settings.theme;
+    this.editorSettings = s.settings;
+    this.keymaps = s.keymaps;
+    this.editorKeymap = k;
+    this.settings = settingsOf(s.settings, localOf(this.settings));
+    this.rebind();
+    this.renderAll();
+    if (this.settings.theme !== theme) await this.useTheme(this.settings.theme);
   }
   cycleTab(d) {
     const p = this.activePane;
