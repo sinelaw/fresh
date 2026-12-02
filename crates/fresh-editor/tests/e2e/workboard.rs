@@ -636,7 +636,7 @@ fn a_task_card_is_made_moved_edited_and_deleted() {
     alt(&mut h, KeyCode::Char('a'));
     h.wait_until(|h| h.screen_to_string().contains("New card"))
         .unwrap();
-    h.type_text("Write release notes").unwrap();
+    h.type_text("Release notes").unwrap();
     h.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
     h.type_text("docs, urgent").unwrap();
     h.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
@@ -644,30 +644,30 @@ fn a_task_card_is_made_moved_edited_and_deleted() {
     ctrl(&mut h, 's');
     h.wait_until(|h| {
         let s = h.screen_to_string();
-        s.contains("Write release notes")
+        s.contains("Release notes")
             && s.contains("due Jan 15")
             && s.contains("docs · urgent")
             && !s.contains("New card")
     })
     .unwrap();
     assert!(
-        pos_of(&h, "Write release notes").0 < pos_of(&h, "Doing").0,
+        pos_of(&h, "Release notes").0 < pos_of(&h, "Doing").0,
         "a new card goes in the first column:\n{}",
         h.screen_to_string()
     );
 
     // Shift+→: the card moves to Doing, and stays there across a reopen.
     h.send_key(KeyCode::Right, KeyModifiers::SHIFT).unwrap();
-    h.wait_until(|h| pos_of(h, "Write release notes").0 >= pos_of(h, "Doing").0)
+    h.wait_until(|h| pos_of(h, "Release notes").0 >= pos_of(h, "Doing").0)
         .unwrap();
     h.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
     h.wait_until(|h| !h.screen_to_string().contains("To do"))
         .unwrap();
     run_command(&mut h, "Workboard: Open");
-    h.wait_until(|h| h.screen_to_string().contains("Write release notes"))
+    h.wait_until(|h| h.screen_to_string().contains("Release notes"))
         .unwrap();
     assert!(
-        pos_of(&h, "Write release notes").0 >= pos_of(&h, "Doing").0,
+        pos_of(&h, "Release notes").0 >= pos_of(&h, "Doing").0,
         "the board reopens on the Tasks board, the card still in Doing:\n{}",
         h.screen_to_string()
     );
@@ -696,7 +696,7 @@ fn a_task_card_is_made_moved_edited_and_deleted() {
     h.wait_until(|h| !h.screen_to_string().contains("Delete card?"))
         .unwrap();
     assert!(
-        h.screen_to_string().contains("Write release notes"),
+        h.screen_to_string().contains("Release notes"),
         "Cancel keeps the card"
     );
     alt(&mut h, KeyCode::Char('d'));
@@ -706,7 +706,7 @@ fn a_task_card_is_made_moved_edited_and_deleted() {
     h.send_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
     h.wait_until(|h| {
         let s = h.screen_to_string();
-        !s.contains("Delete card?") && !s.contains("Write release notes")
+        !s.contains("Delete card?") && !s.contains("Release notes")
     })
     .unwrap();
 }
