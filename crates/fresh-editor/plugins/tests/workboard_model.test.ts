@@ -217,6 +217,7 @@ eq(t0.tasks[0], {
   notes: "draft",
   labels: ["docs"],
   due: "2026-12-05",
+  rank: 0,
   created: 1000,
   updated: 1000,
 }, "task: made trimmed, on its board, in its column");
@@ -227,6 +228,22 @@ eq(ts.find((t) => t.id === t0.id)?.column, "doing", "task: moved to another colu
 ts = updateTask(ts, t0.id, { title: "Notes", notes: "", labels: [], due: null }, 3000);
 eq([ts[0].title, ts[0].due, ts[0].updated], ["Notes", null, 3000], "task: updated");
 eq(removeTask(ts, t0.id).map((t) => t.id), [t1.id], "task: removed");
+{
+  // Order within a column: made at the bottom; dragged above another, or to
+  // the bottom; the rest renumbered top to bottom.
+  let o: Task[] = [];
+  for (const title of ["a", "b", "c"]) o = createTask(o, "tasks", "todo", { title, notes: "", labels: [], due: null }, 1000 + o.length).tasks;
+  const order = (xs: Task[], column = "todo") =>
+    xs.filter((t) => t.column === column).sort((x, y) => x.rank - y.rank).map((t) => t.title);
+  const id = (title: string) => o.find((t) => t.title === title)!.id;
+  eq(order(o), ["a", "b", "c"], "task order: each new card at the bottom");
+  eq(order(moveTask(o, id("c"), "todo", 2000, id("a"))), ["c", "a", "b"], "task order: dragged above another");
+  eq(order(moveTask(o, id("a"), "todo", 2000, null)), ["b", "c", "a"], "task order: dragged to the bottom");
+  const across = moveTask(o, id("b"), "doing", 2000, null);
+  eq([order(across), order(across, "doing")], [["a", "c"], ["b"]], "task order: into another column");
+  eq(moveTask(o, id("b"), "todo", 2000), o, "task order: no place and no new column: nothing changes");
+  eq(normalizeTasks([{ id: "x", board: "b", column: "c", title: "t", created: 42 }])[0].rank, 42, "task order: saved without one, in the order made");
+}
 eq(rehomeTasks(ts, "tasks", ["todo"], "todo").map((t) => t.column), ["todo", "todo"], "task: a column that is gone sends its cards to the fallback");
 eq(normalizeTasks([{ id: "a", board: "b", column: "c", title: "t", due: "soon", labels: [1, "x"] }, { id: "a" }, "junk"]).map((t) => [t.id, t.due, t.labels]), [["a", null, ["x"]]], "task: malformed saved tasks are dropped or mended");
 
@@ -237,6 +254,12 @@ const task = (id: string, column: string, due?: string) =>
 const tb = tasksBoard();
 const tcols = boardColumns([task("later", "todo", "2026-12-20"), task("undated", "todo"), task("soon", "todo", "2026-12-03"), task("wip", "doing")], tb);
 eq(tcols.map((c) => names(c.cards)), [["soon", "later", "undated"], ["wip"], []], "board: plain cards in their own columns, soonest due first");
+{
+  const ranked = (id: string, rank: number, due?: string) =>
+    card("tasks", "tasks", { id, title: id, column: "todo", board: "tasks", rank, ...(due ? { due } : {}) });
+  const cols = boardColumns([ranked("second", 1), ranked("first", 0, "2027-01-01"), task("unranked", "todo", "2026-12-03")], tb);
+  eq(names(cols[0].cards), ["first", "second", "unranked"], "board: the user's order first, whatever is due; cards with none follow");
+}
 eq(columnOf({ ...task("x", "doing"), pin: "done" }, tb), "doing", "board: the column a backend keeps a card in wins over a pin");
 eq(inboxGroups([task("a", "todo")]).length, 0, "inbox: plain cards are not agents");
 eq(projectGroups([task("a", "todo")]).length, 0, "projects: nor here");

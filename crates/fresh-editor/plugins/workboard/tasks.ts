@@ -20,6 +20,9 @@ export interface Task {
   labels: string[];
   /** `YYYY-MM-DD`, or null for none. */
   due: string | null;
+  /** Its place in its column: lower is higher up. The user's order, set by
+   *  dragging it; a new card goes to the bottom. */
+  rank: number;
   created: number;
   updated: number;
 }
@@ -33,6 +36,7 @@ export function taskItem(t: Task): WorkboardItem {
     column: t.column,
     board: t.board,
     updatedAt: t.updated,
+    rank: t.rank,
     ...(t.labels.length > 0 ? { labels: [...t.labels] } : {}),
     ...(t.due ? { due: t.due } : {}),
     ...(t.notes ? { notes: t.notes } : {}),
@@ -56,7 +60,8 @@ export function createTask(
   now: number,
 ): { tasks: Task[]; id: string } {
   const id = newTaskId(tasks, now);
-  const task: Task = { id, board, column, ...cleanFields(fields), created: now, updated: now };
+  const rank = peersOf(tasks, board, column).reduce((top, t) => Math.max(top, t.rank + 1), 0);
+  const task: Task = { id, board, column, ...cleanFields(fields), rank, created: now, updated: now };
   return { tasks: [...tasks, task], id };
 }
 
@@ -64,8 +69,39 @@ export function updateTask(tasks: readonly Task[], id: string, fields: TaskField
   return tasks.map((t) => (t.id === id ? { ...t, ...cleanFields(fields), updated: now } : t));
 }
 
-export function moveTask(tasks: readonly Task[], id: string, column: string, now: number): Task[] {
-  return tasks.map((t) => (t.id === id && t.column !== column ? { ...t, column, updated: now } : t));
+/** The tasks in `column` of `board`, top to bottom. */
+function peersOf(tasks: readonly Task[], board: string, column: string): Task[] {
+  return tasks
+    .filter((t) => t.board === board && t.column === column)
+    .sort((a, b) => a.rank - b.rank || a.created - b.created);
+}
+
+/** Move a task to `column`, just above the task `before` there — at the
+ *  bottom when `before` is null or not in that column; left where it is in
+ *  its order when `before` is omitted and the column does not change. The
+ *  column's tasks are numbered afresh, top to bottom. */
+export function moveTask(
+  tasks: readonly Task[],
+  id: string,
+  column: string,
+  now: number,
+  before?: string | null,
+): Task[] {
+  const moving = tasks.find((t) => t.id === id);
+  if (!moving) return [...tasks];
+  if (before === undefined && moving.column === column) return [...tasks];
+  const peers = peersOf(tasks, moving.board, column).filter((t) => t.id !== id);
+  let at = before ? peers.findIndex((t) => t.id === before) : -1;
+  if (at < 0) at = peers.length;
+  peers.splice(at, 0, moving);
+  const rank = new Map(peers.map((t, i) => [t.id, i]));
+  return tasks.map((t) => {
+    const r = rank.get(t.id);
+    if (t.id === id) {
+      return t.column === column && t.rank === r ? t : { ...t, column, rank: r!, updated: now };
+    }
+    return r === undefined || r === t.rank ? t : { ...t, rank: r };
+  });
 }
 
 export function removeTask(tasks: readonly Task[], id: string): Task[] {
@@ -105,6 +141,8 @@ export function normalizeTasks(raw: unknown): Task[] {
       notes: s(t.notes),
       labels: Array.isArray(t.labels) ? (t.labels as unknown[]).filter((l): l is string => typeof l === "string") : [],
       due: typeof t.due === "string" && /^\d{4}-\d{2}-\d{2}$/.test(t.due) ? t.due : null,
+      // Saved before cards had an order of their own: in the order made.
+      rank: typeof t.rank === "number" ? t.rank : typeof t.created === "number" ? t.created : 0,
       created: typeof t.created === "number" ? t.created : 0,
       updated: typeof t.updated === "number" ? t.updated : 0,
     });

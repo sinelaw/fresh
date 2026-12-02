@@ -24,6 +24,8 @@
  */
 
 import {
+  board,
+  type BoardColumn,
   button,
   col,
   divider,
@@ -180,11 +182,10 @@ export function labelInk(name: string): string {
 /** `icon text`, or just `text` when the icon set has none for it. */
 const withIcon = (icon: string, text: string): string => (icon ? `${icon} ${text}` : text);
 
-/** Widget keys. Each lens has its own list tree, so each keeps its own
- *  selection, scroll and folds; a Board column's tree is keyed by its
- *  position, so the keys the board's bindings are scoped to are fixed. */
+/** Widget keys. Each list lens has its own tree, so each keeps its own
+ *  selection, scroll and folds; the Board lens is one board widget
+ *  (`BOARD_KEY`). */
 export const LIST_KEY_PREFIX = "wb-list:";
-export const COLUMN_KEY_PREFIX = "wb-col:";
 export const LENS_KEY_PREFIX = "lens:";
 export const CARD_PREFIX = "card:";
 export const GROUP_PREFIX = "group:";
@@ -196,16 +197,8 @@ export const BOARD_EDIT_KEY = "wb-board-edit";
 export const MAX_COLUMNS = 24;
 
 export const listKey = (lens: LensId) => `${LIST_KEY_PREFIX}${lens}`;
-export const columnKey = (index: number) => `${COLUMN_KEY_PREFIX}${index}`;
 export const cardItemKey = (cardKey: string) => `${CARD_PREFIX}${cardKey}`;
 export const groupItemKey = (groupId: string) => `${GROUP_PREFIX}${groupId}`;
-
-/** The column index a Board tree's key names, or null for another key. */
-export function columnIndexOf(treeKey: string): number | null {
-  if (!treeKey.startsWith(COLUMN_KEY_PREFIX)) return null;
-  const n = Number(treeKey.slice(COLUMN_KEY_PREFIX.length));
-  return Number.isInteger(n) ? n : null;
-}
 
 /** The card key an item key names, or `null` for a group heading. */
 export function cardKeyOf(itemKey: string): string | null {
@@ -652,62 +645,45 @@ export function cardLines(card: Card, input: ViewInput): { primary: TextProperty
   return { primary, second };
 }
 
-/** One Board column: its name and count over a hairline in its own ink,
- *  then a tree of two-line cards. */
-export function columnSpec(group: Group, def: ColumnDef | undefined, index: number, input: ViewInput): WidgetSpec {
+/** The Board lens's widget key. */
+export const BOARD_KEY = "wb-board-cards";
+
+/** One Board column for the board widget: its name and count as the
+ *  heading, its rule in the ink of what the column is for, and a two-line
+ *  card per card. Every card can be dragged: a card its backend keeps in a
+ *  column of its own is moved there, any other is pinned. */
+export function boardColumn(group: Group, def: ColumnDef | undefined, input: ViewInput): BoardColumn {
   const icons = iconsFor(input);
   const tone = def?.slot ? SLOT_TONE[def.slot] : DIM;
   const icon = def?.slot ? icons.column[def.slot] : "";
-  const head = label([
-    { text: " " },
-    ...(icon ? [{ text: `${icon} `, style: { fg: tone } }] : []),
-    { text: group.label, style: { bold: true } },
-    { text: `  ${group.cards.length}`, style: { fg: DIM } },
-  ]);
-  const rule = divider({ ch: "─", style: { fg: tone === DIM ? RULE : tone } });
-  // An empty column is a heading and a word, not an empty list: a list
-  // with no rows takes focus and shows nothing selected, so ←/→ across the
-  // board stopped there with the cursor nowhere to be seen. With nothing to
-  // focus, the arrow goes on to the next column that has cards.
-  if (group.cards.length === 0) {
-    return col(head, rule, label([{ text: " nothing here", style: { fg: DIM, italic: true } }]));
-  }
-  const key = columnKey(index);
-  const chosen = input.selected.get(key);
-  const nodes = group.cards.map((card) => {
-    const { primary, second } = cardLines(card, input);
-    return treeNode(primary, { flush: true, extraLines: [second] });
-  });
-  const at = group.cards.findIndex((c) => c.key === chosen);
-  // A heading over the cards, no frame: the cards are the boxes, and a
-  // frame around each column on top of them was a border too many.
-  return col(
-    head,
-    rule,
-    tree({
-      key,
-      nodes,
-      itemKeys: group.cards.map((c) => cardItemKey(c.key)),
-      selectedIndex: at >= 0 ? at : 0,
-      // Bordered cards, as the dock draws them; the host draws a card's
-      // second line only in this mode.
-      itemHeight: 2,
-      cardBorders: true,
-      indentCols: 1,
-      // A notch moves one screen row, as in the list lenses.
-      wheelStep: 1,
+  return {
+    key: group.id,
+    heading: styledRow([
+      { text: " " },
+      ...(icon ? [{ text: `${icon} `, style: { fg: tone } }] : []),
+      { text: group.label, style: { bold: true } },
+      { text: `  ${group.cards.length}`, style: { fg: DIM } },
+    ]),
+    accent: tone === DIM ? RULE : tone,
+    emptyText: "nothing here",
+    cards: group.cards.map((card) => {
+      const { primary, second } = cardLines(card, input);
+      return { key: card.key, lines: [primary, second], draggable: true };
     }),
-  );
+  };
 }
 
+/** The Board lens: the board's columns, side by side, in the board widget
+ *  — the host moves the selection, scrolls each column and drags cards
+ *  between them. */
 export function boardSpec(groups: readonly Group[], input: ViewInput): WidgetSpec {
-  // A gutter between columns stands in for the frames that used to part them.
-  return row(
-    ...groups.slice(0, MAX_COLUMNS).flatMap((g, i) => {
-      const spec = columnSpec(g, input.board.columns[i], i, input);
-      return i === 0 ? [spec] : [spacer(2), spec];
-    }),
-  );
+  const columns = groups.slice(0, MAX_COLUMNS).map((g, i) => boardColumn(g, input.board.columns[i], input));
+  const chosen = input.selected.get(BOARD_KEY);
+  return board({
+    key: BOARD_KEY,
+    columns,
+    ...(chosen ? { selected: chosen } : {}),
+  });
 }
 
 export function hints(lens: LensId, input: Pick<ViewInput, "lenses" | "canAdd">): HintEntry[] {
@@ -716,7 +692,7 @@ export function hints(lens: LensId, input: Pick<ViewInput, "lenses" | "canAdd">)
   if (input.lenses.length > 1) {
     out.push({ keys: "M-n", label: "next waiting" }, { keys: `Tab/M-1-${input.lenses.length}`, label: "lens" });
   }
-  if (lens === "board") out.push({ keys: "S-←/→", label: "move" });
+  if (lens === "board") out.push({ keys: "drag/S-←↑↓→", label: "move" });
   if (lens === "folders") out.push({ keys: "drag", label: "file in folder" });
   out.push({ keys: "M-←/→", label: "board" }, { keys: "Esc", label: "close" });
   return out;
@@ -775,8 +751,5 @@ export function treeItemKeys(spec: WidgetSpec): Map<string, string[]> {
   return out;
 }
 
-/** Tree keys of a Board's columns, left to right: the keys the board's
- *  card bindings are scoped to. */
-export const COLUMN_KEYS: readonly string[] = Array.from({ length: MAX_COLUMNS }, (_, i) => columnKey(i));
-/** Every card tree's key, across lenses. */
-export const CARD_TREE_KEYS: readonly string[] = [...LENSES.map((l) => listKey(l.id)), ...COLUMN_KEYS];
+/** Every list lens's card tree key. */
+export const CARD_TREE_KEYS: readonly string[] = LENSES.map((l) => listKey(l.id));

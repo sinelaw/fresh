@@ -90,6 +90,7 @@ impl crate::app::Editor {
     /// the pointer (`null` off every row). What a drop there would do is the
     /// plugin's to show. Called once a pointer event's facts are all applied.
     pub(crate) fn flush_widget_drag(&mut self) {
+        self.flush_board_motion();
         let Some(d) = self.widget_drag.as_mut() else {
             return;
         };
@@ -105,6 +106,8 @@ impl crate::app::Editor {
     /// The tree's drag is over: forget the held row, and tell the plugin the
     /// drag it heard about has ended (`dragend`), dropped or not.
     fn end_widget_drag(&mut self) {
+        // A board card let go anywhere but on its board goes back.
+        self.board_cancel();
         let Some(d) = self.widget_drag.take() else {
             return;
         };
@@ -2583,6 +2586,9 @@ impl Editor {
                 // A drag whose release was lost ends here, told as any other
                 // end is — otherwise the plugin goes on drawing it.
                 self.end_widget_drag();
+                if event.widget_kind == "board" {
+                    self.board_drag_start(slot, &event);
+                }
                 self.widget_drag = Some(WidgetDrag {
                     slot,
                     press: event,
@@ -2593,6 +2599,26 @@ impl Editor {
                     announced: None,
                     on_preview_row: false,
                 });
+            }
+            // A board's card drags are the board's: gaps, not drop rows.
+            UiFact::WidgetDragOver { slot, event } if event.widget_kind == "board" => {
+                self.board_drag_over(slot, &event);
+            }
+            UiFact::WidgetDragLeave { slot, event } if event.widget_kind == "board" => {
+                self.board_drag_leave(slot, &event);
+            }
+            UiFact::WidgetDrop { slot, event } if event.widget_kind == "board" => {
+                if self.board_drop(slot, &event) {
+                    if let Some(drag) = self.widget_drag.clone() {
+                        let click = UiFact::WidgetHit {
+                            slot,
+                            event: drag.press,
+                            byte: drag.byte,
+                            clicks: drag.clicks,
+                        };
+                        self.apply_ui_fact(click, ev, applied);
+                    }
+                }
             }
             UiFact::WidgetDragOver { slot, event } => {
                 if !self.in_dragged_tree(slot, &event) {

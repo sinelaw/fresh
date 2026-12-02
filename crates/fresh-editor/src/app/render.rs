@@ -6171,6 +6171,7 @@ impl Editor {
                 .cloned()
                 .unwrap_or_default(),
         );
+        let (spec, states) = self.with_board_motion(&key, spec, states);
         Some(crate::view::shell::panel::Interior {
             spec,
             states: Rc::new(states),

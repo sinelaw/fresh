@@ -176,6 +176,11 @@ pub enum WidgetInstanceState {
     /// none of them is the widget's state: they are the viewport's, and
     /// the tree's viewport element holds them.
     List { selected_index: i32 },
+    /// `Board` instance state: the selected card, by key — a key rather
+    /// than a position because cards move between columns under it, and the
+    /// selection goes with the card. Authoritative once the user has moved
+    /// it; until then the spec's `selected` is the seed.
+    Board { selected: Option<String> },
     /// `Text` instance state: host-owned `TextEdit` (value + cursor
     /// row/col + selection anchor + multiline flag), plus a viewport
     /// scroll offset. For multi-line (`rows > 1`) variants that's the

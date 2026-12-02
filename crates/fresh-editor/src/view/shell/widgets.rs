@@ -1735,6 +1735,187 @@ fn tree_rows_cards(p: &CardTreeRows) -> Node<UiMsg> {
     }
 }
 
+/// Columns between two of a board's columns.
+const BOARD_GUTTER: u16 = 2;
+
+/// **A kanban board** (`WidgetSpec::Board`): a row of columns, each a heading,
+/// a rule in the column's accent, and a window of bordered cards that scrolls
+/// on its own, a row per wheel notch.
+///
+/// Every card is a press target (`select`, a drag when it is draggable) and a
+/// drop target, and so is each column as a whole — a drop below its last
+/// card lands at its end. A gap the host laid in ([`api::BoardGap`]) is a
+/// drop target that says where it stands. What the drag does with them is
+/// `app::board_motion`'s; this only says what each place is.
+fn board_node(
+    spec: &WidgetSpec,
+    columns: &[fresh_core::api::BoardColumn],
+    key: &Option<String>,
+    width: u16,
+    cx: &Ctx<'_>,
+) -> Node<UiMsg> {
+    use std::rc::Rc;
+    let board_key = key.clone().unwrap_or_default();
+    let slot = cx.slot;
+    let n = columns.len().max(1) as u16;
+    let col_w = (width.saturating_sub(BOARD_GUTTER * (n - 1)) / n).max(6);
+    // One column of each is the scrollbar's, outside the cards.
+    let card_w = col_w.saturating_sub(1).max(4) as u32;
+    let selected =
+        crate::widgets::kinds::board::resolve(spec, &board_key, cx.states).map(|a| a.key);
+    // While a card is dragged the cards slide under a still pointer, so
+    // what it was last over is not what it is over: no hover then.
+    let dragging = columns
+        .iter()
+        .any(|c| c.cards.iter().any(|x| x.gap.is_some()));
+    let event = |payload: serde_json::Value, drag: bool| crate::widgets::WidgetEvent {
+        row_target: true,
+        context_click: true,
+        drag_source: drag,
+        widget_key: board_key.clone(),
+        widget_kind: "board",
+        payload,
+        event_type: "select",
+        owner_key: None,
+    };
+    let mut out: Vec<Node<UiMsg>> = Vec::with_capacity(columns.len() * 2);
+    for (ci, column) in columns.iter().enumerate() {
+        if ci > 0 {
+            out.push(row().w(Sizing::Cells(BOARD_GUTTER)));
+        }
+        let accent = column
+            .accent
+            .clone()
+            .unwrap_or_else(|| crate::widgets::render::KEY_CARD_RING_FG.to_string());
+        let rule = row()
+            .rule("─")
+            .theme(cx.surface.clone().with_fg(Paint::key(accent)).to_string())
+            .w(Sizing::Auto)
+            .h(Sizing::Cells(1));
+        let mut heading = column.heading.clone();
+        heading.normalize_widths();
+        let head = entry_row_elided(&heading, &cx.surface, fresh_ui::desc::Elide::Tail);
+        // Each block: the card's rows, or the gap's, built once here — a
+        // column holds a handful of cards, not thousands.
+        let blocks: Vec<(String, Vec<Node<UiMsg>>)> = column
+            .cards
+            .iter()
+            .map(|card| {
+                if let Some(gap) = &card.gap {
+                    let mut lines = card.lines.clone();
+                    for l in lines.iter_mut() {
+                        l.normalize_widths();
+                    }
+                    let rows = crate::widgets::render::render_board_gap(gap, &lines, card_w)
+                        .iter()
+                        .map(|e| entry_row(e, &cx.surface))
+                        .collect::<Vec<_>>();
+                    let ev = event(
+                        serde_json::json!({ "column": gap.column, "index": gap.index, "gap": true }),
+                        false,
+                    );
+                    let block = col().children(rows).w(Sizing::Auto);
+                    return (card.key.clone(), vec![drop_row(block, slot, ev)]);
+                }
+                let mut lines = card.lines.clone();
+                for l in lines.iter_mut() {
+                    l.normalize_widths();
+                }
+                let mut rows = crate::widgets::render::render_board_card(&lines, card_w);
+                let is_selected = selected.as_deref() == Some(card.key.as_str());
+                let hovered = !is_selected && !dragging && cx.hovered_item_key == card.key;
+                for r in rows.iter_mut() {
+                    if is_selected {
+                        crate::widgets::render::mark_list_card_selected(r);
+                    } else if hovered {
+                        crate::widgets::render::apply_hover_band(r);
+                    }
+                }
+                let press = event(
+                    serde_json::json!({ "key": card.key, "column": column.key }),
+                    card.draggable,
+                );
+                let rows: Vec<Node<UiMsg>> = rows
+                    .iter()
+                    .map(|e| entry_row_hit(e, (0, e.text.len()), slot, &cx.surface, press.clone()))
+                    .collect();
+                let block = col().children(rows).w(Sizing::Auto);
+                (card.key.clone(), vec![drop_row(block, slot, press)])
+            })
+            .collect();
+        let heights: Vec<u16> = column
+            .cards
+            .iter()
+            .map(|c| match &c.gap {
+                Some(g) => g.rows as u16,
+                None => (c.lines.len().max(1) + 2) as u16,
+            })
+            .collect();
+        let body: Node<UiMsg> = if column.cards.is_empty() {
+            let mut e = TextPropertyEntry::text(format!(
+                " {}",
+                column.empty_text.as_deref().unwrap_or("nothing here")
+            ));
+            e.style = Some(OverlayOptions {
+                fg: Some(OverlayColorSpec::theme_key(
+                    crate::widgets::render::KEY_COMPLETION_DIM_FG,
+                )),
+                italic: true,
+                ..Default::default()
+            });
+            col()
+                .child(entry_row(&e, &cx.surface))
+                .h(Sizing::Flex(1))
+                .w(Sizing::Auto)
+        } else {
+            let keys: Rc<Vec<String>> = Rc::new(blocks.iter().map(|(k, _)| k.clone()).collect());
+            let blocks: Rc<Vec<Node<UiMsg>>> =
+                Rc::new(blocks.into_iter().map(|(_, mut b)| b.remove(0)).collect());
+            let at = selected.as_deref().and_then(|k| {
+                column
+                    .cards
+                    .iter()
+                    .position(|c| c.key == k && c.gap.is_none())
+            });
+            let list = fresh_ui::List::windowed(
+                keys.len(),
+                {
+                    let keys = keys.clone();
+                    move |i| fresh_ui::Key::Str(keys[i].clone().into())
+                },
+                move |i| blocks[i].clone(),
+            )
+            .row_heights(move |i| heights[i])
+            .row_theme({
+                let plain = cx.surface.clone();
+                move |_, _| plain.to_string()
+            })
+            .focusable(false)
+            .selection(at)
+            .scrollbar_when(cx.scrollbar_reveal)
+            .scrollbar_theme(bar_ink())
+            .scrollbar_gutter()
+            .wheel_notch(1);
+            fresh_ui::ComponentExt::node(list)
+                .key(fresh_ui::Key::Str(
+                    format!("board:{board_key}:{}", column.key).into(),
+                ))
+                .w(Sizing::Auto)
+                .h(Sizing::Flex(1))
+        };
+        let whole = col()
+            .children([head, rule, body])
+            .w(Sizing::Cells(col_w))
+            .h(Sizing::Flex(1));
+        let end = event(
+            serde_json::json!({ "column": column.key, "end": true }),
+            false,
+        );
+        out.push(drop_row(whole, slot, end));
+    }
+    row().children(out).w(Sizing::Auto).h(Sizing::Flex(1))
+}
+
 fn row_surface(st: fresh_ui::widgets::RowState, plain: &Ink) -> Ink {
     use fresh_ui::widgets::RowState;
     match st {
@@ -2876,6 +3057,7 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
         // and it depends on what the card is standing next to — the heavy one
         // everywhere, and in the dock the seamless tab, which is
         // [`open_card_edge`] and [`tab_scoop`] together.
+        WidgetSpec::Board { columns, key, .. } => board_node(spec, columns, key, width, cx),
         WidgetSpec::Tree {
             nodes,
             item_keys,

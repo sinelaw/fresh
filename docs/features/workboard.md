@@ -25,11 +25,13 @@ Press `Alt+A` (or **+ Card**, or run **Workboard: New Card**) to add a card to t
 
 - a **title**;
 - **labels**, typed comma-separated (`bug, urgent`), shown as coloured chips — each label always gets the same colour;
-- a **due date**, `YYYY-MM-DD`, shown on the card as *due tomorrow*, *due Dec 25*, or in red once overdue; cards in a column are listed soonest due first;
+- a **due date**, `YYYY-MM-DD`, shown on the card as *due tomorrow*, *due Dec 25*, or in red once overdue;
 - **notes**, free text, marked on the card with **≡**;
 - its **column**.
 
-`Tab` walks the fields and `Ctrl+S` saves; `Esc` goes back to the board without saving. `Enter` (or `Alt+E`) on one of your cards opens it again; `Shift+←` / `Shift+→` move it a column; `Delete` (or `Alt+D`) deletes it, after asking. Your cards and boards are saved with the editor, so they are the same in every project. Each card and each board is saved on its own, so two Fresh windows open at once (two projects) never overwrite each other's; one shows what the other added the next time it starts.
+`Tab` walks the fields and `Ctrl+S` saves; `Esc` goes back to the board without saving. `Enter` (or `Alt+E`) on one of your cards opens it again; `Delete` (or `Alt+D`) deletes it, after asking.
+
+A new card goes to the bottom of its column, and the cards stay in the order you put them. To move one, drag it with the mouse — to another column, or up or down its own. The card leaves a gap where it was; the column under the pointer opens one where it would land, pushing its cards down; drop it, and it takes that place while the gap it left closes. Let go anywhere off the board and it goes back. From the keyboard, `Shift+←` / `Shift+→` move the card under the cursor a column, and `Shift+↑` / `Shift+↓` one place up or down. Your cards and boards are saved with the editor, so they are the same in every project. Each card and each board is saved on its own, so two Fresh windows open at once (two projects) never overwrite each other's; one shows what the other added the next time it starts.
 
 ## The Agents board
 
@@ -62,7 +64,7 @@ A card you made stays in the column you put it in. Any other card goes to a colu
 | Idle and clean | Backlog |
 | Found in history | Backlog |
 
-On a board whose columns are not for any of these, such a card goes to the first column. Nothing on a workspace says it was merged, so **Shipped** is reached only by hand: `Shift+←` / `Shift+→` pin a card one column left or right. A pinned card shows **⊙** and stays where you put it while its agent's state changes. Press `Alt+P` to unpin it. Moving a card back onto its own column removes the pin. Pins are saved per board and survive restarts.
+On a board whose columns are not for any of these, such a card goes to the first column. Nothing on a workspace says it was merged, so **Shipped** is reached only by hand: drag a card to another column (or press `Shift+←` / `Shift+→`) to pin it there. Within a column these cards stay sorted by what needs you, ahead of your own cards. A pinned card shows **⊙** and stays where you put it while its agent's state changes. Press `Alt+P` to unpin it. Moving a card back onto its own column removes the pin. Pins are saved per board and survive restarts.
 
 ### Sessions outside the editor
 
@@ -75,14 +77,14 @@ Both are refreshed when the board opens and periodically while it is open. The s
 
 ## Keys
 
-The cards are ordinary lists and trees, so they answer the keys and the mouse the way every list in Fresh does: `↑` `↓` move, a click selects, a double click or `Enter` opens. The wheel scrolls one row per notch. On the Board, `←` `→` move to the card beside, in the next column that has cards: empty columns are skipped.
+The list lenses are ordinary lists, so they answer the keys and the mouse the way every list in Fresh does: `↑` `↓` move, a click selects, a double click or `Enter` opens. The wheel scrolls one row per notch. The Board lens is a board: `↑` `↓` move within a column, `←` `→` to the card beside in the next column that has cards (empty columns are skipped), `Home` / `End` to a column's ends; each column scrolls on its own, a row per notch.
 
 | Key | Action |
 | --- | --- |
 | `Enter`, `Alt+E` | Open the card: your own in its editor; a workspace, which closes the board (if it cannot be opened, the board stays, with the reason); a session that opens outside the editor asks first and leaves the board open |
 | `Alt+A` | Add a card to the column under the cursor |
 | `Delete`, `Alt+D` | Delete your card (asks first) |
-| `Shift+←` `Shift+→` | Board: move the card one column left or right |
+| Drag, `Shift+←` `Shift+→` `Shift+↑` `Shift+↓` | Board: move the card to another column, or up or down its own |
 | `Alt+P` | Board: unpin the card |
 | `Alt+←` `Alt+→` | The board before or after |
 | `Alt+N` | Move to the next card that needs you: each waiting one, then each finished one, then round again |
@@ -131,9 +133,12 @@ const unregister = board?.registerSource({
   // commands (argv) it runs. The board shows them and asks first, then
   // stays open. Return null for an item that opens in the editor.
   opensOutside: (id) => ({ where: "your browser", url: pageOf(id), commands: [["xdg-open", pageOf(id)]] }),
-  // Optional: keep each card in a column of your own (return true when
-  // stored); without it, a card moved by hand is pinned on that board.
-  move: (id, column) => store.setColumn(id, column),
+  // Optional: keep each card in a column of your own, and in an order:
+  // `before` is the id of your card it was dropped just above (null: the
+  // bottom; omitted: only the column changed). Report the order back as
+  // each item's `rank`. Return true when stored; without `move`, a card
+  // moved by hand is pinned on that board.
+  move: (id, column, before) => store.place(id, column, before),
 });
 ```
 

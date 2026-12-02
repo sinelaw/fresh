@@ -116,6 +116,7 @@ impl Editor {
             match hit.widget_kind {
                 "list" => crate::widgets::kinds::list::activate_event(spec, &owner, p),
                 "tree" => crate::widgets::kinds::tree::activate_event(spec, &owner, p),
+                "board" => crate::widgets::kinds::board::activate_event(spec, &owner, p),
                 _ => None,
             }
         });

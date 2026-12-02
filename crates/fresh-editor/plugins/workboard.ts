@@ -42,6 +42,7 @@ import {
   type AgentState,
   beaconText,
   type BoardDef,
+  boardColumns,
   boardIncludes,
   type Card,
   cardKey,
@@ -63,7 +64,6 @@ import {
   parseLabels,
   pinFor,
   type SavedState,
-  shiftColumn,
   sortBoards,
   type SourceFolders,
   stateOf,
@@ -89,13 +89,11 @@ import {
 import {
   ADD_KEY,
   BOARD_EDIT_KEY,
+  BOARD_KEY,
   BOARD_PICK_KEY,
   CARD_TREE_KEYS,
   cardItemKey,
   cardKeyOf,
-  COLUMN_KEYS,
-  columnIndexOf,
-  columnKey,
   COLUMNS_KEY,
   groupIdOf,
   LENS_KEY_PREFIX,
@@ -227,6 +225,9 @@ const selected = new Map<string, string>();
  *  open groups. A host-side change (an arrow key, a fold) arrives as an
  *  event and updates these too, so nothing is pushed back needlessly. */
 const pushedRow = new Map<string, number>();
+/** The card last pushed to the Board widget as its selection; the host
+ *  keeps it from there, moving it with the keys and the mouse. */
+let pushedBoard: string | null = null;
 const pushedOpen = new Map<string, string>();
 /** Groups the user folded, from `expand` events, so a group appearing
  *  later does not reset the others. */
@@ -426,8 +427,8 @@ registerSource({
   label: "Hand-made cards",
   kind: "tasks",
   list: () => tasks.map(taskItem),
-  move: (id, column) => {
-    setTasks(moveTask(tasks, id, column, Date.now()));
+  move: (id, column, before) => {
+    setTasks(moveTask(tasks, id, column, Date.now(), before));
     return true;
   },
   create: (board, column, fields) => {
@@ -738,6 +739,11 @@ function syncHost(): void {
       pushedRow.set(tree, row);
     }
   }
+  const want = selected.get(BOARD_KEY);
+  if (currentLens() === "board" && want && cardByKey(want) && pushedBoard !== want) {
+    panel.mutate({ kind: "setSelectedKey", widgetKey: BOARD_KEY, key: want });
+    pushedBoard = want;
+  }
 }
 
 /** Whether row `row` of a list tree sits under a folded group heading. */
@@ -757,9 +763,7 @@ let current: string | null = null;
 /** The tree `card` shows in, on the current lens. */
 function treeOf(card: Card): string {
   const lens = currentLens();
-  if (lens !== "board") return listKey(lens);
-  const board = currentBoard();
-  return columnKey(Math.max(0, board.columns.findIndex((c) => c.id === columnOf(card, board))));
+  return lens === "board" ? BOARD_KEY : listKey(lens);
 }
 
 /** Put the cursor on `card` in the tree that shows it, unfold the group it
@@ -779,6 +783,7 @@ function reveal(card: Card): void {
   // host's cursor may not be on it: push it regardless.
   pushedRow.delete(tree);
   pushedOpen.delete(tree);
+  pushedBoard = null;
   syncHost();
   panel.mutate({ kind: "setFocusKey", widgetKey: tree });
 }
@@ -792,6 +797,13 @@ function focusedCard(): Card | null {
 }
 
 function cardInTree(tree: string): Card | null {
+  if (tree === BOARD_KEY) {
+    if (currentLens() !== "board") return null;
+    const groups = groupsFor("board", cards, currentBoard(), filing());
+    const shown = groups.flatMap((g) => g.cards);
+    const want = selected.get(BOARD_KEY);
+    return shown.find((c) => c.key === want) ?? shown[0] ?? null;
+  }
   const keys = itemKeysByTree.get(tree) ?? [];
   const want = selected.get(tree);
   if (want && keys.includes(cardItemKey(want))) return cardByKey(want);
@@ -811,6 +823,7 @@ function openBoard(): void {
   panel = new FloatingWidgetPanel();
   // A fresh panel has no host-side state yet: everything is pushed anew.
   pushedRow.clear();
+  pushedBoard = null;
   pushedOpen.clear();
   pushedPick = -1;
   const spec = panelSpec(viewInput());
@@ -885,6 +898,7 @@ function switchBoard(id: string): void {
   refresh();
   selected.clear();
   pushedRow.clear();
+  pushedBoard = null;
   render();
   focusLensStart();
 }
@@ -1067,30 +1081,23 @@ async function openOutsideConfirmed(asked: { key: string; open: OutsideOpen }): 
 
 // ── Moving cards between columns ─────────────────────────────────────────────
 
-/** Move the card under the cursor one column left or right. A backend that
- *  keeps its cards' columns (tasks) stores the move; any other card is
- *  pinned there, on this board, and moving it back where it goes on its own
- *  removes the pin. */
-function move(delta: number): void {
-  if (currentLens() !== "board") {
-    editor.setStatus("Workboard: switch to the Board lens to move cards between columns");
-    return;
-  }
-  const card = focusedCard();
-  if (!card) return;
+/** The board widget's `move`: the card `key` dropped (or `Shift`+arrowed)
+ *  into column `to`, at `index` among its cards. A backend that keeps its
+ *  cards' columns (tasks) stores the column and the place — just above the
+ *  next of its own cards there; any other card is pinned to the column on
+ *  this board (its place in it is its state's), and moving it back where it
+ *  goes on its own removes the pin. */
+function boardMove(key: string, to: string, index: number): void {
+  const card = cardByKey(key);
   const board = currentBoard();
-  const to = shiftColumn(card, board, delta);
-  if (!to || to === columnOf(card, board)) return;
-  placeCard(card, to);
-}
-
-function placeCard(card: Card, column: string): void {
-  const board = currentBoard();
+  if (!card || !board.columns.some((c) => c.id === to)) return;
   const src = sources.get(card.source);
   if (src?.move) {
-    guarded(src, "move", () => src.move!(card.item.id, column), false);
-  } else {
-    const pin = pinFor(card, board, column);
+    const there = boardColumns(cards, board).find((g) => g.id === to)?.cards.filter((c) => c.key !== key) ?? [];
+    const below = there.slice(Math.max(0, index)).find((c) => c.source === card.source);
+    guarded(src, "move", () => src.move!(card.item.id, to, below ? below.item.id : null), false);
+  } else if (to !== columnOf(card, board)) {
+    const pin = pinFor(card, board, to);
     if (pin === null) delete board.pins[card.key];
     else board.pins[card.key] = pin;
     save();
@@ -1193,8 +1200,8 @@ function addCard(): void {
   // would be made where nobody can see it.
   if (currentLens() !== "board") setLens("board");
   const board = currentBoard();
-  const at = panel ? columnIndexOf(panel.focusKey()) : null;
-  const column = board.columns[at ?? 0]?.id ?? board.columns[0].id;
+  const under = panel?.focusKey() === BOARD_KEY ? cardInTree(BOARD_KEY) : null;
+  const column = under ? columnOf(under, board) : board.columns[0].id;
   showPage(
     { kind: "card", key: null, source: src.id, title: "", notes: "", labels: "", due: "", column, error: "" },
     PAGE_KEYS.cardTitle,
@@ -1294,6 +1301,7 @@ function saveColumns(p: Extract<Page, { kind: "columns" }>): void {
   save();
   selected.clear();
   pushedRow.clear();
+  pushedBoard = null;
   page = null;
   refresh();
   render();
@@ -1531,9 +1539,24 @@ editor.on("widget_event", (e) => {
   }
   // Focus moving into another tree (←/→ between the Board's columns) moves
   // the cursor without a `select`: the card it lands on is current now.
-  if (e.event_type === "focus" && isTree(e.focus_key)) {
+  if (e.event_type === "focus" && (isTree(e.focus_key) || e.focus_key === BOARD_KEY)) {
     const landed = cardInTree(e.focus_key);
     if (landed) current = landed.key;
+  }
+  if (e.widget_key === BOARD_KEY) {
+    const key = typeof payload.key === "string" ? payload.key : null;
+    if (!key) return;
+    if (e.event_type === "select") {
+      selected.set(BOARD_KEY, key);
+      current = key;
+      pushedBoard = key;
+    } else if (e.event_type === "activate") {
+      const card = cardByKey(key);
+      if (card) void openCard(card);
+    } else if (e.event_type === "move" && typeof payload.to === "string" && typeof payload.index === "number") {
+      boardMove(key, payload.to, payload.index);
+    }
+    return;
   }
   if (!isTree(e.widget_key)) return;
   const item = eventItem(e.widget_key, payload);
@@ -1589,8 +1612,6 @@ const tab = (delta: number) => () => {
 registerHandler("workboard_next_lens", tab(1));
 registerHandler("workboard_prev_lens", tab(-1));
 for (let i = 0; i < 4; i++) registerHandler(`workboard_lens_${i + 1}`, boardKey(() => lensAt(i)));
-registerHandler("workboard_pin_left", boardKey(() => move(-1)));
-registerHandler("workboard_pin_right", boardKey(() => move(1)));
 registerHandler("workboard_unpin", boardKey(unpin));
 registerHandler("workboard_select_next_waiting", boardKey(selectNextWaiting));
 registerHandler("workboard_close", boardKey(closeBoard));
@@ -1615,7 +1636,6 @@ registerHandler("workboard_escape", () => (page ? closePage() : closeBoard()));
 // card trees: an empty board has none to focus, and a first card must be
 // addable on it. Tab is dialog-wide — the lens switch on the board, the
 // next field on a page.
-const onColumns = `on:${COLUMN_KEYS.join(",")}`;
 editor.defineMode(
   MODE,
   [
@@ -1633,11 +1653,8 @@ editor.defineMode(
     // an escape sequence.
     ["M-Left", "workboard_prev_board"],
     ["M-Right", "workboard_next_board"],
-    // Shift+←/→ move the card under the cursor, on the Board's columns only:
-    // there a card's text never pans (the tree passes the chord on), and in
-    // the list lenses Shift+←/→ keep panning a long row.
-    ["S-Left", "workboard_pin_left", onColumns],
-    ["S-Right", "workboard_pin_right", onColumns],
+    // Moving a card on the Board (Shift+arrows, dragging) is the board
+    // widget's own: it raises `move`.
     ["M-a", "workboard_add_card"],
     ["M-e", "workboard_edit_card"],
     ["M-d", "workboard_delete_card"],

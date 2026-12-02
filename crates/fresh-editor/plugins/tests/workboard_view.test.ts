@@ -5,10 +5,9 @@
  *  host none. */
 import { agentsBoard, type BoardDef, type Card, cardKey, tasksBoard, type WorkboardItem } from "../workboard/model.ts";
 import {
+  BOARD_KEY,
   cardItemKey,
   cardKeyOf,
-  columnIndexOf,
-  columnKey,
   groupIdOf,
   labelInk,
   listKey,
@@ -129,36 +128,40 @@ const foldersTree = all(panelSpec(input({ lens: "folders" })), "tree")[0];
 eq(foldersTree.nodes.filter((x: Any) => x.depth === 1).every((x: Any) => x.draggable === true), true, "folders: cards their backend files can be dragged to another folder");
 eq(table.nodes.some((x: Any) => x.draggable), false, "inbox: cards are not draggable (sorting is automatic)");
 
-// ── The Board: a row of columns, a card tree in each ──────────────────────
+// ── The Board: one board widget of columns ────────────────────────────────
 
 const board = panelSpec(input({ lens: "board" }));
-eq(all(board, "labeledSection").length, 0, "board: no frame around a column (the cards are the boxes)");
-const headingText = (l: Any) => l.segments.map((s: Any) => s.text).join("").trim();
-const headingsOf = (spec: Any) => all(spec, "label").filter((l: Any) => /  \d+$/.test(l.segments?.at(-1)?.text ?? "")).map(headingText);
+const boardOf = (spec: Any) => all(spec, "board")[0];
+const headingText = (h: Any) => h.segments.map((s: Any) => s.text).join("").trim();
+const headingsOf = (spec: Any) => boardOf(spec).columns.map((c: Any) => headingText(c.heading));
+const cardsIn = (spec: Any, column: number) => boardOf(spec).columns[column].cards;
+eq(all(board, "board").length, 1, "board: one board widget");
+eq(boardOf(board).key, BOARD_KEY, "board: keyed");
+eq(all(board, "tree").length, 0, "board: no trees: the columns are the board's");
 eq(headingsOf(board), ["Backlog  1", "Needs me  1", "Working  1", "Review  1", "Shipped  0"], "board: the board's own columns, each headed by its name and count");
-eq(all(board, "divider").length, 2 + 5, "board: a rule under the header, one under each column's name, one over the hints");
+eq(boardOf(board).columns.map((c: Any) => c.key), ["backlog", "needs", "working", "review", "shipped"], "board: a column is keyed by its id, what a move names");
+eq(boardOf(board).columns[1].accent, "diagnostic.error_fg", "board: a column's rule wears the ink of what it is for");
 {
   const nerd = headingsOf(panelSpec(input({ lens: "board", nerd: true })));
   eq(nerd, ["\uf187 Backlog  1", "\uf0f3 Needs me  1", "\uf013 Working  1", "\uf06e Review  1", "\uf135 Shipped  0"], "board: with Nerd Font icons, each column wears the icon of what it is for");
   eq(JSON.stringify(board).includes("\uf0f3"), false, "board: without them, no Nerd Font glyph at all");
 }
-const trees = all(board, "tree");
-eq(trees.map((t: Any) => t.key), [0, 1, 2, 3].map(columnKey), "board: one tree per column with cards, keyed by position");
-eq(columnIndexOf(columnKey(3)), 3, "board: a column's tree key reads back to its position");
-eq(all(board, "label").some((l: Any) => l.segments?.[0]?.text.trim() === "nothing here"), true, "board: an empty column has no list to focus, only a word");
-eq(trees.every((t: Any) => t.cardBorders && t.itemHeight === 2 && t.wheelStep === 1), true, "board: two-line bordered cards, one row per wheel notch");
+eq(boardOf(board).columns[4].emptyText, "nothing here", "board: an empty column says so");
+eq(boardOf(board).columns.flatMap((c: Any) => c.cards).every((c: Any) => c.draggable && c.lines.length === 2), true, "board: two-line cards, every one draggable");
 {
-  const asking = trees[1].nodes[0];
-  eq(segText(asking.text), "● rate-limit | <1m", "card: its mark, its name and how long");
-  eq(asking.text.properties.align, "between", "card: the age sits flush right");
-  eq(segText(asking.extraLines[0]), "Postgres or Redis?", "card: a waiting agent's second line is its question");
-  eq(segText(trees[3].nodes[0].extraLines[0]), "api · tab-names | ±1", "card: otherwise, where it is and what changed");
-  const nerdReview = all(panelSpec(input({ lens: "board", nerd: true })), "tree")[3].nodes[0];
-  eq(segText(nerdReview.extraLines[0]), "\uf401 api  \ue0a0 tab-names | ±1", "card: with Nerd Font icons, the project and branch wear theirs");
+  const asking = cardsIn(board, 1)[0];
+  eq(asking.key, "workspaces:ws-rate-limit", "card: keyed by its card key, what select / activate / move name");
+  eq(segText(asking.lines[0]), "● rate-limit | <1m", "card: its mark, its name and how long");
+  eq(asking.lines[0].properties.align, "between", "card: the age sits flush right");
+  eq(segText(asking.lines[1]), "Postgres or Redis?", "card: a waiting agent's second line is its question");
+  eq(segText(cardsIn(board, 3)[0].lines[1]), "api · tab-names | ±1", "card: otherwise, where it is and what changed");
+  const nerdReview = cardsIn(panelSpec(input({ lens: "board", nerd: true })), 3)[0];
+  eq(segText(nerdReview.lines[1]), "\uf401 api  \ue0a0 tab-names | ±1", "card: with Nerd Font icons, the project and branch wear theirs");
 }
+eq(boardOf(panelSpec(input({ lens: "board", selected: new Map([[BOARD_KEY, cards[2].key]]) }))).selected, cards[2].key, "board: the recorded selection is the seed");
 const pinned = panelSpec(input({ lens: "board", cards: [{ ...cards[3], pin: "shipped" }] }));
 {
-  const segs = all(pinned, "tree")[0].nodes[0].text.segments.map((s: Any) => s.text);
+  const segs = cardsIn(pinned, 4)[0].lines[0].segments.map((s: Any) => s.text);
   eq(segs.some((t: string) => t.includes("⊙")), true, "card: a pinned card wears the pin");
   eq(segs.findIndex((t: string) => t.includes("⊙")) < segs.indexOf(cards[3].item.title), true, "card: the pin comes before the name, so a cut-short name keeps it");
 }
@@ -177,14 +180,14 @@ const tinput = (over: Partial<ViewInput> = {}) =>
 const tspec = panelSpec(tinput());
 eq(headingsOf(tspec), ["To do  2", "Doing  1", "Done  0"], "tasks: a task board's own columns");
 {
-  const [todo, doing] = all(tspec, "tree");
-  const notes = todo.nodes[0];
-  eq(segText(notes.text), "○ Write notes | due yesterday", "task: a plain mark, its title, and when it is due");
-  eq(notes.text.segments.at(-1).style.fg, "diagnostic.error_fg", "task: overdue in the alarm ink");
-  eq(segText(notes.extraLines[0]), "docs urgent | ≡", "task: its labels as chips, and a mark for notes");
-  eq(notes.extraLines[0].segments[1].style.fg, labelInk("docs"), "task: each label wears its own ink, always the same one");
-  eq(segText(todo.nodes[1].text), "○ Plain", "task: no age on a plain card");
-  eq(segText(doing.nodes[0].text), "○ Review PR | due Dec 25", "task: a date further off reads as a date");
+  const [todo, doing] = [cardsIn(tspec, 0), cardsIn(tspec, 1)];
+  const notes = todo[0];
+  eq(segText(notes.lines[0]), "○ Write notes | due yesterday", "task: a plain mark, its title, and when it is due");
+  eq(notes.lines[0].segments.at(-1).style.fg, "diagnostic.error_fg", "task: overdue in the alarm ink");
+  eq(segText(notes.lines[1]), "docs urgent | ≡", "task: its labels as chips, and a mark for notes");
+  eq(notes.lines[1].segments[1].style.fg, labelInk("docs"), "task: each label wears its own ink, always the same one");
+  eq(segText(todo[1].lines[0]), "○ Plain", "task: no age on a plain card");
+  eq(segText(doing[0].lines[0]), "○ Review PR | due Dec 25", "task: a date further off reads as a date");
 }
 eq(all(tspec, "button").filter((b: Any) => b.key?.startsWith("lens:")).length, 0, "tasks: one lens, so no lens tabs");
 eq(statusText(taskCards[0]), "", "tasks: a plain card has no status");
@@ -232,7 +235,7 @@ eq(headingsOf(panelSpec(tinput({ cards: [] }))), ["To do  0", "Doing  0", "Done 
 // ── Hints ──────────────────────────────────────────────────────────────────
 
 const hintKeys = (spec: Any) => all(spec, "hintBar")[0].entries.map((e: Any) => e.keys);
-eq(hintKeys(tspec), ["Enter", "M-a", "M-d", "S-←/→", "M-←/→", "Esc"], "hints: a task board — add, delete, move, boards");
+eq(hintKeys(tspec), ["Enter", "M-a", "M-d", "drag/S-←↑↓→", "M-←/→", "Esc"], "hints: a task board — add, delete, move, boards");
 eq(hintKeys(inbox), ["Enter", "M-n", "Tab/M-1-4", "M-←/→", "Esc"], "hints: the Inbox — next waiting, lenses, boards");
 eq(
   [...hintKeys(tspec), ...hintKeys(inbox)].filter((k: string) => /^[^A-Z]$/.test(k) || /^[a-z0-9[\]<>]( |$)/.test(k)),
@@ -276,8 +279,9 @@ eq(
 
 // ── Reading events back ────────────────────────────────────────────────────
 
-const keys = treeItemKeys(board);
-eq([...keys.keys()], trees.map((t: Any) => t.key), "treeItemKeys: every tree in the spec");
+const inboxSpec = panelSpec(input({ lens: "inbox" }));
+const keys = treeItemKeys(inboxSpec);
+eq([...keys.keys()], all(inboxSpec, "tree").map((t: Any) => t.key), "treeItemKeys: every tree in the spec");
 eq(cardKeyOf(cardItemKey("workspaces:ws-1")), "workspaces:ws-1", "item keys: a card's round-trips");
 eq(cardKeyOf("group:needs"), null, "item keys: a heading is not a card");
 

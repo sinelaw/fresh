@@ -212,6 +212,8 @@ fn get_type_decl(type_name: &str) -> Option<String> {
         "WidgetAction" => Some(decl_with_docs::<fresh_core::api::WidgetAction>(&cfg)),
         "WidgetMutation" => Some(decl_with_docs::<fresh_core::api::WidgetMutation>(&cfg)),
         "TreeNode" => Some(decl_with_docs::<fresh_core::api::TreeNode>(&cfg)),
+        "BoardCard" => Some(decl_with_docs::<fresh_core::api::BoardCard>(&cfg)),
+        "BoardColumn" => Some(decl_with_docs::<fresh_core::api::BoardColumn>(&cfg)),
         "TextWindowAnchor" => Some(decl_with_docs::<fresh_core::api::TextWindowAnchor>(&cfg)),
 
         // Authority — payload schema for `editor.setAuthority(...)`.
@@ -464,6 +466,8 @@ const DEPENDENCY_TYPES: &[&str] = &[
     "LabelAlign",         // Used by mountFloatingWidget's labelAlign option
     "Elide",              // Used by WidgetSpec::Label.elide
     "TreeNode",           // Used by WidgetSpec::Tree.nodes
+    "BoardColumn",        // Used by WidgetSpec::Board.columns
+    "BoardCard",          // Used by BoardColumn.cards
     "TextWindowAnchor",   // Used by TreeNode::windowAnchor
     "WidgetSpec",         // Used by mountWidgetPanel/updateWidgetPanel
     "WidgetPanelOptions", // Used by mountWidgetPanel

@@ -65,10 +65,6 @@ fn alt(h: &mut EditorTestHarness, code: KeyCode) {
     h.send_key(code, KeyModifiers::ALT).unwrap();
 }
 
-fn press(h: &mut EditorTestHarness, ch: char) {
-    h.send_key(KeyCode::Char(ch), KeyModifiers::NONE).unwrap();
-}
-
 /// The board opens on the Inbox, where an idle workspace is parked; `4`
 /// switches to the Board, where a clean idle workspace is in Backlog.
 #[test]
@@ -949,4 +945,139 @@ fn a_card_added_from_a_list_lens_is_shown() {
         "the Board lens is up:\n{}",
         h.screen_to_string()
     );
+}
+
+/// Press at `from`, move to `to` a cell at a time (drawing each step, as a
+/// terminal's motion events arrive one per frame), and release there when
+/// `release` is set.
+fn drag(h: &mut EditorTestHarness, from: (u16, u16), to: (u16, u16), release: bool) {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    let ev = |kind, (column, row): (u16, u16)| MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::empty(),
+    };
+    h.send_mouse(ev(MouseEventKind::Down(MouseButton::Left), from))
+        .unwrap();
+    h.render().unwrap();
+    let steps = (to.0 as i32 - from.0 as i32)
+        .abs()
+        .max((to.1 as i32 - from.1 as i32).abs())
+        .max(1);
+    for i in 1..=steps {
+        let t = i as f32 / steps as f32;
+        let at = (
+            (from.0 as f32 + (to.0 as f32 - from.0 as f32) * t).round() as u16,
+            (from.1 as f32 + (to.1 as f32 - from.1 as f32) * t).round() as u16,
+        );
+        h.send_mouse(ev(MouseEventKind::Drag(MouseButton::Left), at))
+            .unwrap();
+        h.render().unwrap();
+    }
+    if release {
+        h.send_mouse(ev(MouseEventKind::Up(MouseButton::Left), to))
+            .unwrap();
+        h.render().unwrap();
+    }
+}
+
+/// Let every slide play out: a gap opening or closing takes a fraction of
+/// a second on the editor's clock.
+fn settle(h: &mut EditorTestHarness) {
+    h.advance_time(std::time::Duration::from_millis(400));
+    h.wait_until(|h| !h.screen_to_string().contains('┆'))
+        .unwrap();
+}
+
+/// Dragging a card: it leaves a gap where it was, a gap opens in the
+/// column under the pointer with the card outlined in it, and the drop
+/// puts it there — to another column, or down its own — in an order that
+/// survives a reopen. `Shift+↑` moves it back up from the keyboard.
+#[test]
+fn a_card_is_dragged_to_another_column_and_down_its_own() {
+    let (_tmp, root) = setup();
+    let mut h =
+        EditorTestHarness::with_config_and_working_dir(120, 30, Config::default(), root).unwrap();
+    h.render().unwrap();
+    open_board(&mut h);
+    to_tasks_board(&mut h);
+    for t in ["Alpha", "Beta", "Gamma"] {
+        add_card(&mut h, t);
+    }
+    let rows = |h: &EditorTestHarness| ["Alpha", "Beta", "Gamma"].map(|t| pos_of(h, t));
+    let [alpha, beta, gamma] = rows(&h);
+    assert!(alpha.1 < beta.1 && beta.1 < gamma.1, "made top to bottom");
+
+    // Gamma, held over the empty Doing column: its own place is a gap, and
+    // Doing opens one with Gamma outlined in it.
+    let doing = pos_of(&h, "Doing");
+    let over_doing = (doing.0 + 4, doing.1 + 4);
+    drag(&mut h, gamma, over_doing, false);
+    h.advance_time(std::time::Duration::from_millis(400));
+    h.render().unwrap();
+    let mid = h.screen_to_string();
+    assert!(mid.contains('┆'), "gaps are outlined:\n{mid}");
+    assert!(
+        pos_of(&h, "Gamma").0 >= doing.0,
+        "Gamma shows where it would land, in Doing:\n{mid}"
+    );
+    let gap_rows: Vec<usize> = mid
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| l.chars().take(doing.0 as usize).any(|c| c == '┆'))
+        .map(|(i, _)| i)
+        .collect();
+    assert!(
+        gap_rows.contains(&(gamma.1 as usize)),
+        "To do keeps a gap where Gamma was:\n{mid}"
+    );
+
+    // Dropped: Gamma is in Doing, the gap it left closes.
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    h.send_mouse(MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: over_doing.0,
+        row: over_doing.1,
+        modifiers: KeyModifiers::empty(),
+    })
+    .unwrap();
+    settle(&mut h);
+    assert!(pos_of(&h, "Gamma").0 >= doing.0, "{}", h.screen_to_string());
+    assert!(pos_of(&h, "Alpha").0 < doing.0);
+
+    // Alpha, dragged below Beta in its own column: Beta, then Alpha.
+    let [alpha, beta, _] = rows(&h);
+    drag(&mut h, alpha, (beta.0, beta.1 + 4), true);
+    settle(&mut h);
+    let [alpha, beta, _] = rows(&h);
+    assert!(
+        beta.1 < alpha.1 && alpha.0 < doing.0,
+        "Alpha now below Beta:\n{}",
+        h.screen_to_string()
+    );
+
+    // The order is the user's, kept across a reopen.
+    h.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    h.wait_until(|h| !h.screen_to_string().contains("To do"))
+        .unwrap();
+    run_command(&mut h, "Workboard: Open");
+    h.wait_until(|h| h.screen_to_string().contains("Alpha"))
+        .unwrap();
+    let [alpha, beta, gamma] = rows(&h);
+    assert!(
+        beta.1 < alpha.1 && gamma.0 >= doing.0,
+        "{}",
+        h.screen_to_string()
+    );
+
+    // Select Alpha with a click, then Shift+↑: back above Beta.
+    past_double_click(&h);
+    h.mouse_click(alpha.0, alpha.1).unwrap();
+    h.send_key(KeyCode::Up, KeyModifiers::SHIFT).unwrap();
+    h.wait_until(|h| {
+        let [a, b, _] = ["Alpha", "Beta", "Gamma"].map(|t| pos_of(h, t));
+        a.1 < b.1
+    })
+    .unwrap();
 }

@@ -80,6 +80,9 @@ export interface WorkboardItem {
   due?: string;
   /** A task's notes. */
   notes?: string;
+  /** Its place in its column, for a backend that keeps an order of its own
+   *  (lower is higher up). Cards without one follow, soonest due first. */
+  rank?: number;
   /** The column the backend keeps this card in (a task's own column). It
    *  wins over every automatic placement while the board has that column. */
   column?: string;
@@ -156,8 +159,10 @@ export interface WorkboardSource {
   /** File an item in a folder (`null`: in none). Return a reason when not. */
   file?(id: string, folderId: string | null): void | string | null;
   /** Keep an item in a column of a board: the backend stores it
-   *  (`item.column`). Return false when it cannot. */
-  move?(id: string, column: string): boolean;
+   *  (`item.column`), and with `before` its place there too (`item.rank`):
+   *  just above the item `before`, or at the bottom for null. `before` is
+   *  omitted when only the column changes. Return false when it cannot. */
+  move?(id: string, column: string, before?: string | null): boolean;
   /** Make a card on `board`, in `column`; returns its id. */
   create?(board: string, column: string, fields: TaskFields): string;
   /** Change a card's fields. */
@@ -399,8 +404,14 @@ function byUrgency(a: Card, b: Card): number {
   return urgency(stateOf(a)) - urgency(stateOf(b)) || a.since - b.since;
 }
 
-/** Plain cards in a column: soonest due first, undated after, then oldest
- *  first — a list someone works down. */
+/** Plain cards in a column: in the order the user put them, then soonest
+ *  due first, undated after, then oldest first — a list someone works down. */
+function byOrder(a: Card, b: Card): number {
+  const ra = a.item.rank ?? Infinity;
+  const rb = b.item.rank ?? Infinity;
+  return ra !== rb ? (ra < rb ? -1 : 1) : byDue(a, b);
+}
+
 function byDue(a: Card, b: Card): number {
   const da = a.item.due ?? "￿";
   const db = b.item.due ?? "￿";
@@ -547,7 +558,8 @@ export function folderGroups(cards: readonly Card[], filing: readonly SourceFold
 }
 
 /** Board columns, every column present even when empty so cards have
- *  somewhere to go. Agents are sorted by urgency, plain cards by due date. */
+ *  somewhere to go. Agents first, by urgency; then plain cards, in the
+ *  order the user put them. */
 export function boardColumns(cards: readonly Card[], board: BoardDef): Group[] {
   return board.columns.map((col) => ({
     id: col.id,
@@ -558,7 +570,7 @@ export function boardColumns(cards: readonly Card[], board: BoardDef): Group[] {
       .sort((a, b) => {
         const pa = isAgentCard(a) ? 0 : 1;
         const pb = isAgentCard(b) ? 0 : 1;
-        return pa - pb || (pa === 0 ? byUrgency(a, b) : byDue(a, b));
+        return pa - pb || (pa === 0 ? byUrgency(a, b) : byOrder(a, b));
       }),
   }));
 }

@@ -37,6 +37,7 @@ fn leaf_key_matches(spec: &WidgetSpec, target: &str) -> bool {
         | WidgetSpec::Text { key: Some(k), .. }
         | WidgetSpec::List { key: Some(k), .. }
         | WidgetSpec::Tree { key: Some(k), .. }
+        | WidgetSpec::Board { key: Some(k), .. }
         // Dropdown / Number / DualList are focusable, keyable, interactive
         // leaves too — the smart-key router (Up/Down cycle, Enter/Space open,
         // etc.) dispatches on the focused widget resolved *through this

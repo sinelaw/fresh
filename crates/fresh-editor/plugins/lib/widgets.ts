@@ -49,6 +49,8 @@ export type ButtonKind = globalThis.ButtonKind;
 export type WidgetAction = globalThis.WidgetAction;
 export type WidgetMutation = globalThis.WidgetMutation;
 export type TreeNode = globalThis.TreeNode;
+export type BoardColumn = globalThis.BoardColumn;
+export type BoardCard = globalThis.BoardCard;
 export type StyledSegment = globalThis.StyledSegment;
 export type TextPropertyEntry = globalThis.TextPropertyEntry;
 type InlineOverlay = globalThis.InlineOverlay;
@@ -799,6 +801,37 @@ export function tree(options: {
       elide: c.elide ?? "tail",
       maxWidth: c.maxWidth ?? 0,
     })),
+    key: options.key,
+  };
+}
+
+/** **A kanban board**: columns of bordered cards, side by side, each
+ * column scrolling on its own (a wheel notch is one row).
+ *
+ * The host owns everything interactive. One card is selected across the
+ * whole board: `↑` `↓` move within a column, `←` `→` to the nearest card of
+ * the next column that has cards, Home / End to a column's ends; a click
+ * selects, a double click or Enter opens. A card marked `draggable` moves
+ * with `Shift`+arrows, or by dragging it with the mouse: it leaves a gap
+ * where it was, the column under the pointer opens one where it would land,
+ * pushing its cards down, and on the drop the card shows in its new place
+ * while the gap it left closes — all of it animated.
+ *
+ * Events: `select` `{ key, column }` as the selection moves; `activate`
+ * `{ key, column }`; `move` `{ key, from, to, index }` — make the move
+ * (card `key` from column `from` to column `to`, at `index` among `to`'s
+ * cards once it is taken out) and send the board again. The selection
+ * stays on the card wherever it goes. */
+export function board(options: {
+  columns: BoardColumn[];
+  /** The card selected until the user moves the selection. */
+  selected?: string;
+  key: string;
+}): WidgetSpec {
+  return {
+    kind: "board",
+    columns: options.columns,
+    ...(options.selected !== undefined ? { selected: options.selected } : {}),
     key: options.key,
   };
 }

@@ -3430,6 +3430,138 @@ fn render_tree_card(node: &TreeNode, item_height: u32, panel_width: u32) -> Rend
     }
 }
 
+/// A `Board` card's rows at `width` columns: its border and its lines, as
+/// a card tree draws a card ([`render_tree_card`]) — the same box, so a board
+/// and the dock's cards look alike. `lines.len() + 2` rows.
+pub fn render_board_card(lines: &[TextPropertyEntry], width: u32) -> Vec<TextPropertyEntry> {
+    let mut lines = lines.iter().cloned();
+    let first = lines
+        .next()
+        .unwrap_or_else(|| TextPropertyEntry::text(String::new()));
+    let extra: Vec<TextPropertyEntry> = lines.collect();
+    let height = (extra.len() + 1) as u32;
+    let node = TreeNode {
+        text: first,
+        depth: 0,
+        has_children: false,
+        flush: true,
+        draggable: false,
+        checked: None,
+        extra_lines: match extra.is_empty() {
+            true => vec![TextPropertyEntry::text(String::new())],
+            false => extra,
+        },
+        window_anchor: None,
+        action: None,
+        cells: Vec::new(),
+    };
+    let r = render_tree_card(&node, height, width);
+    let mut rows = Vec::with_capacity(height as usize + 2);
+    rows.push(r.entry);
+    rows.extend(r.extra_entries);
+    rows
+}
+
+/// The rows of a gap a dragged card leaves or opens on a `Board`: an
+/// outline in dashes `rows` tall, growing as it opens and shrinking as it
+/// closes — the accent where the card would land, with the card's lines
+/// dimmed inside once it is all the way open, and the plain ring where it
+/// was lifted from. A gap one row tall is a blank row.
+pub fn render_board_gap(
+    gap: &fresh_core::api::BoardGap,
+    lines: &[TextPropertyEntry],
+    width: u32,
+) -> Vec<TextPropertyEntry> {
+    let blank = || TextPropertyEntry::text(String::new());
+    if gap.rows < 2 {
+        return (0..gap.rows).map(|_| blank()).collect();
+    }
+    let open = gap.rows >= gap.full;
+    let ink = match gap.landing {
+        true => KEY_CARD_SELECTED_FG,
+        false => KEY_CARD_RING_FG,
+    };
+    let w = (width as usize).max(4);
+    let edge = |l: char, r: char| {
+        let mut t = String::with_capacity(w * 3);
+        t.push(l);
+        t.extend(std::iter::repeat_n('┄', w - 2));
+        t.push(r);
+        let mut e = TextPropertyEntry::text(t);
+        e.style = Some(OverlayOptions {
+            fg: Some(OverlayColorSpec::theme_key(ink)),
+            ..Default::default()
+        });
+        e
+    };
+    let inner = w - 2;
+    let side = |text: String| {
+        let shown: String = text.chars().take(inner).collect();
+        let pad = inner - shown.chars().count();
+        let body = format!("┆{shown}{}┆", " ".repeat(pad));
+        let last = body.len() - '┆'.len_utf8();
+        let mut e = TextPropertyEntry::text(body);
+        e.style = Some(OverlayOptions {
+            fg: Some(OverlayColorSpec::theme_key(KEY_COMPLETION_DIM_FG)),
+            ..Default::default()
+        });
+        for (start, end) in [(0, '┆'.len_utf8()), (last, last + '┆'.len_utf8())] {
+            e.inline_overlays.push(InlineOverlay {
+                start,
+                end,
+                style: OverlayOptions {
+                    fg: Some(OverlayColorSpec::theme_key(ink)),
+                    ..Default::default()
+                },
+                properties: Default::default(),
+                unit: OffsetUnit::Byte,
+            });
+        }
+        e
+    };
+    // All the way open where the card would land: the card itself, laid out
+    // as it will be, drawn in dashes and dimmed.
+    if gap.landing && open {
+        return render_board_card(lines, width)
+            .into_iter()
+            .map(|mut e| {
+                e.text = e.text.replace('─', "┄").replace('│', "┆");
+                let border = e.text.starts_with('╭') || e.text.starts_with('╰');
+                e.inline_overlays.clear();
+                e.style = Some(OverlayOptions {
+                    fg: Some(OverlayColorSpec::theme_key(match border {
+                        true => ink,
+                        false => KEY_COMPLETION_DIM_FG,
+                    })),
+                    ..Default::default()
+                });
+                if !border {
+                    let last = e.text.len() - '┆'.len_utf8();
+                    for (start, end) in [(0, '┆'.len_utf8()), (last, last + '┆'.len_utf8())] {
+                        e.inline_overlays.push(InlineOverlay {
+                            start,
+                            end,
+                            style: OverlayOptions {
+                                fg: Some(OverlayColorSpec::theme_key(ink)),
+                                ..Default::default()
+                            },
+                            properties: Default::default(),
+                            unit: OffsetUnit::Byte,
+                        });
+                    }
+                }
+                e
+            })
+            .collect();
+    }
+    let mut rows = vec![edge('╭', '╮')];
+    for _ in 0..gap.rows.saturating_sub(2) {
+        rows.push(side(String::new()));
+    }
+    rows.push(edge('╰', '╯'));
+    rows
+}
+
 /// Output of `render_text_input` — the rendered entry plus the
 /// byte offset within `entry.text` where the host should place the
 /// hardware cursor when this input is focused.

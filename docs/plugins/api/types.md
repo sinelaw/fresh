@@ -213,6 +213,57 @@ type BackgroundProcessResult = {
 };
 ```
 
+### `BoardCard`
+
+One card of a `Board` widget.
+
+```typescript
+type BoardCard = {
+  /**
+  * Unique across the whole board: what `select`, `activate` and
+  * `move` name the card by.
+  */
+  key: string;
+  /**
+  * The card's lines, drawn inside its border. Every card of a board
+  * should have the same number, so the cards line up across columns.
+  */
+  lines: Array<TextPropertyEntry>;
+  /**
+  * The card can be picked up with the pointer and dropped in another
+  * column or another place in its own.
+  */
+  draggable?: boolean;
+};
+```
+
+### `BoardColumn`
+
+One column of a `Board` widget.
+
+```typescript
+type BoardColumn = {
+  /**
+  * Unique among the board's columns: what `move` names it by.
+  */
+  key: string;
+  /**
+  * The column's heading line.
+  */
+  heading: TextPropertyEntry;
+  /**
+  * A theme key for the rule under the heading; omitted: the panel's
+  * border colour.
+  */
+  accent?: string;
+  /**
+  * Shown in an empty column.
+  */
+  emptyText?: string;
+  cards: Array<BoardCard>;
+};
+```
+
 ### `BufferGroupResult`
 
 Result of creating a buffer group
@@ -5535,6 +5586,10 @@ type WidgetMutation = {
   widgetKey: string;
   index: number;
 } | {
+  "kind": "setSelectedKey";
+  widgetKey: string;
+  key: string;
+} | {
   "kind": "setNumber";
   widgetKey: string;
   value: number;
@@ -6192,6 +6247,14 @@ type WidgetSpec = {
   * row of the titles above the tree. Empty (default): a plain tree.
   */
   columns?: Array<TableColumn>;
+  key?: string | null;
+} | {
+  "kind": "board";
+  columns: Array<BoardColumn>;
+  /**
+  * Seed: the card selected until the user moves the selection.
+  */
+  selected?: string | null;
   key?: string | null;
 } | {
   "kind": "text";

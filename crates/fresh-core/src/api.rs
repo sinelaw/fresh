@@ -2331,6 +2331,67 @@ pub struct DualListOption {
     pub label: String,
 }
 
+/// One card of a `Board` widget.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct BoardCard {
+    /// Unique across the whole board: what `select`, `activate` and
+    /// `move` name the card by.
+    pub key: String,
+    /// The card's lines, drawn inside its border. Every card of a board
+    /// should have the same number, so the cards line up across columns.
+    pub lines: Vec<crate::text_property::TextPropertyEntry>,
+    /// The card can be picked up with the pointer and dropped in another
+    /// column or another place in its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub draggable: bool,
+    /// Host-only: a gap rather than a card — the space a dragged card
+    /// leaves or opens. Laid into the spec the host draws, never sent.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub gap: Option<BoardGap>,
+}
+
+/// What a [`BoardCard`] the host drew as a gap is: how tall it is now, and
+/// what a drop on it means.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoardGap {
+    /// Rows it takes now; it grows from nothing as it opens and back as it
+    /// closes.
+    pub rows: u32,
+    /// Rows of the card it stands for: at this height it is drawn outlined.
+    pub full: u32,
+    /// Where a drop on it lands: its column's key, and the index among that
+    /// column's cards with the dragged one taken out.
+    pub column: String,
+    pub index: usize,
+    /// It is where the dragged card would land, rather than where it was
+    /// lifted from: drawn in the accent, with the card's lines dimmed in it.
+    pub landing: bool,
+}
+
+/// One column of a `Board` widget.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct BoardColumn {
+    /// Unique among the board's columns: what `move` names it by.
+    pub key: String,
+    /// The column's heading line.
+    pub heading: crate::text_property::TextPropertyEntry,
+    /// A theme key for the rule under the heading; omitted: the panel's
+    /// border colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub accent: Option<String>,
+    /// Shown in an empty column.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub empty_text: Option<String>,
+    pub cards: Vec<BoardCard>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 #[ts(export, rename_all = "camelCase")]
@@ -3191,6 +3252,31 @@ pub enum WidgetSpec {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
     },
+    /// **A board of cards in columns** — a kanban board. The host owns
+    /// everything interactive: one selected card across the board, `↑` `↓`
+    /// within a column, `←` `→` to the nearest card of the next column that
+    /// has cards, Home / End, scrolling each column (a wheel notch is one
+    /// row), Enter and a double click to open, and moving a card —
+    /// `Shift`+arrows, or dragging it with the pointer. A dragged card
+    /// leaves a gap where it was, and the column under the pointer opens
+    /// one where it would land, pushing its cards down; on the drop the
+    /// card shows in its new place at once and the gap it left closes.
+    /// Each of those steps is animated (with `editor.animations` on).
+    ///
+    /// Events: `select` `{ key, column }` when the selection moves;
+    /// `activate` `{ key, column }`; `move` `{ key, from, to, index }`
+    /// — the card `key` from column `from` to column `to`, at `index`
+    /// among `to`'s cards with it taken out. The plugin makes the move
+    /// (or not) and sends the board again; until it does, a dropped card is
+    /// shown where it was dropped.
+    Board {
+        columns: Vec<BoardColumn>,
+        /// Seed: the card selected until the user moves the selection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+    },
     /// Single-line text input, rendered as `[value]` with a cursor
     /// highlight at the byte position given by `cursor_byte` (when
     /// `cursor_byte >= 0`). When `value` is empty and the input is
@@ -3642,6 +3728,7 @@ impl WidgetSpec {
             | WidgetSpec::Text { key, .. }
             | WidgetSpec::Toggle { key, .. }
             | WidgetSpec::Tree { key, .. }
+            | WidgetSpec::Board { key, .. }
             | WidgetSpec::WindowEmbed { key, .. } => key,
             #[allow(unreachable_patterns)]
             _ => &None,
@@ -3677,6 +3764,24 @@ impl WidgetSpec {
                 key,
                 ..
             } => item_keys_problem("Tree", key.as_deref(), nodes.len(), item_keys),
+            WidgetSpec::Board { columns, key, .. } => {
+                let name = key
+                    .as_deref()
+                    .map_or_else(|| "unkeyed board".to_string(), |k| format!("board {k:?}"));
+                let cols = first_duplicate_id(columns.iter().map(|c| c.key.as_str())).map(|k| {
+                    format!("{name} has two columns keyed {k:?}: give each column its own key")
+                });
+                cols.or_else(|| {
+                    first_duplicate_id(
+                        columns
+                            .iter()
+                            .flat_map(|c| c.cards.iter().map(|x| x.key.as_str())),
+                    )
+                    .map(|k| {
+                        format!("{name} has two cards keyed {k:?}: give each card its own key")
+                    })
+                })
+            }
             _ => None,
         };
         own.or_else(|| self.children().find_map(WidgetSpec::item_keys_problem))
@@ -3829,6 +3934,9 @@ pub enum WidgetMutation {
     SetChecked { widget_key: String, checked: bool },
     /// Set a `List`'s selected index (instance state).
     SetSelectedIndex { widget_key: String, index: i32 },
+    /// Select the card `key` of a `Board` (instance state), wherever it
+    /// is, scrolling its column to it. A key not on the board is ignored.
+    SetSelectedKey { widget_key: String, key: String },
     /// Set a `Number` widget's value (instance state). The value is
     /// clamped to the widget's `[min, max]` on the next render.
     SetNumber { widget_key: String, value: f64 },
