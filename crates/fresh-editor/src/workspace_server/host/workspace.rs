@@ -426,10 +426,28 @@ mod tests {
         assert_eq!(ws.stat(&r.join("a"))["exists"], false);
     }
 
+    /// Make `dir` a git work tree, where a project's files are git's
+    /// listing (the editor's, `services::project_files`); false (the test
+    /// skipped) without git.
+    fn git_init(dir: &Path) -> bool {
+        let git = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir)
+            .status();
+        if !git.is_ok_and(|s| s.success()) {
+            eprintln!("git is not available: skipped");
+            return false;
+        }
+        true
+    }
+
     #[test]
     fn nested_gitignore_files_apply_below_their_folder() {
         let (_d, ws) = local_ws();
         let r = &ws.root;
+        if !git_init(r) {
+            return;
+        }
         for (p, t) in [
             (".gitignore", "*.tmp\n"),
             ("app/.gitignore", "dist/\n/local.rs\n!keep.tmp\n"),
@@ -506,13 +524,7 @@ mod tests {
     fn find_and_search_follow_ignore_rules() {
         let (_d, ws) = local_ws();
         let r = &ws.root;
-        // A git work tree: the listing is git's (the editor's).
-        let git = std::process::Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(r)
-            .status();
-        if !git.is_ok_and(|s| s.success()) {
-            eprintln!("git is not available: skipped");
+        if !git_init(r) {
             return;
         }
         for (p, t) in [
@@ -529,9 +541,15 @@ mod tests {
         ] {
             ws.write_file(&r.join(p), t).unwrap();
         }
+        // As the editor's Quick Open lists them: git's listing, where an
+        // untracked file inside a hidden folder, or under `target/` that
+        // no ignore rule names, is a project file.
         let mut rs = ws.find_files(&CustomIgnore::default(), "rs", 10).unwrap();
         rs.sort();
-        assert_eq!(rs, ["src/lib.rs", "src/main.rs"]);
+        assert_eq!(
+            rs,
+            [".hidden/x.rs", "src/lib.rs", "src/main.rs", "target/y.rs"]
+        );
         assert_eq!(
             ws.find_files(&CustomIgnore::default(), "smn", 10).unwrap(),
             ["src/main.rs"]
@@ -563,13 +581,15 @@ mod tests {
         assert_eq!(
             hits,
             [
+                (".hidden/x.rs".to_string(), 0),
                 ("keep.log".to_string(), 0),
                 ("src/lib.rs".to_string(), 0),
                 ("src/lib.rs".to_string(), 1),
                 ("src/main.rs".to_string(), 0),
+                ("target/y.rs".to_string(), 0),
             ]
         );
-        assert_eq!(res["files"], 3);
+        assert_eq!(res["files"], 5);
         let whole = ws
             .search(
                 &CustomIgnore::default(),
@@ -581,7 +601,7 @@ mod tests {
                 &HashMap::new(),
             )
             .unwrap();
-        assert_eq!(whole["matches"].as_array().unwrap().len(), 3);
+        assert_eq!(whole["matches"].as_array().unwrap().len(), 5);
         let case = ws
             .search(
                 &CustomIgnore::default(),
