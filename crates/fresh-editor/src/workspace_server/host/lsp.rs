@@ -1214,10 +1214,22 @@ impl Lsp {
     /// [`Self::server`], its workspace root found from the file at
     /// `file_path` (the server's `root_markers`) when it is started now.
     pub fn server_at(&self, language: &str, file_path: Option<&Path>) -> Option<Arc<Server>> {
+        self.server_found(language, file_path, true)
+    }
+
+    /// [`Self::server_at`]; `probe`: started only when the host has its
+    /// program (else the start is tried, and its failure recorded and
+    /// logged, as the editor tries it).
+    fn server_found(
+        &self,
+        language: &str,
+        file_path: Option<&Path>,
+        probe: bool,
+    ) -> Option<Arc<Server>> {
         let known = self.shared.slots.lock().unwrap().get(language).cloned();
         match known {
             Some(slot) => slot.running(),
-            None if self.available(language) => {
+            None if !probe || self.available(language) => {
                 let mut slots = self.shared.slots.lock().unwrap();
                 if let Some(slot) = slots.get(language) {
                     return slot.running(); // started meanwhile
@@ -1321,7 +1333,7 @@ impl Lsp {
         let started = if manual {
             self.start_manually(language, file_path)
         } else {
-            self.server_at(language, file_path)
+            self.server_found(language, file_path, false)
         };
         if started.is_none() {
             return Vec::new();

@@ -534,9 +534,16 @@ impl Session {
         }
         let info = d.info();
         if let Some((server, uri)) = self.lsp_of(d) {
+            // With the text saved, as the editor sends it (a server that
+            // asked for it with `includeText` reads it).
+            let text = if d.buffer.is_large_file() {
+                None
+            } else {
+                d.full_text().ok()
+            };
             server.notify(
                 "textDocument/didSave",
-                json!({"textDocument": {"uri": uri}}),
+                json!({"textDocument": {"uri": uri}, "text": text}),
             );
         }
         let ev = json!({"ev": "doc.saved", "doc": d.id, "info": info});
