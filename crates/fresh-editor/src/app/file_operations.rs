@@ -920,7 +920,9 @@ impl Editor {
         self.active_window_mut().last_auto_revert_poll = self.time_source.now();
 
         // The workspace server follows its documents' files, paced by this
-        // poll: one look per server.
+        // poll: one look per server, once it has every edit made here (a
+        // document it thought unedited would be reverted under them).
+        self.sync_shared_docs();
         let mut servers: Vec<std::sync::Arc<crate::workspace_server::authority::SharedDocs>> =
             Vec::new();
         for (b, _) in self.active_window().shared_docs.iter() {

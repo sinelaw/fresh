@@ -197,7 +197,11 @@ fn allowed(headers: &axum::http::HeaderMap, json: bool) -> bool {
         return false;
     };
     let name = host_name(&host);
-    if !is_loopback_name(name) && BIND_HOST.get().is_none_or(|b| !b.eq_ignore_ascii_case(name)) {
+    if !is_loopback_name(name)
+        && BIND_HOST
+            .get()
+            .is_none_or(|b| !b.eq_ignore_ascii_case(name))
+    {
         return false;
     }
     if let Some(origin) = header(axum::http::header::ORIGIN) {
@@ -211,7 +215,11 @@ fn allowed(headers: &axum::http::HeaderMap, json: bool) -> bool {
     }
     if json {
         let ct = header(axum::http::header::CONTENT_TYPE).unwrap_or_default();
-        if !ct.trim_start().to_ascii_lowercase().starts_with("application/json") {
+        if !ct
+            .trim_start()
+            .to_ascii_lowercase()
+            .starts_with("application/json")
+        {
             return false;
         }
     }
@@ -220,7 +228,11 @@ fn allowed(headers: &axum::http::HeaderMap, json: bool) -> bool {
 
 fn forbidden() -> axum::response::Response {
     use axum::response::IntoResponse;
-    (axum::http::StatusCode::FORBIDDEN, "not from this server's pages").into_response()
+    (
+        axum::http::StatusCode::FORBIDDEN,
+        "not from this server's pages",
+    )
+        .into_response()
 }
 
 /// The server's routes.

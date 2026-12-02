@@ -448,6 +448,46 @@ impl SharedDocs {
         }
     }
 
+    /// Move the file or folder `from` to `to`, and the server's documents
+    /// at or under it with it.
+    pub fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        let io = |e: anyhow::Error| match e.downcast_ref::<std::io::Error>() {
+            Some(io) => std::io::Error::new(io.kind(), e.to_string()),
+            None => std::io::Error::other(e.to_string()),
+        };
+        match &self.link {
+            Link::InProcess { session } => session.fs_rename(from, to).map_err(io),
+            Link::Remote { .. } => {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let Link::Remote { queue, runtime } = &self.link else {
+                    unreachable!()
+                };
+                queue
+                    .send(Job {
+                        op: "fs.rename",
+                        args: serde_json::json!({
+                            "from": from.to_string_lossy(),
+                            "to": to.to_string_lossy(),
+                        }),
+                        reply: Some(tx),
+                    })
+                    .map_err(|_| {
+                        std::io::Error::other("the workspace server's connection is gone")
+                    })?;
+                runtime
+                    .block_on(async { tokio::time::timeout(DOC_TIMEOUT, rx).await })
+                    .map_err(|_| {
+                        std::io::Error::other("fs.rename: the workspace server did not answer")
+                    })?
+                    .map_err(|_| {
+                        std::io::Error::other("the workspace server's connection is gone")
+                    })?
+                    .map(|_| ())
+                    .map_err(io)
+            }
+        }
+    }
+
     /// Look at the documents' files: the editor's file poll paces the
     /// server's (a server elsewhere follows them itself). Off the editor's
     /// thread, as its own poll is, one look at a time; what it changes

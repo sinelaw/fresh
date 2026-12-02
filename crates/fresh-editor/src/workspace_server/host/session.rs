@@ -1304,6 +1304,13 @@ impl Session {
     /// told (`didClose` of the old name, `didOpen` of the new), and their
     /// clients get `doc.renamed`. Held under the documents lock, so no
     /// document opens or saves meanwhile.
+    /// Move the file or folder `from` to `to` on the host, and every
+    /// document at or under it with it (their clients and language servers
+    /// told): the editor's file explorer moves through this too.
+    pub fn fs_rename(&self, from: &Path, to: &Path) -> Result<()> {
+        self.rename(from, to)
+    }
+
     fn rename(&self, from: &Path, to: &Path) -> Result<()> {
         let mut docs = self.docs.lock().unwrap();
         Self::refuse_lazy(&mut docs, from, "moved")?;
