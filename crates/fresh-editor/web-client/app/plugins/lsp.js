@@ -72,7 +72,7 @@ export function activate(app) {
     if (!v) return;
     /** const r: LspLocation[] */
     const r = await ask(v, method, {});
-    if (!r.length) return fresh.message(app, what === "definition" ? fresh.t(app, "lsp.no_definition") : `No ${what} found`);
+    if (!r.length) return fresh.message(app, what === "definition" ? fresh.t(app, "lsp.no_definition", {}) : `No ${what} found`);
     if (r.length === 1) { await goto(r[0].path, r[0].range, null); return; }
     fresh.pick(app, { title, value: "", items: r.map((l) => ({ label: `${rel(l.path)}:${l.range.start.line + 1}`, detail: "", value: l })), onAccept: (it) => { goto(it.value.path, it.value.range, null); }, onChange: (_it) => {}, onCancel: () => {} });
   };
@@ -92,24 +92,28 @@ export function activate(app) {
   // its hooks (`lsp_references`, `lsp_implementation`: the symbol at the
   // cursor and each place, 1-based) go to its own plugin, find_references
   // (editor_plugins.js), which shows them.
-  /** const listed: (String, String, Object, String, String) => Promise<Undefined> */
-  const listed = async (method, hook, params, found1, none) => {
+  /** const listed: (
+   *   String,
+   *   (ViewHandle) => Promise<LspLocation[]>,
+   *   String,
+   *   String,
+   * ) => Promise<Undefined> */
+  const listed = async (hook, request, found1, none) => {
     const v = active();
     if (!v) return;
     const word = fresh.wordAt(app, v.buffer, v.cursor());
     const symbol = word === null ? "" : v.buffer.text(word.start, word.end);
-    /** const r: LspLocation[] */
-    const r = await ask(v, method, params);
-    if (!r.length) return fresh.message(app, fresh.t(app, none));
+    const r = await request(v);
+    if (!r.length) return fresh.message(app, fresh.t(app, none, {}));
     fresh.message(app, fresh.t(app, found1, { count: String(r.length), symbol }));
     fresh.editorHook(app, hook, { symbol, locations: r.map((l) => ({ file: l.path, line: l.range.start.line + 1, column: l.range.start.character + 1 })) });
   };
   const implementation = async () => {
     const v = active();
-    if (v !== null && !fresh.lspOffers(app, v.buffer, "textDocument/implementation")) return fresh.message(app, fresh.t(app, "lsp.implementation_not_supported"));
-    await listed("textDocument/implementation", "lsp_implementation", {}, "lsp.found_implementations", "lsp.no_implementation");
+    if (v !== null && !fresh.lspOffers(app, v.buffer, "textDocument/implementation")) return fresh.message(app, fresh.t(app, "lsp.implementation_not_supported", {}));
+    await listed("lsp_implementation", (v) => ask(v, "textDocument/implementation", {}), "lsp.found_implementations", "lsp.no_implementation");
   };
-  const references = () => listed("textDocument/references", "lsp_references", { context: { includeDeclaration: true } }, "lsp.found_references", "lsp.no_references");
+  const references = () => listed("lsp_references", (v) => ask(v, "textDocument/references", { context: { includeDeclaration: true } }), "lsp.found_references", "lsp.no_references");
 
   // The palette's `@`: the active file's symbols, filtered by what is
   // typed, each previewed as it is selected. Asked once per opening.
@@ -171,7 +175,7 @@ export function activate(app) {
     items: async (q) => {
       if (!q) return [note("Type a symbol's name")];
       const langs = await runningLanguages();
-      if (!langs.length) return [note(fresh.t(app, "lsp.no_servers_running"))];
+      if (!langs.length) return [note(fresh.t(app, "lsp.no_servers_running", {}))];
       /** const out: PaletteItem[] */
       const out = [];
       for (const l of langs) {
@@ -282,7 +286,7 @@ export function activate(app) {
       range: { start: toPos(sel.start), end: toPos(sel.end) },
       context: { diagnostics: diags.map((d) => ({ message: d.message, severity: d.severity, range: { start: toPos(d.start), end: toPos(d.end) } })) },
     });
-    if (!r.length) return fresh.message(app, fresh.t(app, "lsp.no_code_actions"));
+    if (!r.length) return fresh.message(app, fresh.t(app, "lsp.no_code_actions", {}));
     fresh.pick(app, {
       title: "Code actions",
       value: "",

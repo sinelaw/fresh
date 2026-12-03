@@ -208,7 +208,7 @@ export const statusItem = (app, id) => app.statusItem(id);
 export const message = (app, text) => app.setStatus(text);
 // The editor's own words at `key` (`args` filling its `%{name}` parts), in
 // its locale: what a part says where the editor says the same.
-export const t = (app, key, args) => app.t(key, args ?? {});
+export const t = (app, key, args) => app.t(key, args);
 // A failure's text in the status bar: a refused request's detail (the
 // server's own words), else the error as written.
 export const errorText = failure;
