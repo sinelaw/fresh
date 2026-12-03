@@ -276,7 +276,7 @@ export async function scrollToFraction(pane, f) {
   // The document's line count, when its line index is built.
   const lines = b.doc === null ? [] : listOf(b.totalLines).filter((n) => n > 0);
   // A document: the place in it laid out (doc.js).
-  for (const t of drawsDocument(v) ? pane.doc.topAt(f) : []) { v.setDocTop(b.held.starts[t.line], t.px); pane.scheduleRender(); return; }
+  for (const t of drawsDocument(v) ? pane.doc.topAt(v, f) : []) { v.setDocTop(b.held.starts[t.line], t.px); pane.scheduleRender(); return; }
   if (b.full) {
     if (b.text !== null) v.setTop(pane.topAtFraction(v, f));
   } else if (v.opts.wrap && v.mode === "source") {

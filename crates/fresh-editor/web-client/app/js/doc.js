@@ -31,9 +31,13 @@
 // block down to what fills the view, measures each line's top once after
 // writing, and translates the document so the scroll position is at the top.
 //
-// The scrollbar is the document's: the whole document is laid out unseen
-// (`size`), again when what it shows changed, and the view's place is
-// read from it.
+// The scrollbar is the document's: each block's height is kept in the
+// view's DocIndex (docindex.js) and the view's place read from their sums.
+// A block is laid out unseen and measured only when what it draws changed
+// (`size`): its lines' text, their declarations or decorations, a fold
+// over it, a cursor entering or leaving it (its markup shows), or the
+// width. An edit asks the plugins again only for the lines it touched
+// (editor_plugins.js); a view opened asks once for every line.
 //
 // Folds are the view's, as in a source view: a fold hides the lines after
 // its first. A block offers one over what belongs to it: a heading its
@@ -46,7 +50,8 @@ import { applies, active } from "./layout.js";
 import { synAt, cssFor, styleKey, drawnOf, restyler, asMarkup, cssOf, EMPTY } from "./paint.js";
 import { within, escapeHtml } from "./dom.js";
 import { poolOf, take, sameDrawn } from "./pool.js";
-import { some, listOf, found } from "./maybe.js";
+import { some, listOf } from "./maybe.js";
+import { refresh } from "./docindex.js";
 
 // Block kinds that keep their lines (the others are joined into one run).
 const LINES = new Set(["code", "table"]);
@@ -134,9 +139,7 @@ function noDocLines() { return new Map(); }
 function noBlocks() { return new Map(); }
 /** function noUps() => Map<Number, Boolean> */
 function noUps() { return new Map(); }
-// Block tops by first line, and the blocks drawn, typed.
-/** function noTopsByLine() => Map<Number, Number> */
-function noTopsByLine() { return new Map(); }
+// The blocks drawn, typed.
 /** function noDocBlocks() => DocBlock[] */
 function noDocBlocks() { return []; }
 // What hides or replaces source text in a line: a conceal's or markup's
@@ -365,8 +368,10 @@ function walk(ctx, a, z, syn) {
       inline(le, "b");
       inline(le, "a");
       if (z > le && L.hasNewline(li)) {
-        // The line break inside a joined block.
-        const c = concealAt(le);
+        // The line break inside a joined block (before an underline, the
+        // underline's markup: hidden with it, or shown with it).
+        const next = ctx.lineInfo(li + 1);
+        const c = concealAt(le) ?? next.act.find((x) => x.start === le) ?? null;
         if (c) {
           flush();
           out += concealHTML(c, styleAt(le, i));
@@ -375,7 +380,7 @@ function walk(ctx, a, z, syn) {
           li = L.indexOf(b);
           continue;
         }
-        put(" ", le, styleAt(le, i));
+        put(" ", le, next.rev.some((x) => x.start === le) ? asMarkup(styleAt(le, i)) : styleAt(le, i));
       }
     }
     flush();
@@ -426,8 +431,9 @@ function context(v) {
       if (c.end > c.start && laysOut(v, c) && active(c, cursors)) act.push({ start: c.start, end: c.end, text: c.text, parts: c.parts });
     }
     const here = cursors.some((c) => c >= ls && c <= le);
-    // An underline joined to its paragraph is all markup.
-    const marks = (line) => (underlined(base, li) ? (le > ls ? [{ start: ls, end: le, text: "" }] : []) : line.markup);
+    // An underline joined to its paragraph is all markup, from the line
+    // break before it.
+    const marks = (line) => (underlined(base, li) ? [{ start: ls - 1, end: le, text: "" }] : line.markup);
     for (const line of docAt(base, li)) {
       for (const m of marks(line)) {
         if (m.end <= m.start) continue;
@@ -469,19 +475,35 @@ export function foldRange(v, li) {
 
 // Blocks `blocks` drawn, each with the virtual lines above and below its
 // lines, an element reused from `pool` where its HTML is unchanged; and
-// each block's element.
+// each block's group: its element and all the elements drawn for it.
+/** type Group = {el: El, els: El[]} */
 function drawBlocks(ctx, blocks, pool) {
   const drawn = [];
-  const blockEls = [];
+  /** const groups: Group[] */
+  const groups = [];
   for (const blk of blocks) {
+    const at = drawn.length;
     for (let k = blk.first; k <= blk.last; k++) for (const x of ctx.vlines(k)) if (x.above) drawn.push(take(pool, vline(x)));
     const b = take(pool, blockHTML(ctx, blk));
-    blockEls.push(b.el);
     drawn.push(b);
     for (let k = blk.first; k <= blk.last; k++) for (const x of ctx.vlines(k)) if (!x.above) drawn.push(take(pool, vline(x)));
+    groups.push({ el: b.el, els: drawn.slice(at).map((d) => d.el) });
   }
-  return { drawn, blockEls };
+  return { drawn, groups };
 }
+
+// The height element `el` adds to the document: its box and its margins
+// (the document being a column whose margins do not collapse).
+/** function outerHeight(el: El) => Number */
+function outerHeight(el) {
+  const cs = getComputedStyle(el);
+  return el.getBoundingClientRect().height + parseFloat(cs.marginTop) + parseFloat(cs.marginBottom);
+}
+
+// Where group `g` begins: its first element's top less its margin, in
+// px below `y0`.
+/** function groupTop(g: Group, y0: Number) => Number */
+function groupTop(g, y0) { return g.els[0].getBoundingClientRect().top - y0 - parseFloat(getComputedStyle(g.els[0]).marginTop); }
 
 // A table block `blk`; `tog`: its fold toggle. Its columns' alignment is
 // its delimiter row's.
@@ -595,16 +617,14 @@ export class DocView {
     this.content = within(this.el, ".doc-content");
     this.body = within(this.el, ".doc-body");
     this.caretsEl = within(this.el, ".doc-carets");
-    // The whole document laid out unseen (the scrollbar's measure): its
-    // drawn blocks, each block's top by its first line, its height, and
-    // what it was laid out for.
+    // Where the blocks whose height changed are laid out unseen to be
+    // measured (`size`); the document's height and its top padding; where
+    // the first block drawn begins, in document px.
     this.sizerContent = within(this.el, ".doc-sizer .doc-content");
     this.sizerBody = within(this.el, ".doc-sizer .doc-body");
-    this.sized = noDrawn();
-    this.sizedTops = noLineTops();
-    this.sizedFirst = noTopsByLine();
     this.total = 0;
-    this.sizeKey = "";
+    this.padTop = 0;
+    this.firstTop = 0;
     // Where the view is in the document (a list of at most one: none
     // while the document is not laid out): the scrollbar's thumb.
     /** this.place: {at: Number, size: Number}[] */
@@ -624,10 +644,6 @@ export class DocView {
   clear() {
     this.body.textContent = "";
     this.sizerBody.textContent = "";
-    this.sized = [];
-    this.sizedTops = [];
-    this.sizedFirst = noTopsByLine();
-    this.sizeKey = "";
     this.place = [];
     this.caretsEl.textContent = "";
     this.caretsHtml = "";
@@ -643,8 +659,8 @@ export class DocView {
   // are still to come from the buffer's plugins (editor_plugins.js). A
   // frame that would draw one is not drawn (the last stays as it was)
   // and gives the lines to offer, `drawn` false; the frame drawn once
-  // they are declared draws them. The same holds for the unseen layout of
-  // the whole document, which waits (the thumb kept) for every line.
+  // they are declared draws them. The document's height waits (the thumb
+  // kept) for every line's declaration.
   render(v, pending) {
     const pane = v.pane;
     const { cw, lh } = pane.metrics();
@@ -658,14 +674,14 @@ export class DocView {
     // A frame is normally one pass; a jump (keeping a far cursor in view)
     // or an offset beyond what was drawn takes another, from the new top.
     // A pass that would draw a pending line puts back what was drawn.
-    const before = { drawn: this.drawn, dom: this.dom, map: this.map, lineY: this.lineY, blocks: this.blocks, want: this.want, top: v.top, topPx: v.topPx, scrolledTo: v.scrolledTo };
+    const before = { drawn: this.drawn, dom: this.dom, map: this.map, lineY: this.lineY, blocks: this.blocks, want: this.want, sy: this.sy, firstTop: this.firstTop, top: v.top, topPx: v.topPx, scrolledTo: v.scrolledTo };
     let last;
     this.moved = 0;
     for (let pass = 0; pass < 4; pass++) {
       last = this.pass(v, ctx, lh, pending);
       if (last.wait.length > 0) {
         if (!sameDrawn(before.drawn, this.drawn)) this.body.replaceChildren(...before.drawn.map((d) => d.el));
-        this.drawn = before.drawn; this.dom = before.dom; this.map = before.map; this.lineY = before.lineY; this.blocks = before.blocks; this.want = before.want;
+        this.drawn = before.drawn; this.dom = before.dom; this.map = before.map; this.lineY = before.lineY; this.blocks = before.blocks; this.want = before.want; this.sy = before.sy; this.firstTop = before.firstTop;
         v.setDocTop(before.top, before.topPx);
         v.scrolledTo = before.scrolledTo;
         return { drawn: false, wait: last.wait };
@@ -683,49 +699,53 @@ export class DocView {
     return { drawn: true, wait };
   }
 
-  // The whole document laid out unseen, again when what it shows changed
-  // (its text, decorations, folds, width or the lines holding cursors,
-  // whose markup shows): each block's top and the height, read once. Then
-  // where the view is in it, for the scrollbar: the top of the first
-  // block drawn there, plus how far the view is below that block's top.
-  // Gives the lines pending (laid out once they are declared).
+  // The document's height kept (view `v`'s DocIndex): the blocks whose
+  // drawing changed since (their lines edited or redeclared, their
+  // decorations, a fold over them, a cursor come or gone; every block
+  // when the width or line height changed) laid out unseen and measured,
+  // nothing else. Then where the view is in it, for the scrollbar: the
+  // height above the first block drawn, plus how far the view is below
+  // that block's start. Gives the lines pending (measured once they are
+  // declared).
   size(v, ctx, w, lh, pending) {
     const { L } = ctx;
     if (!v.buf.full) { this.place = []; return []; }
-    const key = `${v.buf.id}:${v.buf.textGen}:${v.buf.decor.gen}:${w}:${lh}:${v.folds.map((f) => `${f.start}-${f.end}`).join()}:${ctx.cursors.map((c) => L.indexOf(c)).join()}`;
-    if (key !== this.sizeKey) {
-      const all = [];
-      for (let k = 0; k < L.count; k++) all.push(k);
-      const wait = pending(all);
-      if (wait.length > 0) return wait;
-      const blocks = [];
-      for (let k = shownFrom(ctx, 0, 1); k < L.count; k = shownFrom(ctx, blocks[blocks.length - 1].last + 1, 1)) blocks.push(blockAt(ctx.base, k));
-      const out = drawBlocks(ctx, blocks, poolOf(this.sized));
-      if (!sameDrawn(out.drawn, this.sized)) this.sizerBody.replaceChildren(...out.drawn.map((d) => d.el));
-      this.sized = out.drawn;
-      const y0 = this.sizerContent.getBoundingClientRect().top;
-      this.sizedTops = blocks.map((b, i) => ({ line: b.first, y: out.blockEls[i].getBoundingClientRect().top - y0 }));
-      this.sizedFirst = new Map(this.sizedTops.map((t) => [t.line, t.y]));
-      this.total = this.sizerContent.getBoundingClientRect().height;
-      this.sizeKey = key;
-    }
+    const ix = v.docIndex;
+    if (!ix.ready) ix.reset(L.count);
+    const key = `${w}:${lh}`;
+    if (ix.key !== key) { ix.dirtyAll(); ix.key = key; }
+    ix.cursorsAt(L, ctx.d, ctx.cursors);
+    ix.foldsAre(v.folds);
+    const shows = (b) => { for (let k = b.first; k <= b.last; k++) if (ctx.hidden(k).length === 0) return true; return false; };
+    const wait = refresh(ix, (li) => blockAt(ctx.base, li), pending, shows, (blocks) => this.measure(ctx, blocks));
+    if (wait.length > 0) return wait;
+    const cs = getComputedStyle(this.content);
+    this.padTop = parseFloat(cs.paddingTop);
+    this.total = this.padTop + ix.total() + parseFloat(cs.paddingBottom);
     const h = v.pane.size.h > 0 ? v.pane.size.h : v.pane.surfaceEl.clientHeight;
-    const first = this.blocks.slice(0, 1).flatMap((b) => found(this.sizedFirst.get(b.first)).flatMap((y) => this.lineY.filter((t) => t.line === b.first).map((t) => y - t.y)));
-    this.place = first.map((dy) => ({ at: Math.max(0, Math.min(1, (this.sy + dy) / Math.max(1, this.total))), size: Math.min(1, h / Math.max(1, this.total)) }));
+    const y = this.padTop + ix.before(this.blocks[0].first) + this.sy - this.firstTop;
+    this.place = [{ at: Math.max(0, Math.min(1, y / Math.max(1, this.total))), size: Math.min(1, h / Math.max(1, this.total)) }];
     return [];
   }
 
-  // The view's top for the scrollbar's place `f` (a fraction of the laid
-  // out document): the block there and how far into it (a list of at
-  // most one: none while the document is not laid out).
-  /** method topAt(f: Number) => {line: Number, px: Number}[] */
-  topAt(f) {
-    const tops = this.sizedTops;
-    if (tops.length === 0) return [];
-    const y = f * this.total;
-    let k = 0;
-    while (k + 1 < tops.length && tops[k + 1].y <= y) k++;
-    return [{ line: tops[k].line, px: y - tops[k].y }];
+  // Blocks `blocks`' heights: laid out unseen, each with its virtual lines.
+  /** method measure(ctx: Object, blocks: DocBlock[]) => Number[] */
+  measure(ctx, blocks) {
+    if (blocks.length === 0) return [];
+    const { drawn, groups } = drawBlocks(ctx, blocks, poolOf(noDrawn()));
+    this.sizerBody.replaceChildren(...drawn.map((d) => d.el));
+    const hs = groups.map((g) => g.els.reduce((sum, el) => sum + outerHeight(el), 0));
+    this.sizerBody.textContent = "";
+    return hs;
+  }
+
+  // View `v`'s top for the scrollbar's place `f` (a fraction of the
+  // document's height): the block there and how far into it (a list of
+  // at most one: none while the height is not known).
+  /** method topAt(v: View, f: Number) => {line: Number, px: Number}[] */
+  topAt(v, f) {
+    if (this.place.length === 0) return [];
+    return v.docIndex.lineAt(f * this.total - this.padTop);
   }
 
   pass(v, ctx, lh, pending) {
@@ -758,14 +778,15 @@ export class DocView {
     if (wait.length > 0) return { again: false, carets: [], wait };
 
     // Write: each block's HTML, its element reused while that is unchanged.
-    const { drawn, blockEls } = drawBlocks(ctx, blocks, poolOf(this.drawn));
+    const { drawn, groups } = drawBlocks(ctx, blocks, poolOf(this.drawn));
     if (!sameDrawn(drawn, this.drawn)) this.body.replaceChildren(...drawn.map((d) => d.el));
     this.drawn = drawn;
     this.blocks = blocks;
 
-    // Read: the pieces, and each line's top (a block's first line: the
-    // block's top; others: their first piece; a line drawing nothing: the
-    // line before it).
+    // Read: the pieces, and each line's top (a block's first line: where
+    // its group begins, as the document's height counts it (docindex.js);
+    // others: their first piece; a line drawing nothing: the line before
+    // it).
     const cr = this.content.getBoundingClientRect();
     const y0 = cr.top;
     const dom = noPieces();
@@ -779,7 +800,8 @@ export class DocView {
     this.dom = dom;
     this.map = [...dom].sort((a, b) => a.start - b.start);
     const ys = new Map();
-    blocks.forEach((blk, i) => { ys.set(blk.first, blockEls[i].getBoundingClientRect().top - y0); });
+    blocks.forEach((blk, i) => { ys.set(blk.first, groupTop(groups[i], y0)); });
+    this.firstTop = ys.get(blocks[0].first) ?? 0;
     for (const e of dom) {
       const li = L.indexOf(e.start);
       if (li >= 0 && !ys.has(li)) ys.set(li, e.el.getBoundingClientRect().top - y0);
@@ -994,7 +1016,7 @@ export class DocView {
   // the document's ends).
   scrollBy(v, dy) {
     v.setDocTop(v.top, v.topPx + dy);
-    this.render(v);
+    v.pane.renderDoc(v);
     return dy + this.moved;
   }
 

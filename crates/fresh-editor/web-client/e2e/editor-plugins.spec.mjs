@@ -374,10 +374,12 @@ test("markdown_compose's dual mode shows the source beside its document in the f
   await ed.open("dual.md");
   await ed.command("Markdown: Toggle Source/Compose Dual Mode");
   await expect(ed.status).toHaveText("Markdown: Source/Compose Dual Mode");
-  // The file's tab, the only one, shows the two panels: the source on the
-  // left (it has the keys), the document on the right.
+  // The file's own tab (its only one; the group has none of its own)
+  // shows the two panels: the source on the left (it has the keys), the
+  // document on the right.
   const group = page.locator(".group-host");
-  await expect(group.locator(":scope > .tabs .tab")).toHaveCount(1);
+  await expect(page.locator(".tab", { hasText: /dual\.md×$/ })).toHaveCount(1);
+  await expect(page.locator(".tab", { hasText: "(Source/Compose)" })).toHaveCount(0);
   await expect(group.locator(":scope > .tabs .tab.active")).toHaveText(/dual\.md×$/);
   const panels = group.locator(".pane.panel");
   await expect(panels).toHaveCount(2);

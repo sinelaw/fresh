@@ -228,10 +228,15 @@ run) offers it and leaves the last frame as it was, and the frame after
 draws it as declared. Home and End go to the start and end of the line as
 drawn (a wrapped paragraph's visual line); Alt+drag selects the block
 between the bytes drawn under its corners (their source lines and
-columns). The scrollbar is the document's: the whole document is laid
-out unseen (again when its text, decorations, folds, width or cursor
-lines change), so the thumb's place and size, and a click or drag on it,
-are by the document's real height. The terminal editor checks a
+columns). The scrollbar is the document's: each block's height is kept
+line by line with the text (`docindex.js`, chunked sums), and only a block
+whose drawing changed is laid out unseen and measured again (its lines
+edited or redeclared, their decorations, a fold over it, a cursor entering
+or leaving it; every block once when the width changes), so the thumb's
+place and size, and a click or drag on it, are by the document's real
+height. An edit moves the lines the plugins have seen as the editor moves
+them (`adjust_seen_byte_ranges_for_edit`): only the lines it touched are
+offered again; a document opened is offered all its lines once. The terminal editor checks a
 declaration (an invalid one throws) and keeps nothing of it: it draws its
 compose views in cells. A buffer
 group (`createBufferGroup`) is a tab of the split it was made in: shown,

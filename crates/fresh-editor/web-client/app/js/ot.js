@@ -70,3 +70,23 @@ export function shiftPos(p, op, right) {
   if (p > op.pos) return op.pos;
   return p;
 }
+
+// Byte ranges ("start:end" keys) moved through primitive `op`, as the
+// editor moves the lines its plugins have seen
+// (`adjust_seen_byte_ranges_for_edit`): a range ending at or before the
+// edit is kept, one wholly after it moves with the text, one it touches
+// (or whose start it inserts at) is dropped. An edit changing the number
+// of lines drops nothing more: the lines after it only moved.
+/** function movedRanges(keys: Set<String>, op: Op) => Set<String> */
+export function movedRanges(keys, op) {
+  const end = op.t === "del" ? op.pos + op.len : op.pos;
+  const d = op.t === "ins" ? len(op) : -op.len;
+  /** const kept: Set<String> */
+  const kept = new Set();
+  for (const k of keys) {
+    const [s, e] = k.split(":").map(Number);
+    if (e <= op.pos) kept.add(k);
+    else if (s >= end && s > op.pos) kept.add(`${s + d}:${e + d}`);
+  }
+  return kept;
+}

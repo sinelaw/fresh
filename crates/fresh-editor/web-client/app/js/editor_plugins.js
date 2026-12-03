@@ -22,7 +22,7 @@ import { bufferHandle } from "./host.js";
 import { lspPosition } from "./app.js";
 import { pathToFileUri, fileUriToPath, syncMap } from "./wasm.js";
 import { givenPrompt, givenItem } from "./palette.js";
-import { insOp, delOp } from "./ot.js";
+import { insOp, delOp, movedRanges } from "./ot.js";
 import { byteLen } from "./utf8.js";
 import { textWidth } from "./clusters.js";
 
@@ -321,7 +321,7 @@ export class EditorPlugins {
     // tells its own edits (`after_insert`, `after_delete`), then
     // `buffer_modified` for every change.
     app.host.onBuffer("buffer.changed", (b, change) => {
-      for (const op of change.ops) this.moveSeen(b.id, op, change.gone);
+      for (const op of change.ops) this.moveSeen(b.id, op);
       if (change.local) for (const op of change.ops) this.edited(b.id, op, change.gone);
       this.fire("buffer_modified", { buffer_id: b.id, window_id: WINDOW });
     });
@@ -408,27 +408,12 @@ export class EditorPlugins {
   /** method configChanged() => Undefined */
   configChanged() { this.fire("config_changed", {}); }
 
-  // The lines offered to buffer `id`'s plugins moved through edit `op`
-  // (`gone`: the text it deleted, when known), as the editor moves them
-  // (`adjust_seen_byte_ranges_for_edit`): those before it kept, those
-  // after it moved, those it touched dropped; all of them dropped when it
-  // changed the number of lines.
-  /** method moveSeen(id: Number, op: Op, gone: String[]) => Undefined */
-  moveSeen(id, op, gone) {
-    for (const seen of found(this.seen.get(id))) {
-      const lines = op.t === "ins" ? op.text.includes("\n") : gone.map((g) => g.includes("\n")).at(0) ?? true;
-      if (lines) { this.seen.delete(id); return; }
-      const end = op.t === "del" ? op.pos + op.len : op.pos;
-      const d = op.t === "ins" ? byteLen(op.text) : -op.len;
-      /** const kept: Set<String> */
-      const kept = new Set();
-      for (const k of seen) {
-        const [s, e] = k.split(":").map(Number);
-        if (e <= op.pos) kept.add(k);
-        else if (s >= end && s > op.pos) kept.add(`${s + d}:${e + d}`);
-      }
-      this.seen.set(id, kept);
-    }
+  // The lines offered to buffer `id`'s plugins moved through edit `op`,
+  // as the editor moves them (ot.js `movedRanges`): only the lines it
+  // touched are offered again.
+  /** method moveSeen(id: Number, op: Op) => Undefined */
+  moveSeen(id, op) {
+    for (const seen of found(this.seen.get(id))) this.seen.set(id, movedRanges(seen, op));
   }
 
   // Edit `op` made here to buffer `id`: the editor's `after_insert` or

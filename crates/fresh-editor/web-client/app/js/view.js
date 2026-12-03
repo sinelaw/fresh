@@ -16,6 +16,7 @@ import { EMPTY, synAt, cssFor, styleKey, restyler, collisionRestyler, withWavy, 
 import { LineSyntax } from "./hl.js";
 import { poolOf, take, sameDrawn } from "./pool.js";
 import { DocView, drawsDocument, laysOut, hiding } from "./doc.js";
+import { DocIndex } from "./docindex.js";
 
 
 let nextPaneId = 1;
@@ -193,6 +194,8 @@ export class View {
     this.topPx = 0;
     // Where the rows of its long lines start, at its width (rows.js).
     this.index = new RowIndex();
+    // Its height as a document (doc.js), kept line by line.
+    this.docIndex = new DocIndex();
     // Every cursor: position, selection anchor (or null) and the column
     // vertical motion aims for. The first is the primary.
     this.cursors = [cursorAt(0)];
@@ -234,6 +237,7 @@ export class View {
     this.cursors = this.cursors.map((c) => shiftCursor(c, sp));
     this._top = sp(this._top, false);
     this.scrolledTo = sp(this.scrolledTo, false);
+    this.docIndex.shift(op);
   }
   selection() { return sel(this.cursors[0]); }
   selections() { return this.cursors.flatMap((c) => listOf(sel(c))); }
@@ -433,8 +437,9 @@ export class Pane {
       v.shift(op);
       if (this.shown.includes(v)) this.sinceDrawn.push(op);
     });
-    const offText = v.buf.followText((c) => { v.index.change(c); });
-    this.unfollow.set(v, () => { offOps(); offText(); });
+    const offText = v.buf.followText((c) => { v.index.change(c); v.docIndex.change(c, v.buf); });
+    const offDecor = v.buf.decor.watch((s, e) => { for (const L of listOf(v.buf.text)) v.docIndex.touch(L, s, e); });
+    this.unfollow.set(v, () => { offOps(); offText(); offDecor(); });
   }
   untrack(v) {
     for (const off of found(this.unfollow.get(v))) off();

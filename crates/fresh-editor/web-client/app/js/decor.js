@@ -98,6 +98,30 @@ export class Decor {
     // breaks, inline texts and virtual lines added or removed (rows.js keys its index by
     // it; an edit moves them with the text, which the index follows).
     this.layoutGen = 0;
+    // Who follows the ranges whose drawing changed (`watch`), and the
+    // activation scopes' markers.
+    /** this.watchers: Set<(Number, Number) => Undefined> */
+    this.watchers = new Set();
+    /** this.scopeMarks: Set<Number> */
+    this.scopeMarks = new Set();
+  }
+
+  // Follow the ranges whose drawing changes: `fn(start, end)` for each
+  // overlay, conceal, activation scope, soft break, inline text, virtual
+  // line or document line added or removed. Returns the unfollowing.
+  /** method watch(fn: (Number, Number) => Undefined) => () => Undefined */
+  watch(fn) {
+    this.watchers.add(fn);
+    return () => { this.watchers.delete(fn); };
+  }
+  /** method touched(start: Number, end: Number) => Undefined */
+  touched(start, end) { for (const f of this.watchers) f(start, end); }
+
+  // The activation scopes holding byte `p` (`layout.js` `active`: from
+  // their start up to their end), as they are now.
+  /** method scopesAt(p: Number) => Range[] */
+  scopesAt(p) {
+    return this.markers.query(p, p + 1).filter((m) => this.scopeMarks.has(m.id) && p >= m.start && p < m.end).map((m) => ({ start: m.start, end: m.end }));
   }
 
   // Move every position through primitive `op` (ot.js).
@@ -232,10 +256,14 @@ export class Decor {
   // Item `id`'s activation scope (none: it is always active).
   /** method scoped(id: Number, scope: Range | Null) => Undefined */
   scoped(id, scope) {
-    if (scope !== null) this.scopes.set(id, this.markers.span(scope.start, Math.max(scope.start, scope.end), LEFT, RIGHT));
+    if (scope === null) return;
+    const r = this.markers.span(scope.start, Math.max(scope.start, scope.end), LEFT, RIGHT);
+    this.scopes.set(id, r);
+    this.scopeMarks.add(r);
+    this.touched(scope.start, scope.end);
   }
 
-  addOverlay(o) { const id = this.range(o.start, o.end); this.overlays.set(id, o); this.joined(o.ns, id); }
+  addOverlay(o) { const id = this.range(o.start, o.end); this.overlays.set(id, o); this.joined(o.ns, id); this.touched(o.start, o.end); }
   /** method addConceal(c: Conceal) => Undefined */
   addConceal(c) {
     this.layoutGen++;
@@ -243,6 +271,7 @@ export class Decor {
     this.conceals.set(id, c);
     this.scoped(id, c.scope);
     this.joined(c.ns, id);
+    this.touched(c.start, c.end);
   }
   /** method addBreak(k: SoftBreak) => Undefined */
   addBreak(k) {
@@ -251,6 +280,7 @@ export class Decor {
     this.breaks.set(id, k);
     this.scoped(id, k.scope);
     this.joined(k.ns, id);
+    this.touched(k.pos, k.pos);
   }
   // A plugin's marker `key` (one there by that key is replaced).
   /** method setPluginMarker(m: PluginMarker) => Undefined */
@@ -271,8 +301,8 @@ export class Decor {
     }
     return false;
   }
-  addInline(t) { this.layoutGen++; const id = this.markers.point(t.pos, t.side === "before" ? RIGHT : LEFT); this.inlines.set(id, t); this.joined(t.ns, id); }
-  addLine(l) { this.layoutGen++; const id = this.markers.point(l.pos, LEFT); this.lines.set(id, l); this.joined(l.ns, id); }
+  addInline(t) { this.layoutGen++; const id = this.markers.point(t.pos, t.side === "before" ? RIGHT : LEFT); this.inlines.set(id, t); this.joined(t.ns, id); this.touched(t.pos, t.pos); }
+  addLine(l) { this.layoutGen++; const id = this.markers.point(l.pos, LEFT); this.lines.set(id, l); this.joined(l.ns, id); this.touched(l.pos, l.pos); }
   addGutter(g) { const id = this.markers.point(g.start, LEFT); this.gutters.set(id, g); this.joined(g.ns, id); }
   // A document line at byte `ls` (`d`: its declaration, checked by the
   // caller), in namespace `ns`.
@@ -295,6 +325,7 @@ export class Decor {
       markup: d.markup.map((m) => ({ id: this.range(m.start, m.end), text: m.text })),
     });
     this.joined(ns, id);
+    this.touched(ls, ls);
   }
   /** method addScroll(m: ScrollMark) => Undefined */
   addScroll(m) { const id = this.range(m.start, m.end); this.scrolls.set(id, m); this.joined(m.ns, id); }
@@ -311,8 +342,17 @@ export class Decor {
   // Remove item `id` of namespace `ns`, with its markers.
   remove(ns, id) {
     if (this.conceals.has(id) || this.breaks.has(id) || this.inlines.has(id) || this.lines.has(id)) this.layoutGen++;
+    if ([this.overlays, this.conceals, this.breaks, this.inlines, this.lines, this.docLines].some((k) => k.has(id))) {
+      const p = this.markers.get(id);
+      this.touched(p.start, p.end);
+    }
     this.markers.delete(id);
-    for (const r of found(this.scopes.get(id))) this.markers.delete(r);
+    for (const r of found(this.scopes.get(id))) {
+      const p = this.markers.get(r);
+      this.touched(p.start, p.end);
+      this.markers.delete(r);
+      this.scopeMarks.delete(r);
+    }
     for (const l of found(this.docLines.get(id))) {
       for (const c of l.cells) this.markers.delete(c);
       for (const m of l.markup) this.markers.delete(m.id);
