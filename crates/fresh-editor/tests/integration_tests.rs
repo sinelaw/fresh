@@ -45,6 +45,7 @@ fn test_buffer_cursor_adjustment_on_insert() {
     state.apply(
         &mut cursors,
         &Event::AddCursor {
+            sticky_column: None,
             cursor_id: CursorId(1),
             position: 6,
             anchor: None,
@@ -111,6 +112,7 @@ fn test_buffer_cursor_adjustment_on_delete() {
     state.apply(
         &mut cursors,
         &Event::AddCursor {
+            sticky_column: None,
             cursor_id: CursorId(1),
             position: 16,
             anchor: None,
@@ -312,6 +314,7 @@ fn test_multi_cursor_normalization() {
     state.apply(
         &mut cursors,
         &Event::AddCursor {
+            sticky_column: None,
             cursor_id: CursorId(1),
             position: 5,
             anchor: None,
@@ -321,6 +324,7 @@ fn test_multi_cursor_normalization() {
     state.apply(
         &mut cursors,
         &Event::AddCursor {
+            sticky_column: None,
             cursor_id: CursorId(2),
             position: 6,
             anchor: None,
@@ -897,6 +901,7 @@ mod event_inverse_tests {
     #[test]
     fn test_add_cursor_inverse() {
         let event = Event::AddCursor {
+            sticky_column: None,
             cursor_id: CursorId(2),
             position: 42,
             anchor: Some(10),
@@ -909,6 +914,7 @@ mod event_inverse_tests {
                 cursor_id,
                 position,
                 anchor,
+                ..
             } => {
                 assert_eq!(cursor_id, CursorId(2));
                 assert_eq!(position, 42);
@@ -921,6 +927,7 @@ mod event_inverse_tests {
     #[test]
     fn test_remove_cursor_inverse() {
         let event = Event::RemoveCursor {
+            sticky_column: None,
             cursor_id: CursorId(3),
             position: 100,
             anchor: None,
@@ -933,6 +940,7 @@ mod event_inverse_tests {
                 cursor_id,
                 position,
                 anchor,
+                ..
             } => {
                 assert_eq!(cursor_id, CursorId(3));
                 assert_eq!(position, 100);

@@ -347,12 +347,20 @@ impl Editor {
             return;
         }
 
-        if let Event::MoveCursor {
-            new_position,
-            new_anchor,
-            ..
-        } = event
-        {
+        // A cursor added by an Alt-click lands where the click was, just as
+        // a moved one does.
+        let target = match event {
+            Event::MoveCursor {
+                new_position,
+                new_anchor,
+                ..
+            } => Some((new_position, new_anchor)),
+            Event::AddCursor {
+                position, anchor, ..
+            } => Some((position, anchor)),
+            _ => None,
+        };
+        if let Some((new_position, new_anchor)) = target {
             let buffer_id = self.active_buffer();
             self.active_window_mut().position_history.record_movement(
                 buffer_id,

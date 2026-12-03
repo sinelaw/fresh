@@ -787,3 +787,40 @@ fn painted_cursor_columns(harness: &EditorTestHarness, row: u16) -> Vec<u16> {
         })
         .collect()
 }
+
+/// Alt-click places its new cursor where a plain click would put the caret:
+/// past the end of a line, at the clicked column. And it tells a cursor out
+/// in virtual space from one at the same line's end — clicking the line end
+/// adds a cursor there rather than removing the one further right.
+#[test]
+fn test_alt_click_past_eol_adds_virtual_cursor() {
+    let mut harness = harness_with_mode(VirtualSpaceMode::On);
+    harness.load_buffer_from_text("xyz\nab").unwrap();
+    let (x0, y0) = harness.find_text_on_screen("ab").expect("line visible");
+
+    // Three columns past the end of "ab".
+    harness.mouse_alt_click(x0 + 5, y0).unwrap();
+    // At the end of "ab": a different cursor, added...
+    harness.mouse_alt_click(x0 + 2, y0).unwrap();
+    // ...and removed again by the same click, leaving the virtual one.
+    harness.mouse_alt_click(x0 + 2, y0).unwrap();
+
+    harness.type_text("X").unwrap();
+    harness.assert_buffer_content("Xxyz\nab   X");
+}
+
+/// Alt-click below the last line parks the new cursor on a virtual line,
+/// as a plain click does. Typing materializes the lines once: the next
+/// keystroke goes on the same line, not further down.
+#[test]
+fn test_alt_click_below_last_line_types_on_one_line() {
+    let mut harness = harness_with_mode(VirtualSpaceMode::On);
+    harness.load_buffer_from_text("ab").unwrap();
+    let (x0, y0) = harness.find_text_on_screen("ab").expect("line visible");
+
+    // Two rows below the only line, three columns in; the original cursor
+    // stays at the start of the buffer.
+    harness.mouse_alt_click(x0 + 3, y0 + 2).unwrap();
+    harness.type_text("XY").unwrap();
+    harness.assert_buffer_content("XYab\n\n   XY");
+}

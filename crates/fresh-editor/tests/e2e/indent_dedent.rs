@@ -573,6 +573,7 @@ fn test_multicursor_indent_with_selections() {
     harness
         .editor_mut()
         .apply_event_to_active_buffer(&Event::AddCursor {
+            sticky_column: None,
             cursor_id: CursorId(1),
             position: 4,
             anchor: Some(0),
@@ -582,6 +583,7 @@ fn test_multicursor_indent_with_selections() {
     harness
         .editor_mut()
         .apply_event_to_active_buffer(&Event::AddCursor {
+            sticky_column: None,
             cursor_id: CursorId(2),
             position: 13,
             anchor: Some(9),
@@ -591,6 +593,7 @@ fn test_multicursor_indent_with_selections() {
     harness
         .editor_mut()
         .apply_event_to_active_buffer(&Event::AddCursor {
+            sticky_column: None,
             cursor_id: CursorId(3),
             position: 22,
             anchor: Some(18),

@@ -1318,6 +1318,9 @@ pub struct Window {
     /// inside a window).
     pub previous_click_time: Option<std::time::Instant>,
     pub previous_click_position: Option<(u16, u16)>,
+    /// The modifiers the previous press was made with: a press with other
+    /// modifiers starts a new run rather than counting as its next click.
+    pub previous_click_modifiers: crossterm::event::KeyModifiers,
     pub click_count: u8,
 
     /// GPM software-cursor position for this window (when GPM is
@@ -2258,8 +2261,8 @@ impl Window {
                     // `scrollToWidget`, a virtual buffer's
                     // `initialCursorLine`, and the focus↔caret seat — are
                     // all absolute placements, none of them a vertical
-                    // motion.
-                    cursor.sticky_column = None;
+                    // motion. The same goes for virtual lines it floated on.
+                    cursor.forget_goal();
                     view_state
                         .buffer_tab_state_mut()
                         .ensure_cursor_visible(&mut state.buffer, &state.marker_list);
@@ -2769,6 +2772,7 @@ impl Window {
             chord_state: Vec::new(),
             previous_click_time: None,
             previous_click_position: None,
+            previous_click_modifiers: crossterm::event::KeyModifiers::NONE,
             click_count: 0,
             mouse_cursor_position: None,
             gpm_active: false,

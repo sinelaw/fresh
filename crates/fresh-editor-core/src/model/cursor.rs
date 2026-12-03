@@ -113,6 +113,16 @@ impl Cursor {
         self.anchor.map_or(self.position, |a| a.max(self.position))
     }
 
+    /// Forget where the cursor was heading: the goal column vertical motion
+    /// aims for, and any virtual lines it floats on below the buffer end.
+    /// For every change that puts the cursor somewhere it did not walk to —
+    /// an edit it made, or an absolute placement — after which both describe
+    /// a place the cursor no longer is.
+    pub fn forget_goal(&mut self) {
+        self.sticky_column = None;
+        self.virtual_lines_below = 0;
+    }
+
     /// Clear the selection, keeping only the position
     pub fn clear_selection(&mut self) {
         self.anchor = None;
@@ -250,13 +260,62 @@ impl Cursors {
     }
 
     /// Insert a cursor with a specific ID (for undo/redo)
+    ///
+    /// The cursor becomes the primary when its id is above every live one —
+    /// always so for a newly added cursor, whose id comes from
+    /// [`Self::next_id`]. An undo that brings back an older cursor leaves
+    /// the primary where it is — unless it outranks every cursor left, as
+    /// the primary it was usually did: removing the primary hands the role
+    /// to the highest id left (see [`Self::remove`]), so bringing it back
+    /// hands it back.
     pub fn insert_with_id(&mut self, id: CursorId, cursor: Cursor) {
+        let highest = self.cursors.keys().all(|live| live.0 < id.0);
         self.cursors.insert(id, cursor);
-        self.primary_id = id; // New cursor becomes primary
-                              // Update next_id if necessary to avoid collisions
+        if highest {
+            self.primary_id = id;
+        }
+        // Update next_id if necessary to avoid collisions
         if id.0 >= self.next_id {
             self.next_id = id.0 + 1;
         }
+    }
+
+    /// The id the next added cursor should take: one past every id this set
+    /// has ever held, so it can never overwrite a live cursor. (Allocating
+    /// from [`Self::count`] could, once a cursor in the middle was removed.)
+    pub fn next_id(&self) -> CursorId {
+        CursorId(self.next_id)
+    }
+
+    /// Ids for several cursors added at once, in order: [`Self::next_id`]
+    /// and those after it.
+    pub fn fresh_ids(&self) -> impl Iterator<Item = CursorId> {
+        (self.next_id..).map(CursorId)
+    }
+
+    /// The cursor that survives collapsing to one — the lowest id, the
+    /// oldest — and a `RemoveCursor` for each of the others, in id order so
+    /// the logged events do not depend on hash order. What `Esc` and a plain
+    /// click both do.
+    pub fn collapse_to_oldest(&self) -> (CursorId, Vec<crate::model::event::Event>) {
+        let kept = self
+            .cursors
+            .keys()
+            .copied()
+            .min_by_key(|id| id.0)
+            .expect("Should have at least one cursor");
+        let mut others: Vec<(CursorId, &Cursor)> = self
+            .cursors
+            .iter()
+            .filter(|(id, _)| **id != kept)
+            .map(|(id, c)| (*id, c))
+            .collect();
+        others.sort_by_key(|(id, _)| id.0);
+        let removals = others
+            .into_iter()
+            .map(|(id, c)| crate::model::event::Event::remove_cursor(id, c))
+            .collect();
+        (kept, removals)
     }
 
     /// Remove a cursor by ID
@@ -268,35 +327,17 @@ impl Cursors {
 
         let cursor = self.cursors.remove(&id);
 
-        // If we removed the primary cursor, pick a new primary
+        // If we removed the primary cursor, the most recently added one
+        // left takes over — deterministically, not in hash order.
         if id == self.primary_id {
             self.primary_id = *self
                 .cursors
                 .keys()
-                .next()
+                .max_by_key(|id| id.0)
                 .expect("Should have at least one cursor remaining");
         }
 
         cursor
-    }
-
-    /// Remove all cursors except the first one (original cursor)
-    /// When exiting multi-cursor mode, return to the original cursor position
-    pub fn remove_secondary(&mut self) {
-        // Find the cursor with the minimum ID (the original/first cursor)
-        let first_id = *self
-            .cursors
-            .keys()
-            .min_by_key(|id| id.0)
-            .expect("Should have at least one cursor");
-        let first_cursor = *self
-            .cursors
-            .get(&first_id)
-            .expect("First cursor should exist");
-
-        self.cursors.clear();
-        self.cursors.insert(first_id, first_cursor);
-        self.primary_id = first_id; // Update primary to be the first cursor
     }
 
     /// Get all cursor IDs
@@ -360,9 +401,10 @@ impl Cursors {
             self.cursors.insert(id, cursor);
         }
 
-        // Ensure primary cursor still exists
+        // Ensure primary cursor still exists: the most recently added one
+        // left takes over, as in `remove` — not whichever hashes first.
         if !self.cursors.contains_key(&self.primary_id) {
-            if let Some(id) = self.cursors.keys().next() {
+            if let Some(id) = self.cursors.keys().max_by_key(|id| id.0) {
                 self.primary_id = *id;
             }
         }
@@ -391,6 +433,32 @@ impl Default for Cursors {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A newly added cursor becomes the primary; an undo that brings back
+    /// an older one does not take the role from a newer primary, but one that
+    /// brings back the removed primary hands it back.
+    #[test]
+    fn test_insert_with_id_primary_follows_highest_id() {
+        let mut cursors = Cursors::new();
+        cursors.insert_with_id(cursors.next_id(), Cursor::new(5));
+        cursors.insert_with_id(cursors.next_id(), Cursor::new(9));
+        assert_eq!(cursors.primary_id(), CursorId(2));
+
+        // Remove and restore a secondary: the primary stays.
+        let c1 = cursors.remove(CursorId(1)).unwrap();
+        cursors.insert_with_id(CursorId(1), c1);
+        assert_eq!(cursors.primary_id(), CursorId(2));
+
+        // Remove the primary: the highest id left takes over; restoring it
+        // gives the role back.
+        let c2 = cursors.remove(CursorId(2)).unwrap();
+        assert_eq!(cursors.primary_id(), CursorId(1));
+        cursors.insert_with_id(CursorId(2), c2);
+        assert_eq!(cursors.primary_id(), CursorId(2));
+
+        // Ids are never reused.
+        assert_eq!(cursors.next_id(), CursorId(3));
+    }
 
     #[test]
     fn test_cursor_new() {
@@ -448,17 +516,6 @@ mod tests {
         assert_eq!(cursors.get(id).unwrap().position, 10);
 
         cursors.remove(id);
-        assert_eq!(cursors.count(), 1);
-    }
-
-    #[test]
-    fn test_cursors_remove_secondary() {
-        let mut cursors = Cursors::new();
-        cursors.add(Cursor::new(10));
-        cursors.add(Cursor::new(20));
-        assert_eq!(cursors.count(), 3);
-
-        cursors.remove_secondary();
         assert_eq!(cursors.count(), 1);
     }
 

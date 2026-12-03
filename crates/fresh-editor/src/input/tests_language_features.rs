@@ -111,7 +111,7 @@ mod tests {
 
     // --- Multi-Cursor Tests ---
 
-    use crate::model::event::{CursorId, Event};
+    use crate::model::event::Event;
 
     // Helper to apply the result of add_cursor_at_next_match to the state
     fn perform_add_cursor_at_next_match(
@@ -121,16 +121,7 @@ mod tests {
         let result = add_cursor_at_next_match(state, cursors);
         if let AddCursorResult::Success { cursor, .. } = &result {
             // Manually apply the change to the state since add_cursor_at_next_match is pure
-            // We use a high ID to avoid conflicts in simple tests
-            let next_id = CursorId(cursors.iter().count());
-            state.apply(
-                cursors,
-                &Event::AddCursor {
-                    cursor_id: next_id,
-                    position: cursor.position,
-                    anchor: cursor.anchor,
-                },
-            );
+            state.apply(cursors, &Event::add_cursor(cursors.next_id(), cursor));
         }
         result
     }
@@ -242,6 +233,7 @@ mod tests {
         state.apply(
             &mut cursors,
             &Event::AddCursor {
+                sticky_column: None,
                 cursor_id: CursorId(1),
                 position: 3,
                 anchor: Some(0),

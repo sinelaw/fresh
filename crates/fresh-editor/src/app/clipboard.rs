@@ -1648,20 +1648,14 @@ impl Editor {
                 cursor,
                 total_cursors,
             } => {
-                // Create AddCursor event with the next cursor ID
-                let next_id = CursorId(self.active_cursors().count());
-                let event = Event::AddCursor {
-                    cursor_id: next_id,
-                    position: cursor.position,
-                    anchor: cursor.anchor,
-                };
-
-                // Log and apply the event
-                self.active_event_log_mut().append(event.clone());
-                self.apply_event_to_active_buffer(&event);
-
-                self.active_window_mut().status_message =
-                    Some(t!("clipboard.added_cursor_match", count = total_cursors).to_string());
+                // Selecting the word (above) is fine anywhere; adding a
+                // cursor is not.
+                if self.buffer_takes_extra_cursors(self.active_buffer()) {
+                    self.add_found_cursor(
+                        &cursor,
+                        t!("clipboard.added_cursor_match", count = total_cursors).to_string(),
+                    );
+                }
             }
             AddCursorResult::WordSelected {
                 word_start,
@@ -1690,30 +1684,52 @@ impl Editor {
         }
     }
 
+    /// Whether this buffer may hold more than one cursor. Not a terminal
+    /// (live or scrollback), not a buffer whose cursors are hidden, and not a
+    /// read-only virtual buffer — a plugin's panel or list, whose own code
+    /// reads the one cursor it has. A read-only *file* may: several cursors
+    /// still select and copy. Asked by every way of adding cursors, keyboard
+    /// and mouse alike.
+    pub(crate) fn buffer_takes_extra_cursors(&self, buffer_id: BufferId) -> bool {
+        let window = self.active_window();
+        if window.is_terminal_buffer(buffer_id) {
+            return false;
+        }
+        let Some(state) = window.buffers.get(&buffer_id) else {
+            return false;
+        };
+        let read_only_virtual = state.editing_disabled
+            && window
+                .buffer_metadata
+                .get(&buffer_id)
+                .is_some_and(|m| m.is_virtual());
+        state.show_cursors && !read_only_virtual
+    }
+
+    /// Add `cursor`, found by one of the add-cursor commands, as a new
+    /// cursor, and report `status`.
+    fn add_found_cursor(&mut self, cursor: &Cursor, status: String) {
+        let event = Event::add_cursor(self.active_cursors().next_id(), cursor);
+        self.active_event_log_mut().append(event.clone());
+        self.apply_event_to_active_buffer(&event);
+        self.active_window_mut().status_message = Some(status);
+    }
+
     /// Add a cursor above the primary cursor at the same column
     pub fn add_cursor_above(&mut self) {
+        if !self.buffer_takes_extra_cursors(self.active_buffer()) {
+            return;
+        }
         let cursors = self.active_cursors().clone();
         let state = self.active_state_mut();
         match add_cursor_above(state, &cursors) {
             AddCursorResult::Success {
                 cursor,
                 total_cursors,
-            } => {
-                // Create AddCursor event with the next cursor ID
-                let next_id = CursorId(self.active_cursors().count());
-                let event = Event::AddCursor {
-                    cursor_id: next_id,
-                    position: cursor.position,
-                    anchor: cursor.anchor,
-                };
-
-                // Log and apply the event
-                self.active_event_log_mut().append(event.clone());
-                self.apply_event_to_active_buffer(&event);
-
-                self.active_window_mut().status_message =
-                    Some(t!("clipboard.added_cursor_above", count = total_cursors).to_string());
-            }
+            } => self.add_found_cursor(
+                &cursor,
+                t!("clipboard.added_cursor_above", count = total_cursors).to_string(),
+            ),
             AddCursorResult::Failed { message } => {
                 self.active_window_mut().status_message = Some(message);
             }
@@ -1723,28 +1739,19 @@ impl Editor {
 
     /// Add a cursor below the primary cursor at the same column
     pub fn add_cursor_below(&mut self) {
+        if !self.buffer_takes_extra_cursors(self.active_buffer()) {
+            return;
+        }
         let cursors = self.active_cursors().clone();
         let state = self.active_state_mut();
         match add_cursor_below(state, &cursors) {
             AddCursorResult::Success {
                 cursor,
                 total_cursors,
-            } => {
-                // Create AddCursor event with the next cursor ID
-                let next_id = CursorId(self.active_cursors().count());
-                let event = Event::AddCursor {
-                    cursor_id: next_id,
-                    position: cursor.position,
-                    anchor: cursor.anchor,
-                };
-
-                // Log and apply the event
-                self.active_event_log_mut().append(event.clone());
-                self.apply_event_to_active_buffer(&event);
-
-                self.active_window_mut().status_message =
-                    Some(t!("clipboard.added_cursor_below", count = total_cursors).to_string());
-            }
+            } => self.add_found_cursor(
+                &cursor,
+                t!("clipboard.added_cursor_below", count = total_cursors).to_string(),
+            ),
             AddCursorResult::Failed { message } => {
                 self.active_window_mut().status_message = Some(message);
             }
@@ -1759,6 +1766,9 @@ impl Editor {
     /// dropped. Two cursors on the same line collapse to a single cursor.
     /// All selections are cleared.
     pub fn add_cursors_to_line_ends(&mut self) {
+        if !self.buffer_takes_extra_cursors(self.active_buffer()) {
+            return;
+        }
         let cursors = self.active_cursors().clone();
         let state = self.active_state_mut();
         let positions = line_end_positions_in_selection(state, &cursors);
@@ -1796,30 +1806,14 @@ impl Editor {
 
         // If two cursors collapsed onto the same line, dedup left us with
         // fewer positions than cursors — drop the extras.
-        for &(cursor_id, cur) in existing.iter().skip(reuse) {
-            events.push(Event::RemoveCursor {
-                cursor_id,
-                position: cur.position,
-                anchor: cur.anchor,
-            });
+        for (cursor_id, cur) in existing.iter().skip(reuse) {
+            events.push(Event::remove_cursor(*cursor_id, cur));
         }
 
-        // Add fresh cursors for any extra line ends, with IDs strictly above
-        // the highest existing one so we never collide with a cursor an undo
-        // could re-insert later.
-        let next_free_id = cursors
-            .iter()
-            .map(|(id, _)| id.0)
-            .max()
-            .map(|m| m + 1)
-            .unwrap_or(0);
-        for (i, &pos) in positions.iter().enumerate().skip(reuse) {
-            let new_id = CursorId(next_free_id + i - reuse);
-            events.push(Event::AddCursor {
-                cursor_id: new_id,
-                position: pos,
-                anchor: None,
-            });
+        // Add fresh cursors for any extra line ends, under ids no cursor has
+        // ever had (`Cursors::fresh_ids`).
+        for (new_id, &pos) in cursors.fresh_ids().zip(positions.iter().skip(reuse)) {
+            events.push(Event::add_cursor(new_id, &Cursor::new(pos)));
         }
 
         let total = positions.len();

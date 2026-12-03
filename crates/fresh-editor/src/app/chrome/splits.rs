@@ -454,6 +454,15 @@ impl Editor {
                 return Ok(());
             }
         }
+        // Alt-click toggles a cursor at the cell, and every press of a quick
+        // run toggles again: a second Alt-click on the same cell removes the
+        // cursor the first added rather than selecting a word. Where Alt-click
+        // is a plain click, a quick second one is a double-click as usual.
+        let alt_click = self
+            .active_window()
+            .pane_buffer(pane)
+            .is_some_and(|buffer| self.alt_click_adds_cursor(modifiers, buffer));
+        let clicks = if alt_click { 1 } else { clicks };
         if clicks >= 2 {
             if let Some((buffer_id, byte_pos)) = self.fold_toggle_line_at_screen_position(col, row)
             {

@@ -247,6 +247,7 @@ fn test_completion_accepts_at_every_cursor_when_range_runs_past_buffer_end() -> 
     // The cursor that typed stays at the end of the file; the added one
     // becomes the primary, after `cal` on the first line.
     h.apply_event(Event::AddCursor {
+        sticky_column: None,
         cursor_id: CursorId(1),
         position: 3,
         anchor: None,
@@ -287,6 +288,7 @@ fn test_completion_accepts_at_every_cursor_when_range_splits_a_codepoint() -> an
     // byte the range reaches past the primary cursor lands mid-codepoint here.
     h.send_key(KeyCode::Left, KeyModifiers::NONE)?;
     h.apply_event(Event::AddCursor {
+        sticky_column: None,
         cursor_id: CursorId(1),
         position: 3,
         anchor: None,

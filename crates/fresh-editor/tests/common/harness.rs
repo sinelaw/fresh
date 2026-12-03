@@ -1715,24 +1715,29 @@ impl EditorTestHarness {
 
     /// Simulate a mouse click at specific coordinates
     pub fn mouse_click(&mut self, col: u16, row: u16) -> anyhow::Result<()> {
-        let mouse_event = MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: col,
-            row,
-            modifiers: KeyModifiers::empty(),
-        };
-        self.send_mouse(mouse_event)?;
+        self.mouse_click_with(col, row, KeyModifiers::empty())
+    }
 
-        // Also send the release event
-        let mouse_up = MouseEvent {
-            kind: MouseEventKind::Up(MouseButton::Left),
-            column: col,
-            row,
-            modifiers: KeyModifiers::empty(),
-        };
-        self.send_mouse(mouse_up)?;
-        // Drain async plugin actions kicked off by the click —
-        // same rationale as `send_key`'s drain.
+    /// A left click — press and release — with `modifiers` held, then the
+    /// async work it kicked off drained (same rationale as `send_key`'s
+    /// drain) and a frame rendered.
+    pub fn mouse_click_with(
+        &mut self,
+        col: u16,
+        row: u16,
+        modifiers: KeyModifiers,
+    ) -> anyhow::Result<()> {
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            self.send_mouse(MouseEvent {
+                kind,
+                column: col,
+                row,
+                modifiers,
+            })?;
+        }
         self.drain_async_work();
         self.render()?;
         Ok(())
@@ -1768,24 +1773,13 @@ impl EditorTestHarness {
 
     /// Simulate a shift+click at specific coordinates (for extending selection)
     pub fn mouse_shift_click(&mut self, col: u16, row: u16) -> anyhow::Result<()> {
-        let mouse_event = MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: col,
-            row,
-            modifiers: KeyModifiers::SHIFT,
-        };
-        self.send_mouse(mouse_event)?;
+        self.mouse_click_with(col, row, KeyModifiers::SHIFT)
+    }
 
-        // Also send the release event
-        let mouse_up = MouseEvent {
-            kind: MouseEventKind::Up(MouseButton::Left),
-            column: col,
-            row,
-            modifiers: KeyModifiers::SHIFT,
-        };
-        self.send_mouse(mouse_up)?;
-        self.render()?;
-        Ok(())
+    /// Simulate an Alt+click at specific coordinates (adds or removes a
+    /// cursor at the click)
+    pub fn mouse_alt_click(&mut self, col: u16, row: u16) -> anyhow::Result<()> {
+        self.mouse_click_with(col, row, KeyModifiers::ALT)
     }
 
     /// Simulate a right-click at specific coordinates

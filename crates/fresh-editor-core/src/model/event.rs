@@ -180,6 +180,10 @@ pub enum Event {
         cursor_id: CursorId,
         position: usize,
         anchor: Option<usize>,
+        /// The cursor's goal column. Past the end of its line, with virtual
+        /// space on, this is what places it there.
+        #[serde(default)]
+        sticky_column: Option<usize>,
     },
 
     /// Remove a cursor (stores cursor state for undo)
@@ -187,6 +191,8 @@ pub enum Event {
         cursor_id: CursorId,
         position: usize,
         anchor: Option<usize>,
+        #[serde(default)]
+        sticky_column: Option<usize>,
     },
 
     /// Scroll the viewport
@@ -503,6 +509,28 @@ pub enum MarginContentData {
 }
 
 impl Event {
+    /// Add `cursor` under `cursor_id`, carrying every part of its state the
+    /// event records — so a new field cannot be left out at one call site.
+    pub fn add_cursor(cursor_id: CursorId, cursor: &crate::model::cursor::Cursor) -> Self {
+        Self::AddCursor {
+            cursor_id,
+            position: cursor.position,
+            anchor: cursor.anchor,
+            sticky_column: cursor.sticky_column,
+        }
+    }
+
+    /// Remove the cursor `cursor_id`, recording `cursor` (its state now) so
+    /// undo restores it as it was.
+    pub fn remove_cursor(cursor_id: CursorId, cursor: &crate::model::cursor::Cursor) -> Self {
+        Self::RemoveCursor {
+            cursor_id,
+            position: cursor.position,
+            anchor: cursor.anchor,
+            sticky_column: cursor.sticky_column,
+        }
+    }
+
     /// Returns the inverse event for undo functionality
     /// Uses UNDO_SENTINEL cursor_id to avoid moving the cursor during undo
     pub fn inverse(&self) -> Option<Self> {
@@ -541,9 +569,11 @@ impl Event {
                 cursor_id,
                 position,
                 anchor,
+                sticky_column,
             } => {
                 // To undo adding a cursor, we remove it (store its state for redo)
                 Some(Self::RemoveCursor {
+                    sticky_column: *sticky_column,
                     cursor_id: *cursor_id,
                     position: *position,
                     anchor: *anchor,
@@ -553,9 +583,11 @@ impl Event {
                 cursor_id,
                 position,
                 anchor,
+                sticky_column,
             } => {
                 // To undo removing a cursor, we add it back
                 Some(Self::AddCursor {
+                    sticky_column: *sticky_column,
                     cursor_id: *cursor_id,
                     position: *position,
                     anchor: *anchor,

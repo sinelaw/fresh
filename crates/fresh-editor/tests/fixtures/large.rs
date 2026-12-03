@@ -7913,11 +7913,13 @@ mod tests {
 
         // Add secondary cursors at different positions to avoid normalization merging
         editor.apply_event_to_active_buffer(&Event::AddCursor {
+            sticky_column: None,
             cursor_id: CursorId(1),
             position: 5,
             anchor: None,
         });
         editor.apply_event_to_active_buffer(&Event::AddCursor {
+            sticky_column: None,
             cursor_id: CursorId(2),
             position: 10,
             anchor: None,
