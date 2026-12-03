@@ -79,6 +79,9 @@ export function memoryBackend() {
   const nodes = [{ type: "root", cls: "", text: "", attrs: [], styles: [], props: [], children: [], parent: -1, alive: true }];
   /** const handlers: { handle: Handle, event: String, fn: (Ev) => Undefined }[] */
   const handlers = [];
+  /** The node of each element placed in the tree, by the element. */
+  /** const placed: Map<DomNode, Number> */
+  const placed = new Map();
   /** const frames: (() => Undefined)[] */
   const frames = [];
   let ops = 0;
@@ -147,6 +150,18 @@ export function memoryBackend() {
       ops = ops + 1;
       detach(h);
       node(h).alive = false;
+      placed.forEach((i, el) => {
+        if (i === handleIndex(h)) placed.delete(el);
+      });
+    },
+    adopt: (el, key) => {
+      const had = placed.get(el);
+      if (had !== undefined) return handle(had);
+      ops = ops + 1;
+      // Shown in a dump by its key: what is inside is its owner's.
+      nodes.push({ type: `placed:${key}`, cls: "", text: "", attrs: [], styles: [], props: [], children: [], parent: -1, alive: true });
+      placed.set(el, nodes.length - 1);
+      return handle(nodes.length - 1);
     },
     listen: (h, event, fn) => {
       handlers.push({ handle: h, event: event, fn: fn });

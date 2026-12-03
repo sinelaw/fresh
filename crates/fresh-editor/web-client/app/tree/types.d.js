@@ -54,6 +54,7 @@
  *   on: Listener[],
  *   paint: Painter,
  *   canvas: Boolean,
+ *   node: DomNode[],
  * } */
 
 /** type Builder = {
@@ -66,6 +67,7 @@
  *   prop: (String, String) => Undefined,
  *   on: (String, (Ev) => Undefined) => Undefined,
  *   canvas: (String, String, Painter) => Undefined,
+ *   place: (String, DomNode) => Undefined,
  *   nodes: () => Desc[],
  * } */
 
@@ -83,5 +85,6 @@
  *   remove: (Handle) => Undefined,
  *   listen: (Handle, String, (Ev) => Undefined) => Undefined,
  *   paint: (Handle, Painter) => Undefined,
+ *   adopt: (DomNode, String) => Handle,
  *   frame: (() => Undefined) => Undefined,
  * } */

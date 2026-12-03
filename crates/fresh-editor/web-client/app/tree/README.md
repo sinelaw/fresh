@@ -29,6 +29,7 @@ end, says what this copy changes and how the web client hosts it.
 - [Gestures](#gestures)
 - [Pseudo-events and pseudo-properties](#pseudo-events-and-pseudo-properties)
 - [Canvas](#canvas)
+- [Placed elements](#placed-elements)
 - [Writing widgets](#writing-widgets)
 - [Patterns](#patterns)
 - [Backends](#backends)
@@ -140,6 +141,7 @@ of open nodes over the flat buffer.
 | `b.prop(name, value)`          | sets a DOM property (`value`, `checked`, `disabled`) or a pseudo-property (below) |
 | `b.on(event, fn)`              | adds a handler for a DOM event or a pseudo-event                                  |
 | `b.canvas(key, cls, paint)`    | adds a `<canvas>` whose pixels `paint(ctx, w, h)` draws after the flush           |
+| `b.place(key, node)`           | puts `node`, an element its owner made, here; the tree never looks inside it      |
 | `b.nodes()`                    | the flat description buffer (what `mount` reads)                                  |
 
 `type` is a tag name (`div`, `button`, `svg`, `path`, …). `cls` is the whole
@@ -412,6 +414,33 @@ falls back to a plain rectangle where the browser lacks it.
 `canvas2d(canvasNode, w, h)` and `pixelRatio()` are exported for canvases the
 tree does not own (offscreen rendering, exports).
 
+## Placed elements
+
+Some content is not the tree's to describe: an editor's rows written as HTML
+strings, a terminal library's screen, a document's text. Its owner makes the
+element, keeps it and fills it; `b.place(key, node)` puts that element where
+the view says:
+
+```js
+b.open("div", pane.id, "pane" + (active ? " active" : ""));
+tabStrip(b, pane); //                described, reconciled
+b.place("surface", pane.surface); // the pane's own: rows, carets, scrollbar
+b.close();
+```
+
+- The tree sets nothing on a placed element (class, text, attributes, styles,
+  handlers) and reconciles nothing inside it. Its owner does all of that.
+- It is a leaf: a `place` has no children and no modifiers.
+- It moves like any other node: a view that places it under another parent
+  moves it there (the backend keeps one handle per element, so the record of
+  its old place goes without taking it out of the page).
+- A different element placed at the same path takes the old one's place; the
+  old one is taken out unless the view placed it somewhere else.
+- A view that stops placing it takes it out of the page. The owner still
+  holds it and may place it again.
+
+The memory backend shows a placed element as `placed:<key>` in a dump.
+
 ## Writing widgets
 
 There is no component class and no component state. A widget is a function
@@ -542,6 +571,7 @@ A backend is a record of primitive operations on numeric handles
 | `append(p, c)`, `insert(p, c, before)` | attach (or move) a child                              |
 | `remove(h)`                            | detach and drop a node                                |
 | `listen(h, event, fn)`                 | bind the one listener of an element for an event type |
+| `adopt(node, key)`                     | the handle of an element its owner made (one per element, however often placed) |
 | `paint(h, painter)`                    | run a canvas painter                                  |
 | `frame(fn)`                            | run `fn` on the next frame                            |
 

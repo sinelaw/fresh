@@ -181,5 +181,36 @@ mem5.fire("box", "keydown", { ...blankEvent(), key: "Enter" });
 ui5.flush();
 check("a box sent before a flush saw the text still empties", box.sent === "Make it slower." && boxValue() === "");
 
+
+// Elements their owners make (an editor's rows, a terminal) placed in the tree: the tree puts
+// them where the view says and never reconciles inside them; one that moves to another parent
+// moves, and is not taken out; one no longer described is.
+const ownA = { name: "a" };
+const ownB = { name: "b" };
+const placing = { where: "left", shown: true, swap: false };
+const mem6 = memoryBackend();
+const ui6 = mount(mem6.backend, (b) => {
+  for (const side of ["left", "right"]) {
+    b.open("div", side, side);
+    if (placing.where === side && placing.shown) b.place("surface", placing.swap ? ownB : ownA);
+    b.close();
+  }
+});
+ui6.flush();
+check("a placed element is where its view puts it", mem6.dump() === "div.left\n  placed:surface\ndiv.right\n");
+const placedOps = mem6.ops();
+ui6.flush();
+check("an unchanged view leaves a placed element alone", mem6.ops() === placedOps);
+placing.where = "right";
+ui6.flush();
+const movedNode = mem6.nodes().filter((m) => m.type === "placed:surface");
+check("a placed element that moves keeps its node, and is not taken out", mem6.dump() === "div.left\ndiv.right\n  placed:surface\n" && movedNode.length === 1 && movedNode[0].alive);
+placing.swap = true;
+ui6.flush();
+check("another element in its place puts the old one out", mem6.nodes().filter((m) => m.type === "placed:surface" && m.alive).length === 1 && mem6.nodes().filter((m) => m.type === "placed:surface").length === 2);
+placing.shown = false;
+ui6.flush();
+check("a placed element no longer described is taken out", mem6.nodes().every((m) => m.type !== "placed:surface" || !m.alive));
+
 if (failures > 0) throw new Error(`${failures} test(s) failed`);
 console.log("all UI tree tests passed");

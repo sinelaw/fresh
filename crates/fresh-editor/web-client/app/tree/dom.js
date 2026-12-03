@@ -379,6 +379,9 @@ export function domBackend(rootId) {
   /** The elements by handle (the root first); a removed one's is null. */
   /** const nodes: (DomNode | Null)[] */
   const nodes = [document.getElementById(rootId)];
+  /** The handle of each element placed in the tree (its owner's), by the element. */
+  /** const placed: Map<DomNode, Number> */
+  const placed = new Map();
   /** Each element's text node, once it has text. */
   /** const texts: Map<Number, DomNode> */
   const texts = new Map();
@@ -492,9 +495,22 @@ export function domBackend(rootId) {
     },
     remove: (h) => {
       const el = nodes[handleIndex(h)];
-      if (el) el.remove();
+      if (el) {
+        el.remove();
+        placed.delete(el);
+      }
       nodes[handleIndex(h)] = null;
       texts.delete(handleIndex(h));
+    },
+    adopt: (el, key) => {
+      // One handle for an element however often it is placed: a placed element that moves keeps
+      // its handle, so the record of its old place goes without taking it out.
+      const had = placed.get(el);
+      if (had !== undefined) return handle(had);
+      keys.set(el, key);
+      nodes.push(el);
+      placed.set(el, nodes.length - 1);
+      return handle(nodes.length - 1);
     },
     listen: (h, event, fn) => {
       const el = at(h);

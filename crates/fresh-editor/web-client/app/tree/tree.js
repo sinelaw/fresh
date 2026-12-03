@@ -35,7 +35,7 @@ export function builder() {
   /** function add(type: String, key: String, cls: String) => Undefined */
   function add(type, key, cls) {
     const parent = stack.length > 0 ? stack[stack.length - 1] : nodeIx(-1);
-    nodes.push({ parent: parent, type: type, key: key, cls: cls, text: "", attrs: [], styles: [], props: [], on: [], paint: noPaint, canvas: false });
+    nodes.push({ parent: parent, type: type, key: key, cls: cls, text: "", attrs: [], styles: [], props: [], on: [], paint: noPaint, canvas: false, node: [] });
     current = nodes.length - 1;
   }
 
@@ -73,6 +73,10 @@ export function builder() {
       nodes[current].paint = paint;
       nodes[current].canvas = true;
     },
+    place: (key, node) => {
+      add("placed", key, "");
+      nodes[current].node = [node];
+    },
     nodes: () => nodes,
   };
 }
@@ -92,6 +96,7 @@ export function builder() {
  *   bound: String[],
  *   order: String[],
  *   seen: Number,
+ *   node: DomNode[],
  * } */
 
 /** function sameKS(a: KS[], b: KS[]) => Boolean */
@@ -99,6 +104,16 @@ function sameKS(a, b) {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
     if (a[i].key !== b[i].key || a[i].value !== b[i].value) return false;
+  }
+  return true;
+}
+
+/** Whether two placed elements (lists of at most one) are the same element. */
+/** function sameNode(a: DomNode[], b: DomNode[]) => Boolean */
+function sameNode(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
   }
   return true;
 }
@@ -171,7 +186,21 @@ export function mount(backend, view) {
     bound: [],
     order: [],
     seen: 0,
+    node: [],
   };
+
+  /** A new element for `d` at `path`, named `key` to the backend (which hears it too, so a host
+   * can name what is on screen by its keys). A placed element is its owner's: the backend takes
+   * it as it is. */
+  /** function make(path: String, d: Desc, key: String) => Elem */
+  function make(path, d, key) {
+    const handle = d.node.length > 0 ? backend.adopt(d.node[0], key) : backend.create(d.type, key);
+    created = created + 1;
+    /** const el: Elem */
+    const el = { path: path, handle: handle, type: d.type, cls: "", text: "", attrs: [], styles: [], props: [], on: [], bound: [], order: [], seen: 0, node: d.node };
+    elems.set(path, el);
+    return el;
+  }
 
   /** function update(el: Elem, d: Desc) => Undefined */
   function update(el, d) {
@@ -259,6 +288,9 @@ export function mount(backend, view) {
     const paths = nodes.map((_) => "");
     /** const painters: Number[] */
     const painters = [];
+    /** Placed elements another took the place of, this flush (gone unless placed elsewhere). */
+    /** const swapped: Elem[] */
+    const swapped = [];
 
     /** function place(parent: Elem, children: Number[]) => Undefined */
     function place(parent, children) {
@@ -290,18 +322,20 @@ export function mount(backend, view) {
         }
         taken.set(path, true);
         paths[i] = path;
-        let el = elems.get(path);
-        if (el === undefined) {
-          fresh.push(path);
-          // The backend hears the key too (a host can name what is on screen by its keys).
-          const handle = backend.create(d.type, again > 0 ? `${key}#${again}` : key);
-          created = created + 1;
-          el = { path: path, handle: handle, type: d.type, cls: "", text: "", attrs: [], styles: [], props: [], on: [], bound: [], order: [], seen: 0 };
-          elems.set(path, el);
+        // A placed element another one has taken the place of: the old one goes, the new one
+        // comes in.
+        const had = elems.get(path);
+        if (had !== undefined && !sameNode(had.node, d.node)) {
+          swapped.push(had);
+          elems.delete(path);
         }
+        const el = elems.get(path) ?? make(path, d, again > 0 ? `${key}#${again}` : key);
+        if (el.seen === 0) fresh.push(path);
         el.seen = generation;
-        update(el, d);
         order.push(path);
+        // Inside a placed element is its owner's: nothing is reconciled there.
+        if (d.node.length > 0) continue;
+        update(el, d);
         if (d.canvas) painters.push(i);
         place(el, kids[i]);
         updateProps(el, d);
@@ -358,12 +392,22 @@ export function mount(backend, view) {
     elems.forEach((el, path) => {
       if (el.seen !== generation) gone.push(path);
     });
+    // A placed element described somewhere else this flush (it moved to another parent) is
+    // where it is now; only the record of its old place goes.
+    /** const held: Handle[] */
+    const held = [];
+    elems.forEach((el, path) => {
+      if (el.seen === generation && el.node.length > 0) held.push(el.handle);
+    });
     for (const path of gone) {
       const el = elems.get(path);
       if (el) {
-        backend.remove(el.handle);
+        if (!held.includes(el.handle)) backend.remove(el.handle);
         elems.delete(path);
       }
+    }
+    for (const el of swapped) {
+      if (!held.includes(el.handle)) backend.remove(el.handle);
     }
 
     for (const i of painters) {
