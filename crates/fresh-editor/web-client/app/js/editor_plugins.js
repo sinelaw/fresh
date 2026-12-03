@@ -497,7 +497,7 @@ export class EditorPlugins {
   /** method inOrder(plugin: String, what: String, f: () => Promise<Object>) => Promise<Object> */
   inOrder(plugin, what, f) {
     const answer = this.busy === 0 ? f() : this.tail.then(f);
-    this.editorly(plugin, what, () => answer);
+    this.apply(plugin, what, () => answer);
     return answer;
   }
 
@@ -1051,7 +1051,7 @@ export class EditorPlugins {
   // Where line `line` (0-based) of buffer `id` starts, when its text there
   // is held (a list of at most one).
   lineStart(id, line) {
-    for (const b of found(this.editor.buffers.get(id))) {
+    for (const b of found(this.editor.buffer(id))) {
       for (const L of listOf(b.text)) {
         for (const first of listOf(L.firstLine)) {
           const i = line - first;
@@ -1569,7 +1569,7 @@ export class EditorPlugins {
       closeSplit: (splitId) => {
         for (const p of ed.paneById(splitId)) {
           if (ed.panes().length === 1) return false;
-          this.editorly(plugin, "closeSplit", () => ed.closePane(p));
+          this.apply(plugin, "closeSplit", () => ed.closePane(p));
           return true;
         }
         return false;
@@ -1578,7 +1578,7 @@ export class EditorPlugins {
       // takes the focus as it opens, and gives it back here after.)
       focusSplit: (splitId) => {
         for (const p of ed.paneById(splitId)) {
-          this.editorly(plugin, "focusSplit", () => { if (ed.panes().includes(p)) ed.focusPane(p); });
+          this.apply(plugin, "focusSplit", () => { if (ed.panes().includes(p)) ed.focusPane(p); });
           return true;
         }
         return false;
@@ -1761,7 +1761,7 @@ export class EditorPlugins {
           if (ed.viewsOf(b).length === 0) ed.dropIfUnshown(b);
           for (const v of ed.viewsOf(b)) {
             const p = v.pane;
-            if (force === true) { b.discard = true; p.closeView(v); ed.dropIfUnshown(b); } else this.editorly(plugin, "closeBuffer", () => ed.closeTab(p, v));
+            if (force === true) { b.discard = true; p.closeView(v); ed.dropIfUnshown(b); } else this.apply(plugin, "closeBuffer", () => ed.closeTab(p, v));
           }
           ed.renderAll();
           return true;
@@ -2062,13 +2062,13 @@ export class EditorPlugins {
       dismissPreview: () => this.dismissPreview(),
       openFile: (path, line, column) => {
         this.previewing = null;
-        this.editorly(plugin, "openFile", () => ed.openFile(path, { line: line ?? null, column: column ?? 1, place: "tab", preview: null, focus: true }));
+        this.apply(plugin, "openFile", () => ed.openFile(path, { line: line ?? null, column: column ?? 1, place: "tab", preview: null, focus: true }));
         return true;
       },
       openFileInSplit: (splitId, path, line, column) => {
         for (const p of ed.paneById(splitId)) {
           this.previewing = null;
-          this.editorly(plugin, "openFileInSplit", () => ed.openFileIn([p], path, { line: line ?? null, column: column ?? 1, place: "tab", preview: null, focus: true }));
+          this.apply(plugin, "openFileInSplit", () => ed.openFileIn([p], path, { line: line ?? null, column: column ?? 1, place: "tab", preview: null, focus: true }));
           return true;
         }
         return false;
