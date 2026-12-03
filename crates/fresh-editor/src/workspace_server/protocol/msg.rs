@@ -659,6 +659,22 @@ pub struct DocLineStart {
 // None: the document has no such line.
 request!(DocLineStart, "doc.line_start", Found);
 
+/// The byte ranges where the document differs from its saved text (the
+/// editor's unsaved-change marks: `TextBuffer::diff_since_saved`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocUnsaved {
+    pub doc: u64,
+}
+request!(DocUnsaved, "doc.unsaved", Unsaved);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Unsaved {
+    /// The log version the ranges are of.
+    pub version: u64,
+    /// `[start, end)` byte ranges, ascending.
+    pub ranges: Vec<[usize; 2]>,
+}
+
 /// Write the document to the file `path`, which it is then of;
 /// `overwrite` a file there.
 #[derive(Debug, Clone, Serialize, Deserialize)]

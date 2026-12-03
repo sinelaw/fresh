@@ -1,15 +1,14 @@
 // Git, through the workspace host's own `git` (so it is the remote's git
-// for a remote workspace). The branch in the status bar is the editor's
-// own plugin's (git_statusbar, run by editor_plugins.js). Here:
-//   * a gutter of added / modified / deleted lines, from a diff of the
-//     buffer against HEAD done here (so it follows unsaved edits);
-//   * next / previous change;
+// for a remote workspace). The branch in the status bar, the gutter of
+// changes against HEAD and next / previous change are the editor's own
+// plugins' (git_statusbar, git_gutter, diff_nav: run by
+// editor_plugins.js). Here:
 //   * blame, as text at the end of each line (lines edited since the file
 //     was saved show as not committed);
 //   * the log in a panel; a commit's diff in a buffer of its own;
 //   * the diff of the current file, unsaved edits included.
 
-import { diffLines, mapLines, unifiedDiff } from "../js/diff.js";
+import { mapLines, unifiedDiff } from "../js/diff.js";
 import * as fresh from "../js/api.js";
 import { found, listOf } from "../js/api.js";
 import * as ui from "../js/ui.js";
@@ -51,20 +50,6 @@ function parseBlame(text) {
   return out;
 }
 
-// A file as it is at HEAD: its lines, not in HEAD, or not known (git
-// could not say: why).
-/** type Baseline =
- *   | {kind: "lines", lines: String[]}
- *   | {kind: "untracked"}
- *   | {kind: "unknown", why: String}
- */
-/** const UNTRACKED: Baseline */
-const UNTRACKED = { kind: "untracked" };
-/** function baseLines(lines: String[]) => Baseline */
-function baseLines(lines) { return { kind: "lines", lines }; }
-/** function unknownBase(why: String) => Baseline */
-function unknownBase(why) { return { kind: "unknown", why }; }
-
 export function activate(app) {
   const root = fresh.root(app);
   // A path from the root (a list of at most one: none when not under it).
@@ -77,113 +62,6 @@ export function activate(app) {
   // git in the workspace (a restricted workspace refuses it: the command
   // that asked says so).
   const git = (args) => fresh.runProcess(app, "git", args, { cwd: root });
-  /** const baselines: Map<String, Baseline> */
-  const baselines = new Map(); // path -> the file at HEAD, once known
-  /** const told: Set<String> */
-  const told = new Set(); // paths whose baseline git could not give, said once
-
-  // ---------------------------------------------------------------- HEAD
-
-  // HEAD moved: every baseline may have.
-  const headMoved = () => { baselines.clear(); };
-  // HEAD changes on a checkout; the branch's ref file on a commit.
-  // Stops watching the current branch's ref file (none on a detached HEAD).
-  /** let unwatchRef: (() => Undefined) | Null */
-  let unwatchRef = null;
-  const watchRefs = async () => {
-    const ref = await git(["symbolic-ref", "-q", "HEAD"]);
-    const before = unwatchRef;
-    unwatchRef = null;
-    if (before) before();
-    if (ref.code === 0) {
-      const p = await git(["rev-parse", "--path-format=absolute", "--git-path", ref.stdout.trim()]);
-      if (p.code === 0) unwatchRef = await fresh.watch(app, p.stdout.trim(), () => { headMoved(); const b = fresh.activeBuffer(app); if (b) schedule(b); });
-    }
-  };
-  const start = async () => {
-    // (Absolute: in a linked worktree HEAD is under the main repository's
-    // .git, not this folder.)
-    const head = await git(["rev-parse", "--path-format=absolute", "--git-path", "HEAD"]);
-    if (head.code === 0) fresh.watch(app, head.stdout.trim(), async () => { headMoved(); await watchRefs(); });
-    await watchRefs();
-    const b = fresh.activeBuffer(app);
-    if (b) schedule(b);
-  };
-  fresh.on(app, "app.ready", () => { if (fresh.trusted(app)) start(); });
-  fresh.on(app, "workspace.trusted", start);
-
-  // ---------------------------------------------------------------- gutter
-
-  // The file at HEAD: its lines, not in HEAD, or git could not say (not
-  // kept: asked again next time).
-  /** const baseline: ({path: String, rel: String}) => Promise<Baseline> */
-  const baseline = async (f) => {
-    const path = f.path;
-    for (const known of found(baselines.get(path))) return known;
-    if (!fresh.trusted(app)) return unknownBase("the workspace is restricted");
-    const there = await git(["ls-tree", "--name-only", "HEAD", "--", `./${f.rel}`]);
-    if (there.code !== 0) return unknownBase(there.stderr.trim());
-    /** let b: Baseline */
-    let b = UNTRACKED;
-    if (there.stdout.trim() !== "") {
-      const r = await git(["show", `HEAD:./${f.rel}`]);
-      if (r.code !== 0) return unknownBase(r.stderr.trim());
-      b = baseLines(r.stdout.replace(/\n$/, "").split("\n"));
-    }
-    baselines.set(path, b);
-    return b;
-  };
-
-  const later = fresh.debouncer();
-  const changes = new Map(); // buffer id -> changed window line indices
-  /** const markGutter: (BufferHandle) => Promise<Undefined> */
-  const markGutter = async (b) => {
-    if (b.isVirtual || !b.whole()) return;
-    for (const f of fileOf(b)) await markFile(b, f);
-  };
-  // `b`'s gutter marks against its file `f` at HEAD.
-  /** const markFile: (BufferHandle, {path: String, rel: String}) => Promise<Undefined> */
-  const markFile = async (b, f) => {
-    const base = await baseline(f);
-    const L = b.lines();
-    const d = b.decorations("gutter");
-    d.clear();
-    if (base.kind === "unknown" && !told.has(f.path)) { told.add(f.path); fresh.message(app, `git: no changes shown for ${f.rel}: ${base.why}`); }
-    if (base.kind !== "lines" || L === null) { b.render(); return; }
-    const edits = diffLines(base.lines, fresh.textLines(L));
-    if (!edits) { b.render(); return; }
-    // An inserted line where a line was also deleted is a modified line.
-    const added = new Set(), deletedAt = new Set();
-    for (const e of edits) (e.kind === "-" ? deletedAt : added).add(e.b);
-    for (const i of added) {
-      const mod = deletedAt.has(i);
-      d.gutter(L.starts[i], { glyph: "▎", color: mod ? "git.modified" : "git.added", title: mod ? "modified" : "added" });
-    }
-    for (const i of deletedAt) if (!added.has(i) && i < L.starts.length) d.gutter(L.starts[i], { glyph: "▁", color: "git.deleted", title: "lines deleted above" });
-    changes.set(b.id, [...new Set([...added, ...deletedAt])].sort((x, y) => x - y));
-    b.render();
-  };
-  /** const schedule: (BufferHandle) => Undefined */
-  const schedule = (b) => {
-    later(String(b.id), 300, () => { markGutter(b); });
-  };
-  fresh.onBuffer(app, "buffer.activated", (buffer) => schedule(buffer));
-  fresh.onBuffer(app, "buffer.changed", (buffer) => schedule(buffer));
-  fresh.onBuffer(app, "buffer.saved", (buffer) => schedule(buffer));
-
-  /** const step: (Number) => Undefined */
-  const step = (dir) => {
-    const v = fresh.activeView(app);
-    if (v === null) return;
-    const b = v.buffer;
-    const L = b.lines();
-    const list = changes.get(b.id) ?? [];
-    if (L === null || !list.length) { fresh.message(app, "No changes"); return; }
-    for (const cur of fresh.heldLineAt(L, v.cursor())) {
-      const next = dir > 0 ? list.find((i) => i > cur) ?? list[0] : [...list].reverse().find((i) => i < cur) ?? list[list.length - 1];
-      v.setCursor(L.starts[next], { center: true });
-    }
-  };
 
   // ---------------------------------------------------------------- blame
 
@@ -262,10 +140,12 @@ export function activate(app) {
     const file = f.rel;
     if (L === null) return;
     if (!b.whole()) { fresh.message(app, "Diff needs the whole file"); return; }
-    const base = await baseline(f);
-    if (base.kind === "untracked") { fresh.message(app, "Not in HEAD"); return; }
-    if (base.kind === "unknown") { fresh.message(app, `git: ${base.why}`); return; }
-    const text = unifiedDiff(base.lines, fresh.textLines(L), `a/${file}`, `b/${file}`);
+    const there = await git(["ls-tree", "--name-only", "HEAD", "--", `./${file}`]);
+    if (there.code !== 0) { fresh.message(app, `git: ${there.stderr.trim()}`); return; }
+    if (there.stdout.trim() === "") { fresh.message(app, "Not in HEAD"); return; }
+    const head = await git(["show", `HEAD:./${file}`]);
+    if (head.code !== 0) { fresh.message(app, `git: ${head.stderr.trim()}`); return; }
+    const text = unifiedDiff(head.stdout.replace(/\n$/, "").split("\n"), fresh.textLines(L), `a/${file}`, `b/${file}`);
     if (text === null) { fresh.message(app, "Too many changes to diff here"); return; }
     if (!text) { fresh.message(app, "No changes against HEAD"); return; }
     showDiff(`diff ${b.name()}`, `diff --git a/${file} b/${file}\n${text}`);
@@ -275,7 +155,4 @@ export function activate(app) {
   fresh.register(app, "git.logFile", { title: "Git: Log of Current File", hidden: false, run: async () => { for (const b of listOf(fresh.activeBuffer(app))) await log(fileOf(b).map((f) => f.rel)); } });
   fresh.register(app, "git.blame", { title: "Git: Toggle Blame", hidden: false, run: blame });
   fresh.register(app, "git.diffFile", { title: "Git: Diff Current File", hidden: false, run: diffFile });
-  fresh.registerKeyed(app, "git.nextChange", "M-F5", { title: "Git: Next Change", hidden: false, run: () => { step(1); } });
-  fresh.registerKeyed(app, "git.prevChange", "M-S-F5", { title: "Git: Previous Change", hidden: false, run: () => { step(-1); } });
-  fresh.register(app, "git.refresh", { title: "Git: Refresh", hidden: false, run: async () => { baselines.clear(); for (const b of listOf(fresh.activeBuffer(app))) await markGutter(b); } });
 }

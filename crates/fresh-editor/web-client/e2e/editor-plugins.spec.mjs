@@ -1,9 +1,11 @@
 // The editor's own plugins (crates/fresh-editor/plugins), run in the
 // browser on the editor's plugin API (app/js/editor_plugins.js).
 import { spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test, expect, useServer, Editor } from "./fixtures.mjs";
 
-const server = useServer();
+const server = useServer({ "gutter.txt": "one\ntwo\nthree\nfour\n" });
 
 /** git in the server's project. */
 function git(...args) {
@@ -40,5 +42,33 @@ test("goto_with_selection's command sets the mark, then asks for the line", asyn
   await expect(ed.prompt.locator("input")).toHaveValue(":");
   await expect(ed.status).toHaveText("Mark set");
   await ed.press("Escape");
+  expect(ed.consoleErrors).toEqual([]);
+});
+
+test("git_gutter marks the lines changed since HEAD; diff_nav steps through them and unsaved edits", async ({ page }) => {
+  const ed = new Editor(page, server());
+  // Changed on disk since the commit: line 2 modified, line 5 added.
+  writeFileSync(join(server().project, "gutter.txt"), "one\nTWO\nthree\nfour\nfive\n");
+  await ed.open("gutter.txt");
+  const mark = (line) => page.locator(`.pane.active .surface .gutter .row[data-line="${line}"] .mark`);
+  await expect(mark(1)).toHaveText("│");
+  await expect(mark(1)).toHaveCSS("color", "rgb(255, 184, 108)");
+  await expect(mark(4)).toHaveCSS("color", "rgb(80, 250, 123)");
+  await expect(mark(0)).toHaveText(" ");
+  // Its marks are on the scrollbar too.
+  await expect(page.locator(".pane.active .mark.lane0").first()).toBeAttached();
+
+  await ed.command("Next Change");
+  await expect(ed.status).toHaveText("Change 1/2");
+  await expect(ed.facts).toContainText("Ln 2,");
+  // An unsaved edit on line 3: the editor's own bar, in its own colour.
+  await ed.press("ArrowDown", "End");
+  await ed.type("!");
+  await expect(mark(2)).toHaveText("│");
+  await expect(mark(2)).toHaveCSS("color", "rgb(100, 149, 237)");
+  // diff_nav counts it among the changes.
+  await ed.command("Next Change");
+  await expect(ed.status).toHaveText("Change 3/3");
+  await expect(ed.facts).toContainText("Ln 5,");
   expect(ed.consoleErrors).toEqual([]);
 });

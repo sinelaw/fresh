@@ -30,6 +30,7 @@ import { Grammars } from "./grammars.js";
 import { read, write } from "./store.js";
 import { bindingsOf, keyText } from "./keymap.js";
 import { EditorPlugins } from "./editor_plugins.js";
+import { UnsavedMarks } from "./unsaved.js";
 import { settingsOf, editorOf, localOf, saveLocal, changes } from "./settings.js";
 
 // What a copy says when a selection reaches past the held text.
@@ -331,6 +332,8 @@ export class App {
     this.watches = new Map();
     // The editor's own plugins run here (editor_plugins.js).
     this.editorPlugins = new EditorPlugins(this);
+    // The marks of each buffer's unsaved changes (unsaved.js).
+    this.unsaved = new UnsavedMarks(this);
     this.hoverProviders = [];
     this.history = { back: [], fwd: [] };
     this.opening = Promise.resolve(undefined); // the file being opened (openFile)
@@ -865,6 +868,7 @@ export class App {
     if (panesOf(this.layoutTree).some((x) => x.views.some((y) => y.buf === b))) return;
     if (b.keep) return;
     this.buffers.delete(b.id);
+    this.unsaved.forget(b.id);
     this.bufferEvent("buffer.closed", b, [], false);
     for (const hl of this.hl) hl.detach(b);
     for (const doc of listOf(b.doc)) {
@@ -1167,6 +1171,7 @@ export class App {
     }
     this.watchBuffer(b);
     await b.ensure(0, ENSURE_AFTER);
+    this.unsaved.schedule(b);
     this.bufferEvent("buffer.opened", b, [], false);
     return b;
   }
@@ -1260,6 +1265,7 @@ export class App {
     // Editing a preview tab's file keeps it.
     if (local) for (const v of this.viewsOf(b)) this.keep(v);
     this.bufferEvent("buffer.changed", b, [op], local);
+    this.unsaved.schedule(b);
     this.renderBuffer(b.id);
     for (const p of panesOf(this.layoutTree)) if (p.views.some((v) => v.buf === b)) p.renderTabs();
   }
@@ -1285,6 +1291,7 @@ export class App {
     } catch (e) { this.setStatus(`Not saved: ${failure(e)}`); return; }
     this.setStatus(`Saved ${b.name}`);
     this.renderAll();
+    this.unsaved.schedule(b);
     this.bufferEvent("buffer.saved", b, [], false);
   }
 
@@ -1312,6 +1319,7 @@ export class App {
         for (const p of filePath(b.origin)) this.noteRecent(p);
         this.renderAll();
         this.updateStatus();
+        this.unsaved.schedule(b);
         this.bufferEvent("buffer.saved", b, [], false);
       } else {
         await rpc("fs.write", { path, text: await b.textAsync(0, b.len) });
@@ -1471,8 +1479,15 @@ export class App {
     }
     if (ev.ev === "doc.saved") {
       const b = this.docs.get(ev.doc);
-      // Saved, or reloaded (its encoding may be another now).
-      if (b) { b.setInfo(ev.info); this.renderAll(); this.updateStatus(); }
+      // Saved, or reloaded (its encoding may be another now): its text is
+      // its file's again.
+      if (b) {
+        b.setInfo(ev.info);
+        this.renderAll();
+        this.updateStatus();
+        this.unsaved.schedule(b);
+        this.bufferEvent("buffer.synced", b, [], false);
+      }
       return;
     }
     if (ev.ev === "doc.renamed") {
@@ -2163,6 +2178,8 @@ export class App {
     await b.ensure(views.map((v) => v.primary.pos).at(0) ?? 0, ENSURE_AFTER);
     this.renderAll();
     this.updateStatus();
+    this.unsaved.schedule(b);
+    this.bufferEvent("buffer.synced", b, [], false);
   }
   // The views of buffer `b`, in every split.
   viewsOf(b) { return panesOf(this.layoutTree).flatMap((p) => p.views.filter((v) => v.buf === b)); }

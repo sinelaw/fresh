@@ -724,7 +724,11 @@ export class Pane {
     // (Rows run down the screen, so their lines ascend.)
     const drawnSpan = drawnLines.length === 0 ? [] : [{ start: L.starts[drawnLines[0]], end: L.lineEnd(drawnLines[drawnLines.length - 1]) + 1 }];
     for (const r of drawnSpan) {
-      for (const m of buf.decor.guttersIn(r.start, r.end)) { const i = L.indexOf(m.start); if (i >= 0) marks.set(i, m); }
+      for (const m of buf.decor.guttersIn(r.start, r.end)) {
+        // Of a line's marks, the highest priority's (a later one on a tie).
+        const i = L.indexOf(m.start), was = marks.get(i);
+        if (i >= 0 && (was === undefined || m.priority >= was.priority)) marks.set(i, m);
+      }
       for (const d of buf.decor.diagsIn(r.start, r.end)) {
         const i = L.indexOf(d.start), was = dline.get(i);
         if (i >= 0 && (was === undefined || d.severity < was)) dline.set(i, d.severity);
@@ -862,12 +866,12 @@ export class Pane {
     return topAtFraction(measuring(this.layoutFor(v)), v.index, f);
   }
 
-  // Marks on the scrollbar, by where their line is in the file: git
-  // changes (the gutter's marks) in the left lane, search matches in the
-  // middle, diagnostics in the right, the cursor's line across. One mark a
-  // pixel row and lane, the most severe; redrawn only when what they show
-  // changed. Only a buffer held whole has them (a huge file's lines are
-  // not all known).
+  // Marks on the scrollbar, by where their line is in the file: the
+  // scrollbar marks and the gutter's marks in the left lane, search matches
+  // in the middle, diagnostics in the right, the cursor's line across. One
+  // mark a pixel row and lane, the most severe (the highest priority);
+  // redrawn only when what they show changed. Only a buffer held whole has
+  // them (a huge file's lines are not all known).
   renderMarks(v, h) {
     const b = v.buf;
     const d = b.decor;
@@ -879,10 +883,9 @@ export class Pane {
     const cursor = L.indexOf(v.primary.pos);
     const n = Math.max(1, L.count);
     const lanes = [noMarks(), noMarks(), noMarks()]; // y -> its mark
-    // A mark in `lane` at the row of byte `pos` (one of a lower rank wins).
+    // A mark in `lane` at the row of line `i` (one of a lower rank wins).
     /** const put: (Number, Number, Number, String | Null) => Undefined */
-    const put = (lane, pos, rank, col) => {
-      const i = L.indexOf(pos);
+    const put = (lane, i, rank, col) => {
       if (i < 0 || col === null || col === "") return;
       const y = Math.min(h - 2, Math.floor((i / n) * h));
       const at = lanes[lane].get(y);
@@ -890,9 +893,16 @@ export class Pane {
     };
     // The whole text is held: its marks are those in [0, len].
     const marks = d.marksIn(0, b.len + 1);
-    for (const m of marks.gutters) put(0, m.start, 1, color(m.color));
-    for (const o of marks.overlays) { const bg = o.style.bg; if (bg !== null) put(1, o.start, 1, color(bg)); }
-    for (const g of marks.diags) put(2, g.start, g.severity, themed(diagKey(g.severity)));
+    for (const m of marks.gutters) put(0, L.indexOf(m.start), -m.priority, color(m.color));
+    for (const m of marks.scrolls) {
+      // Its lines' rows, each pixel row once.
+      const first = L.indexOf(m.start), last = L.indexOf(m.end);
+      const step = Math.max(1, Math.floor(n / h));
+      for (let i = first; i <= last; i += step) put(0, i, -m.priority, color(m.color));
+      if (last > first) put(0, last, -m.priority, color(m.color));
+    }
+    for (const o of marks.overlays) { const bg = o.style.bg; if (bg !== null) put(1, L.indexOf(o.start), 1, color(bg)); }
+    for (const g of marks.diags) put(2, L.indexOf(g.start), g.severity, themed(diagKey(g.severity)));
     const els = [];
     lanes.forEach((m, lane) => {
       m.forEach((mark, y) => {
@@ -1076,6 +1086,18 @@ export class Pane {
     // On screen: at or before the last row drawn from the top.
     if (caret <= rowsDown(x, v.index, v.top, rows - 1, false).top) return;
     v.setTop(rowsUp(x, v.index, caret, rows - 1, false).top, 0);
+  }
+
+  // Scroll so byte `p` is mid-screen; the cursor stays where it is (a
+  // document view keeps its cursor in view instead).
+  centerOn(p) {
+    if (this.shown.length === 0) return;
+    const v = this.shown[0];
+    if (v.buf.text === null || v.mode === "compose") return;
+    if (v.buf.held.indexOf(p) < 0) return;
+    const x = measuring(this.layoutFor(v));
+    v.setTop(rowsUp(x, v.index, this.rowOf(v, x, p), Math.floor(this.metrics().rows / 2), false).top, 0);
+    this.scheduleRender();
   }
 
   // Move the primary cursor by visual rows.

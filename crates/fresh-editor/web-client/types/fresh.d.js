@@ -258,6 +258,16 @@
  *   glyph: String,
  *   color: Color,
  *   title: String,
+ *   priority: Number,
+ * } */
+// A mark on the scrollbar over the lines of [start, end] (the editor's
+// scrollbar markers); of several on one row, the highest `priority` shows.
+/** type ScrollMark = {
+ *   ns: String,
+ *   start: Number,
+ *   end: Number,
+ *   color: Color,
+ *   priority: Number,
  * } */
 
 // ---------------------------------------------------------------- navigation

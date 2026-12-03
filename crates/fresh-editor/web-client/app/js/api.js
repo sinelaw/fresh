@@ -8,7 +8,9 @@
 // Events come on three channels: `on` (no payload: "app.ready", "escape",
 // "workspace.trusted"), `onBuffer` ("buffer.changed" with its ops —
 // `onBufferChanged` —, "buffer.saved", "buffer.activated", "buffer.info",
-// "buffer.opened" (a file's buffer, made), "buffer.closed", "cursor.moved"
+// "buffer.opened" (a file's buffer, made), "buffer.synced" (its text is
+// its file's again: saved by another client, or reloaded),
+// "buffer.closed", "cursor.moved"
 // (a view's cursor), "diagnostics.changed", and
 // "buffer.colours" — `onColours`), `onLspStatus` and `onLspRefresh`.
 

@@ -45,7 +45,7 @@ client plugin doing the same is then removed:
 | Stage | API | Plugins | Client code removed |
 |---|---|---|---|
 | 1 (done) | strings, logs, status, commands, actions, hooks (`buffer_activated`, `after_file_open`, `after_file_save`, `buffer_closed`, `focus_gained`, `path_changed`), paths, status bar elements, `runOnTarget`, path watches | `git_statusbar`, `goto_with_selection` | `git.js`'s branch |
-| 2 | diff baselines served by the workspace server (`registerDiffBaseline`, `diffBaselinePair`, …: the editor's own then go through it), line indicators, scrollbar markers, view state | `git_gutter` | `git.js`'s gutter and change navigation |
+| 2 (done) | diff baselines held by the workspace server (`baseline.*`; loading and diffing are one implementation, `services/diff_baseline.rs`, which the editor's own baselines use too), line indicators, scrollbar markers, view state, cursor and line positions, `getBufferSavedDiff` (the editor's unsaved-change marks, drawn natively from `doc.unsaved`), `after_file_revert` | `git_gutter`, `diff_nav` | `git.js`'s gutter, HEAD watching and change navigation |
 | 3 | prompts (`startPrompt`, suggestions), virtual buffers, overlays, `defineMode`, splits | `git_find_file`, `git_grep`, `find_references`, `git_log`, `git_blame` (`lib/finder.ts`) | the rest of `git.js` |
 | 4 | composite buffers, widget panels | `code-tour`, `compare_files`, `markdown_compose`, `diagnostics_panel` | `tours.js`, `compare.js`, `markdown.js` |
 
@@ -80,7 +80,7 @@ days; where they matter the feature is reimplemented rather than run.
 | **Code tours** | Native | Load the tour JSON through the file API; a panel stepping through steps |
 | **LSP** — diagnostics, hover, completion, definition | Native + server | Done |
 | LSP — status in status bar, diagnostics panel, signature help, rename, code actions, formatting, multi-server, root detection | Native + server | Server routes the requests; client panels/popups. Status bar shows server state |
-| **Git** — gutter, blame, log, review diff, live diff, change navigation | Native + server | Gutter: server `git.diff` per file against HEAD → client line marks, next/prev change. Blame: server `git blame --porcelain` → inline annotations. Log: panel of commits, show a commit's diff. Status bar branch: `git_statusbar` runs unchanged (done) |
+| **Git** — gutter, blame, log, review diff, live diff, change navigation | Native + server | Gutter: `git_gutter` runs unchanged (HEAD against disk, baselines on the server), with the editor's own unsaved-change bars; next/prev change: `diff_nav` runs unchanged (done). Blame: server `git blame --porcelain` → inline annotations. Log: panel of commits, show a commit's diff. Status bar branch: `git_statusbar` runs unchanged (done) |
 | Git — review diff mode (`audit_mode`), live diff (`live_diff`) | Skip | Large terminal-UI plugins (composite buffers); review via the log/diff views instead |
 | **Compare files** | Native | Side-by-side split with diff marks on both sides |
 | **Themes** | Native + server | Done: the server serves the editor's built-in themes resolved (`theme.list`, `theme.get`); the client maps every theme key onto its CSS colour variables, so each theme styles the whole UI, terminal included. Live-previewing picker; the choice persists. User themes: not yet |

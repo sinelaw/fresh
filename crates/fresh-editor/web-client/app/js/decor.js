@@ -7,6 +7,7 @@
 //   nodes     document structure: what a compose view draws as headings,
 //             lists, tables...
 //   gutters   marks in the gutter
+//   scrolls   marks on the scrollbar
 // plus the language server's diagnostics. Each item belongs to a namespace
 // (plugin and set).
 //
@@ -52,6 +53,8 @@ function noLines() { return new Map(); }
 function noNodes() { return new Map(); }
 /** function noGutters() => Map<Number, GutterMark> */
 function noGutters() { return new Map(); }
+/** function noScrolls() => Map<Number, ScrollMark> */
+function noScrolls() { return new Map(); }
 /** function noDiagnostics() => Map<Number, Diagnostic> */
 function noDiagnostics() { return new Map(); }
 // A conceal's reveal range's marker, by the conceal's.
@@ -72,6 +75,7 @@ export class Decor {
     this.lines = noLines();
     this.nodes = noNodes();
     this.gutters = noGutters();
+    this.scrolls = noScrolls();
     this.diags = noDiagnostics();
     this.namespaces = noNamespaces();
     this.gen = 0; // bumped on every change
@@ -120,18 +124,20 @@ export class Decor {
     return this.markers.query(start, end).flatMap((p) => found(this.diags.get(p.id)).map((d) => ({ ...d, start: p.start, end: p.end })));
   }
 
-  // The gutter marks, the overlays the scrollbar marks (`mark`) and the
-  // diagnostics in [start, end), found in one lookup.
+  // The gutter marks, the scrollbar marks, the overlays the scrollbar
+  // marks (`mark`) and the diagnostics in [start, end), found in one lookup.
   /** method marksIn(start: Number, end: Number) => {
    *   gutters: GutterMark[],
+   *   scrolls: ScrollMark[],
    *   overlays: Overlay[],
    *   diags: Diagnostic[],
    * } */
   marksIn(start, end) {
-    /** const out: {gutters: GutterMark[], overlays: Overlay[], diags: Diagnostic[]} */
-    const out = { gutters: [], overlays: [], diags: [] };
+    /** const out: {gutters: GutterMark[], scrolls: ScrollMark[], overlays: Overlay[], diags: Diagnostic[]} */
+    const out = { gutters: [], scrolls: [], overlays: [], diags: [] };
     for (const p of this.markers.query(start, end)) {
       for (const g of found(this.gutters.get(p.id))) out.gutters.push({ ...g, start: p.start, end: p.start });
+      for (const m of found(this.scrolls.get(p.id))) out.scrolls.push({ ...m, start: p.start, end: p.end });
       for (const o of found(this.overlays.get(p.id))) if (o.mark) out.overlays.push({ ...o, start: p.start, end: p.end });
       for (const d of found(this.diags.get(p.id))) out.diags.push({ ...d, start: p.start, end: p.end });
     }
@@ -188,6 +194,8 @@ export class Decor {
   addLine(l) { this.layoutGen++; const id = this.markers.point(l.pos, LEFT); this.lines.set(id, l); this.joined(l.ns, id); }
   addNode(n) { const id = this.range(n.start, n.end); this.nodes.set(id, n); this.joined(n.ns, id); }
   addGutter(g) { const id = this.markers.point(g.start, LEFT); this.gutters.set(id, g); this.joined(g.ns, id); }
+  /** method addScroll(m: ScrollMark) => Undefined */
+  addScroll(m) { const id = this.range(m.start, m.end); this.scrolls.set(id, m); this.joined(m.ns, id); }
 
   // The language server's diagnostics, replacing the last.
   /** method setDiagnostics(items: Diagnostic[]) => Undefined */
@@ -210,6 +218,7 @@ export class Decor {
     this.lines.delete(id);
     this.nodes.delete(id);
     this.gutters.delete(id);
+    this.scrolls.delete(id);
     for (const ids of found(this.namespaces.get(ns))) ids.delete(id);
   }
 

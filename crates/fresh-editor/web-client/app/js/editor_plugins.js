@@ -21,7 +21,7 @@ import { asCommand } from "./commands.js";
 
 // The editor's plugins that run here.
 /** const RUNS: Set<String> */
-export const RUNS = new Set(["git_statusbar", "goto_with_selection"]);
+export const RUNS = new Set(["git_statusbar", "goto_with_selection", "git_gutter", "diff_nav"]);
 
 // The editor's hooks (`editor.on`) this client fires, each with what it
 // fires on: an event of the application's on a buffer, the window's focus,
@@ -31,6 +31,7 @@ const BUFFER_HOOKS = new Map([
   ["buffer.activated", "buffer_activated"],
   ["buffer.opened", "after_file_open"],
   ["buffer.saved", "after_file_save"],
+  ["buffer.synced", "after_file_revert"],
   ["buffer.closed", "buffer_closed"],
 ]);
 
@@ -87,12 +88,20 @@ export class EditorPlugins {
     // watch handle -> {plugin, path, stop}.
     this.watched = new Map();
     this.nextWatch = 1;
+    // The diff baselines the server holds for the plugins: id -> buffer id
+    // (released with the buffer, as the editor releases them).
+    /** this.baselines: Map<Number, Number> */
+    this.baselines = new Map();
+    // Each buffer's view state (`setViewState`), shared by the plugins:
+    // buffer id -> key -> value.
+    this.viewState = new Map();
   }
 
   // The editor's plugins this client runs, from the server, each run in
   // turn; one that fails is reported and the rest still run.
   async load() {
     const app = this.app;
+    app.host.onBuffer("buffer.closed", (b, _change) => { this.closed(b.id); });
     for (const [event, hook] of BUFFER_HOOKS) {
       app.host.onBuffer(event, (b, _change) => {
         const path = filePath(found(app.buffers.get(b.id)).map((x) => x.origin).at(0) ?? { kind: "none" }).at(0) ?? "";
@@ -134,6 +143,16 @@ export class EditorPlugins {
     return undefined;
   }
 
+  // Buffer `id` closed: its baselines are released, its view state goes.
+  closed(id) {
+    for (const [baseline, of] of [...this.baselines]) {
+      if (of !== id) continue;
+      this.baselines.delete(baseline);
+      rpc("baseline.release", { baseline }).catch((e) => { console.error(`baseline ${baseline}: ${failure(e)}`); });
+    }
+    this.viewState.delete(id);
+  }
+
   // Each handler of `hook`, with `args`.
   fire(hook, args) {
     for (const h of this.hooks.get(hook) ?? []) {
@@ -150,6 +169,30 @@ export class EditorPlugins {
   }
 
   activeBufferId() { return listOf(this.app.view()).map((v) => v.buf.id).at(0) ?? 0; }
+
+  // The view of buffer `id` to act on: the active pane's, else the first
+  // pane's showing it.
+  viewOf(id) {
+    const app = this.app;
+    const active = listOf(app.view()).filter((v) => v.buf.id === id);
+    if (active.length > 0) return active;
+    for (const b of found(app.buffers.get(id))) return app.viewsOf(b).slice(0, 1);
+    return [];
+  }
+
+  // Where line `line` (0-based) of buffer `id` starts, when its text there
+  // is held (a list of at most one).
+  lineStart(id, line) {
+    for (const b of found(this.app.buffers.get(id))) {
+      for (const L of listOf(b.text)) {
+        for (const first of listOf(L.firstLine)) {
+          const i = line - first;
+          if (i >= 0 && i < L.count && L.startsLine(i)) return [L.starts[i]];
+        }
+      }
+    }
+    return [];
+  }
 
   // Plugin `plugin`'s `editor` (strings: its own, `%{name}` templates).
   editorFor(plugin, strings, scope) {
@@ -227,6 +270,108 @@ export class EditorPlugins {
       pathBasename,
       pathExtname,
       pathIsAbsolute: (p) => p.startsWith("/"),
+
+      getCursorPosition: () => listOf(app.view()).map((v) => v.primary.pos).at(0) ?? 0,
+      // Line `line` of the active buffer: from its held text, else the
+      // server's line index.
+      getLineStartPosition: async (line) => {
+        const id = this.activeBufferId();
+        for (const p of this.lineStart(id, line)) return p;
+        for (const b of found(app.buffers.get(id))) {
+          const doc = b.doc;
+          if (doc !== null) return (await rpc("doc.line_start", { doc, line })).pos;
+        }
+        return null;
+      },
+      setBufferCursor: (bufferId, pos) => {
+        for (const v of this.viewOf(bufferId)) {
+          app.moveTo(v, pos, { center: false, extend: false, history: false }).catch((e) => { logged(plugin, "setBufferCursor", e); });
+          return true;
+        }
+        return false;
+      },
+      // A split is a pane here; the buffer is scrolled in the pane it is
+      // acted on in (`viewOf`).
+      getActiveSplitId: () => app.activePane.id,
+      scrollToLineCenter: (_splitId, bufferId, line) => {
+        for (const v of this.viewOf(bufferId)) for (const p of this.lineStart(bufferId, line)) { v.pane.centerOn(p); return true; }
+        return false;
+      },
+      // Where the buffer differs from its saved file (the marks of its
+      // unsaved changes, unsaved.js, as they are now).
+      getBufferSavedDiff: (bufferId) => {
+        if (!app.buffers.has(bufferId)) return null;
+        const ranges = app.unsaved.rangesOf(bufferId);
+        return { equal: ranges.length === 0, byte_ranges: ranges.map((x) => [x.start, x.end]) };
+      },
+      // A buffer's view state, shared by the plugins (not kept with the
+      // workspace here).
+      setViewState: (bufferId, key, value) => {
+        const state = this.viewState.get(bufferId) ?? new Map();
+        if (value === null || value === undefined) state.delete(key); else state.set(key, value);
+        this.viewState.set(bufferId, state);
+        return true;
+      },
+      getViewState: (bufferId, key) => found(this.viewState.get(bufferId)).flatMap((m) => found(m.get(key))).at(0),
+
+      // ---------------------------------------------------------- the gutter and the scrollbar
+      // A namespace's marks, as the editor's: one indicator a line, the
+      // highest priority shown; scrollbar markers replaced as a set.
+      setLineIndicator: (bufferId, line, namespace, symbol, r, g, b, priority) => {
+        for (const buf of found(app.buffers.get(bufferId))) {
+          for (const pos of this.lineStart(bufferId, line)) {
+            const ns = `line:${namespace}`;
+            buf.decor.clearNamespaceRange(ns, pos, pos + 1);
+            buf.decor.addGutter({ ns, start: pos, end: pos, glyph: symbol, color: [r, g, b], title: "", priority });
+            app.renderBuffer(bufferId);
+            return true;
+          }
+        }
+        return false;
+      },
+      clearLineIndicators: (bufferId, namespace) => {
+        for (const buf of found(app.buffers.get(bufferId))) { buf.decor.clearNamespace(`line:${namespace}`); app.renderBuffer(bufferId); return true; }
+        return false;
+      },
+      setScrollbarMarkers: (bufferId, namespace, markers) => {
+        for (const buf of found(app.buffers.get(bufferId))) {
+          const ns = `scroll:${namespace}`;
+          buf.decor.clearNamespace(ns);
+          for (const m of markers) {
+            // A byte position, else a line (an end line is inclusive: the
+            // marker ends where that line starts).
+            const start = m.position ?? this.lineStart(bufferId, m.line ?? -1).at(0);
+            if (start === undefined) continue;
+            const end = m.end ?? (m.endLine === undefined ? start : this.lineStart(bufferId, m.endLine).at(0) ?? start);
+            buf.decor.addScroll({ ns, start, end: Math.max(start, end), color: m.color, priority: m.priority ?? 0 });
+          }
+          app.renderBuffer(bufferId);
+          return true;
+        }
+        return false;
+      },
+      clearScrollbarMarkers: (bufferId, namespace) => {
+        for (const buf of found(app.buffers.get(bufferId))) { buf.decor.clearNamespace(`scroll:${namespace}`); app.renderBuffer(bufferId); return true; }
+        return false;
+      },
+
+      // ---------------------------------------------------------- diff baselines
+      // Held by the server (`baseline.*`): the file at a git ref, in the
+      // git index, or on disk. A "saved" baseline is the editor's own
+      // buffer's, which the server refuses.
+      registerDiffBaseline: async (bufferId, kind, gitRef) => {
+        const path = bufferPath(bufferId);
+        if (path === "") throw new Error(`buffer ${bufferId} has no file`);
+        const { baseline } = await rpc("baseline.register", { path, kind, git_ref: gitRef ?? null });
+        this.baselines.set(baseline, bufferId);
+        return baseline;
+      },
+      refreshDiffBaseline: async (baseline) => { await rpc("baseline.refresh", { baseline }); },
+      releaseDiffBaseline: (baseline) => {
+        this.baselines.delete(baseline);
+        rpc("baseline.release", { baseline }).catch((e) => { logged(plugin, "releaseDiffBaseline", e); });
+      },
+      diffBaselinePair: (oldBaselineId, newBaselineId) => rpc("baseline.pair", { old: oldBaselineId, new: newBaselineId }),
 
       // ---------------------------------------------------------- the status bar
       registerStatusBarElement: (token, _title) => {

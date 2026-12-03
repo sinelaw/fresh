@@ -182,8 +182,11 @@ run here on the editor's plugin API (`app/js/editor_plugins.js`, from
 `plugins.list`): the editor's `getEditor()` / `registerHandler` globals,
 a scope of their own each, and `editor.*` over this client. That API comes
 over in stages; `RUNS` names the plugins whose every call it answers
-(`git_statusbar`, `goto_with_selection`), and a client plugin that does
-what one of those does is removed. Its keys and settings are the editor's: the keymap as the editor
+(`git_statusbar`, `goto_with_selection`, `git_gutter`, `diff_nav`), and a
+client plugin that does what one of those does is removed. The editor's
+own marks of unsaved changes (a gutter bar and a scrollbar mark on each
+line that differs from the saved file) are drawn here too
+(`app/js/unsaved.js`, from the server's `doc.unsaved`). Its keys and settings are the editor's: the keymap as the editor
 resolves it (`keymap.get`), each action run as the client's command
 (`app/js/keymap.js` maps them; a key whose action the client has no
 command for does nothing, and the client's own commands keep their keys
@@ -287,7 +290,9 @@ Operations:
   `doc.window` (`{around, before, after, bytes}`: lines around a byte, at
   most `bytes` on either side; a window of a huge line starts or ends inside
   it, on a character boundary, and says so with `head_cut` / `tail_cut`),
-  `doc.text`, `doc.search`, `doc.line_start`, `doc.edit`,
+  `doc.text`, `doc.search`, `doc.line_start`, `doc.edit`, `doc.unsaved`
+  (`{version, ranges}`: where the document differs from its saved text,
+  the editor's own diff, at that log version),
   `doc.save` (`force` to overwrite an external change; an untitled
   document has no file to save to: `bad_request`), `doc.save_as` (`{doc,
   path, overwrite}`: write it to `path` and bind it there; `exists` when a
@@ -345,6 +350,14 @@ Operations:
   configuration for the viewed workspace has them, compiled to one script
   by the editor's own compiler, with its strings (`editor.t`'s templates)
   in the editor's locale (`src/workspace_server/host/plugins.rs`)
+- `baseline.register` (`{path, kind, git_ref}`: the file at a git ref,
+  `kind` `gitRef`, in the git index, `gitIndex`, or on disk, `disk`; a
+  trusted workspace's; answers `{baseline}`), `baseline.refresh`,
+  `baseline.release` (`{baseline}`), `baseline.pair` (`{old, new}`: the
+  editor's line diff of two, `DiffBaselineResult`): diff baselines a
+  client holds on the server, as the editor's plugins ask for them
+  (`registerDiffBaseline` …); loading and diffing are the editor's own
+  (`src/services/diff_baseline.rs`), and go when the client does
 - `skin.list` (every skin's header), `host.stats` (the host's load, for skin
   readouts); `GET /skins/<id>/<path>` serves a built-in skin's files,
   `GET /workspaces/<ws>/skins/<id>/<path>` any skin's as that workspace
@@ -588,7 +601,7 @@ A skin is CSS against the client's stable structure. `<html>` carries
 | `#work` | `#bar` (a plugin bar), `#center` (`#editor-area`, `.sash`, `#right-dock`), `.sash`, `#dock` (`.dock-tabs`, `.dock-body`) |
 | `.sash` | a drag handle between two parts (`.sash.x` moves sideways, `.sash.y` up and down; `.dragging` while dragged): no size in the layout, its grip reaches 3px either side; a split's sash is its dividing line (its border) |
 | `#editor-area` | `.split.h` / `.split.v` of `.pane`s with a `.sash` between them; a pane is `.tabs` (`.tab`, `.tab.active`, `.x`) over `.surface`, or over `.term-box` (the terminal's screen) for a terminal's tab (`.pane.terminal`); the focused pane is `.pane.active`; while a tab is dragged, `<html>` has `.tab-dragging` and its landing place is `.tab.drop-before` / `.tab.drop-after` or `.pane.drop-into` |
-| `.surface` | a buffer: `.gutter`, `.text` (`.row`, `.row.current`), `.carets`, `.scrollbar` / `.thumb` and `.marks` (`.mark.lane0` git, `.lane1` search, `.lane2` diagnostics, `.mark.cursor`); in compose mode `.surface.compose` holds `.doc` / `.doc-content` / `.doc-body` (headings, `.doc-li`, `.doc-code`, `.doc-table`) |
+| `.surface` | a buffer: `.gutter`, `.text` (`.row`, `.row.current`), `.carets`, `.scrollbar` / `.thumb` and `.marks` (`.mark.lane0` the scrollbar markers and gutter marks: git's, unsaved changes, `.lane1` search, `.lane2` diagnostics, `.mark.cursor`); in compose mode `.surface.compose` holds `.doc` / `.doc-content` / `.doc-body` (headings, `.doc-li`, `.doc-code`, `.doc-table`) |
 | `#status` | `#status-left` (the message), `#status-right > span` (the facts; `.click` when clickable) |
 | `#prompt` | the palette and prompts: `.bar` (`.label`, `input`), `.list` (`.item`, `.item.sel`, `.d` its detail), `.hint` |
 | `#popup`, `.ctxmenu` | hover and other pop-ups; every menu — the menu bar's, their submenus and the context menus: `.menu-item` rows (`.check`, `.label`, `.keys`; `.hi` highlighted, `.sub`, `.disabled`), `hr` separators, `.checks` on a menu with a check column |

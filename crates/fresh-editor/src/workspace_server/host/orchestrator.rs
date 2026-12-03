@@ -2615,6 +2615,46 @@ mod tests {
         orch.shutdown();
     }
 
+    #[test]
+    fn a_document_says_where_it_differs_from_its_saved_text() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        let orch = Orchestrator::new(false, None);
+        let w = open(&orch, tmp.path(), true);
+        let (a, _rx) = client(&orch, w.id);
+        let doc = orch
+            .dispatch(a, "doc.open", &json!({"path": "a.txt"}))
+            .unwrap()["doc"]
+            .clone();
+        let unsaved = || {
+            orch.dispatch(a, "doc.unsaved", &json!({"doc": doc}))
+                .unwrap()
+        };
+        assert_eq!(unsaved()["ranges"], json!([]));
+        orch.dispatch(
+            a,
+            "doc.edit",
+            &json!({"doc": doc, "base": 0, "ops": [{"t": "ins", "pos": 4, "text": "TWO "}]}),
+        )
+        .unwrap();
+        let after: crate::workspace_server::protocol::msg::Unsaved =
+            serde_json::from_value(unsaved()).unwrap();
+        assert_eq!(after.version, 1);
+        // The ranges cover the inserted text, on the second line.
+        assert!(!after.ranges.is_empty());
+        assert!(
+            after
+                .ranges
+                .iter()
+                .all(|[s, e]| *s >= 4 && *e <= 12 && s < e),
+            "{:?}",
+            after.ranges
+        );
+        orch.dispatch(a, "doc.save", &json!({"doc": doc})).unwrap();
+        assert_eq!(unsaved()["ranges"], json!([]));
+        orch.shutdown();
+    }
+
     #[cfg(feature = "plugins")]
     #[test]
     fn clients_get_the_editors_plugins_compiled_with_their_strings() {

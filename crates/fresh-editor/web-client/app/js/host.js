@@ -22,7 +22,7 @@ function decorationSet(buf, ns) {
     inline: (pos, text, opts) => { buf.decor.addInline({ ns, pos, text, style: opts.style, side: opts.side, edge: opts.edge, when: opts.when }); },
     line: (pos, opts) => { buf.decor.addLine({ ns, pos, above: opts.above, text: opts.text, style: opts.style, when: opts.when, order: opts.order }); },
     node: (start, end, block, when) => { buf.decor.addNode({ ns, start, end, type: block.type, level: block.level, depth: block.depth, marker: block.marker, lang: block.lang, align: block.align, header: block.header, delimiter: block.delimiter, when }); },
-    gutter: (pos, opts) => { buf.decor.addGutter({ ns, start: pos, end: pos, glyph: opts.glyph, color: opts.color, title: opts.title }); },
+    gutter: (pos, opts) => { buf.decor.addGutter({ ns, start: pos, end: pos, glyph: opts.glyph, color: opts.color, title: opts.title, priority: 0 }); },
     gutters: () => buf.decor.guttersOf(ns).map((g) => ({ pos: g.start, glyph: g.glyph })),
     overlays: () => buf.decor.overlaysOf(ns).map((o) => ({ start: o.start, end: o.end })),
   });

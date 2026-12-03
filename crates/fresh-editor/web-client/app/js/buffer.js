@@ -873,6 +873,10 @@ function until(f, ready) {
 // Resolves once every local edit is sequenced.
 /** function whenSynced(f: Replica) => Promise<Undefined> */
 export function whenSynced(f) { return until(f, () => synced(f)); }
+// Resolves once replica `f` has the log up to `version` (a reply naming a
+// version can come before the log's events do).
+/** function whenAt(f: Replica, version: Number) => Promise<Undefined> */
+export function whenAt(f, version) { return until(f, () => f.version >= version); }
 // The replica's log moved: the waits it satisfies end.
 /** function wake(f: Replica) => Undefined */
 function wake(f) { f.waiting = f.waiting.filter((w) => !w()); }

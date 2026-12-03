@@ -978,6 +978,16 @@ impl Workspace {
                     pos: d.buffer.resolve_line_byte_offset(r.line)
                 })
             }
+            "doc.unsaved" => {
+                let r: msg::DocUnsaved = args(op, m)?;
+                let mut docs = self.docs.lock().unwrap();
+                let d = docs.get(r.doc)?;
+                let diff = d.buffer.diff_since_saved();
+                json!(msg::Unsaved {
+                    version: d.version,
+                    ranges: diff.byte_ranges.iter().map(|x| [x.start, x.end]).collect(),
+                })
+            }
             "doc.edit" => {
                 let r: msg::DocEdit = args(op, m)?;
                 json!(msg::Edited {
