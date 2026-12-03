@@ -1,0 +1,1039 @@
+//! Plugin widget panels, laid out for a client that runs the editor's
+//! plugins but draws no tree of its own (the web client).
+//!
+//! **The editor's panels, not a second implementation of them.** A panel
+//! here is described by the same function the terminal editor describes a
+//! pane-mounted panel with (`splits::panel_content`, over
+//! [`pane_panel_interior`]), laid out by the same library, and answered by
+//! the same behaviour: [`ServerPanel`] implements [`PanelHost`], so a key, a
+//! press, a focus move or a plugin's mutation does to the panel exactly what
+//! it does in the terminal. What the client gets back is the panel folded
+//! into cells ([`msg::WidgetFrame`]) and the `widget_event`s the panel's
+//! plugin hears; what it sends is the pointer and the keys, in cells and in
+//! the editor's key notation.
+//!
+//! **One thread.** A laid-out tree is not `Send` (its handles are `Rc`s), so
+//! every panel the server hosts lives on one thread of its own, and each
+//! operation is a job sent to it.
+//!
+//! **What this host does not do, it refuses** (`unsupported`), at mount
+//! rather than halfway through a gesture: a page (`page`,
+//! `focusFollowsCursor`: the editor's page reader follows the buffer the
+//! page mirrors, and a client has no such buffer here), a window embed (an
+//! editor window this host has none of), and rows that drag (a tree's
+//! `draggable` nodes, a board's `draggable` cards, a tree's move preview).
+
+use crate::app::panel_host::{pane_panel_interior, PaneInteriorHost, PanelHost, PanelKeyRest};
+use crate::app::shell_host::ShellPalette;
+use crate::config::Config;
+use crate::input::keybindings::KeybindingResolver;
+use crate::model::event::{BufferId, LeafId, SplitId};
+use crate::view::shell::msg::{UiFact, UiMsg};
+use crate::view::shell::panel::MarkdownInk;
+use crate::view::shell::widgets::{Projections, Slot};
+use crate::view::theme::Theme;
+use crate::widgets::{PanelKey, WidgetRegistry};
+use crate::workspace_server::host::error::{err, Code};
+use crate::workspace_server::protocol::msg;
+use anyhow::Result;
+use fresh_core::api::{WidgetMutation, WidgetSpec};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::{mpsc, Arc, Mutex};
+
+/// The pane a hosted panel is described into. Each panel has a tree of its
+/// own, so one leaf id serves them all.
+const LEAF: LeafId = LeafId(SplitId(0));
+
+/// How many settles one operation runs before it stops asking: a settle
+/// applies what the last frame queued (a focus the tree decided) and lays
+/// the panel out again, and each one is a fact the panel had not yet heard.
+const SETTLES: usize = 8;
+
+type Job = Box<dyn FnOnce(&mut Panels) + Send>;
+
+/// The panels, by client, plugin and panel id.
+type Panels = HashMap<(u64, String, u64), ServerPanel>;
+
+/// Every panel the server hosts, on the thread that owns them.
+#[derive(Default)]
+pub struct Widgets {
+    jobs: Mutex<Option<mpsc::Sender<Job>>>,
+}
+
+impl Widgets {
+    /// Run `f` on the panels' thread and wait for its answer. The thread
+    /// starts with the first job.
+    fn run<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Panels) -> Result<R> + Send + 'static,
+    ) -> Result<R> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let job: Job = Box::new(move |panels| {
+            let _gone = tx.send(f(panels));
+        });
+        let mut jobs = self.jobs.lock().unwrap();
+        let sender = match jobs.as_ref() {
+            Some(s) => s.clone(),
+            None => {
+                let (s, r) = mpsc::channel::<Job>();
+                std::thread::Builder::new()
+                    .name("widget-panels".into())
+                    .spawn(move || {
+                        let mut panels = Panels::new();
+                        while let Ok(job) = r.recv() {
+                            job(&mut panels);
+                        }
+                    })?;
+                *jobs = Some(s.clone());
+                s
+            }
+        };
+        if sender.send(job).is_err() {
+            // The thread is gone (a panel's job panicked), and the panels
+            // with it: the next operation starts a new one.
+            *jobs = None;
+            return Err(err(Code::Failed, "the widget panels' thread stopped"));
+        }
+        drop(jobs);
+        rx.recv()
+            .map_err(|_| err(Code::Failed, "the widget panels' thread stopped"))?
+    }
+
+    /// One of `client`'s panels.
+    fn with<R: Send + 'static>(
+        &self,
+        client: u64,
+        plugin: String,
+        panel: u64,
+        f: impl FnOnce(&mut ServerPanel) -> Result<R> + Send + 'static,
+    ) -> Result<R> {
+        self.run(move |panels| {
+            let Some(p) = panels.get_mut(&(client, plugin.clone(), panel)) else {
+                return Err(err(
+                    Code::NotFound,
+                    format!("no widget panel {panel} of plugin {plugin}: mount it first"),
+                ));
+            };
+            f(p)
+        })
+    }
+
+    /// `widget.mount`: a new panel, in theme `theme`, its keys read against
+    /// `config`'s keymap. Mounting a panel already mounted starts it again.
+    pub fn mount(
+        &self,
+        client: u64,
+        r: msg::WidgetMount,
+        theme: Theme,
+        config: Arc<Config>,
+    ) -> Result<msg::WidgetFrame> {
+        if r.options.page() || r.options.focus_follows_cursor() {
+            return Err(err(
+                Code::Unsupported,
+                "a page panel follows a buffer's reader, which a widget panel here has none of",
+            ));
+        }
+        refuse_spec(&r.spec)?;
+        if r.width == 0 || r.height == 0 {
+            return Err(err(Code::BadRequest, "a panel needs a width and a height"));
+        }
+        self.run(move |panels| {
+            let key = PanelKey::new(r.plugin.clone(), r.panel);
+            let mut p = ServerPanel::new(key.clone(), theme, &config, (r.width, r.height));
+            p.mount_widget_panel(key, BufferId(0), r.spec, &r.options);
+            let frame = p.answer();
+            panels.insert((client, r.plugin, r.panel), p);
+            frame
+        })
+    }
+
+    /// `widget.update`: the panel's spec replaced, its state carried over.
+    pub fn update(&self, client: u64, r: msg::WidgetUpdate) -> Result<msg::WidgetFrame> {
+        refuse_spec(&r.spec)?;
+        self.with(client, r.plugin, r.panel, move |p| {
+            p.settle();
+            let key = p.key.clone();
+            p.update_widget_panel(&key, r.spec);
+            p.answer()
+        })
+    }
+
+    /// `widget.unmount`.
+    pub fn unmount(&self, client: u64, r: msg::WidgetUnmount) -> Result<()> {
+        self.run(
+            move |panels| match panels.remove(&(client, r.plugin.clone(), r.panel)) {
+                Some(_) => Ok(()),
+                None => Err(err(
+                    Code::NotFound,
+                    format!("no widget panel {} of plugin {}", r.panel, r.plugin),
+                )),
+            },
+        )
+    }
+
+    /// `widget.mutate`.
+    pub fn mutate(&self, client: u64, r: msg::WidgetMutate) -> Result<msg::WidgetFrame> {
+        refuse_mutation(&r.mutation)?;
+        self.with(client, r.plugin, r.panel, move |p| {
+            p.settle();
+            let key = p.key.clone();
+            p.handle_widget_mutate(&key, r.mutation);
+            p.answer()
+        })
+    }
+
+    /// `widget.command`.
+    pub fn command(&self, client: u64, r: msg::WidgetCommand) -> Result<msg::WidgetFrame> {
+        self.with(client, r.plugin, r.panel, move |p| {
+            p.settle();
+            let key = p.key.clone();
+            p.handle_widget_command(&key, r.action);
+            p.answer()
+        })
+    }
+
+    /// `widget.resize`.
+    pub fn resize(&self, client: u64, r: msg::WidgetResize) -> Result<msg::WidgetFrame> {
+        if r.width == 0 || r.height == 0 {
+            return Err(err(Code::BadRequest, "a panel needs a width and a height"));
+        }
+        self.with(client, r.plugin, r.panel, move |p| {
+            p.size = (r.width, r.height);
+            p.stale = true;
+            p.answer()
+        })
+    }
+
+    /// `widget.theme`: every panel of `client` in `theme` from now on.
+    pub fn theme(&self, client: u64, theme: Theme) -> Result<msg::WidgetFrames> {
+        let theme = Arc::new(theme);
+        self.run(move |panels| {
+            let mut frames = Vec::new();
+            for ((c, _, _), p) in panels.iter_mut() {
+                if *c != client {
+                    continue;
+                }
+                p.ink.theme = theme.clone();
+                p.stale = true;
+                frames.push(p.answer()?);
+            }
+            Ok(msg::WidgetFrames { frames })
+        })
+    }
+
+    /// `widget.pointer`.
+    pub fn pointer(&self, client: u64, r: msg::WidgetPointer) -> Result<msg::WidgetFrame> {
+        let input = pointer_input(&r.input)?;
+        self.with(client, r.plugin, r.panel, move |p| {
+            p.dispatch(input);
+            p.answer()
+        })
+    }
+
+    /// `widget.key`: a key in the editor's notation. A chord is the
+    /// client's to resolve against the panel's mode before it gets here.
+    pub fn key(&self, client: u64, r: msg::WidgetKey) -> Result<msg::WidgetFrame> {
+        let Some(seq) = crate::input::keybindings::parse_key_seq(&r.key) else {
+            return Err(err(Code::BadRequest, format!("not a key: {:?}", r.key)));
+        };
+        let Some(key) = seq.single() else {
+            return Err(err(
+                Code::Unsupported,
+                format!(
+                    "{:?} is a chord: the client resolves chords against the panel's mode",
+                    r.key
+                ),
+            ));
+        };
+        let (code, modifiers) = (key.code(), key.mods());
+        self.with(client, r.plugin, r.panel, move |p| {
+            let Some(ui_code) = crate::view::shell::input::key_code(code) else {
+                // A key the tree has no word for reaches no widget.
+                let mut frame = p.answer()?;
+                frame.consumed = false;
+                return Ok(frame);
+            };
+            p.mode_bound = r.mode_bound;
+            p.key_now = Some((code, modifiers));
+            let claimed = p.dispatch(fresh_ui::Input::Key(fresh_ui::KeyPress {
+                code: ui_code,
+                mods: crate::view::shell::input::mods(modifiers),
+            }));
+            p.key_now = None;
+            p.mode_bound = false;
+            // The panel's answer when the key reached its route; the tree's
+            // claim when a node took it first.
+            let consumed = p.out.consumed.take().unwrap_or(claimed);
+            let mut frame = p.answer()?;
+            frame.consumed = consumed;
+            Ok(frame)
+        })
+    }
+
+    /// `widget.text`: text into the focused field.
+    pub fn text(&self, client: u64, r: msg::WidgetText) -> Result<msg::WidgetFrame> {
+        self.with(client, r.plugin, r.panel, move |p| {
+            p.settle();
+            let key = p.key.clone();
+            let text = r.text.replace("\r\n", "\n").replace('\r', "\n");
+            let consumed = p.handle_widget_insert_str(&key, &text);
+            let mut frame = p.answer()?;
+            frame.consumed = consumed;
+            Ok(frame)
+        })
+    }
+
+    /// A client went: its panels go with it.
+    pub fn drop_client(&self, client: u64) {
+        if self.jobs.lock().unwrap().is_none() {
+            return;
+        }
+        let _gone = self.run(move |panels| {
+            panels.retain(|(c, _, _), _| *c != client);
+            Ok(())
+        });
+    }
+}
+
+/// The parts of a spec this host does not draw, refused before it is
+/// mounted.
+fn refuse_spec(spec: &WidgetSpec) -> Result<()> {
+    match spec {
+        WidgetSpec::WindowEmbed { .. } => {
+            return Err(err(
+                Code::Unsupported,
+                "a window embed shows an editor window, which a widget panel here has none of",
+            ))
+        }
+        WidgetSpec::Tree { nodes, .. } if nodes.iter().any(|n| n.draggable) => {
+            return Err(err(
+                Code::Unsupported,
+                "a tree with draggable rows: dragging is not hosted here",
+            ))
+        }
+        WidgetSpec::Board { columns, .. }
+            if columns.iter().any(|c| c.cards.iter().any(|c| c.draggable)) =>
+        {
+            return Err(err(
+                Code::Unsupported,
+                "a board with draggable cards: dragging is not hosted here",
+            ))
+        }
+        _ => {}
+    }
+    spec.children().try_for_each(refuse_spec)
+}
+
+/// The mutations this host does not apply: a tree's move preview, and rows
+/// that drag.
+fn refuse_mutation(m: &WidgetMutation) -> Result<()> {
+    match m {
+        WidgetMutation::PreviewTreeMove { .. } | WidgetMutation::EndTreeMovePreview { .. } => {
+            Err(err(
+                Code::Unsupported,
+                "a tree's move preview is not hosted here",
+            ))
+        }
+        WidgetMutation::AppendTreeNodes { new_nodes, .. }
+            if new_nodes.iter().any(|n| n.draggable) =>
+        {
+            Err(err(
+                Code::Unsupported,
+                "draggable tree rows: dragging is not hosted here",
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The library's input for a pointer event on the wire.
+fn pointer_input(p: &msg::PointerInput) -> Result<fresh_ui::Input> {
+    let pos = fresh_ui::Point { x: p.x, y: p.y };
+    let mods = fresh_ui::Mods {
+        ctrl: p.ctrl,
+        alt: p.alt,
+        shift: p.shift,
+    };
+    let button = || match p.button.as_str() {
+        "" | "left" => Ok(fresh_ui::MouseButton::Left),
+        "right" => Ok(fresh_ui::MouseButton::Right),
+        "middle" => Ok(fresh_ui::MouseButton::Middle),
+        b => Err(err(Code::BadRequest, format!("no such button: {b:?}"))),
+    };
+    Ok(match p.kind.as_str() {
+        "press" => fresh_ui::Input::Press {
+            pos,
+            button: button()?,
+            mods,
+            clicks: p.clicks.max(1),
+        },
+        "release" => fresh_ui::Input::Release {
+            pos,
+            button: button()?,
+            mods,
+        },
+        "move" => fresh_ui::Input::Move { pos, mods },
+        "wheel" => fresh_ui::Input::Wheel {
+            pos,
+            delta: p.delta,
+            axis: match p.axis.as_str() {
+                "" | "vertical" => fresh_ui::Axis::Vertical,
+                "horizontal" => fresh_ui::Axis::Horizontal,
+                a => return Err(err(Code::BadRequest, format!("no such axis: {a:?}"))),
+            },
+            mods,
+        },
+        k => {
+            return Err(err(
+                Code::BadRequest,
+                format!("no such pointer event: {k:?}"),
+            ))
+        }
+    })
+}
+
+/// What an operation did besides change the panel: what the client is told.
+#[derive(Default)]
+struct Out {
+    events: Vec<msg::WidgetEventOut>,
+    clipboard: Option<String>,
+    paste: bool,
+    /// The panel's route answered the key (`UiFact::PanelKey`).
+    consumed: Option<bool>,
+    mode: bool,
+    pressed: Option<[u16; 2]>,
+    /// A fact this host does not apply: the operation is refused.
+    refused: Option<String>,
+}
+
+/// One hosted panel: a registry holding only it, and the tree it is laid out
+/// in.
+struct ServerPanel {
+    key: PanelKey,
+    registry: WidgetRegistry,
+    /// `None` only while a provided method has it out
+    /// ([`PanelHost::take_panel_ui`]).
+    ui: Option<fresh_ui::Ui<UiMsg>>,
+    projections: Rc<Projections>,
+    reveal: Rc<fresh_ui::behavior::anchor::Anchor>,
+    ink: MarkdownInk,
+    /// The panel's box, in cells.
+    size: (u16, u16),
+    /// What the description reads changed since the last frame.
+    stale: bool,
+    prose_drag: Option<(PanelKey, String)>,
+    out: Out,
+    /// For the key being routed: the client says the panel's mode binds it.
+    mode_bound: bool,
+    /// The key being routed, for `UiFact::PanelKey`.
+    key_now: Option<(crossterm::event::KeyCode, crossterm::event::KeyModifiers)>,
+    /// The editor's keymap, which a panel's clipboard chords are read
+    /// against.
+    resolver: KeybindingResolver,
+}
+
+impl ServerPanel {
+    fn new(key: PanelKey, theme: Theme, config: &Config, size: (u16, u16)) -> Self {
+        ServerPanel {
+            key,
+            registry: WidgetRegistry::new(),
+            ui: Some(fresh_ui::Ui::new()),
+            projections: Rc::new(Projections::kept()),
+            reveal: Rc::new(Default::default()),
+            ink: MarkdownInk {
+                theme: Arc::new(theme),
+                grammars: crate::workspace_server::host::languages::grammars(),
+            },
+            size,
+            stale: true,
+            prose_drag: None,
+            out: Out::default(),
+            mode_bound: false,
+            key_now: None,
+            resolver: KeybindingResolver::new(config),
+        }
+    }
+
+    /// Bring the tree up to the panel's facts: apply what the last frame
+    /// queued, and lay it out again while anything is owed.
+    fn settle(&mut self) {
+        for _ in 0..SETTLES {
+            self.lay_out_if_stale();
+            let msgs = match self.ui.as_mut() {
+                Some(ui) => ui.take_messages(),
+                None => return,
+            };
+            if msgs.is_empty() {
+                return;
+            }
+            self.apply_ui_messages(msgs);
+        }
+    }
+
+    /// Route `input` over the settled tree and apply what it produced:
+    /// whether a node claimed it.
+    fn dispatch(&mut self, input: fresh_ui::Input) -> bool {
+        self.settle();
+        let Some(mut ui) = self.ui.take() else {
+            return false;
+        };
+        let d = ui.dispatch(input);
+        let settled = ui.take_messages();
+        if ui.needs_frame() {
+            self.stale = true;
+        }
+        self.ui = Some(ui);
+        let mut msgs = d.msgs;
+        msgs.extend(settled);
+        self.apply_ui_messages(msgs);
+        d.claimed
+    }
+
+    /// The panel, settled and folded, and what the operation did.
+    fn answer(&mut self) -> Result<msg::WidgetFrame> {
+        self.settle();
+        let out = std::mem::take(&mut self.out);
+        if let Some(why) = out.refused {
+            return Err(err(Code::Unsupported, why));
+        }
+        let (rows, cursor) = self.paint();
+        Ok(msg::WidgetFrame {
+            plugin: self.key.plugin.clone(),
+            panel: self.key.id,
+            rows,
+            cursor,
+            focus_key: self
+                .registry
+                .focus_key(&self.key)
+                .unwrap_or_default()
+                .to_string(),
+            events: out.events,
+            clipboard: out.clipboard,
+            paste: out.paste,
+            consumed: out.consumed.unwrap_or(false),
+            mode: out.mode,
+            pressed: out.pressed,
+        })
+    }
+
+    /// The last frame folded into cells, by the same fold and palette the
+    /// terminal paints with, grouped into runs of one style.
+    fn paint(&self) -> (Vec<Vec<msg::WidgetRun>>, Option<[u16; 2]>) {
+        use ratatui::buffer::Buffer;
+        use ratatui::layout::Rect;
+        let Some(ui) = self.ui.as_ref() else {
+            return (Vec::new(), None);
+        };
+        let (w, h) = self.size;
+        let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
+        let palette = ShellPalette::new(self.ink.theme.clone());
+        let spec = ui.spec();
+        crate::view::shell::fold::fold(
+            spec,
+            &mut buf,
+            &palette,
+            &mut crate::view::shell::fold::SkipHosts,
+        );
+        let rows = (0..h).map(|y| runs(&buf, y, w)).collect();
+        let cursor = spec
+            .cursor
+            .as_ref()
+            .filter(|c| c.visible)
+            .filter(|c| (0..w as i32).contains(&c.pos.x) && (0..h as i32).contains(&c.pos.y))
+            .map(|c| [c.pos.x as u16, c.pos.y as u16]);
+        (rows, cursor)
+    }
+
+    /// One fact the tree raised, applied as the editor applies it for a
+    /// pane-mounted panel.
+    fn apply_fact(&mut self, fact: UiFact) {
+        let key = self.key.clone();
+        match fact {
+            UiFact::WidgetHit {
+                event,
+                byte,
+                clicks,
+                ..
+            } => self.widget_pressed(&key, &event, byte, clicks),
+            UiFact::WidgetFocus { widget, .. } => self.focus_landed(&key, widget),
+            UiFact::WidgetPan { widget, delta, .. } => {
+                self.pan_widget_by_key(&key, &widget, delta);
+            }
+            UiFact::WidgetHover {
+                widget,
+                item,
+                entered,
+                ..
+            } => self.hover_memo(&key, widget, item, entered),
+            UiFact::WidgetProsePress {
+                widget, byte, mods, ..
+            } => self.prose_pressed(&key, widget, byte, mods.shift),
+            UiFact::WidgetProseDrag {
+                widget,
+                byte,
+                above,
+                ..
+            } => self.prose_dragged(&widget, byte, above),
+            UiFact::WidgetProseRelease { .. } => self.prose_released(),
+            UiFact::PanelKey(_) => {
+                let Some((code, modifiers)) = self.key_now else {
+                    return;
+                };
+                let taken = match self.route_panel_key(&key, true, true, code, modifiers) {
+                    PanelKeyRest::Taken => true,
+                    // A pane's panel is never asked to blur or cancel; were
+                    // it, the key would be the client's, as a declined one is.
+                    PanelKeyRest::Declined
+                    | PanelKeyRest::Blur
+                    | PanelKeyRest::BlurUnconsumed
+                    | PanelKeyRest::CancelAndUnmount => false,
+                };
+                self.out.consumed = Some(taken);
+            }
+            // A press no widget took: the panel's own surface. The client
+            // focuses what holds the panel.
+            UiFact::PaneContentPress { x, y, .. } => self.out.pressed = Some([x, y]),
+            // A panel that is not a page captures no sweep, and a pane's
+            // keyboard is the tree's focus: the editor does nothing with
+            // these for a pane-mounted panel either.
+            UiFact::PaneContentDrag { .. }
+            | UiFact::PaneContentRelease { .. }
+            | UiFact::PanelKeyboard { .. } => {}
+            // What the editor ignores for a pane-mounted panel: its wheel is
+            // its viewports' own, it raises no context menu, and it has no
+            // pop-over or overlay.
+            UiFact::WidgetWheel { .. }
+            | UiFact::WidgetContext { .. }
+            | UiFact::WidgetPopupHover { .. }
+            | UiFact::WidgetPopupDismiss { .. }
+            | UiFact::WidgetOverlayDismiss { .. } => {}
+            other => self.refuse(format!("a widget panel here does not apply {other:?}")),
+        }
+    }
+
+    fn refuse(&mut self, why: String) {
+        self.out.refused.get_or_insert(why);
+    }
+}
+
+/// Row `y` of `buf` as runs of one style. A wide glyph's continuation cells
+/// are part of the glyph, not text of their own.
+fn runs(buf: &ratatui::buffer::Buffer, y: u16, w: u16) -> Vec<msg::WidgetRun> {
+    use ratatui::style::Modifier;
+    use unicode_width::UnicodeWidthStr;
+    let mut out: Vec<msg::WidgetRun> = Vec::new();
+    let mut x = 0;
+    while x < w {
+        let Some(cell) = buf.cell((x, y)) else {
+            break;
+        };
+        let symbol = cell.symbol();
+        x += (symbol.width() as u16).max(1);
+        let m = cell.modifier;
+        let style = msg::WidgetRun {
+            text: String::new(),
+            fg: colour(cell.fg),
+            bg: colour(cell.bg),
+            bold: m.contains(Modifier::BOLD),
+            dim: m.contains(Modifier::DIM),
+            italic: m.contains(Modifier::ITALIC),
+            underline: m.contains(Modifier::UNDERLINED),
+            reversed: m.contains(Modifier::REVERSED),
+            strike: m.contains(Modifier::CROSSED_OUT),
+        };
+        match out.last_mut() {
+            Some(last) if same_style(last, &style) => last.text.push_str(symbol),
+            _ => out.push(msg::WidgetRun {
+                text: symbol.to_string(),
+                ..style
+            }),
+        }
+    }
+    out
+}
+
+fn same_style(a: &msg::WidgetRun, b: &msg::WidgetRun) -> bool {
+    a.fg == b.fg
+        && a.bg == b.bg
+        && a.bold == b.bold
+        && a.dim == b.dim
+        && a.italic == b.italic
+        && a.underline == b.underline
+        && a.reversed == b.reversed
+        && a.strike == b.strike
+}
+
+/// A cell's colour as `#rrggbb`; `None` for the ground's own (`Reset`).
+fn colour(c: ratatui::style::Color) -> Option<String> {
+    use fresh_editor_core::color_support::{painted_rgb, ColorCapability};
+    if c == ratatui::style::Color::Reset {
+        return None;
+    }
+    let (r, g, b) = painted_rgb(c, ColorCapability::TrueColor)
+        .or_else(|| fresh_editor_core::theme::color_to_rgb(c))?;
+    Some(format!("#{r:02x}{g:02x}{b:02x}"))
+}
+
+impl PanelHost for ServerPanel {
+    fn widget_registry(&self) -> &WidgetRegistry {
+        &self.registry
+    }
+    fn widget_registry_mut(&mut self) -> &mut WidgetRegistry {
+        &mut self.registry
+    }
+    fn panel_ui(&self, _: &PanelKey) -> Option<&fresh_ui::Ui<UiMsg>> {
+        self.ui.as_ref()
+    }
+    fn take_panel_ui(&mut self, _: &PanelKey) -> Option<fresh_ui::Ui<UiMsg>> {
+        self.ui.take()
+    }
+    fn restore_panel_ui(&mut self, _: &PanelKey, ui: fresh_ui::Ui<UiMsg>) {
+        self.ui = Some(ui);
+    }
+    fn panel_root(&self, ui: &fresh_ui::Ui<UiMsg>, _: &PanelKey) -> Option<fresh_ui::ElementId> {
+        ui.find_by_key(&crate::view::shell::panel::interior_key(Slot::Pane(LEAF)))
+    }
+    fn panel_interior(
+        &self,
+        ui: &fresh_ui::Ui<UiMsg>,
+        _: &PanelKey,
+    ) -> Option<fresh_ui::ElementId> {
+        ui.find_by_key(&crate::view::shell::panel::interior_key(Slot::Pane(LEAF)))
+    }
+    /// A pane's panel has no keyboard layer of its own: its keys arrive by
+    /// the pane's focus, as the editor's do.
+    fn keyboard_interior(
+        &self,
+        _: &fresh_ui::Ui<UiMsg>,
+        _: &PanelKey,
+    ) -> Option<fresh_ui::ElementId> {
+        None
+    }
+    fn lay_out_if_stale(&mut self) {
+        let owed = self.stale || self.ui.as_ref().is_some_and(|ui| ui.needs_frame());
+        if !owed || self.ui.is_none() {
+            return;
+        }
+        let host = PaneInteriorHost {
+            projections: self.projections.clone(),
+            reveal: self.reveal.clone(),
+            markdown: self.ink.clone(),
+            page: None,
+            reading: None,
+            selection: Vec::new(),
+            compose: None,
+            keymap: None,
+        };
+        let Some(interior) = pane_panel_interior(&self.registry, &self.key, host) else {
+            return;
+        };
+        let root = crate::view::shell::splits::panel_content(LEAF, interior, true);
+        let (w, h) = self.size;
+        if let Some(ui) = self.ui.as_mut() {
+            ui.frame(root, fresh_ui::Size::new(w, h));
+        }
+        self.stale = false;
+    }
+    fn mark_description_stale(&mut self) {
+        self.stale = true;
+    }
+    fn apply_ui_messages(&mut self, msgs: Vec<UiMsg>) {
+        for m in msgs {
+            match m {
+                UiMsg::Ui(fact) => self.apply_fact(fact),
+                // Only a panel's mode keymap raises an action, and this host
+                // gives its panels none: the client resolves the mode.
+                UiMsg::Action(a) => {
+                    self.refuse(format!("a widget panel here runs no action ({a:?})"))
+                }
+            }
+        }
+    }
+    fn panel_markdown_ink(&self) -> MarkdownInk {
+        self.ink.clone()
+    }
+    fn prose_reveal(&self, _: &PanelKey) -> Rc<fresh_ui::behavior::anchor::Anchor> {
+        self.reveal.clone()
+    }
+    fn emit_widget_event(
+        &mut self,
+        panel_key: &PanelKey,
+        widget_key: String,
+        event_type: String,
+        payload: serde_json::Value,
+    ) {
+        let focus_key = self
+            .registry
+            .focus_key(panel_key)
+            .unwrap_or_default()
+            .to_string();
+        self.out.events.push(msg::WidgetEventOut {
+            widget_key,
+            event_type,
+            payload,
+            focus_key,
+        });
+    }
+    fn copy_to_clipboard(&mut self, text: String) {
+        self.out.clipboard = Some(text);
+    }
+    /// A pane's panel's bars are ordinary bars, always shown
+    /// (`scrollbar_reveal` is `None`): there is no overlay bar to flash.
+    fn flash_scrollbar(&mut self, _: &PanelKey) {}
+    /// Nothing of this host follows focus: it has no page reader.
+    fn focus_decided(&mut self, _: &PanelKey, _: &str) {}
+    fn focus_set_by_plugin(&mut self, _: &PanelKey, _: &str) {}
+    fn focus_ring_seed(&self, _: &PanelKey, _: bool) -> Option<String> {
+        None
+    }
+    fn spec_replaced(&mut self, _: &PanelKey, spec: &WidgetSpec) {
+        self.projections.retain_trees_of(spec);
+    }
+    /// Refused before it reaches here ([`refuse_mutation`]).
+    fn start_move_preview(
+        &mut self,
+        _: &PanelKey,
+        _: String,
+        _: String,
+        _: Option<String>,
+        _: String,
+    ) {
+        self.refuse("a tree's move preview is not hosted here".into());
+    }
+    fn end_move_preview(&mut self, _: &PanelKey, _: &str, _: bool) {
+        self.refuse("a tree's move preview is not hosted here".into());
+    }
+    fn panel_key_meaning(
+        &self,
+        view: &crate::input::router::WidgetPanelView,
+        code: crossterm::event::KeyCode,
+        modifiers: crossterm::event::KeyModifiers,
+    ) -> crate::input::router::WidgetKeyOutcome {
+        crate::input::router::widget_panel_key(view, &self.resolver, code, modifiers)
+    }
+    /// The mode is the client's: a key it said the mode binds is handed
+    /// back as the mode's (`WidgetFrame::mode`).
+    fn panel_mode_key(
+        &mut self,
+        _: &PanelKey,
+        _: crossterm::event::KeyCode,
+        _: crossterm::event::KeyModifiers,
+    ) -> bool {
+        if self.mode_bound {
+            self.out.mode = true;
+        }
+        self.mode_bound
+    }
+    /// The clipboard is the client's: it is asked for (`WidgetFrame::paste`)
+    /// and arrives as `widget.text`.
+    fn paste_into_panel(&mut self, _: &PanelKey) {
+        self.out.paste = true;
+    }
+    fn prose_drag_mut(&mut self) -> &mut Option<(PanelKey, String)> {
+        &mut self.prose_drag
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn button(key: &str) -> WidgetSpec {
+        WidgetSpec::Button {
+            label: key.into(),
+            focused: false,
+            intent: Default::default(),
+            key: Some(key.into()),
+            disabled: false,
+            focusable: true,
+            bare: false,
+            full_width: false,
+            hover_style: None,
+            style: None,
+        }
+    }
+
+    fn list_of(n: usize) -> WidgetSpec {
+        serde_json::from_value(serde_json::json!({
+            "kind": "list",
+            "key": "rows",
+            "items": (0..n).map(|i| serde_json::json!({"text": format!("row {i}")})).collect::<Vec<_>>(),
+            "itemKeys": (0..n).map(|i| format!("r{i}")).collect::<Vec<_>>(),
+        }))
+        .expect("a list spec")
+    }
+
+    fn col(children: Vec<WidgetSpec>) -> WidgetSpec {
+        serde_json::from_value(serde_json::json!({
+            "kind": "col",
+            "children": children,
+        }))
+        .expect("a column spec")
+    }
+
+    fn mount(w: &Widgets, spec: WidgetSpec) -> msg::WidgetFrame {
+        w.mount(
+            1,
+            msg::WidgetMount {
+                plugin: "p".into(),
+                panel: 7,
+                spec,
+                options: Default::default(),
+                width: 30,
+                height: 8,
+                theme: "dark".into(),
+            },
+            Theme::load_builtin("dark").expect("the dark theme"),
+            Arc::new(Config::default()),
+        )
+        .expect("mounted")
+    }
+
+    fn text_of(f: &msg::WidgetFrame) -> String {
+        f.rows
+            .iter()
+            .map(|r| r.iter().map(|run| run.text.as_str()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Where `needle` is drawn in the frame, as a cell.
+    fn find(f: &msg::WidgetFrame, needle: &str) -> (i32, i32) {
+        for (y, row) in f.rows.iter().enumerate() {
+            let line: String = row.iter().map(|r| r.text.as_str()).collect();
+            if let Some(b) = line.find(needle) {
+                return (line[..b].chars().count() as i32, y as i32);
+            }
+        }
+        panic!("{needle:?} is not drawn:\n{}", text_of(f));
+    }
+
+    #[test]
+    fn a_mounted_panel_is_drawn_as_the_editor_draws_it() {
+        let w = Widgets::default();
+        let f = mount(&w, col(vec![button("Save"), list_of(3)]));
+        let text = text_of(&f);
+        assert!(text.contains("Save"), "{text}");
+        assert!(text.contains("row 0"), "{text}");
+        assert_eq!(f.rows.len(), 8);
+        assert_eq!((f.plugin.as_str(), f.panel), ("p", 7));
+    }
+
+    #[test]
+    fn a_press_on_a_button_is_the_plugins_event() {
+        let w = Widgets::default();
+        let f = mount(&w, col(vec![button("Save"), list_of(3)]));
+        let (x, y) = find(&f, "Save");
+        let press = |kind: &str| msg::WidgetPointer {
+            plugin: "p".into(),
+            panel: 7,
+            input: msg::PointerInput {
+                kind: kind.into(),
+                x,
+                y,
+                clicks: 1,
+                ..Default::default()
+            },
+        };
+        let mut events = w.pointer(1, press("press")).expect("pressed").events;
+        events.extend(w.pointer(1, press("release")).expect("released").events);
+        assert!(
+            events
+                .iter()
+                .any(|e| e.widget_key == "Save" && e.event_type == "activate"),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_key_on_the_focused_list_moves_its_selection() {
+        let w = Widgets::default();
+        mount(&w, list_of(3));
+        let f = w
+            .key(
+                1,
+                msg::WidgetKey {
+                    plugin: "p".into(),
+                    panel: 7,
+                    key: "Down".into(),
+                    mode_bound: false,
+                },
+            )
+            .expect("keyed");
+        assert!(f.consumed);
+        assert!(
+            f.events
+                .iter()
+                .any(|e| e.widget_key == "rows" && e.event_type == "select"),
+            "{:?}",
+            f.events
+        );
+    }
+
+    #[test]
+    fn an_unmounted_panel_is_gone() {
+        let w = Widgets::default();
+        mount(&w, button("Save"));
+        w.unmount(
+            1,
+            msg::WidgetUnmount {
+                plugin: "p".into(),
+                panel: 7,
+            },
+        )
+        .expect("unmounted");
+        let gone = w.update(
+            1,
+            msg::WidgetUpdate {
+                plugin: "p".into(),
+                panel: 7,
+                spec: button("Save"),
+            },
+        );
+        assert!(gone.is_err());
+    }
+
+    #[test]
+    fn a_client_that_goes_takes_its_panels() {
+        let w = Widgets::default();
+        mount(&w, button("Save"));
+        w.drop_client(1);
+        let gone = w.resize(
+            1,
+            msg::WidgetResize {
+                plugin: "p".into(),
+                panel: 7,
+                width: 10,
+                height: 2,
+            },
+        );
+        assert!(gone.is_err());
+    }
+
+    #[test]
+    fn a_page_is_refused() {
+        let w = Widgets::default();
+        let options: fresh_core::api::WidgetPanelOptions =
+            serde_json::from_value(serde_json::json!({"page": true})).unwrap();
+        let refused = w.mount(
+            1,
+            msg::WidgetMount {
+                plugin: "p".into(),
+                panel: 7,
+                spec: button("Save"),
+                options,
+                width: 30,
+                height: 8,
+                theme: "dark".into(),
+            },
+            Theme::load_builtin("dark").expect("the dark theme"),
+            Arc::new(Config::default()),
+        );
+        let e = refused.expect_err("a page is not hosted");
+        assert_eq!(
+            crate::workspace_server::host::error::code_of(&e),
+            Code::Unsupported
+        );
+    }
+}

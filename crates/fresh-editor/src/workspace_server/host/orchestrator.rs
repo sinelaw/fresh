@@ -411,6 +411,9 @@ pub struct Orchestrator {
     /// started when the last editor window on them goes. Others a window
     /// started go back to sleep with it.
     held: Mutex<std::collections::HashSet<u64>>,
+    /// The plugin widget panels laid out for clients that draw none
+    /// themselves (`widget.*`).
+    widgets: crate::workspace_server::host::widgets::Widgets,
 }
 
 /// How a new workspace's folder is made: a new git worktree, on a new
@@ -509,6 +512,7 @@ impl Orchestrator {
             joining: Mutex::default(),
             loaded: std::sync::atomic::AtomicBool::new(false),
             held: Mutex::default(),
+            widgets: Default::default(),
         }
     }
 
@@ -1719,7 +1723,48 @@ impl Orchestrator {
                 let config = self.config_for(&self.config_root(client));
                 serde_json::to_value(crate::workspace_server::host::plugins::list(&dirs, &config))?
             }
+            // Plugin widget panels, laid out and folded by the editor's own
+            // panel code for a client that runs the editor's plugins.
+            op if op.starts_with("widget.") => {
+                self.known(client)?;
+                self.widget_op(client, op, m)?
+            }
             _ => self.viewed(client)?.dispatch(client, op, m)?,
+        })
+    }
+
+    /// A `widget.*` operation. A panel's theme is resolved here, from the
+    /// client's workspace (whose skins it may name), and its keymap is the
+    /// editor's configuration for that workspace.
+    fn widget_op(&self, client: u64, op: &str, m: &Value) -> Result<Value> {
+        let w = &self.widgets;
+        let theme = |key: &str| {
+            let session = self.viewed(client).ok();
+            crate::workspace_server::host::themes::resolved(session.as_ref().map(|s| &*s.ws), key)
+        };
+        Ok(match op {
+            "widget.mount" => {
+                let r: msg::WidgetMount = args(op, m)?;
+                let t = theme(&r.theme)?;
+                let config = self.config_for(&self.config_root(client));
+                serde_json::to_value(w.mount(client, r, t, config)?)?
+            }
+            "widget.update" => serde_json::to_value(w.update(client, args(op, m)?)?)?,
+            "widget.unmount" => {
+                w.unmount(client, args(op, m)?)?;
+                json!({})
+            }
+            "widget.mutate" => serde_json::to_value(w.mutate(client, args(op, m)?)?)?,
+            "widget.command" => serde_json::to_value(w.command(client, args(op, m)?)?)?,
+            "widget.resize" => serde_json::to_value(w.resize(client, args(op, m)?)?)?,
+            "widget.theme" => {
+                let r: msg::WidgetTheme = args(op, m)?;
+                serde_json::to_value(w.theme(client, theme(&r.theme)?)?)?
+            }
+            "widget.pointer" => serde_json::to_value(w.pointer(client, args(op, m)?)?)?,
+            "widget.key" => serde_json::to_value(w.key(client, args(op, m)?)?)?,
+            "widget.text" => serde_json::to_value(w.text(client, args(op, m)?)?)?,
+            _ => fail!(UnknownOp, "unknown op {op}"),
         })
     }
 
@@ -1730,6 +1775,7 @@ impl Orchestrator {
     /// A client's event stream ended: what it opened in its workspace is
     /// released, and it is forgotten.
     pub fn drop_client(&self, client: u64) {
+        self.widgets.drop_client(client);
         if let Ok(Some(id)) = self.hub.workspace_of(client) {
             if let Some(s) = self.workspace(id) {
                 s.drop_client(client);
@@ -2640,6 +2686,48 @@ mod tests {
         assert_eq!(keys[3], "q");
         assert!(keys[4].is_string(), "{keys}");
         assert_eq!(keys[5], Value::Null);
+        orch.shutdown();
+    }
+
+    #[test]
+    fn a_widget_panel_is_the_clients_and_goes_with_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let orch = Orchestrator::new(false, None);
+        let w = open(&orch, tmp.path(), true);
+        let (a, _rx) = client(&orch, w.id);
+        let spec = json!({"kind": "button", "label": "Save", "key": "save"});
+        let frame = orch
+            .dispatch(
+                a,
+                "widget.mount",
+                &json!({"plugin": "p", "panel": 1, "spec": spec,
+                        "width": 20, "height": 3, "theme": "dark"}),
+            )
+            .unwrap();
+        let text: String = frame["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|row| row.as_array().unwrap().iter())
+            .map(|run| run["text"].as_str().unwrap().to_string())
+            .collect();
+        assert!(text.contains("Save"), "{frame}");
+        assert_eq!(frame["focus_key"], "save");
+
+        // Another client has no such panel.
+        let (b, _rx_b) = client(&orch, w.id);
+        let other = orch.dispatch(
+            b,
+            "widget.update",
+            &json!({"plugin": "p", "panel": 1, "spec": spec}),
+        );
+        assert_eq!(code_of(&other.unwrap_err()), Code::NotFound);
+
+        // Its client gone, it is gone.
+        orch.drop_client(a);
+        let (c, _rx_c) = client(&orch, w.id);
+        let gone = orch.dispatch(c, "widget.unmount", &json!({"plugin": "p", "panel": 1}));
+        assert_eq!(code_of(&gone.unwrap_err()), Code::NotFound);
         orch.shutdown();
     }
 

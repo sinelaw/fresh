@@ -355,6 +355,43 @@ Operations:
   configuration for the viewed workspace has them, compiled to one script
   by the editor's own compiler, with its strings (`editor.t`'s templates)
   in the editor's locale (`src/workspace_server/host/plugins.rs`)
+- `widget.*`: plugin widget panels (`mountWidgetPanel`), laid out by
+  the server with the editor's own panel code (the description a
+  pane-mounted panel has in the terminal, and the behaviour behind it,
+  `app::panel_host::PanelHost`) and sent back folded into cells, so a
+  client that runs the editor's plugins draws them without a second
+  implementation (`src/workspace_server/host/widgets.rs`). A panel is the
+  client's own, named by `{plugin, panel}`; it goes with the client.
+  - `widget.mount` (`{plugin, panel, spec, options, width, height,
+    theme}`: `spec` and `options` as the plugin API has them, the box in
+    cells, `theme` a key `theme.list` names), `widget.update` (`{plugin,
+    panel, spec}`), `widget.unmount` (`{plugin, panel}`), `widget.mutate`
+    (`{plugin, panel, mutation}`), `widget.command` (`{plugin, panel,
+    action}`), `widget.resize` (`{plugin, panel, width, height}`),
+    `widget.theme` (`{theme}`: every panel of the client; answers
+    `{frames}`)
+  - `widget.pointer` (`{plugin, panel, input}`; `input` is `{kind:
+    "press"|"release"|"move"|"wheel", x, y, button: "left"|"right"|"middle",
+    clicks, delta, axis: "vertical"|"horizontal", ctrl, alt, shift}`, at a
+    cell of the box), `widget.key` (`{plugin, panel, key, mode_bound}`:
+    one key in the editor's notation, `Down`, `S-Tab`, `C-c`, `a`; a chord,
+    and a mode's dialog-wide shortcut, are the client's to resolve first;
+    `mode_bound` says the panel's mode binds the key), `widget.text`
+    (`{plugin, panel, text}`: into the focused field)
+  - Each answers the panel's frame: `{plugin, panel, rows, cursor,
+    focus_key, events, clipboard, paste, consumed, mode, pressed}`. `rows`
+    is one array per line of runs `{text, fg, bg, bold, dim, italic,
+    underline, reversed, strike}` (colours `#rrggbb`, null for the ground;
+    a wide glyph is one run character over two cells); `cursor` is `[x,
+    y]` or null; `events` are the `widget_event`s the plugin hears
+    (`{widget_key, event_type, payload, focus_key}`), in order;
+    `clipboard` is text a copy put there; `paste` asks the client for its
+    clipboard's text as `widget.text`; for `widget.key`, `consumed` says
+    the panel took the key (otherwise it is the client's own) and `mode`
+    that it is the panel's mode's binding to run; `pressed` (`[x, y]`) is
+    a press no widget took, on the panel's own surface
+  - `unsupported`: a page (`page`, `focusFollowsCursor`), a window embed,
+    draggable tree rows or board cards, and a tree's move preview
 - `baseline.register` (`{path, kind, git_ref}`: the file at a git ref,
   `kind` `gitRef`, in the git index, `gitIndex`, or on disk, `disk`; a
   trusted workspace's; answers `{baseline}`), `baseline.refresh`,

@@ -43,6 +43,9 @@ pub enum Code {
     PermissionDenied,
     /// Any other I/O error.
     Io,
+    /// Something this server does not do (yet): asked of it, it says so
+    /// rather than doing part of it.
+    Unsupported,
     /// Anything else.
     Failed,
 }
@@ -66,6 +69,7 @@ impl Code {
             Code::LanguageServer => "language_server",
             Code::PermissionDenied => "permission_denied",
             Code::Io => "io",
+            Code::Unsupported => "unsupported",
             Code::Failed => "failed",
         }
     }

@@ -839,6 +839,204 @@ request!(
     fresh_core::api::DiffBaselineResult
 );
 
+// ---- widget panels -----------------------------------------------------------
+
+/// A plugin widget panel the server lays out for this client: the editor's
+/// `mountWidgetPanel`, for a client that runs the editor's plugins. The
+/// panel is `width` × `height` cells, drawn in theme `theme` (a key
+/// `theme.list` names). Panels are the client's own: `plugin` and `panel`
+/// name one among the client's, as the plugin API's ids do.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetMount {
+    pub plugin: String,
+    pub panel: u64,
+    pub spec: fresh_core::api::WidgetSpec,
+    #[serde(default, deserialize_with = "null_default")]
+    pub options: fresh_core::api::WidgetPanelOptions,
+    pub width: u16,
+    pub height: u16,
+    pub theme: String,
+}
+request!(WidgetMount, "widget.mount", WidgetFrame);
+
+/// A mounted panel's spec replaced (`updateWidgetPanel`): its widgets'
+/// state carried over by key.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetUpdate {
+    pub plugin: String,
+    pub panel: u64,
+    pub spec: fresh_core::api::WidgetSpec,
+}
+request!(WidgetUpdate, "widget.update", WidgetFrame);
+
+/// A panel no longer shown (`unmountWidgetPanel`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetUnmount {
+    pub plugin: String,
+    pub panel: u64,
+}
+request!(WidgetUnmount, "widget.unmount", Empty);
+
+/// A change to a mounted panel's state (`widgetMutate`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetMutate {
+    pub plugin: String,
+    pub panel: u64,
+    pub mutation: fresh_core::api::WidgetMutation,
+}
+request!(WidgetMutate, "widget.mutate", WidgetFrame);
+
+/// An action on a mounted panel's focused widget (`widgetCommand`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetCommand {
+    pub plugin: String,
+    pub panel: u64,
+    pub action: fresh_core::api::WidgetAction,
+}
+request!(WidgetCommand, "widget.command", WidgetFrame);
+
+/// A panel's box changed size.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetResize {
+    pub plugin: String,
+    pub panel: u64,
+    pub width: u16,
+    pub height: u16,
+}
+request!(WidgetResize, "widget.resize", WidgetFrame);
+
+/// Every panel of this client drawn in theme `theme` from now on; their
+/// frames, each with its panel.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetTheme {
+    pub theme: String,
+}
+request!(WidgetTheme, "widget.theme", WidgetFrames);
+
+/// A pointer event on a panel, at a cell of its box.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetPointer {
+    pub plugin: String,
+    pub panel: u64,
+    pub input: PointerInput,
+}
+request!(WidgetPointer, "widget.pointer", WidgetFrame);
+
+/// What the pointer did, at cell (`x`, `y`) of the panel's box.
+/// `button` ("left", "right", "middle") for a press or release; `clicks`
+/// for a press (2 for the second of a double); `delta` (notches, positive
+/// down or right) and `axis` ("vertical", "horizontal") for a wheel.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PointerInput {
+    /// "press", "release", "move" or "wheel".
+    pub kind: String,
+    pub x: i32,
+    pub y: i32,
+    #[serde(default, deserialize_with = "null_default")]
+    pub button: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub clicks: u8,
+    #[serde(default, deserialize_with = "null_default")]
+    pub delta: i32,
+    #[serde(default, deserialize_with = "null_default")]
+    pub axis: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub ctrl: bool,
+    #[serde(default, deserialize_with = "null_default")]
+    pub alt: bool,
+    #[serde(default, deserialize_with = "null_default")]
+    pub shift: bool,
+}
+
+/// A key on a panel that holds the keyboard, in the editor's key notation
+/// (`Down`, `S-Tab`, `C-c`, `a`). `mode_bound`: the panel's plugin mode
+/// binds the key, so a key the focused control leaves is the mode's
+/// (`WidgetFrame::mode`) rather than the panel's own default.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetKey {
+    pub plugin: String,
+    pub panel: u64,
+    pub key: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub mode_bound: bool,
+}
+request!(WidgetKey, "widget.key", WidgetFrame);
+
+/// Text into the panel's focused field: typed, or pasted (the answer to
+/// `WidgetFrame::paste`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetText {
+    pub plugin: String,
+    pub panel: u64,
+    pub text: String,
+}
+request!(WidgetText, "widget.text", WidgetFrame);
+
+/// A panel as drawn, and what drawing it did: the events its plugin hears
+/// (the plugin API's `widget_event` hook), in order.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WidgetFrame {
+    pub plugin: String,
+    pub panel: u64,
+    /// One row per line of the box, each a run of cells in one style.
+    pub rows: Vec<Vec<WidgetRun>>,
+    /// The caret: `[x, y]` in the box, when a focused field shows one.
+    pub cursor: Option<[u16; 2]>,
+    /// The widget the panel's focus is on ("" for none): the plugin API's
+    /// `getPanelFocusKey`.
+    pub focus_key: String,
+    pub events: Vec<WidgetEventOut>,
+    /// Text a copy put on the clipboard.
+    pub clipboard: Option<String>,
+    /// A paste was asked for: the client sends its clipboard's text as
+    /// `widget.text`.
+    pub paste: bool,
+    /// For `widget.key`: the panel took the key.
+    pub consumed: bool,
+    /// For `widget.key`: the key is the panel's plugin mode's — the
+    /// focused control left it and the client said the mode binds it.
+    pub mode: bool,
+    /// A press on the box that no widget took (`[x, y]`): the panel's own
+    /// surface was pressed.
+    pub pressed: Option<[u16; 2]>,
+}
+
+/// Every frame `widget.theme` drew.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WidgetFrames {
+    pub frames: Vec<WidgetFrame>,
+}
+
+/// Cells in one style. Colours are `#rrggbb`; none is the theme's own
+/// ground.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct WidgetRun {
+    pub text: String,
+    pub fg: Option<String>,
+    pub bg: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bold: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dim: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub italic: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub underline: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reversed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strike: bool,
+}
+
+/// A `widget_event` for the panel's plugin: the hook's fields.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WidgetEventOut {
+    pub widget_key: String,
+    pub event_type: String,
+    pub payload: Value,
+    pub focus_key: String,
+}
+
 /// Follow `path` on disk (`fs.changed` events) until unwatched.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FsWatch {

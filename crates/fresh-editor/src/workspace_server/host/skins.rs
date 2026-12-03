@@ -23,7 +23,7 @@
 use crate::workspace_server::host::error::{err, Code};
 use crate::workspace_server::host::root::{host, Root};
 use anyhow::Result;
-use fresh_editor_core::theme::{Theme, ThemeFile};
+use fresh_editor_core::theme::Theme;
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 
@@ -239,8 +239,8 @@ pub fn themes(ws: Option<&Root>) -> Vec<(String, String)> {
 }
 
 /// A skin's theme (`skin/<id>`), resolved by the editor's theme loader (so
-/// what it `extends` arrives filled in), in the theme file format.
-pub fn theme(ws: Option<&Root>, key: &str) -> Result<Value> {
+/// what it `extends` arrives filled in).
+pub fn theme(ws: Option<&Root>, key: &str) -> Result<Theme> {
     let missing = || err(Code::NotFound, format!("no theme {key}"));
     let id = key.strip_prefix(THEME_PREFIX).ok_or_else(missing)?;
     let s = all(ws)
@@ -249,9 +249,8 @@ pub fn theme(ws: Option<&Root>, key: &str) -> Result<Value> {
         .ok_or_else(missing)?;
     let f = s.theme_file(ws).ok_or_else(missing)?;
     let text = s.file(ws, &f).ok_or_else(missing)?;
-    let theme = Theme::from_json(&String::from_utf8_lossy(&text))
-        .map_err(|e| err(Code::Failed, format!("skin {id}: {e}")))?;
-    Ok(serde_json::to_value(ThemeFile::from(theme))?)
+    Theme::from_json(&String::from_utf8_lossy(&text))
+        .map_err(|e| err(Code::Failed, format!("skin {id}: {e}")))
 }
 
 /// A host's CPU counters (total and idle jiffies) as last read: none

@@ -31,4 +31,5 @@ pub mod settings;
 pub mod skins;
 pub mod terminal;
 pub mod themes;
+pub mod widgets;
 pub mod workspace;

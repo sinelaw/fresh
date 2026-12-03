@@ -9,7 +9,7 @@ use crate::workspace_server::host::error::{err, Code};
 use crate::workspace_server::host::root::Root;
 use crate::workspace_server::host::skins;
 use anyhow::Result;
-use fresh_editor_core::theme::{ThemeFile, ThemeLoader, ThemeRegistry};
+use fresh_editor_core::theme::{Theme, ThemeFile, ThemeLoader, ThemeRegistry};
 use serde_json::{json, Value};
 use std::sync::OnceLock;
 
@@ -39,15 +39,20 @@ pub fn list(ws: Option<&Root>) -> Value {
 
 /// `theme.get`: one theme, fully resolved, in the theme file format.
 pub fn get(ws: Option<&Root>, key: &str) -> Result<Value> {
-    let file = if key.starts_with(skins::THEME_PREFIX) {
-        skins::theme(ws, key)?
-    } else {
-        let theme = registry()
-            .get_cloned(key)
-            .ok_or_else(|| err(Code::NotFound, format!("no theme {key}")))?;
-        serde_json::to_value(ThemeFile::from(theme))?
-    };
-    Ok(hex_colors(file))
+    Ok(hex_colors(serde_json::to_value(ThemeFile::from(
+        resolved(ws, key)?,
+    ))?))
+}
+
+/// One theme, as the editor's loader resolves it: a built-in or user theme
+/// by its key, or a skin's (`skin/<id>`).
+pub fn resolved(ws: Option<&Root>, key: &str) -> Result<Theme> {
+    if key.starts_with(skins::THEME_PREFIX) {
+        return skins::theme(ws, key);
+    }
+    registry()
+        .get_cloned(key)
+        .ok_or_else(|| err(Code::NotFound, format!("no theme {key}")))
 }
 
 /// The theme file with every `[r, g, b]` colour as `"#rrggbb"`, so a colour

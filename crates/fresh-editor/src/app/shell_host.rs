@@ -1150,6 +1150,13 @@ pub struct ShellPalette {
     theme: std::sync::Arc<crate::view::theme::Theme>,
 }
 
+impl ShellPalette {
+    /// The colours `theme` resolves the shell's names to.
+    pub(crate) fn new(theme: std::sync::Arc<crate::view::theme::Theme>) -> Self {
+        ShellPalette { theme }
+    }
+}
+
 impl crate::view::shell::fold::Palette for ShellPalette {
     fn style(&self, theme: &fresh_ui::ThemeKey) -> Style {
         shell_theme::resolve(theme.as_str(), &self.theme)
@@ -1692,9 +1699,7 @@ pub mod shell_theme {
 impl Editor {
     /// Snapshot the colours the shell's themes resolve to this frame.
     pub(crate) fn shell_palette(&self) -> ShellPalette {
-        ShellPalette {
-            theme: self.theme.read().unwrap().clone().into(),
-        }
+        ShellPalette::new(self.theme.read().unwrap().clone().into())
     }
 }
 
@@ -2431,46 +2436,15 @@ impl Editor {
                 let Some(pk) = self.panel_key_of_slot(&slot) else {
                     return;
                 };
-                if self.widget_registry.focus_key(&pk) != Some(widget.as_str()) {
-                    self.apply_ui_fact(
-                        UiFact::WidgetFocus {
-                            slot,
-                            widget: widget.clone(),
-                        },
-                        ev,
-                        applied,
-                    );
-                }
-                self.move_prose_caret(&pk, &widget, byte, mods.shift);
-                self.prose_drag = Some((pk, widget));
+                self.prose_pressed(&pk, widget, byte, mods.shift);
             }
             UiFact::WidgetProseDrag {
                 widget,
                 byte,
                 above,
                 ..
-            } => {
-                let Some((pk, w)) = self.prose_drag.clone() else {
-                    return;
-                };
-                if w != widget {
-                    return;
-                }
-                // Off the run is one of its two ends, and the fact says which:
-                // a drag that leaves the last row selects to the document's
-                // end, one that leaves the first selects back to its start, as
-                // both did in the buffer. Reading `None` as "the end" alone
-                // made a drag upward past the top select forward to it.
-                let target = match byte {
-                    Some(b) => b,
-                    None if above => 0,
-                    None => self.prose_len(&pk, &w),
-                };
-                self.move_prose_caret(&pk, &w, target, true);
-            }
-            UiFact::WidgetProseRelease { .. } => {
-                self.prose_drag = None;
-            }
+            } => self.prose_dragged(&widget, byte, above),
+            UiFact::WidgetProseRelease { .. } => self.prose_released(),
             UiFact::WidgetDragStart {
                 slot,
                 event,

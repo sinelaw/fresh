@@ -1815,6 +1815,29 @@ impl super::panel_host::PanelHost for Editor {
     ) {
         self.end_tree_move_preview(panel_key, widget_key, commit);
     }
+    fn panel_key_meaning(
+        &self,
+        view: &crate::input::router::WidgetPanelView,
+        code: crossterm::event::KeyCode,
+        modifiers: crossterm::event::KeyModifiers,
+    ) -> crate::input::router::WidgetKeyOutcome {
+        let kb = self.keybindings.read().unwrap();
+        crate::input::router::widget_panel_key(view, &kb, code, modifiers)
+    }
+    fn panel_mode_key(
+        &mut self,
+        panel_key: &crate::widgets::PanelKey,
+        code: crossterm::event::KeyCode,
+        modifiers: crossterm::event::KeyModifiers,
+    ) -> bool {
+        self.editor_panel_mode_key(panel_key, code, modifiers)
+    }
+    fn paste_into_panel(&mut self, panel_key: &crate::widgets::PanelKey) {
+        self.editor_paste_into_panel(panel_key);
+    }
+    fn prose_drag_mut(&mut self) -> &mut Option<(crate::widgets::PanelKey, String)> {
+        &mut self.prose_drag
+    }
 }
 
 #[cfg(test)]

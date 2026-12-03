@@ -44,6 +44,86 @@ pub(crate) fn focused_widget_key(ui: &fresh_ui::Ui<UiMsg>) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The host's half of a pane-mounted panel's interior: its handles, and the
+/// page facts only a host with a reader has.
+pub(crate) struct PaneInteriorHost {
+    pub projections: std::rc::Rc<crate::view::shell::widgets::Projections>,
+    pub reveal: std::rc::Rc<fresh_ui::behavior::anchor::Anchor>,
+    pub markdown: crate::view::shell::panel::MarkdownInk,
+    pub page: Option<std::rc::Rc<fresh_ui::behavior::Anchor>>,
+    pub reading: Option<(u32, u16)>,
+    pub selection: Vec<(u32, u16, u16)>,
+    pub compose: Option<u16>,
+    pub keymap: Option<crate::view::shell::panel::Keymap>,
+}
+
+/// The `Interior` a panel mounted into a pane is described from
+/// (`splits::panel_content`): the registry's facts about panel `key`, and the
+/// host's.
+///
+/// The differences from a slot's panel are the facts a mounted panel does
+/// not have. It reserves no focus-marker gutter. Its bars are ordinary bars,
+/// not the dock's overlay pair. And its row budget is layout's, not state's
+/// — see [`crate::view::shell::panel::Interior::avail_height`].
+pub(crate) fn pane_panel_interior(
+    registry: &WidgetRegistry,
+    key: &PanelKey,
+    host: PaneInteriorHost,
+) -> Option<crate::view::shell::panel::Interior> {
+    use std::rc::Rc;
+    let panel = registry.get(key)?;
+    let (hovered_widget, hovered_item) = registry.hover_keys(key);
+    Some(crate::view::shell::panel::Interior {
+        // A handle on the registry's storage, not a copy of it.
+        spec: panel.spec.clone(),
+        states: Rc::new(panel.instance_states.clone()),
+        h_pan: Rc::new(panel.h_pan.clone()),
+        projections: host.projections,
+        focus_key: panel.focus_key.clone(),
+        // A pane-mounted panel holds the keyboard when its pane is the
+        // active one, which the pane knows and this builder does not:
+        // `splits::panel_content` sets it. See `Ctx::keyboard`.
+        keyboard: false,
+        page: host.page,
+        reading: host.reading,
+        selection: host.selection,
+        compose: host.compose,
+        // **A mounted panel's rows light under the pointer too.** The memo
+        // is the registry's rather than a `Panel` record's, because a pane
+        // has no slot to hold one — see the `WidgetHover` arm in
+        // `shell_host`.
+        hovered_key: Some(hovered_widget).filter(|k| !k.is_empty()),
+        hovered_item_key: hovered_item,
+        hovered_popup_row: String::new(),
+        reveal: host.reveal,
+        marker_gutter: false,
+        label_align: Default::default(),
+        avail_height: None,
+        scrollbar_reveal: None,
+        keymap: host.keymap,
+        markdown: Some(host.markdown),
+    })
+}
+
+/// What a panel's key route ([`PanelHost::route_panel_key`]) leaves to its
+/// host: whether the panel took the key, and the outcomes that act on the
+/// surface the panel is on rather than on its widgets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PanelKeyRest {
+    /// The panel answered the key.
+    Taken,
+    /// Not the panel's: the surface's own route has it.
+    Declined,
+    /// Leave the panel and let the host have the key (a non-modal panel's
+    /// Esc).
+    Blur,
+    /// Leave the panel and pass the key on (a non-modal panel's unbound
+    /// shortcut).
+    BlurUnconsumed,
+    /// Tell the plugin `cancel` and unmount the panel (a modal's Esc).
+    CancelAndUnmount,
+}
+
 /// A host of plugin widget panels. See the module doc.
 pub(crate) trait PanelHost {
     // ------------------------------------------------------------------
@@ -131,6 +211,29 @@ pub(crate) trait PanelHost {
     );
     /// Its end (`WidgetMutation::EndTreeMovePreview`).
     fn end_move_preview(&mut self, panel_key: &PanelKey, widget_key: &str, commit: bool);
+    /// What a key means to a panel in the editor's widget vocabulary
+    /// ([`crate::input::router::widget_panel_key`]), read against the
+    /// host's keymap: a clipboard chord on a focused field is the keymap's
+    /// `Copy`/`Paste`/`Cut`/`SelectAll`.
+    fn panel_key_meaning(
+        &self,
+        view: &crate::input::router::WidgetPanelView,
+        code: crossterm::event::KeyCode,
+        modifiers: crossterm::event::KeyModifiers,
+    ) -> crate::input::router::WidgetKeyOutcome;
+    /// The panel's plugin mode, offered a key the focused control left:
+    /// whether the mode took it.
+    fn panel_mode_key(
+        &mut self,
+        panel_key: &PanelKey,
+        code: crossterm::event::KeyCode,
+        modifiers: crossterm::event::KeyModifiers,
+    ) -> bool;
+    /// The clipboard's text into the panel's focused field.
+    fn paste_into_panel(&mut self, panel_key: &PanelKey);
+    /// The markdown document a press on its prose is selecting in, while
+    /// the press is held: the panel and the widget.
+    fn prose_drag_mut(&mut self) -> &mut Option<(PanelKey, String)>;
 
     // ------------------------------------------------------------------
     // Provided: the widgets' behaviour.
@@ -2421,5 +2524,161 @@ pub(crate) trait PanelHost {
                 self.mark_description_stale();
             }
         }
+    }
+
+    /// **The one key path every described panel's widgets share**, for a
+    /// key the tree handed the panel (`UiFact::PanelKey`). `non_modal`: the
+    /// panel leaves on Esc rather than cancelling; `pane`: it is mounted
+    /// into a pane, whose own route has what its widgets decline.
+    ///
+    /// The meaning is [`crate::input::router::widget_panel_key`]'s; the
+    /// order is this: the focused control first, then the panel's mode, then
+    /// the panel's own defaults.
+    fn route_panel_key(
+        &mut self,
+        panel_key: &PanelKey,
+        non_modal: bool,
+        pane: bool,
+        code: crossterm::event::KeyCode,
+        modifiers: crossterm::event::KeyModifiers,
+    ) -> PanelKeyRest {
+        use crate::input::router::{self, WidgetKeyOutcome};
+        let view = router::WidgetPanelView {
+            non_modal,
+            pane,
+            focus_key: self
+                .widget_registry()
+                .focus_key(panel_key)
+                .map(str::to_string),
+            focused_widget_is_text: self.panel_focused_widget_is_text(panel_key),
+            page: self
+                .widget_registry()
+                .get(panel_key)
+                .is_some_and(|p| p.page),
+        };
+        let outcome = self.panel_key_meaning(&view, code, modifiers);
+        tracing::debug!(
+            target: "fresh::dock",
+            panel = %panel_key,
+            pane,
+            ?code,
+            modifiers = ?modifiers,
+            focus_key = ?view.focus_key,
+            ?outcome,
+            "route_panel_key: decision"
+        );
+        // **1. The focused control.** It is offered every key exactly as
+        // typed — never one the router masked a modifier off (Ctrl+Enter is
+        // not Enter to a text area) — a printable character as text, and
+        // anything else as the key itself: Esc, which closes a control's own
+        // pop-up before it closes the panel, and a chord like Ctrl+C, which a
+        // read-only document copies with. `Consumed` ends the key here;
+        // `Pass` and `PassAfter` go on.
+        use crate::widgets::kinds::KeyDisposition;
+        let exact = crate::input::keybindings::KeySeq::one(crate::input::keybindings::Key::new(
+            code, modifiers,
+        ));
+        let offered = match &outcome {
+            WidgetKeyOutcome::TextChar(ch) => {
+                self.handle_widget_text_char(panel_key, &ch.to_string())
+            }
+            WidgetKeyOutcome::SmartKey(k) if router::widget_key_is_exact(k, code, modifiers) => {
+                self.widget_control_key(panel_key, k)
+            }
+            _ => self.widget_control_key(panel_key, &exact),
+        };
+        if offered == KeyDisposition::Consumed {
+            return PanelKeyRest::Taken;
+        }
+        // **2. The panel's mode** — the plugin's commands, for a key the
+        // control left.
+        if self.panel_mode_key(panel_key, code, modifiers) {
+            return PanelKeyRest::Taken;
+        }
+        // **3. The panel's own defaults.** What the control already had its
+        // turn at is not offered to it again.
+        match outcome {
+            WidgetKeyOutcome::SmartKey(key)
+                if router::widget_key_is_exact(&key, code, modifiers) =>
+            {
+                self.widget_panel_default_key(panel_key, &key);
+                PanelKeyRest::Taken
+            }
+            // The field declined the character and no binding wanted it.
+            WidgetKeyOutcome::TextChar(_) => PanelKeyRest::Taken,
+            WidgetKeyOutcome::FallThrough => PanelKeyRest::Declined,
+            WidgetKeyOutcome::Blur => PanelKeyRest::Blur,
+            WidgetKeyOutcome::BlurUnconsumed => PanelKeyRest::BlurUnconsumed,
+            WidgetKeyOutcome::CancelAndUnmount => PanelKeyRest::CancelAndUnmount,
+            WidgetKeyOutcome::SmartKey(key) => {
+                // The wire stays a string: `widgetKey(...)` is public API.
+                self.handle_widget_command(
+                    panel_key,
+                    fresh_core::api::WidgetAction::Key {
+                        key: key.to_string(),
+                    },
+                );
+                PanelKeyRest::Taken
+            }
+            WidgetKeyOutcome::Paste => {
+                self.paste_into_panel(panel_key);
+                PanelKeyRest::Taken
+            }
+            WidgetKeyOutcome::Copy => {
+                self.handle_widget_copy(panel_key);
+                PanelKeyRest::Taken
+            }
+            WidgetKeyOutcome::Cut => {
+                self.handle_widget_cut(panel_key);
+                PanelKeyRest::Taken
+            }
+            WidgetKeyOutcome::SelectAll => {
+                self.handle_widget_select_all(panel_key);
+                PanelKeyRest::Taken
+            }
+            WidgetKeyOutcome::Swallow => PanelKeyRest::Taken,
+        }
+    }
+
+    /// **A press on a markdown document's prose, as a byte of the
+    /// document** (`UiFact::WidgetProsePress`). The run answered
+    /// `Event::text_byte` from the rows layout shaped, so there is no line
+    /// and no arena to resolve against: focus the widget if the press did
+    /// not land on the focused one, put the caret on the byte (extending
+    /// from the anchor when Shift was held), and remember that the press is
+    /// live so the run's captured moves extend from here.
+    fn prose_pressed(&mut self, panel_key: &PanelKey, widget: String, byte: usize, shift: bool) {
+        if self.widget_registry().focus_key(panel_key) != Some(widget.as_str()) {
+            self.focus_landed(panel_key, widget.clone());
+        }
+        self.move_prose_caret(panel_key, &widget, byte, shift);
+        *self.prose_drag_mut() = Some((panel_key.clone(), widget));
+    }
+
+    /// The pointer moved with the prose's press still held
+    /// (`UiFact::WidgetProseDrag`): the selection extends to `byte`, or off
+    /// the run to one of its two ends — `above` says which. A drag that
+    /// leaves the last row selects to the document's end, one that leaves
+    /// the first selects back to its start, as both did in the buffer.
+    /// Reading `None` as "the end" alone made a drag upward past the top
+    /// select forward to it.
+    fn prose_dragged(&mut self, widget: &str, byte: Option<usize>, above: bool) {
+        let Some((pk, w)) = self.prose_drag_mut().clone() else {
+            return;
+        };
+        if w != widget {
+            return;
+        }
+        let target = match byte {
+            Some(b) => b,
+            None if above => 0,
+            None => self.prose_len(&pk, &w),
+        };
+        self.move_prose_caret(&pk, &w, target, true);
+    }
+
+    /// The prose's press was released (`UiFact::WidgetProseRelease`).
+    fn prose_released(&mut self) {
+        *self.prose_drag_mut() = None;
     }
 }
