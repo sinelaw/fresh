@@ -652,6 +652,9 @@
 
 // ---------------------------------------------------------------- buffers
 
+// A buffer's indentation as the editor resolves it (`config.indentation`).
+/** type Indentation = {tab_size: Number, use_tabs: Boolean} */
+
 // A piece of a virtual buffer's text: `props` are the plugin's own (read
 // back with `propsAt`), `style` overlays it.
 /** type Entry = {text: String, props: Dict<String>, style: Style | Null, inline: EntryPart[]} */

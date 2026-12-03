@@ -491,6 +491,10 @@ Operations:
     draggable tree rows or board cards, and a tree's move preview
 - `config.get`: the editor's whole configuration as it resolves it for the
   workspace viewed (`{config}`, the plugin API's `getConfig()`)
+- `config.indentation` (`{path, language}`, each optional): a buffer's
+  indentation as the editor resolves it when it opens one (the file's
+  `.editorconfig`, else the language's settings, else the editor's):
+  `{tab_size, use_tabs}`, as `listBuffers` reports them
 - `baseline.register` (`{path, kind, git_ref}`: the file at a git ref,
   `kind` `gitRef`, in the git index, `gitIndex`, or on disk, `disk`; a
   trusted workspace's; answers `{baseline}`), `baseline.refresh`,

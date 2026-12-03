@@ -180,6 +180,25 @@ pub struct ResolvedConfig {
     pub config: Value,
 }
 
+/// A buffer's indentation as the editor resolves it when it opens one
+/// (`BufferSettings::apply_config`: the file's `.editorconfig`, else the
+/// configuration for `language`, else the editor's): `path` the file's (none:
+/// a buffer of no file), `language` its language id (none: no language).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ConfigIndentation {
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub language: Option<String>,
+}
+request!(ConfigIndentation, "config.indentation", Indentation);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Indentation {
+    pub tab_size: usize,
+    pub use_tabs: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Keymap {
     /// The active keymap's name (`default`, `emacs`, …).

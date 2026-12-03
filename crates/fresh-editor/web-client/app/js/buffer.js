@@ -508,6 +508,8 @@ export class Buffer {
     // Kept by the app and plugins.
     this.keep = false; // stays open while no view shows it
     this.hiddenFromTabs = false; // shown in no tab bar (a plugin's `hiddenFromTabs`)
+    /** this.indentation: Indentation[] */
+    this.indentation = []; // as the editor resolves it (app.js learnIndentation); none yet
     this.discard = false; // closing gives up its unsaved changes
     this.keepMine = false; // the next save overwrites a change on disk
     this.foldRanges = noFoldRanges(); // a language server's, as line ranges (none known: empty)

@@ -309,6 +309,9 @@ export function lspPosition(b, pos) {
   return L === null ? null : positionIn(L, L.indexOf(pos), pos);
 }
 
+// What a buffer's indentation is resolved by: its file and language.
+/** function indentationKey(b: Buffer) => String */
+function indentationKey(b) { return JSON.stringify([filePath(b.origin).at(0) ?? null, b.language]); }
 /** function keyName(e: DomEvent<El>) => String */
 function keyName(e) {
   let k = found(KEY_NAMES.get(e.key)).at(0) ?? e.key;
@@ -402,6 +405,11 @@ export class App {
     // it (`getConfig`).
     /** this.editorConfig: Object */
     this.editorConfig = c.editorConfig;
+    // The indentation the editor gives a buffer of no file and no
+    // language (`config.indentation`); a buffer's own is asked for
+    // (`learnIndentation`).
+    /** this.plainIndentation: Indentation */
+    this.plainIndentation = c.plainIndentation;
     // The settings as the client uses them: the editor's, with what this
     // browser keeps (settings.js).
     const settings /*: Settings */ = c.settings;
@@ -1326,6 +1334,7 @@ export class App {
 
   watchBuffer(b) {
     for (const hl of this.hl) hl.attach(b);
+    this.learnIndentation(b);
     b.listeners.add((told) => {
       const news /*: BufferNews */ = told;
       if (news.kind === "edit") this.afterEdit(b, news.op, news.gone, news.local);
@@ -1458,6 +1467,27 @@ export class App {
     return b;
   }
 
+  // Buffer `b`'s document's `info`; its indentation asked for again when
+  // its file or language changed.
+  /** method setInfo(b: Buffer, info: DocInfo) => Undefined */
+  setInfo(b, info) {
+    const was = indentationKey(b);
+    b.setInfo(info);
+    if (indentationKey(b) !== was) this.learnIndentation(b);
+  }
+  // Buffer `b`'s indentation, as the editor resolves it for a buffer it
+  // opens (`config.indentation`: its file's .editorconfig, else its
+  // language's settings, else the editor's).
+  /** method learnIndentation(b: Buffer) => Undefined */
+  learnIndentation(b) {
+    const key = indentationKey(b);
+    const path = filePath(b.origin).at(0) ?? null, language = b.language;
+    if (path === null && language === null) { b.indentation = [this.plainIndentation]; return; }
+    rpc("config.indentation", { path, language })
+      .then((r) => { if (indentationKey(b) === key) b.indentation = [r]; })
+      .catch((e) => { this.report(`${b.name}: ${failure(e)}`); });
+  }
+
   applyEdit(b, ops) { this.applyTyped(b, ops, "none"); }
   // `typing` ("start", "continue" or "none") groups a run of typed
   // characters into one undo step (see buffer.js).
@@ -1557,7 +1587,7 @@ export class App {
         const f = b.file[0];
         await whenSynced(f);
         const info = await rpc("doc.save_as", { doc: b.doc, path, overwrite: st.exists });
-        b.setInfo(info);
+        this.setInfo(b, info);
         b.modified = info.modified;
         for (const p of filePath(b.origin)) this.noteRecent(p);
         this.renderAll();
@@ -1729,7 +1759,7 @@ export class App {
       // Saved, or reloaded (its encoding may be another now): its text is
       // its file's again.
       if (b) {
-        b.setInfo(ev.info);
+        this.setInfo(b, ev.info);
         this.renderAll();
         this.updateStatus();
         this.unsaved.schedule(b);
@@ -1742,7 +1772,7 @@ export class App {
       // buffer follows it.
       const b = this.docs.get(ev.doc);
       if (!b) return;
-      b.setInfo(ev.info);
+      this.setInfo(b, ev.info);
       this.renderAll();
       this.updateStatus();
       return;
@@ -1751,7 +1781,7 @@ export class App {
       // Its language, line ending or encoding changed (`doc.set`).
       const b = this.docs.get(ev.doc);
       if (!b) return;
-      b.setInfo(ev.info);
+      this.setInfo(b, ev.info);
       this.renderAll();
       this.updateStatus();
       this.bufferEvent("buffer.info", b, [], false);
@@ -1777,7 +1807,7 @@ export class App {
       // saving writes the file again.
       const b = this.docs.get(ev.doc);
       if (!b) return;
-      b.setInfo(ev.info);
+      this.setInfo(b, ev.info);
       this.renderAll();
       this.setStatus(`${b.name} was deleted; its text is kept unsaved (save to write it again)`);
       return;
@@ -2496,12 +2526,14 @@ export class App {
   // page made are done: what another client or this one changed.
   async reloadSettings() {
     await this.settingWrites;
-    const [s, k, c] = await Promise.all([rpc("settings.get", {}), rpc("keymap.get", {}), rpc("config.get", {})]);
+    const [s, k, c, i] = await Promise.all([rpc("settings.get", {}), rpc("keymap.get", {}), rpc("config.get", {}), rpc("config.indentation", {})]);
     const theme = this.settings.theme;
     this.editorSettings = s.settings;
     this.keymaps = s.keymaps;
     this.editorKeymap = k;
     this.editorConfig = c.config;
+    this.plainIndentation = i;
+    for (const b of this.buffers.values()) this.learnIndentation(b);
     this.settings = settingsOf(s.settings, localOf(this.settings));
     this.rebind();
     this.renderAll();

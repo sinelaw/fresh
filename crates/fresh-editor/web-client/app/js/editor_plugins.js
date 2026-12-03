@@ -117,6 +117,15 @@ function unknownField(o, hook, field) {
   return o;
 }
 
+// A buffer's indentation as `listBuffers` gives it: the editor's for it
+// (`config.indentation`), or, while that is still being asked for, the
+// editor's for a buffer of no file and no language.
+/** function indentationOf(app: App, b: Buffer) => Indentation */
+function indentationOf(app, b) {
+  const i = b.indentation.at(0) ?? app.plainIndentation;
+  return { tab_size: i.tab_size, use_tabs: i.use_tabs };
+}
+
 // The editor's style options (`OverlayOptions`: a virtual line's, an
 // entry's) as this client's Style.
 function styleOf(o) {
@@ -583,10 +592,8 @@ export class EditorPlugins {
       compose_width: own.map((v) => v.opts.composeWidth).at(0) ?? null,
       language: b.language ?? "text", is_preview: views.some((v) => v.preview),
       splits: [...new Set(views.map((v) => v.pane.id))],
+      ...indentationOf(app, b),
     };
-    for (const field of ["tab_size", "use_tabs"]) {
-      Object.defineProperty(info, field, { enumerable: false, get: () => { throw new Error(`listBuffers: a buffer's ${field} is not supported by this client`); } });
-    }
     return info;
   }
 

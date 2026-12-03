@@ -581,6 +581,27 @@ impl Orchestrator {
                     config: serde_json::to_value(&*self.config_for(&root))?,
                 })?
             }
+            "config.indentation" => {
+                let r: msg::ConfigIndentation = args(op, m)?;
+                // The editor's own resolution for a buffer it opens: a
+                // file's `.editorconfig` (read through the workspace's
+                // filesystem), then the language's and global settings.
+                let mut buffer = crate::state::BufferSettings::default();
+                if let (Some(path), Ok(s)) = (&r.path, self.viewed(client)) {
+                    buffer.editorconfig = crate::services::editorconfig::resolve_for_file(
+                        &*s.ws.fs(),
+                        Path::new(path),
+                    );
+                }
+                buffer.apply_config(&crate::config::BufferConfig::resolve(
+                    &self.config_for(&root),
+                    r.language.as_deref(),
+                ));
+                serde_json::to_value(msg::Indentation {
+                    tab_size: buffer.tab_size,
+                    use_tabs: buffer.use_tabs,
+                })?
+            }
             _ => {
                 let r: msg::SettingsSet = args(op, m)?;
                 let Some(dirs) = self.directories() else {
@@ -1709,7 +1730,8 @@ impl Orchestrator {
             }
             // The editor's keymap and settings, for the client's workspace
             // (or the server's folder, viewing none).
-            "keymap.get" | "settings.get" | "settings.set" | "config.get" => {
+            "keymap.get" | "settings.get" | "settings.set" | "config.get"
+            | "config.indentation" => {
                 self.known(client)?;
                 self.editor_settings(client, op, m)?
             }
@@ -2798,6 +2820,38 @@ mod tests {
         // Settings no client has an equivalent of are there too.
         assert!(r["config"]["editor"]["search"].is_object(), "{r}");
         assert!(r["config"]["active_keybinding_map"].is_string(), "{r}");
+        orch.shutdown();
+    }
+
+    #[test]
+    fn a_buffers_indentation_is_the_editors() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join(".editorconfig"),
+            "root = true\n[*.c]\nindent_style = tab\nindent_size = 8\n",
+        )
+        .unwrap();
+        let orch = Orchestrator::new(false, None);
+        let w = open(&orch, tmp.path(), true);
+        let (a, _rx) = client(&orch, w.id);
+        // A file the project's .editorconfig names: its indentation.
+        let c = tmp.path().join("x.c").to_string_lossy().into_owned();
+        let r = orch
+            .dispatch(
+                a,
+                "config.indentation",
+                &json!({"path": c, "language": "c"}),
+            )
+            .unwrap();
+        assert_eq!(r, json!({"tab_size": 8, "use_tabs": true}));
+        // No file: the configuration's.
+        let config = orch.dispatch(a, "config.get", &json!({})).unwrap();
+        let editor = &config["config"]["editor"];
+        let r = orch.dispatch(a, "config.indentation", &json!({})).unwrap();
+        assert_eq!(
+            r,
+            json!({"tab_size": editor["tab_size"], "use_tabs": editor["use_tabs"]})
+        );
         orch.shutdown();
     }
 
