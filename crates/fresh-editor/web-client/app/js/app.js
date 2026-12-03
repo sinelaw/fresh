@@ -11,7 +11,7 @@ import { byteLen, codePoints } from "./utf8.js";
 import { shownFrom, baseName } from "./paths.js";
 import { plural, interpolate } from "./words.js";
 import { hostText } from "./hosts.js";
-import { fileBuffer, virtualBuffer, terminalBuffer, terminalOf, ENSURE_AFTER, synced, whenSynced, opsSince, filePath, untitledNumber } from "./buffer.js";
+import { fileBuffer, virtualBuffer, terminalOf, ENSURE_AFTER, synced, whenSynced, opsSince, filePath, untitledNumber } from "./buffer.js";
 import { Pane, View, copyTab, selecting, sel, showsLineNumbers } from "./view.js";
 import { drawsDocument } from "./doc.js";
 import { Editing, put, KEEP, heldTexts, lineAt, addCursorVertical, shrinkSelection, unfoldAll, selectLine, foldAll, blockSelect, toggleFold } from "./editing.js";
@@ -34,6 +34,7 @@ import { EditorPlugins } from "./editor_plugins.js";
 import { Keyboard } from "./keyboard.js";
 import { CopyPaste, copyText, UNHELD_COPY } from "./clipboard.js";
 import { LayoutMemory } from "./layout_memory.js";
+import { TerminalTabs } from "./terminal_tabs.js";
 import { leaf, fork, paneAt, forkAt, panesOf, leavesOf, everyPaneOf, withSplitBy, without } from "./splits.js";
 import { UnsavedMarks } from "./unsaved.js";
 import { WidgetPanels } from "./widgets.js";
@@ -275,6 +276,9 @@ export class App {
     // (layout_memory.js).
     /** this.memory: LayoutMemory */
     this.memory = c.memory;
+    // The terminals, as tabs (terminal_tabs.js).
+    /** this.terminalTabs: TerminalTabs */
+    this.terminalTabs = c.terminalTabs;
     // The editor's whole configuration (`config.get`), as its plugins read
     // it (`getConfig`).
     /** this.editorConfig: EditorConfig */
@@ -390,7 +394,7 @@ export class App {
     // then an agent's terminal not open in a tab opens in one, in front.
     const open = this.params.get("open");
     if (!open) await this.memory.restore();
-    for (const id of this.terminals.agents()) if (this.terminalViews(id).length === 0) this.showTerminal(id, this.activePane);
+    for (const id of this.terminals.agents()) if (this.terminalTabs.views(id).length === 0) this.terminalTabs.show(id, this.activePane);
     this.memory.restoring = false;
     this.memory.remember();
     window.addEventListener("pagehide", () => { this.memory.remember(); this.session.flush(); });
@@ -739,70 +743,6 @@ export class App {
 
   // ------------------------------------------------------------- terminals, as tabs
 
-  // The tab buffer of terminal `id` (made the first time): kept while no
-  // tab shows it (a split closed, or Terminal: Toggle hid it).
-  terminalBuffer(id) {
-    const had = [...this.buffers.values()].find((b) => terminalOf(b.source).includes(id));
-    if (had !== undefined) return had;
-    const b = terminalBuffer(id, this.terminals.label(id), this.wasm);
-    b.keep = true;
-    this.buffers.set(b.id, b);
-    return b;
-  }
-  // The tabs showing terminal `id`.
-  terminalViews(id) { return everyPaneOf(this.layoutTree).flatMap((p) => p.views.filter((v) => terminalOf(v.buf.source).includes(id))); }
-  // Show terminal `id` in a tab of split `p`, which takes the keyboard.
-  showTerminal(id, p) {
-    p.show(this.terminalBuffer(id), false);
-    this.focusPane(p);
-    this.memory.remember();
-  }
-  // The split terminals go to: the active one if it shows a terminal, else
-  // the last one that does, else a new one under the active split.
-  terminalPane() {
-    const showing = (p) => p.shown.some((v) => terminalOf(v.buf.source).length > 0);
-    if (showing(this.activePane)) return this.activePane;
-    return panesOf(this.layoutTree).filter(showing).at(-1) ?? this.split("v", 0.65, []);
-  }
-  // Terminal: Toggle. From a terminal, back to the editor (its split
-  // closes, its terminals kept, when there is another); to a terminal: the
-  // split showing one, else one not shown (a new one if none) in a split
-  // under the editor.
-  async toggleTerminal() {
-    const p = this.activePane;
-    if (p.shown.some((v) => terminalOf(v.buf.source).length > 0)) {
-      if (leavesOf(this.layoutTree).length > 1 && p.panelOf.length === 0 && p.views.every((v) => terminalOf(v.buf.source).length > 0)) await this.closePane(p);
-      return;
-    }
-    const showing = panesOf(this.layoutTree).filter((x) => x.shown.some((v) => terminalOf(v.buf.source).length > 0)).at(-1);
-    if (showing !== undefined) { this.focusPane(showing); return; }
-    const hidden = this.terminals.ids().filter((id) => this.terminalViews(id).length === 0);
-    let ids = hidden;
-    if (ids.length === 0) {
-      try { ids = [await this.terminals.create(null, null, null)]; } catch (e) { this.setStatus(`No terminal: ${failure(e)}`); return; }
-    }
-    for (const id of ids.slice(0, 1)) this.showTerminal(id, this.terminalPane());
-    for (const other of ids.slice(1)) this.terminalPane().show(this.terminalBuffer(other), false);
-  }
-  // A terminal running `command` (an agent; `resume` takes it up again
-  // later), in a tab of the active split.
-  /** method runInTerminal(command: String, resume: String | Null) => Promise<Undefined> */
-  async runInTerminal(command, resume) {
-    this.showTerminal(await this.terminals.create(null, command, resume), this.activePane);
-  }
-  // Terminal `id`'s label changed: its tabs say so.
-  terminalChanged(id) {
-    for (const b of this.buffers.values()) if (terminalOf(b.source).includes(id)) b.name = this.terminals.label(id);
-    for (const p of panesOf(this.layoutTree)) if (p.views.some((v) => terminalOf(v.buf.source).includes(id))) p.renderTabs();
-  }
-  // Another client opened terminal `id`: it gets a tab here too, in the
-  // split showing terminals (not taking the keyboard).
-  terminalAppeared(id) {
-    if (this.terminalViews(id).length > 0) return;
-    const p = this.terminalPane();
-    p.show(this.terminalBuffer(id), false);
-    p.scheduleRender();
-  }
 
   // Split the active split in direction `dir` ("h", "v"), it keeping
   // `ratio` of it, the new one after it showing `shown` (a list of at most
@@ -867,7 +807,7 @@ export class App {
     p.closeView(v);
     this.closeGroupsOutOfTabs();
     // A terminal's last tab closed closes the terminal.
-    terminalOf(v.buf.source).forEach((id) => { if (this.terminalViews(id).length === 0) { this.buffers.delete(v.buf.id); this.terminals.close(id); } });
+    terminalOf(v.buf.source).forEach((id) => { if (this.terminalTabs.views(id).length === 0) { this.buffers.delete(v.buf.id); this.terminals.close(id); } });
     this.dropIfUnshown(v.buf);
     // (A group's panel left with no tab stays: the group is what closes.)
     if (!p.views.length && p.panelOf.length === 0 && leavesOf(this.layoutTree).length > 1) await this.closePane(p);
@@ -1908,13 +1848,13 @@ export class App {
     cmd("palette.buffers", "Switch Buffer…", () => this.prompt.palette("#"));
     cmd("palette.line", "Go to Line…", () => this.prompt.palette(":"));
     commands.set("palette.open", { title: "Palette with a Prefix", run: asArgCommand((prefix) => this.prompt.palette(prefix ?? "")), source: "core", hidden: () => true });
-    cmd("terminal.toggle", "Terminal: Toggle", () => this.toggleTerminal());
-    cmd("terminal.new", "Terminal: New", async () => { this.showTerminal(await this.terminals.create(null, null, null), this.terminalPane()); });
+    cmd("terminal.toggle", "Terminal: Toggle", () => this.terminalTabs.toggle());
+    cmd("terminal.new", "Terminal: New", async () => { this.terminalTabs.show(await this.terminals.create(null, null, null), this.terminalTabs.pane()); });
     // The current terminal closed and a new one started in its tab's place.
     cmd("terminal.restart", "Terminal: Restart", async () => {
-      const p = this.terminalPane();
+      const p = this.terminalTabs.pane();
       for (const v of p.shown) if (terminalOf(v.buf.source).length > 0) await this.closeTab(p, v);
-      this.showTerminal(await this.terminals.create(null, null, null), p);
+      this.terminalTabs.show(await this.terminals.create(null, null, null), p);
     });
     // The selection (or the cursor's line) typed into the terminal shown
     // last, as if pasted there; the terminal shows (and has the keys).
@@ -1924,9 +1864,9 @@ export class App {
       const texts = copyText(v);
       if (texts.length === 0) { this.setStatus(UNHELD_COPY); return; }
       const text = texts[0];
-      const p = this.terminalPane();
+      const p = this.terminalTabs.pane();
       const id = p.shown.flatMap((v) => terminalOf(v.buf.source)).at(0) ?? await this.terminals.create(null, null, null);
-      this.showTerminal(id, p);
+      this.terminalTabs.show(id, p);
       await this.terminals.send(id, text);
     });
     cmd("skin.select", "Select Skin…", () => this.skins.pick());

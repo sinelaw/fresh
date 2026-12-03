@@ -11,6 +11,8 @@ import { App, scrollToFraction, lspPosition, lspOffset } from "./app.js";
 import { Keyboard, loadUserKeys } from "./keyboard.js";
 import { CopyPaste } from "./clipboard.js";
 import { LayoutMemory } from "./layout_memory.js";
+import { TerminalTabs } from "./terminal_tabs.js";
+import { everyPaneOf, panesOf, leavesOf } from "./splits.js";
 import { settingsOf, loadLocal, EDITOR_DEFAULTS } from "./settings.js";
 import { noEditorKeymap } from "./keymap.js";
 import { Editing, selectWord, selectLine, setBlock, toggleFoldAt, wordAt, bracketPair } from "./editing.js";
@@ -106,8 +108,8 @@ async function main() {
   // changed or that another client opened one.
   const terminalsEditor /*: TerminalsEditor */ = {
     key: (e) => keyboard.terminalKey(e),
-    changed: (id) => { app.terminalChanged(id); },
-    appeared: (id) => { app.terminalAppeared(id); },
+    changed: (id) => { terminalTabs.changed(id); },
+    appeared: (id) => { terminalTabs.appeared(id); },
   };
   // Skins: report a failure, say something, measure the editor's cell
   // again (a skin's fonts are in), put an editor theme on, pick from a
@@ -239,7 +241,7 @@ async function main() {
     shown: (id) => app.ui.shown(id),
     menu: (items, at) => { app.ui.menu(items, at); },
     terminals: (states) => { app.terminals.states(states); },
-    runInTerminal: (command, resume) => app.runInTerminal(command, resume),
+    runInTerminal: (command, resume) => terminalTabs.run(command, resume),
   };
   // The parts the editor's plugins draw in: the palette (a plugin's
   // prompt), and the widget panels the server draws, each one's events to
@@ -358,11 +360,29 @@ async function main() {
     showSidebar: (on) => { if (on) $("#sidebar").classList.remove("hidden"); else $("#sidebar").classList.add("hidden"); },
     loadFile: (path) => app.loadFile(path),
     loadUntitled: (n) => app.loadUntitled(n),
-    terminalBuffer: (id) => (app.terminals.has(id) ? [app.terminalBuffer(id)] : []),
+    terminalBuffer: (id) => (app.terminals.has(id) ? [terminalTabs.buffer(id)] : []),
     closePane: (p) => app.closePane(p),
     focusPane: (p) => { app.focusPane(p); },
     renderAll: () => { app.renderAll(); },
   };
+  const terminals = new Terminals(terminalsEditor);
+  // The terminals' tabs: the buffers, the splits, the active split, giving
+  // one the keyboard, remembering the layout, closing a split, a new split
+  // under the active one, and saying something.
+  const terminalTabsEditor /*: TerminalTabsEditor */ = {
+    buffers: () => Array.from(app.buffers.values()),
+    addBuffer: (b) => { app.buffers.set(b.id, b); },
+    everyPane: () => everyPaneOf(app.layoutTree),
+    panes: () => panesOf(app.layoutTree),
+    leaves: () => leavesOf(app.layoutTree),
+    activePane: () => app.activePane,
+    focusPane: (p) => { app.focusPane(p); },
+    remember: () => { memory.remember(); },
+    closePane: (p) => app.closePane(p),
+    splitUnder: () => app.split("v", 0.65, []),
+    setStatus: (text) => { app.setStatus(text); },
+  };
+  const terminalTabs = new TerminalTabs(terminalTabsEditor, terminals, wasm);
   const remembered = new Session();
   const memory = new LayoutMemory(memoryEditor, remembered);
   const app = new App({
@@ -375,6 +395,7 @@ async function main() {
     keyboard,
     clipboard,
     memory,
+    terminalTabs,
     session: remembered,
     workspace: ws,
     params: { get: queryParam },
@@ -383,7 +404,7 @@ async function main() {
     editing: new Editing(editingEditor),
     ui: new UIKit(uiEditor),
     prompt,
-    terminals: new Terminals(terminalsEditor),
+    terminals,
     host,
     macros: new Macros(macrosEditor),
     menubar: new MenuBar(menuEditor),
