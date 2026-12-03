@@ -63,9 +63,8 @@ test("the page is drawn with the ids and classes the stylesheet selects by", () 
   for (const id of ["topbar", "ws-name", "skin-btn", "main", "left-dock", "sidebar", "side-panels", "work", "bar", "center", "right-dock", "dock", "status", "status-left"]) {
     assert.equal(byId(mem, id).length, 1, `#${id}`);
   }
-  // Nothing docked: the docks are hidden; the sidebar shows.
-  for (const id of ["left-dock", "right-dock", "bar", "dock"]) assert.ok(byId(mem, id)[0].cls.split(" ").includes("hidden"), `#${id} hidden`);
-  assert.ok(!byId(mem, "sidebar")[0].cls.includes("hidden"));
+  // Nothing docked: the docks are hidden, and so is the sidebar, empty.
+  for (const id of ["left-dock", "right-dock", "bar", "dock", "sidebar"]) assert.ok(byId(mem, id)[0].cls.split(" ").includes("hidden"), `#${id} hidden`);
   // The parts' own elements are placed: the editor area in the centre, a
   // prompt's toolbar in the prompt, the input last.
   assert.ok(dump.indexOf("placed:editor-area") < dump.indexOf("placed:toolbar"));
@@ -101,6 +100,7 @@ test("a sidebar panel is drawn in the sidebar, with its head", () => {
   assert.ok(panel[0].cls.includes("panel-sidebar"));
   assert.equal(attr(mem.nodes()[panel[0].parent], "id"), "side-panels");
   assert.equal(byClass(mem, "t")[0].text, "Explorer");
+  assert.ok(!byId(mem, "sidebar")[0].cls.includes("hidden"));
   // Hiding the sidebar keeps its panels; the panel is open, not visible.
   kit.showSidebar(false);
   chrome.flush();
@@ -113,6 +113,8 @@ test("a sidebar panel is drawn in the sidebar, with its head", () => {
   chrome.flush();
   assert.equal(byClass(mem, "panel").length, 0);
   assert.ok(!p.open);
+  // Its last panel closed, the sidebar gives the editor its room.
+  assert.ok(byId(mem, "sidebar")[0].cls.includes("hidden"));
 });
 
 test("the bottom dock shows its panels' tabs and one panel at a time", () => {
@@ -189,6 +191,8 @@ test("a context menu is drawn hidden where it was asked for, then placed in the 
   assert.equal(menu.length, 1);
   assert.ok(menu[0].cls.includes("checks"));
   assert.equal(style(menu[0], "visibility"), "hidden");
+  // Hidden, it takes no focus: the keyboard goes to it once it is placed.
+  assert.equal(menu[0].props.find((x) => x.key === "focus"), undefined);
   assert.deepEqual(byClass(mem, "menu-item").map((n) => n.cls), ["menu-item", "menu-item", "menu-item disabled"]);
   assert.equal(attr(byClass(mem, "menu-item")[1], "aria-checked"), "true");
   assert.equal(mem.dump().split("\n").filter((l) => l.trim() === "hr").length, 1);
@@ -199,6 +203,7 @@ test("a context menu is drawn hidden where it was asked for, then placed in the 
   assert.equal(style(placed, "visibility"), undefined);
   assert.equal(style(placed, "left"), "796px");
   assert.equal(style(placed, "top"), "100px");
+  assert.equal(placed.props.find((x) => x.key === "focus")?.value, "true");
   // A disabled row does nothing; a row runs and closes the menu.
   const rows = byClass(mem, "menu-item");
   mem.fire("disabled", "click", blankEvent());

@@ -124,7 +124,9 @@ export function pageView(b, p) {
   b.on("resize", (e) => { measured.set("main", e.targetWidth); });
   dockColumn(b, p, LEFT, "left-dock", p.docked("left"), "left");
   dockSash(b, p, LEFT);
-  b.open("aside", "sidebar", p.sidebarShown() ? "" : "hidden");
+  // Shown when it is on and holds a panel: closing its last one (the
+  // explorer's toggle) gives the editor its room, as the docks do.
+  b.open("aside", "sidebar", p.sidebarShown() && p.docked("sidebar") ? "" : "hidden");
   b.attr("id", "sidebar");
   sized(b, p, SIDEBAR);
   b.open("div", "side-panels", "");

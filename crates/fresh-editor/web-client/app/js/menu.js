@@ -299,7 +299,9 @@ export class MenuLayer {
       }
       for (const x of look.fieldText) for (const row of m.rowBox(0)) b.style("--field-text", `${Math.max(0, x - row.left)}px`);
     }
-    if (this.focusOn.includes(m)) {
+    // The keyboard goes to it once it is placed: it is drawn hidden to be
+    // measured first, and a hidden element takes no focus.
+    if (m.placed.length > 0 && this.focusOn.includes(m)) {
       this.focusOn = [];
       b.prop("focus", "true");
       this.chrome.once();
