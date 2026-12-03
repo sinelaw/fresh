@@ -292,3 +292,20 @@ test("code-tour opens a tour in the dock: its steps, the step's prose as markdow
   await expect(dock).toHaveCount(0);
   expect(ed.consoleErrors).toEqual([]);
 });
+
+test("markdown_compose composes a Markdown file: the heading's # and the emphasis markers concealed; toggled back, the source", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await ed.open("notes.md");
+  // The cursor off the heading and the emphasis (a cursor in a line
+  // shows its markup).
+  await ed.press("Control+End");
+  await ed.command("Markdown: Toggle Compose/Preview");
+  await expect.poll(async () => (await ed.lines()).map((s) => s.trim())).toContain("Title");
+  await expect.poll(async () => (await ed.lines()).map((s) => s.trim())).toContain("Some text.");
+  const composed = await ed.lines();
+  expect(composed.some((s) => s.includes("#"))).toBe(false);
+  expect(composed.some((s) => s.includes("*"))).toBe(false);
+  await ed.command("Markdown: Toggle Compose/Preview");
+  await ed.expectLines(["# Title", "", "Some *text*.", "", "## Second", "", "More."]);
+  expect(ed.consoleErrors).toEqual([]);
+});

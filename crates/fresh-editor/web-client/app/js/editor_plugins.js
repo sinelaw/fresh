@@ -24,10 +24,11 @@ import { pathToFileUri, fileUriToPath, syncMap } from "./wasm.js";
 import { givenPrompt, givenItem } from "./palette.js";
 import { insOp, delOp } from "./ot.js";
 import { byteLen } from "./utf8.js";
+import { textWidth } from "./clusters.js";
 
 // The editor's plugins that run here.
 /** const RUNS: Set<String> */
-export const RUNS = new Set(["git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel", "git_log", "compare_files", "code-tour"]);
+export const RUNS = new Set(["git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel", "git_log", "compare_files", "code-tour", "markdown_compose"]);
 
 // The editor's window this client is (`activeWindow`, and the window a
 // hook names): it is one.
@@ -82,6 +83,37 @@ function pathExtname(p) {
   return i <= 0 ? "" : base.slice(i);
 }
 
+// A run of lines that separates two runs (`lines_changed`'s run-closing,
+// as the editor's `line_is_blank`): empty, or nothing but whitespace.
+/** function blank(text: String) => Boolean */
+function blank(text) { return text.trim() === ""; }
+// How far a composing buffer's offer reaches past the viewport to close a
+// run, and back above it to find the run's start; and the bytes one offer
+// carries at most (the editor's FLOW_RUN_MAX_LINES,
+// FLOW_RUN_LOOKBEHIND_BYTES and PLUGIN_LINE_OFFER_BYTES).
+const FLOW_RUN_MAX_LINES = 200;
+const FLOW_RUN_LOOKBEHIND_BYTES = 8192;
+const LINE_OFFER_BYTES = 64 * 1024;
+
+// A conceal's or soft break's `activation` (the editor's
+// `"unless-cursor-in"` / `"if-cursor-in"`, or none) as this client's scope
+// and whether the cursor is to be in it.
+/** function activationOf(call: String, activation: String | Null, start: Number | Null, end: Number | Null) => {scope: Range | Null, ifCursorIn: Boolean} */
+function activationOf(call, activation, start, end) {
+  if (activation === null || activation === undefined) return { scope: null, ifCursorIn: false };
+  if (activation !== "unless-cursor-in" && activation !== "if-cursor-in") throw new Error(`${call}: activation "${activation}" is not one the editor knows`);
+  if (!Number.isInteger(start) || !Number.isInteger(end)) throw new Error(`${call}: activation "${activation}" needs scopeStart and scopeEnd`);
+  return { scope: { start, end }, ifCursorIn: activation === "if-cursor-in" };
+}
+
+// A hook's field this client cannot give (a line number where the text is
+// not held with its line): refused when it is read.
+/** function unknownField(o: Object, hook: String, field: String) => Object */
+function unknownField(o, hook, field) {
+  Object.defineProperty(o, field, { enumerable: false, get: () => { throw new Error(`${hook}: ${field} is not known to this client here`); } });
+  return o;
+}
+
 // The editor's style options (`OverlayOptions`: a virtual line's, an
 // entry's) as this client's Style.
 function styleOf(o) {
@@ -89,6 +121,13 @@ function styleOf(o) {
     fg: o.fg ?? null, bg: o.bg ?? null, bold: o.bold === true, italic: o.italic === true,
     underline: o.underline === true, strike: o.strikethrough === true, mono: false, extendToLineEnd: o.extendToLineEnd === true,
   };
+}
+
+// A virtual line's or a conceal's styled parts
+// (`VirtualLineTextOverlay`s: byte ranges of its text).
+/** function partsOf(overlays: Object[] | Null) => TextPart[] */
+function partsOf(overlays) {
+  return (overlays ?? []).map((o) => ({ start: o.start, end: o.end, style: styleOf(o) }));
 }
 
 // A virtual buffer's entry (`TextPropertyEntry`) as this client's. The
@@ -176,13 +215,32 @@ export class EditorPlugins {
     // its buffer, top byte and size, as a key.
     /** this.viewports: Map<Number, String> */
     this.viewports = new Map();
+    // The lines each buffer's plugins have been offered (`lines_changed`),
+    // as "start:end" byte ranges, moved through edits as the editor moves
+    // them; and the buffers whose offer waits for their lines' roles.
+    /** this.seen: Map<Number, Set<String>> */
+    this.seen = new Map();
+    /** this.awaitingRoles: Set<Number> */
+    this.awaitingRoles = new Set();
+    // The plugins' global state (`getGlobalState`), read from the server as
+    // they load and written back as it is set.
+    /** this.globalState: Map<String, Map<String, Object>> */
+    this.globalState = new Map();
+    // The config fields the plugins declared (`defineConfigMap`): plugin ->
+    // field -> its default.
+    /** this.configDefaults: Map<String, Map<String, Object>> */
+    this.configDefaults = new Map();
   }
 
   // The editor's plugins this client runs, from the server, each run in
   // turn; one that fails is reported and the rest still run.
   async load() {
     const app = this.app;
-    app.host.onBuffer("buffer.closed", (b, _change) => { this.closed(b.id); });
+    app.host.onBuffer("buffer.closed", (b, _change) => { this.closed(b.id); this.seen.delete(b.id); });
+    // A buffer's roles known: an offer that waited for them is made.
+    app.host.onBuffer("buffer.colours", (b, _change) => {
+      if (this.awaitingRoles.delete(b.id)) app.renderBuffer(b.id);
+    });
     // The buffer that had the focus loses it before another has it.
     /** let focused: Number[] */
     let focused = [];
@@ -197,8 +255,15 @@ export class EditorPlugins {
         if (hook === "buffer_activated") this.showStatusValues();
       });
     }
-    // Any change to a buffer's text, made here or by another client.
-    app.host.onBuffer("buffer.changed", (b, _change) => { this.fire("buffer_modified", { buffer_id: b.id, window_id: WINDOW }); });
+    // Any change to a buffer's text, made here or by another client: the
+    // lines offered move with it; one made here is told as the editor
+    // tells its own edits (`after_insert`, `after_delete`), then
+    // `buffer_modified` for every change.
+    app.host.onBuffer("buffer.changed", (b, change) => {
+      for (const op of change.ops) this.moveSeen(b.id, op, change.gone);
+      if (change.local) for (const op of change.ops) this.edited(b.id, op, change.gone);
+      this.fire("buffer_modified", { buffer_id: b.id, window_id: WINDOW });
+    });
     window.addEventListener("focus", () => { this.fire("focus_gained", {}); });
     // The editor's `resize`: the window's size in cells.
     window.addEventListener("resize", () => {
@@ -216,6 +281,10 @@ export class EditorPlugins {
     } catch (e) {
       this.windowStateRefused = failure(e);
     }
+    // The plugins' global state, as the editor reads it from its data
+    // folder when it starts.
+    const { state: global } = await rpc("global_state.get", {});
+    for (const [name, keys] of Object.entries(global)) this.globalState.set(name, new Map(Object.entries(keys)));
     for (const p of plugins) if (RUNS.has(p.name)) this.run(p);
     this.fire("plugins_loaded", {});
   }
@@ -271,6 +340,138 @@ export class EditorPlugins {
     // (After the drawing: a handler may draw again.)
     const args = { split_id: p.id, buffer_id: v.buf.id, window_id: WINDOW, top_byte: v.top, top_line: topLine, width: m.cols, height: m.rows };
     queueMicrotask(() => { this.fire("viewport_changed", args); });
+  }
+
+  // The editor's configuration changed (settings.changed): its
+  // `config_changed`.
+  /** method configChanged() => Undefined */
+  configChanged() { this.fire("config_changed", {}); }
+
+  // The lines offered to buffer `id`'s plugins moved through edit `op`
+  // (`gone`: the text it deleted, when known), as the editor moves them
+  // (`adjust_seen_byte_ranges_for_edit`): those before it kept, those
+  // after it moved, those it touched dropped; all of them dropped when it
+  // changed the number of lines.
+  /** method moveSeen(id: Number, op: Op, gone: String[]) => Undefined */
+  moveSeen(id, op, gone) {
+    for (const seen of found(this.seen.get(id))) {
+      const lines = op.t === "ins" ? op.text.includes("\n") : gone.map((g) => g.includes("\n")).at(0) ?? true;
+      if (lines) { this.seen.delete(id); return; }
+      const end = op.t === "del" ? op.pos + op.len : op.pos;
+      const d = op.t === "ins" ? byteLen(op.text) : -op.len;
+      /** const kept: Set<String> */
+      const kept = new Set();
+      for (const k of seen) {
+        const [s, e] = k.split(":").map(Number);
+        if (e <= op.pos) kept.add(k);
+        else if (s >= end && s > op.pos) kept.add(`${s + d}:${e + d}`);
+      }
+      this.seen.set(id, kept);
+    }
+  }
+
+  // Edit `op` made here to buffer `id`: the editor's `after_insert` or
+  // `after_delete` (a deletion whose text is not known is not told). A
+  // line number where the text is not held with its line is refused
+  // when read.
+  /** method edited(id: Number, op: Op, gone: String[]) => Undefined */
+  edited(id, op, gone) {
+    for (const b of found(this.app.buffers.get(id))) {
+      const L = b.held;
+      const i = L.indexOf(op.pos);
+      const first = i < 0 ? [] : listOf(L.firstLine).map((f) => f + i);
+      const lines = (o, hook, n) => {
+        for (const line of first) return { ...o, start_line: line, end_line: line + n };
+        return unknownField(unknownField(o, hook, "start_line"), hook, "end_line");
+      };
+      if (op.t === "ins") {
+        const n = op.text.split("\n").length - 1;
+        this.fire("after_insert", lines({ buffer_id: id, window_id: WINDOW, position: op.pos, text: op.text, affected_start: op.pos, affected_end: op.pos + byteLen(op.text), lines_added: n }, "after_insert", n));
+        return;
+      }
+      for (const text of gone) {
+        const n = text.split("\n").length - 1;
+        this.fire("after_delete", lines({ buffer_id: id, window_id: WINDOW, start: op.pos, end: op.pos + op.len, deleted_text: text, affected_start: op.pos, deleted_len: op.len, lines_removed: n }, "after_delete", n));
+      }
+    }
+  }
+
+  // Pane `p` drawn showing view `v`, lines `drawn` (held indices) on its
+  // rows: the lines under it its buffer's plugins have not been offered,
+  // offered (`lines_changed`), as the editor offers them as it draws
+  // (`offer_visible_lines`). For a buffer composed in a split, each run
+  // of non-blank lines is offered whole, from the run the top is in to
+  // the end of the run the last row is in. Each line carries its roles
+  // (an embedded region, a table row); until they are known for a buffer
+  // that has colours, the offer waits for them.
+  /** method offerLines(p: Pane, v: View, drawn: Number[]) => Undefined */
+  offerLines(p, v, drawn) {
+    if ((this.hooks.get("lines_changed") ?? []).length === 0) return;
+    const app = this.app;
+    const b = v.buf;
+    const L = b.held;
+    const top = L.indexOf(v.top);
+    if (top < 0 || drawn.length === 0) return;
+    for (const firstLine of listOf(L.firstLine)) {
+      const composing = app.viewsOf(b).some((x) => x.mode === "compose");
+      const m = p.metrics();
+      const budget = Math.min(LINE_OFFER_BYTES, m.cols * Math.max(1, m.rows) * 4 + 1024);
+      const text = (i) => L.lines[i] + (L.hasNewline(i) ? "\n" : "");
+      // Where the walk starts: the top line, or the start of its run
+      // (within the look-behind; a line not held ends it).
+      let start = top;
+      if (composing) {
+        while (start > 0 && L.startsLine(start - 1) && L.starts[top] - L.starts[start - 1] <= FLOW_RUN_LOOKBEHIND_BYTES && !blank(L.lines[start - 1])) start--;
+      }
+      const last = drawn[drawn.length - 1];
+      /** const walked: Number[] */
+      const walked = [];
+      let bytes = 0;
+      for (let i = start; i < L.count; i++) {
+        walked.push(i);
+        bytes += L.lens[i] + (L.hasNewline(i) ? 1 : 0);
+        // A line whose end is not held is the last.
+        if (!L.hasNewline(i) && !L.eof) break;
+        if (bytes >= budget || i < last) continue;
+        if (!composing || blank(L.lines[i]) || i >= last + FLOW_RUN_MAX_LINES) break;
+      }
+      const seen = this.seen.get(b.id) ?? new Set();
+      const key = (i) => `${L.starts[i]}:${L.starts[i] + L.lens[i] + (L.hasNewline(i) ? 1 : 0)}`;
+      const send = walked.map((i) => !seen.has(key(i)));
+      if (composing) {
+        for (let k = 0; k < walked.length;) {
+          if (blank(L.lines[walked[k]])) { k++; continue; }
+          const from = k;
+          while (k < walked.length && !blank(L.lines[walked[k]])) k++;
+          if (k - from <= FLOW_RUN_MAX_LINES && send.slice(from, k).some((x) => x)) for (let j = from; j < k; j++) send[j] = true;
+        }
+      }
+      const offered = walked.filter((_i, k) => send[k]);
+      if (offered.length === 0) return;
+      const from = offered[0], to = offered[offered.length - 1] + 1;
+      for (const hl of app.hl) hl.want(b, from, to);
+      const syntax = app.syntaxOf(b);
+      const roles = syntax.roles(from, to);
+      if (syntax.colours.length > 0 && offered.some((i) => roles[i - from].kind === "unknown")) { this.awaitingRoles.add(b.id); return; }
+      const lines = offered.map((i) => {
+        const r = roles[i - from];
+        const line = { line_number: firstLine + i, byte_start: L.starts[i], byte_end: L.starts[i] + L.lens[i] + (L.hasNewline(i) ? 1 : 0), content: text(i) };
+        if (r.kind === "unknown") return line;
+        return {
+          ...line,
+          ...(r.region === "none" ? {} : { region: r.region }),
+          ...(r.table === null ? {} : { table: { role: r.table.role, first_row: r.table.firstRow, last: r.table.last } }),
+        };
+      });
+      for (const i of offered) seen.add(key(i));
+      this.seen.set(b.id, seen);
+      // (The editor's `epoch`, for remapping coordinates echoed back late,
+      // has no counterpart here: this client applies a plugin's calls to
+      // the text as it is when they are made.)
+      const args = unknownField({ buffer_id: b.id, lines, is_composing_in_any_split: composing }, "lines_changed", "epoch");
+      // (After the drawing: a handler draws again.)
+      queueMicrotask(() => { this.fire("lines_changed", args); });
+    }
   }
 
   // Pane `p`'s place and size, in cells as the editor counts them (this
@@ -807,6 +1008,78 @@ export class EditorPlugins {
         }
       },
       getDataDir: () => this.dataDir,
+      // The plugin's global state, kept in the editor's data folder by the
+      // server (`global_state.*`, as the editor keeps it). Read as the
+      // plugins load; a value set is read back at once.
+      getGlobalState: (key) => found(this.globalState.get(plugin)).flatMap((m) => found(m.get(key))).at(0),
+      setGlobalState: (key, value) => {
+        const kept = value === null || value === undefined ? null : structuredClone(value);
+        const state = this.globalState.get(plugin) ?? new Map();
+        if (kept === null) state.delete(key); else state.set(key, kept);
+        this.globalState.set(plugin, state);
+        rpc("global_state.set", { plugin, key, value: kept }).catch((e) => { logged(plugin, "setGlobalState", e); });
+        return true;
+      },
+      // A map field of the plugin's settings, its default declared: its
+      // value (the user's, else the default). The Settings UI's own
+      // schema for it is the editor's; this client keeps the default.
+      defineConfigMap: (name, options) => {
+        for (const k of Object.keys(options)) {
+          if (!["default", "value", "displayField", "description"].includes(k)) throw new Error(`defineConfigMap("${name}"): option ${k} is not one the editor knows`);
+        }
+        if (options.default === null || typeof options.default !== "object") throw new Error(`defineConfigMap("${name}"): \`default\` (an object of entries) is required`);
+        const defaults = this.configDefaults.get(plugin) ?? new Map();
+        defaults.set(name, structuredClone(options.default));
+        this.configDefaults.set(plugin, defaults);
+        const set = app.editorConfig?.plugins?.[plugin]?.settings?.[name];
+        return set !== null && typeof set === "object" ? structuredClone(set) : structuredClone(options.default);
+      },
+      // The plugin's settings: the user's over the defaults it declared
+      // (none of either: null).
+      getPluginConfig: () => {
+        const defaults = Object.fromEntries(this.configDefaults.get(plugin) ?? new Map());
+        const set = app.editorConfig?.plugins?.[plugin]?.settings ?? null;
+        if (set === null && Object.keys(defaults).length === 0) return null;
+        return structuredClone({ ...defaults, ...(set ?? {}) });
+      },
+      // This client's one window: the workspace (its files and its
+      // processes are on the one host the server reaches it on, which is
+      // this plugin's host: `spawnHostProcess` runs there). Its durable
+      // id is refused when read.
+      listWindows: () => {
+        const w = { id: WINDOW, label: pathBasename(app.root), root: app.root, project_path: app.root };
+        return [unknownField(w, "listWindows", "stable_id")];
+      },
+      // (Asynchronous here, as `readFile`: in order with the plugin's
+      // other commands, so a process it starts after finds them done.)
+      createDir: (path) => {
+        const done = rpc("plugin.create_dir", { path }).then((r) => r.ok);
+        this.apply(plugin, "createDir", () => done);
+        return done;
+      },
+      replaceFile: (path, content) => {
+        const done = rpc("plugin.replace_file", { path, text: content }).then((r) => r.ok);
+        this.apply(plugin, "replaceFile", () => done);
+        return done;
+      },
+      // A process on the workspace's host (see `listWindows`), started
+      // after the plugin's commands still being applied (a file it wrote
+      // for it). Its result as the editor gives it: -1 when not run.
+      spawnHostProcess: (command, args, cwd) => {
+        const started = this.tail.then(() => app.startProcess(command, args ?? [], { cwd: cwd ?? app.root }, []));
+        const result = started.then((h) => h.result).then((r) => ({ stdout: r.stdout, stderr: r.stderr, exit_code: r.code ?? -1 }), (e) => ({ stdout: "", stderr: failure(e), exit_code: -1 }));
+        return {
+          result,
+          get processId() { return 0; },
+          kill: async () => (await started).kill(),
+          then: (ok, bad) => result.then(ok, bad),
+        };
+      },
+      // Pictures drawn by programs in the terminal (kitty graphics): this
+      // client has no terminal to draw them in.
+      captureProgramImage: () => { throw new Error("captureProgramImage is not supported by this client"); },
+      placeProgramImage: () => { throw new Error("placeProgramImage is not supported by this client"); },
+      releaseProgramImage: () => { throw new Error("releaseProgramImage is not supported by this client"); },
       pathJoin: (...parts) => pathJoin(parts),
       pathDirname,
       pathBasename,
@@ -952,7 +1225,7 @@ export class EditorPlugins {
         for (const b of found(app.buffers.get(bufferId))) {
           for (const v of app.viewsOf(b).filter((x) => x.pane.shown[0] === x)) {
             const top = Math.max(0, line - Math.floor(v.pane.metrics().rows / 3));
-            const scroll = (pos) => { v.setTop(pos, 0); v.pane.scheduleRender(); };
+            const scroll = (pos) => { v.setTop(pos); v.pane.scheduleRender(); };
             const held = this.lineStart(bufferId, top);
             for (const pos of held) scroll(pos);
             if (held.length > 0 || b.doc === null) continue;
@@ -1016,7 +1289,7 @@ export class EditorPlugins {
         for (const p of app.paneById(splitId)) {
           for (const v of p.shown.slice(0, 1)) {
             if (v.buf.text === null || v.buf.held.indexOf(topByte) < 0) return false;
-            v.setTop(p.topNear(v, topByte), 0);
+            v.setTop(p.topNear(v, topByte));
             p.scheduleRender();
             return true;
           }
@@ -1272,7 +1545,7 @@ export class EditorPlugins {
         if (options.reversed === true) throw new Error("addOverlay: reversed is not supported by this client");
         if (options.url !== undefined && options.url !== null) throw new Error("addOverlay: url is not supported by this client");
         for (const b of found(app.buffers.get(bufferId))) {
-          b.decor.addOverlay({ ns: `ov:${namespace}`, start, end, style: styleOf(options), when: "always", mark: false, above: false, fgOnCollision: options.fgOnCollisionOnly === true });
+          b.decor.addOverlay({ ns: `ov:${namespace}`, start, end, style: styleOf(options), when: options.composeOnly === true ? "compose" : "always", mark: false, above: false, fgOnCollision: options.fgOnCollisionOnly === true });
           app.renderBuffer(bufferId);
           return true;
         }
@@ -1282,14 +1555,127 @@ export class EditorPlugins {
         for (const b of found(app.buffers.get(bufferId))) { b.decor.clearNamespace(`ov:${namespace}`); app.renderBuffer(bufferId); return true; }
         return false;
       },
+      clearOverlaysInRangeForNamespace: (bufferId, namespace, start, end) => {
+        for (const b of found(app.buffers.get(bufferId))) { b.decor.clearOverlays(`ov:${namespace}`, start, end); app.renderBuffer(bufferId); return true; }
+        return false;
+      },
+
+      // ---------------------------------------------------------- conceals and soft breaks
+      // A byte range hidden or drawn as `replacement` (its parts styled by
+      // `replacementOverlays`), active as `activation` says against each
+      // split's own cursors, in a composing split only with `composeOnly`.
+      addConceal: (bufferId, namespace, start, end, replacement, activation, scopeStart, scopeEnd, composeOnly, replacementOverlays) => {
+        const { scope, ifCursorIn } = activationOf("addConceal", activation, scopeStart, scopeEnd);
+        for (const b of found(app.buffers.get(bufferId))) {
+          b.decor.addConceal({ ns: `conceal:${namespace}`, start, end, text: replacement ?? "", parts: partsOf(replacementOverlays ?? null), scope, ifCursorIn, when: composeOnly === true ? "compose" : "always" });
+          app.renderBuffer(bufferId);
+          return true;
+        }
+        return false;
+      },
+      clearConcealNamespace: (bufferId, namespace) => {
+        for (const b of found(app.buffers.get(bufferId))) { b.decor.clearNamespace(`conceal:${namespace}`); app.renderBuffer(bufferId); return true; }
+        return false;
+      },
+      clearConcealsInRange: (bufferId, start, end) => {
+        for (const b of found(app.buffers.get(bufferId))) { b.decor.clearConceals((ns) => ns.startsWith("conceal:"), start, end); app.renderBuffer(bufferId); return true; }
+        return false;
+      },
+      clearConcealsInRangeForNamespace: (bufferId, namespace, start, end) => {
+        for (const b of found(app.buffers.get(bufferId))) { b.decor.clearConceals((ns) => ns === `conceal:${namespace}`, start, end); app.renderBuffer(bufferId); return true; }
+        return false;
+      },
+      // A row break before byte `position` in a composing split (a space
+      // there is consumed), the next row indented `indent` columns, its
+      // `prefix` drawn in them.
+      addSoftBreak: (bufferId, namespace, position, indent, activation, scopeStart, scopeEnd, prefix) => {
+        const { scope, ifCursorIn } = activationOf("addSoftBreak", activation, scopeStart, scopeEnd);
+        for (const k of Object.keys(prefix ?? {})) {
+          if (!["text", "fg", "bg", "bold", "italic"].includes(k)) throw new Error(`addSoftBreak: a prefix's ${k} is not one the editor knows`);
+        }
+        for (const b of found(app.buffers.get(bufferId))) {
+          const given = prefix === null || prefix === undefined ? [] : [{ text: String(prefix.text ?? ""), style: styleOf(prefix) }];
+          b.decor.addBreak({ ns: `break:${namespace}`, pos: position, indent, prefix: given, scope, ifCursorIn, when: "compose" });
+          app.renderBuffer(bufferId);
+          return true;
+        }
+        return false;
+      },
+      clearSoftBreakNamespace: (bufferId, namespace) => {
+        for (const b of found(app.buffers.get(bufferId))) { b.decor.clearNamespace(`break:${namespace}`); app.renderBuffer(bufferId); return true; }
+        return false;
+      },
+      clearSoftBreaksInRange: (bufferId, start, end) => {
+        for (const b of found(app.buffers.get(bufferId))) { b.decor.clearBreaks((ns) => ns.startsWith("break:"), start, end); app.renderBuffer(bufferId); return true; }
+        return false;
+      },
+      // Width in columns, as this client lays text out.
+      stringWidth: (text) => textWidth(text),
+
+      // ---------------------------------------------------------- markers
+      // Ranges kept by the plugin's key, moved with the edits.
+      createMarker: (bufferId, key, start, end, payload) => {
+        for (const b of found(app.buffers.get(bufferId))) { b.decor.setPluginMarker({ key: `${plugin}:${key}`, start, end, payload: payload ?? null }); return true; }
+        return false;
+      },
+      deleteMarker: (bufferId, key) => found(app.buffers.get(bufferId)).some((b) => b.decor.deletePluginMarker(`${plugin}:${key}`)),
+      queryMarkers: (bufferId, start, end) => found(app.buffers.get(bufferId)).flatMap((b) => b.decor.pluginMarkersIn(start, end)
+        .filter((m) => m.key.startsWith(`${plugin}:`))
+        .map((m) => ({ id: m.key.slice(plugin.length + 1), start: m.start, end: m.end, payload: m.payload }))),
+
+      // ---------------------------------------------------------- views
+      // The lines its plugins were offered forgotten: offered again as they
+      // are drawn.
+      refreshLines: (bufferId) => {
+        if (!app.buffers.has(bufferId)) return false;
+        this.seen.delete(bufferId);
+        app.renderBuffer(bufferId);
+        return true;
+      },
+      // The active split's view of it composed ("compose") or not ("source").
+      setViewMode: (bufferId, mode) => {
+        if (mode !== "compose" && mode !== "source") throw new Error(`setViewMode: mode "${mode}" is not one this client has`);
+        for (const v of this.viewOf(bufferId)) { v.mode = mode; app.renderBuffer(bufferId); app.updateStatus(); return true; }
+        return false;
+      },
+      // Its compose width in split `splitId` (none: the active split's
+      // view of it).
+      setLayoutHints: (bufferId, splitId, hints) => {
+        if (hints.columnGuides !== undefined && hints.columnGuides !== null) throw new Error("setLayoutHints: columnGuides is not supported by this client");
+        const views = splitId === null || splitId === undefined ? this.viewOf(bufferId) : app.paneById(splitId).flatMap((p) => p.views.filter((v) => v.buf.id === bufferId));
+        for (const v of views) { v.opts.composeWidth = hints.composeWidth ?? null; app.renderBuffer(bufferId); return true; }
+        return false;
+      },
+      // Its line numbers and fold marks shown or not (none: the views'
+      // own).
+      setLineNumbersDefault: (bufferId, enabled) => {
+        for (const b of found(app.buffers.get(bufferId))) { b.lineNumbersDefault = enabled === null || enabled === undefined ? [] : [enabled === true]; app.renderBuffer(bufferId); return true; }
+        return false;
+      },
+      setFoldIndicators: (bufferId, enabled) => {
+        for (const b of found(app.buffers.get(bufferId))) { b.foldIndicators = enabled === null || enabled === undefined ? [] : [enabled === true]; app.renderBuffer(bufferId); return true; }
+        return false;
+      },
+      getBufferInfo: (bufferId) => found(app.buffers.get(bufferId)).map((b) => this.bufferInfo(b)).at(0) ?? null,
+      // The active split's viewport, in cells as the editor counts them.
+      getViewport: () => {
+        for (const v of listOf(app.view())) {
+          const m = v.pane.metrics();
+          const L = listOf(v.buf.text);
+          const i = L.map((x) => x.indexOf(v.top)).at(0) ?? -1;
+          const topLine = i < 0 ? null : L.flatMap((x) => listOf(x.firstLine)).map((f) => f + i).at(0) ?? null;
+          return { topByte: v.top, topLine, leftColumn: v.left, width: m.cols, height: m.rows };
+        }
+        return null;
+      },
 
       // ---------------------------------------------------------- virtual lines
       addVirtualLine: (bufferId, position, text, options, above, namespace, priority) => {
-        for (const k of ["gutterGlyph", "gutterColor", "composeOnly", "textOverlays"]) {
+        for (const k of ["gutterGlyph", "gutterColor"]) {
           if (options[k] !== undefined && options[k] !== null) throw new Error(`addVirtualLine: ${k} is not supported by this client`);
         }
         for (const b of found(app.buffers.get(bufferId))) {
-          b.decor.addLine({ ns: `vline:${namespace}`, pos: position, above, text, style: styleOf(options), when: "always", order: priority });
+          b.decor.addLine({ ns: `vline:${namespace}`, pos: position, above, text, style: styleOf(options), parts: partsOf(options.textOverlays ?? null), when: options.composeOnly === true ? "compose" : "always", order: priority });
           app.renderBuffer(bufferId);
           return true;
         }
@@ -1299,17 +1685,24 @@ export class EditorPlugins {
         for (const b of found(app.buffers.get(bufferId))) { b.decor.clearNamespace(`vline:${namespace}`); app.renderBuffer(bufferId); return true; }
         return false;
       },
+      clearVirtualLinesInRange: (bufferId, namespace, start, end) => {
+        for (const b of found(app.buffers.get(bufferId))) { b.decor.clearLines((ns) => ns === `vline:${namespace}`, start, end); app.renderBuffer(bufferId); return true; }
+        return false;
+      },
+      clearVirtualTextsInRange: (bufferId, idPrefix, start, end) => {
+        for (const b of found(app.buffers.get(bufferId))) { b.decor.clearInlines((ns) => ns.startsWith(`vtext:${idPrefix}`), start, end); app.renderBuffer(bufferId); return true; }
+        return false;
+      },
       // Text drawn in the line at `position` (`before`: before the
-      // character there, else after it), by its id: another of that id
-      // replaces it.
+      // character there, else after it), spaced from the text as the
+      // editor spaces it, by its id: another of that id replaces it.
+      // `padToColumn` draws it at the end of its row, padded out to that
+      // column.
       addVirtualTextStyled: (bufferId, id, position, text, options, before) => {
-        for (const k of ["padToColumn", "composeOnly"]) {
-          if (options[k] !== undefined && options[k] !== null && options[k] !== false) throw new Error(`addVirtualTextStyled: ${k} is not supported by this client`);
-        }
         for (const b of found(app.buffers.get(bufferId))) {
           const ns = `vtext:${id}`;
           b.decor.clearNamespace(ns);
-          b.decor.addInline({ ns, pos: position, text, style: styleOf(options), side: before ? "before" : "after", edge: false, when: "always" });
+          b.decor.addInline({ ns, pos: position, text, style: styleOf(options), side: before ? "before" : "after", edge: false, spaced: true, pad: options.padToColumn ?? null, when: options.composeOnly === true ? "compose" : "always" });
           app.renderBuffer(bufferId);
           return true;
         }
@@ -1344,6 +1737,22 @@ export class EditorPlugins {
             if (start === undefined) continue;
             const end = m.end ?? (m.endLine === undefined ? start : this.lineStart(bufferId, m.endLine).at(0) ?? start);
             buf.decor.addScroll({ ns, start, end: Math.max(start, end), color: m.color, priority: m.priority ?? 0 });
+          }
+          app.renderBuffer(bufferId);
+          return true;
+        }
+        return false;
+      },
+      // Markers of the namespace starting in [start, end) replaced by `markers`.
+      setScrollbarMarkersInRange: (bufferId, namespace, start, end, markers) => {
+        for (const buf of found(app.buffers.get(bufferId))) {
+          const ns = `scroll:${namespace}`;
+          buf.decor.clearNamespaceRange(ns, start, end);
+          for (const m of markers) {
+            const from = m.position ?? this.lineStart(bufferId, m.line ?? -1).at(0);
+            if (from === undefined) continue;
+            const to = m.end ?? (m.endLine === undefined ? from : this.lineStart(bufferId, m.endLine).at(0) ?? from);
+            buf.decor.addScroll({ ns, start: from, end: Math.max(from, to), color: m.color, priority: m.priority ?? 0 });
           }
           app.renderBuffer(bufferId);
           return true;
@@ -1387,6 +1796,13 @@ export class EditorPlugins {
           return true;
         }
         return false;
+      },
+      // The prompt's input follows the selected suggestion (this client's
+      // prompt always fills its input from the row chosen; not following
+      // it is refused).
+      setPromptInputSync: (sync) => {
+        if (sync !== true) throw new Error("setPromptInputSync: false is not supported by this client");
+        return this.prompt !== null;
       },
       setPromptStatus: (status) => {
         for (const p of found(this.prompt)) { app.prompt.setHint(p.spec, status); return true; }

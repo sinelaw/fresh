@@ -514,6 +514,13 @@ export class Buffer {
     // (`setIndentationGuide`; none: the setting's).
     /** this.indentGuides: Boolean[] */
     this.indentGuides = [];
+    // Whether its views show line numbers unless their user chose, and
+    // whether its gutter marks folds, when a plugin says
+    // (`setLineNumbersDefault`, `setFoldIndicators`; none: as they would).
+    /** this.lineNumbersDefault: Boolean[] */
+    this.lineNumbersDefault = [];
+    /** this.foldIndicators: Boolean[] */
+    this.foldIndicators = [];
   }
   emit(news) { for (const f of this.listeners) f(news); }
   // Follow every change to its held text, in order: `fn(change)`. Returns

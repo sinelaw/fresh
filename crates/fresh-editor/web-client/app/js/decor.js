@@ -2,18 +2,18 @@
 // typed in types/fresh.d.js):
 //   overlays  styling over source text
 //   conceals  source drawn as other text
+//   breaks    soft breaks: a row ends before a byte (compose views)
 //   inlines   text spliced into a row
 //   lines     whole rows between lines
-//   nodes     document structure: what a compose view draws as headings,
-//             lists, tables...
 //   gutters   marks in the gutter
 //   scrolls   marks on the scrollbar
-// plus the language server's diagnostics. Each item belongs to a namespace
-// (plugin and set).
+// plus the language server's diagnostics, and the plugins' markers (the
+// editor's `createMarker`: a range and a payload by a key). Each item
+// belongs to a namespace (plugin and set).
 //
 // Positions live in the buffer's marker list (markers.js), one marker per
-// item (and one more for a conceal's reveal range); what else an item says
-// is kept here by its marker's id. Every edit the buffer applies, local or
+// item (and one more for a conceal's or a break's activation scope); what
+// else an item says is kept here by its marker's id. Every edit the buffer applies, local or
 // remote, in log order, moves every marker in one call, so the decorations
 // always describe the text they are drawn on; a lookup asks the list for a
 // range and costs what it finds there.
@@ -21,7 +21,9 @@
 // How each kind's positions move: a range's start goes after text inserted
 // at it and its end before (the range keeps to the text it covers); inline
 // text drawn before its character moves with that character, inline text
-// drawn after stays; lines and gutter marks stay.
+// drawn after stays; a soft break moves with the byte it is before; lines
+// and gutter marks stay. An activation scope's start stays and its end
+// moves, as the editor's do.
 
 import { shiftPos } from "./ot.js";
 import { found } from "./maybe.js";
@@ -49,17 +51,22 @@ function noConceals() { return new Map(); }
 function noInlines() { return new Map(); }
 /** function noLines() => Map<Number, VirtualLine> */
 function noLines() { return new Map(); }
-/** function noNodes() => Map<Number, DocNode> */
-function noNodes() { return new Map(); }
 /** function noGutters() => Map<Number, GutterMark> */
 function noGutters() { return new Map(); }
 /** function noScrolls() => Map<Number, ScrollMark> */
 function noScrolls() { return new Map(); }
 /** function noDiagnostics() => Map<Number, Diagnostic> */
 function noDiagnostics() { return new Map(); }
-// A conceal's reveal range's marker, by the conceal's.
-/** function noReveals() => Map<Number, Number> */
-function noReveals() { return new Map(); }
+/** function noBreaks() => Map<Number, SoftBreak> */
+function noBreaks() { return new Map(); }
+/** function noPluginMarkers() => Map<Number, PluginMarker> */
+function noPluginMarkers() { return new Map(); }
+// A conceal's or a break's activation scope's marker, by the item's.
+/** function noScopes() => Map<Number, Number> */
+function noScopes() { return new Map(); }
+// The plugins' markers' ids, by their keys.
+/** function noKeys() => Map<String, Number> */
+function noKeys() { return new Map(); }
 // The items of each namespace, by marker id.
 /** function noNamespaces() => Map<String, Set<Number>> */
 function noNamespaces() { return new Map(); }
@@ -70,17 +77,19 @@ export class Decor {
     this.markers = markersIn(wasm);
     this.overlays = noOverlays();
     this.conceals = noConceals();
-    this.reveals = noReveals();
+    this.breaks = noBreaks();
+    this.scopes = noScopes();
     this.inlines = noInlines();
     this.lines = noLines();
-    this.nodes = noNodes();
     this.gutters = noGutters();
     this.scrolls = noScrolls();
     this.diags = noDiagnostics();
+    this.pluginMarkers = noPluginMarkers();
+    this.markerKeys = noKeys();
     this.namespaces = noNamespaces();
     this.gen = 0; // bumped on every change
-    // Bumped when what lays text out into rows changes: conceals, inline
-    // texts and virtual lines added or removed (rows.js keys its index by
+    // Bumped when what lays text out into rows changes: conceals, soft
+    // breaks, inline texts and virtual lines added or removed (rows.js keys its index by
     // it; an edit moves them with the text, which the index follows).
     this.layoutGen = 0;
   }
@@ -101,7 +110,11 @@ export class Decor {
   }
   /** method concealsIn(start: Number, end: Number) => Conceal[] */
   concealsIn(start, end) {
-    return this.markers.query(start, end).flatMap((p) => found(this.conceals.get(p.id)).map((c) => ({ ...c, start: p.start, end: p.end, reveal: this.revealOf(p.id) })));
+    return this.markers.query(start, end).flatMap((p) => found(this.conceals.get(p.id)).map((c) => ({ ...c, start: p.start, end: p.end, scope: this.scopeOf(p.id) })));
+  }
+  /** method breaksIn(start: Number, end: Number) => SoftBreak[] */
+  breaksIn(start, end) {
+    return this.markers.query(start, end).flatMap((p) => found(this.breaks.get(p.id)).map((k) => ({ ...k, pos: p.start, scope: this.scopeOf(p.id) })));
   }
   /** method inlinesIn(start: Number, end: Number) => InlineText[] */
   inlinesIn(start, end) {
@@ -110,10 +123,6 @@ export class Decor {
   /** method linesIn(start: Number, end: Number) => VirtualLine[] */
   linesIn(start, end) {
     return this.markers.query(start, end).flatMap((p) => found(this.lines.get(p.id)).map((l) => ({ ...l, pos: p.start })));
-  }
-  /** method nodesIn(start: Number, end: Number) => DocNode[] */
-  nodesIn(start, end) {
-    return this.markers.query(start, end).flatMap((p) => found(this.nodes.get(p.id)).map((n) => ({ ...n, start: p.start, end: p.end })));
   }
   /** method guttersIn(start: Number, end: Number) => GutterMark[] */
   guttersIn(start, end) {
@@ -144,11 +153,19 @@ export class Decor {
     return out;
   }
 
-  // Conceal `id`'s reveal range as it is now (null: it has none).
-  /** method revealOf(id: Number) => Range | Null */
-  revealOf(id) {
-    for (const r of found(this.reveals.get(id))) { const p = this.markers.get(r); return { start: p.start, end: p.end }; }
+  // Item `id`'s activation scope as it is now (null: it has none).
+  /** method scopeOf(id: Number) => Range | Null */
+  scopeOf(id) {
+    for (const r of found(this.scopes.get(id))) { const p = this.markers.get(r); return { start: p.start, end: p.end }; }
     return null;
+  }
+
+  // The plugins' markers touching [start, end] (an end on either bound
+  // counts, as the editor's `queryMarkers` has it), as they are now.
+  /** method pluginMarkersIn(start: Number, end: Number) => PluginMarker[] */
+  pluginMarkersIn(start, end) {
+    return this.markers.query(Math.max(0, start - 1), end + 1).flatMap((p) => found(this.pluginMarkers.get(p.id)).map((m) => ({ ...m, start: p.start, end: p.end })))
+      .filter((m) => m.end >= start && m.start <= end);
   }
 
   // Namespace `ns`'s overlays and gutter marks, as they are now.
@@ -180,19 +197,50 @@ export class Decor {
   // A range's marker: start after text inserted at it, end before.
   range(start, end) { return this.markers.span(start, Math.max(start, end), RIGHT, LEFT); }
 
+  // Item `id`'s activation scope (none: it is always active).
+  /** method scoped(id: Number, scope: Range | Null) => Undefined */
+  scoped(id, scope) {
+    if (scope !== null) this.scopes.set(id, this.markers.span(scope.start, Math.max(scope.start, scope.end), LEFT, RIGHT));
+  }
+
   addOverlay(o) { const id = this.range(o.start, o.end); this.overlays.set(id, o); this.joined(o.ns, id); }
   /** method addConceal(c: Conceal) => Undefined */
   addConceal(c) {
     this.layoutGen++;
     const id = this.range(c.start, c.end);
     this.conceals.set(id, c);
-    const rv = c.reveal;
-    if (rv !== null) this.reveals.set(id, this.range(rv.start, rv.end));
+    this.scoped(id, c.scope);
     this.joined(c.ns, id);
+  }
+  /** method addBreak(k: SoftBreak) => Undefined */
+  addBreak(k) {
+    this.layoutGen++;
+    const id = this.markers.point(k.pos, RIGHT);
+    this.breaks.set(id, k);
+    this.scoped(id, k.scope);
+    this.joined(k.ns, id);
+  }
+  // A plugin's marker `key` (one there by that key is replaced).
+  /** method setPluginMarker(m: PluginMarker) => Undefined */
+  setPluginMarker(m) {
+    this.deletePluginMarker(m.key);
+    const id = this.range(m.start, m.end);
+    this.pluginMarkers.set(id, m);
+    this.markerKeys.set(m.key, id);
+  }
+  // Whether there was a marker `key` to delete.
+  /** method deletePluginMarker(key: String) => Boolean */
+  deletePluginMarker(key) {
+    for (const id of found(this.markerKeys.get(key))) {
+      this.markers.delete(id);
+      this.pluginMarkers.delete(id);
+      this.markerKeys.delete(key);
+      return true;
+    }
+    return false;
   }
   addInline(t) { this.layoutGen++; const id = this.markers.point(t.pos, t.side === "before" ? RIGHT : LEFT); this.inlines.set(id, t); this.joined(t.ns, id); }
   addLine(l) { this.layoutGen++; const id = this.markers.point(l.pos, LEFT); this.lines.set(id, l); this.joined(l.ns, id); }
-  addNode(n) { const id = this.range(n.start, n.end); this.nodes.set(id, n); this.joined(n.ns, id); }
   addGutter(g) { const id = this.markers.point(g.start, LEFT); this.gutters.set(id, g); this.joined(g.ns, id); }
   /** method addScroll(m: ScrollMark) => Undefined */
   addScroll(m) { const id = this.range(m.start, m.end); this.scrolls.set(id, m); this.joined(m.ns, id); }
@@ -208,15 +256,15 @@ export class Decor {
 
   // Remove item `id` of namespace `ns`, with its markers.
   remove(ns, id) {
-    if (this.conceals.has(id) || this.inlines.has(id) || this.lines.has(id)) this.layoutGen++;
+    if (this.conceals.has(id) || this.breaks.has(id) || this.inlines.has(id) || this.lines.has(id)) this.layoutGen++;
     this.markers.delete(id);
-    for (const r of found(this.reveals.get(id))) this.markers.delete(r);
-    this.reveals.delete(id);
+    for (const r of found(this.scopes.get(id))) this.markers.delete(r);
+    this.scopes.delete(id);
     this.overlays.delete(id);
     this.conceals.delete(id);
+    this.breaks.delete(id);
     this.inlines.delete(id);
     this.lines.delete(id);
-    this.nodes.delete(id);
     this.gutters.delete(id);
     this.scrolls.delete(id);
     for (const ids of found(this.namespaces.get(ns))) ids.delete(id);
@@ -238,4 +286,39 @@ export class Decor {
     for (const p of this.markers.query(start, end)) if (ids.has(p.id) && startsIn(p, start, end)) this.remove(ns, p.id);
     this.gen++;
   }
+
+  // Remove the items of the namespaces `keep` accepts that `hit` (given
+  // an item's id and where its marker is now) says are in range; the
+  // kinds an item may be are `kinds`. As the editor clears by range.
+  /** method clearWhere(
+   *   kinds: Map<Number, Object>[],
+   *   keep: (String) => Boolean,
+   *   start: Number,
+   *   end: Number,
+   *   hit: (PlacedMarker) => Boolean,
+   * ) => Undefined */
+  clearWhere(kinds, keep, start, end, hit) {
+    if (end <= start) return;
+    for (const [ns, ids] of [...this.namespaces]) {
+      if (!keep(ns)) continue;
+      for (const p of this.markers.query(start, end)) {
+        if (ids.has(p.id) && kinds.some((k) => k.has(p.id)) && hit(p)) this.remove(ns, p.id);
+      }
+    }
+    this.gen++;
+  }
+  // Conceals (of namespaces `keep` accepts) overlapping [start, end).
+  /** method clearConceals(keep: (String) => Boolean, start: Number, end: Number) => Undefined */
+  clearConceals(keep, start, end) { this.clearWhere([this.conceals], keep, start, end, (p) => p.start < end && start < p.end); }
+  // Overlays of namespace `ns` overlapping [start, end).
+  /** method clearOverlays(ns: String, start: Number, end: Number) => Undefined */
+  clearOverlays(ns, start, end) { this.clearWhere([this.overlays], (n) => n === ns, start, end, (p) => p.start < end && start < p.end); }
+  // Soft breaks, inline texts or virtual lines (of namespaces `keep`
+  // accepts) at a byte in [start, end).
+  /** method clearBreaks(keep: (String) => Boolean, start: Number, end: Number) => Undefined */
+  clearBreaks(keep, start, end) { this.clearWhere([this.breaks], keep, start, end, (p) => startsIn(p, start, end)); }
+  /** method clearInlines(keep: (String) => Boolean, start: Number, end: Number) => Undefined */
+  clearInlines(keep, start, end) { this.clearWhere([this.inlines], keep, start, end, (p) => startsIn(p, start, end)); }
+  /** method clearLines(keep: (String) => Boolean, start: Number, end: Number) => Undefined */
+  clearLines(keep, start, end) { this.clearWhere([this.lines], keep, start, end, (p) => startsIn(p, start, end)); }
 }

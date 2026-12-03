@@ -244,10 +244,3 @@
 .skin-bridge *::-webkit-scrollbar-thumb { background: var(--br-lav); border-radius: 999px; border: 3px solid #000; }
 .skin-bridge *::-webkit-scrollbar-corner { background: #000; }
 
-/* ---- a composed document: the console's lettering for its headings ------ */
-.skin-bridge .doc-body :is(h1, h2, h3) { font-family: var(--ui-font); font-weight: 600; letter-spacing: .03em;
-  text-transform: uppercase; color: var(--br-orange); border-bottom: 0; }
-.skin-bridge .doc-body h1 { color: var(--br-orange); }
-.skin-bridge .doc-body h2 { color: var(--br-gold); }
-.skin-bridge .doc-body h3 { color: var(--br-tan); }
-.skin-bridge .doc-code { border-left: 8px solid var(--br-lilac); border-radius: 0 12px 12px 0; }

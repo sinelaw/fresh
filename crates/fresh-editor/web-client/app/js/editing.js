@@ -12,7 +12,6 @@ import { View, Pane, sel, cursorAt, selecting } from "./view.js";
 import { rpc } from "./rpc.js";
 import { clustersOf, clustersAround, unitsOf, widthOf, widthFrom, wordCharAt, TAB } from "./clusters.js";
 import { crBefore } from "./layout.js";
-import { foldRange as docFoldRange } from "./doc.js";
 import { CLOSE, partnerOf, openerBefore } from "./brackets.js";
 import { LineSyntax } from "./hl.js";
 
@@ -239,11 +238,8 @@ function cornerAt(b, p) {
 }
 
 // The block that starts at window line `li`: the language server's range
-// when it gave one, else the lines indented deeper than it. A compose
-// view folds its document's blocks (a heading's section, a list's deeper
-// items, a code block's lines).
+// when it gave one, else the lines indented deeper than it.
 function foldRangeAt(v, li) {
-  if (v.mode === "compose") return listOf(docFoldRange(v, li));
   const b = v.buf;
   const L = b.held;
   // The language server's range (its lines are the file's: known once the

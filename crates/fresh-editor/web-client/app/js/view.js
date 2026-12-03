@@ -4,7 +4,7 @@
 import { listOf, found, some } from "./maybe.js";
 
 import { setClass, escapeHtml } from "./dom.js";
-import { layoutOf, measuring, layoutKey, rowsFrom, blockRows, blockOf, ignoreMark, applies, revealed, columnIn, byteAtColumn, rowEndOf } from "./layout.js";
+import { layoutOf, measuring, layoutKey, rowsFrom, blockRows, blockOf, ignoreMark, applies, active, columnIn, byteAtColumn, rowEndOf } from "./layout.js";
 import { RowIndex, rowStart, settledTop, rowsDown, rowsUp, columnStart, columnOf, fractionOf, topAtFraction } from "./rows.js";
 import { byteLen } from "./utf8.js";
 import { clustersAround, widthFrom, wordCharAt, isPrintable, TAB } from "./clusters.js";
@@ -13,7 +13,6 @@ import { ENSURE_AFTER, terminalOf, filePath } from "./buffer.js";
 import { color, themed } from "./highlight.js";
 import { OPEN, balanceOf } from "./brackets.js";
 import { EMPTY, synAt, cssFor, styleKey, restyler, collisionRestyler, withWavy, plainStyle } from "./paint.js";
-import { DocView, hiding, hiddenBy } from "./doc.js";
 import { LineSyntax } from "./hl.js";
 import { poolOf, take, sameDrawn } from "./pool.js";
 
@@ -157,15 +156,22 @@ export function sel(c) {
 /** function copyCursors(cs: Cursor[]) => Cursor[] */
 function copyCursors(cs) { return cs.map((c) => ({ pos: c.pos, anchor: c.anchor, goalX: c.goalX })); }
 /** function copyOptions(o: ViewOptions) => ViewOptions */
-function copyOptions(o) { return { composeWidth: o.composeWidth, wrap: o.wrap, lineNumbers: o.lineNumbers, cursors: o.cursors, scrollable: o.scrollable }; }
+function copyOptions(o) { return { composeWidth: o.composeWidth, wrap: o.wrap, lineNumbers: o.lineNumbers, lineNumbersPinned: o.lineNumbersPinned, cursors: o.cursors, scrollable: o.scrollable }; }
 /** function copyFolds(fs: Range[]) => Range[] */
 function copyFolds(fs) { return fs.map((f) => ({ start: f.start, end: f.end })); }
 
-// A view's options: its compose width (none: the setting's), wrapping,
-// line numbers, whether its carets are drawn, and whether the user may
-// scroll it (not one a widget panel owns the scrolling of).
+// A view's options: its compose width (none: the pane's), wrapping, line
+// numbers (pinned: the user's own choice, which a plugin's default for the
+// buffer does not override), whether its carets are drawn, and whether the
+// user may scroll it (not one a widget panel owns the scrolling of).
 /** function viewOptions(lineNumbers: Boolean) => ViewOptions */
-function viewOptions(lineNumbers) { return { composeWidth: null, wrap: false, lineNumbers, cursors: true, scrollable: true }; }
+function viewOptions(lineNumbers) { return { composeWidth: null, wrap: false, lineNumbers, lineNumbersPinned: false, cursors: true, scrollable: true }; }
+
+// Whether view `v` shows line numbers: the user's choice once made, else
+// a plugin's default for its buffer (`setLineNumbersDefault`), else the
+// view's own, as the editor resolves them.
+/** function showsLineNumbers(v: View) => Boolean */
+export function showsLineNumbers(v) { return v.opts.lineNumbersPinned ? v.opts.lineNumbers : v.buf.lineNumbersDefault.at(0) ?? v.opts.lineNumbers; }
 
 // One buffer as shown in one pane.
 export class View {
@@ -176,11 +182,8 @@ export class View {
     /** this.buf: Buffer */
     this.buf = buf;
     // The scroll position: the byte where the top row starts (any byte of
-    // a line: a row of a wrapped line starts inside it), and (in a compose
-    // view, whose top is a line's start) how many pixels of that line are
-    // scrolled past.
+    // a line: a row of a wrapped line starts inside it).
     this._top = 0;
-    this.topPx = 0;
     // The byte the view was scrolled to: the top row is the one holding it
     // (at another width, another row; a resize keeps it at the top).
     this.scrolledTo = 0;
@@ -205,9 +208,8 @@ export class View {
   }
   get primary() { return this.cursors[0]; }
   get top() { return this._top; }
-  // Show the row starting at `b` at the top (in a compose view, the line
-  // starting there, `px` pixels into it).
-  setTop(b, px) { this._top = b; this.scrolledTo = b; this.topPx = px; }
+  // Show the row starting at `b` at the top.
+  setTop(b) { this._top = b; this.scrolledTo = b; }
   // The top row found to start at `b` (the view still scrolled to the
   // byte it was).
   rowTop(b) { this._top = b; }
@@ -250,7 +252,7 @@ export function copyTab(v, to, index) {
   const nv = new View(to, v.buf);
   to.track(nv);
   nv.cursors = copyCursors(v.cursors);
-  nv.setTop(v.top, v.topPx);
+  nv.setTop(v.top);
   nv.mode = v.mode;
   nv.opts = copyOptions(v.opts);
   nv.folds = copyFolds(v.folds);
@@ -287,6 +289,7 @@ export function copyTab(v, to, index) {
  *   mountTerminal: (Number, El) => Undefined,
  *   widgetPanel: (Buffer) => WidgetPanel[],
  *   viewport: (Pane, View) => Undefined,
+ *   offerLines: (Pane, View, Number[]) => Undefined,
  *   wordAt: (Buffer, Number) => Range | Null,
  *   lspOffers: (Buffer, String) => Boolean,
  *   bracketPair: (Buffer, Number) => {at: Number, match: Number} | Null,
@@ -303,8 +306,8 @@ export class Pane {
     this.views = []; // tabs
     this.shown = []; // the view shown: one of `views`, or none
     this.unfollow = new Map(); // each view's unfollow of its buffer's edits
-    // The tabs over the surface: rulers, gutter, text and carets, then (in
-    // a compose view) the document, then the scrollbar.
+    // The tabs over the surface: rulers, gutter, text and carets, then the
+    // scrollbar.
     this.tabsEl = div("tabs", []);
     this.rulersEl = div("rulers", []);
     this.gutterEl = div("gutter", []);
@@ -313,12 +316,10 @@ export class Pane {
     this.marksEl = div("marks", []);
     this.thumbEl = div("thumb", []);
     this.scrollbarEl = div("scrollbar", [this.marksEl, this.thumbEl]);
-    // A view in compose mode is drawn as a document instead of rows.
-    this.doc = new DocView();
     // A plugin's widget panel mounted into the buffer shown is drawn here
     // instead of its text (widgets.js).
     this.panelEl = div("widget-panel", []);
-    this.surfaceEl = div("surface", [this.rulersEl, this.gutterEl, this.textEl, this.caretsEl, this.doc.el, this.scrollbarEl, this.panelEl]);
+    this.surfaceEl = div("surface", [this.rulersEl, this.gutterEl, this.textEl, this.caretsEl, this.scrollbarEl, this.panelEl]);
     // The panel drawn in `panelEl` (a list of at most one).
     /** this.panelShown: WidgetPanel[] */
     this.panelShown = [];
@@ -517,14 +518,14 @@ export class Pane {
     const compose = v.mode === "compose";
     // Line numbers, when the text's place in the file is known: the last
     // one's digits.
-    const last = v.opts.lineNumbers && !compose ? listOf(v.buf.text).flatMap((L) => listOf(L.firstLine).map((f) => f + L.count)) : [];
+    const last = showsLineNumbers(v) ? listOf(v.buf.text).flatMap((L) => listOf(L.firstLine).map((f) => f + L.count)) : [];
     const nums = last.length > 0;
     const digits = last.map((n) => String(n).length).at(0) ?? 0;
     const gutter = (nums ? digits + 1 : 0) + 2;
     const avail = cols - gutter;
-    // A page width of 0 is the full width (the editor's `page_width`).
-    const page = this.editor.settings().page_width;
-    const width = compose ? Math.min(v.opts.composeWidth ?? (page > 0 ? page : avail), avail) : avail;
+    // A compose view's text is its compose width (`setLayoutHints`; none:
+    // the pane's), centred, as the editor lays it out.
+    const width = compose ? Math.max(1, Math.min(v.opts.composeWidth ?? avail, avail)) : avail;
     const margin = compose ? Math.max(0, Math.floor((avail - width) / 2)) : 0;
     return { cols, rows, gutter, digits, width, margin, nums };
   }
@@ -687,7 +688,7 @@ export class Pane {
   async fetch(v) {
     await v.buf.ensure(v.top, this.metrics().rows + 50);
     for (const L of listOf(v.buf.text)) {
-      if (L.indexOf(v.top) < 0) v.setTop(L.starts[0], 0);
+      if (L.indexOf(v.top) < 0) v.setTop(L.starts[0]);
       if (this.ready(v) || L.eof) this.render();
     }
   }
@@ -706,7 +707,6 @@ export class Pane {
     this.rowsDrawn = [];
     this.gutterDrawn = [];
     this.rows = [];
-    this.doc.clear();
   }
 
   // Draw now, not at the next frame (motion that measures what is drawn).
@@ -744,9 +744,6 @@ export class Pane {
       if (!listOf(buf.text).some((L) => L.indexOf(v.top) >= 0)) { this.clearRows(); this.textEl.textContent = "Loading…"; return; }
     }
     const L = buf.held;
-    const compose = v.mode === "compose";
-    if (this.surfaceEl.classList.contains("compose") !== compose) { this.clearRows(); setClass(this.surfaceEl, "compose", compose); }
-    if (compose) { v.setTop(L.starts[L.indexOf(v.top)], v.topPx); this.renderDoc(v); return; }
     const { cw, lh } = this.metrics();
     if (this.drawn.cw !== cw) { this.surfaceEl.style.setProperty("--cw", `${cw}px`); this.drawn.cw = cw; }
     const g0 = this.geometry(v);
@@ -779,6 +776,8 @@ export class Pane {
     const marks = new Map();
     const dline = new Map();
     const drawnLines = rows.flatMap((r) => (r.kind === "text" ? listOf(r.lineIdx) : []));
+    // The lines drawn offered to its plugins (`lines_changed`).
+    this.editor.offerLines(this, v, drawnLines);
     /** const drawnSpan: Range[] */
     // (Rows run down the screen, so their lines ascend.)
     const drawnSpan = drawnLines.length === 0 ? [] : [{ start: L.starts[drawnLines[0]], end: L.lineEnd(drawnLines[drawnLines.length - 1]) + 1 }];
@@ -795,6 +794,8 @@ export class Pane {
     }
     const curLines = new Set(v.cursors.map((c) => L.indexOf(c.pos)));
     const folded = new Set(v.folds.map((f) => f.start));
+    // (A buffer may say for itself: `setFoldIndicators`.)
+    const foldMarks = buf.foldIndicators.at(0) ?? true;
     // Rows are drawn from HTML strings and kept by content (pool.js): a
     // keystroke rewrites the rows it changed, scrolling only the new ones,
     // and the children are swapped in with one replaceChildren.
@@ -815,7 +816,7 @@ export class Pane {
         lastLine = li;
         const m = marks.get(li);
         const sev = dline.get(li);
-        const mark = folded.has(li) ? "▸" : sev !== undefined ? (sev === 1 ? "●" : "▲") : m !== undefined ? m.glyph : " ";
+        const mark = folded.has(li) && foldMarks ? "▸" : sev !== undefined ? (sev === 1 ? "●" : "▲") : m !== undefined ? m.glyph : " ";
         /** const mcol: String | Null */
         const mcol = sev !== undefined ? themed(diagKey(sev)) : m !== undefined ? color(m.color) : null;
         const num = g.nums ? listOf(L.firstLine).map((f) => String(f + li + 1).padStart(g.digits) + " ").at(0) ?? "" : "";
@@ -872,16 +873,9 @@ export class Pane {
     if (this.indexing.length > 0) return;
     this.indexing = [setTimeout(() => {
       this.indexing = [];
-      if (!this.shown.includes(v) || v.mode !== "source" || v.buf.text === null) return;
+      if (!this.shown.includes(v) || v.buf.text === null) return;
       if (v.index.work(measuring(this.layoutFor(v)))) this.indexLater(v);
     }, 0)];
-  }
-
-  // A view in compose mode: a document (doc.js).
-  renderDoc(v) {
-    const g = this.geometry(v);
-    this.doc.render(v);
-    this.finishRender(v, g);
   }
 
   finishRender(v, g) {
@@ -898,8 +892,8 @@ export class Pane {
     // else by bytes; with it, by bytes (rows.js).
     const counted = listOf(buf.totalLines).filter((n) => n > 0).flatMap((n) => listOf(L.firstLine).map((first) => ({ n, first })));
     const shown = this.rows.map((r) => r.end ?? v.top).reduce((m, e) => Math.max(m, e), v.top) - v.top;
-    const wrapped = v.opts.wrap && v.mode === "source";
-    const whole = buf.full && v.mode === "source" ? [fractionOf(this.layoutFor(v), v.top, g.rows, shown)] : wrapped ? [{ at: v.top / Math.max(1, buf.len), size: Math.min(1, shown / Math.max(1, buf.len)) }] : [];
+    const wrapped = v.opts.wrap;
+    const whole = buf.full ? [fractionOf(this.layoutFor(v), v.top, g.rows, shown)] : wrapped ? [{ at: v.top / Math.max(1, buf.len), size: Math.min(1, shown / Math.max(1, buf.len)) }] : [];
     const frac = whole.map((f) => f.at).at(0) ?? counted.map((c) => (c.first + L.indexOf(v.top)) / c.n).at(0) ?? v.top / Math.max(1, buf.len);
     const size = whole.map((f) => f.size).at(0) ?? counted.map((c) => Math.min(1, g.rows / c.n)).at(0) ?? 0.02;
     const h = this.size.sb;
@@ -922,7 +916,6 @@ export class Pane {
   // View `v`'s top for fraction `f` of a buffer held whole (the
   // scrollbar's place).
   topAtFraction(v, f) {
-    if (v.mode !== "source") return v.buf.held.starts[Math.min(v.buf.held.count - 1, Math.floor(f * v.buf.held.count))];
     return topAtFraction(measuring(this.layoutFor(v)), v.index, f);
   }
 
@@ -983,9 +976,6 @@ export class Pane {
   // Where a caret at byte `p` is drawn, in client pixels: {x, y, h} (none
   // when it is not on screen).
   caretBox(p) {
-    if (this.shown.some((v) => v.mode === "compose")) {
-      return listOf(this.doc.caretRect(p)).map((r) => ({ x: r.left, y: r.top, h: r.height || this.metrics().lh }));
-    }
     const { cw, lh } = this.metrics();
     const rect = this.textEl.getBoundingClientRect();
     return this.caretXY(p).map((at) => ({ x: rect.left + at.x * cw, y: rect.top + at.r * lh, h: lh }));
@@ -993,7 +983,6 @@ export class Pane {
 
   // The byte drawn at client point (x, y).
   posFromPoint(x, y) {
-    for (const v of this.shown) if (v.mode === "compose") return this.doc.posFromPoint(v, x, y);
     const { cw, lh } = this.metrics();
     const rect = this.textEl.getBoundingClientRect();
     return this.posAt(Math.floor((y - rect.top) / lh), Math.max(0, (x - rect.left) / cw));
@@ -1002,20 +991,19 @@ export class Pane {
   // The fold hiding line `li`, with the last line it keeps: {fold, keep}
   // (none: the line shows).
   foldHiding(v, li) {
-    if (v.mode === "compose") return hiding(v, li);
-    return hiddenBy(v.folds, v.folds.map((f) => f.start), li);
+    return v.folds.filter((f) => li > f.start && li <= f.end).slice(0, 1).map((f) => ({ fold: f, keep: f.start }));
   }
 
   // Where a caret can stand at or beyond `p` (in direction `dir`): not on
-  // a line a fold hides, nor inside text a conceal hides (one revealed by a
-  // caret at `p` shows).
+  // a line a fold hides, nor inside text a conceal hides (one a caret at
+  // `p` makes inactive shows).
   settle(v, p, dir) {
     for (const L of listOf(v.buf.text)) {
       for (const h of this.foldHiding(v, L.indexOf(p))) p = dir < 0 || h.fold.end + 1 >= L.count ? L.lineEnd(h.keep) : L.starts[h.fold.end + 1];
     }
     for (let guard = 0; guard < 64; guard++) {
       const at = p;
-      const hit = found(v.buf.decor.concealsIn(at, at + 1).find((c) => c.start < at && at < c.end && applies(c, v.mode) && !revealed(c, [at])));
+      const hit = found(v.buf.decor.concealsIn(at, at + 1).find((c) => c.start < at && at < c.end && applies(c, v.mode) && active(c, [at])));
       if (hit.length === 0) return p;
       p = dir < 0 ? hit[0].start : hit[0].end;
     }
@@ -1095,17 +1083,16 @@ export class Pane {
 
   // ---------------------------------------------------------------- motion
 
-  // Scroll `n` rows (a compose view: `n` line heights).
+  // Scroll `n` rows.
   scrollRows(n) {
     if (this.shown.length === 0) return;
     const v = this.shown[0];
     if (v.buf.text === null) return;
-    if (v.mode === "compose") { v.setTop(v.top, v.topPx + n * this.metrics().lh); this.scheduleRender(); return; }
     const L = v.buf.held;
     if (L.indexOf(v.top) < 0) return;
     const x = measuring(this.layoutFor(v));
     const to = n > 0 ? rowsDown(x, v.index, v.top, n, false) : rowsUp(x, v.index, v.top, -n, false);
-    v.setTop(to.top, 0);
+    v.setTop(to.top);
     // Past the start of a window: the text before it, then the rest.
     if (n < 0 && to.moved < -n && !L.bof) { this.scrollPast(v, L.start - 1, n + to.moved); return; }
     const li = L.indexOf(v.top);
@@ -1119,7 +1106,7 @@ export class Pane {
   scrollCols(n) {
     if (this.shown.length === 0) return;
     const v = this.shown[0];
-    if (v.opts.wrap || v.mode === "compose") return;
+    if (v.opts.wrap) return;
     const width = this.geometry(v).width;
     v.left = Math.max(0, Math.min(v.left + n, (this.maxCols || 0) - width + 4));
     this.scheduleRender();
@@ -1132,8 +1119,6 @@ export class Pane {
     const v = this.shown[0];
     if (v.buf.text === null) return;
     this.wantX = true;
-    // A document keeps the cursor in view as it draws (it measures there).
-    if (v.mode === "compose") { this.doc.want = center ? "center" : this.doc.want === "none" ? "keep" : this.doc.want; this.scheduleRender(); return; }
     const L = v.buf.held;
     if (L.indexOf(v.primary.pos) < 0) return;
     const x = measuring(this.layoutFor(v));
@@ -1141,22 +1126,21 @@ export class Pane {
     const caret = this.rowOf(v, x, v.primary.pos);
     // Mid-screen, as asked or from a top no longer held (a jump far into a
     // huge file).
-    if (center || L.indexOf(v.top) < 0) { v.setTop(rowsUp(x, v.index, caret, Math.floor(rows / 2), false).top, 0); return; }
-    if (caret < v.top) { v.setTop(caret, 0); return; }
+    if (center || L.indexOf(v.top) < 0) { v.setTop(rowsUp(x, v.index, caret, Math.floor(rows / 2), false).top); return; }
+    if (caret < v.top) { v.setTop(caret); return; }
     // On screen: at or before the last row drawn from the top.
     if (caret <= rowsDown(x, v.index, v.top, rows - 1, false).top) return;
-    v.setTop(rowsUp(x, v.index, caret, rows - 1, false).top, 0);
+    v.setTop(rowsUp(x, v.index, caret, rows - 1, false).top);
   }
 
-  // Scroll so byte `p` is mid-screen; the cursor stays where it is (a
-  // document view keeps its cursor in view instead).
+  // Scroll so byte `p` is mid-screen; the cursor stays where it is.
   centerOn(p) {
     if (this.shown.length === 0) return;
     const v = this.shown[0];
-    if (v.buf.text === null || v.mode === "compose") return;
+    if (v.buf.text === null) return;
     if (v.buf.held.indexOf(p) < 0) return;
     const x = measuring(this.layoutFor(v));
-    v.setTop(rowsUp(x, v.index, this.rowOf(v, x, p), Math.floor(this.metrics().rows / 2), false).top, 0);
+    v.setTop(rowsUp(x, v.index, this.rowOf(v, x, p), Math.floor(this.metrics().rows / 2), false).top);
     this.scheduleRender();
   }
 
@@ -1164,21 +1148,6 @@ export class Pane {
   moveRows(n, extend) {
     if (this.shown.length === 0) return;
     const v = this.shown[0];
-    if (v.mode === "compose") {
-      const c = v.primary;
-      this.renderNow();
-      const goal = c.goalX ?? this.doc.caretX(c.pos);
-      if (goal == null) return;
-      let p = c.pos;
-      for (let k = 0; k < Math.abs(n); k++) {
-        const q = this.doc.lineFrom(v, p, Math.sign(n), goal);
-        if (q == null) break;
-        p = q;
-      }
-      this.editor.place(this, p, extend);
-      c.goalX = goal;
-      return;
-    }
     const c = v.primary;
     if (v.buf.held.indexOf(c.pos) < 0) return;
     const x = measuring(this.layoutFor(v));
@@ -1194,25 +1163,9 @@ export class Pane {
   // place on it.
   page(dir, extend) {
     if (this.shown.length === 0) return;
-    const v = this.shown[0];
-    if (v.mode !== "compose") {
-      const n = this.metrics().rows;
-      this.scrollRows(dir * n);
-      this.moveRows(dir * n, extend);
-      return;
-    }
-    const c = v.primary;
-    this.renderNow();
-    const at = this.caretBox(c.pos);
-    const sr = this.surfaceEl.getBoundingClientRect();
-    const dist = dir * Math.max(this.metrics().lh, sr.height - 2 * this.metrics().lh);
-    const goal = c.goalX ?? this.doc.caretX(c.pos) ?? 0;
-    // The caret moves a page through the document; the view moved `shift`.
-    const shift = this.doc.scrollBy(v, dist);
-    this.finishRender(v, this.geometry(v));
-    const y = (at.map((a) => a.y + a.h / 2).at(0) ?? sr.top + sr.height / 2) + dist - shift;
-    const p = this.posFromPoint(this.doc.content.getBoundingClientRect().left + goal, y);
-    if (p != null) { this.editor.place(this, p, extend); c.goalX = goal; }
+    const n = this.metrics().rows;
+    this.scrollRows(dir * n);
+    this.moveRows(dir * n, extend);
   }
 
   // ---------------------------------------------------------------- mouse
@@ -1225,8 +1178,6 @@ export class Pane {
     if (this.panelEl.contains(e.target)) return;
     if (this.shown.length === 0) return;
     const v = this.shown[0];
-    // A document's fold toggle.
-    for (const fold of listOf(e.target.closest("[data-fold]"))) { this.editor.toggleFold(this, Number(fold.dataset.fold)); return; }
     const p = this.posFromPoint(e.clientX, e.clientY);
     if (p == null) return;
     // A right press moves the caret there unless it is in the selection
@@ -1278,7 +1229,6 @@ export class Pane {
     return [{ line: L.indexOf(p), col: Math.max(0, Math.round((x - rect.left) / this.metrics().cw)) }];
   }
   blockDrag(v, e, p) {
-    if (v.mode === "compose") return;
     const x0 = e.clientX, y0 = e.clientY;
     const anchor = this.cornerFromPoint(v, x0, y0);
     let dragged = false;

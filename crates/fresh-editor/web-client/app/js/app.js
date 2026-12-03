@@ -12,7 +12,7 @@ import { shownFrom, baseName } from "./paths.js";
 import { plural } from "./words.js";
 import { hostText } from "./hosts.js";
 import { fileBuffer, virtualBuffer, terminalBuffer, terminalOf, ENSURE_AFTER, synced, whenSynced, opsSince, filePath, untitledNumber } from "./buffer.js";
-import { Pane, View, copyTab, cursorAt, selecting, sel } from "./view.js";
+import { Pane, View, copyTab, cursorAt, selecting, sel, showsLineNumbers } from "./view.js";
 import { Editing, put, KEEP, heldTexts, lineAt, addCursorVertical, shrinkSelection, unfoldAll, selectLine, foldAll, blockSelect, toggleFold } from "./editing.js";
 import { THEME } from "./highlight.js";
 import { sash, clamp } from "./sash.js";
@@ -23,7 +23,7 @@ import { asCommand, asArgCommand } from "./commands.js";
 import { listOf, found, some, none } from "./maybe.js";
 import { bufferHandle } from "./host.js";
 import { action, actionOf, SEPARATOR } from "./menu.js";
-import { cmd as menuRow, SEP } from "./menubar.js";
+import { cmd as menuRow, SEP, COMPOSE_TOGGLE } from "./menubar.js";
 import { Highlighting, LineSyntax, loadHighlighting } from "./hl.js";
 import { Session } from "./session.js";
 import { Terminals } from "./terminal.js";
@@ -275,19 +275,19 @@ export async function scrollToFraction(pane, f) {
   // The document's line count, when its line index is built.
   const lines = b.doc === null ? [] : listOf(b.totalLines).filter((n) => n > 0);
   if (b.full) {
-    if (b.text !== null) v.setTop(pane.topAtFraction(v, f), 0);
+    if (b.text !== null) v.setTop(pane.topAtFraction(v, f));
   } else if (v.opts.wrap && v.mode === "source") {
     // Wrapped, by bytes (rows.js): the row at that byte of the file.
     const p = Math.floor(f * b.len);
     await b.ensure(p, ENSURE_AFTER);
-    if (b.text !== null && b.held.indexOf(p) >= 0) v.setTop(pane.topNear(v, p), 0);
+    if (b.text !== null && b.held.indexOf(p) >= 0) v.setTop(pane.topNear(v, p));
   } else if (lines.length > 0) {
     const r = await rpc("doc.line_start", { doc: b.doc, line: Math.floor(f * lines[0]) });
-    if (r.pos !== null) { await b.ensure(r.pos, ENSURE_AFTER); v.setTop(r.pos, 0); }
+    if (r.pos !== null) { await b.ensure(r.pos, ENSURE_AFTER); v.setTop(r.pos); }
   } else {
     const p = Math.floor(f * b.len);
     await b.ensure(p, ENSURE_AFTER);
-    for (const L of listOf(b.text)) v.setTop(L.starts[Math.max(0, L.indexOf(p))], 0);
+    for (const L of listOf(b.text)) v.setTop(L.starts[Math.max(0, L.indexOf(p))]);
   }
   pane.scheduleRender();
 }
@@ -578,7 +578,7 @@ export class App {
           const v = pane.show(b, t.preview);
           const pos = Math.max(0, Math.min(t.pos | 0, b.len));
           v.cursors = [cursorAt(pos)];
-          v.setTop(Math.max(0, Math.min(t.top | 0, pos)), 0);
+          v.setTop(Math.max(0, Math.min(t.top | 0, pos)));
         }
       }
       for (const key of listOf(shown)) for (const v of pane.views.filter((x) => tabKeys(x.buf).includes(key)).slice(0, 1)) pane.show(v.buf, false);
@@ -782,7 +782,7 @@ export class App {
     if (this.activePane.shown.length === 0) return [];
     const v = this.activePane.shown[0];
     const pos = v.primary.pos, top = v.top;
-    return [spot(() => { this.pushHistory(v, pos); }, () => { v.setTop(top, 0); this.editing.place(v.pane, pos, false); })];
+    return [spot(() => { this.pushHistory(v, pos); }, () => { v.setTop(top); this.editing.place(v.pane, pos, false); })];
   }
   focusPane(p) {
     this.scrollDriver = [];
@@ -1149,7 +1149,7 @@ export class App {
             const tops = w.buf === v.buf
               ? (this.settings.flags.scroll_sync === true ? [v.top] : [])
               : links.slice(0, v.buf.full && w.buf.full ? 1 : 0).map((k) => M.starts[Math.max(0, Math.min(M.count - 1, k.a === pane ? k.aToB(line) : k.bToA(line)))]);
-            for (const top of tops) if (top !== w.top) { w.setTop(top, 0); p.scheduleRender(); }
+            for (const top of tops) if (top !== w.top) { w.setTop(top); p.scheduleRender(); }
           }
         }
       }
@@ -1293,7 +1293,7 @@ export class App {
     for (const hl of this.hl) hl.attach(b);
     b.listeners.add((told) => {
       const news /*: BufferNews */ = told;
-      if (news.kind === "edit") this.afterEdit(b, news.op, news.local);
+      if (news.kind === "edit") this.afterEdit(b, news.op, news.gone, news.local);
       else if (news.kind === "text") { this.bufferEvent("buffer.changed", b, [], false); this.renderBuffer(b.id); }
       else if (news.kind === "syntax") for (const hl of this.hl) hl.resyntax(b);
       else if (news.kind === "error") this.setStatus(news.message);
@@ -1440,7 +1440,8 @@ export class App {
   stateOn(name) {
     const v = this.activePane.shown;
     if (name === "readOnly") return v.some((x) => x.buf.readOnly);
-    if (name === "lineNumbers") return v.some((x) => x.opts.lineNumbers);
+    if (name === "lineNumbers") return v.some((x) => showsLineNumbers(x));
+    if (name === "compose") return v.some((x) => x.mode === "compose");
     if (name === "wrap") return v.some((x) => x.opts.wrap);
     if (name === "orchestrator") return this.orchestrator.dockOpen();
     if (name === "terminal") return panesOf(this.layoutTree).some((p) => p.shown.some((x) => terminalOf(x.buf.source).length > 0));
@@ -1460,12 +1461,15 @@ export class App {
 
   // Buffer `b`'s event to the plugins (`ops`: what changed, `local`: made
   // here).
-  bufferEvent(event, b, ops, local) { this.host.emitBuffer(event, bufferHandle(this, b), { ops, local }); }
+  bufferEvent(event, b, ops, local) { this.host.emitBuffer(event, bufferHandle(this, b), { ops, local, gone: [] }); }
 
-  afterEdit(b, op, local) {
+  // Edit `op` of buffer `b` applied (`gone`: the text it deleted, when
+  // known).
+  /** method afterEdit(b: Buffer, op: Op, gone: String | Null, local: Boolean) => Undefined */
+  afterEdit(b, op, gone, local) {
     // Editing a preview tab's file keeps it.
     if (local) for (const v of this.viewsOf(b)) this.keep(v);
-    this.bufferEvent("buffer.changed", b, [op], local);
+    this.host.emitBuffer("buffer.changed", bufferHandle(this, b), { ops: [op], local, gone: listOf(gone) });
     this.unsaved.schedule(b);
     this.renderBuffer(b.id);
     // Its tabs, and those of the groups showing it (a group's title marks
@@ -2211,7 +2215,7 @@ export class App {
     cmd("view.nextTab", "View: Next Tab", () => this.cycleTab(1));
     cmd("view.prevTab", "View: Previous Tab", () => this.cycleTab(-1));
     cmd("view.toggleWrap", "View: Toggle Line Wrap (Current Buffer)", () => { for (const v of listOf(this.view())) { v.opts.wrap = !v.opts.wrap; P().scheduleRender(); } });
-    cmd("view.toggleLineNumbers", "View: Toggle Line Numbers (Current Buffer)", () => { for (const v of listOf(this.view())) { v.opts.lineNumbers = !v.opts.lineNumbers; P().scheduleRender(); } });
+    cmd("view.toggleLineNumbers", "View: Toggle Line Numbers (Current Buffer)", () => { for (const v of listOf(this.view())) { v.opts.lineNumbers = !showsLineNumbers(v); v.opts.lineNumbersPinned = true; P().scheduleRender(); } });
     cmd("view.toggleCurrentLine", "View: Toggle Current Line Highlight", toggle("highlight_current_line"));
     cmd("view.toggleOccurrences", "View: Toggle Occurrence Highlight", toggle("highlight_occurrences"));
     cmd("view.toggleWhitespace", "View: Toggle Whitespace Indicators", toggle("show_whitespace"));
@@ -2408,7 +2412,7 @@ export class App {
     const views = this.viewsOf(b);
     for (const v of views) {
       for (const c of v.cursors) { c.pos = Math.min(c.pos, b.len); c.anchor = none(); }
-      v.setTop(0, 0);
+      v.setTop(0);
     }
     await b.ensure(views.map((v) => v.primary.pos).at(0) ?? 0, ENSURE_AFTER);
     this.renderAll();
@@ -2463,6 +2467,7 @@ export class App {
     this.settings = settingsOf(s.settings, localOf(this.settings));
     this.rebind();
     this.renderAll();
+    this.editorPlugins.configChanged();
     if (this.settings.theme !== theme) await this.useTheme(this.settings.theme);
   }
   cycleTab(d) {
@@ -2564,7 +2569,7 @@ export class App {
       } else for (const l of listOf(b.language)) add(l, "", null);
       const ss = b.decor.severities();
       if (ss.length > 0) add(`● ${ss.filter((x) => x === 1).length}  ▲ ${ss.filter((x) => x === 2).length}`, titled("Show Diagnostics Panel", "diagnostics_panel.show_diagnostics_panel"), cmd("diagnostics_panel.show_diagnostics_panel"));
-      if (v.mode === "compose") add("compose", titled("Markdown: Toggle Compose", "markdown.toggleCompose"), cmd("markdown.toggleCompose"));
+      if (v.mode === "compose") for (const c of found(this.commands.get(COMPOSE_TOGGLE))) add("compose", titled(c.title, COMPOSE_TOGGLE), cmd(COMPOSE_TOGGLE));
       for (const f of b.file) add(synced(f) ? `v${f.version}` : `v${f.version}…`, "Document log version", null);
     }
     for (const it of this.statusItems.values()) if (it.text !== "") add(it.text, it.title, it.onClick);

@@ -144,7 +144,7 @@ export { cmd as menuCommand, SEP as MENU_BAR_SEPARATOR } from "./menubar.js";
 // A toggle row at the end of a menu bar menu, checked while `read()` is true.
 export const addMenuToggle = (app, menu, command, label, read) => app.menubar.addToggle(menu, command, label, read);
 // The menu bar's rows of a plugin's toggle command (the built-in menus
-// list some: "explorer.toggle", "markdown.toggleCompose") are checked
+// list some: "explorer.toggle") are checked
 // while `read()` is true.
 export const setMenuCheck = (app, command, read) => app.menubar.setCheck(command, read);
 // A context menu's items (fresh.menu): an action, one with its keys, check

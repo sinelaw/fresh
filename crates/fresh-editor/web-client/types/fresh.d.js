@@ -17,8 +17,7 @@
 /** type Color = String | Number[] */
 
 // A style as drawn: CSS colours (null for none) and attributes. `mono` is
-// inline code in a document; `markup` revealed Markdown source, drawn dim;
-// `wavy` a diagnostic's underline colour.
+// inline code; `wavy` a diagnostic's underline colour.
 /** type Drawn = {
  *   fg: String | Null,
  *   bg: String | Null,
@@ -27,7 +26,6 @@
  *   underline: Boolean,
  *   strike: Boolean,
  *   mono: Boolean,
- *   markup: Boolean,
  *   wavy: String | Null,
  * } */
 
@@ -37,8 +35,8 @@
 // A bracket on a line (brackets.js): its UTF-16 index and character.
 /** type Bracket = {k: Number, c: String} */
 
-// What a view's layout is made with (view.js `layoutOpts`; layout.js,
-// doc.js): the view's mode, wrapping and width, tab stop, carets (bytes),
+// What a view's layout is made with (view.js `layoutOpts`; layout.js):
+// the view's mode, wrapping and width, tab stop, carets (bytes),
 // folds (line ranges) and whitespace setting, a line's syntax spans, the
 // decorated style at a byte, and the background an overlay or the syntax
 // carries to a row's end at a byte (none: no fill).
@@ -133,12 +131,14 @@
 // A block selection's corner: a line and a screen column (perhaps past
 // the line's end).
 /** type Corner = {line: Number, col: Number} */
-// A view's options: its compose width in columns (none: the setting's),
-// whether lines wrap, and whether line numbers show.
+// A view's options: its compose width in columns (none: the pane's),
+// whether lines wrap, and whether line numbers show (`lineNumbersPinned`:
+// as the user chose, over its buffer's default).
 /** type ViewOptions = {
  *   composeWidth: Number | Null,
  *   wrap: Boolean,
  *   lineNumbers: Boolean,
+ *   lineNumbersPinned: Boolean,
  *   cursors: Boolean,
  *   scrollable: Boolean,
  * } */
@@ -159,7 +159,7 @@
 // decoration applies in ("source" or "compose").
 
 // A decoration's style: its colours (none: the text's own) and the
-// attributes it turns on. `mono` is inline code in a compose view;
+// attributes it turns on. `mono` is inline code;
 // `extendToLineEnd` carries an overlay's background to the row's end.
 /** type Style = {
  *   fg: Color | Null,
@@ -176,32 +176,12 @@
 // `above`: drawn over the selection and the occurrence highlight.
 /** type OverlayOptions = {when: String, mark: Boolean, above: Boolean} */
 
-// `text` is drawn instead of the range; `reveal`: the range shown as source
-// while a cursor is inside it.
-/** type ConcealOptions = {text: String, style: Style, reveal: Range | Null, when: String} */
-
 // `side`: "before" or "after" the character at the position; `edge`: at the
 // row's right edge instead.
 /** type InlineOptions = {style: Style, side: String, edge: Boolean, when: String} */
 
 // A whole row of text above or below a line; rows at one line go by `order`.
 /** type LineOptions = {text: String, style: Style, above: Boolean, order: Number, when: String} */
-
-// Document structure a compose view draws: `type` is "heading" (`level`),
-// "paragraph", "item" (`depth`, `marker`), "quote" (`depth`), "code"
-// (`lang`), "table" (`align`: per column "left", "center", "right" or
-// null), "rule", and inside a table "row" (`header`, `delimiter`) and
-// "cell". A field a type doesn't use is at its default (0, "", [], false).
-/** type Block = {
- *   type: String,
- *   level: Number,
- *   depth: Number,
- *   marker: String,
- *   lang: String,
- *   align: (String | Null)[],
- *   header: Boolean,
- *   delimiter: Boolean,
- * } */
 
 /** type GutterOptions = {glyph: String, color: Color, title: String} */
 
@@ -219,15 +199,38 @@
  *   above: Boolean,
  *   fgOnCollision: Boolean,
  * } */
+// Part of a drawn text styled (bytes [start, end) of it).
+/** type TextPart = {start: Number, end: Number, style: Style} */
+// A conceal: the range drawn as `text` (its `parts` styled), active while
+// a cursor is in `scope` (`ifCursorIn`), else while none is (no scope:
+// always), as the editor's `activation`.
 /** type Conceal = {
  *   ns: String,
  *   start: Number,
  *   end: Number,
  *   text: String,
- *   style: Style,
- *   reveal: Range | Null,
+ *   parts: TextPart[],
+ *   scope: Range | Null,
+ *   ifCursorIn: Boolean,
  *   when: String,
  * } */
+// A row break before byte `pos` (a space there is consumed), the next row
+// indented `indent` columns with `prefix` drawn in them; active as a
+// conceal is.
+/** type SoftBreak = {
+ *   ns: String,
+ *   pos: Number,
+ *   indent: Number,
+ *   prefix: {text: String, style: Style}[],
+ *   scope: Range | Null,
+ *   ifCursorIn: Boolean,
+ *   when: String,
+ * } */
+// A plugin's marker (`createMarker`): a range kept by its key.
+/** type PluginMarker = {key: String, start: Number, end: Number, payload: Object} */
+// `spaced`: set off from the text by a space as the editor spaces a
+// plugin's virtual text; `pad`: drawn at its row's end, padded to that
+// column.
 /** type InlineText = {
  *   ns: String,
  *   pos: Number,
@@ -235,6 +238,8 @@
  *   style: Style,
  *   side: String,
  *   edge: Boolean,
+ *   spaced: Boolean,
+ *   pad: Number | Null,
  *   when: String,
  * } */
 /** type VirtualLine = {
@@ -242,22 +247,9 @@
  *   pos: Number,
  *   text: String,
  *   style: Style,
+ *   parts: TextPart[],
  *   above: Boolean,
  *   order: Number,
- *   when: String,
- * } */
-/** type DocNode = {
- *   ns: String,
- *   start: Number,
- *   end: Number,
- *   type: String,
- *   level: Number,
- *   depth: Number,
- *   marker: String,
- *   lang: String,
- *   align: (String | Null)[],
- *   header: Boolean,
- *   delimiter: Boolean,
  *   when: String,
  * } */
 /** type GutterMark = {
@@ -620,10 +612,8 @@
  *   clear: () => Undefined,
  *   clearRange: (Number, Number) => Undefined,
  *   overlay: (Number, Number, Style, OverlayOptions) => Undefined,
- *   conceal: (Number, Number, ConcealOptions) => Undefined,
  *   inline: (Number, String, InlineOptions) => Undefined,
  *   line: (Number, LineOptions) => Undefined,
- *   node: (Number, Number, Block, String) => Undefined,
  *   gutter: (Number, GutterOptions) => Undefined,
  *   gutters: () => {pos: Number, glyph: String}[],
  *   overlays: () => Range[],
@@ -661,25 +651,19 @@
  *   render: () => Undefined,
  * } */
 
-// A view of a buffer: its primary cursor and selection, its mode
-// ("source" or "compose") and a compose view's width (null: the
-// setting's). `setCursor` and `select` (the caret at the end) resolve once
+// A view of a buffer: its primary cursor and selection. `setCursor` and `select` (the caret at the end) resolve once
 // the text there is loaded and the view shows it.
 /** type ViewHandle = {
  *   buffer: BufferHandle,
  *   cursor: () => Number,
  *   selection: () => Range | Null,
- *   mode: () => String,
- *   composeWidth: () => Number | Null,
- *   setMode: (String) => Undefined,
- *   setComposeWidth: (Number | Null) => Undefined,
  *   setCursor: (Number, CursorOptions) => Promise<Undefined>,
  *   select: (Number, Number, CursorOptions) => Promise<Undefined>,
  * } */
 
-// What a buffer event says of a change: its ops ("buffer.changed"), and
-// whether it was made here.
-/** type BufferChange = {ops: Op[], local: Boolean} */
+// What a buffer event says of a change: its ops ("buffer.changed"),
+// whether it was made here, and the text an edit deleted (when known).
+/** type BufferChange = {ops: Op[], local: Boolean, gone: String[]} */
 
 // A process's exit (`proc.exit`): its code (none when a signal ended it,
 // or it was killed) and output.

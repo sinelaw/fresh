@@ -40,6 +40,10 @@ function toggle(command, label) { return check(command, label, { kind: "read", n
 function sub(label, items) { return { kind: "submenu", label, items }; }
 /** const SEP: MenuRow */
 export const SEP = { kind: "separator" };
+// The editor's markdown_compose plugin's compose toggle (its handler, as
+// the plugin's commands are named here).
+/** const COMPOSE_TOGGLE: String */
+export const COMPOSE_TOGGLE = "markdown_compose.markdownToggleCompose";
 /** function setting(key: String) => Check */
 function setting(key) { return { kind: "setting", name: key }; }
 /** function state(name: String) => Check */
@@ -159,7 +163,7 @@ const MENUS = [
     check("view.toggleBrackets", "Matching Brackets", setting("highlight_brackets")),
     check("view.toggleRainbow", "Rainbow Brackets", setting("rainbow_brackets")),
     check("view.toggleScrollSync", "Scroll Sync", setting("scroll_sync")),
-    toggle("markdown.toggleCompose", "Markdown Compose"),
+    check(COMPOSE_TOGGLE, "Markdown Compose", state("compose")),
     sub("Rulers", [cmd("view.addRuler", null), cmd("view.removeRulers", null)]),
     sub("Folding", [cmd("fold.toggle", "Toggle Fold"), cmd("fold.all", "Fold All"), cmd("fold.none", "Unfold All")]),
     SEP,

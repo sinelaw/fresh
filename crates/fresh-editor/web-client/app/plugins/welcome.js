@@ -25,7 +25,7 @@ export function activate(app) {
       { text: "Fresh\n", props: {}, style: TITLE },
       { text: "\nThe server holds the workspace: its files, each open document's ordered edit log,\nterminals, processes and one connection per language server. This page does the\nrest: layout, editing, undo, decorations and plugins.\n\n", props: {}, style: null },
       ...keys.map(([id, what]) => keyLine(id, what)),
-      { text: "\nOpen the same file in two browser tabs to edit it together.\nIn a Markdown file, run “Markdown: Toggle Compose”.\n", props: {}, style: NOTE },
+      { text: "\nOpen the same file in two browser tabs to edit it together.\nIn a Markdown file, run “Markdown: Toggle Compose/Preview”.\n", props: {}, style: NOTE },
     ];
     fresh.createVirtual(app, { name: "Welcome", entries, mode: "welcome", readOnly: true, language: null, keep: false, place: "tab", lineNumbers: false });
   };

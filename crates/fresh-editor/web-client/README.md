@@ -197,7 +197,13 @@ own line mapping (the WebAssembly module's `sync_map`), which replaced
 by the editor's own markdown code, on the server — in the utility dock,
 each step's file opened at its lines in the pane the tour started from,
 the open tours kept in the workspace's window state, which replaced
-`tours.js`), and a
+`tours.js`; `markdown_compose`, a Markdown file composed in place — its
+markup concealed while no cursor is in it, its paragraphs reflowed by soft
+breaks at the compose width, its tables framed, its code blocks drawn by
+the configured renderers on the workspace's host, the lines offered to it
+as drawn (`lines_changed`) as the editor offers them — which replaced
+`markdown.js`'s compose view; that plugin's Contents panel stays, as
+`markdown_contents.js`, until the editor's `markdown_toc` runs here), and a
 client plugin that does what one of those does is removed. A buffer
 group (`createBufferGroup`) is a tab of the split it was made in: shown,
 its panels (splits without tabs of their own) take the split's place
@@ -392,6 +398,17 @@ Operations:
   keep theirs, set by the editor's own setter
   (`registry::set_plugin_state`); a server that keeps no workspaces, or a
   workspace not kept, refuses them
+- `global_state.get`: the plugins' global state (`editor.getGlobalState`),
+  `{state: {plugin: {key: value}}}`, read from the editor's data folder as
+  it is now, and `global_state.set` (`{plugin, key, value}`; null
+  deletes): written there by the editor's own writer
+  (`plugin_global_state::write_plugin_state_keys`), one file a plugin,
+  shared with every editor on the machine
+- `plugin.create_dir` (`{path}`) and `plugin.replace_file` (`{path,
+  text}`): the editor's `createDir` (the folder and those above it) and
+  `replaceFile` (written atomically, replacing the file), through the
+  editor's own `PluginFilesystem` on the workspace's filesystem:
+  `{ok}`; a replaced file is announced as changed
 - `widget.*`: plugin widget panels (`mountWidgetPanel`), laid out by
   the server with the editor's own panel code (the description a
   pane-mounted panel has in the terminal, and the behaviour behind it,
@@ -585,7 +602,7 @@ skin overrides them in its stylesheet (see Skins).
 | Variable | What it colours |
 |---|---|
 | `--bg`, `--fg` | the page and the editor text |
-| `--muted`, `--faint` | secondary text; line numbers and revealed Markdown markup |
+| `--muted`, `--faint` | secondary text; line numbers |
 | `--border`, `--panel` | separators; sidebars, docks, tab and top bars |
 | `--accent`, `--on-accent` | focus marks, primary buttons, toggles; text on them |
 | `--emphasis`, `--link` | highlighted names (keys, hashes, the brand); links |
@@ -602,7 +619,7 @@ skin overrides them in its stylesheet (see Skins).
 | `--bracket-rainbow-1` … `-6` | brackets by nesting depth (rainbow brackets) |
 | `--match-bg`, `--match-fg`, `--match-current-bg`, `--match-current-fg` | search matches |
 | `--search-scope-bg` | the range a find in selection searches |
-| `--code-bg` | code in documents and Markdown text |
+| `--code-bg` | inline code |
 | `--tour-step-bg`, `--diff-add-bg`, `--diff-remove-bg` | a tour's step line; added and removed lines |
 | `--git-added`, `--git-modified`, `--git-deleted` | git marks |
 | `--syntax-keyword`, `-string`, `-comment`, `-function`, `-type`, `-variable`, `-constant`, `-number`, `-operator`, `-punctuation` | syntax |
@@ -685,7 +702,7 @@ A skin is CSS against the client's stable structure. `<html>` carries
 | `#work` | `#bar` (a plugin bar), `#center` (`#editor-area`, `.sash`, `#right-dock`), `.sash`, `#dock` (`.dock-tabs`, `.dock-body`) |
 | `.sash` | a drag handle between two parts (`.sash.x` moves sideways, `.sash.y` up and down; `.dragging` while dragged): no size in the layout, its grip reaches 3px either side; a split's sash is its dividing line (its border) |
 | `#editor-area` | `.split.h` / `.split.v` of `.pane`s with a `.sash` between them; a pane is `.tabs` (`.tab`, `.tab.active`, `.x`) over `.surface`, or over `.term-box` (the terminal's screen) for a terminal's tab (`.pane.terminal`); the focused pane is `.pane.active`; while a tab is dragged, `<html>` has `.tab-dragging` and its landing place is `.tab.drop-before` / `.tab.drop-after` or `.pane.drop-into` |
-| `.surface` | a buffer: `.gutter`, `.text` (`.row`, `.row.current`), `.carets`, `.scrollbar` / `.thumb` and `.marks` (`.mark.lane0` the scrollbar markers and gutter marks: git's, unsaved changes, `.lane1` search, `.lane2` diagnostics, `.mark.cursor`); in compose mode `.surface.compose` holds `.doc` / `.doc-content` / `.doc-body` (headings, `.doc-li`, `.doc-code`, `.doc-table`) |
+| `.surface` | a buffer: `.gutter`, `.text` (`.row`, `.row.current`), `.carets`, `.scrollbar` / `.thumb` and `.marks` (`.mark.lane0` the scrollbar markers and gutter marks: git's, unsaved changes, `.lane1` search, `.lane2` diagnostics, `.mark.cursor`) |
 | `#status` | `#status-left` (the message), `#status-right > span` (the facts; `.click` when clickable) |
 | `#prompt` | the palette and prompts: `.bar` (`.label`, `input`), `.list` (`.item`, `.item.sel`, `.d` its detail), `.hint` |
 | `#popup`, `.ctxmenu` | hover and other pop-ups; every menu — the menu bar's, their submenus and the context menus: `.menu-item` rows (`.check`, `.label`, `.keys`; `.hi` highlighted, `.sub`, `.disabled`), `hr` separators, `.checks` on a menu with a check column |

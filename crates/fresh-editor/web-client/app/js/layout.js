@@ -1,17 +1,25 @@
-// Visual layout of a buffer for a source view: source lines and decorations
-// to rows of monospace cells, at the view's own width. (A compose view is
-// drawn as a document instead: doc.js.) This is the one wrap rule: painting,
-// scrolling, motions, clicks and the scrollbar all read rows from here
-// (rows.js keeps where the rows of long lines start), so they agree.
+// Visual layout of a buffer: source lines and decorations to rows of
+// monospace cells, at the view's own width (a compose view's is its page
+// width). This is the one wrap rule: painting, scrolling, motions, clicks
+// and the scrollbar all read rows from here (rows.js keeps where the rows of
+// long lines start), so they agree. It follows the editor's view pipeline
+// (soft breaks, then conceals, then inline text, then wrapping).
 //
 //  * A cell is a grapheme cluster (clusters.js), as many columns wide as
 //    the terminal editor measures it; a tab reaches the next tab stop.
-//  * A conceal draws its text instead of [start, end); one that covers a
-//    newline joins the next source line onto the same row. With `reveal`, it
-//    is inactive while a cursor is inside that range, so the source shows
-//    where the user is editing.
-//  * Inline text is drawn before or after the character at its position, or
-//    with `edge` at the right edge of the row it falls in.
+//  * A soft break ends a row before its byte; the next row starts with the
+//    break's prefix and indent. A space at its byte is the break and is not
+//    drawn.
+//  * A conceal draws its text instead of [start, end) (its parts styled
+//    their own way); one that covers a newline joins the next source line
+//    onto the same row.
+//  * A conceal or a soft break with a scope is active while a cursor is in
+//    that range, or while none is, as it asks (`active`), so the source
+//    shows where the user is editing.
+//  * Inline text is drawn before or after the character at its position
+//    (`spaced`: held off its neighbours by a space, as the editor pads it),
+//    with `edge` at the right edge of the row it falls in, or with `pad` at
+//    the end of the row, padded out to that column.
 //  * Lines are whole rows above or below their position's line.
 //  * With wrapping on, a row breaks after the last space or tab that fits
 //    (else before the cluster that does not fit). A row's state at its
@@ -23,10 +31,11 @@
 // A block is what is laid out as one: a source line, with the lines that
 // conceals covering its newlines join onto it.
 
-import { listOf } from "./maybe.js";
+import { listOf, found } from "./maybe.js";
 import { Lines } from "./buffer.js";
 import { EMPTY, restyler, drawnOf, plainStyle } from "./paint.js";
 import { clustersIn, unitsOf, bytesOf, widthOf, widthFrom, textWidth, TAB } from "./clusters.js";
+import { byteToIdx, byteLen } from "./utf8.js";
 
 // A folded line's marker; a shown tab or space.
 const FOLD_MARK = drawnOf(plainStyle("editor.line_number_fg", null));
@@ -37,6 +46,14 @@ const SLICE_UNITS = 4096;
 
 export const applies = (d, mode) => d.when === "always" || d.when === mode;
 export const cursorIn = (cursors, r) => cursors.some((c) => c >= r.start && c < Math.max(r.end, r.start + 1));
+// Whether a conceal or a soft break is active for carets `cursors`: always
+// without a scope, else while a caret is in [start, end) of it or while
+// none is, as `ifCursorIn` says (the editor's activation).
+/** function active(d: {scope: Range | Null, ifCursorIn: Boolean}, cursors: Number[]) => Boolean */
+export function active(d, cursors) {
+  const s = d.scope;
+  return s === null || cursors.some((c) => c >= s.start && c < s.end) === d.ifCursorIn;
+}
 
 // A row's cell: its cluster, the byte it shows (none: text that is not the
 // buffer's), its style and its width in columns.
@@ -67,19 +84,19 @@ export const cursorIn = (cursors, r) => cursors.some((c) => c >= r.start && c < 
 function textRow(lineIdx, cont, start, col0) { return { kind: "text", cells: [], col0, col: col0, lineIdx, cont, eol: null, fill: null, edge: [], start, end: start }; }
 /** function virtualRow() => Row */
 function virtualRow() { return { kind: "virtual", cells: [], col0: 0, col: 0, lineIdx: null, cont: false, eol: null, fill: null, edge: [], start: null, end: null }; }
-// Whether a conceal is revealed (a cursor is in its `reveal` range).
-/** function revealed(c: Conceal, cursors: Number[]) => Boolean */
-export function revealed(c, cursors) { const rv = c.reveal; return rv !== null && cursorIn(cursors, rv); }
 
 // Decorations by position, typed.
 /** function noConceals() => Map<Number, Conceal> */
 function noConceals() { return new Map(); }
 /** function noInlines() => Map<Number, InlineText[]> */
 function noInlines() { return new Map(); }
-// A line's active decorations: its conceals and inline texts by position,
-// and the virtual lines at it in their order.
+/** function noBreaks() => Map<Number, SoftBreak> */
+function noBreaks() { return new Map(); }
+// A line's active decorations: its conceals, soft breaks and inline texts
+// by position, and the virtual lines at it in their order.
 /** type LineDecor = {
  *   conceals: Map<Number, Conceal>,
+ *   breaks: Map<Number, SoftBreak>,
  *   inlines: Map<Number, InlineText[]>,
  *   vlines: VirtualLine[],
  * } */
@@ -118,17 +135,18 @@ function decorOf(x, li) {
   const ls = L.starts[li], le = L.lineEnd(li) + 1;
   const conceals = noConceals();
   for (const c of d.concealsIn(ls, le)) {
-    if (c.end <= c.start || !applies(c, o.mode)) continue;
-    if (revealed(c, o.cursors)) continue;
+    if (c.end <= c.start || !applies(c, o.mode) || !active(c, o.cursors)) continue;
     const prev = conceals.get(c.start);
     if (prev === undefined || prev.end < c.end) conceals.set(c.start, c);
   }
+  const breaks = noBreaks();
+  for (const k of d.breaksIn(ls, le)) if (applies(k, o.mode) && active(k, o.cursors) && !breaks.has(k.pos)) breaks.set(k.pos, k);
   const inlines = noInlines();
   for (const v of d.inlinesIn(ls, le)) {
     if (applies(v, o.mode)) inlines.set(v.pos, [...(inlines.get(v.pos) ?? []), v]);
   }
   const vlines = d.linesIn(ls, le).filter((v) => applies(v, o.mode)).sort((a, b) => a.order - b.order);
-  const made = { conceals, inlines, vlines };
+  const made = { conceals, breaks, inlines, vlines };
   x.decor.set(li, made);
   return made;
 }
@@ -140,7 +158,7 @@ function joinerOf(x, li) {
   const { L, d, o } = x;
   if (!L.hasNewline(li)) return [];
   const nl = L.lineEnd(li);
-  return d.concealsIn(nl, nl + 1).filter((c) => c.start <= nl && c.end > nl && applies(c, o.mode) && !revealed(c, o.cursors)).slice(0, 1);
+  return d.concealsIn(nl, nl + 1).filter((c) => c.start <= nl && c.end > nl && applies(c, o.mode) && active(c, o.cursors)).slice(0, 1);
 }
 // The first line of the block holding line `li`.
 /** function blockOf(x: Layout, li: Number) => Number */
@@ -208,12 +226,30 @@ export function* blockRows(x, li, from, col0, stopCol, mark) {
   };
   const putText = (text, src, style) => { putCells(row, text, src, style); if (src !== null) hasSrc = true; };
   const inlinesAt = (k, b, side) => (decorOf(x, k).inlines.get(b) ?? []).filter((v) => v.side === side);
+  // The columns of the rows wrapped since the last line break (real or
+  // soft): where a padded text's column is counted from, as the editor
+  // counts it before it wraps.
+  let segCol = 0;
+  // Texts waiting for the end of the row (`pad`), padded out to their
+  // column then.
+  /** let pads: InlineText[] */
+  let pads = [];
+  const flushPads = () => {
+    for (const v of pads) {
+      const end = segCol + row.col + textWidth(v.text);
+      const to = v.pad ?? end;
+      putText(" ".repeat(Math.max(0, to - end)) + v.text, null, drawnOf(v.style));
+    }
+    pads = [];
+  };
   // An edge text belongs to the cell it is before, or after (the one
-  // before it).
-  const putInlines = (vs) => {
+  // before it); a padded one waits for the row's end. `atNewline`: the
+  // texts are at a line break.
+  const putInlines = (vs, atNewline) => {
     for (const v of vs) {
-      if (v.edge) row.edge.push({ text: v, at: v.side === "after" ? row.cells.length - 1 : row.cells.length });
-      else putText(v.text, null, drawnOf(v.style));
+      if (v.pad !== null) pads.push(v);
+      else if (v.edge) row.edge.push({ text: v, at: v.side === "after" ? row.cells.length - 1 : row.cells.length });
+      else putText(spacedText(v, atNewline, row.cells.length === 0), null, drawnOf(v.style));
     }
   };
   // A row is done: the next starts at `next` with `cells` carried over (a
@@ -225,6 +261,7 @@ export function* blockRows(x, li, from, col0, stopCol, mark) {
     done.edge = done.edge.filter((e) => !(e.at >= kept && cells.length > 0));
     done.end = next;
     done.col = done.cells.reduce((n, c) => n + c.w, done.col0);
+    segCol += done.col;
     finishRow(done, width);
     row = textRow(li, true, next, 0);
     hasSrc = false;
@@ -232,6 +269,28 @@ export function* blockRows(x, li, from, col0, stopCol, mark) {
     row.edge = moved;
     return done;
   };
+  // A soft break: the row ends, its padded texts put, and the next starts
+  // at `next` with the break's prefix and indent.
+  // The byte a row was last soft-broken before (a list of at most one):
+  // the break is not taken again there.
+  /** let brokeAt: Number[] */
+  let brokeAt = [];
+  const softBreak = (k, next, at) => {
+    flushPads();
+    const done = nextRow(next, []);
+    segCol = 0;
+    putIndent(row, k);
+    brokeAt = [at];
+    return done;
+  };
+  // A row that starts right after a soft break starts with its indent, as
+  // it does when laid out from the line's start.
+  if (!atStart) {
+    for (const k of breakBefore(x, from)) {
+      putIndent(row, k.brk);
+      brokeAt = [k.at];
+    }
+  }
 
   let cur = L.indexOf(from), last = li;
   let text = L.lines[cur], i = L.idxOf(cur, from), b = from;
@@ -246,12 +305,29 @@ export function* blockRows(x, li, from, col0, stopCol, mark) {
   const fold = foldAt(x, li);
   let cut = false;
   for (;;) {
+    // A soft break before byte b (not at the start of a row: that is where
+    // the row already starts).
+    const sb = hasSrc && !brokeAt.includes(b) ? found(decorOf(x, cur).breaks.get(b)) : [];
+    if (sb.length > 0) {
+      // A space there is the break (and is not drawn).
+      if (i < text.length && text.charCodeAt(i) === 32 && decorOf(x, cur).conceals.get(b) === undefined) {
+        yield softBreak(sb[0], b + 1, b);
+        i += 1;
+        b += 1;
+        seek(i);
+        breakAt = [];
+        continue;
+      }
+      yield softBreak(sb[0], b, b);
+      breakAt = [];
+    }
     if (i >= text.length) {
       // End of a source line; b is its newline (or the end of the text).
-      putInlines(inlinesAt(cur, b, "before"));
+      putInlines(inlinesAt(cur, b, "before"), true);
       const c = decorOf(x, cur).conceals.get(b);
       if (c !== undefined && L.hasNewline(cur)) {
-        putText(c.text, b, restyler(c.style)(o.styleAtByte(b)));
+        putParts(row, c.text, b, o.styleAtByte(b), c.parts);
+        hasSrc = true;
         const j = L.indexOf(c.end);
         if (j < 0) { row.eol = b; break; }
         last = cur = j;
@@ -262,8 +338,9 @@ export function* blockRows(x, li, from, col0, stopCol, mark) {
         breakAt = [{ cell: row.cells.length, byte: b }];
         continue;
       }
+      flushPads();
       if (fold.length > 0) putText(" ⋯", null, FOLD_MARK);
-      putInlines(inlinesAt(cur, b, "after"));
+      putInlines(inlinesAt(cur, b, "after"), true);
       // The end of a window cut inside the line is not the line's end; a
       // CRLF's carriage return is the line break's, so the caret's end of
       // the line is before it.
@@ -276,8 +353,9 @@ export function* blockRows(x, li, from, col0, stopCol, mark) {
     const before = inlinesAt(cur, b, "before");
     const c = decorOf(x, cur).conceals.get(b);
     if (c !== undefined) {
-      putInlines(before);
-      putText(c.text, b, restyler(c.style)(o.styleAt(b, cur, i)));
+      putInlines(before, false);
+      putParts(row, c.text, b, o.styleAt(b, cur, i), c.parts);
+      hasSrc = true;
       const j = L.indexOf(c.end);
       if (j < 0) { row.eol = b; break; }
       if (j !== cur) {
@@ -297,7 +375,7 @@ export function* blockRows(x, li, from, col0, stopCol, mark) {
     // A carriage return ending a line draws no cell (CRLF is one break).
     const crlf = code === 13 && i + 1 === text.length && crBefore(text, L.hasNewline(cur));
     let w = tab ? o.tab - (row.col % o.tab) : crlf ? 0 : widthOf(cl, k);
-    const shown = before.filter((v) => !v.edge).reduce((n, v) => n + textWidth(v.text), 0);
+    const shown = before.filter((v) => !v.edge && v.pad === null).reduce((n, v) => n + textWidth(spacedText(v, false, false)), 0);
     while (o.wrap && hasSrc && row.col + shown + w > width) {
       // Move the word that does not fit onto the next row (none to move:
       // the row just ends here; a moved word this cluster still does not
@@ -308,14 +386,14 @@ export function* blockRows(x, li, from, col0, stopCol, mark) {
       breakAt = [];
       if (tab) w = o.tab - (row.col % o.tab);
     }
-    putInlines(before);
+    putInlines(before, false);
     const st = o.styleAt(b, cur, i);
     if (tab) {
       put(o.whitespace ? "→" : " ", b, o.whitespace ? WHITESPACE(st) : st, 1);
       for (let n = 1; n < w; n++) put(" ", null, st, 1);
     } else if (code === 32 && o.whitespace) put("·", b, WHITESPACE(st), 1);
     else put(text.slice(i, i + units), b, st, w);
-    putInlines(inlinesAt(cur, b, "after"));
+    putInlines(inlinesAt(cur, b, "after"), false);
     i += units;
     b += bytes;
     k++;
@@ -326,6 +404,7 @@ export function* blockRows(x, li, from, col0, stopCol, mark) {
       if (row.col >= stopCol) { cut = true; break; }
     }
   }
+  if (!cut) flushPads();
   row.end = b;
   finishRow(row, width);
   yield row;
@@ -347,8 +426,60 @@ const MARK_EVERY = 1024;
 /** function virtualOf(v: VirtualLine) => Row */
 function virtualOf(v) {
   const r = virtualRow();
-  putCells(r, v.text, null, drawnOf(v.style));
+  putParts(r, v.text, null, drawnOf(v.style), v.parts);
   return r;
+}
+// Inline text as drawn: held off its neighbours as the editor pads it
+// (`spaced`) — before a character "text ", before a line break " text "
+// (on an empty line, as it is), after a character " text".
+/** function spacedText(v: InlineText, atNewline: Boolean, empty: Boolean) => String */
+function spacedText(v, atNewline, empty) {
+  if (!v.spaced) return v.text;
+  if (v.side === "after") return ` ${v.text}`;
+  if (!atNewline) return `${v.text} `;
+  return empty ? v.text : ` ${v.text} `;
+}
+// A soft break's prefix and indent at the start of row `r`: the prefix,
+// then spaces out to the indent (which a wider prefix overruns).
+/** function putIndent(r: Row, k: SoftBreak) => Undefined */
+function putIndent(r, k) {
+  let n = k.indent;
+  for (const p of k.prefix) {
+    putCells(r, p.text, null, drawnOf(p.style));
+    n -= textWidth(p.text);
+  }
+  if (n > 0) putCells(r, " ".repeat(n), null, EMPTY);
+}
+// The active soft break a row starting at byte `p` follows (a list of at
+// most one): one at `p`, or one at a space just before it (which the break
+// took), with the byte it is at.
+/** function breakBefore(x: Layout, p: Number) => {brk: SoftBreak, at: Number}[] */
+function breakBefore(x, p) {
+  const { L } = x;
+  const li = L.indexOf(p);
+  if (li < 0) return [];
+  for (const k of found(decorOf(x, li).breaks.get(p))) return [{ brk: k, at: p }];
+  // A space at p - 1 on the same line.
+  if (p <= L.starts[li] || !L.startsLine(li)) return [];
+  const idx = L.idxOf(li, p - 1);
+  if (L.lines[li].charCodeAt(idx) !== 32) return [];
+  return found(decorOf(x, li).breaks.get(p - 1)).filter((_k) => found(decorOf(x, li).conceals.get(p - 1)).length === 0).map((k) => ({ brk: k, at: p - 1 }));
+}
+// `text` at the end of row `r`, standing for byte `src` (none: not the
+// buffer's), in style `base` but where its `parts` (byte ranges of it)
+// style it their way, the last covering a byte winning (as the editor
+// draws a conceal's replacement overlays and a virtual line's).
+/** function putParts(r: Row, text: String, src: Number | Null, base: Drawn, parts: TextPart[]) => Undefined */
+function putParts(r, text, src, base, parts) {
+  if (parts.length === 0) { putCells(r, text, src, base); return; }
+  const len = byteLen(text);
+  const cuts = [...new Set([0, len, ...parts.flatMap((p) => [p.start, p.end]).filter((n) => n > 0 && n < len)])].sort((a, b) => a - b);
+  for (let k = 0; k + 1 < cuts.length; k++) {
+    const a = cuts[k], z = cuts[k + 1];
+    const part = parts.filter((p) => p.start <= a && a < p.end).at(-1);
+    const st = part === undefined ? base : restyler(part.style)(base);
+    putCells(r, text.slice(byteToIdx(text, a), byteToIdx(text, z)), src, st);
+  }
 }
 // The cells of `text` (not the buffer's: `src` is that of what it stands
 // for, or none) at the end of row `r`.
