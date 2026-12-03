@@ -1767,11 +1767,11 @@ export class EditorPlugins {
 
       // ---------------------------------------------------------- virtual lines
       addVirtualLine: (bufferId, position, text, options, above, namespace, priority) => {
-        for (const k of ["gutterGlyph", "gutterColor"]) {
-          if (options[k] !== undefined && options[k] !== null) throw new Error(`addVirtualLine: ${k} is not supported by this client`);
-        }
+        // Its `gutterGlyph` in the gutter's mark column on its row, in
+        // `gutterColor` (none: the line numbers' colour).
+        const glyph = typeof options.gutterGlyph === "string" ? [{ text: options.gutterGlyph, color: options.gutterColor ?? null }] : [];
         for (const b of found(app.buffers.get(bufferId))) {
-          b.decor.addLine({ ns: `vline:${namespace}`, pos: position, above, text, style: styleOf(options), parts: partsOf(options.textOverlays ?? null), when: options.composeOnly === true ? "compose" : "always", order: priority });
+          b.decor.addLine({ ns: `vline:${namespace}`, pos: position, above, text, style: styleOf(options), parts: partsOf(options.textOverlays ?? null), when: options.composeOnly === true ? "compose" : "always", order: priority, glyph });
           app.renderBuffer(bufferId);
           return true;
         }

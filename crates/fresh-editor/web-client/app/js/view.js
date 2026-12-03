@@ -836,8 +836,13 @@ export class Pane {
       const current = s.flags.highlight_current_line === true && line.some((li) => curLines.has(li)) && v.selection() === null;
       const cls = "row" + (r.kind === "virtual" ? " virtual" : "") + (current && !r.fill ? " current" : "");
       textEls.push(take(textPool, rowHtml(cls, r.fill, r.cells, r.col0)));
-      // The gutter: line number and one mark (fold, diagnostic or plugin).
+      // The gutter: line number and one mark (fold, diagnostic or plugin);
+      // a virtual line's own mark (`gutterGlyph`) where a number would be.
       let ghtml = `<div class="row">\u200b</div>`;
+      for (const gl of r.glyph) {
+        const pad = g.nums ? " ".repeat(g.digits + 1) : "";
+        ghtml = `<div class="row">${pad}<span class="mark" style="color:${color(gl.color) ?? themed("editor.line_number_fg")}">${escapeHtml(gl.text)}</span></div>`;
+      }
       for (const li of line) {
         if (r.cont || li === lastLine) continue;
         lastLine = li;

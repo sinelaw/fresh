@@ -259,7 +259,11 @@
  *   above: Boolean,
  *   order: Number,
  *   when: String,
+ *   glyph: GutterGlyph[],
  * } */
+// A virtual line's mark in the gutter (at most one): its text and colour
+// (none: the line numbers').
+/** type GutterGlyph = {text: String, color: Color | Null} */
 // What a line is in a document (the editor's `DocumentLine`, as a plugin
 // declares it, checked): its block's `kind`, whether it `continues` the
 // block above, a heading's `level`, an item's or a quote's `depth`, an

@@ -7,9 +7,11 @@
 
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
-import { wasmModule } from "./support.mjs";
+import { wasmModule, options } from "./support.mjs";
 import { normalizeEntries } from "../js/wasm.js";
-import { virtualBuffer } from "../js/buffer.js";
+import { virtualBuffer, Lines, wholeText } from "../js/buffer.js";
+import { Decor } from "../js/decor.js";
+import { layoutOf, blockRows, ignoreMark } from "../js/layout.js";
 import { cssOf, linkAttrs, restyler, drawnOf, plainStyle, EMPTY } from "../js/paint.js";
 
 /** let w: Wasm */
@@ -50,4 +52,13 @@ test("a reversed style swaps the colours, the page's own where it has none; a ur
   const linked = restyler({ ...plainStyle(null, null), url: "https://example.invalid/a?b=\"c\"" })(EMPTY);
   assert.equal(linkAttrs(linked), ' data-url="https://example.invalid/a?b=&quot;c&quot;" title="https://example.invalid/a?b=&quot;c&quot;"');
   assert.equal(linkAttrs(EMPTY), "");
+});
+
+test("a virtual line's gutter glyph is on its row; a text row has none", () => {
+  const L = new Lines(wholeText("one\ntwo\n"));
+  const d = new Decor(w);
+  d.addLine({ ns: "vline:t", pos: 4, above: true, text: "removed", parts: [], style: plainStyle(null, null), when: "always", order: 0, glyph: [{ text: "-", color: "diff.removed" }] });
+  const x = layoutOf(L, d, options(false, 80));
+  const rows = [...blockRows(x, 1, L.starts[1], 0, Infinity, ignoreMark)];
+  assert.deepEqual(rows.map((r) => [r.kind, r.glyph]), [["virtual", [{ text: "-", color: "diff.removed" }]], ["text", []]]);
 });

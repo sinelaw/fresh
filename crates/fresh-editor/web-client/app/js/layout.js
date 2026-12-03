@@ -79,11 +79,13 @@ export function active(d, cursors) {
  *   edge: {text: InlineText, at: Number}[],
  *   start: Number | Null,
  *   end: Number | Null,
+ *   glyph: GutterGlyph[],
  * } */
 /** function textRow(lineIdx: Number, cont: Boolean, start: Number, col0: Number) => Row */
-function textRow(lineIdx, cont, start, col0) { return { kind: "text", cells: [], col0, col: col0, lineIdx, cont, eol: null, fill: null, edge: [], start, end: start }; }
-/** function virtualRow() => Row */
-function virtualRow() { return { kind: "virtual", cells: [], col0: 0, col: 0, lineIdx: null, cont: false, eol: null, fill: null, edge: [], start: null, end: null }; }
+function textRow(lineIdx, cont, start, col0) { return { kind: "text", cells: [], col0, col: col0, lineIdx, cont, eol: null, fill: null, edge: [], start, end: start, glyph: [] }; }
+// (`glyph`: its virtual line's mark in the gutter.)
+/** function virtualRow(glyph: GutterGlyph[]) => Row */
+function virtualRow(glyph) { return { kind: "virtual", cells: [], col0: 0, col: 0, lineIdx: null, cont: false, eol: null, fill: null, edge: [], start: null, end: null, glyph }; }
 
 // Decorations by position, typed.
 /** function noConceals() => Map<Number, Conceal> */
@@ -425,7 +427,7 @@ const MARK_EVERY = 1024;
 // A virtual line's row.
 /** function virtualOf(v: VirtualLine) => Row */
 function virtualOf(v) {
-  const r = virtualRow();
+  const r = virtualRow(v.glyph);
   putParts(r, v.text, null, drawnOf(v.style), v.parts);
   return r;
 }
