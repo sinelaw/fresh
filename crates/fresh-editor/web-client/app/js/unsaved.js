@@ -12,7 +12,7 @@ import { opsSince, whenAt } from "./buffer.js";
 import { shiftRange } from "./decor.js";
 
 const NS = "unsaved";
-/** const COLOR: Number[] */
+/** const COLOR: Color */
 const COLOR = [100, 149, 237];
 const PRIORITY = 5;
 // How long edits settle before the marks are asked for again.

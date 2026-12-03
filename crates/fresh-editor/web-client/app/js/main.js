@@ -230,7 +230,7 @@ async function main() {
     confirm: (title, yes) => app.confirm(title, yes),
     bindKey: (key, id) => { app.bindKey(key, id); },
     passKey: (key) => { app.terminalKeys.add(key); },
-    status: (text, o) => { app.statusItem("orchestrator").set(text, o); },
+    status: (text, o) => { app.statusItem("orchestrator").set(text, { title: o.title, onClick: some(o.onClick) }); },
     panel: (o) => app.ui.panel(o),
     shown: (id) => app.ui.shown(id),
     menu: (items, at) => { app.ui.menu(items, at); },

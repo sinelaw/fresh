@@ -180,6 +180,12 @@ function partsOf(overlays) {
 function overlayStyleOf(o) {
   return styleOf({ fg: o.fg, bg: o.bg, bold: o.bold, italic: o.italic, underline: o.underline, strikethrough: o.strikethrough, extendToLineEnd: o.extendToLineEnd, reversed: o.reversed, url: o.url });
 }
+// A virtual line's style (`addVirtualLine`).
+/** function virtualLineStyleOf(o: VirtualLineOptions) => Style */
+function virtualLineStyleOf(o) { return styleOf({ fg: o.fg, bg: o.bg, bold: o.bold, italic: o.italic, underline: o.underline, strikethrough: o.strikethrough, extendToLineEnd: o.extendToLineEnd, reversed: o.reversed, url: o.url }); }
+// Virtual text's style (`addVirtualTextStyled`).
+/** function virtualTextStyleOf(o: VirtualTextOptions) => Style */
+function virtualTextStyleOf(o) { return styleOf({ fg: o.fg, bg: o.bg, bold: o.bold, italic: o.italic, underline: o.underline, strikethrough: o.strikethrough, extendToLineEnd: o.extendToLineEnd, reversed: o.reversed, url: o.url }); }
 // A soft break's prefix as drawn: its text, in its style.
 /** function prefixOf(p: SoftBreakPrefix) => {text: String, style: Style} */
 function prefixOf(p) {
@@ -357,7 +363,12 @@ function lineInfo(line_number, byte_start, byte_end, content, r) {
 // `f`, a call of `plugin`'s (`what`) the editor answers at once and this
 // client asks the server, made in order with the commands still being
 // applied (`EditorPlugins.apply`): its answer.
-/** function inOrder<R>(plugins: EditorPlugins, plugin: String, what: String, f: () => Promise<R>) => Promise<R> */
+/** function inOrder<R>(
+ *   plugins: EditorPlugins,
+ *   plugin: String,
+ *   what: String,
+ *   f: () => Promise<R>,
+ * ) => Promise<R> */
 function inOrder(plugins, plugin, what, f) {
   const answer = plugins.busy === 0 ? f() : plugins.tail.then(f);
   plugins.apply(plugin, what, () => answer.then(() => undefined));
@@ -412,7 +423,7 @@ function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${f
  *   updateStatus: () => Undefined,
  *   setStatus: (String) => Undefined,
  *   report: (String) => Undefined,
- *   statusItem: (String) => {set: (String, {title: String, onClick: (() => Undefined) | Null}) => Undefined},
+ *   statusItem: (String) => StatusItem,
  *   focusPane: (Pane) => Undefined,
  *   moveTo: (View, Number, {center: Boolean, extend: Boolean, history: Boolean}) => Promise<Undefined>,
  *   applyEdit: (Buffer, Op[]) => Undefined,
@@ -1027,7 +1038,12 @@ export class EditorPlugins {
 
   // Show `path` at `line` and `column` (1-based) in split `splitId`'s
   // preview tab, the keys staying where they are.
-  /** method preview(splitId: Number, path: String, line: Number | Null, column: Number) => Boolean */
+  /** method preview(
+   *   splitId: Number,
+   *   path: String,
+   *   line: Number | Null,
+   *   column: Number,
+   * ) => Boolean */
   preview(splitId, path, line, column) {
     const ed = this.editor;
     for (const pane of ed.paneById(splitId)) {
@@ -1272,7 +1288,11 @@ export class EditorPlugins {
       return structuredClone(Object.fromEntries([...defaults, ...user]));
     };
     // ---------------------------------------------------------- splits and virtual buffers
-    /** const getPrimaryCursor: () => {position: Number, selection: {start: Number, end: Number} | Null, line: Number | Null} | Null */
+    /** const getPrimaryCursor: () => {
+     *   position: Number,
+     *   selection: {start: Number, end: Number} | Null,
+     *   line: Number | Null,
+     * } | Null */
     const getPrimaryCursor = () => {
       for (const v of listOf(ed.view())) {
         const pos = v.primary.pos;
@@ -1284,7 +1304,13 @@ export class EditorPlugins {
       return null;
     };
     // The active split's viewport, in cells as the editor counts them.
-    /** const getViewport: () => {height: Number, leftColumn: Number, topByte: Number, topLine: Number | Null, width: Number} | Null */
+    /** const getViewport: () => {
+     *   height: Number,
+     *   leftColumn: Number,
+     *   topByte: Number,
+     *   topLine: Number | Null,
+     *   width: Number,
+     * } | Null */
     const getViewport = () => {
       for (const v of listOf(ed.view())) {
         const m = v.pane.metrics();
@@ -2073,9 +2099,9 @@ export class EditorPlugins {
       addVirtualLine: (bufferId, position, text, options, above, namespace, priority) => {
         // Its `gutterGlyph` in the gutter's mark column on its row, in
         // `gutterColor` (none: the line numbers' colour).
-        const glyph = typeof options.gutterGlyph === "string" ? [{ text: options.gutterGlyph, color: options.gutterColor ?? null }] : [];
+        const glyph = listOf(orNull(options.gutterGlyph)).map((text) => ({ text, color: orNull(options.gutterColor) }));
         for (const b of found(ed.buffer(bufferId))) {
-          b.decor.addLine({ ns: `vline:${namespace}`, pos: position, above, text, style: styleOf(options), parts: partsOf(options.textOverlays ?? null), when: options.composeOnly === true ? "compose" : "always", order: priority, glyph });
+          b.decor.addLine({ ns: `vline:${namespace}`, pos: position, above, text, style: virtualLineStyleOf(options), parts: partsOf(orNull(options.textOverlays)), when: options.composeOnly === true ? "compose" : "always", order: priority, glyph });
           ed.renderBuffer(bufferId);
           return true;
         }
@@ -2102,7 +2128,7 @@ export class EditorPlugins {
         for (const b of found(ed.buffer(bufferId))) {
           const ns = `vtext:${id}`;
           b.decor.clearNamespace(ns);
-          b.decor.addInline({ ns, pos: position, text, style: styleOf(options), side: before ? "before" : "after", edge: false, spaced: true, pad: options.padToColumn ?? null, when: options.composeOnly === true ? "compose" : "always" });
+          b.decor.addInline({ ns, pos: position, text, style: virtualTextStyleOf(options), side: before ? "before" : "after", edge: false, spaced: true, pad: orNull(options.padToColumn), when: options.composeOnly === true ? "compose" : "always" });
           ed.renderBuffer(bufferId);
           return true;
         }
@@ -2224,7 +2250,7 @@ export class EditorPlugins {
       },
 
       // ---------------------------------------------------------- timers
-      delay: (ms) => new Promise((ok) => { setTimeout(ok, ms); }),
+      delay: (ms) => new Promise((ok) => { setTimeout(() => { ok(undefined); }, ms); }),
       setTimeout: (ms, handler) => this.timer(plugin, ms, false, () => { this.call(plugin, handler, callBare); }),
       setInterval: (ms, handler) => this.timer(plugin, ms, true, () => { this.call(plugin, handler, callBare); }),
       // Only the plugin's own timers.

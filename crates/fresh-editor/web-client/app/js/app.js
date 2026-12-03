@@ -32,6 +32,9 @@ import { Grammars } from "./grammars.js";
 import { read, write } from "./store.js";
 import { bindingsOf, keyText } from "./keymap.js";
 import { settingsOf, editorOf, localOf, saveLocal, changes } from "./settings.js";
+import { EditorPlugins } from "./editor_plugins.js";
+import { UnsavedMarks } from "./unsaved.js";
+import { WidgetPanels } from "./widgets.js";
 
 // What a copy says when a selection reaches past the held text.
 const UNHELD_COPY = "The selection reaches past the loaded part of the file: nothing copied";
@@ -368,8 +371,10 @@ export class App {
     this.exited = noExits();
     this.watches = new Map();
     // The editor's own plugins run here (editor_plugins.js).
+    /** this.editorPlugins: EditorPlugins */
     this.editorPlugins = c.editorPlugins;
     // The marks of each buffer's unsaved changes (unsaved.js).
+    /** this.unsaved: UnsavedMarks */
     this.unsaved = c.unsaved;
     this.hoverProviders = [];
     this.history = { back: [], fwd: [] };
@@ -427,6 +432,7 @@ export class App {
     this.themeKey = settings.theme;
     // The editor's plugins' widget panels, which the server draws
     // (widgets.js): each one's events to its own plugin.
+    /** this.widgetPanels: WidgetPanels */
     this.widgetPanels = c.widgetPanels;
     // The settings being written, one after another (saveSettings).
     /** this.settingWrites: Promise<Undefined> */
@@ -2653,8 +2659,8 @@ export class App {
   /** method t(key: String, args: Dict<String>) => String */
   t(key, args) { return interpolate(this.editorStrings.get(key) ?? key, args); }
 
-  // A status bar item of a part's own (made the first time): `set(text,
-  // {title, onClick})` shows it (onClick null: not clickable).
+  // A status bar item of a part's own (made the first time).
+  /** method statusItem(id: String) => StatusItem */
   statusItem(id) {
     const it = this.statusItems.get(id) ?? statusFact();
     this.statusItems.set(id, it);

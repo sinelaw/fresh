@@ -124,6 +124,40 @@
  *   composeOnly: Boolean | Null | Undefined,
  *   fgOnCollisionOnly: Boolean | Null | Undefined,
  * } */
+// A virtual line's options, as a plugin gives them (`addVirtualLine`):
+// its style's, its text's styled parts, its glyph in the gutter (in
+// `gutterColor`), and whether only a composing split draws it.
+/** type VirtualLineOptions = {
+ *   fg: Color | Null | Undefined,
+ *   bg: Color | Null | Undefined,
+ *   bold: Boolean | Null | Undefined,
+ *   italic: Boolean | Null | Undefined,
+ *   underline: Boolean | Null | Undefined,
+ *   strikethrough: Boolean | Null | Undefined,
+ *   extendToLineEnd: Boolean | Null | Undefined,
+ *   reversed: Boolean | Null | Undefined,
+ *   url: String | Null | Undefined,
+ *   composeOnly: Boolean | Null | Undefined,
+ *   textOverlays: TextOverlay[] | Null | Undefined,
+ *   gutterGlyph: String | Null | Undefined,
+ *   gutterColor: Color | Null | Undefined,
+ * } */
+// Virtual text's options, as a plugin gives them
+// (`addVirtualTextStyled`): its style's, the column it pads to, and
+// whether only a composing split draws it.
+/** type VirtualTextOptions = {
+ *   fg: Color | Null | Undefined,
+ *   bg: Color | Null | Undefined,
+ *   bold: Boolean | Null | Undefined,
+ *   italic: Boolean | Null | Undefined,
+ *   underline: Boolean | Null | Undefined,
+ *   strikethrough: Boolean | Null | Undefined,
+ *   extendToLineEnd: Boolean | Null | Undefined,
+ *   reversed: Boolean | Null | Undefined,
+ *   url: String | Null | Undefined,
+ *   composeOnly: Boolean | Null | Undefined,
+ *   padToColumn: Number | Null | Undefined,
+ * } */
 // A soft break's prefix, as a plugin gives it (`addSoftBreak`): its text
 // and the few style fields the editor reads there.
 /** type SoftBreakPrefix = {
@@ -158,7 +192,12 @@
  *   style: PluginStyle | Undefined,
  *   inlineOverlays: LaidOverlay[] | Undefined,
  * } */
-/** type LaidOverlay = {start: Number, end: Number, style: PluginStyle, properties: Dict<Json> | Undefined} */
+/** type LaidOverlay = {
+ *   start: Number,
+ *   end: Number,
+ *   style: PluginStyle,
+ *   properties: Dict<Json> | Undefined,
+ * } */
 // A virtual buffer as a plugin asks for one (`createVirtualBuffer`,
 // `createVirtualBufferInSplit`, `createVirtualBufferInExistingSplit`):
 // the editor's options, each but the name optional.
@@ -1413,6 +1452,11 @@
 
 // A command's argument: what the palette passes after a prefix, a
 // plugin's own (a theme's key); none for most.
+// A part's item in the status bar (App `statusItem`): `set(text, {title,
+// onClick})` shows it (onClick null: not clickable).
+/** type StatusItem = {
+ *   set: (String, {title: String, onClick: (() => Undefined) | Null}) => Undefined,
+ * } */
 /** type CommandArg = String | Undefined */
 // A command: its title, what it does, where it came from (a plugin's
 // name, "core"), and whether the palette leaves it out.
