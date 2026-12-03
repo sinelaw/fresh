@@ -280,7 +280,10 @@ impl crate::app::Editor {
         // Window ids are allocated past every workspace, and a new window's
         // root may already have one on disk: read the registry first.
         self.ensure_all_workspaces_loaded();
-        let connection = self.adopt_connection(connection, &root, None);
+        // The window's durable identity is its workspace's on the server
+        // when the window is the one that brings it there.
+        let stable_id = crate::workspace::generate_stable_id();
+        let connection = self.adopt_connection(connection, &root, Some(&stable_id));
         let id = WindowId(self.next_window_id);
         self.next_window_id += 1;
 
@@ -289,6 +292,7 @@ impl crate::app::Editor {
             std::sync::Arc::clone(&connection.authority.filesystem),
         ));
         let mut session = Window::new(id, label, root.clone(), connection, resources);
+        session.stable_id = stable_id;
         session.terminal_width = self.terminal_width;
         session.terminal_height = self.terminal_height;
         let resolved_label = session.label.clone();
@@ -443,7 +447,14 @@ impl crate::app::Editor {
         // whether the active authority actually changed and skip the
         // hook/snapshot churn when it didn't.
         let previous_authority_label = self.authority().display_label.clone();
-        let connection = self.adopt_connection(connection, &root, None);
+        // The window's durable identity (the placeholder's it takes over,
+        // else a new one) is its workspace's on the server when the window
+        // is the one that brings it there.
+        let stable_id = adopt_id
+            .and_then(|id| self.windows.get(&id))
+            .map(|w| w.stable_id.clone())
+            .unwrap_or_else(crate::workspace::generate_stable_id);
+        let connection = self.adopt_connection(connection, &root, Some(&stable_id));
 
         let mut resources = self.window_resources();
         // Re-derive the window's `fs_manager` from *its* backend's filesystem
@@ -453,6 +464,7 @@ impl crate::app::Editor {
             std::sync::Arc::clone(&connection.authority.filesystem),
         ));
         let mut session = Window::new(id, label, root.clone(), connection, resources);
+        session.stable_id = stable_id;
         session.terminal_width = self.terminal_width;
         session.terminal_height = self.terminal_height;
         // Drop the placeholder now — everything above that reads through the

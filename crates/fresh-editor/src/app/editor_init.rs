@@ -669,6 +669,10 @@ pub(super) fn build_persisted_window_shells(
         let connection = std::sync::Arc::new(crate::services::authority::Connection::plain(
             shell_authority,
         ));
+        let stable_id = ps
+            .stable_id
+            .clone()
+            .unwrap_or_else(crate::workspace::generate_stable_id);
         // A local session is a client of the process's workspace server; a
         // container session holds this placeholder until its plugin
         // attaches it again.
@@ -680,7 +684,7 @@ pub(super) fn build_persisted_window_shells(
                 connection,
                 &dir_context.data_dir,
                 &ps.root,
-                ps.stable_id.as_deref(),
+                Some(&stable_id),
                 Some(&shell_resources.config),
             )
         };
@@ -700,10 +704,8 @@ pub(super) fn build_persisted_window_shells(
         // until reconnect — i.e. dormant.
         shell.authority_spec = ps.authority_spec.clone();
         // Continue the persisted workspace's durable identity rather than
-        // minting a sibling; a legacy entry without one keeps the fresh id.
-        if let Some(sid) = &ps.stable_id {
-            shell.stable_id = sid.clone();
-        }
+        // minting a sibling; a legacy entry without one gets a new one.
+        shell.stable_id = stable_id;
         windows.insert(id, shell);
     }
 
@@ -1664,6 +1666,10 @@ impl Editor {
             spec => spec,
         };
 
+        // The picked session's durable identity, else a new one.
+        let active_stable_id = picked_active
+            .and_then(|w| w.stable_id.clone())
+            .unwrap_or_else(crate::workspace::generate_stable_id);
         // The active window references the editor's boot connection, as a
         // client of the process's workspace server; a remote session
         // restored onto the local boot backend holds it as a placeholder
@@ -1678,7 +1684,7 @@ impl Editor {
                 connection,
                 &dir_context.data_dir,
                 &active_root,
-                picked_active.and_then(|w| w.stable_id.as_deref()),
+                Some(&active_stable_id),
                 Some(&config_arc),
             )
         };
@@ -1715,9 +1721,7 @@ impl Editor {
         // back to the freshest sibling's snapshot — loading the wrong file.
         // A clean-base launch (no pick) keeps that fresh id. Mirrors the
         // background-shell adoption in `build_persisted_window_shells`.
-        if let Some(sid) = picked_active.and_then(|w| w.stable_id.clone()) {
-            active_win.stable_id = sid;
-        }
+        active_win.stable_id = active_stable_id;
         // Load prompt histories from disk for the active window.
         // Each window has its own prompt-history rings.
         active_win
