@@ -811,6 +811,39 @@ explorer, a source file with a selection, a split, the terminal, the
 palette, a context menu, a plugin dialog (Keyboard Shortcuts), and a Markdown
 file in compose mode, under a dark and a light editor theme.
 
+## The page: strings for text rows, the tree for everything else
+
+The page is one tree (`app/tree`, mounted on `#app` by `app/js/chrome.js`).
+`index.html` holds only mount points: `#app` and `#device`, where a skin puts
+its furniture. Everything around the text comes from the parts' state through
+that tree: the top bar, the menu bar and its menus, the sidebar and the docks
+with their panels and tabs, the dialogs, the prompt and palette, the popup,
+the status bar, and the editor area's splits, sashes and tabs. A part that
+changes what it shows calls `chrome.mark()`, and the page is drawn again on
+the next frame, diffed by key. No view code finds an element or sets a class
+by hand.
+
+**Text rows stay HTML strings.** These are an editor's rows and gutter, a
+compose view's document (`doc.js`) and a terminal's screen. They live in
+elements their owners make: a pane's surface and terminal box, a widget
+panel's surface, a prompt's toolbar. The page places those elements with
+`b.place(key, element)` and never reconciles inside them. Their owners draw
+them with their own pools and diffs (`pool.js`, `view.js`, `doc.js`,
+xterm.js, the widget panels' own trees).
+
+**Why.** Rows are the hot path. A keystroke or a scroll redraws a screenful
+of runs, and building the row strings, keeping them in a pool and swapping
+only the rows that changed is far cheaper than describing each run as an
+element for a reconciler to diff. The chrome is the opposite case: there is
+little of it, it changes rarely, and it has the most state (open, active,
+hidden, sized, focused). Drawn from state, that state has one place to live,
+and it can be tested without a browser. `app/test/chrome.test.mjs` draws the
+page, its panels, menus and prompt on the tree's memory backend
+(`node --test app/test/`).
+
+So a new part of the page is a view in the tree. Only text that is drawn row
+by row belongs in a string.
+
 ## Type checking the client
 
 The client is plain JavaScript checked by [inty](https://github.com/sinelaw/inty)
