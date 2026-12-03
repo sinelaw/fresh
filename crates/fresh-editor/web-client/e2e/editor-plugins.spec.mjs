@@ -435,7 +435,9 @@ test("a plugin's prompt with its input synced to the suggestions (markdown_compo
   await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText("Markdown: Set Compose Width");
   await ed.press("Enter");
   const input = ed.prompt.locator("input");
-  await expect(input).toHaveValue("None");
+  // The input starts at the width in effect (the default page width); as in
+  // the terminal editor, only moving the selection writes a suggestion in.
+  await expect(input).toHaveValue("80");
   await expect(ed.prompt.locator(".list .item")).toHaveCount(2);
   await ed.press("ArrowDown");
   await expect(input).toHaveValue("120");
