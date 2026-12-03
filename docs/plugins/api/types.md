@@ -1223,6 +1223,111 @@ type DirEntry = {
 };
 ```
 
+### `DocumentAlign`
+
+A table column's alignment.
+
+```typescript
+type DocumentAlign = "left" | "center" | "right";
+```
+
+### `DocumentLine`
+
+A source line's place in a document's structure, for a client that draws
+a compose view as a document (headings, flowing paragraphs, lists,
+quotes, code blocks, tables) rather than in character cells.
+
+Lines that `continues` join the block of the line above when it is one
+they can continue: a paragraph line joins a paragraph or a list item, a
+quote line a quote as deep, a code or table line a block of its kind.
+Every other line starts a block; a line with no document line is a
+paragraph of its own.
+
+```typescript
+type DocumentLine = {
+  kind: DocumentLineKind;
+  continues?: boolean;
+  /**
+  * A heading's level, 1 to 6.
+  */
+  level?: number;
+  /**
+  * A list item's nesting (0 outermost), a quote's (1 outermost).
+  */
+  depth?: number;
+  /**
+  * A list item's marker as drawn: `"•"`, `"1."`, `"☐"`, `"☑"`.
+  */
+  marker?: string;
+  /**
+  * A code block's language, on its opening line.
+  */
+  lang?: string;
+  /**
+  * A table line's row.
+  */
+  row?: DocumentTableRow;
+  /**
+  * On a table's delimiter row: each column's alignment.
+  */
+  align?: Array<DocumentAlign | null>;
+  /**
+  * A table row's cells, in order: each from where its text may start to
+  * where the next begins.
+  */
+  cells?: Array<DocumentRange>;
+  /**
+  * The line's markup.
+  */
+  markup?: Array<DocumentMarkup>;
+};
+```
+
+### `DocumentLineKind`
+
+What a source line is in a document's structure (`addDocumentLine`).
+
+```typescript
+type DocumentLineKind = "paragraph" | "heading" | "item" | "quote" | "code" | "table" | "rule";
+```
+
+### `DocumentMarkup`
+
+Source bytes `[start, end)` that are markup: a document hides them (or
+shows `text` in their place), except on a line holding a cursor, where
+they show as written.
+
+```typescript
+type DocumentMarkup = {
+  start: number;
+  end: number;
+  /**
+  * Drawn in the markup's place (an entity's character, a line break as
+  * `"\n"`); none: nothing.
+  */
+  text?: string;
+};
+```
+
+### `DocumentRange`
+
+A byte range of a buffer, `[start, end)`.
+
+```typescript
+type DocumentRange = {
+  start: number;
+  end: number;
+};
+```
+
+### `DocumentTableRow`
+
+A table line's row: its header, the delimiter row under it, or a body row.
+
+```typescript
+type DocumentTableRow = "header" | "delimiter" | "body";
+```
+
 ### `EditRule`
 
 One rule: when its key is pressed and the cursor's line matches, the

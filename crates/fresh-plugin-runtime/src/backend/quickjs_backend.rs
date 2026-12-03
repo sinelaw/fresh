@@ -5724,6 +5724,55 @@ impl JsEditorApi {
             .is_ok())
     }
 
+    #[plugin_api(section = "Document Structure")]
+    /// Declare what the line starting at `lineStart` is in the document
+    /// a compose view of the buffer shows (`DocumentLine`): its block, how
+    /// it continues the one above, and its markup.
+    ///
+    /// A client that draws a compose view as a document — the web client,
+    /// in a proportional font, with sized headings, flowing paragraphs and
+    /// tables — draws the buffer's lines as these blocks. There the blocks
+    /// take the place of the buffer's compose-only conceals, soft breaks,
+    /// virtual lines and virtual text, which draw the same document in
+    /// character cells; its overlays still style the text. The terminal
+    /// editor draws compose views in cells: it checks the declaration and
+    /// keeps nothing of it.
+    ///
+    /// Throws when `line` is not a `DocumentLine`.
+    pub fn add_document_line<'js>(
+        &self,
+        ctx: fresh_js::Ctx<'js>,
+        buffer_id: u32,
+        namespace: String,
+        line_start: u32,
+        #[plugin_api(ts_type = "DocumentLine")] line: fresh_js::Value<'js>,
+    ) -> fresh_js::Result<bool> {
+        let _ = (buffer_id, namespace, line_start);
+        fresh_js::serde::from_value::<fresh_core::api::DocumentLine>(line)
+            .map(|_| true)
+            .map_err(|e| throw_js(&ctx, &format!("addDocumentLine: {}", e)))
+    }
+
+    /// Remove namespace `namespace`'s document lines that start in
+    /// `[start, end)` (`addDocumentLine`).
+    pub fn clear_document_lines_in_range(
+        &self,
+        buffer_id: u32,
+        namespace: String,
+        start: u32,
+        end: u32,
+    ) -> bool {
+        let _ = (buffer_id, namespace, start, end);
+        true
+    }
+
+    /// Remove all of namespace `namespace`'s document lines
+    /// (`addDocumentLine`).
+    pub fn clear_document_line_namespace(&self, buffer_id: u32, namespace: String) -> bool {
+        let _ = (buffer_id, namespace);
+        true
+    }
+
     #[plugin_api(section = "File Explorer")]
     /// Set file explorer decorations for a namespace
     ///

@@ -2113,6 +2113,7 @@ function clearComposeDecorations(bufferId: number): void {
   editor.clearConcealNamespace(bufferId, "md-syntax");
   editor.clearSoftBreakNamespace(bufferId, "md-wrap");
   editor.clearScrollbarMarkers(bufferId, HEADING_MARKER_NS);
+  editor.clearDocumentLineNamespace(bufferId, DOC_NS);
 
   editor.refreshLines(bufferId);
 }
@@ -4232,6 +4233,136 @@ function computeRowWidths(bufferId: number, lines: LineInfoLike[]): boolean {
 
 
 // Register hooks
+// =============================================================================
+// Document structure, for a client that draws compose views as documents
+// =============================================================================
+//
+// The web client draws a compose view as a document — headings at their
+// sizes, paragraphs its browser flows, lists, quotes, code blocks and tables
+// as themselves — rather than in character cells. What each line is in that
+// document comes from here (`addDocumentLine`), read from the line with the
+// same helpers the conceal pass reads it with: the cells the passes above
+// draw are the same document, for a client that draws cells. As with every
+// per-line pass here, a line's declaration is decided from the line alone,
+// so a batch holding only an edited line redeclares it as a whole viewport
+// would.
+const DOC_NS = "md-doc";
+
+/** A table delimiter cell's column alignment (`:--`, `--:`, `:-:`). */
+function columnAlign(cell: string): DocumentAlign | null {
+  const c = cell.trim();
+  if (c.startsWith(":") && c.endsWith(":") && c.length > 1) return "center";
+  if (c.endsWith(":")) return "right";
+  if (c.startsWith(":")) return "left";
+  return null;
+}
+
+function declareDocumentLine(bufferId: number, line: LineInfoLike, verbatim: boolean | null): void {
+  const s = line.byte_start;
+  editor.clearDocumentLinesInRange(bufferId, DOC_NS, s, Math.max(line.byte_end, s + 1));
+  const t = lineText(line);
+  const at = (i: number) => charToByte(t, i, s);
+  const end = at(t.length);
+  const declare = (d: DocumentLine) => { editor.addDocumentLine(bufferId, DOC_NS, s, d); };
+  // The whole line is markup (a fence, a delimiter row, a rule).
+  const whole: DocumentMarkup[] = end > s ? [{ start: s, end }] : [];
+  // Markup from character `a` to `b` of the line.
+  const span = (a: number, b: number): DocumentMarkup[] => (b > a ? [{ start: at(a), end: at(b) }] : []);
+  // The inline markup the conceal pass hides (`**`, backticks, link targets,
+  // entities, drawn math), with what it shows in its place.
+  const inline = (): DocumentMarkup[] =>
+    findInlineSpans(t, bufferId).flatMap((sp) => sp.concealRanges.map((r) => (
+      r.replacement !== null
+        ? { start: at(r.start), end: at(r.end), text: r.replacement }
+        : { start: at(r.start), end: at(r.end) }
+    )));
+  // A hard break (two trailing spaces or a backslash): the trailing run
+  // hidden, the line break drawn as one.
+  const hardBreak = (): DocumentMarkup[] => {
+    const m = /( {2,}|\\)$/.exec(t);
+    if (!m || !line.content.endsWith("\n")) return [];
+    const nl = charToByte(line.content, line.content.length - 1, s);
+    return [...span(m.index, t.length), { start: end, end: nl + 1, text: "\n" }];
+  };
+
+  if (isCodeRegion(line.region)) {
+    if (line.region === "open") declare({ kind: "code", lang: getFenceLanguage(t), markup: whole });
+    else declare({ kind: "code", continues: true, markup: line.region === "close" ? whole : [] });
+    return;
+  }
+  // Raw HTML, front matter, an indented code block: shown as written.
+  if (verbatim === true) { declare({ kind: "code", continues: true }); return; }
+  if (t.trim() === "") return;
+
+  if (line.table) {
+    const role = line.table.role;
+    const row: DocumentTableRow = role === "row" ? "body" : role;
+    if (role === "delimiter") {
+      declare({ kind: "table", continues: true, row, align: tableCells(t).map(columnAlign), markup: whole });
+      return;
+    }
+    // A cell starts at the line's start (when no pipe leads) and at every
+    // pipe with text after it; a closing pipe, and each cell's pipe and the
+    // blanks around its text, are markup.
+    const pipes: number[] = [];
+    for (let x = 0; x < t.length; x++) if (t[x] === "|" && t[x - 1] !== "\\") pipes.push(x);
+    const cuts = pipes.length === 0 || t.slice(0, pipes[0]).trim() !== "" ? [0, ...pipes] : pipes;
+    const closed = cuts.length > 1 && t.slice(cuts[cuts.length - 1] + 1).trim() === "";
+    const close = closed ? cuts[cuts.length - 1] : t.length;
+    const bounds = closed ? cuts.slice(0, -1) : cuts;
+    const cells: DocumentRange[] = [];
+    const markup: DocumentMarkup[] = [...span(close, t.length)];
+    bounds.forEach((a, k) => {
+      const last = k + 1 === bounds.length;
+      const z = last ? close : bounds[k + 1];
+      const raw = t.slice(a, z);
+      const lead = (/^\|?\s*/.exec(raw) ?? [""])[0].length;
+      const trail = raw.length - raw.trimEnd().length;
+      cells.push({ start: at(a), end: last ? end : at(z) });
+      markup.push(...span(a, a + lead));
+      if (z - trail > a + lead) markup.push(...span(z - trail, z));
+    });
+    declare({ kind: "table", continues: role !== "header", row, cells, markup: [...markup, ...inline()] });
+    return;
+  }
+
+  if (/^(-{3,}|\*{3,}|_{3,})$/.test(t.trim())) { declare({ kind: "rule", markup: whole }); return; }
+
+  const heading = atxHeading(t);
+  if (heading) {
+    const [indent, markerLen, level] = heading;
+    declare({ kind: "heading", level, markup: [...span(0, indent + markerLen), ...inline()] });
+    return;
+  }
+
+  const item = listItemInfo(t, 0);
+  if (item) {
+    let markEnd = item.sourceIndent + item.markerLen;
+    const box = /^\[([ xX])\][ \t]+/.exec(t.slice(markEnd));
+    const marker = box !== null
+      ? (box[1] === " " ? "☐" : "☑")
+      : item.bullet !== null ? "•" : t.slice(item.sourceIndent, markEnd).trim();
+    if (box !== null) markEnd += box[0].length;
+    declare({
+      kind: "item", depth: Math.floor(item.sourceIndent / 2), marker,
+      markup: [...span(0, markEnd), ...inline(), ...hardBreak()],
+    });
+    return;
+  }
+
+  const run = quoteMarkerRun(t);
+  if (run) {
+    declare({
+      kind: "quote", continues: true, depth: quoteDepth(run.rendered),
+      markup: [...span(0, run.runEnd), ...inline(), ...hardBreak()],
+    });
+    return;
+  }
+
+  const lead = t.length - t.trimStart().length;
+  declare({ kind: "paragraph", continues: true, markup: [...span(0, lead), ...inline(), ...hardBreak()] });
+}
+
 editor.on("lines_changed", (data) => {
   // Gate on the batch's OWN compose flag, not on `getBufferInfo`. The two
   // answer the same question, but only this one is guaranteed to be about the
@@ -4557,6 +4688,9 @@ editor.on("lines_changed", (data) => {
   for (const block of blocks) {
     processFlowBlock(data.buffer_id, block, measure, blockIndents, specialBodyLineStarts);
   }
+
+  // What each line is in the document (for a client that draws one).
+  data.lines.forEach((line, i) => { declareDocumentLine(data.buffer_id, line, verbatim[i]); });
 
   // Special blocks: Mermaid diagrams and LaTeX Math blocks
   const cursorPos = composeCursor(data.buffer_id);
