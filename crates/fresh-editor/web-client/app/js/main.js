@@ -5,10 +5,12 @@
 // them) and starts it with the built-in plugins.
 
 import { filePath } from "./buffer.js";
+import { Pane } from "./view.js";
 import { rpc, session, failure } from "./rpc.js";
 import { App, scrollToFraction, lspPosition, lspOffset } from "./app.js";
 import { Keyboard, loadUserKeys } from "./keyboard.js";
 import { CopyPaste } from "./clipboard.js";
+import { LayoutMemory } from "./layout_memory.js";
 import { settingsOf, loadLocal, EDITOR_DEFAULTS } from "./settings.js";
 import { noEditorKeymap } from "./keymap.js";
 import { Editing, selectWord, selectLine, setBlock, toggleFoldAt, wordAt, bracketPair } from "./editing.js";
@@ -155,7 +157,7 @@ async function main() {
     commands: () => [...app.commands].filter(([, c]) => !c.hidden()).map(([id, c]) => ({ title: c.title, keys: keyboard.keyFor(id), source: c.source, run: () => { app.run(id, undefined); } })),
     buffers: () => [...app.buffers.values()].map((b) => ({ name: b.name, path: filePath(b.origin), modified: b.modified, stored: b.doc !== null, show: () => { app.showInTab(b); } })),
     root: () => app.root,
-    recent: () => app.recentFiles(),
+    recent: () => memory.recent(),
     open: (path) => { openInTab(path, null, 1); },
     openAt: (path, line, column) => { openInTab(path, line, column); },
     focus: () => { app.focusPane(app.activePane); },
@@ -342,6 +344,27 @@ async function main() {
     setStatus: (text) => { app.setStatus(text); },
   };
   const clipboard = new CopyPaste(clipboardEditor);
+  // What is open, remembered and put back: the layout and its active
+  // split, a split's tab host, a new split, laying out and drawing, the
+  // sidebar, a remembered tab's buffer, closing and focusing a split.
+  const memoryEditor /*: LayoutMemoryEditor */ = {
+    layout: () => app.layoutTree,
+    activePane: () => app.activePane,
+    setLayout: (tree, active) => { app.layoutTree = tree; app.activePane = active; },
+    tabHost: (p) => app.tabHost(p),
+    newPane: () => { const pane = new Pane(app.paneEditor); pane.listen(); return pane; },
+    relayout: () => { app.relayout(); },
+    sidebarShown: () => !$("#sidebar").classList.contains("hidden"),
+    showSidebar: (on) => { if (on) $("#sidebar").classList.remove("hidden"); else $("#sidebar").classList.add("hidden"); },
+    loadFile: (path) => app.loadFile(path),
+    loadUntitled: (n) => app.loadUntitled(n),
+    terminalBuffer: (id) => (app.terminals.has(id) ? [app.terminalBuffer(id)] : []),
+    closePane: (p) => app.closePane(p),
+    focusPane: (p) => { app.focusPane(p); },
+    renderAll: () => { app.renderAll(); },
+  };
+  const remembered = new Session();
+  const memory = new LayoutMemory(memoryEditor, remembered);
   const app = new App({
     settings: settingsOf(editorSettings.settings, loadLocal()),
     editorSettings: editorSettings.settings,
@@ -351,7 +374,8 @@ async function main() {
     editorStrings: lspStrings.strings,
     keyboard,
     clipboard,
-    session: new Session(),
+    memory,
+    session: remembered,
     workspace: ws,
     params: { get: queryParam },
     orchestrator: new Orchestrator(orchestratorEditor, hello.workspaces, hello.folders, hello.machines),

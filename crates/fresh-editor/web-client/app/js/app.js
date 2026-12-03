@@ -12,7 +12,7 @@ import { shownFrom, baseName } from "./paths.js";
 import { plural, interpolate } from "./words.js";
 import { hostText } from "./hosts.js";
 import { fileBuffer, virtualBuffer, terminalBuffer, terminalOf, ENSURE_AFTER, synced, whenSynced, opsSince, filePath, untitledNumber } from "./buffer.js";
-import { Pane, View, copyTab, cursorAt, selecting, sel, showsLineNumbers } from "./view.js";
+import { Pane, View, copyTab, selecting, sel, showsLineNumbers } from "./view.js";
 import { drawsDocument } from "./doc.js";
 import { Editing, put, KEEP, heldTexts, lineAt, addCursorVertical, shrinkSelection, unfoldAll, selectLine, foldAll, blockSelect, toggleFold } from "./editing.js";
 import { THEME } from "./highlight.js";
@@ -33,6 +33,8 @@ import { settingsOf, editorOf, localOf, saveLocal, changes } from "./settings.js
 import { EditorPlugins } from "./editor_plugins.js";
 import { Keyboard } from "./keyboard.js";
 import { CopyPaste, copyText, UNHELD_COPY } from "./clipboard.js";
+import { LayoutMemory } from "./layout_memory.js";
+import { leaf, fork, paneAt, forkAt, panesOf, leavesOf, everyPaneOf, withSplitBy, without } from "./splits.js";
 import { UnsavedMarks } from "./unsaved.js";
 import { WidgetPanels } from "./widgets.js";
 
@@ -40,83 +42,6 @@ import { WidgetPanels } from "./widgets.js";
 // The application: built by main.js from its parts (each made before it,
 // holding a getter for it), with the workspace the server said this page
 // views. Its constructor only sets fields; start() wires it up.
-// The editor area's layout: a pane, or a split of two layouts, side by
-// side ("h") or stacked ("v"), the first taking `size.ratio` of it (its
-// sash moves it), or — `size.fixed` — one side `cells` rows or columns
-// high or wide and the other the rest (it has no sash).
-// (Layout, Fork, Fixed: types/fresh.d.js.) A plugin's buffer group
-// (`createGroup`): `Group`, view.js.
-
-/** function leaf<P>(pane: P) => Layout<P> */
-function leaf(pane) { return { kind: "pane", pane }; }
-/** function fork<P>(dir: String, ratio: Number, a: Layout<P>, b: Layout<P>) => Layout<P> */
-function fork(dir, ratio, a, b) { return { kind: "split", fork: { dir, size: { ratio, fixed: [] }, a, b } }; }
-// A layout's pane when it is one, its split when it is one.
-/** function paneAt<P>(n: Layout<P>) => P | Null */
-function paneAt(n) { return n.kind === "pane" ? n.pane : null; }
-/** function forkAt<P>(n: Layout<P>) => Fork<P> | Null */
-function forkAt(n) { return n.kind === "split" ? n.fork : null; }
-// A plugin's buffer group (the editor's `createBufferGroup`): its panels,
-// each a split of its own, laid out in `tree`; it is a tab of split
-// `host`, shown in its place (`host.groupShown`). Its keys are its mode's
-// in every panel; `first` is the panel that takes them when it is shown
-// (types/fresh.d.js).
-// Its splits, in order: the layout's own, or in the place of one that
-// shows a buffer group, the group's panels.
-/** function panesOf(n: Layout<Pane>) => Pane[] */
-function panesOf(n) {
-  if (n.kind !== "pane") return [...panesOf(n.fork.a), ...panesOf(n.fork.b)];
-  const shown = n.pane.groupShown;
-  return shown.length > 0 ? panesOf(shown[0].tree) : [n.pane];
-}
-// The layout's own splits (each a tab bar of its own), groups aside.
-/** function leavesOf<P>(n: Layout<P>) => P[] */
-function leavesOf(n) { return n.kind === "pane" ? [n.pane] : [...leavesOf(n.fork.a), ...leavesOf(n.fork.b)]; }
-// Every split with tabs: those shown, those a group shows in the place
-// of, and the panels of the groups not shown (what keeps a buffer open).
-/** function everyPaneOf(n: Layout<Pane>) => Pane[] */
-function everyPaneOf(n) {
-  if (n.kind !== "pane") return [...everyPaneOf(n.fork.a), ...everyPaneOf(n.fork.b)];
-  return [n.pane, ...n.pane.groups.flatMap((g) => panesOf(g.tree))];
-}
-// `n` with pane `old` made `pair(old's leaf)` (a split of it and another;
-// a group's panel splits its whole group).
-/** function withSplitBy(
- *   n: Layout<Pane>,
- *   old: Pane,
- *   pair: (Layout<Pane>) => Layout<Pane>,
- * ) => Layout<Pane> */
-function withSplitBy(n, old, pair) {
-  if (n.kind === "pane") return everyPaneOf(n).includes(old) ? pair(n) : n;
-  const f = n.fork;
-  return { kind: "split", fork: { dir: f.dir, size: f.size, a: withSplitBy(f.a, old, pair), b: withSplitBy(f.b, old, pair) } };
-}
-// `n` without pane `p` (its sibling takes its split's place).
-/** function without<P>(n: Layout<P>, p: P) => Layout<P> */
-function without(n, p) {
-  if (n.kind === "pane") return n;
-  const f = n.fork;
-  if (paneAt(f.a) === p) return f.b;
-  if (paneAt(f.b) === p) return f.a;
-  return { kind: "split", fork: { dir: f.dir, size: f.size, a: without(f.a, p), b: without(f.b, p) } };
-}
-
-// The remembered layout's parts (types/fresh.d.js).
-/** function savedTab(ref: TabRef, pos: Number, top: Number, preview: Boolean) => SavedTab */
-function savedTab(ref, pos, top, preview) { return { ref, pos, top, preview }; }
-/** function tabFile(path: String) => TabRef */
-function tabFile(path) { return { kind: "file", path }; }
-/** function tabUntitled(n: Number) => TabRef */
-function tabUntitled(n) { return { kind: "untitled", n }; }
-/** function tabTerminal(term: Number) => TabRef */
-function tabTerminal(term) { return { kind: "terminal", term }; }
-// A tab's name in the remembered layout (which of a split's tabs shows).
-/** function refKey(ref: TabRef) => String */
-function refKey(ref) { return ref.kind === "file" ? ref.path : ref.kind === "untitled" ? `untitled:${ref.n}` : `terminal:${ref.term}`; }
-/** function savedPane(tabs: SavedTab[], active: String | Null) => SavedNode */
-function savedPane(tabs, active) { return { kind: "pane", tabs, active }; }
-/** function savedSplit(dir: String, ratio: Number, a: SavedNode, b: SavedNode) => SavedNode */
-function savedSplit(dir, ratio, a, b) { return { kind: "split", dir, ratio, a, b }; }
 
 // A language server's (line, character) as a byte offset in held lines
 // `L`, and back: byte `pos` on held line `i`. None where the lines are not
@@ -225,20 +150,6 @@ function modeKey(modes, mode, k) { return mode === null ? undefined : (modes.get
 /** function spot(remember: () => Undefined, restore: () => Undefined) => Spot */
 function spot(remember, restore) { return { remember, restore }; }
 
-// A tab's key, to find it again (a list of at most one).
-function tabKeys(b) { return tabRef(b).map(refKey); }
-// A list's first string (none: it is empty).
-/** function firstOf(xs: String[]) => String | Null */
-function firstOf(xs) { return xs.length > 0 ? some(xs[0]) : none(); }
-
-// What a tab shows, to restore it: a file, an untitled document or a
-// terminal (none: a plugin's buffer).
-function tabRef(b) {
-  for (const p of filePath(b.origin)) return [tabFile(p)];
-  for (const n of untitledNumber(b.origin)) return [tabUntitled(n)];
-  for (const id of terminalOf(b.source)) return [tabTerminal(id)];
-  return [];
-}
 
 export async function scrollToFraction(pane, f) {
   if (pane.shown.length === 0) return;
@@ -336,7 +247,6 @@ export class App {
     this.statusRuns = []; // its items' actions
     this.formats = noFormats(); // the server's languages, encodings and line endings, once asked (at most one)
     this.maximized = []; // the split filling the editor area: a list of at most one
-    this.restoring = true; // putting the remembered layout back: nothing is remembered meanwhile
     /** this.hl: Highlighting[] */
     this.hl = []; // the syntax engine, once loaded (a list of at most one)
     // The syntax engine as `start` loads it (what waits on it before then
@@ -361,6 +271,10 @@ export class App {
     // Copy, cut and paste in the active view (clipboard.js).
     /** this.clipboard: CopyPaste */
     this.clipboard = c.clipboard;
+    // What is open, remembered for the next visit and put back
+    // (layout_memory.js).
+    /** this.memory: LayoutMemory */
+    this.memory = c.memory;
     // The editor's whole configuration (`config.get`), as its plugins read
     // it (`getConfig`).
     /** this.editorConfig: EditorConfig */
@@ -475,12 +389,12 @@ export class App {
     // What was open in this workspace last time, unless a file is named;
     // then an agent's terminal not open in a tab opens in one, in front.
     const open = this.params.get("open");
-    if (!open) await this.restoreLayout();
+    if (!open) await this.memory.restore();
     for (const id of this.terminals.agents()) if (this.terminalViews(id).length === 0) this.showTerminal(id, this.activePane);
-    this.restoring = false;
-    this.rememberLayout();
-    window.addEventListener("pagehide", () => { this.rememberLayout(); this.session.flush(); });
-    document.addEventListener("visibilitychange", () => { if (document.hidden) { this.rememberLayout(); this.session.flush(); } });
+    this.memory.restoring = false;
+    this.memory.remember();
+    window.addEventListener("pagehide", () => { this.memory.remember(); this.session.flush(); });
+    document.addEventListener("visibilitychange", () => { if (document.hidden) { this.memory.remember(); this.session.flush(); } });
     this.host.emit("app.ready");
     if (open) await this.openFile(open, { line: null, column: 1, place: "tab", preview: null, focus: true });
     this.focusPane(this.activePane);
@@ -512,73 +426,6 @@ export class App {
 
   // ------------------------------------------------------------- the workspace's layout, remembered
 
-  // What is open, for the next visit (session.js): the splits and their
-  // ratios, each split's document tabs (a file by its path, an untitled
-  // document by its number) with their cursor and scroll, the active split
-  // and tab, and whether the sidebar and the terminal show.
-  layoutSnapshot() {
-    const tabs = (views) => views.flatMap((v) => tabRef(v.buf).map((ref) => savedTab(ref, v.primary.pos, v.top, v.preview)));
-    const node = (n) => {
-      const pane = paneAt(n), f = forkAt(n);
-      if (pane !== null) return savedPane(tabs(pane.views), firstOf(pane.shown.flatMap((v) => tabKeys(v.buf))));
-      return f !== null ? savedSplit(f.dir, f.size.ratio, node(f.a), node(f.b)) : savedPane([], null);
-    };
-    return { tree: node(this.layoutTree), active: leavesOf(this.layoutTree).indexOf(this.tabHost(this.activePane)), sidebar: !$("#sidebar").classList.contains("hidden") };
-  }
-  rememberLayout() {
-    if (this.restoring) return;
-    this.session.setLayout(this.layoutSnapshot());
-  }
-  // Put the remembered layout back: the splits, then each split's
-  // documents (one that cannot be opened any more is left out — an
-  // untitled one is there only while the server keeps it for its unsaved
-  // text — and a split left with none closes).
-  async restoreLayout() {
-    const s = this.session.layout;
-    if (s === null) return;
-    if (s.sidebar) $("#sidebar").classList.remove("hidden"); else $("#sidebar").classList.add("hidden");
-    const specs = [];
-    /** const build: (SavedNode) => Layout<Pane> */
-    const build = (n) => {
-      if (n.kind === "pane") { const pane = new Pane(this.paneEditor); pane.listen(); specs.push({ pane, tabs: n.tabs, active: n.active }); return leaf(pane); }
-      return fork(n.dir === "v" ? "v" : "h", clamp(n.ratio || 0.5, 0.05, 0.95), build(n.a), build(n.b));
-    };
-    this.layoutTree = build(s.tree);
-    this.activePane = specs[Math.max(0, Math.min(specs.length - 1, s.active | 0))].pane;
-    this.relayout();
-    for (const { pane, tabs, active: shown } of specs) {
-      for (const t of tabs) {
-        for (const b of await this.loadTab(t)) {
-          const v = pane.show(b, t.preview);
-          const pos = Math.max(0, Math.min(t.pos | 0, b.len));
-          v.cursors = [cursorAt(pos)];
-          v.setTop(Math.max(0, Math.min(t.top | 0, pos)));
-        }
-      }
-      for (const key of listOf(shown)) for (const v of pane.views.filter((x) => tabKeys(x.buf).includes(key)).slice(0, 1)) pane.show(v.buf, false);
-    }
-    for (const { pane } of specs) if (!pane.views.length && panesOf(this.layoutTree).length > 1) await this.closePane(pane);
-    this.focusPane(this.activePane);
-    this.renderAll();
-  }
-
-  // A remembered tab's buffer (a list of at most one: none when it cannot
-  // be opened any more).
-  /** method loadTab(t: SavedTab) => Promise<Buffer[]> */
-  async loadTab(t) {
-    const ref = t.ref;
-    try {
-      if (ref.kind === "file") return [await this.loadFile(ref.path)];
-      if (ref.kind === "untitled") return [await this.loadUntitled(ref.n)];
-      return this.terminals.has(ref.term) ? [this.terminalBuffer(ref.term)] : [];
-    } catch { return []; }
-  }
-
-  // Files opened lately in this workspace, the latest first.
-  noteRecent(path) {
-    this.session.setRecent([path, ...this.session.recent.filter((p) => p !== path)].slice(0, 30));
-  }
-  recentFiles() { return this.session.recent; }
 
   measure() {
     const s = document.createElement("span");
@@ -661,8 +508,8 @@ export class App {
           size.ratio = clamp(c.at + delta / Math.max(1, c.size), min, 1 - min);
           flex();
         },
-        end: () => { this.rememberLayout(); },
-        reset: () => { size.ratio = 0.5; flex(); this.rememberLayout(); },
+        end: () => { this.memory.remember(); },
+        reset: () => { size.ratio = 0.5; flex(); this.memory.remember(); },
       });
       d.append(a);
       d.append(s);
@@ -675,7 +522,7 @@ export class App {
     for (const p of panesOf(this.layoutTree)) setClass(p.el, "active", p === this.activePane);
     this.showMaximized();
     this.renderAll();
-    this.rememberLayout();
+    this.memory.remember();
   }
   // The sashes of the sidebar, the right dock and the bottom dock; their
   // sizes are remembered for the workspace.
@@ -908,7 +755,7 @@ export class App {
   showTerminal(id, p) {
     p.show(this.terminalBuffer(id), false);
     this.focusPane(p);
-    this.rememberLayout();
+    this.memory.remember();
   }
   // The split terminals go to: the active one if it shows a terminal, else
   // the last one that does, else a new one under the active split.
@@ -1026,7 +873,7 @@ export class App {
     if (!p.views.length && p.panelOf.length === 0 && leavesOf(this.layoutTree).length > 1) await this.closePane(p);
     this.renderAll();
     this.updateStatus();
-    this.rememberLayout();
+    this.memory.remember();
     return true;
   }
   // Whether closing `views` may let go of buffer `b`. When they are the
@@ -1082,7 +929,7 @@ export class App {
     // A tab a group is shown in shows the group.
     for (const g of this.groupInTab(pane, v.buf)) {
       if (!pane.groupShown.includes(g)) this.showGroup(g);
-      this.rememberLayout();
+      this.memory.remember();
       this.updateStatus();
       return;
     }
@@ -1094,7 +941,7 @@ export class App {
       if (panels.includes(this.activePane)) this.activePane = pane;
       this.relayout();
     }
-    this.rememberLayout();
+    this.memory.remember();
     // The keyboard follows to it, unless it is in a panel or the palette
     // (a list previewing what it selects keeps it).
     if (pane === this.activePane) {
@@ -1144,7 +991,7 @@ export class App {
   keep(v) {
     if (!v.keepOpen()) return;
     v.pane.renderTabs();
-    this.rememberLayout();
+    this.memory.remember();
   }
 
   // ------------------------------------------------------------- scrolling together
@@ -1253,7 +1100,7 @@ export class App {
       from.views.splice(i, 1);
       from.views.splice(index > i ? index - 1 : index, 0, v);
       from.renderTabs();
-      this.rememberLayout();
+      this.memory.remember();
       return;
     }
     if (!to.views.some((x) => x.buf === v.buf)) copyTab(v, to, index);
@@ -1263,7 +1110,7 @@ export class App {
     if (from.views.length === 0 && from.panelOf.length === 0 && leavesOf(this.layoutTree).length > 1) this.closePane(from);
     this.focusPane(to);
     this.renderAll();
-    this.rememberLayout();
+    this.memory.remember();
   }
   // Close the tabs of `pane` that `which(view, index)` picks, one at a
   // time (each may ask about unsaved changes; a cancel stops there).
@@ -1348,7 +1195,7 @@ export class App {
     if (pane.views.some((v) => v.buf === b)) return;
     pane.newTab(b, false);
     pane.renderTabs();
-    this.rememberLayout();
+    this.memory.remember();
   }
   // The buffer for an untitled document the server keeps (the page was
   // reloaded with its unsaved text).
@@ -1420,7 +1267,7 @@ export class App {
       const b = await this.loadFile(path);
       for (const f of from) this.pushHistory(f, f.primary.pos);
       const v = this.showBufferIn(target, b, place, { preview, focus });
-      for (const p of filePath(b.origin)) this.noteRecent(p);
+      for (const p of filePath(b.origin)) this.memory.noteRecent(p);
       for (const w of v.slice(0, 1)) for (const l of listOf(line)) await this.gotoLineIn(w, l - 1, column - 1, false);
       this.updateStatus();
       return v;
@@ -1574,7 +1421,7 @@ export class App {
         const info = await rpc("doc.save_as", { doc: b.doc, path, overwrite: st.exists });
         this.setInfo(b, info);
         b.modified = info.modified;
-        for (const p of filePath(b.origin)) this.noteRecent(p);
+        for (const p of filePath(b.origin)) this.memory.noteRecent(p);
         this.renderAll();
         this.updateStatus();
         this.unsaved.schedule(b);
@@ -2103,11 +1950,11 @@ export class App {
     cmd("view.zoomIn", "View: Zoom In", () => zoom(this.settings.zoom + 0.1));
     cmd("view.zoomOut", "View: Zoom Out", () => zoom(this.settings.zoom - 0.1));
     cmd("view.zoomReset", "View: Reset Zoom", () => zoom(1));
-    cmd("view.toggleSidebar", "View: Toggle Sidebar", () => { $("#sidebar").classList.toggle("hidden"); this.renderAll(); this.rememberLayout(); });
-    hiddenCmd("view.showSidebar", "View: Show Sidebar", () => { $("#sidebar").classList.remove("hidden"); this.renderAll(); this.rememberLayout(); });
+    cmd("view.toggleSidebar", "View: Toggle Sidebar", () => { $("#sidebar").classList.toggle("hidden"); this.renderAll(); this.memory.remember(); });
+    hiddenCmd("view.showSidebar", "View: Show Sidebar", () => { $("#sidebar").classList.remove("hidden"); this.renderAll(); this.memory.remember(); });
     cmd("file.recent", "File: Open Recent…", () => {
       const rel = (p) => shownFrom(this.root, p);
-      const list = this.recentFiles();
+      const list = this.memory.recent();
       if (!list.length) { this.setStatus("No recent files"); return; }
       this.prompt.open({
         title: "Open Recent",
