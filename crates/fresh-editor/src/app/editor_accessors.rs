@@ -767,13 +767,13 @@ impl Editor {
         }
     }
 
-    /// Whether `window_id` holds a live connection with a keepalive, rather than
-    /// a plain local backend or a dormant session's shell.
+    /// Whether `window_id` is on its remote backend (SSH, Kubernetes), rather
+    /// than a local one or a dormant session's local placeholder.
     #[cfg(feature = "plugins")]
     pub(crate) fn window_connection_is_live(&self, window_id: fresh_core::WindowId) -> bool {
         self.windows
             .get(&window_id)
-            .is_some_and(|w| w.connection.keepalive.lock().is_ok_and(|k| k.is_some()))
+            .is_some_and(|w| w.authority().session_spec().is_remote())
     }
 
     /// Adopt the now-active window's authority into the editor-wide caches,

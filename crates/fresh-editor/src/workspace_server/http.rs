@@ -238,6 +238,7 @@ fn forbidden() -> axum::response::Response {
 /// The server's routes.
 pub(crate) fn router(orch: Arc<Orchestrator>) -> axum::Router {
     use axum::routing::{get, post};
+    orch.hub.set_served();
     axum::Router::new()
         .route("/api", post(api))
         .route("/events", get(events))

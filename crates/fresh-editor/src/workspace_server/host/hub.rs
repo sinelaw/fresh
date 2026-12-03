@@ -16,7 +16,7 @@ use serde_json::Value;
 /// client it goes to (HTTP writes it out as JSON at its own edge).
 pub type Message = Arc<Value>;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc::{
     unbounded_channel as channel, UnboundedReceiver as Receiver, UnboundedSender as Sender,
@@ -33,9 +33,22 @@ struct Slot {
 pub struct Hub {
     clients: Mutex<HashMap<u64, Slot>>,
     next: AtomicU64,
+    /// Served over HTTP: clients that list the workspaces (browsers) can
+    /// connect, so the workspaces' status is followed for them.
+    served: AtomicBool,
 }
 
 impl Hub {
+    /// Clients may connect over HTTP from now on.
+    pub fn set_served(&self) {
+        self.served.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether clients may connect over HTTP.
+    pub fn served(&self) -> bool {
+        self.served.load(Ordering::SeqCst)
+    }
+
     /// A new client viewing `workspace`.
     pub fn register(&self, workspace: Option<u64>) -> u64 {
         let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;

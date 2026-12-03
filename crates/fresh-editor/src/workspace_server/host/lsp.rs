@@ -24,6 +24,7 @@
 
 use crate::config::Config;
 use crate::services::async_bridge::{AsyncBridge, AsyncMessage, LspServerStatus};
+use crate::services::authority::PathTranslation;
 use crate::services::lsp::async_handler::{LspHandle, ServerRequestHook};
 use crate::services::lsp::manager::{
     configure_lsp_servers, LspManager, LspSpawnResult, ServerHandle,
@@ -132,6 +133,36 @@ struct Shared {
     /// ([`Lsp::attach_editor`]): the bridges they read their client's
     /// messages from.
     editors: Mutex<Vec<AsyncBridge>>,
+    /// How the host's paths read on the servers' side (a container's
+    /// folder is mounted elsewhere in it): the workspace names files by
+    /// the host's paths, its servers by theirs.
+    translation: Option<PathTranslation>,
+}
+
+/// Every `file://` URI in `v` (values and keys: a `WorkspaceEdit`'s
+/// `changes` is keyed by URI) through `map`.
+fn map_uris(v: &mut Value, map: &dyn Fn(&Path) -> Option<PathBuf>) {
+    let uri = |s: &str| -> Option<String> {
+        if !s.starts_with("file://") {
+            return None;
+        }
+        path_to_file_uri(&map(&file_uri_to_path(s)?)?)
+    };
+    match v {
+        Value::String(s) => {
+            if let Some(m) = uri(s) {
+                *s = m;
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|x| map_uris(x, map)),
+        Value::Object(fields) => {
+            for (k, mut x) in std::mem::take(fields) {
+                map_uris(&mut x, map);
+                fields.insert(uri(&k).unwrap_or(k), x);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Hand `m` to an attached editor (one that went away takes nothing).
@@ -232,6 +263,21 @@ fn copy_for_editor(m: &AsyncMessage) -> Option<AsyncMessage> {
 }
 
 impl Shared {
+    /// `v`, which names files by the host's paths, as the servers name
+    /// them.
+    fn to_server_paths(&self, v: &mut Value) {
+        if let Some(t) = &self.translation {
+            map_uris(v, &|p| t.host_to_remote(p));
+        }
+    }
+
+    /// `v`, from a server, naming files by the host's paths.
+    fn to_host_paths(&self, v: &mut Value) {
+        if let Some(t) = &self.translation {
+            map_uris(v, &|p| t.remote_to_host(p));
+        }
+    }
+
     /// Route what the client reported: the server's own answers to it,
     /// what both read to both (a copy to the editors), and the rest (the
     /// answers to an attached editor's requests, its progress and logs) to
@@ -304,7 +350,8 @@ impl Shared {
         method: &str,
         params: Option<&Value>,
     ) -> Option<Value> {
-        let params = params.cloned().unwrap_or(Value::Null);
+        let mut params = params.cloned().unwrap_or(Value::Null);
+        self.to_host_paths(&mut params);
         match method {
             "workspace/applyEdit" => {
                 let mut params = params;
@@ -408,6 +455,9 @@ impl Shared {
                 let Some((language, sent)) = self.served(&server_name, &uri) else {
                     return;
                 };
+                let mut params = json!({"uri": uri, "diagnostics": diagnostics});
+                self.to_host_paths(&mut params);
+                let uri = params["uri"].as_str().unwrap_or_default().to_string();
                 // The client dropped a report older than what it last sent:
                 // this one is about that version, which the session knows
                 // by its own number.
@@ -418,7 +468,6 @@ impl Shared {
                         .get(&uri)
                         .and_then(|vs| vs.session(v))
                 });
-                let mut params = json!({"uri": uri, "diagnostics": diagnostics});
                 if let Some(v) = version {
                     params["version"] = json!(v);
                 }
@@ -433,7 +482,8 @@ impl Shared {
                 params,
                 ..
             } => {
-                let params = params.unwrap_or(Value::Null);
+                let mut params = params.unwrap_or(Value::Null);
+                self.to_host_paths(&mut params);
                 (self.on_notify)(&language, ServerEvent::Notification(&method, &params));
             }
             AsyncMessage::LspDiagnosticRefresh { language } => {
@@ -451,12 +501,18 @@ impl Shared {
                 params,
                 ..
             } => {
-                (self.on_request)(&language, &method, &params.unwrap_or(Value::Null));
+                let mut params = params.unwrap_or(Value::Null);
+                self.to_host_paths(&mut params);
+                (self.on_request)(&language, &method, &params);
             }
             AsyncMessage::PluginLspResponse {
                 request_id, result, ..
             } => {
                 if let Some((_, tx)) = self.pending.lock().unwrap().remove(&request_id) {
+                    let result = result.map(|mut v| {
+                        self.to_host_paths(&mut v);
+                        v
+                    });
                     #[allow(clippy::let_underscore_must_use)] // its asker may have given up
                     let _ = tx.send(result);
                 }
@@ -613,9 +669,17 @@ impl Server {
             return;
         };
         self.wait_for_room(&shared);
+        // Versions are kept by the workspace's name for the document.
+        let uri_text = params["textDocument"]["uri"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let mut params = params;
+        shared.to_server_paths(&mut params);
         let doc = &params["textDocument"];
-        let uri_text = doc["uri"].as_str().unwrap_or_default().to_string();
-        let uri = uri_text.parse::<lsp_types::Uri>().ok();
+        let uri = doc["uri"]
+            .as_str()
+            .and_then(|u| u.parse::<lsp_types::Uri>().ok());
         let sent = match (method, uri) {
             ("textDocument/didOpen", Some(uri)) => {
                 let text = doc["text"].as_str().unwrap_or_default().to_string();
@@ -745,6 +809,8 @@ impl Server {
             .lock()
             .unwrap()
             .insert(id, (self.language.clone(), tx));
+        let mut params = params;
+        shared.to_server_paths(&mut params);
         let sent = self.on_handle(&shared, |h| {
             h.send_plugin_request(id, method.to_string(), Some(params))
         });
@@ -1125,6 +1191,7 @@ impl Lsp {
             on_notify,
             on_request,
             editors: Mutex::default(),
+            translation: editor.path_translation.clone(),
         });
         let hook: ServerRequestHook = {
             let shared = Arc::downgrade(&shared);

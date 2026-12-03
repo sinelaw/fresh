@@ -237,6 +237,15 @@ impl Session {
                 == crate::services::workspace_trust::TrustLevel::Trusted
     }
 
+    /// Whether a terminal may start: the user's own shell runs unless the
+    /// workspace was not trusted here or its host's trust is Blocked (under
+    /// Restricted too, as in the editor: see `services::workspace_trust`).
+    fn runs_terminals(&self) -> bool {
+        self.trusted.load(Ordering::SeqCst)
+            && self.ws.authority.editor().workspace_trust.level()
+                != crate::services::workspace_trust::TrustLevel::Blocked
+    }
+
     /// The workspace's name: its root folder's.
     pub fn name(&self) -> String {
         self.ws
@@ -387,13 +396,18 @@ impl Session {
         self.publish_status();
     }
 
-    /// Look at the status every [`STATUS_EVERY`] while the session lives.
+    /// Look at the status every [`STATUS_EVERY`] while the session lives
+    /// and the server is served over HTTP: the status (its branch read off
+    /// the host's disk among it) is for the clients that list workspaces,
+    /// and only those connect over HTTP.
     fn follow_status(session: &Arc<Session>) {
         let weak = Arc::downgrade(session);
         std::thread::spawn(move || loop {
             std::thread::sleep(STATUS_EVERY);
             let Some(s) = weak.upgrade() else { return };
-            s.publish_status();
+            if s.hub.served() {
+                s.publish_status();
+            }
         });
     }
 
@@ -670,10 +684,10 @@ impl Session {
         size: (u16, u16),
         builder: portable_pty::CommandBuilder,
     ) -> Result<u64> {
-        if !self.trusted() {
+        if !self.runs_terminals() {
             fail!(
                 Untrusted,
-                "workspace is restricted: trust it to run terminals"
+                "workspace is not trusted: no terminals run in it"
             );
         }
         let id = self
@@ -1120,7 +1134,8 @@ impl Session {
     }
 
     /// A terminal in the workspace: the user's shell, or `command` in it
-    /// (an agent session). Refused while the workspace is restricted.
+    /// (an agent session). Refused while the workspace is not trusted
+    /// ([`Self::runs_terminals`]).
     pub fn open_terminal(
         &self,
         size: (u16, u16),
@@ -1128,10 +1143,10 @@ impl Session {
         command: Option<&str>,
         resume: Option<&str>,
     ) -> Result<u64> {
-        if !self.trusted() {
+        if !self.runs_terminals() {
             fail!(
                 Untrusted,
-                "workspace is restricted: trust it to run terminals"
+                "workspace is not trusted: no terminals run in it"
             );
         }
         let id = self
