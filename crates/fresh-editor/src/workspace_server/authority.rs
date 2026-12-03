@@ -86,22 +86,43 @@ impl Drop for Adopted {
     }
 }
 
-/// The workspace server of this process: the one every editor window is a
-/// client of (the session daemon's, once it has said so with
-/// [`set_process_server`]; else one started for the editor).
-pub fn process_server() -> Arc<Orchestrator> {
-    let mut slot = PROCESS_SERVER.lock().unwrap_or_else(|e| e.into_inner());
-    slot.get_or_insert_with(|| Arc::new(Orchestrator::new(false, None)))
+/// The workspace server of this process for the user whose registry is in
+/// `data_dir`: the one every editor window is a client of (the session
+/// daemon's, once it has said so with [`set_process_server`]; else one
+/// started for the editor, on that registry). A process has one user, so
+/// one server; tests with editors of several users in one process have one
+/// each.
+pub fn process_server(data_dir: &Path) -> Arc<Orchestrator> {
+    let mut servers = PROCESS_SERVERS.lock().unwrap_or_else(|e| e.into_inner());
+    servers
+        .entry(data_dir.to_path_buf())
+        .or_insert_with(|| {
+            let registry = crate::workspace_server::host::registry::Registry::at(
+                Arc::new(crate::model::filesystem::StdFileSystem),
+                data_dir.to_path_buf(),
+            );
+            let orch = Orchestrator::new(false, Some(registry));
+            if let Err(e) = orch.open_registry() {
+                tracing::warn!("workspace server: the dock was not read: {e:#}");
+            }
+            Arc::new(orch)
+        })
         .clone()
 }
 
-/// `orch` is this process's workspace server from now on: the windows the
-/// editor opens are its workspaces (a browser of it sees them).
-pub fn set_process_server(orch: Arc<Orchestrator>) {
-    *PROCESS_SERVER.lock().unwrap_or_else(|e| e.into_inner()) = Some(orch);
+/// `orch`, on the registry in `data_dir`, is this process's workspace
+/// server from now on: the windows the editor opens are its workspaces (a
+/// browser of it sees them).
+pub fn set_process_server(data_dir: &Path, orch: Arc<Orchestrator>) {
+    PROCESS_SERVERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(data_dir.to_path_buf(), orch);
 }
 
-static PROCESS_SERVER: std::sync::Mutex<Option<Arc<Orchestrator>>> = std::sync::Mutex::new(None);
+static PROCESS_SERVERS: std::sync::Mutex<
+    std::collections::BTreeMap<std::path::PathBuf, Arc<Orchestrator>>,
+> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 /// A window's connection (any backend: this machine, SSH, a container) as
 /// a client of this process's workspace server, in process: no port, no
@@ -115,6 +136,7 @@ static PROCESS_SERVER: std::sync::Mutex<Option<Arc<Orchestrator>>> = std::sync::
 /// connection that is already a client of the server is that client.
 pub fn serve(
     connection: Arc<Connection>,
+    data_dir: &Path,
     root: &Path,
     stable_id: Option<&str>,
     config: Option<&crate::config::Config>,
@@ -122,7 +144,7 @@ pub fn serve(
     if connection.authority.shared_docs.is_some() {
         return connection;
     }
-    let orch = process_server();
+    let orch = process_server(data_dir);
     let name = if connection.authority.display_label.is_empty() {
         "local".to_string()
     } else {
@@ -1321,12 +1343,14 @@ mod tests {
         std::fs::write(root.join("a.txt"), "hello\n").unwrap();
 
         let state_dir = tempfile::tempdir().unwrap();
+        let dirs = crate::config_io::DirectoryContext::for_testing(state_dir.path());
+        let data_dir = dirs.data_dir.clone();
         let mut ed = crate::app::Editor::for_test(
             fresh_editor_core::config::Config::default(),
             80,
             24,
             Some(root.clone()),
-            crate::config_io::DirectoryContext::for_testing(state_dir.path()),
+            dirs,
             crate::view::color_support::ColorCapability::TrueColor,
             Arc::new(fresh_editor_core::model::filesystem::StdFileSystem),
             None,
@@ -1337,7 +1361,7 @@ mod tests {
         )
         .unwrap();
         // The window's workspace on the process's server.
-        let orch = process_server();
+        let orch = process_server(&data_dir);
         let workspace = orch
             .list()
             .iter()

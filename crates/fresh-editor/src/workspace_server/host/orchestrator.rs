@@ -125,10 +125,10 @@ impl Record {
         })
     }
 
-    /// Write it into its file in `registry`.
-    fn keep(&self, registry: &Registry) {
+    /// What the registry keeps of it beyond its folder, name and host.
+    fn kept(&self) -> Kept {
         let m = &self.meta;
-        let kept = Kept {
+        Kept {
             trusted: self.trusted,
             folder: m.folder.clone(),
             pinned: m.pinned,
@@ -136,14 +136,29 @@ impl Record {
             worked: m.worked,
             worktree: m.worktree.clone(),
             resume: m.resume.clone(),
-        };
+        }
+    }
+
+    /// Write it into its file in `registry`.
+    fn keep(&self, registry: &Registry) {
+        let m = &self.meta;
         let written = registry.write(&crate::workspace_server::host::registry::Record {
             stable_id: &m.stable_id,
             root: Path::new(&self.root),
             name: m.name.as_deref(),
             host: &m.host,
-            kept: &kept,
+            kept: &self.kept(),
         });
+        if let Err(e) = written {
+            tracing::warn!("workspace {}: {e:#}", self.id);
+        }
+    }
+
+    /// Write its state (agents running, when worked in) into its file in
+    /// `registry`; its folder, name and host are written when they change.
+    fn keep_state(&self, registry: &Registry) {
+        let written =
+            registry.write_kept(Path::new(&self.root), &self.meta.stable_id, &self.kept());
         if let Err(e) = written {
             tracing::warn!("workspace {}: {e:#}", self.id);
         }
@@ -388,6 +403,14 @@ pub struct Orchestrator {
     /// Held while a workspace is found or made for a folder, so two asking
     /// for one folder at once get one workspace.
     joining: Mutex<()>,
+    /// The whole registry has been read ([`Self::load`]): until something
+    /// lists every workspace, only the folders asked for are read.
+    loaded: std::sync::atomic::AtomicBool,
+    /// The workspaces a client of the server asked for (opened from the
+    /// dock, viewed, started again, taken up with their agents): they stay
+    /// started when the last editor window on them goes. Others a window
+    /// started go back to sleep with it.
+    held: Mutex<std::collections::HashSet<u64>>,
 }
 
 /// How a new workspace's folder is made: a new git worktree, on a new
@@ -484,6 +507,8 @@ impl Orchestrator {
             adopted: Mutex::default(),
             windows: Mutex::default(),
             joining: Mutex::default(),
+            loaded: std::sync::atomic::AtomicBool::new(false),
+            held: Mutex::default(),
         }
     }
 
@@ -568,16 +593,77 @@ impl Orchestrator {
     /// The workspace kept for `root` that an editor launched there reopens
     /// ([`registry::pick_active_window_for_cwd`]), by its stable id.
     pub fn reopened_at(&self, root: &Path) -> Option<String> {
-        let registry = self.store.as_ref()?;
-        let found = registry::read_persisted_windows(
-            registry.fs.as_ref(),
-            &registry.data_dir,
-            root,
-            registry::WorkspaceScope::LaunchDir,
-        )?;
+        let found = self.registered(root, registry::WorkspaceScope::LaunchDir)?;
         registry::pick_active_window_for_cwd(Some(&found), root)?
             .stable_id
             .clone()
+    }
+
+    /// The workspaces the registry keeps in `scope` of `at` (an editor's
+    /// windows are built from these), each listed by the server from now
+    /// on, asleep until something asks for it. None without a registry.
+    pub(crate) fn registered(
+        &self,
+        at: &Path,
+        scope: registry::WorkspaceScope,
+    ) -> Option<registry::PersistedWindows> {
+        let store = self.store.as_ref()?;
+        if scope == registry::WorkspaceScope::All {
+            self.loaded.store(true, Ordering::SeqCst);
+        }
+        let found =
+            registry::read_persisted_windows(store.fs.as_ref(), &store.data_dir, at, scope)?;
+        self.found(&found.windows);
+        Some(found)
+    }
+
+    /// The folder of the local workspace focused last, of all the registry
+    /// keeps ([`registry::last_used_workspace_root`]).
+    pub fn last_used_root(&self) -> Option<PathBuf> {
+        let all = self.store.as_ref()?.data_dir.clone();
+        registry::last_used_workspace_root(self.registered(&all, registry::WorkspaceScope::All)?)
+    }
+
+    /// List the workspaces in `found` the server does not know yet, asleep.
+    fn found(&self, found: &[PersistedWindow]) {
+        let mut known: std::collections::HashSet<String> = self
+            .sessions
+            .lock()
+            .unwrap()
+            .values()
+            .map(|s| s.meta().stable_id)
+            .collect();
+        let mut asleep = self.asleep.lock().unwrap();
+        known.extend(asleep.values().map(|(r, _)| r.meta.stable_id.clone()));
+        for e in found {
+            if e.stable_id.as_ref().is_none_or(|sid| known.contains(sid)) {
+                continue;
+            }
+            let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+            if let Some(r) = Record::found(id, e.clone()) {
+                known.insert(r.meta.stable_id.clone());
+                asleep.insert(id, (r, None));
+            }
+        }
+    }
+
+    /// Read the registry's workspaces at `root`, or, with none, all of
+    /// them (once).
+    fn load(&self, root: Option<&Path>) {
+        let Some(store) = &self.store else {
+            return;
+        };
+        match root {
+            Some(root) => {
+                self.registered(root, registry::WorkspaceScope::LaunchDir);
+            }
+            None => {
+                if !self.loaded.load(Ordering::SeqCst) {
+                    let all = store.data_dir.clone();
+                    self.registered(&all, registry::WorkspaceScope::All);
+                }
+            }
+        }
     }
 
     pub fn session(&self, id: u64) -> Option<Arc<Session>> {
@@ -587,6 +673,7 @@ impl Orchestrator {
     /// Every workspace, in the order opened: the started ones, and the ones
     /// asleep (no `status`; `error` when one could not be started).
     pub fn list(&self) -> Vec<Value> {
+        self.load(None);
         let sessions: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
         let mut out: Vec<(u64, Value)> = sessions.iter().map(|s| (s.id, s.entry())).collect();
         for (id, (r, why)) in self.asleep.lock().unwrap().iter() {
@@ -745,13 +832,22 @@ impl Orchestrator {
         }
     }
 
-    /// Write every started workspace the registry keeps down, with the
-    /// agents running in each now, and the dock.
+    /// Write the state of session `s` down (not its name: a client may
+    /// have renamed it since), when the registry keeps it.
+    fn keep_session_state(&self, s: &Session) {
+        if let (false, Some(registry)) = (self.adopted.lock().unwrap().contains(&s.id), &self.store)
+        {
+            s.record().keep_state(registry);
+        }
+    }
+
+    /// Write the state of every started workspace the registry keeps
+    /// down, with the agents running in each now, and the dock.
     fn save(&self) {
         self.keep_dock();
         let sessions: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
         for s in sessions {
-            self.keep_session(&s);
+            self.keep_session_state(&s);
         }
     }
 
@@ -760,6 +856,32 @@ impl Orchestrator {
     /// them up. A registry that can't be read is an error: nothing is
     /// listed, so nothing is written over it.
     pub fn restore(&self) -> Result<()> {
+        self.open_registry()?;
+        self.load(None);
+        let agents: Vec<u64> = self
+            .asleep
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, (r, _))| r.trusted && !r.meta.resume.is_empty())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in agents {
+            match self.wake(id, None) {
+                Ok(_) => {
+                    self.held.lock().unwrap().insert(id);
+                }
+                Err(e) => tracing::warn!("workspace {id}: its agents were not taken up: {e:#}"),
+            }
+        }
+        Ok(())
+    }
+
+    /// The dock's folders and machines from the registry, with the files a
+    /// server kept before it was the registry's folded in. The workspaces
+    /// are read as they are asked for ([`Self::load`]). An editor's server
+    /// does this much; [`Self::restore`] the rest.
+    pub fn open_registry(&self) -> Result<()> {
         let Some(registry) = &self.store else {
             return Ok(());
         };
@@ -767,23 +889,6 @@ impl Orchestrator {
         let dock: Dock = registry.dock()?;
         *self.folders.lock().unwrap() = dock.folders;
         *self.machines.lock().unwrap() = dock.machines;
-        let mut agents = Vec::new();
-        for e in registry.read(None) {
-            let id = self.next.load(Ordering::SeqCst) + 1;
-            let Some(r) = Record::found(id, e) else {
-                continue;
-            };
-            self.next.store(id, Ordering::SeqCst);
-            if r.trusted && !r.meta.resume.is_empty() {
-                agents.push(id);
-            }
-            self.asleep.lock().unwrap().insert(id, (r, None));
-        }
-        for id in agents {
-            if let Err(e) = self.wake(id, None) {
-                tracing::warn!("workspace {id}: its agents were not taken up: {e:#}");
-            }
-        }
         Ok(())
     }
 
@@ -931,6 +1036,9 @@ impl Orchestrator {
             .host
             .spec(Some(&root))
             .map_err(|e| err(Code::BadRequest, e.to_string()))?;
+        if kept.is_some() {
+            self.load(Some(&root));
+        }
         let _joining = self.joining.lock().unwrap();
         let same = self.open_at(&authority.name(), &authority.fs(), &root);
         let asleep = match (&same, &kept) {
@@ -963,6 +1071,7 @@ impl Orchestrator {
                 (s, true)
             }
         };
+        self.held.lock().unwrap().insert(session.id);
         drop(_joining);
         if added {
             self.hub
@@ -1021,6 +1130,9 @@ impl Orchestrator {
         stable_id: Option<&str>,
         config: Option<&Config>,
     ) -> Arc<Session> {
+        if stable_id.is_some() {
+            self.load(Some(&root));
+        }
         let _joining = self.joining.lock().unwrap();
         if let Some(session) = self.open_at(&host.name(), &host.fs(), &root) {
             *self.windows.lock().unwrap().entry(session.id).or_default() += 1;
@@ -1072,8 +1184,9 @@ impl Orchestrator {
     }
 
     /// A window that was a client of workspace `id` ([`Self::adopt`]) is
-    /// gone. When it was the last, and the registry does not keep the
-    /// workspace, what it ran there stops and its documents are forgotten.
+    /// gone. When it was the last, and no client of the server asked for
+    /// the workspace, what it ran there stops and its documents are
+    /// forgotten: one the registry keeps goes back to sleep, listed still.
     pub fn release(&self, id: u64) {
         let _joining = self.joining.lock().unwrap();
         {
@@ -1087,15 +1200,27 @@ impl Orchestrator {
             }
             windows.remove(&id);
         }
-        if !self.adopted.lock().unwrap().remove(&id) {
+        if self.held.lock().unwrap().contains(&id) {
             return;
         }
         let Some(session) = self.sessions.lock().unwrap().remove(&id) else {
             return;
         };
+        if self.adopted.lock().unwrap().remove(&id) {
+            session.shutdown();
+            self.hub
+                .broadcast(&json!({"ev": "workspace.removed", "workspace": id}));
+            return;
+        }
+        let record = session.record();
+        if let Some(registry) = &self.store {
+            record.keep_state(registry);
+        }
         session.shutdown();
-        self.hub
-            .broadcast(&json!({"ev": "workspace.removed", "workspace": id}));
+        self.hub.broadcast(
+            &json!({"ev": "workspace.changed", "workspace": asleep_entry(&record, None)}),
+        );
+        self.asleep.lock().unwrap().insert(id, (record, None));
     }
 
     /// Close a workspace: stop everything it runs on its host and forget
@@ -1138,6 +1263,7 @@ impl Orchestrator {
             fail!(BadRequest, "{} is not a worktree", session.name());
         }
         self.sessions.lock().unwrap().remove(&id);
+        self.held.lock().unwrap().remove(&id);
         session.shutdown();
         let kept = !self.adopted.lock().unwrap().remove(&id);
         if let (true, Some(registry)) = (kept, &self.store) {
@@ -1156,9 +1282,42 @@ impl Orchestrator {
         Ok(())
     }
 
+    /// Forget every workspace kept at `root` on this machine that is not
+    /// started: they are no longer listed (clients are told), and the
+    /// registry's files for the folder go.
+    pub fn forget(&self, root: &Path) -> Result<()> {
+        let key = registry::canonical_key(root);
+        let gone: Vec<u64> = {
+            let mut asleep = self.asleep.lock().unwrap();
+            let ids: Vec<u64> = asleep
+                .iter()
+                .filter(|(_, (r, _))| {
+                    !r.meta.host.is_remote() && registry::canonical_key(Path::new(&r.root)) == key
+                })
+                .map(|(id, _)| *id)
+                .collect();
+            for id in &ids {
+                asleep.remove(id);
+            }
+            ids
+        };
+        for id in gone {
+            self.hub
+                .broadcast(&json!({"ev": "workspace.removed", "workspace": id}));
+        }
+        if let Some(registry) = &self.store {
+            registry
+                .remove_root(root)
+                .map_err(|e| err(Code::Failed, format!("{e:#}")))?;
+        }
+        Ok(())
+    }
+
     /// Open again a workspace that could not be.
     fn retry(&self, id: u64) -> Result<Value> {
-        Ok(self.wake(id, None)?.entry())
+        let s = self.wake(id, None)?;
+        self.held.lock().unwrap().insert(id);
+        Ok(s.entry())
     }
 
     /// A workspace's name, folder or pin.
@@ -1182,10 +1341,16 @@ impl Orchestrator {
                 meta.pinned = p;
             }
         };
+        // Its name is written when it is what changed.
+        let named = r.name.is_some();
         let entry = match self.session(id) {
             Some(s) => {
                 s.edit_meta(edit);
-                self.keep_session(&s);
+                if named {
+                    self.keep_session(&s);
+                } else {
+                    self.keep_session_state(&s);
+                }
                 s.entry()
             }
             None => {
@@ -1194,7 +1359,11 @@ impl Orchestrator {
                     .get_mut(&id)
                     .ok_or_else(|| err(Code::NotFound, format!("no workspace {id}")))?;
                 edit(&mut r.meta);
-                self.keep(r);
+                match (&self.store, named) {
+                    (Some(registry), true) => r.keep(registry),
+                    (Some(registry), false) => r.keep_state(registry),
+                    (None, _) => {}
+                }
                 asleep_entry(r, why.as_deref())
             }
         };
@@ -1296,7 +1465,7 @@ impl Orchestrator {
                 let f = s.meta().folder;
                 if let Some(n) = moved(&f, &from, &to) {
                     s.edit_meta(|meta| meta.folder = n);
-                    self.keep_session(&s);
+                    self.keep_session_state(&s);
                     self.hub
                         .broadcast(&json!({"ev": "workspace.changed", "workspace": s.entry()}));
                 }
@@ -1304,7 +1473,9 @@ impl Orchestrator {
             for (r, why) in self.asleep.lock().unwrap().values_mut() {
                 if let Some(n) = moved(&r.meta.folder, &from, &to) {
                     r.meta.folder = n;
-                    self.keep(r);
+                    if let Some(registry) = &self.store {
+                        r.keep_state(registry);
+                    }
                     self.hub.broadcast(
                         &json!({"ev": "workspace.changed", "workspace": asleep_entry(r, why.as_deref())}),
                     );
@@ -1340,6 +1511,9 @@ impl Orchestrator {
             Some(id) => self.session(id).or_else(|| self.wake(id, None).ok()),
             None => self.sessions.lock().unwrap().values().next().cloned(),
         };
+        if let Some(s) = &session {
+            self.held.lock().unwrap().insert(s.id);
+        }
         let id = self.hub.register(session.as_ref().map(|s| s.id));
         json!({
             "client": id,
@@ -1990,8 +2164,10 @@ mod tests {
     fn declared_machines_are_listed_and_removed() {
         let (state, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let ssh = |target: &str| json!({"kind": "ssh", "target": target});
+        // Declared in a server's file from before the registry, folded in.
+        std::fs::create_dir_all(state.path().join("workspace-server")).unwrap();
         std::fs::write(
-            state.path().join("orchestrator.json"),
+            state.path().join("workspace-server/orchestrator-7777.json"),
             json!({"machines": [
                 {"name": "build", "host": ssh("build.invalid")},
                 {"name": "gpu", "host": ssh("gpu.invalid")},

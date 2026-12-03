@@ -272,6 +272,31 @@ impl Registry {
         .map_err(|e| anyhow::anyhow!("{}: not saved: {e}", path.display()))
     }
 
+    /// Write the server's state of a workspace (`kept`) into its file, when
+    /// it has one, leaving the rest (its name, its window's layout) as it
+    /// is: what the server learns as it runs, written without writing over
+    /// what a client of it changed.
+    pub fn write_kept(&self, root: &Path, stable_id: &str, kept: &Kept) -> anyhow::Result<()> {
+        let path = self.file(root, stable_id);
+        if !self.fs.exists(path.as_host()) {
+            return Ok(());
+        }
+        update_file(self.fs.as_ref(), &path, |o| {
+            o.insert(
+                "registry".into(),
+                serde_json::to_value(kept).unwrap_or(serde_json::Value::Null),
+            );
+        })
+        .map_err(|e| anyhow::anyhow!("{}: not saved: {e}", path.display()))
+    }
+
+    /// Forget every workspace at `root`: their files go, legacy ones too.
+    pub fn remove_root(&self, root: &Path) -> anyhow::Result<()> {
+        let _one = FILES.lock().unwrap_or_else(|e| e.into_inner());
+        crate::workspace::Workspace::delete_in(&workspaces_dir(&self.data_dir), root)
+            .map_err(|e| anyhow::anyhow!("{}: not forgotten: {e}", root.display()))
+    }
+
     /// Forget the workspace `stable_id` at `root`: its file goes.
     pub fn remove(&self, root: &Path, stable_id: &str) {
         let path = self.file(root, stable_id);
@@ -857,11 +882,7 @@ pub(crate) fn pick_active_window_for_cwd<'a>(
 /// launch stays in the current directory.
 ///
 /// Reads the whole registry, so it is asked only when the setting is on.
-pub(crate) fn last_used_workspace_root(
-    filesystem: &(dyn crate::model::filesystem::FileSystem + Send + Sync),
-    data_dir: &Path,
-) -> Option<PathBuf> {
-    let env = read_persisted_windows(filesystem, data_dir, data_dir, WorkspaceScope::All)?;
+pub(crate) fn last_used_workspace_root(env: PersistedWindows) -> Option<PathBuf> {
     env.windows
         .into_iter()
         .filter(|w| w.last_focused_at.is_some() && is_local_authority_spec(&w.authority_spec))

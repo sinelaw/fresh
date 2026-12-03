@@ -1353,6 +1353,11 @@ struct WorkspaceFileIdentity {
 /// before it counts. Unparseable files are skipped (a torn write just
 /// means "not a workspace").
 fn candidate_files_for_root(working_dir: &Path) -> io::Result<Vec<WorkspaceFileIdentity>> {
+    candidate_files_in(&get_workspaces_dir()?, working_dir)
+}
+
+/// [`candidate_files_for_root`] in the workspaces directory `dir`.
+fn candidate_files_in(dir: &Path, working_dir: &Path) -> io::Result<Vec<WorkspaceFileIdentity>> {
     let target = working_dir
         .canonicalize()
         .unwrap_or_else(|_| working_dir.to_path_buf());
@@ -1363,8 +1368,7 @@ fn candidate_files_for_root(working_dir: &Path) -> io::Result<Vec<WorkspaceFileI
         .map(|key| format!("{key}."))
         .collect();
 
-    let dir = get_workspaces_dir()?;
-    let entries = match std::fs::read_dir(&dir) {
+    let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e),
@@ -1746,8 +1750,14 @@ impl Workspace {
     /// behind for the next boot to rediscover. The first hard error (if any)
     /// is returned after every candidate has been attempted.
     pub fn delete(working_dir: &Path) -> Result<(), WorkspaceError> {
+        Self::delete_in(&get_workspaces_dir()?, working_dir)
+    }
+
+    /// [`Self::delete`] in the workspaces directory `dir` (a registry's:
+    /// the workspace server forgets a folder's workspaces with it).
+    pub fn delete_in(dir: &Path, working_dir: &Path) -> Result<(), WorkspaceError> {
         let mut first_err: Option<io::Error> = None;
-        for ident in candidate_files_for_root(working_dir)? {
+        for ident in candidate_files_in(dir, working_dir)? {
             if let Err(e) = std::fs::remove_file(&ident.path) {
                 if e.kind() == io::ErrorKind::NotFound {
                     continue;

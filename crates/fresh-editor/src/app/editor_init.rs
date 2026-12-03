@@ -678,6 +678,7 @@ pub(super) fn build_persisted_window_shells(
         } else {
             crate::workspace_server::authority::serve(
                 connection,
+                &dir_context.data_dir,
                 &ps.root,
                 ps.stable_id.as_deref(),
                 Some(&shell_resources.config),
@@ -1329,12 +1330,10 @@ impl Editor {
         // — with hundreds of workspace files, reading them all was most of a
         // plain `fresh FILE`'s startup.
         use crate::workspace_server::host::registry::WorkspaceScope;
-        let persisted_env = crate::workspace_server::host::registry::read_persisted_windows(
-            orchestrator_filesystem.as_ref(),
-            &dir_context.data_dir,
-            &working_dir,
-            WorkspaceScope::LaunchDir,
-        );
+        // Through the workspace server: its registry is this list.
+        let persisted_env =
+            crate::workspace_server::authority::process_server(&dir_context.data_dir)
+                .registered(&working_dir, WorkspaceScope::LaunchDir);
         tracing::debug!("editor_init: reading persisted plugin state");
         let plugin_global_state = crate::app::plugin_global_state::read_persisted_plugin_state(
             orchestrator_filesystem.as_ref(),
@@ -1676,6 +1675,7 @@ impl Editor {
         } else {
             crate::workspace_server::authority::serve(
                 connection,
+                &dir_context.data_dir,
                 &active_root,
                 picked_active.and_then(|w| w.stable_id.as_deref()),
                 Some(&config_arc),

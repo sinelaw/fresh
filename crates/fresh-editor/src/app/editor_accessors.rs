@@ -753,6 +753,7 @@ impl Editor {
         #[cfg(feature = "runtime")]
         let connection = crate::workspace_server::authority::serve(
             connection,
+            &self.dir_context.data_dir,
             root,
             stable_id,
             Some(&self.config),

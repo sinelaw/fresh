@@ -3,23 +3,19 @@
 //! as windows when something first needs it, and where a bare `fresh`
 //! opens.
 
-use crate::workspace_server::host::registry::{
-    canonical_key, read_persisted_windows, WorkspaceScope,
-};
+use crate::workspace_server::authority::process_server;
+use crate::workspace_server::host::registry::{canonical_key, WorkspaceScope};
 use std::path::PathBuf;
 
 use super::Editor;
 
 impl Editor {
-    /// See [`last_used_workspace_root`]. For the launch paths, which decide
+    /// See [`crate::workspace_server::host::orchestrator::Orchestrator::last_used_root`]. For the launch paths, which decide
     /// the working directory before an editor exists.
     pub fn last_used_workspace_root(
         dir_context: &crate::config_io::DirectoryContext,
     ) -> Option<PathBuf> {
-        crate::workspace_server::host::registry::last_used_workspace_root(
-            &crate::model::filesystem::StdFileSystem,
-            &dir_context.data_dir,
-        )
+        process_server(&dir_context.data_dir).last_used_root()
     }
 
     /// Bring every persisted workspace into the editor, once. A launch starts
@@ -40,13 +36,9 @@ impl Editor {
         }
         self.all_workspaces_loaded = true;
         let start = std::time::Instant::now();
-        let local = crate::model::filesystem::StdFileSystem;
-        let Some(mut env) = read_persisted_windows(
-            &local,
-            &self.dir_context.data_dir,
-            self.working_dir(),
-            WorkspaceScope::All,
-        ) else {
+        let Some(mut env) = process_server(&self.dir_context.data_dir)
+            .registered(self.working_dir(), WorkspaceScope::All)
+        else {
             return;
         };
         // Already here: the launch directory's workspaces, and any window

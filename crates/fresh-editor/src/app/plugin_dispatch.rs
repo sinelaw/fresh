@@ -1486,7 +1486,10 @@ impl Editor {
                 // boot-time discovery can't rediscover it. Best-effort, like
                 // discovery's own GC: a failed unlink just leaves the file to
                 // be retried next launch rather than aborting the delete.
-                if let Err(e) = crate::workspace::Workspace::delete(&root) {
+                if let Err(e) =
+                    crate::workspace_server::authority::process_server(&self.dir_context.data_dir)
+                        .forget(&root)
+                {
                     tracing::warn!(
                         "DeleteWorkspace: could not forget workspace for {:?}: {e}",
                         root
