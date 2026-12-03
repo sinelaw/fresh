@@ -157,3 +157,72 @@ fn test_typing_inside_fence_is_highlighted() {
         "code typed into a fence must be highlighted by the fence language"
     );
 }
+
+/// A fence language name containing `+` renders in one color. The bundled
+/// Markdown grammar matched the name as `[\w-]*`, so on ```` ```c++ ```` only
+/// the `c` got the language-name color and `++` was left plain (issue #3885).
+#[test]
+fn test_markdown_fence_language_name_with_plus_is_one_color() {
+    let mut harness = create_harness();
+    harness
+        .open_file(&fixture_path("fenced_code_language_names.md"))
+        .unwrap();
+    harness.render().unwrap();
+
+    let (col, row) = harness
+        .find_text_on_screen("```c++")
+        .expect("```c++ fence not on screen");
+    let name_col = col + "```".len() as u16;
+    let fg = |x: u16| harness.get_cell_style(x, row).and_then(|s| s.fg);
+    assert_eq!(
+        fg(name_col),
+        fg(name_col + 1),
+        "the `+` of ```c++ must share the `c`'s language-name color"
+    );
+    assert_eq!(fg(name_col + 1), fg(name_col + 2));
+}
+
+/// A ```` ```c# ```` fence is highlighted as C#. With the name cut short at
+/// `#`, the block was looked up as `c` and parsed by the C++ grammar, which
+/// reads `$"hi {name}"` as one plain string; C# highlights the interpolated
+/// `name` as code (issue #3885).
+#[test]
+fn test_markdown_csharp_fence_uses_csharp_grammar() {
+    let mut harness = create_harness();
+    harness
+        .open_file(&fixture_path("fenced_code_language_names.md"))
+        .unwrap();
+    harness.render().unwrap();
+
+    let (col, row) = harness
+        .find_text_on_screen("hi {name}")
+        .expect("c# fence content not on screen");
+    let fg = |x: u16| harness.get_cell_style(x, row).and_then(|s| s.fg);
+    assert_ne!(
+        fg(col),
+        fg(col + "hi {".len() as u16),
+        "the interpolated `name` in a ```c# fence must not be colored as \
+         string text; the same color means C# was not the grammar used"
+    );
+}
+
+/// Widening the fence language name to take `+` and `#` must not swallow
+/// rustdoc-style attributes: ```` ```rust,ignore ```` still names Rust.
+#[test]
+fn test_markdown_fence_language_name_stops_at_comma() {
+    let mut harness = create_harness();
+    harness
+        .open_file(&fixture_path("fenced_code_language_names.md"))
+        .unwrap();
+    harness.render().unwrap();
+
+    let (col, row) = harness
+        .find_text_on_screen("fn answer() -> u32 { 42 }")
+        .expect("rust,ignore fence content not on screen");
+    let fg = |x: u16| harness.get_cell_style(x, row).and_then(|s| s.fg);
+    assert_ne!(
+        fg(col),
+        fg(col + "fn answer() -> u32 { ".len() as u16),
+        "keyword and number in a ```rust,ignore fence must differ"
+    );
+}
