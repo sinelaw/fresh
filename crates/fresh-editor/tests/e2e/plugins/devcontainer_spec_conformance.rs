@@ -38,27 +38,35 @@ use crossterm::event::{KeyCode, KeyModifiers};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Bounded poll loop that panics with the screen on timeout, used
-/// instead of `harness.wait_until` so a bug surfaces in seconds
-/// with full context rather than waiting for the test runner's
-/// external timeout.
-fn bounded_wait<F>(harness: &mut EditorTestHarness, what: &str, mut cond: F)
+/// Wait until `cond` holds, ticking the editor: the harness's own
+/// `wait_until`, which waits as long as it takes (CONTRIBUTING.md,
+/// Testing §3) and dumps the screen while it does. `what` names the
+/// wait if it is ever cut short.
+fn wait_for<F>(harness: &mut EditorTestHarness, what: &str, cond: F)
 where
     F: FnMut(&EditorTestHarness) -> bool,
 {
-    let max_iters = 200;
-    for _ in 0..max_iters {
-        harness.tick_and_render().unwrap();
-        if cond(harness) {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        harness.advance_time(std::time::Duration::from_millis(50));
-    }
-    panic!(
-        "bounded_wait timed out: {what}. Screen:\n{}",
-        harness.screen_to_string()
-    );
+    harness
+        .wait_until(cond)
+        .unwrap_or_else(|e| panic!("waiting for {what}: {e}"));
+}
+
+/// The plugin found the workspace's config and registered its commands:
+/// it says so in the status bar ("Dev Container: <name> (<image>) - N
+/// features, M ports").
+fn config_detected(h: &EditorTestHarness) -> bool {
+    let s = h.screen_to_string();
+    s.contains(" features, ") && s.contains(" ports")
+}
+
+/// The container the status bar says the editor is attached to: its
+/// `Container:<id>` indicator. ("Dev Container: …" text, with a space
+/// after the colon, is not it.)
+fn attached_container(h: &EditorTestHarness) -> Option<String> {
+    h.screen_to_string()
+        .split_whitespace()
+        .find_map(|w| w.strip_prefix("Container:").filter(|id| !id.is_empty()))
+        .map(str::to_string)
 }
 
 /// Build a workspace with the given `devcontainer.json` content.
@@ -77,62 +85,34 @@ fn workspace_with_devcontainer(dc_json: &str) -> (tempfile::TempDir, PathBuf) {
     (temp, workspace)
 }
 
-/// Attach end-to-end: wait for plugin commands, fire
-/// `plugins_loaded`, accept the popup, and apply the staged
-/// authority (the production restart path the harness doesn't
-/// have).
-fn attach(harness: &mut EditorTestHarness) {
-    bounded_wait(harness, "plugin command registration", |h| {
-        let reg = h.editor().command_registry().read().unwrap();
-        reg.get_all().iter().any(|c| c.name == "%cmd.run_lifecycle")
-    });
+/// Attach end-to-end: wait for the plugin to detect the config, fire
+/// `plugins_loaded`, accept the popup, and wait for the status bar to
+/// show the container. Returns its id.
+fn attach(harness: &mut EditorTestHarness) -> String {
+    wait_for(harness, "the config detected", config_detected);
     harness.editor().fire_plugins_loaded_hook();
-    bounded_wait(harness, "Reopen popup", |h| {
+    wait_for(harness, "Reopen popup", |h| {
         let s = h.screen_to_string();
         s.contains("Dev Container Detected") && s.contains("Reopen in Container")
     });
     harness
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
-    let max_iters = 200;
-    for _ in 0..max_iters {
-        harness.tick_and_render().unwrap();
-        if harness
-            .editor()
-            .authority()
-            .display_label
-            .starts_with("Container:")
-        {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        harness.advance_time(std::time::Duration::from_millis(50));
-    }
-    panic!("attach never landed an authority");
+    wait_for(harness, "the container on the status bar", |h| {
+        attached_container(h).is_some()
+    });
+    attached_container(harness).unwrap()
 }
 
-/// Drive the lifecycle picker for the (assumed-only) postCreateCommand.
-/// Waits for `probe` to materialize, returns its content. If the
-/// plugin runs entries in parallel the file appears quickly; if
-/// sequentially the wall clock balloons and tests can detect that.
 /// Drive the lifecycle picker for the (assumed-only)
 /// postCreateCommand entry. Returns once `Enter` has been
 /// dispatched on the picker — does NOT wait for any side-effect
 /// (file creation, screen update). Callers add the right wait.
 fn drive_lifecycle_picker(harness: &mut EditorTestHarness) {
     harness
-        .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
+        .run_palette_command("Dev Container: Run Lifecycle")
         .unwrap();
-    bounded_wait(harness, "palette open", |h| h.editor().is_prompting());
-    harness.type_text("Dev Container: Run Lifecycle").unwrap();
-    bounded_wait(harness, "lifecycle palette match", |h| {
-        h.screen_to_string()
-            .contains("Dev Container: Run Lifecycle Command")
-    });
-    harness
-        .send_key(KeyCode::Enter, KeyModifiers::NONE)
-        .unwrap();
-    bounded_wait(harness, "lifecycle picker shows postCreateCommand", |h| {
+    wait_for(harness, "lifecycle picker shows postCreateCommand", |h| {
         h.screen_to_string().contains("postCreateCommand")
     });
     harness
@@ -142,32 +122,16 @@ fn drive_lifecycle_picker(harness: &mut EditorTestHarness) {
 
 fn run_post_create(harness: &mut EditorTestHarness, probe: &Path) -> String {
     drive_lifecycle_picker(harness);
-    bounded_wait_for_file(harness, probe, std::time::Duration::from_secs(10));
+    wait_for_file(harness, probe);
     fs::read_to_string(probe).unwrap_or_default()
 }
 
 /// Existence-only variant kept for tests where the picker's
 /// command is `touch <sentinel>` and the assertion is on file
 /// presence rather than content. For content-based assertions
-/// see [`bounded_wait_for_probe_line`].
-fn bounded_wait_for_file(
-    harness: &mut EditorTestHarness,
-    path: &Path,
-    deadline: std::time::Duration,
-) {
-    let start = std::time::Instant::now();
-    while start.elapsed() < deadline {
-        harness.tick_and_render().unwrap();
-        if path.exists() {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(25));
-        harness.advance_time(std::time::Duration::from_millis(25));
-    }
-    panic!(
-        "file {path:?} never appeared within {deadline:?}. Screen:\n{}",
-        harness.screen_to_string()
-    );
+/// see [`wait_for_probe_line`].
+fn wait_for_file(harness: &mut EditorTestHarness, path: &Path) {
+    wait_for(harness, &format!("{path:?} to appear"), |_| path.exists());
 }
 
 /// Wait for `path` to materialize and contain a line satisfying
@@ -184,30 +148,16 @@ fn bounded_wait_for_file(
 /// than the picker run we're testing — see the `>>` rationale on
 /// the test JSONs. Whichever run finishes first creates the file;
 /// returning then would race with the slower picker run.
-fn bounded_wait_for_probe_line(
+fn wait_for_probe_line(
     harness: &mut EditorTestHarness,
     path: &Path,
     expected: impl Fn(&str) -> bool,
-    deadline: std::time::Duration,
 ) {
-    let start = std::time::Instant::now();
-    while start.elapsed() < deadline {
-        harness.tick_and_render().unwrap();
-        if path.exists() {
-            let content = fs::read_to_string(path).unwrap_or_default();
-            if content.lines().any(&expected) {
-                return;
-            }
-        }
-        std::thread::sleep(std::time::Duration::from_millis(25));
-        harness.advance_time(std::time::Duration::from_millis(25));
-    }
-    let content = fs::read_to_string(path).unwrap_or_default();
-    panic!(
-        "expected line never appeared in {path:?} within {deadline:?}. \
-         Probe contents:\n{content}\nScreen:\n{}",
-        harness.screen_to_string()
-    );
+    wait_for(harness, &format!("the expected line in {path:?}"), |_| {
+        fs::read_to_string(path)
+            .map(|c| c.lines().any(&expected))
+            .unwrap_or(false)
+    });
 }
 
 // ============================================================================
@@ -224,8 +174,7 @@ fn bounded_wait_for_probe_line(
 /// Each entry uses a barrier:
 ///
 ///   1. touch its own `start_X`
-///   2. wait until **every other entry's** `start_*` exists (with a
-///      bounded retry budget to fail fast if the others never start)
+///   2. wait until **every other entry's** `start_*` exists
 ///   3. touch its own `done_X`
 ///
 /// If the plugin runs entries in parallel, all three `start_*`
@@ -235,15 +184,12 @@ fn bounded_wait_for_probe_line(
 ///
 /// If the plugin runs entries sequentially, the first entry's
 /// barrier wait can never succeed (the next entry can't start until
-/// the first finishes — chicken-and-egg).  The first entry exhausts
-/// its retry budget without touching `done_a`, then the second runs
-/// the same way, and only the **last** entry can touch its done
-/// sentinel.  The test sees `done_a` / `done_b` missing and fails
-/// with a clear "barrier never satisfied" message.
-///
-/// Bounded retry budget = 30 × 100ms = 3s, so the failure case
-/// runs in roughly `entries × 3s` wall time, well inside nextest's
-/// per-test timeout.
+/// the first finishes — chicken-and-egg), so `done_a` never appears
+/// and the test's wait for it fails, naming it. The barrier waits as
+/// long as it takes for its siblings, so a slow runner cannot fail
+/// the parallel case (nextest's external timeout bounds the test).
+/// It stops once the test's temp dir is gone, so a failed run
+/// leaves no loop behind.
 #[test]
 fn lifecycle_object_form_must_run_in_parallel() {
     let probe_temp = tempfile::tempdir().unwrap();
@@ -254,12 +200,13 @@ fn lifecycle_object_form_must_run_in_parallel() {
     let done_b = probe_temp.path().join("done_b");
     let done_c = probe_temp.path().join("done_c");
 
-    // Bash barrier script: touch own start, wait for the two siblings'
-    // starts to exist (up to 3s), then touch own done.  Each entry's
-    // command differs only in which sentinels it owns vs. waits on.
+    // Shell barrier script: touch own start, wait for the two siblings'
+    // starts to exist, then touch own done.  Each entry's command
+    // differs only in which sentinels it owns vs. waits on.
     let barrier = |own_start: &Path, sib1: &Path, sib2: &Path, own_done: &Path| -> String {
         format!(
-            r#"sh -c 'touch {own_start} && for i in $(seq 1 30); do if [ -f {sib1} ] && [ -f {sib2} ]; then touch {own_done}; exit 0; fi; sleep 0.1; done; exit 1'"#,
+            r#"sh -c 'touch {own_start} && while [ -d {dir} ]; do if [ -f {sib1} ] && [ -f {sib2} ]; then touch {own_done}; exit 0; fi; sleep 0.1; done; exit 1'"#,
+            dir = shell_path(own_start.parent().unwrap()),
             own_start = shell_path(&own_start),
             sib1 = shell_path(&sib1),
             sib2 = shell_path(&sib2),
@@ -304,21 +251,20 @@ fn lifecycle_object_form_must_run_in_parallel() {
     // done sentinel exists.  Can't just wait for `done_c` —
     // `Promise.all` resolves in indeterminate order, and entry `c`
     // can finish while `a` / `b` are still in their barrier loop.
-    // Bounded by 10s per entry; nextest enforces the outer per-test
-    // timeout.  In the parallel-success path each entry finishes
-    // within ~50ms of the others, so this is essentially three
-    // back-to-back O(1) existence checks.
+    // In the parallel-success path each entry finishes within ~50ms
+    // of the others, so this is essentially three back-to-back
+    // existence checks.
     drive_lifecycle_picker(&mut harness);
-    bounded_wait_for_file(&mut harness, &done_a, std::time::Duration::from_secs(10));
-    bounded_wait_for_file(&mut harness, &done_b, std::time::Duration::from_secs(10));
-    bounded_wait_for_file(&mut harness, &done_c, std::time::Duration::from_secs(10));
+    wait_for_file(&mut harness, &done_a);
+    wait_for_file(&mut harness, &done_b);
+    wait_for_file(&mut harness, &done_c);
 
     // All three barrier scripts must have completed.  In sequential
     // execution, only the last entry to run has its barrier
     // satisfied (it sees the previous entries' start sentinels
     // already exist) — the first two exit 1 without touching their
-    // done.  `bounded_wait_for_file` panics on timeout, so reaching
-    // these asserts already proves the parallel case.  Kept as
+    // done.  `wait_for_file` returns only once the file exists, so
+    // reaching these asserts already proves the parallel case.  Kept as
     // explicit assertions so the failure mode is obvious if a
     // future refactor breaks the contract.
     assert!(done_a.exists(), "entry `a` never satisfied the barrier");
@@ -457,12 +403,7 @@ fn remote_user_defaults_to_container_user() {
     // (`USER=`) will land first because the bg path skips
     // `docker exec`; without this wait we'd read a probe with
     // only the bg line and miss the picker's line entirely.
-    bounded_wait_for_probe_line(
-        &mut harness,
-        &probe,
-        |l| l == "USER=node",
-        std::time::Duration::from_secs(10),
-    );
+    wait_for_probe_line(&mut harness, &probe, |l| l == "USER=node");
     let probe_text = fs::read_to_string(&probe).unwrap_or_default();
 
     assert!(
@@ -500,12 +441,9 @@ fn jsonc_config_with_comments_and_trailing_commas_is_detected() {
     .unwrap();
     harness.tick_and_render().unwrap();
 
-    bounded_wait(&mut harness, "plugin command registration", |h| {
-        let reg = h.editor().command_registry().read().unwrap();
-        reg.get_all().iter().any(|c| c.name == "%cmd.run_lifecycle")
-    });
+    wait_for(&mut harness, "the config detected", config_detected);
     harness.editor().fire_plugins_loaded_hook();
-    bounded_wait(&mut harness, "Reopen popup", |h| {
+    wait_for(&mut harness, "Reopen popup", |h| {
         let s = h.screen_to_string();
         s.contains("Dev Container Detected") && s.contains("Reopen in Container")
     });
@@ -548,12 +486,9 @@ fn subfolder_devcontainer_json_is_detected() {
     .unwrap();
     harness.tick_and_render().unwrap();
 
-    bounded_wait(&mut harness, "plugin command registration", |h| {
-        let reg = h.editor().command_registry().read().unwrap();
-        reg.get_all().iter().any(|c| c.name == "%cmd.run_lifecycle")
-    });
+    wait_for(&mut harness, "the config detected", config_detected);
     harness.editor().fire_plugins_loaded_hook();
-    bounded_wait(&mut harness, "Reopen popup", |h| {
+    wait_for(&mut harness, "Reopen popup", |h| {
         let s = h.screen_to_string();
         s.contains("Dev Container Detected") && s.contains("Reopen in Container")
     });
@@ -605,23 +540,14 @@ fn lifecycle_object_form_must_run_all_entries_even_on_failure() {
     harness.tick_and_render().unwrap();
     attach(&mut harness);
 
-    // Drive the picker. We don't `bounded_wait_for_file` on the
-    // sentinel because in the buggy path the file never appears —
-    // we'd hang the deadline. Instead wait for the *picker* to
-    // report a final status, then check the sentinel directly.
+    // Drive the picker. We don't `wait_for_file` on the
+    // sentinel because in the buggy path the file never appears.
+    // Instead wait for the *picker* to report a final status, then
+    // check the sentinel directly.
     harness
-        .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
+        .run_palette_command("Dev Container: Run Lifecycle")
         .unwrap();
-    bounded_wait(&mut harness, "palette open", |h| h.editor().is_prompting());
-    harness.type_text("Dev Container: Run Lifecycle").unwrap();
-    bounded_wait(&mut harness, "lifecycle palette match", |h| {
-        h.screen_to_string()
-            .contains("Dev Container: Run Lifecycle Command")
-    });
-    harness
-        .send_key(KeyCode::Enter, KeyModifiers::NONE)
-        .unwrap();
-    bounded_wait(
+    wait_for(
         &mut harness,
         "lifecycle picker shows postCreateCommand",
         |h| h.screen_to_string().contains("postCreateCommand"),
@@ -633,32 +559,12 @@ fn lifecycle_object_form_must_run_all_entries_even_on_failure() {
     // Picker status ends with `<name> (<label>) failed (exit <c>)`
     // on failure (current path) or `<name> completed successfully`
     // on success (post-fix path) — both lowercased in the i18n
-    // bundle. Wait for either, generous deadline since the
-    // sequential path has to spawn `sh -c "exit 1"` first.
-    let max_iters = 400;
-    let mut found = false;
-    for _ in 0..max_iters {
-        harness.tick_and_render().unwrap();
-        let s = harness.screen_to_string();
-        if s.contains(" failed (exit ")
-            || s.contains(" completed successfully")
-            || b_sentinel.exists()
-        {
-            found = true;
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(25));
-        harness.advance_time(std::time::Duration::from_millis(25));
-    }
-    if !found {
-        eprintln!(
-            "R2: picker outcome never showed up. Final screen:\n{}",
-            harness.screen_to_string()
-        );
-    }
-    // Give one extra tick for any in-flight side effects to land.
-    harness.tick_and_render().unwrap();
-
+    // bundle. Wait for either (the sequential path has to spawn
+    // `sh -c "exit 1"` first).
+    wait_for(&mut harness, "the picker's outcome", |h| {
+        let s = h.screen_to_string();
+        s.contains(" failed (exit ") || s.contains(" completed successfully") || b_sentinel.exists()
+    });
     assert!(
         b_sentinel.exists(),
         "R2 (failing on master): even when entry `a` exits 1, entry \
@@ -716,8 +622,8 @@ fn lifecycle_hooks_fire_in_spec_order_during_up() {
 
     // Wait for the `postAttach` line — that's the last hook, so
     // its presence proves all earlier hooks ran first.
-    bounded_wait_for_file(&mut harness, &order, std::time::Duration::from_secs(10));
-    bounded_wait(&mut harness, "postAttach line in order.log", |_| {
+    wait_for_file(&mut harness, &order);
+    wait_for(&mut harness, "postAttach line in order.log", |_| {
         std::fs::read_to_string(&order)
             .map(|s| s.contains("postAttach"))
             .unwrap_or(false)
@@ -776,18 +682,9 @@ fn forward_ports_host_port_string_renders_in_panel() {
     attach(&mut harness);
 
     harness
-        .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
+        .run_palette_command("Dev Container: Show Forwarded Ports")
         .unwrap();
-    bounded_wait(&mut harness, "palette open", |h| h.editor().is_prompting());
-    harness.type_text("Show Forwarded Ports").unwrap();
-    bounded_wait(&mut harness, "ports palette match", |h| {
-        h.screen_to_string()
-            .contains("Dev Container: Show Forwarded Ports")
-    });
-    harness
-        .send_key(KeyCode::Enter, KeyModifiers::NONE)
-        .unwrap();
-    bounded_wait(&mut harness, "ports panel renders", |h| {
+    wait_for(&mut harness, "ports panel renders", |h| {
         h.screen_to_string().contains("Forwarded Ports")
     });
 
@@ -838,18 +735,9 @@ fn ports_attributes_on_auto_forward_renders_in_panel() {
     attach(&mut harness);
 
     harness
-        .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
+        .run_palette_command("Dev Container: Show Forwarded Ports")
         .unwrap();
-    bounded_wait(&mut harness, "palette open", |h| h.editor().is_prompting());
-    harness.type_text("Show Forwarded Ports").unwrap();
-    bounded_wait(&mut harness, "ports palette match", |h| {
-        h.screen_to_string()
-            .contains("Dev Container: Show Forwarded Ports")
-    });
-    harness
-        .send_key(KeyCode::Enter, KeyModifiers::NONE)
-        .unwrap();
-    bounded_wait(&mut harness, "ports panel renders", |h| {
+    wait_for(&mut harness, "ports panel renders", |h| {
         h.screen_to_string().contains("Forwarded Ports")
     });
 
@@ -896,71 +784,36 @@ fn shutdown_action_stop_container_must_stop_on_detach() {
     )
     .unwrap();
     harness.tick_and_render().unwrap();
-    attach(&mut harness);
-
-    let label = harness.editor().authority().display_label.clone();
-    let container_id = label
-        .strip_prefix("Container:")
-        .expect("attached")
-        .to_string();
+    let container_id = attach(&mut harness);
 
     // Detach via the palette command.
     harness
-        .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
-        .unwrap();
-    bounded_wait(&mut harness, "palette open", |h| h.editor().is_prompting());
-    harness.type_text("Dev Container: Detach").unwrap();
-    bounded_wait(&mut harness, "detach palette match", |h| {
-        h.screen_to_string().contains("Dev Container: Detach")
-    });
-    harness
-        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .run_palette_command("Dev Container: Detach")
         .unwrap();
     // Detach calls `clearAuthority` which (mirroring
     // `setAuthority`) stages a `pending_authority` for the local
     // default and signals quit. Production's `main.rs` swaps it
-    // in via `set_boot_authority`; the harness has no main loop,
-    // so we do the swap inline.
-    let max_iters = 200;
-    for _ in 0..max_iters {
-        harness.tick_and_render().unwrap();
-        if !harness
-            .editor()
-            .authority()
-            .display_label
-            .starts_with("Container:")
-        {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        harness.advance_time(std::time::Duration::from_millis(50));
-    }
-    assert!(
-        !harness
-            .editor()
-            .authority()
-            .display_label
-            .starts_with("Container:"),
-        "Detach should clear the container authority. label = {:?}",
-        harness.editor().authority().display_label,
-    );
+    // in via `set_boot_authority`; the harness takes it as it ticks,
+    // and the status bar drops the container.
+    wait_for(&mut harness, "the container off the status bar", |h| {
+        attached_container(h).is_none()
+    });
 
-    // Allow post-detach side effects (the eventual `docker stop`
-    // call, once the plugin learns to make it) to land.
-    for _ in 0..20 {
-        harness.tick_and_render().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(25));
-        harness.advance_time(std::time::Duration::from_millis(25));
-    }
-
+    // Then the stop itself, which follows the detach (the fake marks
+    // the container `stopped`).
     let state = harness
         .fake_devcontainer_state()
         .expect("fake-devcontainer enabled");
     let status_path = state.join("containers").join(&container_id).join("status");
-    let status = std::fs::read_to_string(&status_path)
-        .unwrap_or_else(|e| panic!("status file missing at {status_path:?}: {e}"))
-        .trim()
-        .to_string();
+    let read_status = || {
+        std::fs::read_to_string(&status_path)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default()
+    };
+    wait_for(&mut harness, "the container stopped", |_| {
+        read_status() == "stopped"
+    });
+    let status = read_status();
     assert_eq!(
         status, "stopped",
         "B2 (failing on master): shutdownAction \"stopContainer\" \
@@ -1029,19 +882,10 @@ fn user_env_probe_must_apply_captured_env_to_lifecycle_commands() {
 
     // Wait until the picker's run lands (the bg run writes
     // PROBED=unset; the picker's run with userEnvProbe applied
-    // writes PROBED=fromProfile). bounded_wait_for_file returned
-    // when the FIRST line was written, but the picker's exec may
-    // still be in flight.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while std::time::Instant::now() < deadline {
-        let content = std::fs::read_to_string(&probed).unwrap_or_default();
-        if content.contains("PROBED=fromProfile") {
-            break;
-        }
-        harness.tick_and_render().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        harness.advance_time(std::time::Duration::from_millis(50));
-    }
+    // writes PROBED=fromProfile). `run_post_create` returned when
+    // the FIRST line was written, but the picker's exec may still
+    // be in flight.
+    wait_for_probe_line(&mut harness, &probed, |l| l == "PROBED=fromProfile");
 
     let content = std::fs::read_to_string(&probed).unwrap_or_default();
     assert!(
@@ -1066,18 +910,14 @@ fn gated(gate: &Path, cmd: &str) -> String {
     format!("while [ -d {dir} ] && [ ! -f {gate} ]; do sleep 0.05; done; [ -f {gate} ] && {cmd}")
 }
 
-/// Wait until `order.log` holds `n` lines, however long that takes (the
-/// test runner's own timeout bounds it). Doesn't tick the harness — the
-/// bg hooks run as detached host subshells so harness ticks don't matter
-/// for their progress.
-fn wait_for_order_lines(path: &Path, n: usize) -> Vec<String> {
-    loop {
-        let lines = read_order_log(path);
-        if lines.len() >= n {
-            return lines;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
+/// Wait until `order.log` holds `n` lines, and return them. (The bg
+/// hooks run as detached host subshells, so the editor's ticks don't
+/// drive them; the wait just watches the log.)
+fn wait_for_order_lines(harness: &mut EditorTestHarness, path: &Path, n: usize) -> Vec<String> {
+    wait_for(harness, &format!("{n} lines in {path:?}"), |_| {
+        read_order_log(path).len() >= n
+    });
+    read_order_log(path)
 }
 
 /// Read `order.log` (if present) into a Vec<String> of trimmed
@@ -1167,7 +1007,7 @@ fn wait_for_default_blocks_up_at_update_content_command() {
 
     // Open the gate: the bg hooks drain, in order.
     fs::write(&gate, "").unwrap();
-    let final_lines = wait_for_order_lines(&order, 6);
+    let final_lines = wait_for_order_lines(&mut harness, &order, 6);
     assert_eq!(
         final_lines,
         vec![
@@ -1239,7 +1079,7 @@ fn wait_for_explicit_value_changes_the_cutoff() {
 
     // Open the gate: the bg hooks drain, in order.
     fs::write(&gate, "").unwrap();
-    let final_lines = wait_for_order_lines(&order, 4);
+    let final_lines = wait_for_order_lines(&mut harness, &order, 4);
     assert_eq!(
         final_lines,
         vec![
@@ -1296,14 +1136,11 @@ fn no_devcontainer_config_does_not_surface_parse_error() {
     )
     .unwrap();
 
-    // Plugin loads on first tick; tick enough times that any
-    // (buggy) `setStatus(status.parse_failed)` would have landed
-    // in the rendered screen.
-    for _ in 0..20 {
-        harness.tick_and_render().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(25));
-        harness.advance_time(std::time::Duration::from_millis(25));
-    }
+    // The plugin loads, and runs its config detection, as the editor
+    // ticks: once the editor's async work has drained, any (buggy)
+    // `setStatus(status.parse_failed)` has landed in the rendered
+    // screen.
+    harness.wait_for_async_quiescence(5).unwrap();
 
     let screen = harness.screen_to_string();
     assert!(
