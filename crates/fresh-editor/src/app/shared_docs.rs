@@ -27,14 +27,14 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use fresh_workspace_protocol::msg::Event;
-use fresh_workspace_protocol::ot::{transform_seqs, Prim};
+use crate::model::ot::{transform_seqs, Prim};
+use crate::workspace_server::protocol::msg::Event;
 
 use crate::app::window::Window;
 use crate::app::Editor;
 use crate::model::event::BufferId;
-use crate::services::workspace_server::SharedDocs;
 use crate::state::EditorState;
+use crate::workspace_server::authority::SharedDocs;
 
 /// How long a save waits for the edits before it to be acknowledged.
 const FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -56,6 +56,12 @@ impl DocSync {
     fn settled(&self) -> bool {
         self.inflight.is_none() && self.pending.is_empty()
     }
+
+    /// Whether the server replaces the document's text when its file
+    /// changes and it has no unsaved edits (the buffer's auto-revert).
+    pub(crate) fn set_auto_revert(&self, on: bool) {
+        self.docs.set_auto_revert(self.doc, on);
+    }
 }
 
 impl Window {
@@ -69,6 +75,16 @@ impl Window {
         if state.buffer.is_large_file() {
             return None;
         }
+        // Nor one whose text is not UTF-8 (the bytes of a file read as
+        // UTF-8 that are not, kept as they are): edits travel as text.
+        let len = state.buffer.len();
+        if state
+            .buffer
+            .get_text_range_mut(0, len)
+            .map_or(true, |b| std::str::from_utf8(&b).is_err())
+        {
+            return None;
+        }
         let opened = match docs.open(path) {
             Ok(o) => o,
             Err(e) => {
@@ -76,6 +92,16 @@ impl Window {
                 return None;
             }
         };
+        // The server read the file as this buffer did (the same bytes): else
+        // their texts differ from the start, and edits would land apart.
+        if opened.text.is_none() && opened.info.len != state.buffer.len() {
+            tracing::warn!(
+                "workspace server: {} is not shared: read differently there",
+                path.display()
+            );
+            docs.close(opened.info.doc, false);
+            return None;
+        }
         let mut version = opened.info.version;
         if let Some(text) = opened.text {
             // Another client's unsaved edits: the server's text, not the
@@ -107,17 +133,57 @@ impl Window {
             sync.docs.close(sync.doc, discard);
         }
     }
+
+    /// The buffer was saved as the file at `path` (Save As): it leaves the
+    /// document of the file it was, if any (whose unsaved edits it took
+    /// with it), and becomes the replica of the new file's.
+    pub(crate) fn move_shared_doc(&mut self, buffer_id: BufferId, path: &Path) {
+        if self.authority().shared_docs.is_none() {
+            return;
+        }
+        if let Some(old) = self.shared_docs.remove(&buffer_id) {
+            old.docs.close(old.doc, true);
+        }
+        let Some(mut state) = self.buffers.remove(&buffer_id) else {
+            return;
+        };
+        // What the journal holds went to the file just written.
+        state.buffer.take_journal();
+        let sync = self.open_shared_doc(&mut state, path);
+        self.buffers.insert(buffer_id, state);
+        if let Some(sync) = sync {
+            let auto_revert = self
+                .buffer_metadata
+                .get(&buffer_id)
+                .is_some_and(|m| m.auto_revert_enabled);
+            sync.set_auto_revert(auto_revert);
+            self.shared_docs.insert(buffer_id, sync);
+        }
+    }
 }
 
 impl Window {
-    /// Whether the file at `path` is open here as a shared document.
-    pub(crate) fn is_shared_doc_path(&self, path: &Path) -> bool {
-        self.shared_docs.keys().any(|b| {
-            self.buffers
-                .get(b)
-                .and_then(|s| s.buffer.file_path())
-                .is_some_and(|p| p == path)
+    /// The server's document the file at `path` is open here as, if any.
+    pub(crate) fn shared_doc_of_path(&self, path: &Path) -> Option<(Arc<SharedDocs>, u64)> {
+        self.shared_docs.iter().find_map(|(b, sync)| {
+            (self.buffers.get(b)?.buffer.file_path()? == path)
+                .then(|| (sync.docs.clone(), sync.doc))
         })
+    }
+
+    /// Whether the language servers hear of buffer `buffer` from the
+    /// workspace server: they are the server's (this window's manager is
+    /// attached to it) and the buffer is one of its documents, which it
+    /// opens, changes, saves and closes there itself.
+    pub(crate) fn lsp_synced_by_server(&self, buffer: BufferId) -> bool {
+        self.lsp.is_attached() && self.shared_docs.contains_key(&buffer)
+    }
+
+    /// The server's document buffer `buffer` is, if it is one.
+    pub(crate) fn shared_doc_of_buffer(&self, buffer: BufferId) -> Option<(Arc<SharedDocs>, u64)> {
+        self.shared_docs
+            .get(&buffer)
+            .map(|sync| (sync.docs.clone(), sync.doc))
     }
 }
 
@@ -132,6 +198,17 @@ impl Editor {
             .iter()
             .flat_map(|(w, win)| win.shared_docs.keys().map(move |b| (*w, *b)))
             .collect();
+        // What the servers in this process did so far, to their documents'
+        // followers.
+        let mut pumped: Vec<Arc<SharedDocs>> = Vec::new();
+        for win in self.windows.values() {
+            for sync in win.shared_docs.values() {
+                if !pumped.iter().any(|d| Arc::ptr_eq(d, &sync.docs)) {
+                    sync.docs.pump();
+                    pumped.push(sync.docs.clone());
+                }
+            }
+        }
         for (w, b) in targets {
             changed |= self.sync_shared_doc(w, b);
         }
@@ -142,6 +219,11 @@ impl Editor {
         let Some(win) = self.windows.get_mut(&window) else {
             return false;
         };
+        // What the server did so far, delivered (a save waiting on the
+        // server's acknowledgement of its edits looks here alone).
+        if let Some(sync) = win.shared_docs.get(&buffer) {
+            sync.docs.pump();
+        }
         // What was edited here since the last tick.
         let local = win
             .buffers
@@ -157,6 +239,9 @@ impl Editor {
         let me = sync.docs.client_id();
         let mut remote: Vec<Prim> = Vec::new();
         let mut saved_elsewhere = false;
+        let mut changed_on_disk = false;
+        // The server read the file again (it follows the file, or a revert).
+        let mut reread = false;
         while let Ok(ev) = sync.events.try_recv() {
             match ev {
                 Event::DocOps(o) if o.version <= sync.version => {}
@@ -180,9 +265,17 @@ impl Editor {
                     }
                     remote.extend(incoming);
                     sync.version = o.version;
+                    reread |= o.client == 0;
                 }
                 Event::Other(v) if v.get("ev").and_then(|e| e.as_str()) == Some("doc.saved") => {
                     saved_elsewhere = true;
+                }
+                // The server took a change of the file it could not apply
+                // (unsaved edits here, or auto-revert off).
+                Event::Other(v)
+                    if v.get("ev").and_then(|e| e.as_str()) == Some("doc.changed_on_disk") =>
+                {
+                    changed_on_disk = true;
                 }
                 Event::Other(v) => {
                     if let Some(ev) = v.get("ev").and_then(|e| e.as_str()) {
@@ -212,6 +305,25 @@ impl Editor {
             });
         }
 
+        // As the editor's own revert tells it: plugins following what is on
+        // disk (the git gutter) look again.
+        if changed && reread {
+            let path = self
+                .windows
+                .get(&window)
+                .and_then(|w| w.buffers.get(&buffer))
+                .and_then(|s| s.buffer.file_path().map(Path::to_path_buf));
+            if let Some(path) = path {
+                self.plugin_manager.read().unwrap().run_hook(
+                    "after_file_revert",
+                    crate::services::plugins::hooks::HookArgs::AfterFileRevert {
+                        buffer_id: buffer,
+                        path,
+                    },
+                );
+            }
+        }
+
         let Some(win) = self.windows.get_mut(&window) else {
             return changed;
         };
@@ -219,6 +331,19 @@ impl Editor {
             // Applying them recorded them; they are not this client's.
             if let Some(s) = win.buffers.get_mut(&buffer) {
                 s.buffer.take_journal();
+            }
+        }
+        // Said as the editor says it of a file it follows itself.
+        if changed_on_disk {
+            let unsaved = win
+                .buffers
+                .get(&buffer)
+                .filter(|s| s.buffer.is_modified())
+                .and_then(|s| s.buffer.file_path().map(|p| p.display().to_string()));
+            if let Some(path) = unsaved {
+                win.status_message = Some(format!(
+                    "File {path} changed on disk (buffer has unsaved changes)"
+                ));
             }
         }
         let Some(sync) = win.shared_docs.get_mut(&buffer) else {
@@ -253,6 +378,11 @@ impl Editor {
             return false;
         };
         sync.docs.reload(sync.doc);
+        // The file's text is the buffer's when the revert returns, as the
+        // editor's own revert leaves it (a server in this process has
+        // sent it already).
+        let window = self.active_window;
+        self.sync_shared_doc(window, buffer);
         true
     }
 
@@ -270,6 +400,17 @@ impl Editor {
             .shared_docs
             .get(&buffer)
             .map(|s| (s.docs.clone(), s.doc))?;
+        // The buffer's format is what the save writes (the editor's
+        // encoding and line-ending commands change the buffer's).
+        if let Some(s) = self
+            .windows
+            .get(&window)
+            .and_then(|w| w.buffers.get(&buffer))
+        {
+            if let Err(e) = docs.adopt_format(doc, s.buffer.encoding(), s.buffer.line_ending()) {
+                return Some(Err(e));
+            }
+        }
         let deadline = std::time::Instant::now() + FLUSH_TIMEOUT;
         loop {
             self.sync_shared_doc(window, buffer);

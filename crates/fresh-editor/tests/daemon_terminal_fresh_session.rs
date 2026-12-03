@@ -5,7 +5,7 @@
 //! Two halves of the same report. Orchestrator mode made the daemon the
 //! ordinary way to run Fresh — a bare `fresh` hands the launch to the shared
 //! daemon — and the daemon was the one editor process that never bound its
-//! local control socket. `main.rs` (TUI), `gui::run` and `webui::run` all
+//! local control socket. `main.rs` (TUI) and `gui::run` both
 //! call `local_control::start()`; `EditorServer::run` only ever *pumped* it.
 //! So `local_session_id()` was `None` there and the terminal spawner, which
 //! reads exactly that to decide, stamped `FRESH_BIN` into every child and

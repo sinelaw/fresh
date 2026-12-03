@@ -64,12 +64,10 @@
               (lib.fileset.fileFilter (file: file.hasExt "ttf") unfilteredRoot)
               # Icon files (used by include_bytes! in fresh-gui)
               (lib.fileset.fileFilter (file: file.hasExt "png") unfilteredRoot)
-              # Web UI assets assembled by crates/fresh-editor/build.rs
-              # (shell.html + css/*.css + js/*.js concatenated into the
-              # embedded webui-index.html). The .js filter above already
-              # catches web-ui/js, but shell.html and the css/ parts are
-              # not covered by any extension filter, so include the tree.
-              ./crates/fresh-editor/web-ui
+              # The web client embedded by crates/fresh-editor/build.rs
+              # under the `web` feature (its html, css, images and fonts
+              # are not covered by the extension filters above).
+              ./crates/fresh-editor/web-client
               # Runtime assets in crates/fresh-editor
               ./crates/fresh-editor/docs
               ./crates/fresh-editor/plugins

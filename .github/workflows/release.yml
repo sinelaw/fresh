@@ -130,7 +130,8 @@ jobs:
 
       # rust-toolchain.toml overrides the targets parameter above, so we need to explicitly add it
       - name: Add target
-        run: rustup target add ${{ matrix.target }}
+        # wasm32: the `web` feature builds the web client's highlighter for it.
+        run: rustup target add ${{ matrix.target }} wasm32-unknown-unknown
 
       - name: Install cross-compilation tools (Linux ARM)
         if: matrix.cross && matrix.target == 'aarch64-unknown-linux-gnu'
@@ -162,8 +163,8 @@ jobs:
           fi
           # Default features include embed-plugins; plugins (and themes via build.rs)
           # are compiled into the binary, so we ship a single self-contained executable.
-          # `web` is NOT default (it embeds the browser UI and the sha1
-          # WebSocket-handshake dep), so name it: these archives are what the
+          # `web` is NOT default (it embeds the web client and its
+          # highlighter, and adds axum), so name it: these archives are what the
           # AUR -bin package, the Homebrew formula and the npm package install,
           # and without it every one of them rejects `--web` (#3316).
           cargo build --release --features web --target ${{ matrix.target }}

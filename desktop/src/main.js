@@ -1,6 +1,6 @@
 'use strict';
 
-// Fresh Desktop: the Fresh web UI in its own window, with the editor bundled.
+// Fresh Desktop: the Fresh web client in its own window, with the editor bundled.
 //
 // Every window runs one `fresh --web` session (see backend.js) for one project
 // directory and shows the page that session serves. Nothing about the editor
@@ -104,7 +104,7 @@ function open(launch) {
     return;
   }
   if (existing) {
-    if (existing.ready) existing.backend.openFiles(files);
+    if (existing.ready) openInWindow(existing, files);
     else existing.queued.push(...files);
     focus(existing.win);
     return;
@@ -117,13 +117,30 @@ function open(launch) {
       return !rel.startsWith('..') && !path.isAbsolute(rel);
     }));
     if (owner) {
-      if (owner.ready) owner.backend.openFiles(files);
+      if (owner.ready) openInWindow(owner, files);
       else owner.queued.push(...files);
       focus(owner.win);
       return;
     }
   }
   createWindow(workingDir, files);
+}
+
+/** Open `files` (relative to the window's project) in the window's page. */
+function openInWindow(entry, files) {
+  for (const f of files) {
+    const p = path.resolve(entry.workingDir, f);
+    entry.win.webContents
+      .executeJavaScript(`window.fresh && window.fresh.open(${JSON.stringify(p)})`)
+      .catch(() => {});
+  }
+}
+
+/** How many of the page's buffers hold unsaved edits (none when it cannot say). */
+function unsavedIn(win) {
+  return win.webContents
+    .executeJavaScript('window.fresh ? window.fresh.modified() : 0')
+    .then((n) => (typeof n === 'number' ? n : 0), () => 0);
 }
 
 function focus(win) {
@@ -225,11 +242,10 @@ function createWindow(workingDir, files) {
     }
   });
 
-  // Closing the window quits its editor, and the window closes when the
-  // editor has exited. Once the page is up that is the editor's own quit, in
-  // the window: unsaved work hot exit cannot keep is asked about there, and
-  // cancelling keeps both open (closing again asks again). An editor that
-  // cannot be asked, or one still starting, is stopped outright.
+  // Closing the window quits its session, and the window closes when the
+  // session has exited. Unsaved edits in the page are asked about first, and
+  // cancelling keeps both open (closing again asks again). A session still
+  // starting is stopped outright.
   const stopAndClose = () => {
     entry.closing = true;
     win.hide();
@@ -246,9 +262,25 @@ function createWindow(workingDir, files) {
     }
     if (!backend.running) return;
     e.preventDefault();
-    if (entry.closing && !win.isVisible()) return;
+    if (entry.closing) return;
     entry.closing = true;
-    backend.requestQuit().catch(stopAndClose);
+    unsavedIn(win).then(async (n) => {
+      if (n > 0) {
+        const { response } = await dialog.showMessageBox(win, {
+          type: 'warning',
+          buttons: ['Discard and Close', 'Cancel'],
+          defaultId: 1,
+          cancelId: 1,
+          message: n === 1 ? 'A file has unsaved changes.' : `${n} files have unsaved changes.`,
+          detail: 'Closing the window ends its session, and the changes are lost.',
+        });
+        if (response !== 0) {
+          entry.closing = false;
+          return;
+        }
+      }
+      stopAndClose();
+    });
   });
   win.on('closed', () => windows.delete(key(workingDir)));
 
@@ -258,7 +290,7 @@ function createWindow(workingDir, files) {
     if (win.isDestroyed()) throw new Error('cancelled');
     entry.ready = true;
     await win.loadURL(backend.url);
-    if (entry.queued.length) backend.openFiles(entry.queued.splice(0));
+    openInWindow(entry, [...files, ...entry.queued.splice(0)]);
     if (SMOKE_TEST) smokeTest(entry);
   }).catch((err) => {
     const gaveUp = entry.closing || quitting || backend.cancelled;
@@ -355,9 +387,8 @@ function installMenu() {
 // ── Smoke test ──────────────────────────────────────────────────────────────
 
 // FRESH_DESKTOP_SMOKE_TEST=<png> runs the packaged app end to end once — the
-// bundled editor starts, the page connects and renders, a keystroke goes in
-// and a frame comes back, the window is captured to <png>, and the editor
-// quits cleanly — then exits 0, or 1 on any failure. CI runs it against every
+// bundled editor starts, the web client connects and starts, the window is
+// captured to <png>, and the session quits cleanly — then exits 0, or 1 on any failure. CI runs it against every
 // installer before it is released.
 async function smokeTest(entry) {
   const { win, backend } = entry;
@@ -377,12 +408,8 @@ async function smokeTest(entry) {
     throw new Error(`timed out waiting for ${what}`);
   };
   try {
-    const text = `(activeView() && activeView().data ? activeView().data.rows.map((r) => rowText(r)).join('\\n') : '')`;
-    await waitFor(`typeof core !== 'undefined' && !!core.layout && !!(activeView() && activeView().data)`,
-      'the editor\'s first lines');
-    const before = await js(text);
-    await js(`api.send('key', { view: activeView().id, key: 'x', code: 'KeyX' })`);
-    await waitFor(`${text} !== ${JSON.stringify(before)}`, 'the lines answering a keystroke');
+    await waitFor(`!!document.querySelector('.pane.active .tab') && document.activeElement === document.getElementById('input')`,
+      'the web client to start');
     await new Promise((r) => setTimeout(r, 1_000));
     const image = await win.webContents.capturePage();
     if (image.isEmpty()) throw new Error('the window captured as an empty image');

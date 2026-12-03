@@ -1,0 +1,1133 @@
+//! Requests, replies and events, typed.
+//!
+//! A request travels as `POST /api` with a JSON object: its operation name
+//! (`op`), the client making it (`client`, absent for [`Hello`]) and its
+//! fields. The reply is `{"ok": <reply>}` or `{"error": {"code", "message"}}`
+//! ([`ErrorReply`]). Events arrive on the client's Server-Sent Events stream,
+//! each a JSON object naming itself in `ev`.
+//!
+//! Only what a Rust client uses is typed here; the server answers every
+//! operation in its README the same way, and unknown fields are ignored in
+//! both directions, so either side can grow.
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::model::ot::Prim;
+
+/// A request: its operation name and the type of its reply.
+pub trait Request: Serialize {
+    const OP: &'static str;
+    type Reply: DeserializeOwned;
+}
+
+/// An error reply. `code` is stable and meant for programs; `message` is
+/// for people.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ErrorReply {
+    pub code: String,
+    pub message: String,
+}
+
+/// A reply with nothing in it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Empty {}
+
+/// `null` read as the field's default, as an absent field is: a client
+/// may send either.
+fn null_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
+/// [`null_default`] for a field whose default is `$default()`.
+macro_rules! null_or {
+    ($f:ident, $default:ident, $t:ty) => {
+        fn $f<'de, D: serde::Deserializer<'de>>(d: D) -> Result<$t, D::Error> {
+            Ok(Option::<$t>::deserialize(d)?.unwrap_or_else($default))
+        }
+    };
+}
+null_or!(null_or_cols, default_cols, u16);
+null_or!(null_or_rows, default_rows, u16);
+null_or!(null_or_yes, yes, bool);
+null_or!(null_or_before, default_before, usize);
+null_or!(null_or_after, default_after, usize);
+null_or!(null_or_max, default_max, usize);
+
+/// A field that is absent (unchanged: `None`), `null` (cleared:
+/// `Some(None)`) or a value (`Some(Some(v))`).
+fn absent_null_or<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
+}
+
+macro_rules! request {
+    ($t:ident, $op:literal, $reply:ty) => {
+        impl Request for $t {
+            const OP: &'static str = $op;
+            type Reply = $reply;
+        }
+    };
+}
+
+// ---- session ---------------------------------------------------------------
+
+/// Register a client, viewing `workspace` (by default the first open one).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Hello {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<u64>,
+}
+request!(Hello, "hello", HelloReply);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HelloReply {
+    pub client: u64,
+    /// The workspace the client views; none when it views none.
+    pub workspace: Option<WorkspaceHello>,
+}
+
+/// A workspace as a client viewing it starts from.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceHello {
+    pub id: u64,
+    pub name: String,
+    pub root: String,
+    pub trusted: bool,
+}
+
+/// Open the folder `root` on the server's machine as a workspace (or give
+/// the one already open there).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WorkspaceOpen {
+    pub root: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub trusted: bool,
+    /// The machine it is on (default: this one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<crate::workspace_server::host::authority::HostSpec>,
+    /// An agent to start in it, by its command line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// The command that takes the agent up again later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_resume: Option<String>,
+    /// A new git worktree of the repository `root` is in, instead of
+    /// `root` itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<Worktree>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The dock folder it goes in (`""`: the top level).
+    #[serde(default, deserialize_with = "null_default")]
+    pub folder: String,
+}
+
+/// A new worktree's branch (default: `<repo>-N`) and the branch it is cut
+/// from (default: the repository's default branch).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Worktree {
+    #[serde(default, deserialize_with = "null_default")]
+    pub branch: Option<String>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub base: Option<String>,
+}
+request!(WorkspaceOpen, "workspace.open", WorkspaceOpened);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceOpened {
+    pub workspace: WorkspaceEntry,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceEntry {
+    pub id: u64,
+    pub root: String,
+}
+
+/// Trust the client's workspace: processes, terminals and language servers
+/// may run.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WorkspaceTrust {}
+request!(WorkspaceTrust, "workspace.trust", Empty);
+
+// ---- the editor's keymap and settings --------------------------------------
+
+/// The keys the editor acts on in a buffer: the active keymap with the
+/// user's own bindings over it, as the editor resolves them (for the
+/// workspace the client views, whose project config may choose the keymap).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct KeymapGet {}
+request!(KeymapGet, "keymap.get", Keymap);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Keymap {
+    /// The active keymap's name (`default`, `emacs`, …).
+    pub keymap: String,
+    /// Every key or chord that does something, single keys first and
+    /// fewer modifiers first (the first of an action's keys is the one to
+    /// show for it).
+    pub bindings: Vec<KeyBinding>,
+}
+
+/// A key or chord and the editor action it runs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeyBinding {
+    /// In the editor's compact syntax: `C-x C-s`, `M-S-<`, `C-S-left`,
+    /// `f12` (modifiers `C-`, `M-`, `S-`, `Super-`; named keys in lowercase).
+    pub keys: String,
+    /// The action's name (`save`, `menu_open`).
+    pub action: String,
+    /// Its arguments (`{"name": "File"}` for `menu_open`; `{}` for most).
+    #[serde(default, deserialize_with = "null_default")]
+    pub args: serde_json::Map<String, Value>,
+}
+
+/// The editor settings a client has an equivalent of, by name, as the
+/// editor's configuration holds them for the workspace the client views.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SettingsGet {}
+request!(SettingsGet, "settings.get", Settings);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Settings {
+    /// `keymap`, `theme`, `auto_save`, `rulers`, … (the server's
+    /// `host/settings.rs` names them all, with where each is in the
+    /// configuration).
+    pub settings: std::collections::BTreeMap<String, Value>,
+    /// The keymaps `keymap` can be set to.
+    pub keymaps: Vec<String>,
+}
+
+/// Write one of those settings to the user's config file, the one the
+/// terminal editor reads; answers the settings as they now are, and every
+/// client hears `settings.changed`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingsSet {
+    pub name: String,
+    pub value: Value,
+}
+request!(SettingsSet, "settings.set", Settings);
+
+// ---- pipes: processes with their standard streams --------------------------
+
+/// The editor's remote agent on the workspace's host, started by the server
+/// (its own program, so a restricted workspace may run it): a pipe speaking
+/// the agent protocol, whose first line says it is ready.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AgentOpen {}
+request!(AgentOpen, "agent.open", PipeOpened);
+
+/// `program` with `args` in `cwd` on the host, its standard streams piped
+/// to the client (`proc.data`, `proc.write`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProcPipe {
+    pub program: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub args: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<(String, String)>,
+}
+request!(ProcPipe, "proc.pipe", PipeOpened);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PipeOpened {
+    pub proc: u64,
+}
+
+/// Bytes for a pipe's standard input, base64.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProcWrite {
+    pub proc: u64,
+    pub data: String,
+}
+request!(ProcWrite, "proc.write", Empty);
+
+/// End a pipe's standard input.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProcCloseStdin {
+    pub proc: u64,
+}
+request!(ProcCloseStdin, "proc.close_stdin", Empty);
+
+/// Stop a process (a pipe or a `proc.run`) with its process group.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProcKill {
+    pub proc: u64,
+}
+request!(ProcKill, "proc.kill", Killed);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Killed {
+    pub killed: bool,
+}
+
+// ---- terminals -------------------------------------------------------------
+
+/// A terminal on the host: the user's shell, or `command` (a shell command
+/// line) in it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TermOpen {
+    #[serde(default = "default_cols", deserialize_with = "null_or_cols")]
+    pub cols: u16,
+    #[serde(default = "default_rows", deserialize_with = "null_or_rows")]
+    pub rows: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// A command line run in the user's shell (none: the shell itself).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// The command that takes `command` up again later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<String>,
+}
+
+fn default_cols() -> u16 {
+    80
+}
+
+fn default_rows() -> u16 {
+    24
+}
+request!(TermOpen, "term.open", TermOpened);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TermOpened {
+    pub term: u64,
+}
+
+/// Input for a terminal: `data` as text, or `data64` as base64 bytes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TermInput {
+    pub term: u64,
+    #[serde(default, deserialize_with = "null_default")]
+    pub data: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data64: Option<String>,
+}
+request!(TermInput, "term.input", Empty);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TermResize {
+    pub term: u64,
+    pub cols: u16,
+    pub rows: u16,
+}
+request!(TermResize, "term.resize", Empty);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TermClose {
+    pub term: u64,
+}
+request!(TermClose, "term.close", Empty);
+
+// ---- documents -------------------------------------------------------------
+
+/// Open (or join) the document of the file at `path`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocOpen {
+    /// The file (relative: to the workspace's root).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// An untitled document kept for its unsaved text, by its number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub untitled: Option<u64>,
+}
+request!(DocOpen, "doc.open", DocInfo);
+
+/// What a document is, at a version.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocInfo {
+    pub doc: u64,
+    pub path: Option<String>,
+    /// Kept for its unsaved text, with no file yet.
+    #[serde(default, deserialize_with = "null_default")]
+    pub untitled: Option<u64>,
+    pub len: usize,
+    pub version: u64,
+    /// Its line count, once known (a large file's is counted in the
+    /// background).
+    #[serde(default, deserialize_with = "null_default")]
+    pub lines: Option<usize>,
+    /// Too large to be held whole: read from disk as it is viewed.
+    #[serde(default, deserialize_with = "null_default")]
+    pub large: bool,
+    #[serde(default, deserialize_with = "null_default")]
+    pub modified: bool,
+    #[serde(default, deserialize_with = "null_default")]
+    pub language: Option<String>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub syntax: Option<String>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub comment: Option<String>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub encoding: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub line_ending: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub readonly: bool,
+}
+
+/// The text between two byte offsets, and the version it is of.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocText {
+    pub doc: u64,
+    pub start: usize,
+    pub end: usize,
+}
+request!(DocText, "doc.text", Text);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Text {
+    pub text: String,
+    pub version: u64,
+}
+
+/// An edit made against version `base`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocEdit {
+    pub doc: u64,
+    pub base: u64,
+    pub ops: Vec<Prim>,
+}
+request!(DocEdit, "doc.edit", Edited);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Edited {
+    pub version: u64,
+}
+
+/// Write the document to its file; `force` over a change made on disk.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocSave {
+    pub doc: u64,
+    #[serde(default, deserialize_with = "null_default")]
+    pub force: bool,
+}
+request!(DocSave, "doc.save", DocInfo);
+
+/// The format the next save writes the document in: a client's buffer's
+/// (the editor's encoding and line-ending commands change its buffer's).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocAdoptFormat {
+    pub doc: u64,
+    /// An encoding's name, as `doc.info` gives it.
+    pub encoding: String,
+    /// A line ending's name, as `doc.info` gives it.
+    pub line_ending: String,
+}
+request!(DocAdoptFormat, "doc.adopt_format", Empty);
+
+/// Whether a change of the file on disk replaces the document's text while
+/// it has no unsaved edits (else the change is reported).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocSetAutoRevert {
+    pub doc: u64,
+    #[serde(default = "yes", deserialize_with = "null_or_yes")]
+    pub on: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+request!(DocSetAutoRevert, "doc.set_auto_revert", Empty);
+
+/// Whether the document's file changed on disk since it was loaded or last
+/// saved, by the editor's rule.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocChangedOnDisk {
+    pub doc: u64,
+}
+request!(DocChangedOnDisk, "doc.changed_on_disk", ChangedOnDisk);
+
+/// The file's mtime (ms since the epoch) when it changed; none when not.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChangedOnDisk {
+    pub mtime_ms: Option<u64>,
+}
+
+/// A client wrote the document's file itself (with sudo): the document is
+/// saved, as of the file now.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocSavedExternally {
+    pub doc: u64,
+}
+request!(DocSavedExternally, "doc.saved_externally", DocInfo);
+
+/// A client's own save of the document failed part-way through writing
+/// `path`, leaving it at `mtime_ms`: no one else's change.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocTornWrite {
+    pub doc: u64,
+    pub path: String,
+    pub mtime_ms: u64,
+}
+request!(DocTornWrite, "doc.torn_write", Empty);
+
+/// Replace the document's text, every client's unsaved edits included,
+/// with its file's (sent to every client as edits).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocReload {
+    pub doc: u64,
+    /// Read in this encoding instead of the detected one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
+}
+request!(DocReload, "doc.reload", DocInfo);
+
+/// Stop holding the document; `discard` gives up unsaved edits when no
+/// other client holds it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocClose {
+    pub doc: u64,
+    #[serde(default, deserialize_with = "null_default")]
+    pub discard: bool,
+}
+request!(DocClose, "doc.close", Closed);
+
+/// A document let go: whether it was dropped, and else how many other
+/// clients still hold it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Closed {
+    pub dropped: bool,
+    pub others: usize,
+}
+
+// ---- the rest of a workspace's documents ---------------------------------------
+
+/// A new untitled document.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DocNew {}
+request!(DocNew, "doc.new", DocInfo);
+
+/// What a document is now.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocInfoGet {
+    pub doc: u64,
+}
+request!(DocInfoGet, "doc.info", DocInfo);
+
+/// The languages, encodings and line endings a document can be set to.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DocFormats {}
+request!(DocFormats, "doc.formats", Formats);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Formats {
+    /// `{language, syntax, name}` each.
+    pub languages: Vec<Value>,
+    pub encodings: Vec<EncodingName>,
+    pub line_endings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EncodingName {
+    pub name: String,
+    pub description: String,
+}
+
+/// Change a document's line ending (its text follows), encoding or
+/// language (`language`: an id, or null for none).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocSet {
+    pub doc: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_ending: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
+    /// Absent: unchanged; null: none; a string: that language's id.
+    #[serde(
+        default,
+        deserialize_with = "absent_null_or",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub language: Option<Option<String>>,
+}
+request!(DocSet, "doc.set", DocInfo);
+
+/// Lines before and after the byte offset `around`, read at once: at most
+/// `bytes` on either side (none: as much as one read returns).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocWindow {
+    pub doc: u64,
+    pub around: usize,
+    #[serde(default = "default_before", deserialize_with = "null_or_before")]
+    pub before: usize,
+    #[serde(default = "default_after", deserialize_with = "null_or_after")]
+    pub after: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+}
+// Its lines with where each starts, whether it was cut at either end, and
+// the version it is of (see `Doc::window`).
+request!(DocWindow, "doc.window", Value);
+
+fn default_before() -> usize {
+    100
+}
+
+fn default_after() -> usize {
+    400
+}
+
+/// The next match of `query` from byte offset `from` (or before it).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocSearch {
+    pub doc: u64,
+    pub query: String,
+    pub from: usize,
+    #[serde(default, deserialize_with = "null_default")]
+    pub backward: bool,
+}
+request!(DocSearch, "doc.search", Found);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Found {
+    pub pos: Option<usize>,
+}
+
+/// Where line `line` (0-based) starts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocLineStart {
+    pub doc: u64,
+    pub line: usize,
+}
+// None: the document has no such line.
+request!(DocLineStart, "doc.line_start", Found);
+
+/// Write the document to the file `path`, which it is then of;
+/// `overwrite` a file there.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocSaveAs {
+    pub doc: u64,
+    pub path: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub overwrite: bool,
+}
+request!(DocSaveAs, "doc.save_as", DocInfo);
+
+// ---- files ------------------------------------------------------------------------
+
+/// A folder's entries (default: the workspace's root).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FsList {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+request!(FsList, "fs.list", Entries);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Entries {
+    /// `{name, dir, size, mtime, ignored, ...}` each, folders first.
+    pub entries: Vec<Value>,
+}
+
+/// What is at `path`: whether it exists, is a folder, its size and mtime.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FsStat {
+    pub path: String,
+}
+request!(FsStat, "fs.stat", Value);
+
+/// A file's text.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FsRead {
+    pub path: String,
+}
+request!(FsRead, "fs.read", FileText);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileText {
+    pub text: String,
+}
+
+/// Write `text` to the file `path`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FsWrite {
+    pub path: String,
+    pub text: String,
+}
+request!(FsWrite, "fs.write", Empty);
+
+/// The project's files matching `query`, best first (Quick Open's).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FsFind {
+    pub query: String,
+}
+request!(FsFind, "fs.find", Files);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Files {
+    pub files: Vec<String>,
+}
+
+/// Create the file (or, `dir`, the folder) `path`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FsCreate {
+    pub path: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub dir: bool,
+}
+request!(FsCreate, "fs.create", Empty);
+
+/// Move `from` to `to`, and its open documents with it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FsRename {
+    pub from: String,
+    pub to: String,
+}
+request!(FsRename, "fs.rename", Empty);
+
+/// Delete the file or folder `path`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FsDelete {
+    pub path: String,
+}
+request!(FsDelete, "fs.delete", Empty);
+
+/// Copy `from` to `to` (a free name near it when `to` is taken).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FsCopy {
+    pub from: String,
+    pub to: String,
+}
+request!(FsCopy, "fs.copy", Copied);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Copied {
+    pub path: String,
+}
+
+/// Follow `path` on disk (`fs.changed` events) until unwatched.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FsWatch {
+    pub path: String,
+}
+request!(FsWatch, "fs.watch", Watching);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Watching {
+    pub watch: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FsUnwatch {
+    pub watch: u64,
+}
+request!(FsUnwatch, "fs.unwatch", Empty);
+
+/// Matches of `query` across the project's files, unsaved documents as
+/// they are.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchProject {
+    pub query: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub regex: bool,
+    #[serde(default, deserialize_with = "null_default")]
+    pub case: bool,
+    #[serde(default, deserialize_with = "null_default")]
+    pub whole: bool,
+    #[serde(default = "default_max", deserialize_with = "null_or_max")]
+    pub max: usize,
+}
+// `{matches: [{path, line, col, len, text}], files, truncated,
+// unsearched: [{path, why}]}`.
+request!(SearchProject, "search.project", Value);
+
+fn default_max() -> usize {
+    5000
+}
+
+// ---- processes and terminals ---------------------------------------------
+
+/// Run `program` with `args` in `cwd` (default: the workspace's root); its
+/// output arrives as `proc.data`, its end as `proc.exit`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProcRun {
+    pub program: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+}
+request!(ProcRun, "proc.run", PipeOpened);
+
+/// A terminal's replay (the output so far, base64) and what it is.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TermAttach {
+    pub term: u64,
+}
+request!(TermAttach, "term.attach", Value);
+
+// ---- language servers ------------------------------------------------------------
+
+/// A language server request: about document `doc` (its `textDocument`
+/// filled in, and `position` from byte offset `pos`), or, without `doc`,
+/// to `language`'s server. The reply is the server's, reduced to one shape
+/// per method.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LspCall {
+    pub method: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pos: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+}
+request!(LspCall, "lsp.call", Value);
+
+/// Each language's server state.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LspStatus {}
+request!(LspStatus, "lsp.status", Value);
+
+/// Start `language`'s server again.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LspRestart {
+    pub language: String,
+}
+request!(LspRestart, "lsp.restart", Value);
+
+/// Stop `language`'s server until restarted.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LspStop {
+    pub language: String,
+}
+request!(LspStop, "lsp.stop", Value);
+
+// ---- workspaces, machines, folders, looks ------------------------------------
+
+/// The workspace was looked at: what it asked of the user is seen.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WorkspaceSeen {}
+request!(WorkspaceSeen, "workspace.seen", Empty);
+
+/// Close workspace `workspace`: its terminals and agents stop; `discard`
+/// its unsaved documents; `remove_worktree` the worktree made for it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceClose {
+    pub workspace: u64,
+    #[serde(default, deserialize_with = "null_default")]
+    pub discard: bool,
+    #[serde(default, deserialize_with = "null_default")]
+    pub remove_worktree: bool,
+}
+request!(WorkspaceClose, "workspace.close", Empty);
+
+/// Open a workspace that could not be opened again (its host unreachable,
+/// say) once more.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceRetry {
+    pub workspace: u64,
+}
+request!(WorkspaceRetry, "workspace.retry", Value);
+
+/// Change what the user gave a workspace: its name (null: none), dock
+/// folder, pin.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceSet {
+    pub workspace: u64,
+    /// Absent: unchanged; null: none.
+    #[serde(
+        default,
+        deserialize_with = "absent_null_or",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub name: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<bool>,
+}
+request!(WorkspaceSet, "workspace.set", Value);
+
+/// The host's load (CPU, memory), for a skin's readouts.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HostStats {}
+request!(HostStats, "host.stats", Value);
+
+/// The machines the user declared, and those found in the SSH config.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MachineList {}
+request!(MachineList, "machine.list", Machines);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Machines {
+    pub machines: Vec<Value>,
+}
+
+/// Declare a machine (`{name, host}`, as `machine.list` gives them).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MachineAdd {
+    #[serde(flatten)]
+    pub machine: Value,
+}
+request!(MachineAdd, "machine.add", Machines);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MachineRemove {
+    pub name: String,
+}
+request!(MachineRemove, "machine.remove", Machines);
+
+/// What git says of the folder `path` on `host` (its repository, branches).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MachineGit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<crate::workspace_server::host::authority::HostSpec>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub path: String,
+}
+request!(MachineGit, "machine.git", Value);
+
+/// The folders in `path` on `host`, to choose a workspace's.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MachineBrowse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<crate::workspace_server::host::authority::HostSpec>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub path: String,
+}
+request!(MachineBrowse, "machine.browse", Value);
+
+/// Agent sessions run outside the editor on `host`, to import.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AgentsScan {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<crate::workspace_server::host::authority::HostSpec>,
+}
+request!(AgentsScan, "agents.scan", Value);
+
+/// A dock folder: created at `path` (its parents too).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FolderCreate {
+    pub path: String,
+}
+request!(FolderCreate, "folder.create", Value);
+
+/// A dock folder renamed (or moved) from `from` to `to`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FolderRename {
+    pub from: String,
+    pub to: String,
+}
+request!(FolderRename, "folder.rename", Value);
+
+/// A dock folder deleted; its workspaces move to its parent.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FolderDelete {
+    pub path: String,
+}
+request!(FolderDelete, "folder.delete", Value);
+
+/// Every skin's header.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SkinList {}
+request!(SkinList, "skin.list", Value);
+
+/// Every theme's key and name.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ThemeList {}
+request!(ThemeList, "theme.list", Value);
+
+/// One theme, resolved, in the theme file format.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThemeGet {
+    pub key: String,
+}
+request!(ThemeGet, "theme.get", Value);
+
+// ---- events ----------------------------------------------------------------
+
+/// An edit sequenced into a document's log, sent to every client holding
+/// it — the client that made it takes it as the acknowledgement.
+#[derive(Debug, Clone, Deserialize)]
+pub struct DocOps {
+    pub doc: u64,
+    /// The version the edit produced.
+    pub version: u64,
+    /// Who made it: a client id, or 0 for the server following the file on
+    /// disk.
+    pub client: u64,
+    pub ops: Vec<Prim>,
+}
+
+/// Output of a pipe.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProcData {
+    pub proc: u64,
+    /// `out` or `err`.
+    pub stream: String,
+    /// Base64.
+    pub data: String,
+}
+
+/// A process ended; `code` is none when a signal ended it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProcExit {
+    pub proc: u64,
+    pub code: Option<i32>,
+}
+
+/// Terminal output: base64 bytes at stream offset `at`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct TermData {
+    pub term: u64,
+    pub at: u64,
+    pub data: String,
+}
+
+/// What an event is about, for routing it to whoever follows that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Route {
+    Proc(u64),
+    Term(u64),
+    Doc(u64),
+}
+
+/// An event, as far as a Rust client reads it.
+#[derive(Debug, Clone)]
+pub enum Event {
+    DocOps(DocOps),
+    ProcData(ProcData),
+    ProcExit(ProcExit),
+    TermData(TermData),
+    TermExit {
+        term: u64,
+    },
+    /// Anything else, as it came.
+    Other(Value),
+}
+
+impl Event {
+    /// Read an event from its JSON; one of an unknown kind, or one that does
+    /// not read as its kind, stays as it came.
+    pub fn parse(v: Value) -> Event {
+        fn read<T: DeserializeOwned>(v: &Value) -> Option<T> {
+            serde_json::from_value(v.clone()).ok()
+        }
+        let parsed = match v.get("ev").and_then(Value::as_str) {
+            Some("doc.ops") => read(&v).map(Event::DocOps),
+            Some("proc.data") => read(&v).map(Event::ProcData),
+            Some("proc.exit") => read(&v).map(Event::ProcExit),
+            Some("term.data") => read(&v).map(Event::TermData),
+            Some("term.exit") => v
+                .get("term")
+                .and_then(Value::as_u64)
+                .map(|term| Event::TermExit { term }),
+            _ => None,
+        };
+        parsed.unwrap_or(Event::Other(v))
+    }
+
+    /// The pipe, terminal or document it is about.
+    pub fn route(&self) -> Option<Route> {
+        match self {
+            Event::DocOps(o) => Some(Route::Doc(o.doc)),
+            Event::ProcData(d) => Some(Route::Proc(d.proc)),
+            Event::ProcExit(e) => Some(Route::Proc(e.proc)),
+            Event::TermData(d) => Some(Route::Term(d.term)),
+            Event::TermExit { term } => Some(Route::Term(*term)),
+            Event::Other(v) => {
+                let id = |k: &str| v.get(k).and_then(Value::as_u64);
+                match v.get("ev").and_then(Value::as_str)? {
+                    e if e.starts_with("doc.") => id("doc").map(Route::Doc),
+                    e if e.starts_with("term.") => id("term").map(Route::Term),
+                    _ => None,
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn requests_read_what_a_client_sends_absent_null_or_set() {
+        let set: WorkspaceSet = serde_json::from_value(json!({
+            "op": "workspace.set", "client": 3, "workspace": 1, "name": null
+        }))
+        .unwrap();
+        assert_eq!(set.name, Some(None), "null clears the name");
+        assert_eq!(set.folder, None);
+        let set: WorkspaceSet =
+            serde_json::from_value(json!({"workspace": 1, "name": "w"})).unwrap();
+        assert_eq!(set.name, Some(Some("w".to_string())));
+        let set: WorkspaceSet = serde_json::from_value(json!({"workspace": 1})).unwrap();
+        assert_eq!(set.name, None, "absent leaves it");
+
+        // A null option reads as its default, as an absent one.
+        let search: SearchProject = serde_json::from_value(json!({
+            "query": "x", "regex": null, "case": true, "max": null
+        }))
+        .unwrap();
+        assert!(!search.regex && search.case && !search.whole);
+        assert_eq!(search.max, 5000);
+        let term: TermOpen = serde_json::from_value(json!({"rows": null})).unwrap();
+        assert_eq!((term.cols, term.rows), (80, 24));
+
+        let lang: DocSet = serde_json::from_value(json!({"doc": 2, "language": null})).unwrap();
+        assert_eq!(lang.language, Some(None));
+    }
+
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn events_read_as_the_server_sends_them() {
+        let e = Event::parse(json!({
+            "ev": "doc.ops", "doc": 7, "version": 42, "client": 3,
+            "ops": [{"t": "ins", "pos": 1, "text": "x", "nl": 0}, {"t": "del", "pos": 0, "len": 1, "nl": 0}],
+            "len": 10, "lines": 1, "modified": true,
+        }));
+        let Event::DocOps(o) = &e else {
+            panic!("{e:?}")
+        };
+        assert_eq!(o.version, 42);
+        assert_eq!(
+            o.ops,
+            [
+                Prim::Ins {
+                    pos: 1,
+                    text: "x".into()
+                },
+                Prim::Del { pos: 0, len: 1 }
+            ]
+        );
+        assert_eq!(e.route(), Some(Route::Doc(7)));
+        let saved = Event::parse(json!({"ev": "doc.saved", "doc": 7, "info": {}}));
+        assert_eq!(saved.route(), Some(Route::Doc(7)));
+        let other = Event::parse(json!({"ev": "workspace.status", "workspace": 1}));
+        assert_eq!(other.route(), None);
+    }
+
+    #[test]
+    fn requests_travel_with_their_op() {
+        let edit = DocEdit {
+            doc: 1,
+            base: 4,
+            ops: vec![Prim::Ins {
+                pos: 0,
+                text: "a".into(),
+            }],
+        };
+        assert_eq!(DocEdit::OP, "doc.edit");
+        assert_eq!(
+            serde_json::to_value(&edit).unwrap(),
+            json!({"doc": 1, "base": 4, "ops": [{"t": "ins", "pos": 0, "text": "a"}]})
+        );
+    }
+}

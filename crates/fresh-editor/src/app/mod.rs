@@ -1,6 +1,7 @@
 mod action_dispatch;
 mod action_events;
 mod active_focus;
+mod agent_resume;
 mod agent_scripts;
 mod async_dispatch;
 mod async_messages;
@@ -18,7 +19,6 @@ pub mod calibration_wizard;
 pub(crate) mod chrome;
 pub(crate) mod click_geometry;
 mod click_handlers;
-pub mod client_pane;
 mod clipboard;
 mod closed_files;
 mod composite_buffer_actions;
@@ -29,8 +29,6 @@ mod diagnostic_jumps;
 pub(crate) mod diff_baselines;
 mod editor_accessors;
 mod editor_init;
-mod engine_data;
-pub use engine_data::WebMenu;
 mod agent_resume;
 pub(crate) mod board_motion;
 mod event_apply;
@@ -64,8 +62,6 @@ mod macros;
 mod menu_actions;
 mod menu_context;
 mod mouse_input;
-#[cfg(feature = "web")]
-pub(crate) mod native_panels;
 mod navigation;
 mod on_save_actions;
 mod open_buffer_search;
@@ -175,11 +171,6 @@ pub fn editor_tick(
         needs_render = true;
     }
     if editor.process_line_scan() {
-        needs_render = true;
-    }
-    // Buffers shared with a workspace server's other clients: send what
-    // was edited here, apply what was edited there.
-    if editor.sync_shared_docs() {
         needs_render = true;
     }
     // Repair any LSP document whose change stream was broken while its server

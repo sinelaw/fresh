@@ -424,6 +424,13 @@ impl Editor {
                                         .buffer
                                         .record_torn_write(info.dest_path.clone(), after);
                                 }
+                                // A workspace server's document: the server
+                                // follows the file, and knows it too.
+                                if let Some((docs, doc)) =
+                                    self.active_window().shared_doc_of_buffer(buffer_id)
+                                {
+                                    docs.torn_write(doc, info.dest_path.clone(), after);
+                                }
                             }
                             self.set_status_message(
                                 t!("prompt.sudo_save_failed", error = e.to_string()).to_string(),
@@ -919,6 +926,10 @@ impl Editor {
                 self.active_window_mut()
                     .buffer_metadata
                     .insert(active_buffer, metadata);
+                // A workspace server's document: the buffer is the new
+                // file's from now on.
+                self.active_window_mut()
+                    .move_shared_doc(active_buffer, &full_path);
 
                 // Auto-detect language if it's currently "text"
                 // This ensures syntax highlighting works immediately after "Save As"
@@ -1481,6 +1492,10 @@ impl Editor {
                 t!("prompt.sudo_save_failed", error = e.to_string()).to_string(),
             );
             return;
+        }
+        // A workspace server's document: the file holds its text now.
+        if let Some((docs, doc)) = self.active_window().shared_doc_of_buffer(buffer_id) {
+            docs.saved_externally(doc);
         }
         let old_active = self.active_buffer();
         self.set_active_buffer(buffer_id);

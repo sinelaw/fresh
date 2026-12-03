@@ -1,0 +1,31 @@
+//! The workspace server: workspaces on hosts, and everything a client
+//! shares in them. See the crate's `web-client/README.md` for the protocol
+//! and behaviour in full.
+
+// The results the server lets go are an event to a client that may have
+// gone (its stream ended: it is forgotten anyway) and best-effort cleanup on
+// a host (a process that already ended, a pid file already removed), so the
+// crate's rule against dropping a `#[must_use]` value does not hold here.
+#![allow(clippy::let_underscore_must_use)]
+
+pub mod agents;
+pub mod assets;
+pub mod authority;
+#[macro_use]
+pub mod error;
+pub mod docs;
+#[cfg(all(test, feature = "web"))]
+mod e2e;
+pub mod hub;
+pub mod languages;
+pub mod lsp;
+pub mod lsp_edit;
+pub mod lsp_shapes;
+pub mod orchestrator;
+pub mod process;
+pub mod session;
+pub mod settings;
+pub mod skins;
+pub mod terminal;
+pub mod themes;
+pub mod workspace;
