@@ -3574,8 +3574,14 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     )?);
     // Every window of the daemon's editor is a workspace of this server.
     fresh::workspace_server::authority::set_process_server(workspace_server.clone());
-    let startup_authority =
-        std::sync::Arc::new(fresh::services::authority::Connection::plain(authority));
+    // Its first window's workspace is open from the start, not from when a
+    // terminal attaches and the editor is built: `--web` has no terminal,
+    // and its browsers view (and open their files in) this workspace.
+    let startup_authority = fresh::workspace_server::authority::serve(
+        std::sync::Arc::new(fresh::services::authority::Connection::plain(authority)),
+        &working_dir,
+        Some(&editor_config),
+    );
     let startup_authority = Some(startup_authority);
     #[cfg(feature = "web")]
     if let Some(addr) = &web_addr {
