@@ -549,7 +549,7 @@ impl Editor {
         // active window owns `authority`; per-window LSP backends are
         // re-pointed from whatever authority that window will own.
         let active_id = self.active_window;
-        let bg_roots: Vec<(fresh_core::WindowId, std::path::PathBuf, bool)> = self
+        let bg_roots: Vec<(fresh_core::WindowId, std::path::PathBuf, String, bool)> = self
             .windows
             .iter()
             .filter(|(id, _)| **id != active_id)
@@ -558,16 +558,17 @@ impl Editor {
                     w.authority_spec,
                     crate::services::authority::SessionAuthoritySpec::Local
                 );
-                (*id, w.root.clone(), local)
+                (*id, w.root.clone(), w.stable_id.clone(), local)
             })
             .collect();
         let active_root = self.active_window().root.clone();
+        let active_stable_id = self.active_window().stable_id.clone();
         // (root → its own fresh local connection) for every background window.
         let mut installs: Vec<(
             fresh_core::WindowId,
             std::sync::Arc<crate::services::authority::Connection>,
         )> = Vec::with_capacity(bg_roots.len() + 1);
-        for (id, root, local) in bg_roots {
+        for (id, root, stable_id, local) in bg_roots {
             let scope = self.session_scope_for(&root);
             let connection = crate::services::authority::Connection::plain(
                 crate::services::authority::Authority::local_scoped(scope),
@@ -575,13 +576,16 @@ impl Editor {
             // A remote session not connected yet holds a placeholder until
             // it is (`promote_dormant_remote`, a reconnect).
             let connection = if local {
-                self.adopt_connection(std::sync::Arc::new(connection), &root)
+                self.adopt_connection(std::sync::Arc::new(connection), &root, Some(&stable_id))
             } else {
                 self.open_connection(connection)
             };
             installs.push((id, connection));
         }
-        installs.push((active_id, self.adopt_connection(connection, &active_root)));
+        installs.push((
+            active_id,
+            self.adopt_connection(connection, &active_root, Some(&active_stable_id)),
+        ));
         // Re-point each window's LSP backend, then give the window its connection.
         for (id, connection) in installs {
             if let Some(w) = self.windows.get_mut(&id) {
@@ -671,10 +675,14 @@ impl Editor {
         window_id: fresh_core::WindowId,
         connection: std::sync::Arc<crate::services::authority::Connection>,
     ) {
-        let Some(root) = self.windows.get(&window_id).map(|w| w.root.clone()) else {
+        let Some((root, stable_id)) = self
+            .windows
+            .get(&window_id)
+            .map(|w| (w.root.clone(), w.stable_id.clone()))
+        else {
             return;
         };
-        let connection = self.adopt_connection(connection, &root);
+        let connection = self.adopt_connection(connection, &root, Some(&stable_id));
         let is_active = self.active_window == window_id;
         if let Some(w) = self.windows.get_mut(&window_id) {
             w.set_connection(connection);
@@ -732,19 +740,25 @@ impl Editor {
         self.connections.register(connection).1
     }
 
-    /// The connection of a window at `root`: `connection` (any backend) as a
+    /// The connection of a window at `root` — the registry's workspace
+    /// `stable_id`, when it is one — : `connection` (any backend) as a
     /// client of this process's workspace server, registered. The same
     /// `Arc` twice is a no-op.
     pub(crate) fn adopt_connection(
         &mut self,
         connection: std::sync::Arc<crate::services::authority::Connection>,
         root: &std::path::Path,
+        stable_id: Option<&str>,
     ) -> std::sync::Arc<crate::services::authority::Connection> {
         #[cfg(feature = "runtime")]
-        let connection =
-            crate::workspace_server::authority::serve(connection, root, Some(&self.config));
+        let connection = crate::workspace_server::authority::serve(
+            connection,
+            root,
+            stable_id,
+            Some(&self.config),
+        );
         #[cfg(not(feature = "runtime"))]
-        let _ = root;
+        let _ = (root, stable_id);
         self.connections.share(connection).1
     }
 

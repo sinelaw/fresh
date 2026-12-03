@@ -24,7 +24,7 @@ protocol crate.
 | Command | What runs |
 |---|---|
 | `fresh --cmd serve [--port N] [DIR]` | The server alone, over HTTP, with the web client (`web` feature). `--ssh`, `--container` and `--agent` put the workspace on another host |
-| `fresh --web [ADDR]` | The session daemon on a server in the same process, serving it over HTTP (Fresh Desktop runs this). Browsers and `fresh -a` terminals share the session's documents. The server runs the language servers the browsers use, and keeps its registry per session (`orchestrator-session-<name>.json`), so the next launch for the directory finds its workspaces whatever port it serves on |
+| `fresh --web [ADDR]` | The session daemon on a server in the same process, serving it over HTTP (Fresh Desktop runs this). Browsers and `fresh -a` terminals share the session's documents. The server runs the language servers the browsers use |
 | `fresh --workspace-server ADDR` | The terminal editor as a client of a running server: files and processes through the server's agent pipe, terminals as server terminals, documents shared |
 | `fresh` | The editor on a server in its own process, as a library (no port): its documents, saves, disk following, terminals and language servers are the server's. The session daemon serves that server over HTTP too with `--web` |
 
@@ -50,6 +50,27 @@ the same process attaches its language-server manager to it
 the server tells them of its documents' opens, edits, saves and closes, so
 the editor sends none of its own for a shared document
 (`Window::lsp_synced_by_server`).
+
+## The registry
+
+The workspaces a user has are one list, the server's
+(`workspace_server::host::registry`): one file per workspace,
+`<data_dir>/workspaces/<encoded root>.<stable id>.json`. The server owns
+its folder, stable id, name, host (`authority_spec`) and a `registry`
+object (trust, dock folder, pin, times, worktree, agents to resume); the
+editor's layout of the workspace is in the same file, and every write goes
+through `registry::update_file`, which keeps the other side's keys. The
+dock's folders and machines are in `<data_dir>/workspace-server/dock.json`.
+Server files from before (`workspace-server/orchestrator-*.json`) are
+folded in once and kept as `.migrated.bak`.
+
+At start the server lists every workspace in the registry asleep: nothing
+is started and no remote host is contacted. A workspace starts when a
+client asks for it (a hello naming it, `workspace.retry`, opening its
+folder on its host, a window adopting it by its stable id), or at once if
+it has agents to resume. A workspace on a host it cannot reach stays asleep
+with the reason. One whose local folder is gone is dropped from the
+registry. A workspace on the agent host (`--agent`) is not kept.
 
 ## Documents
 

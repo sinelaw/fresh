@@ -106,15 +106,17 @@ static PROCESS_SERVER: std::sync::Mutex<Option<Arc<Orchestrator>>> = std::sync::
 /// A window's connection (any backend: this machine, SSH, a container) as
 /// a client of this process's workspace server, in process: no port, no
 /// requests, direct calls. The backend becomes the host of a workspace at
-/// `root` ([`Orchestrator::adopt`]), configured as `config` (none: as the
-/// editor loads it for the folder), and the window's files, processes,
-/// terminals, documents and language servers are that workspace's, the
-/// same objects the server's other clients (browsers) see. The workspace
-/// goes when the returned connection does. A connection that is already a
-/// client of the server is that client.
+/// `root` ([`Orchestrator::adopt`]) — the one open there already, or the
+/// window's in the registry (`stable_id`), else a new one configured as
+/// `config` (none: as the editor loads it for the folder) — and the
+/// window's files, processes, terminals, documents and language servers are
+/// that workspace's, the same objects the server's other clients (browsers)
+/// see. The window lets it go when the returned connection goes. A
+/// connection that is already a client of the server is that client.
 pub fn serve(
     connection: Arc<Connection>,
     root: &Path,
+    stable_id: Option<&str>,
     config: Option<&crate::config::Config>,
 ) -> Arc<Connection> {
     if connection.authority.shared_docs.is_some() {
@@ -134,7 +136,7 @@ pub fn serve(
         backend,
         Some(Box::new(connection)),
     );
-    let session = orch.adopt(host, root.to_path_buf(), config);
+    let session = orch.adopt(host, root.to_path_buf(), stable_id, config);
     let workspace = Adopted {
         orch: Arc::downgrade(&orch),
         id: session.id,

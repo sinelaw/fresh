@@ -85,6 +85,233 @@ pub(crate) struct PersistedWindow {
     /// written before the field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_focused_at: Option<u64>,
+    /// What the workspace server keeps of it beyond the identity its
+    /// window gives it (the file's `registry`).
+    #[serde(default)]
+    pub(crate) kept: Kept,
+}
+
+/// A git worktree a workspace was made on: the repository it belongs to and
+/// its branch (the worktree is the workspace's root).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Worktree {
+    pub repo: String,
+    pub branch: String,
+}
+
+/// What the workspace server keeps of a workspace beyond the identity an
+/// editor window gives it (`stable_id`, `working_dir`, `label`,
+/// `authority_spec`): the `registry` object of its file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Kept {
+    /// Trusted to run its programs here (the host's trust decides too).
+    #[serde(default = "yes")]
+    pub trusted: bool,
+    /// Its folder in the dock, `""` for the top level.
+    #[serde(default)]
+    pub folder: String,
+    #[serde(default)]
+    pub pinned: bool,
+    /// When it was made and last worked in (typed into one of its files or
+    /// terminals), in milliseconds since the epoch.
+    #[serde(default)]
+    pub created: u64,
+    #[serde(default)]
+    pub worked: u64,
+    /// The git worktree it was made on, if it was.
+    #[serde(default)]
+    pub worktree: Option<Worktree>,
+    /// The agents running in it when it was last written, as the commands
+    /// that take each up again (`claude --continue`, …): started again when
+    /// the workspace is.
+    #[serde(default)]
+    pub resume: Vec<String>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for Kept {
+    fn default() -> Self {
+        Kept {
+            trusted: true,
+            folder: String::new(),
+            pinned: false,
+            created: 0,
+            worked: 0,
+            worktree: None,
+            resume: Vec::new(),
+        }
+    }
+}
+
+/// The registry on a machine: the workspace files under its data dir,
+/// read and written through its filesystem.
+pub struct Registry {
+    pub fs: crate::workspace_server::host::workspace::Fs,
+    pub data_dir: PathBuf,
+}
+
+/// One workspace file is read, changed and written at a time in this
+/// process: the server's registry keys and an editor window's layout share
+/// the file.
+static FILES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Change the JSON object in the file at `path` (none yet, or not an
+/// object: an empty one) with `edit`, and write it back atomically (a
+/// temporary file renamed over it), readable by its owner only.
+pub(crate) fn update_file(
+    fs: &(dyn crate::model::filesystem::FileSystem + Send + Sync),
+    path: &Path,
+    edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>),
+) -> std::io::Result<()> {
+    let _one = FILES.lock().unwrap_or_else(|e| e.into_inner());
+    let mut object = match fs.read_file(path.as_host()) {
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(serde_json::Value::Object(o)) => o,
+            _ => serde_json::Map::new(),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
+        Err(e) => return Err(e),
+    };
+    edit(&mut object);
+    if let Some(dir) = path.parent() {
+        fs.create_dir_all(dir.as_host())?;
+    }
+    let bytes = serde_json::to_vec_pretty(&object)?;
+    // Owner-only before a byte is written: a workspace's terminal records
+    // may carry secrets (OSC 7577), which other users must not read.
+    let tmp = path.with_extension("json.tmp");
+    let mut file = fs.create_file(tmp.as_host())?;
+    fs.set_permissions(
+        tmp.as_host(),
+        &crate::model::filesystem::FilePermissions::from_mode(0o600),
+    )?;
+    std::io::Write::write_all(&mut file, &bytes)?;
+    file.sync_all()?;
+    drop(file);
+    fs.rename(tmp.as_host(), path.as_host())
+}
+
+/// A workspace as the server writes it into its file.
+pub struct Record<'a> {
+    pub stable_id: &'a str,
+    pub root: &'a Path,
+    pub name: Option<&'a str>,
+    pub host: &'a crate::services::authority::SessionAuthoritySpec,
+    pub kept: &'a Kept,
+}
+
+impl Registry {
+    /// The registry under `data_dir` on `fs`.
+    pub fn at(fs: crate::workspace_server::host::workspace::Fs, data_dir: PathBuf) -> Self {
+        Registry { fs, data_dir }
+    }
+
+    /// This machine's, under the platform data dir.
+    pub fn system() -> anyhow::Result<Self> {
+        let dirs = crate::config_io::DirectoryContext::from_system()?;
+        Ok(Self::at(
+            std::sync::Arc::new(crate::model::filesystem::StdFileSystem),
+            dirs.data_dir,
+        ))
+    }
+
+    /// Every workspace kept, or only those at `root` (the files named for
+    /// it, so the cost does not grow with the registry), as
+    /// [`read_persisted_windows`] finds them.
+    pub(crate) fn read(&self, root: Option<&Path>) -> Vec<PersistedWindow> {
+        let scope = match root {
+            Some(_) => WorkspaceScope::LaunchDir,
+            None => WorkspaceScope::All,
+        };
+        let at = root.unwrap_or(&self.data_dir);
+        read_persisted_windows(self.fs.as_ref(), &self.data_dir, at, scope)
+            .map(|e| e.windows)
+            .unwrap_or_default()
+    }
+
+    /// The file of the workspace `stable_id` at `root`.
+    pub fn file(&self, root: &Path, stable_id: &str) -> PathBuf {
+        crate::workspace::workspace_path_in(&workspaces_dir(&self.data_dir), root, stable_id)
+    }
+
+    /// Write what the server keeps of a workspace into its file, leaving
+    /// its window's layout as it is.
+    pub fn write(&self, r: &Record) -> anyhow::Result<()> {
+        let path = self.file(r.root, r.stable_id);
+        update_file(self.fs.as_ref(), &path, |o| {
+            use serde_json::Value;
+            o.insert(
+                "working_dir".into(),
+                Value::String(r.root.to_string_lossy().into()),
+            );
+            o.insert("stable_id".into(), Value::String(r.stable_id.into()));
+            match r.name {
+                Some(n) => o.insert("label".into(), Value::String(n.into())),
+                None => o.remove("label"),
+            };
+            match r.host {
+                crate::services::authority::SessionAuthoritySpec::Local => {
+                    o.remove("authority_spec")
+                }
+                h => o.insert(
+                    "authority_spec".into(),
+                    serde_json::to_value(h).unwrap_or(Value::Null),
+                ),
+            };
+            o.insert(
+                "registry".into(),
+                serde_json::to_value(r.kept).unwrap_or(Value::Null),
+            );
+            o.entry("saved_at").or_insert_with(|| {
+                Value::from(crate::workspace_server::host::orchestrator::now_ms() / 1000)
+            });
+        })
+        .map_err(|e| anyhow::anyhow!("{}: not saved: {e}", path.display()))
+    }
+
+    /// Forget the workspace `stable_id` at `root`: its file goes.
+    pub fn remove(&self, root: &Path, stable_id: &str) {
+        let path = self.file(root, stable_id);
+        let _one = FILES.lock().unwrap_or_else(|e| e.into_inner());
+        match self.fs.remove_file(path.as_host()) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => tracing::warn!("{}: not removed: {e}", path.display()),
+        }
+    }
+
+    /// The dock's own file: its folders and the machines declared.
+    fn dock_file(&self) -> PathBuf {
+        self.data_dir.join("workspace-server").join("dock.json")
+    }
+
+    /// The dock as kept: none kept yet is an empty one. One that can't be
+    /// read or understood is an error, never taken for an empty one (the
+    /// next write would replace it).
+    pub fn dock<T: serde::de::DeserializeOwned + Default>(&self) -> anyhow::Result<T> {
+        let path = self.dock_file();
+        match self.fs.read_file(path.as_host()) {
+            Ok(b) => serde_json::from_slice(&b)
+                .map_err(|e| anyhow::anyhow!("{}: not a dock: {e}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+            Err(e) => Err(anyhow::anyhow!("{}: {e}", path.display())),
+        }
+    }
+
+    /// Write the dock down.
+    pub fn write_dock<T: Serialize>(&self, dock: &T) {
+        let path = self.dock_file();
+        let value = match serde_json::to_value(dock) {
+            Ok(serde_json::Value::Object(o)) => o,
+            _ => return,
+        };
+        if let Err(e) = update_file(self.fs.as_ref(), &path, |o| *o = value) {
+            tracing::warn!("{}: not saved: {e}", path.display());
+        }
+    }
 }
 
 fn is_local_authority_spec(spec: &crate::services::authority::SessionAuthoritySpec) -> bool {
@@ -249,6 +476,7 @@ fn discover_sessions(
         stable_id: Option<String>,
         saved_at: u64,
         last_focused_at: Option<u64>,
+        kept: Kept,
     }
     let only_root = only_root.map(|root| {
         let key = canonical_key(root);
@@ -340,6 +568,10 @@ fn discover_sessions(
                 .map(str::to_owned),
             saved_at: val.get("saved_at").and_then(|v| v.as_u64()).unwrap_or(0),
             last_focused_at: val.get("last_focused_at").and_then(|v| v.as_u64()),
+            kept: val
+                .get("registry")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default(),
         });
     }
     // Session identity is the durable `stable_id`, not the directory: several
@@ -414,6 +646,7 @@ fn discover_sessions(
                 plugin_state: c.plugin_state,
                 stable_id: c.stable_id,
                 last_focused_at: c.last_focused_at,
+                kept: c.kept,
             }
         })
         .collect()
@@ -845,6 +1078,7 @@ mod tests {
             plugin_state: HashMap::new(),
             stable_id: None,
             last_focused_at: None,
+            kept: Kept::default(),
         }
     }
 

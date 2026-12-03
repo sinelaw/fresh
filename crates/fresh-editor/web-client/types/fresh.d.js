@@ -907,14 +907,16 @@
  *   encodings: {name: String, description: String}[],
  *   line_endings: String[],
  * } */
-// A machine a workspace is on (src/authority.rs HostSpec): this one,
+// A machine a workspace is on (host/authority.rs HostSpec): this one,
 // another over ssh (with an identity file and more ssh options), a
-// container, or the remote agent here.
+// container, the remote agent here, or one an editor window reached another
+// way (a Kubernetes pod, a plugin's container), by its name there.
 /** type HostSpec =
  *   | {kind: "local"}
  *   | {kind: "ssh", target: String, identity: String | Null, options: String[]}
  *   | {kind: "container", id: String}
- *   | {kind: "agent"} */
+ *   | {kind: "agent"}
+ *   | {kind: "other", label: String} */
 // A machine the user declared, or a host found in ~/.ssh/config
 // (`ssh_config`): its name and how it is reached.
 /** type Machine = {name: String, host: HostSpec, ssh_config: Boolean} */

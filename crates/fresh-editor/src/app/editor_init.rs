@@ -679,6 +679,7 @@ pub(super) fn build_persisted_window_shells(
             crate::workspace_server::authority::serve(
                 connection,
                 &ps.root,
+                ps.stable_id.as_deref(),
                 Some(&shell_resources.config),
             )
         };
@@ -1673,7 +1674,12 @@ impl Editor {
         {
             connection
         } else {
-            crate::workspace_server::authority::serve(connection, &active_root, Some(&config_arc))
+            crate::workspace_server::authority::serve(
+                connection,
+                &active_root,
+                picked_active.and_then(|w| w.stable_id.as_deref()),
+                Some(&config_arc),
+            )
         };
         let mut active_win = crate::app::window::Window::new(
             active_window_id,

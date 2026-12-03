@@ -3562,8 +3562,7 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     // folder's documents, the editor's among them, and `--web` serves it,
     // with the web client, to browsers.
     let workspace_server = std::sync::Arc::new(daemon_workspace_server(
-        args,
-        &working_dir,
+        &dir_context.data_dir,
         // Its local host is this editor's (a remote session's server keeps
         // one of its own).
         remote_info
@@ -3577,9 +3576,12 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     // Its first window's workspace is open from the start, not from when a
     // terminal attaches and the editor is built: `--web` has no terminal,
     // and its browsers view (and open their files in) this workspace.
+    // It is the workspace kept for the folder that the editor reopens there.
+    let reopened = workspace_server.reopened_at(&working_dir);
     let startup_authority = fresh::workspace_server::authority::serve(
         std::sync::Arc::new(fresh::services::authority::Connection::plain(authority)),
         &working_dir,
+        reopened.as_deref(),
         Some(&editor_config),
     );
     let startup_authority = Some(startup_authority);
@@ -3655,23 +3657,18 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
 /// language servers, one set for the browsers and the daemon's editor alike
 /// (the editor's windows attach to them).
 fn daemon_workspace_server(
-    args: &Args,
-    working_dir: &std::path::Path,
+    data_dir: &std::path::Path,
     host_env: Option<fresh::workspace_server::host::authority::HostEnv>,
     config: std::sync::Arc<config::Config>,
 ) -> AnyhowResult<fresh::workspace_server::host::orchestrator::Orchestrator> {
-    use fresh::workspace_server::host::orchestrator::{Orchestrator, Store};
-    let paths = match &args.session_name {
-        Some(name) => SocketPaths::for_session_name(name)?,
-        None => SocketPaths::for_working_dir(working_dir)?,
-    };
-    let name = paths
-        .pid
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "daemon".to_string());
-    let mut orch = Orchestrator::new(false, Some(Store::named(&format!("session-{name}"))?))
-        .with_config(config);
+    use fresh::workspace_server::host::orchestrator::Orchestrator;
+    use fresh::workspace_server::host::registry::Registry;
+    // The user's registry: the daemon's workspaces are the editor's.
+    let registry = Registry::at(
+        std::sync::Arc::new(fresh::model::filesystem::StdFileSystem),
+        data_dir.to_path_buf(),
+    );
+    let mut orch = Orchestrator::new(false, Some(registry)).with_config(config);
     if let Some(host_env) = host_env {
         orch = orch.with_host_env(host_env);
     }
