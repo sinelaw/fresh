@@ -2084,13 +2084,9 @@ fn initialize_app(args: &Args) -> AnyhowResult<SetupState> {
         )),
         workspace_trust.level() == fresh::services::workspace_trust::TrustLevel::Trusted,
     );
-    // Local mode on a workspace server in this process, when asked for:
-    // the editor's files, processes, terminals and documents are the
-    // server's.
-    let (authority, remote_session) = if remote_info.is_none()
-        && args.workspace_server.is_none()
-        && fresh::workspace_server::authority::local_server_requested()
-    {
+    // Local mode is on a workspace server in this process: the editor's
+    // files, processes, terminals and documents are the server's.
+    let (authority, remote_session) = if remote_info.is_none() && args.workspace_server.is_none() {
         let fresh::services::authority::Connection {
             authority,
             keepalive,
@@ -3582,49 +3578,38 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     };
 
     let session_keepalive: Option<Box<dyn std::any::Any + Send>> = remote_session;
-    // The daemon on the workspace server: with `--web` (or when local mode on
-    // the server is asked for), a server in this process holds the folder's
-    // documents, the editor's among them, and `--web` serves it, with the web
-    // client, to browsers.
-    let workspace_server =
-        if web_addr.is_some() || fresh::workspace_server::authority::local_server_requested() {
-            Some(std::sync::Arc::new(daemon_workspace_server(
-                args,
-                &working_dir,
-                // Its local host is this editor's (a remote session's
-                // server keeps one of its own).
-                remote_info
-                    .is_none()
-                    .then(|| fresh::workspace_server::authority::host_env_of(&authority)),
-                // The editor's configuration: its language servers among it.
-                std::sync::Arc::new(editor_config.clone()),
-            )?))
-        } else {
-            None
-        };
-    let startup_authority = match (&workspace_server, remote_info.is_some()) {
-        (Some(orch), false) => {
-            // The daemon's editor on its server: the authority it was
-            // given is now the server's local host.
-            drop(authority);
-            let (authority, keepalive) =
-                fresh::workspace_server::authority::on_server(orch.clone(), &working_dir)
-                    .context("cannot start the workspace server")?;
-            Some(std::sync::Arc::new(
-                fresh::services::authority::Connection {
-                    authority,
-                    keepalive: std::sync::Mutex::new(Some(Box::new(keepalive))),
-                },
-            ))
-        }
-        (_, true) => Some(std::sync::Arc::new(
-            fresh::services::authority::Connection::plain(authority),
-        )),
-        (None, false) => None,
+    // The daemon on the workspace server: a server in this process holds the
+    // folder's documents, the editor's among them, and `--web` serves it,
+    // with the web client, to browsers.
+    let workspace_server = std::sync::Arc::new(daemon_workspace_server(
+        args,
+        &working_dir,
+        // Its local host is this editor's (a remote session's server keeps
+        // one of its own).
+        remote_info
+            .is_none()
+            .then(|| fresh::workspace_server::authority::host_env_of(&authority)),
+        // The editor's configuration: its language servers among it.
+        std::sync::Arc::new(editor_config.clone()),
+    )?);
+    let startup_authority = if remote_info.is_some() {
+        std::sync::Arc::new(fresh::services::authority::Connection::plain(authority))
+    } else {
+        // The daemon's editor on its server: the authority it was given is
+        // now the server's local host.
+        drop(authority);
+        let (authority, keepalive) =
+            fresh::workspace_server::authority::on_server(workspace_server.clone(), &working_dir)
+                .context("cannot start the workspace server")?;
+        std::sync::Arc::new(fresh::services::authority::Connection {
+            authority,
+            keepalive: std::sync::Mutex::new(Some(Box::new(keepalive))),
+        })
     };
+    let startup_authority = Some(startup_authority);
     #[cfg(feature = "web")]
-    if let (Some(orch), Some(addr)) = (&workspace_server, &web_addr) {
-        fresh::workspace_server::http::serve_in_background(orch.clone(), addr)?;
+    if let Some(addr) = &web_addr {
+        fresh::workspace_server::http::serve_in_background(workspace_server.clone(), addr)?;
     }
 
     let config = EditorServerConfig {
@@ -3681,9 +3666,7 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     boot!("[server] Server shutting down");
     // What the browsers started on the workspace server (terminals,
     // processes) ends with the session.
-    if let Some(orch) = workspace_server {
-        orch.shutdown();
-    }
+    workspace_server.shutdown();
     Ok(())
 }
 

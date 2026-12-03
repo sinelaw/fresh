@@ -26,7 +26,7 @@ protocol crate.
 | `fresh --cmd serve [--port N] [DIR]` | The server alone, over HTTP, with the web client (`web` feature). `--ssh`, `--container` and `--agent` put the workspace on another host |
 | `fresh --web [ADDR]` | The session daemon on a server in the same process, serving it over HTTP (Fresh Desktop runs this). Browsers and `fresh -a` terminals share the session's documents. The server runs the language servers the browsers use, and keeps its registry per session (`orchestrator-session-<name>.json`), so the next launch for the directory finds its workspaces whatever port it serves on |
 | `fresh --workspace-server ADDR` | The terminal editor as a client of a running server: files and processes through the server's agent pipe, terminals as server terminals, documents shared |
-| `FRESH_LOCAL_SERVER=1 fresh` | Local mode on a server in the process, as a library (no port): the editor's documents, saves, disk following, terminals and language servers are the server's. Opt-in until it is the default; the `test local mode on the workspace server` CI job runs the editor's tests this way |
+| `fresh` | The editor on a server in its own process, as a library (no port): its documents, saves, disk following, terminals and language servers are the server's. The session daemon serves that server over HTTP too with `--web` |
 
 One set of language servers runs per workspace, the server's. An editor in
 the same process attaches its language-server manager to it

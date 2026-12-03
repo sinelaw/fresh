@@ -1113,12 +1113,6 @@ pub fn connect(
     ))
 }
 
-/// Whether local mode runs on a workspace server in this process: asked for
-/// with `FRESH_LOCAL_SERVER=1`.
-pub fn local_server_requested() -> bool {
-    std::env::var_os("FRESH_LOCAL_SERVER").is_some_and(|v| !v.is_empty() && v != "0")
-}
-
 /// Local mode: the editor on a workspace server of its own, in this
 /// process (see [`on_server`]), whose local host is the one `authority`
 /// reaches (its filesystem, trust and environment), configured as the
