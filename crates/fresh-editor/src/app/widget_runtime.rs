@@ -259,7 +259,7 @@ impl Editor {
             .plugin_manager
             .read()
             .unwrap()
-            .has_hook_handlers("widget_event")
+            .has_subscribers("widget_event")
         {
             return;
         }
@@ -3255,7 +3255,7 @@ impl Editor {
             .plugin_manager
             .read()
             .unwrap()
-            .has_hook_handlers("widget_event")
+            .has_subscribers("widget_event")
         {
             return false;
         }
