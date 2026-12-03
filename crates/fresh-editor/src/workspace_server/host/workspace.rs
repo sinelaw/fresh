@@ -1990,6 +1990,9 @@ impl Workspace {
             }
             for (uri, version, r) in reports {
                 if r["kind"] == "full" {
+                    if let Some(uri) = uri.as_str() {
+                        server.pulled(uri, &r["items"]);
+                    }
                     let params = json!({"uri": uri, "version": version, "diagnostics": r["items"]});
                     publish_diagnostics(&s.room, &s.docs, &s.diags, &params);
                 }
@@ -3173,6 +3176,20 @@ mod tests {
             (json!(b), json!([]))
         );
         assert_eq!(s.hello()["published"], json!({}));
+        // Pulled (`textDocument/diagnostic`) are kept as published are:
+        // the fake server warns of each "bad".
+        std::fs::write(root.join("c.py"), "x = bad\n").unwrap();
+        let c_uri = path_to_file_uri(&root.join("c.py")).unwrap();
+        orch.dispatch(c, "doc.open", &json!({"path": "c.py"}))
+            .unwrap();
+        let ev = event(&mut rx, "lsp.published", Duration::from_secs(10)).unwrap();
+        let pulled = json!({"range": {"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 7}},
+                            "severity": 2, "message": "bad on line 1", "source": "fake"});
+        assert_eq!(
+            (ev["uri"].clone(), ev["items"].clone()),
+            (json!(c_uri), json!([pulled]))
+        );
+        assert_eq!(s.hello()["published"], json!({ c_uri: [pulled] }));
     }
 
     #[test]

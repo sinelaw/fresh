@@ -118,6 +118,17 @@ impl Versions {
 /// Where a request's answer goes: its result, or why it has none.
 type Answer = Sender<std::result::Result<Value, String>>;
 
+/// How a server's diagnostics of a file came: each kind is kept apart, as
+/// the editor keeps them, a report replacing the last of its own kind.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Report {
+    Pushed,
+    Pulled,
+}
+
+/// A file's diagnostics, by the server that reported them and how.
+type Reports = BTreeMap<(String, Report), Vec<Value>>;
+
 /// What the adapter shares with its servers, its pump and the client's
 /// request hook: the editor's client, and what is kept about it.
 struct Shared {
@@ -141,10 +152,11 @@ struct Shared {
     /// folder is mounted elsewhere in it): the workspace names files by
     /// the host's paths, its servers by theirs.
     translation: Option<PathTranslation>,
-    /// Each file's diagnostics, by its URI (the host's) and the server
-    /// that reported them: every file a server reported on, as the editor
-    /// keeps them (`stored_push_diagnostics`).
-    published: Mutex<HashMap<String, BTreeMap<String, Vec<Value>>>>,
+    /// Each file's diagnostics, by its URI (the host's), the server that
+    /// reported them and whether they were pulled: every file a server
+    /// reported on, as the editor keeps them (`stored_push_diagnostics`
+    /// and `stored_pull_diagnostics`, merged).
+    published: Mutex<HashMap<String, Reports>>,
 }
 
 /// Every `file://` URI in `v` (values and keys: a `WorkspaceEdit`'s
@@ -398,23 +410,35 @@ impl Shared {
         ))
     }
 
-    /// Keep `server`'s report of the file at `uri` (its last replaces its
-    /// earlier one; an empty one leaves the file to the others): every
-    /// server's diagnostics of the file now.
-    fn publish(&self, uri: &str, server: &str, diagnostics: &Value) -> Vec<Value> {
+    /// Keep `server`'s report of the file at `uri`, published or pulled
+    /// (its last of that kind replaces its earlier one; an empty one leaves
+    /// the file to the others), and tell every client the file's
+    /// diagnostics now when they changed.
+    fn publish(&self, language: &str, uri: &str, server: &str, how: Report, diagnostics: &Value) {
         let items = diagnostics.as_array().cloned().unwrap_or_default();
-        let mut published = self.published.lock().unwrap();
-        let file = published.entry(uri.to_string()).or_default();
-        if items.is_empty() {
-            file.remove(server);
-        } else {
-            file.insert(server.to_string(), items);
-        }
-        let all: Vec<Value> = file.values().flatten().cloned().collect();
-        if file.is_empty() {
-            published.remove(uri);
-        }
-        all
+        let all = {
+            let mut published = self.published.lock().unwrap();
+            let file = published.entry(uri.to_string()).or_default();
+            let key = (server.to_string(), how);
+            let before = file.get(&key).cloned().unwrap_or_default();
+            if before == items {
+                if file.is_empty() {
+                    published.remove(uri);
+                }
+                return;
+            }
+            if items.is_empty() {
+                file.remove(&key);
+            } else {
+                file.insert(key, items);
+            }
+            let all: Vec<Value> = file.values().flatten().cloned().collect();
+            if file.is_empty() {
+                published.remove(uri);
+            }
+            all
+        };
+        (self.on_notify)(language, ServerEvent::Published(uri, &all));
     }
 
     /// `language`'s server ended: it says why, and what was asked of it
@@ -485,8 +509,13 @@ impl Shared {
                 let mut params = json!({"uri": uri, "diagnostics": diagnostics});
                 self.to_host_paths(&mut params);
                 let uri = params["uri"].as_str().unwrap_or_default().to_string();
-                let all = self.publish(&uri, &server_name, &params["diagnostics"]);
-                (self.on_notify)(&language, ServerEvent::Published(&uri, &all));
+                self.publish(
+                    &language,
+                    &uri,
+                    &server_name,
+                    Report::Pushed,
+                    &params["diagnostics"],
+                );
                 // The client dropped a report older than what it last sent:
                 // this one is about that version, which the session knows
                 // by its own number.
@@ -819,6 +848,16 @@ impl Server {
             Some(why) => format!("the {} language server ended: {why}", self.language),
             None => format!("the {} language server stopped answering", self.language),
         }
+    }
+
+    /// Keep its full report of `uri`'s diagnostics, pulled
+    /// (`textDocument/diagnostic`), with what it and the others published,
+    /// as a published report is kept.
+    pub fn pulled(&self, uri: &str, items: &Value) {
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
+        shared.publish(&self.language, uri, &self.name, Report::Pulled, items);
     }
 
     /// Send a request and wait for its reply (failing at once once it
