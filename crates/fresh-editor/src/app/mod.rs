@@ -158,6 +158,9 @@ pub fn editor_tick(
     if async_messages {
         needs_render = true;
     }
+    if editor.pump_workspace_server_events() {
+        needs_render = true;
+    }
     // Keep the status-bar remote indicator in sync with a background
     // reconnect that never routes through an input event or async message.
     if editor.poll_remote_connection_changes() {
@@ -1259,6 +1262,10 @@ pub struct Editor {
     /// something uses the registry; see
     /// [`Editor::ensure_all_workspaces_loaded`].
     all_workspaces_loaded: bool,
+
+    /// The plugins as a client of the process's workspace server, from
+    /// their first request (`editor.workspaceServer`).
+    workspace_server_client: Option<workspace_registry::ServerClient>,
 
     // bookmarks moved onto `Window` (Step 0f).
     /// Macro record/playback subsystem (owns `macros`, `recording`,

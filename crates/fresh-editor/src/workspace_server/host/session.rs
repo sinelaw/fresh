@@ -289,7 +289,8 @@ impl Session {
     pub fn entry(&self) -> Value {
         let m = self.meta();
         json!({
-            "id": self.id, "name": self.name(), "label": m.name, "root": self.ws.root.to_string_lossy(),
+            "id": self.id, "stable_id": m.stable_id, "name": self.name(), "label": m.name,
+            "root": self.ws.root.to_string_lossy(),
             "host": crate::workspace_server::host::authority::HostSpec::of(&m.host),
             "folder": m.folder, "pinned": m.pinned,
             "created": m.created, "worktree": m.worktree, "status": self.status(), "error": null,

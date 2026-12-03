@@ -1102,6 +1102,12 @@ interface HookEventMap {
   /** A window was closed. */
   window_closed: { id: number };
   /**
+   * What the workspace server told its clients (see `workspaceServer`):
+   * a workspace added, changed or removed, the dock's folders. Its kind is
+   * `event.ev`.
+   */
+  workspace_server_event: { event: { ev: string; [key: string]: unknown } };
+  /**
    * The user typed into a window's content: a key that reached one of its
    * buffers or its terminal, not the chrome around them. Switching to a
    * window does not fire it. At most once per window per half-minute.

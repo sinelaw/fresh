@@ -433,6 +433,19 @@ once when they already are.
 loadWorkspaces(): Promise<void>;
 ```
 
+### `workspaceServer`
+
+Request `op` of the workspace server, as one of its clients: the
+requests the web client makes (`workspace.list`, `workspace.set`,
+`folder.create`, `folder.rename`, `folder.delete`, ...), with `args`
+as their fields. Resolves with the server's reply; rejects with its
+error. What the server tells its clients arrives in the
+`workspace_server_event` hook.
+
+```typescript
+workspaceServer(op: string, args: Record<string, unknown>): Promise<unknown>;
+```
+
 ### `closeWindow`
 
 Close session `id`. Refuses to close the active session or

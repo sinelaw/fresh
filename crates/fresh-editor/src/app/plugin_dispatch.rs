@@ -1395,6 +1395,18 @@ impl Editor {
                     .unwrap()
                     .resolve_callback(callback_id, "null".to_string());
             }
+            PluginCommand::WorkspaceServer {
+                op,
+                args,
+                callback_id,
+            } => {
+                let reply = self.workspace_server_request(&op, &args);
+                let plugins = self.plugin_manager.read().unwrap();
+                match reply {
+                    Ok(v) => plugins.resolve_callback(callback_id, v.to_string()),
+                    Err(e) => plugins.reject_callback(callback_id, format!("{e:#}")),
+                }
+            }
             PluginCommand::CreateWindowWithTerminal {
                 root,
                 label,

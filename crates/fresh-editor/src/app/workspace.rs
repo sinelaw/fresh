@@ -499,7 +499,14 @@ impl Editor {
         // is a host for workspaces, not an owner of a private set of them, so
         // its windows persist exactly where a direct-mode run's do and boot
         // discovery (which only ever scans this store) can see them all.
-        workspace.save()
+        workspace.save()?;
+        // The workspace server's registry is this store: it keeps the
+        // window's workspace from now on, under the window's name.
+        if let Some(stable_id) = &workspace.stable_id {
+            crate::workspace_server::authority::process_server(&self.dir_context.data_dir)
+                .window_saved(stable_id, workspace.label.as_deref());
+        }
+        Ok(())
     }
 
     /// Restore a specific window's workspace from disk into

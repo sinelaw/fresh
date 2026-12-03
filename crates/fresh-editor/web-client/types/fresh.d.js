@@ -922,6 +922,7 @@
 /** type Machine = {name: String, host: HostSpec, ssh_config: Boolean} */
 /** type WorkspaceEntry = {
  *   id: Number,
+ *   stable_id: String,
  *   name: String,
  *   label: String | Null,
  *   root: String,

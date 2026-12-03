@@ -247,6 +247,8 @@ Operations:
   and language servers; refused with `unsaved` while it holds unsaved
   documents, unless `discard`; `remove_worktree` deletes its worktree, the
   branch stays; a workspace that could not be opened again is dismissed),
+  `workspace.list` (`{workspaces, folders}`, as `hello` answers them: for a
+  client that says no hello, the editor's plugins),
   `workspace.retry` (open again one that could not be), `workspace.set`
   (`{workspace, name, folder, pinned}`), `folder.create` / `folder.rename`
   / `folder.delete` (the dock's folders, `A/B` nested; a renamed folder's

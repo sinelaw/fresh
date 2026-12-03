@@ -1282,6 +1282,39 @@ impl Orchestrator {
         Ok(())
     }
 
+    /// An editor window saved its workspace `stable_id` in the registry,
+    /// named `label`: the registry keeps it from now on (it stays listed
+    /// when the window goes), under the window's name, with the server's
+    /// state of it written beside the window's layout.
+    pub fn window_saved(&self, stable_id: &str, label: Option<&str>) {
+        let session = self
+            .sessions
+            .lock()
+            .unwrap()
+            .values()
+            .find(|s| s.meta().stable_id == stable_id)
+            .cloned();
+        let Some(s) = session else {
+            return;
+        };
+        let name = label
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_string);
+        let renamed = s.meta().name != name;
+        if renamed {
+            s.edit_meta(|m| m.name = name);
+        }
+        let adopted = self.adopted.lock().unwrap().remove(&s.id);
+        if adopted {
+            self.keep_session_state(&s);
+        }
+        if renamed || adopted {
+            self.hub
+                .broadcast(&json!({"ev": "workspace.changed", "workspace": s.entry()}));
+        }
+    }
+
     /// Forget every workspace kept at `root` on this machine that is not
     /// started: they are no longer listed (clients are told), and the
     /// registry's files for the folder go.
@@ -1602,6 +1635,11 @@ impl Orchestrator {
                 self.close(r.workspace, r.discard, r.remove_worktree)?;
                 json!(msg::Empty {})
             }
+            "workspace.list" => {
+                self.known(client)?;
+                let _: msg::WorkspaceList = args(op, m)?;
+                json!({ "workspaces": self.list(), "folders": self.folders() })
+            }
             "workspace.retry" => {
                 self.known(client)?;
                 let r: msg::WorkspaceRetry = args(op, m)?;
@@ -1707,7 +1745,7 @@ fn asleep_entry(r: &Record, why: Option<&str>) -> Value {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| r.root.clone());
     json!({
-        "id": r.id, "name": name, "label": r.meta.name, "root": r.root,
+        "id": r.id, "stable_id": r.meta.stable_id, "name": name, "label": r.meta.name, "root": r.root,
         "host": HostSpec::of(&r.meta.host),
         "folder": r.meta.folder, "pinned": r.meta.pinned, "created": r.meta.created,
         "worked": r.meta.worked, "worktree": r.meta.worktree, "status": null, "error": why,

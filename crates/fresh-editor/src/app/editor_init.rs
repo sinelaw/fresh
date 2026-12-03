@@ -851,6 +851,7 @@ impl Editor {
             diff_launch: None,
             diff_launch_hold: None,
             all_workspaces_loaded: parts.all_workspaces_loaded,
+            workspace_server_client: None,
             #[cfg(feature = "plugins")]
             line_targets: std::collections::HashMap::new(),
             plugin_context_menu_items: Vec::new(),

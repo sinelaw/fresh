@@ -855,6 +855,13 @@ pub struct WorkspaceClose {
 }
 request!(WorkspaceClose, "workspace.close", Empty);
 
+/// Every workspace (started or asleep) and the dock's folders: what
+/// `hello` gives a client, for one that says no hello (the editor's
+/// plugins).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WorkspaceList {}
+request!(WorkspaceList, "workspace.list", Value);
+
 /// Open a workspace that could not be opened again (its host unreachable,
 /// say) once more.
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -833,6 +833,21 @@ window_closed: {
 };
 ```
 
+#### `workspace_server_event`
+
+What the workspace server told its clients (see `workspaceServer`):
+a workspace added, changed or removed, the dock's folders. Its kind is
+`event.ev`.
+
+```typescript
+workspace_server_event: {
+  event: {
+    ev: string;
+    [key: string]: unknown;
+  };
+};
+```
+
 #### `window_interaction`
 
 The user typed into a window's content: a key that reached one of its

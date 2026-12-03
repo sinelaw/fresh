@@ -4,10 +4,21 @@
 //! opens.
 
 use crate::workspace_server::authority::process_server;
+use crate::workspace_server::host::orchestrator::Orchestrator;
 use crate::workspace_server::host::registry::{canonical_key, WorkspaceScope};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use super::Editor;
+
+/// The editor's plugins as a client of the process's workspace server:
+/// they make the requests a browser makes, and are told what it is told
+/// (the `workspace_server_event` hook).
+pub(crate) struct ServerClient {
+    orch: Arc<Orchestrator>,
+    id: u64,
+    events: tokio::sync::mpsc::UnboundedReceiver<crate::workspace_server::host::hub::Message>,
+}
 
 impl Editor {
     /// See [`crate::workspace_server::host::orchestrator::Orchestrator::last_used_root`]. For the launch paths, which decide
@@ -108,5 +119,46 @@ impl Editor {
             elapsed = ?start.elapsed(),
             "loaded the rest of the workspace registry"
         );
+    }
+
+    /// Request `op` of the process's workspace server for the plugins
+    /// (`editor.workspaceServer`), as its client.
+    pub(crate) fn workspace_server_request(
+        &mut self,
+        op: &str,
+        args: &serde_json::Value,
+    ) -> anyhow::Result<serde_json::Value> {
+        let client = self.workspace_server_client.get_or_insert_with(|| {
+            let orch = process_server(&self.dir_context.data_dir);
+            let id = orch.hub.register(None);
+            let events = orch
+                .hub
+                .take_stream(id)
+                .expect("a client just registered has its stream");
+            ServerClient { orch, id, events }
+        });
+        client.orch.dispatch(client.id, op, args)
+    }
+
+    /// Hand what the workspace server told its clients since to the
+    /// plugins (`workspace_server_event`). True when there was something.
+    pub(crate) fn pump_workspace_server_events(&mut self) -> bool {
+        let Some(client) = self.workspace_server_client.as_mut() else {
+            return false;
+        };
+        let mut events = Vec::new();
+        while let Ok(ev) = client.events.try_recv() {
+            events.push(ev);
+        }
+        #[cfg(feature = "plugins")]
+        for ev in &events {
+            self.plugin_manager.read().unwrap().run_hook(
+                "workspace_server_event",
+                fresh_core::hooks::HookArgs::WorkspaceServerEvent {
+                    event: (**ev).clone(),
+                },
+            );
+        }
+        !events.is_empty()
     }
 }
