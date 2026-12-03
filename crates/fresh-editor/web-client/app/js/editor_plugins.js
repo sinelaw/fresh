@@ -979,10 +979,11 @@ export class EditorPlugins {
       // (`keys.parse`). One marked "shortcut" is a widget panel's
       // dialog-wide key, ahead of its focused control; one scoped to named
       // controls ("on:…") is refused.
+      // A binding's third element: "shortcut" (ahead of a panel's
+      // controls), or "on:a,b" (on a panel, only while control a or b has
+      // its focus), as the editor reads them.
       defineMode: (name, bindings, readOnly, _allowTextInput, _inheritNormalBindings, _holdKeys) => {
-        for (const b of bindings) {
-          if (b.length >= 3 && b[2] !== "shortcut") throw new Error(`defineMode: a binding's "${b[2]}" is not supported by this client`);
-        }
+        const scopeOf = (b) => (typeof b[2] === "string" && b[2].startsWith("on:") ? b[2].slice(3).split(",").map((w) => w.trim()).filter((w) => w !== "") : []);
         // A read-only mode edits nothing it is on.
         if (readOnly === true) app.readOnlyModes.add(name); else app.readOnlyModes.delete(name);
         const usable = bindings;
@@ -996,7 +997,7 @@ export class EditorPlugins {
             if (typeof f === "function") { this.call(plugin, command, undefined); return; }
             if (action(command) === null) logged(plugin, name, new Error(`no handler or action ${command}`));
           };
-          app.modes.set(name, usable.flatMap((b, i) => listOf(keys[i]).filter((k) => !k.includes(" ")).flatMap((k) => webKey(k)).map((key) => ({ key, run: run(b[1]), shortcut: b[2] === "shortcut" }))));
+          app.modes.set(name, usable.flatMap((b, i) => listOf(keys[i]).filter((k) => !k.includes(" ")).flatMap((k) => webKey(k)).map((key) => ({ key, run: run(b[1]), shortcut: b[2] === "shortcut", on: scopeOf(b) }))));
         }, (e) => { logged(plugin, "defineMode", e); });
         return true;
       },

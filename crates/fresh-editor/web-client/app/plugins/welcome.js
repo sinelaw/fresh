@@ -37,6 +37,8 @@ export function activate(app) {
       const command = v.buffer.propsAt(v.cursor()).at(0)?.command;
       if (command !== undefined) fresh.run(app, command);
     },
+    shortcut: false,
+    on: [],
   }]);
   fresh.register(app, "help.welcome", { title: "Help: Welcome", hidden: false, run: () => { show(); } });
   fresh.on(app, "app.ready", () => {

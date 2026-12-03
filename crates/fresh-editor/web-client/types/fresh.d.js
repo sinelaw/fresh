@@ -953,8 +953,10 @@
 /** type AskOptions = {title: String, value: String, hint: String, select: Boolean} */
 
 // A key of a buffer mode (`fresh.defineMode`): `run` when it is pressed
-// in a buffer of that mode.
-/** type ModeKey = {key: String, run: () => Undefined, shortcut: Boolean} */
+// in a buffer of that mode; `shortcut`: on a widget panel, ahead of its
+// controls; `on`: on a widget panel, only while one of the controls of
+// these focus keys holds its focus (none: whichever does).
+/** type ModeKey = {key: String, run: () => Undefined, shortcut: Boolean, on: String[]} */
 
 // A row a palette mode lists (`fresh.paletteMode`): `run` when it is
 // chosen, `preview` when it is selected; a row with neither is a note.
