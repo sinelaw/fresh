@@ -1397,20 +1397,26 @@ export class EditorPlugins {
       // A plugin's buffer in a tab of the focused split (of split
       // `splitId`), taking the view; its cursor on line
       // `initialCursorLine`. Indentation guides are off unless it asks.
+      // `hiddenFromTabs`: made in no split and kept, in no tab bar where it
+      // is shown later; `background`: its tab behind the one shown (taking
+      // the split when it shows nothing); `highlightCurrentLine`: the
+      // view's, over the setting.
       createVirtualBuffer: async (o) => {
-        if (o.highlightCurrentLine === false) throw new Error("createVirtualBuffer: highlightCurrentLine: false is not supported by this client");
-        for (const k of ["hiddenFromTabs", "background"]) {
-          if (o[k] === true) throw new Error(`createVirtualBuffer: ${k} is not supported by this client`);
-        }
+        const hidden = o.hiddenFromTabs === true;
         const target = o.splitId === undefined || o.splitId === null ? [app.activePane] : app.paneById(o.splitId);
         for (const pane of target) {
           const lineNumbers = o.showLineNumbers === true;
-          const b = app.createVirtual({ name: o.name, entries: entriesOf(app, o.entries), mode: o.mode ?? null, readOnly: o.readOnly === true || o.editingDisabled === true, language: null, keep: false, place: null, lineNumbers });
+          const b = app.createVirtual({ name: o.name, entries: entriesOf(app, o.entries), mode: o.mode ?? null, readOnly: o.readOnly === true || o.editingDisabled === true, language: null, keep: hidden, place: null, lineNumbers });
           b.indentGuides = [o.indentationGuide === true];
-          for (const v of app.showBufferIn(pane, b, "tab", { preview: null, focus: true })) {
+          b.hiddenFromTabs = hidden;
+          if (hidden) return { bufferId: b.id, splitId: null };
+          const host = app.tabHost(pane);
+          const views = o.background === true && host.shown.length > 0 ? [host.behind(b)] : app.showBufferIn(pane, b, "tab", { preview: null, focus: true });
+          for (const v of views) {
             v.opts.lineNumbers = lineNumbers;
             v.opts.cursors = o.showCursors !== false;
             v.opts.scrollable = o.scrollable !== false;
+            if (typeof o.highlightCurrentLine === "boolean") v.opts.currentLine = [o.highlightCurrentLine];
             for (const pos of o.initialCursorLine === undefined || o.initialCursorLine === null ? [] : this.lineStart(b.id, o.initialCursorLine)) await app.moveTo(v, pos, { center: true, extend: false, history: false });
             app.renderAll();
             return { bufferId: b.id, splitId: v.pane.id };
@@ -1608,6 +1614,10 @@ export class EditorPlugins {
       // go without asking).
       closeBuffer: (bufferId, force) => {
         for (const b of found(app.buffers.get(bufferId))) {
+          // Closed, though it was kept (made `hiddenFromTabs`): it goes
+          // with its last view, or now when it has none.
+          b.keep = false;
+          if (app.viewsOf(b).length === 0) app.dropIfUnshown(b);
           for (const v of app.viewsOf(b)) {
             const p = v.pane;
             if (force === true) { b.discard = true; p.closeView(v); app.dropIfUnshown(b); } else this.apply(plugin, "closeBuffer", () => app.closeTab(p, v));

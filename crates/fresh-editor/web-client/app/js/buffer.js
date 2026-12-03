@@ -507,6 +507,7 @@ export class Buffer {
     this.textFollowers = new Set();
     // Kept by the app and plugins.
     this.keep = false; // stays open while no view shows it
+    this.hiddenFromTabs = false; // shown in no tab bar (a plugin's `hiddenFromTabs`)
     this.discard = false; // closing gives up its unsaved changes
     this.keepMine = false; // the next save overwrites a change on disk
     this.foldRanges = noFoldRanges(); // a language server's, as line ranges (none known: empty)

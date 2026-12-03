@@ -158,16 +158,18 @@ export function sel(c) {
 /** function copyCursors(cs: Cursor[]) => Cursor[] */
 function copyCursors(cs) { return cs.map((c) => ({ pos: c.pos, anchor: c.anchor, goalX: c.goalX })); }
 /** function copyOptions(o: ViewOptions) => ViewOptions */
-function copyOptions(o) { return { composeWidth: o.composeWidth, wrap: o.wrap, lineNumbers: o.lineNumbers, lineNumbersPinned: o.lineNumbersPinned, cursors: o.cursors, scrollable: o.scrollable }; }
+function copyOptions(o) { return { composeWidth: o.composeWidth, wrap: o.wrap, lineNumbers: o.lineNumbers, lineNumbersPinned: o.lineNumbersPinned, cursors: o.cursors, scrollable: o.scrollable, currentLine: [...o.currentLine], columnGuides: [...o.columnGuides] }; }
 /** function copyFolds(fs: Range[]) => Range[] */
 function copyFolds(fs) { return fs.map((f) => ({ start: f.start, end: f.end })); }
 
 // A view's options: its compose width (none: the pane's), wrapping, line
 // numbers (pinned: the user's own choice, which a plugin's default for the
 // buffer does not override), whether its carets are drawn, and whether the
-// user may scroll it (not one a widget panel owns the scrolling of).
+// user may scroll it (not one a widget panel owns the scrolling of);
+// whether the cursor's line is highlighted (none said: the setting); a
+// plugin's column guides.
 /** function viewOptions(lineNumbers: Boolean) => ViewOptions */
-function viewOptions(lineNumbers) { return { composeWidth: null, wrap: false, lineNumbers, lineNumbersPinned: false, cursors: true, scrollable: true }; }
+function viewOptions(lineNumbers) { return { composeWidth: null, wrap: false, lineNumbers, lineNumbersPinned: false, cursors: true, scrollable: true, currentLine: [], columnGuides: [] }; }
 
 // Whether view `v` shows line numbers: the user's choice once made, else
 // a plugin's default for its buffer (`setLineNumbersDefault`), else the
@@ -423,13 +425,23 @@ export class Pane {
   // tab is the split's preview tab, in the place of the one there was
   // (unless that one holds unsaved changes: it is kept).
   show(buf, preview) {
-    const v = this.views.find((x) => x.buf === buf) ?? this.newTab(buf, preview);
+    const v = this.tabOf(buf, preview);
     this.shown = [v];
     this.editor.shown(this, v);
     this.renderTabs();
     this.scheduleRender();
     return v;
   }
+  // `buf`'s tab here, made (a kept one, behind the one shown) if there is
+  // none.
+  /** method behind(buf: Buffer) => View */
+  behind(buf) {
+    const v = this.tabOf(buf);
+    this.renderTabs();
+    return v;
+  }
+  /** method tabOf(buf: Buffer, preview: Boolean) => View */
+  tabOf(buf, preview = false) { return this.views.find((x) => x.buf === buf) ?? this.newTab(buf, preview); }
   // A view of this split follows its buffer's edits (its cursors and
   // scroll move through them) until it is closed.
   track(v) {
@@ -483,6 +495,7 @@ export class Pane {
     const grouped = this.groupShown.length > 0;
     const inTab = (v) => this.groupShown.some((g) => g.tabOf.includes(v.buf));
     this.views.forEach((v, i) => {
+      if (v.buf.hiddenFromTabs) return;
       const t = document.createElement("div");
       t.className = "tab" + (this.shown.includes(v) && (!grouped || inTab(v)) ? " active" : "") + (v.preview ? " preview" : "");
       t.dataset.i = String(i);
@@ -833,7 +846,7 @@ export class Pane {
     for (const r of rows) {
       // A text row's line (a virtual row has none).
       const line = r.kind === "text" ? listOf(r.lineIdx) : [];
-      const current = s.flags.highlight_current_line === true && line.some((li) => curLines.has(li)) && v.selection() === null;
+      const current = (v.opts.currentLine.at(0) ?? s.flags.highlight_current_line) === true && line.some((li) => curLines.has(li)) && v.selection() === null;
       const cls = "row" + (r.kind === "virtual" ? " virtual" : "") + (current && !r.fill ? " current" : "");
       textEls.push(take(textPool, rowHtml(cls, r.fill, r.cells, r.col0)));
       // The gutter: line number and one mark (fold, diagnostic or plugin);

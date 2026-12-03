@@ -138,7 +138,9 @@
 /** type Corner = {line: Number, col: Number} */
 // A view's options: its compose width in columns (none: the pane's),
 // whether lines wrap, and whether line numbers show (`lineNumbersPinned`:
-// as the user chose, over its buffer's default).
+// as the user chose, over its buffer's default); `currentLine`: whether the
+// cursor's line is highlighted, when its buffer's plugin said (none: the
+// setting); `columnGuides`: a plugin's guide columns (`setLayoutHints`).
 /** type ViewOptions = {
  *   composeWidth: Number | Null,
  *   wrap: Boolean,
@@ -146,6 +148,8 @@
  *   lineNumbersPinned: Boolean,
  *   cursors: Boolean,
  *   scrollable: Boolean,
+ *   currentLine: Boolean[],
+ *   columnGuides: Number[],
  * } */
 
 // A buffer's held lines (a BufferHandle's lines()): their text, their byte
