@@ -1401,7 +1401,6 @@ export class App {
     b.lspUri = ev.uri;
     this.renderBuffer(b.id);
     this.bufferEvent("diagnostics.changed", b, [], false);
-    for (const uri of listOf(ev.uri)) this.editorPlugins.fire("diagnostics_updated", { uri, count: items.length });
     this.updateStatus();
   }
   // The buffer of an opened document ({doc, path, ...} from the server).
@@ -1847,7 +1846,10 @@ export class App {
       return;
     }
     if (ev.ev === "lsp.published") {
+      // Any file's, open or not: the plugins hear of each, as the editor's
+      // do.
       if (ev.items.length === 0) this.published.delete(ev.uri); else this.published.set(ev.uri, ev.items);
+      this.editorPlugins.fire("diagnostics_updated", { uri: ev.uri, count: ev.items.length });
       return;
     }
     if (ev.ev === "lsp.ended") {
