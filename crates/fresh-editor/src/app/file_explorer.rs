@@ -1050,6 +1050,19 @@ impl Editor {
         }
     }
 
+    /// Move `from` to `to`: through the workspace server when this window
+    /// works through one (it moves its documents of them too), else on the
+    /// filesystem.
+    fn move_path(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        #[cfg(feature = "runtime")]
+        if let Some(docs) = &self.authority().shared_docs {
+            return docs.rename(from, to);
+        }
+        self.authority()
+            .filesystem
+            .rename(from.as_host(), to.as_host())
+    }
+
     pub fn file_explorer_rename(&mut self) {
         if let Some(explorer) = self.file_explorer() {
             if let Some(selected_id) = explorer.get_selected() {
@@ -1183,7 +1196,7 @@ impl Editor {
         let result = new_path
             .parent()
             .map_or(Ok(()), |p| fs.create_dir_all(p.as_host()))
-            .and_then(|()| fs.rename(original_path.as_host(), new_path.as_host()));
+            .and_then(|()| self.move_path(&original_path, &new_path));
         if let Err(e) = result {
             self.set_status_message(
                 t!("explorer.error_renaming", error = e.to_string()).to_string(),
@@ -1666,11 +1679,7 @@ impl Editor {
             // copy+delete for cross-device errors — any other rename failure
             // (permission denied, etc.) must surface as-is so we don't
             // silently succeed via a different codepath.
-            match self
-                .authority()
-                .filesystem
-                .rename(src.as_host(), dst.as_host())
-            {
+            match self.move_path(src, dst) {
                 Ok(()) => PasteOpOutcome::Ok,
                 Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
                     let copy_result = if src_is_dir {

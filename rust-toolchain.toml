@@ -1,5 +1,5 @@
 [toolchain]
 channel = "1.95"
 components = ["rustfmt", "clippy"]
-# The web client's highlighter is built for the browser (crates/fresh-web-poc/build.rs).
+# The web client's highlighter is built for the browser (crates/fresh-editor/web-client/build_web_client.rs, the `web` feature).
 targets = ["wasm32-unknown-unknown"]

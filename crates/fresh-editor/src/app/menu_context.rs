@@ -35,7 +35,7 @@ impl Editor {
     /// (`self.menus`, dynamic submenus expanded — reusing the
     /// `expanded_menus_cache` when populated) followed by the plugin-contributed
     /// menus (also expanded). This is the single expansion path shared by the
-    /// TUI renderer and the web API's menus (`Editor::engine_menus`), so the two frontends
+    /// TUI renderer and the GUI's menus, so the two frontends
     /// never diverge on which menus/items exist.
     pub fn all_menus_expanded(&self) -> Vec<fresh_core::menu::Menu> {
         use crate::config::MenuExt;

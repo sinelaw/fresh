@@ -8,22 +8,22 @@ Linux (`.AppImage`); see the main [README](../README.md#fresh-desktop).
 ## How it works
 
 Fresh Desktop re-implements nothing. Each window runs one `fresh --web`
-session — the same daemon, web bridge and page as the browser UI
-(`crates/fresh-editor/src/webui`, `crates/fresh-editor/web-ui`) — and shows
-that page in an Electron window:
+session — the session daemon on its workspace server, serving the web client
+(`crates/fresh-editor/src/workspace_server`, `crates/fresh-editor/web-client`)
+— and shows that page in an Electron window:
 
 - **One window, one project.** A window serves one working directory: the
   folder it was opened with, else the launch's current directory (when that
   is a shell's, not the home directory a launcher starts in), else the first
   file's directory, else your home directory. Launching again with another
   folder opens another window; launching with files of an open project sends
-  them to its window, over the bridge it serves the page on.
+  them to its window, which opens them in tabs.
 - **Sessions are the terminal edition's.** The session is keyed by the
   directory like `fresh -a`, so workspaces, recovery and hot exit are shared
-  with it. Closing the window quits the editor and closes once it has exited:
-  unsaved files are asked about in the window as the editor's own quit asks
-  (unnamed buffers are kept by hot exit), and cancelling keeps the window
-  open. Quitting the editor closes the window.
+  with it, and a terminal attached with `fresh -a` edits the same documents.
+  Closing the window ends the session and closes once it has exited: unsaved
+  files are asked about first, and cancelling keeps the window open. Ending
+  the session (`fresh --cmd session kill`) closes the window.
 - **Surviving a crash.** Running sessions are recorded in the app's data
   directory (`sessions.json`). If the app dies under an editor, the next
   window for that directory re-attaches to it instead of starting another.

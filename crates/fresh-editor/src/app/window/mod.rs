@@ -49,7 +49,7 @@ use crate::app::types::ChromeLayout;
 use crate::app::window_resources::WindowResources;
 use crate::model::event::{Event, LeafId};
 use crate::services::lsp::diagnostics::AnchoredDiagnostic;
-use crate::services::lsp::manager::LspManager;
+use crate::services::lsp::manager::{configure_lsp_servers, LspManager};
 use crate::types::LspFeature;
 use crate::view::file_tree::FileTreeView;
 use crate::view::split::{SplitManager, SplitViewState};
@@ -1481,37 +1481,6 @@ impl LspRequestTimeoutRecord {
     }
 }
 
-/// Apply language-server configuration to a freshly-created
-/// [`LspManager`]: per-language configs, the universal (global)
-/// servers, and the Deno auto-detection override. Shared by every
-/// window's construction so the server set is identical regardless of
-/// how the window came to exist (boot, orchestrator new-session,
-/// disk-restored shell).
-pub(crate) fn configure_lsp_servers(lsp: &mut LspManager, config: &crate::config::Config) {
-    use crate::types::LspServerConfig;
-
-    // Global master switch — gates auto-start of every server below.
-    lsp.set_globally_enabled(config.lsp_enabled);
-
-    // Per-language servers from config.
-    for (language, lsp_configs) in &config.lsp {
-        lsp.set_language_configs(language.clone(), lsp_configs.as_slice().to_vec());
-    }
-
-    // Universal (global) servers — spawned once, shared across languages.
-    let universal_servers: Vec<LspServerConfig> = config
-        .universal_lsp
-        .values()
-        .flat_map(|lc| lc.as_slice().to_vec())
-        .filter(|c| c.enabled)
-        .collect();
-    lsp.set_universal_configs(universal_servers);
-
-    // Project conventions that pick a different server for a language —
-    // `deno lsp` for a workspace with a `deno.json` — live in plugins
-    // (`plugins/deno_lsp.ts`), not here (#2981).
-}
-
 /// Build the [`LspManager`] every window owns: rooted at the window's
 /// own `root`, wired to its own `bridge` (which
 /// `process_async_messages` drains every frame) and the shared tokio
@@ -1547,6 +1516,16 @@ pub(crate) fn build_window_lsp(
     lsp.set_workspace_trust(authority.workspace_trust.clone());
 
     configure_lsp_servers(&mut lsp, &resources.config);
+    // On a workspace server in this process: its language servers, one set
+    // for the workspace, not a second one here.
+    #[cfg(feature = "runtime")]
+    if let Some(shared) = authority
+        .shared_docs
+        .as_ref()
+        .and_then(|docs| docs.language_servers(bridge))
+    {
+        lsp.attach(shared);
+    }
     lsp
 }
 
@@ -5046,6 +5025,23 @@ impl Window {
         if changes.is_empty() {
             return false;
         }
+        // The workspace server tells its servers of its document's edits;
+        // the diagnostics and hints of the edited text are asked for here,
+        // as below.
+        if self.lsp_synced_by_server(buffer_id) {
+            self.scheduled_diagnostic_pull = Some((
+                buffer_id,
+                std::time::Instant::now() + std::time::Duration::from_millis(1000),
+            ));
+            if self.resources.config.editor.enable_inlay_hints {
+                self.scheduled_inlay_hints_request = Some((
+                    buffer_id,
+                    std::time::Instant::now()
+                        + std::time::Duration::from_millis(INLAY_HINTS_DEBOUNCE_MS),
+                ));
+            }
+            return false;
+        }
 
         let metadata = match self.buffer_metadata.get(&buffer_id) {
             Some(m) => m,
@@ -5283,6 +5279,10 @@ impl Window {
     /// survives the reopen. `didClose` is what makes the task forget the
     /// version, so the next open is accepted (#3038).
     pub(crate) fn notify_lsp_buffer_closed(&mut self, buffer_id: BufferId) {
+        // The workspace server closes its document there when it goes.
+        if self.lsp_synced_by_server(buffer_id) {
+            return;
+        }
         let Some(metadata) = self.buffer_metadata.get(&buffer_id) else {
             return;
         };

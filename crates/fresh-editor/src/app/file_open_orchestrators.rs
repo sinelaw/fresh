@@ -710,6 +710,12 @@ impl Editor {
             },
         )?;
 
+        // A workspace server's document no more: its text, read in another
+        // encoding, need not be what edits (which travel as text) can carry,
+        // so the buffer is the editor's own from here (as a file that is not
+        // UTF-8 is never shared).
+        self.active_window_mut().leave_shared_doc(buffer_id);
+
         // Update the buffer in the editor state
         if let Some(state) = self
             .windows
@@ -1308,9 +1314,10 @@ impl crate::app::window::Window {
             self.notify_lsp_file_opened(path, buffer_id, &mut metadata);
         }
 
-        // The server follows a shared document's file: no polling here.
+        // The server follows a shared document's file, by this buffer's
+        // auto-revert setting.
         if let Some(sync) = shared {
-            metadata.auto_revert_enabled = false;
+            sync.set_auto_revert(metadata.auto_revert_enabled);
             self.shared_docs.insert(buffer_id, sync);
         }
 

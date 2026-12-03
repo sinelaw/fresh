@@ -7,6 +7,7 @@ pub mod async_bridge;
 pub mod authority;
 pub mod clipboard;
 pub mod completion;
+pub mod disk_change;
 pub use fresh_editor_core::counters;
 pub mod editorconfig;
 pub mod env_provider;
@@ -50,5 +51,4 @@ pub mod tracing_setup;
 #[cfg(all(unix, feature = "runtime"))]
 pub mod tty_input;
 pub mod warning_log;
-pub mod workspace_server;
 pub mod workspace_trust;

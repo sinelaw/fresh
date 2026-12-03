@@ -185,7 +185,7 @@ struct Cli {
     ssh_url: Option<String>,
 
     /// Open the workspace through a workspace server (`host:port`, e.g. a
-    /// running `fresh-poc`): files, processes and language servers on its
+    /// running `fresh --cmd serve`): files, processes and language servers on its
     /// machine, shared with the browsers attached to it.
     #[arg(long, value_name = "ADDR")]
     workspace_server: Option<String>,
@@ -212,11 +212,10 @@ struct Cli {
     #[arg(long)]
     gui: bool,
 
-    /// Serve the editor to a browser over a local HTTP/WebSocket bridge.
-    /// Optionally give a bind address (default 127.0.0.1:8137). Any FILES are
-    /// opened in the served editor. This also runs the session daemon, so
-    /// `fresh -a` in the same directory attaches a terminal to the very same
-    /// editor.
+    /// Serve the web client: the session daemon on a workspace server, which
+    /// browsers reach over HTTP. Optionally give a bind address (default
+    /// 127.0.0.1:8137). `fresh -a` in the same directory attaches a terminal
+    /// to the same session, sharing its documents with the browsers.
     #[cfg(feature = "web")]
     #[arg(long, value_name = "ADDR", num_args = 0..=1, default_missing_value = "127.0.0.1:8137")]
     web: Option<String>,
@@ -292,10 +291,10 @@ struct Args {
     /// Launch in GUI mode
     #[cfg(feature = "gui")]
     gui: bool,
-    /// Serve the web UI on this bind address (`--web [ADDR]`)
+    /// Serve the web client on this bind address (`--web [ADDR]`)
     #[cfg(feature = "web")]
     web: Option<String>,
-    /// `--web [ADDR]` on a build without the web UI — carried only so the
+    /// `--web [ADDR]` on a build without the web client — carried only so the
     /// failure can explain itself.
     #[cfg(not(feature = "web"))]
     web: Option<String>,
@@ -1719,7 +1718,7 @@ fn connect_workspace_server(
         root.display()
     );
     let (authority, keepalive) =
-        fresh::services::workspace_server::connect(addr, &root, trust.clone(), env.clone())
+        fresh::workspace_server::authority::connect(addr, &root, trust.clone(), env.clone())
             .with_context(|| format!("cannot use the workspace server at {addr}"))?;
     Ok(StartupAuthority {
         authority,
@@ -2085,6 +2084,25 @@ fn initialize_app(args: &Args) -> AnyhowResult<SetupState> {
         )),
         workspace_trust.level() == fresh::services::workspace_trust::TrustLevel::Trusted,
     );
+    // Local mode is on a workspace server in this process: the editor's
+    // files, processes, terminals and documents are the server's.
+    let (authority, remote_session) = if remote_info.is_none() && args.workspace_server.is_none() {
+        let fresh::services::authority::Connection {
+            authority,
+            keepalive,
+        } = fresh::workspace_server::authority::on_local_server(
+            authority,
+            &effective_working_dir,
+            None,
+        )
+        .context("cannot start the workspace server")?;
+        (
+            authority,
+            keepalive.into_inner().unwrap_or_else(|e| e.into_inner()),
+        )
+    } else {
+        (authority, remote_session)
+    };
 
     // An explicit `--config` file overrides the layered system, and is then
     // where saves go (#3851): the returned context records it.
@@ -3503,10 +3521,11 @@ fn log_spawned_daemon(pid: u32) {
 ///     when no daemon is live for the working directory. Chatty on stderr,
 ///     which it points at its own log file.
 ///   - `fresh --web [ADDR]` (`web_addr = Some`) — the same daemon in the
-///     foreground, additionally serving the web UI. Same session, same
-///     sockets: `fresh -a` in this working directory attaches a terminal to
-///     the very editor the browser is looking at, and closing either one
-///     leaves the session (and the other) running.
+///     foreground, on a workspace server in the process that it serves to
+///     browsers (the web client). Same session, same sockets: `fresh -a` in
+///     this working directory attaches a terminal whose documents are the
+///     ones the browsers edit, and closing either one leaves the session (and
+///     the other) running.
 ///
 /// `web_addr` also picks the console posture. The detached daemon logs at the
 /// editor's default level into `fresh-server-<PID>.log`; a foreground `--web`
@@ -3613,7 +3632,7 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     // Load editor config
     boot!("[server] Loading editor config...");
     // With `--config`, saves must go back to that file (#3851).
-    let (mut editor_config, dir_context) =
+    let (editor_config, dir_context) =
         config::Config::load_for_startup(dir_context, args.config.as_deref(), &config_dir)?;
     boot!("[server] Editor config loaded");
 
@@ -3624,14 +3643,6 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     // from `config.json` (#3149).
     fresh::i18n::init_with_config(resolve_locale_override(args, &editor_config));
 
-    // Cell-level (TUI) animations would stream to the browser as bursts of
-    // frame diffs, on top of the CSS-level motion the web frontend does for
-    // itself — the same reason the standalone bridge forces them off. One
-    // editor serves both transports here, so the whole session (attached
-    // terminals included) goes without them while `--web` is serving.
-    if web_addr.is_some() {
-        editor_config.editor.animations = false;
-    }
     editor_config.apply_runtime_flags();
 
     // `--web` has no client to send an `OpenFiles` after the handshake, so the
@@ -3645,13 +3656,39 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     };
 
     let session_keepalive: Option<Box<dyn std::any::Any + Send>> = remote_session;
+    // The daemon on the workspace server: a server in this process holds the
+    // folder's documents, the editor's among them, and `--web` serves it,
+    // with the web client, to browsers.
+    let workspace_server = std::sync::Arc::new(daemon_workspace_server(
+        args,
+        &working_dir,
+        // Its local host is this editor's (a remote session's server keeps
+        // one of its own).
+        remote_info
+            .is_none()
+            .then(|| fresh::workspace_server::authority::host_env_of(&authority)),
+        // The editor's configuration: its language servers among it.
+        std::sync::Arc::new(editor_config.clone()),
+    )?);
     let startup_authority = if remote_info.is_some() {
-        Some(std::sync::Arc::new(
-            fresh::services::authority::Connection::plain(authority),
-        ))
+        std::sync::Arc::new(fresh::services::authority::Connection::plain(authority))
     } else {
-        None
+        // The daemon's editor on its server: the authority it was given is
+        // now the server's local host.
+        drop(authority);
+        let (authority, keepalive) =
+            fresh::workspace_server::authority::on_server(workspace_server.clone(), &working_dir)
+                .context("cannot start the workspace server")?;
+        std::sync::Arc::new(fresh::services::authority::Connection {
+            authority,
+            keepalive: std::sync::Mutex::new(Some(Box::new(keepalive))),
+        })
     };
+    let startup_authority = Some(startup_authority);
+    #[cfg(feature = "web")]
+    if let Some(addr) = &web_addr {
+        fresh::workspace_server::http::serve_in_background(workspace_server.clone(), addr)?;
+    }
 
     let config = EditorServerConfig {
         working_dir: working_dir.clone(),
@@ -3669,8 +3706,6 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
         env_provider,
         session_keepalive,
         startup_files,
-        #[cfg(feature = "web")]
-        web_addr: web_addr.clone(),
     };
 
     boot!("[server] Creating EditorServer...");
@@ -3707,32 +3742,71 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     server.run()?;
 
     boot!("[server] Server shutting down");
+    // What the browsers started on the workspace server (terminals,
+    // processes) ends with the session.
+    workspace_server.shutdown();
     Ok(())
+}
+
+/// The session daemon's workspace server.
+///
+/// Its registry (the workspaces, folders and machines the browsers opened) is
+/// kept per session, by the session's socket name, so the next daemon for the
+/// same directory (or `--session-name`) finds it whatever port it serves on:
+/// Fresh Desktop picks a new one every launch. Its workspaces run the
+/// language servers, one set for the browsers and the daemon's editor alike
+/// (the editor's windows attach to them).
+fn daemon_workspace_server(
+    args: &Args,
+    working_dir: &std::path::Path,
+    host_env: Option<fresh::workspace_server::host::authority::HostEnv>,
+    config: std::sync::Arc<config::Config>,
+) -> AnyhowResult<fresh::workspace_server::host::orchestrator::Orchestrator> {
+    use fresh::workspace_server::host::orchestrator::{Orchestrator, Store};
+    let paths = match &args.session_name {
+        Some(name) => SocketPaths::for_session_name(name)?,
+        None => SocketPaths::for_working_dir(working_dir)?,
+    };
+    let name = paths
+        .pid
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "daemon".to_string());
+    let mut orch = Orchestrator::new(false, Some(Store::named(&format!("session-{name}"))?))
+        .with_config(config);
+    if let Some(host_env) = host_env {
+        orch = orch.with_host_env(host_env);
+    }
+    // The workspaces kept last time; one that cannot be reached again is
+    // listed as failed, not fatal.
+    if let Err(e) = orch.restore() {
+        tracing::warn!("workspace server: the kept registry was not restored: {e:#}");
+    }
+    Ok(orch)
 }
 
 /// `fresh --web [ADDR]` on a build compiled without the `web` feature.
 ///
 /// The web UI is opt-in at compile time (see the `web` feature in Cargo.toml),
-/// so a default build has no bridge to serve. Say that, and say how to get
+/// so a default build has no web client to serve. Say that, and say how to get
 /// one, rather than letting clap reject `--web` as an unknown argument —
 /// nothing in that message hints a build feature is missing. Printed and
 /// exited like the "session already running" case in `run_web_command`: a
 /// user error deserves a clean line, not `real_main`'s backtrace.
 #[cfg(not(feature = "web"))]
 fn web_unavailable() -> ! {
-    eprintln!("this build of fresh was compiled without the web UI");
+    eprintln!("this build of fresh was compiled without the web client");
     eprintln!("rebuild with: cargo build --release --features web");
     eprintln!("(or install a package that ships it)");
     std::process::exit(1);
 }
 
-/// `fresh --web [ADDR] [FILES…]` — run the session daemon in the foreground
-/// with the web UI bridge hosted inside it.
+/// `fresh --web [ADDR] [FILES…]` — run the session daemon in the foreground,
+/// serving its workspace server to browsers.
 ///
-/// The daemon owns the editor; the browser and every `fresh -a` terminal are
-/// transports onto that one editor, so a change made in the browser shows up in
-/// an attached terminal (and the other way round), and closing either leaves the
-/// session running. Because this binds the ordinary session sockets, a session
+/// The browsers and every `fresh -a` terminal share the session's documents,
+/// so a change made in the browser shows up in an attached terminal (and the
+/// other way round), and closing either leaves the session running. Because this binds the ordinary session sockets, a session
 /// that is already live here would be shadowed rather than shared — refuse
 /// instead, and say what to do about it.
 #[cfg(feature = "web")]
@@ -6598,9 +6672,9 @@ fn run_if_subcommand(
     if args.attach {
         return Some(run_attach_command(args));
     }
-    // `--web` runs the session daemon in the foreground with the web bridge
-    // hosted inside it, so the browser and any `fresh -a` terminal share one
-    // editor. It is NOT a separate editor process: the daemon binds the usual
+    // `--web` runs the session daemon in the foreground, serving its
+    // workspace server to browsers, so the browser and any `fresh -a`
+    // terminal share one session. It is NOT a separate process: the daemon binds the usual
     // session sockets for this working directory (or `--session NAME`) first,
     // so a session that is already live is joined rather than shadowed.
     #[cfg(feature = "web")]
@@ -6947,6 +7021,18 @@ fn real_main() -> AnyhowResult<()> {
             ["script", ..] | ["command", ..] | ["workspace", ..] | ["agent", ..] => {
                 run_cmd_command(&cmd_args)?;
                 return Ok(());
+            }
+            // The workspace server over HTTP, with the web client.
+            ["serve", rest @ ..] => {
+                #[cfg(feature = "web")]
+                return fresh::workspace_server::http::serve_command(rest);
+                #[cfg(not(feature = "web"))]
+                {
+                    let _ = rest;
+                    anyhow::bail!(
+                        "`fresh --cmd serve` needs a build with the `web` feature (cargo build --features web)"
+                    );
+                }
             }
             // `init reload` drives a *running* editor; every other `init`
             // form is the package initializer below. Matched here so the

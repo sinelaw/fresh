@@ -1,0 +1,103 @@
+name: Web client and workspace server
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    paths:
+      - 'crates/fresh-editor/web-client/**'
+      - 'crates/fresh-editor/src/workspace_server/**'
+      - 'crates/fresh-editor/src/app/shared_docs.rs'
+      - 'crates/fresh-editor/src/services/remote/**'
+      - 'crates/fresh-editor/src/services/authority/**'
+      - 'crates/fresh-highlight*/**'
+      - 'crates/fresh-markers/**'
+      - 'crates/fresh-editor-core/src/model/**'
+      - '.github/workflows/web-client.yml'
+  push:
+    branches:
+      - master
+
+env:
+  CARGO_TERM_COLOR: always
+
+# ensure that the workflow is only triggered once per PR, subsequent pushes to the PR will cancel
+# and restart the workflow. See https://docs.github.com/en/actions/using-jobs/using-concurrency
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    name: unit tests and playwright suite
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
+        with:
+          # fresh-editor's build script (the `web` feature) compiles the web client's highlighter
+          # for this target (rust-toolchain.toml lists it for the default).
+          targets: wasm32-unknown-unknown
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Build fresh with the web client
+        run: cargo build -p fresh-editor --features web
+      # The workspace server's tests, the end-to-end ones included (they need
+      # `web`): the protocol's client and the terminal editor (its
+      # workspace-server authority, and an Editor sharing a document) against
+      # a server on a real port. The editor's agent needs python3, which the
+      # runner has.
+      - name: Run the workspace server's tests
+        run: cargo test -p fresh-editor --features web --lib -- 'workspace_server::'
+      # app/test's unit tests load the highlighter module the build above
+      # made for the server (support.mjs: FRESH_HIGHLIGHT_WASM).
+      - name: Run the web client's unit tests
+        run: |
+          wasm=$(ls -t target/debug/build/fresh-editor-*/out/highlight-wasm/wasm32-unknown-unknown/wasm/fresh_highlight_wasm.wasm | head -n 1)
+          test -n "$wasm"
+          FRESH_HIGHLIGHT_WASM="$PWD/$wasm" node --test 'crates/fresh-editor/web-client/app/test/*.test.mjs'
+
+      - name: Install the suite's dependencies
+        working-directory: crates/fresh-editor/web-client/e2e
+        run: npm ci
+      - name: Read pinned Playwright version
+        id: playwright-version
+        working-directory: crates/fresh-editor/web-client/e2e
+        run: echo "version=$(node -p "require('./node_modules/@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
+      - name: Install Chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        working-directory: crates/fresh-editor/web-client/e2e
+        run: npx playwright install chromium --with-deps
+      - name: Install Chromium's system dependencies
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        working-directory: crates/fresh-editor/web-client/e2e
+        run: npx playwright install-deps chromium
+      - name: Run the Playwright suite
+        working-directory: crates/fresh-editor/web-client/e2e
+        run: npx playwright test
+      - name: Upload traces and screenshots
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: web-client-playwright
+          path: |
+            crates/fresh-editor/web-client/e2e/test-results/
+            crates/fresh-editor/web-client/e2e/playwright-report/
+          if-no-files-found: ignore
+          retention-days: 14

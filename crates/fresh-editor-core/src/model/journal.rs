@@ -6,7 +6,7 @@
 //! one), in the order they happened, each relative to the text the ones
 //! before it left. See `TextBuffer::start_journal`.
 
-pub use fresh_workspace_protocol::ot::Prim;
+pub use crate::model::ot::Prim;
 
 /// Primitives that turn `old` into `new`: the line hunks of
 /// [`fresh_core::diff::compute_line_diff`], each trimmed to the characters

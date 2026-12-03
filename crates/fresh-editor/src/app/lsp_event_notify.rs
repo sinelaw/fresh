@@ -181,6 +181,10 @@ impl crate::app::window::Window {
 
     /// Notify LSP of a file save for a specific buffer
     pub(super) fn notify_lsp_save_buffer(&mut self, buffer_id: BufferId) {
+        // The workspace server tells its servers of its document's saves.
+        if self.lsp_synced_by_server(buffer_id) {
+            return;
+        }
         // Check if LSP is enabled for this buffer
         let metadata = match self.buffer_metadata.get(&buffer_id) {
             Some(m) => m,
