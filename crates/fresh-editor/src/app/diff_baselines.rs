@@ -15,73 +15,13 @@
 //! `Arc<Mutex<..>>` solely for that producer/consumer handoff — the
 //! same shape as the search-handle registry.
 
+use crate::services::diff_baseline::{
+    BaselineContent, BaselineSpec, FIDELITY_BYTE_COARSE, FIDELITY_EXACT,
+};
 use fresh_core::api::DiffBaselineResult;
 use fresh_core::BufferId;
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-
-/// Fidelity strings for [`DiffBaselineResult`].
-pub const FIDELITY_EXACT: &str = "exact";
-pub const FIDELITY_BYTE_COARSE: &str = "byteCoarse";
-
-/// What a baseline compares against, resolved to loadable form.
-#[derive(Debug, Clone)]
-pub enum BaselineSpec {
-    /// The buffer's last-saved piece-tree snapshot. No content is stored;
-    /// diffs read the saved tree directly (and get the structural-diff
-    /// fast paths).
-    Saved,
-    /// The file as currently on disk, read via the owning window's
-    /// filesystem authority.
-    Disk { path: PathBuf },
-    /// The file at a git revision: `git show <spec>` run in `cwd` on the
-    /// owning window's authority. `show_spec` is the full `<rev>:<path>`
-    /// (or `:0:<path>` for the index) argument; the repo-relative path is
-    /// resolved off-loop at load time.
-    Git {
-        cwd: PathBuf,
-        file_path: PathBuf,
-        /// "gitRef" ref name (e.g. "HEAD", a branch, an OID), or None for
-        /// the index (stage 0).
-        git_ref: Option<String>,
-    },
-}
-
-/// Loaded baseline content: the reference text plus precomputed line
-/// starts so line slicing is O(1) per line.
-pub struct BaselineContent {
-    pub text: String,
-    /// Byte offset of each line start (split_inclusive('\n') boundaries),
-    /// plus one past-the-end entry.
-    pub line_starts: Vec<usize>,
-}
-
-impl BaselineContent {
-    pub fn new(text: String) -> Self {
-        let mut line_starts = vec![0usize];
-        let mut pos = 0usize;
-        for seg in text.split_inclusive('\n') {
-            pos += seg.len();
-            line_starts.push(pos);
-        }
-        Self { text, line_starts }
-    }
-
-    /// Line `idx` without its trailing newline (`\n` or `\r\n`).
-    pub fn line(&self, idx: usize) -> Option<&str> {
-        let start = *self.line_starts.get(idx)?;
-        let end = *self.line_starts.get(idx + 1)?;
-        let mut s = &self.text[start..end];
-        if let Some(stripped) = s.strip_suffix('\n') {
-            s = stripped;
-        }
-        if let Some(stripped) = s.strip_suffix('\r') {
-            s = stripped;
-        }
-        Some(s)
-    }
-}
 
 /// One registered baseline.
 pub struct BaselineEntry {
@@ -119,29 +59,6 @@ impl BaselineStore {
         if let Ok(mut inner) = self.inner.lock() {
             inner.entries.retain(|_, e| e.buffer_id != buffer_id);
         }
-    }
-}
-
-/// The one line diff every baseline comparison goes through.
-///
-/// Ignoring line-ending style is unconditional on purpose: live diff and
-/// the gutter diff different pairs (buffer vs HEAD, a branch or disk;
-/// disk vs HEAD), so a rule that held for some baselines and not others
-/// made them contradict each other on the same file — one marking every
-/// line, the other nothing. Cost accepted: a change that is only
-/// line-ending style is invisible here, though `git status` still calls
-/// the file modified.
-pub fn diff_texts(old: &str, new: &str) -> Vec<fresh_core::api::LineDiffHunk> {
-    fresh_core::diff::compute_line_diff_ignoring_cr(old, new)
-}
-
-/// Diff two loaded baseline contents (e.g. disk vs HEAD, the git-gutter
-/// comparison).
-pub fn diff_contents(old: &BaselineContent, new: &BaselineContent) -> DiffBaselineResult {
-    DiffBaselineResult {
-        revision: 0,
-        fidelity: FIDELITY_EXACT.to_string(),
-        hunks: diff_texts(&old.text, &new.text),
     }
 }
 
@@ -255,37 +172,10 @@ pub fn diff_against_saved(buffer: &mut crate::model::buffer::TextBuffer) -> Diff
     }
 }
 
-/// Slice `ranges` of `(start_line, count)` out of loaded content, lines
-/// without trailing newlines, grouped per range. Out-of-bounds lines are
-/// simply absent from the group (the caller sized ranges from hunks it
-/// was just handed, so mismatch means the baseline changed under it —
-/// it will re-diff on the refresh notification).
-pub fn slice_lines(content: &BaselineContent, ranges: &[(u32, u32)]) -> Vec<Vec<String>> {
-    ranges
-        .iter()
-        .map(|&(start, count)| {
-            (start..start.saturating_add(count))
-                .filter_map(|i| content.line(i as usize).map(|s| s.to_string()))
-                .collect()
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::buffer::TextBuffer;
-
-    #[test]
-    fn baseline_content_lines_and_slicing() {
-        let c = BaselineContent::new("alpha\nbeta\r\ngamma".to_string());
-        assert_eq!(c.line(0), Some("alpha"));
-        assert_eq!(c.line(1), Some("beta"));
-        assert_eq!(c.line(2), Some("gamma"));
-        assert_eq!(c.line(3), None);
-        let sliced = slice_lines(&c, &[(0, 2), (2, 5)]);
-        assert_eq!(sliced, vec![vec!["alpha", "beta"], vec!["gamma"]]);
-    }
 
     #[test]
     fn diff_against_saved_equal_buffer_is_empty_exact() {

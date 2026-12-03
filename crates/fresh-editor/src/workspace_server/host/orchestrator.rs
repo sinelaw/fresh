@@ -2543,6 +2543,78 @@ mod tests {
         orch.shutdown();
     }
 
+    #[test]
+    fn a_clients_baselines_diff_the_file_at_head_against_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("a.txt");
+        std::fs::write(&file, "one\ntwo\nthree\n").unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(&root)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "first"]);
+        std::fs::write(&file, "one\nTWO\nthree\nfour\n").unwrap();
+
+        let orch = Orchestrator::new(false, None);
+        let w = open(&orch, &root, true);
+        let (a, _rx) = client(&orch, w.id);
+        let path = file.to_string_lossy().into_owned();
+        let register = |kind: &str, git_ref: Value| {
+            let r = orch
+                .dispatch(
+                    a,
+                    "baseline.register",
+                    &json!({"path": path, "kind": kind, "git_ref": git_ref}),
+                )
+                .unwrap();
+            r["baseline"].as_u64().unwrap()
+        };
+        let head = register("gitRef", json!("HEAD"));
+        let disk = register("disk", Value::Null);
+        let pair = orch
+            .dispatch(a, "baseline.pair", &json!({"old": head, "new": disk}))
+            .unwrap();
+        let typed: fresh_core::api::DiffBaselineResult = serde_json::from_value(pair).unwrap();
+        // "two" became "TWO" (line 1), and "four" was added (line 3).
+        let new_lines: Vec<u32> = typed
+            .hunks
+            .iter()
+            .flat_map(|h| h.new_start..h.new_start + h.new_count)
+            .collect();
+        assert_eq!(new_lines, vec![1, 3], "{:?}", typed.hunks);
+
+        // Refreshed after the file changes back, the two are the same.
+        std::fs::write(&file, "one\ntwo\nthree\n").unwrap();
+        orch.dispatch(a, "baseline.refresh", &json!({"baseline": disk}))
+            .unwrap();
+        let pair = orch
+            .dispatch(a, "baseline.pair", &json!({"old": head, "new": disk}))
+            .unwrap();
+        assert_eq!(pair["hunks"], json!([]));
+
+        // Another client does not see them; released, they are gone.
+        let (b, _rx_b) = client(&orch, w.id);
+        let other = orch.dispatch(b, "baseline.pair", &json!({"old": head, "new": disk}));
+        assert_eq!(code_of(&other.unwrap_err()), Code::NotFound);
+        orch.dispatch(a, "baseline.release", &json!({"baseline": disk}))
+            .unwrap();
+        let gone = orch.dispatch(a, "baseline.pair", &json!({"old": head, "new": disk}));
+        assert_eq!(code_of(&gone.unwrap_err()), Code::NotFound);
+        orch.shutdown();
+    }
+
     #[cfg(feature = "plugins")]
     #[test]
     fn clients_get_the_editors_plugins_compiled_with_their_strings() {

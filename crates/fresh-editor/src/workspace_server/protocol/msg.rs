@@ -762,6 +762,53 @@ pub struct Copied {
     pub path: String,
 }
 
+// ---- diff baselines --------------------------------------------------------
+
+/// A diff baseline of the file at `path`, kept for this client and loaded:
+/// `kind` `disk` (the file on disk), `gitRef` (at `git_ref`: `HEAD`, a
+/// branch, a commit) or `gitIndex` (git's index). The editor's plugin API's
+/// `registerDiffBaseline` for a client that runs the editor's plugins.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BaselineRegister {
+    pub path: String,
+    pub kind: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub git_ref: Option<String>,
+}
+request!(BaselineRegister, "baseline.register", BaselineId);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BaselineId {
+    pub baseline: u64,
+}
+
+/// A baseline's text loaded again.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BaselineRefresh {
+    pub baseline: u64,
+}
+request!(BaselineRefresh, "baseline.refresh", Empty);
+
+/// A baseline no longer kept.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BaselineRelease {
+    pub baseline: u64,
+}
+request!(BaselineRelease, "baseline.release", Empty);
+
+/// Two baselines diffed, `old` against `new`: the line hunks
+/// (`fresh_core::api::DiffBaselineResult`, as the plugin API gives them).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BaselinePair {
+    pub old: u64,
+    pub new: u64,
+}
+request!(
+    BaselinePair,
+    "baseline.pair",
+    fresh_core::api::DiffBaselineResult
+);
+
 /// Follow `path` on disk (`fs.changed` events) until unwatched.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FsWatch {

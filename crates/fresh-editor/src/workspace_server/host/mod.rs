@@ -11,6 +11,7 @@
 pub mod agents;
 pub mod assets;
 pub mod authority;
+pub mod baselines;
 #[macro_use]
 pub mod error;
 pub mod docs;

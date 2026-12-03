@@ -130,6 +130,8 @@ pub struct Workspace {
     terms: terminal::Terms,
     procs: process::Procs,
     watches: process::Watches,
+    /// Diff baselines kept for clients that ask (`baseline.*`).
+    baselines: crate::workspace_server::host::baselines::Baselines,
     lsp: lsp::Lsp,
     trusted: AtomicBool,
     diags: DiagCounts,
@@ -211,6 +213,7 @@ impl Workspace {
                 terms: terminal::Terms::default(),
                 procs: process::Procs::default(),
                 watches: process::Watches::default(),
+                baselines: Default::default(),
                 trusted: AtomicBool::new(trusted),
                 diags,
                 attention: Mutex::new(None),
@@ -851,6 +854,37 @@ impl Workspace {
                 let r: msg::FsUnwatch = args(op, m)?;
                 self.watches.remove(r.watch);
                 json!(msg::Empty {})
+            }
+            "baseline.register" => {
+                let r: msg::BaselineRegister = args(op, m)?;
+                let path = ws.resolve(&r.path);
+                // Decoded as its document is, when it is open.
+                let encoding = {
+                    let mut docs = self.docs.lock().unwrap();
+                    match docs.by_path(&path) {
+                        Some(d) => docs.get(d)?.buffer.encoding(),
+                        None => Default::default(),
+                    }
+                };
+                json!(msg::BaselineId {
+                    baseline: self
+                        .baselines
+                        .register(ws, trusted, client, path, &r.kind, r.git_ref, encoding)?
+                })
+            }
+            "baseline.refresh" => {
+                let r: msg::BaselineRefresh = args(op, m)?;
+                self.baselines.refresh(ws, trusted, client, r.baseline)?;
+                json!(msg::Empty {})
+            }
+            "baseline.release" => {
+                let r: msg::BaselineRelease = args(op, m)?;
+                self.baselines.release(client, r.baseline);
+                json!(msg::Empty {})
+            }
+            "baseline.pair" => {
+                let r: msg::BaselinePair = args(op, m)?;
+                serde_json::to_value(self.baselines.pair(client, r.old, r.new)?)?
             }
 
             "doc.new" => {
@@ -1992,6 +2026,7 @@ impl Workspace {
     /// A client's event stream ended: what it opened is released.
     pub fn drop_client(&self, client: u64) {
         self.watches.drop_client(client);
+        self.baselines.drop_client(client);
         self.procs.drop_client(client);
         let closed = self.docs.lock().unwrap().drop_client(client);
         for d in closed {
