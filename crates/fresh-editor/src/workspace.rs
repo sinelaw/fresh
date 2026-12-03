@@ -1439,7 +1439,7 @@ fn candidate_files_for_root(working_dir: &Path) -> io::Result<Vec<WorkspaceFileI
 /// pre-migration id-less copy.
 ///
 /// This is the single source of truth for that rule. Boot-time session
-/// discovery (`orchestrator_persistence::discover_sessions`) and the
+/// discovery (`registry::discover_sessions`) and the
 /// per-root read chokepoint ([`find_workspace_file_by_root`]) feed the two
 /// separate `stable_id` adoption sites, and MUST rank identically — if they
 /// disagreed on which file is authoritative for a root, a window could adopt

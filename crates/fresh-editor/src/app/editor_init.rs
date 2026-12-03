@@ -505,7 +505,7 @@ pub(super) struct EditorParts {
     /// authority-less descriptors rather than placeholder-authority shell
     /// windows. Promoted to real windows on first dive (after connect).
     pub(super) dormant_remote:
-        HashMap<fresh_core::WindowId, crate::app::orchestrator_persistence::PersistedWindow>,
+        HashMap<fresh_core::WindowId, crate::workspace_server::host::registry::PersistedWindow>,
     pub(super) active_window: fresh_core::WindowId,
     pub(super) next_window_id: u64,
 
@@ -584,7 +584,7 @@ fn load_prompt_histories(
 /// Each shell's `splits` stays `None`; the first dive into it re-warms exactly
 /// like a freshly created window.
 pub(super) fn build_persisted_window_shells(
-    persisted_env: Option<&crate::app::orchestrator_persistence::PersistedWindows>,
+    persisted_env: Option<&crate::workspace_server::host::registry::PersistedWindows>,
     active_came_from_pick: bool,
     active_window_id: fresh_core::WindowId,
     width: u16,
@@ -593,7 +593,7 @@ pub(super) fn build_persisted_window_shells(
     shell_resources: &crate::app::window_resources::WindowResources,
 ) -> (
     HashMap<fresh_core::WindowId, crate::app::window::Window>,
-    HashMap<fresh_core::WindowId, crate::app::orchestrator_persistence::PersistedWindow>,
+    HashMap<fresh_core::WindowId, crate::workspace_server::host::registry::PersistedWindow>,
 ) {
     let mut windows = HashMap::new();
     let mut dormant_remote = HashMap::new();
@@ -1327,15 +1327,15 @@ impl Editor {
         // first time something uses it (`Editor::ensure_all_workspaces_loaded`)
         // — with hundreds of workspace files, reading them all was most of a
         // plain `fresh FILE`'s startup.
-        use crate::app::orchestrator_persistence::WorkspaceScope;
-        let persisted_env = crate::app::orchestrator_persistence::read_persisted_windows(
+        use crate::workspace_server::host::registry::WorkspaceScope;
+        let persisted_env = crate::workspace_server::host::registry::read_persisted_windows(
             orchestrator_filesystem.as_ref(),
             &dir_context.data_dir,
             &working_dir,
             WorkspaceScope::LaunchDir,
         );
         tracing::debug!("editor_init: reading persisted plugin state");
-        let plugin_global_state = crate::app::orchestrator_persistence::read_persisted_plugin_state(
+        let plugin_global_state = crate::app::plugin_global_state::read_persisted_plugin_state(
             orchestrator_filesystem.as_ref(),
             &dir_context.data_dir,
             &working_dir,
@@ -1357,7 +1357,7 @@ impl Editor {
         // directory you typed it in. It used to reopen the workspace used
         // last wherever that was, which with the dock closed left nothing on
         // screen to say you were somewhere else.
-        let picked_active = crate::app::orchestrator_persistence::pick_active_window_for_cwd(
+        let picked_active = crate::workspace_server::host::registry::pick_active_window_for_cwd(
             persisted_env.as_ref(),
             &working_dir,
         );

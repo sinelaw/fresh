@@ -64,7 +64,6 @@ mod mouse_input;
 mod navigation;
 mod on_save_actions;
 mod open_buffer_search;
-mod orchestrator_persistence;
 mod overlay;
 mod pane_mirror;
 mod path_utils;
@@ -74,6 +73,7 @@ mod plugin_buffer_guard;
 mod plugin_commands;
 #[cfg(feature = "plugins")]
 mod plugin_dispatch;
+mod plugin_global_state;
 #[cfg(feature = "plugins")]
 mod plugin_key_hold;
 #[cfg(feature = "plugins")]
@@ -109,6 +109,7 @@ mod tab_drag;
 mod terminal;
 pub(crate) mod terminal_images;
 pub(crate) mod tree_move_preview;
+mod workspace_registry;
 pub use terminal::PluginTerminalSpec;
 mod terminal_input;
 mod terminal_link;
@@ -1066,7 +1067,7 @@ pub struct Editor {
     /// id they will adopt as a `Window`.
     pub(crate) dormant_remote: std::collections::HashMap<
         fresh_core::WindowId,
-        crate::app::orchestrator_persistence::PersistedWindow,
+        crate::workspace_server::host::registry::PersistedWindow,
     >,
 
     /// Windows whose *contents* are still being built — the Orchestrator's

@@ -86,10 +86,10 @@ impl crate::app::Editor {
     /// invariant: opening a directory that already has a window
     /// reuses it rather than creating a duplicate.
     pub(crate) fn find_window_by_root(&self, root: &std::path::Path) -> Option<WindowId> {
-        let key = crate::app::orchestrator_persistence::canonical_key(root);
+        let key = crate::workspace_server::host::registry::canonical_key(root);
         self.windows
             .iter()
-            .find(|(_, w)| crate::app::orchestrator_persistence::canonical_key(&w.root) == key)
+            .find(|(_, w)| crate::workspace_server::host::registry::canonical_key(&w.root) == key)
             .map(|(id, _)| *id)
     }
 
@@ -108,8 +108,8 @@ impl crate::app::Editor {
         let here = self.active_window;
         let at_root = |editor: &Self, id: fresh_core::WindowId| {
             editor.windows.get(&id).is_some_and(|w| {
-                crate::app::orchestrator_persistence::canonical_key(&w.root)
-                    == crate::app::orchestrator_persistence::canonical_key(&root)
+                crate::workspace_server::host::registry::canonical_key(&w.root)
+                    == crate::workspace_server::host::registry::canonical_key(&root)
             })
         };
         let target = if at_root(self, here) {
@@ -174,10 +174,10 @@ impl crate::app::Editor {
     /// Number of live windows whose canonical root matches `root` — the size
     /// of a root's co-tenant session group.
     pub(crate) fn windows_at_root_count(&self, root: &std::path::Path) -> usize {
-        let key = crate::app::orchestrator_persistence::canonical_key(root);
+        let key = crate::workspace_server::host::registry::canonical_key(root);
         self.windows
             .values()
-            .filter(|w| crate::app::orchestrator_persistence::canonical_key(&w.root) == key)
+            .filter(|w| crate::workspace_server::host::registry::canonical_key(&w.root) == key)
             .count()
     }
 

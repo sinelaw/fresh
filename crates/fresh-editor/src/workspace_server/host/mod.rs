@@ -23,6 +23,7 @@ pub mod lsp_edit;
 pub mod lsp_shapes;
 pub mod orchestrator;
 pub mod process;
+pub mod registry;
 pub mod session;
 pub mod settings;
 pub mod skins;
