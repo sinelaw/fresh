@@ -15,6 +15,7 @@ import { OPEN, balanceOf } from "./brackets.js";
 import { EMPTY, synAt, cssFor, styleKey, restyler, collisionRestyler, withWavy, plainStyle } from "./paint.js";
 import { LineSyntax } from "./hl.js";
 import { poolOf, take, sameDrawn } from "./pool.js";
+import { DocView, drawsDocument, laysOut, hiding } from "./doc.js";
 
 
 let nextPaneId = 1;
@@ -187,6 +188,9 @@ export class View {
     // The byte the view was scrolled to: the top row is the one holding it
     // (at another width, another row; a resize keeps it at the top).
     this.scrolledTo = 0;
+    // A document view's (doc.js) pixels scrolled past the top line's drawn
+    // top (elsewhere 0).
+    this.topPx = 0;
     // Where the rows of its long lines start, at its width (rows.js).
     this.index = new RowIndex();
     // Every cursor: position, selection anchor (or null) and the column
@@ -209,7 +213,10 @@ export class View {
   get primary() { return this.cursors[0]; }
   get top() { return this._top; }
   // Show the row starting at `b` at the top.
-  setTop(b) { this._top = b; this.scrolledTo = b; }
+  setTop(b) { this._top = b; this.scrolledTo = b; this.topPx = 0; }
+  // Show the line starting at `b` at the top of a document view, `px`
+  // pixels of it scrolled past.
+  setDocTop(b, px) { this._top = b; this.scrolledTo = b; this.topPx = px; }
   // The top row found to start at `b` (the view still scrolled to the
   // byte it was).
   rowTop(b) { this._top = b; }
@@ -252,7 +259,7 @@ export function copyTab(v, to, index) {
   const nv = new View(to, v.buf);
   to.track(nv);
   nv.cursors = copyCursors(v.cursors);
-  nv.setTop(v.top);
+  nv.setDocTop(v.top, v.topPx);
   nv.mode = v.mode;
   nv.opts = copyOptions(v.opts);
   nv.folds = copyFolds(v.folds);
@@ -319,7 +326,10 @@ export class Pane {
     // A plugin's widget panel mounted into the buffer shown is drawn here
     // instead of its text (widgets.js).
     this.panelEl = div("widget-panel", []);
-    this.surfaceEl = div("surface", [this.rulersEl, this.gutterEl, this.textEl, this.caretsEl, this.scrollbarEl, this.panelEl]);
+    // A compose view whose buffer declares its document lines is drawn as
+    // a document instead of rows (doc.js).
+    this.doc = new DocView();
+    this.surfaceEl = div("surface", [this.rulersEl, this.gutterEl, this.textEl, this.caretsEl, this.doc.el, this.scrollbarEl, this.panelEl]);
     // The panel drawn in `panelEl` (a list of at most one).
     /** this.panelShown: WidgetPanel[] */
     this.panelShown = [];
@@ -707,6 +717,7 @@ export class Pane {
     this.rowsDrawn = [];
     this.gutterDrawn = [];
     this.rows = [];
+    this.doc.clear();
   }
 
   // Draw now, not at the next frame (motion that measures what is drawn).
@@ -744,6 +755,9 @@ export class Pane {
       if (!listOf(buf.text).some((L) => L.indexOf(v.top) >= 0)) { this.clearRows(); this.textEl.textContent = "Loading…"; return; }
     }
     const L = buf.held;
+    const doc = drawsDocument(v);
+    if (this.surfaceEl.classList.contains("document") !== doc) { this.clearRows(); setClass(this.surfaceEl, "document", doc); }
+    if (doc) { v.setDocTop(L.starts[L.indexOf(v.top)], v.topPx); this.renderDoc(v); return; }
     const { cw, lh } = this.metrics();
     if (this.drawn.cw !== cw) { this.surfaceEl.style.setProperty("--cw", `${cw}px`); this.drawn.cw = cw; }
     const g0 = this.geometry(v);
@@ -878,6 +892,17 @@ export class Pane {
     }, 0)];
   }
 
+  // A view drawn as a document (doc.js): the lines it drew are offered to
+  // the buffer's plugins and coloured, as rows' are.
+  renderDoc(v) {
+    const g = this.geometry(v);
+    this.doc.render(v);
+    const drawnLines = this.doc.lineY.map((t) => t.line);
+    for (const first of drawnLines.slice(0, 1)) this.editor.wantColours(v.buf, first, drawnLines[drawnLines.length - 1] + 1);
+    this.editor.offerLines(this, v, drawnLines);
+    this.finishRender(v, g);
+  }
+
   finishRender(v, g) {
     this.renderScrollbar(v, g);
     this.editor.syncScroll(this, v);
@@ -976,6 +1001,9 @@ export class Pane {
   // Where a caret at byte `p` is drawn, in client pixels: {x, y, h} (none
   // when it is not on screen).
   caretBox(p) {
+    if (this.shown.some((v) => drawsDocument(v))) {
+      return listOf(this.doc.caretRect(p)).map((r) => ({ x: r.left, y: r.top, h: r.height || this.metrics().lh }));
+    }
     const { cw, lh } = this.metrics();
     const rect = this.textEl.getBoundingClientRect();
     return this.caretXY(p).map((at) => ({ x: rect.left + at.x * cw, y: rect.top + at.r * lh, h: lh }));
@@ -983,6 +1011,7 @@ export class Pane {
 
   // The byte drawn at client point (x, y).
   posFromPoint(x, y) {
+    for (const v of this.shown) if (drawsDocument(v)) return this.doc.posFromPoint(v, x, y);
     const { cw, lh } = this.metrics();
     const rect = this.textEl.getBoundingClientRect();
     return this.posAt(Math.floor((y - rect.top) / lh), Math.max(0, (x - rect.left) / cw));
@@ -991,6 +1020,7 @@ export class Pane {
   // The fold hiding line `li`, with the last line it keeps: {fold, keep}
   // (none: the line shows).
   foldHiding(v, li) {
+    if (drawsDocument(v)) return hiding(v, li);
     return v.folds.filter((f) => li > f.start && li <= f.end).slice(0, 1).map((f) => ({ fold: f, keep: f.start }));
   }
 
@@ -1003,7 +1033,7 @@ export class Pane {
     }
     for (let guard = 0; guard < 64; guard++) {
       const at = p;
-      const hit = found(v.buf.decor.concealsIn(at, at + 1).find((c) => c.start < at && at < c.end && applies(c, v.mode) && active(c, [at])));
+      const hit = found(v.buf.decor.concealsIn(at, at + 1).find((c) => c.start < at && at < c.end && laysOut(v, c) && active(c, [at])));
       if (hit.length === 0) return p;
       p = dir < 0 ? hit[0].start : hit[0].end;
     }
@@ -1083,11 +1113,12 @@ export class Pane {
 
   // ---------------------------------------------------------------- motion
 
-  // Scroll `n` rows.
+  // Scroll `n` rows (a document: `n` line heights).
   scrollRows(n) {
     if (this.shown.length === 0) return;
     const v = this.shown[0];
     if (v.buf.text === null) return;
+    if (drawsDocument(v)) { v.setDocTop(v.top, v.topPx + n * this.metrics().lh); this.scheduleRender(); return; }
     const L = v.buf.held;
     if (L.indexOf(v.top) < 0) return;
     const x = measuring(this.layoutFor(v));
@@ -1106,7 +1137,7 @@ export class Pane {
   scrollCols(n) {
     if (this.shown.length === 0) return;
     const v = this.shown[0];
-    if (v.opts.wrap) return;
+    if (v.opts.wrap || drawsDocument(v)) return;
     const width = this.geometry(v).width;
     v.left = Math.max(0, Math.min(v.left + n, (this.maxCols || 0) - width + 4));
     this.scheduleRender();
@@ -1119,6 +1150,8 @@ export class Pane {
     const v = this.shown[0];
     if (v.buf.text === null) return;
     this.wantX = true;
+    // A document keeps the cursor in view as it draws (it measures there).
+    if (drawsDocument(v)) { this.doc.want = center ? "center" : this.doc.want === "none" ? "keep" : this.doc.want; this.scheduleRender(); return; }
     const L = v.buf.held;
     if (L.indexOf(v.primary.pos) < 0) return;
     const x = measuring(this.layoutFor(v));
@@ -1133,11 +1166,12 @@ export class Pane {
     v.setTop(rowsUp(x, v.index, caret, rows - 1, false).top);
   }
 
-  // Scroll so byte `p` is mid-screen; the cursor stays where it is.
+  // Scroll so byte `p` is mid-screen; the cursor stays where it is (a
+  // document keeps its cursor in view instead).
   centerOn(p) {
     if (this.shown.length === 0) return;
     const v = this.shown[0];
-    if (v.buf.text === null) return;
+    if (v.buf.text === null || drawsDocument(v)) return;
     if (v.buf.held.indexOf(p) < 0) return;
     const x = measuring(this.layoutFor(v));
     v.setTop(rowsUp(x, v.index, this.rowOf(v, x, p), Math.floor(this.metrics().rows / 2), false).top);
@@ -1148,6 +1182,21 @@ export class Pane {
   moveRows(n, extend) {
     if (this.shown.length === 0) return;
     const v = this.shown[0];
+    if (drawsDocument(v)) {
+      const c = v.primary;
+      this.renderNow();
+      const goal = c.goalX ?? this.doc.caretX(c.pos);
+      if (goal == null) return;
+      let p = c.pos;
+      for (let k = 0; k < Math.abs(n); k++) {
+        const q = this.doc.lineFrom(v, p, Math.sign(n), goal);
+        if (q == null) break;
+        p = q;
+      }
+      this.editor.place(this, p, extend);
+      c.goalX = goal;
+      return;
+    }
     const c = v.primary;
     if (v.buf.held.indexOf(c.pos) < 0) return;
     const x = measuring(this.layoutFor(v));
@@ -1163,9 +1212,25 @@ export class Pane {
   // place on it.
   page(dir, extend) {
     if (this.shown.length === 0) return;
-    const n = this.metrics().rows;
-    this.scrollRows(dir * n);
-    this.moveRows(dir * n, extend);
+    const v = this.shown[0];
+    if (!drawsDocument(v)) {
+      const n = this.metrics().rows;
+      this.scrollRows(dir * n);
+      this.moveRows(dir * n, extend);
+      return;
+    }
+    const c = v.primary;
+    this.renderNow();
+    const at = this.caretBox(c.pos);
+    const sr = this.surfaceEl.getBoundingClientRect();
+    const dist = dir * Math.max(this.metrics().lh, sr.height - 2 * this.metrics().lh);
+    const goal = c.goalX ?? this.doc.caretX(c.pos) ?? 0;
+    // The caret moves a page through the document; the view moved `shift`.
+    const shift = this.doc.scrollBy(v, dist);
+    this.finishRender(v, this.geometry(v));
+    const y = (at.map((a) => a.y + a.h / 2).at(0) ?? sr.top + sr.height / 2) + dist - shift;
+    const p = this.posFromPoint(this.doc.content.getBoundingClientRect().left + goal, y);
+    if (p != null) { this.editor.place(this, p, extend); c.goalX = goal; }
   }
 
   // ---------------------------------------------------------------- mouse
@@ -1178,6 +1243,8 @@ export class Pane {
     if (this.panelEl.contains(e.target)) return;
     if (this.shown.length === 0) return;
     const v = this.shown[0];
+    // A document's fold toggle.
+    for (const fold of listOf(e.target.closest("[data-fold]"))) { this.editor.toggleFold(this, Number(fold.dataset.fold)); return; }
     const p = this.posFromPoint(e.clientX, e.clientY);
     if (p == null) return;
     // A right press moves the caret there unless it is in the selection

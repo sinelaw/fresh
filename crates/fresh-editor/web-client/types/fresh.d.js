@@ -17,7 +17,8 @@
 /** type Color = String | Number[] */
 
 // A style as drawn: CSS colours (null for none) and attributes. `mono` is
-// inline code; `wavy` a diagnostic's underline colour.
+// inline code; `markup` a document's markup shown as written (on a line
+// holding a cursor), drawn dim; `wavy` a diagnostic's underline colour.
 /** type Drawn = {
  *   fg: String | Null,
  *   bg: String | Null,
@@ -26,6 +27,7 @@
  *   underline: Boolean,
  *   strike: Boolean,
  *   mono: Boolean,
+ *   markup: Boolean,
  *   wavy: String | Null,
  * } */
 
@@ -251,6 +253,53 @@
  *   above: Boolean,
  *   order: Number,
  *   when: String,
+ * } */
+// What a line is in a document (the editor's `DocumentLine`, as a plugin
+// declares it, checked): its block's `kind`, whether it `continues` the
+// block above, a heading's `level`, an item's or a quote's `depth`, an
+// item's `marker`, a code block's `lang`, a table line's `row` ("header",
+// "delimiter", "body"; "": none) with the delimiter row's `align` and a
+// row's `cells`, and its markup (`text`: drawn in its place; "": nothing).
+/** type DocMarkup = {start: Number, end: Number, text: String} */
+/** type DocDeclaration = {
+ *   kind: String,
+ *   continues: Boolean,
+ *   level: Number,
+ *   depth: Number,
+ *   marker: String,
+ *   lang: String,
+ *   row: String,
+ *   align: (String | Null)[],
+ *   cells: Range[],
+ *   markup: DocMarkup[],
+ * } */
+// As decor.js holds it: in a namespace, its cells and markup as markers.
+/** type HeldDocLine = {
+ *   ns: String,
+ *   kind: String,
+ *   continues: Boolean,
+ *   level: Number,
+ *   depth: Number,
+ *   marker: String,
+ *   lang: String,
+ *   row: String,
+ *   align: (String | Null)[],
+ *   cells: Number[],
+ *   markup: {id: Number, text: String}[],
+ * } */
+// As a lookup gives it: at its line's start, placed where it is now.
+/** type DocLine = {
+ *   start: Number,
+ *   kind: String,
+ *   continues: Boolean,
+ *   level: Number,
+ *   depth: Number,
+ *   marker: String,
+ *   lang: String,
+ *   row: String,
+ *   align: (String | Null)[],
+ *   cells: Range[],
+ *   markup: DocMarkup[],
  * } */
 /** type GutterMark = {
  *   ns: String,

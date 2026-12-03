@@ -8,6 +8,7 @@ import { test, expect, useServer, Editor } from "./fixtures.mjs";
 const server = useServer({
   "gutter.txt": "one\ntwo\nthree\nfour\n", "grep.txt": "a Needle here\na needle there\n",
   "compare-left.txt": "alpha\nbeta\ngamma\ndelta\n", "compare-right.txt": "alpha\nBETA\ngamma\ndelta\nepsilon\n",
+  "composed.md": "# Title\n\nSome *text*.\n\n| Name | Qty |\n| :--- | ---: |\n| apple | 3 |\n\nThe end.\n",
   // A tour of two steps on the project's files (code-tour's own format).
   ".fresh-tour.json": JSON.stringify({
     title: "Fixture tour", description: "Two stops", schema_version: "1.0",
@@ -293,19 +294,35 @@ test("code-tour opens a tour in the dock: its steps, the step's prose as markdow
   expect(ed.consoleErrors).toEqual([]);
 });
 
-test("markdown_compose composes a Markdown file: the heading's # and the emphasis markers concealed; toggled back, the source", async ({ page }) => {
+test("markdown_compose draws a Markdown file as a document: a sized heading, emphasis without its markers, a table; toggled back, the source", async ({ page }) => {
   const ed = new Editor(page, server());
-  await ed.open("notes.md");
-  // The cursor off the heading and the emphasis (a cursor in a line
-  // shows its markup).
+  await ed.open("composed.md");
+  // The cursor off the heading, the emphasis and the table (a cursor's
+  // line shows its markup).
   await ed.press("Control+End");
   await ed.command("Markdown: Toggle Compose/Preview");
-  await expect.poll(async () => (await ed.lines()).map((s) => s.trim())).toContain("Title");
-  await expect.poll(async () => (await ed.lines()).map((s) => s.trim())).toContain("Some text.");
-  const composed = await ed.lines();
-  expect(composed.some((s) => s.includes("#"))).toBe(false);
-  expect(composed.some((s) => s.includes("*"))).toBe(false);
+  // The plugin's document lines drawn as a web document (doc.js).
+  const doc = page.locator(".pane.active .surface.document .doc-body");
+  await expect(doc.locator("h1")).toHaveText(/Title$/);
+  const para = doc.locator("p", { hasText: "Some text." });
+  await expect(para).toHaveCount(1);
+  const size = (loc) => loc.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+  expect(await size(doc.locator("h1"))).toBeGreaterThan(await size(para));
+  await expect(doc).not.toContainText("#");
+  await expect(doc).not.toContainText("*");
+  // The table: its header and body rows as cells, its pipes and its
+  // delimiter row hidden, its columns aligned as the delimiter row says.
+  const table = doc.locator("table.doc-table");
+  await expect(table.locator("tr")).toHaveCount(2);
+  await expect(table.locator("th")).toHaveCount(2);
+  await expect(table.locator("th").nth(0)).toHaveText(/Name$/);
+  await expect(table.locator("th").nth(1)).toHaveText("Qty");
+  await expect(table.locator("td")).toHaveText(["apple", "3"]);
+  await expect(table.locator("td").nth(1)).toHaveAttribute("style", /text-align:right/);
+  await expect(table).not.toContainText("|");
+  await expect(doc).toContainText("The end.");
+  await expect(page.locator(".pane.active .doc-carets .caret")).toHaveCount(1);
   await ed.command("Markdown: Toggle Compose/Preview");
-  await ed.expectLines(["# Title", "", "Some *text*.", "", "## Second", "", "More."]);
+  await ed.expectLines(["# Title", "", "Some *text*.", "", "| Name | Qty |", "| :--- | ---: |", "| apple | 3 |", "", "The end."]);
   expect(ed.consoleErrors).toEqual([]);
 });

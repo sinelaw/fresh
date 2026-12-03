@@ -1,12 +1,13 @@
-// Styles as HTML (the rows view.js draws): a syntax span's style at an
-// index, a style's key and its inline CSS.
+// Styles as HTML: what the source rows (view.js) and the compose document
+// (doc.js) share: a syntax span's style at an index, a style's key and its
+// inline CSS.
 
 import { color } from "./highlight.js";
 
 // A drawn style of colours `fg` and `bg` (CSS) and no attributes.
 /** function coloured(fg: String | Null, bg: String | Null) => Drawn */
 export function coloured(fg, bg) {
-  return Object.freeze({ fg, bg, bold: false, italic: false, underline: false, strike: false, mono: false, wavy: null });
+  return Object.freeze({ fg, bg, bold: false, italic: false, underline: false, strike: false, mono: false, markup: false, wavy: null });
 }
 /** const EMPTY: Drawn */
 export const EMPTY = coloured(null, null);
@@ -38,7 +39,7 @@ export function restyler(y) {
   return (st) => ({
     fg: fg ?? st.fg, bg: bg ?? st.bg,
     bold: y.bold || st.bold, italic: y.italic || st.italic, underline: y.underline || st.underline, strike: y.strike || st.strike, mono: y.mono || st.mono,
-    wavy: st.wavy,
+    markup: st.markup, wavy: st.wavy,
   });
 }
 // A decoration's Style over a drawn style whose foreground it gives only
@@ -52,7 +53,7 @@ export function collisionRestyler(y) {
     return {
       fg: st.fg !== null && st.fg === ground ? fg ?? st.fg : st.fg, bg: ground,
       bold: y.bold || st.bold, italic: y.italic || st.italic, underline: y.underline || st.underline, strike: y.strike || st.strike, mono: y.mono || st.mono,
-      wavy: st.wavy,
+      markup: st.markup, wavy: st.wavy,
     };
   };
 }
@@ -63,19 +64,22 @@ export function drawnOf(s) {
   return {
     fg: color(s.fg), bg: color(s.bg),
     bold: s.bold, italic: s.italic, underline: s.underline, strike: s.strike, mono: s.mono,
-    wavy: null,
+    markup: false, wavy: null,
   };
 }
-// A drawn style with a diagnostic's wavy underline.
+// A drawn style with a diagnostic's wavy underline; as revealed markup.
 /** function withWavy(st: Drawn, wavy: String | Null) => Drawn */
 export function withWavy(st, wavy) { return { ...st, wavy }; }
+/** function asMarkup(st: Drawn) => Drawn */
+export function asMarkup(st) { return { ...st, markup: true }; }
 
 /** function styleKey(s: Drawn) => String */
 export function styleKey(s) {
-  return `${s.fg ?? ""}|${s.bg ?? ""}|${s.bold ? 1 : 0}${s.italic ? 1 : 0}${s.underline ? 1 : 0}${s.strike ? 1 : 0}${s.mono ? 1 : 0}|${s.wavy ?? ""}`;
+  return `${s.fg ?? ""}|${s.bg ?? ""}|${s.bold ? 1 : 0}${s.italic ? 1 : 0}${s.underline ? 1 : 0}${s.strike ? 1 : 0}${s.mono ? 1 : 0}${s.markup ? 1 : 0}|${s.wavy ?? ""}`;
 }
 
-// The inline CSS for a style, cached by its key. `mono` is inline code.
+// The inline CSS for a style, cached by its key. `mono` is inline code in a
+// document; `markup` is revealed Markdown source, drawn dim.
 /** const cssCache: Map<String, String> */
 const cssCache = new Map();
 // The inline CSS for a style.
@@ -88,7 +92,7 @@ export function cssFor(st, key) {
   const lines = [st.underline ? "underline" : "", st.strike ? "line-through" : ""].filter((x) => x !== "");
   const decoration = st.wavy !== null ? `text-decoration:underline wavy ${st.wavy};` : lines.length ? `text-decoration:${lines.join(" ")};` : "";
   const c = [
-    st.fg !== null ? `color:${st.fg};` : "",
+    st.markup ? "color:var(--faint);" : st.fg !== null ? `color:${st.fg};` : "",
     st.mono ? "font-family:var(--mono);font-size:.88em;background:var(--code-bg);border-radius:3px;" : "",
     st.bg !== null ? `background:${st.bg};` : "",
     st.bold ? "font-weight:bold;" : "",

@@ -12,6 +12,7 @@ import { View, Pane, sel, cursorAt, selecting } from "./view.js";
 import { rpc } from "./rpc.js";
 import { clustersOf, clustersAround, unitsOf, widthOf, widthFrom, wordCharAt, TAB } from "./clusters.js";
 import { crBefore } from "./layout.js";
+import { drawsDocument, foldRange as docFoldRange } from "./doc.js";
 import { CLOSE, partnerOf, openerBefore } from "./brackets.js";
 import { LineSyntax } from "./hl.js";
 
@@ -237,9 +238,11 @@ function cornerAt(b, p) {
   return { line: li, col: colOf(L.lines[li], L.idxOf(li, p)) };
 }
 
-// The block that starts at window line `li`: the language server's range
-// when it gave one, else the lines indented deeper than it.
+// The block that starts at window line `li`: in a document, the one its
+// block offers (doc.js); else the language server's range when it gave
+// one, else the lines indented deeper than it.
 function foldRangeAt(v, li) {
+  if (drawsDocument(v)) return listOf(docFoldRange(v, li));
   const b = v.buf;
   const L = b.held;
   // The language server's range (its lines are the file's: known once the

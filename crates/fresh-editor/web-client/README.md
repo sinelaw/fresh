@@ -197,14 +197,30 @@ own line mapping (the WebAssembly module's `sync_map`), which replaced
 by the editor's own markdown code, on the server — in the utility dock,
 each step's file opened at its lines in the pane the tour started from,
 the open tours kept in the workspace's window state, which replaced
-`tours.js`; `markdown_compose`, a Markdown file composed in place — its
-markup concealed while no cursor is in it, its paragraphs reflowed by soft
-breaks at the compose width, its tables framed, its code blocks drawn by
-the configured renderers on the workspace's host, the lines offered to it
-as drawn (`lines_changed`) as the editor offers them — which replaced
-`markdown.js`'s compose view; that plugin's Contents panel stays, as
-`markdown_contents.js`, until the editor's `markdown_toc` runs here), and a
-client plugin that does what one of those does is removed. A buffer
+`tours.js`; `markdown_compose`, a Markdown file composed in place, the
+lines offered to it as drawn (`lines_changed`) as the editor offers them,
+which replaced `markdown.js`'s compose view; that plugin's Contents panel
+stays, as `markdown_contents.js`, until the editor's `markdown_toc` runs
+here), and a client plugin that does what one of those does is removed.
+
+`markdown_compose` is the one Markdown parser, and draws for both clients
+from one parse. For the terminal it conceals the markup, reflows
+paragraphs by soft breaks at the compose width, frames tables and draws
+code blocks with box-drawing virtual lines, all `composeOnly`. For a
+document it also declares what each line is (`addDocumentLine`: a
+heading and its level, a paragraph, a list item with its depth and
+marker, a quote, a code line, a table row with its cells and the
+delimiter row's alignment, a rule; whether the line continues the block
+above; its markup). A compose view of a buffer with document lines is
+drawn by `app/js/doc.js` as a web document, in a proportional font:
+sized headings, paragraphs the browser wraps, lists, quotes, code blocks
+in the editor's font with their language, HTML tables, folding by
+section. There the blocks take the place of the compose-only conceals,
+soft breaks, virtual lines and virtual text (any plugin's, by that rule,
+not by plugin); overlays still style the text, and a line's markup shows
+as written, dim, while a cursor is on it. The terminal editor checks a
+declaration (an invalid one throws) and keeps nothing of it: it draws its
+compose views in cells. A buffer
 group (`createBufferGroup`) is a tab of the split it was made in: shown,
 its panels (splits without tabs of their own) take the split's place
 under its tab bar; another of the split's tabs shown puts the split back,

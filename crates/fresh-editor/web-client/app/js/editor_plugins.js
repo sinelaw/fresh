@@ -141,6 +141,59 @@ function entryOf(e) {
 
 // A plugin's handler threw or its promise rejected: said in the console,
 // where the terminal editor's log has it, with the plugin's name.
+// A document line as a plugin declares it (`addDocumentLine`), checked as
+// the editor checks a `DocumentLine`: a field it does not know, or one of
+// another type, throws. A field not given (or null) is at its default
+// (false, 0, "", []); a markup's `text` none is "".
+const DOC_FIELDS = ["kind", "continues", "level", "depth", "marker", "lang", "row", "align", "cells", "markup"];
+const DOC_KINDS = ["paragraph", "heading", "item", "quote", "code", "table", "rule"];
+const DOC_ROWS = ["header", "delimiter", "body"];
+const DOC_ALIGNS = ["left", "center", "right"];
+/** function docLineOf(line: Object) => DocDeclaration */
+function docLineOf(line) {
+  const bad = (what) => { throw new Error(`addDocumentLine: ${what}`); };
+  const isObject = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
+  const given = (o, k) => o[k] !== undefined && o[k] !== null;
+  const only = (o, keys, what) => { for (const k of Object.keys(o)) if (!keys.includes(k)) bad(`${what} has unknown field \`${k}\``); };
+  const whole = (o, k, max, what) => {
+    if (!given(o, k)) return 0;
+    if (!Number.isInteger(o[k]) || o[k] < 0 || o[k] > max) bad(`${what}'s ${k} is not a whole number up to ${max}`);
+    return o[k];
+  };
+  const text = (o, k, what) => {
+    if (!given(o, k)) return "";
+    if (typeof o[k] !== "string") bad(`${what}'s ${k} is not a string`);
+    return o[k];
+  };
+  const oneOf = (x, names, what) => { if (!names.includes(x)) bad(`${what} is not one of ${names.join(", ")}`); return x; };
+  const list = (k) => {
+    if (!given(line, k)) return [];
+    if (!Array.isArray(line[k])) bad(`${k} is not a list`);
+    return line[k];
+  };
+  const range = (r, keys, what) => {
+    if (!isObject(r)) bad(`${what} is not a range`);
+    only(r, keys, what);
+    for (const k of ["start", "end"]) if (!given(r, k)) bad(`${what} has no ${k}`);
+    return { start: whole(r, "start", 0xffffffff, what), end: whole(r, "end", 0xffffffff, what) };
+  };
+  if (!isObject(line)) bad("the line is not a DocumentLine");
+  only(line, DOC_FIELDS, "the line");
+  if (given(line, "continues") && typeof line.continues !== "boolean") bad("the line's continues is not a boolean");
+  return {
+    kind: oneOf(line.kind, DOC_KINDS, "the line's kind"),
+    continues: line.continues === true,
+    level: whole(line, "level", 0xff, "the line"),
+    depth: whole(line, "depth", 0xffffffff, "the line"),
+    marker: text(line, "marker", "the line"),
+    lang: text(line, "lang", "the line"),
+    row: given(line, "row") ? oneOf(line.row, DOC_ROWS, "the line's row") : "",
+    align: list("align").map((a) => (a === null ? null : oneOf(a, DOC_ALIGNS, "an alignment"))),
+    cells: list("cells").map((c) => range(c, ["start", "end"], "a cell")),
+    markup: list("markup").map((m) => ({ ...range(m, ["start", "end", "text"], "a markup range"), text: text(m, "text", "a markup range") })),
+  };
+}
+
 function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${failure(e)}`); }
 
 export class EditorPlugins {
@@ -1644,6 +1697,20 @@ export class EditorPlugins {
         if (hints.columnGuides !== undefined && hints.columnGuides !== null) throw new Error("setLayoutHints: columnGuides is not supported by this client");
         const views = splitId === null || splitId === undefined ? this.viewOf(bufferId) : app.paneById(splitId).flatMap((p) => p.views.filter((v) => v.buf.id === bufferId));
         for (const v of views) { v.opts.composeWidth = hints.composeWidth ?? null; app.renderBuffer(bufferId); return true; }
+        return false;
+      },
+      // What a line is in the document a compose view draws (doc.js).
+      addDocumentLine: (bufferId, namespace, lineStart, line) => {
+        const d = docLineOf(line);
+        for (const b of found(app.buffers.get(bufferId))) { b.decor.addDocLine(`doc:${namespace}`, lineStart, d); app.renderBuffer(bufferId); return true; }
+        return false;
+      },
+      clearDocumentLinesInRange: (bufferId, namespace, start, end) => {
+        for (const b of found(app.buffers.get(bufferId))) { b.decor.clearDocLines(`doc:${namespace}`, start, end); app.renderBuffer(bufferId); return true; }
+        return false;
+      },
+      clearDocumentLineNamespace: (bufferId, namespace) => {
+        for (const b of found(app.buffers.get(bufferId))) { b.decor.clearNamespace(`doc:${namespace}`); app.renderBuffer(bufferId); return true; }
         return false;
       },
       // Its line numbers and fold marks shown or not (none: the views'

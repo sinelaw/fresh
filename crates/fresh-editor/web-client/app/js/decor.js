@@ -7,6 +7,8 @@
 //   lines     whole rows between lines
 //   gutters   marks in the gutter
 //   scrolls   marks on the scrollbar
+//   docLines  what a line is in a document (`addDocumentLine`): its block,
+//             with its markup and its table cells as ranges of their own
 // plus the language server's diagnostics, and the plugins' markers (the
 // editor's `createMarker`: a range and a payload by a key). Each item
 // belongs to a namespace (plugin and set).
@@ -23,7 +25,8 @@
 // text drawn before its character moves with that character, inline text
 // drawn after stays; a soft break moves with the byte it is before; lines
 // and gutter marks stay. An activation scope's start stays and its end
-// moves, as the editor's do.
+// moves, as the editor's do. A document line stays at its line's start; its
+// markup and cells are ranges.
 
 import { shiftPos } from "./ot.js";
 import { found } from "./maybe.js";
@@ -61,6 +64,8 @@ function noDiagnostics() { return new Map(); }
 function noBreaks() { return new Map(); }
 /** function noPluginMarkers() => Map<Number, PluginMarker> */
 function noPluginMarkers() { return new Map(); }
+/** function noDocLines() => Map<Number, HeldDocLine> */
+function noDocLines() { return new Map(); }
 // A conceal's or a break's activation scope's marker, by the item's.
 /** function noScopes() => Map<Number, Number> */
 function noScopes() { return new Map(); }
@@ -85,6 +90,7 @@ export class Decor {
     this.scrolls = noScrolls();
     this.diags = noDiagnostics();
     this.pluginMarkers = noPluginMarkers();
+    this.docLines = noDocLines();
     this.markerKeys = noKeys();
     this.namespaces = noNamespaces();
     this.gen = 0; // bumped on every change
@@ -152,6 +158,30 @@ export class Decor {
     }
     return out;
   }
+
+  // The document line starting at byte `ls` (the one added last there),
+  // its markup and cells placed where they are now; none: the line has
+  // none.
+  /** method docLineAt(ls: Number) => DocLine[] */
+  docLineAt(ls) {
+    const at = this.markers.query(ls, ls + 1).filter((p) => p.start === ls && this.docLines.has(p.id));
+    return at.slice(-1).flatMap((p) => found(this.docLines.get(p.id)).map((l) => ({
+      start: p.start,
+      kind: l.kind,
+      continues: l.continues,
+      level: l.level,
+      depth: l.depth,
+      marker: l.marker,
+      lang: l.lang,
+      row: l.row,
+      align: l.align,
+      cells: l.cells.map((id) => { const c = this.markers.get(id); return { start: c.start, end: c.end }; }),
+      markup: l.markup.map((m) => { const c = this.markers.get(m.id); return { start: c.start, end: c.end, text: m.text }; }),
+    })));
+  }
+  // Whether there is any document line.
+  /** method hasDocLines() => Boolean */
+  hasDocLines() { return this.docLines.size > 0; }
 
   // Item `id`'s activation scope as it is now (null: it has none).
   /** method scopeOf(id: Number) => Range | Null */
@@ -242,6 +272,26 @@ export class Decor {
   addInline(t) { this.layoutGen++; const id = this.markers.point(t.pos, t.side === "before" ? RIGHT : LEFT); this.inlines.set(id, t); this.joined(t.ns, id); }
   addLine(l) { this.layoutGen++; const id = this.markers.point(l.pos, LEFT); this.lines.set(id, l); this.joined(l.ns, id); }
   addGutter(g) { const id = this.markers.point(g.start, LEFT); this.gutters.set(id, g); this.joined(g.ns, id); }
+  // A document line at byte `ls` (`d`: its declaration, checked by the
+  // caller), in namespace `ns`.
+  /** method addDocLine(ns: String, ls: Number, d: DocDeclaration) => Undefined */
+  addDocLine(ns, ls, d) {
+    const id = this.markers.point(ls, LEFT);
+    this.docLines.set(id, {
+      ns,
+      kind: d.kind,
+      continues: d.continues,
+      level: d.level,
+      depth: d.depth,
+      marker: d.marker,
+      lang: d.lang,
+      row: d.row,
+      align: d.align,
+      cells: d.cells.map((c) => this.range(c.start, c.end)),
+      markup: d.markup.map((m) => ({ id: this.range(m.start, m.end), text: m.text })),
+    });
+    this.joined(ns, id);
+  }
   /** method addScroll(m: ScrollMark) => Undefined */
   addScroll(m) { const id = this.range(m.start, m.end); this.scrolls.set(id, m); this.joined(m.ns, id); }
 
@@ -259,6 +309,11 @@ export class Decor {
     if (this.conceals.has(id) || this.breaks.has(id) || this.inlines.has(id) || this.lines.has(id)) this.layoutGen++;
     this.markers.delete(id);
     for (const r of found(this.scopes.get(id))) this.markers.delete(r);
+    for (const l of found(this.docLines.get(id))) {
+      for (const c of l.cells) this.markers.delete(c);
+      for (const m of l.markup) this.markers.delete(m.id);
+    }
+    this.docLines.delete(id);
     this.scopes.delete(id);
     this.overlays.delete(id);
     this.conceals.delete(id);
@@ -321,4 +376,7 @@ export class Decor {
   clearInlines(keep, start, end) { this.clearWhere([this.inlines], keep, start, end, (p) => startsIn(p, start, end)); }
   /** method clearLines(keep: (String) => Boolean, start: Number, end: Number) => Undefined */
   clearLines(keep, start, end) { this.clearWhere([this.lines], keep, start, end, (p) => startsIn(p, start, end)); }
+  // Namespace `ns`'s document lines starting in [start, end).
+  /** method clearDocLines(ns: String, start: Number, end: Number) => Undefined */
+  clearDocLines(ns, start, end) { this.clearWhere([this.docLines], (n) => n === ns, start, end, (p) => startsIn(p, start, end)); }
 }
