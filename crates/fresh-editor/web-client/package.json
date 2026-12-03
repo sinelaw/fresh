@@ -1,0 +1,9 @@
+{
+  "name": "fresh-web-client",
+  "private": true,
+  "type": "module",
+  "description": "Fresh's web client: plain ES modules type-checked with inty (no build step). This file maps the tree library's imports for Node (the unit tests); index.html maps them for the page, inty.json for the checker.",
+  "imports": {
+    "#tree-ids": "./app/tree/ids.js"
+  }
+}
