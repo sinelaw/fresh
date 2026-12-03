@@ -11,6 +11,7 @@
 pub mod agents;
 pub mod assets;
 pub mod authority;
+pub mod baselines;
 #[macro_use]
 pub mod error;
 pub mod docs;
@@ -22,6 +23,7 @@ pub mod lsp;
 pub mod lsp_edit;
 pub mod lsp_shapes;
 pub mod orchestrator;
+pub mod plugins;
 pub mod process;
 pub mod registry;
 pub mod root;
@@ -29,4 +31,5 @@ pub mod settings;
 pub mod skins;
 pub mod terminal;
 pub mod themes;
+pub mod widgets;
 pub mod workspace;

@@ -118,6 +118,25 @@ function pickSpec(o) {
     () => { o.onCancel(); });
 }
 
+// A prompt whose rows its owner gives as they change (`Palette.setItems`:
+// the editor's plugin prompts, `startPrompt` and `setPromptSuggestions`).
+// Its source answers with `rows()`, the rows given so far.
+/** function givenPrompt(
+ *   label: String,
+ *   value: String,
+ *   rows: () => PaletteItem[],
+ *   onChange: (String) => Undefined,
+ *   onSelect: (PaletteItem | Undefined) => Undefined,
+ *   onAccept: (PaletteItem | Undefined, String) => Undefined,
+ *   onCancel: () => Undefined,
+ * ) => PromptSpec */
+export function givenPrompt(label, value, rows, onChange, onSelect, onAccept, onCancel) {
+  return promptSpec(label, value, "", async (_q) => rows(), onChange, onSelect, onAccept, onCancel);
+}
+// A row that only shows (choosing it is the prompt's owner's to act on).
+/** function givenItem(label: String, detail: String | Null) => PaletteItem */
+export function givenItem(label, detail) { return paletteItem(label, detail, null); }
+
 export class Palette {
   // `editor` (main.js): where the active view is (to put it back), and the
   // commands, buffers, recent files and files the palette lists.
@@ -128,6 +147,9 @@ export class Palette {
     this.input = $("#prompt input");
     this.list = $("#prompt .list");
     this.hint = $("#prompt .hint");
+    // A plugin's toolbar for its prompt (`setPromptToolbar`), drawn by the
+    // server into this row (widgets.js); it goes with the prompt.
+    this.toolbarEl = $("#prompt .toolbar");
     this.items = noItems();
     this.sel = 0;
     this.specs = noSpec(); // the prompt open: a list of at most one
@@ -234,11 +256,15 @@ export class Palette {
   openActions(o) { this.show(pickSpec(o)); }
 
   // Pick a file of the workspace, found on the server as it is typed
-  // (`title` asking for it): resolves with its path (a list of at most one:
-  // none when given up).
-  pickFile(title) {
+  // (`title` asking for it; `hidden`: hidden files git does not track
+  // offered too): resolves with its path (a list of at most one: none when
+  // given up).
+  // (`dir`: the files under that folder, by their paths in it; none: the
+  // workspace's.)
+  /** method pickFile(title: String, hidden: Boolean, dir: String | Null) => Promise<String[]> */
+  pickFile(title, hidden, dir) {
     return new Promise((resolve) => {
-      this.show(promptSpec(title, "", "", async (q) => (await rpc("fs.find", { query: q })).files.map((f) => paletteItem(f, null, () => { resolve([f]); })),
+      this.show(promptSpec(title, "", "", async (q) => (await rpc("fs.find", { query: q, hidden, dir })).files.map((f) => paletteItem(f, null, () => { resolve([f]); })),
         (_q) => {}, (_it) => {},
         (it, _q) => { if (!ran(it)) resolve([]); },
         () => { resolve([]); }));
@@ -254,6 +280,23 @@ export class Palette {
       if (o.select) this.input.select();
     });
   }
+
+  // Whether prompt `spec` is the one open.
+  /** method showing(spec: PromptSpec) => Boolean */
+  showing(spec) { return this.specs.includes(spec); }
+  // Prompt `spec`'s rows are now `items`, `sel` selected (it must be the
+  // one open).
+  /** method setItems(spec: PromptSpec, items: PaletteItem[], sel: Number) => Undefined */
+  setItems(spec, items, sel) {
+    if (!this.showing(spec)) return;
+    this.seq++;
+    this.items = items;
+    this.sel = Math.max(0, Math.min(items.length - 1, sel));
+    this.render();
+  }
+  // Prompt `spec`'s hint (the text right of its input).
+  /** method setHint(spec: PromptSpec, text: String) => Undefined */
+  setHint(spec, text) { if (this.showing(spec)) this.hint.textContent = text; }
 
   show(spec) {
     if (this.isOpen) this.cancel();
@@ -325,6 +368,14 @@ export class Palette {
         this.changed();
       }
     }
+  }
+
+  // The input made `text`, selected (typing replaces it), without asking
+  // for rows again: a suggestion chosen with the arrows.
+  /** method fill(text: String) => Undefined */
+  fill(text) {
+    this.input.value = text;
+    this.input.select();
   }
 
   close() {

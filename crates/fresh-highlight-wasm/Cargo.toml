@@ -3,7 +3,7 @@ name = "fresh-highlight-wasm"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
-description = "The web client's WebAssembly module, with a raw C ABI: fresh-highlight, fresh-markers and grapheme clusters"
+description = "The web client's WebAssembly module, with a raw C ABI: fresh-highlight, fresh-markers, grapheme clusters and file URIs"
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
@@ -13,6 +13,12 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
+# Its `file_uri` conversions: the editor's own, for the plugin API's
+# `fileUriToPath` / `pathToFileUri`.
+fresh-core.workspace = true
+# A virtual buffer's entries cross as JSON, read and written as the editor's
+# plugin API reads them (`entries_normalize`).
+serde_json.workspace = true
 fresh-highlight.workspace = true
 fresh-markers.workspace = true
 # Picks fresh-highlight's regex engine: fancy-regex, which builds for wasm32.

@@ -115,6 +115,76 @@ pub(crate) fn host_command(program: &str, args: &[String]) -> tokio::process::Co
     cmd
 }
 
+/// Run `program` on this computer to its end, whatever host the workspace
+/// is on: a plugin's `spawnHostProcess`, for either client (the terminal
+/// editor's dispatch and the workspace server's `proc.run` with `host`).
+/// Workspace Trust decides first (`trust`: the window's), since this does
+/// not go through the authority's spawner, whose gate would. Resolves with
+/// its stdout, stderr and exit code: -1 when it could not be started (the
+/// reason in stderr) or a signal ended it. `kill` stops it.
+pub(crate) async fn run_on_host(
+    program: &str,
+    args: &[String],
+    cwd: Option<&str>,
+    trust: &WorkspaceTrust,
+    mut kill: tokio::sync::oneshot::Receiver<()>,
+) -> (String, String, i32) {
+    use tokio::io::{AsyncReadExt, BufReader};
+    if let crate::services::workspace_trust::SpawnDecision::Deny(reason) =
+        trust.decide(program, cwd)
+    {
+        return (String::new(), reason, -1);
+    }
+    // Resolved as the local spawner resolves (`PATH` order and `.cmd` shims
+    // on Windows), not by `CreateProcess`'s own search.
+    let mut cmd = host_command(program, args);
+    // As for `run` (`LocalProcessSpawner`): nothing writes to it, and one
+    // reading the editor's stdin could wait forever.
+    cmd.stdin(std::process::Stdio::null());
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+    cmd.hide_window();
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return (String::new(), e.to_string(), -1),
+    };
+    // The pipes are the reader tasks'; `child.wait()` has the child to
+    // itself for the kill-or-exit select.
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout = async {
+        let mut buf = String::new();
+        if let Some(s) = stdout_pipe {
+            #[allow(clippy::let_underscore_must_use)]
+            let _ = BufReader::new(s).read_to_string(&mut buf).await;
+        }
+        buf
+    };
+    let stderr = async {
+        let mut buf = String::new();
+        if let Some(s) = stderr_pipe {
+            #[allow(clippy::let_underscore_must_use)]
+            let _ = BufReader::new(s).read_to_string(&mut buf).await;
+        }
+        buf
+    };
+    let code = async {
+        tokio::select! {
+            status = child.wait() => status.map(|s| s.code().unwrap_or(-1)).unwrap_or(-1),
+            _ = &mut kill => {
+                // SIGKILL and reap; its own children may outlive it.
+                #[allow(clippy::let_underscore_must_use)]
+                let _ = child.start_kill();
+                child.wait().await.map(|s| s.code().unwrap_or(-1)).unwrap_or(-1)
+            }
+        }
+    };
+    tokio::join!(stdout, stderr, code)
+}
+
 /// Whether `program` (a name or a path) is `cmd.exe`.
 #[cfg(windows)]
 fn is_cmd_exe(program: &str) -> bool {

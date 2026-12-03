@@ -85,9 +85,51 @@ pub fn keymap(config: &Config) -> msg::Keymap {
             })
         })
         .collect();
+    let mut labels: std::collections::BTreeMap<_, std::collections::BTreeMap<_, _>> =
+        Default::default();
+    for (action, context, label) in resolver.action_labels() {
+        labels.entry(action).or_default().insert(context, label);
+    }
     msg::Keymap {
         keymap: config.active_keybinding_map.to_string(),
         bindings,
+        labels,
+    }
+}
+
+/// `keys.parse`: each key read as the editor reads a binding's keys
+/// ([`crate::input::keybindings::parse_key_seq`]) and written as `keymap`
+/// writes them; `None` for one it cannot read. A single key's label is the
+/// one the editor gives a mode's binding for `getKeybindingLabel`.
+pub fn parse_keys(keys: &[String]) -> msg::ParsedKeys {
+    let seqs: Vec<_> = keys
+        .iter()
+        .map(|k| crate::input::keybindings::parse_key_seq(k))
+        .collect();
+    msg::ParsedKeys {
+        keys: seqs
+            .iter()
+            .map(|seq| {
+                seq.as_ref().map(|seq| {
+                    let keys: Vec<String> = seq
+                        .keys()
+                        .iter()
+                        .map(|key| key_text(key.code(), key.mods()))
+                        .collect();
+                    keys.join(" ")
+                })
+            })
+            .collect(),
+        labels: seqs
+            .iter()
+            .map(|seq| {
+                let key = seq.as_ref()?.single()?;
+                Some(crate::input::keybindings::format_keybinding(
+                    &key.code(),
+                    &key.mods(),
+                ))
+            })
+            .collect(),
     }
 }
 

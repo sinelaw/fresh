@@ -136,27 +136,15 @@ impl ScrollSyncGroup {
 }
 
 /// `line` on one side mapped to the other through `anchors`, read as
-/// `(this side, other side)` by `sides`: from the last anchor at or above it
-/// (with none, from the top of both), line for line — but never past the next
-/// anchor's line on the other side. Between two anchors the other side may
-/// have fewer lines (a change only this side has): it holds at the edge of
-/// the change until this side reaches the anchor after it, rather than
-/// running on into lines that don't match.
+/// `(this side, other side)` by `sides`
+/// ([`fresh_core::scroll_sync::map_through_anchors`], which the web client
+/// maps by too).
 pub fn map_through_anchors(
     anchors: &[SyncAnchor],
     line: usize,
     sides: impl Fn(&SyncAnchor) -> (usize, usize),
 ) -> usize {
-    let (from, to) = anchors
-        .iter()
-        .map(&sides)
-        .rfind(|(this, _)| *this <= line)
-        .unwrap_or((0, 0));
-    let mapped = to.saturating_add(line - from);
-    match anchors.iter().map(&sides).find(|(this, _)| *this > line) {
-        Some((_, next)) => mapped.min(next.max(to)),
-        None => mapped,
-    }
+    fresh_core::scroll_sync::map_through_anchors(anchors.iter().map(&sides), line)
 }
 
 /// Where the last row-space sync of a same-buffer group left both panes, and

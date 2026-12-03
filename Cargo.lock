@@ -1595,9 +1595,11 @@ dependencies = [
 name = "fresh-highlight-wasm"
 version = "0.5.10"
 dependencies = [
+ "fresh-core",
  "fresh-highlight",
  "fresh-markers",
  "proptest",
+ "serde_json",
  "syntect",
  "unicode-segmentation",
  "unicode-width",

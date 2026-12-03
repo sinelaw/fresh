@@ -76,10 +76,15 @@ async function main() {
     history.replaceState(null, "", `?${params}`);
   }
   // The editor's settings and keymap (its configuration's, for the
-  // workspace viewed); its defaults, when they cannot be had.
-  const [editorSettings, editorKeymap] = await Promise.all([
+  // workspace viewed); its defaults, when they cannot be had. And its whole
+  // configuration, which its plugins read (`getConfig`).
+  const [editorSettings, editorKeymap, editorConfig, plainIndentation, lspStrings] = await Promise.all([
     rpc("settings.get", {}).catch((e) => { console.warn(`settings: ${failure(e)}`); return { settings: EDITOR_DEFAULTS, keymaps: ["default"] }; }),
     rpc("keymap.get", {}).catch((e) => { console.warn(`keymap: ${failure(e)}`); return noEditorKeymap(); }),
+    rpc("config.get", {}),
+    rpc("config.indentation", {}),
+    // The editor's own words for its language servers, in its locale.
+    rpc("i18n.strings", { prefix: "lsp." }),
   ]);
   // What each part asks of the editor: the few functions it needs, not the
   // whole application. Terminals: let the editor take its own keys from a
@@ -168,6 +173,8 @@ async function main() {
     tabMenu: (pane, v, at) => { app.tabMenu(pane, v, at); },
     tabPress: (e, pane, v) => { app.tabPress(e, pane, v); },
     closeTab: (pane, v) => { app.closeTab(pane, v); },
+    showGroup: (g) => { app.showGroup(g); },
+    closeGroup: (g) => { app.closeGroup(g); },
     run: (id) => { app.run(id, undefined); },
     place: (pane, pos, extend) => { app.editing.place(pane, pos, extend); },
     selectWord: (pane) => { selectWord(pane); },
@@ -175,6 +182,10 @@ async function main() {
     setBlock: (pane, anchor, head) => { setBlock(pane, anchor, head); },
     toggleFold: (pane, line) => { toggleFoldAt(pane, line); },
     mountTerminal: (id, box) => { app.terminals.mount(id, box); },
+    widgetPanel: (buf) => app.widgetPanels.ofBuffer(buf.id),
+    viewport: (pane, v) => { app.editorPlugins.viewport(pane, v); },
+    offerLines: (pane, v, drawn) => { app.editorPlugins.offerLines(pane, v, drawn); },
+    pendingLines: (buf, lines) => app.editorPlugins.pendingLines(buf, lines),
     wordAt: (buf, pos) => wordAt(buf, pos, OCCURRENCE_MAX),
     lspOffers: (buf, method) => app.lspOffers(buf, method),
     bracketPair: (buf, pos) => bracketPair(app.syntaxOf(buf), buf, pos),
@@ -222,6 +233,9 @@ async function main() {
     editorSettings: editorSettings.settings,
     keymaps: editorSettings.keymaps,
     editorKeymap,
+    editorConfig: editorConfig.config,
+    plainIndentation,
+    editorStrings: lspStrings.strings,
     userKeys: loadUserKeys(),
     session: new Session(),
     workspace: ws,

@@ -44,6 +44,12 @@ fn table() -> &'static Table {
     })
 }
 
+/// The grammar catalog the languages are found in: the editor's grammars
+/// with the user's language settings applied.
+pub fn grammars() -> Arc<GrammarRegistry> {
+    table().registry.clone()
+}
+
 /// The languages from `config` (the editor's, when it hosts the server):
 /// once, before the first document; later calls change nothing.
 pub fn configure(config: &Config) {

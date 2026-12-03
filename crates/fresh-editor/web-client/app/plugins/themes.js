@@ -163,7 +163,7 @@ export function activate(app) {
   // Applying in order: a slow fetch for an earlier preview never lands
   // after a later one.
   let shown = Promise.resolve(undefined);
-  const show = (key) => (shown = shown.then(() => load(key)).then((vars) => fresh.setTheme(app, vars)).catch((e) => fresh.message(app, `Theme ${key}: ${fresh.errorText(e)}`)));
+  const show = (key) => (shown = shown.then(() => load(key)).then((vars) => fresh.setTheme(app, key, vars)).catch((e) => fresh.message(app, `Theme ${key}: ${fresh.errorText(e)}`)));
   const choose = (key) => {
     current = key;
     fresh.settings(app).theme = key;

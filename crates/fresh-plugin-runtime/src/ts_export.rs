@@ -132,6 +132,14 @@ fn get_type_decl(type_name: &str) -> Option<String> {
         "ViewTokenWire" => Some(decl_with_docs::<ViewTokenWire>(&cfg)),
         "VirtualLineTextOverlay" => Some(decl_with_docs::<fresh_core::api::VirtualLineTextOverlay>(&cfg)),
 
+        // Document structure (addDocumentLine)
+        "DocumentLineKind" => Some(decl_with_docs::<fresh_core::api::DocumentLineKind>(&cfg)),
+        "DocumentTableRow" => Some(decl_with_docs::<fresh_core::api::DocumentTableRow>(&cfg)),
+        "DocumentAlign" => Some(decl_with_docs::<fresh_core::api::DocumentAlign>(&cfg)),
+        "DocumentRange" => Some(decl_with_docs::<fresh_core::api::DocumentRange>(&cfg)),
+        "DocumentMarkup" => Some(decl_with_docs::<fresh_core::api::DocumentMarkup>(&cfg)),
+        "DocumentLine" => Some(decl_with_docs::<fresh_core::api::DocumentLine>(&cfg)),
+
         // UI types (ts-rs renames these with Ts prefix)
         "TsActionPopupAction" | "ActionPopupAction" => Some(decl_with_docs::<ActionPopupAction>(&cfg)),
         "ActionPopupOptions" => Some(decl_with_docs::<ActionPopupOptions>(&cfg)),
@@ -457,6 +465,11 @@ const DEPENDENCY_TYPES: &[&str] = &[
     "OffsetUnit",                      // Used by InlineOverlay.unit
     "StyledSegment",                   // Used by TextPropertyEntry.segments
     "GrammarInfoSnapshot",             // Used by listGrammars
+    "DocumentLineKind",                // Used by DocumentLine.kind
+    "DocumentTableRow",                // Used by DocumentLine.row
+    "DocumentAlign",                   // Used by DocumentLine.align
+    "DocumentRange",                   // Used by DocumentLine.cells
+    "DocumentMarkup",                  // Used by DocumentLine.markup
     "AnimationRect",                   // Used by animateArea
     "PluginAnimationEdge",             // Used by PluginAnimationKind
     "PluginAnimationKind",             // Used by animateArea/animateVirtualBuffer
@@ -1428,6 +1441,12 @@ mod tests {
             "ViewTokenStyle",
             "ViewTokenWire",
             "VirtualLineTextOverlay",
+            "DocumentLineKind",
+            "DocumentTableRow",
+            "DocumentAlign",
+            "DocumentRange",
+            "DocumentMarkup",
+            "DocumentLine",
             "TsActionPopupAction",
             "ActionPopupOptions",
             "ConfirmButton",
@@ -1939,6 +1958,9 @@ mod tests {
             "addSoftBreak",
             "clearSoftBreakNamespace",
             "clearSoftBreaksInRange",
+            "addDocumentLine",
+            "clearDocumentLinesInRange",
+            "clearDocumentLineNamespace",
             "setLayoutHints",
             "setFileExplorerDecorations",
             "clearFileExplorerDecorations",

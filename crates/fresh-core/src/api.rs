@@ -1094,6 +1094,132 @@ pub struct SoftBreakPrefix {
     pub italic: bool,
 }
 
+/// What a source line is in a document's structure (`addDocumentLine`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export, rename_all = "lowercase")]
+pub enum DocumentLineKind {
+    Paragraph,
+    Heading,
+    Item,
+    Quote,
+    Code,
+    Table,
+    Rule,
+}
+
+/// A table line's row: its header, the delimiter row under it, or a body row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export, rename_all = "lowercase")]
+pub enum DocumentTableRow {
+    Header,
+    Delimiter,
+    Body,
+}
+
+/// A table column's alignment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export, rename_all = "lowercase")]
+pub enum DocumentAlign {
+    Left,
+    Center,
+    Right,
+}
+
+/// A byte range of a buffer, `[start, end)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct DocumentRange {
+    pub start: u32,
+    pub end: u32,
+}
+
+/// Source bytes `[start, end)` that are markup: a document hides them (or
+/// shows `text` in their place), except on a line holding a cursor, where
+/// they show as written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct DocumentMarkup {
+    pub start: u32,
+    pub end: u32,
+    /// Drawn in the markup's place (an entity's character, a line break as
+    /// `"\n"`); none: nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub text: Option<String>,
+}
+
+/// A source line's place in a document's structure, for a client that draws
+/// a compose view as a document (headings, flowing paragraphs, lists,
+/// quotes, code blocks, tables) rather than in character cells.
+///
+/// Lines that `continues` join the block of the line above when it is one
+/// they can continue: a paragraph line joins a paragraph or a list item, a
+/// quote line a quote as deep, a code or table line a block of its kind.
+/// A line that `underlines` joins a paragraph above as its underline,
+/// making it a heading of that level (a setext heading), the whole line
+/// markup; with no paragraph above it is its own `kind`. No line joins
+/// below a joined underline. Every other line starts a block; a line with
+/// no document line is a paragraph of its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export, rename_all = "camelCase")]
+pub struct DocumentLine {
+    pub kind: DocumentLineKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub continues: Option<bool>,
+    /// A heading's level, 1 to 6.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub level: Option<u8>,
+    /// A quote's nesting, 1 outermost.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub depth: Option<u32>,
+    /// A list item's indent as written: the column its text starts at in
+    /// the source (tabs to the next multiple of four), which is where an
+    /// item nested in it puts its marker. A document lays items out by it,
+    /// as the source aligns them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub indent: Option<u32>,
+    /// The level (1 or 2) of the heading this line makes of a paragraph
+    /// right above it, as its underline (`===`, `---`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub underlines: Option<u8>,
+    /// A list item's marker as drawn: `"•"`, `"1."`, `"☐"`, `"☑"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub marker: Option<String>,
+    /// A code block's language, on its opening line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub lang: Option<String>,
+    /// A table line's row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub row: Option<DocumentTableRow>,
+    /// On a table's delimiter row: each column's alignment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub align: Option<Vec<Option<DocumentAlign>>>,
+    /// A table row's cells, in order: each from where its text may start to
+    /// where the next begins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cells: Option<Vec<DocumentRange>>,
+    /// The line's markup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub markup: Option<Vec<DocumentMarkup>>,
+}
+
 /// Styling for a byte range within a piece of injected text: a virtual
 /// line's text, or the replacement text a conceal shows. Live diff uses it
 /// to bold and underline the removed words on a deletion line; Markdown
@@ -7798,24 +7924,19 @@ pub struct JsTextPropertyEntry {
     #[ts(optional)]
     pub inline_overlays: Option<Vec<crate::text_property::InlineOverlay>>,
     /// Pad this entry's text with spaces to this many columns (Unicode
-    /// codepoints) when drawing. No-op when the text already has at least
-    /// this many codepoints. Applied before overlays are resolved.
-    ///
-    /// **Render-only**: the padding is applied at draw time, so
-    /// `getBufferText()` returns the unpadded text you supplied. Column
-    /// alignment cannot be checked by reading the buffer back — if you need
-    /// that, embed real spaces with `padEnd` instead.
+    /// codepoints). No-op when the text already has at least this many
+    /// codepoints. Applied before overlays are resolved, when the entry is
+    /// laid into the buffer: the padding is part of the buffer's text, and
+    /// `getBufferText()` returns it.
     #[serde(default)]
     #[ts(optional)]
     pub pad_to_chars: Option<u32>,
     /// Truncate this entry's text to at most this many columns (Unicode
-    /// codepoints) when drawing. When the budget is greater than 3 the
-    /// truncated tail is replaced with `...`; when it is 3 or less the text
-    /// is cut at exactly the budget. Applied before `padToChars` and before
-    /// overlays are resolved.
-    ///
-    /// **Render-only**, like `padToChars`: `getBufferText()` returns the full
-    /// untruncated text.
+    /// codepoints). When the budget is greater than 3 the truncated tail
+    /// is replaced with `...`; when it is 3 or less the text is cut at
+    /// exactly the budget. Applied before `padToChars` and before overlays
+    /// are resolved, when the entry is laid into the buffer: `getBufferText()`
+    /// returns the truncated text.
     #[serde(default)]
     #[ts(optional)]
     pub truncate_to_chars: Option<u32>,

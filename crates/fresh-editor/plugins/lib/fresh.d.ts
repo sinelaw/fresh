@@ -125,24 +125,19 @@ type TextPropertyEntry = {
 	inlineOverlays?: Array<InlineOverlay>;
 	/**
 	* Pad this entry's text with spaces to this many columns (Unicode
-	* codepoints) when drawing. No-op when the text already has at least
-	* this many codepoints. Applied before overlays are resolved.
-	*
-	* **Render-only**: the padding is applied at draw time, so
-	* `getBufferText()` returns the unpadded text you supplied. Column
-	* alignment cannot be checked by reading the buffer back — if you need
-	* that, embed real spaces with `padEnd` instead.
+	* codepoints). No-op when the text already has at least this many
+	* codepoints. Applied before overlays are resolved, when the entry is
+	* laid into the buffer: the padding is part of the buffer's text, and
+	* `getBufferText()` returns it.
 	*/
 	padToChars?: number;
 	/**
 	* Truncate this entry's text to at most this many columns (Unicode
-	* codepoints) when drawing. When the budget is greater than 3 the
-	* truncated tail is replaced with `...`; when it is 3 or less the text
-	* is cut at exactly the budget. Applied before `padToChars` and before
-	* overlays are resolved.
-	*
-	* **Render-only**, like `padToChars`: `getBufferText()` returns the full
-	* untruncated text.
+	* codepoints). When the budget is greater than 3 the truncated tail
+	* is replaced with `...`; when it is 3 or less the text is cut at
+	* exactly the budget. Applied before `padToChars` and before overlays
+	* are resolved, when the entry is laid into the buffer: `getBufferText()`
+	* returns the truncated text.
 	*/
 	truncateToChars?: number;
 	/**
@@ -2125,6 +2120,39 @@ type GrammarInfoSnapshot = {
 	short_name: string | null;
 };
 /**
+* What a source line is in a document's structure (`addDocumentLine`).
+*/
+type DocumentLineKind = "paragraph" | "heading" | "item" | "quote" | "code" | "table" | "rule";
+/**
+* A table line's row: its header, the delimiter row under it, or a body row.
+*/
+type DocumentTableRow = "header" | "delimiter" | "body";
+/**
+* A table column's alignment.
+*/
+type DocumentAlign = "left" | "center" | "right";
+/**
+* A byte range of a buffer, `[start, end)`.
+*/
+type DocumentRange = {
+	start: number;
+	end: number;
+};
+/**
+* Source bytes `[start, end)` that are markup: a document hides them (or
+* shows `text` in their place), except on a line holding a cursor, where
+* they show as written.
+*/
+type DocumentMarkup = {
+	start: number;
+	end: number;
+	/**
+	* Drawn in the markup's place (an entity's character, a line break as
+	* `"\n"`); none: nothing.
+	*/
+	text?: string;
+};
+/**
 * A rectangular region, in cells. Used by the animation plugin API so
 * callers can target arbitrary screen regions without going through a
 * virtual buffer.
@@ -3820,6 +3848,69 @@ type DiffBaselineResult = {
 	* sides are equal (when `fidelity` is "exact").
 	*/
 	hunks: Array<LineDiffHunk>;
+};
+/**
+* A source line's place in a document's structure, for a client that draws
+* a compose view as a document (headings, flowing paragraphs, lists,
+* quotes, code blocks, tables) rather than in character cells.
+*
+* Lines that `continues` join the block of the line above when it is one
+* they can continue: a paragraph line joins a paragraph or a list item, a
+* quote line a quote as deep, a code or table line a block of its kind.
+* A line that `underlines` joins a paragraph above as its underline,
+* making it a heading of that level (a setext heading), the whole line
+* markup; with no paragraph above it is its own `kind`. No line joins
+* below a joined underline. Every other line starts a block; a line with
+* no document line is a paragraph of its own.
+*/
+type DocumentLine = {
+	kind: DocumentLineKind;
+	continues?: boolean;
+	/**
+	* A heading's level, 1 to 6.
+	*/
+	level?: number;
+	/**
+	* A quote's nesting, 1 outermost.
+	*/
+	depth?: number;
+	/**
+	* A list item's indent as written: the column its text starts at in
+	* the source (tabs to the next multiple of four), which is where an
+	* item nested in it puts its marker. A document lays items out by it,
+	* as the source aligns them.
+	*/
+	indent?: number;
+	/**
+	* The level (1 or 2) of the heading this line makes of a paragraph
+	* right above it, as its underline (`===`, `---`).
+	*/
+	underlines?: number;
+	/**
+	* A list item's marker as drawn: `"•"`, `"1."`, `"☐"`, `"☑"`.
+	*/
+	marker?: string;
+	/**
+	* A code block's language, on its opening line.
+	*/
+	lang?: string;
+	/**
+	* A table line's row.
+	*/
+	row?: DocumentTableRow;
+	/**
+	* On a table's delimiter row: each column's alignment.
+	*/
+	align?: Array<DocumentAlign | null>;
+	/**
+	* A table row's cells, in order: each from where its text may start to
+	* where the next begins.
+	*/
+	cells?: Array<DocumentRange>;
+	/**
+	* The line's markup.
+	*/
+	markup?: Array<DocumentMarkup>;
 };
 /**
 * A plugin's edit rules for some languages; see `registerEditRules`.
@@ -6706,6 +6797,10 @@ interface EditorAPI {
 	* 
 	* The path may be a file or a directory. Use `fileStat` for more detailed
 	* information.
+	* 
+	* The web client answers with a promise of the same value (its files
+	* are the workspace server's), so a plugin that runs there awaits it;
+	* awaiting the editor's answer costs nothing.
 	*/
 	fileExists(path: string | LocalPath | WindowPath | AuthorityPath): boolean;
 	/**
@@ -6714,6 +6809,10 @@ interface EditorAPI {
 	* The file is read as a UTF-8 string. Returns `null` if the file does not
 	* exist, cannot be read, or is not valid UTF-8, so binary files cannot be
 	* read this way.
+	* 
+	* The web client answers with a promise of the same value (its files
+	* are the workspace server's), so a plugin that runs there awaits it;
+	* awaiting the editor's answer costs nothing.
 	*/
 	readFile(path: string | LocalPath | WindowPath | AuthorityPath): string | null;
 	/**
@@ -6722,6 +6821,10 @@ interface EditorAPI {
 	* exists — use `replaceFile` to replace a file deliberately.
 	* 
 	* @param content - UTF-8 string to write
+	* 
+	* The web client answers with a promise of the same value (its files
+	* are the workspace server's), so a plugin that runs there awaits it;
+	* awaiting the editor's answer costs nothing.
 	*/
 	writeFile(path: string | LocalPath | WindowPath | AuthorityPath, content: string): boolean;
 	/**
@@ -6734,6 +6837,10 @@ interface EditorAPI {
 	* user asked for again. The write is atomic: the content goes to a temp
 	* file which is renamed over the destination, so a reader sees either the
 	* old file or the new one, never a partial one.
+	* 
+	* The web client answers with a promise of the same value (its files
+	* are the workspace server's), so a plugin that runs there awaits it;
+	* awaiting the editor's answer costs nothing.
 	*/
 	replaceFile(path: string | LocalPath | WindowPath | AuthorityPath, content: string): boolean;
 	/**
@@ -6750,6 +6857,10 @@ interface EditorAPI {
 	*   const fullPath = editor.pathJoin("/home/user", e.name);
 	* }
 	* ```
+	* 
+	* The web client answers with a promise of the same value (its files
+	* are the workspace server's), so a plugin that runs there awaits it;
+	* awaiting the editor's answer costs nothing.
 	*/
 	readDir(path: string | LocalPath | WindowPath | AuthorityPath): DirEntry[];
 	/**
@@ -6773,6 +6884,10 @@ interface EditorAPI {
 	* Create a directory (and all parent directories) recursively on the
 	* path's filesystem. Returns true if the directory was created or already
 	* exists.
+	* 
+	* The web client answers with a promise of the same value (its files
+	* are the workspace server's), so a plugin that runs there awaits it;
+	* awaiting the editor's answer costs nothing.
 	*/
 	createDir(path: string | LocalPath | WindowPath | AuthorityPath): boolean;
 	/**
@@ -7600,6 +7715,33 @@ interface EditorAPI {
 	* the user is in (inside a buffer group, its focused panel).
 	*/
 	setLayoutHints(bufferId: number, splitId: number | null, hints: LayoutHints): boolean;
+	/**
+	* Declare what the line starting at `lineStart` is in the document
+	* a compose view of the buffer shows (`DocumentLine`): its block, how
+	* it continues the one above, and its markup.
+	* 
+	* A client that draws a compose view as a document — the web client,
+	* in a proportional font, with sized headings, flowing paragraphs and
+	* tables — draws the buffer's lines as these blocks. There the blocks
+	* take the place of the buffer's compose-only conceals, soft breaks,
+	* virtual lines and virtual text, which draw the same document in
+	* character cells; its overlays still style the text. The terminal
+	* editor draws compose views in cells: it checks the declaration and
+	* keeps nothing of it.
+	* 
+	* Throws when `line` is not a `DocumentLine`.
+	*/
+	addDocumentLine(bufferId: number, namespace: string, lineStart: number, line: DocumentLine): boolean;
+	/**
+	* Remove namespace `namespace`'s document lines that start in
+	* `[start, end)` (`addDocumentLine`).
+	*/
+	clearDocumentLinesInRange(bufferId: number, namespace: string, start: number, end: number): boolean;
+	/**
+	* Remove all of namespace `namespace`'s document lines
+	* (`addDocumentLine`).
+	*/
+	clearDocumentLineNamespace(bufferId: number, namespace: string): boolean;
 	/**
 	* Set file explorer decorations for a namespace
 	* 

@@ -6004,88 +6004,45 @@ impl Editor {
         }))
     }
 
-    /// The `Interior` for the panel a pane's buffer holds, when it is one the
-    /// adapter covers.
-    ///
-    /// The pane half of [`Self::panel_interior`], and the differences are the
-    /// facts a mounted panel does not have. It reserves no focus-marker
-    /// gutter (`rerender_widget_panel` passes `focus_marker: false` for a
-    /// panel with no slot). It carries no hover memo, because the runtime's
-    /// `update_widget_hover` only ever probed the dock and the floating panel
-    /// — a mounted panel's rows have never lit under the pointer, so nothing
-    /// is lost by not saying so. Its bars are ordinary bars, not the dock's
-    /// overlay pair. And its row budget is layout's, not state's — see
-    /// [`crate::view::shell::panel::Interior::avail_height`].
+    /// The `Interior` for the panel a pane's buffer holds
+    /// ([`crate::app::panel_host::pane_panel_interior`]), with the editor's
+    /// handles and its page reader's facts.
     fn pane_panel_interior(
         &self,
         buffer: fresh_core::BufferId,
     ) -> Option<crate::view::shell::panel::Interior> {
-        use std::rc::Rc;
         let key = self
             .widget_registry
             .panels_for_buffer(buffer)
             .into_iter()
             .next()?;
-        let spec = self.widget_registry.get(&key)?.spec.clone();
-        Some(crate::view::shell::panel::Interior {
-            // A handle on the registry's storage, not a copy of it.
-            spec,
-            states: Rc::new(
-                self.widget_registry
-                    .instance_states(&key)
-                    .cloned()
-                    .unwrap_or_default(),
-            ),
-            h_pan: Rc::new(
-                self.widget_registry
-                    .get(&key)
-                    .map(|p| p.h_pan.clone())
-                    .unwrap_or_default(),
-            ),
-            projections: self.projections_for(&key),
-            focus_key: self
-                .widget_registry
-                .focus_key(&key)
-                .map(|s| s.to_string())
-                .unwrap_or_default(),
-            // A pane-mounted panel holds the keyboard when its pane is the
-            // active one, which the pane knows and this builder does not:
-            // `splits::panel_content` sets it. See `Ctx::keyboard`.
-            keyboard: false,
-            page: self.page_anchors.get(&key).cloned(),
-            reading: self.page_reading.get(&key).copied(),
-            // **The mirror's selection, because nothing else would show it.**
-            // The pane draws this tree and not the buffer under it, so the
-            // painter that washes a selection everywhere else in the editor
-            // never runs here — shift-arrow and drag-to-select made a range
-            // that Copy took and the reader could not see.
-            selection: match self.page_anchors.contains_key(&key) {
-                true => self.page_selection_bands(buffer),
-                // Only a page is described with a window of its own to wash;
-                // every other pane-mounted panel would compute a selection
-                // that `splits::panel_content` never reads.
-                false => Vec::new(),
+        crate::app::panel_host::pane_panel_interior(
+            &self.widget_registry,
+            &key,
+            crate::app::panel_host::PaneInteriorHost {
+                projections: self.projections_for(&key),
+                reveal: self.prose_reveal_for(&key),
+                markdown: self.markdown_ink(),
+                page: self.page_anchors.get(&key).cloned(),
+                reading: self.page_reading.get(&key).copied(),
+                // **The mirror's selection, because nothing else would show
+                // it.** The pane draws this tree and not the buffer under it,
+                // so the painter that washes a selection everywhere else in
+                // the editor never runs here — shift-arrow and drag-to-select
+                // made a range that Copy took and the reader could not see.
+                selection: match self.page_anchors.contains_key(&key) {
+                    true => self.page_selection_bands(buffer),
+                    // Only a page is described with a window of its own to
+                    // wash; every other pane-mounted panel would compute a
+                    // selection that `splits::panel_content` never reads.
+                    false => Vec::new(),
+                },
+                compose: self.buffer_compose_width(buffer),
+                // The panel's keymap: its buffer's mode
+                // (`Editor::panel_keymap`).
+                keymap: self.panel_keymap(&key),
             },
-            compose: self.buffer_compose_width(buffer),
-            // **A mounted panel's rows light under the pointer too.** The memo
-            // is the registry's rather than a `Panel` record's, because a pane
-            // has no slot to hold one — see the `WidgetHover` arm in
-            // `shell_host`.
-            hovered_key: {
-                let (w, _) = self.widget_registry.hover_keys(&key);
-                Some(w).filter(|k| !k.is_empty())
-            },
-            hovered_item_key: self.widget_registry.hover_keys(&key).1,
-            hovered_popup_row: String::new(),
-            reveal: self.prose_reveal_for(&key),
-            marker_gutter: false,
-            label_align: Default::default(),
-            avail_height: None,
-            scrollbar_reveal: None,
-            // The panel's keymap: its buffer's mode (`Editor::panel_keymap`).
-            keymap: self.panel_keymap(&key),
-            markdown: Some(self.markdown_ink()),
-        })
+        )
     }
 
     /// Whether the tree describes this pane's mounted panel, without building

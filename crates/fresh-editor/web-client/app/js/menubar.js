@@ -40,6 +40,10 @@ function toggle(command, label) { return check(command, label, { kind: "read", n
 function sub(label, items) { return { kind: "submenu", label, items }; }
 /** const SEP: MenuRow */
 export const SEP = { kind: "separator" };
+// The editor's markdown_compose plugin's compose toggle (its handler, as
+// the plugin's commands are named here).
+/** const COMPOSE_TOGGLE: String */
+export const COMPOSE_TOGGLE = "markdown_compose.markdownToggleCompose";
 /** function setting(key: String) => Check */
 function setting(key) { return { kind: "setting", name: key }; }
 /** function state(name: String) => Check */
@@ -147,7 +151,7 @@ const MENUS = [
     SEP,
     toggle("explorer.toggle", "File Explorer"),
     check("terminal.toggle", "Terminal", state("terminal")),
-    cmd("lsp.diagnostics", "Diagnostics"),
+    cmd("diagnostics_panel.toggle_diagnostics_panel", "Diagnostics"),
     cmd("markdown.contents", "Markdown Contents"),
     SEP,
     check("view.toggleLineNumbers", "Line Numbers", state("lineNumbers")),
@@ -159,7 +163,7 @@ const MENUS = [
     check("view.toggleBrackets", "Matching Brackets", setting("highlight_brackets")),
     check("view.toggleRainbow", "Rainbow Brackets", setting("rainbow_brackets")),
     check("view.toggleScrollSync", "Scroll Sync", setting("scroll_sync")),
-    toggle("markdown.toggleCompose", "Markdown Compose"),
+    check(COMPOSE_TOGGLE, "Markdown Compose", state("compose")),
     sub("Rulers", [cmd("view.addRuler", null), cmd("view.removeRulers", null)]),
     sub("Folding", [cmd("fold.toggle", "Toggle Fold"), cmd("fold.all", "Fold All"), cmd("fold.none", "Unfold All")]),
     SEP,
@@ -187,12 +191,19 @@ const MENUS = [
       cmd("terminal.restart", "Restart Terminal"), cmd("terminal.sendSelection", "Send Selection to Terminal"),
     ]),
     sub("Git", [
-      cmd("git.log", "Log"), cmd("git.logFile", "Log of Current File"),
-      cmd("git.blame", "Toggle Blame"), cmd("git.diffFile", "Diff Current File"),
-      cmd("compare.head", "Compare with Last Commit"), SEP, cmd("git.refresh", "Refresh"),
+      cmd("git_log.show_git_log", "Log"), cmd("git_log.show_git_log_current_file", "Log of Current File"),
+      cmd("git_blame.show_git_blame", "Blame"), cmd("git.diffFile", "Diff Current File"),
+      SEP, cmd("git_gutter.git_gutter_refresh", "Refresh"),
     ]),
-    sub("Compare", [cmd("compare.files", "Compare Files…"), cmd("compare.next", "Next Difference"), cmd("compare.prev", "Previous Difference")]),
-    sub("Code Tour", [cmd("tour.open", "Open…"), cmd("tour.next", "Next Step"), cmd("tour.prev", "Previous Step")]),
+    sub("Compare", [
+      cmd("compare_files.compare_files", "Compare Files…"), cmd("compare_files.compare_with_file", "Compare Active File With…"), SEP,
+      cmd("compare_files.compare_next_difference", "Next Difference"), cmd("compare_files.compare_prev_difference", "Previous Difference"),
+      cmd("compare_files.compare_switch_side", "Switch Side"), cmd("compare_files.compare_close", "Close Comparison"),
+    ]),
+    sub("Code Tour", [
+      cmd("code-tour.tour_load", "Load Tour…"), cmd("code-tour.tour_next", "Next Step"),
+      cmd("code-tour.tour_prev", "Previous Step"), cmd("code-tour.tour_exit", "Exit Tour"),
+    ]),
   ]),
   menuOf("Selection", [
     cmd("select.all", "Select All"),
@@ -229,8 +240,8 @@ const MENUS = [
     cmd("lsp.references", "Find References"),
     cmd("lsp.nextDiagnostic", "Next Problem"),
     cmd("lsp.prevDiagnostic", "Previous Problem"),
-    cmd("git.nextChange", "Next Change"),
-    cmd("git.prevChange", "Previous Change"),
+    cmd("diff_nav.diff_nav_next", "Next Change"),
+    cmd("diff_nav.diff_nav_prev", "Previous Change"),
     SEP,
     cmd("cursor.matchingBracket", "Matching Bracket"),
     cmd("cursor.paragraphDown", "Next Paragraph"),
@@ -255,7 +266,7 @@ const MENUS = [
     cmd("lsp.formatSelection", "Format Selection"),
     cmd("lsp.symbols", "Go to Symbol in File…"),
     cmd("lsp.workspaceSymbols", "Go to Symbol in Workspace…"),
-    cmd("lsp.diagnostics", "Diagnostics"),
+    cmd("diagnostics_panel.toggle_diagnostics_panel", "Diagnostics"),
     check("lsp.toggleInlayHints", "Inlay Hints", setting("inlay_hints")),
     SEP,
     cmd("lsp.status", "Show Status"),

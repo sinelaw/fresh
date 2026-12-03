@@ -8,7 +8,7 @@
 //! keeps is the *model* (`SettingControl`) and a store the kinds read and
 //! write ([`WidgetPanelState::surface`]); what it does is hand a key or a
 //! press to the kind and apply the effects the kind reports — the same two
-//! things `Editor::handle_widget_key` and `deliver_widget_hit` do for a
+//! things `PanelHost::handle_widget_key` and `deliver_widget_hit` do for a
 //! plugin's panel, with the plugin's `widget_event` replaced by a write to
 //! the model.
 //!

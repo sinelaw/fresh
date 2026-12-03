@@ -63,7 +63,9 @@ test("an action runs its command; one with no command runs nothing", () => {
   assert.deepEqual(commandOf(bound("M-1", "jump_to_bookmark", { char: "1" })), ["bookmark.jump1"]);
   assert.deepEqual(commandOf(bound("f1", "show_help")), []);
   assert.deepEqual(commandOf(bound("C-w", "select_word")), []);
-  for (const [action, command] of ACTIONS) assert.match(command, /^[a-z]+\.[a-zA-Z]+$/, action);
+  // A client command (`file.save`) or a plugin's, by its file's name
+  // (`compare_files.compare_next_difference`, `code-tour.tour_next`).
+  for (const [action, command] of ACTIONS) assert.match(command, /^[a-z_-]+\.[a-zA-Z_]+$/, action);
 });
 
 test("the default keymap's keys are the editor's", () => {
@@ -88,7 +90,7 @@ test("the default keymap's keys are the editor's", () => {
 });
 
 test("the client's own keys are used where the editor binds nothing", () => {
-  const plugins = new Map([["C-M-o", "orchestrator.switch"], ["F7", "compare.next"], ["C-S-m", "lsp.diagnostics"], ["C-M-Left", "select.shrink"], ["C-w", "view.closeTab"]]);
+  const plugins = new Map([["C-M-o", "orchestrator.switch"], ["F7", "compare_files.compare_next_difference"], ["C-S-m", "lsp.diagnostics"], ["C-M-Left", "select.shrink"], ["C-w", "view.closeTab"]]);
   const b = bindingsOf(DEFAULT, plugins, {});
   // A command of the client's own, on a free key.
   assert.equal(b.byKey.get("C-M-o"), "orchestrator.switch");

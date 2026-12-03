@@ -3859,6 +3859,47 @@ impl KeybindingResolver {
     }
 }
 
+/// The contexts whose labels `getKeybindingLabel` answers for built-in
+/// actions.
+pub const LABEL_CONTEXTS: [KeyContext; 9] = [
+    KeyContext::Normal,
+    KeyContext::Prompt,
+    KeyContext::Popup,
+    KeyContext::Completion,
+    KeyContext::FileExplorer,
+    KeyContext::Menu,
+    KeyContext::Terminal,
+    KeyContext::Settings,
+    KeyContext::CompositeBuffer,
+];
+
+impl KeybindingResolver {
+    /// Every bound action's label in each of [`LABEL_CONTEXTS`], as
+    /// `(action, context's when-clause, label)` (e.g. `("cycle_live_grep_provider",
+    /// "prompt", "Alt+P")`): built-in actions plus any plugin actions that are
+    /// actually bound (e.g. the Universal Search scope toggles
+    /// `live_grep_toggle_*`), so `getKeybindingLabel` can resolve a plugin
+    /// control's accelerator. The editor's plugin snapshot and the workspace
+    /// server's `keymap.get` (for the web client's plugins) both read this.
+    pub fn action_labels(&self) -> Vec<(String, String, String)> {
+        let resolver = self;
+        let plugin_action_names = resolver.bound_plugin_action_names();
+        let action_names = Action::all_action_names()
+            .into_iter()
+            .chain(plugin_action_names);
+        let mut out = Vec::new();
+        for action_name in action_names {
+            for ctx in &LABEL_CONTEXTS {
+                if let Some(label) = resolver.find_keybinding_for_action(&action_name, ctx.clone())
+                {
+                    out.push((action_name.clone(), ctx.to_when_clause(), label));
+                }
+            }
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
 

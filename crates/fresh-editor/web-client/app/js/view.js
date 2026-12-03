@@ -4,7 +4,7 @@
 import { listOf, found, some } from "./maybe.js";
 
 import { setClass, escapeHtml } from "./dom.js";
-import { layoutOf, measuring, layoutKey, rowsFrom, blockRows, blockOf, ignoreMark, applies, revealed, columnIn, byteAtColumn, rowEndOf } from "./layout.js";
+import { layoutOf, measuring, layoutKey, rowsFrom, blockRows, blockOf, ignoreMark, applies, active, columnIn, byteAtColumn, rowEndOf } from "./layout.js";
 import { RowIndex, rowStart, settledTop, rowsDown, rowsUp, columnStart, columnOf, fractionOf, topAtFraction } from "./rows.js";
 import { byteLen } from "./utf8.js";
 import { clustersAround, widthFrom, wordCharAt, isPrintable, TAB } from "./clusters.js";
@@ -12,10 +12,11 @@ import { shiftPos } from "./ot.js";
 import { ENSURE_AFTER, terminalOf, filePath } from "./buffer.js";
 import { color, themed } from "./highlight.js";
 import { OPEN, balanceOf } from "./brackets.js";
-import { EMPTY, synAt, cssFor, styleKey, restyler, withWavy, plainStyle } from "./paint.js";
-import { DocView, hiding, hiddenBy } from "./doc.js";
+import { EMPTY, synAt, cssFor, styleKey, restyler, collisionRestyler, withWavy, plainStyle, linkAttrs } from "./paint.js";
 import { LineSyntax } from "./hl.js";
 import { poolOf, take, sameDrawn } from "./pool.js";
+import { DocView, drawsDocument, laysOut, hiding } from "./doc.js";
+import { DocIndex } from "./docindex.js";
 
 
 let nextPaneId = 1;
@@ -83,7 +84,7 @@ function rowHtml(cls, fill, cells, col0) {
     if (last !== undefined && last.key === key) last.html += html;
     else runs.push({ key, style: c.style, html });
   }
-  const spans = runs.map((x) => (x.key !== "" ? `<span style="${cssFor(x.style, x.key)}">${x.html}</span>` : x.html)).join("");
+  const spans = runs.map((x) => (x.key !== "" ? `<span style="${cssFor(x.style, x.key)}"${linkAttrs(x.style)}>${x.html}</span>` : x.html)).join("");
   const css = [fill === null ? "" : `background:${fill}`, col0 > 0 ? `margin-left:calc(${col0} * var(--cw))` : ""].filter((x) => x !== "").join(";");
   return `<div class="${cls}"${css === "" ? "" : ` style="${css}"`}>${cells.length > 0 ? spans : "\u200b"}</div>`;
 }
@@ -157,14 +158,24 @@ export function sel(c) {
 /** function copyCursors(cs: Cursor[]) => Cursor[] */
 function copyCursors(cs) { return cs.map((c) => ({ pos: c.pos, anchor: c.anchor, goalX: c.goalX })); }
 /** function copyOptions(o: ViewOptions) => ViewOptions */
-function copyOptions(o) { return { composeWidth: o.composeWidth, wrap: o.wrap, lineNumbers: o.lineNumbers }; }
+function copyOptions(o) { return { composeWidth: o.composeWidth, wrap: o.wrap, lineNumbers: o.lineNumbers, lineNumbersPinned: o.lineNumbersPinned, cursors: o.cursors, scrollable: o.scrollable, currentLine: [...o.currentLine], columnGuides: [...o.columnGuides] }; }
 /** function copyFolds(fs: Range[]) => Range[] */
 function copyFolds(fs) { return fs.map((f) => ({ start: f.start, end: f.end })); }
 
-// A view's options: its compose width (none: the setting's), wrapping,
-// and line numbers.
+// A view's options: its compose width (none: the pane's), wrapping, line
+// numbers (pinned: the user's own choice, which a plugin's default for the
+// buffer does not override), whether its carets are drawn, and whether the
+// user may scroll it (not one a widget panel owns the scrolling of);
+// whether the cursor's line is highlighted (none said: the setting); a
+// plugin's column guides.
 /** function viewOptions(lineNumbers: Boolean) => ViewOptions */
-function viewOptions(lineNumbers) { return { composeWidth: null, wrap: false, lineNumbers }; }
+function viewOptions(lineNumbers) { return { composeWidth: null, wrap: false, lineNumbers, lineNumbersPinned: false, cursors: true, scrollable: true, currentLine: [], columnGuides: [] }; }
+
+// Whether view `v` shows line numbers: the user's choice once made, else
+// a plugin's default for its buffer (`setLineNumbersDefault`), else the
+// view's own, as the editor resolves them.
+/** function showsLineNumbers(v: View) => Boolean */
+export function showsLineNumbers(v) { return v.opts.lineNumbersPinned ? v.opts.lineNumbers : v.buf.lineNumbersDefault.at(0) ?? v.opts.lineNumbers; }
 
 // One buffer as shown in one pane.
 export class View {
@@ -175,16 +186,18 @@ export class View {
     /** this.buf: Buffer */
     this.buf = buf;
     // The scroll position: the byte where the top row starts (any byte of
-    // a line: a row of a wrapped line starts inside it), and (in a compose
-    // view, whose top is a line's start) how many pixels of that line are
-    // scrolled past.
+    // a line: a row of a wrapped line starts inside it).
     this._top = 0;
-    this.topPx = 0;
     // The byte the view was scrolled to: the top row is the one holding it
     // (at another width, another row; a resize keeps it at the top).
     this.scrolledTo = 0;
+    // A document view's (doc.js) pixels scrolled past the top line's drawn
+    // top (elsewhere 0).
+    this.topPx = 0;
     // Where the rows of its long lines start, at its width (rows.js).
     this.index = new RowIndex();
+    // Its height as a document (doc.js), kept line by line.
+    this.docIndex = new DocIndex();
     // Every cursor: position, selection anchor (or null) and the column
     // vertical motion aims for. The first is the primary.
     this.cursors = [cursorAt(0)];
@@ -204,9 +217,11 @@ export class View {
   }
   get primary() { return this.cursors[0]; }
   get top() { return this._top; }
-  // Show the row starting at `b` at the top (in a compose view, the line
-  // starting there, `px` pixels into it).
-  setTop(b, px) { this._top = b; this.scrolledTo = b; this.topPx = px; }
+  // Show the row starting at `b` at the top.
+  setTop(b) { this._top = b; this.scrolledTo = b; this.topPx = 0; }
+  // Show the line starting at `b` at the top of a document view, `px`
+  // pixels of it scrolled past.
+  setDocTop(b, px) { this._top = b; this.scrolledTo = b; this.topPx = px; }
   // The top row found to start at `b` (the view still scrolled to the
   // byte it was).
   rowTop(b) { this._top = b; }
@@ -224,6 +239,7 @@ export class View {
     this.cursors = this.cursors.map((c) => shiftCursor(c, sp));
     this._top = sp(this._top, false);
     this.scrolledTo = sp(this.scrolledTo, false);
+    this.docIndex.shift(op);
   }
   selection() { return sel(this.cursors[0]); }
   selections() { return this.cursors.flatMap((c) => listOf(sel(c))); }
@@ -249,7 +265,7 @@ export function copyTab(v, to, index) {
   const nv = new View(to, v.buf);
   to.track(nv);
   nv.cursors = copyCursors(v.cursors);
-  nv.setTop(v.top, v.topPx);
+  nv.setDocTop(v.top, v.topPx);
   nv.mode = v.mode;
   nv.opts = copyOptions(v.opts);
   nv.folds = copyFolds(v.folds);
@@ -275,6 +291,8 @@ export function copyTab(v, to, index) {
  *   tabMenu: (Pane, View, Point) => Undefined,
  *   tabPress: (DomEvent<El>, Pane, View) => Undefined,
  *   closeTab: (Pane, View) => Undefined,
+ *   showGroup: (Group) => Undefined,
+ *   closeGroup: (Group) => Undefined,
  *   run: (String) => Undefined,
  *   place: (Pane, Number, Boolean) => Undefined,
  *   selectWord: (Pane) => Undefined,
@@ -282,6 +300,10 @@ export function copyTab(v, to, index) {
  *   setBlock: (Pane, Corner, Corner) => Undefined,
  *   toggleFold: (Pane, Number) => Undefined,
  *   mountTerminal: (Number, El) => Undefined,
+ *   widgetPanel: (Buffer) => WidgetPanel[],
+ *   viewport: (Pane, View) => Undefined,
+ *   offerLines: (Pane, View, Number[]) => Undefined,
+ *   pendingLines: (Buffer, Number[]) => Number[],
  *   wordAt: (Buffer, Number) => Range | Null,
  *   lspOffers: (Buffer, String) => Boolean,
  *   bracketPair: (Buffer, Number) => {at: Number, match: Number} | Null,
@@ -298,8 +320,8 @@ export class Pane {
     this.views = []; // tabs
     this.shown = []; // the view shown: one of `views`, or none
     this.unfollow = new Map(); // each view's unfollow of its buffer's edits
-    // The tabs over the surface: rulers, gutter, text and carets, then (in
-    // a compose view) the document, then the scrollbar.
+    // The tabs over the surface: rulers, gutter, text and carets, then the
+    // scrollbar.
     this.tabsEl = div("tabs", []);
     this.rulersEl = div("rulers", []);
     this.gutterEl = div("gutter", []);
@@ -308,9 +330,16 @@ export class Pane {
     this.marksEl = div("marks", []);
     this.thumbEl = div("thumb", []);
     this.scrollbarEl = div("scrollbar", [this.marksEl, this.thumbEl]);
-    // A view in compose mode is drawn as a document instead of rows.
+    // A plugin's widget panel mounted into the buffer shown is drawn here
+    // instead of its text (widgets.js).
+    this.panelEl = div("widget-panel", []);
+    // A compose view whose buffer declares its document lines is drawn as
+    // a document instead of rows (doc.js).
     this.doc = new DocView();
-    this.surfaceEl = div("surface", [this.rulersEl, this.gutterEl, this.textEl, this.caretsEl, this.doc.el, this.scrollbarEl]);
+    this.surfaceEl = div("surface", [this.rulersEl, this.gutterEl, this.textEl, this.caretsEl, this.doc.el, this.scrollbarEl, this.panelEl]);
+    // The panel drawn in `panelEl` (a list of at most one).
+    /** this.panelShown: WidgetPanel[] */
+    this.panelShown = [];
     // A terminal's tab shows the terminal's screen here instead.
     this.termEl = div("term-box", []);
     this.el = div("pane", [this.tabsEl, this.surfaceEl, this.termEl]);
@@ -339,6 +368,15 @@ export class Pane {
     this.indexing = [];
     this.frame = { id: NO_FRAME }; // the frame the next draw is asked for
     this.clicks = { t: -Infinity, x: 0, y: 0, n: 0 }; // presses in a row
+    // The plugins' buffer groups that are tabs of this split, and the one
+    // it shows in its place (a list of at most one: none, its own tab).
+    /** this.groups: Group[] */
+    this.groups = [];
+    /** this.groupShown: Group[] */
+    this.groupShown = [];
+    // The group this split is a panel of (a list of at most one).
+    /** this.panelOf: Group[] */
+    this.panelOf = [];
   }
 
   // The view shown, if any.
@@ -366,6 +404,7 @@ export class Pane {
     // columns.
     this.surfaceEl.addEventListener("wheel", (e) => {
       e.preventDefault();
+      if (this.shown.some((v) => !v.opts.scrollable)) return;
       // The split scrolled leads the ones that scroll with it.
       this.editor.drive(this);
       const dx = e.shiftKey ? e.deltaY || e.deltaX : Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : 0;
@@ -386,13 +425,23 @@ export class Pane {
   // tab is the split's preview tab, in the place of the one there was
   // (unless that one holds unsaved changes: it is kept).
   show(buf, preview) {
-    const v = this.views.find((x) => x.buf === buf) ?? this.newTab(buf, preview);
+    const v = this.tabOf(buf, preview);
     this.shown = [v];
     this.editor.shown(this, v);
     this.renderTabs();
     this.scheduleRender();
     return v;
   }
+  // `buf`'s tab here, made (a kept one, behind the one shown) if there is
+  // none.
+  /** method behind(buf: Buffer) => View */
+  behind(buf) {
+    const v = this.tabOf(buf);
+    this.renderTabs();
+    return v;
+  }
+  /** method tabOf(buf: Buffer, preview: Boolean) => View */
+  tabOf(buf, preview = false) { return this.views.find((x) => x.buf === buf) ?? this.newTab(buf, preview); }
   // A view of this split follows its buffer's edits (its cursors and
   // scroll move through them) until it is closed.
   track(v) {
@@ -400,8 +449,9 @@ export class Pane {
       v.shift(op);
       if (this.shown.includes(v)) this.sinceDrawn.push(op);
     });
-    const offText = v.buf.followText((c) => { v.index.change(c); });
-    this.unfollow.set(v, () => { offOps(); offText(); });
+    const offText = v.buf.followText((c) => { v.index.change(c); v.docIndex.change(c, v.buf); });
+    const offDecor = v.buf.decor.watch((s, e) => { for (const L of listOf(v.buf.text)) v.docIndex.touch(L, s, e); });
+    this.unfollow.set(v, () => { offOps(); offText(); offDecor(); });
   }
   untrack(v) {
     for (const off of found(this.unfollow.get(v))) off();
@@ -436,10 +486,18 @@ export class Pane {
   }
   renderTabs() {
     this.tabsEl.innerHTML = "";
+    // A buffer group's panel has no tabs: the group's (or the buffer's
+    // it is shown in) is the split's.
+    if (this.panelOf.length > 0) return;
     const names = this.views.map((v) => v.buf.name);
+    // A tab is active while it is shown: its buffer, or the group shown in
+    // its tab.
+    const grouped = this.groupShown.length > 0;
+    const inTab = (v) => this.groupShown.some((g) => g.tabOf.includes(v.buf));
     this.views.forEach((v, i) => {
+      if (v.buf.hiddenFromTabs) return;
       const t = document.createElement("div");
-      t.className = "tab" + (this.shown.includes(v) ? " active" : "") + (v.preview ? " preview" : "");
+      t.className = "tab" + (this.shown.includes(v) && (!grouped || inTab(v)) ? " active" : "") + (v.preview ? " preview" : "");
       t.dataset.i = String(i);
       // Tabs of files with one name show their parent folder.
       // Two tabs of one name: each says its folder too.
@@ -458,6 +516,25 @@ export class Pane {
       t.appendChild(x);
       this.tabsEl.appendChild(t);
     });
+    // A buffer group's tab shows the group; its × closes it. Its title is
+    // its segments' text when it has them, each naming a panel followed by
+    // `*` while that panel's file has unsaved changes. (A group shown in a
+    // buffer's tab has no tab of its own.)
+    for (const g of this.groups.filter((x) => x.tabOf.length === 0)) {
+      const t = document.createElement("div");
+      t.className = "tab group" + (this.groupShown.includes(g) ? " active" : "");
+      const unsaved = (panel) => listOf(panel).flatMap((id) => found(g.panels.get(id))).some((p) => p.shown.some((v) => v.buf.modified));
+      const title = g.segments.length > 0 ? g.segments.map((x) => x.text + (unsaved(x.panel) ? "*" : "")).join("") : g.title;
+      t.textContent = title;
+      t.title = title;
+      t.onmousedown = (e) => { e.preventDefault(); if (e.button === 1) this.editor.closeGroup(g); else if (e.button === 0) this.editor.showGroup(g); };
+      const x = document.createElement("span");
+      x.className = "x";
+      x.textContent = "×";
+      x.onmousedown = (e) => { e.stopPropagation(); e.preventDefault(); this.editor.closeGroup(g); };
+      t.appendChild(x);
+      this.tabsEl.appendChild(t);
+    }
   }
 
   // ---------------------------------------------------------------- geometry
@@ -477,14 +554,14 @@ export class Pane {
     const compose = v.mode === "compose";
     // Line numbers, when the text's place in the file is known: the last
     // one's digits.
-    const last = v.opts.lineNumbers && !compose ? listOf(v.buf.text).flatMap((L) => listOf(L.firstLine).map((f) => f + L.count)) : [];
+    const last = showsLineNumbers(v) ? listOf(v.buf.text).flatMap((L) => listOf(L.firstLine).map((f) => f + L.count)) : [];
     const nums = last.length > 0;
     const digits = last.map((n) => String(n).length).at(0) ?? 0;
     const gutter = (nums ? digits + 1 : 0) + 2;
     const avail = cols - gutter;
-    // A page width of 0 is the full width (the editor's `page_width`).
-    const page = this.editor.settings().page_width;
-    const width = compose ? Math.min(v.opts.composeWidth ?? (page > 0 ? page : avail), avail) : avail;
+    // A compose view's text is its compose width (`setLayoutHints`; none:
+    // the pane's), centred, as the editor lays it out.
+    const width = compose ? Math.max(1, Math.min(v.opts.composeWidth ?? avail, avail)) : avail;
     const margin = compose ? Math.max(0, Math.floor((avail - width) / 2)) : 0;
     return { cols, rows, gutter, digits, width, margin, nums };
   }
@@ -539,7 +616,7 @@ export class Pane {
       const ls = L.posAt(li, i0), le = i1 >= text.length ? L.lineEnd(li) + 1 : L.posAt(li, i1);
       const out = [];
       const above = [];
-      for (const o of buf.decor.overlaysIn(ls, le)) if (applies(o, v.mode)) (o.above ? above : out).push({ s: o.start, e: Math.max(o.end, o.start), f: restyler(o.style) });
+      for (const o of buf.decor.overlaysIn(ls, le)) if (applies(o, v.mode)) (o.above ? above : out).push({ s: o.start, e: Math.max(o.end, o.start), f: o.fgOnCollision ? collisionRestyler(o.style) : restyler(o.style) });
       for (const ds of listOf(depths)) {
         let depth = ds[li];
         for (const x of syn.brackets(li)) {
@@ -586,10 +663,12 @@ export class Pane {
       cursors: v.cursors.map((c) => c.pos),
       folds: v.folds,
       whitespace: s.flags.show_whitespace === true,
-      // The background an overlay at `b` carries to the row's end, else
-      // the syntax's row fill there (a diff's added or removed line).
-      extendAt: (b) => {
-        for (const o of found(buf.decor.overlaysIn(b, b + 1).find((x) => x.style.extendToLineEnd && x.style.bg !== null))) return color(o.style.bg);
+      // The background an overlay carries to the end of the row from
+      // `start` to its line's end `b`, as the editor's tail fill has it:
+      // one that touches the row (its text or its line break), else the
+      // syntax's row fill there (a diff's added or removed line).
+      extendAt: (start, b) => {
+        for (const o of found(buf.decor.overlaysIn(start, b + 1).find((x) => x.style.extendToLineEnd && x.style.bg !== null))) return color(o.style.bg);
         const li = L.indexOf(b);
         return li < 0 ? null : synFor(li).map((x) => x.style.bg).find((bg) => bg !== null) ?? null;
       },
@@ -645,7 +724,7 @@ export class Pane {
   async fetch(v) {
     await v.buf.ensure(v.top, this.metrics().rows + 50);
     for (const L of listOf(v.buf.text)) {
-      if (L.indexOf(v.top) < 0) v.setTop(L.starts[0], 0);
+      if (L.indexOf(v.top) < 0) v.setTop(L.starts[0]);
       if (this.ready(v) || L.eof) this.render();
     }
   }
@@ -679,15 +758,32 @@ export class Pane {
     if (this.shown.length === 0) { this.clearRows(); return; }
     const v = this.shown[0];
     const buf = v.buf;
+    // One the user may not scroll has no scrollbar.
+    setClass(this.surfaceEl, "pinned", !v.opts.scrollable);
+    // Where it is scrolled to, and how big: told as it is drawn.
+    this.editor.viewport(this, v);
     for (const id of terminalOf(buf.source)) { this.editor.mountTerminal(id, this.termEl); this.editor.updateStatus(); return; }
+    const panel = this.editor.widgetPanel(buf);
+    for (const p of this.panelShown) if (!panel.includes(p)) p.hide(this.panelEl);
+    this.panelShown = panel;
+    setClass(this.surfaceEl, "panel", panel.length > 0);
+    for (const p of panel) {
+      this.clearRows();
+      // The whole surface: a panel draws its own scrollbars.
+      const { rows, cw } = this.metrics();
+      const cols = Math.max(1, Math.floor((this.size.w > 0 ? this.size.w : this.surfaceEl.clientWidth) / cw));
+      p.show(this.panelEl, cols, rows, cw);
+      this.editor.updateStatus();
+      return;
+    }
     if (!this.ready(v)) {
       this.fetch(v);
       if (!listOf(buf.text).some((L) => L.indexOf(v.top) >= 0)) { this.clearRows(); this.textEl.textContent = "Loading…"; return; }
     }
     const L = buf.held;
-    const compose = v.mode === "compose";
-    if (this.surfaceEl.classList.contains("compose") !== compose) { this.clearRows(); setClass(this.surfaceEl, "compose", compose); }
-    if (compose) { v.setTop(L.starts[L.indexOf(v.top)], v.topPx); this.renderDoc(v); return; }
+    const doc = drawsDocument(v);
+    if (this.surfaceEl.classList.contains("document") !== doc) { this.clearRows(); setClass(this.surfaceEl, "document", doc); }
+    if (doc) { v.setDocTop(L.starts[L.indexOf(v.top)], v.topPx); this.renderDoc(v); return; }
     const { cw, lh } = this.metrics();
     if (this.drawn.cw !== cw) { this.surfaceEl.style.setProperty("--cw", `${cw}px`); this.drawn.cw = cw; }
     const g0 = this.geometry(v);
@@ -720,11 +816,17 @@ export class Pane {
     const marks = new Map();
     const dline = new Map();
     const drawnLines = rows.flatMap((r) => (r.kind === "text" ? listOf(r.lineIdx) : []));
+    // The lines drawn offered to its plugins (`lines_changed`).
+    this.editor.offerLines(this, v, drawnLines);
     /** const drawnSpan: Range[] */
     // (Rows run down the screen, so their lines ascend.)
     const drawnSpan = drawnLines.length === 0 ? [] : [{ start: L.starts[drawnLines[0]], end: L.lineEnd(drawnLines[drawnLines.length - 1]) + 1 }];
     for (const r of drawnSpan) {
-      for (const m of buf.decor.guttersIn(r.start, r.end)) { const i = L.indexOf(m.start); if (i >= 0) marks.set(i, m); }
+      for (const m of buf.decor.guttersIn(r.start, r.end)) {
+        // Of a line's marks, the highest priority's (a later one on a tie).
+        const i = L.indexOf(m.start), was = marks.get(i);
+        if (i >= 0 && (was === undefined || m.priority >= was.priority)) marks.set(i, m);
+      }
       for (const d of buf.decor.diagsIn(r.start, r.end)) {
         const i = L.indexOf(d.start), was = dline.get(i);
         if (i >= 0 && (was === undefined || d.severity < was)) dline.set(i, d.severity);
@@ -732,6 +834,8 @@ export class Pane {
     }
     const curLines = new Set(v.cursors.map((c) => L.indexOf(c.pos)));
     const folded = new Set(v.folds.map((f) => f.start));
+    // (A buffer may say for itself: `setFoldIndicators`.)
+    const foldMarks = buf.foldIndicators.at(0) ?? true;
     // Rows are drawn from HTML strings and kept by content (pool.js): a
     // keystroke rewrites the rows it changed, scrolling only the new ones,
     // and the children are swapped in with one replaceChildren.
@@ -742,17 +846,22 @@ export class Pane {
     for (const r of rows) {
       // A text row's line (a virtual row has none).
       const line = r.kind === "text" ? listOf(r.lineIdx) : [];
-      const current = s.flags.highlight_current_line === true && line.some((li) => curLines.has(li)) && v.selection() === null;
+      const current = (v.opts.currentLine.at(0) ?? s.flags.highlight_current_line) === true && line.some((li) => curLines.has(li)) && v.selection() === null;
       const cls = "row" + (r.kind === "virtual" ? " virtual" : "") + (current && !r.fill ? " current" : "");
       textEls.push(take(textPool, rowHtml(cls, r.fill, r.cells, r.col0)));
-      // The gutter: line number and one mark (fold, diagnostic or plugin).
+      // The gutter: line number and one mark (fold, diagnostic or plugin);
+      // a virtual line's own mark (`gutterGlyph`) where a number would be.
       let ghtml = `<div class="row">\u200b</div>`;
+      for (const gl of r.glyph) {
+        const pad = g.nums ? " ".repeat(g.digits + 1) : "";
+        ghtml = `<div class="row">${pad}<span class="mark" style="color:${color(gl.color) ?? themed("editor.line_number_fg")}">${escapeHtml(gl.text)}</span></div>`;
+      }
       for (const li of line) {
         if (r.cont || li === lastLine) continue;
         lastLine = li;
         const m = marks.get(li);
         const sev = dline.get(li);
-        const mark = folded.has(li) ? "▸" : sev !== undefined ? (sev === 1 ? "●" : "▲") : m !== undefined ? m.glyph : " ";
+        const mark = folded.has(li) && foldMarks ? "▸" : sev !== undefined ? (sev === 1 ? "●" : "▲") : m !== undefined ? m.glyph : " ";
         /** const mcol: String | Null */
         const mcol = sev !== undefined ? themed(diagKey(sev)) : m !== undefined ? color(m.color) : null;
         const num = g.nums ? listOf(L.firstLine).map((f) => String(f + li + 1).padStart(g.digits) + " ").at(0) ?? "" : "";
@@ -769,7 +878,14 @@ export class Pane {
     // line's leading whitespace (a blank line takes the next line's).
     let guides = "";
     for (const col of s.rulers) guides += `<div class="ruler" style="left:${(col - 1) * cw}px"></div>`;
-    if (s.flags.show_indent_guides === true) {
+    // A plugin's column guides (`setLayoutHints`): a line down the middle of
+    // each column over the rows drawn, dim in the line numbers' colour, not
+    // scrolled sideways (as the terminal editor draws its "│").
+    for (const col of v.opts.columnGuides) {
+      guides += `<div class="column-guide" style="left:${(col + v.left) * cw + cw / 2}px;height:${rows.length * lh}px;background:${themed("editor.line_number_fg")}"></div>`;
+    }
+    // (A buffer may say for itself: `setIndentationGuide`.)
+    if ((buf.indentGuides.at(0) ?? s.flags.show_indent_guides) === true) {
       const indentOf = (li) => {
         const lead = /^[ \t]*/.exec(L.lines[li]);
         const m = lead ? lead[0] : "";
@@ -792,7 +908,7 @@ export class Pane {
     if (this.drawn.rulers !== guides) { this.rulersEl.innerHTML = guides; this.drawn.rulers = guides; }
     // Carets: absolutely placed, so moving one never touches the rows.
     let html = "";
-    if (this.active) {
+    if (this.active && v.opts.cursors) {
       for (const c of v.cursors) {
         for (const at of this.caretXY(c.pos)) html += `<div class="caret" style="left:${at.x * cw}px;top:${at.r * lh}px;height:${lh}px"></div>`;
       }
@@ -808,15 +924,22 @@ export class Pane {
     if (this.indexing.length > 0) return;
     this.indexing = [setTimeout(() => {
       this.indexing = [];
-      if (!this.shown.includes(v) || v.mode !== "source" || v.buf.text === null) return;
+      if (!this.shown.includes(v) || v.buf.text === null) return;
       if (v.index.work(measuring(this.layoutFor(v)))) this.indexLater(v);
     }, 0)];
   }
 
-  // A view in compose mode: a document (doc.js).
+  // A view drawn as a document (doc.js): the lines it drew are coloured,
+  // as rows' are. A line the buffer's plugins have not had yet is not
+  // drawn: the frame offers it to them (as rows' lines are offered) and
+  // the frame after they had it draws it.
   renderDoc(v) {
     const g = this.geometry(v);
-    this.doc.render(v);
+    const r = this.doc.render(v, (lines) => this.editor.pendingLines(v.buf, lines));
+    if (r.wait.length > 0) this.editor.offerLines(this, v, r.wait);
+    if (!r.drawn) return;
+    const drawnLines = this.doc.lineY.map((t) => t.line);
+    for (const first of drawnLines.slice(0, 1)) this.editor.wantColours(v.buf, first, drawnLines[drawnLines.length - 1] + 1);
     this.finishRender(v, g);
   }
 
@@ -834,8 +957,10 @@ export class Pane {
     // else by bytes; with it, by bytes (rows.js).
     const counted = listOf(buf.totalLines).filter((n) => n > 0).flatMap((n) => listOf(L.firstLine).map((first) => ({ n, first })));
     const shown = this.rows.map((r) => r.end ?? v.top).reduce((m, e) => Math.max(m, e), v.top) - v.top;
-    const wrapped = v.opts.wrap && v.mode === "source";
-    const whole = buf.full && v.mode === "source" ? [fractionOf(this.layoutFor(v), v.top, g.rows, shown)] : wrapped ? [{ at: v.top / Math.max(1, buf.len), size: Math.min(1, shown / Math.max(1, buf.len)) }] : [];
+    const wrapped = v.opts.wrap;
+    // A document: where it is in the document laid out (doc.js).
+    const laidOut = drawsDocument(v) ? this.doc.place : [];
+    const whole = laidOut.length > 0 ? laidOut : buf.full ? [fractionOf(this.layoutFor(v), v.top, g.rows, shown)] : wrapped ? [{ at: v.top / Math.max(1, buf.len), size: Math.min(1, shown / Math.max(1, buf.len)) }] : [];
     const frac = whole.map((f) => f.at).at(0) ?? counted.map((c) => (c.first + L.indexOf(v.top)) / c.n).at(0) ?? v.top / Math.max(1, buf.len);
     const size = whole.map((f) => f.size).at(0) ?? counted.map((c) => Math.min(1, g.rows / c.n)).at(0) ?? 0.02;
     const h = this.size.sb;
@@ -858,16 +983,15 @@ export class Pane {
   // View `v`'s top for fraction `f` of a buffer held whole (the
   // scrollbar's place).
   topAtFraction(v, f) {
-    if (v.mode !== "source") return v.buf.held.starts[Math.min(v.buf.held.count - 1, Math.floor(f * v.buf.held.count))];
     return topAtFraction(measuring(this.layoutFor(v)), v.index, f);
   }
 
-  // Marks on the scrollbar, by where their line is in the file: git
-  // changes (the gutter's marks) in the left lane, search matches in the
-  // middle, diagnostics in the right, the cursor's line across. One mark a
-  // pixel row and lane, the most severe; redrawn only when what they show
-  // changed. Only a buffer held whole has them (a huge file's lines are
-  // not all known).
+  // Marks on the scrollbar, by where their line is in the file: the
+  // scrollbar marks and the gutter's marks in the left lane, search matches
+  // in the middle, diagnostics in the right, the cursor's line across. One
+  // mark a pixel row and lane, the most severe (the highest priority);
+  // redrawn only when what they show changed. Only a buffer held whole has
+  // them (a huge file's lines are not all known).
   renderMarks(v, h) {
     const b = v.buf;
     const d = b.decor;
@@ -879,10 +1003,9 @@ export class Pane {
     const cursor = L.indexOf(v.primary.pos);
     const n = Math.max(1, L.count);
     const lanes = [noMarks(), noMarks(), noMarks()]; // y -> its mark
-    // A mark in `lane` at the row of byte `pos` (one of a lower rank wins).
+    // A mark in `lane` at the row of line `i` (one of a lower rank wins).
     /** const put: (Number, Number, Number, String | Null) => Undefined */
-    const put = (lane, pos, rank, col) => {
-      const i = L.indexOf(pos);
+    const put = (lane, i, rank, col) => {
       if (i < 0 || col === null || col === "") return;
       const y = Math.min(h - 2, Math.floor((i / n) * h));
       const at = lanes[lane].get(y);
@@ -890,9 +1013,16 @@ export class Pane {
     };
     // The whole text is held: its marks are those in [0, len].
     const marks = d.marksIn(0, b.len + 1);
-    for (const m of marks.gutters) put(0, m.start, 1, color(m.color));
-    for (const o of marks.overlays) { const bg = o.style.bg; if (bg !== null) put(1, o.start, 1, color(bg)); }
-    for (const g of marks.diags) put(2, g.start, g.severity, themed(diagKey(g.severity)));
+    for (const m of marks.gutters) put(0, L.indexOf(m.start), -m.priority, color(m.color));
+    for (const m of marks.scrolls) {
+      // Its lines' rows, each pixel row once.
+      const first = L.indexOf(m.start), last = L.indexOf(m.end);
+      const step = Math.max(1, Math.floor(n / h));
+      for (let i = first; i <= last; i += step) put(0, i, -m.priority, color(m.color));
+      if (last > first) put(0, last, -m.priority, color(m.color));
+    }
+    for (const o of marks.overlays) { const bg = o.style.bg; if (bg !== null) put(1, L.indexOf(o.start), 1, color(bg)); }
+    for (const g of marks.diags) put(2, L.indexOf(g.start), g.severity, themed(diagKey(g.severity)));
     const els = [];
     lanes.forEach((m, lane) => {
       m.forEach((mark, y) => {
@@ -913,7 +1043,7 @@ export class Pane {
   // Where a caret at byte `p` is drawn, in client pixels: {x, y, h} (none
   // when it is not on screen).
   caretBox(p) {
-    if (this.shown.some((v) => v.mode === "compose")) {
+    if (this.shown.some((v) => drawsDocument(v))) {
       return listOf(this.doc.caretRect(p)).map((r) => ({ x: r.left, y: r.top, h: r.height || this.metrics().lh }));
     }
     const { cw, lh } = this.metrics();
@@ -923,7 +1053,7 @@ export class Pane {
 
   // The byte drawn at client point (x, y).
   posFromPoint(x, y) {
-    for (const v of this.shown) if (v.mode === "compose") return this.doc.posFromPoint(v, x, y);
+    for (const v of this.shown) if (drawsDocument(v)) return this.doc.posFromPoint(v, x, y);
     const { cw, lh } = this.metrics();
     const rect = this.textEl.getBoundingClientRect();
     return this.posAt(Math.floor((y - rect.top) / lh), Math.max(0, (x - rect.left) / cw));
@@ -932,20 +1062,20 @@ export class Pane {
   // The fold hiding line `li`, with the last line it keeps: {fold, keep}
   // (none: the line shows).
   foldHiding(v, li) {
-    if (v.mode === "compose") return hiding(v, li);
-    return hiddenBy(v.folds, v.folds.map((f) => f.start), li);
+    if (drawsDocument(v)) return hiding(v, li);
+    return v.folds.filter((f) => li > f.start && li <= f.end).slice(0, 1).map((f) => ({ fold: f, keep: f.start }));
   }
 
   // Where a caret can stand at or beyond `p` (in direction `dir`): not on
-  // a line a fold hides, nor inside text a conceal hides (one revealed by a
-  // caret at `p` shows).
+  // a line a fold hides, nor inside text a conceal hides (one a caret at
+  // `p` makes inactive shows).
   settle(v, p, dir) {
     for (const L of listOf(v.buf.text)) {
       for (const h of this.foldHiding(v, L.indexOf(p))) p = dir < 0 || h.fold.end + 1 >= L.count ? L.lineEnd(h.keep) : L.starts[h.fold.end + 1];
     }
     for (let guard = 0; guard < 64; guard++) {
       const at = p;
-      const hit = found(v.buf.decor.concealsIn(at, at + 1).find((c) => c.start < at && at < c.end && applies(c, v.mode) && !revealed(c, [at])));
+      const hit = found(v.buf.decor.concealsIn(at, at + 1).find((c) => c.start < at && at < c.end && laysOut(v, c) && active(c, [at])));
       if (hit.length === 0) return p;
       p = dir < 0 ? hit[0].start : hit[0].end;
     }
@@ -999,6 +1129,14 @@ export class Pane {
     return x.o.wrap ? rowStart(x, v.index, p) : L.starts[blockOf(x, L.indexOf(p))];
   }
 
+  // Where Home (`dir` -1) or End (1) goes from byte `p` in a view drawn as
+  // a document: its visual line's start or end, as drawn (a list of at
+  // most one: none where `p` is not drawn).
+  docRowEdge(v, p, dir) {
+    this.renderNow();
+    return listOf(this.doc.rowEdge(v, p, dir));
+  }
+
   // Where Home goes from byte `p` in a wrapped line, by rows: the start of
   // the row holding it, or from there the row before's (a list of at most
   // one: none on a line's first row, where Home is the line's).
@@ -1025,17 +1163,17 @@ export class Pane {
 
   // ---------------------------------------------------------------- motion
 
-  // Scroll `n` rows (a compose view: `n` line heights).
+  // Scroll `n` rows (a document: `n` line heights).
   scrollRows(n) {
     if (this.shown.length === 0) return;
     const v = this.shown[0];
     if (v.buf.text === null) return;
-    if (v.mode === "compose") { v.setTop(v.top, v.topPx + n * this.metrics().lh); this.scheduleRender(); return; }
+    if (drawsDocument(v)) { v.setDocTop(v.top, v.topPx + n * this.metrics().lh); this.scheduleRender(); return; }
     const L = v.buf.held;
     if (L.indexOf(v.top) < 0) return;
     const x = measuring(this.layoutFor(v));
     const to = n > 0 ? rowsDown(x, v.index, v.top, n, false) : rowsUp(x, v.index, v.top, -n, false);
-    v.setTop(to.top, 0);
+    v.setTop(to.top);
     // Past the start of a window: the text before it, then the rest.
     if (n < 0 && to.moved < -n && !L.bof) { this.scrollPast(v, L.start - 1, n + to.moved); return; }
     const li = L.indexOf(v.top);
@@ -1049,7 +1187,7 @@ export class Pane {
   scrollCols(n) {
     if (this.shown.length === 0) return;
     const v = this.shown[0];
-    if (v.opts.wrap || v.mode === "compose") return;
+    if (v.opts.wrap || drawsDocument(v)) return;
     const width = this.geometry(v).width;
     v.left = Math.max(0, Math.min(v.left + n, (this.maxCols || 0) - width + 4));
     this.scheduleRender();
@@ -1063,7 +1201,7 @@ export class Pane {
     if (v.buf.text === null) return;
     this.wantX = true;
     // A document keeps the cursor in view as it draws (it measures there).
-    if (v.mode === "compose") { this.doc.want = center ? "center" : this.doc.want === "none" ? "keep" : this.doc.want; this.scheduleRender(); return; }
+    if (drawsDocument(v)) { this.doc.want = center ? "center" : this.doc.want === "none" ? "keep" : this.doc.want; this.scheduleRender(); return; }
     const L = v.buf.held;
     if (L.indexOf(v.primary.pos) < 0) return;
     const x = measuring(this.layoutFor(v));
@@ -1071,18 +1209,30 @@ export class Pane {
     const caret = this.rowOf(v, x, v.primary.pos);
     // Mid-screen, as asked or from a top no longer held (a jump far into a
     // huge file).
-    if (center || L.indexOf(v.top) < 0) { v.setTop(rowsUp(x, v.index, caret, Math.floor(rows / 2), false).top, 0); return; }
-    if (caret < v.top) { v.setTop(caret, 0); return; }
+    if (center || L.indexOf(v.top) < 0) { v.setTop(rowsUp(x, v.index, caret, Math.floor(rows / 2), false).top); return; }
+    if (caret < v.top) { v.setTop(caret); return; }
     // On screen: at or before the last row drawn from the top.
     if (caret <= rowsDown(x, v.index, v.top, rows - 1, false).top) return;
-    v.setTop(rowsUp(x, v.index, caret, rows - 1, false).top, 0);
+    v.setTop(rowsUp(x, v.index, caret, rows - 1, false).top);
+  }
+
+  // Scroll so byte `p` is mid-screen; the cursor stays where it is (a
+  // document keeps its cursor in view instead).
+  centerOn(p) {
+    if (this.shown.length === 0) return;
+    const v = this.shown[0];
+    if (v.buf.text === null || drawsDocument(v)) return;
+    if (v.buf.held.indexOf(p) < 0) return;
+    const x = measuring(this.layoutFor(v));
+    v.setTop(rowsUp(x, v.index, this.rowOf(v, x, p), Math.floor(this.metrics().rows / 2), false).top);
+    this.scheduleRender();
   }
 
   // Move the primary cursor by visual rows.
   moveRows(n, extend) {
     if (this.shown.length === 0) return;
     const v = this.shown[0];
-    if (v.mode === "compose") {
+    if (drawsDocument(v)) {
       const c = v.primary;
       this.renderNow();
       const goal = c.goalX ?? this.doc.caretX(c.pos);
@@ -1113,7 +1263,7 @@ export class Pane {
   page(dir, extend) {
     if (this.shown.length === 0) return;
     const v = this.shown[0];
-    if (v.mode !== "compose") {
+    if (!drawsDocument(v)) {
       const n = this.metrics().rows;
       this.scrollRows(dir * n);
       this.moveRows(dir * n, extend);
@@ -1139,10 +1289,17 @@ export class Pane {
     if (e.target === this.scrollbarEl || e.target === this.thumbEl || this.gutterEl.contains(e.target)) return;
     e.preventDefault();
     this.editor.focus(this);
+    // A widget panel's press is the panel's (widgets.js).
+    if (this.panelEl.contains(e.target)) return;
     if (this.shown.length === 0) return;
     const v = this.shown[0];
     // A document's fold toggle.
     for (const fold of listOf(e.target.closest("[data-fold]"))) { this.editor.toggleFold(this, Number(fold.dataset.fold)); return; }
+    // A link (an overlay's `url`) opens with Ctrl/Cmd+click, as a terminal
+    // opens the editor's OSC 8 hyperlink.
+    if (e.button === 0 && (e.ctrlKey || e.metaKey)) {
+      for (const a of listOf(e.target.closest("[data-url]"))) { window.open(a.dataset.url, "_blank", "noopener"); return; }
+    }
     const p = this.posFromPoint(e.clientX, e.clientY);
     if (p == null) return;
     // A right press moves the caret there unless it is in the selection
@@ -1185,16 +1342,22 @@ export class Pane {
   // The screen line and column at client point (x, y), for a block's
   // corner: {line, col} (the column may be past the line's end); none
   // off the text.
+  // In a document, the corner is the byte drawn there (its line and
+  // source column): a block of a document is between the bytes drawn
+  // under its corners.
   /** method cornerFromPoint(v: View, x: Number, y: Number) => Corner[] */
   cornerFromPoint(v, x, y) {
     const L = v.buf.text;
     const p = this.posFromPoint(x, y);
     if (p == null || L === null) return noCorner();
+    if (drawsDocument(v)) {
+      const li = L.indexOf(p);
+      return [{ line: li, col: widthFrom(L.lines[li].slice(0, L.idxOf(li, p)), 0, TAB) }];
+    }
     const rect = this.textEl.getBoundingClientRect();
     return [{ line: L.indexOf(p), col: Math.max(0, Math.round((x - rect.left) / this.metrics().cw)) }];
   }
   blockDrag(v, e, p) {
-    if (v.mode === "compose") return;
     const x0 = e.clientX, y0 = e.clientY;
     const anchor = this.cornerFromPoint(v, x0, y0);
     let dragged = false;
@@ -1222,7 +1385,7 @@ export class Pane {
   }
 
   onHover(e) {
-    if (this.shown.length === 0) return;
+    if (this.shown.length === 0 || this.panelEl.contains(e.target)) return;
     const v = this.shown[0];
     if (v.buf.text === null) return;
     this.editor.hover(this, this.posFromPoint(e.clientX, e.clientY), e.clientX, e.clientY);

@@ -106,6 +106,7 @@ const METHOD_PAGES: &[PageSpec] = &[
             "Virtual Text",
             "Conceals",
             "Soft Breaks & Layout Hints",
+            "Document Structure",
             "Folds",
             "Gutter & Line Display",
             "Scrollbar Markers",

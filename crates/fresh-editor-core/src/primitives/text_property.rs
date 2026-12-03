@@ -175,7 +175,10 @@ impl TextPropertyManager {
         let mut collected_overlays = Vec::new();
         let mut offset = 0;
 
-        for entry in entries {
+        for mut entry in entries {
+            // Segments joined, truncated, padded, and character offsets
+            // made byte offsets: the entry as it is laid into the buffer.
+            entry.normalize_widths();
             let start = offset;
             let entry_len = entry.text.len();
             text.push_str(&entry.text);
@@ -344,6 +347,39 @@ mod tests {
         // Range overlaps with both
         let props = manager.get_overlapping(&(0..30));
         assert_eq!(props.len(), 2);
+    }
+
+    /// An entry is laid into the buffer as the editor draws it: segments
+    /// joined, then truncated and padded, its overlays in bytes of that text.
+    #[test]
+    fn from_entries_lays_out_segments_truncation_and_padding() {
+        use fresh_core::api::OverlayOptions;
+        use fresh_core::text_property::StyledSegment;
+        let bold = OverlayOptions {
+            bold: true,
+            ..Default::default()
+        };
+        let mut first = TextPropertyEntry::text("ignored");
+        first.segments = vec![
+            StyledSegment {
+                text: "é".into(),
+                style: Some(bold.clone()),
+                overlays: Vec::new(),
+            },
+            StyledSegment {
+                text: "b".into(),
+                style: None,
+                overlays: Vec::new(),
+            },
+        ];
+        first.pad_to_chars = Some(4);
+        let mut second = TextPropertyEntry::text("abcdefgh");
+        second.truncate_to_chars = Some(6);
+        let (text, _, overlays) = TextPropertyManager::from_entries(vec![first, second]);
+        assert_eq!(text, "éb  abc...");
+        assert_eq!(overlays.len(), 1);
+        assert_eq!(overlays[0].range, 0..2);
+        assert_eq!(overlays[0].options, bold);
     }
 
     #[test]

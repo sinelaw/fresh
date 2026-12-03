@@ -17,12 +17,10 @@ function decorationSet(buf, ns) {
   return asDecorations({
     clear: () => { buf.decor.clearNamespace(ns); },
     clearRange: (start, end) => { buf.decor.clearNamespaceRange(ns, start, end); },
-    overlay: (start, end, style, opts) => { buf.decor.addOverlay({ ns, start, end, style, when: opts.when, mark: opts.mark, above: opts.above }); },
-    conceal: (start, end, opts) => { buf.decor.addConceal({ ns, start, end, text: opts.text, style: opts.style, reveal: opts.reveal, when: opts.when }); },
-    inline: (pos, text, opts) => { buf.decor.addInline({ ns, pos, text, style: opts.style, side: opts.side, edge: opts.edge, when: opts.when }); },
-    line: (pos, opts) => { buf.decor.addLine({ ns, pos, above: opts.above, text: opts.text, style: opts.style, when: opts.when, order: opts.order }); },
-    node: (start, end, block, when) => { buf.decor.addNode({ ns, start, end, type: block.type, level: block.level, depth: block.depth, marker: block.marker, lang: block.lang, align: block.align, header: block.header, delimiter: block.delimiter, when }); },
-    gutter: (pos, opts) => { buf.decor.addGutter({ ns, start: pos, end: pos, glyph: opts.glyph, color: opts.color, title: opts.title }); },
+    overlay: (start, end, style, opts) => { buf.decor.addOverlay({ ns, start, end, style, when: opts.when, mark: opts.mark, above: opts.above, fgOnCollision: false }); },
+    inline: (pos, text, opts) => { buf.decor.addInline({ ns, pos, text, style: opts.style, side: opts.side, edge: opts.edge, spaced: false, pad: null, when: opts.when }); },
+    line: (pos, opts) => { buf.decor.addLine({ ns, pos, above: opts.above, text: opts.text, parts: [], style: opts.style, when: opts.when, order: opts.order, glyph: [] }); },
+    gutter: (pos, opts) => { buf.decor.addGutter({ ns, start: pos, end: pos, glyph: opts.glyph, color: opts.color, title: opts.title, priority: 0 }); },
     gutters: () => buf.decor.guttersOf(ns).map((g) => ({ pos: g.start, glyph: g.glyph })),
     overlays: () => buf.decor.overlaysOf(ns).map((o) => ({ start: o.start, end: o.end })),
   });
@@ -68,15 +66,10 @@ export function bufferHandle(app, buf) {
 }
 
 export function viewHandle(app, v) {
-  const options = () => { app.renderBuffer(v.buf.id); };
   return asView({
     buffer: bufferHandle(app, v.buf),
     cursor: () => v.cursors[0].pos,
     selection: () => v.selection(),
-    mode: () => v.mode,
-    composeWidth: () => v.opts.composeWidth,
-    setMode: (mode) => { v.mode = mode; options(); },
-    setComposeWidth: (n) => { v.opts.composeWidth = n; options(); },
     // Both resolve once the text there is loaded and the view shows it.
     setCursor: (pos, o) => app.moveTo(v, pos, { center: o.center, extend: false, history: false }),
     // Select [start, end), the caret at `end`.

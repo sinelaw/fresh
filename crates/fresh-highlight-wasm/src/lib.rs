@@ -1,8 +1,10 @@
 //! The web client's WebAssembly module, with a raw C ABI (no bindings
 //! generator): its syntax highlighter ([`fresh_highlight::Highlighter`],
 //! the `hl_*` calls), its buffers' marker lists ([`markers`], the `mk_*`
-//! calls) and the grapheme clusters it lays text out by ([`clusters`], the
-//! `uc_*` call).
+//! calls), the grapheme clusters it lays text out by ([`clusters`], the
+//! `uc_*` call) and the editor's `file://` URI conversions
+//! ([`fresh_core::file_uri`], the `uri_*` calls) and its scroll-sync line
+//! mapping ([`fresh_core::scroll_sync`], the `sync_map` call).
 //!
 //! One highlighter per module instance, and any number of marker lists.
 //! Text crosses as UTF-8 in memory the caller gets from [`hl_alloc`] and
@@ -15,7 +17,7 @@
 //! item count (`[n u32]` then the items), nothing padded.
 //!
 //! Results ([`hl_take`], [`hl_error`], [`hl_categories`], [`hl_build`], the
-//! `hl_regions`, `mk_*` and `uc_*` answers) live in the module's own
+//! `hl_regions`, `mk_*`, `uc_*` and `uri_*` answers) live in the module's own
 //! buffers: valid until the next call.
 
 mod clusters;
@@ -102,6 +104,8 @@ struct Module {
     next_list: u32,
     /// The last `mk_*` answer: `[n u32]` then `n` words.
     answer: Vec<u32>,
+    /// The last `uri_*` answer: `[len u32][utf8]`.
+    converted: Vec<u8>,
 }
 
 impl Default for Module {
@@ -116,6 +120,7 @@ impl Default for Module {
             lists: HashMap::new(),
             next_list: 0,
             answer: Vec::new(),
+            converted: Vec::new(),
         }
     }
 }
@@ -758,6 +763,119 @@ pub unsafe extern "C" fn uc_clusters(ptr: *const u8, len: u32) -> *const u32 {
                 .map(|words| words.concat())
         });
         m.answer(measured)
+    })
+}
+
+// ---------------------------------------------------------------- scroll sync
+
+/// A line of one of two panes scrolled together, mapped to the other
+/// through `anchors` (the editor's scroll-sync mapping,
+/// [`fresh_core::scroll_sync::map_through_anchors`]): `[n u32]` then `n`
+/// `[this side, other side]` pairs, ordered by this side. Answers
+/// `[line]`.
+///
+/// # Safety
+/// `ptr` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sync_map(ptr: *const u8, len: u32, line: u32) -> *const u32 {
+    with(|m| {
+        // SAFETY: the caller's contract.
+        let b = unsafe { bytes(ptr, len) };
+        let mapped = (|| {
+            let mut r = Reader::new(b, "anchors");
+            let anchors = r.list(|r| Ok((r.size()?, r.size()?)))?;
+            r.finish()?;
+            let to = fresh_core::scroll_sync::map_through_anchors(
+                anchors.iter().copied(),
+                line as usize,
+            );
+            Ok(vec![word(to)?])
+        })();
+        m.answer(mapped)
+    })
+}
+
+// ---------------------------------------------------------------- file URIs
+
+/// A conversion's answer as the text buffer: its address, null on failure.
+fn converted(m: &mut Module, out: Result<String, String>) -> *const u8 {
+    match out.and_then(|s| framed(s.as_bytes())) {
+        Ok(bytes) => {
+            m.converted = bytes;
+            m.converted.as_ptr()
+        }
+        Err(message) => {
+            m.fail(&message);
+            ptr::null()
+        }
+    }
+}
+
+/// A path's `file://` URI, as the editor's plugin API gives it
+/// (`pathToFileUri`): `[len u32][utf8]`, empty when the path has none (a
+/// relative path).
+///
+/// # Safety
+/// `ptr` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn uri_from_path(ptr: *const u8, len: u32) -> *const u8 {
+    with(|m| {
+        // SAFETY: the caller's contract.
+        let uri = unsafe { text(ptr, len) }.map(|p| {
+            fresh_core::file_uri::path_to_file_uri(std::path::Path::new(p)).unwrap_or_default()
+        });
+        converted(m, uri)
+    })
+}
+
+/// A `file://` URI's path, as the editor's plugin API gives it
+/// (`fileUriToPath`): `[len u32][utf8]`, empty when it is not a file URI.
+///
+/// # Safety
+/// `ptr` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn uri_to_path(ptr: *const u8, len: u32) -> *const u8 {
+    with(|m| {
+        // SAFETY: the caller's contract.
+        let path = unsafe { text(ptr, len) }.map(|u| {
+            fresh_core::file_uri::file_uri_to_path(u)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        });
+        converted(m, path)
+    })
+}
+
+// ---------------------------------------------------------------- entries
+
+/// A virtual buffer's entries as the editor lays them into the buffer
+/// (fresh-core `TextPropertyEntry::normalize_widths`: segments joined,
+/// truncated, padded, inline overlays in bytes of the final text), each
+/// read as the editor reads a plugin's (`TextPropertyEntry::from_plugin`:
+/// one that is not an entry is left out). In: a JSON array of the plugin's
+/// entries; out: `[len u32][utf8]` of the JSON array of the entries laid
+/// out, null (with the error) when the input is not a JSON array.
+///
+/// # Safety
+/// `ptr` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn entries_normalize(ptr: *const u8, len: u32) -> *const u8 {
+    with(|m| {
+        // SAFETY: the caller's contract.
+        let out = unsafe { text(ptr, len) }.and_then(|json| {
+            let given: Vec<serde_json::Value> =
+                serde_json::from_str(json).map_err(|e| e.to_string())?;
+            let entries: Vec<_> = given
+                .iter()
+                .filter_map(fresh_core::text_property::TextPropertyEntry::from_plugin)
+                .map(|mut e| {
+                    e.normalize_widths();
+                    e
+                })
+                .collect();
+            serde_json::to_string(&entries).map_err(|e| e.to_string())
+        });
+        converted(m, out)
     })
 }
 

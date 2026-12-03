@@ -157,6 +157,14 @@ def answer(method, p):
         if nth == -1:
             nth = len(re.findall(r"\b%s\b" % re.escape(word), text)) - 1
         return first(uri, text, word, nth)
+    if method == "textDocument/references":
+        # Every occurrence of the word.
+        uri, text, w = at(p)
+        if w is None:
+            return None
+        word = text[w[0]:w[1]]
+        return [{"uri": uri, "range": rng(text, m.start(), m.end())}
+                for m in re.finditer(r"\b%s\b" % re.escape(word), text)]
     if method == "textDocument/documentHighlight":
         uri, text, w = at(p)
         if w is None:

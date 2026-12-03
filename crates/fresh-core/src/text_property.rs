@@ -171,14 +171,9 @@ pub struct TextPropertyEntry {
     /// least this many codepoints. Applied before overlays are
     /// resolved.
     ///
-    /// **Render-only.** The padding is applied when the line is drawn, not
-    /// when the entry is stored, so `getBufferText()` returns the text you
-    /// supplied — unpadded. Columns therefore cannot be verified by reading
-    /// the buffer back; a script that checks its own output sees jammed-
-    /// together fields and concludes the padding is broken when the screen
-    /// is fine. If you need alignment that survives read-back (a test, a
-    /// copy to the clipboard, a diff), put real spaces in `text` with
-    /// `padEnd` instead.
+    /// Applied by `normalize_widths`: where the entry is drawn (a widget's
+    /// row), and where it is laid into a virtual buffer, whose text then
+    /// holds the padding (`getBufferText()` returns it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pad_to_chars: Option<u32>,
     /// Truncate `text` to at most this many display columns
@@ -187,13 +182,55 @@ pub struct TextPropertyEntry {
     /// 3 or less the text is cut at exactly the budget. Applied
     /// before overlays are resolved.
     ///
-    /// **Render-only**, with the same consequence as `pad_to_chars`:
-    /// `getBufferText()` returns the full untruncated text.
+    /// Applied by `normalize_widths`, as `pad_to_chars` is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truncate_to_chars: Option<u32>,
 }
 
 impl TextPropertyEntry {
+    /// An entry as a plugin gives one (the API's `TextPropertyEntry`, as
+    /// JSON), read as the editor reads it: none without a string `text`; a
+    /// `properties` that is not an object, a `style` that is not an
+    /// `OverlayOptions`, and an inline overlay or segment that is not one,
+    /// left out; widths below zero as zero.
+    pub fn from_plugin(entry: &serde_json::Value) -> Option<Self> {
+        let o = entry.as_object()?;
+        let text = o.get("text")?.as_str()?.to_string();
+        let list = |key: &str| -> Vec<serde_json::Value> {
+            o.get(key)
+                .and_then(|v| v.as_array())
+                .map(|items| items.iter().filter(|i| i.is_object()).cloned().collect())
+                .unwrap_or_default()
+        };
+        let width = |key: &str| {
+            o.get(key)
+                .and_then(|v| v.as_f64())
+                .map(|v| v.max(0.0) as u32)
+        };
+        Some(Self {
+            text,
+            properties: o
+                .get("properties")
+                .and_then(|v| v.as_object())
+                .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                .unwrap_or_default(),
+            style: o
+                .get("style")
+                .filter(|v| v.is_object())
+                .and_then(|v| serde_json::from_value(v.clone()).ok()),
+            inline_overlays: list("inlineOverlays")
+                .into_iter()
+                .filter_map(|v| serde_json::from_value(v).ok())
+                .collect(),
+            segments: list("segments")
+                .into_iter()
+                .filter_map(|v| serde_json::from_value(v).ok())
+                .collect(),
+            pad_to_chars: width("padToChars"),
+            truncate_to_chars: width("truncateToChars"),
+        })
+    }
+
     /// Create a new entry with just text
     pub fn text(text: impl Into<String>) -> Self {
         Self {

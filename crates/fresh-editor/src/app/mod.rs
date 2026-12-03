@@ -74,7 +74,7 @@ mod plugin_buffer_guard;
 mod plugin_commands;
 #[cfg(feature = "plugins")]
 mod plugin_dispatch;
-mod plugin_global_state;
+pub(crate) mod plugin_global_state;
 #[cfg(feature = "plugins")]
 mod plugin_key_hold;
 #[cfg(feature = "plugins")]
@@ -118,6 +118,7 @@ mod terminal_mouse;
 mod text_ops;
 mod theme_inspect;
 pub use theme_inspect::CellsProvenance;
+pub(crate) mod panel_host;
 mod toggle_actions;
 pub mod types;
 mod ui_tree_dump;
@@ -1773,7 +1774,7 @@ pub struct Editor {
     /// where it landed. The second resolve finds them agreeing and
     /// stops. This counts the nesting so that "exactly once" is a
     /// `debug_assert!` rather than a paragraph of prose — see
-    /// `Editor::set_panel_focus_and_notify`.
+    /// `PanelHost::set_panel_focus_and_notify`.
     pub(crate) seat_focus_depth: u8,
 
     /// Currently-mounted floating widget panel, if any.

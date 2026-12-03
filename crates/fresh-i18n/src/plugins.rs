@@ -28,21 +28,30 @@ pub fn translate_plugin_string(
     key: &str,
     args: &HashMap<String, String>,
 ) -> String {
-    let locale = crate::locale();
     let all_strings = PLUGIN_STRINGS.read().unwrap();
 
     let Some(plugin_map) = all_strings.get(plugin_name) else {
         return key.to_string();
     };
-    let lang_map = plugin_map
-        .get(&locale)
-        .or_else(|| plugin_map.get(crate::store::FALLBACK_LOCALE));
-    let Some(template) = lang_map.and_then(|m| m.get(key)) else {
+    let Some(template) = strings_in_locale(plugin_map, &crate::locale()).and_then(|m| m.get(key))
+    else {
         return key.to_string();
     };
 
     let args: Vec<(&str, String)> = args.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
     crate::interpolate(template, &args)
+}
+
+/// Of a plugin's strings (`{ "en": { "key": "value" }, .. }`), those it
+/// is translated with in `locale`: that locale's, else the fallback
+/// locale's. Each is a template whose `%{name}` parts take the arguments.
+pub fn strings_in_locale<'a>(
+    strings: &'a HashMap<String, HashMap<String, String>>,
+    locale: &str,
+) -> Option<&'a HashMap<String, String>> {
+    strings
+        .get(locale)
+        .or_else(|| strings.get(crate::store::FALLBACK_LOCALE))
 }
 
 /// Forget a plugin's strings.

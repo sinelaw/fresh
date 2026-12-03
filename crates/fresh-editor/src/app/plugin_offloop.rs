@@ -757,7 +757,7 @@ pub(crate) fn grep_project(
 /// placeholder entry.
 pub(crate) struct BaselineLoadRequest {
     pub baseline_id: u64,
-    pub spec: crate::app::diff_baselines::BaselineSpec,
+    pub spec: crate::services::diff_baseline::BaselineSpec,
     pub spawner: Arc<dyn crate::services::remote::ProcessSpawner>,
     pub store: crate::app::diff_baselines::BaselineStore,
     pub callback_id: JsCallbackId,
@@ -774,40 +774,16 @@ pub(crate) struct BaselineLoadRequest {
 /// the window's authority), install it in the shared store, and settle the
 /// plugin's promise. Runs on the tokio runtime.
 pub(crate) fn load_diff_baseline(runtime: &LiveRuntime, cap: OffLoop, req: BaselineLoadRequest) {
-    use crate::app::diff_baselines::{BaselineContent, BaselineSpec};
+    use crate::services::diff_baseline::BaselineContent;
 
     runtime.spawn(async move {
-        let decode = |bytes: Vec<u8>| {
-            String::from_utf8_lossy(&crate::model::encoding::convert_to_utf8(
-                &bytes,
-                req.encoding,
-            ))
-            .into_owned()
-        };
-        let text: Result<String, String> = match &req.spec {
-            // Saved baselines never load content; the editor thread
-            // resolves them synchronously and never sends them here.
-            BaselineSpec::Saved => Ok(String::new()),
-            BaselineSpec::Disk { path } => {
-                let path = path.clone();
-                let fs = Arc::clone(&cap.filesystem);
-                tokio::task::spawn_blocking(move || fs.read_file(path.as_host()))
-                    .await
-                    .map_err(|e| format!("baseline read task failed: {e}"))
-                    .and_then(|r| {
-                        r.map(decode)
-                            .map_err(|e| format!("failed to read baseline file: {e}"))
-                    })
-            }
-            BaselineSpec::Git {
-                cwd,
-                file_path,
-                git_ref,
-            } => load_git_baseline(req.spawner.as_ref(), cwd, file_path, git_ref.as_deref())
-                .await
-                .map(decode),
-        };
-
+        let text = crate::services::diff_baseline::load_text(
+            Arc::clone(&cap.filesystem),
+            req.spawner.as_ref(),
+            &req.spec,
+            req.encoding,
+        )
+        .await;
         match text {
             Ok(text) => {
                 let content = BaselineContent::new(text);
@@ -847,66 +823,6 @@ pub(crate) fn load_diff_baseline(runtime: &LiveRuntime, cap: OffLoop, req: Basel
             }
         }
     });
-}
-
-/// Fetch a file's content at a git revision: resolve the repo-relative
-/// path, then `git show`. `git_ref` of `None` means the index (stage 0).
-/// Returns the raw bytes; the caller decodes them with the buffer's
-/// encoding.
-///
-/// Not `git cat-file --filters`: that runs the repository's smudge
-/// filters, i.e. commands the workspace configures, which opening a file
-/// must not execute.
-async fn load_git_baseline(
-    spawner: &dyn crate::services::remote::ProcessSpawner,
-    cwd: &std::path::Path,
-    file_path: &std::path::Path,
-    git_ref: Option<&str>,
-) -> Result<Vec<u8>, String> {
-    let cwd_str = cwd.to_string_lossy().to_string();
-    let file_str = file_path.to_string_lossy().to_string();
-
-    let ls = spawner
-        .spawn(
-            "git".to_string(),
-            vec![
-                "ls-files".to_string(),
-                "--full-name".to_string(),
-                "--".to_string(),
-                file_str,
-            ],
-            Some(cwd_str.clone()),
-        )
-        .await
-        .map_err(|e| format!("git ls-files failed to spawn: {e}"))?;
-    if ls.exit_code != 0 {
-        return Err(format!("git ls-files failed: {}", ls.stderr.trim()));
-    }
-    let rel_path = ls
-        .stdout
-        .lines()
-        .next()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "file is not tracked in git".to_string())?
-        .to_string();
-
-    let show_spec = match git_ref {
-        Some(r) => format!("{r}:{rel_path}"),
-        None => format!(":0:{rel_path}"),
-    };
-    let show = spawner
-        .spawn_raw(
-            "git".to_string(),
-            vec!["show".to_string(), show_spec],
-            Some(cwd_str),
-        )
-        .await
-        .map_err(|e| format!("git show failed to spawn: {e}"))?;
-    if show.exit_code != 0 {
-        return Err(format!("git show failed: {}", show.stderr.trim()));
-    }
-    Ok(show.stdout)
 }
 
 #[cfg(test)]
@@ -1046,7 +962,8 @@ mod tests {
     /// alive across an editor rebuild.
     #[test]
     fn baseline_load_settles_and_leaves_the_runtime_unowned() {
-        use crate::app::diff_baselines::{BaselineEntry, BaselineSpec, BaselineStore};
+        use crate::app::diff_baselines::{BaselineEntry, BaselineStore};
+        use crate::services::diff_baseline::BaselineSpec;
         use crate::services::env_provider::EnvProvider;
         use crate::services::remote::LocalProcessSpawner;
         use crate::services::workspace_trust::WorkspaceTrust;
@@ -1124,8 +1041,9 @@ mod tests {
     /// file's baseline matches its (UTF-8) buffer text. Issue #3246.
     #[test]
     fn disk_baseline_is_decoded_with_the_buffer_encoding() {
-        use crate::app::diff_baselines::{BaselineEntry, BaselineSpec, BaselineStore};
+        use crate::app::diff_baselines::{BaselineEntry, BaselineStore};
         use crate::model::encoding::Encoding;
+        use crate::services::diff_baseline::BaselineSpec;
         use crate::services::env_provider::EnvProvider;
         use crate::services::remote::LocalProcessSpawner;
         use crate::services::workspace_trust::WorkspaceTrust;

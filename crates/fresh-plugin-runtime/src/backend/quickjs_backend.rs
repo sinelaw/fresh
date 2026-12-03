@@ -591,80 +591,13 @@ fn run_pending_jobs_checked(ctx: &fresh_js::Ctx<'_>, context: &str) -> usize {
     count
 }
 
-/// Parse a TextPropertyEntry from a JS Object
+/// Parse a TextPropertyEntry from a JS Object, as every client reads one
+/// (`TextPropertyEntry::from_plugin`).
 fn parse_text_property_entry(
     ctx: &fresh_js::Ctx<'_>,
     obj: &Object<'_>,
 ) -> Option<TextPropertyEntry> {
-    let text: String = obj.get("text").ok()?;
-    let properties: HashMap<String, serde_json::Value> = obj
-        .get::<_, Object>("properties")
-        .ok()
-        .map(|props_obj| {
-            let mut map = HashMap::new();
-            for key in props_obj.keys::<String>().flatten() {
-                if let Ok(v) = props_obj.get::<_, Value>(&key) {
-                    map.insert(key, js_to_json(ctx, v));
-                }
-            }
-            map
-        })
-        .unwrap_or_default();
-
-    // Parse optional style field
-    let style: Option<fresh_core::api::OverlayOptions> =
-        obj.get::<_, Object>("style").ok().and_then(|style_obj| {
-            let json_val = js_to_json(ctx, Value::from_object(style_obj));
-            serde_json::from_value(json_val).ok()
-        });
-
-    // Parse optional inlineOverlays array
-    let inline_overlays: Vec<fresh_core::text_property::InlineOverlay> = obj
-        .get::<_, fresh_js::Array>("inlineOverlays")
-        .ok()
-        .map(|arr| {
-            arr.iter::<Object>()
-                .flatten()
-                .filter_map(|item| {
-                    let json_val = js_to_json(ctx, Value::from_object(item));
-                    serde_json::from_value(json_val).ok()
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let pad_to_chars: Option<u32> = obj
-        .get::<_, f64>("padToChars")
-        .ok()
-        .map(|v| v.max(0.0) as u32);
-    let truncate_to_chars: Option<u32> = obj
-        .get::<_, f64>("truncateToChars")
-        .ok()
-        .map(|v| v.max(0.0) as u32);
-
-    let segments: Vec<fresh_core::text_property::StyledSegment> = obj
-        .get::<_, fresh_js::Array>("segments")
-        .ok()
-        .map(|arr| {
-            arr.iter::<Object>()
-                .flatten()
-                .filter_map(|item| {
-                    let json_val = js_to_json(ctx, Value::from_object(item));
-                    serde_json::from_value(json_val).ok()
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    Some(TextPropertyEntry {
-        text,
-        properties,
-        style,
-        inline_overlays,
-        segments,
-        pad_to_chars,
-        truncate_to_chars,
-    })
+    TextPropertyEntry::from_plugin(&js_to_json(ctx, Value::from_object(obj.clone())))
 }
 
 /// Pending response senders type alias
@@ -3297,6 +3230,10 @@ impl JsEditorApi {
     ///
     /// The path may be a file or a directory. Use `fileStat` for more detailed
     /// information.
+    ///
+    /// The web client answers with a promise of the same value (its files
+    /// are the workspace server's), so a plugin that runs there awaits it;
+    /// awaiting the editor's answer costs nothing.
     pub fn file_exists(
         &self,
         #[plugin_api(ts_type = "string | LocalPath | WindowPath | AuthorityPath")]
@@ -3310,6 +3247,10 @@ impl JsEditorApi {
     /// The file is read as a UTF-8 string. Returns `null` if the file does not
     /// exist, cannot be read, or is not valid UTF-8, so binary files cannot be
     /// read this way.
+    ///
+    /// The web client answers with a promise of the same value (its files
+    /// are the workspace server's), so a plugin that runs there awaits it;
+    /// awaiting the editor's answer costs nothing.
     pub fn read_file(
         &self,
         #[plugin_api(ts_type = "string | LocalPath | WindowPath | AuthorityPath")]
@@ -3325,6 +3266,10 @@ impl JsEditorApi {
     /// exists — use `replaceFile` to replace a file deliberately.
     ///
     /// @param content - UTF-8 string to write
+    ///
+    /// The web client answers with a promise of the same value (its files
+    /// are the workspace server's), so a plugin that runs there awaits it;
+    /// awaiting the editor's answer costs nothing.
     pub fn write_file(
         &self,
         #[plugin_api(ts_type = "string | LocalPath | WindowPath | AuthorityPath")]
@@ -3344,6 +3289,10 @@ impl JsEditorApi {
     /// user asked for again. The write is atomic: the content goes to a temp
     /// file which is renamed over the destination, so a reader sees either the
     /// old file or the new one, never a partial one.
+    ///
+    /// The web client answers with a promise of the same value (its files
+    /// are the workspace server's), so a plugin that runs there awaits it;
+    /// awaiting the editor's answer costs nothing.
     pub fn replace_file(
         &self,
         #[plugin_api(ts_type = "string | LocalPath | WindowPath | AuthorityPath")]
@@ -3367,6 +3316,10 @@ impl JsEditorApi {
     ///   const fullPath = editor.pathJoin("/home/user", e.name);
     /// }
     /// ```
+    ///
+    /// The web client answers with a promise of the same value (its files
+    /// are the workspace server's), so a plugin that runs there awaits it;
+    /// awaiting the editor's answer costs nothing.
     #[plugin_api(ts_return = "DirEntry[]")]
     pub fn read_dir<'js>(
         &self,
@@ -3412,6 +3365,10 @@ impl JsEditorApi {
     /// Create a directory (and all parent directories) recursively on the
     /// path's filesystem. Returns true if the directory was created or already
     /// exists.
+    ///
+    /// The web client answers with a promise of the same value (its files
+    /// are the workspace server's), so a plugin that runs there awaits it;
+    /// awaiting the editor's answer costs nothing.
     pub fn create_dir(
         &self,
         #[plugin_api(ts_type = "string | LocalPath | WindowPath | AuthorityPath")]
@@ -5722,6 +5679,55 @@ impl JsEditorApi {
                 hints: parsed_hints,
             })
             .is_ok())
+    }
+
+    #[plugin_api(section = "Document Structure")]
+    /// Declare what the line starting at `lineStart` is in the document
+    /// a compose view of the buffer shows (`DocumentLine`): its block, how
+    /// it continues the one above, and its markup.
+    ///
+    /// A client that draws a compose view as a document — the web client,
+    /// in a proportional font, with sized headings, flowing paragraphs and
+    /// tables — draws the buffer's lines as these blocks. There the blocks
+    /// take the place of the buffer's compose-only conceals, soft breaks,
+    /// virtual lines and virtual text, which draw the same document in
+    /// character cells; its overlays still style the text. The terminal
+    /// editor draws compose views in cells: it checks the declaration and
+    /// keeps nothing of it.
+    ///
+    /// Throws when `line` is not a `DocumentLine`.
+    pub fn add_document_line<'js>(
+        &self,
+        ctx: fresh_js::Ctx<'js>,
+        buffer_id: u32,
+        namespace: String,
+        line_start: u32,
+        #[plugin_api(ts_type = "DocumentLine")] line: fresh_js::Value<'js>,
+    ) -> fresh_js::Result<bool> {
+        let _ = (buffer_id, namespace, line_start);
+        fresh_js::serde::from_value::<fresh_core::api::DocumentLine>(line)
+            .map(|_| true)
+            .map_err(|e| throw_js(&ctx, &format!("addDocumentLine: {}", e)))
+    }
+
+    /// Remove namespace `namespace`'s document lines that start in
+    /// `[start, end)` (`addDocumentLine`).
+    pub fn clear_document_lines_in_range(
+        &self,
+        buffer_id: u32,
+        namespace: String,
+        start: u32,
+        end: u32,
+    ) -> bool {
+        let _ = (buffer_id, namespace, start, end);
+        true
+    }
+
+    /// Remove all of namespace `namespace`'s document lines
+    /// (`addDocumentLine`).
+    pub fn clear_document_line_namespace(&self, buffer_id: u32, namespace: String) -> bool {
+        let _ = (buffer_id, namespace);
+        true
     }
 
     #[plugin_api(section = "File Explorer")]

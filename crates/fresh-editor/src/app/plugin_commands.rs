@@ -1818,23 +1818,12 @@ impl Editor {
         let Some(session) = self.windows.get_mut(&id) else {
             return;
         };
-        match value {
-            Some(v) => {
-                session
-                    .plugin_state
-                    .entry(plugin_name)
-                    .or_default()
-                    .insert(key, v);
-            }
-            None => {
-                if let Some(map) = session.plugin_state.get_mut(&plugin_name) {
-                    map.remove(&key);
-                    if map.is_empty() {
-                        session.plugin_state.remove(&plugin_name);
-                    }
-                }
-            }
-        }
+        crate::workspace_server::host::registry::set_plugin_state(
+            &mut session.plugin_state,
+            plugin_name,
+            key,
+            value,
+        );
 
         // Per-session plugin state carries a session's *identity* (the
         // Orchestrator writes `project_path` / `shared_worktree` here right
@@ -2658,7 +2647,8 @@ impl Editor {
         git_ref: Option<String>,
         callback_id: JsCallbackId,
     ) {
-        use super::diff_baselines::{BaselineEntry, BaselineSpec};
+        use super::diff_baselines::BaselineEntry;
+        use crate::services::diff_baseline::BaselineSpec;
 
         let buffer_id = self.resolve_buffer_id(buffer_id);
         // Like every buffer command, registration names one of the active
@@ -2680,49 +2670,13 @@ impl Editor {
             state.buffer.file_path().map(|p| p.to_path_buf())
         };
 
-        let spec = match kind.as_str() {
-            "saved" => BaselineSpec::Saved,
-            "disk" | "gitRef" | "gitIndex" => {
-                let Some(path) = path else {
-                    self.plugin_manager.read().unwrap().reject_callback(
-                        callback_id,
-                        "buffer has no file path to baseline against".to_string(),
-                    );
-                    return;
-                };
-                match kind.as_str() {
-                    "disk" => BaselineSpec::Disk { path },
-                    _ => {
-                        let git_ref = match kind.as_str() {
-                            "gitRef" => match git_ref {
-                                Some(r) if !r.trim().is_empty() => Some(r),
-                                _ => {
-                                    self.plugin_manager.read().unwrap().reject_callback(
-                                        callback_id,
-                                        "gitRef baseline requires a ref".to_string(),
-                                    );
-                                    return;
-                                }
-                            },
-                            _ => None, // gitIndex
-                        };
-                        let cwd = path
-                            .parent()
-                            .map(|p| p.to_path_buf())
-                            .unwrap_or_else(|| std::path::PathBuf::from("."));
-                        BaselineSpec::Git {
-                            cwd,
-                            file_path: path,
-                            git_ref,
-                        }
-                    }
-                }
-            }
-            other => {
+        let spec = match BaselineSpec::of(&kind, path, git_ref) {
+            Ok(spec) => spec,
+            Err(e) => {
                 self.plugin_manager
                     .read()
                     .unwrap()
-                    .reject_callback(callback_id, format!("unknown baseline kind: {other:?}"));
+                    .reject_callback(callback_id, e);
                 return;
             }
         };
@@ -2765,7 +2719,7 @@ impl Editor {
     fn spawn_baseline_load(
         &mut self,
         baseline_id: u64,
-        spec: super::diff_baselines::BaselineSpec,
+        spec: crate::services::diff_baseline::BaselineSpec,
         callback_id: JsCallbackId,
         is_registration: bool,
     ) {
@@ -2840,7 +2794,8 @@ impl Editor {
         baseline_id: u64,
         callback_id: JsCallbackId,
     ) {
-        use super::diff_baselines::{diff_against_saved, BaselineSpec, FIDELITY_EXACT};
+        use super::diff_baselines::diff_against_saved;
+        use crate::services::diff_baseline::{BaselineSpec, FIDELITY_EXACT};
 
         let buffer_id = self.resolve_buffer_id(buffer_id);
         let store = self.diff_baselines.clone();
@@ -2878,7 +2833,7 @@ impl Editor {
                     Ok(fresh_core::api::DiffBaselineResult {
                         revision: state.buffer.version(),
                         fidelity: FIDELITY_EXACT.to_string(),
-                        hunks: super::diff_baselines::diff_texts(&content.text, &new_text),
+                        hunks: crate::services::diff_baseline::diff_texts(&content.text, &new_text),
                     })
                 }
             }
@@ -2929,7 +2884,7 @@ impl Editor {
                 .content
                 .as_ref()
                 .ok_or_else(|| "new baseline content not loaded".to_string())?;
-            Ok(super::diff_baselines::diff_contents(old, new))
+            Ok(crate::services::diff_baseline::diff_contents(old, new))
         })();
         match result {
             Ok(value) => {
@@ -2975,17 +2930,10 @@ impl Editor {
             let state = window
                 .buffer_state_mut(id)
                 .ok_or_else(|| format!("{name} is not open"))?;
-            if binary || state.buffer.is_binary() {
+            if binary {
                 return Err(format!("{name} is a binary file"));
             }
-            if state.buffer.is_large_file() {
-                return Err(format!("{name} is too large to compare"));
-            }
-            let len = state.buffer.len();
-            let bytes = state
-                .buffer
-                .get_text_range_mut(0, len)
-                .map_err(|e| format!("cannot read {name}: {e}"))?;
+            let bytes = state.buffer.text_to_compare(&name)?;
             Ok((bytes, state.buffer.version()))
         };
         let ((left, left_version), (right, right_version)) =
@@ -3000,16 +2948,7 @@ impl Editor {
                 }
             };
         let diff = move || {
-            let lines = |text: &[u8]| text.split_inclusive(|b| *b == b'\n').count() as u32;
-            let value = fresh_core::api::CompareResult {
-                hunks: fresh_core::diff::compare_texts(&left, &right),
-                left_lines: lines(&left),
-                right_lines: lines(&right),
-                left_len: left.len(),
-                right_len: right.len(),
-                left_version,
-                right_version,
-            };
+            let value = fresh_core::diff::compare(&left, &right, left_version, right_version);
             serde_json::to_string(&value).map_err(|e| e.to_string())
         };
         match (&self.tokio_runtime, &self.async_bridge) {
@@ -3175,7 +3114,7 @@ impl Editor {
         ranges: Vec<(u32, u32)>,
         callback_id: JsCallbackId,
     ) {
-        use super::diff_baselines::{slice_lines, BaselineContent, BaselineSpec};
+        use crate::services::diff_baseline::{slice_lines, BaselineContent, BaselineSpec};
 
         let store = self.diff_baselines.clone();
         let result: Result<Vec<Vec<String>>, String> = (|| {
@@ -3241,7 +3180,7 @@ impl Editor {
         baseline_id: u64,
         callback_id: JsCallbackId,
     ) {
-        use super::diff_baselines::BaselineSpec;
+        use crate::services::diff_baseline::BaselineSpec;
         let spec = match self.diff_baselines.inner.lock() {
             Ok(inner) => inner.entries.get(&baseline_id).map(|e| e.spec.clone()),
             Err(_) => None,
@@ -4665,8 +4604,9 @@ mod tests {
     /// the wrong backend.
     #[test]
     fn a_baseline_loads_through_the_window_that_owns_it() {
-        use crate::app::diff_baselines::{BaselineEntry, BaselineSpec};
+        use crate::app::diff_baselines::BaselineEntry;
         use crate::model::encoding::Encoding;
+        use crate::services::diff_baseline::BaselineSpec;
         let (mut editor, temp) = make_editor();
         let path = temp.path().join("wide.txt");
         let utf16: Vec<u8> = [0xFF, 0xFE]

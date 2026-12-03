@@ -1332,12 +1332,14 @@ async fn handle_request(
 
 /// Result of the parallel preparation phase for a single plugin.
 /// Contains everything needed to execute the plugin — no further I/O or transpilation required.
-struct PreparedPlugin {
-    name: String,
-    path: PathBuf,
-    js_code: String,
-    i18n: Option<HashMap<String, HashMap<String, String>>>,
-    dependencies: Vec<String>,
+pub struct PreparedPlugin {
+    pub name: String,
+    pub path: PathBuf,
+    /// The plugin compiled to one script (its imports bundled in).
+    pub js_code: String,
+    /// Its strings, `{ locale: { key: template } }`.
+    pub i18n: Option<HashMap<String, HashMap<String, String>>>,
+    pub dependencies: Vec<String>,
     /// `.d.ts` emit for the plugin source, produced by oxc's
     /// isolated-declarations transformer. Present on every successful
     /// TS/JS prepare; callers can use it to assemble a consolidated
@@ -1345,7 +1347,7 @@ struct PreparedPlugin {
     /// public types without manual `as`-casts. `None` only when
     /// isolated-declarations emit failed outright — the plugin still
     /// loads at runtime.
-    declarations: Option<String>,
+    pub declarations: Option<String>,
 }
 
 /// Prepare a plugin for execution: read source, transpile, extract dependencies.
@@ -1567,22 +1569,32 @@ async fn load_plugin_internal(
 /// Load all plugins from a directory with config support
 /// Returns (errors, discovered_plugins) where discovered_plugins contains all
 /// found plugin files with their configs (respecting enabled state from provided configs)
-async fn load_plugins_from_dir_with_config_internal(
-    runtime: Rc<RefCell<QuickJsBackend>>,
-    plugins: &mut HashMap<String, TsPluginInfo>,
-    dir: &Path,
-    plugin_configs: &HashMap<String, PluginConfig>,
-) -> (Vec<String>, HashMap<String, PluginConfig>) {
-    tracing::debug!(
-        "load_plugins_from_dir_with_config_internal: scanning directory {:?}",
-        dir
-    );
+/// A plugin directory's enabled plugins, each read and compiled to
+/// JavaScript with its strings and dependencies, in the order they load
+/// (dependencies first): what the editor runs, and what the workspace server
+/// gives a client that runs the editor's plugins itself (`plugins.list`).
+pub struct PreparedDir {
+    pub plugins: Vec<PreparedPlugin>,
+    /// Why a plugin could not be prepared, one line each.
+    pub errors: Vec<String>,
+    /// Every plugin found in the directory, enabled or not, with its config.
+    pub discovered: HashMap<String, PluginConfig>,
+}
+
+/// Prepare `dir`'s plugins (see [`PreparedDir`]); `plugin_configs` says which
+/// are disabled. Reading and compiling run in parallel, one thread a plugin.
+pub fn prepare_dir(dir: &Path, plugin_configs: &HashMap<String, PluginConfig>) -> PreparedDir {
+    tracing::debug!("prepare_dir: scanning directory {:?}", dir);
     let mut errors = Vec::new();
     let mut discovered_plugins: HashMap<String, PluginConfig> = HashMap::new();
 
     if !dir.exists() {
         tracing::warn!("Plugin directory does not exist: {:?}", dir);
-        return (errors, discovered_plugins);
+        return PreparedDir {
+            plugins: Vec::new(),
+            errors,
+            discovered: discovered_plugins,
+        };
     }
 
     // First pass: scan directory and collect all plugin files
@@ -1611,7 +1623,11 @@ async fn load_plugins_from_dir_with_config_internal(
             let err = format!("Failed to read plugin directory: {}", e);
             tracing::error!("{}", err);
             errors.push(err);
-            return (errors, discovered_plugins);
+            return PreparedDir {
+                plugins: Vec::new(),
+                errors,
+                discovered: discovered_plugins,
+            };
         }
     }
 
@@ -1637,10 +1653,7 @@ async fn load_plugins_from_dir_with_config_internal(
         if config.enabled {
             enabled_plugins.push((plugin_name, path));
         } else {
-            tracing::info!(
-                "load_plugins_from_dir_with_config_internal: skipping disabled plugin '{}'",
-                plugin_name
-            );
+            tracing::info!("prepare_dir: skipping disabled plugin '{}'", plugin_name);
         }
     }
 
@@ -1720,19 +1733,38 @@ async fn load_plugins_from_dir_with_config_internal(
         }
     };
 
-    // Phase 2: Serial execution — run prepared JS in QuickJS (must be single-threaded)
+    let plugins = load_order
+        .into_iter()
+        .filter_map(|name| prepared_map.remove(&name))
+        .collect();
+    PreparedDir {
+        plugins,
+        errors,
+        discovered: discovered_plugins,
+    }
+}
+
+async fn load_plugins_from_dir_with_config_internal(
+    runtime: Rc<RefCell<QuickJsBackend>>,
+    plugins: &mut HashMap<String, TsPluginInfo>,
+    dir: &Path,
+    plugin_configs: &HashMap<String, PluginConfig>,
+) -> (Vec<String>, HashMap<String, PluginConfig>) {
+    let prepared = prepare_dir(dir, plugin_configs);
+    let mut errors = prepared.errors;
+    let discovered_plugins = prepared.discovered;
+
+    // Serial execution: run prepared JS in QuickJS (must be single-threaded)
     let exec_start = std::time::Instant::now();
-    for plugin_name in load_order {
-        if let Some(prepared) = prepared_map.get(&plugin_name) {
-            tracing::debug!(
-                "load_plugins_from_dir_with_config_internal: executing plugin '{}'",
-                plugin_name
-            );
-            if let Err(e) = execute_prepared_plugin(&runtime, plugins, prepared) {
-                let err = format!("Failed to execute plugin '{}': {}", plugin_name, e);
-                tracing::error!("{}", err);
-                errors.push(err);
-            }
+    for prepared in &prepared.plugins {
+        tracing::debug!(
+            "load_plugins_from_dir_with_config_internal: executing plugin '{}'",
+            prepared.name
+        );
+        if let Err(e) = execute_prepared_plugin(&runtime, plugins, prepared) {
+            let err = format!("Failed to execute plugin '{}': {}", prepared.name, e);
+            tracing::error!("{}", err);
+            errors.push(err);
         }
     }
     let exec_elapsed = exec_start.elapsed();
@@ -1744,10 +1776,9 @@ async fn load_plugins_from_dir_with_config_internal(
     );
 
     tracing::debug!(
-        "load_plugins_from_dir_with_config_internal: finished. Discovered {} plugins, {} errors (prep: {:?}, exec: {:?})",
+        "load_plugins_from_dir_with_config_internal: finished. Discovered {} plugins, {} errors (exec: {:?})",
         discovered_plugins.len(),
         errors.len(),
-        prep_elapsed,
         exec_elapsed
     );
 

@@ -177,7 +177,88 @@ so they work on any host.
 **The client is the editor** (`app/`): layout, views, cursors, undo,
 search, the palette and every decoration and marker live there, and
 features are client plugins (`app/plugins/`) on a browser-native panel
-API. Its keys and settings are the editor's: the keymap as the editor
+API, and the editor's own plugins (`crates/fresh-editor/plugins/*.ts`)
+run here on the editor's plugin API (`app/js/editor_plugins.js`, from
+`plugins.list`): the editor's `getEditor()` / `registerHandler` globals,
+a scope of their own each, and `editor.*` over this client. That API comes
+over in stages; `RUNS` names the plugins whose every call it answers
+(`git_statusbar`, `goto_with_selection`, `git_gutter`, `diff_nav`,
+`git_find_file`, `find_references`: the language server's references and
+implementations are listed by it, as in the editor; `git_blame`;
+`git_grep`, whose prompt toolbar is a widget panel;
+`diagnostics_panel`, in the utility dock, which replaced `lsp.js`'s own
+diagnostics panel; `git_log`, a buffer group — its toolbar, log and the
+selected commit's diff as panels of one tab — which replaced `git.js`'s
+log; `compare_files`, two files side by side in a buffer group whose
+panels show the files' own buffers, diffed by the server with the
+editor's own diff (`doc.compare`) and scrolled together by the editor's
+own line mapping (the WebAssembly module's `sync_map`), which replaced
+`compare.js`; `code-tour`, a tour's steps and prose — its markdown drawn
+by the editor's own markdown code, on the server — in the utility dock,
+each step's file opened at its lines in the pane the tour started from,
+the open tours kept in the workspace's window state, which replaced
+`tours.js`; `markdown_compose`, a Markdown file composed in place, the
+lines offered to it as drawn (`lines_changed`) as the editor offers them,
+which replaced `markdown.js`'s compose view; that plugin's Contents panel
+stays, as `markdown_contents.js`, until the editor's `markdown_toc` runs
+here), and a client plugin that does what one of those does is removed.
+
+`markdown_compose` is the one Markdown parser, and draws for both clients
+from one parse. For the terminal it conceals the markup, reflows
+paragraphs by soft breaks at the compose width, frames tables and draws
+code blocks with box-drawing virtual lines, all `composeOnly`. For a
+document it also declares what each line is (`addDocumentLine`: a
+heading and its level, a paragraph, a list item with its indent as
+written (the column its text starts at, where a nested item puts its
+marker) and marker, a quote and its depth, a code line, a table row with
+its cells and the delimiter row's alignment, a rule; whether the line
+continues the block above; an underline (`===`, `---`) that makes the
+paragraph above it a heading; its markup). A compose view of a buffer
+with document lines is drawn by `app/js/doc.js` as a web document, in a
+proportional font: sized headings (setext ones too, their underline
+hidden), paragraphs the browser wraps, lists laid out at their source
+columns, quotes, code blocks in the editor's font with their language,
+HTML tables, folding by section. There the blocks take the place of the
+compose-only conceals, soft breaks, virtual lines and virtual text (any
+plugin's, by that rule, not by plugin); overlays still style the text,
+and a line's markup shows as written, dim, while a cursor is on it. No
+line is drawn before the buffer's plugins have had it: a frame that would
+draw a line not yet offered (or offered in a batch its handlers have not
+run) offers it and leaves the last frame as it was, and the frame after
+draws it as declared. Home and End go to the start and end of the line as
+drawn (a wrapped paragraph's visual line); Alt+drag selects the block
+between the bytes drawn under its corners (their source lines and
+columns). The scrollbar is the document's: each block's height is kept
+line by line with the text (`docindex.js`, chunked sums), and only a block
+whose drawing changed is laid out unseen and measured again (its lines
+edited or redeclared, their decorations, a fold over it, a cursor entering
+or leaving it; every block once when the width changes), so the thumb's
+place and size, and a click or drag on it, are by the document's real
+height. An edit moves the lines the plugins have seen as the editor moves
+them (`adjust_seen_byte_ranges_for_edit`): only the lines it touched are
+offered again; a document opened is offered all its lines once. The terminal editor checks a
+declaration (an invalid one throws) and keeps nothing of it: it draws its
+compose views in cells. A buffer
+group (`createBufferGroup`) is a tab of the split it was made in: shown,
+its panels (splits without tabs of their own) take the split's place
+under its tab bar; another of the split's tabs shown puts the split back,
+and closing the group's tab closes its panels' buffers. Made `inTabOf`
+the buffer whose tab the split shows, it is shown in that tab instead,
+as the editor shows it: the tab stays the buffer's (its name, its place,
+closing it closes the group too), and the group closes when that tab
+leaves the split. `markdown_compose`'s dual mode is such a group: the
+file's source beside its document, kept at the same line by a scroll-sync
+group (`createScrollSyncGroup`, whichever side scrolls). A plugin's
+widget panels (`mountWidgetPanel`, `setPromptToolbar`) are the server's to
+lay out and run (`widget.*`, below): `app/js/widgets.js` draws the cells it
+answers, in place of the buffer's text or under the prompt, and sends the
+pointer, keys and typed text back; the events go to the owning plugin's
+`widget_event` hook. `getConfig` is the editor's configuration for the
+workspace (`config.get`), and `getKeybindingLabel` the editor's labels
+(`keymap.get`'s `labels`, and a mode's from `keys.parse`). The editor's
+own marks of unsaved changes (a gutter bar and a scrollbar mark on each
+line that differs from the saved file) are drawn here too
+(`app/js/unsaved.js`, from the server's `doc.unsaved`). Its keys and settings are the editor's: the keymap as the editor
 resolves it (`keymap.get`), each action run as the client's command
 (`app/js/keymap.js` maps them; a key whose action the client has no
 command for does nothing, and the client's own commands keep their keys
@@ -272,7 +353,10 @@ Operations:
   dirs: [{name, path}]}`; a host is connected once and kept), and
   `machine.git` (`{host, path}`: whether git, run there, says the folder
   is in a work tree: `{repo, folder, toplevel}`)
-- `fs.list`, `fs.stat`, `fs.read`, `fs.write`, `fs.find`, `fs.create`,
+- `fs.list`, `fs.stat`, `fs.read`, `fs.write`, `fs.find` (`{query,
+  hidden, dir}`: the editor's project listing, matched by its fuzzy matcher;
+  `hidden` adds the hidden files git does not track; `dir` lists the files
+  under that folder instead, by their paths in it), `fs.create`,
   `fs.rename`, `fs.delete`, `fs.copy`, `fs.watch`, `fs.unwatch`,
   `search.project`
 - `doc.new` (an untitled document), `doc.open` (`{path}`, or `{untitled:
@@ -281,7 +365,9 @@ Operations:
   `doc.window` (`{around, before, after, bytes}`: lines around a byte, at
   most `bytes` on either side; a window of a huge line starts or ends inside
   it, on a character boundary, and says so with `head_cut` / `tail_cut`),
-  `doc.text`, `doc.search`, `doc.line_start`, `doc.edit`,
+  `doc.text`, `doc.search`, `doc.line_start`, `doc.edit`, `doc.unsaved`
+  (`{version, ranges}`: where the document differs from its saved text,
+  the editor's own diff, at that log version),
   `doc.save` (`force` to overwrite an external change; an untitled
   document has no file to save to: `bad_request`), `doc.save_as` (`{doc,
   path, overwrite}`: write it to `path` and bind it there; `exists` when a
@@ -296,8 +382,10 @@ Operations:
   it up again when the server restarts), `term.input` (`{term, data}` as text, or `data64` as base64 bytes), `term.resize`,
   `term.attach` (the replay, and `{name, command, agent, title, state}`),
   `term.close`
-- `proc.run` (`{program, args, cwd}`: answers `{proc}`; `proc.exit`
-  says how it ended), `proc.kill` (`{proc}`: the process and its process
+- `proc.run` (`{program, args, cwd, stdout_to, host}`: answers `{proc}`;
+  `proc.exit` says how it ended; with `host`, it runs on the server's own
+  computer whatever host the workspace is on, as the editor's
+  `spawnHostProcess` does, under the host's Workspace Trust), `proc.kill` (`{proc}`: the process and its process
   group are stopped on the host; answers `{killed}`, whether it was
   running; a piped process too), `proc.pipe` (`{program, args, cwd,
   env}`: a process whose standard streams are piped to the client —
@@ -333,6 +421,95 @@ Operations:
   written to the user's config file through the editor's own writer (the
   file the terminal editor reads; `bad_request` for another name or a value
   of the wrong type); every client then hears `settings.changed`
+- `i18n.strings` (`{prefix}`): the editor's own words under `prefix`
+  (`"lsp."`) in its locale, each it lacks in English, as its `t!` finds
+  them: `{strings: {key: text}}`
+- `keys.parse` (`{keys}`): keys in any spelling the editor reads
+  (`Return`, `asterisk`: a plugin's mode bindings), each as `keymap.get`
+  writes keys (`{keys}`, null for one it cannot read)
+- `plugins.list`: the editor's plugins, for a client that runs them itself
+  (`{plugins: [{name, js, strings}], errors}`): every one the editor loads
+  (the bundled ones, the user's, the packages'), enabled and ordered as its
+  configuration for the viewed workspace has them, compiled to one script
+  by the editor's own compiler, with its strings (`editor.t`'s templates)
+  in the editor's locale (`src/workspace_server/host/plugins.rs`)
+- `plugin.read_dir` (`{path}`): a folder's entries as the editor's plugin
+  API reads them (`editor.readDir`, through the editor's own
+  `PluginFilesystem`): `{entries: [{name, is_file, is_dir}]}`, none when
+  it cannot be read
+- `window_state.get`: the plugins' window state for the viewed workspace
+  (`editor.getWindowState`), `{state: {plugin: {key: value}}}`, and
+  `window_state.set` (`{plugin, key, value, workspace?}`; null deletes;
+  `workspace` names another open workspace, the editor's other window, by
+  its id): kept in the workspace's file as `session_plugin_state`, where
+  the editor's windows
+  keep theirs, set by the editor's own setter
+  (`registry::set_plugin_state`); a server that keeps no workspaces, or a
+  workspace not kept, refuses them
+- `global_state.get`: the plugins' global state (`editor.getGlobalState`),
+  `{state: {plugin: {key: value}}}`, read from the editor's data folder as
+  it is now, and `global_state.set` (`{plugin, key, value}`; null
+  deletes): written there by the editor's own writer
+  (`plugin_global_state::write_plugin_state_keys`), one file a plugin,
+  shared with every editor on the machine
+- `plugin.create_dir` (`{path}`) and `plugin.replace_file` (`{path,
+  text}`): the editor's `createDir` (the folder and those above it) and
+  `replaceFile` (written atomically, replacing the file), through the
+  editor's own `PluginFilesystem` on the workspace's filesystem:
+  `{ok}`; a replaced file is announced as changed
+- `widget.*`: plugin widget panels (`mountWidgetPanel`), laid out by
+  the server with the editor's own panel code (the description a
+  pane-mounted panel has in the terminal, and the behaviour behind it,
+  `app::panel_host::PanelHost`) and sent back folded into cells, so a
+  client that runs the editor's plugins draws them without a second
+  implementation (`src/workspace_server/host/widgets.rs`). A panel is the
+  client's own, named by `{plugin, panel}`; it goes with the client.
+  - `widget.mount` (`{plugin, panel, spec, options, width, height,
+    theme}`: `spec` and `options` as the plugin API has them, the box in
+    cells, `theme` a key `theme.list` names), `widget.update` (`{plugin,
+    panel, spec}`), `widget.unmount` (`{plugin, panel}`), `widget.mutate`
+    (`{plugin, panel, mutation}`), `widget.command` (`{plugin, panel,
+    action}`), `widget.resize` (`{plugin, panel, width, height}`),
+    `widget.theme` (`{theme}`: every panel of the client; answers
+    `{frames}`)
+  - `widget.pointer` (`{plugin, panel, input}`; `input` is `{kind:
+    "press"|"release"|"move"|"wheel", x, y, button: "left"|"right"|"middle",
+    clicks, delta, axis: "vertical"|"horizontal", ctrl, alt, shift}`, at a
+    cell of the box), `widget.key` (`{plugin, panel, key, mode_bound}`:
+    one key in the editor's notation, `Down`, `S-Tab`, `C-c`, `a`; a chord,
+    and a mode's dialog-wide shortcut, are the client's to resolve first;
+    `mode_bound` says the panel's mode binds the key), `widget.text`
+    (`{plugin, panel, text}`: into the focused field)
+  - Each answers the panel's frame: `{plugin, panel, rows, cursor,
+    focus_key, events, clipboard, paste, consumed, mode, pressed}`. `rows`
+    is one array per line of runs `{text, fg, bg, bold, dim, italic,
+    underline, reversed, strike}` (colours `#rrggbb`, null for the ground;
+    a wide glyph is one run character over two cells); `cursor` is `[x,
+    y]` or null; `events` are the `widget_event`s the plugin hears
+    (`{widget_key, event_type, payload, focus_key}`), in order;
+    `clipboard` is text a copy put there; `paste` asks the client for its
+    clipboard's text as `widget.text`; for `widget.key`, `consumed` says
+    the panel took the key (otherwise it is the client's own) and `mode`
+    that it is the panel's mode's binding to run; `pressed` (`[x, y]`) is
+    a press no widget took, on the panel's own surface
+  - `widget.toggle` (`{plugin, panel, key}`): the control under `key`
+    activated by name, focused or not (`toggleOverlayToolbarWidget`)
+  - `unsupported`: a page (`page`, `focusFollowsCursor`), a window embed,
+    draggable tree rows or board cards, and a tree's move preview
+- `config.get`: the editor's whole configuration as it resolves it for the
+  workspace viewed (`{config}`, the plugin API's `getConfig()`)
+- `config.indentation` (`{path, language}`, each optional): a buffer's
+  indentation as the editor resolves it when it opens one (the file's
+  `.editorconfig`, else the language's settings, else the editor's):
+  `{tab_size, use_tabs}`, as `listBuffers` reports them
+- `baseline.register` (`{path, kind, git_ref}`: the file at a git ref,
+  `kind` `gitRef`, in the git index, `gitIndex`, or on disk, `disk`; a
+  trusted workspace's; answers `{baseline}`), `baseline.refresh`,
+  `baseline.release` (`{baseline}`), `baseline.pair` (`{old, new}`: the
+  editor's line diff of two, `DiffBaselineResult`): diff baselines a
+  client holds on the server, as the editor's plugins ask for them
+  (`registerDiffBaseline` …); loading and diffing are the editor's own
+  (`src/services/diff_baseline.rs`), and go when the client does
 - `skin.list` (every skin's header), `host.stats` (the host's load, for skin
   readouts); `GET /skins/<id>/<path>` serves a built-in skin's files,
   `GET /workspaces/<ws>/skins/<id>/<path>` any skin's as that workspace
@@ -369,7 +546,10 @@ Events: `doc.ops`, `doc.saved`, `doc.renamed` (`{doc, from, info}`; `from`
 is null for an untitled document saved as a file),
 `doc.deleted` (`{doc, info}`), `doc.changed_on_disk` (`{doc, info}`),
 `doc.reloaded` (`{doc, lost, info}`), `doc.info` (`{doc, info}`, after `doc.set`), `doc.indexing`, `doc.indexed`,
-`lsp.diagnostics`, `term.data`, `term.size`, `term.exit`, `proc.exit`,
+`lsp.diagnostics` (`{doc, uri, version, items}`: `uri` is the one the
+language server names the document by), `lsp.published` (`{uri, items}`:
+every server's diagnostics of a file now, open or not, in the servers'
+terms; `hello` carries them all, as `published`), `term.data`, `term.size`, `term.exit`, `proc.exit`,
 `fs.changed`, `workspace.trusted` (with the available language servers),
 `lsp.status` (`{status}`, after a server was restarted or stopped, or said
 what it offers; `hello` carries it too, as `servers`),
@@ -382,8 +562,9 @@ to the clients of the workspace they concern; and to every client,
 `workspace.changed` (`{workspace}`: its name, folder, pin, or a retry),
 `orchestrator.folders` (`{folders}`) and `workspace.status` (`{workspace:
 id, status}`, when it changes). A workspace entry: `{id, name, label,
-root, host, folder, pinned, created, worktree, status, error}` — `label`
-the user's name, `error` (and no `status`) for one that could not be
+root, host, remote, folder, pinned, created, worktree, status, error}` —
+`label` the user's name, `remote` (`{kind, detail, connected}`, null on
+this machine) as the editor's `listWindows` names one on another machine, `error` (and no `status`) for one that could not be
 opened again.
 
 A workspace's `status`: `trusted`; `docs` and `modified` (open and unsaved
@@ -476,7 +657,7 @@ skin overrides them in its stylesheet (see Skins).
 | Variable | What it colours |
 |---|---|
 | `--bg`, `--fg` | the page and the editor text |
-| `--muted`, `--faint` | secondary text; line numbers and revealed Markdown markup |
+| `--muted`, `--faint` | secondary text; line numbers |
 | `--border`, `--panel` | separators; sidebars, docks, tab and top bars |
 | `--accent`, `--on-accent` | focus marks, primary buttons, toggles; text on them |
 | `--emphasis`, `--link` | highlighted names (keys, hashes, the brand); links |
@@ -493,7 +674,7 @@ skin overrides them in its stylesheet (see Skins).
 | `--bracket-rainbow-1` … `-6` | brackets by nesting depth (rainbow brackets) |
 | `--match-bg`, `--match-fg`, `--match-current-bg`, `--match-current-fg` | search matches |
 | `--search-scope-bg` | the range a find in selection searches |
-| `--code-bg` | code in documents and Markdown text |
+| `--code-bg` | inline code |
 | `--tour-step-bg`, `--diff-add-bg`, `--diff-remove-bg` | a tour's step line; added and removed lines |
 | `--git-added`, `--git-modified`, `--git-deleted` | git marks |
 | `--syntax-keyword`, `-string`, `-comment`, `-function`, `-type`, `-variable`, `-constant`, `-number`, `-operator`, `-punctuation` | syntax |
@@ -576,7 +757,7 @@ A skin is CSS against the client's stable structure. `<html>` carries
 | `#work` | `#bar` (a plugin bar), `#center` (`#editor-area`, `.sash`, `#right-dock`), `.sash`, `#dock` (`.dock-tabs`, `.dock-body`) |
 | `.sash` | a drag handle between two parts (`.sash.x` moves sideways, `.sash.y` up and down; `.dragging` while dragged): no size in the layout, its grip reaches 3px either side; a split's sash is its dividing line (its border) |
 | `#editor-area` | `.split.h` / `.split.v` of `.pane`s with a `.sash` between them; a pane is `.tabs` (`.tab`, `.tab.active`, `.x`) over `.surface`, or over `.term-box` (the terminal's screen) for a terminal's tab (`.pane.terminal`); the focused pane is `.pane.active`; while a tab is dragged, `<html>` has `.tab-dragging` and its landing place is `.tab.drop-before` / `.tab.drop-after` or `.pane.drop-into` |
-| `.surface` | a buffer: `.gutter`, `.text` (`.row`, `.row.current`), `.carets`, `.scrollbar` / `.thumb` and `.marks` (`.mark.lane0` git, `.lane1` search, `.lane2` diagnostics, `.mark.cursor`); in compose mode `.surface.compose` holds `.doc` / `.doc-content` / `.doc-body` (headings, `.doc-li`, `.doc-code`, `.doc-table`) |
+| `.surface` | a buffer: `.gutter`, `.text` (`.row`, `.row.current`), `.carets`, `.scrollbar` / `.thumb` and `.marks` (`.mark.lane0` the scrollbar markers and gutter marks: git's, unsaved changes, `.lane1` search, `.lane2` diagnostics, `.mark.cursor`) |
 | `#status` | `#status-left` (the message), `#status-right > span` (the facts; `.click` when clickable) |
 | `#prompt` | the palette and prompts: `.bar` (`.label`, `input`), `.list` (`.item`, `.item.sel`, `.d` its detail), `.hint` |
 | `#popup`, `.ctxmenu` | hover and other pop-ups; every menu — the menu bar's, their submenus and the context menus: `.menu-item` rows (`.check`, `.label`, `.keys`; `.hi` highlighted, `.sub`, `.disabled`), `hr` separators, `.checks` on a menu with a check column |
