@@ -126,7 +126,7 @@ Edit multiple locations simultaneously:
 | `Alt+Click` | Add a cursor at the click, or remove the cursor there |
 | `Esc` | Remove secondary cursors |
 
-`Alt+Click` keeps the cursors you already have; `Alt`+drag selects with the new cursor. A plain click returns to a single cursor. (Some terminals and window managers reserve `Alt+Click` for themselves — if so, it never reaches Fresh.)
+`Alt+Click` keeps the cursors you already have; `Alt`+drag selects with the new cursor, and `Alt+Click` inside a cursor's selection removes that cursor. The new cursor goes exactly where a plain click would put the caret, including past the end of a line when virtual space is on. A plain click returns to a single cursor. (Some terminals and window managers reserve `Alt+Click` for themselves — if so, it never reaches Fresh.)
 
 ![Four cursors, one on each client.currency, added with Ctrl+D; the status bar shows the cursor count](/images/editing-multiple-cursors.png)
 

@@ -126,6 +126,7 @@ mod tests {
             state.apply(
                 cursors,
                 &Event::AddCursor {
+                    sticky_column: None,
                     cursor_id: next_id,
                     position: cursor.position,
                     anchor: cursor.anchor,
@@ -242,6 +243,7 @@ mod tests {
         state.apply(
             &mut cursors,
             &Event::AddCursor {
+                sticky_column: None,
                 cursor_id: CursorId(1),
                 position: 3,
                 anchor: Some(0),

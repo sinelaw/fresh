@@ -324,8 +324,11 @@ impl Editor {
             modifiers.contains(KeyModifiers::SHIFT) || modifiers.contains(KeyModifiers::CONTROL);
         // Alt-click adds a cursor at the click, or removes the one already
         // there — as in VS Code and Zed. Only a bare Alt: Shift and Ctrl keep
-        // their meaning of extending the selection.
-        let add_cursor = modifiers.contains(KeyModifiers::ALT) && !extend_selection;
+        // their meaning of extending the selection. Where extra cursors would
+        // be invisible or meaningless it is a plain click.
+        let add_cursor = modifiers.contains(KeyModifiers::ALT)
+            && !extend_selection
+            && self.buffer_takes_alt_click_cursors(buffer_id);
 
         // Calculate clicked position in buffer
         let (toggle_fold_byte, onclick_action, click_target, cursor_snapshot) = if let Some(state) =
@@ -424,7 +427,7 @@ impl Editor {
                         .unwrap_or(*vs.buffer_tab_state().cursors.primary());
                     // Sorted by id so the logged batch, and which cursor an
                     // undo re-adds last, do not depend on hash order.
-                    let mut removed: Vec<(CursorId, usize, Option<usize>)> =
+                    let mut removed: Vec<(CursorId, usize, Option<usize>, Option<usize>)> =
                         if extend_selection || add_cursor {
                             Vec::new()
                         } else {
@@ -432,10 +435,10 @@ impl Editor {
                                 .cursors
                                 .iter()
                                 .filter(|(id, _)| *id != kept_id)
-                                .map(|(id, c)| (id, c.position, c.anchor))
+                                .map(|(id, c)| (id, c.position, c.anchor, c.sticky_column))
                                 .collect()
                         };
-                    removed.sort_by_key(|(id, _, _)| id.0);
+                    removed.sort_by_key(|(id, ..)| id.0);
                     (
                         kept_id,
                         cursor.position,
@@ -482,7 +485,6 @@ impl Editor {
             .filter(|state| {
                 click_target.row_overshoot > 0
                     && !extend_selection
-                    && !add_cursor
                     && state.buffer_settings.virtual_space.cursor_beyond_eol()
                     && cached_mappings
                         .as_ref()
@@ -531,19 +533,6 @@ impl Editor {
             return Ok(());
         }
 
-        if add_cursor {
-            return self.toggle_cursor_at_click(split_id, target_position);
-        }
-
-        // Move cursor to clicked position (respect shift for selection)
-        let new_anchor = if extend_selection {
-            Some(old_anchor.unwrap_or(old_position))
-        } else if deselect_on_move {
-            None
-        } else {
-            old_anchor
-        };
-
         // The goal column for later vertical movement is a *visual* column
         // (wide-char aware), not the byte column `offset_to_position` returns.
         // With virtual space on, a click past the end of a line keeps the
@@ -575,6 +564,28 @@ impl Editor {
             crate::primitives::display_width::visual_column_of(&state.buffer, target_position)
         });
 
+        // Everything above decides where the click puts a caret — byte,
+        // goal column, virtual line — and is the same for a plain click and
+        // an Alt-click. They differ only in what they do with it: a plain
+        // click moves the kept cursor there, an Alt-click adds one there.
+        if add_cursor {
+            return self.toggle_cursor_at_click(
+                split_id,
+                target_position,
+                new_sticky_column,
+                virtual_lines_below,
+            );
+        }
+
+        // Move cursor to clicked position (respect shift for selection)
+        let new_anchor = if extend_selection {
+            Some(old_anchor.unwrap_or(old_position))
+        } else if deselect_on_move {
+            None
+        } else {
+            old_anchor
+        };
+
         let move_event = Event::MoveCursor {
             cursor_id: kept_cursor_id,
             old_position,
@@ -592,11 +603,14 @@ impl Editor {
         // exactly as `Esc` does today.
         let mut events: Vec<Event> = removed_cursors
             .into_iter()
-            .map(|(cursor_id, position, anchor)| Event::RemoveCursor {
-                cursor_id,
-                position,
-                anchor,
-            })
+            .map(
+                |(cursor_id, position, anchor, sticky_column)| Event::RemoveCursor {
+                    cursor_id,
+                    position,
+                    anchor,
+                    sticky_column,
+                },
+            )
             .collect();
         let event = if events.is_empty() {
             move_event
@@ -648,8 +662,35 @@ impl Editor {
 
         Ok(())
     }
-    /// Alt-click: add a cursor at `target_position`, or remove the cursor
-    /// already sitting there (or whose selection covers it).
+
+    /// Whether an Alt-click in this buffer adds cursors. Not in a terminal
+    /// (live or scrollback), not where cursors are hidden, and not in a
+    /// read-only virtual buffer — a plugin's panel or list, whose own code
+    /// reads the one cursor it has. A read-only *file* keeps them: several
+    /// cursors still select and copy.
+    fn buffer_takes_alt_click_cursors(&self, buffer_id: BufferId) -> bool {
+        let window = self.active_window();
+        if window.is_terminal_buffer(buffer_id) {
+            return false;
+        }
+        let Some(state) = window.buffers.get(&buffer_id) else {
+            return false;
+        };
+        let read_only_virtual = state.editing_disabled
+            && window
+                .buffer_metadata
+                .get(&buffer_id)
+                .is_some_and(|m| m.is_virtual());
+        state.show_cursors && !read_only_virtual
+    }
+
+    /// Alt-click: add a cursor where the click puts a caret, or remove the
+    /// cursor already there (or whose selection covers the click).
+    ///
+    /// The caret — `position`, `sticky_column`, `virtual_lines_below` — is
+    /// the one [`Self::handle_editor_click`] computes for a plain click, so
+    /// with virtual space on the new cursor lands past the end of the line
+    /// where the click was, as a plain click's would.
     ///
     /// The added cursor becomes the primary, and the press arms a selection
     /// drag anchored at it, so Alt-drag selects with the new cursor while the
@@ -661,66 +702,110 @@ impl Editor {
     fn toggle_cursor_at_click(
         &mut self,
         split_id: crate::model::event::LeafId,
-        target_position: usize,
+        position: usize,
+        sticky_column: Option<usize>,
+        virtual_lines_below: usize,
     ) -> AnyhowResult<()> {
+        use crate::model::cursor::Cursor;
         use crate::model::event::Event;
+        use crate::model::virtual_space::{cursor_virtual_columns, cursor_virtual_lines};
+
+        // The caret the click names, as a cursor, so it can be compared with
+        // the live ones by the same key `Cursors::normalize_with_key` merges
+        // on: byte, then columns and lines into virtual space.
+        let mut caret = Cursor::new(position);
+        caret.sticky_column = sticky_column;
+        caret.virtual_lines_below = virtual_lines_below;
+
+        let existing = {
+            let state = self.active_state();
+            let mode = state.buffer_settings.virtual_space;
+            let key = |c: &Cursor| {
+                (
+                    c.position,
+                    cursor_virtual_columns(mode, &state.buffer, c),
+                    cursor_virtual_lines(mode, &state.buffer, c),
+                )
+            };
+            let caret_key = key(&caret);
+            let in_virtual_space = caret_key.1 > 0 || caret_key.2 > 0;
+            // A click on a cursor, or anywhere inside its selection, hits
+            // that cursor — as in VS Code. Adding a caret inside a selection
+            // instead would leave two overlapping cursors that never merge,
+            // and every keystroke after would land twice. A click out in
+            // virtual space is past every selection's text. Lowest id first,
+            // so which of several stacked cursors goes does not depend on
+            // hash order.
+            self.active_cursors()
+                .iter()
+                .filter(|(_, c)| match c.anchor {
+                    Some(_) => {
+                        !in_virtual_space
+                            && (c.selection_start()..=c.selection_end()).contains(&position)
+                    }
+                    None => key(c) == caret_key,
+                })
+                .min_by_key(|(id, _)| id.0)
+                .map(|(id, c)| (id, *c))
+        };
 
         let cursors = self.active_cursors();
-        // A click on a cursor, or anywhere inside its selection, hits that
-        // cursor — as in VS Code. Adding a caret inside a selection instead
-        // would leave two overlapping cursors that never merge, and every
-        // keystroke after would land twice. Lowest id first, so which of
-        // several stacked cursors goes does not depend on hash order.
-        let existing = cursors
-            .iter()
-            .filter(|(_, c)| {
-                let start = c.anchor.map_or(c.position, |a| a.min(c.position));
-                let end = c.anchor.map_or(c.position, |a| a.max(c.position));
-                (start..=end).contains(&target_position)
-            })
-            .min_by_key(|(id, _)| id.0)
-            .map(|(id, c)| (id, c.position, c.anchor));
-
         let event = match existing {
             Some(_) if cursors.count() <= 1 => return Ok(()),
-            Some((cursor_id, position, anchor)) => Event::RemoveCursor {
+            Some((cursor_id, c)) => Event::RemoveCursor {
                 cursor_id,
-                position,
-                anchor,
+                position: c.position,
+                anchor: c.anchor,
+                sticky_column: c.sticky_column,
             },
             None => Event::AddCursor {
                 cursor_id: cursors.next_id(),
-                position: target_position,
+                position,
                 anchor: None,
+                sticky_column,
             },
         };
-        let added = matches!(event, Event::AddCursor { .. });
+        let added = match event {
+            Event::AddCursor { cursor_id, .. } => Some(cursor_id),
+            _ => None,
+        };
 
         self.active_event_log_mut().append(event.clone());
         self.apply_event_to_active_buffer(&event);
 
-        if added {
-            // Keep the rows under the pointer, as a plain click does (#3407).
-            if let Some(view_state) = self
-                .active_window_mut()
-                .split_view_states_mut()
-                .get_mut(&split_id)
-            {
-                view_state
-                    .buffer_tab_state_mut()
-                    .viewport
-                    .hold_rows_while_head_at(target_position);
-            }
-            self.active_window_mut().mouse_state.drag = Some(
-                crate::app::types::PointerDrag::Selection(crate::app::types::SelectionDrag {
-                    pane: split_id,
-                    anchor: Some(target_position),
-                    word_end: None,
-                }),
-            );
-        } else {
+        let Some(added) = added else {
             self.active_window_mut().mouse_state.drag = None;
+            return Ok(());
+        };
+
+        // Keep the rows under the pointer, as a plain click does (#3407).
+        if let Some(view_state) = self
+            .active_window_mut()
+            .split_view_states_mut()
+            .get_mut(&split_id)
+        {
+            view_state
+                .buffer_tab_state_mut()
+                .viewport
+                .hold_rows_while_head_at(position);
         }
+        // Position history records where the click went, as for a plain
+        // click.
+        self.track_cursor_movement(&event);
+        // A virtual line below the buffer end is transient cursor state, not
+        // carried by events — set here as a plain click sets it.
+        if virtual_lines_below > 0 {
+            if let Some(c) = self.active_cursors_mut().get_mut(added) {
+                c.virtual_lines_below = virtual_lines_below;
+            }
+        }
+        self.active_window_mut().mouse_state.drag = Some(
+            crate::app::types::PointerDrag::Selection(crate::app::types::SelectionDrag {
+                pane: split_id,
+                anchor: Some(position),
+                word_end: None,
+            }),
+        );
 
         Ok(())
     }

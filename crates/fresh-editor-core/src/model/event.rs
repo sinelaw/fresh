@@ -180,6 +180,10 @@ pub enum Event {
         cursor_id: CursorId,
         position: usize,
         anchor: Option<usize>,
+        /// The cursor's goal column. Past the end of its line, with virtual
+        /// space on, this is what places it there.
+        #[serde(default)]
+        sticky_column: Option<usize>,
     },
 
     /// Remove a cursor (stores cursor state for undo)
@@ -187,6 +191,8 @@ pub enum Event {
         cursor_id: CursorId,
         position: usize,
         anchor: Option<usize>,
+        #[serde(default)]
+        sticky_column: Option<usize>,
     },
 
     /// Scroll the viewport
@@ -541,9 +547,11 @@ impl Event {
                 cursor_id,
                 position,
                 anchor,
+                sticky_column,
             } => {
                 // To undo adding a cursor, we remove it (store its state for redo)
                 Some(Self::RemoveCursor {
+                    sticky_column: *sticky_column,
                     cursor_id: *cursor_id,
                     position: *position,
                     anchor: *anchor,
@@ -553,9 +561,11 @@ impl Event {
                 cursor_id,
                 position,
                 anchor,
+                sticky_column,
             } => {
                 // To undo removing a cursor, we add it back
                 Some(Self::AddCursor {
+                    sticky_column: *sticky_column,
                     cursor_id: *cursor_id,
                     position: *position,
                     anchor: *anchor,

@@ -1651,6 +1651,7 @@ impl Editor {
                 // Create AddCursor event with the next cursor ID
                 let next_id = self.active_cursors().next_id();
                 let event = Event::AddCursor {
+                    sticky_column: None,
                     cursor_id: next_id,
                     position: cursor.position,
                     anchor: cursor.anchor,
@@ -1702,6 +1703,7 @@ impl Editor {
                 // Create AddCursor event with the next cursor ID
                 let next_id = self.active_cursors().next_id();
                 let event = Event::AddCursor {
+                    sticky_column: None,
                     cursor_id: next_id,
                     position: cursor.position,
                     anchor: cursor.anchor,
@@ -1733,6 +1735,7 @@ impl Editor {
                 // Create AddCursor event with the next cursor ID
                 let next_id = self.active_cursors().next_id();
                 let event = Event::AddCursor {
+                    sticky_column: None,
                     cursor_id: next_id,
                     position: cursor.position,
                     anchor: cursor.anchor,
@@ -1801,6 +1804,7 @@ impl Editor {
                 cursor_id,
                 position: cur.position,
                 anchor: cur.anchor,
+                sticky_column: cur.sticky_column,
             });
         }
 
@@ -1816,6 +1820,7 @@ impl Editor {
         for (i, &pos) in positions.iter().enumerate().skip(reuse) {
             let new_id = CursorId(next_free_id + i - reuse);
             events.push(Event::AddCursor {
+                sticky_column: None,
                 cursor_id: new_id,
                 position: pos,
                 anchor: None,

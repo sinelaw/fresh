@@ -747,50 +747,114 @@ pub fn clear_block_selection_if_active(cursors: &mut Cursors) {
     });
 }
 
-/// Convert block selection to multiple cursors with normal selections.
+/// Convert block selections to multiple cursors with normal selections.
 /// Each cursor will have a selection covering that line's portion of the block.
 /// This should be called before action processing so normal multi-cursor logic applies.
 /// Returns events to add the new cursors (if any).
+///
+/// Every cursor in block mode is converted — with several cursors, a block
+/// motion (`Alt+Shift+Down`) puts each of them in block mode. Converting only
+/// one left the others holding the byte range from their block's anchor to
+/// its head, which runs across line breaks, so the next keystroke replaced
+/// whole lines.
 fn convert_block_selection_to_cursors(
     state: &mut EditorState,
     cursors: &mut Cursors,
 ) -> (Vec<Event>, Vec<(CursorId, usize)>) {
     let mut events = Vec::new();
+    let mut pads = Vec::new();
 
-    // Check if any cursor has a block selection
+    // Every cursor with a block selection, in id order so the new cursors'
+    // ids do not depend on hash order.
     let block_virtual = state.buffer_settings.virtual_space.block_beyond_eol();
-    let block_info: Option<(CursorId, Position2D, Position2D)> =
-        cursors.iter().find_map(|(cursor_id, cursor)| {
-            if cursor.has_block_selection() {
-                let block_anchor = cursor.block_anchor?;
-                let mut cursor_2d = byte_to_2d(&state.buffer, cursor.position);
-                // The block column (sticky) may extend past the clipped byte
-                // column when virtual space is enabled for block selections.
-                if block_virtual {
-                    if let Some(sticky) = cursor.sticky_column {
-                        cursor_2d.column = cursor_2d.column.max(sticky);
-                    }
-                }
-                Some((cursor_id, block_anchor, cursor_2d))
-            } else {
-                None
+    let mut blocks: Vec<(CursorId, Position2D, Position2D)> = cursors
+        .iter()
+        .filter_map(|(cursor_id, cursor)| {
+            if !cursor.has_block_selection() {
+                return None;
             }
-        });
+            let block_anchor = cursor.block_anchor?;
+            let mut cursor_2d = byte_to_2d(&state.buffer, cursor.position);
+            // The block column (sticky) may extend past the clipped byte
+            // column when virtual space is enabled for block selections.
+            if block_virtual {
+                if let Some(sticky) = cursor.sticky_column {
+                    cursor_2d.column = cursor_2d.column.max(sticky);
+                }
+            }
+            Some((cursor_id, block_anchor, cursor_2d))
+        })
+        .collect();
+    blocks.sort_by_key(|(id, ..)| id.0);
 
-    let Some((primary_cursor_id, block_anchor, cursor_2d)) = block_info else {
-        return (events, Vec::new());
-    };
+    let mut next_cursor_id = cursors.next_id().0;
+    for (block_cursor_id, block_anchor, cursor_2d) in blocks {
+        let (cursor_positions, paddings) =
+            block_line_selections(state, block_anchor, cursor_2d, block_virtual);
 
-    // Calculate block rectangle bounds
+        // The block's own cursor takes a normal selection on the first line.
+        if let Some((position, anchor)) = cursor_positions.first().copied() {
+            if let Some(cursor) = cursors.get_mut(block_cursor_id) {
+                cursor.position = position;
+                cursor.anchor = if position != anchor {
+                    Some(anchor)
+                } else {
+                    None
+                };
+                cursor.clear_block_selection();
+            }
+        }
+
+        // Add new cursors for remaining lines, remembering each line's cursor
+        // id so the pending pads can be attributed to their line's cursor.
+        let mut line_cursor_ids: Vec<CursorId> = vec![block_cursor_id];
+        for (position, anchor) in cursor_positions.iter().copied().skip(1) {
+            let cursor_id = CursorId(next_cursor_id);
+            next_cursor_id += 1;
+            line_cursor_ids.push(cursor_id);
+            events.push(Event::AddCursor {
+                cursor_id,
+                sticky_column: None,
+                position,
+                anchor: if position != anchor {
+                    Some(anchor)
+                } else {
+                    None
+                },
+            });
+        }
+
+        pads.extend(
+            paddings
+                .into_iter()
+                .map(|(line_idx, spaces)| (line_cursor_ids[line_idx], spaces)),
+        );
+    }
+
+    (events, pads)
+}
+
+/// Per line of a block: `(position, anchor)` selections, and `(line index,
+/// spaces)` pending pads.
+type BlockLines = (Vec<(usize, usize)>, Vec<(usize, usize)>);
+
+/// One block's rectangle, line by line: the `(position, anchor)` of the
+/// normal selection each of its lines gets, and the pending pads. With
+/// virtual space, a line shorter than the rectangle's left edge gets a
+/// collapsed cursor at its content end plus a pad (spaces to the rectangle's
+/// edge, as `(line index, spaces)`) that a following character insertion
+/// materializes.
+fn block_line_selections(
+    state: &EditorState,
+    block_anchor: Position2D,
+    cursor_2d: Position2D,
+    block_virtual: bool,
+) -> BlockLines {
     let min_line = block_anchor.line.min(cursor_2d.line);
     let max_line = block_anchor.line.max(cursor_2d.line);
     let min_col = block_anchor.column.min(cursor_2d.column);
     let max_col = block_anchor.column.max(cursor_2d.column);
 
-    // Calculate cursor positions for each line. With virtual space, a line
-    // shorter than the rectangle's left edge gets a collapsed cursor at its
-    // content end plus a pending pad (spaces to the rectangle's edge) that a
-    // following character insertion materializes.
     let mut cursor_positions: Vec<(usize, usize)> = Vec::new(); // (position, anchor)
     let mut paddings: Vec<(usize, usize)> = Vec::new(); // (line_idx, spaces)
 
@@ -822,44 +886,7 @@ fn convert_block_selection_to_cursors(
         cursor_positions.push((position, anchor));
     }
 
-    // Update the primary cursor to have a normal selection on the first line
-    if let Some((position, anchor)) = cursor_positions.first().copied() {
-        if let Some(cursor) = cursors.get_mut(primary_cursor_id) {
-            cursor.position = position;
-            cursor.anchor = if position != anchor {
-                Some(anchor)
-            } else {
-                None
-            };
-            cursor.clear_block_selection();
-        }
-    }
-
-    // Add new cursors for remaining lines, remembering each line's cursor id
-    // so the pending pads can be attributed to their line's cursor.
-    let mut line_cursor_ids: Vec<CursorId> = vec![primary_cursor_id];
-    for (next_cursor_id, (position, anchor)) in
-        (cursors.next_id().0..).zip(cursor_positions.iter().copied().skip(1))
-    {
-        let cursor_id = CursorId(next_cursor_id);
-        line_cursor_ids.push(cursor_id);
-        events.push(Event::AddCursor {
-            cursor_id,
-            position,
-            anchor: if position != anchor {
-                Some(anchor)
-            } else {
-                None
-            },
-        });
-    }
-
-    let pads = paddings
-        .into_iter()
-        .map(|(line_idx, spaces)| (line_cursor_ids[line_idx], spaces))
-        .collect();
-
-    (events, pads)
+    (cursor_positions, paddings)
 }
 
 /// Get the matching close character for auto-pairing.
@@ -2986,6 +3013,7 @@ fn remove_secondary_cursors(cursors: &Cursors, events: &mut Vec<Event>) {
                 cursor_id,
                 position: cursor.position,
                 anchor: cursor.anchor,
+                sticky_column: cursor.sticky_column,
             });
         }
         // Clear the anchor (and reset deselect_on_move) for every cursor.
@@ -5100,6 +5128,7 @@ mod tests {
         state.apply(
             &mut cursors,
             &Event::AddCursor {
+                sticky_column: None,
                 position: 6, // "D"
                 cursor_id: CursorId(1),
                 anchor: None,
@@ -6622,6 +6651,7 @@ mod tests {
         state.apply(
             &mut cursors,
             &Event::AddCursor {
+                sticky_column: None,
                 position: 0,
                 cursor_id: CursorId(1),
                 anchor: None,
@@ -6716,6 +6746,7 @@ mod tests {
         state.apply(
             &mut cursors,
             &Event::AddCursor {
+                sticky_column: None,
                 position: 1,
                 cursor_id: CursorId(1),
                 anchor: None,
@@ -6881,6 +6912,7 @@ mod tests {
         state.apply(
             &mut cursors,
             &Event::AddCursor {
+                sticky_column: None,
                 position: 1,
                 cursor_id: CursorId(1),
                 anchor: None,
@@ -6891,6 +6923,7 @@ mod tests {
         state.apply(
             &mut cursors,
             &Event::AddCursor {
+                sticky_column: None,
                 position: 2,
                 cursor_id: CursorId(2),
                 anchor: None,

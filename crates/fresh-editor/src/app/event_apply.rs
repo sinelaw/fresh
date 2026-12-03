@@ -545,6 +545,11 @@ impl Editor {
         // a bulk edit (e.g. by a mouse click) survives the edit and sends the
         // next vertical move to a stale column.
         let mut sticky_updates: Vec<(CursorId, Option<usize>)> = Vec::new();
+        // Cursors that made an edit. As in a single-cursor `Insert`/`Delete`,
+        // the edit materializes any virtual lines below the buffer end the
+        // cursor was parked on, so the count must go — or the cursor, still at
+        // the buffer end, would pad the same lines again on every keystroke.
+        let mut edited_cursors: Vec<CursorId> = Vec::new();
         for (cursor_id, ref mut pos, ref mut anchor) in &mut new_cursors {
             let mut found_move_cursor = false;
             // Save original position before any modifications - needed for shift calculation
@@ -604,6 +609,7 @@ impl Editor {
                             *anchor = None;
                             if !found_edit {
                                 sticky_updates.push((*cursor_id, None));
+                                edited_cursors.push(*cursor_id);
                             }
                             found_edit = true;
                         }
@@ -619,6 +625,7 @@ impl Editor {
                             *anchor = None;
                             if !found_edit {
                                 sticky_updates.push((*cursor_id, None));
+                                edited_cursors.push(*cursor_id);
                             }
                             found_edit = true;
                         }
@@ -655,6 +662,11 @@ impl Editor {
             for (cursor_id, sticky) in &sticky_updates {
                 if let Some(cursor) = cursors.get_mut(*cursor_id) {
                     cursor.sticky_column = *sticky;
+                }
+            }
+            for cursor_id in &edited_cursors {
+                if let Some(cursor) = cursors.get_mut(*cursor_id) {
+                    cursor.virtual_lines_below = 0;
                 }
             }
         }

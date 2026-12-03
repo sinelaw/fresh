@@ -1088,7 +1088,8 @@ impl EditorState {
                 cursor_id,
                 position,
                 anchor,
-            } => self.apply_add_cursor(cursors, *cursor_id, *position, *anchor),
+                sticky_column,
+            } => self.apply_add_cursor(cursors, *cursor_id, *position, *anchor, *sticky_column),
 
             Event::RemoveCursor { cursor_id, .. } => {
                 cursors.remove(*cursor_id);
@@ -1325,11 +1326,13 @@ impl EditorState {
         cursor_id: crate::model::event::CursorId,
         position: usize,
         anchor: Option<usize>,
+        sticky_column: Option<usize>,
     ) {
-        let cursor = match anchor {
+        let mut cursor = match anchor {
             Some(anchor) => Cursor::with_selection(anchor, position),
             None => Cursor::new(position),
         };
+        cursor.sticky_column = sticky_column;
         cursors.insert_with_id(cursor_id, cursor);
         let mode = self.buffer_settings.virtual_space;
         cursors.normalize_with_key(|c| {
@@ -2406,6 +2409,7 @@ mod tests {
             &mut cursors,
             &Event::AddCursor {
                 cursor_id,
+                sticky_column: None,
                 position: 5,
                 anchor: None,
             },
@@ -2429,6 +2433,7 @@ mod tests {
         state.apply(
             &mut cursors,
             &Event::AddCursor {
+                sticky_column: None,
                 cursor_id: CursorId(1),
                 position: 5,
                 anchor: None,

@@ -2524,6 +2524,64 @@ fn test_alt_click_runs_and_following_plain_click() {
     harness.assert_buffer_content("foo bar\nfXoo baz\n");
 }
 
+/// Undoing an Alt-click removal brings the cursor back without making it
+/// the primary — unless it was the primary when removed.
+#[test]
+fn test_undo_alt_click_removal_keeps_primary() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    // ≥100 columns so the status bar has room for "N cursors".
+    let mut harness = EditorTestHarness::new(100, 24).unwrap();
+    harness
+        .load_buffer_from_text("one\ntwo\nthree\nfour\n")
+        .unwrap();
+    let (c2, r2) = harness.find_text_on_screen("two").unwrap();
+    let (c4, r4) = harness.find_text_on_screen("four").unwrap();
+    harness.mouse_alt_click(c2, r2).unwrap();
+    harness.mouse_alt_click(c4, r4).unwrap();
+    harness.assert_screen_contains("3 cursors");
+    harness.assert_screen_contains("Ln 4, Col 1");
+
+    // Remove a secondary cursor and undo: the primary stays on line 4.
+    harness.mouse_alt_click(c2, r2).unwrap();
+    harness.assert_screen_contains("2 cursors");
+    harness
+        .send_key(KeyCode::Char('z'), KeyModifiers::CONTROL)
+        .unwrap();
+    harness.assert_screen_contains("3 cursors");
+    harness.assert_screen_contains("Ln 4, Col 1");
+
+    // Remove the primary and undo: it is the primary again.
+    harness.mouse_alt_click(c4, r4).unwrap();
+    harness.assert_screen_contains("2 cursors");
+    harness.assert_screen_contains("Ln 2, Col 1");
+    harness
+        .send_key(KeyCode::Char('z'), KeyModifiers::CONTROL)
+        .unwrap();
+    harness.assert_screen_contains("3 cursors");
+    harness.assert_screen_contains("Ln 4, Col 1");
+}
+
+/// A block motion with several cursors gives each its own block, and typing
+/// edits every line of every block — it used to convert only one block and
+/// leave the other cursors selecting across line breaks, so the keystroke
+/// replaced whole lines.
+#[test]
+fn test_block_selection_with_several_cursors() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    let mut harness = EditorTestHarness::new(100, 24).unwrap();
+    harness.load_buffer_from_text("aaaa\nbbbb\ncccc\n").unwrap();
+    harness
+        .send_key(KeyCode::Down, KeyModifiers::CONTROL | KeyModifiers::ALT)
+        .unwrap();
+    harness
+        .send_key(KeyCode::Down, KeyModifiers::ALT | KeyModifiers::SHIFT)
+        .unwrap();
+    harness.type_text("X").unwrap();
+    harness.assert_buffer_content("Xaaaa\nXbbbb\nXcccc\n");
+}
+
 /// The status bar's line number must follow the primary cursor when cursors
 /// are added or removed, not only when one is moved (#3167).
 ///
