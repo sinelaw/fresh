@@ -62,7 +62,7 @@ pub(crate) struct PersistedWindow {
     #[serde(default, skip_serializing_if = "is_false")]
     pub(crate) shared_worktree: bool,
     /// Per-session plugin state (the same map kept in
-    /// `Session.plugin_state`). Empty plugins / empty keys are
+    /// `Window.plugin_state`). Empty plugins / empty keys are
     /// stripped on save.
     #[serde(default)]
     pub(crate) plugin_state: HashMap<String, HashMap<String, serde_json::Value>>,
@@ -149,7 +149,7 @@ impl Default for Kept {
 /// The registry on a machine: the workspace files under its data dir,
 /// read and written through its filesystem.
 pub struct Registry {
-    pub fs: crate::workspace_server::host::workspace::Fs,
+    pub fs: crate::workspace_server::host::root::Fs,
     pub data_dir: PathBuf,
 }
 
@@ -205,7 +205,7 @@ pub struct Record<'a> {
 
 impl Registry {
     /// The registry under `data_dir` on `fs`.
-    pub fn at(fs: crate::workspace_server::host::workspace::Fs, data_dir: PathBuf) -> Self {
+    pub fn at(fs: crate::workspace_server::host::root::Fs, data_dir: PathBuf) -> Self {
         Registry { fs, data_dir }
     }
 
@@ -599,7 +599,7 @@ fn discover_sessions(
                 .unwrap_or_default(),
         });
     }
-    // Session identity is the durable `stable_id`, not the directory: several
+    // Workspace identity is the durable `stable_id`, not the directory: several
     // workspaces may co-tenant one root (a tab extracted into its own window
     // over the same project), each its own on-disk `<root>.<id>.json`. So dedup
     // by `stable_id` — each id is one session — with two files sharing an id

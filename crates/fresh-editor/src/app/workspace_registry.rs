@@ -3,7 +3,7 @@
 //! as windows when something first needs it, and where a bare `fresh`
 //! opens.
 
-use crate::workspace_server::authority::process_server;
+use crate::workspace_server::editor_client::process_server;
 use crate::workspace_server::host::orchestrator::Orchestrator;
 use crate::workspace_server::host::registry::{canonical_key, WorkspaceScope};
 use std::path::PathBuf;
@@ -15,7 +15,10 @@ use super::Editor;
 /// they make the requests a browser makes, and are told what it is told
 /// (the `workspace_server_event` hook).
 pub(super) struct ServerClient {
+    // What the plugins' requests go to (none without plugins).
+    #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
     orch: Arc<Orchestrator>,
+    #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
     id: u64,
     events: tokio::sync::mpsc::UnboundedReceiver<crate::workspace_server::host::hub::Message>,
 }
@@ -198,6 +201,7 @@ impl Editor {
 
     /// Request `op` of the process's workspace server for the plugins
     /// (`editor.workspaceServer`), as its client.
+    #[cfg(feature = "plugins")]
     pub(crate) fn workspace_server_request(
         &mut self,
         op: &str,

@@ -31,7 +31,7 @@ use crate::services::lsp::manager::{
 };
 use crate::types::LspServerConfig;
 use crate::workspace_server::host::authority::runtime;
-use crate::workspace_server::host::workspace::Workspace;
+use crate::workspace_server::host::root::Root;
 use anyhow::Result;
 use fresh_core::file_uri::{file_uri_to_path, path_to_file_uri};
 use serde_json::{json, Value};
@@ -1150,7 +1150,7 @@ impl Slot {
 /// The servers, one per language, started on first use, on the
 /// workspace's host, by the editor's client the workspace hosts.
 pub struct Lsp {
-    ws: Arc<Workspace>,
+    ws: Arc<Root>,
     shared: Arc<Shared>,
     /// Which of the configured servers' programs are on the host: the
     /// configured ones probed at once, the first time it is asked (with
@@ -1160,12 +1160,7 @@ pub struct Lsp {
 
 impl Lsp {
     /// The servers of `ws`, as `config` declares them (`lsp`).
-    pub fn new(
-        ws: Arc<Workspace>,
-        config: &Config,
-        on_notify: OnNotify,
-        on_request: OnRequest,
-    ) -> Self {
+    pub fn new(ws: Arc<Root>, config: &Config, on_notify: OnNotify, on_request: OnRequest) -> Self {
         let root_uri = path_to_file_uri(&ws.root).and_then(|u| u.parse().ok());
         // One client per workspace, its own bridge drained by its pump.
         let mut manager = LspManager::new(fresh_core::WindowId(0), root_uri);

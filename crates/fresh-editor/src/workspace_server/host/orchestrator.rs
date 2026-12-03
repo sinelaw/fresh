@@ -1,6 +1,6 @@
 //! The orchestrator: one server, many workspaces.
 //!
-//! The server holds a registry of open workspaces ([`Session`]s), each a root
+//! The server holds a registry of open workspaces ([`Workspace`]s), each a root
 //! on a host with its own authority, trust, documents, terminals, processes,
 //! watches and language servers. The command line's folder is the first;
 //! clients open more (`workspace.open`) and close them (`workspace.close`).
@@ -33,8 +33,8 @@ use crate::workspace_server::host::error::{err, Code};
 use crate::workspace_server::host::hub::Hub;
 use crate::workspace_server::host::registry::{self, PersistedWindow, Registry};
 pub use crate::workspace_server::host::registry::{Kept, Worktree};
-use crate::workspace_server::host::session::{args, Session};
-use crate::workspace_server::host::workspace::{self, Fs, Workspace};
+use crate::workspace_server::host::root::{self, Fs, Root};
+use crate::workspace_server::host::workspace::{args, Workspace};
 use crate::workspace_server::protocol::msg;
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
@@ -184,7 +184,7 @@ pub struct Machine {
 /// reached by its alias, so `ssh` applies what the config says of it.
 pub fn ssh_config_hosts(fs: &Fs, home: &Path) -> Vec<Machine> {
     fn read(fs: &Fs, path: &Path, home: &Path, depth: usize, out: &mut Vec<String>) {
-        let Ok(bytes) = fs.read_file(workspace::host(path).as_host_path()) else {
+        let Ok(bytes) = fs.read_file(root::host(path).as_host_path()) else {
             return;
         };
         for line in String::from_utf8_lossy(&bytes).lines() {
@@ -295,7 +295,7 @@ struct ServerRecord {
 /// (`.migrated.bak`); one that can't be read is left for the next start.
 fn fold_server_files(registry: &Registry) -> Result<()> {
     let dir = registry.data_dir.join("workspace-server");
-    let Ok(entries) = registry.fs.read_dir(workspace::host(&dir).as_host_path()) else {
+    let Ok(entries) = registry.fs.read_dir(root::host(&dir).as_host_path()) else {
         return Ok(());
     };
     let files: Vec<PathBuf> = entries
@@ -313,7 +313,7 @@ fn fold_server_files(registry: &Registry) -> Result<()> {
         .map(|e| (registry::canonical_key(&e.root), e.authority_spec))
         .collect();
     for path in files {
-        let Ok(bytes) = registry.fs.read_file(workspace::host(&path).as_host_path()) else {
+        let Ok(bytes) = registry.fs.read_file(root::host(&path).as_host_path()) else {
             continue;
         };
         let Ok(file) = serde_json::from_slice::<ServerFile>(&bytes) else {
@@ -357,8 +357,8 @@ fn fold_server_files(registry: &Registry) -> Result<()> {
         }
         let aside = path.with_extension("json.migrated.bak");
         let _ = registry.fs.rename(
-            workspace::host(&path).as_host_path(),
-            workspace::host(&aside).as_host_path(),
+            root::host(&path).as_host_path(),
+            root::host(&aside).as_host_path(),
         );
     }
     registry.write_dock(&dock);
@@ -367,7 +367,7 @@ fn fold_server_files(registry: &Registry) -> Result<()> {
 
 pub struct Orchestrator {
     pub hub: Arc<Hub>,
-    sessions: Mutex<BTreeMap<u64, Arc<Session>>>,
+    workspaces: Mutex<BTreeMap<u64, Arc<Workspace>>>,
     /// Workspaces kept that are not started: asleep, or, with why, ones
     /// that could not be started.
     asleep: Mutex<BTreeMap<u64, (Record, Option<String>)>>,
@@ -493,7 +493,7 @@ impl Orchestrator {
     pub fn new(slow: bool, store: Option<Registry>) -> Self {
         Orchestrator {
             hub: Arc::default(),
-            sessions: Mutex::default(),
+            workspaces: Mutex::default(),
             asleep: Mutex::default(),
             folders: Mutex::default(),
             machines: Mutex::default(),
@@ -627,7 +627,7 @@ impl Orchestrator {
     /// List the workspaces in `found` the server does not know yet, asleep.
     fn found(&self, found: &[PersistedWindow]) {
         let mut known: std::collections::HashSet<String> = self
-            .sessions
+            .workspaces
             .lock()
             .unwrap()
             .values()
@@ -666,15 +666,16 @@ impl Orchestrator {
         }
     }
 
-    pub fn session(&self, id: u64) -> Option<Arc<Session>> {
-        self.sessions.lock().unwrap().get(&id).cloned()
+    pub fn workspace(&self, id: u64) -> Option<Arc<Workspace>> {
+        self.workspaces.lock().unwrap().get(&id).cloned()
     }
 
     /// Every workspace, in the order opened: the started ones, and the ones
     /// asleep (no `status`; `error` when one could not be started).
     pub fn list(&self) -> Vec<Value> {
         self.load(None);
-        let sessions: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
+        let sessions: Vec<Arc<Workspace>> =
+            self.workspaces.lock().unwrap().values().cloned().collect();
         let mut out: Vec<(u64, Value)> = sessions.iter().map(|s| (s.id, s.entry())).collect();
         for (id, (r, why)) in self.asleep.lock().unwrap().iter() {
             out.push((*id, asleep_entry(r, why.as_deref())));
@@ -732,7 +733,7 @@ impl Orchestrator {
         let dir = under_home(&home, path);
         if !authority
             .fs()
-            .is_dir(workspace::host(&dir).as_host_path())
+            .is_dir(root::host(&dir).as_host_path())
             .unwrap_or(false)
         {
             return Ok(json!({ "repo": false, "folder": false }));
@@ -785,7 +786,7 @@ impl Orchestrator {
         let home = PathBuf::from(fs.home_dir()?);
         let dir = under_home(&home, path);
         let mut dirs: Vec<Value> = fs
-            .read_dir(workspace::host(&dir).as_host_path())
+            .read_dir(root::host(&dir).as_host_path())
             .map_err(|e| anyhow::Error::new(e).context(dir.display().to_string()))?
             .into_iter()
             .filter(|e| {
@@ -826,7 +827,7 @@ impl Orchestrator {
     }
 
     /// Write session `s` down, when the registry keeps it.
-    fn keep_session(&self, s: &Session) {
+    fn keep_workspace(&self, s: &Workspace) {
         if !self.adopted.lock().unwrap().contains(&s.id) {
             self.keep(&s.record());
         }
@@ -834,7 +835,7 @@ impl Orchestrator {
 
     /// Write the state of session `s` down (not its name: a client may
     /// have renamed it since), when the registry keeps it.
-    fn keep_session_state(&self, s: &Session) {
+    fn keep_workspace_state(&self, s: &Workspace) {
         if let (false, Some(registry)) = (self.adopted.lock().unwrap().contains(&s.id), &self.store)
         {
             s.record().keep_state(registry);
@@ -845,9 +846,10 @@ impl Orchestrator {
     /// down, with the agents running in each now, and the dock.
     fn save(&self) {
         self.keep_dock();
-        let sessions: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
+        let sessions: Vec<Arc<Workspace>> =
+            self.workspaces.lock().unwrap().values().cloned().collect();
         for s in sessions {
-            self.keep_session_state(&s);
+            self.keep_workspace_state(&s);
         }
     }
 
@@ -895,7 +897,7 @@ impl Orchestrator {
     /// Start asleep workspace `id`: on `host` when a window brings it,
     /// else reached the way the registry keeps it. One that can't be stays
     /// asleep, with why.
-    fn wake(&self, id: u64, host: Option<Arc<Authority>>) -> Result<Arc<Session>> {
+    fn wake(&self, id: u64, host: Option<Arc<Authority>>) -> Result<Arc<Workspace>> {
         let (r, _) = self
             .asleep
             .lock()
@@ -921,7 +923,7 @@ impl Orchestrator {
 
     /// Reach a record's host (or take `host`, already reached), find its
     /// root there and start following it.
-    fn start(&self, r: Record, host: Option<Arc<Authority>>) -> Result<Arc<Session>> {
+    fn start(&self, r: Record, host: Option<Arc<Authority>>) -> Result<Arc<Workspace>> {
         let authority = match host {
             Some(h) => h,
             None => authority::connect_spec(&r.meta.host, self.slow, &self.host_env)
@@ -930,7 +932,7 @@ impl Orchestrator {
         let root = PathBuf::from(&r.root);
         if !authority
             .fs()
-            .is_dir(workspace::host(&root).as_host_path())
+            .is_dir(root::host(&root).as_host_path())
             .unwrap_or(false)
         {
             fail!(
@@ -943,11 +945,11 @@ impl Orchestrator {
         if matches!(HostSpec::of(&r.meta.host), HostSpec::Container { .. }) {
             check_mounted(&authority, &root)?;
         }
-        let ws = Arc::new(Workspace { root, authority });
+        let ws = Arc::new(Root { root, authority });
         let resume = r.meta.resume.clone();
         let config = self.config_for(&ws.root);
-        let s = Session::new(r.id, ws, r.trusted, r.meta, self.hub.clone(), &config);
-        self.sessions.lock().unwrap().insert(r.id, s.clone());
+        let s = Workspace::new(r.id, ws, r.trusted, r.meta, self.hub.clone(), &config);
+        self.workspaces.lock().unwrap().insert(r.id, s.clone());
         // Its agents take up where they left off (a restricted workspace
         // runs none).
         if r.trusted {
@@ -966,7 +968,7 @@ impl Orchestrator {
     /// registry keeps as `host`.
     fn asleep_at(&self, host: &SessionAuthoritySpec, fs: &Fs, root: &Path) -> Option<u64> {
         let canonical = |p: &Path| {
-            fs.canonicalize(workspace::host(p).as_host_path())
+            fs.canonicalize(root::host(p).as_host_path())
                 .map(PathBuf::from)
                 .unwrap_or_else(|_| p.to_path_buf())
         };
@@ -986,7 +988,7 @@ impl Orchestrator {
     /// open on the same host is that workspace (as it is: its trust is not
     /// changed). With an agent, a terminal running it is opened in the
     /// workspace, which must be trusted.
-    pub fn open(&self, o: &Open) -> Result<(Arc<Session>, Option<u64>)> {
+    pub fn open(&self, o: &Open) -> Result<(Arc<Workspace>, Option<u64>)> {
         if o.agent.is_some() && !o.trusted {
             fail!(
                 Untrusted,
@@ -1008,13 +1010,10 @@ impl Orchestrator {
         }
         let given = under_home(&PathBuf::from(fs.home_dir()?), o.root);
         let mut root: PathBuf = fs
-            .canonicalize(workspace::host(&given).as_host_path())
+            .canonicalize(root::host(&given).as_host_path())
             .map(PathBuf::from)
             .map_err(|e| err(Code::NotFound, format!("{}: {e}", given.display())))?;
-        if !fs
-            .is_dir(workspace::host(&root).as_host_path())
-            .unwrap_or(false)
-        {
+        if !fs.is_dir(root::host(&root).as_host_path()).unwrap_or(false) {
             fail!(BadRequest, "{} is not a folder", root.display());
         }
         let worktree = match &o.worktree {
@@ -1050,7 +1049,7 @@ impl Orchestrator {
                 // A workspace an editor window brought is the registry's
                 // too from now on: it stays when the window goes.
                 if kept.is_some() && self.adopted.lock().unwrap().remove(&s.id) {
-                    self.keep_session(&s);
+                    self.keep_workspace(&s);
                 }
                 (s, false)
             }
@@ -1061,13 +1060,13 @@ impl Orchestrator {
                 meta.name = o.name.filter(|n| !n.trim().is_empty()).map(str::to_string);
                 meta.folder = o.folder.to_string();
                 meta.worktree = worktree;
-                let ws = Arc::new(Workspace { root, authority });
+                let ws = Arc::new(Root { root, authority });
                 let config = self.config_for(&ws.root);
-                let s = Session::new(id, ws, o.trusted, meta, self.hub.clone(), &config);
+                let s = Workspace::new(id, ws, o.trusted, meta, self.hub.clone(), &config);
                 if kept.is_none() {
                     self.adopted.lock().unwrap().insert(id);
                 }
-                self.sessions.lock().unwrap().insert(id, s.clone());
+                self.workspaces.lock().unwrap().insert(id, s.clone());
                 (s, true)
             }
         };
@@ -1076,7 +1075,7 @@ impl Orchestrator {
         if added {
             self.hub
                 .broadcast(&json!({"ev": "workspace.added", "workspace": session.entry()}));
-            self.keep_session(&session);
+            self.keep_workspace(&session);
         }
         let agent = match o.agent {
             Some(cmd) => Some(session.open_terminal(
@@ -1093,15 +1092,15 @@ impl Orchestrator {
     /// The open workspace at `root` on the host named `host`, whose
     /// filesystem is `fs`: the same folder however its path is written
     /// (a link to it, a trailing separator).
-    fn open_at(&self, host: &str, fs: &Fs, root: &Path) -> Option<Arc<Session>> {
+    fn open_at(&self, host: &str, fs: &Fs, root: &Path) -> Option<Arc<Workspace>> {
         let canonical = |fs: &Fs, p: &Path| {
-            fs.canonicalize(workspace::host(p).as_host_path())
+            fs.canonicalize(root::host(p).as_host_path())
                 .map(PathBuf::from)
                 .unwrap_or_else(|_| p.to_path_buf())
         };
         let root = canonical(fs, root);
-        let on_host: Vec<Arc<Session>> = self
-            .sessions
+        let on_host: Vec<Arc<Workspace>> = self
+            .workspaces
             .lock()
             .unwrap()
             .values()
@@ -1129,7 +1128,7 @@ impl Orchestrator {
         root: PathBuf,
         stable_id: Option<&str>,
         config: Option<&Config>,
-    ) -> Arc<Session> {
+    ) -> Arc<Workspace> {
         if stable_id.is_some() {
             self.load(Some(&root));
         }
@@ -1162,7 +1161,7 @@ impl Orchestrator {
             }
             None => self.config_for(&root),
         };
-        let ws = Arc::new(Workspace {
+        let ws = Arc::new(Root {
             root,
             authority: host,
         });
@@ -1172,11 +1171,11 @@ impl Orchestrator {
             meta.stable_id = sid.to_string();
         }
         // Trusted here: the host's trust, the window's, decides
-        // (`Session::trusted`).
-        let session = Session::new(id, ws, true, meta, self.hub.clone(), &config);
+        // (`Workspace::trusted`).
+        let session = Workspace::new(id, ws, true, meta, self.hub.clone(), &config);
         self.adopted.lock().unwrap().insert(id);
         *self.windows.lock().unwrap().entry(id).or_default() += 1;
-        self.sessions.lock().unwrap().insert(id, session.clone());
+        self.workspaces.lock().unwrap().insert(id, session.clone());
         drop(_joining);
         self.hub
             .broadcast(&json!({"ev": "workspace.added", "workspace": session.entry()}));
@@ -1203,7 +1202,7 @@ impl Orchestrator {
         if self.held.lock().unwrap().contains(&id) {
             return;
         }
-        let Some(session) = self.sessions.lock().unwrap().remove(&id) else {
+        let Some(session) = self.workspaces.lock().unwrap().remove(&id) else {
             return;
         };
         if self.adopted.lock().unwrap().remove(&id) {
@@ -1240,7 +1239,7 @@ impl Orchestrator {
             return Ok(());
         }
         let session = self
-            .session(id)
+            .workspace(id)
             .ok_or_else(|| err(Code::NotFound, format!("no workspace {id}")))?;
         if self.windows.lock().unwrap().contains_key(&id) {
             fail!(
@@ -1262,7 +1261,7 @@ impl Orchestrator {
         if remove_worktree && worktree.is_none() {
             fail!(BadRequest, "{} is not a worktree", session.name());
         }
-        self.sessions.lock().unwrap().remove(&id);
+        self.workspaces.lock().unwrap().remove(&id);
         self.held.lock().unwrap().remove(&id);
         session.shutdown();
         let kept = !self.adopted.lock().unwrap().remove(&id);
@@ -1288,7 +1287,7 @@ impl Orchestrator {
     /// state of it written beside the window's layout.
     pub fn window_saved(&self, stable_id: &str, label: Option<&str>) {
         let session = self
-            .sessions
+            .workspaces
             .lock()
             .unwrap()
             .values()
@@ -1307,7 +1306,7 @@ impl Orchestrator {
         }
         let adopted = self.adopted.lock().unwrap().remove(&s.id);
         if adopted {
-            self.keep_session_state(&s);
+            self.keep_workspace_state(&s);
         }
         if renamed || adopted {
             self.hub
@@ -1376,13 +1375,13 @@ impl Orchestrator {
         };
         // Its name is written when it is what changed.
         let named = r.name.is_some();
-        let entry = match self.session(id) {
+        let entry = match self.workspace(id) {
             Some(s) => {
                 s.edit_meta(edit);
                 if named {
-                    self.keep_session(&s);
+                    self.keep_workspace(&s);
                 } else {
-                    self.keep_session_state(&s);
+                    self.keep_workspace_state(&s);
                 }
                 s.entry()
             }
@@ -1492,13 +1491,13 @@ impl Orchestrator {
             }
         };
         if let (Some(from), Some(to)) = (from, to) {
-            let sessions: Vec<Arc<Session>> =
-                self.sessions.lock().unwrap().values().cloned().collect();
+            let sessions: Vec<Arc<Workspace>> =
+                self.workspaces.lock().unwrap().values().cloned().collect();
             for s in sessions {
                 let f = s.meta().folder;
                 if let Some(n) = moved(&f, &from, &to) {
                     s.edit_meta(|meta| meta.folder = n);
-                    self.keep_session_state(&s);
+                    self.keep_workspace_state(&s);
                     self.hub
                         .broadcast(&json!({"ev": "workspace.changed", "workspace": s.entry()}));
                 }
@@ -1523,11 +1522,11 @@ impl Orchestrator {
     }
 
     /// The session `client` views, for an operation on it.
-    fn viewed(&self, client: u64) -> Result<Arc<Session>> {
+    fn viewed(&self, client: u64) -> Result<Arc<Workspace>> {
         match self.hub.workspace_of(client)? {
             None => fail!(NotFound, "no workspace: open one"),
             Some(id) => self
-                .session(id)
+                .workspace(id)
                 .ok_or_else(|| err(Code::NotFound, format!("workspace {id} was closed"))),
         }
     }
@@ -1541,8 +1540,8 @@ impl Orchestrator {
         // One asleep starts for the client to view it (one that cannot be
         // started is not viewed: the client offers the others).
         let session = match hello.workspace {
-            Some(id) => self.session(id).or_else(|| self.wake(id, None).ok()),
-            None => self.sessions.lock().unwrap().values().next().cloned(),
+            Some(id) => self.workspace(id).or_else(|| self.wake(id, None).ok()),
+            None => self.workspaces.lock().unwrap().values().next().cloned(),
         };
         if let Some(s) = &session {
             self.held.lock().unwrap().insert(s.id);
@@ -1716,7 +1715,7 @@ impl Orchestrator {
     /// released, and it is forgotten.
     pub fn drop_client(&self, client: u64) {
         if let Ok(Some(id)) = self.hub.workspace_of(client) {
-            if let Some(s) = self.session(id) {
+            if let Some(s) = self.workspace(id) {
                 s.drop_client(client);
             }
         }
@@ -1728,7 +1727,7 @@ impl Orchestrator {
     /// started.
     pub fn shutdown(&self) {
         self.save();
-        let sessions: Vec<Arc<Session>> = std::mem::take(&mut *self.sessions.lock().unwrap())
+        let sessions: Vec<Arc<Workspace>> = std::mem::take(&mut *self.workspaces.lock().unwrap())
             .into_values()
             .collect();
         for s in sessions {
@@ -1783,10 +1782,10 @@ fn make_worktree(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "repo".into());
-    let dir = workspace::data_dir(&PathBuf::from(fs.home_dir()?))
+    let dir = root::data_dir(&PathBuf::from(fs.home_dir()?))
         .join("worktrees")
         .join(&repo_name);
-    let exists = |p: &Path| fs.exists(workspace::host(p).as_host_path());
+    let exists = |p: &Path| fs.exists(root::host(p).as_host_path());
     let branch = match plan.branch {
         Some(b) => b.trim().to_string(),
         None => (1..)
@@ -1825,7 +1824,7 @@ fn make_worktree(
     if exists(&path) {
         fail!(Exists, "{} exists", path.display());
     }
-    fs.create_dir_all(workspace::host(&dir).as_host_path())?;
+    fs.create_dir_all(root::host(&dir).as_host_path())?;
     let target = path.to_string_lossy().into_owned();
     git(
         authority,
@@ -1835,7 +1834,7 @@ fn make_worktree(
         Path::new(&repo),
     )?;
     let root = fs
-        .canonicalize(workspace::host(&path).as_host_path())
+        .canonicalize(root::host(&path).as_host_path())
         .map(PathBuf::from)?;
     Ok((root, Worktree { repo, branch }))
 }
@@ -1871,7 +1870,7 @@ mod tests {
     use std::time::{Duration, Instant};
     use tokio::sync::mpsc::UnboundedReceiver;
 
-    fn open(orch: &Orchestrator, root: &Path, trusted: bool) -> Arc<Session> {
+    fn open(orch: &Orchestrator, root: &Path, trusted: bool) -> Arc<Workspace> {
         orch.open(&Open::new(HostSpec::Local, root.to_str().unwrap(), trusted))
             .unwrap()
             .0
@@ -2067,7 +2066,7 @@ mod tests {
         orch.release(first.id);
         orch.release(first.id);
         assert!(
-            orch.session(first.id).is_some(),
+            orch.workspace(first.id).is_some(),
             "the registry keeps what a browser opened"
         );
         orch.dispatch(c, "workspace.close", &close).unwrap();
@@ -2075,7 +2074,7 @@ mod tests {
         let alone = window(&orch);
         orch.release(alone.id);
         assert!(
-            orch.session(alone.id).is_none(),
+            orch.workspace(alone.id).is_none(),
             "a window's own workspace goes with its last window"
         );
     }
@@ -2161,7 +2160,7 @@ mod tests {
         let agent = agent.unwrap();
         // Named after its command line, cut short.
         let name = "echo working; sleep 1; printf '…";
-        let state = |w: &Session| {
+        let state = |w: &Workspace| {
             w.publish_status();
             let st = w.status();
             let t = st["terminals"][0].clone();
@@ -2286,7 +2285,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(orch.folders(), ["Work", "Work/Login"]);
-            assert_eq!(orch.session(w1).unwrap().meta().folder, "Work/Login");
+            assert_eq!(orch.workspace(w1).unwrap().meta().folder, "Work/Login");
             let _ = w2;
             orch.shutdown();
         }
@@ -2317,7 +2316,7 @@ mod tests {
         let _ = (w1, w2);
         // Viewed, one starts as it was.
         let (c, _rx) = client(&orch, w1);
-        assert_eq!(orch.session(w1).unwrap().status()["trusted"], true);
+        assert_eq!(orch.workspace(w1).unwrap().status()["trusted"], true);
         // One that cannot be started stays asleep, with why, to retry.
         let d2_path = d2.path().to_path_buf();
         drop(d2);
@@ -2335,7 +2334,7 @@ mod tests {
         orch.dispatch(c, "folder.delete", &json!({"path": "Work"}))
             .unwrap();
         assert_eq!(orch.folders(), ["Login"]);
-        assert_eq!(orch.session(w1).unwrap().meta().folder, "Login");
+        assert_eq!(orch.workspace(w1).unwrap().meta().folder, "Login");
         // A workspace whose folder is gone by a start is gone from the
         // registry.
         orch.shutdown();
@@ -2481,7 +2480,7 @@ mod tests {
         };
         let orch = Orchestrator::new(false, store(state.path()));
         orch.restore().unwrap();
-        let w = orch.session(id).unwrap();
+        let w = orch.workspace(id).unwrap();
         let terms = w.status()["terminals"].clone();
         let commands: Vec<&str> = terms
             .as_array()

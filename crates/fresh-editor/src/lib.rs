@@ -46,7 +46,7 @@ pub mod workspace_server;
 #[cfg(feature = "runtime")]
 pub mod client;
 #[cfg(feature = "runtime")]
-pub mod server;
+pub mod session_daemon;
 
 // View module - available for runtime, WASM, and dev-bins (schema generation)
 // Most submodules are runtime-only, but theme types are always available

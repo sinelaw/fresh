@@ -7,9 +7,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::{get_terminal_size, send_cell_size, ClientExitReason};
-use crate::server::ipc::ClientConnection;
-use crate::server::protocol::ClientControl;
 use crate::services::fd_wait::wait_readable;
+use crate::session_daemon::ipc::ClientConnection;
+use crate::session_daemon::protocol::ClientControl;
 
 /// Main relay loop - bidirectional byte forwarding using poll() (see `fd_wait`)
 pub fn relay_loop(
@@ -167,27 +167,27 @@ pub fn relay_loop(
                     continue;
                 }
                 if let Ok(ctrl) =
-                    serde_json::from_str::<crate::server::protocol::ServerControl>(msg)
+                    serde_json::from_str::<crate::session_daemon::protocol::ServerControl>(msg)
                 {
                     match ctrl {
-                        crate::server::protocol::ServerControl::Quit { reason } => {
+                        crate::session_daemon::protocol::ServerControl::Quit { reason } => {
                             tracing::debug!("Server sent quit: {}", reason);
                             return Ok(ClientExitReason::ServerQuit);
                         }
-                        crate::server::protocol::ServerControl::SetClipboard {
+                        crate::session_daemon::protocol::ServerControl::SetClipboard {
                             text,
                             use_osc52,
                             use_system_clipboard,
                         } => {
                             super::set_client_clipboard(&text, use_osc52, use_system_clipboard);
                         }
-                        crate::server::protocol::ServerControl::SetTitle { title } => {
+                        crate::session_daemon::protocol::ServerControl::SetTitle { title } => {
                             crate::services::terminal_title::write_terminal_title(&title);
                         }
-                        crate::server::protocol::ServerControl::SuspendClient => {
+                        crate::session_daemon::protocol::ServerControl::SuspendClient => {
                             suspend_client(&mut stdout, conn)?;
                         }
-                        crate::server::protocol::ServerControl::Pong => {
+                        crate::session_daemon::protocol::ServerControl::Pong => {
                             // Ignore pong responses
                         }
                         _ => {
@@ -214,8 +214,8 @@ fn server_ended(conn: &mut ClientConnection, ctrl_buf: &mut Vec<u8>) -> ClientEx
     }
     let said_quit = ctrl_buf.split(|&b| b == b'\n').any(|line| {
         matches!(
-            serde_json::from_slice::<crate::server::protocol::ServerControl>(line),
-            Ok(crate::server::protocol::ServerControl::Quit { .. })
+            serde_json::from_slice::<crate::session_daemon::protocol::ServerControl>(line),
+            Ok(crate::session_daemon::protocol::ServerControl::Quit { .. })
         )
     });
     if said_quit {
@@ -240,7 +240,7 @@ fn suspend_client(stdout: &mut io::Stdout, conn: &mut ClientConnection) -> io::R
     // what `TerminalModes::undo()` does in direct mode. The server already
     // marked this client `needs_full_render`, so the bytes it queues next
     // will include the matching setup sequences + a full paint.
-    let teardown = crate::server::capture_backend::terminal_teardown_sequences();
+    let teardown = crate::session_daemon::capture_backend::terminal_teardown_sequences();
     stdout.write_all(&teardown)?;
     stdout.flush()?;
 

@@ -751,7 +751,7 @@ impl Editor {
         stable_id: Option<&str>,
     ) -> std::sync::Arc<crate::services::authority::Connection> {
         #[cfg(feature = "runtime")]
-        let connection = crate::workspace_server::authority::serve(
+        let connection = crate::workspace_server::editor_client::serve(
             connection,
             &self.dir_context.data_dir,
             root,

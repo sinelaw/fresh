@@ -36,7 +36,7 @@ use std::sync::Arc;
 
 use crate::workspace_server::host::authority::HostEnv;
 use crate::workspace_server::host::orchestrator::Orchestrator;
-use crate::workspace_server::host::session::Session;
+use crate::workspace_server::host::workspace::Workspace;
 use crate::workspace_server::protocol::client::{error_code, Client, Killer, Pipe};
 use crate::workspace_server::protocol::msg::{self, Event, Route};
 use anyhow::{anyhow, Context};
@@ -362,7 +362,7 @@ enum Link {
     },
     /// The server in this process: its workspace's session, called
     /// directly. The calls are made in order, on the editor's thread.
-    InProcess { session: Arc<Session> },
+    InProcess { session: Arc<Workspace> },
 }
 
 /// A document just opened: what it is, its text when the server holds
@@ -406,7 +406,7 @@ impl SharedDocs {
 
     /// The documents of `session`, the server's in this process, held as
     /// `client` (its events come through it).
-    fn in_process(client: Client, session: Arc<Session>) -> Arc<Self> {
+    fn in_process(client: Client, session: Arc<Workspace>) -> Arc<Self> {
         Arc::new(SharedDocs {
             client,
             link: Link::InProcess { session },
@@ -728,7 +728,7 @@ impl SharedDocs {
                 &msg::DocTornWrite {
                     doc,
                     path: path.to_string_lossy().into_owned(),
-                    mtime_ms: crate::workspace_server::host::session::epoch_ms(mtime),
+                    mtime_ms: crate::workspace_server::host::workspace::epoch_ms(mtime),
                 },
                 None,
             ),
@@ -778,7 +778,7 @@ impl ServerPty {
     }
 
     /// Terminals of `session`, the server's in this process.
-    fn in_process(session: Arc<Session>) -> Self {
+    fn in_process(session: Arc<Workspace>) -> Self {
         ServerPty {
             link: Arc::new(SessionTerms(session)),
         }
@@ -921,7 +921,7 @@ impl TermLink for RemoteTerms {
 }
 
 /// The terminals of the server in this process: its session, called.
-struct SessionTerms(Arc<Session>);
+struct SessionTerms(Arc<Workspace>);
 
 impl TermLink for SessionTerms {
     fn open(

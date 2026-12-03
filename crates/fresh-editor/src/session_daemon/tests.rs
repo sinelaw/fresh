@@ -6,12 +6,12 @@ mod integration_tests {
     use std::thread;
     use std::time::Duration;
 
-    use crate::server::daemon::is_process_running;
-    use crate::server::ipc::{ClientConnection, SocketPaths};
-    use crate::server::protocol::{
+    use crate::session_daemon::daemon::is_process_running;
+    use crate::session_daemon::ipc::{ClientConnection, SocketPaths};
+    use crate::session_daemon::protocol::{
         ClientControl, ClientHello, ServerControl, ServerHello, TermSize, PROTOCOL_VERSION,
     };
-    use crate::server::test_support::recovery_chunk_files;
+    use crate::session_daemon::test_support::recovery_chunk_files;
 
     /// Read from the client data pipe until the accumulated output contains `needle`.
     /// Appends to `output` so callers can accumulate across multiple calls.
@@ -51,8 +51,8 @@ mod integration_tests {
         temp_dir: &std::path::Path,
         session_name: &str,
         idle_timeout: Option<Duration>,
-    ) -> crate::server::editor_server::EditorServerConfig {
-        crate::server::editor_server::EditorServerConfig {
+    ) -> crate::session_daemon::editor_server::EditorServerConfig {
+        crate::session_daemon::editor_server::EditorServerConfig {
             working_dir: temp_dir.to_path_buf(),
             session_name: Some(session_name.to_string()),
             idle_timeout,
@@ -87,7 +87,7 @@ mod integration_tests {
         std::sync::Arc<std::sync::atomic::AtomicBool>,
         ServerThread,
     ) {
-        use crate::server::editor_server::EditorServer;
+        use crate::session_daemon::editor_server::EditorServer;
 
         let config = editor_server_config(temp_dir, session_name, idle_timeout);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -138,7 +138,7 @@ mod integration_tests {
     #[cfg(unix)]
     #[test]
     fn a_working_dir_daemon_starts_in_a_long_directory() {
-        use crate::server::editor_server::EditorServer;
+        use crate::session_daemon::editor_server::EditorServer;
 
         let temp_dir = test_temp_dir("longdir");
         let deep = temp_dir.join("x".repeat(120)).join("proj");
@@ -389,7 +389,7 @@ mod integration_tests {
     /// This test reproduces issues with Windows named pipe mode toggling.
     #[test]
     fn test_client_receives_data_from_server() {
-        use crate::server::ipc::ServerListener;
+        use crate::session_daemon::ipc::ServerListener;
 
         let session_name = unique_session_name("relay");
 
@@ -547,7 +547,8 @@ mod integration_tests {
         let config = editor_server_config(&temp_dir, &session_name, Some(Duration::from_secs(5)));
         let paths_for_cleanup = socket_paths.clone();
         let server_handle = thread::spawn(move || {
-            let mut server = crate::server::editor_server::EditorServer::new(config).unwrap();
+            let mut server =
+                crate::session_daemon::editor_server::EditorServer::new(config).unwrap();
             server.run()
         });
 
@@ -586,7 +587,7 @@ mod integration_tests {
     /// unsaved buffer on a crash.
     #[test]
     fn daemon_loop_runs_editor_tick_so_a_dirty_buffer_gets_a_recovery_chunk() {
-        use crate::server::editor_server::EditorServer;
+        use crate::session_daemon::editor_server::EditorServer;
         use std::sync::mpsc;
 
         let temp_dir = std::env::temp_dir().join(unique_session_name("fresh-e2e-3440"));
@@ -678,7 +679,7 @@ mod integration_tests {
     fn test_full_editor_server_e2e() {
         use crate::config::Config;
         use crate::config_io::DirectoryContext;
-        use crate::server::editor_server::{EditorServer, EditorServerConfig};
+        use crate::session_daemon::editor_server::{EditorServer, EditorServerConfig};
         use std::sync::mpsc;
 
         eprintln!("[e2e] === START test_full_editor_server_e2e ===");
@@ -851,7 +852,7 @@ mod integration_tests {
     fn test_second_client_gets_full_screen() {
         use crate::config::Config;
         use crate::config_io::DirectoryContext;
-        use crate::server::editor_server::{EditorServer, EditorServerConfig};
+        use crate::session_daemon::editor_server::{EditorServer, EditorServerConfig};
         use std::sync::mpsc;
 
         eprintln!("[multi] === START test_second_client_gets_full_screen ===");
@@ -1190,7 +1191,7 @@ mod integration_tests {
 
     /// Helper: start an EditorServer, connect a client, wait for initial render.
     fn setup_editor_server_e2e(test_name: &str) -> ServerRig {
-        use crate::server::editor_server::EditorServer;
+        use crate::session_daemon::editor_server::EditorServer;
         use std::sync::mpsc;
 
         let temp_dir =
@@ -1562,10 +1563,10 @@ mod integration_tests {
     fn test_server_boots_with_startup_authority_and_keeps_keepalive() {
         use crate::config::Config;
         use crate::config_io::DirectoryContext;
-        use crate::server::editor_server::{EditorServer, EditorServerConfig};
         use crate::services::authority::{
             Authority, AuthorityPayload, FilesystemSpec, SpawnerSpec, TerminalWrapperSpec,
         };
+        use crate::session_daemon::editor_server::{EditorServer, EditorServerConfig};
         use std::sync::atomic::{AtomicBool, Ordering as AOrdering};
         use std::sync::Arc;
 

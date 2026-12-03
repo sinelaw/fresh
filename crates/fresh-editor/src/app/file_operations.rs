@@ -702,7 +702,7 @@ impl Editor {
         }
         self.active_window_mut().last_auto_revert_poll = self.time_source.now();
         let changed = self.sync_shared_docs();
-        let mut servers: Vec<std::sync::Arc<crate::workspace_server::authority::SharedDocs>> =
+        let mut servers: Vec<std::sync::Arc<crate::workspace_server::editor_client::SharedDocs>> =
             Vec::new();
         for (b, _) in self.active_window().shared_docs.iter() {
             if let Some((docs, _)) = self.active_window().shared_doc_of_buffer(*b) {

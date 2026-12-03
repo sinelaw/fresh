@@ -44,7 +44,7 @@ fn daemon_in(dir: &Path, dir_context: &DirectoryContext) -> EditorTestHarness {
     harness.editor_mut().set_session_mode(true);
     harness
         .editor_mut()
-        .set_session_name(Some(fresh::server::ORCHESTRATOR_DAEMON.into()));
+        .set_session_name(Some(fresh::session_daemon::ORCHESTRATOR_DAEMON.into()));
     harness.startup(true, &[]).unwrap();
     harness
 }

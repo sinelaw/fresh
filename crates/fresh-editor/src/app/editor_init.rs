@@ -680,7 +680,7 @@ pub(super) fn build_persisted_window_shells(
         let connection = if ps.authority_spec.is_remote() {
             connection
         } else {
-            crate::workspace_server::authority::serve(
+            crate::workspace_server::editor_client::serve(
                 connection,
                 &dir_context.data_dir,
                 &ps.root,
@@ -1335,7 +1335,7 @@ impl Editor {
         use crate::workspace_server::host::registry::WorkspaceScope;
         // Through the workspace server: its registry is this list.
         let persisted_env =
-            crate::workspace_server::authority::process_server(&dir_context.data_dir)
+            crate::workspace_server::editor_client::process_server(&dir_context.data_dir)
                 .registered(&working_dir, WorkspaceScope::LaunchDir);
         tracing::debug!("editor_init: reading persisted plugin state");
         let plugin_global_state = crate::app::plugin_global_state::read_persisted_plugin_state(
@@ -1680,7 +1680,7 @@ impl Editor {
         {
             connection
         } else {
-            crate::workspace_server::authority::serve(
+            crate::workspace_server::editor_client::serve(
                 connection,
                 &dir_context.data_dir,
                 &active_root,

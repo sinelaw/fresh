@@ -26,7 +26,7 @@ use crate::services::remote::{
 };
 use crate::services::runtime::LiveRuntime;
 use crate::services::workspace_trust::WorkspaceTrust;
-use crate::workspace_server::host::workspace::Fs;
+use crate::workspace_server::host::root::Fs;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
@@ -164,7 +164,7 @@ impl Authority {
 /// spawners gate on the trust and take the environment.
 ///
 /// A server of its own trusts everything here (it gates every process on
-/// its workspace's own trust, `Session::trusted`, before it asks) and runs
+/// its workspace's own trust, `Workspace::trusted`, before it asks) and runs
 /// programs in the host's own environment. An editor hosting the server in
 /// its process gives its own: the trust the user decided for the project,
 /// and the environment recipe they activated.

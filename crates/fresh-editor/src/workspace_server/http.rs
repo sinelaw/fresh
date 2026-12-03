@@ -429,7 +429,7 @@ async fn skin_file(
     }
     let p = path.clone();
     let found = tokio::task::spawn_blocking(move || {
-        let s = orch.session(ws)?;
+        let s = orch.workspace(ws)?;
         skins::file(Some(&s.ws), &id, &p)
     })
     .await

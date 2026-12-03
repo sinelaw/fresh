@@ -145,7 +145,7 @@ pub(crate) fn agent_command_env(
         }
     }
     if allow_script {
-        match crate::server::local_control::start() {
+        match crate::session_daemon::local_control::start() {
             Ok(session_id) => {
                 env.insert("FRESH_SESSION".to_string(), session_id.to_string());
             }
@@ -161,10 +161,9 @@ pub(crate) fn agent_command_env(
                 e
             ),
         }
-        let token = crate::server::command_access::mint(crate::server::command_access::Grant::new(
-            Some(window.0),
-            true,
-        ));
+        let token = crate::session_daemon::command_access::mint(
+            crate::session_daemon::command_access::Grant::new(Some(window.0), true),
+        );
         env.insert("FRESH_CMD_TOKEN".to_string(), token);
     }
     env
@@ -216,7 +215,7 @@ impl Window {
         key: TerminalId,
     ) -> HashMap<String, String> {
         if let Some(stale) = self.terminal_script_tokens.remove(&key) {
-            crate::server::command_access::revoke(&stale);
+            crate::session_daemon::command_access::revoke(&stale);
         }
         let env = agent_command_env(self.id, None, true);
         self.record_terminal_script_token(key, &env);

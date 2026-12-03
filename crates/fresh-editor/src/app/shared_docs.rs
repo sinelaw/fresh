@@ -34,7 +34,7 @@ use crate::app::window::Window;
 use crate::app::Editor;
 use crate::model::event::{BufferId, EditText};
 use crate::state::EditorState;
-use crate::workspace_server::authority::SharedDocs;
+use crate::workspace_server::editor_client::SharedDocs;
 
 /// How long a save waits for the edits before it to be acknowledged.
 const FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);

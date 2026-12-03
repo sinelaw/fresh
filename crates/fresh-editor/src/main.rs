@@ -19,11 +19,11 @@ use fresh::{
     app::Editor,
     client, config,
     config_io::DirectoryContext,
-    server::{ServerLiveness, SocketPaths},
     services::release_checker,
     services::remote,
     services::signal_handler,
     services::tracing_setup::TracingHandles,
+    session_daemon::{ServerLiveness, SocketPaths},
     workspace,
 };
 use fresh_input_parser::Event as InputEvent;
@@ -1145,8 +1145,8 @@ fn handle_first_run_setup(
 fn build_file_requests(
     files: &[String],
     working_dir: &std::path::Path,
-) -> Vec<fresh::server::protocol::FileRequest> {
-    use fresh::server::protocol::FileRequest;
+) -> Vec<fresh::session_daemon::protocol::FileRequest> {
+    use fresh::session_daemon::protocol::FileRequest;
     let mut requests = Vec::new();
     for f in files {
         let loc = parse_file_location(f);
@@ -1718,7 +1718,7 @@ fn connect_workspace_server(
         root.display()
     );
     let (authority, keepalive) =
-        fresh::workspace_server::authority::connect(addr, &root, trust.clone(), env.clone())
+        fresh::workspace_server::editor_client::connect(addr, &root, trust.clone(), env.clone())
             .with_context(|| format!("cannot use the workspace server at {addr}"))?;
     Ok(StartupAuthority {
         authority,
@@ -3143,7 +3143,7 @@ fn list_sessions_command() -> AnyhowResult<()> {
             // A directly launched editor's own control socket, not a daemon:
             // `fresh -a` can't attach to it, so it isn't listed. Its files
             // are still removed once that editor is gone.
-            if fresh::server::local_control::is_local_session_id(name) {
+            if fresh::session_daemon::local_control::is_local_session_id(name) {
                 socket_paths.cleanup_if_stale();
                 continue;
             }
@@ -3261,7 +3261,7 @@ fn kill_all_daemons_command() -> AnyhowResult<()> {
                 continue;
             };
             let socket_paths = SocketPaths::for_session_name(name)?;
-            if fresh::server::local_control::is_local_session_id(name) {
+            if fresh::session_daemon::local_control::is_local_session_id(name) {
                 socket_paths.cleanup_if_stale();
                 continue;
             }
@@ -3293,14 +3293,14 @@ fn kill_all_daemons_command() -> AnyhowResult<()> {
 /// Ask the daemon at `socket_paths` to quit, wait for it to close the
 /// connection, and remove any socket files it left behind.
 fn quit_daemon(socket_paths: &SocketPaths) -> AnyhowResult<()> {
-    use fresh::server::ipc::ClientConnection;
-    use fresh::server::protocol::ClientControl;
+    use fresh::session_daemon::ipc::ClientConnection;
+    use fresh::session_daemon::protocol::ClientControl;
 
     // Connect and send quit command
     let conn = ClientConnection::connect(socket_paths)?;
 
     // We need to do a minimal handshake first
-    use fresh::server::protocol::{ClientHello, TermSize};
+    use fresh::session_daemon::protocol::{ClientHello, TermSize};
     conn.send_hello(ClientHello::new(TermSize::new(80, 24)))?;
 
     // Read server response (we don't care about version mismatch here)
@@ -3370,7 +3370,7 @@ fn redirect_stderr_to_server_log() {
 /// here: when another starts for it at the same time, one of the two stands
 /// down, but only once the other has written its pid.
 fn wait_for_spawned_daemon(socket_paths: &SocketPaths, pid: u32) -> AnyhowResult<()> {
-    use fresh::server::daemon::{is_process_running, spawned_daemon_exited};
+    use fresh::session_daemon::daemon::{is_process_running, spawned_daemon_exited};
     const STARTUP_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
     #[cfg(unix)]
@@ -3432,7 +3432,7 @@ fn log_spawned_daemon(pid: u32) {
 /// would flood the user's terminal with it, so it logs at `warn` and skips the
 /// boot chatter. `RUST_LOG` still overrides either.
 fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()> {
-    use fresh::server::{EditorServer, EditorServerConfig};
+    use fresh::session_daemon::{EditorServer, EditorServerConfig};
 
     let detached = web_addr.is_none();
     // Boot progress, useful in the daemon's log file but noise in a terminal.
@@ -3567,12 +3567,12 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
         // one of its own).
         remote_info
             .is_none()
-            .then(|| fresh::workspace_server::authority::host_env_of(&authority)),
+            .then(|| fresh::workspace_server::editor_client::host_env_of(&authority)),
         // The editor's configuration: its language servers among it.
         std::sync::Arc::new(editor_config.clone()),
     )?);
     // Every window of the daemon's editor is a workspace of this server.
-    fresh::workspace_server::authority::set_process_server(
+    fresh::workspace_server::editor_client::set_process_server(
         &dir_context.data_dir,
         workspace_server.clone(),
     );
@@ -3581,7 +3581,7 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     // and its browsers view (and open their files in) this workspace.
     // It is the workspace kept for the folder that the editor reopens there.
     let reopened = workspace_server.reopened_at(&working_dir);
-    let startup_authority = fresh::workspace_server::authority::serve(
+    let startup_authority = fresh::workspace_server::editor_client::serve(
         std::sync::Arc::new(fresh::services::authority::Connection::plain(authority)),
         &dir_context.data_dir,
         &working_dir,
@@ -3767,8 +3767,8 @@ fn run_open_files_command(
     locale: Option<&str>,
     config: Option<&Path>,
 ) -> AnyhowResult<()> {
-    use fresh::server::protocol::{ClientControl, ServerControl};
-    use fresh::server::spawn_server_detached;
+    use fresh::session_daemon::protocol::{ClientControl, ServerControl};
+    use fresh::session_daemon::spawn_server_detached;
 
     if files.is_empty() {
         eprintln!("No files specified.");
@@ -3811,7 +3811,7 @@ fn run_open_files_command(
 
     // Start server if not running (like nvr does by default)
     let server_was_started = if !socket_paths.is_server_alive() {
-        let pid = spawn_server_detached(&fresh::server::DaemonSpawn {
+        let pid = spawn_server_detached(&fresh::session_daemon::DaemonSpawn {
             session_name,
             ssh_url: ssh_url.as_deref(),
             locale,
@@ -3826,7 +3826,7 @@ fn run_open_files_command(
     };
 
     // Connect to server
-    let conn = fresh::server::ipc::ClientConnection::connect(&socket_paths)?;
+    let conn = fresh::session_daemon::ipc::ClientConnection::connect(&socket_paths)?;
 
     // Perform handshake; a version mismatch aborts quietly.
     if !client_handshake(&conn)? {
@@ -3911,7 +3911,7 @@ fn run_open_files_command(
 /// server accepted the handshake, `Ok(false)` on a version mismatch (the
 /// caller should abort quietly — a message has already been printed), and
 /// `Err` on a protocol-level error.
-fn client_handshake(conn: &fresh::server::ipc::ClientConnection) -> AnyhowResult<bool> {
+fn client_handshake(conn: &fresh::session_daemon::ipc::ClientConnection) -> AnyhowResult<bool> {
     client_handshake_reading(conn, || Ok(conn.read_control()?))
 }
 
@@ -3919,13 +3919,13 @@ fn client_handshake(conn: &fresh::server::ipc::ClientConnection) -> AnyhowResult
 /// reader. The command-channel client passes a deadline-bounded one so a server
 /// that accepts the connection and then goes quiet is an error, not a hang.
 fn client_handshake_reading<F>(
-    conn: &fresh::server::ipc::ClientConnection,
+    conn: &fresh::session_daemon::ipc::ClientConnection,
     mut read_reply: F,
 ) -> AnyhowResult<bool>
 where
     F: FnMut() -> AnyhowResult<Option<String>>,
 {
-    use fresh::server::protocol::{ClientHello, ServerControl, TermSize, PROTOCOL_VERSION};
+    use fresh::session_daemon::protocol::{ClientHello, ServerControl, TermSize, PROTOCOL_VERSION};
 
     // Size doesn't matter — these clients never render.
     conn.send_hello(ClientHello::new(TermSize::new(80, 24)))?;
@@ -4144,7 +4144,7 @@ fn already_in_enclosing(session: &str, nested: NestedLaunch) -> Option<AnyhowRes
 /// the requests were sent; `Ok(false)` if the parent isn't reachable (the
 /// caller should open inline instead).
 fn forward_to_session(session: &str, files: &[String]) -> AnyhowResult<bool> {
-    use fresh::server::protocol::{ClientControl, ServerControl};
+    use fresh::session_daemon::protocol::{ClientControl, ServerControl};
 
     let socket_paths = resolve_session(Some(session))?;
     socket_paths.cleanup_if_stale();
@@ -4174,7 +4174,7 @@ fn forward_to_session(session: &str, files: &[String]) -> AnyhowResult<bool> {
     // Establishing the connection is the commit point: once we're talking
     // to the parent we own the request and never fall back (which would
     // double-open). A failure to connect means "no reachable parent".
-    let conn = match fresh::server::ipc::ClientConnection::connect(&socket_paths) {
+    let conn = match fresh::session_daemon::ipc::ClientConnection::connect(&socket_paths) {
         Ok(c) => c,
         Err(_) => return Ok(false),
     };
@@ -4352,12 +4352,12 @@ fn cmd_read_error(e: std::io::Error) -> anyhow::Error {
 /// one per read would drop anything that arrived in the same chunk as the
 /// previous message.
 struct CmdConnection {
-    conn: fresh::server::ipc::ClientConnection,
-    reader: fresh::server::ipc::ControlReader,
+    conn: fresh::session_daemon::ipc::ClientConnection,
+    reader: fresh::session_daemon::ipc::ControlReader,
 }
 
 impl CmdConnection {
-    fn send(&self, msg: &fresh::server::protocol::ClientControl) -> AnyhowResult<()> {
+    fn send(&self, msg: &fresh::session_daemon::protocol::ClientControl) -> AnyhowResult<()> {
         self.conn.write_control(&serde_json::to_string(msg)?)?;
         Ok(())
     }
@@ -4366,7 +4366,7 @@ impl CmdConnection {
     fn recv_within(
         &mut self,
         timeout: std::time::Duration,
-    ) -> AnyhowResult<Option<fresh::server::protocol::ServerControl>> {
+    ) -> AnyhowResult<Option<fresh::session_daemon::protocol::ServerControl>> {
         let line = self
             .reader
             .read_line_timeout(timeout)
@@ -4385,16 +4385,17 @@ fn connect_cmd(socket_paths: &SocketPaths) -> AnyhowResult<CmdConnection> {
     // A sandbox that leaves the editor's pid visible (Landlock without a PID
     // namespace) passes the liveness probe and is refused here instead, so the
     // denial has to be translated at both sites or it surfaces as a bare EPERM.
-    let conn = fresh::server::ipc::ClientConnection::connect(socket_paths).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::PermissionDenied {
-            socket_denied_error(
-                &std::env::var("FRESH_SESSION").unwrap_or_else(|_| "?".to_string()),
-                socket_paths,
-            )
-        } else {
-            anyhow::Error::from(e)
-        }
-    })?;
+    let conn =
+        fresh::session_daemon::ipc::ClientConnection::connect(socket_paths).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::PermissionDenied {
+                socket_denied_error(
+                    &std::env::var("FRESH_SESSION").unwrap_or_else(|_| "?".to_string()),
+                    socket_paths,
+                )
+            } else {
+                anyhow::Error::from(e)
+            }
+        })?;
     let mut reader = conn.control_reader();
     let accepted = client_handshake_reading(&conn, || {
         reader
@@ -4414,7 +4415,7 @@ fn read_script_result(
     conn: &mut CmdConnection,
     timeout: std::time::Duration,
 ) -> AnyhowResult<(bool, Option<String>, Option<String>)> {
-    use fresh::server::protocol::ServerControl;
+    use fresh::session_daemon::protocol::ServerControl;
     loop {
         match conn.recv_within(timeout)? {
             Some(ServerControl::ScriptResult { ok, error, output }) => {
@@ -5324,7 +5325,7 @@ fn submit_script_capture(
     read_timeout: std::time::Duration,
     terse_errors: bool,
 ) -> AnyhowResult<String> {
-    use fresh::server::protocol::ClientControl;
+    use fresh::session_daemon::protocol::ClientControl;
 
     let socket = resolve_cmd_socket(session)?;
     let mut conn = connect_cmd(&socket)?;
@@ -5788,7 +5789,8 @@ fn run_attach_command(args: &Args) -> AnyhowResult<()> {
             );
             // Attaching to the enclosing daemon itself is the feedback loop
             // `already_in_enclosing`'s bare hint steers around.
-            let refused = if *name == session || name == fresh::server::ORCHESTRATOR_DAEMON {
+            let refused = if *name == session || name == fresh::session_daemon::ORCHESTRATOR_DAEMON
+            {
                 refused.with_simple_hint()
             } else {
                 refused
@@ -5844,7 +5846,7 @@ fn attaches_elsewhere(files: &[String]) -> bool {
     }
     std::env::current_dir()
         .ok()
-        .and_then(|cwd| fresh::server::ipc::SocketPaths::for_working_dir(&cwd).ok())
+        .and_then(|cwd| fresh::session_daemon::ipc::SocketPaths::for_working_dir(&cwd).ok())
         .is_some_and(|paths| paths.is_server_alive())
 }
 
@@ -5860,7 +5862,7 @@ fn attaches_elsewhere(files: &[String]) -> bool {
 /// The daemon it starts is told `--orchestrator-mode` because it is a
 /// separate process: the shape of *this* command line is the only evidence
 /// that auto-attach was chosen, and it does not survive the spawn on
-/// its own (see [`fresh::server::DaemonSpawn`]).
+/// its own (see [`fresh::session_daemon::DaemonSpawn`]).
 ///
 /// With `open_last_workspace` on, a running daemon is left on the workspace
 /// it shows (the one used last), and one started here opens the workspace
@@ -5875,7 +5877,7 @@ fn run_orchestrator_launch(
     config_path: Option<&Path>,
 ) -> AnyhowResult<()> {
     run_attach(
-        Some(fresh::server::ORCHESTRATOR_DAEMON),
+        Some(fresh::session_daemon::ORCHESTRATOR_DAEMON),
         files,
         locale,
         config_path,
@@ -6053,10 +6055,10 @@ fn run_attach(
     open_cwd: bool,
 ) -> AnyhowResult<()> {
     use crossterm::terminal::enable_raw_mode;
-    use fresh::server::protocol::{
+    use fresh::session_daemon::protocol::{
         ClientControl, ClientHello, ServerControl, TermSize, PROTOCOL_VERSION,
     };
-    use fresh::server::spawn_server_detached;
+    use fresh::session_daemon::spawn_server_detached;
 
     #[cfg(windows)]
     require_windows_console();
@@ -6099,7 +6101,7 @@ fn run_attach(
         eprintln!("Starting daemon...");
 
         // Spawn server in background
-        let pid = spawn_server_detached(&fresh::server::DaemonSpawn {
+        let pid = spawn_server_detached(&fresh::session_daemon::DaemonSpawn {
             session_name,
             ssh_url: ssh_url.as_deref(),
             locale,
@@ -6121,7 +6123,7 @@ fn run_attach(
     let server_was_started = spawned.is_some();
 
     // Now connect - server is ready
-    let conn = fresh::server::ipc::ClientConnection::connect(&socket_paths)?;
+    let conn = fresh::session_daemon::ipc::ClientConnection::connect(&socket_paths)?;
 
     if server_was_started {
         eprintln!("Server started.");
@@ -7040,7 +7042,7 @@ fn real_main() -> AnyhowResult<()> {
     // inside an embedded terminal forwards opens back here (see
     // `try_forward_nested` / `server::local_control`). Best-effort: if it
     // fails, the editor runs normally and nested launches just open inline.
-    if let Err(e) = fresh::server::local_control::start() {
+    if let Err(e) = fresh::session_daemon::local_control::start() {
         tracing::warn!("Local control socket unavailable: {}", e);
     }
 
@@ -7369,7 +7371,7 @@ fn run_event_loop(
     key_translator: &KeyTranslator,
     terminal_modes: &mut TerminalModes,
 ) -> AnyhowResult<()> {
-    use fresh::server::input_parser::ClientInputParser;
+    use fresh::session_daemon::input_parser::ClientInputParser;
     use fresh_winterm::{VtInputEvent, VtInputReader};
 
     let old_console_mode = fresh_winterm::enable_vt_input()?;
@@ -7600,7 +7602,7 @@ where
         // Apply any nested-forward requests (file/dir opens from a `fresh`
         // run inside an embedded terminal) before housekeeping, so the
         // queued opens are drained by `editor_tick` on this same iteration.
-        if fresh::server::local_control::pump(editor) {
+        if fresh::session_daemon::local_control::pump(editor) {
             needs_render = true;
         }
 

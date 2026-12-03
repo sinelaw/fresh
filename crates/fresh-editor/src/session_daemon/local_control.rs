@@ -36,9 +36,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::app::Editor;
-use crate::server::command_access;
-use crate::server::ipc::{ServerConnection, ServerListener, SocketPaths, StreamWrapper};
-use crate::server::protocol::{ClientControl, FileRequest, ServerControl, ServerHello};
+use crate::session_daemon::command_access;
+use crate::session_daemon::ipc::{ServerConnection, ServerListener, SocketPaths, StreamWrapper};
+use crate::session_daemon::protocol::{ClientControl, FileRequest, ServerControl, ServerHello};
 
 /// Time the accept thread sleeps between non-blocking accept polls. Only
 /// affects how quickly a freshly-launched nested `fresh` is picked up;
@@ -545,7 +545,7 @@ fn generate_session_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::ipc::ClientConnection;
+    use crate::session_daemon::ipc::ClientConnection;
 
     #[test]
     fn local_session_ids_are_told_apart_from_daemon_names() {
@@ -556,7 +556,7 @@ mod tests {
         assert!(!is_local_session_id("local-12-notes"));
         assert!(!is_local_session_id("work"));
     }
-    use crate::server::protocol::{ClientHello, TermSize};
+    use crate::session_daemon::protocol::{ClientHello, TermSize};
     use tempfile::TempDir;
 
     /// Connect a thin client and complete the handshake, returning the

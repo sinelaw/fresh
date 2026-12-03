@@ -503,7 +503,7 @@ impl Editor {
         // The workspace server's registry is this store: it keeps the
         // window's workspace from now on, under the window's name.
         if let Some(stable_id) = &workspace.stable_id {
-            crate::workspace_server::authority::process_server(&self.dir_context.data_dir)
+            crate::workspace_server::editor_client::process_server(&self.dir_context.data_dir)
                 .window_saved(stable_id, workspace.label.as_deref());
         }
         Ok(())

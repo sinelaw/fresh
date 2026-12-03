@@ -15,7 +15,7 @@
 //! came, from which a terminal's state is read ([`State`]).
 
 use crate::workspace_server::host::hub::Room;
-use crate::workspace_server::host::workspace::Workspace;
+use crate::workspace_server::host::root::Root;
 use anyhow::{anyhow, Result};
 use base64::Engine;
 use portable_pty::{native_pty_system, Child, MasterPty, PtySize};
@@ -385,7 +385,7 @@ impl Terms {
     pub fn open(
         &self,
         room: Room,
-        ws: &Workspace,
+        ws: &Root,
         size: PtySize,
         name: Option<&str>,
         command: Option<&str>,

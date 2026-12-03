@@ -1498,9 +1498,10 @@ impl Editor {
                 // boot-time discovery can't rediscover it. Best-effort, like
                 // discovery's own GC: a failed unlink just leaves the file to
                 // be retried next launch rather than aborting the delete.
-                if let Err(e) =
-                    crate::workspace_server::authority::process_server(&self.dir_context.data_dir)
-                        .forget(&root)
+                if let Err(e) = crate::workspace_server::editor_client::process_server(
+                    &self.dir_context.data_dir,
+                )
+                .forget(&root)
                 {
                     tracing::warn!(
                         "DeleteWorkspace: could not forget workspace for {:?}: {e}",
@@ -1927,7 +1928,7 @@ impl Editor {
                 // Park the outcome where the host loop (daemon or in-process
                 // control socket) picks it up and answers the caller waiting on
                 // this request id.
-                crate::server::command_access::complete(request_id, ok, output, error);
+                crate::session_daemon::command_access::complete(request_id, ok, output, error);
             }
             PluginCommand::ExecuteActions { actions } => {
                 self.without_macro_recording(|editor| editor.handle_execute_actions(actions));

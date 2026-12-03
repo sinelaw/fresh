@@ -33,7 +33,7 @@
 use fresh::config::Config;
 use fresh::config_io::DirectoryContext;
 use fresh::model::filesystem::StdFileSystem;
-use fresh::server::command_access;
+use fresh::session_daemon::command_access;
 use fresh_core::api::PluginCommand;
 use std::path::Path;
 use std::sync::Arc;

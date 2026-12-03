@@ -6,8 +6,8 @@
 //! keys onto its CSS variables.
 
 use crate::workspace_server::host::error::{err, Code};
+use crate::workspace_server::host::root::Root;
 use crate::workspace_server::host::skins;
-use crate::workspace_server::host::workspace::Workspace;
 use anyhow::Result;
 use fresh_editor_core::theme::{ThemeFile, ThemeLoader, ThemeRegistry};
 use serde_json::{json, Value};
@@ -25,7 +25,7 @@ fn registry() -> &'static ThemeRegistry {
 
 /// `theme.list`: every theme's key and display name, in the editor's order,
 /// then the skins' themes.
-pub fn list(ws: Option<&Workspace>) -> Value {
+pub fn list(ws: Option<&Root>) -> Value {
     let mut themes: Vec<Value> = registry()
         .list()
         .iter()
@@ -38,7 +38,7 @@ pub fn list(ws: Option<&Workspace>) -> Value {
 }
 
 /// `theme.get`: one theme, fully resolved, in the theme file format.
-pub fn get(ws: Option<&Workspace>, key: &str) -> Result<Value> {
+pub fn get(ws: Option<&Root>, key: &str) -> Result<Value> {
     let file = if key.starts_with(skins::THEME_PREFIX) {
         skins::theme(ws, key)?
     } else {

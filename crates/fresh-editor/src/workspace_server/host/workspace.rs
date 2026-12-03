@@ -22,7 +22,7 @@ use crate::workspace_server::host::error::{err, Code};
 use crate::workspace_server::host::hub::{Hub, Room};
 use crate::workspace_server::host::languages;
 use crate::workspace_server::host::orchestrator::{now_ms, Meta, Record};
-use crate::workspace_server::host::workspace::{self, Workspace};
+use crate::workspace_server::host::root::{self, Root};
 use crate::workspace_server::protocol::msg;
 use anyhow::Result;
 use base64::Engine;
@@ -43,7 +43,7 @@ const PULL_AFTER: Duration = Duration::from_millis(400);
 
 /// A session's language servers, as an attached editor's manager takes
 /// them.
-struct SessionServers(std::sync::Weak<Session>);
+struct SessionServers(std::sync::Weak<Workspace>);
 
 impl crate::services::lsp::manager::SharedServers for SessionServers {
     fn servers_for(
@@ -119,11 +119,11 @@ struct Seen {
     sent: Option<Value>,
 }
 
-pub struct Session {
+pub struct Workspace {
     pub id: u64,
     /// Itself, for the work it hands to other threads.
-    me: std::sync::Weak<Session>,
-    pub ws: Arc<Workspace>,
+    me: std::sync::Weak<Workspace>,
+    pub ws: Arc<Root>,
     hub: Arc<Hub>,
     room: Room,
     docs: Arc<Mutex<Docs>>,
@@ -151,21 +151,21 @@ pub struct Session {
     custom_ignore: crate::view::file_tree::ignore::CustomIgnore,
 }
 
-impl Session {
+impl Workspace {
     pub fn new(
         id: u64,
-        ws: Arc<Workspace>,
+        ws: Arc<Root>,
         trusted: bool,
         meta: Meta,
         hub: Arc<Hub>,
         config: &crate::config::Config,
-    ) -> Arc<Session> {
+    ) -> Arc<Workspace> {
         let room = Room::new(hub.clone(), id);
         let docs = Arc::new(Mutex::new(Docs::with_threshold(
             config.editor.large_file_threshold_bytes as usize,
         )));
         let diags: DiagCounts = Arc::default();
-        let session = Arc::new_cyclic(|weak: &std::sync::Weak<Session>| {
+        let session = Arc::new_cyclic(|weak: &std::sync::Weak<Workspace>| {
             let on_notify: lsp::OnNotify = {
                 let room = room.clone();
                 let docs = docs.clone();
@@ -200,7 +200,7 @@ impl Session {
                     None => Value::Null,
                 })
             };
-            Session {
+            Workspace {
                 id,
                 me: weak.clone(),
                 lsp: lsp::Lsp::new(ws.clone(), config, on_notify, on_request),
@@ -225,8 +225,8 @@ impl Session {
             }
         });
         session.watches.start(room, ws);
-        Session::follow_disk(&session);
-        Session::follow_status(&session);
+        Workspace::follow_disk(&session);
+        Workspace::follow_status(&session);
         session
     }
 
@@ -405,7 +405,7 @@ impl Session {
     /// and the server is served over HTTP: the status (its branch read off
     /// the host's disk among it) is for the clients that list workspaces,
     /// and only those connect over HTTP.
-    fn follow_status(session: &Arc<Session>) {
+    fn follow_status(session: &Arc<Workspace>) {
         let weak = Arc::downgrade(session);
         std::thread::spawn(move || loop {
             std::thread::sleep(STATUS_EVERY);
@@ -479,7 +479,7 @@ impl Session {
         let Some(path) = d.origin.path().map(Path::to_path_buf) else {
             fail!(NotFound, "{} has no file", d.display());
         };
-        let now = workspace::mtime(&fs, &path);
+        let now = root::mtime(&fs, &path);
         if now.is_none() {
             fail!(NotFound, "{} is not on disk", path.display());
         }
@@ -617,7 +617,7 @@ impl Session {
         let mut docs = self.docs.lock().unwrap();
         let d = docs.get(doc)?;
         if let Some(p) = d.origin.path() {
-            d.disk = workspace::mtime(&self.ws.fs(), p);
+            d.disk = root::mtime(&self.ws.fs(), p);
         }
         d.reported = None;
         d.buffer.set_modified(false);
@@ -1224,7 +1224,7 @@ impl Session {
     /// polled through the workspace's filesystem, and a change the editor
     /// did not make itself (its own saves record what they leave) is
     /// handled by [`Self::disk_changed`]. Stops when the session goes.
-    fn follow_disk(session: &Arc<Session>) {
+    fn follow_disk(session: &Arc<Workspace>) {
         let weak = Arc::downgrade(session);
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_millis(500));
@@ -1285,7 +1285,7 @@ impl Session {
         seen.sort_by_key(|x| x.0);
         let fs = self.ws.fs();
         for (id, path, disk, would_reload) in seen {
-            let actual = workspace::mtime(&fs, &path);
+            let actual = root::mtime(&fs, &path);
             if actual == disk {
                 continue;
             }
@@ -2013,10 +2013,10 @@ fn plain(server: &lsp::Server, method: &str, r: Value) -> Value {
 /// through the workspace's filesystem (in a worktree, `.git` is a file
 /// naming the git folder); a detached head is its short hash. `None` outside
 /// a repository.
-fn git_branch(ws: &Workspace) -> Option<String> {
+fn git_branch(ws: &Root) -> Option<String> {
     let fs = ws.fs();
     let read = |p: &Path| {
-        fs.read_file(workspace::host(p).as_host_path())
+        fs.read_file(root::host(p).as_host_path())
             .ok()
             .map(|b| String::from_utf8_lossy(&b).trim().to_string())
     };
@@ -2119,7 +2119,7 @@ fn count_lines(docs: &Mutex<Docs>, room: &Room, id: u64) -> Result<()> {
     let mut last = std::time::Instant::now();
     for (path, off, len) in work {
         let n = fs
-            .count_line_feeds_in_range(workspace::host(&path).as_host_path(), off, len)
+            .count_line_feeds_in_range(root::host(&path).as_host_path(), off, len)
             .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
         counts.insert((path, off, len), n);
         done += len;
@@ -2139,7 +2139,7 @@ fn count_lines(docs: &Mutex<Docs>, room: &Room, id: u64) -> Result<()> {
             Some(k) => match counts.get(&k) {
                 Some(n) => *n,
                 None => fs
-                    .count_line_feeds_in_range(workspace::host(&k.0).as_host_path(), k.1, k.2)
+                    .count_line_feeds_in_range(root::host(&k.0).as_host_path(), k.1, k.2)
                     .map_err(|e| anyhow::anyhow!("{}: {e}", k.0.display()))?,
             },
             None => d.buffer.scan_leaf(leaf)?,
@@ -2181,7 +2181,7 @@ mod tests {
     use std::time::Instant;
 
     /// A server with one local workspace in a new folder.
-    fn app(trusted: bool) -> (tempfile::TempDir, Orchestrator, Arc<Session>) {
+    fn app(trusted: bool) -> (tempfile::TempDir, Orchestrator, Arc<Workspace>) {
         let dir = tempfile::tempdir().unwrap();
         let orch = Orchestrator::new(false, None);
         let (s, _) = orch
@@ -2645,7 +2645,7 @@ mod tests {
             .unwrap()["doc"]
             .as_u64()
             .unwrap();
-        let text = |s: &Session| s.docs.lock().unwrap().get(a).unwrap().full_text().unwrap();
+        let text = |s: &Workspace| s.docs.lock().unwrap().get(a).unwrap().full_text().unwrap();
 
         // The editor's own save is not a change on disk.
         orch.dispatch(
@@ -3025,7 +3025,7 @@ mod tests {
         let text: String = (0..n).map(|i| format!("line {i:08}\n")).collect();
         std::fs::write(&p, &text).unwrap();
         let docs = Mutex::new(Docs::default());
-        let fs: workspace::Fs = Arc::new(StdFileSystem);
+        let fs: root::Fs = Arc::new(StdFileSystem);
         let (id, _) = docs.lock().unwrap().open(1, &p, fs).unwrap();
         {
             let mut g = docs.lock().unwrap();

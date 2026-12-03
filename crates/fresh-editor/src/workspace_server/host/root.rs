@@ -1,5 +1,5 @@
-//! A workspace: a root folder on a host ("authority") that serves its files,
-//! directories, processes and terminals.
+//! A workspace's root: a folder on a host ("authority") that serves its
+//! files, directories, processes and terminals.
 //!
 //! Every file operation goes through the authority's [`FileSystem`] — the
 //! editor's own filesystem abstraction — whether the host is this machine
@@ -35,7 +35,7 @@ pub fn data_dir(home: &Path) -> PathBuf {
     home.join(".local/share/fresh/workspace-server")
 }
 
-pub struct Workspace {
+pub struct Root {
     pub root: PathBuf,
     pub authority: Arc<Authority>,
 }
@@ -63,7 +63,7 @@ pub fn signature(fs: &Fs, p: &Path) -> Option<(u64, u64)> {
     Some((m.size, millis(m.modified)))
 }
 
-impl Workspace {
+impl Root {
     pub fn fs(&self) -> Fs {
         self.authority.fs()
     }
@@ -371,10 +371,10 @@ mod tests {
     use super::*;
     use crate::workspace_server::host::authority::Authority;
 
-    fn local_ws() -> (tempfile::TempDir, Workspace) {
+    fn local_ws() -> (tempfile::TempDir, Root) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let ws = Workspace {
+        let ws = Root {
             root,
             authority: Arc::new(Authority::local()),
         };

@@ -14,7 +14,7 @@ protocol crate.
 |---|---|
 | `src/workspace_server/host/` | The server: the orchestrator (workspaces, machines, the registry), a workspace's session (documents, terminals, processes, language servers, file watches), the hub that pushes events to clients |
 | `src/workspace_server/protocol/` | The protocol: typed messages (`msg.rs`), the OT primitives (`fresh_editor_core::model::ot`, re-exported), and an async Rust client (`client.rs`) that reaches a server over HTTP or in the same process |
-| `src/workspace_server/authority.rs` | The terminal editor as a client: `serve` makes a window's connection a client of the process's server, in process; `connect` makes the editor a client of a server in another process, over HTTP |
+| `src/workspace_server/editor_client.rs` | The terminal editor as a client: `serve` makes a window's connection a client of the process's server, in process; `connect` makes the editor a client of a server in another process, over HTTP |
 | `src/workspace_server/http.rs` | The server over HTTP (`web` feature): `POST /api`, `GET /events` (Server-Sent Events), the web client's files and highlighter |
 | `src/app/shared_docs.rs` | The editor's side of a shared document: the buffer's edit journal sent to the server one edit at a time, other clients' edits applied to the buffer |
 | `web-client/` | The thick web client (`app/`), its Playwright suite (`e2e/`), and the part of `build.rs` that embeds it and builds its highlighter (`fresh-highlight-wasm`) for `wasm32-unknown-unknown` |
@@ -36,7 +36,7 @@ connection's backend, whatever it is (this machine, SSH, a container),
 becomes the host of a workspace of that server at the window's folder
 (`Orchestrator::adopt`), and the window reaches its files, processes,
 terminals, documents and language servers through that workspace
-(`workspace_server::authority::serve`). A folder already open on that host
+(`workspace_server::editor_client::serve`). A folder already open on that host
 — in a browser, in another window — is that workspace: the window joins it
 and they share its documents. When its last window lets its
 connection go, the workspace stops, unless a client of the server asked

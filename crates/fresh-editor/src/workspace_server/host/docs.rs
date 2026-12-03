@@ -14,7 +14,7 @@
 use crate::model::ot::{transform_seqs, Prim};
 use crate::workspace_server::host::error::{err, Code};
 use crate::workspace_server::host::languages::{self, Language};
-use crate::workspace_server::host::workspace::{host, mtime, Fs};
+use crate::workspace_server::host::root::{host, mtime, Fs};
 use anyhow::Result;
 use fresh_core::file_uri::{file_uri_to_path, path_to_file_uri};
 use fresh_editor_core::config::LARGE_FILE_THRESHOLD_BYTES;

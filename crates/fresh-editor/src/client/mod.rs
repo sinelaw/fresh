@@ -16,10 +16,10 @@ use std::sync::atomic::AtomicBool;
 #[cfg(unix)]
 use std::sync::Arc;
 
-use crate::server::ipc::ClientConnection;
-use crate::server::protocol::TermSize;
+use crate::session_daemon::ipc::ClientConnection;
+use crate::session_daemon::protocol::TermSize;
 #[cfg(windows)]
-use crate::server::protocol::{ClientControl, ServerControl};
+use crate::session_daemon::protocol::{ClientControl, ServerControl};
 
 #[cfg(unix)]
 mod relay_unix;
@@ -102,13 +102,14 @@ pub fn get_cell_size() -> Option<(u16, u16)> {
 
 /// Tell the server the terminal's cell size in pixels, if it is known.
 #[cfg(unix)]
-fn send_cell_size(conn: &crate::server::ipc::ClientConnection) -> io::Result<()> {
+fn send_cell_size(conn: &crate::session_daemon::ipc::ClientConnection) -> io::Result<()> {
     if let Some((width, height)) = get_cell_size() {
-        let msg = serde_json::to_string(&crate::server::protocol::ClientControl::CellSize {
-            width,
-            height,
-        })
-        .unwrap_or_default();
+        let msg =
+            serde_json::to_string(&crate::session_daemon::protocol::ClientControl::CellSize {
+                width,
+                height,
+            })
+            .unwrap_or_default();
         conn.write_control(&msg)?;
     }
     Ok(())

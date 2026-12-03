@@ -15,7 +15,7 @@ use interprocess::local_socket::{
     prelude::*, Listener, ListenerNonblockingMode, ListenerOptions, Stream,
 };
 
-use crate::server::protocol::{
+use crate::session_daemon::protocol::{
     ClientControl, ClientHello, ServerControl, VersionMismatch, PROTOCOL_VERSION,
 };
 use crate::workspace::encode_path_for_filename;
@@ -122,7 +122,7 @@ impl SocketPaths {
     /// sandboxed agent chase a phantom stale session — and, worse, invites
     /// `cleanup_if_stale` to unlink the *live* editor's sockets.
     pub fn probe_server(&self) -> ServerLiveness {
-        use crate::server::daemon::is_process_running;
+        use crate::session_daemon::daemon::is_process_running;
 
         // Check PID file - this is the reliable method
         if let Ok(Some(pid)) = self.read_pid() {
@@ -444,7 +444,7 @@ fn session_taken(pid: Option<u32>) -> io::Error {
 /// runs: they cannot rule out two servers starting at the same moment, but
 /// they never take a session from a running one.
 fn lock_session(paths: &SocketPaths) -> io::Result<Option<std::fs::File>> {
-    use crate::server::daemon::is_process_running;
+    use crate::session_daemon::daemon::is_process_running;
     use std::fs::TryLockError;
 
     let mut options = std::fs::OpenOptions::new();
@@ -1061,7 +1061,7 @@ impl ClientConnection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::protocol::TermSize;
+    use crate::session_daemon::protocol::TermSize;
     use tempfile::TempDir;
 
     #[test]
@@ -1530,11 +1530,13 @@ mod tests {
         // 4 MiB easily exceeds any local-socket send/receive buffer, so a
         // non-blocking write_all is guaranteed to hit WouldBlock part-way.
         let big_text = "X".repeat(4 * 1024 * 1024);
-        let msg = serde_json::to_string(&crate::server::protocol::ServerControl::SetClipboard {
-            text: big_text.clone(),
-            use_osc52: true,
-            use_system_clipboard: true,
-        })
+        let msg = serde_json::to_string(
+            &crate::session_daemon::protocol::ServerControl::SetClipboard {
+                text: big_text.clone(),
+                use_osc52: true,
+                use_system_clipboard: true,
+            },
+        )
         .unwrap();
 
         let (connected_tx, connected_rx) = mpsc::channel::<()>();
@@ -1584,10 +1586,12 @@ mod tests {
             .expect("control read failed")
             .expect("control stream closed unexpectedly");
 
-        match serde_json::from_str::<crate::server::protocol::ServerControl>(received.trim())
-            .expect("received control message should be valid JSON")
+        match serde_json::from_str::<crate::session_daemon::protocol::ServerControl>(
+            received.trim(),
+        )
+        .expect("received control message should be valid JSON")
         {
-            crate::server::protocol::ServerControl::SetClipboard { text, .. } => {
+            crate::session_daemon::protocol::ServerControl::SetClipboard { text, .. } => {
                 assert_eq!(
                     text.len(),
                     big_text.len(),
