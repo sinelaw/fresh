@@ -16,9 +16,10 @@ import { Pane, View, copyTab, selecting, sel, showsLineNumbers } from "./view.js
 import { drawsDocument } from "./doc.js";
 import { Editing, put, KEEP, heldTexts, lineAt, addCursorVertical, shrinkSelection, unfoldAll, selectLine, foldAll, blockSelect, toggleFold } from "./editing.js";
 import { THEME } from "./highlight.js";
-import { sash, clamp } from "./sash.js";
+import { sashView, clamp } from "./sash.js";
+import { drag } from "../tree/dom.js";
+import { boxOf } from "./menu.js";
 
-import { setClass } from "./dom.js";
 
 import { asCommand, asArgCommand } from "./commands.js";
 import { listOf, found, some, none } from "./maybe.js";
@@ -220,7 +221,11 @@ export class App {
     this.killRing = [];
     this.metrics = { cw: 8, lh: 18 };
     this.status = "";
-    // The status bar's facts, and what they say (to redraw only when that
+    // A tab being dragged: whether it moved far enough to be a drag, where it
+// would drop (a list of at most one), and the move that said so (its time).
+/** type TabDrag = {dragging: Boolean, over: TabDrop[], claimed: Number} */
+
+// The status bar's facts, and what they say (to redraw only when that
     // changes).
     /** this.statusFacts: StatusFact[] */
     this.statusFacts = [];
@@ -334,9 +339,17 @@ export class App {
     // The page, which draws the chrome from the parts' state.
     /** this.chrome: Chrome */
     this.chrome = c.chrome;
-    // The editor area: the splits are laid out in it (`relayout`).
-    this.editorArea = document.createElement("div");
-    this.editorArea.id = "editor-area";
+    // The editor area, which the page draws (`areaView`): its box as laid
+    // out, whether the editor has the keyboard (its carets show), each
+    // split's size as laid out (by its place in the layout), and a tab
+    // being dragged (a list of at most one) with where it would drop.
+    /** this.areaBox: DOMRect */
+    this.areaBox = { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0, x: 0, y: 0 };
+    this.keyboardIn = false;
+    /** this.splitSizes: Map<String, Number> */
+    this.splitSizes = new Map();
+    /** this.tabDrag: TabDrag[] */
+    this.tabDrag = [];
     this.paneEditor = c.paneEditor; // what each pane asks of the editor
     const pane = new Pane(c.paneEditor);
     this.layoutTree = leaf(pane);
@@ -364,7 +377,6 @@ export class App {
     for (const c of this.orchestrator.commands()) this.commands.set(c.id, { title: c.title, run: c.run, source: "core", hidden: () => false });
     this.orchestrator.listen();
     this.relayout();
-    new ResizeObserver(() => { this.renderAll(); }).observe(this.editorArea);
     setInterval(() => { this.autoSave(); }, 1000);
     this.engineLoad.settle(loadHighlighting(this.wasm, (b) => { this.coloursChanged(b); }, (text) => { this.note(text); }).then((hl) => {
       this.hl = [hl];
@@ -405,9 +417,8 @@ export class App {
     input.addEventListener("keydown", (e) => { this.keyboard.onKey(e); });
     // The carets show only while the editor has the keyboard (not while a
     // terminal, a panel or the palette has it).
-    const area = this.editorArea;
-    input.addEventListener("focus", () => { setClass(area, "keyboard", true); });
-    input.addEventListener("blur", () => { setClass(area, "keyboard", false); });
+    input.addEventListener("focus", () => { this.keyboardIn = true; this.chrome.mark(); });
+    input.addEventListener("blur", () => { this.keyboardIn = false; this.chrome.mark(); });
     window.addEventListener("keydown", (e) => {
       if (e.target === document.body) { this.focusPane(this.activePane); this.keyboard.onKey(e); return; }
       if (!e.defaultPrevented && this.keyboard.panelKey(e)) e.preventDefault();
@@ -459,67 +470,115 @@ export class App {
   // ------------------------------------------------------------- panes
 
   panes() { return panesOf(this.layoutTree); } // for the plugin API
+  // The splits laid out again (the layout changed): drawn now, the panes
+  // drawn at their sizes, and the layout remembered.
   relayout() {
-    const area = this.editorArea;
-    area.innerHTML = "";
-    const build = (n) => {
-      const pane = paneAt(n), f = forkAt(n);
-      // A split showing a buffer group: its tabs over the group's panels.
-      if (pane !== null) {
-        for (const g of pane.groupShown) {
-          const box = document.createElement("div");
-          box.className = "group-host";
-          box.append(pane.tabsEl, build(g.tree));
-          return box;
-        }
-      }
-      if (pane !== null && pane.tabsEl.parentElement !== pane.el) pane.el.prepend(pane.tabsEl);
-      if (pane !== null || f === null) return pane !== null ? pane.el : document.createElement("div");
-      const size = f.size;
-      const d = document.createElement("div");
-      d.className = `split ${f.dir}`;
-      const a = build(f.a), b = build(f.b);
-      // One side a number of rows (or columns): it keeps them, the other
-      // takes the rest, and there is no sash.
-      for (const fixed of size.fixed) {
-        const px = fixed.cells * (f.dir === "v" ? this.metrics.lh : this.metrics.cw);
-        (fixed.side === "a" ? a : b).style.flex = `0 0 ${px}px`;
-        (fixed.side === "a" ? b : a).style.flex = "1 1 0";
-        d.append(a);
-        d.append(b);
-        return d;
-      }
-      // Grow factors in thousandths: they sum past one, so a child left
-      // alone (its sibling hidden by a maximized split) fills the split.
-      const flex = () => { a.style.flex = `${size.ratio * 1000} 1 0`; b.style.flex = `${(1 - size.ratio) * 1000} 1 0`; };
-      flex();
-      // Its sash moves the line between them; the panes redraw at their
-      // new sizes (each observes its own).
-      const s = document.createElement("div");
-      const x = f.dir === "h";
-      sash(s, x ? "x" : "y", {
-        begin: () => { const r = d.getBoundingClientRect(); return { at: size.ratio, size: x ? r.width : r.height }; },
-        drag: (c, delta) => {
-          const min = Math.min(0.45, 60 / Math.max(1, c.size));
-          size.ratio = clamp(c.at + delta / Math.max(1, c.size), min, 1 - min);
-          flex();
-        },
-        end: () => { this.memory.remember(); },
-        reset: () => { size.ratio = 0.5; flex(); this.memory.remember(); },
-      });
-      d.append(a);
-      d.append(s);
-      d.append(b);
-      return d;
-    };
-    const el = build(this.layoutTree);
-    el.style.flex = "1 1 0";
-    area.appendChild(el);
-    for (const p of panesOf(this.layoutTree)) setClass(p.el, "active", p === this.activePane);
     this.showMaximized();
+    this.chrome.flush();
     this.renderAll();
     this.memory.remember();
   }
+
+  // The editor area: its splits as the layout lays them out. Its size,
+  // when it changes, draws the panes again.
+  /** method areaView(b: Builder) => Undefined */
+  areaView(b) {
+    b.open("div", "editor-area", (this.maximized.length > 0 ? "maximized" : "") + (this.keyboardIn ? " keyboard" : ""));
+    b.attr("id", "editor-area");
+    b.on("resize", (e) => {
+      this.areaBox = boxOf(e);
+      this.renderAll();
+    });
+    this.layoutView(b, this.layoutTree, "root", "1 1 0");
+    b.close();
+  }
+
+  // Layout `n` (at `key`, its place in the layout), grown as `flex` says
+  // in the split it is in: a split, its two sides with a sash between
+  // them; a pane; or a pane showing a buffer group: its tabs over the
+  // group's panels.
+  /** method layoutView(b: Builder, n: Layout<Pane>, key: String, flex: String) => Undefined */
+  layoutView(b, n, key, flex) {
+    for (const pane of listOf(paneAt(n))) {
+      for (const g of pane.groupShown) {
+        b.open("div", `group-${pane.id}`, "group-host");
+        b.style("flex", flex);
+        pane.tabsView(b, [], (_e, _d) => {});
+        this.layoutView(b, g.tree, `${key}g`, "1 1 0");
+        b.close();
+        return;
+      }
+      this.paneView(b, pane, flex);
+      return;
+    }
+    for (const f of listOf(forkAt(n))) {
+      const size = f.size;
+      const x = f.dir === "h";
+      b.open("div", key, `split ${f.dir}`);
+      b.style("flex", flex);
+      b.on("resize", (e) => { this.splitSizes.set(key, x ? e.targetWidth : e.targetHeight); });
+      // One side a number of rows (or columns): it keeps them, the other
+      // takes the rest, and there is no sash.
+      for (const fixed of size.fixed) {
+        const px = fixed.cells * (x ? this.metrics.cw : this.metrics.lh);
+        this.layoutView(b, f.a, `${key}a`, fixed.side === "a" ? `0 0 ${px}px` : "1 1 0");
+        this.layoutView(b, f.b, `${key}b`, fixed.side === "a" ? "1 1 0" : `0 0 ${px}px`);
+        b.close();
+        return;
+      }
+      // Grow factors in thousandths: they sum past one, so a side left
+      // alone (its sibling hidden by a maximized split) fills the split.
+      this.layoutView(b, f.a, `${key}a`, `${size.ratio * 1000} 1 0`);
+      // Its sash moves the line between them; the panes redraw at their
+      // new sizes (each observes its own).
+      sashView(b, {
+        key: `${key}-sash`,
+        name: "",
+        axis: x ? "x" : "y",
+        begin: () => ({ at: size.ratio, size: this.splitSizes.get(key) ?? 0 }),
+        drag: (c, delta) => {
+          const min = Math.min(0.45, 60 / Math.max(1, c.size));
+          size.ratio = clamp(c.at + delta / Math.max(1, c.size), min, 1 - min);
+          this.chrome.mark();
+        },
+        end: () => { this.memory.remember(); },
+        reset: () => {
+          size.ratio = 0.5;
+          this.chrome.mark();
+          this.memory.remember();
+        },
+      });
+      this.layoutView(b, f.b, `${key}b`, `${(1 - size.ratio) * 1000} 1 0`);
+      b.close();
+    }
+  }
+
+  // A split: its tabs, its surface (or a terminal's screen), each its own
+  // element the page places; active while it has the editor's keys, `max`
+  // while maximized, `panel` as a buffer group's panel, `terminal` while it
+  // shows a terminal. A tab dragged over it marks where it would drop.
+  /** method paneView(b: Builder, pane: Pane, flex: String) => Undefined */
+  paneView(b, pane, flex) {
+    const drop = this.tabDrag.flatMap((t) => t.over).filter((d) => d.pane === pane);
+    /** const cls: String[] */
+    const cls = ["pane"];
+    if (pane === this.activePane) cls.push("active");
+    if (this.maximized.includes(pane)) cls.push("max");
+    if (pane.panelOf.length > 0) cls.push("panel");
+    if (pane.showsTerminal()) cls.push("terminal");
+    if (drop.some((d) => d.side === "into")) cls.push("drop-into");
+    b.open("div", `pane-${pane.id}`, cls.join(" "));
+    b.style("flex", flex);
+    b.on("resize", (e) => { pane.box = boxOf(e); });
+    // Dragged over (not over one of its tabs): into it. Not into a group's
+    // panel: its tabs are the group's.
+    b.on("pointermove", (e) => { if (pane.panelOf.length === 0) this.dragOver(e, { pane, index: pane.views.length, tab: -1, side: "into" }); });
+    pane.tabsView(b, drop, (e, d) => { this.dragOver(e, d); });
+    b.place("surface", pane.surfaceEl);
+    b.place("term", pane.termEl);
+    b.close();
+  }
+
   renderAll() {
     for (const p of everyPaneOf(this.layoutTree)) p.renderTabs();
     for (const p of panesOf(this.layoutTree)) p.scheduleRender();
@@ -576,7 +635,7 @@ export class App {
     this.scrollDriver = [];
     const changed = this.activePane !== p;
     this.activePane = p;
-    for (const x of panesOf(this.layoutTree)) setClass(x.el, "active", x === p);
+    this.chrome.mark();
     this.giveKeyboard(p);
     // A maximized split gives way to the one focused.
     if (this.maximized.length > 0 && !this.maximized.includes(p)) { this.maximized = [p]; this.showMaximized(); }
@@ -637,7 +696,6 @@ export class App {
       const p = new Pane(this.paneEditor);
       p.listen();
       p.panelOf = [g];
-      p.el.classList.add("panel");
       g.panels.set(id, p);
       if (n.type === "scrollable" && g.first.length === 0) g.first = [p];
       // (A buffer of the group's own has no line numbers; a file's has.)
@@ -743,8 +801,7 @@ export class App {
   showMaximized() {
     const panes = panesOf(this.layoutTree);
     this.maximized = this.maximized.filter((m) => panes.includes(m));
-    setClass(this.editorArea, "maximized", this.maximized.length > 0);
-    for (const p of panes) setClass(p.el, "max", this.maximized.includes(p));
+    this.chrome.mark();
   }
   // A group's panel closes the group; a split closes its groups with it.
   async closePane(p) {
@@ -948,46 +1005,40 @@ export class App {
   // (at that place) or its text (at the end). The drop place is marked on
   // the tab it lands beside (`.drop-before` / `.drop-after`) or the split
   // (`.drop-into`).
+  /** method tabPress(e: Ev, pane: Pane, v: View) => Undefined */
   tabPress(e, pane, v) {
     this.keep(v);
     pane.show(v.buf, false);
     this.focusPane(pane);
-    const x0 = e.clientX, y0 = e.clientY;
-    // Where it would drop: a list of at most one place.
-    let dragging = false, target = [];
-    const unmark = () => { for (const t of target) t.el.classList.remove(`drop-${t.side}`); };
-    const move = (ev) => {
-      if (!dragging && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 5) return;
-      if (!dragging) { dragging = true; document.documentElement.classList.add("tab-dragging"); }
-      unmark();
-      target = this.tabDropAt(ev.clientX, ev.clientY);
-      for (const t of target) t.el.classList.add(`drop-${t.side}`);
-    };
-    const up = (_ev) => {
-      window.removeEventListener("mousemove", move);
-      window.removeEventListener("mouseup", up);
-      document.documentElement.classList.remove("tab-dragging");
-      unmark();
-      if (dragging) for (const t of target) this.moveView(v, t.pane, t.index);
-    };
-    window.addEventListener("mousemove", move);
-    window.addEventListener("mouseup", up);
-  }
-  // Where a tab dropped at (x, y) goes: {pane, index, el, side}, in a list
-  // of at most one (none: not on a split).
-  tabDropAt(x, y) {
-    const el = document.elementFromPoint(x, y);
-    const paneEl = el === null ? null : el.closest(".pane");
-    // (Not into a group's panel: its tabs are the group's.)
-    return panesOf(this.layoutTree).filter((p) => paneEl !== null && p.el === paneEl && p.panelOf.length === 0).map((pane) => {
-      const tab = el === null ? null : el.closest(".tab");
-      if (tab !== null && pane.tabsEl.contains(tab)) {
-        const r = tab.getBoundingClientRect();
-        const after = x > r.left + r.width / 2;
-        return { pane, index: Number(tab.dataset.i) + (after ? 1 : 0), el: tab, side: after ? "after" : "before" };
+    /** const d: TabDrag */
+    const d = { dragging: false, over: [], claimed: -1 };
+    this.tabDrag = [d];
+    drag(e, (m) => {
+      if (!d.dragging && Math.hypot(m.clientX - e.clientX, m.clientY - e.clientY) < 5) return;
+      if (!d.dragging) {
+        d.dragging = true;
+        document.documentElement.classList.add("tab-dragging");
       }
-      return { pane, index: pane.views.length, el: pane.el, side: "into" };
+      // Where it would drop: what the pointer is over said so, as the move
+      // reached it (none: not over a split).
+      if (d.claimed !== m.timeStamp) d.over = [];
+      this.chrome.mark();
+    }, (_u) => {
+      document.documentElement.classList.remove("tab-dragging");
+      this.tabDrag = [];
+      this.chrome.mark();
+      if (d.dragging) for (const t of d.over) this.moveView(v, t.pane, t.index);
     });
+  }
+  // A tab being dragged is over `place`: the first to hear a move (a tab,
+  // then the split it is in) says where it would drop.
+  /** method dragOver(e: Ev, place: TabDrop) => Undefined */
+  dragOver(e, place) {
+    for (const d of this.tabDrag) {
+      if (!d.dragging || d.claimed === e.timeStamp) continue;
+      d.claimed = e.timeStamp;
+      d.over = [place];
+    }
   }
   // Move view `v` to place `index` among the tabs of `to`. In another split
   // it is a new view of the buffer there, keeping its cursors, scroll,

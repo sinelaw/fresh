@@ -277,8 +277,9 @@ export function copyTab(v, to, index) {
 }
 
 // What a pane asks of the editor it is in (main.js): focus, the settings
-// and cell size, the editing a click or drag does, and the tab, menu, hover
-// and scroll events it passes on.
+// and cell size, the editing a click or drag does, the tab, menu, hover
+// and scroll events it passes on, and that its tabs changed (the page
+// draws them).
 /** type PaneEditor = {
  *   isActive: (Pane) => Boolean,
  *   focus: (Pane) => Undefined,
@@ -293,7 +294,8 @@ export function copyTab(v, to, index) {
  *   hover: (Pane, Number | Null, Number, Number) => Undefined,
  *   editorMenu: (Pane, Point) => Undefined,
  *   tabMenu: (Pane, View, Point) => Undefined,
- *   tabPress: (DomEvent<El>, Pane, View) => Undefined,
+ *   tabPress: (Ev, Pane, View) => Undefined,
+ *   tabsChanged: () => Undefined,
  *   closeTab: (Pane, View) => Undefined,
  *   showGroup: (Group) => Undefined,
  *   closeGroup: (Group) => Undefined,
@@ -314,6 +316,11 @@ export function copyTab(v, to, index) {
  *   syntaxOf: (Buffer) => LineSyntax,
  *   wantColours: (Buffer, Number, Number) => Undefined,
  * } */
+
+// Where a dragged tab would drop: in split `pane`, at `index` among its
+// tabs; over its tab `tab` (on its `side`, "before" or "after"), or into the
+// split (`tab` -1, `side` "into").
+/** type TabDrop = {pane: Pane, index: Number, tab: Number, side: String} */
 
 // A plugin's buffer group (`createGroup`, app.js): its panels, each a
 // split of its own, laid out in `tree`; a tab of split `host` (or shown in
@@ -339,9 +346,12 @@ export class Pane {
     this.views = []; // tabs
     this.shown = []; // the view shown: one of `views`, or none
     this.unfollow = new Map(); // each view's unfollow of its buffer's edits
-    // The tabs over the surface: rulers, gutter, text and carets, then the
-    // scrollbar.
-    this.tabsEl = div("tabs", []);
+    // Its tabs, drawn by the page over the surface (`tabsView`), and how
+    // far they are scrolled; its box as laid out (the page's resizes).
+    this.tabsLeft = 0;
+    /** this.box: DOMRect */
+    this.box = { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0, x: 0, y: 0 };
+    // The surface: rulers, gutter, text and carets, then the scrollbar.
     this.rulersEl = div("rulers", []);
     this.gutterEl = div("gutter", []);
     this.textEl = div("text", []);
@@ -362,9 +372,9 @@ export class Pane {
     // The panel drawn in `panelEl` (a list of at most one).
     /** this.panelShown: WidgetPanel[] */
     this.panelShown = [];
-    // A terminal's tab shows the terminal's screen here instead.
+    // A terminal's tab shows the terminal's screen here instead. (The page
+    // places the surface and this under the tabs.)
     this.termEl = div("term-box", []);
-    this.el = div("pane", [this.tabsEl, this.surfaceEl, this.termEl]);
     this.marksSig = "";
     this.rows = [];
     // The rows and gutter rows on screen (pool.js), and the rulers' and
@@ -437,9 +447,11 @@ export class Pane {
     this.scrollbarEl.addEventListener("mousedown", (e) => this.onScrollbar(e));
     this.gutterEl.addEventListener("mousedown", (e) => this.onGutter(e));
     this.surfaceEl.addEventListener("contextmenu", (e) => { e.preventDefault(); if (this.shown.length > 0) this.editor.editorMenu(this, { x: e.clientX, y: e.clientY }); });
-    // The wheel over the tabs scrolls them sideways.
-    this.tabsEl.addEventListener("wheel", (e) => { if (!e.deltaX) this.tabsEl.scrollLeft += e.deltaY; }, { passive: true });
   }
+
+  // Whether it shows a terminal's screen.
+  /** method showsTerminal() => Boolean */
+  showsTerminal() { return this.shown.some((x) => terminalOf(x.buf.source).length > 0); }
 
   // ---------------------------------------------------------------- tabs
 
@@ -506,57 +518,95 @@ export class Pane {
     this.renderTabs();
     this.scheduleRender();
   }
-  renderTabs() {
-    this.tabsEl.innerHTML = "";
-    // A buffer group's panel has no tabs: the group's (or the buffer's
-    // it is shown in) is the split's.
-    if (this.panelOf.length > 0) return;
+  // Its tabs changed: the page draws them again.
+  renderTabs() { this.editor.tabsChanged(); }
+
+  // Its tabs: a buffer's view's, then its buffer groups'. A tab is active
+  // while it is shown: its buffer, or the group shown in its tab. `drop`:
+  // where a tab dragged over them would go (a list of at most one).
+  // `dragOver(e, place)` hears the pointer moving over a tab while one is
+  // dragged.
+  /** method tabsView(
+   *   b: Builder,
+   *   drop: TabDrop[],
+   *   dragOver: (Ev, TabDrop) => Undefined,
+   * ) => Undefined */
+  tabsView(b, drop, dragOver) {
+    b.open("div", "tabs", "tabs");
+    b.prop("scrollLeft", String(this.tabsLeft));
+    // The wheel over the tabs scrolls them sideways.
+    b.on("wheel", (e) => {
+      if (e.deltaX !== 0) return;
+      this.tabsLeft = Math.max(0, e.scrollLeft + e.deltaY);
+      this.renderTabs();
+    });
+    // A buffer group's panel has no tabs: the group's (or the buffer's it
+    // is shown in) is the split's.
+    if (this.panelOf.length > 0) { b.close(); return; }
     const names = this.views.map((v) => v.buf.name);
-    // A tab is active while it is shown: its buffer, or the group shown in
-    // its tab.
     const grouped = this.groupShown.length > 0;
     const inTab = (v) => this.groupShown.some((g) => g.tabOf.includes(v.buf));
     this.views.forEach((v, i) => {
       if (v.buf.hiddenFromTabs) return;
-      const t = document.createElement("div");
-      t.className = "tab" + (this.shown.includes(v) && (!grouped || inTab(v)) ? " active" : "") + (v.preview ? " preview" : "");
-      t.dataset.i = String(i);
+      const marked = drop.filter((d) => d.tab === i).map((d) => ` drop-${d.side}`).at(0) ?? "";
       // Tabs of files with one name show their parent folder.
       // Two tabs of one name: each says its folder too.
       const dup = names.filter((n) => n === v.buf.name).length > 1;
       const label = (dup ? filePath(v.buf.origin).map((p) => p.split("/").slice(-2).join("/")).at(0) : undefined) ?? v.buf.name;
-      t.textContent = (v.buf.modified ? "● " : "") + label + (v.buf.readOnly && !v.buf.isVirtual ? " [RO]" : "");
-      t.title = (filePath(v.buf.origin).at(0) ?? v.buf.name) + (v.preview ? " (preview: the next preview replaces it; edit, double-click or Keep Open to keep it)" : "");
+      b.open("div", `v${v.buf.id}`, "tab" + (this.shown.includes(v) && (!grouped || inTab(v)) ? " active" : "") + (v.preview ? " preview" : "") + marked);
+      b.attr("data-i", String(i));
+      b.attr("title", (filePath(v.buf.origin).at(0) ?? v.buf.name) + (v.preview ? " (preview: the next preview replaces it; edit, double-click or Keep Open to keep it)" : ""));
       // A press shows it (and may drag it: app.tabPress); the middle button
       // closes it; the right one opens its menu.
-      t.onmousedown = (e) => { e.preventDefault(); if (e.button === 1) this.editor.closeTab(this, v); else if (e.button === 0) this.editor.tabPress(e, this, v); };
-      t.oncontextmenu = (e) => { e.preventDefault(); this.show(v.buf, false); this.editor.focus(this); this.editor.tabMenu(this, v, { x: e.clientX, y: e.clientY }); };
-      const x = document.createElement("span");
-      x.className = "x";
-      x.textContent = "×";
-      x.onmousedown = (e) => { e.stopPropagation(); e.preventDefault(); this.editor.closeTab(this, v); };
-      t.appendChild(x);
-      this.tabsEl.appendChild(t);
+      b.on("mousedown", (e) => {
+        e.preventDefault();
+        if (e.button === 1) this.editor.closeTab(this, v);
+        else if (e.button === 0) this.editor.tabPress(e, this, v);
+      });
+      b.on("contextmenu", (e) => {
+        e.preventDefault();
+        this.show(v.buf, false);
+        this.editor.focus(this);
+        this.editor.tabMenu(this, v, { x: e.clientX, y: e.clientY });
+      });
+      // Dragged over: before it or after it, by the half it is over.
+      b.on("pointermove", (e) => {
+        const after = e.clientX > e.targetLeft + e.targetWidth / 2;
+        dragOver(e, { pane: this, index: i + (after ? 1 : 0), tab: i, side: after ? "after" : "before" });
+      });
+      b.text((v.buf.modified ? "● " : "") + label + (v.buf.readOnly && !v.buf.isVirtual ? " [RO]" : ""));
+      b.leaf("span", "x", "x", "×");
+      b.on("mousedown", (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        this.editor.closeTab(this, v);
+      });
+      b.close();
     });
     // A buffer group's tab shows the group; its × closes it. Its title is
     // its segments' text when it has them, each naming a panel followed by
     // `*` while that panel's file has unsaved changes. (A group shown in a
     // buffer's tab has no tab of its own.)
     for (const g of this.groups.filter((x) => x.tabOf.length === 0)) {
-      const t = document.createElement("div");
-      t.className = "tab group" + (this.groupShown.includes(g) ? " active" : "");
       const unsaved = (panel) => listOf(panel).flatMap((id) => found(g.panels.get(id))).some((p) => p.shown.some((v) => v.buf.modified));
       const title = g.segments.length > 0 ? g.segments.map((x) => x.text + (unsaved(x.panel) ? "*" : "")).join("") : g.title;
-      t.textContent = title;
-      t.title = title;
-      t.onmousedown = (e) => { e.preventDefault(); if (e.button === 1) this.editor.closeGroup(g); else if (e.button === 0) this.editor.showGroup(g); };
-      const x = document.createElement("span");
-      x.className = "x";
-      x.textContent = "×";
-      x.onmousedown = (e) => { e.stopPropagation(); e.preventDefault(); this.editor.closeGroup(g); };
-      t.appendChild(x);
-      this.tabsEl.appendChild(t);
+      b.open("div", `g${g.id}`, "tab group" + (this.groupShown.includes(g) ? " active" : ""));
+      b.attr("title", title);
+      b.on("mousedown", (e) => {
+        e.preventDefault();
+        if (e.button === 1) this.editor.closeGroup(g);
+        else if (e.button === 0) this.editor.showGroup(g);
+      });
+      b.text(title);
+      b.leaf("span", "x", "x", "×");
+      b.on("mousedown", (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        this.editor.closeGroup(g);
+      });
+      b.close();
     }
+    b.close();
   }
 
   // ---------------------------------------------------------------- geometry
@@ -776,7 +826,6 @@ export class Pane {
   }
 
   render() {
-    setClass(this.el, "terminal", this.shown.some((x) => terminalOf(x.buf.source).length > 0));
     if (this.shown.length === 0) { this.clearRows(); return; }
     const v = this.shown[0];
     const buf = v.buf;

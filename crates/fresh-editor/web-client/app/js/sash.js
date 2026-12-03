@@ -52,49 +52,4 @@ export function sashView(b, s) {
   b.on("dblclick", (_e) => { s.reset(); });
 }
 
-// The editor's splits' sashes, until their layout is drawn by the page.
-// Make `el` a sash along `axis` ("x": it moves left and right, "y": up and
-// down). `o.begin()` measures and returns the drag's context; `o.drag(ctx,
-// d)` applies a move of `d` pixels from where the drag started; `o.end()`
-// runs once it is let go; `o.reset()` on a double click.
-/** function sash<C>(el: El, axis: String, o: SashOptions<C>) => Undefined */
-export function sash(el, axis, o) {
-  el.classList.add("sash");
-  el.classList.add(axis);
-  el.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    el.setPointerCapture(e.pointerId);
-    el.classList.add("dragging");
-    // Nothing is selected while dragging, wherever the pointer goes.
-    document.documentElement.classList.add("sash-dragging");
-    const at = (ev) => (axis === "x" ? ev.clientX : ev.clientY);
-    const from = at(e);
-    const ctx = o.begin();
-    let to = from;
-    // The frame asked for, to apply the move (at most one).
-    let frame = noFrame();
-    const move = (ev) => {
-      to = at(ev);
-      if (frame.length === 0) frame = [requestAnimationFrame((_t) => { frame = noFrame(); o.drag(ctx, to - from); })];
-    };
-    const up = (_e) => {
-      el.removeEventListener("pointermove", move);
-      el.removeEventListener("pointerup", up);
-      el.removeEventListener("pointercancel", up);
-      for (const f of frame) { cancelAnimationFrame(f); o.drag(ctx, to - from); }
-      el.classList.remove("dragging");
-      document.documentElement.classList.remove("sash-dragging");
-      o.end();
-    };
-    el.addEventListener("pointermove", move);
-    el.addEventListener("pointerup", up);
-    el.addEventListener("pointercancel", up);
-  });
-  el.addEventListener("dblclick", (_e) => { o.reset(); });
-}
-
-/** function noFrame() => Number[] */
-function noFrame() { return []; }
-
 export const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));

@@ -195,6 +195,7 @@ async function main() {
     editorMenu: (pane, at) => { app.editorMenu(pane, at); },
     tabMenu: (pane, v, at) => { app.tabMenu(pane, v, at); },
     tabPress: (e, pane, v) => { app.tabPress(e, pane, v); },
+    tabsChanged: () => { chrome.mark(); },
     closeTab: (pane, v) => { app.closeTab(pane, v); },
     showGroup: (g) => { app.showGroup(g); },
     closeGroup: (g) => { app.closeGroup(g); },
@@ -285,6 +286,7 @@ async function main() {
     plainIndentation: () => app.plainIndentation,
     published: () => app.published,
     metrics: () => app.metrics,
+    areaBox: () => app.areaBox,
     wasm,
     host,
     prompt,
@@ -473,7 +475,7 @@ async function main() {
     docked: (place) => app.ui.docked(place),
     dock: (b, place) => { app.ui.dock(b, place); },
     sidebarShown: () => app.ui.sidebarShown,
-    editorArea: (b) => { b.place("editor-area", app.editorArea); },
+    editorArea: (b) => { app.areaView(b); },
     status: (b) => { app.statusView(b); },
     overlays: (b) => {
       prompt.view(b);

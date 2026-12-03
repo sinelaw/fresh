@@ -403,6 +403,7 @@ function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${f
  *   plainIndentation: () => Indentation,
  *   published: () => Map<String, PublishedDiagnostic[]>,
  *   metrics: () => {cw: Number, lh: Number},
+ *   areaBox: () => DOMRect,
  *   wasm: Wasm,
  *   host: Host,
  *   prompt: Palette,
@@ -818,10 +819,9 @@ export class EditorPlugins {
   // corner.
   /** method cells(p: Pane) => {x: Number, y: Number, width: Number, height: Number} */
   cells(p) {
-    const area = document.querySelector("#editor-area");
-    const origin = area === null ? { left: 0, top: 0 } : area.getBoundingClientRect();
+    const origin = this.editor.areaBox();
     const m = p.metrics();
-    const r = p.el.getBoundingClientRect();
+    const r = p.box;
     return {
       x: Math.round((r.left - origin.left) / m.cw), y: Math.round((r.top - origin.top) / m.lh),
       width: Math.round(r.width / m.cw), height: Math.round(r.height / m.lh),

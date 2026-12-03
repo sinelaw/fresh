@@ -490,14 +490,6 @@
 // Mouse presses in a row: the last one's time and client place, and how
 // many there were.
 /** type Clicks = {t: Number, x: Number, y: Number, n: Number} */
-// What a sash does (sash.js): measure as a drag starts (its context `C`),
-// apply a move of so many pixels, finish, and put the default size back.
-/** type SashOptions<C> = {
- *   begin: () => C,
- *   drag: (C, Number) => Undefined,
- *   end: () => Undefined,
- *   reset: () => Undefined,
- * } */
 // A block selection's corner: a line and a screen column (perhaps past
 // the line's end).
 /** type Corner = {line: Number, col: Number} */
