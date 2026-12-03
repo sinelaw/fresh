@@ -107,7 +107,7 @@ export const register = (app, id, spec) => {
 // The same, bound to `key` ("C-S-g").
 export const registerKeyed = (app, id, key, spec) => {
   register(app, id, spec);
-  app.bindKey(key, id);
+  app.keyboard.bindKey(key, id);
 };
 // A command whose action takes its argument (`runWith`'s).
 export const registerWith = (app, id, spec) => {
@@ -117,23 +117,23 @@ export const run = (app, id) => app.run(id, undefined);
 // A command with its argument (a palette prefix: "palette.open", "@").
 export const runWith = (app, id, arg) => app.run(id, arg);
 export const commands = (app) => [...app.commands].map(([id, c]) => ({ id, title: c.title, source: c.source, hidden: c.hidden() }));
-export const bindKey = (app, key, command) => app.bindKey(key, command);
+export const bindKey = (app, key, command) => app.keyboard.bindKey(key, command);
 // The keys bound to a command (none for most), in the keymap's order.
-export const keyFor = (app, command) => app.keyFor(command);
+export const keyFor = (app, command) => app.keyboard.keyFor(command);
 // The first key for a command as people write it ("Ctrl+Shift+K"): a list
 // of at most one.
-export const keyLabel = (app, command) => app.keyLabel(command);
+export const keyLabel = (app, command) => app.keyboard.keyLabel(command);
 // The effective keymap: a Map of key -> command.
-export const keymap = (app) => new Map(app.keymap());
+export const keymap = (app) => new Map(app.keyboard.keymap());
 // The same the other way: a Map of command -> its keys (the browser's
 // clipboard keys among them, unless the keymap takes them).
-export const keysByCommand = (app) => new Map(app.keysByCommand());
+export const keysByCommand = (app) => new Map(app.keyboard.keysByCommand());
 // The user's own bindings (saved in the browser), over the defaults.
-export const userKeys = (app) => new Map(Object.entries(app.userKeys));
+export const userKeys = (app) => new Map(Object.entries(app.keyboard.userKeys));
 // Bind a key for the user (null: unbind it).
-export const setUserKey = (app, key, command) => { app.setUserKey(key, command); };
+export const setUserKey = (app, key, command) => { app.keyboard.setUserKey(key, command); };
 // The next key pressed, as the keymap names it.
-export const captureKey = (app) => app.captureKey();
+export const captureKey = (app) => app.keyboard.captureKey();
 // Keys for a buffer kind: defineMode(app, "welcome", [{ key: "Enter",
 // run }]) (a ModeKey each, types/fresh.d.js).
 export const defineMode = (app, mode, keys) => { app.modes.set(mode, keys); };

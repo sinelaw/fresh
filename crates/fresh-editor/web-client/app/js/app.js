@@ -29,29 +29,14 @@ import { Highlighting, LineSyntax, loadHighlighting } from "./hl.js";
 import { Session } from "./session.js";
 import { Terminals } from "./terminal.js";
 import { Grammars } from "./grammars.js";
-import { read, write } from "./store.js";
-import { bindingsOf, keyText } from "./keymap.js";
 import { settingsOf, editorOf, localOf, saveLocal, changes } from "./settings.js";
 import { EditorPlugins } from "./editor_plugins.js";
+import { Keyboard } from "./keyboard.js";
 import { UnsavedMarks } from "./unsaved.js";
 import { WidgetPanels } from "./widgets.js";
 
 // What a copy says when a selection reaches past the held text.
 const UNHELD_COPY = "The selection reaches past the loaded part of the file: nothing copied";
-
-// The user's own key bindings' storage key (it names their shape: what is
-// kept in another shape is left alone). They bind this client's commands,
-// most of which the editor has no action for, so this browser keeps them;
-// the settings are the editor's (settings.js).
-const KEYS_KEY = "fresh-web:keys";
-
-// The user's own key bindings this browser remembers.
-/** function loadUserKeys() => Dict<String> */
-export function loadUserKeys() {
-  /** const keys: Dict<String> | Null */
-  const keys = read(KEYS_KEY);
-  return keys ?? {};
-}
 
 // The application: built by main.js from its parts (each made before it,
 // holding a getter for it), with the workspace the server said this page
@@ -193,21 +178,10 @@ function noExits() { return new Map(); }
 // buffer of no mode, or a key it leaves alone).
 /** function noModes() => Map<String, ModeKey[]> */
 function noModes() { return new Map(); }
-// The plugins' key bindings, typed.
-/** function noKeys() => Map<String, String> */
-function noKeys() { return new Map(); }
-// The keys a text field keeps for its own editing.
-const FIELD_KEYS = new Set(["C-a", "C-c", "C-v", "C-x", "C-z", "C-S-z", "C-y", "C-Left", "C-Right", "C-S-Left", "C-S-Right", "C-Backspace", "C-Delete", "C-Home", "C-End", "C-S-Home", "C-S-End"]);
 
 // Line endings, as the pickers say them.
 const LINE_ENDINGS = new Map([["LF", "LF — Unix, macOS"], ["CRLF", "CRLF — Windows"], ["CR", "CR — classic Mac"]]);
 
-// Keys the keymap names its own way.
-const KEY_NAMES = new Map([["ArrowUp", "Up"], ["ArrowDown", "Down"], ["ArrowLeft", "Left"], ["ArrowRight", "Right"], [" ", "Space"], ["Escape", "Esc"]]);
-
-// The commands a focused terminal leaves to the editor (their keys): its
-// toggle, moving between tabs, and the workspaces'.
-const TERMINAL_COMMANDS = new Set(["terminal.toggle", "view.nextTab", "view.prevTab", "orchestrator.focus", "orchestrator.switch"]);
 // A promise settled later, as what `settle` is given settles.
 /** type Deferred<T> = {promise: Promise<T>, settle: (Promise<T>) => Undefined} */
 /** function deferred<T>() => Deferred<T> */
@@ -318,15 +292,6 @@ export function lspPosition(b, pos) {
 // What a buffer's indentation is resolved by: its file and language.
 /** function indentationKey(b: Buffer) => String */
 function indentationKey(b) { return JSON.stringify([filePath(b.origin).at(0) ?? null, b.language]); }
-/** function keyName(e: DomEvent<El>) => String */
-function keyName(e) {
-  let k = found(KEY_NAMES.get(e.key)).at(0) ?? e.key;
-  // A digit is named by its key, shifted or not (Shift+1 is "S-1", not "!").
-  if (/^Digit\d$/.test(e.code)) k = e.code.slice(5);
-  if (k.length === 1) k = k.toLowerCase();
-  const shift = e.shiftKey && (k.length > 1 || /[a-z0-9]/.test(k));
-  return (e.ctrlKey || e.metaKey ? "C-" : "") + (e.altKey ? "M-" : "") + (shift ? "S-" : "") + k;
-}
 
 // `text` in the popup at `at`.
 export function popup(text, at) {
@@ -356,14 +321,6 @@ export class App {
     this.readOnlyModes = new Set();
     // The plugins' buffer groups made so far (the next one's id).
     this.groupCount = 0;
-    this.keys = noKeys(); // key -> command, from plugins
-    // Keys a focused terminal leaves to the editor besides its commands'
-    // (`TERMINAL_COMMANDS`): those parts ask for (`passKey`).
-    /** this.terminalKeys: Set<String> */
-    this.terminalKeys = new Set();
-    // The keys of a chord typed so far (none: no chord is being typed).
-    /** this.chord: String | Null */
-    this.chord = null;
     this.statusItems = noFacts();
     // Processes started (`startProcess`): the results waiting for their
     // exit, and exits that came before the request was answered.
@@ -407,8 +364,9 @@ export class App {
     this.editorSettings = c.editorSettings;
     /** this.keymaps: String[] */
     this.keymaps = c.keymaps;
-    /** this.editorKeymap: EditorKeymap */
-    this.editorKeymap = c.editorKeymap;
+    // The keymap and the keys pressed (keyboard.js).
+    /** this.keyboard: Keyboard */
+    this.keyboard = c.keyboard;
     // The editor's whole configuration (`config.get`), as its plugins read
     // it (`getConfig`).
     /** this.editorConfig: EditorConfig */
@@ -437,9 +395,6 @@ export class App {
     // The settings being written, one after another (saveSettings).
     /** this.settingWrites: Promise<Undefined> */
     this.settingWrites = Promise.resolve(undefined);
-    this.userKeys = c.userKeys;
-    /** this.bindings: Bindings */
-    this.bindings = bindingsOf(this.editorKeymap, this.keys, this.userKeys);
     // What this browser remembers of the workspace (session.js).
     /** this.session: Session */
     this.session = c.session;
@@ -543,15 +498,15 @@ export class App {
   // focused (after a click on the status bar, say), which go to the editor.
   listenInput() {
     const input = this.input;
-    input.addEventListener("keydown", (e) => { this.onKey(e); });
+    input.addEventListener("keydown", (e) => { this.keyboard.onKey(e); });
     // The carets show only while the editor has the keyboard (not while a
     // terminal, a panel or the palette has it).
     const area = $("#editor-area");
     input.addEventListener("focus", () => { setClass(area, "keyboard", true); });
     input.addEventListener("blur", () => { setClass(area, "keyboard", false); });
     window.addEventListener("keydown", (e) => {
-      if (e.target === document.body) { this.focusPane(this.activePane); this.onKey(e); return; }
-      if (!e.defaultPrevented && this.panelKey(e)) e.preventDefault();
+      if (e.target === document.body) { this.focusPane(this.activePane); this.keyboard.onKey(e); return; }
+      if (!e.defaultPrevented && this.keyboard.panelKey(e)) e.preventDefault();
     });
     input.addEventListener("compositionstart", () => { this.composing = true; });
     input.addEventListener("compositionend", () => { this.composing = false; this.onInput(); });
@@ -1328,13 +1283,13 @@ export class App {
     const copy = (t) => navigator.clipboard?.writeText(t).then((_r) => this.setStatus(`Copied ${t}`)).catch((_e) => this.setStatus("The browser did not allow writing the clipboard"));
     this.ui.menu([
       ...(v.preview ? [action("Keep Open", null, () => this.keep(v))] : []),
-      action("Close", this.keyLabel("view.closeTab").at(0) ?? null, () => this.closeTab(pane, v)),
+      action("Close", this.keyboard.keyLabel("view.closeTab").at(0) ?? null, () => this.closeTab(pane, v)),
       action("Close Others", null, () => this.closeTabs(pane, (x, _i) => x !== v)),
       actionOf("Close to the Right", null, null, pane.views.indexOf(v) === pane.views.length - 1, () => this.closeTabs(pane, (x, i) => i > pane.views.indexOf(v))),
       action("Close Saved", null, () => this.closeTabs(pane, (x, _i) => !x.buf.modified)),
       action("Close All", null, () => this.closeTabs(pane, (_x, _i) => true)),
       SEPARATOR,
-      action("Split Right", this.keyLabel("view.splitRight").at(0) ?? null, () => { this.focusPane(pane); this.splitActive("h"); }),
+      action("Split Right", this.keyboard.keyLabel("view.splitRight").at(0) ?? null, () => { this.focusPane(pane); this.splitActive("h"); }),
       action("Split Down", null, () => { this.focusPane(pane); this.splitActive("v"); }),
       ...filePath(b.origin).flatMap((path) => [
         SEPARATOR,
@@ -1989,6 +1944,12 @@ export class App {
 
   // ------------------------------------------------------------- input
 
+  // The active view's mode's binding for key `k` (a list of at most one).
+  /** method modeBinding(k: String) => ModeKey[] */
+  modeBinding(k) {
+    return this.activePane.shown.flatMap((v) => found(modeKey(this.modes, this.modeOf(this.activePane, v.buf), k))).slice(0, 1);
+  }
+
   onInput() {
     const t = this.input.value;
     this.input.value = "";
@@ -1997,8 +1958,7 @@ export class App {
     const v = this.activePane.shown[0];
     if (v.buf.readOnly) return;
     // A buffer mode may claim printable keys (a panel's single-key commands).
-    const bound = t.length === 1 ? modeKey(this.modes, this.modeOf(this.activePane, v.buf), t) : undefined;
-    if (bound !== undefined) { bound.run(); return; }
+    for (const bound of t.length === 1 ? this.modeBinding(t) : []) { bound.run(); return; }
     this.macros.text(t, true);
     this.editing.type(this.activePane, t, true);
   }
@@ -2050,106 +2010,6 @@ export class App {
     });
   }
 
-  // A key pressed in a panel (a button, a list, a field) that the control
-  // left alone: the editor runs it if it is bound and a chord (Ctrl, Alt
-  // or an F key), except a field's own editing keys. True: it took it. A
-  // terminal keeps its own (see terminalKey).
-  panelKey(e) {
-    const t = e.target;
-    if (t === this.input || t.closest(".xterm") !== null) return false;
-    const k = keyName(e);
-    if (!(e.ctrlKey || e.altKey || e.metaKey || /^F\d+$/.test(e.key))) return false;
-    if (t.matches("input, textarea, select, [contenteditable]") && FIELD_KEYS.has(k)) return false;
-    for (const cmd of found(this.keymap().get(k))) { this.run(cmd, undefined); return true; }
-    return false;
-  }
-
-  // A key pressed while a terminal has the keyboard: the editor runs the
-  // ones it keeps (`TERMINAL_COMMANDS`' keys: the terminal's toggle,
-  // moving between tabs and workspaces; and `terminalKeys`). True: it took
-  // the key.
-  terminalKey(e) {
-    const k = e.type === "keydown" ? keyName(e) : "";
-    for (const cmd of found(this.keymap().get(k))) {
-      if (!TERMINAL_COMMANDS.has(cmd) && !this.terminalKeys.has(k)) return false;
-      e.preventDefault();
-      this.run(cmd, undefined);
-      return true;
-    }
-    return false;
-  }
-
-  onKey(e) {
-    if (["Control", "Shift", "Alt", "Meta"].includes(e.key)) return;
-    const k = keyName(e);
-    // A chord being typed takes the key, as the editor's does: the chord
-    // runs its command, waits for another key, or ends (the key with it).
-    for (const held of listOf(this.chord)) {
-      e.preventDefault();
-      this.chord = none();
-      this.chordKey(`${held} ${k}`);
-      return;
-    }
-    // A buffer's mode's binding for the key (a plugin's panel buffer).
-    const bound = this.activePane.shown.flatMap((v) => found(modeKey(this.modes, this.modeOf(this.activePane, v.buf), k))).slice(0, 1);
-    // One the mode declares a shortcut runs ahead of a panel's controls.
-    for (const b of bound.filter((x) => x.shortcut)) { e.preventDefault(); b.run(); return; }
-    // A widget panel mounted into the buffer shown takes every key first,
-    // as the editor routes a panel's keys: the focused control, then the
-    // mode's binding, then the panel's own; one it leaves is the editor's.
-    // (A binding scoped to some of its controls is the mode's only while
-    // one of them has the focus.)
-    for (const w of this.activePane.shown.flatMap((v) => this.widgetPanels.ofBuffer(v.buf.id))) {
-      e.preventDefault();
-      const scoped = bound.filter((b) => b.on.length === 0 || b.on.includes(w.focusKey));
-      w.key(k, scoped.length > 0).then((f) => {
-        if (f === null) return;
-        // A key the panel hands to the mode is one its route took too.
-        if (f.mode) { for (const b of scoped) b.run(); return; }
-        if (!f.consumed) this.editorKey(k);
-      });
-      return;
-    }
-    for (const b of bound) { e.preventDefault(); b.run(); return; }
-    if (this.bindings.prefixes.has(k) || this.keymap().has(k)) { e.preventDefault(); this.editorKey(k); }
-  }
-  // Key `k` as the editor's keymap has it: a chord's first key waits for
-  // the next, a bound key runs its command.
-  /** method editorKey(k: String) => Undefined */
-  editorKey(k) {
-    if (this.bindings.prefixes.has(k)) { this.chordKey(k); return; }
-    for (const cmd of found(this.keymap().get(k))) this.run(cmd, undefined);
-  }
-  // The keys `seq` of a chord typed: one that begins a longer chord waits
-  // for the next key; else the chord's command runs, if it has one.
-  /** method chordKey(seq: String) => Undefined */
-  chordKey(seq) {
-    const said = keyText(seq).at(0) ?? seq;
-    if (this.bindings.prefixes.has(seq)) { this.chord = some(seq); this.setStatus(`${said} …`); return; }
-    const cmd = found(this.keymap().get(seq));
-    this.setStatus(cmd.length > 0 ? "" : `${said} does nothing here`);
-    for (const c of cmd) this.run(c, undefined);
-  }
-
-  bindKey(key, command) {
-    this.keys.set(key, command);
-    this.rebind();
-  }
-
-  // Resolve with the next key pressed, as the keymap names it.
-  captureKey() {
-    return new Promise((resolve) => {
-      const f = (e) => {
-        if (["Control", "Shift", "Alt", "Meta"].includes(e.key)) return;
-        e.preventDefault();
-        e.stopPropagation();
-        window.removeEventListener("keydown", f, true);
-        resolve(e.key === "Escape" ? null : keyName(e));
-      };
-      window.addEventListener("keydown", f, true);
-    });
-  }
-
   // Theme `key`: every colour variable ({"--bg": "#1e1e1e", ...}). Everything
   // the page draws reads them; only the terminal's canvas copies them, and
   // the widget panels are drawn again by the server in it.
@@ -2159,41 +2019,14 @@ export class App {
     if (key !== this.themeKey) { this.themeKey = key; this.widgetPanels.retheme(key); }
   }
 
-  // The keymap, key -> command, and each command's keys (Bindings).
-  keymap() { return this.bindings.byKey; }
-  keysByCommand() { return this.bindings.byCommand; }
-  // The keys bound to command `id` (none for most).
-  keyFor(id) { return this.bindings.byCommand.get(id) ?? []; }
-  // The first key for command `id` as people write it ("Ctrl+Shift+K"): a
-  // list of at most one.
-  keyLabel(id) { return this.keyFor(id).slice(0, 1).flatMap(keyText); }
-  // `what`, with command `id`'s key when it has one: "Go to Line (Ctrl+G)".
-  titled(what, id) { return this.keyLabel(id).map((k) => `${what} (${k})`).at(0) ?? what; }
-  // The keymap changed (a plugin's key, the user's, the editor's): make it
-  // again, and what the top bar says of the keys.
-  rebind() {
-    this.bindings = bindingsOf(this.editorKeymap, this.keys, this.userKeys);
-    this.chord = none();
-    this.showKeys();
-    this.menubar.render();
-  }
   // What the top bar says of the keys: its hint, and the tooltips of the
   // workspace's name and the skin button.
   showKeys() {
-    const said = (id, what) => this.keyLabel(id).map((k) => `${k} ${what}`);
+    const said = (id, what) => this.keyboard.keyLabel(id).map((k) => `${k} ${what}`);
     $("#topbar .hint").textContent = [...said("palette.commands", "commands"), ...said("palette.files", "files"), ...said("terminal.toggle", "terminal")].join(" · ");
-    $("#ws-name").title = this.titled("Workspaces", "orchestrator.focus");
-    $("#skin-btn").title = this.keyLabel("skin.next").map((k) => `Select Skin… (${k}: next skin)`).at(0) ?? "Select Skin…";
+    $("#ws-name").title = this.keyboard.titled("Workspaces", "orchestrator.focus");
+    $("#skin-btn").title = this.keyboard.keyLabel("skin.next").map((k) => `Select Skin… (${k}: next skin)`).at(0) ?? "Select Skin…";
   }
-  // Bind `key` to `command` for this user (null: unbind it), kept in the
-  // browser.
-  setUserKey(key, command) {
-    const others = Object.entries(this.userKeys).filter(([k]) => k !== key);
-    this.userKeys = Object.fromEntries(command === null ? others : [...others, [key, command]]);
-    write(KEYS_KEY, this.userKeys);
-    this.rebind();
-  }
-
   // Run command `id`, with its one optional argument (a theme name for
   // `theme.use`, …). Resolves when it is done; a failure is reported. A
   // macro being recorded takes it (not the commands it runs itself).
@@ -2579,7 +2412,7 @@ export class App {
         .then((_r) => undefined)
         .catch((e) => { this.report(`settings: ${failure(e)}`); });
     }
-    this.rebind();
+    this.keyboard.rebind();
     this.renderAll();
   }
   // The editor's settings and keymap, asked again once the writes this
@@ -2592,12 +2425,12 @@ export class App {
     const theme = this.settings.theme;
     this.editorSettings = s.settings;
     this.keymaps = s.keymaps;
-    this.editorKeymap = k;
+    this.keyboard.editorKeymap = k;
     this.editorConfig = c.config;
     this.plainIndentation = i;
     for (const b of this.buffers.values()) this.learnIndentation(b);
     this.settings = settingsOf(s.settings, localOf(this.settings));
-    this.rebind();
+    this.keyboard.rebind();
     this.renderAll();
     this.editorPlugins.configChanged();
     if (this.settings.theme !== theme) await this.useTheme(this.settings.theme);
@@ -2679,7 +2512,7 @@ export class App {
     // A fact, its tooltip and what clicking it does (none: not clickable).
     const add = (text, title, run) => { items.push(statusFactOf(text, title, run)); };
     const cmd = (id) => () => { this.run(id, undefined); };
-    const titled = (what, id) => this.titled(what, id);
+    const titled = (what, id) => this.keyboard.titled(what, id);
     // A document's facts (a terminal's tab has none).
     for (const v of listOf(this.view()).filter((x) => terminalOf(x.buf.source).length === 0)) {
       const b = v.buf;

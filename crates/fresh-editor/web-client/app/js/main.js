@@ -6,7 +6,8 @@
 
 import { filePath } from "./buffer.js";
 import { rpc, session, failure } from "./rpc.js";
-import { App, loadUserKeys, scrollToFraction, lspPosition, lspOffset } from "./app.js";
+import { App, scrollToFraction, lspPosition, lspOffset } from "./app.js";
+import { Keyboard, loadUserKeys } from "./keyboard.js";
 import { settingsOf, loadLocal, EDITOR_DEFAULTS } from "./settings.js";
 import { noEditorKeymap } from "./keymap.js";
 import { Editing, selectWord, selectLine, setBlock, toggleFoldAt, wordAt, bracketPair } from "./editing.js";
@@ -101,7 +102,7 @@ async function main() {
   // focused terminal (true: it took one), and hear that a terminal's label
   // changed or that another client opened one.
   const terminalsEditor /*: TerminalsEditor */ = {
-    key: (e) => app.terminalKey(e),
+    key: (e) => keyboard.terminalKey(e),
     changed: (id) => { app.terminalChanged(id); },
     appeared: (id) => { app.terminalAppeared(id); },
   };
@@ -121,7 +122,7 @@ async function main() {
   // show a text.
   const macrosEditor /*: MacrosEditor */ = {
     say: (text) => { app.setStatus(text); },
-    keyLabel: (id) => app.keyLabel(id),
+    keyLabel: (id) => keyboard.keyLabel(id),
     updateStatus: () => { app.updateStatus(); },
     run: (id, arg) => app.run(id, arg),
     insert: (text, typed) => { app.insertText(text, typed); },
@@ -133,7 +134,7 @@ async function main() {
   // running it, whether a check is on, and giving the keyboard back.
   const menuEditor /*: MenuEditor */ = {
     title: (id) => found(app.commands.get(id)).map((c) => c.title).at(0) ?? null,
-    keyLabel: (id) => app.keyLabel(id),
+    keyLabel: (id) => keyboard.keyLabel(id),
     run: (id) => { app.run(id, undefined); },
     isOn: (kind, name) => app.isOn(kind, name),
     focus: () => { app.focusPane(app.activePane); },
@@ -150,7 +151,7 @@ async function main() {
   const paletteEditor /*: PaletteEditor */ = {
     here: () => app.here(),
     goto: (line) => { app.gotoLine(line, 0, false); },
-    commands: () => [...app.commands].filter(([, c]) => !c.hidden()).map(([id, c]) => ({ title: c.title, keys: app.keyFor(id), source: c.source, run: () => { app.run(id, undefined); } })),
+    commands: () => [...app.commands].filter(([, c]) => !c.hidden()).map(([id, c]) => ({ title: c.title, keys: keyboard.keyFor(id), source: c.source, run: () => { app.run(id, undefined); } })),
     buffers: () => [...app.buffers.values()].map((b) => ({ name: b.name, path: filePath(b.origin), modified: b.modified, stored: b.doc !== null, show: () => { app.showInTab(b); } })),
     root: () => app.root,
     recent: () => app.recentFiles(),
@@ -228,8 +229,8 @@ async function main() {
     pick: (o) => { app.prompt.openActions(o); },
     ask: (o) => app.prompt.ask(o),
     confirm: (title, yes) => app.confirm(title, yes),
-    bindKey: (key, id) => { app.bindKey(key, id); },
-    passKey: (key) => { app.terminalKeys.add(key); },
+    bindKey: (key, id) => { keyboard.bindKey(key, id); },
+    passKey: (key) => { keyboard.passKey(key); },
     status: (text, o) => { app.statusItem("orchestrator").set(text, { title: o.title, onClick: some(o.onClick) }); },
     panel: (o) => app.ui.panel(o),
     shown: (id) => app.ui.shown(id),
@@ -263,7 +264,7 @@ async function main() {
     workspaces: () => app.orchestrator.list,
     root: () => app.root,
     editorConfig: () => app.editorConfig,
-    keyLabelIn: (command, mode) => app.editorKeymap.labels[command]?.[mode] ?? null,
+    keyLabelIn: (command, mode) => keyboard.editorKeymap.labels[command]?.[mode] ?? null,
     plainIndentation: () => app.plainIndentation,
     published: () => app.published,
     metrics: () => app.metrics,
@@ -317,15 +318,26 @@ async function main() {
     watch: (path, f) => app.watch(path, f),
   };
   const editorPlugins = new EditorPlugins(pluginsEditor);
+  // The keyboard: running a command, saying something, the active view's
+  // mode's binding for a key, the widget panels in the buffer shown, the
+  // hidden input, and that the keys changed (what the page says of them).
+  const keyboardEditor /*: KeyboardEditor */ = {
+    run: (id) => app.run(id, undefined),
+    setStatus: (text) => { app.setStatus(text); },
+    modeBinding: (k) => app.modeBinding(k),
+    panelsShown: () => app.activePane.shown.flatMap((v) => widgetPanels.ofBuffer(v.buf.id)),
+    input: () => app.input,
+    keysChanged: () => { app.showKeys(); app.menubar.render(); },
+  };
+  const keyboard = new Keyboard(keyboardEditor, editorKeymap, loadUserKeys());
   const app = new App({
     settings: settingsOf(editorSettings.settings, loadLocal()),
     editorSettings: editorSettings.settings,
     keymaps: editorSettings.keymaps,
-    editorKeymap,
     editorConfig: editorConfig.config,
     plainIndentation,
     editorStrings: lspStrings.strings,
-    userKeys: loadUserKeys(),
+    keyboard,
     session: new Session(),
     workspace: ws,
     params: { get: queryParam },
