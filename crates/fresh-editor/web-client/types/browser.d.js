@@ -154,6 +154,54 @@ const PointerEvent;
 /** const EventSource: new (url: String) => EventSource */
 const EventSource;
 
+// What a page embedding the client (Fresh Desktop) calls, as
+// `window.fresh` (main.js): open a file, and count the buffers with
+// unsaved changes; files asked to open before the client started wait in
+// `opened`.
+/** type Embedder = {opened: String[], open: (String) => Undefined, modified: () => Number} */
+// The window: inty's (its stdlib/dom.d.js at the pinned revision), with
+// `open` and the embedder's `fresh`.
+/** const window: <T>{
+        innerWidth: Number,
+        innerHeight: Number,
+        scrollX: Number,
+        scrollY: Number,
+        pageXOffset: Number,
+        pageYOffset: Number,
+        devicePixelRatio: Number,
+        visualViewport: {width: Number, height: Number, offsetLeft: Number, offsetTop: Number, pageLeft: Number, pageTop: Number, scale: Number, addEventListener: (String, (DomEvent<T>) => Undefined, options?: ListenerOptions | Boolean) => Undefined, removeEventListener: (String, (DomEvent<T>) => Undefined, options?: ListenerOptions | Boolean) => Undefined},
+        addEventListener: (String, (DomEvent<T>) => Undefined, options?: ListenerOptions | Boolean) => Undefined,
+        removeEventListener: (String, (DomEvent<T>) => Undefined, options?: ListenerOptions | Boolean) => Undefined,
+        dispatchEvent: (T) => Boolean,
+        location: Location,
+        scrollTo: (Number, Number) => Undefined,
+        scrollBy: (Number, Number) => Undefined,
+        getComputedStyle: (T) => ComputedStyle,
+        requestAnimationFrame: ((Number) => Undefined) => Number,
+        cancelAnimationFrame: (Number) => Undefined,
+        setTimeout: (() => Undefined, Number) => Number,
+        setInterval: (() => Undefined, Number) => Number,
+        clearTimeout: (Number) => Undefined,
+        clearInterval: (Number) => Undefined,
+        history: History<T>,
+        sessionStorage: Storage,
+        localStorage: Storage,
+        navigator: {userAgent: String, language: String, platform: String, vendor: String, onLine: Boolean},
+        document: T,
+        atob: (String) => String,
+        btoa: (String) => String,
+        fetch: (String) => Promise<{status: Number, ok: Boolean, statusText: String, url: String, json: () => Promise<T>, text: () => Promise<String>}>,
+        alert: (String) => Undefined,
+        confirm: (String) => Boolean,
+        prompt: (message: String, default?: String) => String | Null,
+        matchMedia: (String) => {matches: Boolean, addEventListener: (String, (DomEvent<T>) => Undefined, options?: ListenerOptions | Boolean) => Undefined},
+        onpopstate: (T) => Undefined,
+        origin: String,
+        open: (url: String, target: String, features: String) => Null | {closed: Boolean},
+        fresh: Embedder
+    } */
+const window;
+
 // The window's size in CSS pixels.
 /** const innerWidth: Number */
 const innerWidth;

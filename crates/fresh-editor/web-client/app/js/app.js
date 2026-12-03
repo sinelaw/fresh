@@ -60,19 +60,8 @@ export function loadUserKeys() {
 // side ("h") or stacked ("v"), the first taking `size.ratio` of it (its
 // sash moves it), or — `size.fixed` — one side `cells` rows or columns
 // high or wide and the other the rest (it has no sash).
-// (Layout, Fork, Fixed: types/fresh.d.js.)
-// A plugin's buffer group (`createGroup`).
-/** type Group = {
- *   id: Number,
- *   title: String,
- *   segments: TitleSegment[],
- *   mode: String,
- *   tree: Layout<Pane>,
- *   host: Pane,
- *   panels: Map<String, Pane>,
- *   first: Pane[],
- *   tabOf: Buffer[],
- * } */
+// (Layout, Fork, Fixed: types/fresh.d.js.) A plugin's buffer group
+// (`createGroup`): `Group`, view.js.
 
 /** function leaf<P>(pane: P) => Layout<P> */
 function leaf(pane) { return { kind: "pane", pane }; }
@@ -2591,7 +2580,9 @@ export class App {
   // page made are done: what another client or this one changed.
   async reloadSettings() {
     await this.settingWrites;
-    const [s, k, c, i] = await Promise.all([rpc("settings.get", {}), rpc("keymap.get", {}), rpc("config.get", {}), rpc("config.indentation", {})]);
+    // (All asked at once, then each awaited: they are of different types.)
+    const asked = { s: rpc("settings.get", {}), k: rpc("keymap.get", {}), c: rpc("config.get", {}), i: rpc("config.indentation", {}) };
+    const s = await asked.s, k = await asked.k, c = await asked.c, i = await asked.i;
     const theme = this.settings.theme;
     this.editorSettings = s.settings;
     this.keymaps = s.keymaps;

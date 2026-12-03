@@ -469,10 +469,10 @@ export function foldRange(v, li) {
 // Blocks `blocks` drawn, each with the virtual lines above and below its
 // lines, an element reused from `pool` where its HTML is unchanged; and
 // each block's group: its element and all the elements drawn for it.
-/** type Group = {el: El, els: El[]} */
+/** type DrawnGroup = {el: El, els: El[]} */
 function drawBlocks(ctx, blocks, pool) {
   const drawn = [];
-  /** const groups: Group[] */
+  /** const groups: DrawnGroup[] */
   const groups = [];
   for (const blk of blocks) {
     const at = drawn.length;
@@ -495,7 +495,7 @@ function outerHeight(el) {
 
 // Where group `g` begins: its first element's top less its margin, in
 // px below `y0`.
-/** function groupTop(g: Group, y0: Number) => Number */
+/** function groupTop(g: DrawnGroup, y0: Number) => Number */
 function groupTop(g, y0) { return g.els[0].getBoundingClientRect().top - y0 - parseFloat(getComputedStyle(g.els[0]).getPropertyValue("margin-top")); }
 
 // A table block `blk`; `tog`: its fold toggle. Its columns' alignment is

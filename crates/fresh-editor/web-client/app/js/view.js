@@ -17,6 +17,7 @@ import { LineSyntax } from "./hl.js";
 import { poolOf, take, sameDrawn } from "./pool.js";
 import { DocView, drawsDocument, laysOut, hiding } from "./doc.js";
 import { DocIndex } from "./docindex.js";
+import { WidgetPanel } from "./widgets.js";
 
 
 let nextPaneId = 1;
@@ -314,6 +315,21 @@ export function copyTab(v, to, index) {
  *   wantColours: (Buffer, Number, Number) => Undefined,
  * } */
 
+// A plugin's buffer group (`createGroup`, app.js): its panels, each a
+// split of its own, laid out in `tree`; a tab of split `host` (or shown in
+// the tab of `tabOf`'s buffer).
+/** type Group = {
+ *   id: Number,
+ *   title: String,
+ *   segments: TitleSegment[],
+ *   mode: String,
+ *   tree: Layout<Pane>,
+ *   host: Pane,
+ *   panels: Map<String, Pane>,
+ *   first: Pane[],
+ *   tabOf: Buffer[],
+ * } */
+
 export class Pane {
   /** method constructor(editor: PaneEditor) => Undefined */
   constructor(editor) {
@@ -442,12 +458,12 @@ export class Pane {
   // none.
   /** method behind(buf: Buffer) => View */
   behind(buf) {
-    const v = this.tabOf(buf);
+    const v = this.tabOf(buf, false);
     this.renderTabs();
     return v;
   }
   /** method tabOf(buf: Buffer, preview: Boolean) => View */
-  tabOf(buf, preview = false) { return this.views.find((x) => x.buf === buf) ?? this.newTab(buf, preview); }
+  tabOf(buf, preview) { return this.views.find((x) => x.buf === buf) ?? this.newTab(buf, preview); }
   // A view of this split follows its buffer's edits (its cursors and
   // scroll move through them) until it is closed.
   track(v) {
@@ -1120,7 +1136,7 @@ export class Pane {
 
   // The text row of view `v` (layout `x`) starting at byte `top` (without
   // wrapping: its line's row, drawn from near column `col`).
-  /** method textRowAt(v: View, x: Layout, top: Number, col: Number) => Row */
+  /** method textRowAt(v: View, x: TextLayout, top: Number, col: Number) => Row */
   textRowAt(v, x, top, col) {
     const L = x.L;
     const li = blockOf(x, L.indexOf(top));
@@ -1304,7 +1320,7 @@ export class Pane {
     // A link (an overlay's `url`) opens with Ctrl/Cmd+click, as a terminal
     // opens the editor's OSC 8 hyperlink.
     if (e.button === 0 && (e.ctrlKey || e.metaKey)) {
-      for (const a of listOf(e.target.closest("[data-url]"))) { window.open(a.dataset.url, "_blank", "noopener"); return; }
+      for (const a of listOf(e.target.closest("[data-url]"))) for (const url of found(a.dataset.url)) { window.open(url, "_blank", "noopener"); return; }
     }
     const p = this.posFromPoint(e.clientX, e.clientY);
     if (p == null) return;

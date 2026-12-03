@@ -109,26 +109,26 @@ function noLineDecor() { return new Map(); }
 // options. `o`: {mode, wrap, width, tab, cursors, folds:[{start,end}]
 // (line indices), styleAt(b, li, idx), styleAtByte(b), whitespace,
 // extendAt(start, b)}.
-/** type Layout = {L: Lines, d: Decor, o: LayoutOptions, decor: Map<Number, LineDecor>} */
-/** function layoutOf(L: Lines, d: Decor, o: LayoutOptions) => Layout */
+/** type TextLayout = {L: Lines, d: Decor, o: LayoutOptions, decor: Map<Number, LineDecor>} */
+/** function layoutOf(L: Lines, d: Decor, o: LayoutOptions) => TextLayout */
 export function layoutOf(L, d, o) { return { L, d, o, decor: noLineDecor() }; }
 // The same layout without styles: for walking rows, which only their
 // places matter for.
-/** function measuring(x: Layout) => Layout */
+/** function measuring(x: TextLayout) => TextLayout */
 export function measuring(x) {
   const o = x.o;
   return { L: x.L, d: x.d, decor: x.decor, o: { ...o, styleAt: () => EMPTY, styleAtByte: () => EMPTY, extendAt: () => null } };
 }
 // What a layout's rows depend on, but for the text itself: rows laid out
 // under one key can be kept while the text changes (rows.js).
-/** function layoutKey(x: Layout, gen: Number) => String */
+/** function layoutKey(x: TextLayout, gen: Number) => String */
 export function layoutKey(x, gen) {
   const o = x.o;
   return `${o.mode}:${o.wrap ? String(o.width) : "-"}:${o.tab}:${gen}`;
 }
 
 // Line `li`'s active decorations, gathered when a layout first reaches it.
-/** function decorOf(x: Layout, li: Number) => LineDecor */
+/** function decorOf(x: TextLayout, li: Number) => LineDecor */
 function decorOf(x, li) {
   const hit = x.decor.get(li);
   if (hit !== undefined) return hit;
@@ -154,7 +154,7 @@ function decorOf(x, li) {
 
 // The active conceal covering line `li`'s newline (a list of at most one):
 // what joins the next line onto its block.
-/** function joinerOf(x: Layout, li: Number) => Conceal[] */
+/** function joinerOf(x: TextLayout, li: Number) => Conceal[] */
 function joinerOf(x, li) {
   const { L, d, o } = x;
   if (!L.hasNewline(li)) return [];
@@ -162,14 +162,14 @@ function joinerOf(x, li) {
   return d.concealsIn(nl, nl + 1).filter((c) => c.start <= nl && c.end > nl && applies(c, o.mode) && active(c.scope, c.ifCursorIn, o.cursors)).slice(0, 1);
 }
 // The first line of the block holding line `li`.
-/** function blockOf(x: Layout, li: Number) => Number */
+/** function blockOf(x: TextLayout, li: Number) => Number */
 export function blockOf(x, li) {
   let k = li;
   while (k > 0 && joinerOf(x, k - 1).length > 0) k--;
   return k;
 }
 // The last line of the block starting at line `li`.
-/** function blockLast(x: Layout, li: Number) => Number */
+/** function blockLast(x: TextLayout, li: Number) => Number */
 export function blockLast(x, li) {
   let k = li;
   for (;;) {
@@ -180,16 +180,16 @@ export function blockLast(x, li) {
 }
 
 // The fold whose first line is `li` (a list of at most one).
-/** function foldAt(x: Layout, li: Number) => Range[] */
+/** function foldAt(x: TextLayout, li: Number) => Range[] */
 function foldAt(x, li) { return x.o.folds.filter((f) => f.start === li).slice(0, 1); }
 // The line drawn after block [li, last]: past a fold starting at `li`.
-/** function nextShown(x: Layout, li: Number, last: Number) => Number */
+/** function nextShown(x: TextLayout, li: Number, last: Number) => Number */
 export function nextShown(x, li, last) {
   return foldAt(x, li).reduce((m, f) => Math.max(m, f.end), last) + 1;
 }
 // The first line of the block drawn before line `li` (-1: none): before a
 // fold hiding that line, its first line.
-/** function prevShown(x: Layout, li: Number) => Number */
+/** function prevShown(x: TextLayout, li: Number) => Number */
 export function prevShown(x, li) {
   if (li <= 0) return -1;
   let k = blockOf(x, li - 1);
@@ -206,7 +206,7 @@ export function prevShown(x, li) {
 // the column of a cluster boundary now and then on the way (rows.js keeps
 // them for long lines).
 /** function blockRows(
- *   x: Layout,
+ *   x: TextLayout,
  *   li: Number,
  *   from: Number,
  *   col0: Number,
@@ -457,7 +457,7 @@ function putIndent(r, k) {
 // The active soft break a row starting at byte `p` follows (a list of at
 // most one): one at `p`, or one at a space just before it (which the break
 // took), with the byte it is at.
-/** function breakBefore(x: Layout, p: Number) => {brk: SoftBreak, at: Number}[] */
+/** function breakBefore(x: TextLayout, p: Number) => {brk: SoftBreak, at: Number}[] */
 function breakBefore(x, p) {
   const { L } = x;
   const li = L.indexOf(p);
@@ -523,7 +523,7 @@ function finishRow(r, width) {
 // block's row starts drawing: its byte and column (a long line is drawn
 // from the columns on screen), and `stopCol` where it may stop.
 /** function rowsFrom(
- *   x: Layout,
+ *   x: TextLayout,
  *   top: Number,
  *   maxRows: Number,
  *   from: (Number) => {at: Number, col: Number},
