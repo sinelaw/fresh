@@ -2,9 +2,10 @@
 //!
 //! Over HTTP (a server on loopback, or through a tunnel to it), requests
 //! are `POST /api`, one connection each, and events come over one long `GET
-//! /events` (Server-Sent Events). In process ([`Client::in_process`]), the
+//! /events` (Server-Sent Events). In process ([`Client::attach`]), the
 //! same requests go straight to the server's [`Orchestrator`] and the
-//! events come off its hub. Either way a task routes each event to whoever
+//! events come off its hub. Each event goes (over HTTP from a task, in
+//! process when the client is pumped, [`Client::pump`]) to whoever
 //! follows its pipe, terminal or document ([`Client::follow`]), or to the
 //! stream of everything else ([`Client::events`]). An event that arrives for
 //! a route before anyone follows it is kept until someone does, since a
@@ -142,60 +143,57 @@ impl Client {
     /// Say hello to the server at `addr` (`host:port`), viewing `workspace`,
     /// and start reading events. Must be called inside a Tokio runtime.
     pub async fn connect(addr: &str, workspace: Option<u64>) -> Result<(Client, msg::HelloReply)> {
-        Self::start(Transport::Http(addr.to_string()), workspace).await
+        Self::start(addr, workspace).await
     }
 
-    /// Say hello to the server running in this process, viewing
-    /// `workspace`. Must be called inside a Tokio runtime.
-    pub async fn in_process(
-        orch: Arc<Orchestrator>,
-        workspace: Option<u64>,
-    ) -> Result<(Client, msg::HelloReply)> {
-        Self::start(Transport::InProcess(orch), workspace).await
+    /// A client of the server running in this process, viewing
+    /// `workspace`: said hello to directly (no runtime is needed; its
+    /// events are delivered when it is pumped, [`Client::pump`]).
+    pub fn attach(orch: Arc<Orchestrator>, workspace: Option<u64>) -> Client {
+        let client = orch.hub.register(workspace);
+        let events = orch
+            .hub
+            .take_stream(client)
+            .expect("a client just registered has its stream");
+        Client {
+            inner: Arc::new(Inner {
+                transport: Transport::InProcess(orch),
+                client,
+                routes: Mutex::new(Routes::default()),
+                ordered: tokio::sync::Mutex::new(()),
+                stream: None,
+                queued: Mutex::new(Some(events)),
+            }),
+        }
     }
 
-    async fn start(
-        transport: Transport,
-        workspace: Option<u64>,
-    ) -> Result<(Client, msg::HelloReply)> {
+    async fn start(addr: &str, workspace: Option<u64>) -> Result<(Client, msg::HelloReply)> {
+        let transport = Transport::Http(addr.to_string());
         let reply = transport
             .send(with_op(msg::Hello::OP, None, &msg::Hello { workspace })?)
             .await?;
         let hello: msg::HelloReply = serde_json::from_value(reply)?;
-        let events = match &transport {
-            Transport::Http(addr) => Events::Http(open_events(addr, hello.client).await?),
-            Transport::InProcess(orch) => Events::InProcess(
-                orch.hub
-                    .take_stream(hello.client)
-                    .ok_or_else(|| anyhow!("the server forgot client {}", hello.client))?,
-            ),
-        };
+        let events = open_events(addr, hello.client).await?;
         let inner = Arc::new_cyclic(|weak: &std::sync::Weak<Inner>| {
             let weak = weak.clone();
-            let (stream, queued) = match events {
-                Events::Http(s) => (
-                    Some(tokio::spawn(async move {
-                        read_events(s, |ev| {
-                            if let Some(inner) = weak.upgrade() {
-                                inner.deliver(ev);
-                            }
-                        })
-                        .await;
-                        if let Some(inner) = weak.upgrade() {
-                            inner.ended();
-                        }
-                    })),
-                    None,
-                ),
-                Events::InProcess(rx) => (None, Some(rx)),
-            };
+            let stream = tokio::spawn(async move {
+                read_events(events, |ev| {
+                    if let Some(inner) = weak.upgrade() {
+                        inner.deliver(ev);
+                    }
+                })
+                .await;
+                if let Some(inner) = weak.upgrade() {
+                    inner.ended();
+                }
+            });
             Inner {
                 transport,
                 client: hello.client,
                 routes: Mutex::new(Routes::default()),
                 ordered: tokio::sync::Mutex::new(()),
-                stream,
-                queued: Mutex::new(queued),
+                stream: Some(stream),
+                queued: Mutex::new(None),
             }
         });
         Ok((Client { inner }, hello))
@@ -552,12 +550,6 @@ impl std::error::Error for ServerError {}
 /// The code of the server's error, when `e` is one.
 pub fn error_code(e: &anyhow::Error) -> Option<&str> {
     e.downcast_ref::<ServerError>().map(|s| s.0.code.as_str())
-}
-
-/// Where a client's events come from.
-enum Events {
-    Http(EventStream),
-    InProcess(tokio::sync::mpsc::UnboundedReceiver<crate::workspace_server::host::hub::Message>),
 }
 
 struct EventStream {

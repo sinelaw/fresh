@@ -15,7 +15,7 @@
 //! came, from which a terminal's state is read ([`State`]).
 
 use crate::workspace_server::host::hub::Room;
-use crate::workspace_server::host::workspace::Workspace;
+use crate::workspace_server::host::root::Root;
 use anyhow::{anyhow, Result};
 use base64::Engine;
 use portable_pty::{native_pty_system, Child, MasterPty, PtySize};
@@ -297,7 +297,7 @@ struct Term {
     writer: Box<dyn Write + Send>,
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn Child + Send + Sync>,
-    size: (u16, u16),
+    size: PtySize,
     /// The name it was opened with.
     name: String,
     /// The command it runs, `None` for an interactive shell.
@@ -385,8 +385,8 @@ impl Terms {
     pub fn open(
         &self,
         room: Room,
-        ws: &Workspace,
-        size: (u16, u16),
+        ws: &Root,
+        size: PtySize,
         name: Option<&str>,
         command: Option<&str>,
         resume: Option<&str>,
@@ -403,19 +403,13 @@ impl Terms {
         &self,
         room: Room,
         builder: portable_pty::CommandBuilder,
-        size: (u16, u16),
+        size: PtySize,
         name: Option<&str>,
         command: Option<&str>,
         resume: Option<&str>,
     ) -> Result<u64> {
-        let (cols, rows) = size;
         let pair = native_pty_system()
-            .openpty(PtySize {
-                rows,
-                cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
+            .openpty(size)
             .map_err(|e| anyhow!("{e}"))?;
         let child = pair
             .slave
@@ -478,7 +472,7 @@ impl Terms {
                 writer,
                 master: pair.master,
                 child,
-                size: (cols, rows),
+                size,
                 name,
                 command: command.map(str::to_string),
                 resume: resume.map(str::to_string),
@@ -500,8 +494,8 @@ impl Terms {
         v["data"] = json!(b64(&bytes));
         v["end"] = json!(o.end);
         v["exited"] = json!(o.exited);
-        v["cols"] = json!(t.size.0);
-        v["rows"] = json!(t.size.1);
+        v["cols"] = json!(t.size.cols);
+        v["rows"] = json!(t.size.rows);
         Ok(v)
     }
 
@@ -554,22 +548,20 @@ impl Terms {
         Ok(())
     }
 
-    /// Size the PTY. With several clients attached, the last to resize wins,
-    /// as with a shared tmux window.
-    pub fn resize(&self, room: &Room, id: u64, cols: u16, rows: u16) -> Result<()> {
+    /// Size the PTY (in cells, and in pixels where the client knows them:
+    /// programs that draw images read them). With several clients
+    /// attached, the last to resize wins, as with a shared tmux window.
+    pub fn resize(&self, room: &Room, id: u64, size: PtySize) -> Result<()> {
         let mut m = self.map.lock().unwrap();
         let t = m.get_mut(&id).ok_or_else(|| not_found(id))?;
-        if t.size != (cols, rows) {
-            t.master
-                .resize(PtySize {
-                    rows,
-                    cols,
-                    pixel_width: 0,
-                    pixel_height: 0,
-                })
-                .map_err(|e| anyhow!("{e}"))?;
-            t.size = (cols, rows);
-            room.broadcast(&json!({"ev": "term.size", "term": id, "cols": cols, "rows": rows}));
+        if t.size != size {
+            t.master.resize(size).map_err(|e| anyhow!("{e}"))?;
+            let cells = (t.size.cols, t.size.rows) != (size.cols, size.rows);
+            t.size = size;
+            if cells {
+                let (cols, rows) = (size.cols, size.rows);
+                room.broadcast(&json!({"ev": "term.size", "term": id, "cols": cols, "rows": rows}));
+            }
         }
         Ok(())
     }

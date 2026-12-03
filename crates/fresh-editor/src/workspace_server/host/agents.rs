@@ -12,7 +12,7 @@
 //! Only the head of each transcript is read. A session's title is its first
 //! message from the user. Newest first; at most [`MAX`].
 
-use crate::workspace_server::host::workspace::{host, Fs};
+use crate::workspace_server::host::root::{host, Fs};
 use fresh_editor_core::model::filesystem::{EntryType, WalkOptions};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};

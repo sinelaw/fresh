@@ -80,7 +80,7 @@ fn screensaver_zero_minutes_is_disabled() {
 #[test]
 fn mouse_move_dismisses_the_wave_and_is_consumed() {
     use crossterm::event::{KeyModifiers, MouseEvent, MouseEventKind};
-    use fresh::server::input_parser::Event;
+    use fresh::session_daemon::input_parser::Event;
 
     let mut harness = EditorTestHarness::new(80, 24).unwrap();
     harness.render().unwrap();
@@ -113,7 +113,7 @@ fn mouse_move_dismisses_the_wave_and_is_consumed() {
 /// `FocusLost` is the opposite signal and must leave the wave alone.
 #[test]
 fn focus_gained_dismisses_the_wave_but_focus_lost_does_not() {
-    use fresh::server::input_parser::Event;
+    use fresh::session_daemon::input_parser::Event;
 
     let mut harness = EditorTestHarness::new(80, 24).unwrap();
     harness.render().unwrap();
@@ -141,7 +141,7 @@ fn focus_gained_dismisses_the_wave_but_focus_lost_does_not() {
 /// show, and the text still lands — the event is not swallowed.
 #[test]
 fn a_paste_dismisses_the_wave_without_swallowing_the_text() {
-    use fresh::server::input_parser::Event;
+    use fresh::session_daemon::input_parser::Event;
 
     let mut harness = EditorTestHarness::new(80, 24).unwrap();
     harness.render().unwrap();

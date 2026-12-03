@@ -116,7 +116,7 @@ pub fn run_gui(
     // only lazily, when an agent terminal minted a `FRESH_CMD_TOKEN`; a plain
     // terminal therefore never advertised `FRESH_SESSION` at all. Best-effort:
     // on failure the editor still runs and nested launches open inline.
-    if let Err(e) = crate::server::local_control::start() {
+    if let Err(e) = crate::session_daemon::local_control::start() {
         tracing::warn!("Local control socket unavailable: {}", e);
     }
 
@@ -267,7 +267,7 @@ impl GuiApplication for EditorApp {
         // the handler thread parks on its reply forever and `fresh --cmd cmd
         // list` hangs in the agent's terminal. Cheap no-op until `start()` has
         // bound the socket; never blocks.
-        let control_changed = crate::server::local_control::pump(&mut self.editor);
+        let control_changed = crate::session_daemon::local_control::pump(&mut self.editor);
         let ticked = crate::app::editor_tick(&mut self.editor, || Ok(()))?;
         Ok(control_changed || ticked)
     }

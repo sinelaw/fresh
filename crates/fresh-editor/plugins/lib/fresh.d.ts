@@ -8148,6 +8148,15 @@ interface EditorAPI {
 	*/
 	loadWorkspaces(): Promise<void>;
 	/**
+	* Request `op` of the workspace server, as one of its clients: the
+	* requests the web client makes (`workspace.list`, `workspace.set`,
+	* `folder.create`, `folder.rename`, `folder.delete`, ...), with `args`
+	* as their fields. Resolves with the server's reply; rejects with its
+	* error. What the server tells its clients arrives in the
+	* `workspace_server_event` hook.
+	*/
+	workspaceServer(op: string, args: Record<string, unknown>): Promise<unknown>;
+	/**
 	* Close session `id`. Refuses to close the active session or
 	* the base session (id 1). Logs and no-ops on failure.
 	* 
@@ -10228,6 +10237,17 @@ interface HookEventMap {
 	/** A window was closed. */
 	window_closed: {
 		id: number;
+	};
+	/**
+	* What the workspace server told its clients (see `workspaceServer`):
+	* a workspace added, changed or removed, the dock's folders. Its kind is
+	* `event.ev`.
+	*/
+	workspace_server_event: {
+		event: {
+			ev: string;
+			[key: string]: unknown;
+		};
 	};
 	/**
 	* The user typed into a window's content: a key that reached one of its

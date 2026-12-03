@@ -12,7 +12,7 @@
 
 use fresh::config::Config;
 use fresh::config_io::DirectoryContext;
-use fresh::server::editor_server::{EditorServer, EditorServerConfig};
+use fresh::session_daemon::editor_server::{EditorServer, EditorServerConfig};
 use tempfile::TempDir;
 
 fn unique_session_name(prefix: &str) -> String {

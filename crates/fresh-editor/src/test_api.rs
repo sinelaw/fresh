@@ -304,10 +304,10 @@ pub trait EditorTestApi {
     /// history is dropped on a no-op file-watcher notification.
     fn active_event_log_len(&self) -> usize;
 
-    /// Notify the editor that `path` on disk has changed. Triggers the
-    /// auto-revert path; the editor reads the file and updates its
-    /// buffer (or skips when on-disk content already matches).
-    fn notify_file_changed(&mut self, path: &str);
+    /// Have the workspace server look at its documents' files now, as its
+    /// disk poll does, and apply what it finds (an auto-revert, or a report
+    /// of a change it could not apply).
+    fn check_disk_now(&mut self);
 
     // ── Class G: composite-buffer setup (used by diff layout scenarios) ──
     //
@@ -721,8 +721,8 @@ impl EditorTestApi for crate::app::Editor {
         self.active_event_log().len()
     }
 
-    fn notify_file_changed(&mut self, path: &str) {
-        self.handle_file_changed(path);
+    fn check_disk_now(&mut self) {
+        crate::app::Editor::check_disk_now(self);
     }
 
     fn create_side_by_side_diff(

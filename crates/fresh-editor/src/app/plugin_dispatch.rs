@@ -1395,6 +1395,18 @@ impl Editor {
                     .unwrap()
                     .resolve_callback(callback_id, "null".to_string());
             }
+            PluginCommand::WorkspaceServer {
+                op,
+                args,
+                callback_id,
+            } => {
+                let reply = self.workspace_server_request(&op, &args);
+                let plugins = self.plugin_manager.read().unwrap();
+                match reply {
+                    Ok(v) => plugins.resolve_callback(callback_id, v.to_string()),
+                    Err(e) => plugins.reject_callback(callback_id, format!("{e:#}")),
+                }
+            }
             PluginCommand::CreateWindowWithTerminal {
                 root,
                 label,
@@ -1486,7 +1498,11 @@ impl Editor {
                 // boot-time discovery can't rediscover it. Best-effort, like
                 // discovery's own GC: a failed unlink just leaves the file to
                 // be retried next launch rather than aborting the delete.
-                if let Err(e) = crate::workspace::Workspace::delete(&root) {
+                if let Err(e) = crate::workspace_server::editor_client::process_server(
+                    &self.dir_context.data_dir,
+                )
+                .forget(&root)
+                {
                     tracing::warn!(
                         "DeleteWorkspace: could not forget workspace for {:?}: {e}",
                         root
@@ -1912,7 +1928,7 @@ impl Editor {
                 // Park the outcome where the host loop (daemon or in-process
                 // control socket) picks it up and answers the caller waiting on
                 // this request id.
-                crate::server::command_access::complete(request_id, ok, output, error);
+                crate::session_daemon::command_access::complete(request_id, ok, output, error);
             }
             PluginCommand::ExecuteActions { actions } => {
                 self.without_macro_recording(|editor| editor.handle_execute_actions(actions));
@@ -3143,37 +3159,27 @@ impl Editor {
             tracing::warn!("SaveBufferToPath: refused {}: {refusal}", path.display());
             return;
         }
-        if let Some(state) = self
-            .windows
-            .get_mut(&self.active_window)
-            .map(|w| &mut w.buffers)
-            .expect("active window present")
-            .get_mut(&buffer_id)
-        {
-            // Save to the specified path
-            match state
-                .buffer
-                .save_to_file(&path, &self.dir_context.recovery_dir())
-            {
-                Ok(()) => {
-                    // Finalize the buffer that was saved, which need not be
-                    // the active one: finalizing the active buffer deleted
-                    // the hot-exit entry of a buffer still holding unsaved
-                    // work, left the saved one marked for a backup, and ran
-                    // the saved buffer's on-save actions on the active one.
-                    if let Err(e) = self.finalize_save_buffer(buffer_id, Some(path), false) {
-                        tracing::warn!("Failed to finalize save: {}", e);
-                    }
-                    tracing::debug!("Saved buffer {:?} to path", buffer_id);
-                }
-                Err(e) => {
-                    self.handle_set_status(format!("Error saving: {}", e));
-                    tracing::error!("Failed to save buffer to path: {}", e);
-                }
-            }
-        } else {
+        if !self.buffers().contains_key(&buffer_id) {
             self.handle_set_status(format!("Buffer {:?} not found", buffer_id));
             tracing::warn!("SaveBufferToPath: buffer {:?} not found", buffer_id);
+            return;
+        }
+        match self.save_shared_doc_as(self.active_window, buffer_id, &path) {
+            Ok(()) => {
+                // Finalize the buffer that was saved, which need not be
+                // the active one: finalizing the active buffer deleted
+                // the hot-exit entry of a buffer still holding unsaved
+                // work, left the saved one marked for a backup, and ran
+                // the saved buffer's on-save actions on the active one.
+                if let Err(e) = self.finalize_save_buffer(buffer_id, Some(path), false) {
+                    tracing::warn!("Failed to finalize save: {}", e);
+                }
+                tracing::debug!("Saved buffer {:?} to path", buffer_id);
+            }
+            Err(e) => {
+                self.handle_set_status(format!("Error saving: {}", e));
+                tracing::error!("Failed to save buffer to path: {}", e);
+            }
         }
     }
 

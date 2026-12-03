@@ -417,7 +417,9 @@ fn deleting_an_in_place_session_forgets_its_persisted_workspace() {
     let file_a = proj_a.join("hello.txt");
     std::fs::write(&file_a, "hi").unwrap();
 
-    let dir_context = DirectoryContext::for_testing(&data_home);
+    // One directory for the layouts the editor saves and the registry the
+    // workspace server forgets them from.
+    let (dir_context, _pin) = crate::common::global_state::isolated_dir_context(&data_home);
     let mut e = editor_in(&proj_a, &dir_context);
     let win_a = e.active_window_id();
     e.open_file(&file_a).unwrap();

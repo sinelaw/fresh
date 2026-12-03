@@ -7030,6 +7030,34 @@ impl JsEditorApi {
         id
     }
 
+    /// Request `op` of the workspace server, as one of its clients: the
+    /// requests the web client makes (`workspace.list`, `workspace.set`,
+    /// `folder.create`, `folder.rename`, `folder.delete`, ...), with `args`
+    /// as their fields. Resolves with the server's reply; rejects with its
+    /// error. What the server tells its clients arrives in the
+    /// `workspace_server_event` hook.
+    #[plugin_api(async_promise, js_name = "workspaceServer", ts_return = "unknown")]
+    #[qjs(rename = "_workspaceServerStart")]
+    pub fn workspace_server_start<'js>(
+        &self,
+        ctx: fresh_js::Ctx<'js>,
+        op: String,
+        #[plugin_api(ts_type = "Record<string, unknown>")] args: fresh_js::Value<'js>,
+    ) -> u64 {
+        let args = if args.is_undefined() || args.is_null() {
+            serde_json::json!({})
+        } else {
+            js_to_json(&ctx, args)
+        };
+        let id = self.alloc_request_id();
+        let _ = self.command_sender.send(PluginCommand::WorkspaceServer {
+            op,
+            args,
+            callback_id: JsCallbackId::new(id),
+        });
+        id
+    }
+
     /// Close session `id`. Refuses to close the active session or
     /// the base session (id 1). Logs and no-ops on failure.
     ///

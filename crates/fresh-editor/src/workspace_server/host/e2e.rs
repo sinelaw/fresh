@@ -72,9 +72,9 @@ impl Server {
         &self,
     ) -> (
         crate::services::authority::Authority,
-        crate::workspace_server::authority::Keepalive,
+        crate::workspace_server::editor_client::Keepalive,
     ) {
-        crate::workspace_server::authority::connect(
+        crate::workspace_server::editor_client::connect(
             &self.addr,
             &self.root,
             Arc::new(WorkspaceTrust::permissive()),
@@ -120,6 +120,8 @@ async fn text_of(c: &Client, doc: u64) -> String {
     .await
     .unwrap()
     .text
+    .to_str_lossy()
+    .into_owned()
 }
 
 #[test]

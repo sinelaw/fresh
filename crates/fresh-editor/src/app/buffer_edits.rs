@@ -5,7 +5,7 @@
 //! markers, the language server — and is recorded for undo only when asked.
 
 use crate::model::cursor::Cursors;
-use crate::model::event::{BufferId, CursorId, Event};
+use crate::model::event::{BufferId, CursorId, EditText, Event};
 
 use super::Editor;
 
@@ -19,13 +19,14 @@ impl Editor {
         &mut self,
         buffer_id: BufferId,
         position: usize,
-        text: String,
+        text: impl Into<EditText>,
         record_undo: bool,
     ) {
+        let text: EditText = text.into();
         let text_len = text.len();
         let event = Event::Insert {
             position,
-            text: text.into(),
+            text,
             cursor_id: CursorId(0),
         };
         // Deriving the change reads the line up to the edit to convert byte

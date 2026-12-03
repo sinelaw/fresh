@@ -14,7 +14,7 @@ protocol crate.
 |---|---|
 | `src/workspace_server/host/` | The server: the orchestrator (workspaces, machines, the registry), a workspace's session (documents, terminals, processes, language servers, file watches), the hub that pushes events to clients |
 | `src/workspace_server/protocol/` | The protocol: typed messages (`msg.rs`), the OT primitives (`fresh_editor_core::model::ot`, re-exported), and an async Rust client (`client.rs`) that reaches a server over HTTP or in the same process |
-| `src/workspace_server/authority.rs` | The terminal editor as a client: an `Authority` whose files, processes, terminals and documents go through a server, and `share_documents` for an editor that keeps its own disk access and shares only its documents |
+| `src/workspace_server/editor_client.rs` | The terminal editor as a client: `serve` makes a window's connection a client of the process's server, in process; `connect` makes the editor a client of a server in another process, over HTTP |
 | `src/workspace_server/http.rs` | The server over HTTP (`web` feature): `POST /api`, `GET /events` (Server-Sent Events), the web client's files and highlighter |
 | `src/app/shared_docs.rs` | The editor's side of a shared document: the buffer's edit journal sent to the server one edit at a time, other clients' edits applied to the buffer |
 | `web-client/` | The thick web client (`app/`), its Playwright suite (`e2e/`), and the part of `build.rs` that embeds it and builds its highlighter (`fresh-highlight-wasm`) for `wasm32-unknown-unknown` |
@@ -24,9 +24,26 @@ protocol crate.
 | Command | What runs |
 |---|---|
 | `fresh --cmd serve [--port N] [DIR]` | The server alone, over HTTP, with the web client (`web` feature). `--ssh`, `--container` and `--agent` put the workspace on another host |
-| `fresh --web [ADDR]` | The session daemon on a server in the same process, serving it over HTTP (Fresh Desktop runs this). Browsers and `fresh -a` terminals share the session's documents. The server runs the language servers the browsers use, and keeps its registry per session (`orchestrator-session-<name>.json`), so the next launch for the directory finds its workspaces whatever port it serves on |
+| `fresh --web [ADDR]` | The session daemon on a server in the same process, serving it over HTTP (Fresh Desktop runs this). Browsers and `fresh -a` terminals share the session's documents. The server runs the language servers the browsers use |
 | `fresh --workspace-server ADDR` | The terminal editor as a client of a running server: files and processes through the server's agent pipe, terminals as server terminals, documents shared |
 | `fresh` | The editor on a server in its own process, as a library (no port): its documents, saves, disk following, terminals and language servers are the server's. The session daemon serves that server over HTTP too with `--web` |
+
+Every window of the terminal editor is a client of one server in its
+process, the one on the user's registry (`process_server(data_dir)`; the
+session daemon's, which says so with `set_process_server`). When a window gets its connection
+(`Editor::adopt_connection`, and the boot windows as they are built), the
+connection's backend, whatever it is (this machine, SSH, a container),
+becomes the host of a workspace of that server at the window's folder
+(`Orchestrator::adopt`), and the window reaches its files, processes,
+terminals, documents and language servers through that workspace
+(`workspace_server::editor_client::serve`). A folder already open on that host
+— in a browser, in another window — is that workspace: the window joins it
+and they share its documents. When its last window lets its
+connection go, the workspace stops, unless a client of the server asked
+for it (opened it from the dock, viewed it, started it again): one the
+registry keeps goes back to sleep, listed still, and one it does not goes.
+A workspace a window holds is not closed from the dock under it. A remote session not connected
+yet holds a local placeholder, not on the server, until it connects.
 
 One set of language servers runs per workspace, the server's. An editor in
 the same process attaches its language-server manager to it
@@ -34,6 +51,47 @@ the same process attaches its language-server manager to it
 the server tells them of its documents' opens, edits, saves and closes, so
 the editor sends none of its own for a shared document
 (`Window::lsp_synced_by_server`).
+
+## The registry
+
+The workspaces a user has are one list, the server's
+(`workspace_server::host::registry`): one file per workspace,
+`<data_dir>/workspaces/<encoded root>.<stable id>.json`. The server owns
+its folder, stable id, name, host (`authority_spec`) and a `registry`
+object (trust, dock folder, pin, times, worktree, agents to resume); the
+editor's layout of the workspace is in the same file, and every write goes
+through `registry::update_file`, which keeps the other side's keys. The
+dock's folders and machines are in `<data_dir>/workspace-server/dock.json`.
+Server files from before (`workspace-server/orchestrator-*.json`) are
+folded in once and kept as `.migrated.bak`.
+
+The server reads the registry as it is asked for: the folders asked about
+(a window's, a folder opened), and all of it when something lists every
+workspace, so a plain launch reads no more than its folder's files. What
+it reads it lists asleep: nothing is started and no remote host is
+contacted. A workspace starts when a client asks for it (a hello naming
+it, `workspace.retry`, opening its folder on its host, a window adopting
+it by its stable id); a serving daemon (`restore`) starts at once the ones
+with agents to resume. A workspace on a host it cannot reach stays asleep
+with the reason. One whose local folder is gone is dropped from the
+registry. A workspace on the agent host (`--agent`) is not kept.
+
+The editor reads its windows through its process's server
+(`Orchestrator::registered`): the launch folder's at start, the rest when
+the dock first lists workspaces; it forgets a folder's workspaces through
+it (`forget`), and tells it when a window saves its workspace
+(`window_saved`), from when on the registry keeps it under the window's
+name. The server writes its own part of a file (agents, folder, pin,
+times) without the name, except when the name is what changed, so it does
+not write over a name the editor gave. A workspace a browser opens that
+the registry keeps becomes an editor window too.
+
+The editor's plugins are clients of the server
+(`editor.workspaceServer(op, args)`, and the `workspace_server_event`
+hook for what it tells its clients). The orchestrator plugin's dock files
+workspaces in the server's folders, on the workspaces themselves, so the
+editor's dock and the web client's show the same ones; the folders it kept
+in its own state before are brought over once.
 
 ## Documents
 

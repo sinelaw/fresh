@@ -516,6 +516,12 @@ pub enum HookArgs {
     /// `editor.listWindows()`.
     WindowClosed { id: u64 },
 
+    /// What the workspace server told its clients: a workspace added,
+    /// changed (`workspace.changed`) or removed, the dock's folders
+    /// (`orchestrator.folders`). `event` is the server's event as sent
+    /// (its kind in `ev`).
+    WorkspaceServerEvent { event: serde_json::Value },
+
     /// The active session changed. Fires after the editor's UI has
     /// retargeted (file tree, working_dir, snapshot). Plugins
     /// observing for "the editor's project root just changed" use

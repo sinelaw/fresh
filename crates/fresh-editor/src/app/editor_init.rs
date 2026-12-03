@@ -505,7 +505,7 @@ pub(super) struct EditorParts {
     /// authority-less descriptors rather than placeholder-authority shell
     /// windows. Promoted to real windows on first dive (after connect).
     pub(super) dormant_remote:
-        HashMap<fresh_core::WindowId, crate::app::orchestrator_persistence::PersistedWindow>,
+        HashMap<fresh_core::WindowId, crate::workspace_server::host::registry::PersistedWindow>,
     pub(super) active_window: fresh_core::WindowId,
     pub(super) next_window_id: u64,
 
@@ -584,7 +584,7 @@ fn load_prompt_histories(
 /// Each shell's `splits` stays `None`; the first dive into it re-warms exactly
 /// like a freshly created window.
 pub(super) fn build_persisted_window_shells(
-    persisted_env: Option<&crate::app::orchestrator_persistence::PersistedWindows>,
+    persisted_env: Option<&crate::workspace_server::host::registry::PersistedWindows>,
     active_came_from_pick: bool,
     active_window_id: fresh_core::WindowId,
     width: u16,
@@ -593,7 +593,7 @@ pub(super) fn build_persisted_window_shells(
     shell_resources: &crate::app::window_resources::WindowResources,
 ) -> (
     HashMap<fresh_core::WindowId, crate::app::window::Window>,
-    HashMap<fresh_core::WindowId, crate::app::orchestrator_persistence::PersistedWindow>,
+    HashMap<fresh_core::WindowId, crate::workspace_server::host::registry::PersistedWindow>,
 ) {
     let mut windows = HashMap::new();
     let mut dormant_remote = HashMap::new();
@@ -666,13 +666,33 @@ pub(super) fn build_persisted_window_shells(
                 &dir_context.project_state_dir(&trust_owner),
             ),
         );
+        let connection = std::sync::Arc::new(crate::services::authority::Connection::plain(
+            shell_authority,
+        ));
+        let stable_id = ps
+            .stable_id
+            .clone()
+            .unwrap_or_else(crate::workspace::generate_stable_id);
+        // A local session is a client of the process's workspace server; a
+        // container session holds this placeholder until its plugin
+        // attaches it again.
+        #[cfg(feature = "runtime")]
+        let connection = if ps.authority_spec.is_remote() {
+            connection
+        } else {
+            crate::workspace_server::editor_client::serve(
+                connection,
+                &dir_context.data_dir,
+                &ps.root,
+                Some(&stable_id),
+                Some(&shell_resources.config),
+            )
+        };
         let mut shell = crate::app::window::Window::new(
             id,
             ps.label.clone(),
             ps.root.clone(),
-            std::sync::Arc::new(crate::services::authority::Connection::plain(
-                shell_authority,
-            )),
+            connection,
             shell_resources.clone(),
         );
         shell.terminal_width = width;
@@ -684,10 +704,8 @@ pub(super) fn build_persisted_window_shells(
         // until reconnect — i.e. dormant.
         shell.authority_spec = ps.authority_spec.clone();
         // Continue the persisted workspace's durable identity rather than
-        // minting a sibling; a legacy entry without one keeps the fresh id.
-        if let Some(sid) = &ps.stable_id {
-            shell.stable_id = sid.clone();
-        }
+        // minting a sibling; a legacy entry without one gets a new one.
+        shell.stable_id = stable_id;
         windows.insert(id, shell);
     }
 
@@ -835,6 +853,7 @@ impl Editor {
             diff_launch: None,
             diff_launch_hold: None,
             all_workspaces_loaded: parts.all_workspaces_loaded,
+            workspace_server_client: None,
             #[cfg(feature = "plugins")]
             line_targets: std::collections::HashMap::new(),
             plugin_context_menu_items: Vec::new(),
@@ -989,7 +1008,7 @@ impl Editor {
         // constructed with the authority it runs under — production callers
         // that own a non-local authority pass it straight to
         // `with_working_dir_opts` instead.
-        let connection = Self::local_connection(filesystem, working_dir.as_deref(), &config);
+        let connection = Self::local_connection(filesystem);
         Self::with_working_dir_opts(
             config,
             width,
@@ -1112,7 +1131,7 @@ impl Editor {
             &config.languages,
         );
         crate::config::reload_indent_overrides(&config.languages);
-        let connection = Self::local_connection(filesystem, working_dir.as_deref(), &config);
+        let connection = Self::local_connection(filesystem);
         let mut editor = Self::with_options(
             config,
             width,
@@ -1156,34 +1175,14 @@ impl Editor {
         }
     }
 
-    /// The connection of a local editor on `filesystem`: on a workspace
-    /// server in this process for `working_dir` (plain only without a
-    /// folder, or when the server cannot start).
+    /// The connection of a local editor on `filesystem` (its window makes
+    /// it a client of the process's workspace server).
     fn local_connection(
         filesystem: Arc<dyn FileSystem + Send + Sync>,
-        working_dir: Option<&std::path::Path>,
-        #[cfg_attr(not(feature = "runtime"), allow(unused_variables))] config: &Config,
     ) -> Arc<crate::services::authority::Connection> {
-        let authority = Self::local_authority_with_filesystem(filesystem);
-        #[cfg(feature = "runtime")]
-        if let Some(root) = working_dir {
-            // The editor's files, processes, terminals and documents are
-            // the server's; its local host reaches this filesystem.
-            let fs = authority.filesystem.clone();
-            match crate::workspace_server::authority::on_local_server(authority, root, Some(config))
-            {
-                Ok(connection) => return Arc::new(connection),
-                Err(e) => {
-                    tracing::warn!("local mode without a workspace server: {e:#}");
-                    return Arc::new(crate::services::authority::Connection::plain(
-                        Self::local_authority_with_filesystem(fs),
-                    ));
-                }
-            }
-        }
-        #[cfg(not(feature = "runtime"))]
-        let _ = working_dir;
-        Arc::new(crate::services::authority::Connection::plain(authority))
+        Arc::new(crate::services::authority::Connection::plain(
+            Self::local_authority_with_filesystem(filesystem),
+        ))
     }
 
     /// Create a new editor with custom options
@@ -1333,15 +1332,13 @@ impl Editor {
         // first time something uses it (`Editor::ensure_all_workspaces_loaded`)
         // — with hundreds of workspace files, reading them all was most of a
         // plain `fresh FILE`'s startup.
-        use crate::app::orchestrator_persistence::WorkspaceScope;
-        let persisted_env = crate::app::orchestrator_persistence::read_persisted_windows(
-            orchestrator_filesystem.as_ref(),
-            &dir_context.data_dir,
-            &working_dir,
-            WorkspaceScope::LaunchDir,
-        );
+        use crate::workspace_server::host::registry::WorkspaceScope;
+        // Through the workspace server: its registry is this list.
+        let persisted_env =
+            crate::workspace_server::editor_client::process_server(&dir_context.data_dir)
+                .registered(&working_dir, WorkspaceScope::LaunchDir);
         tracing::debug!("editor_init: reading persisted plugin state");
-        let plugin_global_state = crate::app::orchestrator_persistence::read_persisted_plugin_state(
+        let plugin_global_state = crate::app::plugin_global_state::read_persisted_plugin_state(
             orchestrator_filesystem.as_ref(),
             &dir_context.data_dir,
             &working_dir,
@@ -1363,7 +1360,7 @@ impl Editor {
         // directory you typed it in. It used to reopen the workspace used
         // last wherever that was, which with the dock closed left nothing on
         // screen to say you were somewhere else.
-        let picked_active = crate::app::orchestrator_persistence::pick_active_window_for_cwd(
+        let picked_active = crate::workspace_server::host::registry::pick_active_window_for_cwd(
             persisted_env.as_ref(),
             &working_dir,
         );
@@ -1669,7 +1666,28 @@ impl Editor {
             spec => spec,
         };
 
-        // The active window references the editor's boot connection.
+        // The picked session's durable identity, else a new one.
+        let active_stable_id = picked_active
+            .and_then(|w| w.stable_id.clone())
+            .unwrap_or_else(crate::workspace::generate_stable_id);
+        // The active window references the editor's boot connection, as a
+        // client of the process's workspace server; a remote session
+        // restored onto the local boot backend holds it as a placeholder
+        // until it connects.
+        #[cfg(feature = "runtime")]
+        let connection = if active_authority_spec.is_remote()
+            && !connection.authority.session_spec().is_remote()
+        {
+            connection
+        } else {
+            crate::workspace_server::editor_client::serve(
+                connection,
+                &dir_context.data_dir,
+                &active_root,
+                Some(&active_stable_id),
+                Some(&config_arc),
+            )
+        };
         let mut active_win = crate::app::window::Window::new(
             active_window_id,
             active_label,
@@ -1703,9 +1721,7 @@ impl Editor {
         // back to the freshest sibling's snapshot — loading the wrong file.
         // A clean-base launch (no pick) keeps that fresh id. Mirrors the
         // background-shell adoption in `build_persisted_window_shells`.
-        if let Some(sid) = picked_active.and_then(|w| w.stable_id.clone()) {
-            active_win.stable_id = sid;
-        }
+        active_win.stable_id = active_stable_id;
         // Load prompt histories from disk for the active window.
         // Each window has its own prompt-history rings.
         active_win

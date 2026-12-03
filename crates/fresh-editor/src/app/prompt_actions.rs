@@ -892,12 +892,7 @@ impl Editor {
         );
 
         let active_buffer = self.active_buffer();
-        let recovery_dir = self.dir_context.recovery_dir();
-        match self
-            .active_state_mut()
-            .buffer
-            .save_to_file(&full_path, &recovery_dir)
-        {
+        match self.save_shared_doc_as(self.active_window, active_buffer, &full_path) {
             Ok(()) => {
                 // The content is in the file now. Left behind, the entry came
                 // back as an unsaved buffer at the next switch to this
@@ -909,7 +904,7 @@ impl Editor {
                 let after_save_idx = self.active_event_log().current_index();
                 let after_save_len = self.active_event_log().len();
                 tracing::debug!(
-                    "SaveFileAs AFTER buffer.save_to_file: event_log index={}, len={}",
+                    "SaveFileAs AFTER the server's save: event_log index={}, len={}",
                     after_save_idx,
                     after_save_len
                 );
@@ -926,10 +921,6 @@ impl Editor {
                 self.active_window_mut()
                     .buffer_metadata
                     .insert(active_buffer, metadata);
-                // A workspace server's document: the buffer is the new
-                // file's from now on.
-                self.active_window_mut()
-                    .move_shared_doc(active_buffer, &full_path);
 
                 // Auto-detect language if it's currently "text"
                 // This ensures syntax highlighting works immediately after "Save As"
@@ -977,8 +968,6 @@ impl Editor {
                     self.active_event_log().current_index(),
                     self.active_event_log().len()
                 );
-
-                self.active_window_mut().record_saved_file(&full_path);
 
                 self.active_window_mut().notify_lsp_save();
 

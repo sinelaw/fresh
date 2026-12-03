@@ -21,7 +21,7 @@
 //! like any other: `skin/<id>`, resolved by the editor's theme loader.
 
 use crate::workspace_server::host::error::{err, Code};
-use crate::workspace_server::host::workspace::{host, Workspace};
+use crate::workspace_server::host::root::{host, Root};
 use anyhow::Result;
 use fresh_editor_core::theme::{Theme, ThemeFile};
 use serde_json::{json, Map, Value};
@@ -90,12 +90,12 @@ fn folder_id(name: &str) -> String {
 
 /// `~/.config/fresh/web-skins` on the workspace's host; none without a
 /// workspace.
-fn user_dir(ws: Option<&Workspace>) -> Option<PathBuf> {
+fn user_dir(ws: Option<&Root>) -> Option<PathBuf> {
     let home = ws?.fs().home_dir().ok()?;
     Some(PathBuf::from(home).join(".config/fresh/web-skins"))
 }
 
-fn read_user(ws: Option<&Workspace>, p: &std::path::Path) -> Option<Vec<u8>> {
+fn read_user(ws: Option<&Root>, p: &std::path::Path) -> Option<Vec<u8>> {
     let fs = ws?.fs();
     let hp = host(p);
     if fs.metadata(hp.as_host_path()).ok()?.size > MAX_FILE {
@@ -114,7 +114,7 @@ fn skin(id: String, folder: Folder, css: &[u8]) -> Option<Skin> {
 }
 
 /// Every skin: the built-in ones in their folders' order, then the user's.
-fn all(ws: Option<&Workspace>) -> Vec<Skin> {
+fn all(ws: Option<&Root>) -> Vec<Skin> {
     let mut out: Vec<Skin> = Vec::new();
     for name in crate::workspace_server::host::assets::asset_children("skins") {
         if let Some(css) =
@@ -152,7 +152,7 @@ impl Skin {
         self.header.get(k).and_then(Value::as_str).unwrap_or("")
     }
 
-    fn file(&self, ws: Option<&Workspace>, path: &str) -> Option<Vec<u8>> {
+    fn file(&self, ws: Option<&Root>, path: &str) -> Option<Vec<u8>> {
         if !plain_path(path) {
             return None;
         }
@@ -166,7 +166,7 @@ impl Skin {
 
     /// The skin's bundled theme file: `@editor-theme` naming a `.json` file,
     /// or a `theme.json` beside the stylesheet.
-    fn theme_file(&self, ws: Option<&Workspace>) -> Option<String> {
+    fn theme_file(&self, ws: Option<&Root>) -> Option<String> {
         let named = self.get("editor-theme");
         if named.ends_with(".json") {
             return plain_path(named).then(|| named.to_string());
@@ -176,7 +176,7 @@ impl Skin {
 
     /// The editor theme that goes with the skin, as a theme key: its own
     /// (`skin/<id>`), or an installed theme's (`builtin://nord` → `nord`).
-    fn theme_key(&self, ws: Option<&Workspace>) -> Option<String> {
+    fn theme_key(&self, ws: Option<&Root>) -> Option<String> {
         if self.theme_file(ws).is_some() {
             return Some(format!("{THEME_PREFIX}{}", self.id));
         }
@@ -189,7 +189,7 @@ impl Skin {
         })
     }
 
-    fn describe(&self, ws: Option<&Workspace>) -> Value {
+    fn describe(&self, ws: Option<&Root>) -> Value {
         let scale = self
             .get("scale")
             .parse::<f64>()
@@ -212,20 +212,20 @@ impl Skin {
 }
 
 /// `skin.list`: every skin's header, resolved.
-pub fn list(ws: Option<&Workspace>) -> Value {
+pub fn list(ws: Option<&Root>) -> Value {
     let skins: Vec<Value> = all(ws).iter().map(|s| s.describe(ws)).collect();
     json!({ "skins": skins })
 }
 
 /// A file of a skin, for `GET /skins/<id>/<path>` (no workspace: a
 /// built-in skin's) and `GET /workspaces/<ws>/skins/<id>/<path>`.
-pub fn file(ws: Option<&Workspace>, id: &str, path: &str) -> Option<Vec<u8>> {
+pub fn file(ws: Option<&Root>, id: &str, path: &str) -> Option<Vec<u8>> {
     all(ws).into_iter().find(|s| s.id == id)?.file(ws, path)
 }
 
 /// The themes the skins bring, as `(key, name)`: the editor's theme list
 /// shows them beside its own.
-pub fn themes(ws: Option<&Workspace>) -> Vec<(String, String)> {
+pub fn themes(ws: Option<&Root>) -> Vec<(String, String)> {
     all(ws)
         .iter()
         .filter(|s| s.theme_file(ws).is_some())
@@ -240,7 +240,7 @@ pub fn themes(ws: Option<&Workspace>) -> Vec<(String, String)> {
 
 /// A skin's theme (`skin/<id>`), resolved by the editor's theme loader (so
 /// what it `extends` arrives filled in), in the theme file format.
-pub fn theme(ws: Option<&Workspace>, key: &str) -> Result<Value> {
+pub fn theme(ws: Option<&Root>, key: &str) -> Result<Value> {
     let missing = || err(Code::NotFound, format!("no theme {key}"));
     let id = key.strip_prefix(THEME_PREFIX).ok_or_else(missing)?;
     let s = all(ws)
@@ -264,7 +264,7 @@ pub struct CpuSample(std::sync::Mutex<Option<(u64, u64)>>);
 /// filesystem, so it describes the machine the workspace is on (over SSH,
 /// the remote one); a host without `/proc` reports nothing. CPU use is the
 /// busy share since the previous call for the same workspace (`last`).
-pub fn host_stats(ws: &Workspace, last: &CpuSample) -> Value {
+pub fn host_stats(ws: &Root, last: &CpuSample) -> Value {
     let fs = ws.fs();
     let read = |p: &str| {
         fs.read_file(host(std::path::Path::new(p)).as_host_path())
@@ -365,7 +365,7 @@ mod tests {
     // The built-in skins are the web client's, embedded with it.
     #[cfg(feature = "web")]
     fn builtin_skins_parse_and_their_themes_resolve() {
-        let ws = Workspace {
+        let ws = Root {
             root: std::env::temp_dir(),
             authority: Arc::new(crate::workspace_server::host::authority::Authority::local()),
         };

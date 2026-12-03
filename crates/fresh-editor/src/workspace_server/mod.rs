@@ -8,17 +8,17 @@
 //! reach the workspace only through the [`protocol`].
 //!
 //! - [`host`]: the server itself — workspaces ([`host::orchestrator`]), one
-//!   [`host::session`] each, documents and their edit log
+//!   [`host::workspace`] each, documents and their edit log
 //!   ([`host::docs`]), terminals, processes, language servers.
 //! - [`protocol`]: the messages, typed, and an async client.
-//! - [`authority`]: the terminal editor as a client — an `Authority` whose
+//! - [`editor_client`]: the terminal editor as a client — an `Authority` whose
 //!   files, processes, language servers and terminals are the server's
 //!   (`fresh --workspace-server ADDR`); `app/shared_docs.rs` keeps its
 //!   buffers in step with the server's documents.
 //! - `http` (the `web` feature): the server over HTTP, with the web client
 //!   (`fresh --cmd serve`).
 
-pub mod authority;
+pub mod editor_client;
 pub mod host;
 #[cfg(feature = "web")]
 pub mod http;

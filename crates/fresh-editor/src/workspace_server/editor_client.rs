@@ -34,9 +34,9 @@ use std::path::Path;
 use std::process::ExitStatus;
 use std::sync::Arc;
 
-use crate::workspace_server::host::authority::{HostEnv, HostSpec};
-use crate::workspace_server::host::orchestrator::{Open, Orchestrator};
-use crate::workspace_server::host::session::Session;
+use crate::workspace_server::host::authority::HostEnv;
+use crate::workspace_server::host::orchestrator::Orchestrator;
+use crate::workspace_server::host::workspace::Workspace;
 use crate::workspace_server::protocol::client::{error_code, Client, Killer, Pipe};
 use crate::workspace_server::protocol::msg::{self, Event, Route};
 use anyhow::{anyhow, Context};
@@ -59,8 +59,122 @@ use crate::types::ProcessLimits;
 /// closes what this client opened and stops its processes.
 pub struct Keepalive {
     _client: Client,
-    _channel: Option<Arc<AgentChannel>>,
+    _channel: Arc<AgentChannel>,
     _runtime: LiveRuntime,
+}
+
+/// What a window served by this process's workspace server holds
+/// ([`serve`]): its client of the server, and its workspace there, let go
+/// (after the client) with the window's connection.
+struct Served {
+    _client: Client,
+    _workspace: Adopted,
+}
+
+/// A window's workspace on the process's server, released when the window
+/// lets its connection go.
+struct Adopted {
+    orch: std::sync::Weak<Orchestrator>,
+    id: u64,
+}
+
+impl Drop for Adopted {
+    fn drop(&mut self) {
+        if let Some(orch) = self.orch.upgrade() {
+            orch.release(self.id);
+        }
+    }
+}
+
+/// The workspace server of this process for the user whose registry is in
+/// `data_dir`: the one every editor window is a client of (the session
+/// daemon's, once it has said so with [`set_process_server`]; else one
+/// started for the editor, on that registry). A process has one user, so
+/// one server; tests with editors of several users in one process have one
+/// each.
+pub fn process_server(data_dir: &Path) -> Arc<Orchestrator> {
+    let mut servers = PROCESS_SERVERS.lock().unwrap_or_else(|e| e.into_inner());
+    servers
+        .entry(data_dir.to_path_buf())
+        .or_insert_with(|| {
+            let registry = crate::workspace_server::host::registry::Registry::at(
+                Arc::new(crate::model::filesystem::StdFileSystem),
+                data_dir.to_path_buf(),
+            );
+            let orch = Orchestrator::new(false, Some(registry));
+            if let Err(e) = orch.open_registry() {
+                tracing::warn!("workspace server: the dock was not read: {e:#}");
+            }
+            Arc::new(orch)
+        })
+        .clone()
+}
+
+/// `orch`, on the registry in `data_dir`, is this process's workspace
+/// server from now on: the windows the editor opens are its workspaces (a
+/// browser of it sees them).
+pub fn set_process_server(data_dir: &Path, orch: Arc<Orchestrator>) {
+    PROCESS_SERVERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(data_dir.to_path_buf(), orch);
+}
+
+static PROCESS_SERVERS: std::sync::Mutex<
+    std::collections::BTreeMap<std::path::PathBuf, Arc<Orchestrator>>,
+> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// A window's connection (any backend: this machine, SSH, a container) as
+/// a client of this process's workspace server, in process: no port, no
+/// requests, direct calls. The backend becomes the host of a workspace at
+/// `root` ([`Orchestrator::adopt`]) — the one open there already, or the
+/// window's in the registry (`stable_id`), else a new one configured as
+/// `config` (none: as the editor loads it for the folder) — and the
+/// window's files, processes, terminals, documents and language servers are
+/// that workspace's, the same objects the server's other clients (browsers)
+/// see. The window lets it go when the returned connection goes. A
+/// connection that is already a client of the server is that client.
+pub fn serve(
+    connection: Arc<Connection>,
+    data_dir: &Path,
+    root: &Path,
+    stable_id: Option<&str>,
+    config: Option<&crate::config::Config>,
+) -> Arc<Connection> {
+    if connection.authority.shared_docs.is_some() {
+        return connection;
+    }
+    let orch = process_server(data_dir);
+    let name = if connection.authority.display_label.is_empty() {
+        "local".to_string()
+    } else {
+        connection.authority.display_label.clone()
+    };
+    // The workspace's host reaches the backend through the window's own
+    // objects, and keeps its connection (carrier, reconnect tasks) alive.
+    let backend = connection.authority.share();
+    let host = crate::workspace_server::host::authority::Authority::adopted(
+        name,
+        backend,
+        Some(Box::new(connection)),
+    );
+    let session = orch.adopt(host, root.to_path_buf(), stable_id, config);
+    let workspace = Adopted {
+        orch: Arc::downgrade(&orch),
+        id: session.id,
+    };
+    let client = Client::attach(orch, Some(session.id));
+    let mut authority = session.ws.authority.editor().share();
+    authority.terminal_wrapper.pty =
+        Some(PtyHost(Arc::new(ServerPty::in_process(session.clone()))));
+    authority.shared_docs = Some(SharedDocs::in_process(client.clone(), session));
+    Arc::new(Connection {
+        authority,
+        keepalive: std::sync::Mutex::new(Some(Box::new(Served {
+            _client: client,
+            _workspace: workspace,
+        }))),
+    })
 }
 
 /// A process's exit status from its exit code; none (a signal ended it, or
@@ -248,7 +362,7 @@ enum Link {
     },
     /// The server in this process: its workspace's session, called
     /// directly. The calls are made in order, on the editor's thread.
-    InProcess { session: Arc<Session> },
+    InProcess { session: Arc<Workspace> },
 }
 
 /// A document just opened: what it is, its text when the server holds
@@ -292,7 +406,7 @@ impl SharedDocs {
 
     /// The documents of `session`, the server's in this process, held as
     /// `client` (its events come through it).
-    fn in_process(client: Client, session: Arc<Session>) -> Arc<Self> {
+    fn in_process(client: Client, session: Arc<Workspace>) -> Arc<Self> {
         Arc::new(SharedDocs {
             client,
             link: Link::InProcess { session },
@@ -368,6 +482,21 @@ impl SharedDocs {
         Ok(OpenedDoc { info, text, events })
     }
 
+    /// A new untitled document, followed: the one a buffer with no file
+    /// becomes to be saved as one.
+    pub fn create(&self) -> anyhow::Result<OpenedDoc> {
+        let info = match &self.link {
+            Link::InProcess { session } => session.doc_new(self.client.id()),
+            Link::Remote { .. } => self.call(&msg::DocNew {})?,
+        };
+        let events = self.client.follow(Route::Doc(info.doc));
+        Ok(OpenedDoc {
+            info,
+            text: None,
+            events,
+        })
+    }
+
     /// Send an edit made against version `base`; the server's `doc.ops`
     /// for it is the acknowledgement.
     pub fn edit(&self, doc: u64, base: u64, ops: Vec<crate::model::ot::Prim>) {
@@ -391,6 +520,34 @@ impl SharedDocs {
             return session.doc_save(doc, true);
         }
         self.call(&msg::DocSave { doc, force: true })
+    }
+
+    /// Have the server write the document to the file at `path`, which it
+    /// is the document of from then on (every client's), after every edit
+    /// sent before. The user agreed to overwrite a file there.
+    pub fn save_as(&self, doc: u64, path: &Path) -> anyhow::Result<msg::DocInfo> {
+        match &self.link {
+            Link::InProcess { session } => session.doc_save_as(doc, path, true),
+            Link::Remote { .. } => self.call(&msg::DocSaveAs {
+                doc,
+                path: path.to_string_lossy().into_owned(),
+                overwrite: true,
+            }),
+        }
+    }
+
+    /// Have the server read the document's file again in `encoding` (its
+    /// display name): its text replaces every client's, as edits.
+    pub fn reload_in(&self, doc: u64, encoding: &str) -> anyhow::Result<()> {
+        match &self.link {
+            Link::InProcess { session } => session.doc_reload(doc, Some(encoding)).map(|_| ()),
+            Link::Remote { .. } => self
+                .call(&msg::DocReload {
+                    doc,
+                    encoding: Some(encoding.to_string()),
+                })
+                .map(|_| ()),
+        }
     }
 
     /// Have the server read the document's file again: its text replaces
@@ -535,6 +692,14 @@ impl SharedDocs {
         }
     }
 
+    /// [`Self::check_disk`], on the calling thread (a server elsewhere
+    /// follows its files itself).
+    pub fn check_disk_blocking(&self) {
+        if let Link::InProcess { session } = &self.link {
+            session.check_disk_now();
+        }
+    }
+
     /// The workspace's language servers, for the editor's window whose
     /// client messages go to `bridge` (a server in this process only: one
     /// elsewhere runs them for its own clients).
@@ -563,7 +728,7 @@ impl SharedDocs {
                 &msg::DocTornWrite {
                     doc,
                     path: path.to_string_lossy().into_owned(),
-                    mtime_ms: crate::workspace_server::host::session::epoch_ms(mtime),
+                    mtime_ms: crate::workspace_server::host::workspace::epoch_ms(mtime),
                 },
                 None,
             ),
@@ -613,7 +778,7 @@ impl ServerPty {
     }
 
     /// Terminals of `session`, the server's in this process.
-    fn in_process(session: Arc<Session>) -> Self {
+    fn in_process(session: Arc<Workspace>) -> Self {
         ServerPty {
             link: Arc::new(SessionTerms(session)),
         }
@@ -631,7 +796,7 @@ trait TermLink: Send + Sync {
         to: Arc<TermShared>,
     ) -> anyhow::Result<u64>;
     fn input(&self, term: u64, data: &[u8]) -> anyhow::Result<()>;
-    fn resize(&self, term: u64, cols: u16, rows: u16) -> anyhow::Result<()>;
+    fn resize(&self, term: u64, size: portable_pty::PtySize) -> anyhow::Result<()>;
     fn close(&self, term: u64) -> anyhow::Result<()>;
     /// What runs in it, as its PTY tells (a server elsewhere: unknown).
     fn processes(&self, _term: u64) -> crate::workspace_server::host::terminal::TermProcesses {
@@ -674,6 +839,8 @@ impl TermLink for RemoteTerms {
         let req = msg::TermOpen {
             cols: size.cols,
             rows: size.rows,
+            px_width: size.pixel_width,
+            px_height: size.pixel_height,
             name: None,
             command,
             resume: None,
@@ -731,9 +898,15 @@ impl TermLink for RemoteTerms {
         Ok(())
     }
 
-    fn resize(&self, term: u64, cols: u16, rows: u16) -> anyhow::Result<()> {
+    fn resize(&self, term: u64, size: portable_pty::PtySize) -> anyhow::Result<()> {
         let client = self.client.clone();
-        let req = msg::TermResize { term, cols, rows };
+        let req = msg::TermResize {
+            term,
+            cols: size.cols,
+            rows: size.rows,
+            px_width: size.pixel_width,
+            px_height: size.pixel_height,
+        };
         self.runtime
             .block_on(async move { client.call(&req).await })?;
         Ok(())
@@ -748,7 +921,7 @@ impl TermLink for RemoteTerms {
 }
 
 /// The terminals of the server in this process: its session, called.
-struct SessionTerms(Arc<Session>);
+struct SessionTerms(Arc<Workspace>);
 
 impl TermLink for SessionTerms {
     fn open(
@@ -757,7 +930,7 @@ impl TermLink for SessionTerms {
         cmd: portable_pty::CommandBuilder,
         to: Arc<TermShared>,
     ) -> anyhow::Result<u64> {
-        let id = self.0.term_spawn((size.cols, size.rows), cmd)?;
+        let id = self.0.term_spawn(size, cmd)?;
         let out = self.0.term_tap(id)?;
         std::thread::Builder::new()
             .name("workspace-term".into())
@@ -775,8 +948,8 @@ impl TermLink for SessionTerms {
         self.0.term_input(term, data)
     }
 
-    fn resize(&self, term: u64, cols: u16, rows: u16) -> anyhow::Result<()> {
-        self.0.term_resize(term, cols, rows)
+    fn resize(&self, term: u64, size: portable_pty::PtySize) -> anyhow::Result<()> {
+        self.0.term_resize(term, size)
     }
 
     fn close(&self, term: u64) -> anyhow::Result<()> {
@@ -909,7 +1082,7 @@ impl portable_pty::MasterPty for ServerMaster {
     fn resize(&self, size: portable_pty::PtySize) -> anyhow::Result<()> {
         *self.0.size.lock().unwrap_or_else(|e| e.into_inner()) = size;
         if let Some(term) = self.0.term() {
-            self.0.link.resize(term, size.cols, size.rows)?;
+            self.0.link.resize(term, size)?;
         }
         Ok(())
     }
@@ -1107,32 +1280,10 @@ pub fn connect(
         authority,
         Keepalive {
             _client: client,
-            _channel: Some(channel),
+            _channel: channel,
             _runtime: runtime,
         },
     ))
-}
-
-/// Local mode: the editor on a workspace server of its own, in this
-/// process (see [`on_server`]), whose local host is the one `authority`
-/// reaches (its filesystem, trust and environment), configured as the
-/// editor is (`config`; none: the user's, as loaded from disk). The
-/// editor's windows use its language servers.
-pub fn on_local_server(
-    authority: Authority,
-    root: &Path,
-    config: Option<&crate::config::Config>,
-) -> anyhow::Result<Connection> {
-    let mut orch = Orchestrator::new(false, None).with_host_env(host_env_of(&authority));
-    if let Some(config) = config {
-        orch = orch.with_config(Arc::new(config.clone()));
-    }
-    let orch = Arc::new(orch);
-    let (authority, keepalive) = on_server(orch, root)?;
-    Ok(Connection {
-        authority,
-        keepalive: std::sync::Mutex::new(Some(Box::new(keepalive))),
-    })
 }
 
 /// The host environment a server takes from an editor's local `authority`:
@@ -1143,38 +1294,6 @@ pub fn host_env_of(authority: &Authority) -> HostEnv {
         env: authority.env_provider.clone(),
         filesystem: Some(authority.filesystem.clone()),
     }
-}
-
-/// The editor on a workspace server in its own process, as a library: no
-/// port, no requests, direct calls. Its authority is the server
-/// workspace's own (the same filesystem, spawners, trust and environment
-/// objects: `orch` must have been made with the editor's, see
-/// `Orchestrator::with_host_env`), its terminals are the server's, and its
-/// documents are the ones the server holds for the folder `root`, so the
-/// server's other clients (browsers) see and edit the same.
-pub fn on_server(orch: Arc<Orchestrator>, root: &Path) -> anyhow::Result<(Authority, Keepalive)> {
-    let runtime = LiveRuntime::multi_thread("workspace-server", 2)
-        .context("cannot start the workspace server's runtime")?;
-    // Trusted here: the host's trust, the editor's, decides
-    // (`Session::trusted`).
-    let root_str = root.to_string_lossy();
-    let (session, _) = orch
-        .open(&Open::new(HostSpec::Local, &root_str, true))
-        .with_context(|| format!("cannot open {} on the workspace server", root.display()))?;
-    let mut authority = session.ws.authority.editor().share();
-    authority.terminal_wrapper.pty =
-        Some(PtyHost(Arc::new(ServerPty::in_process(session.clone()))));
-    // A client of it, for the events about the documents this editor holds.
-    let (client, _) = runtime.block_on(Client::in_process(orch, Some(session.id)))?;
-    authority.shared_docs = Some(SharedDocs::in_process(client.clone(), session));
-    Ok((
-        authority,
-        Keepalive {
-            _client: client,
-            _channel: None,
-            _runtime: runtime,
-        },
-    ))
 }
 
 #[cfg(test)]
@@ -1210,30 +1329,28 @@ mod tests {
         .await
         .unwrap()
         .text
+        .to_str_lossy()
+        .into_owned()
     }
 
-    /// Local mode on a server in the process: the editor reaches the disk
-    /// itself, and its document is the one the server holds, which another
-    /// client of that server (a browser, over HTTP) edits with it.
+    /// A window is a client of the process's workspace server, in process:
+    /// its document is the one the server holds, which another client of
+    /// that server (a browser, over HTTP) edits with it.
     #[test]
-    fn a_local_editor_shares_its_documents_through_a_server_in_process() {
+    fn a_window_shares_its_documents_through_the_process_server() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         std::fs::write(root.join("a.txt"), "hello\n").unwrap();
-        let authority = Authority::local(
-            Arc::new(WorkspaceTrust::permissive()),
-            Arc::new(EnvProvider::inactive()),
-        );
-        let orch = Arc::new(Orchestrator::new(false, None).with_host_env(host_env_of(&authority)));
-        let (authority, _keep) = on_server(orch.clone(), &root).unwrap();
 
         let state_dir = tempfile::tempdir().unwrap();
+        let dirs = crate::config_io::DirectoryContext::for_testing(state_dir.path());
+        let data_dir = dirs.data_dir.clone();
         let mut ed = crate::app::Editor::for_test(
             fresh_editor_core::config::Config::default(),
             80,
             24,
             Some(root.clone()),
-            crate::config_io::DirectoryContext::for_testing(state_dir.path()),
+            dirs,
             crate::view::color_support::ColorCapability::TrueColor,
             Arc::new(fresh_editor_core::model::filesystem::StdFileSystem),
             None,
@@ -1243,8 +1360,14 @@ mod tests {
             false,
         )
         .unwrap();
-        let window = ed.active_window_id();
-        ed.set_session_authority(window, authority);
+        // The window's workspace on the process's server.
+        let orch = process_server(&data_dir);
+        let workspace = orch
+            .list()
+            .iter()
+            .find(|w| w["root"] == root.to_string_lossy().as_ref())
+            .and_then(|w| w["id"].as_u64())
+            .expect("the window is a workspace of the process's server");
         let path = root.join("a.txt");
         ed.open_file(&path).unwrap();
         let tick = |ed: &mut crate::app::Editor| {
@@ -1256,7 +1379,7 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let (other, _) = rt.block_on(Client::in_process(orch, None)).unwrap();
+        let other = Client::attach(orch, Some(workspace));
         let doc = rt
             .block_on(other.call(&msg::DocOpen {
                 path: Some(path.to_string_lossy().into_owned()),

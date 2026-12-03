@@ -5,7 +5,7 @@
 use super::host::assets::{self, asset, content_type};
 use super::host::authority::HostSpec;
 use super::host::error;
-use super::host::orchestrator::{self, Open, Orchestrator};
+use super::host::orchestrator::{Open, Orchestrator};
 use super::host::skins;
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
@@ -74,11 +74,11 @@ pub fn serve_command(args: &[&str]) -> Result<()> {
     }
     // The first workspace opens as every other does.
     let given = root.unwrap_or_else(|| ".".into());
-    // The registry kept last time first, then the command line's folder
-    // (which is one of them when it was open then).
+    // The user's registry first (its workspaces asleep), then the command
+    // line's folder (which starts the one kept for it, if there is one).
     let orch = Arc::new(Orchestrator::new(
         slow,
-        Some(orchestrator::Store::local(port)?),
+        Some(crate::workspace_server::host::registry::Registry::system()?),
     ));
     orch.restore()?;
     let (first, _) = orch
@@ -238,6 +238,7 @@ fn forbidden() -> axum::response::Response {
 /// The server's routes.
 pub(crate) fn router(orch: Arc<Orchestrator>) -> axum::Router {
     use axum::routing::{get, post};
+    orch.hub.set_served();
     axum::Router::new()
         .route("/api", post(api))
         .route("/events", get(events))
@@ -428,7 +429,7 @@ async fn skin_file(
     }
     let p = path.clone();
     let found = tokio::task::spawn_blocking(move || {
-        let s = orch.session(ws)?;
+        let s = orch.workspace(ws)?;
         skins::file(Some(&s.ws), &id, &p)
     })
     .await

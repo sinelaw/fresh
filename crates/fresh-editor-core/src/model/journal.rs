@@ -49,11 +49,36 @@ pub fn diff_prims(old: &str, new: &str) -> Vec<Prim> {
         if !ins.is_empty() {
             out.push(Prim::Ins {
                 pos,
-                text: ins.to_string(),
+                text: ins.into(),
             });
         }
     }
     out
+}
+
+/// [`diff_prims`] of exact bytes: the whole text replaced when either is
+/// not UTF-8 (a line diff needs text).
+pub fn diff_bytes(old: &[u8], new: &[u8]) -> Vec<Prim> {
+    match (std::str::from_utf8(old), std::str::from_utf8(new)) {
+        (Ok(a), Ok(b)) => diff_prims(a, b),
+        _ if old == new => Vec::new(),
+        _ => {
+            let mut out = Vec::new();
+            if !old.is_empty() {
+                out.push(Prim::Del {
+                    pos: 0,
+                    len: old.len(),
+                });
+            }
+            if !new.is_empty() {
+                out.push(Prim::Ins {
+                    pos: 0,
+                    text: new.to_vec().into(),
+                });
+            }
+            out
+        }
+    }
 }
 
 /// `text` with `prims` applied in order.
@@ -61,7 +86,7 @@ pub fn apply_prims(text: &str, prims: &[Prim]) -> String {
     let mut t = text.to_string();
     for p in prims {
         match p {
-            Prim::Ins { pos, text } => t.insert_str(*pos, text),
+            Prim::Ins { pos, text } => t.insert_str(*pos, &text.to_str_lossy()),
             Prim::Del { pos, len } => {
                 t.replace_range(*pos..pos + len, "");
             }

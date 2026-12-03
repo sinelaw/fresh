@@ -791,7 +791,7 @@ fn build_shell_command(
     // Advertise this editor's local control socket so a nested `fresh` forwards
     // file/dir opens back to us instead of starting a second editor.
     if !skip_cwd {
-        if let Some(session_id) = crate::server::local_control::local_session_id() {
+        if let Some(session_id) = crate::session_daemon::local_control::local_session_id() {
             cmd.env("FRESH_SESSION", session_id);
         }
         // Advertise the running fresh executable's own path so a nested `fresh`

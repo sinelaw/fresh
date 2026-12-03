@@ -3,6 +3,8 @@
 
 // An edit primitive over byte offsets (ot.js); an edit is a sequence of them.
 /** type Op = {t: "ins", pos: Number, text: String} | {t: "del", pos: Number, len: Number} */
+// The server sends an insert's text as `{raw: [byte]}` when it is not UTF-8
+// (a binary file read again): see `onEvent`.
 // An op as a document's log has it: with the newlines it inserted or
 // deleted (`doc.ops`).
 /** type LoggedOp =
@@ -666,6 +668,7 @@
  *   encoding: String,
  *   line_ending: String,
  *   readonly: Boolean,
+ *   binary: Boolean,
  * } */
 
 // A buffer's replica of a server document (buffer.js): the log version
@@ -904,19 +907,22 @@
  *   encodings: {name: String, description: String}[],
  *   line_endings: String[],
  * } */
-// A machine a workspace is on (src/authority.rs HostSpec): this one,
+// A machine a workspace is on (host/authority.rs HostSpec): this one,
 // another over ssh (with an identity file and more ssh options), a
-// container, or the remote agent here.
+// container, the remote agent here, or one an editor window reached another
+// way (a Kubernetes pod, a plugin's container), by its name there.
 /** type HostSpec =
  *   | {kind: "local"}
  *   | {kind: "ssh", target: String, identity: String | Null, options: String[]}
  *   | {kind: "container", id: String}
- *   | {kind: "agent"} */
+ *   | {kind: "agent"}
+ *   | {kind: "other", label: String} */
 // A machine the user declared, or a host found in ~/.ssh/config
 // (`ssh_config`): its name and how it is reached.
 /** type Machine = {name: String, host: HostSpec, ssh_config: Boolean} */
 /** type WorkspaceEntry = {
  *   id: Number,
+ *   stable_id: String,
  *   name: String,
  *   label: String | Null,
  *   root: String,

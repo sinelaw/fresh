@@ -130,7 +130,7 @@ pub fn prims(d: &Doc, edits: &[TextEdit]) -> Result<Vec<Prim>, String> {
             let del = (e > s).then(|| Prim::Del { pos: s, len: e - s });
             let ins = (!text.is_empty()).then(|| Prim::Ins {
                 pos: s,
-                text: text.to_string(),
+                text: text.into(),
             });
             del.into_iter().chain(ins)
         })
