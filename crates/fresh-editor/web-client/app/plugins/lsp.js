@@ -10,12 +10,13 @@
 //   Alt+.              code actions            LSP: Format Document
 //                                              (the selection, when there
 //                                              is one: Format Selection)
-//   Ctrl+Shift+O       document symbols        Ctrl+Shift+M diagnostics panel
+//   Ctrl+Shift+O       document symbols
 //   ( and ,            signature help
 //
 // Those are the default keymap's: a command the editor has an action for
 // has the editor's keys (keymap.js), the keys given here are kept only for
-// the others (symbols, the diagnostics panel).
+// the others (symbols). The diagnostics panel is the editor's own plugin
+// (diagnostics_panel, run by app/js/editor_plugins.js).
 //
 // The palette's `@` lists the file's symbols, its `%` the workspace's
 // (`workspace/symbol`, asked of every running server). Inlay hints
@@ -29,7 +30,6 @@
 
 import * as fresh from "../js/api.js";
 import { insOp, delOp, found, listOf } from "../js/api.js";
-import * as ui from "../js/ui.js";
 
 // An inlay hint.
 /** const HINT: Style */
@@ -38,17 +38,6 @@ const HINT = { fg: "editor.line_number_fg", bg: null, bold: false, italic: true,
 // A palette row that only says something.
 /** function note(label: String) => PaletteItem */
 function note(label) { return { label, detail: null, run: null, preview: null }; }
-
-// The diagnostics list's rows: a buffer's header, or one of its problems
-// (with its line's number, as shown).
-/** type DiagRow =
- *   | {kind: "file", b: BufferHandle}
- *   | {kind: "problem", b: BufferHandle, d: Diagnostic, line: String}
- */
-/** function diagFile(b: BufferHandle) => DiagRow */
-function diagFile(b) { return { kind: "file", b }; }
-/** function problemRow(b: BufferHandle, d: Diagnostic, line: String) => DiagRow */
-function problemRow(b, d, line) { return { kind: "problem", b, d, line }; }
 
 export function activate(app) {
   const SEV = ["", "error", "warning", "info", "hint"];
@@ -65,13 +54,6 @@ export function activate(app) {
   // The same, about position `pos` of view `v`'s buffer.
   const askAt = (v, method, params, pos) => fresh.lspRequestAt(app, v.buffer, method, params, pos);
   const rel = (p) => fresh.shownFrom(fresh.root(app), p);
-  // A buffer as a list names it: its path from the root, or its name.
-  /** const shownName: (BufferHandle) => String */
-  const shownName = (b) => {
-    for (const p of b.path()) return rel(p);
-    return b.name();
-  };
-
   // Open a location: `preview` as for OpenOptions (a list's selection
   // previews it, the keyboard staying in the list).
   /** const goto: (String, LspRange, Boolean | Null) => Promise<Undefined> */
@@ -477,46 +459,6 @@ export function activate(app) {
     else if (ch === "." && op.text.length === 1) completion(after);
   });
 
-  // ---------------------------------------------------------------- diagnostics
-
-  // The line number (1-based, as text) of byte `pos` in `b`, or "?".
-  /** const lineLabel: (BufferHandle, Number) => String */
-  const lineLabel = (b, pos) => {
-    const L = b.lines();
-    if (L === null) return "?";
-    const first = L.firstLine;
-    for (const i of fresh.heldLineAt(L, pos)) if (first !== null) return String(first + i + 1);
-    return "?";
-  };
-  const renderDiagnostics = () => {
-    const diagPanel = fresh.shown(app, "diagnostics");
-    if (!diagPanel) return;
-    // Each file with problems: a header row, then a row per problem.
-    /** const items: DiagRow[] */
-    const items = fresh.buffers(app).flatMap((b) => {
-      const ds = fresh.diagnostics(app, b, 0, b.length() + 1);
-      return ds.length ? [diagFile(b), ...ds.map((d) => problemRow(b, d, lineLabel(b, d.start)))] : [];
-    });
-    diagPanel.render(ui.list({
-      ...ui.listProps("diags", items, (it) => it.kind === "file"
-        ? ui.text({ ...ui.TEXT, bold: true }, shownName(it.b))
-        : ui.row(ui.BOX, [ui.text({ ...ui.TEXT, color: [it.d.severity === 1 ? "diagnostic.error" : "diagnostic.warning"] }, it.d.severity === 1 ? "  ●" : "  ▲"), ui.text({ ...ui.TEXT, dim: true }, it.line), ui.text({ ...ui.TEXT, mono: true }, it.d.message.split("\n")[0])])),
-      header: (it) => it.kind === "file",
-      // The problem's buffer shown, at the problem.
-      onActivate: (it) => {
-        if (it.kind === "file") return;
-        fresh.show(app, it.b, "tab");
-        for (const v of listOf(fresh.activeView(app))) v.setCursor(it.d.start, { center: true });
-      },
-    }));
-  };
-  const diagnosticsPanel = () => {
-    const diagPanel = fresh.panel(app, { id: "diagnostics", title: "Diagnostics", place: "bottom", onClose: null });
-    renderDiagnostics();
-    diagPanel.focus("diags");
-  };
-  fresh.onBuffer(app, "diagnostics.changed", (_b) => { renderDiagnostics(); });
-
   // ---------------------------------------------------------------- folding and status
 
   /** const refreshFolds: (BufferHandle) => Promise<Undefined> */
@@ -817,7 +759,6 @@ export function activate(app) {
   fresh.register(app, "lsp.formatSelection", { title: "LSP: Format Selection", hidden: false, run: formatSelection });
   fresh.registerKeyed(app, "lsp.symbols", "C-S-o", { title: "Go to Symbol in File…", hidden: false, run: symbols });
   fresh.registerKeyed(app, "lsp.signatureHelp", "C-S-Space", { title: "LSP: Signature Help", hidden: false, run: async () => { for (const v of listOf(active())) await signatureHelp(v.cursor()); } });
-  fresh.registerKeyed(app, "lsp.diagnostics", "C-S-m", { title: "Diagnostics: Show Panel", hidden: false, run: diagnosticsPanel });
   // The next (previous) diagnostic after (before) the cursor, round the
   // end of the file; its message in the status bar.
   const stepDiagnostic = async (dir) => {

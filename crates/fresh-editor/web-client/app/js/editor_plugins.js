@@ -19,11 +19,13 @@ import { filePath } from "./buffer.js";
 import { commandOf, webKey } from "./keymap.js";
 import { asCommand } from "./commands.js";
 import { bufferHandle } from "./host.js";
+import { lspPosition } from "./app.js";
+import { pathToFileUri, fileUriToPath } from "./wasm.js";
 import { givenPrompt, givenItem } from "./palette.js";
 
 // The editor's plugins that run here.
 /** const RUNS: Set<String> */
-export const RUNS = new Set(["git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep"]);
+export const RUNS = new Set(["git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel"]);
 
 // The editor's hooks (`editor.on`) this client fires, each with what it
 // fires on: an event of the application's on a buffer, the window's focus,
@@ -130,6 +132,14 @@ export class EditorPlugins {
     // (`getKeybindingLabel(command, mode)`, as the editor gives them).
     /** this.modeLabels: Map<String, Map<String, String>> */
     this.modeLabels = new Map();
+    // The plugins' panels (`createVirtualBufferInSplit`'s `panelId`):
+    // panel id -> its buffer's id.
+    /** this.panelIds: Map<String, Number> */
+    this.panelIds = new Map();
+    // The utility dock (`role: "utility_dock"`): the split the panels that
+    // ask for it share (a list of at most one; gone with its split).
+    /** this.dock: Pane[] */
+    this.dock = [];
   }
 
   // The editor's plugins this client runs, from the server, each run in
@@ -260,11 +270,8 @@ export class EditorPlugins {
   preview(splitId, path, line, column) {
     const app = this.app;
     for (const pane of app.paneById(splitId)) {
-      // (Files open in the active split: a prompt leaves it the one the
-      // browse started from.)
-      if (pane !== app.activePane) return false;
       if (this.previewing === null || this.previewing.pane !== pane) this.previewing = { pane, before: pane.shown.slice(0, 1) };
-      app.openFile(path, { line, column, place: "tab", preview: true, focus: false }).catch((e) => { console.error(`preview ${path}: ${failure(e)}`); });
+      app.openFileIn([pane], path, { line, column, place: "tab", preview: true, focus: false }).catch((e) => { console.error(`preview ${path}: ${failure(e)}`); });
       return true;
     }
     return false;
@@ -310,6 +317,76 @@ export class EditorPlugins {
     for (const h of (this.hooks.get(hook) ?? []).filter((x) => x.plugin === plugin)) {
       try { this.call(h.plugin, h.name, args); } catch (e) { logged(h.plugin, hook, e); }
     }
+  }
+
+  // View `v`'s cursor moved from `old`: the editor's `cursor_moved`, when
+  // the line it is on is known (its text there held, with its line).
+  /** method cursorMoved(v: View, old: Number) => Undefined */
+  cursorMoved(v, old) {
+    if ((this.hooks.get("cursor_moved") ?? []).length === 0) return;
+    const pos = v.primary.pos;
+    const L = v.buf.held;
+    const i = L.indexOf(pos);
+    if (i < 0) return;
+    for (const first of listOf(L.firstLine)) {
+      this.fire("cursor_moved", {
+        buffer_id: v.buf.id, cursor_id: 0, old_position: old, new_position: pos,
+        line: first + i + 1, text_properties: bufferHandle(this.app, v.buf).propsAt(pos),
+      });
+    }
+  }
+
+  // A plugin's buffer in a split of its own (`createVirtualBufferInSplit`),
+  // as the editor places it: into the utility dock when it asks for that
+  // and the dock is there; else, when its panel is open, that panel,
+  // given the new content; else in a new split — of the whole editor area
+  // for the dock (which it then is), else of the active split.
+  /** method createInSplit(o: Object) => Promise<{bufferId: Number, splitId: Number | Null}> */
+  async createInSplit(o) {
+    const app = this.app;
+    for (const k of ["showCursors", "scrollable"]) {
+      if (o[k] === false) throw new Error(`createVirtualBufferInSplit: ${k}: false is not supported by this client`);
+    }
+    const entries = (o.entries ?? []).map(entryOf);
+    const make = () => {
+      const b = app.createVirtual({ name: o.name, entries, mode: o.mode ?? null, readOnly: o.readOnly === true || o.editingDisabled === true, language: null, keep: false, place: null, lineNumbers: o.showLineNumbers !== false });
+      for (const id of listOf(o.panelId ?? null)) this.panelIds.set(id, b.id);
+      return b;
+    };
+    const shown = (p, b) => {
+      for (const v of p.views.filter((x) => x.buf === b)) {
+        v.opts.lineNumbers = o.showLineNumbers !== false;
+        if (o.lineWrap !== undefined && o.lineWrap !== null) v.opts.wrap = o.lineWrap === true;
+      }
+      app.renderAll();
+      return { bufferId: b.id, splitId: p.id };
+    };
+    const docked = o.role === "utility_dock";
+    this.dock = this.dock.filter((p) => app.panes().includes(p));
+    for (const p of docked ? this.dock : []) {
+      const b = make();
+      p.show(b, false);
+      app.focusPane(p);
+      return shown(p, b);
+    }
+    for (const id of listOf(o.panelId ?? null).flatMap((x) => found(this.panelIds.get(x)))) {
+      for (const b of found(app.buffers.get(id))) {
+        bufferHandle(app, b).setEntries(entries);
+        app.renderBuffer(b.id);
+        const p = app.viewsOf(b).map((v) => v.pane).at(0);
+        if (p === undefined) return { bufferId: b.id, splitId: null };
+        p.show(b, false);
+        app.focusPane(p);
+        return { bufferId: b.id, splitId: p.id };
+      }
+    }
+    // (The editor's "horizontal" divider stacks the splits: this client's
+    // "v".)
+    const dir = o.direction === "vertical" ? "h" : "v";
+    const b = make();
+    const p = app.splitAt(docked ? [] : [app.activePane], dir, o.ratio ?? 0.5, o.before === true, [b]);
+    if (docked) this.dock = [p];
+    return shown(p, b);
   }
 
   // The status bar elements' values for the active buffer.
@@ -491,6 +568,19 @@ export class EditorPlugins {
       pathBasename,
       pathExtname,
       pathIsAbsolute: (p) => p.startsWith("/"),
+      // The editor's own conversions (fresh-core, in the client's module).
+      fileUriToPath: (uri) => fileUriToPath(app.wasm, uri),
+      pathToFileUri: (p) => pathToFileUri(app.wasm, p),
+      // The language servers' diagnostics, by the URI each names its
+      // document by: those of the documents open here (the server sends a
+      // document's to the clients that have it open), each where its text
+      // is held (a position is read from the held text).
+      getAllDiagnostics: () => [...app.buffers.values()].flatMap((b) => listOf(b.lspUri).flatMap((uri) => b.decor.diagsIn(0, b.len + 1).flatMap((d) => {
+        const start = lspPosition(b, d.start);
+        const end = lspPosition(b, d.end);
+        if (start === null || end === null) return [];
+        return [{ uri, message: d.message, severity: d.severity, range: { start, end }, ...(d.source === null ? {} : { source: d.source }) }];
+      }))),
 
       getCursorPosition: () => listOf(app.view()).map((v) => v.primary.pos).at(0) ?? 0,
       // Line `line` of the active buffer: from its held text, else the
@@ -603,6 +693,34 @@ export class EditorPlugins {
         }
         return null;
       },
+      createVirtualBufferInSplit: (o) => this.createInSplit(o),
+      // Close split `splitId` (not the last one).
+      closeSplit: (splitId) => {
+        for (const p of app.paneById(splitId)) {
+          if (app.panes().length === 1) return false;
+          app.closePane(p).catch((e) => { logged(plugin, "closeSplit", e); });
+          return true;
+        }
+        return false;
+      },
+      focusSplit: (splitId) => {
+        for (const p of app.paneById(splitId)) { app.focusPane(p); return true; }
+        return false;
+      },
+      // Where a plugin's buffer carries code (app.setSyntaxRegions: the
+      // declared regions the client colours). A region not of the type is
+      // refused when the call is made.
+      setSyntaxRegions: (bufferId, regions) => {
+        regions.forEach((r, i) => {
+          const ok = Number.isInteger(r.start) && Number.isInteger(r.end) && typeof r.language === "string" && Number.isInteger(r.prefix) && Array.isArray(r.streams) && r.streams.every((x) => Number.isInteger(x));
+          if (!ok) throw new Error(`setSyntaxRegions: region ${i} is not a TsSyntaxRegion`);
+        });
+        for (const b of found(app.buffers.get(bufferId))) {
+          app.setSyntaxRegions(b, regions.map((r) => ({ start: r.start, end: r.end, language: r.language, prefix: r.prefix, streams: r.streams }))).catch((e) => { logged(plugin, "setSyntaxRegions", e); });
+          return true;
+        }
+        return false;
+      },
       setVirtualBufferContent: (bufferId, entries) => {
         for (const b of found(app.buffers.get(bufferId))) {
           bufferHandle(app, b).setEntries(entries.map(entryOf));
@@ -632,6 +750,25 @@ export class EditorPlugins {
       // made: there is nothing to wait for.
       flush: async () => {},
       copyToClipboard: (text) => { navigator.clipboard.writeText(text).catch((e) => { logged(plugin, "copyToClipboard", e); }); },
+
+      // ---------------------------------------------------------- overlays
+      // A namespace's styled ranges (the parts this client does not draw
+      // are refused, not dropped).
+      addOverlay: (bufferId, namespace, start, end, options) => {
+        if (options.reversed === true) throw new Error("addOverlay: reversed is not supported by this client");
+        if (options.fgOnCollisionOnly === true) throw new Error("addOverlay: fgOnCollisionOnly is not supported by this client");
+        if (options.url !== undefined && options.url !== null) throw new Error("addOverlay: url is not supported by this client");
+        for (const b of found(app.buffers.get(bufferId))) {
+          b.decor.addOverlay({ ns: `ov:${namespace}`, start, end, style: styleOf(options), when: "always", mark: false, above: false });
+          app.renderBuffer(bufferId);
+          return true;
+        }
+        return false;
+      },
+      clearNamespace: (bufferId, namespace) => {
+        for (const b of found(app.buffers.get(bufferId))) { b.decor.clearNamespace(`ov:${namespace}`); app.renderBuffer(bufferId); return true; }
+        return false;
+      },
 
       // ---------------------------------------------------------- virtual lines
       addVirtualLine: (bufferId, position, text, options, above, namespace, priority) => {

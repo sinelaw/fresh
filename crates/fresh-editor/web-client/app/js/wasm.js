@@ -1,6 +1,7 @@
 // The client's one WebAssembly module (crates/fresh-highlight-wasm): the
-// syntax engine (hl.js), the buffers' marker lists (markers.js) and the
-// grapheme clusters text is laid out by (clusters.js). main.js loads it
+// syntax engine (hl.js), the buffers' marker lists (markers.js), the
+// grapheme clusters text is laid out by (clusters.js) and the editor's
+// `file://` URI conversions (below). main.js loads it
 // once, before anything else; the app starts with it. The grammar worker
 // (grammar-worker.js) runs a second instance of the same compiled module.
 //
@@ -37,6 +38,8 @@ const enc = new TextEncoder();
  *   mk_get: (Number, Number) => Number,
  *   mk_query: (Number, Number, Number) => Number,
  *   uc_clusters: (Number, Number) => Number,
+ *   uri_from_path: (Number, Number) => Number,
+ *   uri_to_path: (Number, Number) => Number,
  * } */
 export class Wasm {
   // `module`: the compiled module `exports` are an instance's of.
@@ -110,6 +113,14 @@ export function withText(w, text, f) {
   const cap = 3 * text.length;
   return withSpace(w, cap, (p) => f(p, enc.encodeInto(text, w.bytesAt(p, cap)).written));
 }
+
+// The editor's own `file://` URI conversions (fresh-core `file_uri`), as
+// its plugin API gives them: a path's URI, a URI's path; "" when there is
+// none (a relative path, a URI that is not a file's).
+/** function pathToFileUri(w: Wasm, path: String) => String */
+export function pathToFileUri(w, path) { return withText(w, path, (p, n) => w.str(w.x.uri_from_path(p, n))); }
+/** function fileUriToPath(w: Wasm, uri: String) => String */
+export function fileUriToPath(w, uri) { return withText(w, uri, (p, n) => w.str(w.x.uri_to_path(p, n))); }
 
 // A list argument's parts (`hl_regions`, `hl_build`): a u32 word, or a
 // text (behind its byte length).

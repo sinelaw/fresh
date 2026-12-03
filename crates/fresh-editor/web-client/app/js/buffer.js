@@ -491,6 +491,10 @@ export class Buffer {
     this.len = 0;
     this.totalLines = none(); // none while a huge file has no line index
     this.decor = new Decor(wasm);
+    // The URI its language server names it by (its diagnostics' last:
+    // none before any).
+    /** this.lspUri: String | Null */
+    this.lspUri = null;
     this.followers = noFollowers(); // what moves through its edits (views' cursors and scroll)
     this.undo = [];
     this.redo = [];

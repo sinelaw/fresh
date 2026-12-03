@@ -242,3 +242,29 @@ fn hl_regions_answers_what_became_of_each_region() {
     assert!(unsafe { hl_regions(1, encoded.as_ptr(), word(encoded.len() - 1)) }.is_null());
     assert!(error().contains("the region list"), "{}", error());
 }
+
+/// A `uri_*` call's answer for `input`.
+fn uri(call: unsafe extern "C" fn(*const u8, u32) -> *const u8, input: &str) -> String {
+    // SAFETY: the pointer and length are the string's; the answer is read
+    // before the next call.
+    unsafe {
+        let answer = call(input.as_ptr(), word(input.len()));
+        assert!(!answer.is_null(), "{}", error());
+        String::from_utf8(framed_bytes(answer)).unwrap()
+    }
+}
+
+#[test]
+fn uri_calls_convert_as_the_editor_does() {
+    assert_eq!(
+        uri(uri_from_path, "/home/u/my file.txt"),
+        "file:///home/u/my%20file.txt"
+    );
+    assert_eq!(
+        uri(uri_to_path, "file:///home/u/my%20file.txt"),
+        "/home/u/my file.txt"
+    );
+    // None, as the editor's plugin API says it: empty.
+    assert_eq!(uri(uri_from_path, "relative/path"), "");
+    assert_eq!(uri(uri_to_path, "https://example.com/x"), "");
+}

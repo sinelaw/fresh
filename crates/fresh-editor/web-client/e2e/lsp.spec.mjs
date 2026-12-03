@@ -170,6 +170,25 @@ test("diagnostics are pulled from a server that is asked for them", async ({ pag
   await expect(ed.facts).toContainText("▲ 2");
 });
 
+test("the editor's diagnostics panel lists them in the utility dock, and the one chosen is opened", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await openPython(ed, "pull.py");
+  await expect(ed.facts).toContainText("▲ 1");
+  await ed.command("Show Diagnostics Panel");
+  // The plugin's panel: a split of its own (the dock), with the keys.
+  await expect(page.locator(".pane")).toHaveCount(2);
+  await expect(ed.activeTab).toHaveText("*Diagnostics*×");
+  await ed.expectLines(["Diagnostics (Current File):", "", "pull.py:", "[W] 1:5 bad on line 1", "", "Enter:select | Esc:close"]);
+  // Down to the diagnostic (the cursor_moved hook follows it), and Enter
+  // closes the panel and opens it.
+  await ed.press("ArrowDown", "ArrowDown", "ArrowDown");
+  await ed.press("Enter");
+  await expect(page.locator(".pane")).toHaveCount(1);
+  await expect(ed.activeTab).toHaveText("pull.py×");
+  await expect(ed.facts).toContainText("Ln 1, Col 5");
+  expect(ed.consoleErrors).toEqual([]);
+});
+
 test("semantic tokens colour what the server knows of the code", async ({ page }) => {
   const ed = new Editor(page, server());
   // The fake server makes every "thing" in a file named tokens* a type.

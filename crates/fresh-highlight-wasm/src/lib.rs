@@ -1,8 +1,9 @@
 //! The web client's WebAssembly module, with a raw C ABI (no bindings
 //! generator): its syntax highlighter ([`fresh_highlight::Highlighter`],
 //! the `hl_*` calls), its buffers' marker lists ([`markers`], the `mk_*`
-//! calls) and the grapheme clusters it lays text out by ([`clusters`], the
-//! `uc_*` call).
+//! calls), the grapheme clusters it lays text out by ([`clusters`], the
+//! `uc_*` call) and the editor's `file://` URI conversions
+//! ([`fresh_core::file_uri`], the `uri_*` calls).
 //!
 //! One highlighter per module instance, and any number of marker lists.
 //! Text crosses as UTF-8 in memory the caller gets from [`hl_alloc`] and
@@ -15,7 +16,7 @@
 //! item count (`[n u32]` then the items), nothing padded.
 //!
 //! Results ([`hl_take`], [`hl_error`], [`hl_categories`], [`hl_build`], the
-//! `hl_regions`, `mk_*` and `uc_*` answers) live in the module's own
+//! `hl_regions`, `mk_*`, `uc_*` and `uri_*` answers) live in the module's own
 //! buffers: valid until the next call.
 
 mod clusters;
@@ -102,6 +103,8 @@ struct Module {
     next_list: u32,
     /// The last `mk_*` answer: `[n u32]` then `n` words.
     answer: Vec<u32>,
+    /// The last `uri_*` answer: `[len u32][utf8]`.
+    converted: Vec<u8>,
 }
 
 impl Default for Module {
@@ -116,6 +119,7 @@ impl Default for Module {
             lists: HashMap::new(),
             next_list: 0,
             answer: Vec::new(),
+            converted: Vec::new(),
         }
     }
 }
@@ -758,6 +762,57 @@ pub unsafe extern "C" fn uc_clusters(ptr: *const u8, len: u32) -> *const u32 {
                 .map(|words| words.concat())
         });
         m.answer(measured)
+    })
+}
+
+// ---------------------------------------------------------------- file URIs
+
+/// A conversion's answer as the text buffer: its address, null on failure.
+fn converted(m: &mut Module, out: Result<String, String>) -> *const u8 {
+    match out.and_then(|s| framed(s.as_bytes())) {
+        Ok(bytes) => {
+            m.converted = bytes;
+            m.converted.as_ptr()
+        }
+        Err(message) => {
+            m.fail(&message);
+            ptr::null()
+        }
+    }
+}
+
+/// A path's `file://` URI, as the editor's plugin API gives it
+/// (`pathToFileUri`): `[len u32][utf8]`, empty when the path has none (a
+/// relative path).
+///
+/// # Safety
+/// `ptr` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn uri_from_path(ptr: *const u8, len: u32) -> *const u8 {
+    with(|m| {
+        // SAFETY: the caller's contract.
+        let uri = unsafe { text(ptr, len) }.map(|p| {
+            fresh_core::file_uri::path_to_file_uri(std::path::Path::new(p)).unwrap_or_default()
+        });
+        converted(m, uri)
+    })
+}
+
+/// A `file://` URI's path, as the editor's plugin API gives it
+/// (`fileUriToPath`): `[len u32][utf8]`, empty when it is not a file URI.
+///
+/// # Safety
+/// `ptr` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn uri_to_path(ptr: *const u8, len: u32) -> *const u8 {
+    with(|m| {
+        // SAFETY: the caller's contract.
+        let path = unsafe { text(ptr, len) }.map(|u| {
+            fresh_core::file_uri::file_uri_to_path(u)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        });
+        converted(m, path)
     })
 }
 

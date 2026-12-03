@@ -1064,10 +1064,12 @@
  *   lines: Number | Null,
  *   modified: Boolean,
  * } */
-// A document's diagnostics, at the version they describe.
+// A document's diagnostics, at the version they describe, with the URI
+// its language server names it by (null: it has none, it is no file).
 /** type LspDiagnostics = {
  *   ev: "lsp.diagnostics",
  *   doc: Number,
+ *   uri: String | Null,
  *   version: Number,
  *   items: Diagnostic[],
  * } */

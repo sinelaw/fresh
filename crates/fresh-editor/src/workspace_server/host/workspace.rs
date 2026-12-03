@@ -1775,7 +1775,7 @@ impl Workspace {
                     diags.remove(&d.id);
                     self.send_to(
                         d,
-                        &json!({"ev": "lsp.diagnostics", "doc": d.id, "version": d.version, "items": []}),
+                        &json!({"ev": "lsp.diagnostics", "doc": d.id, "uri": d.uri(), "version": d.version, "items": []}),
                     );
                 }
             }
@@ -2078,8 +2078,9 @@ fn git_branch(ws: &Root) -> Option<String> {
 }
 
 /// Diagnostics as data, in byte offsets, tagged with the version they
-/// describe; a report for an older version than the document's is dropped
-/// (the server will send a fresh one).
+/// describe and the URI the language server named the document by (what the
+/// editor's plugin API keys diagnostics by); a report for an older version
+/// than the document's is dropped (the server will send a fresh one).
 /// Their counts are kept for the workspace's status.
 fn publish_diagnostics(room: &Room, docs: &Mutex<Docs>, diags: &DiagCounts, params: &Value) {
     let Some(uri) = params["uri"].as_str() else {
@@ -2115,7 +2116,7 @@ fn publish_diagnostics(room: &Room, docs: &Mutex<Docs>, diags: &DiagCounts, para
         .collect();
     let count = |sev: u64| items.iter().filter(|i| i["severity"] == sev).count();
     diags.lock().unwrap().insert(id, (count(1), count(2)));
-    let ev = json!({"ev": "lsp.diagnostics", "doc": id, "version": d.version, "items": items});
+    let ev = json!({"ev": "lsp.diagnostics", "doc": id, "uri": uri, "version": d.version, "items": items});
     for c in &d.clients {
         room.send(*c, &ev);
     }

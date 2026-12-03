@@ -71,12 +71,12 @@ function forkAt(n) { return n.kind === "split" ? n.fork : null; }
 // Its panes, in order.
 /** function panesOf<P>(n: Layout<P>) => P[] */
 function panesOf(n) { return n.kind === "pane" ? [n.pane] : [...panesOf(n.fork.a), ...panesOf(n.fork.b)]; }
-// `n` with pane `old` split in two: `old`, then `np` (`dir`, `ratio`).
-/** function withSplit<P>(n: Layout<P>, old: P, np: P, dir: String, ratio: Number) => Layout<P> */
-function withSplit(n, old, np, dir, ratio) {
-  if (n.kind === "pane") return n.pane === old ? fork(dir, ratio, leaf(old), leaf(np)) : n;
+// `n` with pane `old` made `pair(old's leaf)` (a split of it and another).
+/** function withSplitBy<P>(n: Layout<P>, old: P, pair: (Layout<P>) => Layout<P>) => Layout<P> */
+function withSplitBy(n, old, pair) {
+  if (n.kind === "pane") return n.pane === old ? pair(n) : n;
   const f = n.fork;
-  return { kind: "split", fork: { dir: f.dir, size: f.size, a: withSplit(f.a, old, np, dir, ratio), b: withSplit(f.b, old, np, dir, ratio) } };
+  return { kind: "split", fork: { dir: f.dir, size: f.size, a: withSplitBy(f.a, old, pair), b: withSplitBy(f.b, old, pair) } };
 }
 // `n` without pane `p` (its sibling takes its split's place).
 /** function without<P>(n: Layout<P>, p: P) => Layout<P> */
@@ -811,14 +811,21 @@ export class App {
     p.scheduleRender();
   }
 
-  // Split the active split in direction `dir` ("h", "v"), the new one
-  // `ratio` of it, showing `shown` (a list of at most one buffer).
-  split(dir, ratio, shown) {
-    const old = this.activePane;
-    for (const v of old.shown) this.keep(v);
+  // Split the active split in direction `dir` ("h", "v"), it keeping
+  // `ratio` of it, the new one after it showing `shown` (a list of at most
+  // one buffer).
+  split(dir, ratio, shown) { return this.splitAt([this.activePane], dir, ratio, false, shown); }
+  // Split `target` (a list of at most one split; none: the whole editor
+  // area) in direction `dir`, the first part `ratio` of it: the new split
+  // after it, else (`before`) before it, showing `shown` (a list of at most
+  // one buffer). The new split takes the keys.
+  /** method splitAt(target: Pane[], dir: String, ratio: Number, before: Boolean, shown: Buffer[]) => Pane */
+  splitAt(target, dir, ratio, before, shown) {
+    for (const old of target) for (const v of old.shown) this.keep(v);
     const np = new Pane(this.paneEditor);
     np.listen();
-    this.layoutTree = withSplit(this.layoutTree, old, np, dir, ratio);
+    const pair = (n) => (before ? fork(dir, ratio, leaf(np), n) : fork(dir, ratio, n, leaf(np)));
+    this.layoutTree = target.length === 0 ? pair(this.layoutTree) : withSplitBy(this.layoutTree, target[0], pair);
     for (const b of shown) np.show(b, false);
     this.activePane = np;
     this.relayout();
@@ -844,7 +851,8 @@ export class App {
     for (const b of new Set(p.views.map((v) => v.buf))) if (!(await this.mayClose(b, p.views))) return;
     this.layoutTree = without(this.layoutTree, p);
     for (const v of [...p.views]) { p.untrack(v); this.dropIfUnshown(v.buf); }
-    this.activePane = panesOf(this.layoutTree)[0];
+    // The keys stay where they are, unless they were in the split closed.
+    if (!panesOf(this.layoutTree).includes(this.activePane)) this.activePane = panesOf(this.layoutTree)[0];
     this.relayout();
     this.focusPane(this.activePane);
   }
@@ -932,7 +940,15 @@ export class App {
    *   place: String,
    *   o: {preview: Boolean | Null, focus: Boolean},
    * ) => View[] */
-  showBuffer(b, place, o) {
+  showBuffer(b, place, o) { return this.showBufferIn(this.activePane, b, place, o); }
+  // As `showBuffer`, a "tab" being one of split `pane`'s.
+  /** method showBufferIn(
+   *   pane: Pane,
+   *   b: Buffer,
+   *   place: String,
+   *   o: {preview: Boolean | Null, focus: Boolean},
+   * ) => View[] */
+  showBufferIn(pane, b, place, o) {
     const { preview, focus } = o;
     if (place === "split" || place === "right") {
       // A split beside this one that shows it already, else a new one.
@@ -940,10 +956,10 @@ export class App {
       for (const p of existing.slice(0, 1)) { this.focusPane(p); return p.shown; }
       return this.split(place === "split" ? "v" : "h", 0.6, [b]).shown;
     }
-    const v = this.activePane.show(b, preview === true && this.settings.flags.preview_tabs === true);
+    const v = pane.show(b, preview === true && this.settings.flags.preview_tabs === true);
     // Opened to stay (not as a preview): a preview tab of it is kept.
     if (preview === false) this.keep(v);
-    if (focus) this.focusPane(this.activePane);
+    if (focus) this.focusPane(pane);
     return [v];
   }
   // A preview tab made a tab of its own (it was edited, clicked, split or
@@ -1170,8 +1186,10 @@ export class App {
     const items = ev.items.map((d) => ({ ...d }));
     for (const ops of since) for (const op of ops) for (const d of items) shiftRange(d, op);
     b.decor.setDiagnostics(items);
+    b.lspUri = ev.uri;
     this.renderBuffer(b.id);
     this.bufferEvent("diagnostics.changed", b, [], false);
+    for (const uri of listOf(ev.uri)) this.editorPlugins.fire("diagnostics_updated", { uri, count: items.length });
     this.updateStatus();
   }
   // The buffer of an opened document ({doc, path, ...} from the server).
@@ -1198,19 +1216,24 @@ export class App {
   // Files open in the order they were asked for (a click's preview, then
   // the double-click's keep).
   /** method openFile(path: String, at: OpenOptions) => Promise<View[]> */
-  async openFile(path, at) {
+  async openFile(path, at) { return this.openFileIn([], path, at); }
+  // As `openFile`, a "tab" being one of split `pane`'s (a list of at most
+  // one; none: the active split, as it is when the file's turn comes).
+  /** method openFileIn(pane: Pane[], path: String, at: OpenOptions) => Promise<View[]> */
+  async openFileIn(pane, path, at) {
     const { line, column, place, preview, focus } = at;
     const turn = this.opening;
     let done = () => {};
     this.opening = new Promise((r) => { done = () => { r(undefined); }; });
     try {
       await turn;
-      const from = this.activePane.shown;
+      const target = pane.at(0) ?? this.activePane;
+      const from = target.shown;
       const b = await this.loadFile(path);
       for (const f of from) this.pushHistory(f, f.primary.pos);
-      const v = this.showBuffer(b, place, { preview, focus });
+      const v = this.showBufferIn(target, b, place, { preview, focus });
       for (const p of filePath(b.origin)) this.noteRecent(p);
-      for (const l of listOf(line)) await this.gotoLine(l - 1, column - 1, false);
+      for (const w of v.slice(0, 1)) for (const l of listOf(line)) await this.gotoLineIn(w, l - 1, column - 1, false);
       this.updateStatus();
       return v;
     } catch (e) {
@@ -1375,10 +1398,11 @@ export class App {
 
   // A view's cursor moved: the popup goes, the status bar follows, and
   // plugins hear of it ("cursor.moved").
-  cursorMoved(v, _old) {
+  cursorMoved(v, old) {
     hidePopup();
     this.updateStatus();
     this.bufferEvent("cursor.moved", v.buf, [], false);
+    this.editorPlugins.cursorMoved(v, old);
   }
 
   // Move a view's cursor to `pos`, loading the text there first.
@@ -1404,8 +1428,11 @@ export class App {
   // Go to line `line` and column `col` (both from 0); `history`: remember
   // where the cursor was.
   async gotoLine(line, col, history) {
-    if (this.activePane.shown.length === 0) return;
-    const v = this.activePane.shown[0];
+    for (const v of this.activePane.shown.slice(0, 1)) await this.gotoLineIn(v, line, col, history);
+  }
+  // As `gotoLine`, in view `v`.
+  /** method gotoLineIn(v: View, line: Number, col: Number, history: Boolean) => Promise<Undefined> */
+  async gotoLineIn(v, line, col, history) {
     // Only the latest navigation lands: a newer one (the palette previews a
     // jump on every keystroke) supersedes any still waiting on the server.
     this.navSeq += 1;
@@ -2365,7 +2392,7 @@ export class App {
         add(b.language ?? "plain text", titled("Language: Set Language", "file.language"), cmd("file.language"));
       } else for (const l of listOf(b.language)) add(l, "", null);
       const ss = b.decor.severities();
-      if (ss.length > 0) add(`● ${ss.filter((x) => x === 1).length}  ▲ ${ss.filter((x) => x === 2).length}`, titled("Diagnostics: Show Panel", "lsp.diagnostics"), cmd("lsp.diagnostics"));
+      if (ss.length > 0) add(`● ${ss.filter((x) => x === 1).length}  ▲ ${ss.filter((x) => x === 2).length}`, titled("Show Diagnostics Panel", "diagnostics_panel.show_diagnostics_panel"), cmd("diagnostics_panel.show_diagnostics_panel"));
       if (v.mode === "compose") add("compose", titled("Markdown: Toggle Compose", "markdown.toggleCompose"), cmd("markdown.toggleCompose"));
       for (const f of b.file) add(synced(f) ? `v${f.version}` : `v${f.version}…`, "Document log version", null);
     }

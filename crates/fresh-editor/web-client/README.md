@@ -185,7 +185,9 @@ over in stages; `RUNS` names the plugins whose every call it answers
 (`git_statusbar`, `goto_with_selection`, `git_gutter`, `diff_nav`,
 `git_find_file`, `find_references`: the language server's references and
 implementations are listed by it, as in the editor; `git_blame`;
-`git_grep`, whose prompt toolbar is a widget panel), and a
+`git_grep`, whose prompt toolbar is a widget panel;
+`diagnostics_panel`, in the utility dock, which replaced `lsp.js`'s own
+diagnostics panel), and a
 client plugin that does what one of those does is removed. A plugin's
 widget panels (`mountWidgetPanel`, `setPromptToolbar`) are the server's to
 lay out and run (`widget.*`, below): `app/js/widgets.js` draws the cells it
@@ -448,7 +450,8 @@ Events: `doc.ops`, `doc.saved`, `doc.renamed` (`{doc, from, info}`; `from`
 is null for an untitled document saved as a file),
 `doc.deleted` (`{doc, info}`), `doc.changed_on_disk` (`{doc, info}`),
 `doc.reloaded` (`{doc, lost, info}`), `doc.info` (`{doc, info}`, after `doc.set`), `doc.indexing`, `doc.indexed`,
-`lsp.diagnostics`, `term.data`, `term.size`, `term.exit`, `proc.exit`,
+`lsp.diagnostics` (`{doc, uri, version, items}`: `uri` is the one the
+language server names the document by), `term.data`, `term.size`, `term.exit`, `proc.exit`,
 `fs.changed`, `workspace.trusted` (with the available language servers),
 `lsp.status` (`{status}`, after a server was restarted or stopped, or said
 what it offers; `hello` carries it too, as `servers`),
