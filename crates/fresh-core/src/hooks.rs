@@ -455,6 +455,15 @@ pub enum HookArgs {
         action_id: String,
     },
 
+    /// The user answered a `showConfirm` dialog.
+    ConfirmResult {
+        /// The dialog's id.
+        id: String,
+        /// The chosen button's id; empty when the dialog went away
+        /// unanswered (another prompt replaced it).
+        button_id: String,
+    },
+
     /// User clicked a plugin-registered status-bar token. Fires
     /// regardless of which plugin registered it; subscribers filter
     /// by `plugin_name` + `token_name`. Plugins typically use this

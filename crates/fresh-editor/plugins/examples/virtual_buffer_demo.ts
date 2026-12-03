@@ -1,5 +1,8 @@
+/// <reference path="../lib/fresh.d.ts" />
 // Virtual Buffer Demo Plugin
 // Demonstrates the virtual buffer API for creating diagnostic panels, search results, etc.
+
+const editor = getEditor();
 
 // Register a command to show a demo virtual buffer
 editor.registerCommand(

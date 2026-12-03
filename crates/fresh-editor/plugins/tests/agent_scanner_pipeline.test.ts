@@ -41,7 +41,10 @@ function fakeMachine(
         }),
       );
     },
-    run: () => Promise.resolve({ code: 1, stdout: "", stderr: "" }),
+    run: () => {
+      const result = Promise.resolve({ code: 1, stdout: "", stderr: "" });
+      return Object.assign(result, { result, processId: 0, kill: () => Promise.resolve(false) });
+    },
     env: (names) =>
       Promise.resolve(Object.fromEntries(names.filter((n) => n in env).map((n) => [n, env[n]]))),
     close: () => Promise.resolve(true),

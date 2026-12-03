@@ -3138,6 +3138,7 @@ impl Editor {
                     .iter()
                     .map(|ch| ch.label.clone())
                     .collect::<Vec<_>>(),
+                &[c.body.as_str(), c.detail.as_str()],
                 size.width,
             ),
             max_height: size.height.saturating_sub(2),
@@ -6170,6 +6171,7 @@ impl Editor {
                 .cloned()
                 .unwrap_or_default(),
         );
+        let spec = self.with_board_motion(&key, spec);
         Some(crate::view::shell::panel::Interior {
             spec,
             states: Rc::new(states),

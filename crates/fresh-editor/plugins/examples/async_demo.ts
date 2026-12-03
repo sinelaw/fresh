@@ -1,9 +1,11 @@
-/// <reference path="../../types/fresh.d.ts" />
+/// <reference path="../lib/fresh.d.ts" />
 
 /**
  * Async Process Demo Plugin
  * Demonstrates spawning external processes asynchronously with async/await
  */
+
+const editor = getEditor();
 
 // Git status
 async function async_git_status() : Promise<void> {

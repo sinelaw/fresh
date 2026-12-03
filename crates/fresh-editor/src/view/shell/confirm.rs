@@ -49,11 +49,27 @@ fn cell_width(label: &str) -> usize {
 /// to more than 64 columns, and a card that clipped the last one would hide
 /// exactly the button a frightened user is looking for. Where the frame has
 /// the room, the card takes it; where it does not, [`buttons`] wraps the row.
-pub fn width_for(labels: &[String], frame_width: u16) -> u16 {
+///
+/// **A verbatim line is kept on one row where the frame allows.** A line of the
+/// question or its detail indented by two spaces is something to read exactly
+/// — a path, a URL, a command about to run — and wrapped at a word it reads as
+/// two things, or as an argument that starts a line of its own. The card
+/// widens to hold the longest such line, up to the frame less its margins;
+/// prose keeps the default width and wraps as it always has.
+pub fn width_for(labels: &[String], text: &[&str], frame_width: u16) -> u16 {
     let gaps = labels.len().saturating_sub(1);
     // Two border columns, one of padding inside each, and one gutter between
     // each pair of buttons.
-    let natural = labels.iter().map(|l| cell_width(l)).sum::<usize>() + gaps + 4;
+    let buttons = labels.iter().map(|l| cell_width(l)).sum::<usize>() + gaps + 4;
+    // Two border columns and the paragraph's padding column on each side.
+    let verbatim = text
+        .iter()
+        .flat_map(|t| t.lines())
+        .filter(|l| l.starts_with("  "))
+        .map(|l| str_width(l) + 4)
+        .max()
+        .unwrap_or(0);
+    let natural = buttons.max(verbatim);
     let want = DIALOG_WIDTH.max(u16::try_from(natural).unwrap_or(u16::MAX));
     want.min(frame_width.saturating_sub(4)).max(1)
 }
@@ -385,7 +401,7 @@ mod tests {
     /// default width, and the one that would have been clipped is "Cancel".
     #[test]
     fn the_card_grows_to_fit_its_buttons() {
-        let w = width_for(&labels(&quit_buttons()), 100);
+        let w = width_for(&labels(&quit_buttons()), &[], 100);
         assert!(
             w > DIALOG_WIDTH,
             "four spelled-out outcomes need more than the default {DIALOG_WIDTH}; got {w}"
@@ -402,8 +418,33 @@ mod tests {
     #[test]
     fn a_small_dialog_keeps_the_default_width() {
         assert_eq!(
-            width_for(&labels(&[btn("Delete"), btn("Cancel")]), 100),
+            width_for(&labels(&[btn("Delete"), btn("Cancel")]), &[], 100),
             DIALOG_WIDTH
+        );
+    }
+
+    /// A verbatim line — indented by two spaces: a URL, a command — widens
+    /// the card to stay on one row, up to the frame; prose does not.
+    #[test]
+    fn a_verbatim_line_widens_the_card_and_prose_does_not() {
+        let cmd = "  xdg-open 'https://chatgpt.com/codex/tasks/task_e_6843ba9f2c?tab=diff&env=web'";
+        let two = labels(&[btn("Open"), btn("Cancel")]);
+        let body = format!("It opens in your browser.\n\nFresh will run:\n{cmd}");
+        assert_eq!(
+            width_for(&two, &[&body], 140) as usize,
+            str_width(cmd) + 4,
+            "the command fits on one row inside the borders and padding"
+        );
+        assert_eq!(
+            width_for(&two, &[&body], 60),
+            56,
+            "never wider than the frame less its margins"
+        );
+        let prose = "word ".repeat(60);
+        assert_eq!(
+            width_for(&two, &[prose.as_str()], 140),
+            DIALOG_WIDTH,
+            "a long paragraph of prose still wraps at the default width"
         );
     }
 
@@ -411,7 +452,7 @@ mod tests {
     /// the buttons wrap onto further rows instead of being cut off.
     #[test]
     fn a_narrow_frame_clamps_and_wraps() {
-        let w = width_for(&labels(&quit_buttons()), 40);
+        let w = width_for(&labels(&quit_buttons()), &[], 40);
         assert_eq!(w, 36, "the card takes the frame less two columns each side");
         let rows = pack(&quit_buttons(), row_budget(w));
         assert!(rows.len() > 1, "the buttons must wrap, not be clipped");

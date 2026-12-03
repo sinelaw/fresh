@@ -905,6 +905,7 @@ pub(crate) fn instance_json(st: &crate::widgets::WidgetInstanceState) -> Option<
     Some(match st {
         S::None => return None,
         S::List { selected_index } => json!({ "selectedIndex": selected_index }),
+        S::Board { selected, .. } => json!({ "selectedKey": selected }),
         S::Text {
             editor,
             completions,

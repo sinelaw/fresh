@@ -176,6 +176,16 @@ pub enum WidgetInstanceState {
     /// none of them is the widget's state: they are the viewport's, and
     /// the tree's viewport element holds them.
     List { selected_index: i32 },
+    /// `Board` instance state: the selected card, by key — a key rather
+    /// than a position because cards move between columns under it, and the
+    /// selection goes with the card. Authoritative once the user has moved
+    /// it; until then the spec's `selected` is the seed.
+    Board {
+        selected: Option<String>,
+        /// The card `←`/`→` last left: stepping back across onto its
+        /// column lands on it again, not on whatever shares its index.
+        back: Option<String>,
+    },
     /// `Text` instance state: host-owned `TextEdit` (value + cursor
     /// row/col + selection anchor + multiline flag), plus a viewport
     /// scroll offset. For multi-line (`rows > 1`) variants that's the
@@ -472,6 +482,25 @@ impl WidgetPanelState {
     /// those are the window's — the tree's viewport holds them — so a
     /// selection move no longer has to know they exist — and cannot
     /// reset them by forgetting to copy one.
+    /// Select the item `key` of a `Board`, `Tree` or `List` — the card or
+    /// row with that key, wherever it is now. A key the widget does not
+    /// have is ignored.
+    pub fn set_selected_key(&mut self, widget_key: &str, key: &str) {
+        let row = match crate::widgets::find_widget_by_key(&self.spec, widget_key) {
+            Some(WidgetSpec::Board { .. }) => {
+                crate::widgets::kinds::board::select_key(self, widget_key, key);
+                return;
+            }
+            Some(WidgetSpec::Tree { item_keys, .. } | WidgetSpec::List { item_keys, .. }) => {
+                item_keys.iter().position(|k| k == key)
+            }
+            _ => None,
+        };
+        if let Some(row) = row {
+            self.set_selected_index(widget_key, row as i32);
+        }
+    }
+
     pub fn set_selected_index(&mut self, widget_key: &str, index: i32) {
         // **The widget's kind decides which state this records, not what
         // happens to be in the map.** An untouched `Tree` has no entry at
@@ -660,8 +689,9 @@ impl WidgetRegistry {
                 state
                     .h_pan
                     .retain(|k, _| rows_are_the_same_subject(&state.spec, &spec, k));
-                state.spec = std::rc::Rc::new(spec);
+                let was = std::mem::replace(&mut state.spec, std::rc::Rc::new(spec));
                 state.instance_states = instance_states;
+                follow_tree_selections(&was, &state.spec, &mut state.instance_states);
                 state.focus_key = focus_key;
                 state.buffer_id.ok_or(())
             }
@@ -775,6 +805,42 @@ impl WidgetRegistry {
     }
 }
 
+/// **A tree's cursor is on an item, though it is kept as a row.** When a new
+/// spec moves the selected item to another row — a row inserted above it,
+/// the item re-sorted — the cursor goes with it rather than staying on the
+/// row and landing on whatever is there now. An item gone from the tree
+/// leaves the cursor on its row.
+fn follow_tree_selections(
+    was: &WidgetSpec,
+    now: &WidgetSpec,
+    states: &mut HashMap<String, WidgetInstanceState>,
+) {
+    for (key, state) in states.iter_mut() {
+        let WidgetInstanceState::Tree { selected_index, .. } = state else {
+            continue;
+        };
+        let item_keys = |spec| match crate::widgets::find_widget_by_key(spec, key) {
+            Some(WidgetSpec::Tree { item_keys, .. }) => Some(item_keys),
+            _ => None,
+        };
+        let (Some(was), Some(now)) = (item_keys(was), item_keys(now)) else {
+            continue;
+        };
+        let Some(item) = usize::try_from(*selected_index)
+            .ok()
+            .and_then(|i| was.get(i))
+        else {
+            continue;
+        };
+        if now.get(*selected_index as usize) == Some(item) {
+            continue;
+        }
+        if let Some(row) = now.iter().position(|k| k == item) {
+            *selected_index = row as i32;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -832,5 +898,74 @@ mod tests {
         reg.unmount(&PanelKey::new("beta", 1));
         assert!(reg.get(&PanelKey::new("beta", 1)).is_none());
         assert!(reg.get(&PanelKey::new("alpha", 1)).is_some());
+    }
+
+    fn tree_of(keys: &[&str]) -> WidgetSpec {
+        use fresh_core::api::TreeNode;
+        use fresh_core::text_property::TextPropertyEntry;
+        let node = |k: &&str| TreeNode {
+            text: TextPropertyEntry::text(*k),
+            depth: 0,
+            has_children: false,
+            flush: false,
+            draggable: false,
+            checked: None,
+            extra_lines: Vec::new(),
+            window_anchor: None,
+            cells: Vec::new(),
+            action: None,
+        };
+        WidgetSpec::Tree {
+            nodes: keys.iter().map(node).collect::<Vec<_>>().into(),
+            item_keys: keys
+                .iter()
+                .map(|k| k.to_string())
+                .collect::<Vec<_>>()
+                .into(),
+            selected_index: -1,
+            visible_rows: Some(5),
+            expanded_keys: vec![],
+            checkable: false,
+            item_height: 1,
+            card_borders: false,
+            toggle_on_click: false,
+            wheel_step: None,
+            indent_cols: 2,
+            columns: Vec::new(),
+            key: Some("t".into()),
+        }
+    }
+
+    #[test]
+    fn a_tree_cursor_follows_its_item_across_a_new_spec() {
+        let key = PanelKey::new("p", 1);
+        let mut reg = WidgetRegistry::new();
+        reg.mount(
+            key.clone(),
+            BufferId(1),
+            tree_of(&["a", "b", "c"]),
+            HashMap::new(),
+            String::new(),
+            true,
+            false,
+            false,
+        );
+        let selected = |reg: &WidgetRegistry| {
+            let p = reg.get(&key).unwrap();
+            crate::widgets::kinds::tree::resolve(&p.spec, "t", &p.instance_states).selected
+        };
+        reg.get_mut(&key).unwrap().set_selected_key("t", "b");
+        assert_eq!(selected(&reg), 1, "selected by key");
+        let states = |reg: &WidgetRegistry| reg.instance_states(&key).unwrap().clone();
+        let s = states(&reg);
+        reg.update(&key, tree_of(&["x", "a", "b", "c"]), s, String::new())
+            .unwrap();
+        assert_eq!(selected(&reg), 2, "a row above it: the cursor stays on b");
+        let s = states(&reg);
+        reg.update(&key, tree_of(&["x", "a", "c"]), s, String::new())
+            .unwrap();
+        assert_eq!(selected(&reg), 2, "b is gone: the cursor stays on its row");
+        reg.get_mut(&key).unwrap().set_selected_key("t", "zz");
+        assert_eq!(selected(&reg), 2, "a key the tree does not have is ignored");
     }
 }

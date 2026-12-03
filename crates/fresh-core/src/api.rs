@@ -2246,6 +2246,12 @@ pub struct HintEntry {
     pub keys: String,
     /// The human-readable label for the action.
     pub label: String,
+    /// How much this hint is worth keeping when the bar is too narrow for
+    /// all of them: the lowest go first (the earliest of equals), until the
+    /// rest fit. A hint without one is never dropped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub priority: Option<u8>,
 }
 
 /// Default for `TextInput::cursor_byte` when the plugin doesn't
@@ -2329,6 +2335,67 @@ fn default_dual_visible_rows() -> u32 {
 pub struct DualListOption {
     pub value: String,
     pub label: String,
+}
+
+/// One card of a `Board` widget.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct BoardCard {
+    /// Unique across the whole board: what `select`, `activate` and
+    /// `move` name the card by.
+    pub key: String,
+    /// The card's lines, drawn inside its border. Every card of a board
+    /// should have the same number, so the cards line up across columns.
+    pub lines: Vec<crate::text_property::TextPropertyEntry>,
+    /// The card can be picked up with the pointer and dropped in another
+    /// column or another place in its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub draggable: bool,
+    /// Host-only: a gap rather than a card — the space a dragged card
+    /// leaves or opens. Laid into the spec the host draws, never sent.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub gap: Option<BoardGap>,
+}
+
+/// What a [`BoardCard`] the host drew as a gap is: how tall it is now, and
+/// what a drop on it means.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoardGap {
+    /// Rows it takes now; it grows from nothing as it opens and back as it
+    /// closes.
+    pub rows: u32,
+    /// Rows of the card it stands for: at this height it is drawn outlined.
+    pub full: u32,
+    /// Where a drop on it lands: its column's key, and the index among that
+    /// column's cards with the dragged one taken out.
+    pub column: String,
+    pub index: usize,
+    /// It is where the dragged card would land, rather than where it was
+    /// lifted from: drawn in the accent, with the card's lines dimmed in it.
+    pub landing: bool,
+}
+
+/// One column of a `Board` widget.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct BoardColumn {
+    /// Unique among the board's columns: what `move` names it by.
+    pub key: String,
+    /// The column's heading line.
+    pub heading: crate::text_property::TextPropertyEntry,
+    /// A theme key for the rule under the heading; omitted: the panel's
+    /// border colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub accent: Option<String>,
+    /// Shown in an empty column.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub empty_text: Option<String>,
+    pub cards: Vec<BoardCard>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -3173,6 +3240,14 @@ pub enum WidgetSpec {
         /// glyph. The toggle fires `expand` with `{ index, key, expanded }`.
         #[serde(default)]
         toggle_on_click: bool,
+        /// How far one mouse-wheel notch scrolls the tree: rows of a
+        /// one-row-per-node tree, screen rows of a bordered-card tree.
+        /// Omitted: the editor's `mouse_wheel_scroll_lines`, walked a line
+        /// at a time. Set (`1`) for a surface read row by row — a board of
+        /// cards, a table — where three rows a notch skip what was being
+        /// followed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wheel_step: Option<u16>,
         /// **A table.** Columns declared here turn every node that carries
         /// `cells` into a row of them: the host measures the cells, fits the
         /// columns to the width layout gives the tree (the widest gives
@@ -3180,6 +3255,31 @@ pub enum WidgetSpec {
         /// row of the titles above the tree. Empty (default): a plain tree.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         columns: Vec<TableColumn>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+    },
+    /// **A board of cards in columns** — a kanban board. The host owns
+    /// everything interactive: one selected card across the board, `↑` `↓`
+    /// within a column, `←` `→` to the nearest card of the next column that
+    /// has cards, Home / End, scrolling each column (a wheel notch is one
+    /// row), Enter and a double click to open, and moving a card —
+    /// `Shift`+arrows, or dragging it with the pointer. A dragged card
+    /// leaves a gap where it was, and the column under the pointer opens
+    /// one where it would land, pushing its cards down; on the drop the
+    /// card shows in its new place at once and the gap it left closes.
+    /// Each of those steps is animated (with `editor.animations` on).
+    ///
+    /// Events: `select` `{ key, column }` when the selection moves;
+    /// `activate` `{ key, column }`; `move` `{ key, from, to, index }`
+    /// — the card `key` from column `from` to column `to`, at `index`
+    /// among `to`'s cards with it taken out. The plugin makes the move
+    /// (or not) and sends the board again; until it does, a dropped card is
+    /// shown where it was dropped.
+    Board {
+        columns: Vec<BoardColumn>,
+        /// Seed: the card selected until the user moves the selection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
     },
@@ -3634,6 +3734,7 @@ impl WidgetSpec {
             | WidgetSpec::Text { key, .. }
             | WidgetSpec::Toggle { key, .. }
             | WidgetSpec::Tree { key, .. }
+            | WidgetSpec::Board { key, .. }
             | WidgetSpec::WindowEmbed { key, .. } => key,
             #[allow(unreachable_patterns)]
             _ => &None,
@@ -3669,6 +3770,24 @@ impl WidgetSpec {
                 key,
                 ..
             } => item_keys_problem("Tree", key.as_deref(), nodes.len(), item_keys),
+            WidgetSpec::Board { columns, key, .. } => {
+                let name = key
+                    .as_deref()
+                    .map_or_else(|| "unkeyed board".to_string(), |k| format!("board {k:?}"));
+                let cols = first_duplicate_id(columns.iter().map(|c| c.key.as_str())).map(|k| {
+                    format!("{name} has two columns keyed {k:?}: give each column its own key")
+                });
+                cols.or_else(|| {
+                    first_duplicate_id(
+                        columns
+                            .iter()
+                            .flat_map(|c| c.cards.iter().map(|x| x.key.as_str())),
+                    )
+                    .map(|k| {
+                        format!("{name} has two cards keyed {k:?}: give each card its own key")
+                    })
+                })
+            }
             _ => None,
         };
         own.or_else(|| self.children().find_map(WidgetSpec::item_keys_problem))
@@ -3821,6 +3940,10 @@ pub enum WidgetMutation {
     SetChecked { widget_key: String, checked: bool },
     /// Set a `List`'s selected index (instance state).
     SetSelectedIndex { widget_key: String, index: i32 },
+    /// Select the item `key` of a `Board`, `Tree` or `List` (instance
+    /// state) — a board's card or a row's `itemKeys` entry — wherever it is,
+    /// scrolling it into view. A key the widget does not have is ignored.
+    SetSelectedKey { widget_key: String, key: String },
     /// Set a `Number` widget's value (instance state). The value is
     /// clamped to the widget's `[min, max]` on the next render.
     SetNumber { widget_key: String, value: f64 },
@@ -5899,6 +6022,21 @@ pub enum PluginCommand {
         buffer_id: Option<usize>,
     },
 
+    /// Ask a question in the editor's confirmation dialog: a card in the
+    /// middle of the frame, over everything else (a floating panel
+    /// included), with one button per answer. The answer fires the
+    /// `confirm_result` hook with this `id` and the chosen button's id.
+    ShowConfirm {
+        /// Names the question in `confirm_result`.
+        id: String,
+        title: String,
+        message: String,
+        /// A quieter second paragraph (a path, a name); empty for none.
+        detail: String,
+        /// The answers, in order of consequence; the last is what Esc means.
+        buttons: Vec<ConfirmButton>,
+    },
+
     /// Contribute (or replace, or clear) a set of menu rows for the
     /// LSP-Servers popup (the popup opened by clicking the LSP
     /// indicator). Each plugin owns its own slice keyed by
@@ -7413,6 +7551,46 @@ pub enum OpenInSystemAppResult {
     Failed { error: String },
 }
 
+/// One answer in a `showConfirm` dialog.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct ConfirmButton {
+    /// Returned as `button_id` in the `confirm_result` event. Unique among
+    /// the dialog's buttons.
+    pub id: String,
+    /// What the button says, spelled in full ("Open in Browser", not "(o)").
+    pub label: String,
+    /// The answer loses work or deletes something. A destructive button is
+    /// never the one the dialog opens on.
+    #[serde(default)]
+    #[ts(optional)]
+    pub destructive: Option<bool>,
+}
+
+/// Options for showConfirm
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct ConfirmOptions {
+    /// Names the question in the `confirm_result` event.
+    pub id: String,
+    /// The dialog's title.
+    pub title: String,
+    /// The question. Wraps as prose, except a line indented by two spaces,
+    /// which is shown verbatim (a URL, a command) and widens the dialog to
+    /// keep it on one row.
+    pub message: String,
+    /// A quieter second paragraph: a path, a file list, a name.
+    #[serde(default)]
+    #[ts(optional)]
+    pub detail: Option<String>,
+    /// The answers, in order of consequence, the retreat last: Esc chooses
+    /// the last button. The dialog opens on the first one that is not
+    /// destructive.
+    pub buttons: Vec<ConfirmButton>,
+}
+
 /// Options for showActionPopup
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
@@ -8336,6 +8514,8 @@ mod fromjs_impls {
         ActionSpec,
         ActionPopupAction,
         ActionPopupOptions,
+        ConfirmButton,
+        ConfirmOptions,
         AddMenuItemOptions,
         FileExplorerMenuItemOptions,
         TabMenuItemOptions,

@@ -213,6 +213,57 @@ type BackgroundProcessResult = {
 };
 ```
 
+### `BoardCard`
+
+One card of a `Board` widget.
+
+```typescript
+type BoardCard = {
+  /**
+  * Unique across the whole board: what `select`, `activate` and
+  * `move` name the card by.
+  */
+  key: string;
+  /**
+  * The card's lines, drawn inside its border. Every card of a board
+  * should have the same number, so the cards line up across columns.
+  */
+  lines: Array<TextPropertyEntry>;
+  /**
+  * The card can be picked up with the pointer and dropped in another
+  * column or another place in its own.
+  */
+  draggable?: boolean;
+};
+```
+
+### `BoardColumn`
+
+One column of a `Board` widget.
+
+```typescript
+type BoardColumn = {
+  /**
+  * Unique among the board's columns: what `move` names it by.
+  */
+  key: string;
+  /**
+  * The column's heading line.
+  */
+  heading: TextPropertyEntry;
+  /**
+  * A theme key for the rule under the heading; omitted: the panel's
+  * border colour.
+  */
+  accent?: string;
+  /**
+  * Shown in an empty column.
+  */
+  emptyText?: string;
+  cards: Array<BoardCard>;
+};
+```
+
 ### `BufferGroupResult`
 
 Result of creating a buffer group
@@ -511,6 +562,62 @@ type CompareSide = {
   * differs.
   */
   spans: Array<[number, number] | null>;
+};
+```
+
+### `ConfirmButton`
+
+One answer in a `showConfirm` dialog.
+
+```typescript
+type ConfirmButton = {
+  /**
+  * Returned as `button_id` in the `confirm_result` event. Unique among
+  * the dialog's buttons.
+  */
+  id: string;
+  /**
+  * What the button says, spelled in full ("Open in Browser", not "(o)").
+  */
+  label: string;
+  /**
+  * The answer loses work or deletes something. A destructive button is
+  * never the one the dialog opens on.
+  */
+  destructive?: boolean;
+};
+```
+
+### `ConfirmOptions`
+
+Options for showConfirm
+
+```typescript
+type ConfirmOptions = {
+  /**
+  * Names the question in the `confirm_result` event.
+  */
+  id: string;
+  /**
+  * The dialog's title.
+  */
+  title: string;
+  /**
+  * The question. Wraps as prose, except a line indented by two spaces,
+  * which is shown verbatim (a URL, a command) and widens the dialog to
+  * keep it on one row.
+  */
+  message: string;
+  /**
+  * A quieter second paragraph: a path, a file list, a name.
+  */
+  detail?: string;
+  /**
+  * The answers, in order of consequence, the retreat last: Esc chooses
+  * the last button. The dialog opens on the first one that is not
+  * destructive.
+  */
+  buttons: Array<ConfirmButton>;
 };
 ```
 
@@ -3495,6 +3602,12 @@ type HintEntry = {
   * The human-readable label for the action.
   */
   label: string;
+  /**
+  * How much this hint is worth keeping when the bar is too narrow for
+  * all of them: the lowest go first (the earliest of equals), until the
+  * rest fit. A hint without one is never dropped.
+  */
+  priority?: number;
 };
 ```
 
@@ -5479,6 +5592,10 @@ type WidgetMutation = {
   widgetKey: string;
   index: number;
 } | {
+  "kind": "setSelectedKey";
+  widgetKey: string;
+  key: string;
+} | {
   "kind": "setNumber";
   widgetKey: string;
   value: number;
@@ -6120,6 +6237,15 @@ type WidgetSpec = {
   */
   toggleOnClick: boolean;
   /**
+  * How far one mouse-wheel notch scrolls the tree: rows of a
+  * one-row-per-node tree, screen rows of a bordered-card tree.
+  * Omitted: the editor's `mouse_wheel_scroll_lines`, walked a line
+  * at a time. Set (`1`) for a surface read row by row — a board of
+  * cards, a table — where three rows a notch skip what was being
+  * followed.
+  */
+  wheelStep?: number | null;
+  /**
   * **A table.** Columns declared here turn every node that carries
   * `cells` into a row of them: the host measures the cells, fits the
   * columns to the width layout gives the tree (the widest gives
@@ -6127,6 +6253,14 @@ type WidgetSpec = {
   * row of the titles above the tree. Empty (default): a plain tree.
   */
   columns?: Array<TableColumn>;
+  key?: string | null;
+} | {
+  "kind": "board";
+  columns: Array<BoardColumn>;
+  /**
+  * Seed: the card selected until the user moves the selection.
+  */
+  selected?: string | null;
   key?: string | null;
 } | {
   "kind": "text";

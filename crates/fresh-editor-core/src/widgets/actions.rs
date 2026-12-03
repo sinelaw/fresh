@@ -37,6 +37,7 @@ fn leaf_key_matches(spec: &WidgetSpec, target: &str) -> bool {
         | WidgetSpec::Text { key: Some(k), .. }
         | WidgetSpec::List { key: Some(k), .. }
         | WidgetSpec::Tree { key: Some(k), .. }
+        | WidgetSpec::Board { key: Some(k), .. }
         // Dropdown / Number / DualList are focusable, keyable, interactive
         // leaves too — the smart-key router (Up/Down cycle, Enter/Space open,
         // etc.) dispatches on the focused widget resolved *through this
@@ -471,6 +472,7 @@ mod tests {
             item_height: 1,
             card_borders: false,
             toggle_on_click: false,
+            wheel_step: None,
             columns: Vec::new(),
             indent_cols: 2,
             key: Some("t".into()),
@@ -512,6 +514,7 @@ mod tests {
             item_height: 1,
             card_borders: false,
             toggle_on_click: false,
+            wheel_step: None,
             columns: Vec::new(),
             indent_cols: 2,
             key: Some("t".into()),
@@ -554,6 +557,7 @@ mod tests {
             item_height: 1,
             card_borders: false,
             toggle_on_click: false,
+            wheel_step: None,
             columns: Vec::new(),
             indent_cols: 2,
             key: Some("t".into()),
@@ -619,6 +623,7 @@ mod tests {
             item_height: 1,
             card_borders: false,
             toggle_on_click: false,
+            wheel_step: None,
             columns: Vec::new(),
             indent_cols: 2,
             key: Some("t".into()),
@@ -659,6 +664,7 @@ mod tests {
             item_height: 1,
             card_borders: false,
             toggle_on_click: false,
+            wheel_step: None,
             columns: Vec::new(),
             indent_cols: 2,
             key: Some("real".into()),

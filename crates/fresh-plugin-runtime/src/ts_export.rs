@@ -18,16 +18,17 @@ use fresh_core::api::{
     ActionPopupAction, ActionPopupOptions, ActionSpec, AnimationRect, BackgroundProcessResult,
     BufferGroupResult, BufferGroupTitleSegment, BufferInfo, BufferSavedDiff, CompareHunk,
     CompareResult, CompareSide, CompositeHunk, CompositeLayoutConfig, CompositePaneStyle,
-    CompositeSourceConfig, CreateCompositeBufferOptions, CreateTerminalOptions,
-    CreateVirtualBufferInExistingSplitOptions, CreateVirtualBufferInSplitOptions,
-    CreateVirtualBufferOptions, CursorInfo, DiffBaselineResult, DirEntry, EditRule, EditRuleSet,
-    EditRuleTrigger, FormatterPackConfig, GrammarInfoSnapshot, GrepMatch, JsDiagnostic, JsPosition,
-    JsRange, JsTextPropertyEntry, KeyEventPayload, LanguagePackConfig, LayoutHints, LineDiffHunk,
-    LspServerPackConfig, OverlayColorSpec, OverlayOptions, PluginAnimationEdge,
-    PluginAnimationKind, ProcessLimitsPackConfig, ReleaseNotes, RemoteBackendInfo, ReplaceResult,
-    ScreenSize, ScrollbarMarker, SearchTakeResult, SpawnResult, SplitSnapshot, TerminalResult,
-    TerminalScreen, TextPropertiesAtCursor, TokenColor, TsHighlightSpan, ViewTokenStyle,
-    ViewTokenWire, ViewTokenWireKind, ViewportInfo, VirtualBufferResult, WindowInfo,
+    CompositeSourceConfig, ConfirmButton, ConfirmOptions, CreateCompositeBufferOptions,
+    CreateTerminalOptions, CreateVirtualBufferInExistingSplitOptions,
+    CreateVirtualBufferInSplitOptions, CreateVirtualBufferOptions, CursorInfo, DiffBaselineResult,
+    DirEntry, EditRule, EditRuleSet, EditRuleTrigger, FormatterPackConfig, GrammarInfoSnapshot,
+    GrepMatch, JsDiagnostic, JsPosition, JsRange, JsTextPropertyEntry, KeyEventPayload,
+    LanguagePackConfig, LayoutHints, LineDiffHunk, LspServerPackConfig, OverlayColorSpec,
+    OverlayOptions, PluginAnimationEdge, PluginAnimationKind, ProcessLimitsPackConfig,
+    ReleaseNotes, RemoteBackendInfo, ReplaceResult, ScreenSize, ScrollbarMarker, SearchTakeResult,
+    SpawnResult, SplitSnapshot, TerminalResult, TerminalScreen, TextPropertiesAtCursor, TokenColor,
+    TsHighlightSpan, ViewTokenStyle, ViewTokenWire, ViewTokenWireKind, ViewportInfo,
+    VirtualBufferResult, WindowInfo,
 };
 use fresh_core::command::Suggestion;
 use fresh_core::file_explorer::{
@@ -134,6 +135,8 @@ fn get_type_decl(type_name: &str) -> Option<String> {
         // UI types (ts-rs renames these with Ts prefix)
         "TsActionPopupAction" | "ActionPopupAction" => Some(decl_with_docs::<ActionPopupAction>(&cfg)),
         "ActionPopupOptions" => Some(decl_with_docs::<ActionPopupOptions>(&cfg)),
+        "ConfirmButton" => Some(decl_with_docs::<ConfirmButton>(&cfg)),
+        "ConfirmOptions" => Some(decl_with_docs::<ConfirmOptions>(&cfg)),
         "AddMenuItemOptions" => Some(decl_with_docs::<fresh_core::api::AddMenuItemOptions>(&cfg)),
         "FileExplorerMenuItemOptions" => Some(decl_with_docs::<fresh_core::api::FileExplorerMenuItemOptions>(&cfg)),
         "FileExplorerMenuScope" => Some(decl_with_docs::<fresh_core::api::FileExplorerMenuScope>(&cfg)),
@@ -209,6 +212,8 @@ fn get_type_decl(type_name: &str) -> Option<String> {
         "WidgetAction" => Some(decl_with_docs::<fresh_core::api::WidgetAction>(&cfg)),
         "WidgetMutation" => Some(decl_with_docs::<fresh_core::api::WidgetMutation>(&cfg)),
         "TreeNode" => Some(decl_with_docs::<fresh_core::api::TreeNode>(&cfg)),
+        "BoardCard" => Some(decl_with_docs::<fresh_core::api::BoardCard>(&cfg)),
+        "BoardColumn" => Some(decl_with_docs::<fresh_core::api::BoardColumn>(&cfg)),
         "TextWindowAnchor" => Some(decl_with_docs::<fresh_core::api::TextWindowAnchor>(&cfg)),
 
         // Authority — payload schema for `editor.setAuthority(...)`.
@@ -417,6 +422,8 @@ const DEPENDENCY_TYPES: &[&str] = &[
     "ActionSpec",                      // Used by executeActions
     "TsActionPopupAction",             // Used by ActionPopupOptions.actions
     "ActionPopupOptions",              // Used by showActionPopup
+    "ConfirmButton",                   // Used by ConfirmOptions.buttons
+    "ConfirmOptions",                  // Used by showConfirm
     "AddMenuItemOptions",              // Used by addMenuItem
     "FileExplorerMenuItemOptions",     // Used by addFileExplorerMenuItem
     "FileExplorerMenuScope",           // Used by FileExplorerMenuItemOptions
@@ -459,6 +466,8 @@ const DEPENDENCY_TYPES: &[&str] = &[
     "LabelAlign",         // Used by mountFloatingWidget's labelAlign option
     "Elide",              // Used by WidgetSpec::Label.elide
     "TreeNode",           // Used by WidgetSpec::Tree.nodes
+    "BoardColumn",        // Used by WidgetSpec::Board.columns
+    "BoardCard",          // Used by BoardColumn.cards
     "TextWindowAnchor",   // Used by TreeNode::windowAnchor
     "WidgetSpec",         // Used by mountWidgetPanel/updateWidgetPanel
     "WidgetPanelOptions", // Used by mountWidgetPanel
@@ -1035,6 +1044,10 @@ interface HookEventMap {
   // ── UI events ────────────────────────────────────────────────────────────
   /** The user chose an action in a popup opened with `editor.showActionPopup`. */
   action_popup_result: { popup_id: string; action_id: string };
+  /** The user answered a dialog opened with `editor.showConfirm`:
+   *  `button_id` is the chosen button's id (Esc chooses the last one), or
+   *  `""` when the dialog went away unanswered. */
+  confirm_result: { id: string; button_id: string };
   /**
    * User clicked a plugin-registered status-bar token. Subscribers
    * filter by `plugin_name` + `token_name`. Use this to re-open a
@@ -1411,6 +1424,8 @@ mod tests {
             "VirtualLineTextOverlay",
             "TsActionPopupAction",
             "ActionPopupOptions",
+            "ConfirmButton",
+            "ConfirmOptions",
             "TsHighlightSpan",
             "FileExplorerDecoration",
             "TextPropertyEntry",

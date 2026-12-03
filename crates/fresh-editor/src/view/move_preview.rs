@@ -126,7 +126,7 @@ pub fn typed_split(name: &str, typed: usize) -> (&str, &str) {
 pub fn typed_runs(name: &str, typed: usize) -> Vec<(&str, &'static str)> {
     use unicode_segmentation::UnicodeSegmentation;
     let (done, _) = typed_split(name, typed);
-    let Some((last_at, _)) = done.grapheme_indices(true).last() else {
+    let Some((last_at, _)) = done.grapheme_indices(true).next_back() else {
         return Vec::new();
     };
     // The caret stays only while characters are still arriving: a finished

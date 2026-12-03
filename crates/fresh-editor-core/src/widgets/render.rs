@@ -1127,6 +1127,41 @@ pub fn wrap_entry_between(
     }
 }
 
+/// The hints of `entries` that fit `width` cells: the lowest `priority`
+/// dropped first, the earliest of equals, until the rest fit or only hints
+/// without a priority are left.
+fn fit_hints(entries: &[HintEntry], width: Option<u32>) -> Vec<&HintEntry> {
+    use crate::primitives::display_width::str_width;
+    let size = |e: &HintEntry| {
+        let label = match e.label.is_empty() {
+            true => 0,
+            false => 1 + str_width(&e.label),
+        };
+        str_width(&e.keys) + label
+    };
+    let mut kept: Vec<&HintEntry> = entries.iter().collect();
+    let Some(width) = width else {
+        return kept;
+    };
+    let total = |xs: &[&HintEntry]| {
+        xs.iter().map(|e| size(e)).sum::<usize>() + 2 * xs.len().saturating_sub(1)
+    };
+    while total(&kept) > width as usize {
+        let least = kept
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| e.priority.map(|p| (p, i)))
+            .min();
+        match least {
+            Some((_, i)) => {
+                kept.remove(i);
+            }
+            None => break,
+        }
+    }
+    kept
+}
+
 /// Render a HintBar into a single `TextPropertyEntry`.
 ///
 /// Layout: `<keys> <label>  <keys> <label>  …`. The key portion of
@@ -1136,11 +1171,14 @@ pub fn wrap_entry_between(
 /// This replaces the per-plugin hand-rolled footer at e.g.
 /// `crates/fresh-editor/plugins/search_replace.ts:535–541`,
 /// `audit_mode.ts:1068–1158`, `pkg.ts:2136–2145`.
-pub fn render_hint_bar(entries: &[HintEntry]) -> TextPropertyEntry {
+///
+/// `width` is the bar's width in cells: hints are dropped by their
+/// `priority` until the rest fit (`None`: all of them, however wide).
+pub fn render_hint_bar(entries: &[HintEntry], width: Option<u32>) -> TextPropertyEntry {
     let separator = "  ";
     let mut text = String::new();
     let mut overlays = Vec::new();
-    for (i, entry) in entries.iter().enumerate() {
+    for (i, entry) in fit_hints(entries, width).into_iter().enumerate() {
         if i > 0 {
             text.push_str(separator);
         }
@@ -3265,10 +3303,9 @@ pub fn render_tree_row(
     }
 }
 
-/// Ink a card content row's two side bars `│` in [`KEY_CARD_RING_FG`]. The
-/// bars are the row's first and last; everything between keeps its own ink.
-fn ring_side_overlays(e: &mut TextPropertyEntry) {
-    let bar = '│';
+/// Ink a card content row's two side bars (`bar`, the row's first and last)
+/// in `ink`; everything between keeps its own.
+fn ring_side_overlays(e: &mut TextPropertyEntry, bar: char, ink: &str) {
     let bars: HashSet<usize> = [e.text.find(bar), e.text.rfind(bar)]
         .into_iter()
         .flatten()
@@ -3278,7 +3315,7 @@ fn ring_side_overlays(e: &mut TextPropertyEntry) {
             start: pos,
             end: pos + bar.len_utf8(),
             style: OverlayOptions {
-                fg: Some(OverlayColorSpec::theme_key(KEY_CARD_RING_FG)),
+                fg: Some(OverlayColorSpec::theme_key(ink)),
                 ..Default::default()
             },
             properties: Default::default(),
@@ -3395,7 +3432,7 @@ fn render_tree_card(node: &TreeNode, item_height: u32, panel_width: u32) -> Rend
         }
         let mut e = wrap_entry_between(src, inner_width, "│", "│");
         strip_trailing_newline(&mut e);
-        ring_side_overlays(&mut e);
+        ring_side_overlays(&mut e, '│', KEY_CARD_RING_FG);
         if !indent.is_empty() {
             e.text.insert_str(0, &indent);
             for o in e.inline_overlays.iter_mut() {
@@ -3428,6 +3465,107 @@ fn render_tree_card(node: &TreeNode, item_height: u32, panel_width: u32) -> Rend
         action_range: None,
         extra_entries,
     }
+}
+
+/// How many rows a `Board` card with `lines` takes: its lines (at least
+/// one) and its top and bottom borders.
+pub fn board_card_rows(lines: &[TextPropertyEntry]) -> u32 {
+    lines.len().max(1) as u32 + 2
+}
+
+/// A `Board` card's rows at `width` columns: its border and its lines, as
+/// a card tree draws a card ([`render_tree_card`]) — the same box, so a board
+/// and the dock's cards look alike. [`board_card_rows`] rows.
+pub fn render_board_card(lines: &[TextPropertyEntry], width: u32) -> Vec<TextPropertyEntry> {
+    let mut lines = lines.iter().cloned();
+    let first = lines
+        .next()
+        .unwrap_or_else(|| TextPropertyEntry::text(String::new()));
+    let extra: Vec<TextPropertyEntry> = lines.collect();
+    let height = (extra.len() + 1) as u32;
+    let node = TreeNode {
+        text: first,
+        depth: 0,
+        has_children: false,
+        flush: true,
+        draggable: false,
+        checked: None,
+        extra_lines: extra,
+        window_anchor: None,
+        action: None,
+        cells: Vec::new(),
+    };
+    let r = render_tree_card(&node, height, width);
+    let mut rows = Vec::with_capacity(height as usize + 2);
+    rows.push(r.entry);
+    rows.extend(r.extra_entries);
+    rows
+}
+
+/// The rows of a gap a dragged card leaves or opens on a `Board`: an
+/// outline in dashes `rows` tall, growing as it opens and shrinking as it
+/// closes — the accent where the card would land, with the card's lines
+/// dimmed inside once it is all the way open, and the plain ring where it
+/// was lifted from. A gap one row tall is a blank row.
+pub fn render_board_gap(
+    gap: &fresh_core::api::BoardGap,
+    lines: &[TextPropertyEntry],
+    width: u32,
+) -> Vec<TextPropertyEntry> {
+    let blank = || TextPropertyEntry::text(String::new());
+    if gap.rows < 2 {
+        return (0..gap.rows).map(|_| blank()).collect();
+    }
+    let open = gap.rows >= gap.full;
+    let ink = match gap.landing {
+        true => KEY_CARD_SELECTED_FG,
+        false => KEY_CARD_RING_FG,
+    };
+    let w = (width as usize).max(4);
+    let edge = |l: char, r: char| {
+        let mut t = String::with_capacity(w * 3);
+        t.push(l);
+        t.extend(std::iter::repeat_n('┄', w - 2));
+        t.push(r);
+        let mut e = TextPropertyEntry::text(t);
+        e.style = Some(OverlayOptions {
+            fg: Some(OverlayColorSpec::theme_key(ink)),
+            ..Default::default()
+        });
+        e
+    };
+    // A side row: its bars in the gap's ink, its inside empty.
+    let mut side = TextPropertyEntry::text(format!("┆{}┆", " ".repeat(w - 2)));
+    ring_side_overlays(&mut side, '┆', ink);
+    // All the way open where the card would land: the card itself, laid out
+    // as it will be, drawn in dashes and dimmed.
+    if gap.landing && open {
+        return render_board_card(lines, width)
+            .into_iter()
+            .map(|mut e| {
+                e.text = e.text.replace('─', "┄").replace('│', "┆");
+                let border = e.text.starts_with('╭') || e.text.starts_with('╰');
+                e.inline_overlays.clear();
+                e.style = Some(OverlayOptions {
+                    fg: Some(OverlayColorSpec::theme_key(match border {
+                        true => ink,
+                        false => KEY_COMPLETION_DIM_FG,
+                    })),
+                    ..Default::default()
+                });
+                if !border {
+                    ring_side_overlays(&mut e, '┆', ink);
+                }
+                e
+            })
+            .collect();
+    }
+    let mut rows = vec![edge('╭', '╮')];
+    for _ in 0..gap.rows.saturating_sub(2) {
+        rows.push(side.clone());
+    }
+    rows.push(edge('╰', '╯'));
+    rows
 }
 
 /// Output of `render_text_input` — the rendered entry plus the
@@ -3499,9 +3637,9 @@ pub fn render_text_input(
     placeholder: Option<&str>,
     max_visible_chars: u32,
     field_width: u32,
-    full_width: bool,
     scroll_chars: u32,
 ) -> RenderedTextInput {
+    use crate::primitives::display_width::{char_width, str_width};
     // Placeholder visibility: the value-empty state, regardless of
     // focus. The placeholder remains in the field until the user
     // types something — a focused-empty input still shows the
@@ -3539,120 +3677,101 @@ pub fn render_text_input(
         let cursor = if focused { Some(0usize) } else { None };
         (inner, cursor)
     } else if show_placeholder {
-        // Constant-width placeholder: pad / truncate the hint to
-        // the same total_inner width the value would occupy, so
-        // the bracketed field has a stable visual size whether
-        // the user has typed yet or not. Same `pad_extra = 1`
-        // rule as the value path (under `full_width`) so the
-        // closing bracket doesn't shift on focus.
-        let target = field_width as usize;
-        let pad_extra = if focused || full_width { 1 } else { 0 };
-        let total_inner = target + pad_extra;
-        let raw = placeholder.unwrap_or("");
-        let raw_chars: Vec<char> = raw.chars().collect();
-        let inner = if raw_chars.len() <= total_inner {
-            let mut s = raw.to_string();
-            while s.chars().count() < total_inner {
-                s.push(' ');
-            }
-            s
-        } else {
-            // Tail-truncate the placeholder with `…` so a long
-            // hint doesn't bleed past the field.
-            let keep = total_inner.saturating_sub(1);
-            let prefix: String = raw_chars.iter().take(keep).collect();
-            format!("{}…", prefix)
-        };
+        // Constant-width placeholder: the hint fitted to the width the
+        // value would take (cut with `…`), so the bracketed field has one
+        // size whether the user has typed yet or not.
+        let inner = fit_label(
+            placeholder.unwrap_or(""),
+            field_width as usize + 1,
+            LabelAlign::Left,
+        );
         let cursor = if focused { Some(0usize) } else { None };
         (inner, cursor)
     } else if field_width > 0 {
-        // Constant-width. Visible value occupies `target` chars;
-        // when focused (or when the caller asked for `full_width`,
-        // which stabilises the visual width across focus
-        // transitions) we add one trailing pad space so the cursor
-        // never lands on the closing bracket.
+        // Constant-width, in terminal columns (a CJK character or an
+        // emoji takes two). The value gets `target` columns and one
+        // trailing pad column follows it, focused or not, so the caret
+        // never lands on the closing bracket and the `]` — with whatever
+        // follows it on the row — stays put as focus comes and goes.
         let target = field_width as usize;
-        let pad_extra = if focused || full_width { 1 } else { 0 };
-        let total_inner = target + pad_extra;
-        let value_chars: Vec<char> = value.chars().collect();
-        if value_chars.len() <= target {
-            // Short or exact-fit value: pad with trailing spaces
-            // to total_inner. Cursor at byte k of value lands at
-            // byte k of inner.
-            // The deficit is known: counting the string again after every
-            // space made this quadratic, and unbounded when a caller asked
-            // for an unbounded width.
-            let mut padded = value.to_string();
-            padded.extend(std::iter::repeat_n(
-                ' ',
-                total_inner.saturating_sub(value_chars.len()),
-            ));
-            (padded, Some(raw_cursor_byte))
+        let total_inner = target + 1;
+        let pad = |s: String| {
+            let w = str_width(&s);
+            let mut s = s;
+            s.extend(std::iter::repeat_n(' ', total_inner.saturating_sub(w)));
+            s
+        };
+        if str_width(value) <= target {
+            // Short or exact-fit value: the caret at byte k of the value is
+            // at byte k of `inner`.
+            (pad(value.to_string()), Some(raw_cursor_byte))
         } else {
-            // Long value: a `target`-wide window slides over it,
-            // following the caret, with `…` on whichever end is cut
-            // off. Before this the field was pinned to the *tail* and
-            // a caret in the hidden head was clamped to the first
-            // visible char — so Home / Left / Ctrl+Left walked the
-            // caret back through text that was never painted, and the
-            // start of a long value could not be seen while editing
-            // it. When focused, a trailing pad space follows the
-            // window (the caret parks there at end-of-value).
-            let n = value_chars.len();
-            // Byte offset of every char boundary, so a window edge
-            // (a char index) slices the value without re-walking it.
-            let mut char_bytes: Vec<usize> = Vec::with_capacity(n + 1);
-            let mut acc = 0usize;
-            for ch in &value_chars {
-                char_bytes.push(acc);
-                acc += ch.len_utf8();
-            }
-            char_bytes.push(acc);
-            // The caret as a char index; a byte offset that lands
-            // mid-char (a malformed cursor) rounds down to its char.
-            let cursor_char = char_bytes
-                .iter()
-                .rposition(|&b| b <= raw_cursor_byte)
-                .unwrap_or(0);
-            // Columns a window starting at `start` can spend on value
-            // chars, and whether it needs a closing `…`: each cut end
-            // costs one column, and the right `…` is only worth
-            // painting if a value char still fits beside it.
-            let window_at = |start: usize| -> (usize, bool) {
-                let budget = target.saturating_sub(usize::from(start > 0));
-                if budget >= 2 && start + budget < n {
-                    (budget - 1, true)
-                } else {
-                    (budget, false)
-                }
+            // Long value: a `target`-column window slides over it,
+            // following the caret, with `…` on whichever end is cut off.
+            // The view holds still while the caret moves inside it and
+            // slides only when the caret would leave. Unfocused, it shows
+            // the value's start. Every step below walks at most the
+            // window's width of characters.
+            let chars: Vec<(usize, char)> = value.char_indices().collect();
+            let n = chars.len();
+            let w = |i: usize| char_width(chars[i].1);
+            let byte = |i: usize| chars.get(i).map_or(value.len(), |c| c.0);
+            // The caret as a char index (a mid-char offset rounds down).
+            let caret = chars
+                .partition_point(|c| c.0 <= raw_cursor_byte)
+                .saturating_sub(1);
+            let caret = if raw_cursor_byte >= value.len() {
+                n
+            } else {
+                caret
             };
-            // Never scroll past the point where the window still ends
-            // at the value's end — no blank columns at the tail.
-            let max_start = n.saturating_sub(target.saturating_sub(1));
-            let mut start = (scroll_chars as usize).min(max_start);
-            // Follow the caret: pull the window back when the caret
-            // walks off the head, push it on when it walks off the
-            // tail, and otherwise leave it exactly where the user left
-            // it. Moving `start` can add or drop an `…`, which changes
-            // the column budget, so re-check — it settles in two
-            // passes.
-            for _ in 0..3 {
-                let (cap, _) = window_at(start);
-                let end = (start + cap).min(n);
-                if cursor_char < start {
-                    start = cursor_char;
-                } else if cursor_char > end || (cursor_char == end && end < n) {
-                    // Park the caret on the window's last column.
-                    start = (cursor_char + 1).saturating_sub(cap).min(max_start);
-                } else {
-                    break;
+            // The chars from `from` that fit in `cols` columns.
+            let fit = |from: usize, cols: usize| {
+                let (mut end, mut used) = (from, 0);
+                while end < n && used + w(end) <= cols {
+                    used += w(end);
+                    end += 1;
+                }
+                end
+            };
+            // Walking back from `to`, the first char of a run that fits
+            // in `cols` columns.
+            let back = |to: usize, cols: usize| {
+                let (mut from, mut used) = (to, 0);
+                while from > 0 && used + w(from - 1) <= cols {
+                    used += w(from - 1);
+                    from -= 1;
+                }
+                from
+            };
+            // Past this start the window would end at the value's end with
+            // blank columns after it (the value is longer than the field,
+            // so any start that reaches the end has a `…` before it).
+            let last_start = back(n, target.saturating_sub(1));
+            let mut start = 0;
+            if focused {
+                start = (scroll_chars as usize).min(caret);
+                // The caret's own char (or the pad column, at the end) must
+                // be inside the window: each cut end costs a column.
+                let shown = (caret + 1).min(n);
+                let room = target
+                    .saturating_sub(usize::from(start > 0))
+                    .saturating_sub(usize::from(shown < n));
+                if fit(start, room) < shown {
+                    let room = target.saturating_sub(1 + usize::from(shown < n));
+                    start = back(shown, room).min(caret);
                 }
             }
-            let (cap, right_ellipsis) = window_at(start);
-            let end = (start + cap).min(n);
+            start = start.min(last_start);
+            let budget = target.saturating_sub(usize::from(start > 0));
+            let mut end = fit(start, budget);
+            let right_ellipsis = end < n && budget >= 2;
+            if right_ellipsis {
+                end = fit(start, budget - 1);
+            }
             let left_ellipsis = start > 0;
-            let (start_byte, end_byte) = (char_bytes[start], char_bytes[end]);
-            let mut s = String::with_capacity(2 * "…".len() + (end_byte - start_byte) + pad_extra);
+            let (start_byte, end_byte) = (byte(start), byte(end));
+            let mut s = String::with_capacity(2 * "…".len() + (end_byte - start_byte));
             if left_ellipsis {
                 s.push('…');
             }
@@ -3660,25 +3779,15 @@ pub fn render_text_input(
             if right_ellipsis {
                 s.push('…');
             }
-            for _ in 0..pad_extra {
-                s.push(' ');
-            }
-            // Cursor: inside the window it translates straight
-            // through; outside it (a stale offset the follow loop
-            // could not reach, e.g. a 1-column field) it clamps to
-            // the nearest visible edge.
+            // Cursor: inside the window it translates straight through;
+            // outside it (unfocused, or a 1-column field) it clamps to the
+            // nearest visible edge.
             let lead = if left_ellipsis { "…".len() } else { 0 };
-            let cursor_in_inner = if raw_cursor_byte <= start_byte {
-                lead
-            } else if raw_cursor_byte >= end_byte {
-                lead + (end_byte - start_byte)
-            } else {
-                lead + (raw_cursor_byte - start_byte)
-            };
+            let cursor_in_inner = lead + raw_cursor_byte.clamp(start_byte, end_byte) - start_byte;
             value_dropped_bytes = start_byte;
             ellipsis_bytes = lead;
             scroll_out = start as u32;
-            (s, Some(cursor_in_inner))
+            (pad(s), Some(cursor_in_inner))
         }
     } else if max_visible_chars > 0 && value.chars().count() > max_visible_chars as usize {
         // Legacy max_visible_chars path: tail-truncate with `…`
@@ -4650,13 +4759,15 @@ pub mod tests {
             HintEntry {
                 keys: "Tab".into(),
                 label: "next".into(),
+                priority: None,
             },
             HintEntry {
                 keys: "Esc".into(),
                 label: "close".into(),
+                priority: None,
             },
         ];
-        let entry = render_hint_bar(&entries);
+        let entry = render_hint_bar(&entries, None);
         assert_eq!(entry.text, "Tab next  Esc close");
         assert_eq!(entry.inline_overlays.len(), 2);
         // First overlay covers "Tab" (bytes 0..3).
@@ -4672,9 +4783,38 @@ pub mod tests {
         let entries = vec![HintEntry {
             keys: "?".into(),
             label: "".into(),
+            priority: None,
         }];
-        let entry = render_hint_bar(&entries);
+        let entry = render_hint_bar(&entries, None);
         assert_eq!(entry.text, "?");
+    }
+
+    #[test]
+    fn hint_bar_drops_the_least_worth_keeping_until_it_fits() {
+        let hint = |keys: &str, label: &str, priority: Option<u8>| HintEntry {
+            keys: keys.into(),
+            label: label.into(),
+            priority,
+        };
+        let entries = vec![
+            hint("Enter", "open", Some(9)),
+            hint("M-n", "next", Some(3)),
+            hint("M-m", "move", Some(3)),
+            hint("Esc", "close", None),
+        ];
+        let all = "Enter open  M-n next  M-m move  Esc close";
+        assert_eq!(render_hint_bar(&entries, None).text, all);
+        assert_eq!(render_hint_bar(&entries, Some(all.len() as u32)).text, all);
+        assert_eq!(
+            render_hint_bar(&entries, Some(all.len() as u32 - 1)).text,
+            "Enter open  M-m move  Esc close",
+            "the earliest of the lowest goes first"
+        );
+        assert_eq!(
+            render_hint_bar(&entries, Some(5)).text,
+            "Esc close",
+            "a hint without a priority stays, fitting or not"
+        );
     }
 
     #[test]
@@ -4752,7 +4892,7 @@ pub mod tests {
 
     #[test]
     fn text_input_renders_value_in_brackets() {
-        let entry = render_text_input("hello", -1, None, false, "", None, 0, 0, false, 0).entry;
+        let entry = render_text_input("hello", -1, None, false, "", None, 0, 0, 0).entry;
         assert_eq!(entry.text, "[hello]");
         // Unfocused still carries the field background — that is the
         // whole point of it: an input has to look editable before
@@ -4764,8 +4904,7 @@ pub mod tests {
 
     #[test]
     fn text_input_with_label_prefixes_with_label_space() {
-        let entry =
-            render_text_input("foo", -1, None, false, "Search:", None, 0, 0, false, 0).entry;
+        let entry = render_text_input("foo", -1, None, false, "Search:", None, 0, 0, 0).entry;
         assert_eq!(entry.text, "Search: [foo]");
     }
 
@@ -4790,7 +4929,7 @@ pub mod tests {
         // `len() == 1` for both made this test a tripwire on the very
         // fix that put the band there.
         for focused in [true, false] {
-            let entry = render_text_input("x", -1, None, focused, "", None, 0, 0, false, 0).entry;
+            let entry = render_text_input("x", -1, None, focused, "", None, 0, 0, 0).entry;
             assert_eq!(
                 overlays_with_bg(&entry, KEY_INPUT_BG).len(),
                 1,
@@ -4806,7 +4945,7 @@ pub mod tests {
         // into a buffer — the hardware cursor belongs to the document
         // and stays in its margin — so a focused field marks its own
         // frame: the two bracket cells, and nothing else on the row.
-        let entry = render_text_input("x", -1, None, true, "", None, 0, 0, false, 0).entry;
+        let entry = render_text_input("x", -1, None, true, "", None, 0, 0, 0).entry;
         let bands = overlays_with_bg(&entry, KEY_FOCUSED_BG);
         assert_eq!(bands.len(), 2, "one band per bracket");
         let n = entry.text.len();
@@ -4818,7 +4957,7 @@ pub mod tests {
             "closing bracket"
         );
 
-        let unfocused = render_text_input("x", -1, None, false, "", None, 0, 0, false, 0).entry;
+        let unfocused = render_text_input("x", -1, None, false, "", None, 0, 0, 0).entry;
         assert!(
             overlays_with_bg(&unfocused, KEY_FOCUSED_BG).is_empty(),
             "an unfocused field carries no band"
@@ -4829,19 +4968,8 @@ pub mod tests {
     fn text_input_focused_with_selection_adds_selection_bg_overlay() {
         // Focused + selection range → input-bg overlay AND a
         // selection-bg overlay scoped to the selected bytes.
-        let entry = render_text_input(
-            "hello world",
-            5,
-            Some((0, 5)),
-            true,
-            "",
-            None,
-            0,
-            0,
-            false,
-            0,
-        )
-        .entry;
+        let entry =
+            render_text_input("hello world", 5, Some((0, 5)), true, "", None, 0, 0, 0).entry;
         // First char is at byte 1 (after `[`); selection over
         // bytes 0..5 of value → entry bytes 1..6.
         let sel = entry
@@ -4860,8 +4988,7 @@ pub mod tests {
     fn text_input_unfocused_skips_selection_overlay() {
         // Selection only paints when focused — an inactive widget
         // shows no highlight.
-        let entry =
-            render_text_input("hello", -1, Some((0, 5)), false, "", None, 0, 0, false, 0).entry;
+        let entry = render_text_input("hello", -1, Some((0, 5)), false, "", None, 0, 0, 0).entry;
         let has_sel_overlay = entry.inline_overlays.iter().any(|o| {
             o.style.bg.as_ref().and_then(|c| c.as_theme_key()) == Some("ui.text_input_selection_bg")
         });
@@ -4926,7 +5053,7 @@ pub mod tests {
         // *within entry.text*. text = "[abc ]" (focused → trailing
         // pad space). 'a' at byte 1, 'b' at 2, 'c' at 3 — so a
         // cursor at value-byte 1 lands at entry-byte 2.
-        let r = render_text_input("abc", 1, None, true, "", None, 0, 0, false, 0);
+        let r = render_text_input("abc", 1, None, true, "", None, 0, 0, 0);
         assert_eq!(r.cursor_byte_in_entry, Some(2));
     }
 
@@ -4937,7 +5064,7 @@ pub mod tests {
         // overlaps the closing bracket. text = "[ab ]" → cursor
         // at value-byte 2 lands at entry-byte 3 (the space), not
         // at byte 4 (the `]`).
-        let r = render_text_input("ab", 2, None, true, "", None, 0, 0, false, 0);
+        let r = render_text_input("ab", 2, None, true, "", None, 0, 0, 0);
         assert_eq!(r.entry.text, "[ab ]");
         assert_eq!(r.cursor_byte_in_entry, Some(3));
         assert_ne!(r.cursor_byte_in_entry, Some(4), "must not overlap ]");
@@ -4945,8 +5072,7 @@ pub mod tests {
 
     #[test]
     fn text_input_unfocused_empty_shows_placeholder_in_muted() {
-        let entry =
-            render_text_input("", -1, None, false, "", Some("type here"), 0, 0, false, 0).entry;
+        let entry = render_text_input("", -1, None, false, "", Some("type here"), 0, 0, 0).entry;
         assert_eq!(entry.text, "[type here]");
         // Placeholder gets a muted-fg italic overlay.
         let placeholder_overlay = entry
@@ -4964,17 +5090,40 @@ pub mod tests {
         // New behaviour: placeholder remains visible while focused
         // until the user types something. Cursor parks at byte 0
         // of the placeholder so the first keystroke replaces it.
-        let r = render_text_input("", -1, None, true, "", Some("type here"), 0, 0, false, 0);
+        let r = render_text_input("", -1, None, true, "", Some("type here"), 0, 0, 0);
         assert_eq!(r.entry.text, "[type here]");
         assert_eq!(r.cursor_byte_in_entry, Some(1));
     }
 
     #[test]
     fn text_input_field_width_pads_short_value_unfocused() {
-        // field_width=10, unfocused, not full_width → inner is 10
-        // chars (no extra cursor-park pad).
-        let r = render_text_input("hi", 2, None, false, "", None, 0, 10, false, 0);
-        assert_eq!(r.entry.text, "[hi        ]");
+        // field_width=10, unfocused → inner is 10 + the cursor-park
+        // column, the same as focused: the `]` does not move with focus.
+        let r = render_text_input("hi", 2, None, false, "", None, 0, 10, 0);
+        assert_eq!(r.entry.text, "[hi         ]");
+        let f = render_text_input("hi", 2, None, true, "", None, 0, 10, 0);
+        assert_eq!(f.entry.text, r.entry.text);
+    }
+
+    #[test]
+    fn text_input_field_width_counts_columns_not_chars() {
+        // Two-column characters: 4 of them fill 8 of the 10 columns.
+        let r = render_text_input("世界世界", -1, None, false, "", None, 0, 10, 0);
+        assert_eq!(r.entry.text, "[世界世界   ]");
+        // Too wide for the field: the window ends in `…` and the `]`
+        // still sits at column 12.
+        let long = render_text_input("日本語のタイトルです", -1, None, false, "", None, 0, 10, 0);
+        assert_eq!(
+            crate::primitives::display_width::str_width(&long.entry.text),
+            13,
+            "{}",
+            long.entry.text
+        );
+        assert!(
+            long.entry.text.starts_with("[日本語の…"),
+            "{}",
+            long.entry.text
+        );
     }
 
     #[test]
@@ -4982,7 +5131,7 @@ pub mod tests {
         // field_width=10, focused, value fills exactly 10 → inner
         // is 11 chars (10 + 1 cursor-park space) so the cursor at
         // end-of-value never lands on `]`.
-        let r = render_text_input("0123456789", 10, None, true, "", None, 0, 10, false, 0);
+        let r = render_text_input("0123456789", 10, None, true, "", None, 0, 10, 0);
         assert_eq!(r.entry.text, "[0123456789 ]");
         // Cursor at byte 10 of value → byte 10 of inner → byte 11
         // of entry.text (after `[`). That's the cursor-park space,
@@ -4992,19 +5141,23 @@ pub mod tests {
     }
 
     #[test]
-    fn text_input_field_width_full_width_pads_to_same_size_when_unfocused() {
-        // full_width=true makes the inner reserve the cursor-park
-        // space whether or not the input is focused, so the field
-        // doesn't "jump" wider on focus.
-        let r = render_text_input("hi", -1, None, false, "", None, 0, 10, true, 0);
-        assert_eq!(r.entry.text, "[hi         ]"); // 10 + 1 trailing pad
-    }
-
-    #[test]
     fn text_input_field_width_head_truncates_long_value() {
-        // 30-char value, field_width=10, unfocused → keep last 9
-        // chars + `…`; no pad space.
+        // 30-char value, field_width=10, focused with the caret at
+        // the end → the window shows the tail after a `…`.
         let r = render_text_input(
+            "0123456789abcdefghijklmnopqrst",
+            30,
+            None,
+            true,
+            "",
+            None,
+            0,
+            10,
+            0,
+        );
+        assert!(r.entry.text.contains("…lmnopqrst"), "{}", r.entry.text);
+        // Unfocused, the same field reads from the start.
+        let u = render_text_input(
             "0123456789abcdefghijklmnopqrst",
             30,
             None,
@@ -5013,10 +5166,9 @@ pub mod tests {
             None,
             0,
             10,
-            false,
             0,
         );
-        assert!(r.entry.text.contains("…lmnopqrst"));
+        assert!(u.entry.text.starts_with("[012345678…"), "{}", u.entry.text);
     }
 
     #[test]
@@ -5025,7 +5177,7 @@ pub mod tests {
         // window scrolls home so the caret sits on the value's first
         // char — it used to clamp to just right of a `…` that never
         // moved, leaving the head of the value unreachable on screen.
-        let r = render_text_input("abcdefghij", 0, None, true, "", None, 0, 5, false, 9);
+        let r = render_text_input("abcdefghij", 0, None, true, "", None, 0, 5, 9);
         // Inner = `abcd…` (4 value chars + the cut-tail marker) plus
         // the focused pad space; `[` precedes it in `entry.text`.
         assert_eq!(r.entry.text, "[abcd… ]");
@@ -5041,7 +5193,7 @@ pub mod tests {
     fn text_input_field_width_window_holds_still_while_the_caret_moves_inside_it() {
         // Window parked at char 5 (`fghi` + markers). A caret inside
         // it moves without dragging the view along.
-        let r = render_text_input("abcdefghijklmn", 7, None, true, "", None, 0, 6, false, 5);
+        let r = render_text_input("abcdefghijklmn", 7, None, true, "", None, 0, 6, 5);
         assert_eq!(r.entry.text, "[…fghi… ]");
         assert_eq!(r.scroll_chars, 5);
         // Caret on 'h' = value byte 7 = 2 chars past the window start,
@@ -5056,7 +5208,7 @@ pub mod tests {
         // Caret one char left of the window start pulls the window
         // back by exactly that much — a Left-key walk scrolls the
         // value smoothly instead of stopping dead.
-        let r = render_text_input("abcdefghijklmn", 4, None, true, "", None, 0, 6, false, 5);
+        let r = render_text_input("abcdefghijklmn", 4, None, true, "", None, 0, 6, 5);
         assert_eq!(r.scroll_chars, 4);
         assert_eq!(r.entry.text, "[…efgh… ]");
         assert_eq!(r.cursor_byte_in_entry, Some(1 + "…".len()));
@@ -5067,7 +5219,7 @@ pub mod tests {
         // Caret past the window's last column pushes the window on so
         // the caret stays painted (typing at the tail, End, a click
         // beyond the view).
-        let r = render_text_input("abcdefghijklmn", 14, None, true, "", None, 0, 6, false, 0);
+        let r = render_text_input("abcdefghijklmn", 14, None, true, "", None, 0, 6, 0);
         // Window at the far end: `…jklmn` + the caret's pad space.
         assert_eq!(r.entry.text, "[…jklmn ]");
         assert_eq!(r.scroll_chars, 9);
@@ -5079,7 +5231,7 @@ pub mod tests {
         // Value trimmed back under the field width: the window snaps
         // home and the persisted offset clears, so the field doesn't
         // stay scrolled off a value it can show whole.
-        let r = render_text_input("abc", 3, None, true, "", None, 0, 6, false, 9);
+        let r = render_text_input("abc", 3, None, true, "", None, 0, 6, 9);
         assert_eq!(r.entry.text, "[abc    ]");
         assert_eq!(r.scroll_chars, 0);
     }
@@ -5091,7 +5243,7 @@ pub mod tests {
         // and the wide chars before it.
         let value = "αβγδεζηθικλμ";
         let caret = value.char_indices().nth(6).unwrap().0; // before 'η'
-        let r = render_text_input(value, caret as i32, None, true, "", None, 0, 5, false, 8);
+        let r = render_text_input(value, caret as i32, None, true, "", None, 0, 5, 8);
         assert_eq!(r.scroll_chars, 6);
         assert_eq!(r.entry.text, "[…ηθι… ]");
         assert_eq!(r.cursor_byte_in_entry, Some(1 + "…".len()));
@@ -5101,7 +5253,7 @@ pub mod tests {
     #[test]
     fn text_input_truncates_long_value_keeping_tail_visible() {
         let value: String = "0123456789abcdefghij".to_string();
-        let entry = render_text_input(&value, -1, None, false, "", None, 6, 0, false, 0).entry;
+        let entry = render_text_input(&value, -1, None, false, "", None, 6, 0, 0).entry;
         // Tail-truncated to "…fghij" (max=6, take=5 chars).
         assert_eq!(entry.text, "[…fghij]");
     }
@@ -5298,6 +5450,7 @@ pub mod tests {
             item_height: 1,
             card_borders: false,
             toggle_on_click: false,
+            wheel_step: None,
             columns: Vec::new(),
             indent_cols: 2,
             key: key.map(|s| s.to_string()),

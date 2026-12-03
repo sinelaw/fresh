@@ -56,6 +56,9 @@ pub enum PromptType {
     /// Plugin-controlled prompt with custom type identifier
     /// The string identifier is used to filter hooks in plugin code
     Plugin { custom_type: String },
+    /// A plugin's question in the confirmation dialog (`editor.showConfirm`).
+    /// Its answer — a button's id — fires `confirm_result` under this `id`.
+    PluginConfirm { id: String },
     /// LSP Rename operation
     /// Stores the original text, start/end positions in buffer, and overlay handle
     LspRename {

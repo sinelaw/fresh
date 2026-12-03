@@ -1154,6 +1154,54 @@ type ActionPopupOptions = {
 	buffer_id?: number;
 };
 /**
+* One answer in a `showConfirm` dialog.
+*/
+type ConfirmButton = {
+	/**
+	* Returned as `button_id` in the `confirm_result` event. Unique among
+	* the dialog's buttons.
+	*/
+	id: string;
+	/**
+	* What the button says, spelled in full ("Open in Browser", not "(o)").
+	*/
+	label: string;
+	/**
+	* The answer loses work or deletes something. A destructive button is
+	* never the one the dialog opens on.
+	*/
+	destructive?: boolean;
+};
+/**
+* Options for showConfirm
+*/
+type ConfirmOptions = {
+	/**
+	* Names the question in the `confirm_result` event.
+	*/
+	id: string;
+	/**
+	* The dialog's title.
+	*/
+	title: string;
+	/**
+	* The question. Wraps as prose, except a line indented by two spaces,
+	* which is shown verbatim (a URL, a command) and widens the dialog to
+	* keep it on one row.
+	*/
+	message: string;
+	/**
+	* A quieter second paragraph: a path, a file list, a name.
+	*/
+	detail?: string;
+	/**
+	* The answers, in order of consequence, the retreat last: Esc chooses
+	* the last button. The dialog opens on the first one that is not
+	* destructive.
+	*/
+	buttons: Array<ConfirmButton>;
+};
+/**
 * Options for `editor.addMenuItem` — one plugin-contributed row in an
 * existing menu bar menu.
 *
@@ -2115,6 +2163,12 @@ type HintEntry = {
 	* The human-readable label for the action.
 	*/
 	label: string;
+	/**
+	* How much this hint is worth keeping when the bar is too narrow for
+	* all of them: the lowest go first (the earliest of equals), until the
+	* rest fit. A hint without one is never dropped.
+	*/
+	priority?: number;
 };
 /**
 * Visual role for a `Button`. Maps to theme keys at render time —
@@ -2237,6 +2291,49 @@ type TreeNode = {
 	* (a group heading) is drawn from `text` across the whole row.
 	*/
 	cells?: Array<TableCell>;
+};
+/**
+* One column of a `Board` widget.
+*/
+type BoardColumn = {
+	/**
+	* Unique among the board's columns: what `move` names it by.
+	*/
+	key: string;
+	/**
+	* The column's heading line.
+	*/
+	heading: TextPropertyEntry;
+	/**
+	* A theme key for the rule under the heading; omitted: the panel's
+	* border colour.
+	*/
+	accent?: string;
+	/**
+	* Shown in an empty column.
+	*/
+	emptyText?: string;
+	cards: Array<BoardCard>;
+};
+/**
+* One card of a `Board` widget.
+*/
+type BoardCard = {
+	/**
+	* Unique across the whole board: what `select`, `activate` and
+	* `move` name the card by.
+	*/
+	key: string;
+	/**
+	* The card's lines, drawn inside its border. Every card of a board
+	* should have the same number, so the cards line up across columns.
+	*/
+	lines: Array<TextPropertyEntry>;
+	/**
+	* The card can be picked up with the pointer and dropped in another
+	* column or another place in its own.
+	*/
+	draggable?: boolean;
 };
 /**
 * How a row asks to be windowed when it is wider than the panel.
@@ -2774,6 +2871,15 @@ type WidgetSpec = {
 	*/
 	toggleOnClick: boolean;
 	/**
+	* How far one mouse-wheel notch scrolls the tree: rows of a
+	* one-row-per-node tree, screen rows of a bordered-card tree.
+	* Omitted: the editor's `mouse_wheel_scroll_lines`, walked a line
+	* at a time. Set (`1`) for a surface read row by row — a board of
+	* cards, a table — where three rows a notch skip what was being
+	* followed.
+	*/
+	wheelStep?: number | null;
+	/**
 	* **A table.** Columns declared here turn every node that carries
 	* `cells` into a row of them: the host measures the cells, fits the
 	* columns to the width layout gives the tree (the widest gives
@@ -2781,6 +2887,14 @@ type WidgetSpec = {
 	* row of the titles above the tree. Empty (default): a plain tree.
 	*/
 	columns?: Array<TableColumn>;
+	key?: string | null;
+} | {
+	"kind": "board";
+	columns: Array<BoardColumn>;
+	/**
+	* Seed: the card selected until the user moves the selection.
+	*/
+	selected?: string | null;
 	key?: string | null;
 } | {
 	"kind": "text";
@@ -3208,6 +3322,10 @@ type WidgetMutation = {
 	"kind": "setSelectedIndex";
 	widgetKey: string;
 	index: number;
+} | {
+	"kind": "setSelectedKey";
+	widgetKey: string;
+	key: string;
 } | {
 	"kind": "setNumber";
 	widgetKey: string;
@@ -8406,6 +8524,13 @@ interface EditorAPI {
 	*/
 	getGlobalState(key: string): unknown;
 	/**
+	* The keys of this plugin's global state, sorted: what `getGlobalState`
+	* can read. For a plugin that keeps one record per key — so a save
+	* touches only the record it changed, and two editors running at once
+	* cannot overwrite each other's records — and needs to find them all.
+	*/
+	getGlobalStateKeys(): string[];
+	/**
 	* Set per-session state on the **active** session, or on the window
 	* `windowId` names. Same
 	* shape as `setGlobalState` (`getWindowState` returns the new value
@@ -8493,6 +8618,33 @@ interface EditorAPI {
 	* @param opts - Popup configuration with id, title, message, and actions
 	*/
 	showActionPopup(opts: ActionPopupOptions): boolean;
+	/**
+	* Ask a question in the editor's confirmation dialog
+	* 
+	* The dialog is the one the editor asks its own questions in (quit with
+	* unsaved changes, delete a file): a card in the middle of the frame,
+	* over everything else — a floating panel such as a full-screen board
+	* included — with one button per answer. List the answers in order of
+	* consequence with the retreat last: Esc chooses the last button, and
+	* the dialog never opens on a `destructive` one.
+	* 
+	* The message and detail wrap as prose. A line of either indented by two
+	* spaces is shown verbatim — use it for a path, a URL or a command the
+	* user is confirming — and the dialog widens, up to the screen, to keep
+	* such a line on one row.
+	* 
+	* The answer fires `confirm_result` with the dialog's `id` and the
+	* chosen button's id. Another prompt or dialog opened over this one
+	* replaces it, and it then answers `""`.
+	* 
+	* Button ids must be unique, there must be at least one, and the last
+	* (what Esc chooses) must not be `destructive`; otherwise the call
+	* throws, as do options that don't match the type. A prompt already
+	* open is cancelled first, as Esc would cancel it.
+	* 
+	* @param opts - The dialog's id, title, message, optional detail, and buttons
+	*/
+	showConfirm(opts: ConfirmOptions): boolean;
 	/**
 	* Contribute a row to one of the menu bar's menus (e.g. a "Show Dock"
 	* toggle under "View"). The target menu and the neighbour named by
@@ -9992,6 +10144,13 @@ interface HookEventMap {
 	action_popup_result: {
 		popup_id: string;
 		action_id: string;
+	};
+	/** The user answered a dialog opened with `editor.showConfirm`:
+	*  `button_id` is the chosen button's id (Esc chooses the last one), or
+	*  `""` when the dialog went away unanswered. */
+	confirm_result: {
+		id: string;
+		button_id: string;
 	};
 	/**
 	* User clicked a plugin-registered status-bar token. Subscribers

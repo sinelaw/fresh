@@ -84,12 +84,26 @@ pub(crate) struct WidgetDrag {
     pub on_preview_row: bool,
 }
 
+impl WidgetDrag {
+    /// The press this drag began with, as the click a release back on it
+    /// turns out to have been.
+    fn into_click(self) -> crate::view::shell::msg::UiFact {
+        crate::view::shell::msg::UiFact::WidgetHit {
+            slot: self.slot,
+            event: self.press,
+            byte: self.byte,
+            clicks: self.clicks,
+        }
+    }
+}
+
 impl crate::app::Editor {
     /// Tell the plugin where the held drag is, if that changed since it was
     /// last told: `drag`, `{ key, target }` — the row lifted and the row under
     /// the pointer (`null` off every row). What a drop there would do is the
     /// plugin's to show. Called once a pointer event's facts are all applied.
     pub(crate) fn flush_widget_drag(&mut self) {
+        self.flush_board_motion();
         let Some(d) = self.widget_drag.as_mut() else {
             return;
         };
@@ -105,6 +119,8 @@ impl crate::app::Editor {
     /// The tree's drag is over: forget the held row, and tell the plugin the
     /// drag it heard about has ended (`dragend`), dropped or not.
     fn end_widget_drag(&mut self) {
+        // A board card let go anywhere but on its board goes back.
+        self.board_cancel();
         let Some(d) = self.widget_drag.take() else {
             return;
         };
@@ -233,6 +249,18 @@ pub(crate) struct Applied {
     /// per notch, so the notch's remaining lines are not walked: a replay
     /// would forward it again. See `Editor::arm_wheel_walk`.
     pub wheel_forwarded: bool,
+    /// A wheel notch moved a window that takes a notch whole (a tree with
+    /// `wheel_step`): it moved its own amount for the notch's first line,
+    /// so the notch's remaining lines are not walked either.
+    pub wheel_whole: bool,
+}
+
+impl Applied {
+    /// Whether the notch this event carried is spent, so its remaining
+    /// lines must not be walked. See `Editor::arm_wheel_walk`.
+    pub fn notch_spent(&self) -> bool {
+        self.wheel_forwarded || self.wheel_whole
+    }
 }
 
 /// The split grid's painter, for the length of one fold.
@@ -1942,6 +1970,7 @@ impl Editor {
         // claiming the pointer, and a dismissal closes a menu while leaving a
         // right-click to go on and open the next one.
         let claimed = result.claimed;
+        let wheel_whole = result.wheel_whole;
         // **Claiming and changing are different things**, and both answers are
         // needed. A hover moves a highlight without claiming — the event goes
         // on to the plugin `mouse_move` hook, the terminal-link tracker and
@@ -1959,7 +1988,8 @@ impl Editor {
         let changed = tree_stale || !result.msgs.is_empty();
         let mut msgs = result.msgs;
         msgs.extend(settled);
-        let applied = self.apply_shell_messages(msgs, facts);
+        let mut applied = self.apply_shell_messages(msgs, facts);
+        applied.wheel_whole = wheel_whole;
         // **A drag ends when the tree's does**, after its drop was applied:
         // dropped, released off every row, or its row gone before the
         // release — the tree knows which drag is held, and nothing else
@@ -2569,6 +2599,9 @@ impl Editor {
                 // A drag whose release was lost ends here, told as any other
                 // end is — otherwise the plugin goes on drawing it.
                 self.end_widget_drag();
+                if event.widget_kind == "board" {
+                    self.board_drag_start(slot, &event);
+                }
                 self.widget_drag = Some(WidgetDrag {
                     slot,
                     press: event,
@@ -2579,6 +2612,20 @@ impl Editor {
                     announced: None,
                     on_preview_row: false,
                 });
+            }
+            // A board's card drags are the board's: gaps, not drop rows.
+            UiFact::WidgetDragOver { slot, event } if event.widget_kind == "board" => {
+                self.board_drag_over(slot, &event);
+            }
+            UiFact::WidgetDragLeave { slot, event } if event.widget_kind == "board" => {
+                self.board_drag_leave(slot, &event);
+            }
+            UiFact::WidgetDrop { slot, event } if event.widget_kind == "board" => {
+                if self.board_drop(slot, &event) {
+                    if let Some(drag) = self.widget_drag.clone() {
+                        self.apply_ui_fact(drag.into_click(), ev, applied);
+                    }
+                }
             }
             UiFact::WidgetDragOver { slot, event } => {
                 if !self.in_dragged_tree(slot, &event) {
@@ -2654,13 +2701,7 @@ impl Editor {
                 };
                 if from == to {
                     if !drag.strayed {
-                        let click = UiFact::WidgetHit {
-                            slot,
-                            event: drag.press,
-                            byte: drag.byte,
-                            clicks: drag.clicks,
-                        };
-                        self.apply_ui_fact(click, ev, applied);
+                        self.apply_ui_fact(drag.into_click(), ev, applied);
                     }
                     return;
                 }

@@ -582,6 +582,10 @@ pub struct ViewportProps {
     /// How wide one overflow cap is, in cells. `0` means one. See
     /// [`Node::scroll_cap_width`].
     pub cap: u16,
+    /// How far one wheel notch moves the window, in the offset's unit,
+    /// whatever the host says a notch is worth. `0` means the host's. See
+    /// [`Node::wheel_notch`].
+    pub notch: u16,
 }
 
 /// Whether a gesture region absorbs pointer hits that land on it.
@@ -2063,6 +2067,26 @@ impl<M> Node<M> {
     pub fn scroll_step(mut self, cells: u16) -> Self {
         if let Desc::Viewport(p) = &mut self.desc {
             p.step = cells;
+        }
+        self
+    }
+
+    /// How far one wheel notch moves this window, in the unit its offset
+    /// counts (an item for an index-scrolled window, a cell otherwise).
+    /// Default: what the host says a notch is worth.
+    ///
+    /// **A notch, not a delta.** A host that walks a multi-line notch one
+    /// line at a time hands the window several small deltas for one turn of
+    /// the wheel; a window with this set moves `units` for the first and
+    /// reports the notch taken whole ([`Dispatch::wheel_whole`]), so the host
+    /// stops walking the rest. It is for a surface whose rows are the thing
+    /// read — a board of cards, a table — where three rows a notch skips past
+    /// what the reader was following.
+    ///
+    /// [`Dispatch::wheel_whole`]: crate::Dispatch::wheel_whole
+    pub fn wheel_notch(mut self, units: u16) -> Self {
+        if let Desc::Viewport(p) = &mut self.desc {
+            p.notch = units;
         }
         self
     }

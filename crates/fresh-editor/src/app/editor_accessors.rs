@@ -328,6 +328,7 @@ impl Editor {
         let move_preview_deadline = [
             self.explorer_move_preview_deadline(),
             self.tree_move_previews_deadline(),
+            self.board_motion_deadline(),
         ]
         .into_iter()
         .flatten()

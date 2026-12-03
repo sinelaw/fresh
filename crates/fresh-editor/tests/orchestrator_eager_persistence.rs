@@ -378,7 +378,7 @@ fn tagging_a_background_session_by_id_leaves_the_active_one_alone() {
     .unwrap();
 
     assert!(
-        e.active_window().plugin_state.get("orchestrator").is_none(),
+        !e.active_window().plugin_state.contains_key("orchestrator"),
         "the active window was tagged with the background window's project"
     );
     let saved = Workspace::load(&proj_b)

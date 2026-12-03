@@ -1,4 +1,4 @@
-/// <reference path="../../types/fresh.d.ts" />
+/// <reference path="../lib/fresh.d.ts" />
 
 /**
  * Hello World TypeScript Plugin for Fresh Editor
@@ -9,12 +9,15 @@
  * - Sending commands (status messages, text insertion)
  * - Using async/await for plugin actions
  */
+
+const editor = getEditor();
 // Global action: Replace selection with quoted selection
-async function quote_selection() : void {
+async function quote_selection(): Promise<void> {
   const bufferId = editor.getActiveBufferId();
   const cursorInfo = editor.getPrimaryCursor();
-  if (! cursorInfo.selection) {
-      editor.setStatus(`Nothing is highlighted!`);
+  if (!cursorInfo?.selection) {
+    editor.setStatus(`Nothing is highlighted!`);
+    return;
   }
   const startSelection = cursorInfo.selection.start;
   const endSelection = cursorInfo.selection.end;
@@ -48,8 +51,12 @@ registerHandler("quote_selection", quote_selection);
 // Global action: Display primary cursor information
 function show_cursor_info() : void {
   const cursorInfo = editor.getPrimaryCursor();
-  
-  const status = `Cursor at ${cursorInfo.position} Selection start-${cursorInfo.selection.start}, end-${cursorInfo.selection.end}`;
+  if (!cursorInfo) {
+    editor.setStatus("No cursor");
+    return;
+  }
+  const sel = cursorInfo.selection;
+  const status = `Cursor at ${cursorInfo.position} Selection ${sel ? `start-${sel.start}, end-${sel.end}` : "none"}`;
 
   editor.setStatus(status);
   editor.debug(`Cursor info: ${status}`);

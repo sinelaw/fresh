@@ -931,6 +931,10 @@ impl Editor {
                         },
                     );
                 }
+                PromptType::PluginConfirm { id } => {
+                    // Cancelled: the plugin hears so, with no button.
+                    self.fire_confirm_result(id.clone(), String::new());
+                }
                 PromptType::LspRename { overlay_handle, .. } => {
                     // Remove the rename overlay when cancelling
                     let remove_overlay_event = crate::model::event::Event::RemoveOverlay {

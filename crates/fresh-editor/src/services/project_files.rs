@@ -401,12 +401,16 @@ mod tests {
     use crate::services::remote::{RawSpawnResult, SpawnError};
     use crate::services::runtime::LiveRuntime;
 
+    /// One command `FakeGit` was asked to run: program, arguments, and
+    /// working directory.
+    type GitCall = (String, Vec<String>, Option<String>);
+
     /// A spawner standing in for `git`: answers every command with `stdout`
     /// and `exit_code`, and records the arguments it was asked to run.
     struct FakeGit {
         stdout: Vec<u8>,
         exit_code: i32,
-        calls: std::sync::Mutex<Vec<(String, Vec<String>, Option<String>)>>,
+        calls: std::sync::Mutex<Vec<GitCall>>,
     }
 
     impl FakeGit {

@@ -4,6 +4,7 @@
 // plugin reports them: the store, how they group on the dock, and which
 // folder each was filed in.
 
+import { LOCAL_AUTHORITY } from "../lib/open_outside.ts";
 import { type LivePlan, type LiveSession, liveDetail, livePlan, liveSource, liveWhere, unrepresented } from "../lib/live_sessions.ts";
 import { DATE_BUCKETS, type DateBucket, type DockStore, FOLDER_NODE_PREFIX, folderById, folderNodeKey, loadExpanded, saveExpanded } from "./dock_store.ts";
 import { type Sessions, allSessions } from "./sessions.ts";
@@ -318,15 +319,53 @@ export function liveInfoLines(xs: ExternalSessions, s: LiveSession): string[] {
   return lines;
 }
 
-// Open a URL with the platform's opener. Fire-and-forget: only one of the
-// Unix openers exists on a given machine, and the other fails harmlessly.
-function openInBrowser(url: string): void {
-  if (editor.getEnv("OS") === "Windows_NT") {
-    editor.spawnHostProcess("cmd", ["/c", "start", "", url]);
-    return;
-  }
-  editor.spawnHostProcess("xdg-open", [url]);
-  editor.spawnHostProcess("open", [url]);
+// This computer's platform, as its machine reports it ("linux", "macos",
+// "windows", "other"); null until the machine has answered, shortly after
+// load. It picks the one opener `browserCommands` runs.
+let hostPlatform: string | null = null;
+void editor
+  .openMachine(LOCAL_AUTHORITY)
+  .then((m) => {
+    hostPlatform = m.platform;
+    void m.close();
+  })
+  .catch(() => {});
+
+// Whether `url` is a link this editor hands to the system opener: a web page
+// or a Claude Desktop link, one token with no whitespace or control
+// characters. A session feed's URL is not trusted further than that, so a
+// link that is anything else is not opened at all.
+export function isOpenableUrl(url: string): boolean {
+  return /^(https?|claude):\/\/[^\s\x00-\x1f\x7f]+$/i.test(url);
+}
+
+// Whether this computer is Windows, as the environment or its machine says.
+export function onWindows(): boolean {
+  return editor.getEnv("OS") === "Windows_NT" || hostPlatform === "windows";
+}
+
+// The programs that open a URL with the platform's opener, each as argv:
+// what `openInBrowser` runs, and what a confirmation shows before it does.
+// One opener — `open` on macOS, `xdg-open` elsewhere on Unix — once the
+// platform is known; both, as before, in the moment before it is (only
+// the one that exists does anything, and the other fails harmlessly).
+// On Windows, `rundll32 url.dll,FileProtocolHandler`: no `cmd` reads the
+// URL, so an `&` in it is part of the URL and never a second command.
+// None for a link `isOpenableUrl` refuses.
+export function browserCommands(url: string): string[][] {
+  if (!isOpenableUrl(url)) return [];
+  if (onWindows()) return [["rundll32", "url.dll,FileProtocolHandler", url]];
+  if (hostPlatform === "macos") return [["open", url]];
+  if (hostPlatform !== null) return [["xdg-open", url]];
+  return [["xdg-open", url], ["open", url]];
+}
+
+// Open a URL with the platform's opener. Fire-and-forget; false for a link
+// that is not opened (see `isOpenableUrl`).
+function openInBrowser(url: string): boolean {
+  const commands = browserCommands(url);
+  for (const [cmd, ...args] of commands) editor.spawnHostProcess(cmd, args);
+  return commands.length > 0;
 }
 
 // What opening `s` does, with this editor's settings.
@@ -349,7 +388,10 @@ export function desktopLink(s: LiveSession): string | null {
 
 // A page or app outside the editor, opened from a menu item.
 export function openLiveOutside(s: LiveSession, url: string): void {
-  openInBrowser(url);
+  if (!openInBrowser(url)) {
+    editor.setStatus(editor.t("status.external_bad_link", { name: s.title }));
+    return;
+  }
   editor.setStatus(editor.t(
     url.startsWith("claude://") ? "status.external_desktop" : "status.external_browser",
     { name: s.title },

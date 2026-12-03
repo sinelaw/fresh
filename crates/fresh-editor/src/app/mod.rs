@@ -31,6 +31,7 @@ mod editor_init;
 mod engine_data;
 pub use engine_data::WebMenu;
 mod agent_resume;
+pub(crate) mod board_motion;
 mod event_apply;
 pub mod event_debug;
 mod event_debug_actions;
@@ -220,6 +221,10 @@ pub fn editor_tick(
         needs_render = true;
     }
     if editor.step_tree_move_previews() {
+        needs_render = true;
+    }
+    // A board's card sliding into place, and the gaps around it.
+    if editor.step_board_motion() {
         needs_render = true;
     }
     // Hide the dock's keyboard-flashed overlay scrollbar once its deadline
@@ -1849,6 +1854,9 @@ pub struct Editor {
     /// The moves plugin trees are previewing (`WidgetMutation::PreviewTreeMove`),
     /// at most one per tree.
     pub(crate) tree_move_previews: Vec<crate::app::tree_move_preview::TreeMovePreview>,
+    /// A card dragged across a `Board` widget, and the gaps still sliding
+    /// after it. See [`board_motion`].
+    pub(crate) board_motion: Option<crate::app::board_motion::BoardMotion>,
     /// Each mounted panel's memoised tree projections, kept across frames so
     /// the description of an unchanged tree is not an O(nodes) walk. Keyed
     /// the way `prose_reveal` is, and dropped with the panel.

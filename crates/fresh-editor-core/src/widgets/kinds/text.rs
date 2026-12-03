@@ -994,7 +994,6 @@ pub fn single_line(
             field_width,
             marker_gutter,
         ),
-        full_width,
         prev_scroll,
     );
     let mut entry = rendered.entry;

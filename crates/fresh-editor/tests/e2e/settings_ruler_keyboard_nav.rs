@@ -75,8 +75,9 @@ fn test_settings_rulers_tab_exits_text_editing_mode() {
     // Verify the ruler was added
     harness.assert_screen_contains("80");
 
-    // Capture the screen while still in TextList editing mode
-    let screen_in_editing = harness.screen_to_string();
+    // Capture the screen while still in TextList editing mode — its cells
+    // with their styles: a field marks focus by its colours, not its width.
+    let screen_in_editing = harness.buffer().clone();
 
     // Press Tab — this should exit editing mode and move focus forward.
     // Bug: Tab is consumed silently while in TextList editing mode, so
@@ -84,7 +85,7 @@ fn test_settings_rulers_tab_exits_text_editing_mode() {
     harness.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
     harness.render().unwrap();
 
-    let screen_after_tab = harness.screen_to_string();
+    let screen_after_tab = harness.buffer().clone();
 
     // The screen should change because Tab should either:
     // (a) exit text editing and move to the next setting, or

@@ -1,4 +1,4 @@
-/// <reference path="../../types/fresh.d.ts" />
+/// <reference path="../lib/fresh.d.ts" />
 
 /**
  * Bookmarks Plugin for Fresh Editor (TypeScript)
@@ -16,6 +16,8 @@
  * - Remove bookmarks
  * - Split-aware navigation
  */
+
+const editor = getEditor();
 
 // Bookmark storage
 interface Bookmark {
@@ -45,7 +47,7 @@ function getCurrentLocation(): {
 }
 
 // Helper: Get actual line number using the API
-function getCurrentLineCol(): { line: number; column: number } {
+async function getCurrentLineCol(): Promise<{ line: number; column: number }> {
   // Read the primary cursor's line from the snapshot. `line` is null when the
   // buffer has no line index yet (huge files); fall back to 0 there.
   const lineNumber = editor.getPrimaryCursor()?.line ?? 0;
@@ -60,7 +62,7 @@ function getCurrentLineCol(): { line: number; column: number } {
   if (bufferInfo && cursorPos > 0) {
     // Read a small chunk before cursor to find line start
     const readStart = Math.max(0, cursorPos - 1000);
-    const textBefore = editor.getBufferText(bufferId, readStart, cursorPos);
+    const textBefore = await editor.getBufferText(bufferId, readStart, cursorPos);
     const lastNewline = textBefore.lastIndexOf("\n");
     if (lastNewline !== -1) {
       column = cursorPos - (readStart + lastNewline);
@@ -74,9 +76,9 @@ function getCurrentLineCol(): { line: number; column: number } {
 }
 
 // Action: Add bookmark at current position
-function bookmark_add() : void {
+async function bookmark_add(): Promise<void> {
   const { path, position, splitId } = getCurrentLocation();
-  const { line, column } = getCurrentLineCol();
+  const { line, column } = await getCurrentLineCol();
 
   if (!path) {
     editor.setStatus("Cannot bookmark: buffer has no file path");

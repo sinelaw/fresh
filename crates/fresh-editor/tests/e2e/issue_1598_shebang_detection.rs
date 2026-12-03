@@ -65,8 +65,10 @@ fn test_new_extensionless_file_with_default_language_detects_shebang_on_save() {
     let working_dir = temp_dir.path().to_path_buf();
     let script = working_dir.join("myscript");
 
-    let mut config = fresh::config::Config::default();
-    config.default_language = Some("markdown".to_string());
+    let config = fresh::config::Config {
+        default_language: Some("markdown".to_string()),
+        ..Default::default()
+    };
     let mut harness = EditorTestHarness::create(
         100,
         30,

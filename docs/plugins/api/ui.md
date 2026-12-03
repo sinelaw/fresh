@@ -779,6 +779,39 @@ showActionPopup(opts: ActionPopupOptions): boolean;
 |-----------|-------------|
 | `opts` | Popup configuration with id, title, message, and actions |
 
+### `showConfirm`
+
+Ask a question in the editor's confirmation dialog
+
+The dialog is the one the editor asks its own questions in (quit with
+unsaved changes, delete a file): a card in the middle of the frame,
+over everything else — a floating panel such as a full-screen board
+included — with one button per answer. List the answers in order of
+consequence with the retreat last: Esc chooses the last button, and
+the dialog never opens on a `destructive` one.
+
+The message and detail wrap as prose. A line of either indented by two
+spaces is shown verbatim — use it for a path, a URL or a command the
+user is confirming — and the dialog widens, up to the screen, to keep
+such a line on one row.
+
+The answer fires `confirm_result` with the dialog's `id` and the
+chosen button's id. Another prompt or dialog opened over this one
+replaces it, and it then answers `""`.
+
+Button ids must be unique, there must be at least one, and the last
+(what Esc chooses) must not be `destructive`; otherwise the call
+throws, as do options that don't match the type. A prompt already
+open is cancelled first, as Esc would cancel it.
+
+```typescript
+showConfirm(opts: ConfirmOptions): boolean;
+```
+
+| Parameter | Description |
+|-----------|-------------|
+| `opts` | The dialog's id, title, message, optional detail, and buttons |
+
 ### `addMenuItem`
 
 Contribute a row to one of the menu bar's menus (e.g. a "Show Dock"

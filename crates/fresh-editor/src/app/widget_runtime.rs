@@ -116,6 +116,7 @@ impl Editor {
             match hit.widget_kind {
                 "list" => crate::widgets::kinds::list::activate_event(spec, &owner, p),
                 "tree" => crate::widgets::kinds::tree::activate_event(spec, &owner, p),
+                "board" => crate::widgets::kinds::board::activate_event(spec, &owner, p),
                 _ => None,
             }
         });
@@ -4511,6 +4512,7 @@ mod tests {
             item_height: 2,
             card_borders: true,
             toggle_on_click: false,
+            wheel_step: None,
             columns: Vec::new(),
         };
         assert_eq!(
@@ -4545,6 +4547,7 @@ mod tests {
                 item_height: 1,
                 card_borders: false,
                 toggle_on_click: false,
+                wheel_step: None,
                 columns: Vec::new(),
             },
             other => other,
@@ -5099,6 +5102,7 @@ mod tests {
             item_height: 1,
             card_borders: cards,
             toggle_on_click: false,
+            wheel_step: None,
             columns: Vec::new(),
         }
     }

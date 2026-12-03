@@ -4710,7 +4710,7 @@ impl JsEditorApi {
         &self,
         ctx: fresh_js::Ctx<'js>,
     ) -> fresh_js::Result<Value<'js>> {
-        fresh_js::serde::to_value(ctx, &self.services.builtin_file_icons())
+        fresh_js::serde::to_value(ctx, self.services.builtin_file_icons())
             .map_err(|e| fresh_js::Error::new_from_js_message("serialize", "", &e.to_string()))
     }
 
@@ -7953,6 +7953,25 @@ impl JsEditorApi {
         Ok(Value::new_undefined(ctx.clone()))
     }
 
+    /// The keys of this plugin's global state, sorted: what `getGlobalState`
+    /// can read. For a plugin that keeps one record per key — so a save
+    /// touches only the record it changed, and two editors running at once
+    /// cannot overwrite each other's records — and needs to find them all.
+    pub fn get_global_state_keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self
+            .state_snapshot
+            .read()
+            .ok()
+            .and_then(|s| {
+                s.plugin_global_states
+                    .get(&self.plugin_name)
+                    .map(|m| m.keys().cloned().collect())
+            })
+            .unwrap_or_default();
+        keys.sort();
+        keys
+    }
+
     // Write-through to snapshot + dispatched to editor; the underlying
     // storage lives on `Session.plugin_state`.
     /// Set per-session state on the **active** session, or on the window
@@ -8173,6 +8192,66 @@ impl JsEditorApi {
                 message: opts.message,
                 actions: opts.actions,
                 buffer_id: opts.buffer_id,
+            })
+            .is_ok())
+    }
+
+    #[plugin_api(section = "Popups & Menus")]
+    /// Ask a question in the editor's confirmation dialog
+    ///
+    /// The dialog is the one the editor asks its own questions in (quit with
+    /// unsaved changes, delete a file): a card in the middle of the frame,
+    /// over everything else — a floating panel such as a full-screen board
+    /// included — with one button per answer. List the answers in order of
+    /// consequence with the retreat last: Esc chooses the last button, and
+    /// the dialog never opens on a `destructive` one.
+    ///
+    /// The message and detail wrap as prose. A line of either indented by two
+    /// spaces is shown verbatim — use it for a path, a URL or a command the
+    /// user is confirming — and the dialog widens, up to the screen, to keep
+    /// such a line on one row.
+    ///
+    /// The answer fires `confirm_result` with the dialog's `id` and the
+    /// chosen button's id. Another prompt or dialog opened over this one
+    /// replaces it, and it then answers `""`.
+    ///
+    /// Button ids must be unique, there must be at least one, and the last
+    /// (what Esc chooses) must not be `destructive`; otherwise the call
+    /// throws, as do options that don't match the type. A prompt already
+    /// open is cancelled first, as Esc would cancel it.
+    ///
+    /// @param opts - The dialog's id, title, message, optional detail, and buttons
+    #[plugin_api(ts_return = "boolean")]
+    pub fn show_confirm<'js>(
+        &self,
+        ctx: fresh_js::Ctx<'js>,
+        opts: fresh_core::api::ConfirmOptions,
+    ) -> fresh_js::Result<bool> {
+        let problem = match opts.buttons.last() {
+            None => Some("showConfirm: a dialog needs at least one button".to_string()),
+            // Esc chooses the last button: a dialog that would do the
+            // destructive thing on Esc is refused outright.
+            Some(b) if b.destructive == Some(true) => Some(format!(
+                "showConfirm: the last button ({:?}) is what Esc chooses, so it cannot be destructive; put the retreat last",
+                b.id
+            )),
+            Some(_) => {
+                fresh_core::api::first_duplicate_id(opts.buttons.iter().map(|b| b.id.as_str()))
+                    .map(|id| format!("showConfirm: duplicate button id {id:?}"))
+            }
+        };
+        if let Some(problem) = problem {
+            let msg = fresh_js::String::from_str(ctx.clone(), &problem)?;
+            return Err(ctx.throw(msg.into_value()));
+        }
+        Ok(self
+            .command_sender
+            .send(PluginCommand::ShowConfirm {
+                id: opts.id,
+                title: opts.title,
+                message: opts.message,
+                detail: opts.detail.unwrap_or_default(),
+                buttons: opts.buttons,
             })
             .is_ok())
     }

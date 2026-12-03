@@ -85,6 +85,7 @@ import {
   type WidgetSpec,
   type WidgetEvt,
 } from "./lib/widgets.ts";
+import type { OutsideOpen } from "./lib/open_outside.ts";
 import { WindowMachines } from "./lib/window_machines.ts";
 import { BIG_FILE_ARGS } from "./lib/git_repo.ts";
 import { AGENT_REGISTRY, type AgentEntry } from "./lib/agent_registry.ts";
@@ -207,7 +208,10 @@ import {
 } from "./orchestrator/explain.ts";
 import {
   type ExternalUpdate,
+  browserCommands,
   createExternalSessions,
+  onWindows,
+  externalPlan,
   externalUnrepresented,
   liveByKey,
 } from "./orchestrator/external.ts";
@@ -893,6 +897,15 @@ export type OrchestratorApi = DiscoveryHost & {
    *  session's page, or start teleporting it (the checkout is asked for).
    *  Resolves `false` when no session has that key. */
   openExternalSession(key: string): Promise<boolean>;
+  /** What `openExternalSession(key)` does when it shows nothing in the
+   *  editor: where it opens (`"your browser"` for a Codex Cloud task's page,
+   *  `"Claude Desktop"`), the URL, and the exact programs it runs (argv).
+   *  Null when it opens in the editor, or for an unknown key. A caller
+   *  covering the editor (the Workboard) shows this and asks first, and
+   *  stays up for those. */
+  externalSessionOpensOutside(
+    key: string,
+  ): (OutsideOpen & { url: string; commands: string[][] }) | null;
 };
 
 declare global {
@@ -1356,6 +1369,19 @@ editor.exportPluginApi("orchestrator", {
     if (!liveByKey(ctx.external, key)) return false;
     await openLiveSession(ctx.dockUi, key, { dive: true });
     return true;
+  },
+  externalSessionOpensOutside: (key: string) => {
+    const s = liveByKey(ctx.external, key);
+    const plan = s ? externalPlan(ctx.external, s) : null;
+    if (plan?.kind !== "browser") return null;
+    // No commands: the link is not one this editor opens (`isOpenableUrl`),
+    // and the caller says so rather than offering to run nothing.
+    return {
+      where: plan.url.startsWith("claude://") ? "Claude Desktop" : "your browser",
+      url: plan.url,
+      commands: browserCommands(plan.url),
+      quoting: onWindows() ? ("windows" as const) : ("posix" as const),
+    };
   },
 });
 

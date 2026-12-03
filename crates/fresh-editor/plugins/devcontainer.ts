@@ -1,5 +1,6 @@
 /// <reference path="./lib/fresh.d.ts" />
 import { ENV_DUMP, parseEnvDump } from "./lib/env_dump.ts";
+import { LOCAL_AUTHORITY } from "./lib/open_outside.ts";
 const editor = getEditor();
 
 /**
@@ -883,13 +884,6 @@ function withoutVerbatimPrefix(path: string): string {
   }
   return path;
 }
-
-/// This computer's own authority, opened to ask which platform it is.
-const LOCAL_AUTHORITY: AuthorityPayload = {
-  filesystem: { kind: "local" },
-  spawner: { kind: "local" },
-  terminal_wrapper: { kind: "host-shell" },
-};
 
 /// This computer. Made only by `openHost`.
 interface Host {

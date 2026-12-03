@@ -1181,7 +1181,7 @@ fn rebuild_valid_object(
 /// Dropped elements are appended to `removed` at their index in `original`.
 fn rebuild_valid_array(
     root: &mut Value,
-    path: &mut Vec<String>,
+    path: &[String],
     original: Vec<Value>,
     removed: &mut Vec<(String, String)>,
 ) {

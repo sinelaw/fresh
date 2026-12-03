@@ -880,7 +880,7 @@ fn body(p: &Panel) -> Node<UiMsg> {
                 hovered_item_key: i.hovered_item_key.clone(),
                 hovered_popup_row: i.hovered_popup_row.clone(),
                 avail_height: i.avail_height,
-                fill: fill,
+                fill,
                 scrollbar_reveal: i.scrollbar_reveal,
                 surface: super::widgets::panel_surface(),
                 markdown: i.markdown.as_ref().map(|m| m.ctx()),
