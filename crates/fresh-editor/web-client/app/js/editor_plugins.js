@@ -22,7 +22,7 @@ import { givenPrompt, givenItem } from "./palette.js";
 
 // The editor's plugins that run here.
 /** const RUNS: Set<String> */
-export const RUNS = new Set(["git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file"]);
+export const RUNS = new Set(["git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references"]);
 
 // The editor's hooks (`editor.on`) this client fires, each with what it
 // fires on: an event of the application's on a buffer, the window's focus,
@@ -103,6 +103,10 @@ export class EditorPlugins {
     // Each plugin's timers (`setTimeout`, `setInterval`): id -> {plugin, stop}.
     this.timers = new Map();
     this.nextTimer = 1;
+    // A browse's preview (`previewFileInSplit`): its split and what that
+    // showed before it (to go back to when it is dismissed).
+    /** this.previewing: {pane: Pane, before: View[]} | Null */
+    this.previewing = null;
   }
 
   // The editor's plugins this client runs, from the server, each run in
@@ -184,6 +188,39 @@ export class EditorPlugins {
       () => { ended(); this.fire("prompt_cancelled", { prompt_type: type, input: app.prompt.input.value }); });
     this.prompt = p;
     app.prompt.show(p.spec);
+    return true;
+  }
+
+  // Show `path` at `line` and `column` (1-based) in split `splitId`'s
+  // preview tab, the keys staying where they are.
+  preview(splitId, path, line, column) {
+    const app = this.app;
+    for (const pane of app.paneById(splitId)) {
+      // (Files open in the active split: a prompt leaves it the one the
+      // browse started from.)
+      if (pane !== app.activePane) return false;
+      if (this.previewing === null || this.previewing.pane !== pane) this.previewing = { pane, before: pane.shown.slice(0, 1) };
+      app.openFile(path, { line, column, place: "tab", preview: true, focus: false }).catch((e) => { console.error(`preview ${path}: ${failure(e)}`); });
+      return true;
+    }
+    return false;
+  }
+
+  // The browse ended without a choice: its preview tab goes (one with
+  // unsaved edits stays: they were the choice) and its split shows what
+  // it did.
+  dismissPreview() {
+    const app = this.app;
+    for (const { pane, before } of found(this.previewing)) {
+      this.previewing = null;
+      for (const v of pane.views.filter((x) => x.preview && !x.buf.modified)) {
+        pane.closeView(v);
+        app.dropIfUnshown(v.buf);
+      }
+      for (const v of before) if (pane.views.includes(v)) pane.show(v.buf, false);
+      app.renderAll();
+      app.updateStatus();
+    }
     return true;
   }
 
@@ -325,6 +362,14 @@ export class EditorPlugins {
       getActiveBufferId: () => this.activeBufferId(),
       getBufferPath: (id) => bufferPath(id),
       getCwd: () => app.root,
+      // Paths are the server's, whichever filesystem a plugin names.
+      authorityPath: (p) => p,
+      localPath: (p) => p,
+      // (Asynchronous here: what the editor answers at once, this client
+      // asks the server; a plugin that awaits it reads it the same.)
+      readFile: async (path) => {
+        try { return (await rpc("fs.read", { path })).text; } catch (_e) { return null; }
+      },
       pathJoin: (...parts) => pathJoin(parts),
       pathDirname,
       pathBasename,
@@ -452,7 +497,10 @@ export class EditorPlugins {
         for (const p of found(this.prompt)) { app.prompt.setHint(p.spec, status); return true; }
         return false;
       },
+      previewFileInSplit: (splitId, path, line, column) => this.preview(splitId, path, line ?? null, column ?? 1),
+      dismissPreview: () => this.dismissPreview(),
       openFile: (path, line, column) => {
+        this.previewing = null;
         app.openFile(path, { line: line ?? null, column: column ?? 1, place: "tab", preview: null, focus: true });
         return true;
       },

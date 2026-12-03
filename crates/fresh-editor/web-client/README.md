@@ -183,7 +183,8 @@ run here on the editor's plugin API (`app/js/editor_plugins.js`, from
 a scope of their own each, and `editor.*` over this client. That API comes
 over in stages; `RUNS` names the plugins whose every call it answers
 (`git_statusbar`, `goto_with_selection`, `git_gutter`, `diff_nav`,
-`git_find_file`), and a
+`git_find_file`, `find_references`: the language server's references and
+implementations are listed by it, as in the editor), and a
 client plugin that does what one of those does is removed. The editor's
 own marks of unsaved changes (a gutter bar and a scrollbar mark on each
 line that differs from the saved file) are drawn here too

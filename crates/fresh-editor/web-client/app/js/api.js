@@ -235,6 +235,10 @@ export const runProcess = (app, program, args, opts) => app.runProcess(program, 
 export const startProcess = (app, program, args, opts) => app.startProcess(program, args, opts);
 export const watch = (app, path, f) => app.watch(path, f);
 export const read = async (_app, path) => (await rpc("fs.read", { path })).text;
+// Fire the editor's plugin hook `hook` with `args` (editor_plugins.js): what
+// the editor's core fires, from the client feature that does that work here
+// (the language-server answers the editor's own plugins show).
+export const editorHook = (app, hook, args) => { app.editorPlugins.fire(hook, args); };
 export const write = (_app, path, text) => rpc("fs.write", { path, text });
 export const list = async (_app, path) => (await rpc("fs.list", { path })).entries;
 export const stat = (_app, path) => rpc("fs.stat", { path });

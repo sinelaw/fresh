@@ -39,13 +39,6 @@ const HINT = { fg: "editor.line_number_fg", bg: null, bold: false, italic: true,
 /** function note(label: String) => PaletteItem */
 function note(label) { return { label, detail: null, run: null, preview: null }; }
 
-// The references list's rows: a file's header, or a reference in it (with
-// its line's text).
-/** type RefRow = {kind: "file", path: String} | {kind: "ref", at: LspLocation, text: String} */
-/** function refFile(path: String) => RefRow */
-function refFile(path) { return { kind: "file", path }; }
-/** function refRow(at: LspLocation, text: String) => RefRow */
-function refRow(at, text) { return { kind: "ref", at, text }; }
 // The diagnostics list's rows: a buffer's header, or one of its problems
 // (with its line's number, as shown).
 /** type DiagRow =
@@ -112,44 +105,29 @@ export function activate(app) {
   };
   const declaration = () => goToOffered("textDocument/declaration", "declaration", "Declarations", "Go to Declaration");
   const typeDefinition = () => goToOffered("textDocument/typeDefinition", "type definition", "Type definitions", "Go to Type Definition");
-  const implementation = () => goToOffered("textDocument/implementation", "implementation", "Implementations", "Go to Implementation");
 
-  const references = async () => {
+  // References and implementations are listed as the editor lists them:
+  // its hooks (`lsp_references`, `lsp_implementation`: the symbol at the
+  // cursor and each place, 1-based) go to its own plugin, find_references
+  // (editor_plugins.js), which shows them.
+  /** const listed: (String, String, Object, String, String) => Promise<Undefined> */
+  const listed = async (method, hook, params, found1, none) => {
     const v = active();
     if (!v) return;
+    const word = fresh.wordAt(app, v.buffer, v.cursor());
+    const symbol = word === null ? "" : v.buffer.text(word.start, word.end);
     /** const r: LspLocation[] */
-    const r = await ask(v, "textDocument/references", { context: { includeDeclaration: true } });
-    if (!r.length) return fresh.message(app, "No references found");
-    // Show each reference's line: read it from the file through the server.
-    /** const texts: Map<String, String[]> */
-    const texts = new Map();
-    for (const l of r) {
-      if (!texts.has(l.path)) {
-        try { texts.set(l.path, (await fresh.read(app, l.path)).split("\n")); } catch { texts.set(l.path, []); }
-      }
-    }
-    const lineOf = (l) => {
-      const lines = texts.get(l.path) ?? [];
-      const i = l.range.start.line;
-      return i < lines.length ? lines[i].trim() : "";
-    };
-    // Each file's header row, then its references.
-    /** const items: RefRow[] */
-    const items = r.flatMap((l, i) => {
-      const row = refRow(l, lineOf(l));
-      return i === 0 || r[i - 1].path !== l.path ? [refFile(l.path), row] : [row];
-    });
-    const refsPanel = fresh.panel(app, { id: "references", title: `References (${r.length})`, place: "bottom", onClose: null });
-    refsPanel.render(ui.list({
-      ...ui.listProps("refs", items, (it) => it.kind === "file" ? ui.text({ ...ui.TEXT, bold: true }, rel(it.path)) : ui.row(ui.BOX, [ui.text({ ...ui.TEXT, dim: true }, `  ${it.at.range.start.line + 1}:${it.at.range.start.character + 1}`), ui.text({ ...ui.TEXT, mono: true }, it.text)])),
-      header: (it) => it.kind === "file",
-      // Selected, a reference shows in the preview tab (the keyboard stays
-      // in the list); Enter or a double-click opens it for good.
-      onSelect: (it) => { if (it.kind === "ref") goto(it.at.path, it.at.range, true); },
-      onActivate: (it) => { if (it.kind === "ref") goto(it.at.path, it.at.range, false); },
-    }));
-    refsPanel.focus("refs");
+    const r = await ask(v, method, params);
+    if (!r.length) return fresh.message(app, none);
+    fresh.message(app, found1.replace("%{count}", String(r.length)).replace("%{symbol}", symbol));
+    fresh.editorHook(app, hook, { symbol, locations: r.map((l) => ({ file: l.path, line: l.range.start.line + 1, column: l.range.start.character + 1 })) });
   };
+  const implementation = async () => {
+    const v = active();
+    if (v !== null && !fresh.lspOffers(app, v.buffer, "textDocument/implementation")) return fresh.message(app, "Go to Implementation is not supported by the language server");
+    await listed("textDocument/implementation", "lsp_implementation", {}, "Found %{count} implementation(s) for '%{symbol}'", "No implementation found");
+  };
+  const references = () => listed("textDocument/references", "lsp_references", { context: { includeDeclaration: true } }, "Found %{count} reference(s) for '%{symbol}'", "No references found");
 
   // The palette's `@`: the active file's symbols, filtered by what is
   // typed, each previewed as it is selected. Asked once per opening.

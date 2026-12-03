@@ -9,6 +9,7 @@ const server = useServer({
   "resolve.py": "x = 1\n",
   "complete.py": "x = 1\n",
   "goto.py": "a = 1\nb = a\nc = a\nd = a\n",
+  "refs.py": "a = 1\nb = a\nc = a\nd = a\n",
   "format.py": "abc\ndef\nghi\n",
   "highlight.py": "foo = 1\n# foo\nbar = foo\n",
   "rename.py": "fixed = 1\nvalue = fixed\n",
@@ -83,8 +84,27 @@ test("go to declaration, type definition and implementation", async ({ page }) =
   const menu = await ed.openMenu("Go");
   await ed.menuItem(menu, "Go to Type Definition").click();
   await expect(ed.facts).toContainText("Ln 3, Col 5");
+  // Implementations are listed as the editor lists them (its own
+  // find_references plugin), even one.
   await ed.press("Control+F12");
+  await expect(ed.prompt.locator(".label")).toHaveText("Implementations of 'a' (1)");
+  await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText("goto.py:4");
+  await ed.press("Enter");
   await expect(ed.facts).toContainText("Ln 4, Col 5");
+});
+
+test("references are listed by the editor's find_references, and the one chosen is opened", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await openPython(ed, "refs.py");
+  await ed.press("Shift+F12");
+  await expect(ed.prompt.locator(".label")).toHaveText("References to 'a' (4)");
+  await expect(ed.prompt.locator(".list .item")).toHaveCount(4);
+  await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText("refs.py:1");
+  await ed.press("ArrowDown", "ArrowDown");
+  await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText("refs.py:3");
+  await ed.press("Enter");
+  await expect(ed.prompt).toBeHidden();
+  await expect(ed.facts).toContainText("Ln 3, Col 5");
 });
 
 test("formatting formats the selection when there is one", async ({ page }) => {
