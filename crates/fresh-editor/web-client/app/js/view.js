@@ -1081,7 +1081,7 @@ export class Pane {
     }
     for (let guard = 0; guard < 64; guard++) {
       const at = p;
-      const hit = found(v.buf.decor.concealsIn(at, at + 1).find((c) => c.start < at && at < c.end && laysOut(v, c) && active(c, [at])));
+      const hit = found(v.buf.decor.concealsIn(at, at + 1).find((c) => c.start < at && at < c.end && laysOut(v, c) && active(c.scope, c.ifCursorIn, [at])));
       if (hit.length === 0) return p;
       p = dir < 0 ? hit[0].start : hit[0].end;
     }

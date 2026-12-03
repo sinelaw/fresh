@@ -50,7 +50,7 @@ import { applies, active } from "./layout.js";
 import { synAt, cssFor, styleKey, drawnOf, restyler, asMarkup, cssOf, linkAttrs, EMPTY } from "./paint.js";
 import { within, escapeHtml } from "./dom.js";
 import { poolOf, take, sameDrawn } from "./pool.js";
-import { some, listOf } from "./maybe.js";
+import { some, listOf, found } from "./maybe.js";
 import { refresh } from "./docindex.js";
 
 // Block kinds that keep their lines (the others are joined into one run).
@@ -63,14 +63,12 @@ const anchor = (p) => `<span data-a="${p}">​</span>`;
 
 // Whether view `v` is drawn as a document: a compose view of a buffer
 // whose plugin declares its document lines.
-/** function drawsDocument(v: View) => Boolean */
 export function drawsDocument(v) { return v.mode === "compose" && v.buf.decor.hasDocLines(); }
 
 // Whether decoration `d` (a conceal, soft break, inline text or virtual
 // line) lays out the text of view `v`: as its mode has it, but in a
 // document only one for every mode (the blocks take the compose-only
 // ones' place).
-/** function laysOut(v: View, d: {when: String}) => Boolean */
 export function laysOut(v, d) { return drawsDocument(v) ? d.when === "always" : applies(d, v.mode); }
 
 // Whether document line `line` joins the block of line `above` (its
@@ -167,8 +165,7 @@ function shownFrom(ctx, k, dir) {
 
 // Line `li`'s document line (none: it has none), found once a frame.
 function docAt(ctx, li) {
-  const hit = ctx.docs.get(li);
-  if (hit !== undefined) return hit;
+  for (const hit of found(ctx.docs.get(li))) return hit;
   const x = ctx.d.docLineAt(ctx.L.starts[li]);
   ctx.docs.set(li, x);
   return x;
@@ -177,8 +174,7 @@ function docAt(ctx, li) {
 // frame: as a paragraph's underline, or as its kind continues one; nothing
 // joins below an underline.
 function joinsAbove(ctx, li) {
-  const hit = ctx.ups.get(li);
-  if (hit !== undefined) return hit;
+  for (const hit of found(ctx.ups.get(li))) return hit;
   const x = li > 0 && !underlined(ctx, li - 1) && (underlined(ctx, li) || docAt(ctx, li).some((line) => joins(docAt(ctx, li - 1), line)));
   ctx.ups.set(li, x);
   return x;
@@ -186,8 +182,7 @@ function joinsAbove(ctx, li) {
 // Whether line `li` is an underline (`underlines`) joined to a paragraph
 // right above it, found once a frame.
 function underlined(ctx, li) {
-  const hit = ctx.unders.get(li);
-  if (hit !== undefined) return hit;
+  for (const hit of found(ctx.unders.get(li))) return hit;
   const x = li > 0 && docAt(ctx, li).some((line) => line.underlines > 0) && docAt(ctx, li - 1).length > 0
     && !underlined(ctx, li - 1) && headAbove(ctx, li).some((h) => h.kind === "paragraph");
   ctx.unders.set(li, x);
@@ -205,8 +200,7 @@ function headAbove(ctx, li) {
 // line with none, a paragraph of its own) and its lines; found once a
 // frame.
 function blockAt(ctx, li) {
-  const hit = ctx.blocks.get(li);
-  if (hit !== undefined) return hit;
+  for (const hit of found(ctx.blocks.get(li))) return hit;
   let first = li, last = li;
   while (joinsAbove(ctx, first)) first--;
   while (last + 1 < ctx.L.count && joinsAbove(ctx, last + 1)) last++;
@@ -371,7 +365,7 @@ function walk(ctx, a, z, syn) {
         // The line break inside a joined block (before an underline, the
         // underline's markup: hidden with it, or shown with it).
         const next = ctx.lineInfo(li + 1);
-        const c = concealAt(le) ?? next.act.find((x) => x.start === le) ?? null;
+        const c = [...listOf(concealAt(le)), ...next.act.filter((x) => x.start === le)].at(0);
         if (c) {
           flush();
           out += concealHTML(c, styleAt(le, i));
@@ -420,15 +414,14 @@ function context(v) {
   // it, its markup; sorted, the longest first at one start), its markup
   // shown as written (drawn dim) and its inline texts by position.
   const lineInfo = (li) => {
-    const hit = lineCache.get(li);
-    if (hit !== undefined) return hit;
+    for (const hit of found(lineCache.get(li))) return hit;
     const ls = L.starts[li], le = L.lineEnd(li);
     /** const act: Hide[] */
     const act = [];
     /** const rev: Range[] */
     const rev = [];
     for (const c of d.concealsIn(ls, le + 1)) {
-      if (c.end > c.start && laysOut(v, c) && active(c, cursors)) act.push({ start: c.start, end: c.end, text: c.text, parts: c.parts });
+      if (c.end > c.start && laysOut(v, c) && active(c.scope, c.ifCursorIn, cursors)) act.push({ start: c.start, end: c.end, text: c.text, parts: c.parts });
     }
     const here = cursors.some((c) => c >= ls && c <= le);
     // An underline joined to its paragraph is all markup, from the line
@@ -497,13 +490,13 @@ function drawBlocks(ctx, blocks, pool) {
 /** function outerHeight(el: El) => Number */
 function outerHeight(el) {
   const cs = getComputedStyle(el);
-  return el.getBoundingClientRect().height + parseFloat(cs.marginTop) + parseFloat(cs.marginBottom);
+  return el.getBoundingClientRect().height + parseFloat(cs.getPropertyValue("margin-top")) + parseFloat(cs.getPropertyValue("margin-bottom"));
 }
 
 // Where group `g` begins: its first element's top less its margin, in
 // px below `y0`.
 /** function groupTop(g: Group, y0: Number) => Number */
-function groupTop(g, y0) { return g.els[0].getBoundingClientRect().top - y0 - parseFloat(getComputedStyle(g.els[0]).marginTop); }
+function groupTop(g, y0) { return g.els[0].getBoundingClientRect().top - y0 - parseFloat(getComputedStyle(g.els[0]).getPropertyValue("margin-top")); }
 
 // A table block `blk`; `tog`: its fold toggle. Its columns' alignment is
 // its delimiter row's.
@@ -523,6 +516,7 @@ function tableHTML(ctx, blk, tog) {
   for (let k = blk.first; k <= blk.last; k++) {
     if (ctx.hidden(k).length > 0) continue;
     const ls = L.starts[k], le = L.lineEnd(k);
+    /** const list: Range[] */
     const list = lineOf(k).flatMap((x) => x.cells);
     // The fold toggle sits in the first cell drawn, placed by the table.
     const t = tog;
@@ -720,8 +714,8 @@ export class DocView {
     const wait = refresh(ix, (li) => blockAt(ctx.base, li), pending, shows, (blocks) => this.measure(ctx, blocks));
     if (wait.length > 0) return wait;
     const cs = getComputedStyle(this.content);
-    this.padTop = parseFloat(cs.paddingTop);
-    this.total = this.padTop + ix.total() + parseFloat(cs.paddingBottom);
+    this.padTop = parseFloat(cs.getPropertyValue("padding-top"));
+    this.total = this.padTop + ix.total() + parseFloat(cs.getPropertyValue("padding-bottom"));
     const h = v.pane.size.h > 0 ? v.pane.size.h : v.pane.surfaceEl.clientHeight;
     const y = this.padTop + ix.before(this.blocks[0].first) + this.sy - this.firstTop;
     this.place = [{ at: Math.max(0, Math.min(1, y / Math.max(1, this.total))), size: Math.min(1, h / Math.max(1, this.total)) }];
@@ -729,7 +723,6 @@ export class DocView {
   }
 
   // Blocks `blocks`' heights: laid out unseen, each with its virtual lines.
-  /** method measure(ctx: Object, blocks: DocBlock[]) => Number[] */
   measure(ctx, blocks) {
     if (blocks.length === 0) return [];
     const { drawn, groups } = drawBlocks(ctx, blocks, poolOf(noDrawn()));
@@ -742,8 +735,7 @@ export class DocView {
   // View `v`'s top for the scrollbar's place `f` (a fraction of the
   // document's height): the block there and how far into it (a list of
   // at most one: none while the height is not known).
-  /** method topAt(v: View, f: Number) => {line: Number, px: Number}[] */
-  topAt(v, f) {
+    topAt(v, f) {
     if (this.place.length === 0) return [];
     return v.docIndex.lineAt(f * this.total - this.padTop);
   }
@@ -971,9 +963,7 @@ export class DocView {
   rowEdge(v, p, dir) {
     const lh = v.pane.metrics().lh;
     for (const e of listOf(this.find(p))) {
-      const box = e.el.closest(".l");
-      for (const r of listOf(this.caretRect(p))) {
-        if (box === null) return NO_POS;
+      for (const box of listOf(e.el.closest(".l"))) for (const r of listOf(this.caretRect(p))) {
         const b = box.getBoundingClientRect();
         const y = r.top + (r.height > 0 ? r.height : lh) / 2;
         for (const q of listOf(this.posFromPoint(v, dir < 0 ? b.left + 1 : b.right - 1, y))) {

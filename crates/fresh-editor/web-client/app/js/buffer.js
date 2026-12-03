@@ -718,8 +718,9 @@ export class Buffer {
       const start = byteLen(text);
       text += e.text;
       const end = byteLen(text);
-      ranges.push(entryRange(start, end, e.props, e.style));
-      if (e.style !== null) styled.push({ start, end, style: e.style });
+      const style = e.style;
+      ranges.push(entryRange(start, end, e.props, style));
+      if (style !== null) styled.push({ start, end, style });
       for (const part of e.inline) {
         const from = start + Math.min(part.start, end - start);
         const to = start + Math.min(part.end, end - start);

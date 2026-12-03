@@ -347,7 +347,7 @@ export class Decor {
   // Remove item `id` of namespace `ns`, with its markers.
   remove(ns, id) {
     if (this.conceals.has(id) || this.breaks.has(id) || this.inlines.has(id) || this.lines.has(id)) this.layoutGen++;
-    if ([this.overlays, this.conceals, this.breaks, this.inlines, this.lines, this.docLines].some((k) => k.has(id))) {
+    if (this.overlays.has(id) || this.conceals.has(id) || this.breaks.has(id) || this.inlines.has(id) || this.lines.has(id) || this.docLines.has(id)) {
       const p = this.markers.get(id);
       this.touched(p.start, p.end);
     }
@@ -392,40 +392,41 @@ export class Decor {
   }
 
   // Remove the items of the namespaces `keep` accepts that `hit` (given
-  // an item's id and where its marker is now) says are in range; the
-  // kinds an item may be are `kinds`. As the editor clears by range.
+  // an item's id and where its marker is now) says are in range; `kind`
+  // says whether an item is of the kinds cleared. As the editor clears by
+  // range.
   /** method clearWhere(
-   *   kinds: Map<Number, Object>[],
+   *   kind: (Number) => Boolean,
    *   keep: (String) => Boolean,
    *   start: Number,
    *   end: Number,
    *   hit: (PlacedMarker) => Boolean,
    * ) => Undefined */
-  clearWhere(kinds, keep, start, end, hit) {
+  clearWhere(kind, keep, start, end, hit) {
     if (end <= start) return;
     for (const [ns, ids] of [...this.namespaces]) {
       if (!keep(ns)) continue;
       for (const p of this.markers.query(start, end)) {
-        if (ids.has(p.id) && kinds.some((k) => k.has(p.id)) && hit(p)) this.remove(ns, p.id);
+        if (ids.has(p.id) && kind(p.id) && hit(p)) this.remove(ns, p.id);
       }
     }
     this.gen++;
   }
   // Conceals (of namespaces `keep` accepts) overlapping [start, end).
   /** method clearConceals(keep: (String) => Boolean, start: Number, end: Number) => Undefined */
-  clearConceals(keep, start, end) { this.clearWhere([this.conceals], keep, start, end, (p) => p.start < end && start < p.end); }
+  clearConceals(keep, start, end) { this.clearWhere((id) => this.conceals.has(id), keep, start, end, (p) => p.start < end && start < p.end); }
   // Overlays of namespace `ns` overlapping [start, end).
   /** method clearOverlays(ns: String, start: Number, end: Number) => Undefined */
-  clearOverlays(ns, start, end) { this.clearWhere([this.overlays], (n) => n === ns, start, end, (p) => p.start < end && start < p.end); }
+  clearOverlays(ns, start, end) { this.clearWhere((id) => this.overlays.has(id), (n) => n === ns, start, end, (p) => p.start < end && start < p.end); }
   // Soft breaks, inline texts or virtual lines (of namespaces `keep`
   // accepts) at a byte in [start, end).
   /** method clearBreaks(keep: (String) => Boolean, start: Number, end: Number) => Undefined */
-  clearBreaks(keep, start, end) { this.clearWhere([this.breaks], keep, start, end, (p) => startsIn(p, start, end)); }
+  clearBreaks(keep, start, end) { this.clearWhere((id) => this.breaks.has(id), keep, start, end, (p) => startsIn(p, start, end)); }
   /** method clearInlines(keep: (String) => Boolean, start: Number, end: Number) => Undefined */
-  clearInlines(keep, start, end) { this.clearWhere([this.inlines], keep, start, end, (p) => startsIn(p, start, end)); }
+  clearInlines(keep, start, end) { this.clearWhere((id) => this.inlines.has(id), keep, start, end, (p) => startsIn(p, start, end)); }
   /** method clearLines(keep: (String) => Boolean, start: Number, end: Number) => Undefined */
-  clearLines(keep, start, end) { this.clearWhere([this.lines], keep, start, end, (p) => startsIn(p, start, end)); }
+  clearLines(keep, start, end) { this.clearWhere((id) => this.lines.has(id), keep, start, end, (p) => startsIn(p, start, end)); }
   // Namespace `ns`'s document lines starting in [start, end).
   /** method clearDocLines(ns: String, start: Number, end: Number) => Undefined */
-  clearDocLines(ns, start, end) { this.clearWhere([this.docLines], (n) => n === ns, start, end, (p) => startsIn(p, start, end)); }
+  clearDocLines(ns, start, end) { this.clearWhere((id) => this.docLines.has(id), (n) => n === ns, start, end, (p) => startsIn(p, start, end)); }
 }

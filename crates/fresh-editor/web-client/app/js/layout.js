@@ -49,10 +49,9 @@ export const cursorIn = (cursors, r) => cursors.some((c) => c >= r.start && c < 
 // Whether a conceal or a soft break is active for carets `cursors`: always
 // without a scope, else while a caret is in [start, end) of it or while
 // none is, as `ifCursorIn` says (the editor's activation).
-/** function active(d: {scope: Range | Null, ifCursorIn: Boolean}, cursors: Number[]) => Boolean */
-export function active(d, cursors) {
-  const s = d.scope;
-  return s === null || cursors.some((c) => c >= s.start && c < s.end) === d.ifCursorIn;
+/** function active(scope: Range | Null, ifCursorIn: Boolean, cursors: Number[]) => Boolean */
+export function active(scope, ifCursorIn, cursors) {
+  return scope === null || cursors.some((c) => c >= scope.start && c < scope.end) === ifCursorIn;
 }
 
 // A row's cell: its cluster, the byte it shows (none: text that is not the
@@ -137,12 +136,12 @@ function decorOf(x, li) {
   const ls = L.starts[li], le = L.lineEnd(li) + 1;
   const conceals = noConceals();
   for (const c of d.concealsIn(ls, le)) {
-    if (c.end <= c.start || !applies(c, o.mode) || !active(c, o.cursors)) continue;
+    if (c.end <= c.start || !applies(c, o.mode) || !active(c.scope, c.ifCursorIn, o.cursors)) continue;
     const prev = conceals.get(c.start);
     if (prev === undefined || prev.end < c.end) conceals.set(c.start, c);
   }
   const breaks = noBreaks();
-  for (const k of d.breaksIn(ls, le)) if (applies(k, o.mode) && active(k, o.cursors) && !breaks.has(k.pos)) breaks.set(k.pos, k);
+  for (const k of d.breaksIn(ls, le)) if (applies(k, o.mode) && active(k.scope, k.ifCursorIn, o.cursors) && !breaks.has(k.pos)) breaks.set(k.pos, k);
   const inlines = noInlines();
   for (const v of d.inlinesIn(ls, le)) {
     if (applies(v, o.mode)) inlines.set(v.pos, [...(inlines.get(v.pos) ?? []), v]);
@@ -160,7 +159,7 @@ function joinerOf(x, li) {
   const { L, d, o } = x;
   if (!L.hasNewline(li)) return [];
   const nl = L.lineEnd(li);
-  return d.concealsIn(nl, nl + 1).filter((c) => c.start <= nl && c.end > nl && applies(c, o.mode) && active(c, o.cursors)).slice(0, 1);
+  return d.concealsIn(nl, nl + 1).filter((c) => c.start <= nl && c.end > nl && applies(c, o.mode) && active(c.scope, c.ifCursorIn, o.cursors)).slice(0, 1);
 }
 // The first line of the block holding line `li`.
 /** function blockOf(x: Layout, li: Number) => Number */
@@ -220,6 +219,8 @@ export function* blockRows(x, li, from, col0, stopCol, mark) {
   const atStart = from === L.starts[li] && L.startsLine(li);
   if (atStart) for (const v of decorOf(x, li).vlines) if (v.above) yield virtualOf(v);
   let row = textRow(li, !atStart, from, col0);
+  // (Its start: a text row's is a byte, unlike a virtual row's.)
+  let rowStart = from;
   let hasSrc = false;
   const put = (ch, src, style, w) => {
     row.cells.push({ ch, src, style, w });
@@ -266,6 +267,7 @@ export function* blockRows(x, li, from, col0, stopCol, mark) {
     segCol += done.col;
     finishRow(done, width);
     row = textRow(li, true, next, 0);
+    rowStart = next;
     hasSrc = false;
     for (const c of cells) put(c.ch, c.src, c.style, c.w);
     row.edge = moved;
@@ -348,7 +350,7 @@ export function* blockRows(x, li, from, col0, stopCol, mark) {
       // the line is before it.
       if (L.hasNewline(cur) || cur < L.count - 1 || !L.tailCut) {
         row.eol = crBefore(text, L.hasNewline(cur)) ? b - 1 : b;
-        row.fill = o.extendAt(row.start, b);
+        row.fill = o.extendAt(rowStart, b);
       }
       break;
     }
