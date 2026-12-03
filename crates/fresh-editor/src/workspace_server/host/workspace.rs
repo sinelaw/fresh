@@ -1000,6 +1000,26 @@ impl Workspace {
                     ranges: diff.byte_ranges.iter().map(|x| [x.start, x.end]).collect(),
                 })
             }
+            "doc.compare" => {
+                let r: msg::DocCompare = args(op, m)?;
+                // The texts are copied under the lock; the diff runs after it
+                // is let go, so other requests don't wait on it.
+                let (left, right) = {
+                    let mut docs = self.docs.lock().unwrap();
+                    let mut read = |id: u64| -> Result<(Vec<u8>, u64)> {
+                        let d = docs.get(id)?;
+                        let name = d.display();
+                        match d.buffer.text_to_compare(&name) {
+                            Ok(bytes) => Ok((bytes, d.version)),
+                            Err(e) => fail!(BadRequest, "{e}"),
+                        }
+                    };
+                    (read(r.left)?, read(r.right)?)
+                };
+                json!(fresh_core::diff::compare(
+                    &left.0, &right.0, left.1, right.1
+                ))
+            }
             "doc.edit" => {
                 let r: msg::DocEdit = args(op, m)?;
                 json!(msg::Edited {

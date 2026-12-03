@@ -2821,6 +2821,48 @@ mod tests {
     }
 
     #[test]
+    fn two_documents_are_compared_as_the_editor_compares_buffers() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        std::fs::write(tmp.path().join("b.txt"), "one\nTWO\nthree\nfour\n").unwrap();
+        std::fs::write(tmp.path().join("c.bin"), b"\x00\x01\x02binary").unwrap();
+        let orch = Orchestrator::new(false, None);
+        let w = open(&orch, tmp.path(), true);
+        let (a, _rx) = client(&orch, w.id);
+        let doc = |path: &str| {
+            orch.dispatch(a, "doc.open", &json!({ "path": path }))
+                .unwrap()["doc"]
+                .clone()
+        };
+        let (left, right) = (doc("a.txt"), doc("b.txt"));
+        orch.dispatch(
+            a,
+            "doc.edit",
+            &json!({"doc": right, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": "zero\n"}]}),
+        )
+        .unwrap();
+        let got = orch
+            .dispatch(a, "doc.compare", &json!({"left": left, "right": right}))
+            .unwrap();
+        // The live text, edits included, read at the documents' versions.
+        let want =
+            fresh_core::diff::compare(b"one\ntwo\nthree\n", b"zero\none\nTWO\nthree\nfour\n", 0, 1);
+        assert_eq!(got, serde_json::to_value(&want).unwrap());
+        assert_eq!(got["rightVersion"], 1);
+        assert!(!want.hunks.is_empty());
+
+        let binary = orch.dispatch(
+            a,
+            "doc.compare",
+            &json!({"left": left, "right": doc("c.bin")}),
+        );
+        let e = binary.unwrap_err();
+        assert_eq!(code_of(&e), Code::BadRequest);
+        assert!(e.to_string().contains("is a binary file"), "{e}");
+        orch.shutdown();
+    }
+
+    #[test]
     fn a_document_says_where_it_differs_from_its_saved_text() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("a.txt"), "one\ntwo\nthree\n").unwrap();

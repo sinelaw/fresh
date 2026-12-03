@@ -3,7 +3,8 @@
 //! the `hl_*` calls), its buffers' marker lists ([`markers`], the `mk_*`
 //! calls), the grapheme clusters it lays text out by ([`clusters`], the
 //! `uc_*` call) and the editor's `file://` URI conversions
-//! ([`fresh_core::file_uri`], the `uri_*` calls).
+//! ([`fresh_core::file_uri`], the `uri_*` calls) and its scroll-sync line
+//! mapping ([`fresh_core::scroll_sync`], the `sync_map` call).
 //!
 //! One highlighter per module instance, and any number of marker lists.
 //! Text crosses as UTF-8 in memory the caller gets from [`hl_alloc`] and
@@ -762,6 +763,35 @@ pub unsafe extern "C" fn uc_clusters(ptr: *const u8, len: u32) -> *const u32 {
                 .map(|words| words.concat())
         });
         m.answer(measured)
+    })
+}
+
+// ---------------------------------------------------------------- scroll sync
+
+/// A line of one of two panes scrolled together, mapped to the other
+/// through `anchors` (the editor's scroll-sync mapping,
+/// [`fresh_core::scroll_sync::map_through_anchors`]): `[n u32]` then `n`
+/// `[this side, other side]` pairs, ordered by this side. Answers
+/// `[line]`.
+///
+/// # Safety
+/// `ptr` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sync_map(ptr: *const u8, len: u32, line: u32) -> *const u32 {
+    with(|m| {
+        // SAFETY: the caller's contract.
+        let b = unsafe { bytes(ptr, len) };
+        let mapped = (|| {
+            let mut r = Reader::new(b, "anchors");
+            let anchors = r.list(|r| Ok((r.size()?, r.size()?)))?;
+            r.finish()?;
+            let to = fresh_core::scroll_sync::map_through_anchors(
+                anchors.iter().copied(),
+                line as usize,
+            );
+            Ok(vec![word(to)?])
+        })();
+        m.answer(mapped)
     })
 }
 

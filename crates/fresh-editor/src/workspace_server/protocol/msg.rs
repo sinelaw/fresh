@@ -712,6 +712,17 @@ pub struct Unsaved {
     pub ranges: Vec<[usize; 2]>,
 }
 
+/// The line diff of two documents, in their own bytes (the plugin API's
+/// `compareBuffers`, built as the editor builds it:
+/// `fresh_core::diff::compare`); each side's version is its log version.
+/// Refused for a binary or large document.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocCompare {
+    pub left: u64,
+    pub right: u64,
+}
+request!(DocCompare, "doc.compare", fresh_core::api::CompareResult);
+
 /// Write the document to the file `path`, which it is then of;
 /// `overwrite` a file there.
 #[derive(Debug, Clone, Serialize, Deserialize)]

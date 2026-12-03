@@ -268,3 +268,31 @@ fn uri_calls_convert_as_the_editor_does() {
     assert_eq!(uri(uri_from_path, "relative/path"), "");
     assert_eq!(uri(uri_to_path, "https://example.com/x"), "");
 }
+
+#[test]
+fn sync_map_maps_as_the_editor_does() {
+    // The left side has three lines (3..6) the right side lacks.
+    let anchors = [(0usize, 0usize), (6, 3)];
+    let mut input = word(anchors.len()).to_le_bytes().to_vec();
+    for (a, b) in anchors {
+        input.extend(word(a).to_le_bytes());
+        input.extend(word(b).to_le_bytes());
+    }
+    for line in [2usize, 4, 6, 9] {
+        // SAFETY: the pointer and length are the vector's; the answer is
+        // read before the next call.
+        let got = unsafe {
+            let answer = sync_map(input.as_ptr(), word(input.len()), word(line));
+            assert!(!answer.is_null(), "{}", error());
+            answer_words(answer)
+        };
+        let want = fresh_core::scroll_sync::map_through_anchors(anchors.iter().copied(), line);
+        assert_eq!(got, vec![word(want)]);
+    }
+    // A malformed list fails, said why.
+    // SAFETY: as above.
+    unsafe {
+        assert!(sync_map(input.as_ptr(), 6, 0).is_null());
+    }
+    assert!(error().contains("anchors"), "{}", error());
+}

@@ -2941,17 +2941,10 @@ impl Editor {
             let state = window
                 .buffer_state_mut(id)
                 .ok_or_else(|| format!("{name} is not open"))?;
-            if binary || state.buffer.is_binary() {
+            if binary {
                 return Err(format!("{name} is a binary file"));
             }
-            if state.buffer.is_large_file() {
-                return Err(format!("{name} is too large to compare"));
-            }
-            let len = state.buffer.len();
-            let bytes = state
-                .buffer
-                .get_text_range_mut(0, len)
-                .map_err(|e| format!("cannot read {name}: {e}"))?;
+            let bytes = state.buffer.text_to_compare(&name)?;
             Ok((bytes, state.buffer.version()))
         };
         let ((left, left_version), (right, right_version)) =
@@ -2966,16 +2959,7 @@ impl Editor {
                 }
             };
         let diff = move || {
-            let lines = |text: &[u8]| text.split_inclusive(|b| *b == b'\n').count() as u32;
-            let value = fresh_core::api::CompareResult {
-                hunks: fresh_core::diff::compare_texts(&left, &right),
-                left_lines: lines(&left),
-                right_lines: lines(&right),
-                left_len: left.len(),
-                right_len: right.len(),
-                left_version,
-                right_version,
-            };
+            let value = fresh_core::diff::compare(&left, &right, left_version, right_version);
             serde_json::to_string(&value).map_err(|e| e.to_string())
         };
         match (&self.tokio_runtime, &self.async_bridge) {
