@@ -842,8 +842,15 @@ impl Workspace {
             }
             "fs.find" => {
                 let r: msg::FsFind = args(op, m)?;
+                let dir = r.dir.map(|d| ws.resolve(&d));
                 json!(msg::Files {
-                    files: ws.find_files(&self.custom_ignore, r.hidden, &r.query, 100)?
+                    files: ws.find_files(
+                        &self.custom_ignore,
+                        dir.as_deref(),
+                        r.hidden,
+                        &r.query,
+                        100
+                    )?
                 })
             }
             "fs.create" => {

@@ -354,8 +354,9 @@ Operations:
   `machine.git` (`{host, path}`: whether git, run there, says the folder
   is in a work tree: `{repo, folder, toplevel}`)
 - `fs.list`, `fs.stat`, `fs.read`, `fs.write`, `fs.find` (`{query,
-  hidden}`: the editor's project listing, matched by its fuzzy matcher;
-  `hidden` adds the hidden files git does not track), `fs.create`,
+  hidden, dir}`: the editor's project listing, matched by its fuzzy matcher;
+  `hidden` adds the hidden files git does not track; `dir` lists the files
+  under that folder instead, by their paths in it), `fs.create`,
   `fs.rename`, `fs.delete`, `fs.copy`, `fs.watch`, `fs.unwatch`,
   `search.project`
 - `doc.new` (an untitled document), `doc.open` (`{path}`, or `{untitled:

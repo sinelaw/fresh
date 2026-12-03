@@ -240,14 +240,16 @@ impl Root {
         signature(&self.fs(), p)
     }
 
-    /// Every project file under the root as (absolute path, relative path),
-    /// as the editor lists them ([`project_files::for_each_listed_file_blocking`]:
-    /// git's listing in a work tree, else a walk; ignored files, what
-    /// `custom` matches and, unless `hidden`, hidden files git does not
-    /// track left out), at most `max`.
+    /// Every project file under the root (or folder `dir`) as (absolute
+    /// path, path relative to it), as the editor lists them
+    /// ([`project_files::for_each_listed_file_blocking`]: git's listing in a
+    /// work tree, else a walk; ignored files, what `custom` matches and,
+    /// unless `hidden`, hidden files git does not track left out), at most
+    /// `max`.
     fn files(
         &self,
         custom: &CustomIgnore,
+        dir: Option<&Path>,
         hidden: bool,
         max: usize,
         mut f: impl FnMut(&Path, &str) -> bool,
@@ -270,7 +272,7 @@ impl Root {
         project_files::for_each_listed_file_blocking(
             &spawner,
             &*self.fs(),
-            &self.root,
+            dir.unwrap_or(&self.root),
             listing,
             &cancel,
             &mut |path, rel, _link| {
@@ -281,18 +283,19 @@ impl Root {
         Ok(())
     }
 
-    /// Files whose relative path matches `query`, best first, by the
-    /// editor's fuzzy matcher (Quick Open's); hidden ones git does not
-    /// track too with `hidden`.
+    /// Files whose path relative to the root (or to folder `dir`) matches
+    /// `query`, best first, by the editor's fuzzy matcher (Quick Open's);
+    /// hidden ones git does not track too with `hidden`.
     pub fn find_files(
         &self,
         custom: &CustomIgnore,
+        dir: Option<&Path>,
         hidden: bool,
         query: &str,
         limit: usize,
     ) -> Result<Vec<String>> {
         let mut hits: Vec<(i32, usize, String)> = Vec::new();
-        self.files(custom, hidden, 500_000, |_, rel| {
+        self.files(custom, dir, hidden, 500_000, |_, rel| {
             let m = crate::input::fuzzy::fuzzy_match(query, rel);
             if m.matched {
                 hits.push((-m.score, rel.len(), rel.to_string()));
@@ -325,7 +328,7 @@ impl Root {
         }
         let fs = self.fs();
         let mut paths = Vec::new();
-        self.files(custom, false, 200_000, |abs, rel| {
+        self.files(custom, None, false, 200_000, |abs, rel| {
             paths.push((abs.to_path_buf(), rel.to_string()));
             true
         })?;
@@ -477,7 +480,7 @@ mod tests {
         // the untracked .gitignore files themselves is git's affair: they
         // are left out of the comparison).
         let mut found = ws
-            .find_files(&CustomIgnore::default(), false, "", 100)
+            .find_files(&CustomIgnore::default(), None, false, "", 100)
             .unwrap();
         found.retain(|f| !f.rsplit('/').next().is_some_and(|n| n.starts_with('.')));
         found.sort();
@@ -560,7 +563,7 @@ mod tests {
         // untracked file inside a hidden folder, or under `target/` that
         // no ignore rule names, is a project file.
         let mut rs = ws
-            .find_files(&CustomIgnore::default(), false, "rs", 10)
+            .find_files(&CustomIgnore::default(), None, false, "rs", 10)
             .unwrap();
         rs.sort();
         assert_eq!(
@@ -568,10 +571,23 @@ mod tests {
             [".hidden/x.rs", "src/lib.rs", "src/main.rs", "target/y.rs"]
         );
         assert_eq!(
-            ws.find_files(&CustomIgnore::default(), false, "smn", 10)
+            ws.find_files(&CustomIgnore::default(), None, false, "smn", 10)
                 .unwrap(),
             ["src/main.rs"]
         );
+        // Under another folder (a plugin's `pickFile` anchored there): its
+        // files, relative to it.
+        let mut under = ws
+            .find_files(
+                &CustomIgnore::default(),
+                Some(&r.join("src")),
+                false,
+                "rs",
+                10,
+            )
+            .unwrap();
+        under.sort();
+        assert_eq!(under, ["lib.rs", "main.rs"]);
 
         let res = ws
             .search(

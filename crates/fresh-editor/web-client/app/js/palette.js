@@ -259,10 +259,12 @@ export class Palette {
   // (`title` asking for it; `hidden`: hidden files git does not track
   // offered too): resolves with its path (a list of at most one: none when
   // given up).
-  /** method pickFile(title: String, hidden: Boolean) => Promise<String[]> */
-  pickFile(title, hidden) {
+  // (`dir`: the files under that folder, by their paths in it; none: the
+  // workspace's.)
+  /** method pickFile(title: String, hidden: Boolean, dir: String | Null) => Promise<String[]> */
+  pickFile(title, hidden, dir) {
     return new Promise((resolve) => {
-      this.show(promptSpec(title, "", "", async (q) => (await rpc("fs.find", { query: q, hidden })).files.map((f) => paletteItem(f, null, () => { resolve([f]); })),
+      this.show(promptSpec(title, "", "", async (q) => (await rpc("fs.find", { query: q, hidden, dir })).files.map((f) => paletteItem(f, null, () => { resolve([f]); })),
         (_q) => {}, (_it) => {},
         (it, _q) => { if (!ran(it)) resolve([]); },
         () => { resolve([]); }));

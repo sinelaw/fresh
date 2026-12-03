@@ -861,12 +861,16 @@ pub struct FsWrite {
 request!(FsWrite, "fs.write", Empty);
 
 /// The project's files matching `query`, best first (Quick Open's);
-/// `hidden`: the hidden ones git does not track too (a pick of a dotfile).
+/// `hidden`: the hidden ones git does not track too (a pick of a dotfile);
+/// `dir`: those under that folder instead (relative: to the project's
+/// root), relative to it (a plugin's `pickFile` anchored elsewhere).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FsFind {
     pub query: String,
     #[serde(default, deserialize_with = "null_default")]
     pub hidden: bool,
+    #[serde(default)]
+    pub dir: Option<String>,
 }
 request!(FsFind, "fs.find", Files);
 

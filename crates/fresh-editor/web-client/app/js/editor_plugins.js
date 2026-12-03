@@ -1231,12 +1231,11 @@ export class EditorPlugins {
       // files: its absolute path, none when given up. `showHidden` offers
       // the hidden files git does not track too; a `directory` other than
       // the workspace's folder is refused.
+      // A file picked from the workspace's (from `directory`'s, relative to
+      // the workspace's root), as its absolute path.
       pickFile: async (label, directory, showHidden) => {
-        if (directory !== undefined && directory !== null) {
-          const trim = (p) => (p.length > 1 ? p.replace(/\/+$/, "") : p);
-          if (trim(pathJoin([app.root, directory])) !== trim(app.root)) throw new Error("pickFile: a directory other than the workspace's is not supported by this client");
-        }
-        return (await app.prompt.pickFile(label, showHidden === true)).map((p) => pathJoin([app.root, p])).at(0) ?? null;
+        const dir = pathJoin([app.root, directory ?? ""]);
+        return (await app.prompt.pickFile(label, showHidden === true, dir)).map((p) => pathJoin([dir, p])).at(0) ?? null;
       },
       // This client is one window, and is never started by `fresh --diff`.
       activeWindow: () => WINDOW,
