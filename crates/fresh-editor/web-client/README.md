@@ -382,8 +382,10 @@ Operations:
   it up again when the server restarts), `term.input` (`{term, data}` as text, or `data64` as base64 bytes), `term.resize`,
   `term.attach` (the replay, and `{name, command, agent, title, state}`),
   `term.close`
-- `proc.run` (`{program, args, cwd}`: answers `{proc}`; `proc.exit`
-  says how it ended), `proc.kill` (`{proc}`: the process and its process
+- `proc.run` (`{program, args, cwd, stdout_to, host}`: answers `{proc}`;
+  `proc.exit` says how it ended; with `host`, it runs on the server's own
+  computer whatever host the workspace is on, as the editor's
+  `spawnHostProcess` does, under the host's Workspace Trust), `proc.kill` (`{proc}`: the process and its process
   group are stopped on the host; answers `{killed}`, whether it was
   running; a piped process too), `proc.pipe` (`{program, args, cwd,
   env}`: a process whose standard streams are piped to the client —

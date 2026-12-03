@@ -121,6 +121,57 @@ impl Procs {
         Ok(id)
     }
 
+    /// Start `program` on this computer, whatever host the workspace is on
+    /// (a plugin's `spawnHostProcess`, as the editor runs it:
+    /// `run_on_host`), in `cwd` (default: the workspace's root when that is
+    /// a folder here, else the server's own folder); its result is sent to
+    /// `client` as `proc.exit`, as `run`'s is.
+    pub fn run_on_host(
+        &self,
+        room: Room,
+        ws: &Root,
+        client: u64,
+        program: &str,
+        args: &[String],
+        cwd: Option<&str>,
+    ) -> u64 {
+        let cwd = cwd.map(str::to_string).or_else(|| {
+            ws.root
+                .is_dir()
+                .then(|| ws.root.to_string_lossy().into_owned())
+        });
+        let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+        let (tx, rx) = oneshot::channel();
+        self.running.lock().unwrap().insert(
+            id,
+            Running {
+                client,
+                kill: Some(tx),
+                stdin: None,
+            },
+        );
+        let trust = ws.authority.editor().workspace_trust.clone();
+        let running = self.running.clone();
+        let (program, args) = (program.to_string(), args.to_vec());
+        runtime().spawn(async move {
+            let (stdout, stderr, code) =
+                crate::services::remote::run_on_host(&program, &args, cwd.as_deref(), &trust, rx)
+                    .await;
+            let killed = running
+                .lock()
+                .unwrap()
+                .remove(&id)
+                .is_none_or(|r| r.kill.is_none());
+            room.send(
+                client,
+                &json!({"ev": "proc.exit", "proc": id,
+                        "code": (!killed && code != -1).then_some(code),
+                        "stdout": stdout, "stderr": stderr}),
+            );
+        });
+        id
+    }
+
     /// Start `program` piped to `client`: its output comes as `proc.data`
     /// events and its end as `proc.exit`, and `proc.write` feeds its input.
     /// `feed` is written to its input first (the agent's source, for the

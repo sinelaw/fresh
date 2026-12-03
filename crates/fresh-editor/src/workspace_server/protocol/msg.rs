@@ -1238,7 +1238,11 @@ fn default_max() -> usize {
 /// Run `program` with `args` in `cwd` (default: the workspace's root); its
 /// output arrives as `proc.data`, its end as `proc.exit`. With `stdout_to`,
 /// its standard output goes to that file instead (written as it comes, so
-/// a reader can follow it), as the editor's `runOnTarget` does.
+/// a reader can follow it), as the editor's `runOnTarget` does. With
+/// `host`, it runs on the server's own computer whatever host the
+/// workspace is on (a plugin's `spawnHostProcess`), in `cwd` there
+/// (default: the workspace's root when that is a folder on this computer,
+/// else the server's own folder); `stdout_to` is not taken then.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProcRun {
     pub program: String,
@@ -1248,6 +1252,8 @@ pub struct ProcRun {
     pub cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stdout_to: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub host: bool,
 }
 request!(ProcRun, "proc.run", PipeOpened);
 

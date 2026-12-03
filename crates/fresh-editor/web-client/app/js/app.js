@@ -1887,6 +1887,14 @@ export class App {
     const { proc } = await rpc("proc.run", { program, args, cwd: opts.cwd, stdout_to: stdoutTo.at(0) ?? null });
     return { id: proc, result: this.exitOf(proc), kill: async () => (await rpc("proc.kill", { proc })).killed };
   }
+  // A process started on the server's own computer, whatever host the
+  // workspace is on (a plugin's `spawnHostProcess`), in `cwd` there (none:
+  // the server's default): its handle, as `startProcess`'s.
+  /** method startHostProcess(program: String, args: String[], cwd: String[]) => Promise<ProcessHandle> */
+  async startHostProcess(program, args, cwd) {
+    const { proc } = await rpc("proc.run", { program, args, cwd: cwd.at(0) ?? null, host: true });
+    return { id: proc, result: this.exitOf(proc), kill: async () => (await rpc("proc.kill", { proc })).killed };
+  }
   // Process `proc`'s result: the one that came before its start was
   // answered, else the one to come.
   /** method exitOf(proc: Number) => Promise<ProcResult> */

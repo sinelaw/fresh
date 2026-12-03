@@ -1154,11 +1154,12 @@ export class EditorPlugins {
         this.apply(plugin, "replaceFile", () => done);
         return done;
       },
-      // A process on the workspace's host (see `listWindows`), started
-      // after the plugin's commands still being applied (a file it wrote
-      // for it). Its result as the editor gives it: -1 when not run.
+      // A process on this computer (the server's), whatever host the
+      // workspace is on, as the editor runs it (`proc.run` with `host`),
+      // started after the plugin's commands still being applied (a file it
+      // wrote for it). Its result as the editor gives it: -1 when not run.
       spawnHostProcess: (command, args, cwd) => {
-        const started = this.tail.then(() => app.startProcess(command, args ?? [], { cwd: cwd ?? app.root }, []));
+        const started = this.tail.then(() => app.startHostProcess(command, args ?? [], cwd === undefined || cwd === null ? [] : [cwd]));
         const result = started.then((h) => h.result).then((r) => ({ stdout: r.stdout, stderr: r.stderr, exit_code: r.code ?? -1 }), (e) => ({ stdout: "", stderr: failure(e), exit_code: -1 }));
         return {
           result,

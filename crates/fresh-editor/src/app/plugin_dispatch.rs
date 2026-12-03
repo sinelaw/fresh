@@ -4109,8 +4109,6 @@ impl Editor {
         // spawn (e.g. "Cancel Startup" on the Remote
         // Indicator popup during `devcontainer up`).
         if let (Some(runtime), Some(bridge)) = (&self.tokio_runtime, &self.async_bridge) {
-            use tokio::io::{AsyncReadExt, BufReader};
-
             let effective_cwd = cwd.or_else(|| {
                 std::env::current_dir()
                     .map(|p| p.to_string_lossy().to_string())
@@ -4118,106 +4116,21 @@ impl Editor {
             });
             let sender = bridge.sender();
             let process_id = callback_id.as_u64();
-
-            // Workspace Trust gates host spawns too. `spawnHostProcess`
-            // deliberately bypasses the authority spawner, so the choke-point
-            // guard never sees it — enforce the level here directly. Blocked
-            // fails every host spawn; Restricted refuses repo-local
-            // executables. Without this, Blocked wouldn't actually block
-            // everything.
-            if let crate::services::workspace_trust::SpawnDecision::Deny(reason) = self
-                .authority()
-                .workspace_trust
-                .decide(&command, effective_cwd.as_deref())
-            {
-                #[allow(clippy::let_underscore_must_use)]
-                let _ = sender.send(AsyncMessage::PluginProcessOutput {
-                    process_id,
-                    stdout: String::new(),
-                    stderr: reason,
-                    exit_code: -1,
-                });
-                return;
-            }
-
-            let (kill_tx, mut kill_rx) = tokio::sync::oneshot::channel::<()>();
+            // Workspace Trust gates host spawns too (`run_on_host` asks it):
+            // this bypasses the authority spawner, whose guard never sees it.
+            let trust = self.authority().workspace_trust.clone();
+            let (kill_tx, kill_rx) = tokio::sync::oneshot::channel::<()>();
             self.host_process_handles.insert(process_id, kill_tx);
 
             runtime.spawn(async move {
-                use crate::services::process_hidden::HideWindow;
-                // Resolved as the local spawner resolves (`PATH` order and
-                // `.cmd` shims on Windows), not by `CreateProcess`'s own
-                // search, which puts `System32` ahead of `PATH`; and a
-                // `cmd /c <command>` passed as cmd.exe reads it.
-                let mut cmd = crate::services::remote::host_command(&command, &args);
-                // As for `run` (`LocalProcessSpawner`): nothing writes to it,
-                // and one reading the editor's stdin could wait forever.
-                cmd.stdin(std::process::Stdio::null());
-                cmd.stdout(std::process::Stdio::piped());
-                cmd.stderr(std::process::Stdio::piped());
-                cmd.hide_window();
-                if let Some(ref dir) = effective_cwd {
-                    cmd.current_dir(dir);
-                }
-                let mut child = match cmd.spawn() {
-                    Ok(c) => c,
-                    Err(e) => {
-                        #[allow(clippy::let_underscore_must_use)]
-                        let _ = sender.send(AsyncMessage::PluginProcessOutput {
-                            process_id,
-                            stdout: String::new(),
-                            stderr: e.to_string(),
-                            exit_code: -1,
-                        });
-                        return;
-                    }
-                };
-
-                // Take the pipes out of the Child so the
-                // reader tasks own them; then `child.wait()`
-                // has exclusive mutable access for the
-                // kill-or-exit select. Matches the
-                // fresh-plugin-runtime process.rs pattern.
-                let stdout_pipe = child.stdout.take();
-                let stderr_pipe = child.stderr.take();
-
-                let stdout_fut = async {
-                    let mut buf = String::new();
-                    if let Some(s) = stdout_pipe {
-                        #[allow(clippy::let_underscore_must_use)]
-                        let _ = BufReader::new(s).read_to_string(&mut buf).await;
-                    }
-                    buf
-                };
-                let stderr_fut = async {
-                    let mut buf = String::new();
-                    if let Some(s) = stderr_pipe {
-                        #[allow(clippy::let_underscore_must_use)]
-                        let _ = BufReader::new(s).read_to_string(&mut buf).await;
-                    }
-                    buf
-                };
-                let wait_fut = async {
-                    tokio::select! {
-                        status = child.wait() => {
-                            status.map(|s| s.code().unwrap_or(-1)).unwrap_or(-1)
-                        }
-                        _ = &mut kill_rx => {
-                            // Best-effort SIGKILL + reap.
-                            // Children of the killed
-                            // process may leak (Q-C2).
-                            #[allow(clippy::let_underscore_must_use)]
-                            let _ = child.start_kill();
-                            child
-                                .wait()
-                                .await
-                                .map(|s| s.code().unwrap_or(-1))
-                                .unwrap_or(-1)
-                        }
-                    }
-                };
-                let (stdout, stderr, exit_code) = tokio::join!(stdout_fut, stderr_fut, wait_fut);
-
+                let (stdout, stderr, exit_code) = crate::services::remote::run_on_host(
+                    &command,
+                    &args,
+                    effective_cwd.as_deref(),
+                    &trust,
+                    kill_rx,
+                )
+                .await;
                 #[allow(clippy::let_underscore_must_use)]
                 let _ = sender.send(AsyncMessage::PluginProcessOutput {
                     process_id,

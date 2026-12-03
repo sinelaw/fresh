@@ -749,8 +749,15 @@ impl Workspace {
         // terminals, no language servers, until the user trusts it.
         let trusted = self.trusted();
         // What only acts on a process already started (its input, killing
-        // it) needs no trust; starting one does.
-        if !trusted && (matches!(op, "proc.run" | "proc.pipe") || op.starts_with("lsp.")) {
+        // it) needs no trust; starting one does. One on this computer
+        // (`proc.run` with `host`) is the host's Workspace Trust's to decide,
+        // as the editor's `spawnHostProcess` is (a Restricted level runs
+        // what is on `PATH`), once the workspace was trusted here.
+        let on_host = op == "proc.run" && m.get("host") == Some(&Value::Bool(true));
+        if !trusted
+            && !(on_host && self.trusted.load(Ordering::SeqCst))
+            && (matches!(op, "proc.run" | "proc.pipe") || op.starts_with("lsp."))
+        {
             fail!(
                 Untrusted,
                 "workspace is restricted: trust it to run processes, terminals and language servers"
@@ -1145,17 +1152,30 @@ impl Workspace {
 
             "proc.run" => {
                 let r: msg::ProcRun = args(op, m)?;
-                json!(msg::PipeOpened {
-                    proc: self.procs.run(
+                let proc = if r.host {
+                    if r.stdout_to.is_some() {
+                        fail!(BadRequest, "proc.run: `stdout_to` is not taken with `host`");
+                    }
+                    self.procs.run_on_host(
                         self.room.clone(),
                         ws,
                         client,
                         &r.program,
                         &r.args,
                         r.cwd.as_deref(),
-                        r.stdout_to.as_deref()
+                    )
+                } else {
+                    self.procs.run(
+                        self.room.clone(),
+                        ws,
+                        client,
+                        &r.program,
+                        &r.args,
+                        r.cwd.as_deref(),
+                        r.stdout_to.as_deref(),
                     )?
-                })
+                };
+                json!(msg::PipeOpened { proc })
             }
             "proc.kill" => {
                 let r: msg::ProcKill = args(op, m)?;
@@ -2437,6 +2457,37 @@ mod tests {
             std::fs::read_to_string(dir.path().join("out/run.txt")).unwrap(),
             "to-file\n"
         );
+    }
+
+    /// `host` runs on this computer, in the workspace's folder when it is
+    /// one here (`spawnHostProcess`); a file for its output is refused.
+    #[test]
+    fn a_host_process_runs_on_this_computer() {
+        let (dir, orch, _s) = app(true);
+        let (c, mut rx) = client(&orch);
+        let p = orch
+            .dispatch(
+                c,
+                "proc.run",
+                &json!({"program": "sh", "args": ["-c", "pwd; exit 3"], "host": true}),
+            )
+            .unwrap()["proc"]
+            .clone();
+        let exit = event(&mut rx, "proc.exit", Duration::from_secs(10)).unwrap();
+        let here = std::fs::canonicalize(dir.path()).unwrap();
+        assert_eq!((exit["proc"].clone(), exit["code"].clone()), (p, json!(3)));
+        assert_eq!(
+            std::fs::canonicalize(exit["stdout"].as_str().unwrap().trim()).unwrap(),
+            here
+        );
+        let e = orch
+            .dispatch(
+                c,
+                "proc.run",
+                &json!({"program": "true", "host": true, "stdout_to": "x"}),
+            )
+            .unwrap_err();
+        assert_eq!(code_of(&e), Code::BadRequest, "{e}");
     }
 
     #[test]
