@@ -334,6 +334,28 @@ impl Window {
         (cols, rows)
     }
 
+    /// The grid a terminal shown in `split` is given: the pane's content slot
+    /// together with its scrollbar column, as the last layout placed it. The
+    /// live grid hides the bar and paints into all of it, so a program is told
+    /// exactly the cells it is shown in; scroll-back shows the bar over the
+    /// same grid without resizing the PTY (a resize would reflow the history
+    /// being read, and make the shell redraw). Before the first layout there
+    /// is no slot yet: estimate it from the pane's box (a tab row, a scrollbar
+    /// row). `None` for a pane the layout did not place, or placed empty.
+    pub(crate) fn terminal_grid_in(
+        &self,
+        split: crate::model::event::LeafId,
+    ) -> Option<(u16, u16)> {
+        let (cols, rows) = match self.pane_rects.grid(split) {
+            Some(grid) if grid.width > 0 && grid.height > 0 => (grid.width, grid.height),
+            _ => {
+                let pane = self.pane_rects.pane(split)?;
+                (pane.width.saturating_sub(1), pane.height.saturating_sub(2))
+            }
+        };
+        (cols > 0 && rows > 0).then_some((cols, rows))
+    }
+
     /// Spawn a new PTY-backed terminal session in this window and
     /// record its log/backing files. Returns the terminal id on
     /// success — does **not** create a buffer or attach to any
@@ -429,7 +451,19 @@ impl Window {
         if self.refuse_terminal_spawn_if_blocked() {
             return None;
         }
-        let (cols, rows) = self.get_terminal_dimensions();
+        // **The PTY opens at the size it is shown at.** A new terminal opens in
+        // the active split, so its grid is that pane's. A PTY opened at a
+        // guess and resized a moment later let a quick program draw on the
+        // guess: a screen it cleared at the guessed height, then grown to the
+        // pane's, pulled a scroll-back line down and moved everything a row.
+        // A terminal headed for a pane that does not exist yet (a new split,
+        // the dock) starts from the screen's size and is resized on layout.
+        let (cols, rows) = self
+            .buffers
+            .splits()
+            .map(|(mgr, _)| mgr.active_split())
+            .and_then(|split| self.terminal_grid_in(split))
+            .unwrap_or_else(|| self.get_terminal_dimensions());
 
         // Per-window async bridge — terminal output flows back through
         // the window that owns the PTY.
@@ -2543,23 +2577,9 @@ impl Window {
         // because applying it needs `&mut self` for both the terminal manager
         // and the split view states.
         let mut plan: Vec<(crate::model::event::LeafId, BufferId, u16, u16)> = Vec::new();
-        for (split_id, buffer_id, split_area) in visible_buffers {
+        for (split_id, buffer_id, _pane) in visible_buffers {
             if self.terminal_buffers.contains_key(&buffer_id) {
-                // The terminal's grid is the pane's content slot together with
-                // its scrollbar column: the live grid hides the bar and paints
-                // into all of it, so a program is told exactly the cells it is
-                // shown in; scroll-back shows the bar over the same grid
-                // without resizing the PTY (a resize would reflow the history
-                // being read, and make the shell redraw). Before the first
-                // layout there is no slot yet: estimate it from the pane's box
-                // (a tab row, a scrollbar row).
-                let (cols, rows) = match self.pane_rects.grid(split_id) {
-                    Some(grid) if grid.width > 0 && grid.height > 0 => (grid.width, grid.height),
-                    _ => (
-                        split_area.width.saturating_sub(1),
-                        split_area.height.saturating_sub(2),
-                    ),
-                };
+                let (cols, rows) = self.terminal_grid_in(split_id).unwrap_or((0, 0));
                 plan.push((split_id, buffer_id, cols, rows));
             }
         }
