@@ -132,3 +132,48 @@ test("git_grep's prompt lists git's matches; its toolbar's Case toggle, drawn by
   await expect(ed.facts).toContainText("Ln 1,");
   expect(ed.consoleErrors).toEqual([]);
 });
+
+test("git_log shows the commits beside the selected one's diff, as one tab; a file's own log; q closes it", async ({ page }) => {
+  const ed = new Editor(page, server());
+  writeFileSync(join(server().project, "log.txt"), "first line of the log file\n");
+  git("add", "log.txt");
+  git("-c", "commit.gpgsign=false", "commit", "-q", "-m", "second change");
+  await ed.open("main.rs");
+  await ed.command("Git Log");
+  // The group: one tab of the split, over its three panels (the toolbar,
+  // the log and the detail), which have none of their own.
+  const group = page.locator(".group-host");
+  await expect(group.locator(":scope > .tabs .tab.active")).toHaveText("*Git Log*×");
+  const panels = group.locator(".pane.panel");
+  await expect(panels).toHaveCount(3);
+  await expect(panels.nth(0).locator(".widget-panel")).toContainText("Tab switch pane");
+  // The log, drawn by the server's List, has the keys; the newest commit
+  // is selected and its diff (git show, streamed into a file) beside it.
+  const log = panels.nth(1);
+  await expect(log).toHaveClass(/active/);
+  await expect(log.locator(".widget-panel")).toContainText("second change");
+  await expect(log.locator(".widget-panel")).toContainText("fixture");
+  const detail = panels.nth(2).locator(".surface .text");
+  await expect(detail).toContainText("+first line of the log file");
+  // The List's own key selects the next commit: its diff replaces it.
+  await ed.press("ArrowDown");
+  await expect(ed.status).toHaveText("Commit 2/2");
+  await expect(detail).toContainText("fixture");
+  await expect(detail).not.toContainText("+first line of the log file");
+  // q, the mode's key, closes the group: the split shows its file again.
+  await ed.press("q");
+  await expect(ed.status).toHaveText("Git log closed");
+  await expect(group).toHaveCount(0);
+  await expect(ed.activeTab).toHaveText(/main\.rs×$/);
+
+  // The current file's log: only the commit that touched it.
+  await ed.command("Git Log: Current File");
+  await expect(group.locator(":scope > .tabs .tab.active")).toHaveText("*Git Log: main.rs*×");
+  await expect(panels.nth(1).locator(".widget-panel")).toContainText("fixture");
+  await expect(panels.nth(1).locator(".widget-panel")).not.toContainText("second change");
+  await expect(ed.status).toHaveText(/^Git log: 1 commits/);
+  await ed.press("q");
+  await expect(group).toHaveCount(0);
+  await expect(ed.activeTab).toHaveText(/main\.rs×$/);
+  expect(ed.consoleErrors).toEqual([]);
+});

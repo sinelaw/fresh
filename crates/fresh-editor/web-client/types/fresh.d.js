@@ -300,6 +300,22 @@
  *   | {kind: "terminal", term: Number}
  */
 /** type SavedTab = {ref: TabRef, pos: Number, top: Number, preview: Boolean} */
+// The editor area's layout (app.js): a pane, or a split of two layouts;
+// a split's `fixed` side is that many rows or columns (app.js `relayout`).
+/** type Fixed = {side: String, cells: Number} */
+/** type Fork<P> = {dir: String, size: {ratio: Number, fixed: Fixed[]}, a: Layout<P>, b: Layout<P>} */
+/** type Layout<P> = {kind: "pane", pane: P} | {kind: "split", fork: Fork<P>} */
+// A plugin's buffer group (app.js `createGroup`).
+/** type Group = {
+ *   id: Number,
+ *   title: String,
+ *   mode: String,
+ *   tree: Layout<Pane>,
+ *   host: Pane,
+ *   panels: Map<String, Pane>,
+ *   first: Pane[],
+ * } */
+
 /** type SavedNode =
  *   | {kind: "pane", tabs: SavedTab[], active: String | Null}
  *   | {kind: "split", dir: String, ratio: Number, a: SavedNode, b: SavedNode} */

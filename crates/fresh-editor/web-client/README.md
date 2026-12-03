@@ -187,8 +187,14 @@ over in stages; `RUNS` names the plugins whose every call it answers
 implementations are listed by it, as in the editor; `git_blame`;
 `git_grep`, whose prompt toolbar is a widget panel;
 `diagnostics_panel`, in the utility dock, which replaced `lsp.js`'s own
-diagnostics panel), and a
-client plugin that does what one of those does is removed. A plugin's
+diagnostics panel; `git_log`, a buffer group — its toolbar, log and the
+selected commit's diff as panels of one tab — which replaced `git.js`'s
+log), and a
+client plugin that does what one of those does is removed. A buffer
+group (`createBufferGroup`) is a tab of the split it was made in: shown,
+its panels (splits without tabs of their own) take the split's place
+under its tab bar; another of the split's tabs shown puts the split back,
+and closing the group's tab closes its panels' buffers. A plugin's
 widget panels (`mountWidgetPanel`, `setPromptToolbar`) are the server's to
 lay out and run (`widget.*`, below): `app/js/widgets.js` draws the cells it
 answers, in place of the buffer's text or under the prompt, and sends the

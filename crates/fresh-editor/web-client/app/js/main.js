@@ -170,6 +170,8 @@ async function main() {
     tabMenu: (pane, v, at) => { app.tabMenu(pane, v, at); },
     tabPress: (e, pane, v) => { app.tabPress(e, pane, v); },
     closeTab: (pane, v) => { app.closeTab(pane, v); },
+    showGroup: (g) => { app.showGroup(g); },
+    closeGroup: (g) => { app.closeGroup(g); },
     run: (id) => { app.run(id, undefined); },
     place: (pane, pos, extend) => { app.editing.place(pane, pos, extend); },
     selectWord: (pane) => { selectWord(pane); },

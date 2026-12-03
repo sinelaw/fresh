@@ -275,6 +275,8 @@ export function copyTab(v, to, index) {
  *   tabMenu: (Pane, View, Point) => Undefined,
  *   tabPress: (DomEvent<El>, Pane, View) => Undefined,
  *   closeTab: (Pane, View) => Undefined,
+ *   showGroup: (Group) => Undefined,
+ *   closeGroup: (Group) => Undefined,
  *   run: (String) => Undefined,
  *   place: (Pane, Number, Boolean) => Undefined,
  *   selectWord: (Pane) => Undefined,
@@ -346,6 +348,15 @@ export class Pane {
     this.indexing = [];
     this.frame = { id: NO_FRAME }; // the frame the next draw is asked for
     this.clicks = { t: -Infinity, x: 0, y: 0, n: 0 }; // presses in a row
+    // The plugins' buffer groups that are tabs of this split, and the one
+    // it shows in its place (a list of at most one: none, its own tab).
+    /** this.groups: Group[] */
+    this.groups = [];
+    /** this.groupShown: Group[] */
+    this.groupShown = [];
+    // The group this split is a panel of (a list of at most one).
+    /** this.panelOf: Group[] */
+    this.panelOf = [];
   }
 
   // The view shown, if any.
@@ -444,9 +455,10 @@ export class Pane {
   renderTabs() {
     this.tabsEl.innerHTML = "";
     const names = this.views.map((v) => v.buf.name);
+    const grouped = this.groupShown.length > 0;
     this.views.forEach((v, i) => {
       const t = document.createElement("div");
-      t.className = "tab" + (this.shown.includes(v) ? " active" : "") + (v.preview ? " preview" : "");
+      t.className = "tab" + (this.shown.includes(v) && !grouped ? " active" : "") + (v.preview ? " preview" : "");
       t.dataset.i = String(i);
       // Tabs of files with one name show their parent folder.
       // Two tabs of one name: each says its folder too.
@@ -465,6 +477,20 @@ export class Pane {
       t.appendChild(x);
       this.tabsEl.appendChild(t);
     });
+    // A buffer group's tab shows the group; its × closes it.
+    for (const g of this.groups) {
+      const t = document.createElement("div");
+      t.className = "tab group" + (this.groupShown.includes(g) ? " active" : "");
+      t.textContent = g.title;
+      t.title = g.title;
+      t.onmousedown = (e) => { e.preventDefault(); if (e.button === 1) this.editor.closeGroup(g); else if (e.button === 0) this.editor.showGroup(g); };
+      const x = document.createElement("span");
+      x.className = "x";
+      x.textContent = "×";
+      x.onmousedown = (e) => { e.stopPropagation(); e.preventDefault(); this.editor.closeGroup(g); };
+      t.appendChild(x);
+      this.tabsEl.appendChild(t);
+    }
   }
 
   // ---------------------------------------------------------------- geometry
@@ -793,7 +819,8 @@ export class Pane {
     // line's leading whitespace (a blank line takes the next line's).
     let guides = "";
     for (const col of s.rulers) guides += `<div class="ruler" style="left:${(col - 1) * cw}px"></div>`;
-    if (s.flags.show_indent_guides === true) {
+    // (A buffer may say for itself: `setIndentationGuide`.)
+    if ((buf.indentGuides.at(0) ?? s.flags.show_indent_guides) === true) {
       const indentOf = (li) => {
         const lead = /^[ \t]*/.exec(L.lines[li]);
         const m = lead ? lead[0] : "";

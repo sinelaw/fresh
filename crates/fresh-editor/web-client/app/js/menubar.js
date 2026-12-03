@@ -187,7 +187,7 @@ const MENUS = [
       cmd("terminal.restart", "Restart Terminal"), cmd("terminal.sendSelection", "Send Selection to Terminal"),
     ]),
     sub("Git", [
-      cmd("git.log", "Log"), cmd("git.logFile", "Log of Current File"),
+      cmd("git_log.show_git_log", "Log"), cmd("git_log.show_git_log_current_file", "Log of Current File"),
       cmd("git_blame.show_git_blame", "Blame"), cmd("git.diffFile", "Diff Current File"),
       cmd("compare.head", "Compare with Last Commit"), SEP, cmd("git_gutter.git_gutter_refresh", "Refresh"),
     ]),

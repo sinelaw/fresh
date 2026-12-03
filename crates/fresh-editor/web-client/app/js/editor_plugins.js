@@ -25,7 +25,7 @@ import { givenPrompt, givenItem } from "./palette.js";
 
 // The editor's plugins that run here.
 /** const RUNS: Set<String> */
-export const RUNS = new Set(["git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel"]);
+export const RUNS = new Set(["git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel", "git_log"]);
 
 // The editor's hooks (`editor.on`) this client fires, each with what it
 // fires on: an event of the application's on a buffer, the window's focus,
@@ -140,6 +140,13 @@ export class EditorPlugins {
     // ask for it share (a list of at most one; gone with its split).
     /** this.dock: Pane[] */
     this.dock = [];
+    // The contexts the plugins set (`setContext`): a command registered
+    // in one is listed while it is set, or while the focused buffer's mode
+    // is of its name, as the editor lists it.
+    /** this.contexts: Set<String> */
+    this.contexts = new Set();
+    // The editor's data folder (`getDataDir`), from the server.
+    this.dataDir = "";
   }
 
   // The editor's plugins this client runs, from the server, each run in
@@ -147,6 +154,13 @@ export class EditorPlugins {
   async load() {
     const app = this.app;
     app.host.onBuffer("buffer.closed", (b, _change) => { this.closed(b.id); });
+    // The buffer that had the focus loses it before another has it.
+    /** let focused: Number[] */
+    let focused = [];
+    app.host.onBuffer("buffer.activated", (b, _change) => {
+      for (const id of focused) if (id !== b.id) this.fire("buffer_deactivated", { buffer_id: id });
+      focused = [b.id];
+    });
     for (const [event, hook] of BUFFER_HOOKS) {
       app.host.onBuffer(event, (b, _change) => {
         const path = filePath(found(app.buffers.get(b.id)).map((x) => x.origin).at(0) ?? { kind: "none" }).at(0) ?? "";
@@ -155,7 +169,13 @@ export class EditorPlugins {
       });
     }
     window.addEventListener("focus", () => { this.fire("focus_gained", {}); });
-    const { plugins, errors } = await rpc("plugins.list", {});
+    // The editor's `resize`: the window's size in cells.
+    window.addEventListener("resize", () => {
+      const { cw, lh } = app.metrics;
+      this.fire("resize", { width: Math.floor(innerWidth / cw), height: Math.floor(innerHeight / lh) });
+    });
+    const { plugins, errors, data_dir } = await rpc("plugins.list", {});
+    this.dataDir = data_dir;
     for (const e of errors) app.report(`plugins: ${e}`);
     for (const p of plugins) if (RUNS.has(p.name)) this.run(p);
   }
@@ -188,8 +208,10 @@ export class EditorPlugins {
     return undefined;
   }
 
-  // Buffer `id` closed: its baselines are released, its view state goes.
+  // Buffer `id` closed: its baselines are released, its view state goes,
+  // and a widget panel mounted into it with it (as the editor drops it).
   closed(id) {
+    for (const w of this.app.widgetPanels.ofBuffer(id)) this.app.widgetPanels.unmount(w);
     for (const [baseline, of] of [...this.baselines]) {
       if (of !== id) continue;
       this.baselines.delete(baseline);
@@ -462,8 +484,16 @@ export class EditorPlugins {
       // ---------------------------------------------------------- commands, actions and hooks
       // Its command in the palette (its description is the editor's
       // tooltip, which the palette has no place for).
-      registerCommand: (name, _description, handler, _context, _options) => {
-        app.commands.set(`${plugin}.${handler}`, { title: named(name), run: asCommand(() => this.call(plugin, handler, undefined)), source: plugin, hidden: false });
+      // One registered in a context is listed only while it is set (or
+      // the focused buffer's mode is of its name).
+      registerCommand: (name, _description, handler, context, _options) => {
+        const ctx = context ?? null;
+        const listed = () => ctx === null || this.contexts.has(ctx) || listOf(app.view()).some((v) => app.modeOf(app.activePane, v.buf) === ctx);
+        app.commands.set(`${plugin}.${handler}`, { title: named(name), run: asCommand(() => this.call(plugin, handler, undefined)), source: plugin, get hidden() { return !listed(); } });
+        return true;
+      },
+      setContext: (name, active) => {
+        if (active) this.contexts.add(name); else this.contexts.delete(name);
         return true;
       },
       executeAction: (name) => action(name) !== null,
@@ -483,7 +513,9 @@ export class EditorPlugins {
       // editor's action. The keys are read as the editor reads them
       // (`keys.parse`); a widget panel's bindings ("shortcut", "on:…") are
       // for widget panels, which this client does not draw.
-      defineMode: (name, bindings, _readOnly, _allowTextInput, _inheritNormalBindings, _holdKeys) => {
+      defineMode: (name, bindings, readOnly, _allowTextInput, _inheritNormalBindings, _holdKeys) => {
+        // A read-only mode edits nothing it is on.
+        if (readOnly === true) app.readOnlyModes.add(name); else app.readOnlyModes.delete(name);
         const usable = bindings.filter((b) => b.length < 3);
         rpc("keys.parse", { keys: usable.map((b) => b[0]) }).then(({ keys, labels }) => {
           /** const byCommand: Map<String, String> */
@@ -563,6 +595,19 @@ export class EditorPlugins {
       readFile: async (path) => {
         try { return (await rpc("fs.read", { path })).text; } catch (_e) { return null; }
       },
+      fileExists: async (path) => (await rpc("fs.stat", { path })).exists === true,
+      // A new file (its folders made): false when the path is there.
+      writeFile: async (path, content) => {
+        try {
+          if ((await rpc("fs.stat", { path })).exists === true) return false;
+          await rpc("fs.write", { path, text: content });
+          return true;
+        } catch (e) {
+          logged(plugin, "writeFile", e);
+          return false;
+        }
+      },
+      getDataDir: () => this.dataDir,
       pathJoin: (...parts) => pathJoin(parts),
       pathDirname,
       pathBasename,
@@ -583,6 +628,39 @@ export class EditorPlugins {
       }))),
 
       getCursorPosition: () => listOf(app.view()).map((v) => v.primary.pos).at(0) ?? 0,
+      getBufferLength: (bufferId) => found(app.buffers.get(bufferId)).map((b) => b.len).at(0) ?? 0,
+      // (The held text, else the server's.)
+      getBufferText: async (bufferId, start, end) => {
+        for (const b of found(app.buffers.get(bufferId))) return b.textAsync(start ?? 0, end ?? b.len);
+        throw new Error(`no buffer ${bufferId}`);
+      },
+      // A file opened without a tab (none yet: empty), for a plugin to
+      // show and follow as a process writes it (`refreshBufferFromDisk`).
+      // (The server follows it too, as it follows any file unchanged
+      // here: a change it is told of is the same reload.)
+      openFileStreaming: async (path) => {
+        try {
+          return (await app.loadFile(path)).id;
+        } catch (e) {
+          logged(plugin, "openFileStreaming", e);
+          return null;
+        }
+      },
+      // The file read again: its length now (none: the buffer has no
+      // file, the file is not there yet, or it could not be read).
+      refreshBufferFromDisk: async (bufferId) => {
+        for (const b of found(app.buffers.get(bufferId))) {
+          for (const doc of listOf(b.doc)) {
+            try {
+              if (!(await rpc("fs.stat", { path: bufferPath(bufferId) })).exists) return null;
+              return (await rpc("doc.reload", { doc })).len;
+            } catch (_e) {
+              return null;
+            }
+          }
+        }
+        return null;
+      },
       // Line `line` of the active buffer: from its held text, else the
       // server's line index.
       getLineStartPosition: async (line) => {
@@ -694,6 +772,30 @@ export class EditorPlugins {
         return null;
       },
       createVirtualBufferInSplit: (o) => this.createInSplit(o),
+      // A plugin's buffer in a tab of the focused split (of split
+      // `splitId`), taking the view; its cursor on line
+      // `initialCursorLine`. Indentation guides are off unless it asks.
+      createVirtualBuffer: async (o) => {
+        for (const k of ["showCursors", "highlightCurrentLine", "scrollable"]) {
+          if (o[k] === false) throw new Error(`createVirtualBuffer: ${k}: false is not supported by this client`);
+        }
+        for (const k of ["hiddenFromTabs", "background"]) {
+          if (o[k] === true) throw new Error(`createVirtualBuffer: ${k} is not supported by this client`);
+        }
+        const target = o.splitId === undefined || o.splitId === null ? [app.activePane] : app.paneById(o.splitId);
+        for (const pane of target) {
+          const lineNumbers = o.showLineNumbers === true;
+          const b = app.createVirtual({ name: o.name, entries: (o.entries ?? []).map(entryOf), mode: o.mode ?? null, readOnly: o.readOnly === true || o.editingDisabled === true, language: null, keep: false, place: null, lineNumbers });
+          b.indentGuides = [o.indentationGuide === true];
+          for (const v of app.showBufferIn(pane, b, "tab", { preview: null, focus: true })) {
+            v.opts.lineNumbers = lineNumbers;
+            for (const pos of o.initialCursorLine === undefined || o.initialCursorLine === null ? [] : this.lineStart(b.id, o.initialCursorLine)) await app.moveTo(v, pos, { center: true, extend: false, history: false });
+            app.renderAll();
+            return { bufferId: b.id, splitId: v.pane.id };
+          }
+        }
+        return null;
+      },
       // Close split `splitId` (not the last one).
       closeSplit: (splitId) => {
         for (const p of app.paneById(splitId)) {
@@ -726,6 +828,80 @@ export class EditorPlugins {
           bufferHandle(app, b).setEntries(entries.map(entryOf));
           app.renderBuffer(bufferId);
           return true;
+        }
+        return false;
+      },
+      // Its caret (always drawn here: one hidden is not supported).
+      setBufferShowCursors: (bufferId, show) => {
+        if (show !== true) throw new Error("setBufferShowCursors: a hidden caret is not supported by this client");
+        return app.buffers.has(bufferId);
+      },
+      // Wrapping in the splits showing it (in split `splitId` only).
+      setLineWrap: (bufferId, splitId, enabled) => {
+        for (const b of found(app.buffers.get(bufferId))) {
+          for (const v of app.viewsOf(b).filter((x) => splitId === null || splitId === undefined || x.pane.id === splitId)) v.opts.wrap = enabled === true;
+          app.renderBuffer(bufferId);
+          return true;
+        }
+        return false;
+      },
+      // Its indentation guides, on or off (none: the setting's).
+      setIndentationGuide: (bufferId, enabled) => {
+        for (const b of found(app.buffers.get(bufferId))) {
+          b.indentGuides = enabled === null || enabled === undefined ? [] : [enabled === true];
+          app.renderBuffer(bufferId);
+          return true;
+        }
+        return false;
+      },
+      // Where it folds, as a language server's ranges (0-based lines, the
+      // end line folded too).
+      setFoldingRanges: (bufferId, ranges) => {
+        for (const b of found(app.buffers.get(bufferId))) {
+          b.foldRanges = ranges.map((r) => ({ start: r.startLine, end: r.endLine }));
+          app.renderBuffer(bufferId);
+          return true;
+        }
+        return false;
+      },
+
+      // ---------------------------------------------------------- buffer groups
+      // Panels laid out as one tab (app.createGroup). A panel showing a
+      // buffer or file of its own, and `inTabOf`, are refused.
+      createBufferGroup: async (name, mode, layout, options) => {
+        if (options !== undefined && options !== null && options.inTabOf !== undefined && options.inTabOf !== null) throw new Error("createBufferGroup: inTabOf is not supported by this client");
+        const g = app.createGroup(name, mode, layout);
+        /** const panels: Dict<Number> */
+        const panels = {};
+        /** const panelSplits: Dict<Number> */
+        const panelSplits = {};
+        for (const [id, p] of g.panels) {
+          for (const v of p.views.slice(0, 1)) panels[id] = v.buf.id;
+          panelSplits[id] = p.id;
+        }
+        return { groupId: g.id, panels, panelSplits };
+      },
+      closeBufferGroup: (groupId) => app.groupById(groupId).some((g) => app.closeGroup(g)),
+      focusBufferGroupPanel: (groupId, panelName) => {
+        for (const g of app.groupById(groupId)) {
+          for (const p of found(g.panels.get(panelName))) {
+            if (!g.host.groupShown.includes(g)) app.showGroup(g);
+            app.focusPane(p);
+            return true;
+          }
+        }
+        return false;
+      },
+      // Panel `panelName` shows buffer `bufferId` in place of what it did.
+      setBufferGroupPanelBuffer: async (groupId, panelName, bufferId) => {
+        for (const g of app.groupById(groupId)) {
+          for (const p of found(g.panels.get(panelName))) {
+            for (const b of found(app.buffers.get(bufferId))) {
+              p.show(b, false);
+              app.renderAll();
+              return true;
+            }
+          }
         }
         return false;
       },
@@ -900,9 +1076,9 @@ export class EditorPlugins {
       },
 
       // ---------------------------------------------------------- processes and watches
+      // (`stdoutTo`: its output goes to that file, as it comes.)
       runOnTarget: (program, args, cwd, stdoutTo) => {
-        if (stdoutTo !== undefined && stdoutTo !== null) throw new Error("runOnTarget: stdoutTo is not supported by this client");
-        const started = app.startProcess(program, args ?? [], { cwd: cwd ?? app.root });
+        const started = app.startProcess(program, args ?? [], { cwd: cwd ?? app.root }, stdoutTo === undefined || stdoutTo === null ? [] : [stdoutTo]);
         const result = started.then((h) => h.result);
         return {
           result,

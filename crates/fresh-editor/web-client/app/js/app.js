@@ -56,25 +56,46 @@ export function loadUserKeys() {
 // views. Its constructor only sets fields; start() wires it up.
 // The editor area's layout: a pane, or a split of two layouts, side by
 // side ("h") or stacked ("v"), the first taking `size.ratio` of it (its
-// sash moves it).
-/** type Fork<P> = {dir: String, size: {ratio: Number}, a: Layout<P>, b: Layout<P>} */
-/** type Layout<P> = {kind: "pane", pane: P} | {kind: "split", fork: Fork<P>} */
+// sash moves it), or — `size.fixed` — one side `cells` rows or columns
+// high or wide and the other the rest (it has no sash).
+// (Layout, Fork, Fixed: types/fresh.d.js.)
 /** function leaf<P>(pane: P) => Layout<P> */
 function leaf(pane) { return { kind: "pane", pane }; }
 /** function fork<P>(dir: String, ratio: Number, a: Layout<P>, b: Layout<P>) => Layout<P> */
-function fork(dir, ratio, a, b) { return { kind: "split", fork: { dir, size: { ratio }, a, b } }; }
+function fork(dir, ratio, a, b) { return { kind: "split", fork: { dir, size: { ratio, fixed: [] }, a, b } }; }
 // A layout's pane when it is one, its split when it is one.
 /** function paneAt<P>(n: Layout<P>) => P | Null */
 function paneAt(n) { return n.kind === "pane" ? n.pane : null; }
 /** function forkAt<P>(n: Layout<P>) => Fork<P> | Null */
 function forkAt(n) { return n.kind === "split" ? n.fork : null; }
-// Its panes, in order.
-/** function panesOf<P>(n: Layout<P>) => P[] */
-function panesOf(n) { return n.kind === "pane" ? [n.pane] : [...panesOf(n.fork.a), ...panesOf(n.fork.b)]; }
-// `n` with pane `old` made `pair(old's leaf)` (a split of it and another).
-/** function withSplitBy<P>(n: Layout<P>, old: P, pair: (Layout<P>) => Layout<P>) => Layout<P> */
+// A plugin's buffer group (the editor's `createBufferGroup`): its panels,
+// each a split of its own, laid out in `tree`; it is a tab of split
+// `host`, shown in its place (`host.groupShown`). Its keys are its mode's
+// in every panel; `first` is the panel that takes them when it is shown
+// (types/fresh.d.js).
+// Its splits, in order: the layout's own, or in the place of one that
+// shows a buffer group, the group's panels.
+/** function panesOf(n: Layout<Pane>) => Pane[] */
+function panesOf(n) {
+  if (n.kind !== "pane") return [...panesOf(n.fork.a), ...panesOf(n.fork.b)];
+  const shown = n.pane.groupShown;
+  return shown.length > 0 ? panesOf(shown[0].tree) : [n.pane];
+}
+// The layout's own splits (each a tab bar of its own), groups aside.
+/** function leavesOf<P>(n: Layout<P>) => P[] */
+function leavesOf(n) { return n.kind === "pane" ? [n.pane] : [...leavesOf(n.fork.a), ...leavesOf(n.fork.b)]; }
+// Every split with tabs: those shown, those a group shows in the place
+// of, and the panels of the groups not shown (what keeps a buffer open).
+/** function everyPaneOf(n: Layout<Pane>) => Pane[] */
+function everyPaneOf(n) {
+  if (n.kind !== "pane") return [...everyPaneOf(n.fork.a), ...everyPaneOf(n.fork.b)];
+  return [n.pane, ...n.pane.groups.flatMap((g) => panesOf(g.tree))];
+}
+// `n` with pane `old` made `pair(old's leaf)` (a split of it and another;
+// a group's panel splits its whole group).
+/** function withSplitBy(n: Layout<Pane>, old: Pane, pair: (Layout<Pane>) => Layout<Pane>) => Layout<Pane> */
 function withSplitBy(n, old, pair) {
-  if (n.kind === "pane") return n.pane === old ? pair(n) : n;
+  if (n.kind === "pane") return everyPaneOf(n).includes(old) ? pair(n) : n;
   const f = n.fork;
   return { kind: "split", fork: { dir: f.dir, size: f.size, a: withSplitBy(f.a, old, pair), b: withSplitBy(f.b, old, pair) } };
 }
@@ -317,6 +338,11 @@ export class App {
     this.navSeq = 0; // the latest navigation (gotoLine)
     this.hoverTimer = 0; // the hover asked for, after a pause
     this.modes = noModes(); // buffer mode -> its keys
+    // The modes that edit nothing (a plugin's `defineMode`, read-only).
+    /** this.readOnlyModes: Set<String> */
+    this.readOnlyModes = new Set();
+    // The plugins' buffer groups made so far (the next one's id).
+    this.groupCount = 0;
     this.keys = noKeys(); // key -> command, from plugins
     // Keys a focused terminal leaves to the editor besides its commands'
     // (`TERMINAL_COMMANDS`): those parts ask for (`passKey`).
@@ -520,7 +546,7 @@ export class App {
       if (pane !== null) return savedPane(tabs(pane.views), firstOf(pane.shown.flatMap((v) => tabKeys(v.buf))));
       return f !== null ? savedSplit(f.dir, f.size.ratio, node(f.a), node(f.b)) : savedPane([], null);
     };
-    return { tree: node(this.layoutTree), active: panesOf(this.layoutTree).indexOf(this.activePane), sidebar: !$("#sidebar").classList.contains("hidden") };
+    return { tree: node(this.layoutTree), active: leavesOf(this.layoutTree).indexOf(this.tabHost(this.activePane)), sidebar: !$("#sidebar").classList.contains("hidden") };
   }
   rememberLayout() {
     if (this.restoring) return;
@@ -618,11 +644,29 @@ export class App {
     area.innerHTML = "";
     const build = (n) => {
       const pane = paneAt(n), f = forkAt(n);
+      // A split showing a buffer group: its tabs over the group's panels.
+      for (const g of pane === null ? [] : pane.groupShown) {
+        const box = document.createElement("div");
+        box.className = "group-host";
+        box.append(pane.tabsEl, build(g.tree));
+        return box;
+      }
+      if (pane !== null && pane.tabsEl.parentElement !== pane.el) pane.el.prepend(pane.tabsEl);
       if (pane !== null || f === null) return pane !== null ? pane.el : document.createElement("div");
       const size = f.size;
       const d = document.createElement("div");
       d.className = `split ${f.dir}`;
       const a = build(f.a), b = build(f.b);
+      // One side a number of rows (or columns): it keeps them, the other
+      // takes the rest, and there is no sash.
+      for (const fixed of size.fixed) {
+        const px = fixed.cells * (f.dir === "v" ? this.metrics.lh : this.metrics.cw);
+        (fixed.side === "a" ? a : b).style.flex = `0 0 ${px}px`;
+        (fixed.side === "a" ? b : a).style.flex = "1 1 0";
+        d.append(a);
+        d.append(b);
+        return d;
+      }
       // Grow factors in thousandths: they sum past one, so a child left
       // alone (its sibling hidden by a maximized split) fills the split.
       const flex = () => { a.style.flex = `${size.ratio * 1000} 1 0`; b.style.flex = `${(1 - size.ratio) * 1000} 1 0`; };
@@ -685,7 +729,10 @@ export class App {
       });
     }
   }
-  renderAll() { for (const p of panesOf(this.layoutTree)) { p.renderTabs(); p.scheduleRender(); } }
+  renderAll() {
+    for (const p of everyPaneOf(this.layoutTree)) p.renderTabs();
+    for (const p of panesOf(this.layoutTree)) p.scheduleRender();
+  }
   // Buffer `b`'s syntax colours changed: draw them, then tell the plugins
   // (once a frame, after it is drawn).
   coloursChanged(b) {
@@ -744,6 +791,91 @@ export class App {
     if (this.maximized.length > 0 && !this.maximized.includes(p)) { this.maximized = [p]; this.showMaximized(); }
     if (changed) { this.renderAll(); for (const v of p.shown) this.bufferEvent("buffer.activated", v.buf, [], false); }
   }
+  // ------------------------------------------------------------- buffer groups
+
+  // The split a tab shown in `p` goes to: `p`, or for a group's panel the
+  // split the group is a tab of.
+  /** method tabHost(p: Pane) => Pane */
+  tabHost(p) { return p.panelOf.map((g) => g.host).at(0) ?? p; }
+  // The mode of buffer `b` shown in `p`: a group's in its panels, else
+  // the buffer's own.
+  /** method modeOf(p: Pane, b: Buffer) => String | Null */
+  modeOf(p, b) { return p.panelOf.map((g) => g.mode).at(0) ?? b.mode; }
+  // A plugin's buffer group (the editor's `createBufferGroup`, `layout`
+  // as it reads it): a tab named `title` of the active split (of the
+  // split its group is a tab of, in a group's panel), shown. Each leaf is
+  // a panel showing a new read-only buffer `*<id>*` (a `fixed` one its
+  // `height` rows high); keys in it are mode `mode`'s; the first
+  // scrollable panel takes them. A leaf showing a buffer or a file the
+  // group does not own is refused.
+  /** method createGroup(title: String, mode: String, layout: Object) => Group */
+  createGroup(title, mode, layout) {
+    const host = this.tabHost(this.activePane);
+    /** const g: Group */
+    const g = { id: ++this.groupCount, title, mode, tree: leaf(host), host, panels: new Map(), first: [] };
+    const build = (n) => {
+      if (n.type === "split") {
+        const a = build(n.first), b = build(n.second);
+        // The editor's "h" puts them side by side, as this client's does.
+        const fixed = [["a", n.first], ["b", n.second]].filter(([, x]) => x.type === "fixed").slice(0, 1).map(([side, x]) => ({ side, cells: Math.max(1, x.height | 0) }));
+        return { kind: "split", fork: { dir: n.direction === "h" ? "h" : "v", size: { ratio: clamp(n.ratio ?? 0.5, 0.05, 0.95), fixed }, a, b } };
+      }
+      if (n.type !== "scrollable" && n.type !== "fixed") throw new Error(`createBufferGroup: no layout node of type ${n.type}`);
+      for (const k of ["bufferId", "path"]) {
+        if (n[k] !== undefined && n[k] !== null) throw new Error(`createBufferGroup: a panel's ${k} is not supported by this client`);
+      }
+      if (g.panels.has(n.id)) throw new Error(`createBufferGroup: two panels named ${n.id}`);
+      const b = this.createVirtual({ name: `*${n.id}*`, entries: [], mode, readOnly: true, language: null, keep: false, place: null, lineNumbers: false });
+      const p = new Pane(this.paneEditor);
+      p.listen();
+      p.panelOf = [g];
+      p.el.classList.add("panel");
+      g.panels.set(n.id, p);
+      if (n.type === "scrollable" && g.first.length === 0) g.first = [p];
+      p.show(b, false).opts.lineNumbers = false;
+      return leaf(p);
+    };
+    g.tree = build(typeof layout === "string" ? JSON.parse(layout) : layout);
+    if (g.first.length === 0) g.first = panesOf(g.tree).slice(0, 1);
+    host.groups.push(g);
+    this.showGroup(g);
+    return g;
+  }
+  // Show group `g` in its split's place, its first scrollable panel
+  // taking the keys.
+  /** method showGroup(g: Group) => Undefined */
+  showGroup(g) {
+    if (!g.host.groups.includes(g)) return;
+    g.host.groupShown = [g];
+    this.relayout();
+    for (const p of g.first) this.focusPane(p);
+  }
+  // Close group `g`: its split shows its own tab again, and the buffers
+  // its panels show go, as the editor's group closes them (its own, and
+  // any a plugin showed in a panel that no other tab shows). False when
+  // it is closed already.
+  /** method closeGroup(g: Group) => Boolean */
+  closeGroup(g) {
+    const host = g.host;
+    if (!host.groups.includes(g)) return false;
+    const panels = panesOf(g.tree);
+    host.groups = host.groups.filter((x) => x !== g);
+    host.groupShown = host.groupShown.filter((x) => x !== g);
+    const focused = panels.includes(this.activePane) ? host : this.activePane;
+    const shown = [...new Set(panels.flatMap((p) => p.views.map((v) => v.buf)))];
+    for (const p of panels) {
+      for (const v of p.views) p.untrack(v);
+      p.views = [];
+      p.shown = [];
+    }
+    for (const b of shown) this.dropIfUnshown(b);
+    this.relayout();
+    this.focusPane(focused);
+    return true;
+  }
+  /** method groupById(id: Number) => Group[] */
+  groupById(id) { return everyPaneOf(this.layoutTree).flatMap((p) => p.groups).filter((g) => g.id === id).slice(0, 1); }
+
   // ------------------------------------------------------------- terminals, as tabs
 
   // The tab buffer of terminal `id` (made the first time): kept while no
@@ -757,7 +889,7 @@ export class App {
     return b;
   }
   // The tabs showing terminal `id`.
-  terminalViews(id) { return panesOf(this.layoutTree).flatMap((p) => p.views.filter((v) => terminalOf(v.buf.source).includes(id))); }
+  terminalViews(id) { return everyPaneOf(this.layoutTree).flatMap((p) => p.views.filter((v) => terminalOf(v.buf.source).includes(id))); }
   // Show terminal `id` in a tab of split `p`, which takes the keyboard.
   showTerminal(id, p) {
     p.show(this.terminalBuffer(id), false);
@@ -778,7 +910,7 @@ export class App {
   async toggleTerminal() {
     const p = this.activePane;
     if (p.shown.some((v) => terminalOf(v.buf.source).length > 0)) {
-      if (panesOf(this.layoutTree).length > 1 && p.views.every((v) => terminalOf(v.buf.source).length > 0)) await this.closePane(p);
+      if (leavesOf(this.layoutTree).length > 1 && p.panelOf.length === 0 && p.views.every((v) => terminalOf(v.buf.source).length > 0)) await this.closePane(p);
       return;
     }
     const showing = panesOf(this.layoutTree).filter((x) => x.shown.some((v) => terminalOf(v.buf.source).length > 0)).at(-1);
@@ -846,9 +978,12 @@ export class App {
     setClass($("#editor-area"), "maximized", this.maximized.length > 0);
     for (const p of panes) setClass(p.el, "max", this.maximized.includes(p));
   }
+  // A group's panel closes the group; a split closes its groups with it.
   async closePane(p) {
-    if (panesOf(this.layoutTree).length === 1) return;
+    for (const g of p.panelOf) { this.closeGroup(g); return; }
+    if (leavesOf(this.layoutTree).length === 1) return;
     for (const b of new Set(p.views.map((v) => v.buf))) if (!(await this.mayClose(b, p.views))) return;
+    for (const g of [...p.groups]) this.closeGroup(g);
     this.layoutTree = without(this.layoutTree, p);
     for (const v of [...p.views]) { p.untrack(v); this.dropIfUnshown(v.buf); }
     // The keys stay where they are, unless they were in the split closed.
@@ -864,7 +999,8 @@ export class App {
     // A terminal's last tab closed closes the terminal.
     terminalOf(v.buf.source).forEach((id) => { if (this.terminalViews(id).length === 0) { this.buffers.delete(v.buf.id); this.terminals.close(id); } });
     this.dropIfUnshown(v.buf);
-    if (!p.views.length && panesOf(this.layoutTree).length > 1) await this.closePane(p);
+    // (A group's panel left with no tab stays: the group is what closes.)
+    if (!p.views.length && p.panelOf.length === 0 && leavesOf(this.layoutTree).length > 1) await this.closePane(p);
     this.renderAll();
     this.updateStatus();
     this.rememberLayout();
@@ -876,7 +1012,7 @@ export class App {
   // `dropIfUnshown`), or Cancel.
   async mayClose(b, views) {
     if (!b.doc || !b.modified) return true;
-    if (panesOf(this.layoutTree).some((p) => p.views.some((v) => v.buf === b && !views.includes(v)))) return true;
+    if (everyPaneOf(this.layoutTree).some((p) => p.views.some((v) => v.buf === b && !views.includes(v)))) return true;
     const pick = await this.choose(`${b.name} has unsaved changes`, [
       { label: "Save", value: "save" },
       { label: "Discard", value: "discard" },
@@ -889,7 +1025,7 @@ export class App {
   // Let go of a buffer no view shows. A file's document is closed; with
   // `discard` its unsaved changes go too, unless another client holds it.
   dropIfUnshown(b) {
-    if (panesOf(this.layoutTree).some((x) => x.views.some((y) => y.buf === b))) return;
+    if (everyPaneOf(this.layoutTree).some((x) => x.views.some((y) => y.buf === b))) return;
     if (b.keep) return;
     this.buffers.delete(b.id);
     this.unsaved.forget(b.id);
@@ -907,7 +1043,7 @@ export class App {
     }
   }
   async closeBuffer(b) {
-    for (const p of panesOf(this.layoutTree)) for (const v of [...p.views]) if (v.buf === b && !(await this.closeTab(p, v))) return false;
+    for (const p of everyPaneOf(this.layoutTree)) for (const v of [...p.views]) if (v.buf === b && !(await this.closeTab(p, v))) return false;
     if (!(await this.mayClose(b, []))) return false;
     this.dropIfUnshown(b);
     return true;
@@ -920,6 +1056,14 @@ export class App {
     else { this.terminals.unfocus(); this.input.focus({ preventScroll: true }); }
   }
   onViewShown(pane, v) {
+    // A tab of its own shown in a split showing a buffer group: the split
+    // shows it again in the group's place (the group stays a tab).
+    if (pane.groupShown.length > 0) {
+      const panels = panesOf(this.layoutTree);
+      pane.groupShown = [];
+      if (panels.includes(this.activePane)) this.activePane = pane;
+      this.relayout();
+    }
     this.rememberLayout();
     // The keyboard follows to it, unless it is in a panel or the palette
     // (a list previewing what it selects keeps it).
@@ -950,6 +1094,9 @@ export class App {
    * ) => View[] */
   showBufferIn(pane, b, place, o) {
     const { preview, focus } = o;
+    // A tab asked for in a group's panel is a tab of the split the group
+    // is a tab of.
+    pane = this.tabHost(pane);
     if (place === "split" || place === "right") {
       // A split beside this one that shows it already, else a new one.
       const existing = panesOf(this.layoutTree).filter((p) => p !== this.activePane && p.shown.some((v) => v.buf === b));
@@ -1044,7 +1191,8 @@ export class App {
   tabDropAt(x, y) {
     const el = document.elementFromPoint(x, y);
     const paneEl = el === null ? null : el.closest(".pane");
-    return panesOf(this.layoutTree).filter((p) => paneEl !== null && p.el === paneEl).map((pane) => {
+    // (Not into a group's panel: its tabs are the group's.)
+    return panesOf(this.layoutTree).filter((p) => paneEl !== null && p.el === paneEl && p.panelOf.length === 0).map((pane) => {
       const tab = el === null ? null : el.closest(".tab");
       if (tab !== null && pane.tabsEl.contains(tab)) {
         const r = tab.getBoundingClientRect();
@@ -1072,7 +1220,7 @@ export class App {
     if (!to.views.some((x) => x.buf === v.buf)) copyTab(v, to, index);
     to.show(v.buf, false);
     from.closeView(v);
-    if (from.views.length === 0 && panesOf(this.layoutTree).length > 1) this.closePane(from);
+    if (from.views.length === 0 && from.panelOf.length === 0 && leavesOf(this.layoutTree).length > 1) this.closePane(from);
     this.focusPane(to);
     this.renderAll();
     this.rememberLayout();
@@ -1269,6 +1417,9 @@ export class App {
   // characters into one undo step (see buffer.js).
   applyTyped(b, ops, typing) {
     if (b.readOnly) { this.setStatus("Read-only buffer"); return; }
+    // A read-only mode (a plugin's `defineMode`) edits nothing it is on.
+    const mode = this.activePane.shown.some((v) => v.buf === b) ? this.modeOf(this.activePane, b) : null;
+    if (mode !== null && this.readOnlyModes.has(mode)) { this.setStatus("Read-only buffer"); return; }
     b.edit(ops, true, typing);
   }
 
@@ -1641,13 +1792,16 @@ export class App {
 
   // A process started on the workspace's host: its handle, to wait for its
   // result or kill it (types/fresh.d.js ProcessHandle).
+  // With `stdoutTo` (a list of at most one path), its output goes to that
+  // file instead, written as it comes.
   /** method startProcess(
    *   program: String,
    *   args: String[],
    *   opts: {cwd: String},
+   *   stdoutTo: String[],
    * ) => Promise<ProcessHandle> */
-  async startProcess(program, args, opts) {
-    const { proc } = await rpc("proc.run", { program, args, cwd: opts.cwd });
+  async startProcess(program, args, opts, stdoutTo) {
+    const { proc } = await rpc("proc.run", { program, args, cwd: opts.cwd, stdout_to: stdoutTo.at(0) ?? null });
     return { id: proc, result: this.exitOf(proc), kill: async () => (await rpc("proc.kill", { proc })).killed };
   }
   // Process `proc`'s result: the one that came before its start was
@@ -1664,7 +1818,7 @@ export class App {
    *   args: String[],
    *   opts: {cwd: String},
    * ) => Promise<ProcResult> */
-  async runProcess(program, args, opts) { return (await this.startProcess(program, args, opts)).result; }
+  async runProcess(program, args, opts) { return (await this.startProcess(program, args, opts, [])).result; }
 
   async watch(path, f) {
     const { watch } = await rpc("fs.watch", { path });
@@ -1700,7 +1854,7 @@ export class App {
     const v = this.activePane.shown[0];
     if (v.buf.readOnly) return;
     // A buffer mode may claim printable keys (a panel's single-key commands).
-    const bound = t.length === 1 ? modeKey(this.modes, v.buf.mode, t) : undefined;
+    const bound = t.length === 1 ? modeKey(this.modes, this.modeOf(this.activePane, v.buf), t) : undefined;
     if (bound !== undefined) { bound.run(); return; }
     this.macros.text(t, true);
     this.editing.type(this.activePane, t, true);
@@ -1794,7 +1948,7 @@ export class App {
       return;
     }
     // A buffer's mode's binding for the key (a plugin's panel buffer).
-    const bound = this.activePane.shown.flatMap((v) => found(modeKey(this.modes, v.buf.mode, k))).slice(0, 1);
+    const bound = this.activePane.shown.flatMap((v) => found(modeKey(this.modes, this.modeOf(this.activePane, v.buf), k))).slice(0, 1);
     // A widget panel mounted into the buffer shown takes every key first,
     // as the editor routes a panel's keys: the focused control, then the
     // mode's binding, then the panel's own; one it leaves is the editor's.

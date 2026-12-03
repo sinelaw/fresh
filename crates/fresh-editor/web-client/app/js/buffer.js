@@ -510,6 +510,10 @@ export class Buffer {
     this.discard = false; // closing gives up its unsaved changes
     this.keepMine = false; // the next save overwrites a change on disk
     this.foldRanges = noFoldRanges(); // a language server's, as line ranges (none known: empty)
+    // Whether indentation guides are drawn in it, when it says
+    // (`setIndentationGuide`; none: the setting's).
+    /** this.indentGuides: Boolean[] */
+    this.indentGuides = [];
   }
   emit(news) { for (const f of this.listeners) f(news); }
   // Follow every change to its held text, in order: `fn(change)`. Returns
