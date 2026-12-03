@@ -15,6 +15,8 @@ const server = useServer({
   "rename.py": "fixed = 1\nvalue = fixed\n",
   "hints.py": "x = 1\n",
   "pull.py": "x = bad\n",
+  "panel.py": "x = bad\n",
+  "joined.py": "x = bad\n",
   "tokens.py": "thing = 1\nother = thing\n",
   "lens.py": "def go():\n    pass\n",
 }, null, {});
@@ -170,21 +172,35 @@ test("diagnostics are pulled from a server that is asked for them", async ({ pag
   await expect(ed.facts).toContainText("▲ 2");
 });
 
+test("a page that opens a document another page holds is given its diagnostics", async ({ page }) => {
+  const first = new Editor(page, server());
+  await openPython(first, "joined.py");
+  await expect(first.facts).toContainText("▲ 1");
+  // The document is open already: no language server is asked again, and
+  // the report the first page has is the second's too.
+  const other = await page.context().newPage();
+  const second = new Editor(other, server());
+  await openPython(second, "joined.py");
+  await expect(second.facts).toContainText("▲ 1");
+  expect(second.consoleErrors).toEqual([]);
+  await other.close();
+});
+
 test("the editor's diagnostics panel lists them in the utility dock, and the one chosen is opened", async ({ page }) => {
   const ed = new Editor(page, server());
-  await openPython(ed, "pull.py");
+  await openPython(ed, "panel.py");
   await expect(ed.facts).toContainText("▲ 1");
   await ed.command("Show Diagnostics Panel");
   // The plugin's panel: a split of its own (the dock), with the keys.
   await expect(page.locator(".pane")).toHaveCount(2);
   await expect(ed.activeTab).toHaveText("*Diagnostics*×");
-  await ed.expectLines(["Diagnostics (Current File):", "", "pull.py:", "[W] 1:5 bad on line 1", "", "Enter:select | Esc:close"]);
+  await ed.expectLines(["Diagnostics (Current File):", "", "panel.py:", "[W] 1:5 bad on line 1", "", "Enter:select | Esc:close"]);
   // Down to the diagnostic (the cursor_moved hook follows it), and Enter
   // closes the panel and opens it.
   await ed.press("ArrowDown", "ArrowDown", "ArrowDown");
   await ed.press("Enter");
   await expect(page.locator(".pane")).toHaveCount(1);
-  await expect(ed.activeTab).toHaveText("pull.py×");
+  await expect(ed.activeTab).toHaveText("panel.py×");
   await expect(ed.facts).toContainText("Ln 1, Col 5");
   expect(ed.consoleErrors).toEqual([]);
 });

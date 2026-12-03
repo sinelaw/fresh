@@ -106,9 +106,17 @@ pub fn args<T: serde::de::DeserializeOwned>(op: &str, m: &Value) -> Result<T> {
     serde_json::from_value(m.clone()).map_err(|e| err(Code::BadRequest, format!("{op}: {e}")))
 }
 
-/// Each document's diagnostics counts (errors, warnings), from its latest
-/// report.
-type DiagCounts = Arc<Mutex<HashMap<u64, (usize, usize)>>>;
+/// Each document's latest diagnostics report: its counts (errors,
+/// warnings), for the workspace's status, and the `lsp.diagnostics` event
+/// sent for it, for a client that joins the document later.
+type DiagCounts = Arc<Mutex<HashMap<u64, DiagReport>>>;
+
+struct DiagReport {
+    errors: usize,
+    warnings: usize,
+    /// The event as sent, anchored at the version it describes.
+    event: Value,
+}
 
 /// What the status looked at last time: each terminal's state and bells
 /// (to see what changed), and the status last sent.
@@ -345,7 +353,7 @@ impl Workspace {
             diags.retain(|id, _| ids.contains(id));
             diags
                 .values()
-                .fold((0, 0), |(e, w), (de, dw)| (e + de, w + dw))
+                .fold((0, 0), |(e, w), r| (e + r.errors, w + r.warnings))
         };
         json!({
             "trusted": self.trusted(),
@@ -437,7 +445,9 @@ impl Workspace {
     pub fn doc_join_untitled(&self, client: u64, n: u64) -> Result<docs::DocInfo> {
         let mut docs = self.docs.lock().unwrap();
         let id = docs.join_untitled(client, n)?;
-        docs.get(id).map(|d| d.info())
+        let d = docs.get(id)?;
+        self.send_diagnostics(client, d);
+        Ok(d.info())
     }
 
     /// Open (or join) the document of the file at `path` (relative: to the
@@ -449,6 +459,8 @@ impl Workspace {
         let d = docs.get(id)?;
         if new && self.trusted() {
             self.lsp_open(d)?;
+        } else {
+            self.send_diagnostics(client, d);
         }
         Ok(d.info())
     }
@@ -1585,6 +1597,20 @@ impl Workspace {
         Ok(info)
     }
 
+    /// Send `client`, which has just joined document `d`, the document's
+    /// latest diagnostics, as its other clients had them. Only a report of
+    /// the version the document is at: an older one is anchored at a text
+    /// the client never held, and the report the edits since ask for
+    /// replaces it.
+    fn send_diagnostics(&self, client: u64, d: &docs::Doc) {
+        let diags = self.diags.lock().unwrap();
+        if let Some(r) = diags.get(&d.id) {
+            if r.event["version"] == json!(d.version) {
+                self.room.send(client, &r.event);
+            }
+        }
+    }
+
     fn send_to(&self, d: &docs::Doc, ev: &Value) {
         for c in &d.clients {
             self.room.send(*c, ev);
@@ -2116,11 +2142,19 @@ fn publish_diagnostics(room: &Room, docs: &Mutex<Docs>, diags: &DiagCounts, para
         })
         .collect();
     let count = |sev: u64| items.iter().filter(|i| i["severity"] == sev).count();
-    diags.lock().unwrap().insert(id, (count(1), count(2)));
+    let (errors, warnings) = (count(1), count(2));
     let ev = json!({"ev": "lsp.diagnostics", "doc": id, "uri": uri, "version": d.version, "items": items});
     for c in &d.clients {
         room.send(*c, &ev);
     }
+    diags.lock().unwrap().insert(
+        id,
+        DiagReport {
+            errors,
+            warnings,
+            event: ev,
+        },
+    );
 }
 
 /// Build a document's line index in the background: every document gets
