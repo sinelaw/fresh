@@ -26,6 +26,36 @@
  *   focus_key: String,
  * } */
 
+// An operation on a mounted widget panel (widgets.js `send`), as the
+// server's `widget.*` requests take it, less the panel's plugin and id.
+/** type WidgetOp =
+ *   | {op: "widget.mount", args: {spec: Json, options: Json, width: Number, height: Number, theme: String}}
+ *   | {op: "widget.resize", args: {width: Number, height: Number}}
+ *   | {op: "widget.update", args: {spec: Json}}
+ *   | {op: "widget.mutate", args: {mutation: Json}}
+ *   | {op: "widget.command", args: {action: Json}}
+ *   | {op: "widget.key", args: {key: String, mode_bound: Boolean}}
+ *   | {op: "widget.text", args: {text: String}}
+ *   | {op: "widget.toggle", args: {key: String}}
+ *   | {op: "widget.pointer", args: {input: PointerInput}} */
+// What the pointer did on a panel, at cell (`x`, `y`) of its box: `kind`
+// "press", "release", "move" or "wheel"; `button` ("left", "right",
+// "middle") for a press or release (else ""); `clicks` for a press (else
+// 0); `delta` (notches, positive down or right) and `axis` ("vertical",
+// "horizontal") for a wheel (else 0 and "").
+/** type PointerInput = {
+ *   kind: String,
+ *   x: Number,
+ *   y: Number,
+ *   button: String,
+ *   clicks: Number,
+ *   delta: Number,
+ *   axis: String,
+ *   ctrl: Boolean,
+ *   alt: Boolean,
+ *   shift: Boolean,
+ * } */
+
 // The editor's plugins' own values (js/boundary/plugin_scope.js): a
 // plugin's scope (its `globalThis`), a function of its, what it names a
 // handler by (its name, or the function), and the names its handlers

@@ -11,7 +11,7 @@ import { rpc, failure } from "./rpc.js";
 import { clustersOf, unitsOf, widthOf } from "./clusters.js";
 import { mount } from "../tree/tree.js";
 import { domBackend } from "../tree/dom.js";
-import { found, listOf, none } from "./maybe.js";
+import { found, listOf, none, some } from "./maybe.js";
 
 /** type WidgetRun = {
  *   text: String, fg: String | Null, bg: String | Null,
@@ -100,6 +100,24 @@ function frameView(b, f, cw) {
 /** function buttonOf(e: DomEvent<El>) => String */
 function buttonOf(e) { return e.button === 2 ? "right" : e.button === 1 ? "middle" : "left"; }
 
+// The server's answer to operation `o` on `plugin`'s panel `panel`.
+/** function widgetRequest(plugin: String, panel: Number, o: WidgetOp) => Promise<WidgetFrame> */
+function widgetRequest(plugin, panel, o) {
+  // (Each operation's request is of its own type: its arguments are
+  // spread in where the operation is known.)
+  switch (o.op) {
+    case "widget.mount": return rpc(o.op, { plugin, panel, ...o.args });
+    case "widget.resize": return rpc(o.op, { plugin, panel, ...o.args });
+    case "widget.update": return rpc(o.op, { plugin, panel, ...o.args });
+    case "widget.mutate": return rpc(o.op, { plugin, panel, ...o.args });
+    case "widget.command": return rpc(o.op, { plugin, panel, ...o.args });
+    case "widget.key": return rpc(o.op, { plugin, panel, ...o.args });
+    case "widget.text": return rpc(o.op, { plugin, panel, ...o.args });
+    case "widget.toggle": return rpc(o.op, { plugin, panel, ...o.args });
+    case "widget.pointer": return rpc(o.op, { plugin, panel, ...o.args });
+  }
+}
+
 // One of a plugin's panels: what the server last drew of it, and the
 // operations on it, sent in order.
 export class WidgetPanel {
@@ -131,7 +149,7 @@ export class WidgetPanel {
     this.mounted = false;
     this.gone = false;
     // Operations asked for before it was mounted, run in order after.
-    /** this.pending: {op: String, args: Object}[] */
+    /** this.pending: WidgetOp[] */
     this.pending = [];
     /** this.frame: WidgetFrame | Null */
     this.frame = null;
@@ -145,25 +163,25 @@ export class WidgetPanel {
 
   get focusKey() { return listOf(this.frame).map((f) => f.focus_key).at(0) ?? ""; }
 
-  // Operation `op` with `args` on this panel, after the ones before it:
-  // resolves with its frame, applied (none: the panel is not mounted, has
-  // gone, or the operation failed, which is reported).
-  /** method send(op: String, args: Object) => Promise<WidgetFrame | Null> */
-  send(op, args) {
-    if (!this.mounted && op !== "widget.mount") {
-      if (op === "widget.update") { for (const spec of found(args.spec)) this.spec = spec; return Promise.resolve(none()); }
-      this.pending.push({ op, args });
+  // Operation `o` on this panel, after the ones before it: resolves with
+  // its frame, applied (none: the panel is not mounted, has gone, or the
+  // operation failed, which is reported).
+  /** method send(o: WidgetOp) => Promise<WidgetFrame | Null> */
+  send(o) {
+    if (!this.mounted && o.op !== "widget.mount") {
+      if (o.op === "widget.update") { for (const spec of found(o.args.spec)) this.spec = spec; return Promise.resolve(none()); }
+      this.pending.push(o);
       return Promise.resolve(none());
     }
     const run = this.queue.then(async () => {
       if (this.gone) return none();
-      const f = await rpc(op, { plugin: this.plugin, panel: this.id, ...args });
-      if (op === "widget.mount") this.mounted = true;
+      const f = await widgetRequest(this.plugin, this.id, o);
+      if (o.op === "widget.mount") this.mounted = true;
       await this.panels.apply(this, f);
-      return f;
+      return some(f);
     });
-    this.queue = run.then(() => undefined).catch((e) => { this.panels.report(this, op, e); });
-    return run.catch((_e) => null);
+    this.queue = run.then(() => undefined).catch((e) => { this.panels.report(this, o.op, e); });
+    return run.catch((_e) => none());
   }
 
   // Shown in `el`, `cols` by `rows` cells of `cw` px: mounted at that size
@@ -175,16 +193,16 @@ export class WidgetPanel {
     if (cols <= 0 || rows <= 0) return;
     if (!this.mounted && this.size[0] === 0) {
       this.size = [cols, rows];
-      this.send("widget.mount", { spec: this.spec, options: this.options, width: cols, height: rows, theme: this.panels.theme() })
+      this.send({ op: "widget.mount", args: { spec: this.spec, options: this.options, width: cols, height: rows, theme: this.panels.theme() } })
         .then((f) => {
           if (f === null) return;
           const later = this.pending;
           this.pending = [];
-          for (const p of later) this.send(p.op, p.args);
+          for (const o of later) this.send(o);
         });
     } else if (this.mounted && (this.size[0] !== cols || this.size[1] !== rows)) {
       this.size = [cols, rows];
-      this.send("widget.resize", { width: cols, height: rows });
+      this.send({ op: "widget.resize", args: { width: cols, height: rows } });
     }
     this.panels.draw(el);
   }
@@ -197,7 +215,7 @@ export class WidgetPanel {
   // buffer's mode binds it. Resolves with the answer: whether the panel
   // took it, or it is the mode's to run.
   /** method key(key: String, modeBound: Boolean) => Promise<WidgetFrame | Null> */
-  key(key, modeBound) { return this.send("widget.key", { key, mode_bound: modeBound }); }
+  key(key, modeBound) { return this.send({ op: "widget.key", args: { key, mode_bound: modeBound } }); }
 
   /** method unmount() => Undefined */
   unmount() {
@@ -285,7 +303,7 @@ export class WidgetPanels {
     }
     if (f.paste) {
       const text = await navigator.clipboard.readText();
-      if (text !== "") p.send("widget.text", { text });
+      if (text !== "") p.send({ op: "widget.text", args: { text } });
     }
   }
 
@@ -326,21 +344,26 @@ export class WidgetPanels {
       const lh = parseFloat(getComputedStyle(el).lineHeight) || 1;
       return { x: Math.max(0, Math.floor((e.clientX - r.left) / d.cw)), y: Math.max(0, Math.floor((e.clientY - r.top) / lh)) };
     };
-    const pointer = (e, kind, extra) => {
+    // (`button` and `clicks` for a press or release, `delta` and `axis`
+    // for a wheel: "" and 0 for the others, as the server takes them.)
+    /** const pointer: (DomEvent<El>, String, String, Number, Number, String) => Undefined */
+    const pointer = (e, kind, button, clicks, delta, axis) => {
       const { x, y } = cell(e);
-      for (const q of d.panel) if (q.mounted) q.send("widget.pointer", { input: { kind, x, y, ctrl: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey, ...extra } });
+      /** const input: PointerInput */
+      const input = { kind, x, y, button, clicks, delta, axis, ctrl: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey };
+      for (const q of d.panel) if (q.mounted) q.send({ op: "widget.pointer", args: { input } });
     };
     el.addEventListener("mousedown", (e) => {
       e.preventDefault();
-      pointer(e, "press", { button: buttonOf(e), clicks: Math.max(1, e.detail) });
+      pointer(e, "press", buttonOf(e), Math.max(1, e.detail), 0, "");
     });
-    el.addEventListener("mouseup", (e) => { pointer(e, "release", { button: buttonOf(e) }); });
+    el.addEventListener("mouseup", (e) => { pointer(e, "release", buttonOf(e), 0, 0, ""); });
     el.addEventListener("mousemove", (e) => {
       const { x, y } = cell(e);
       const at = `${x},${y}`;
       if (at === this.hovered) return;
       this.hovered = at;
-      pointer(e, "move", {});
+      pointer(e, "move", "", 0, 0, "");
     });
     el.addEventListener("mouseleave", () => { this.hovered = ""; });
     el.addEventListener("wheel", (e) => {
@@ -348,7 +371,7 @@ export class WidgetPanels {
       e.stopPropagation();
       const horizontal = e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY);
       const amount = horizontal ? (e.deltaX || e.deltaY) : e.deltaY;
-      pointer(e, "wheel", { delta: Math.sign(amount) * 3, axis: horizontal ? "horizontal" : "vertical" });
+      pointer(e, "wheel", "", 0, Math.sign(amount) * 3, horizontal ? "horizontal" : "vertical");
     }, { passive: false });
     el.addEventListener("contextmenu", (e) => { e.preventDefault(); e.stopPropagation(); });
   }

@@ -869,7 +869,7 @@ export class EditorPlugins {
   promptToolbar(plugin, spec) {
     const ed = this.editor;
     for (const p of found(this.prompt)) {
-      for (const w of p.toolbar) { w.send("widget.update", { spec }); return true; }
+      for (const w of p.toolbar) { w.send({ op: "widget.update", args: { spec } }); return true; }
       const w = ed.widgetPanels.mount(plugin, 0, { bufferId: null, focus: () => { ed.prompt.input.focus(); } }, spec, {});
       p.toolbar = [w];
       const { cw } = ed.metrics();
@@ -1147,7 +1147,7 @@ export class EditorPlugins {
       // widget code; this client only shows them and sends input back.
       mountWidgetPanel: (panelId, bufferId, spec, options) => this.mountPanel(plugin, panelId, bufferId, spec, options ?? {}),
       updateWidgetPanel: (panelId, spec) => {
-        for (const w of this.panelOf(plugin, panelId)) { w.send("widget.update", { spec }); return true; }
+        for (const w of this.panelOf(plugin, panelId)) { w.send({ op: "widget.update", args: { spec } }); return true; }
         return false;
       },
       unmountWidgetPanel: (panelId) => {
@@ -1159,17 +1159,17 @@ export class EditorPlugins {
         return false;
       },
       widgetMutate: (panelId, mutation) => {
-        for (const w of this.panelOf(plugin, panelId)) { w.send("widget.mutate", { mutation }); return true; }
+        for (const w of this.panelOf(plugin, panelId)) { w.send({ op: "widget.mutate", args: { mutation } }); return true; }
         return false;
       },
       widgetCommand: (panelId, action) => {
-        for (const w of this.panelOf(plugin, panelId)) { w.send("widget.command", { action }); return true; }
+        for (const w of this.panelOf(plugin, panelId)) { w.send({ op: "widget.command", args: { action } }); return true; }
         return false;
       },
       getPanelFocusKey: (panelId) => this.panelOf(plugin, panelId).map((w) => w.focusKey).at(0) ?? "",
       setPromptToolbar: (spec) => this.promptToolbar(plugin, spec),
       toggleOverlayToolbarWidget: (key) => {
-        for (const p of found(this.prompt)) for (const w of p.toolbar) { w.send("widget.toggle", { key }); return true; }
+        for (const p of found(this.prompt)) for (const w of p.toolbar) { w.send({ op: "widget.toggle", args: { key } }); return true; }
         return false;
       },
       // A command's key, as the editor labels it: in a plugin's mode, that
