@@ -1240,8 +1240,11 @@ quotes, code blocks, tables) rather than in character cells.
 Lines that `continues` join the block of the line above when it is one
 they can continue: a paragraph line joins a paragraph or a list item, a
 quote line a quote as deep, a code or table line a block of its kind.
-Every other line starts a block; a line with no document line is a
-paragraph of its own.
+A line that `underlines` joins a paragraph above as its underline,
+making it a heading of that level (a setext heading), the whole line
+markup; with no paragraph above it is its own `kind`. No line joins
+below a joined underline. Every other line starts a block; a line with
+no document line is a paragraph of its own.
 
 ```typescript
 type DocumentLine = {
@@ -1252,9 +1255,21 @@ type DocumentLine = {
   */
   level?: number;
   /**
-  * A list item's nesting (0 outermost), a quote's (1 outermost).
+  * A quote's nesting, 1 outermost.
   */
   depth?: number;
+  /**
+  * A list item's indent as written: the column its text starts at in
+  * the source (tabs to the next multiple of four), which is where an
+  * item nested in it puts its marker. A document lays items out by it,
+  * as the source aligns them.
+  */
+  indent?: number;
+  /**
+  * The level (1 or 2) of the heading this line makes of a paragraph
+  * right above it, as its underline (`===`, `---`).
+  */
+  underlines?: number;
   /**
   * A list item's marker as drawn: `"•"`, `"1."`, `"☐"`, `"☑"`.
   */

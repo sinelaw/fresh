@@ -4248,6 +4248,14 @@ function computeRowWidths(bufferId: number, lines: LineInfoLike[]): boolean {
 // would.
 const DOC_NS = "md-doc";
 
+/** The columns `text` takes in the source: a tab to the next multiple of
+ * four, as Markdown counts indentation. */
+function sourceColumns(text: string): number {
+  let col = 0;
+  for (const ch of text) col = ch === "\t" ? col + 4 - (col % 4) : col + 1;
+  return col;
+}
+
 /** A table delimiter cell's column alignment (`:--`, `--:`, `:-:`). */
 function columnAlign(cell: string): DocumentAlign | null {
   const c = cell.trim();
@@ -4326,7 +4334,12 @@ function declareDocumentLine(bufferId: number, line: LineInfoLike, verbatim: boo
     return;
   }
 
-  if (/^(-{3,}|\*{3,}|_{3,})$/.test(t.trim())) { declare({ kind: "rule", markup: whole }); return; }
+  // A line of `=`s or `-`s underlines a paragraph right above it, making it
+  // a heading (setext); with none above it is what it is alone (`---` a
+  // rule, `-` an empty item, `===` text).
+  const underline = /^ {0,3}(=+|-+)[ \t]*$/.exec(t);
+  const under: { underlines?: number } = underline === null ? {} : { underlines: underline[1][0] === "=" ? 1 : 2 };
+  if (/^(-{3,}|\*{3,}|_{3,})$/.test(t.trim())) { declare({ kind: "rule", ...under, markup: whole }); return; }
 
   const heading = atxHeading(t);
   if (heading) {
@@ -4344,7 +4357,7 @@ function declareDocumentLine(bufferId: number, line: LineInfoLike, verbatim: boo
       : item.bullet !== null ? "•" : t.slice(item.sourceIndent, markEnd).trim();
     if (box !== null) markEnd += box[0].length;
     declare({
-      kind: "item", depth: Math.floor(item.sourceIndent / 2), marker,
+      kind: "item", ...under, indent: sourceColumns(t.slice(0, markEnd)), marker,
       markup: [...span(0, markEnd), ...inline(), ...hardBreak()],
     });
     return;
@@ -4360,7 +4373,7 @@ function declareDocumentLine(bufferId: number, line: LineInfoLike, verbatim: boo
   }
 
   const lead = t.length - t.trimStart().length;
-  declare({ kind: "paragraph", continues: true, markup: [...span(0, lead), ...inline(), ...hardBreak()] });
+  declare({ kind: "paragraph", continues: true, ...under, markup: [...span(0, lead), ...inline(), ...hardBreak()] });
 }
 
 editor.on("lines_changed", (data) => {
