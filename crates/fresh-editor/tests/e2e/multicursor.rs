@@ -2456,6 +2456,74 @@ fn test_alt_click_last_cursor_and_id_reuse() {
     harness.assert_screen_contains("4 cursors");
 }
 
+/// Alt-clicking inside a cursor's selection hits that cursor: it does not
+/// add a second, overlapping cursor that would double every keystroke.
+#[test]
+fn test_alt_click_inside_selection_hits_that_cursor() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    let mut harness = EditorTestHarness::new(100, 24).unwrap();
+    harness
+        .load_buffer_from_text("hello world\nsecond\n")
+        .unwrap();
+    harness.send_key(KeyCode::End, KeyModifiers::SHIFT).unwrap();
+
+    // The only cursor: clicking inside its selection leaves it alone.
+    let (col, row) = harness.find_text_on_screen("hello world").unwrap();
+    harness.mouse_alt_click(col + 3, row).unwrap();
+    let screen = harness.screen_to_string();
+    assert!(
+        !screen.contains("cursors"),
+        "expected a single cursor, got:\n{screen}"
+    );
+
+    // With a second cursor, clicking inside the selection removes the
+    // selecting cursor.
+    let (col2, row2) = harness.find_text_on_screen("second").unwrap();
+    harness.mouse_alt_click(col2, row2).unwrap();
+    harness.assert_screen_contains("2 cursors");
+    harness.mouse_alt_click(col + 3, row).unwrap();
+    let screen = harness.screen_to_string();
+    assert!(
+        !screen.contains("cursors"),
+        "expected a single cursor, got:\n{screen}"
+    );
+
+    harness.type_text("X").unwrap();
+    harness.assert_buffer_content("hello world\nXsecond\n");
+}
+
+/// A quick second Alt-click on the same cell toggles the cursor off again
+/// rather than counting as a double-click; a plain click right after an
+/// Alt-click is a fresh click, not a double-click that selects words.
+#[test]
+fn test_alt_click_runs_and_following_plain_click() {
+    let mut harness = EditorTestHarness::new(100, 24).unwrap();
+    harness.load_buffer_from_text("foo bar\nfoo baz\n").unwrap();
+    let (col, row) = harness.find_text_on_screen("foo baz").unwrap();
+
+    harness.mouse_alt_click(col + 1, row).unwrap();
+    harness.assert_screen_contains("2 cursors");
+    harness.mouse_alt_click(col + 1, row).unwrap();
+    let screen = harness.screen_to_string();
+    assert!(
+        !screen.contains("cursors"),
+        "a second Alt-click on the cell should remove the cursor:\n{screen}"
+    );
+
+    harness.mouse_alt_click(col + 1, row).unwrap();
+    harness.assert_screen_contains("2 cursors");
+    harness.mouse_click(col + 1, row).unwrap();
+    let screen = harness.screen_to_string();
+    assert!(
+        !screen.contains("cursors"),
+        "a plain click should collapse to one cursor:\n{screen}"
+    );
+    // No word was selected: typing inserts rather than replacing `foo`.
+    harness.type_text("X").unwrap();
+    harness.assert_buffer_content("foo bar\nfXoo baz\n");
+}
+
 /// The status bar's line number must follow the primary cursor when cursors
 /// are added or removed, not only when one is moved (#3167).
 ///

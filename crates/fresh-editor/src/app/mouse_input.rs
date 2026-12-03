@@ -357,7 +357,12 @@ impl Editor {
             self.active_window_mut().previous_click_time,
             self.active_window_mut().previous_click_position,
         ) {
-            now.duration_since(prev_time) < threshold && prev_pos == (col, row)
+            // A change of modifiers starts a new run: an Alt-click (which
+            // adds a cursor) followed by a plain click on the same cell is
+            // a fresh click, not a double-click.
+            now.duration_since(prev_time) < threshold
+                && prev_pos == (col, row)
+                && self.active_window().previous_click_modifiers == mouse_event.modifiers
         } else {
             false
         };
@@ -368,6 +373,7 @@ impl Editor {
         }
         self.active_window_mut().previous_click_time = Some(now);
         self.active_window_mut().previous_click_position = Some((col, row));
+        self.active_window_mut().previous_click_modifiers = mouse_event.modifiers;
         let is_triple = self.active_window_mut().click_count >= 3;
         let is_double = self.active_window_mut().click_count == 2;
         if is_triple {

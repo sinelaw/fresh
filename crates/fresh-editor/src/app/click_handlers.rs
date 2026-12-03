@@ -649,7 +649,7 @@ impl Editor {
         Ok(())
     }
     /// Alt-click: add a cursor at `target_position`, or remove the cursor
-    /// already sitting there.
+    /// already sitting there (or whose selection covers it).
     ///
     /// The added cursor becomes the primary, and the press arms a selection
     /// drag anchored at it, so Alt-drag selects with the new cursor while the
@@ -666,11 +666,18 @@ impl Editor {
         use crate::model::event::Event;
 
         let cursors = self.active_cursors();
-        // Lowest id first, so which of several stacked cursors goes does not
-        // depend on hash order.
+        // A click on a cursor, or anywhere inside its selection, hits that
+        // cursor — as in VS Code. Adding a caret inside a selection instead
+        // would leave two overlapping cursors that never merge, and every
+        // keystroke after would land twice. Lowest id first, so which of
+        // several stacked cursors goes does not depend on hash order.
         let existing = cursors
             .iter()
-            .filter(|(_, c)| c.position == target_position)
+            .filter(|(_, c)| {
+                let start = c.anchor.map_or(c.position, |a| a.min(c.position));
+                let end = c.anchor.map_or(c.position, |a| a.max(c.position));
+                (start..=end).contains(&target_position)
+            })
             .min_by_key(|(id, _)| id.0)
             .map(|(id, c)| (id, c.position, c.anchor));
 

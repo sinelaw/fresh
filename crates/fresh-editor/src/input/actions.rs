@@ -839,7 +839,7 @@ fn convert_block_selection_to_cursors(
     // so the pending pads can be attributed to their line's cursor.
     let mut line_cursor_ids: Vec<CursorId> = vec![primary_cursor_id];
     for (next_cursor_id, (position, anchor)) in
-        (cursors.count()..).zip(cursor_positions.iter().copied().skip(1))
+        (cursors.next_id().0..).zip(cursor_positions.iter().copied().skip(1))
     {
         let cursor_id = CursorId(next_cursor_id);
         line_cursor_ids.push(cursor_id);
@@ -4464,6 +4464,52 @@ mod tests {
             ),
             "the first line has nothing above it"
         );
+    }
+
+    /// Converting a block selection to cursors gives each new cursor an id no
+    /// live cursor has. Ids are not contiguous once a cursor has been removed
+    /// (an Alt-click does that), so allocating from the cursor count would
+    /// reuse a live id, and the `AddCursor` would silently overwrite it.
+    #[test]
+    fn block_selection_to_cursors_does_not_reuse_live_ids() {
+        let mut state = EditorState::new(
+            80,
+            24,
+            crate::config::LARGE_FILE_THRESHOLD_BYTES as usize,
+            test_fs(),
+        );
+        let mut cursors = Cursors::new();
+        state.apply(
+            &mut cursors,
+            &Event::Insert {
+                position: 0,
+                text: "aaaa\nbbbb\ncccc\n".into(),
+                cursor_id: CursorId(0),
+            },
+        );
+
+        // Ids {0, 2}: the 1 between them was removed. Cursor 2 holds a block
+        // from line 1, column 0 to line 2, column 2.
+        let mut block = crate::model::cursor::Cursor::new(12);
+        block.start_block_selection(1, 0);
+        cursors.insert_with_id(CursorId(2), block);
+        assert_eq!(cursors.count(), 2);
+
+        let (events, _pads) = convert_block_selection_to_cursors(&mut state, &mut cursors);
+        let added: Vec<CursorId> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::AddCursor { cursor_id, .. } => Some(*cursor_id),
+                _ => None,
+            })
+            .collect();
+        assert!(!added.is_empty(), "a two-line block adds a cursor");
+        for id in added {
+            assert!(
+                cursors.get(id).is_none(),
+                "the block conversion reused live cursor id {id:?}"
+            );
+        }
     }
 
     #[test]
