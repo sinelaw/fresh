@@ -347,7 +347,9 @@
 // compact syntax ("C-x C-s", "M-S-<", "f12") with the action it runs and
 // the action's arguments, single keys first and fewer modifiers first.
 /** type EditorBinding = {keys: String, action: String, args: Dict<String>} */
-/** type EditorKeymap = {keymap: String, bindings: EditorBinding[]} */
+// `labels`: what `getKeybindingLabel(action, context)` answers, by action then
+// context.
+/** type EditorKeymap = {keymap: String, bindings: EditorBinding[], labels: Dict<Dict<String>>} */
 // A keymap both ways (keymap.js): key -> command, command -> its keys
 // (the first is the one shown), and the keys that begin a chord.
 /** type Bindings = {byKey: Map<String, String>, byCommand: Map<String, String[]>, prefixes: Set<String>} */

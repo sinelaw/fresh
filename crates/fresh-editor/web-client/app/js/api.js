@@ -220,8 +220,9 @@ export const showError = (app, e) => app.setStatus(errorText(e));
 // `text` in a popup under the caret (until the caret moves, or `closePopup`).
 export const popup = (app, text) => app.popupAtCaret(text);
 export const closePopup = (_app) => { hidePopup(); };
-// Colours: {"--var": css} for the page's colour variables (style.css).
-export const setTheme = (app, vars) => app.applyTheme(vars);
+// Theme `key`'s colours: {"--var": css} for the page's colour variables
+// (style.css).
+export const setTheme = (app, key, vars) => app.applyTheme(key, vars);
 // Text shown when the pointer rests on a position: f(buffer, pos) -> string|null.
 export const hoverProvider = (app, f) => app.hoverProvide((b, p) => f(bufferHandle(app, b), p));
 

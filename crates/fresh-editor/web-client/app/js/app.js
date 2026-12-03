@@ -31,6 +31,7 @@ import { read, write } from "./store.js";
 import { bindingsOf, keyText } from "./keymap.js";
 import { EditorPlugins } from "./editor_plugins.js";
 import { UnsavedMarks } from "./unsaved.js";
+import { WidgetPanels } from "./widgets.js";
 import { settingsOf, editorOf, localOf, saveLocal, changes } from "./settings.js";
 
 // What a copy says when a selection reaches past the held text.
@@ -367,10 +368,25 @@ export class App {
     this.keymaps = c.keymaps;
     /** this.editorKeymap: EditorKeymap */
     this.editorKeymap = c.editorKeymap;
+    // The editor's whole configuration (`config.get`), as its plugins read
+    // it (`getConfig`).
+    /** this.editorConfig: Object */
+    this.editorConfig = c.editorConfig;
     // The settings as the client uses them: the editor's, with what this
     // browser keeps (settings.js).
     const settings /*: Settings */ = c.settings;
     this.settings = settings;
+    // The theme the page shows (a preview's while one is up): the key the
+    // server resolves for the widget panels it draws.
+    /** this.themeKey: String */
+    this.themeKey = settings.theme;
+    // The editor's plugins' widget panels, which the server draws
+    // (widgets.js): each one's events to its own plugin.
+    this.widgetPanels = new WidgetPanels(
+      (plugin, args) => { this.editorPlugins.fireFor(plugin, "widget_event", args); },
+      () => this.themeKey,
+      (text) => { this.report(text); },
+    );
     // The settings being written, one after another (saveSettings).
     /** this.settingWrites: Promise<Undefined> */
     this.settingWrites = Promise.resolve(undefined);
@@ -1750,10 +1766,29 @@ export class App {
       this.chordKey(`${held} ${k}`);
       return;
     }
-    // A buffer's mode (a plugin's panel buffer) takes its keys first.
-    for (const b of this.activePane.shown.flatMap((v) => found(modeKey(this.modes, v.buf.mode, k))).slice(0, 1)) { e.preventDefault(); b.run(); return; }
-    if (this.bindings.prefixes.has(k)) { e.preventDefault(); this.chordKey(k); return; }
-    for (const cmd of found(this.keymap().get(k))) { e.preventDefault(); this.run(cmd, undefined); }
+    // A buffer's mode's binding for the key (a plugin's panel buffer).
+    const bound = this.activePane.shown.flatMap((v) => found(modeKey(this.modes, v.buf.mode, k))).slice(0, 1);
+    // A widget panel mounted into the buffer shown takes every key first,
+    // as the editor routes a panel's keys: the focused control, then the
+    // mode's binding, then the panel's own; one it leaves is the editor's.
+    for (const w of this.activePane.shown.flatMap((v) => this.widgetPanels.ofBuffer(v.buf.id))) {
+      e.preventDefault();
+      w.key(k, bound.length > 0).then((f) => {
+        if (f === null || f.consumed) return;
+        if (f.mode) { for (const b of bound) b.run(); return; }
+        this.editorKey(k);
+      });
+      return;
+    }
+    for (const b of bound) { e.preventDefault(); b.run(); return; }
+    if (this.bindings.prefixes.has(k) || this.keymap().has(k)) { e.preventDefault(); this.editorKey(k); }
+  }
+  // Key `k` as the editor's keymap has it: a chord's first key waits for
+  // the next, a bound key runs its command.
+  /** method editorKey(k: String) => Undefined */
+  editorKey(k) {
+    if (this.bindings.prefixes.has(k)) { this.chordKey(k); return; }
+    for (const cmd of found(this.keymap().get(k))) this.run(cmd, undefined);
   }
   // The keys `seq` of a chord typed: one that begins a longer chord waits
   // for the next key; else the chord's command runs, if it has one.
@@ -1785,11 +1820,13 @@ export class App {
     });
   }
 
-  // A theme: every colour variable ({"--bg": "#1e1e1e", ...}). Everything
-  // the page draws reads them; only the terminal's canvas copies them.
-  applyTheme(vars) {
+  // Theme `key`: every colour variable ({"--bg": "#1e1e1e", ...}). Everything
+  // the page draws reads them; only the terminal's canvas copies them, and
+  // the widget panels are drawn again by the server in it.
+  applyTheme(key, vars) {
     for (const [k, v] of Object.entries(vars)) document.documentElement.style.setProperty(k, v);
     this.terminals.applyTheme();
+    if (key !== this.themeKey) { this.themeKey = key; this.widgetPanels.retheme(key); }
   }
 
   // The keymap, key -> command, and each command's keys (Bindings).
@@ -2219,11 +2256,12 @@ export class App {
   // page made are done: what another client or this one changed.
   async reloadSettings() {
     await this.settingWrites;
-    const [s, k] = await Promise.all([rpc("settings.get", {}), rpc("keymap.get", {})]);
+    const [s, k, c] = await Promise.all([rpc("settings.get", {}), rpc("keymap.get", {}), rpc("config.get", {})]);
     const theme = this.settings.theme;
     this.editorSettings = s.settings;
     this.keymaps = s.keymaps;
     this.editorKeymap = k;
+    this.editorConfig = c.config;
     this.settings = settingsOf(s.settings, localOf(this.settings));
     this.rebind();
     this.renderAll();

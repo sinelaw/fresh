@@ -282,6 +282,7 @@ export function copyTab(v, to, index) {
  *   setBlock: (Pane, Corner, Corner) => Undefined,
  *   toggleFold: (Pane, Number) => Undefined,
  *   mountTerminal: (Number, El) => Undefined,
+ *   widgetPanel: (Buffer) => WidgetPanel[],
  *   wordAt: (Buffer, Number) => Range | Null,
  *   lspOffers: (Buffer, String) => Boolean,
  *   bracketPair: (Buffer, Number) => {at: Number, match: Number} | Null,
@@ -310,7 +311,13 @@ export class Pane {
     this.scrollbarEl = div("scrollbar", [this.marksEl, this.thumbEl]);
     // A view in compose mode is drawn as a document instead of rows.
     this.doc = new DocView();
-    this.surfaceEl = div("surface", [this.rulersEl, this.gutterEl, this.textEl, this.caretsEl, this.doc.el, this.scrollbarEl]);
+    // A plugin's widget panel mounted into the buffer shown is drawn here
+    // instead of its text (widgets.js).
+    this.panelEl = div("widget-panel", []);
+    this.surfaceEl = div("surface", [this.rulersEl, this.gutterEl, this.textEl, this.caretsEl, this.doc.el, this.scrollbarEl, this.panelEl]);
+    // The panel drawn in `panelEl` (a list of at most one).
+    /** this.panelShown: WidgetPanel[] */
+    this.panelShown = [];
     // A terminal's tab shows the terminal's screen here instead.
     this.termEl = div("term-box", []);
     this.el = div("pane", [this.tabsEl, this.surfaceEl, this.termEl]);
@@ -680,6 +687,19 @@ export class Pane {
     const v = this.shown[0];
     const buf = v.buf;
     for (const id of terminalOf(buf.source)) { this.editor.mountTerminal(id, this.termEl); this.editor.updateStatus(); return; }
+    const panel = this.editor.widgetPanel(buf);
+    for (const p of this.panelShown) if (!panel.includes(p)) p.hide(this.panelEl);
+    this.panelShown = panel;
+    setClass(this.surfaceEl, "panel", panel.length > 0);
+    for (const p of panel) {
+      this.clearRows();
+      // The whole surface: a panel draws its own scrollbars.
+      const { rows, cw } = this.metrics();
+      const cols = Math.max(1, Math.floor((this.size.w > 0 ? this.size.w : this.surfaceEl.clientWidth) / cw));
+      p.show(this.panelEl, cols, rows, cw);
+      this.editor.updateStatus();
+      return;
+    }
     if (!this.ready(v)) {
       this.fetch(v);
       if (!listOf(buf.text).some((L) => L.indexOf(v.top) >= 0)) { this.clearRows(); this.textEl.textContent = "Loading…"; return; }
@@ -1161,6 +1181,8 @@ export class Pane {
     if (e.target === this.scrollbarEl || e.target === this.thumbEl || this.gutterEl.contains(e.target)) return;
     e.preventDefault();
     this.editor.focus(this);
+    // A widget panel's press is the panel's (widgets.js).
+    if (this.panelEl.contains(e.target)) return;
     if (this.shown.length === 0) return;
     const v = this.shown[0];
     // A document's fold toggle.
@@ -1244,7 +1266,7 @@ export class Pane {
   }
 
   onHover(e) {
-    if (this.shown.length === 0) return;
+    if (this.shown.length === 0 || this.panelEl.contains(e.target)) return;
     const v = this.shown[0];
     if (v.buf.text === null) return;
     this.editor.hover(this, this.posFromPoint(e.clientX, e.clientY), e.clientX, e.clientY);

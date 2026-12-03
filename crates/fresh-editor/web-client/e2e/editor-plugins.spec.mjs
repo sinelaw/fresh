@@ -5,7 +5,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, expect, useServer, Editor } from "./fixtures.mjs";
 
-const server = useServer({ "gutter.txt": "one\ntwo\nthree\nfour\n" });
+const server = useServer({ "gutter.txt": "one\ntwo\nthree\nfour\n", "grep.txt": "a Needle here\na needle there\n" });
 
 /** git in the server's project. */
 function git(...args) {
@@ -103,5 +103,32 @@ test("git_blame shows the file in a blame buffer with a header over each block, 
   await ed.press("q");
   await expect(ed.status).toHaveText("Git blame closed");
   await expect(ed.activeTab).toHaveText(/main\.rs×$/);
+  expect(ed.consoleErrors).toEqual([]);
+});
+
+test("git_grep's prompt lists git's matches; its toolbar's Case toggle, drawn by the server, narrows them", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await ed.open("main.rs");
+  const menu = await ed.openMenu("View");
+  await ed.menuItem(menu, "Command Palette…").click();
+  await ed.type("Git Grep");
+  await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText("Git Grep");
+  await ed.press("Enter");
+  await expect(ed.prompt.locator(".label")).toHaveText(/^Git grep:/);
+  // The plugin's toolbar under the input: its Case toggle, unchecked.
+  const toolbar = ed.prompt.locator(".toolbar");
+  await expect(toolbar).toContainText("[ ] Case");
+  // Case-insensitive, as configured: both lines.
+  await ed.type("Needle");
+  const items = ed.prompt.locator(".list .item .t");
+  await expect(items).toHaveText(["grep.txt:1", "grep.txt:2"]);
+  // A press on the toggle: the server's widget flips it, the plugin hears
+  // `toggle` and searches again, matching case.
+  await toolbar.getByText("Case").first().click();
+  await expect(toolbar).toContainText("[v] Case");
+  await expect(items).toHaveText(["grep.txt:1"]);
+  await ed.press("Enter");
+  await expect(ed.activeTab).toHaveText(/grep\.txt×$/);
+  await expect(ed.facts).toContainText("Ln 1,");
   expect(ed.consoleErrors).toEqual([]);
 });

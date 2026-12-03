@@ -184,8 +184,16 @@ a scope of their own each, and `editor.*` over this client. That API comes
 over in stages; `RUNS` names the plugins whose every call it answers
 (`git_statusbar`, `goto_with_selection`, `git_gutter`, `diff_nav`,
 `git_find_file`, `find_references`: the language server's references and
-implementations are listed by it, as in the editor; `git_blame`), and a
-client plugin that does what one of those does is removed. The editor's
+implementations are listed by it, as in the editor; `git_blame`;
+`git_grep`, whose prompt toolbar is a widget panel), and a
+client plugin that does what one of those does is removed. A plugin's
+widget panels (`mountWidgetPanel`, `setPromptToolbar`) are the server's to
+lay out and run (`widget.*`, below): `app/js/widgets.js` draws the cells it
+answers, in place of the buffer's text or under the prompt, and sends the
+pointer, keys and typed text back; the events go to the owning plugin's
+`widget_event` hook. `getConfig` is the editor's configuration for the
+workspace (`config.get`), and `getKeybindingLabel` the editor's labels
+(`keymap.get`'s `labels`, and a mode's from `keys.parse`). The editor's
 own marks of unsaved changes (a gutter bar and a scrollbar mark on each
 line that differs from the saved file) are drawn here too
 (`app/js/unsaved.js`, from the server's `doc.unsaved`). Its keys and settings are the editor's: the keymap as the editor
@@ -390,8 +398,12 @@ Operations:
     the panel took the key (otherwise it is the client's own) and `mode`
     that it is the panel's mode's binding to run; `pressed` (`[x, y]`) is
     a press no widget took, on the panel's own surface
+  - `widget.toggle` (`{plugin, panel, key}`): the control under `key`
+    activated by name, focused or not (`toggleOverlayToolbarWidget`)
   - `unsupported`: a page (`page`, `focusFollowsCursor`), a window embed,
     draggable tree rows or board cards, and a tree's move preview
+- `config.get`: the editor's whole configuration as it resolves it for the
+  workspace viewed (`{config}`, the plugin API's `getConfig()`)
 - `baseline.register` (`{path, kind, git_ref}`: the file at a git ref,
   `kind` `gitRef`, in the git index, `gitIndex`, or on disk, `disk`; a
   trusted workspace's; answers `{baseline}`), `baseline.refresh`,

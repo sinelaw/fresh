@@ -134,6 +134,13 @@ body {
 #prompt .label { color: var(--muted); white-space: nowrap; }
 #prompt input { flex: 1; background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--accent); padding: 4px 6px; font: var(--ui-font-size) var(--mono); outline: none; }
 #prompt .list { max-height: 50vh; overflow: auto; }
+#prompt .toolbar { margin: 0 6px; font-family: var(--mono); font-size: var(--editor-font-size); line-height: var(--lh); position: relative; cursor: default; }
+#prompt .toolbar:empty { display: none; }
+/* A plugin's widget panel, drawn by the server in cells (widgets.js), in
+   place of the buffer's text. */
+.widget-panel { display: none; }
+.surface.panel .widget-panel { display: block; position: absolute; inset: 0; overflow: hidden; cursor: default; }
+.surface.panel .gutter, .surface.panel .text, .surface.panel .carets, .surface.panel .rulers, .surface.panel .scrollbar, .surface.panel .doc { display: none; }
 #prompt .item { display: flex; justify-content: space-between; gap: 12px; padding: 3px 10px; cursor: pointer; font-family: var(--mono); font-size: var(--ui-font-sm); }
 #prompt .item .d { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #prompt .item.sel { background: var(--sel-bg); color: var(--sel-fg); }

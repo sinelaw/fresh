@@ -23,7 +23,7 @@ import { givenPrompt, givenItem } from "./palette.js";
 
 // The editor's plugins that run here.
 /** const RUNS: Set<String> */
-export const RUNS = new Set(["git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame"]);
+export const RUNS = new Set(["git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep"]);
 
 // The editor's hooks (`editor.on`) this client fires, each with what it
 // fires on: an event of the application's on a buffer, the window's focus,
@@ -117,7 +117,7 @@ export class EditorPlugins {
     this.viewState = new Map();
     // The prompt a plugin opened (`startPrompt`) while it is open: its type,
     // the suggestions it gave and their rows.
-    /** this.prompt: {type: String, suggestions: Object[], items: PaletteItem[], spec: PromptSpec} | Null */
+    /** this.prompt: {type: String, suggestions: Object[], items: PaletteItem[], spec: PromptSpec, toolbar: WidgetPanel[]} | Null */
     this.prompt = null;
     // Each plugin's timers (`setTimeout`, `setInterval`): id -> {plugin, stop}.
     this.timers = new Map();
@@ -126,6 +126,10 @@ export class EditorPlugins {
     // showed before it (to go back to when it is dismissed).
     /** this.previewing: {pane: Pane, before: View[]} | Null */
     this.previewing = null;
+    // Each mode's single keys' labels, by the command bound
+    // (`getKeybindingLabel(command, mode)`, as the editor gives them).
+    /** this.modeLabels: Map<String, Map<String, String>> */
+    this.modeLabels = new Map();
   }
 
   // The editor's plugins this client runs, from the server, each run in
@@ -189,9 +193,14 @@ export class EditorPlugins {
   // (`setPromptSuggestions`); its hooks fire as the editor fires them.
   startPrompt(label, type, value) {
     const app = this.app;
-    const p = { type, suggestions: [], items: [], spec: null };
+    const p = { type, suggestions: [], items: [], spec: null, toolbar: [] };
     const index = (it) => (it === undefined ? -1 : p.items.indexOf(it));
-    const ended = () => { if (this.prompt === p) this.prompt = null; };
+    // Its toolbar (`setPromptToolbar`) goes with it.
+    const ended = () => {
+      if (this.prompt === p) this.prompt = null;
+      for (const w of p.toolbar) app.widgetPanels.unmount(w);
+      p.toolbar = [];
+    };
     p.spec = givenPrompt(label, value, () => p.items,
       (q) => { this.fire("prompt_changed", { prompt_type: type, input: q }); },
       (it) => {
@@ -208,6 +217,42 @@ export class EditorPlugins {
     this.prompt = p;
     app.prompt.show(p.spec);
     return true;
+  }
+
+  // Plugin `plugin`'s toolbar under the prompt it opened (`setPromptToolbar`):
+  // its panel 0, as the editor keys a prompt's toolbar, drawn by the
+  // server; a later spec updates it. False when none of its prompts is open.
+  /** method promptToolbar(plugin: String, spec: Object) => Boolean */
+  promptToolbar(plugin, spec) {
+    const app = this.app;
+    for (const p of found(this.prompt)) {
+      for (const w of p.toolbar) { w.send("widget.update", { spec }); return true; }
+      const w = app.widgetPanels.mount(plugin, 0, { bufferId: null, focus: () => { app.prompt.input.focus(); } }, spec, {});
+      p.toolbar = [w];
+      const { cw } = app.metrics;
+      // One row, as wide as the prompt's (less its margins: style.css).
+      w.show(app.prompt.toolbarEl, Math.max(1, Math.floor((app.prompt.el.clientWidth - 12) / cw)), 1, cw);
+      return true;
+    }
+    return false;
+  }
+
+  // Plugin `plugin`'s widget panel `id` (a list of at most one).
+  /** method panelOf(plugin: String, id: Number) => WidgetPanel[] */
+  panelOf(plugin, id) { return this.app.widgetPanels.get(plugin, id); }
+
+  // Plugin `plugin`'s panel `id`, mounted into buffer `bufferId`: drawn
+  // in place of its text in every split showing it (`mountWidgetPanel`).
+  /** method mountPanel(plugin: String, id: Number, bufferId: Number, spec: Object, options: Object) => Boolean */
+  mountPanel(plugin, id, bufferId, spec, options) {
+    const app = this.app;
+    for (const b of found(app.buffers.get(bufferId))) {
+      const focus = () => { for (const v of app.viewsOf(b).slice(0, 1)) app.focus(v.pane); };
+      app.widgetPanels.mount(plugin, id, { bufferId: b.id, focus }, spec, options);
+      app.renderBuffer(b.id);
+      return true;
+    }
+    return false;
   }
 
   // Show `path` at `line` and `column` (1-based) in split `splitId`'s
@@ -255,6 +300,14 @@ export class EditorPlugins {
   // Each handler of `hook`, with `args`.
   fire(hook, args) {
     for (const h of this.hooks.get(hook) ?? []) {
+      try { this.call(h.plugin, h.name, args); } catch (e) { logged(h.plugin, hook, e); }
+    }
+  }
+  // Plugin `plugin`'s handlers of `hook` only, with `args` (a widget
+  // panel's events are its owner's alone, as the editor delivers them).
+  /** method fireFor(plugin: String, hook: String, args: Object) => Undefined */
+  fireFor(plugin, hook, args) {
+    for (const h of (this.hooks.get(hook) ?? []).filter((x) => x.plugin === plugin)) {
       try { this.call(h.plugin, h.name, args); } catch (e) { logged(h.plugin, hook, e); }
     }
   }
@@ -355,7 +408,11 @@ export class EditorPlugins {
       // for widget panels, which this client does not draw.
       defineMode: (name, bindings, _readOnly, _allowTextInput, _inheritNormalBindings, _holdKeys) => {
         const usable = bindings.filter((b) => b.length < 3);
-        rpc("keys.parse", { keys: usable.map((b) => b[0]) }).then(({ keys }) => {
+        rpc("keys.parse", { keys: usable.map((b) => b[0]) }).then(({ keys, labels }) => {
+          /** const byCommand: Map<String, String> */
+          const byCommand = new Map();
+          usable.forEach((b, i) => { for (const l of listOf(labels[i])) if (!byCommand.has(b[1])) byCommand.set(b[1], l); });
+          this.modeLabels.set(name, byCommand);
           const run = (command) => () => {
             const f = scope[command];
             if (typeof f === "function") { this.call(plugin, command, undefined); return; }
@@ -365,6 +422,46 @@ export class EditorPlugins {
         }, (e) => { logged(plugin, "defineMode", e); });
         return true;
       },
+      // ---------------------------------------------------------- widget panels
+      // Drawn by the server (`widget.*`, widgets.js), with the editor's own
+      // widget code; this client only shows them and sends input back.
+      mountWidgetPanel: (panelId, bufferId, spec, options) => this.mountPanel(plugin, panelId, bufferId, spec, options ?? {}),
+      updateWidgetPanel: (panelId, spec) => {
+        for (const w of this.panelOf(plugin, panelId)) { w.send("widget.update", { spec }); return true; }
+        return false;
+      },
+      unmountWidgetPanel: (panelId) => {
+        for (const w of this.panelOf(plugin, panelId)) {
+          app.widgetPanels.unmount(w);
+          for (const id of listOf(w.holder.bufferId)) app.renderBuffer(id);
+          return true;
+        }
+        return false;
+      },
+      widgetMutate: (panelId, mutation) => {
+        for (const w of this.panelOf(plugin, panelId)) { w.send("widget.mutate", { mutation }); return true; }
+        return false;
+      },
+      widgetCommand: (panelId, action) => {
+        for (const w of this.panelOf(plugin, panelId)) { w.send("widget.command", { action }); return true; }
+        return false;
+      },
+      getPanelFocusKey: (panelId) => this.panelOf(plugin, panelId).map((w) => w.focusKey).at(0) ?? "",
+      setPromptToolbar: (spec) => this.promptToolbar(plugin, spec),
+      toggleOverlayToolbarWidget: (key) => {
+        for (const p of found(this.prompt)) for (const w of p.toolbar) { w.send("widget.toggle", { key }); return true; }
+        return false;
+      },
+      // A command's key, as the editor labels it: in a plugin's mode, that
+      // mode's binding; in one of the editor's contexts, its keymap's.
+      getKeybindingLabel: (command, mode) => {
+        if (mode === null || mode === undefined) return null;
+        for (const l of found(this.modeLabels.get(mode)).flatMap((m) => found(m.get(command)))) return l;
+        return app.editorKeymap.labels[command]?.[mode] ?? null;
+      },
+      // The editor's configuration for this workspace (`config.get`).
+      getConfig: () => structuredClone(app.editorConfig),
+
       on: (event, h) => {
         this.hooks.set(event, [...(this.hooks.get(event) ?? []), { plugin, name: handlerName(h) }]);
       },

@@ -147,6 +147,9 @@ export class Palette {
     this.input = $("#prompt input");
     this.list = $("#prompt .list");
     this.hint = $("#prompt .hint");
+    // A plugin's toolbar for its prompt (`setPromptToolbar`), drawn by the
+    // server into this row (widgets.js); it goes with the prompt.
+    this.toolbarEl = $("#prompt .toolbar");
     this.items = noItems();
     this.sel = 0;
     this.specs = noSpec(); // the prompt open: a list of at most one

@@ -49,7 +49,8 @@ client plugin doing the same is then removed:
 | 3a (done) | prompts (`startPrompt`, suggestions, status; the hooks `prompt_changed`, `prompt_selection_changed`, `prompt_confirmed`, `prompt_cancelled`), `defineMode` (keys read by the server, `keys.parse`), timers, `openFile` | `git_find_file` (`lib/finder.ts`'s prompt) | — |
 | 3b (done) | previews (`previewFileInSplit`, `dismissPreview`), `readFile`, the hooks `lsp_references` and `lsp_implementation` (fired by the client's language-server feature) | `find_references` (`lib/finder.ts`'s preview) | `lsp.js`'s references panel and its own implementation list |
 | 3c (done) | virtual buffers in a split (`createVirtualBufferInExistingSplit`, `setVirtualBufferContent`, text properties), virtual lines, splits (`listSplits`, `setSplitBuffer`, `setSplitScroll`), `closeBuffer`, `copyToClipboard` | `git_blame` | `git.js`'s blame |
-| 4 | composite buffers, widget panels, prompt toolbars, config | `git_grep`, `git_log` (`lib/finder.ts`'s panel), `code-tour`, `compare_files`, `markdown_compose`, `diagnostics_panel` | the rest of `git.js`, `tours.js`, `compare.js`, `markdown.js` |
+| 4a (done) | widget panels laid out and run by the workspace server with the editor's own code (`PanelHost`, `widget.*`; the client draws the cells it answers): `mountWidgetPanel`, `updateWidgetPanel`, `unmountWidgetPanel`, `widgetMutate`, `widgetCommand`, `getPanelFocusKey`, prompt toolbars (`setPromptToolbar`, `toggleOverlayToolbarWidget`), `getConfig` (`config.get`), `getKeybindingLabel` | `git_grep` | — (the client had no git grep of its own) |
+| 4b | composite buffers, buffer groups, floating widgets, pages | `git_log` (`lib/finder.ts`'s panel), `code-tour`, `compare_files`, `markdown_compose`, `diagnostics_panel` | the rest of `git.js`, `tours.js`, `compare.js`, `markdown.js` |
 
 Plugin freshness was checked (`git log` per file, and every `editor.*` call
 against `fresh.d.ts`): no shipped plugin calls a removed API. The

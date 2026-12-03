@@ -229,4 +229,4 @@ function pressText(k) {
 
 // No keymap from the editor (until it is asked for, or when it cannot be).
 /** function noEditorKeymap() => EditorKeymap */
-export function noEditorKeymap() { return { keymap: "default", bindings: [] }; }
+export function noEditorKeymap() { return { keymap: "default", bindings: [], labels: {} }; }

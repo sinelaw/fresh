@@ -76,10 +76,12 @@ async function main() {
     history.replaceState(null, "", `?${params}`);
   }
   // The editor's settings and keymap (its configuration's, for the
-  // workspace viewed); its defaults, when they cannot be had.
-  const [editorSettings, editorKeymap] = await Promise.all([
+  // workspace viewed); its defaults, when they cannot be had. And its whole
+  // configuration, which its plugins read (`getConfig`).
+  const [editorSettings, editorKeymap, editorConfig] = await Promise.all([
     rpc("settings.get", {}).catch((e) => { console.warn(`settings: ${failure(e)}`); return { settings: EDITOR_DEFAULTS, keymaps: ["default"] }; }),
     rpc("keymap.get", {}).catch((e) => { console.warn(`keymap: ${failure(e)}`); return noEditorKeymap(); }),
+    rpc("config.get", {}),
   ]);
   // What each part asks of the editor: the few functions it needs, not the
   // whole application. Terminals: let the editor take its own keys from a
@@ -175,6 +177,7 @@ async function main() {
     setBlock: (pane, anchor, head) => { setBlock(pane, anchor, head); },
     toggleFold: (pane, line) => { toggleFoldAt(pane, line); },
     mountTerminal: (id, box) => { app.terminals.mount(id, box); },
+    widgetPanel: (buf) => app.widgetPanels.ofBuffer(buf.id),
     wordAt: (buf, pos) => wordAt(buf, pos, OCCURRENCE_MAX),
     lspOffers: (buf, method) => app.lspOffers(buf, method),
     bracketPair: (buf, pos) => bracketPair(app.syntaxOf(buf), buf, pos),
@@ -222,6 +225,7 @@ async function main() {
     editorSettings: editorSettings.settings,
     keymaps: editorSettings.keymaps,
     editorKeymap,
+    editorConfig: editorConfig.config,
     userKeys: loadUserKeys(),
     session: new Session(),
     workspace: ws,
