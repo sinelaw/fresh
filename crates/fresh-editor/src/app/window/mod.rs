@@ -2853,7 +2853,7 @@ impl Window {
             return None;
         }
         let exists = |p: &std::path::Path| fs.exists(HostPath::from_os_str(p.as_os_str()));
-        let readable = |p: &std::path::Path| p.parent().is_some_and(|d| exists(d));
+        let readable = |p: &std::path::Path| p.parent().is_some_and(&exists);
         let spelled = path.to_string_lossy();
         let Some((dir, rest)) = spelled.split_once("/*/") else {
             if exists(path) {

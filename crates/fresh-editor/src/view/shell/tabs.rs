@@ -465,7 +465,7 @@ fn close_node(
 ) -> Node<UiMsg> {
     let label = fresh_ui::text_runs([
         fresh_ui::Run::themed(glyph, ink),
-        fresh_ui::Run::themed(" ".to_string(), tail_ink),
+        fresh_ui::Run::themed(" ", tail_ink),
     ]);
     gesture(label)
         .key(close_tab_key(pane, t))

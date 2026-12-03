@@ -4710,7 +4710,7 @@ impl JsEditorApi {
         &self,
         ctx: fresh_js::Ctx<'js>,
     ) -> fresh_js::Result<Value<'js>> {
-        fresh_js::serde::to_value(ctx, &self.services.builtin_file_icons())
+        fresh_js::serde::to_value(ctx, self.services.builtin_file_icons())
             .map_err(|e| fresh_js::Error::new_from_js_message("serialize", "", &e.to_string()))
     }
 

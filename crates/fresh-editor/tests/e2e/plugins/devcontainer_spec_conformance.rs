@@ -207,10 +207,10 @@ fn lifecycle_object_form_must_run_in_parallel() {
         format!(
             r#"sh -c 'touch {own_start} && while [ -d {dir} ]; do if [ -f {sib1} ] && [ -f {sib2} ]; then touch {own_done}; exit 0; fi; sleep 0.1; done; exit 1'"#,
             dir = shell_path(own_start.parent().unwrap()),
-            own_start = shell_path(&own_start),
-            sib1 = shell_path(&sib1),
-            sib2 = shell_path(&sib2),
-            own_done = shell_path(&own_done),
+            own_start = shell_path(own_start),
+            sib1 = shell_path(sib1),
+            sib2 = shell_path(sib2),
+            own_done = shell_path(own_done),
         )
     };
 
