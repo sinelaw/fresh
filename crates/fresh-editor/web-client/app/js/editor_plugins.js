@@ -120,14 +120,6 @@ function activationOf(call, activation, start, end) {
   return { scope: { start, end }, ifCursorIn: activation === "if-cursor-in" };
 }
 
-// A hook's field this client cannot give (a line number where the text is
-// not held with its line): refused when it is read.
-/** function unknownField(o: Object, hook: String, field: String) => Object */
-function unknownField(o, hook, field) {
-  Object.defineProperty(o, field, { enumerable: false, get: () => { throw new Error(`${hook}: ${field} is not known to this client here`); } });
-  return o;
-}
-
 // A buffer's indentation as `listBuffers` gives it: the editor's for it
 // (`config.indentation`), or, while that is still being asked for, the
 // editor's for a buffer of no file and no language.
@@ -443,27 +435,30 @@ export class EditorPlugins {
   }
 
   // Edit `op` made here to buffer `id`: the editor's `after_insert` or
-  // `after_delete` (a deletion whose text is not known is not told). A
-  // line number where the text is not held with its line is refused
-  // when read.
+  // `after_delete` (a deletion whose text is not known is not told), with
+  // its lines as the editor numbers them (`Buffer::get_line_number`): the
+  // line of the text held there, else, with no line index, the byte
+  // offset over the configured `estimated_line_length`.
   /** method edited(id: Number, op: Op, gone: String[]) => Undefined */
   edited(id, op, gone) {
-    for (const b of found(this.app.buffers.get(id))) {
+    const app = this.app;
+    for (const b of found(app.buffers.get(id))) {
       const L = b.held;
       const i = L.indexOf(op.pos);
-      const first = i < 0 ? [] : listOf(L.firstLine).map((f) => f + i);
-      const lines = (o, hook, n) => {
-        for (const line of first) return { ...o, start_line: line, end_line: line + n };
-        return unknownField(unknownField(o, hook, "start_line"), hook, "end_line");
-      };
+      const held = i < 0 ? [] : listOf(L.firstLine).map((f) => f + i);
+      const estimated = (pos) => Math.floor(pos / app.editorConfig.editor.estimated_line_length);
+      const start = held.at(0) ?? estimated(op.pos);
       if (op.t === "ins") {
         const n = op.text.split("\n").length - 1;
-        this.fire("after_insert", lines({ buffer_id: id, window_id: windowOf(this.app), position: op.pos, text: op.text, affected_start: op.pos, affected_end: op.pos + byteLen(op.text), lines_added: n }, "after_insert", n));
+        this.fire("after_insert", { buffer_id: id, window_id: windowOf(app), position: op.pos, text: op.text, affected_start: op.pos, affected_end: op.pos + byteLen(op.text), start_line: start, end_line: start + n, lines_added: n });
         return;
       }
       for (const text of gone) {
         const n = text.split("\n").length - 1;
-        this.fire("after_delete", lines({ buffer_id: id, window_id: windowOf(this.app), start: op.pos, end: op.pos + op.len, deleted_text: text, affected_start: op.pos, deleted_len: op.len, lines_removed: n }, "after_delete", n));
+        // (The end's line before the deletion: the start's and the lines
+        // it removed; estimated, by the end's own offset.)
+        const end = held.map((l) => l + n).at(0) ?? estimated(op.pos + op.len);
+        this.fire("after_delete", { buffer_id: id, window_id: windowOf(app), start: op.pos, end: op.pos + op.len, deleted_text: text, affected_start: op.pos, deleted_len: op.len, start_line: start, end_line: end, lines_removed: n });
       }
     }
   }
@@ -543,10 +538,9 @@ export class EditorPlugins {
       const offering = this.offering.get(b.id) ?? new Set();
       for (const k of keys) offering.add(k);
       this.offering.set(b.id, offering);
-      // (The editor's `epoch`, for remapping coordinates echoed back late,
-      // has no counterpart here: this client applies a plugin's calls to
-      // the text as it is when they are made.)
-      const args = unknownField({ buffer_id: b.id, lines, is_composing_in_any_split: composing }, "lines_changed", "epoch");
+      // (`epoch`: the buffer's version these ranges are of. A handler's
+      // calls are applied before any later edit, so none needs remapping.)
+      const args = { buffer_id: b.id, lines, epoch: b.version, is_composing_in_any_split: composing };
       // (After the drawing; then the buffer is drawn again, with what its
       // handlers declared.)
       queueMicrotask(() => {

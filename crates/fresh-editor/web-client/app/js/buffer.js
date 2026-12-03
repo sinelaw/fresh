@@ -508,6 +508,10 @@ export class Buffer {
     // Kept by the app and plugins.
     this.keep = false; // stays open while no view shows it
     this.hiddenFromTabs = false; // shown in no tab bar (a plugin's `hiddenFromTabs`)
+    // Its version: one more at each edit or replacement of its text (the
+    // editor's `buffer.version()`, a `lines_changed` epoch).
+    /** this.version: Number */
+    this.version = 0;
     /** this.indentation: Indentation[] */
     this.indentation = []; // as the editor resolves it (app.js learnIndentation); none yet
     this.discard = false; // closing gives up its unsaved changes
@@ -575,6 +579,7 @@ export class Buffer {
   // Move everything anchored in this buffer through `op`: text, decorations,
   // cursors in every view, and undo entries.
   moveThrough(op) {
+    this.version++;
     this.decor.shift(op);
     for (const f of this.followers) f(op);
   }
@@ -724,6 +729,7 @@ export class Buffer {
       }
     }
     this.source = virtualSource(ranges);
+    this.version++;
     this.len = byteLen(text);
     const L = new Lines(wholeText(text));
     this.setHeld(some(L));
