@@ -123,6 +123,9 @@ const SCROLLBAR_WIDTH = 12;
 /** const NO_FRAME: Number | Null */
 const NO_FRAME = null;
 
+// Pane surfaces made so far for widget panels (each a new id).
+let widgetSurfaces = 0;
+
 // A <div> of class `cls` holding `kids`.
 function div(cls, kids) {
   const d = document.createElement("div");
@@ -333,6 +336,9 @@ export class Pane {
     // A plugin's widget panel mounted into the buffer shown is drawn here
     // instead of its text (widgets.js).
     this.panelEl = div("widget-panel", []);
+    // (Its id names it to the tree library, which draws the panel in it.)
+    widgetSurfaces += 1;
+    this.panelEl.id = `widget-surface-${widgetSurfaces}`;
     // A compose view whose buffer declares its document lines is drawn as
     // a document instead of rows (doc.js).
     this.doc = new DocView();

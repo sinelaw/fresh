@@ -2,11 +2,16 @@
 // `setPromptToolbar`), as the server hosts them for this client
 // (`widget.*`, src/workspace_server/host/widgets.rs): laid out by the
 // editor's own panel code, answered by its own widget behaviour, and sent
-// back folded into cells. This client draws the cells and sends the
-// pointer, the keys and typed text back; it decides nothing about a widget.
+// back folded into cells. This client draws the cells (on the tree
+// library, ../tree: only what changed from one frame to the next reaches
+// the page) and sends the pointer, the keys and typed text back; it
+// decides nothing about a widget.
 
 import { rpc, failure } from "./rpc.js";
 import { clustersOf, unitsOf, widthOf } from "./clusters.js";
+import { mount } from "../tree/tree.js";
+import { domBackend } from "../tree/dom.js";
+import { found, listOf } from "./maybe.js";
 
 /** type WidgetRun = {
  *   text: String, fg: String | Null, bg: String | Null,
@@ -45,12 +50,13 @@ function runStyle(r) {
   return css.join(";");
 }
 
-// A run's text into `span`: printable ASCII as it is, any other cluster in
-// a box exactly its columns wide (the cells the server folded it into).
-/** function fillRun(span: El, text: String) => Undefined */
-function fillRun(span, text) {
+// A run's text, in the span open in `b`: printable ASCII as it is, any
+// other cluster in a box exactly its columns wide (the cells the server
+// folded it into), the ASCII between in spans of its own.
+/** function runText(b: Builder, text: String) => Undefined */
+function runText(b, text) {
   const c = clustersOf(text);
-  if (c.ascii) { span.textContent = text; return; }
+  if (c.ascii) { b.text(text); return; }
   let plain = "";
   let at = 0;
   for (let k = 0; k < c.n; k++) {
@@ -58,41 +64,37 @@ function fillRun(span, text) {
     const s = text.slice(at, at + units);
     at += units;
     if (units === 1 && widthOf(c, k) === 1 && s >= " " && s <= "~") { plain += s; continue; }
-    if (plain !== "") { span.append(plain); plain = ""; }
-    const cl = document.createElement("span");
-    cl.className = `cl w${Math.min(2, widthOf(c, k))}`;
-    cl.textContent = s;
-    span.append(cl);
+    if (plain !== "") { b.leaf("span", "", "", plain); plain = ""; }
+    b.leaf("span", "", `cl w${Math.min(2, widthOf(c, k))}`, s);
   }
-  if (plain !== "") span.append(plain);
+  if (plain !== "") b.leaf("span", "", "", plain);
 }
 
-// Frame `f` drawn into `el` (a cell `cw` px wide).
-/** function drawFrame(el: El, f: WidgetFrame, cw: Number) => Undefined */
-function drawFrame(el, f, cw) {
-  el.style.setProperty("--cw", `${cw}px`);
-  const rows = f.rows.map((runs) => {
-    const row = document.createElement("div");
-    row.className = "row";
-    for (const r of runs) {
-      const span = document.createElement("span");
+// Frame `f` (cells `cw` px wide): its rows of runs, and its caret.
+/** function frameView(b: Builder, f: WidgetFrame, cw: Number) => Undefined */
+function frameView(b, f, cw) {
+  f.rows.forEach((runs, i) => {
+    b.open("div", `r${i}`, "row");
+    runs.forEach((r, k) => {
+      b.open("span", `s${k}`, "");
       const css = runStyle(r);
-      if (css !== "") span.setAttribute("style", css);
-      fillRun(span, r.text);
-      row.append(span);
-    }
-    return row;
+      if (css !== "") b.attr("style", css);
+      runText(b, r.text);
+      b.close();
+    });
+    b.close();
   });
   for (const [x, y] of f.cursor === null ? [] : [f.cursor]) {
-    const caret = document.createElement("div");
-    caret.className = "caret";
-    caret.style.left = `${x * cw}px`;
-    caret.style.top = `calc(${y} * var(--lh))`;
-    caret.style.height = "var(--lh)";
-    rows.push(caret);
+    b.leaf("div", "caret", "caret", "");
+    b.style("left", `${x * cw}px`);
+    b.style("top", `calc(${y} * var(--lh))`);
+    b.style("height", "var(--lh)");
   }
-  el.replaceChildren(...rows);
 }
+
+// An element drawing a panel (none: it draws nothing now), its cells `cw`
+// px wide, and the tree drawing into it.
+/** type Drawing = {panel: WidgetPanel[], cw: Number, ui: Ui} */
 
 // The pointer's button as the server names it.
 /** function buttonOf(e: DomEvent<El>) => String */
@@ -178,7 +180,7 @@ export class WidgetPanel {
       this.size = [cols, rows];
       this.send("widget.resize", { width: cols, height: rows });
     }
-    for (const f of this.frame === null ? [] : [this.frame]) drawFrame(el, f, cw);
+    this.panels.draw(el);
   }
 
   // No longer drawn in `el`.
@@ -196,7 +198,6 @@ export class WidgetPanel {
     const was = this.mounted;
     this.gone = true;
     this.pending = [];
-    for (const el of this.shownIn) el.replaceChildren();
     this.shownIn.clear();
     if (was) this.queue = this.queue.then(() => rpc("widget.unmount", { plugin: this.plugin, panel: this.id })).then(() => undefined, (e) => { this.panels.report(this, "widget.unmount", e); });
   }
@@ -218,8 +219,9 @@ export class WidgetPanels {
     // "plugin\0id" -> its panel.
     /** this.panels: Map<String, WidgetPanel> */
     this.panels = new Map();
-    // Each element drawing a panel: the panel and its cell width.
-    /** this.drawing: Map<El, {panel: WidgetPanel, cw: Number}> */
+    // Each element drawing a panel (an element of the page with an id):
+    // the panel and its cell width, and the tree drawing it.
+    /** this.drawing: Map<El, Drawing> */
     this.drawing = new Map();
     // The cell the pointer was last reported over (a move into another
     // cell is reported).
@@ -257,7 +259,8 @@ export class WidgetPanels {
   /** method unmount(p: WidgetPanel) => Undefined */
   unmount(p) {
     if (this.panels.get(`${p.plugin}\0${p.id}`) === p) this.panels.delete(`${p.plugin}\0${p.id}`);
-    for (const el of p.shownIn) this.drawing.delete(el);
+    // Its elements draw nothing (until another panel is shown in them).
+    for (const el of p.shownIn) for (const d of found(this.drawing.get(el))) if (d.panel.includes(p)) { d.panel = []; d.ui.flush(); }
     p.unmount();
   }
 
@@ -268,10 +271,7 @@ export class WidgetPanels {
   /** method apply(p: WidgetPanel, f: WidgetFrame) => Promise<Undefined> */
   async apply(p, f) {
     p.frame = f;
-    for (const el of p.shownIn) {
-      const d = this.drawing.get(el);
-      if (d !== undefined && d.panel === p) drawFrame(el, f, d.cw);
-    }
+    for (const el of p.shownIn) this.draw(el);
     if (f.clipboard !== null) await navigator.clipboard.writeText(f.clipboard);
     if (f.pressed !== null) p.holder.focus();
     for (const ev of f.events) {
@@ -292,24 +292,37 @@ export class WidgetPanels {
     }, (e) => { this.reporter(`widget panels: theme ${key}: ${failure(e)}`); });
   }
 
+  // What `el` draws, drawn as its panel last answered.
+  /** method draw(el: El) => Undefined */
+  draw(el) {
+    for (const d of found(this.drawing.get(el))) {
+      el.style.setProperty("--cw", `${d.cw}px`);
+      d.ui.flush();
+    }
+  }
+
   // `el` draws panel `p` (cells `cw` px wide); its pointer events go to it.
   /** method bind(el: El, p: WidgetPanel, cw: Number) => Undefined */
   bind(el, p, cw) {
-    const had = this.drawing.has(el);
-    for (const d of [this.drawing.get(el)]) if (d !== undefined && d.panel !== p) d.panel.hide(el);
-    this.drawing.set(el, { panel: p, cw });
-    if (had) return;
+    const had = this.drawing.get(el);
+    for (const d of found(had)) {
+      for (const q of d.panel) if (q !== p) q.hide(el);
+      d.panel = [p];
+      d.cw = cw;
+    }
+    if (had !== undefined) return;
+    /** const d: Drawing */
+    const d = { panel: [p], cw, ui: mount(domBackend(el.id), (b) => { for (const q of d.panel) for (const f of listOf(q.frame)) frameView(b, f, d.cw); }) };
+    this.drawing.set(el, d);
     // The cell under the pointer, in the panel's box.
     const cell = (e) => {
-      const d = this.drawing.get(el);
       const r = el.getBoundingClientRect();
       const lh = parseFloat(getComputedStyle(el).lineHeight) || 1;
-      return { d, x: Math.max(0, Math.floor((e.clientX - r.left) / (d === undefined ? 1 : d.cw))), y: Math.max(0, Math.floor((e.clientY - r.top) / lh)) };
+      return { x: Math.max(0, Math.floor((e.clientX - r.left) / d.cw)), y: Math.max(0, Math.floor((e.clientY - r.top) / lh)) };
     };
     const pointer = (e, kind, extra) => {
-      const { d, x, y } = cell(e);
-      if (d === undefined || !d.panel.mounted) return;
-      d.panel.send("widget.pointer", { input: { kind, x, y, ctrl: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey, ...extra } });
+      const { x, y } = cell(e);
+      for (const q of d.panel) if (q.mounted) q.send("widget.pointer", { input: { kind, x, y, ctrl: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey, ...extra } });
     };
     el.addEventListener("mousedown", (e) => {
       e.preventDefault();
@@ -317,9 +330,9 @@ export class WidgetPanels {
     });
     el.addEventListener("mouseup", (e) => { pointer(e, "release", { button: buttonOf(e) }); });
     el.addEventListener("mousemove", (e) => {
-      const { d, x, y } = cell(e);
+      const { x, y } = cell(e);
       const at = `${x},${y}`;
-      if (d === undefined || at === this.hovered) return;
+      if (at === this.hovered) return;
       this.hovered = at;
       pointer(e, "move", {});
     });
