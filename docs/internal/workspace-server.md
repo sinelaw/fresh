@@ -29,8 +29,8 @@ protocol crate.
 | `fresh` | The editor on a server in its own process, as a library (no port): its documents, saves, disk following, terminals and language servers are the server's. The session daemon serves that server over HTTP too with `--web` |
 
 Every window of the terminal editor is a client of one server in its
-process (`process_server`; the session daemon's, which says so with
-`set_process_server`). When a window gets its connection
+process, the one on the user's registry (`process_server(data_dir)`; the
+session daemon's, which says so with `set_process_server`). When a window gets its connection
 (`Editor::adopt_connection`, and the boot windows as they are built), the
 connection's backend, whatever it is (this machine, SSH, a container),
 becomes the host of a workspace of that server at the window's folder
@@ -38,10 +38,11 @@ becomes the host of a workspace of that server at the window's folder
 terminals, documents and language servers through that workspace
 (`workspace_server::authority::serve`). A folder already open on that host
 — in a browser, in another window — is that workspace: the window joins it
-and they share its documents. The workspace goes when its last window lets
-its connection go, unless a client opened it from the dock
-(`workspace.open`), which keeps it in the registry; and a workspace a window
-holds is not closed from the dock under it. A remote session not connected
+and they share its documents. When its last window lets its
+connection go, the workspace stops, unless a client of the server asked
+for it (opened it from the dock, viewed it, started it again): one the
+registry keeps goes back to sleep, listed still, and one it does not goes.
+A workspace a window holds is not closed from the dock under it. A remote session not connected
 yet holds a local placeholder, not on the server, until it connects.
 
 One set of language servers runs per workspace, the server's. An editor in
@@ -64,13 +65,33 @@ dock's folders and machines are in `<data_dir>/workspace-server/dock.json`.
 Server files from before (`workspace-server/orchestrator-*.json`) are
 folded in once and kept as `.migrated.bak`.
 
-At start the server lists every workspace in the registry asleep: nothing
-is started and no remote host is contacted. A workspace starts when a
-client asks for it (a hello naming it, `workspace.retry`, opening its
-folder on its host, a window adopting it by its stable id), or at once if
-it has agents to resume. A workspace on a host it cannot reach stays asleep
+The server reads the registry as it is asked for: the folders asked about
+(a window's, a folder opened), and all of it when something lists every
+workspace, so a plain launch reads no more than its folder's files. What
+it reads it lists asleep: nothing is started and no remote host is
+contacted. A workspace starts when a client asks for it (a hello naming
+it, `workspace.retry`, opening its folder on its host, a window adopting
+it by its stable id); a serving daemon (`restore`) starts at once the ones
+with agents to resume. A workspace on a host it cannot reach stays asleep
 with the reason. One whose local folder is gone is dropped from the
 registry. A workspace on the agent host (`--agent`) is not kept.
+
+The editor reads its windows through its process's server
+(`Orchestrator::registered`): the launch folder's at start, the rest when
+the dock first lists workspaces; it forgets a folder's workspaces through
+it (`forget`), and tells it when a window saves its workspace
+(`window_saved`), from when on the registry keeps it under the window's
+name. The server writes its own part of a file (agents, folder, pin,
+times) without the name, except when the name is what changed, so it does
+not write over a name the editor gave. A workspace a browser opens that
+the registry keeps becomes an editor window too.
+
+The editor's plugins are clients of the server
+(`editor.workspaceServer(op, args)`, and the `workspace_server_event`
+hook for what it tells its clients). The orchestrator plugin's dock files
+workspaces in the server's folders, on the workspaces themselves, so the
+editor's dock and the web client's show the same ones; the folders it kept
+in its own state before are brought over once.
 
 ## Documents
 
