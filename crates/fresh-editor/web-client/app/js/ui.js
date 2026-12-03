@@ -570,10 +570,12 @@ export class PanelView {
         b.leaf("option", String(i), "", label);
         b.attr("value", String(i));
       });
+      // The select's own, after its options (so they apply to it, and its
+      // value finds its option).
+      b.close();
       b.prop("value", String(p.selected));
       b.on("change", (e) => { p.choose(Number(e.value)); });
       this.focusing(b, p.key);
-      b.close();
       return;
     }
     if (n.kind === "list") { this.list(b, n.rows); return; }

@@ -6,7 +6,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PanelView, BOX, TEXT, BUTTON, INPUT, col, row, text, button, input, list, listProps } from "../js/ui.js";
+import { PanelView, BOX, TEXT, BUTTON, INPUT, col, row, text, button, input, select, list, listProps } from "../js/ui.js";
 import { memoryBackend, blankEvent } from "../tree/memory.js";
 
 // A panel's view on a memory backend; `drops` collects the menus it asks
@@ -59,6 +59,17 @@ test("a button's press and Enter in a box reach their handlers", () => {
   assert.equal(pressed, 1);
   assert.ok(mem.fire("ui-input", "keydown", { ...blankEvent(), key: "Enter", value: "typed" }));
   assert.deepEqual(entered, ["typed"]);
+});
+
+test("a select holds its value and its change, not its last option", () => {
+  const { view, mem } = panelView();
+  const chosen = [];
+  view.render(col(BOX, [select({ key: "m", options: [{ value: "a", label: "A" }, { value: "b", label: "B" }], selected: 1, onChange: (v) => { chosen.push(v); } })]));
+  const [sel] = live(mem, "ui-select");
+  assert.deepEqual(sel.props, [{ key: "value", value: "1" }]);
+  for (const o of sel.children) assert.deepEqual(mem.nodes()[o].props, []);
+  assert.ok(mem.fire("ui-select", "change", { ...blankEvent(), value: "0" }));
+  assert.deepEqual(chosen, ["a"]);
 });
 
 test("a list draws only the rows in sight, and the keys move its selection", () => {
