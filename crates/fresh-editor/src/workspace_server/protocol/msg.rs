@@ -254,6 +254,44 @@ pub struct PluginSource {
     pub strings: std::collections::BTreeMap<String, String>,
 }
 
+/// A folder's entries as the editor's plugin API reads them
+/// (`editor.readDir`, the editor's own `PluginFilesystem`): `{name,
+/// is_file, is_dir}` each, a symlink as its target, in no particular
+/// order; none when the folder cannot be read.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginReadDir {
+    pub path: String,
+}
+request!(PluginReadDir, "plugin.read_dir", DirEntries);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DirEntries {
+    pub entries: Vec<fresh_core::api::DirEntry>,
+}
+
+/// The plugins' window state for the client's workspace (the editor's
+/// `getWindowState`): by plugin, then key, as its workspace file keeps it
+/// for every editor window on it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WindowStateGet {}
+request!(WindowStateGet, "window_state.get", WindowState);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WindowState {
+    pub state: crate::workspace_server::host::registry::PluginState,
+}
+
+/// Set `key` of `plugin`'s window state for the client's workspace (the
+/// editor's `setWindowState`): null deletes it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WindowStateSet {
+    pub plugin: String,
+    pub key: String,
+    #[serde(default)]
+    pub value: Option<Value>,
+}
+request!(WindowStateSet, "window_state.set", Empty);
+
 /// The editor settings a client has an equivalent of, by name, as the
 /// editor's configuration holds them for the workspace the client views.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -777,10 +815,13 @@ pub struct FsWrite {
 }
 request!(FsWrite, "fs.write", Empty);
 
-/// The project's files matching `query`, best first (Quick Open's).
+/// The project's files matching `query`, best first (Quick Open's);
+/// `hidden`: the hidden ones git does not track too (a pick of a dotfile).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FsFind {
     pub query: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub hidden: bool,
 }
 request!(FsFind, "fs.find", Files);
 

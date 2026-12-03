@@ -1818,23 +1818,12 @@ impl Editor {
         let Some(session) = self.windows.get_mut(&id) else {
             return;
         };
-        match value {
-            Some(v) => {
-                session
-                    .plugin_state
-                    .entry(plugin_name)
-                    .or_default()
-                    .insert(key, v);
-            }
-            None => {
-                if let Some(map) = session.plugin_state.get_mut(&plugin_name) {
-                    map.remove(&key);
-                    if map.is_empty() {
-                        session.plugin_state.remove(&plugin_name);
-                    }
-                }
-            }
-        }
+        crate::workspace_server::host::registry::set_plugin_state(
+            &mut session.plugin_state,
+            plugin_name,
+            key,
+            value,
+        );
 
         // Per-session plugin state carries a session's *identity* (the
         // Orchestrator writes `project_path` / `shared_worktree` here right

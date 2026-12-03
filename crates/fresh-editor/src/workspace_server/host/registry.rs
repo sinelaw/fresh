@@ -153,6 +153,45 @@ pub struct Registry {
     pub data_dir: PathBuf,
 }
 
+/// A window's plugin state, by plugin then key: the editor's
+/// `getWindowState` / `setWindowState` (`Window.plugin_state`), kept in the
+/// workspace's file as `session_plugin_state`.
+pub type PluginState = HashMap<String, HashMap<String, serde_json::Value>>;
+
+/// Set `key` of `plugin`'s window state to `value` (none: delete it; a
+/// plugin left with no keys is dropped), as the editor's `setWindowState`
+/// does and a client of the server's (`window_state.set`) does too.
+pub fn set_plugin_state(
+    state: &mut PluginState,
+    plugin: String,
+    key: String,
+    value: Option<serde_json::Value>,
+) {
+    match value {
+        Some(v) => {
+            state.entry(plugin).or_default().insert(key, v);
+        }
+        None => {
+            if let Some(map) = state.get_mut(&plugin) {
+                map.remove(&key);
+                if map.is_empty() {
+                    state.remove(&plugin);
+                }
+            }
+        }
+    }
+}
+
+/// The window plugin state in a workspace file's JSON object.
+fn plugin_state_in(
+    o: &serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Result<PluginState> {
+    match o.get("session_plugin_state") {
+        Some(v) => serde_json::from_value(v.clone()),
+        None => Ok(PluginState::new()),
+    }
+}
+
 /// One workspace file is read, changed and written at a time in this
 /// process: the server's registry keys and an editor window's layout share
 /// the file.
@@ -288,6 +327,68 @@ impl Registry {
             );
         })
         .map_err(|e| anyhow::anyhow!("{}: not saved: {e}", path.display()))
+    }
+
+    /// The window plugin state kept for the workspace `stable_id` at
+    /// `root` (what an editor window on it reads when it starts and writes
+    /// as it saves): none kept yet is none.
+    pub fn plugin_state(&self, root: &Path, stable_id: &str) -> anyhow::Result<PluginState> {
+        let path = self.file(root, stable_id);
+        let _one = FILES.lock().unwrap_or_else(|e| e.into_inner());
+        let object = match self.fs.read_file(path.as_host()) {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(serde_json::Value::Object(o)) => o,
+                _ => anyhow::bail!("{}: not a workspace file", path.display()),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(PluginState::new()),
+            Err(e) => anyhow::bail!("{}: {e}", path.display()),
+        };
+        plugin_state_in(&object)
+            .map_err(|e| anyhow::anyhow!("{}: session_plugin_state: {e}", path.display()))
+    }
+
+    /// Set `key` of `plugin`'s window state for the workspace `stable_id`
+    /// at `root` ([`set_plugin_state`]), in its file, leaving the rest of
+    /// it as it is. A workspace with no file yet is not kept: refused.
+    pub fn set_plugin_state(
+        &self,
+        root: &Path,
+        stable_id: &str,
+        plugin: String,
+        key: String,
+        value: Option<serde_json::Value>,
+    ) -> anyhow::Result<()> {
+        let path = self.file(root, stable_id);
+        if !self.fs.exists(path.as_host()) {
+            anyhow::bail!("{}: the workspace is not kept", path.display());
+        }
+        let mut unreadable = None;
+        update_file(self.fs.as_ref(), &path, |o| {
+            let mut state = match plugin_state_in(o) {
+                Ok(state) => state,
+                Err(e) => {
+                    unreadable = Some(e);
+                    return;
+                }
+            };
+            set_plugin_state(&mut state, plugin, key, value);
+            if state.is_empty() {
+                o.remove("session_plugin_state");
+            } else {
+                o.insert(
+                    "session_plugin_state".into(),
+                    serde_json::to_value(state).unwrap_or(serde_json::Value::Null),
+                );
+            }
+        })
+        .map_err(|e| anyhow::anyhow!("{}: not saved: {e}", path.display()))?;
+        match unreadable {
+            Some(e) => Err(anyhow::anyhow!(
+                "{}: session_plugin_state: {e}",
+                path.display()
+            )),
+            None => Ok(()),
+        }
     }
 
     /// Forget every workspace at `root`: their files go, legacy ones too.
@@ -1439,5 +1540,69 @@ mod tests {
             Some("from-windows-json"),
             "the label was folded into the per-dir workspace file"
         );
+    }
+
+    #[test]
+    fn plugin_state_is_kept_in_the_workspace_file_beside_the_rest() {
+        let data = tempfile::tempdir().unwrap();
+        let proj = tempfile::tempdir().unwrap();
+        let registry = Registry::at(
+            std::sync::Arc::new(crate::model::filesystem::StdFileSystem),
+            data.path().to_path_buf(),
+        );
+        let state = |k: &str| {
+            registry
+                .plugin_state(proj.path(), "ws-1")
+                .unwrap()
+                .get("p")
+                .and_then(|m| m.get(k).cloned())
+        };
+        // Not kept yet: nothing to read, nowhere to write.
+        assert!(registry
+            .plugin_state(proj.path(), "ws-1")
+            .unwrap()
+            .is_empty());
+        assert!(registry
+            .set_plugin_state(
+                proj.path(),
+                "ws-1",
+                "p".into(),
+                "k".into(),
+                Some(serde_json::json!(1))
+            )
+            .is_err());
+        registry
+            .write(&Record {
+                stable_id: "ws-1",
+                root: proj.path(),
+                name: Some("mine"),
+                host: &Default::default(),
+                kept: &Kept::default(),
+            })
+            .unwrap();
+        registry
+            .set_plugin_state(
+                proj.path(),
+                "ws-1",
+                "p".into(),
+                "k".into(),
+                Some(serde_json::json!([1, 2])),
+            )
+            .unwrap();
+        assert_eq!(state("k"), Some(serde_json::json!([1, 2])));
+        // The rest of the file is as it was.
+        let file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(registry.file(proj.path(), "ws-1")).unwrap())
+                .unwrap();
+        assert_eq!(file["label"], "mine");
+        // Deleting the plugin's last key drops it, and the field with it.
+        registry
+            .set_plugin_state(proj.path(), "ws-1", "p".into(), "k".into(), None)
+            .unwrap();
+        assert_eq!(state("k"), None);
+        let file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(registry.file(proj.path(), "ws-1")).unwrap())
+                .unwrap();
+        assert!(file.get("session_plugin_state").is_none());
     }
 }

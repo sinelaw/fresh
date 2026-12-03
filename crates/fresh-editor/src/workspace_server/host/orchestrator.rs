@@ -1729,6 +1729,33 @@ impl Orchestrator {
                 let config = self.config_for(&self.config_root(client));
                 serde_json::to_value(crate::workspace_server::host::plugins::list(&dirs, &config))?
             }
+            // The plugins' window state, kept with the client's workspace
+            // in its file, where the editor's windows keep theirs.
+            "window_state.get" | "window_state.set" => {
+                self.known(client)?;
+                let session = self.viewed(client)?;
+                let Some(store) = &self.store else {
+                    fail!(
+                        Unsupported,
+                        "this server keeps no workspaces: a plugin's window state has nowhere to be kept"
+                    );
+                };
+                let root = session.ws.root.clone();
+                let stable_id = session.meta().stable_id;
+                let failed = |e: anyhow::Error| err(Code::Failed, format!("{e:#}"));
+                if op == "window_state.get" {
+                    let _: msg::WindowStateGet = args(op, m)?;
+                    json!(msg::WindowState {
+                        state: store.plugin_state(&root, &stable_id).map_err(failed)?
+                    })
+                } else {
+                    let r: msg::WindowStateSet = args(op, m)?;
+                    store
+                        .set_plugin_state(&root, &stable_id, r.plugin, r.key, r.value)
+                        .map_err(failed)?;
+                    json!(msg::Empty {})
+                }
+            }
             // Plugin widget panels, laid out and folded by the editor's own
             // panel code for a client that runs the editor's plugins.
             op if op.starts_with("widget.") => {

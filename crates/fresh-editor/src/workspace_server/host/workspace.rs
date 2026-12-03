@@ -812,10 +812,18 @@ impl Workspace {
                 self.files_changed(&[(p, change)]);
                 json!(msg::Empty {})
             }
+            "plugin.read_dir" => {
+                use fresh_core::services::PluginFilesystem;
+                let r: msg::PluginReadDir = args(op, m)?;
+                let fs = crate::services::plugins::bridge::RoutedFilesystem::fixed(ws.fs());
+                json!(msg::DirEntries {
+                    entries: fs.read_dir(&ws.resolve(&r.path))
+                })
+            }
             "fs.find" => {
                 let r: msg::FsFind = args(op, m)?;
                 json!(msg::Files {
-                    files: ws.find_files(&self.custom_ignore, &r.query, 100)?
+                    files: ws.find_files(&self.custom_ignore, r.hidden, &r.query, 100)?
                 })
             }
             "fs.create" => {
