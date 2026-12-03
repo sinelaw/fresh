@@ -256,11 +256,13 @@ export class Palette {
   openActions(o) { this.show(pickSpec(o)); }
 
   // Pick a file of the workspace, found on the server as it is typed
-  // (`title` asking for it): resolves with its path (a list of at most one:
-  // none when given up).
-  pickFile(title) {
+  // (`title` asking for it; `hidden`: hidden files git does not track
+  // offered too): resolves with its path (a list of at most one: none when
+  // given up).
+  /** method pickFile(title: String, hidden: Boolean) => Promise<String[]> */
+  pickFile(title, hidden) {
     return new Promise((resolve) => {
-      this.show(promptSpec(title, "", "", async (q) => (await rpc("fs.find", { query: q })).files.map((f) => paletteItem(f, null, () => { resolve([f]); })),
+      this.show(promptSpec(title, "", "", async (q) => (await rpc("fs.find", { query: q, hidden })).files.map((f) => paletteItem(f, null, () => { resolve([f]); })),
         (_q) => {}, (_it) => {},
         (it, _q) => { if (!ran(it)) resolve([]); },
         () => { resolve([]); }));

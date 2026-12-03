@@ -197,7 +197,7 @@ export const menu = (app, items, at) => app.ui.menu(items, at);
 export const pick = (app, o) => app.prompt.open(o);
 // Pick a file of the workspace, searched as it is typed: its path (a list
 // of at most one: none when given up).
-export const pickFile = (app, title) => app.prompt.pickFile(title);
+export const pickFile = (app, title) => app.prompt.pickFile(title, false);
 // Ask for text (an AskOptions): resolves with it (none: given up).
 export const input = (app, o) => app.prompt.ask(o);
 // Ask yes or no: (title, yes label) -> Promise<boolean>.

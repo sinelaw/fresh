@@ -196,7 +196,10 @@ const MENUS = [
       cmd("compare_files.compare_next_difference", "Next Difference"), cmd("compare_files.compare_prev_difference", "Previous Difference"),
       cmd("compare_files.compare_switch_side", "Switch Side"), cmd("compare_files.compare_close", "Close Comparison"),
     ]),
-    sub("Code Tour", [cmd("tour.open", "Open…"), cmd("tour.next", "Next Step"), cmd("tour.prev", "Previous Step")]),
+    sub("Code Tour", [
+      cmd("code-tour.tour_load", "Load Tour…"), cmd("code-tour.tour_next", "Next Step"),
+      cmd("code-tour.tour_prev", "Previous Step"), cmd("code-tour.tour_exit", "Exit Tour"),
+    ]),
   ]),
   menuOf("Selection", [
     cmd("select.all", "Select All"),

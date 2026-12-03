@@ -147,6 +147,7 @@ body {
 .widget-panel { display: none; }
 .surface.panel .widget-panel { display: block; position: absolute; inset: 0; overflow: hidden; cursor: default; }
 .surface.panel .gutter, .surface.panel .text, .surface.panel .carets, .surface.panel .rulers, .surface.panel .scrollbar, .surface.panel .doc { display: none; }
+.surface.pinned .scrollbar { display: none; }
 #prompt .item { display: flex; justify-content: space-between; gap: 12px; padding: 3px 10px; cursor: pointer; font-family: var(--mono); font-size: var(--ui-font-sm); }
 #prompt .item .d { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #prompt .item.sel { background: var(--sel-bg); color: var(--sel-fg); }
@@ -210,18 +211,6 @@ body {
 .ui-list:focus .ui-list-row.sticky.sel { background: linear-gradient(var(--sel-bg), var(--sel-bg)) var(--panel); }
 .ui-list-row.sticky.last { box-shadow: 0 1px 0 var(--border), 0 3px 4px -2px var(--shadow); }
 .ui-tree-row { gap: 0; }
-.ui-markdown { overflow: auto; flex: 1; line-height: 1.5; overflow-wrap: break-word; }
-.ui-markdown > * { margin: 0 0 .6em; }
-.ui-markdown h1, .ui-markdown h2, .ui-markdown h3, .ui-markdown h4, .ui-markdown h5, .ui-markdown h6 { font-size: 1.05em; font-weight: 600; }
-.ui-markdown h1 { font-size: 1.3em; }
-.ui-markdown h2 { font-size: 1.15em; }
-.ui-markdown ul, .ui-markdown ol { padding-left: 1.4em; }
-.ui-markdown code { font: var(--ui-font-sm) var(--mono); background: var(--code-bg); border-radius: 3px; padding: 0 3px; }
-.ui-markdown pre { background: var(--code-bg); border-radius: 4px; padding: 6px 8px; overflow: auto; }
-.ui-markdown pre code { background: none; padding: 0; }
-.ui-markdown blockquote { border-left: 3px solid var(--border); padding-left: 8px; color: var(--muted); }
-.ui-markdown hr { border: 0; border-top: 1px solid var(--border); }
-.ui-markdown a { color: var(--link); }
 /* Sashes (js/sash.js): no size in the layout; the grip reaches 4px either
    side of the line it sits on, and lights up while pointed at or dragged. */
 .sash { flex: 0 0 auto; position: relative; z-index: 6; }

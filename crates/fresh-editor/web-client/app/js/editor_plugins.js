@@ -15,7 +15,7 @@
 
 import { rpc, failure } from "./rpc.js";
 import { found, listOf } from "./maybe.js";
-import { filePath, synced, whenSynced, whenAt } from "./buffer.js";
+import { filePath, synced, whenSynced, whenAt, terminalOf } from "./buffer.js";
 import { commandOf, webKey } from "./keymap.js";
 import { asCommand } from "./commands.js";
 import { bufferHandle } from "./host.js";
@@ -23,10 +23,11 @@ import { lspPosition } from "./app.js";
 import { pathToFileUri, fileUriToPath, syncMap } from "./wasm.js";
 import { givenPrompt, givenItem } from "./palette.js";
 import { insOp, delOp } from "./ot.js";
+import { byteLen } from "./utf8.js";
 
 // The editor's plugins that run here.
 /** const RUNS: Set<String> */
-export const RUNS = new Set(["git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel", "git_log", "compare_files"]);
+export const RUNS = new Set(["git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel", "git_log", "compare_files", "code-tour"]);
 
 // The editor's window this client is (`activeWindow`, and the window a
 // hook names): it is one.
@@ -159,6 +160,22 @@ export class EditorPlugins {
     // The APIs the plugins export (`exportPluginApi`): name -> the object.
     /** this.pluginApis: Map<String, Object> */
     this.pluginApis = new Map();
+    // The plugins' window state (`getWindowState`): plugin -> key ->
+    // value, read from the server as the plugins load and written back as
+    // it is set; why the server keeps none, when it refuses to.
+    /** this.windowState: Map<String, Map<String, Object>> */
+    this.windowState = new Map();
+    /** this.windowStateRefused: String | Null */
+    this.windowStateRefused = null;
+    // The plugins' commands still being applied (a file being opened):
+    // how many, and the promise of the last, after which the next runs.
+    this.busy = 0;
+    /** this.tail: Promise<Undefined> */
+    this.tail = Promise.resolve(undefined);
+    // Each split's viewport as last told (`viewport_changed`): split id ->
+    // its buffer, top byte and size, as a key.
+    /** this.viewports: Map<Number, String> */
+    this.viewports = new Map();
   }
 
   // The editor's plugins this client runs, from the server, each run in
@@ -191,9 +208,132 @@ export class EditorPlugins {
     const { plugins, errors, data_dir } = await rpc("plugins.list", {});
     this.dataDir = data_dir;
     for (const e of errors) app.report(`plugins: ${e}`);
+    // The window's plugin state, as the editor's window has it when it
+    // starts (a server that keeps no workspaces refuses it).
+    try {
+      const { state } = await rpc("window_state.get", {});
+      for (const [name, keys] of Object.entries(state)) this.windowState.set(name, new Map(Object.entries(keys)));
+    } catch (e) {
+      this.windowStateRefused = failure(e);
+    }
     for (const p of plugins) if (RUNS.has(p.name)) this.run(p);
-    // Every plugin loaded, as the editor says it once it has started.
-    this.fire("ready", {});
+    this.fire("plugins_loaded", {});
+  }
+
+  // The workspace restored (its layout, the file the page names): the
+  // editor's `ready`, which it fires once its window is restored.
+  /** method ready() => Undefined */
+  ready() { this.fire("ready", {}); }
+
+  // Run `f`, a command of `plugin`'s (`what`), in order with the commands
+  // still being applied, as the editor applies a plugin's commands: at
+  // once when none is, else after them. (`flush` waits for them all.)
+  /** method apply(plugin: String, what: String, f: () => Object) => Undefined */
+  apply(plugin, what, f) {
+    const r = this.busy === 0 ? f() : this.tail.then(f);
+    if (!(r instanceof Promise)) return;
+    this.busy++;
+    this.tail = r.then(() => undefined, (e) => { logged(plugin, what, e); }).finally(() => { this.busy--; });
+  }
+
+  // Plugin `plugin`'s window state `key` (none: undefined).
+  /** method readWindowState(plugin: String, key: String) => Object */
+  readWindowState(plugin, key) {
+    for (const why of listOf(this.windowStateRefused)) throw new Error(`getWindowState: ${why}`);
+    return found(this.windowState.get(plugin)).flatMap((m) => found(m.get(key))).at(0);
+  }
+  // Set plugin `plugin`'s window state `key` (null or undefined: delete
+  // it), here at once and on the server after.
+  /** method writeWindowState(plugin: String, key: String, value: Object, windowId: Number | Null) => Boolean */
+  writeWindowState(plugin, key, value, windowId) {
+    if (windowId !== null && windowId !== WINDOW) throw new Error(`setWindowState: this client has no window ${windowId}`);
+    for (const why of listOf(this.windowStateRefused)) throw new Error(`setWindowState: ${why}`);
+    const kept = value === null || value === undefined ? null : structuredClone(value);
+    const state = this.windowState.get(plugin) ?? new Map();
+    if (kept === null) state.delete(key); else state.set(key, kept);
+    if (state.size === 0) this.windowState.delete(plugin); else this.windowState.set(plugin, state);
+    rpc("window_state.set", { plugin, key, value: kept }).catch((e) => { logged(plugin, "setWindowState", e); });
+    return true;
+  }
+
+  // Pane `p` drawn showing view `v`: the editor's `viewport_changed` when
+  // its buffer, scroll or size is not what it was.
+  /** method viewport(p: Pane, v: View) => Undefined */
+  viewport(p, v) {
+    const m = p.metrics();
+    const key = `${v.buf.id}:${v.top}:${m.cols}:${m.rows}`;
+    if (this.viewports.get(p.id) === key) return;
+    this.viewports.set(p.id, key);
+    if ((this.hooks.get("viewport_changed") ?? []).length === 0) return;
+    const L = listOf(v.buf.text);
+    const i = L.map((x) => x.indexOf(v.top)).at(0) ?? -1;
+    const topLine = i < 0 ? null : L.flatMap((x) => listOf(x.firstLine)).map((f) => f + i).at(0) ?? null;
+    // (After the drawing: a handler may draw again.)
+    const args = { split_id: p.id, buffer_id: v.buf.id, window_id: WINDOW, top_byte: v.top, top_line: topLine, width: m.cols, height: m.rows };
+    queueMicrotask(() => { this.fire("viewport_changed", args); });
+  }
+
+  // Pane `p`'s place and size, in cells as the editor counts them (this
+  // client's character cell and line height) from the editor area's
+  // corner.
+  /** method cells(p: Pane) => {x: Number, y: Number, width: Number, height: Number} */
+  cells(p) {
+    const area = document.querySelector("#editor-area");
+    const origin = area === null ? { left: 0, top: 0 } : area.getBoundingClientRect();
+    const m = p.metrics();
+    const r = p.el.getBoundingClientRect();
+    return {
+      x: Math.round((r.left - origin.left) / m.cw), y: Math.round((r.top - origin.top) / m.lh),
+      width: Math.round(r.width / m.cw), height: Math.round(r.height / m.lh),
+    };
+  }
+
+  // Buffer `b` as the editor describes it (`listBuffers`). What this
+  // client does not keep of a buffer (its indentation settings) is
+  // refused when it is read.
+  /** method bufferInfo(b: Buffer) => Object */
+  bufferInfo(b) {
+    const app = this.app;
+    const views = app.viewsOf(b);
+    // The active split's view of it, else the first.
+    const own = [...listOf(app.view()).filter((v) => v.buf === b), ...views].slice(0, 1);
+    const info = {
+      id: b.id, window_id: WINDOW, path: filePath(b.origin).at(0) ?? "", name: b.name, modified: b.modified,
+      length: b.len, line_count: b.totalLines, is_virtual: b.isVirtual, is_terminal: terminalOf(b.source).length > 0,
+      editing_disabled: b.readOnly, view_mode: own.map((v) => v.mode).at(0) ?? "source",
+      is_composing_in_any_split: views.some((v) => v.mode === "compose"),
+      compose_width: own.map((v) => v.opts.composeWidth).at(0) ?? null,
+      language: b.language ?? "text", is_preview: views.some((v) => v.preview),
+      splits: [...new Set(views.map((v) => v.pane.id))],
+    };
+    for (const field of ["tab_size", "use_tabs"]) {
+      Object.defineProperty(info, field, { enumerable: false, get: () => { throw new Error(`listBuffers: a buffer's ${field} is not supported by this client`); } });
+    }
+    return info;
+  }
+
+  // The editor as `describeWorkspace` describes it: this client's one
+  // window, its panes left to right and top to bottom. The other open
+  // workspaces, and the window's durable id, are refused when read.
+  /** method describeWorkspace() => Object */
+  describeWorkspace() {
+    const app = this.app;
+    const panes = app.panes().flatMap((p) => p.shown.slice(0, 1).map((v) => {
+      const b = v.buf;
+      const path = filePath(b.origin).at(0) ?? null;
+      return {
+        splitId: p.id, bufferId: b.id,
+        kind: terminalOf(b.source).length > 0 ? "terminal" : b.isVirtual ? "virtual" : "file",
+        label: null, path, name: b.name, active: p === app.activePane, modified: b.modified,
+        ...this.cells(p),
+      };
+    }));
+    panes.sort((a, b) => a.x - b.x || a.y - b.y);
+    const description = { cwd: app.root, windowId: WINDOW, panes, activeSplitId: app.activePane.id };
+    for (const field of ["stableId", "windows"]) {
+      Object.defineProperty(description, field, { enumerable: false, get: () => { throw new Error(`describeWorkspace: ${field} is not supported by this client`); } });
+    }
+    return description;
   }
 
   // Buffer group `g` closed (by its plugin, or its tab's ×).
@@ -408,9 +548,6 @@ export class EditorPlugins {
   /** method createInSplit(o: Object) => Promise<{bufferId: Number, splitId: Number | Null}> */
   async createInSplit(o) {
     const app = this.app;
-    for (const k of ["showCursors", "scrollable"]) {
-      if (o[k] === false) throw new Error(`createVirtualBufferInSplit: ${k}: false is not supported by this client`);
-    }
     const entries = (o.entries ?? []).map(entryOf);
     const make = () => {
       const b = app.createVirtual({ name: o.name, entries, mode: o.mode ?? null, readOnly: o.readOnly === true || o.editingDisabled === true, language: null, keep: false, place: null, lineNumbers: o.showLineNumbers !== false });
@@ -420,6 +557,8 @@ export class EditorPlugins {
     const shown = (p, b) => {
       for (const v of p.views.filter((x) => x.buf === b)) {
         v.opts.lineNumbers = o.showLineNumbers !== false;
+        v.opts.cursors = o.showCursors !== false;
+        v.opts.scrollable = o.scrollable !== false;
         if (o.lineWrap !== undefined && o.lineWrap !== null) v.opts.wrap = o.lineWrap === true;
       }
       app.renderAll();
@@ -553,12 +692,16 @@ export class EditorPlugins {
       // A buffer mode's keys (single keys: a chord in a mode is not read
       // here), each running the plugin's handler of that name, else the
       // editor's action. The keys are read as the editor reads them
-      // (`keys.parse`); a widget panel's bindings ("shortcut", "on:…") are
-      // for widget panels, which this client does not draw.
+      // (`keys.parse`). One marked "shortcut" is a widget panel's
+      // dialog-wide key, ahead of its focused control; one scoped to named
+      // controls ("on:…") is refused.
       defineMode: (name, bindings, readOnly, _allowTextInput, _inheritNormalBindings, _holdKeys) => {
+        for (const b of bindings) {
+          if (b.length >= 3 && b[2] !== "shortcut") throw new Error(`defineMode: a binding's "${b[2]}" is not supported by this client`);
+        }
         // A read-only mode edits nothing it is on.
         if (readOnly === true) app.readOnlyModes.add(name); else app.readOnlyModes.delete(name);
-        const usable = bindings.filter((b) => b.length < 3);
+        const usable = bindings;
         rpc("keys.parse", { keys: usable.map((b) => b[0]) }).then(({ keys, labels }) => {
           /** const byCommand: Map<String, String> */
           const byCommand = new Map();
@@ -569,7 +712,7 @@ export class EditorPlugins {
             if (typeof f === "function") { this.call(plugin, command, undefined); return; }
             if (action(command) === null) logged(plugin, name, new Error(`no handler or action ${command}`));
           };
-          app.modes.set(name, usable.flatMap((b, i) => listOf(keys[i]).filter((k) => !k.includes(" ")).flatMap((k) => webKey(k)).map((key) => ({ key, run: run(b[1]) }))));
+          app.modes.set(name, usable.flatMap((b, i) => listOf(keys[i]).filter((k) => !k.includes(" ")).flatMap((k) => webKey(k)).map((key) => ({ key, run: run(b[1]), shortcut: b[2] === "shortcut" }))));
         }, (e) => { logged(plugin, "defineMode", e); });
         return true;
       },
@@ -638,6 +781,20 @@ export class EditorPlugins {
         try { return (await rpc("fs.read", { path })).text; } catch (_e) { return null; }
       },
       fileExists: async (path) => (await rpc("fs.stat", { path })).exists === true,
+      // A folder's entries, as the editor reads them (`plugin.read_dir`).
+      readDir: async (path) => (await rpc("plugin.read_dir", { path })).entries,
+      utf8ByteLength: (text) => byteLen(text),
+      // Each buffer open here (this client is one window).
+      listBuffers: (windowId) => {
+        if (windowId !== undefined && windowId !== null && windowId !== WINDOW) throw new Error(`listBuffers: this client has no window ${windowId}`);
+        return [...app.buffers.values()].map((b) => this.bufferInfo(b));
+      },
+      // The plugin's state of this window, kept with the workspace by the
+      // server (`window_state.*`: in its file, where the editor's windows
+      // keep theirs). Read as the plugins load, as the editor reads it
+      // when its window starts; a value set is read back at once.
+      getWindowState: (key) => this.readWindowState(plugin, key),
+      setWindowState: (key, value, windowId) => this.writeWindowState(plugin, key, value, windowId ?? null),
       // A new file (its folders made): false when the path is there.
       writeFile: async (path, content) => {
         try {
@@ -714,12 +871,16 @@ export class EditorPlugins {
         return false;
       },
       // A file picked in this client's Open File list (the editor's own
-      // file browser is the terminal's): its absolute path, none when
-      // given up. Another folder, or hidden files, are not offered here.
+      // file browser is the terminal's), which lists the workspace's
+      // files: its absolute path, none when given up. `showHidden` offers
+      // the hidden files git does not track too; a `directory` other than
+      // the workspace's folder is refused.
       pickFile: async (label, directory, showHidden) => {
-        if (directory !== undefined && directory !== null) throw new Error("pickFile: directory is not supported by this client");
-        if (showHidden !== undefined && showHidden !== null) throw new Error("pickFile: showHidden is not supported by this client");
-        return (await app.prompt.pickFile(label)).map((p) => pathJoin([app.root, p])).at(0) ?? null;
+        if (directory !== undefined && directory !== null) {
+          const trim = (p) => (p.length > 1 ? p.replace(/\/+$/, "") : p);
+          if (trim(pathJoin([app.root, directory])) !== trim(app.root)) throw new Error("pickFile: a directory other than the workspace's is not supported by this client");
+        }
+        return (await app.prompt.pickFile(label, showHidden === true)).map((p) => pathJoin([app.root, p])).at(0) ?? null;
       },
       // This client is one window, and is never started by `fresh --diff`.
       activeWindow: () => WINDOW,
@@ -785,6 +946,22 @@ export class EditorPlugins {
         for (const v of this.viewOf(bufferId)) for (const p of this.lineStart(bufferId, line)) { v.pane.centerOn(p); return true; }
         return false;
       },
+      // Every split showing the buffer scrolled so line `line` (0-based)
+      // is a third of the way down, as the editor parks it.
+      scrollBufferToLine: (bufferId, line) => {
+        for (const b of found(app.buffers.get(bufferId))) {
+          for (const v of app.viewsOf(b).filter((x) => x.pane.shown[0] === x)) {
+            const top = Math.max(0, line - Math.floor(v.pane.metrics().rows / 3));
+            const scroll = (pos) => { v.setTop(pos, 0); v.pane.scheduleRender(); };
+            const held = this.lineStart(bufferId, top);
+            for (const pos of held) scroll(pos);
+            if (held.length > 0 || b.doc === null) continue;
+            rpc("doc.line_start", { doc: b.doc, line: top }).then((r) => { scroll(r.pos); }, (e) => { logged(plugin, "scrollBufferToLine", e); });
+          }
+          return true;
+        }
+        return false;
+      },
       // Where the buffer differs from its saved file (the marks of its
       // unsaved changes, unsaved.js, as they are now).
       getBufferSavedDiff: (bufferId) => {
@@ -823,23 +1000,17 @@ export class EditorPlugins {
       },
       // Each split: its buffer and its viewport, in cells as the editor
       // counts them (this client's character cell and line height).
-      listSplits: () => {
-        const area = document.querySelector("#editor-area");
-        const origin = area === null ? { left: 0, top: 0 } : area.getBoundingClientRect();
-        return app.panes().flatMap((p) => p.shown.slice(0, 1).map((v) => {
-          const m = p.metrics();
-          const r = p.el.getBoundingClientRect();
-          const L = listOf(v.buf.text);
-          const i = L.map((x) => x.indexOf(v.top)).at(0) ?? -1;
-          const topLine = i < 0 ? null : L.flatMap((x) => listOf(x.firstLine)).map((f) => f + i).at(0) ?? null;
-          return {
-            splitId: p.id, bufferId: v.buf.id, label: null,
-            x: Math.round((r.left - origin.left) / m.cw), y: Math.round((r.top - origin.top) / m.lh),
-            width: Math.round(r.width / m.cw), height: Math.round(r.height / m.lh),
-            viewport: { topByte: v.top, topLine, leftColumn: v.left, width: m.cols, height: m.rows },
-          };
-        }));
-      },
+      listSplits: () => app.panes().flatMap((p) => p.shown.slice(0, 1).map((v) => {
+        const m = p.metrics();
+        const L = listOf(v.buf.text);
+        const i = L.map((x) => x.indexOf(v.top)).at(0) ?? -1;
+        const topLine = i < 0 ? null : L.flatMap((x) => listOf(x.firstLine)).map((f) => f + i).at(0) ?? null;
+        return {
+          splitId: p.id, bufferId: v.buf.id, label: null, ...this.cells(p),
+          viewport: { topByte: v.top, topLine, leftColumn: v.left, width: m.cols, height: m.rows },
+        };
+      })),
+      describeWorkspace: () => this.describeWorkspace(),
       // Scroll split `splitId` so the row at byte `topByte` is its first.
       setSplitScroll: (splitId, topByte) => {
         for (const p of app.paneById(splitId)) {
@@ -875,9 +1046,7 @@ export class EditorPlugins {
       // `splitId`), taking the view; its cursor on line
       // `initialCursorLine`. Indentation guides are off unless it asks.
       createVirtualBuffer: async (o) => {
-        for (const k of ["showCursors", "highlightCurrentLine", "scrollable"]) {
-          if (o[k] === false) throw new Error(`createVirtualBuffer: ${k}: false is not supported by this client`);
-        }
+        if (o.highlightCurrentLine === false) throw new Error("createVirtualBuffer: highlightCurrentLine: false is not supported by this client");
         for (const k of ["hiddenFromTabs", "background"]) {
           if (o[k] === true) throw new Error(`createVirtualBuffer: ${k} is not supported by this client`);
         }
@@ -888,6 +1057,8 @@ export class EditorPlugins {
           b.indentGuides = [o.indentationGuide === true];
           for (const v of app.showBufferIn(pane, b, "tab", { preview: null, focus: true })) {
             v.opts.lineNumbers = lineNumbers;
+            v.opts.cursors = o.showCursors !== false;
+            v.opts.scrollable = o.scrollable !== false;
             for (const pos of o.initialCursorLine === undefined || o.initialCursorLine === null ? [] : this.lineStart(b.id, o.initialCursorLine)) await app.moveTo(v, pos, { center: true, extend: false, history: false });
             app.renderAll();
             return { bufferId: b.id, splitId: v.pane.id };
@@ -899,13 +1070,18 @@ export class EditorPlugins {
       closeSplit: (splitId) => {
         for (const p of app.paneById(splitId)) {
           if (app.panes().length === 1) return false;
-          app.closePane(p).catch((e) => { logged(plugin, "closeSplit", e); });
+          this.apply(plugin, "closeSplit", () => app.closePane(p));
           return true;
         }
         return false;
       },
+      // (After the commands still being applied: a file the plugin opened
+      // takes the focus as it opens, and gives it back here after.)
       focusSplit: (splitId) => {
-        for (const p of app.paneById(splitId)) { app.focusPane(p); return true; }
+        for (const p of app.paneById(splitId)) {
+          this.apply(plugin, "focusSplit", () => { if (app.panes().includes(p)) app.focusPane(p); });
+          return true;
+        }
         return false;
       },
       // Where a plugin's buffer carries code (app.setSyntaxRegions: the
@@ -930,10 +1106,14 @@ export class EditorPlugins {
         }
         return false;
       },
-      // Its caret (always drawn here: one hidden is not supported).
+      // Its carets, drawn or not, in every split showing it.
       setBufferShowCursors: (bufferId, show) => {
-        if (show !== true) throw new Error("setBufferShowCursors: a hidden caret is not supported by this client");
-        return app.buffers.has(bufferId);
+        for (const b of found(app.buffers.get(bufferId))) {
+          for (const v of app.viewsOf(b)) v.opts.cursors = show === true;
+          app.renderBuffer(bufferId);
+          return true;
+        }
+        return false;
       },
       // Wrapping in the splits showing it (in split `splitId` only).
       setLineWrap: (bufferId, splitId, enabled) => {
@@ -1073,16 +1253,16 @@ export class EditorPlugins {
         for (const b of found(app.buffers.get(bufferId))) {
           for (const v of app.viewsOf(b)) {
             const p = v.pane;
-            if (force === true) { b.discard = true; p.closeView(v); app.dropIfUnshown(b); } else app.closeTab(p, v).catch((e) => { logged(plugin, "closeBuffer", e); });
+            if (force === true) { b.discard = true; p.closeView(v); app.dropIfUnshown(b); } else this.apply(plugin, "closeBuffer", () => app.closeTab(p, v));
           }
           app.renderAll();
           return true;
         }
         return false;
       },
-      // The editor's text drawn here is drawn as the plugin's calls are
-      // made: there is nothing to wait for.
-      flush: async () => {},
+      // The plugin's commands still being applied (a file being opened),
+      // waited for; the rest are applied as the calls are made.
+      flush: async () => { while (this.busy > 0) await this.tail; },
       copyToClipboard: (text) => { navigator.clipboard.writeText(text).catch((e) => { logged(plugin, "copyToClipboard", e); }); },
 
       // ---------------------------------------------------------- overlays
@@ -1216,8 +1396,16 @@ export class EditorPlugins {
       dismissPreview: () => this.dismissPreview(),
       openFile: (path, line, column) => {
         this.previewing = null;
-        app.openFile(path, { line: line ?? null, column: column ?? 1, place: "tab", preview: null, focus: true });
+        this.apply(plugin, "openFile", () => app.openFile(path, { line: line ?? null, column: column ?? 1, place: "tab", preview: null, focus: true }));
         return true;
+      },
+      openFileInSplit: (splitId, path, line, column) => {
+        for (const p of app.paneById(splitId)) {
+          this.previewing = null;
+          this.apply(plugin, "openFileInSplit", () => app.openFileIn([p], path, { line: line ?? null, column: column ?? 1, place: "tab", preview: null, focus: true }));
+          return true;
+        }
+        return false;
       },
 
       // ---------------------------------------------------------- timers

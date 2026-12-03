@@ -180,6 +180,7 @@ async function main() {
     toggleFold: (pane, line) => { toggleFoldAt(pane, line); },
     mountTerminal: (id, box) => { app.terminals.mount(id, box); },
     widgetPanel: (buf) => app.widgetPanels.ofBuffer(buf.id),
+    viewport: (pane, v) => { app.editorPlugins.viewport(pane, v); },
     wordAt: (buf, pos) => wordAt(buf, pos, OCCURRENCE_MAX),
     lspOffers: (buf, method) => app.lspOffers(buf, method),
     bracketPair: (buf, pos) => bracketPair(app.syntaxOf(buf), buf, pos),

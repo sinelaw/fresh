@@ -9,7 +9,6 @@ import * as search from "./search.js";
 import * as lsp from "./lsp.js";
 import * as git from "./git.js";
 import * as markdown from "./markdown.js";
-import * as tours from "./tours.js";
 import * as keybindings from "./keybindings.js";
 import * as themes from "./themes.js";
 import * as bookmarks from "./bookmarks.js";
@@ -21,7 +20,6 @@ export const PLUGINS = [
   { name: "lsp", activate: lsp.activate },
   { name: "git", activate: git.activate },
   { name: "markdown", activate: markdown.activate },
-  { name: "tours", activate: tours.activate },
   { name: "keybindings", activate: keybindings.activate },
   { name: "themes", activate: themes.activate },
   { name: "bookmarks", activate: bookmarks.activate },

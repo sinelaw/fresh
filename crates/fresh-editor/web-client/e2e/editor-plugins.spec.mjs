@@ -8,6 +8,14 @@ import { test, expect, useServer, Editor } from "./fixtures.mjs";
 const server = useServer({
   "gutter.txt": "one\ntwo\nthree\nfour\n", "grep.txt": "a Needle here\na needle there\n",
   "compare-left.txt": "alpha\nbeta\ngamma\ndelta\n", "compare-right.txt": "alpha\nBETA\ngamma\ndelta\nepsilon\n",
+  // A tour of two steps on the project's files (code-tour's own format).
+  ".fresh-tour.json": JSON.stringify({
+    title: "Fixture tour", description: "Two stops", schema_version: "1.0",
+    steps: [
+      { step_id: 1, title: "The entry point", file_path: "main.rs", lines: [2, 3], explanation: "# Where it starts\n\nThe `main` function binds **x** and prints it." },
+      { step_id: 2, title: "Some ASCII", file_path: "ascii.txt", lines: [2, 2], explanation: "# Plain words\n\nThree foos on one line." },
+    ],
+  }),
 });
 
 /** git in the server's project. */
@@ -231,5 +239,56 @@ test("compare_files shows two files side by side, diffed by the server; steps th
   await ed.command("Compare: Close");
   await expect(group).toHaveCount(0);
   await expect(ed.activeTab).toHaveText(/main\.rs×$/);
+  expect(ed.consoleErrors).toEqual([]);
+});
+
+test("code-tour opens a tour in the dock: its steps, the step's prose as markdown, its file at its lines; steps on and closes", async ({ page }) => {
+  // Wide enough for the steps rail beside the prose (the plugin shows it
+  // from 110 columns).
+  await page.setViewportSize({ width: 1600, height: 900 });
+  const ed = new Editor(page, server());
+  await ed.open("main.rs");
+  // From the palette (its command opens a prompt of its own): the tour
+  // file, a dotfile, picked from the Open File list.
+  const menu = await ed.openMenu("View");
+  await ed.menuItem(menu, "Command Palette…").click();
+  await ed.type("Tour: Load Definition...");
+  await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText("Tour: Load Definition...");
+  await ed.press("Enter");
+  await expect(ed.prompt.locator(".label")).toHaveText(/^Enter tour file path:/);
+  await ed.type(".fresh-tour.json");
+  await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText(".fresh-tour.json");
+  await ed.press("Enter");
+  // The dock: the server's panel, with the steps rail and the first
+  // step's prose, its markdown rendered (the heading without its #, the
+  // bold without its stars).
+  const dock = page.locator(".pane", { has: page.locator(".surface.panel") });
+  await expect(dock).toHaveCount(1);
+  const panel = dock.locator(".widget-panel");
+  await expect(panel).toContainText("Steps");
+  await expect(panel).toContainText("The entry point");
+  await expect(panel).toContainText("Some ASCII");
+  await expect(panel).toContainText("1/2 · The entry point");
+  await expect(panel).toContainText("Where it starts");
+  await expect(panel).not.toContainText("# Where it starts");
+  await expect(panel).toContainText("binds x and prints it");
+  // The step's file in the pane the tour was started from, its lines
+  // marked; the dock keeps the keys.
+  const code = page.locator(".pane", { has: page.locator(".tab.active", { hasText: /^main\.rs×$/ }) });
+  await expect(code).toHaveCount(1);
+  const marked = code.locator('.surface .text .row[style*="tour-step-bg"]');
+  await expect(marked).toHaveCount(2);
+  await expect(marked.first()).toHaveText("    let x = 1;");
+  await expect(dock).toHaveClass(/active/);
+  // The next step: its prose, and its file in the same pane at its line.
+  await ed.command("Tour: Next Step");
+  await expect(panel).toContainText("2/2 · Some ASCII");
+  await expect(panel).toContainText("Plain words");
+  const ascii = page.locator(".pane", { has: page.locator(".tab.active", { hasText: /^ascii\.txt×$/ }) });
+  await expect(ascii.locator('.surface .text .row[style*="tour-step-bg"]')).toHaveText(["foo bar foo baz foo"]);
+  // Closed: the dock goes with it.
+  await ed.command("Tour: Exit");
+  await expect(ed.status).toHaveText("Tour ended: Fixture tour");
+  await expect(dock).toHaveCount(0);
   expect(ed.consoleErrors).toEqual([]);
 });

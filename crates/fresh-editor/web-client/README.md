@@ -193,7 +193,11 @@ log; `compare_files`, two files side by side in a buffer group whose
 panels show the files' own buffers, diffed by the server with the
 editor's own diff (`doc.compare`) and scrolled together by the editor's
 own line mapping (the WebAssembly module's `sync_map`), which replaced
-`compare.js`), and a
+`compare.js`; `code-tour`, a tour's steps and prose — its markdown drawn
+by the editor's own markdown code, on the server — in the utility dock,
+each step's file opened at its lines in the pane the tour started from,
+the open tours kept in the workspace's window state, which replaced
+`tours.js`), and a
 client plugin that does what one of those does is removed. A buffer
 group (`createBufferGroup`) is a tab of the split it was made in: shown,
 its panels (splits without tabs of their own) take the split's place
@@ -303,7 +307,9 @@ Operations:
   dirs: [{name, path}]}`; a host is connected once and kept), and
   `machine.git` (`{host, path}`: whether git, run there, says the folder
   is in a work tree: `{repo, folder, toplevel}`)
-- `fs.list`, `fs.stat`, `fs.read`, `fs.write`, `fs.find`, `fs.create`,
+- `fs.list`, `fs.stat`, `fs.read`, `fs.write`, `fs.find` (`{query,
+  hidden}`: the editor's project listing, matched by its fuzzy matcher;
+  `hidden` adds the hidden files git does not track), `fs.create`,
   `fs.rename`, `fs.delete`, `fs.copy`, `fs.watch`, `fs.unwatch`,
   `search.project`
 - `doc.new` (an untitled document), `doc.open` (`{path}`, or `{untitled:
@@ -375,6 +381,17 @@ Operations:
   configuration for the viewed workspace has them, compiled to one script
   by the editor's own compiler, with its strings (`editor.t`'s templates)
   in the editor's locale (`src/workspace_server/host/plugins.rs`)
+- `plugin.read_dir` (`{path}`): a folder's entries as the editor's plugin
+  API reads them (`editor.readDir`, through the editor's own
+  `PluginFilesystem`): `{entries: [{name, is_file, is_dir}]}`, none when
+  it cannot be read
+- `window_state.get`: the plugins' window state for the viewed workspace
+  (`editor.getWindowState`), `{state: {plugin: {key: value}}}`, and
+  `window_state.set` (`{plugin, key, value}`; null deletes): kept in the
+  workspace's file as `session_plugin_state`, where the editor's windows
+  keep theirs, set by the editor's own setter
+  (`registry::set_plugin_state`); a server that keeps no workspaces, or a
+  workspace not kept, refuses them
 - `widget.*`: plugin widget panels (`mountWidgetPanel`), laid out by
   the server with the editor's own panel code (the description a
   pane-mounted panel has in the terminal, and the behaviour behind it,

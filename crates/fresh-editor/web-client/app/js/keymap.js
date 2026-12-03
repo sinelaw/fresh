@@ -82,7 +82,7 @@ export const ACTIONS = new Map([
   ["select_theme", "theme.select"], ["menu_activate", "menu.open"], ["workspace_trust_trust", "workspace.trust"],
   // Plugins' actions in the editor's keymap.
   ["compare_next_difference", "compare_files.compare_next_difference"], ["compare_prev_difference", "compare_files.compare_prev_difference"],
-  ["compare_switch_side", "compare_files.compare_switch_side"], ["tour_next", "tour.next"], ["tour_prev", "tour.prev"],
+  ["compare_switch_side", "compare_files.compare_switch_side"], ["tour_next", "code-tour.tour_next"], ["tour_prev", "code-tour.tour_prev"],
 ]);
 // The commands an action runs, for `isEditorCommand`.
 const TARGETS = new Set(ACTIONS.values());

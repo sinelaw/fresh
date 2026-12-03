@@ -1,8 +1,9 @@
 // The client application shell: panes and tabs, the palette, the status
 // bar, the keymap and command registry, terminals, and the glue between the
 // server's events, the buffers and the plugins. Features with UI of their
-// own (explorer, search, git, language-server panels, markdown, tours,
-// keybindings, themes) are plugins in `web/plugins/`.
+// own (explorer, search, git, language-server panels, markdown,
+// keybindings, themes) are plugins in `web/plugins/`; the editor's own
+// plugins run here too (`editor_plugins.js`).
 
 import { rpc, attempt, clientId, connectEvents, failure, onFailure } from "./rpc.js";
 import { shiftRange } from "./decor.js";
@@ -509,6 +510,8 @@ export class App {
     this.host.emit("app.ready");
     if (open) await this.openFile(open, { line: null, column: 1, place: "tab", preview: null, focus: true });
     this.focusPane(this.activePane);
+    // The window restored: the editor's plugins' `ready`.
+    this.editorPlugins.ready();
   }
 
   // The hidden input that takes the keyboard, and keys pressed with nothing
@@ -1960,6 +1963,8 @@ export class App {
     }
     // A buffer's mode's binding for the key (a plugin's panel buffer).
     const bound = this.activePane.shown.flatMap((v) => found(modeKey(this.modes, this.modeOf(this.activePane, v.buf), k))).slice(0, 1);
+    // One the mode declares a shortcut runs ahead of a panel's controls.
+    for (const b of bound.filter((x) => x.shortcut)) { e.preventDefault(); b.run(); return; }
     // A widget panel mounted into the buffer shown takes every key first,
     // as the editor routes a panel's keys: the focused control, then the
     // mode's binding, then the panel's own; one it leaves is the editor's.

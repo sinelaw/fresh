@@ -135,7 +135,13 @@
 /** type Corner = {line: Number, col: Number} */
 // A view's options: its compose width in columns (none: the setting's),
 // whether lines wrap, and whether line numbers show.
-/** type ViewOptions = {composeWidth: Number | Null, wrap: Boolean, lineNumbers: Boolean} */
+/** type ViewOptions = {
+ *   composeWidth: Number | Null,
+ *   wrap: Boolean,
+ *   lineNumbers: Boolean,
+ *   cursors: Boolean,
+ *   scrollable: Boolean,
+ * } */
 
 // A buffer's held lines (a BufferHandle's lines()): their text, their byte
 // starts, and the document line of the first (null without a line index).
@@ -568,7 +574,6 @@
  *   | {kind: "col", props: BoxProps, children: UINode[]}
  *   | {kind: "spacer"}
  *   | {kind: "text", props: TextProps, text: String}
- *   | {kind: "markdown", text: String}
  *   | {kind: "button", props: ButtonProps, label: String}
  *   | {kind: "toggle", props: ToggleProps, label: String}
  *   | {kind: "checkbox", props: CheckboxProps, label: String}
@@ -892,7 +897,7 @@
 
 // A key of a buffer mode (`fresh.defineMode`): `run` when it is pressed
 // in a buffer of that mode.
-/** type ModeKey = {key: String, run: () => Undefined} */
+/** type ModeKey = {key: String, run: () => Undefined, shortcut: Boolean} */
 
 // A row a palette mode lists (`fresh.paletteMode`): `run` when it is
 // chosen, `preview` when it is selected; a row with neither is a note.

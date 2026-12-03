@@ -157,14 +157,15 @@ export function sel(c) {
 /** function copyCursors(cs: Cursor[]) => Cursor[] */
 function copyCursors(cs) { return cs.map((c) => ({ pos: c.pos, anchor: c.anchor, goalX: c.goalX })); }
 /** function copyOptions(o: ViewOptions) => ViewOptions */
-function copyOptions(o) { return { composeWidth: o.composeWidth, wrap: o.wrap, lineNumbers: o.lineNumbers }; }
+function copyOptions(o) { return { composeWidth: o.composeWidth, wrap: o.wrap, lineNumbers: o.lineNumbers, cursors: o.cursors, scrollable: o.scrollable }; }
 /** function copyFolds(fs: Range[]) => Range[] */
 function copyFolds(fs) { return fs.map((f) => ({ start: f.start, end: f.end })); }
 
 // A view's options: its compose width (none: the setting's), wrapping,
-// and line numbers.
+// line numbers, whether its carets are drawn, and whether the user may
+// scroll it (not one a widget panel owns the scrolling of).
 /** function viewOptions(lineNumbers: Boolean) => ViewOptions */
-function viewOptions(lineNumbers) { return { composeWidth: null, wrap: false, lineNumbers }; }
+function viewOptions(lineNumbers) { return { composeWidth: null, wrap: false, lineNumbers, cursors: true, scrollable: true }; }
 
 // One buffer as shown in one pane.
 export class View {
@@ -285,6 +286,7 @@ export function copyTab(v, to, index) {
  *   toggleFold: (Pane, Number) => Undefined,
  *   mountTerminal: (Number, El) => Undefined,
  *   widgetPanel: (Buffer) => WidgetPanel[],
+ *   viewport: (Pane, View) => Undefined,
  *   wordAt: (Buffer, Number) => Range | Null,
  *   lspOffers: (Buffer, String) => Boolean,
  *   bracketPair: (Buffer, Number) => {at: Number, match: Number} | Null,
@@ -384,6 +386,7 @@ export class Pane {
     // columns.
     this.surfaceEl.addEventListener("wheel", (e) => {
       e.preventDefault();
+      if (this.shown.some((v) => !v.opts.scrollable)) return;
       // The split scrolled leads the ones that scroll with it.
       this.editor.drive(this);
       const dx = e.shiftKey ? e.deltaY || e.deltaX : Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : 0;
@@ -716,6 +719,10 @@ export class Pane {
     if (this.shown.length === 0) { this.clearRows(); return; }
     const v = this.shown[0];
     const buf = v.buf;
+    // One the user may not scroll has no scrollbar.
+    setClass(this.surfaceEl, "pinned", !v.opts.scrollable);
+    // Where it is scrolled to, and how big: told as it is drawn.
+    this.editor.viewport(this, v);
     for (const id of terminalOf(buf.source)) { this.editor.mountTerminal(id, this.termEl); this.editor.updateStatus(); return; }
     const panel = this.editor.widgetPanel(buf);
     for (const p of this.panelShown) if (!panel.includes(p)) p.hide(this.panelEl);
@@ -847,7 +854,7 @@ export class Pane {
     if (this.drawn.rulers !== guides) { this.rulersEl.innerHTML = guides; this.drawn.rulers = guides; }
     // Carets: absolutely placed, so moving one never touches the rows.
     let html = "";
-    if (this.active) {
+    if (this.active && v.opts.cursors) {
       for (const c of v.cursors) {
         for (const at of this.caretXY(c.pos)) html += `<div class="caret" style="left:${at.x * cw}px;top:${at.r * lh}px;height:${lh}px"></div>`;
       }
