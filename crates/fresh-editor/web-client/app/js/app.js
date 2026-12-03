@@ -61,6 +61,19 @@ export function loadUserKeys() {
 // sash moves it), or — `size.fixed` — one side `cells` rows or columns
 // high or wide and the other the rest (it has no sash).
 // (Layout, Fork, Fixed: types/fresh.d.js.)
+// A plugin's buffer group (`createGroup`).
+/** type Group = {
+ *   id: Number,
+ *   title: String,
+ *   segments: TitleSegment[],
+ *   mode: String,
+ *   tree: Layout<Pane>,
+ *   host: Pane,
+ *   panels: Map<String, Pane>,
+ *   first: Pane[],
+ *   tabOf: Buffer[],
+ * } */
+
 /** function leaf<P>(pane: P) => Layout<P> */
 function leaf(pane) { return { kind: "pane", pane }; }
 /** function fork<P>(dir: String, ratio: Number, a: Layout<P>, b: Layout<P>) => Layout<P> */
@@ -95,7 +108,11 @@ function everyPaneOf(n) {
 }
 // `n` with pane `old` made `pair(old's leaf)` (a split of it and another;
 // a group's panel splits its whole group).
-/** function withSplitBy(n: Layout<Pane>, old: Pane, pair: (Layout<Pane>) => Layout<Pane>) => Layout<Pane> */
+/** function withSplitBy(
+ *   n: Layout<Pane>,
+ *   old: Pane,
+ *   pair: (Layout<Pane>) => Layout<Pane>,
+ * ) => Layout<Pane> */
 function withSplitBy(n, old, pair) {
   if (n.kind === "pane") return everyPaneOf(n).includes(old) ? pair(n) : n;
   const f = n.fork;
@@ -427,8 +444,7 @@ export class App {
     this.widgetPanels = new WidgetPanels(
       (plugin, args) => { this.editorPlugins.fireFor(plugin, "widget_event", args); },
       () => this.themeKey,
-      (text) => { this.report(text); },
-    );
+      (text) => { this.report(text); });
     // The settings being written, one after another (saveSettings).
     /** this.settingWrites: Promise<Undefined> */
     this.settingWrites = Promise.resolve(undefined);
@@ -455,7 +471,7 @@ export class App {
     // Every file's diagnostics the language servers reported, open or not,
     // by its URI, in their terms (`lsp.published`): the editor's
     // `getAllDiagnostics`.
-    /** this.published: Map<String, Object[]> */
+    /** this.published: Map<String, PublishedDiagnostic[]> */
     this.published = new Map(ws.flatMap((w) => Object.entries(w.published)));
     this.orchestrator = c.orchestrator;
     this.skins = c.skins;
@@ -835,7 +851,13 @@ export class App {
   // tab instead of a tab of its own: the tab stays the buffer's (its name,
   // its place, closing it), only what it shows changes, and the group goes
   // when the tab does (`closeGroupsOutOfTabs`).
-  /** method createGroup(title: String, mode: String, layout: Object, given: Map<String, Buffer>, inTabOf: Buffer[]) => Group */
+  /** method createGroup(
+   *   title: String,
+   *   mode: String,
+   *   layout: Object,
+   *   given: Map<String, Buffer>,
+   *   inTabOf: Buffer[],
+   * ) => Group */
   createGroup(title, mode, layout, given, inTabOf) {
     const host = this.tabHost(this.activePane);
     const tabOf = host.groupShown.length > 0 ? [] : inTabOf.filter((b) => host.shown.some((v) => v.buf === b));
@@ -999,7 +1021,13 @@ export class App {
   // area) in direction `dir`, the first part `ratio` of it: the new split
   // after it, else (`before`) before it, showing `shown` (a list of at most
   // one buffer). The new split takes the keys.
-  /** method splitAt(target: Pane[], dir: String, ratio: Number, before: Boolean, shown: Buffer[]) => Pane */
+  /** method splitAt(
+   *   target: Pane[],
+   *   dir: String,
+   *   ratio: Number,
+   *   before: Boolean,
+   *   shown: Buffer[],
+   * ) => Pane */
   splitAt(target, dir, ratio, before, shown) {
     for (const old of target) for (const v of old.shown) this.keep(v);
     const np = new Pane(this.paneEditor);
@@ -1209,7 +1237,12 @@ export class App {
   // Scroll splits `a` and `b` together through a line mapping (each
   // function takes a line of the buffer one shows and gives the other's);
   // returns the undo.
-  /** method linkScroll(a: Pane, b: Pane, aToB: (Number) => Number, bToA: (Number) => Number) => () => Undefined */
+  /** method linkScroll(
+   *   a: Pane,
+   *   b: Pane,
+   *   aToB: (Number) => Number,
+   *   bToA: (Number) => Number,
+   * ) => () => Undefined */
   linkScroll(a, b, aToB, bToA) {
     const link = { a, b, aToB, bToA };
     this.scrollLinks.push(link);
@@ -1673,7 +1706,12 @@ export class App {
     for (const v of this.activePane.shown.slice(0, 1)) await this.gotoLineIn(v, line, col, history);
   }
   // As `gotoLine`, in view `v`.
-  /** method gotoLineIn(v: View, line: Number, col: Number, history: Boolean) => Promise<Undefined> */
+  /** method gotoLineIn(
+   *   v: View,
+   *   line: Number,
+   *   col: Number,
+   *   history: Boolean,
+   * ) => Promise<Undefined> */
   async gotoLineIn(v, line, col, history) {
     // Only the latest navigation lands: a newer one (the palette previews a
     // jump on every keystroke) supersedes any still waiting on the server.
@@ -1905,7 +1943,11 @@ export class App {
   // A process started on the server's own computer, whatever host the
   // workspace is on (a plugin's `spawnHostProcess`), in `cwd` there (none:
   // the server's default): its handle, as `startProcess`'s.
-  /** method startHostProcess(program: String, args: String[], cwd: String[]) => Promise<ProcessHandle> */
+  /** method startHostProcess(
+   *   program: String,
+   *   args: String[],
+   *   cwd: String[],
+   * ) => Promise<ProcessHandle> */
   async startHostProcess(program, args, cwd) {
     const { proc } = await rpc("proc.run", { program, args, cwd: cwd.at(0) ?? null, host: true });
     return { id: proc, result: this.exitOf(proc), kill: async () => (await rpc("proc.kill", { proc })).killed };

@@ -69,6 +69,20 @@ function pathJoin(parts) {
   }
   return out;
 }
+// `pathJoin` as plugins call it, with the parts as arguments. The editor
+// takes any number; the checker takes no variadic function, so this takes
+// up to eight (the editor's plugins pass at most five).
+/** function joinArgs(
+ *   a: String,
+ *   b?: String,
+ *   c?: String,
+ *   d?: String,
+ *   e?: String,
+ *   f?: String,
+ *   g?: String,
+ *   h?: String,
+ * ) => String */
+function joinArgs(a, b, c, d, e, f, g, h) { return pathJoin([a, ...[b, c, d, e, f, g, h].flatMap((p) => found(p))]); }
 /** function pathDirname(p: String) => String */
 function pathDirname(p) {
   const trimmed = p.length > 1 ? p.replace(/\/+$/, "") : p;
@@ -105,7 +119,12 @@ const LINE_OFFER_BYTES = 64 * 1024;
 // A conceal's or soft break's `activation` (the editor's
 // `"unless-cursor-in"` / `"if-cursor-in"`, or none) as this client's scope
 // and whether the cursor is to be in it.
-/** function activationOf(call: String, activation: String | Null, start: Number | Null, end: Number | Null) => {scope: Range | Null, ifCursorIn: Boolean} */
+/** function activationOf(
+ *   call: String,
+ *   activation: String | Null,
+ *   start: Number | Null,
+ *   end: Number | Null,
+ * ) => {scope: Range | Null, ifCursorIn: Boolean} */
 function activationOf(call, activation, start, end) {
   if (activation === null || activation === undefined) return { scope: null, ifCursorIn: false };
   if (activation !== "unless-cursor-in" && activation !== "if-cursor-in") throw new Error(`${call}: activation "${activation}" is not one the editor knows`);
@@ -396,7 +415,12 @@ export class EditorPlugins {
   // Set plugin `plugin`'s window state `key` (null or undefined: delete
   // it): this window's here at once and on the server after; another
   // window's (`windowId`: a workspace the server holds) on the server.
-  /** method writeWindowState(plugin: String, key: String, value: Object, windowId: Number | Null) => Boolean */
+  /** method writeWindowState(
+   *   plugin: String,
+   *   key: String,
+   *   value: Object,
+   *   windowId: Number | Null,
+   * ) => Boolean */
   writeWindowState(plugin, key, value, windowId) {
     for (const why of listOf(this.windowStateRefused)) throw new Error(`setWindowState: ${why}`);
     const kept = value === null || value === undefined ? null : structuredClone(value);
@@ -641,7 +665,14 @@ export class EditorPlugins {
   // Gutter marks of namespace `namespace` on lines `lines` of buffer
   // `bufferId` (those whose text is held), as the editor's: one a line,
   // the highest priority shown.
-  /** method lineIndicators(bufferId: Number, lines: Number[], namespace: String, symbol: String, color: Number[], priority: Number) => Boolean */
+  /** method lineIndicators(
+   *   bufferId: Number,
+   *   lines: Number[],
+   *   namespace: String,
+   *   symbol: String,
+   *   color: Number[],
+   *   priority: Number,
+   * ) => Boolean */
   lineIndicators(bufferId, lines, namespace, symbol, color, priority) {
     const app = this.app;
     for (const buf of found(app.buffers.get(bufferId))) {
@@ -761,7 +792,13 @@ export class EditorPlugins {
 
   // Plugin `plugin`'s panel `id`, mounted into buffer `bufferId`: drawn
   // in place of its text in every split showing it (`mountWidgetPanel`).
-  /** method mountPanel(plugin: String, id: Number, bufferId: Number, spec: Object, options: Object) => Boolean */
+  /** method mountPanel(
+   *   plugin: String,
+   *   id: Number,
+   *   bufferId: Number,
+   *   spec: Object,
+   *   options: Object,
+   * ) => Boolean */
   mountPanel(plugin, id, bufferId, spec, options) {
     const app = this.app;
     for (const b of found(app.buffers.get(bufferId))) {
@@ -1181,7 +1218,7 @@ export class EditorPlugins {
       captureProgramImage: () => { throw new Error("captureProgramImage is not supported by this client"); },
       placeProgramImage: () => { throw new Error("placeProgramImage is not supported by this client"); },
       releaseProgramImage: () => { throw new Error("releaseProgramImage is not supported by this client"); },
-      pathJoin: (...parts) => pathJoin(parts),
+      pathJoin: joinArgs,
       pathDirname,
       pathBasename,
       pathExtname,

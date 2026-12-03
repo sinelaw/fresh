@@ -472,7 +472,13 @@ function breakBefore(x, p) {
 // buffer's), in style `base` but where its `parts` (byte ranges of it)
 // style it their way, the last covering a byte winning (as the editor
 // draws a conceal's replacement overlays and a virtual line's).
-/** function putParts(r: Row, text: String, src: Number | Null, base: Drawn, parts: TextPart[]) => Undefined */
+/** function putParts(
+ *   r: Row,
+ *   text: String,
+ *   src: Number | Null,
+ *   base: Drawn,
+ *   parts: TextPart[],
+ * ) => Undefined */
 function putParts(r, text, src, base, parts) {
   if (parts.length === 0) { putCells(r, text, src, base); return; }
   const len = byteLen(text);

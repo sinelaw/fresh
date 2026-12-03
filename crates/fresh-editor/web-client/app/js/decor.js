@@ -172,7 +172,12 @@ export class Decor {
    *   diags: Diagnostic[],
    * } */
   marksIn(start, end) {
-    /** const out: {gutters: GutterMark[], scrolls: ScrollMark[], overlays: Overlay[], diags: Diagnostic[]} */
+    /** const out: {
+     *   gutters: GutterMark[],
+     *   scrolls: ScrollMark[],
+     *   overlays: Overlay[],
+     *   diags: Diagnostic[],
+     * } */
     const out = { gutters: [], scrolls: [], overlays: [], diags: [] };
     for (const p of this.markers.query(start, end)) {
       for (const g of found(this.gutters.get(p.id))) out.gutters.push({ ...g, start: p.start, end: p.start });

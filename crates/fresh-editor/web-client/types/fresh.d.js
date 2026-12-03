@@ -239,7 +239,9 @@
  *   when: String,
  * } */
 // A plugin's marker (`createMarker`): a range kept by its key.
-/** type PluginMarker = {key: String, start: Number, end: Number, payload: Object} */
+// `payload`: whatever value the plugin gave, handed back to it as given.
+/** nominal type PluginValue = {} */
+/** type PluginMarker = {key: String, start: Number, end: Number, payload: PluginValue | Null} */
 // `spaced`: set off from the text by a space as the editor spaces a
 // plugin's virtual text; `pad`: drawn at its row's end, padded to that
 // column.
@@ -373,23 +375,16 @@
 // The editor area's layout (app.js): a pane, or a split of two layouts;
 // a split's `fixed` side is that many rows or columns (app.js `relayout`).
 /** type Fixed = {side: String, cells: Number} */
-/** type Fork<P> = {dir: String, size: {ratio: Number, fixed: Fixed[]}, a: Layout<P>, b: Layout<P>} */
+/** type Fork<P> = {
+ *   dir: String,
+ *   size: {ratio: Number, fixed: Fixed[]},
+ *   a: Layout<P>,
+ *   b: Layout<P>,
+ * } */
 /** type Layout<P> = {kind: "pane", pane: P} | {kind: "split", fork: Fork<P>} */
 // A piece of a group's tab title (`setBufferGroupTitle`): `panel`, the
 // panel whose file it names.
 /** type TitleSegment = {text: String, panel: String | Null} */
-// A plugin's buffer group (app.js `createGroup`).
-/** type Group = {
- *   id: Number,
- *   title: String,
- *   segments: TitleSegment[],
- *   mode: String,
- *   tree: Layout<Pane>,
- *   host: Pane,
- *   panels: Map<String, Pane>,
- *   first: Pane[],
- *   tabOf: Buffer[],
- * } */
 
 /** type SavedNode =
  *   | {kind: "pane", tabs: SavedTab[], active: String | Null}
@@ -431,7 +426,12 @@
  * } */
 /** type EditorSettingsReply = {settings: EditorSettings, keymaps: String[]} */
 // What this browser keeps of the settings (settings.js says why each).
-/** type LocalSettings = {show_whitespace: Boolean, scroll_sync: Boolean, zoom: Number, skin_theme: String | Null} */
+/** type LocalSettings = {
+ *   show_whitespace: Boolean,
+ *   scroll_sync: Boolean,
+ *   zoom: Number,
+ *   skin_theme: String | Null,
+ * } */
 // A setting to write: its name and its value as JSON.
 /** type SettingChange = {name: String, json: String} */
 // The editor's keymap (`keymap.get`): each key or chord in the editor's
@@ -443,7 +443,11 @@
 /** type EditorKeymap = {keymap: String, bindings: EditorBinding[], labels: Dict<Dict<String>>} */
 // A keymap both ways (keymap.js): key -> command, command -> its keys
 // (the first is the one shown), and the keys that begin a chord.
-/** type Bindings = {byKey: Map<String, String>, byCommand: Map<String, String[]>, prefixes: Set<String>} */
+/** type Bindings = {
+ *   byKey: Map<String, String>,
+ *   byCommand: Map<String, String[]>,
+ *   prefixes: Set<String>,
+ * } */
 
 // A cursor moved (`setCursor`, `select`): `center` scrolls it to the middle.
 /** type CursorOptions = {center: Boolean} */
@@ -816,6 +820,15 @@
 // Positions are the protocol's: lines and UTF-16 columns.
 /** type LspPos = {line: Number, character: Number} */
 /** type LspRange = {start: LspPos, end: LspPos} */
+// A language server's diagnostic as it sent it (`lsp.published`, a
+// workspace's `published`): its fields as the protocol writes them, some
+// left out.
+/** type PublishedDiagnostic = {
+ *   range: LspRange,
+ *   message: String,
+ *   severity: Number | Undefined,
+ *   source: String | Null | Undefined,
+ * } */
 // definition, declaration, typeDefinition, implementation, references:
 /** type LspLocation = {path: String, range: LspRange} */
 // documentSymbol (the range is the name's):
@@ -1054,7 +1067,7 @@
  *   terminals: TermInfo[],
  *   lsp: String[],
  *   servers: Dict<LspState>,
- *   published: Dict<Object[]>,
+ *   published: Dict<PublishedDiagnostic[]>,
  * } */
 
 // A command's argument: what the palette passes after a prefix, a

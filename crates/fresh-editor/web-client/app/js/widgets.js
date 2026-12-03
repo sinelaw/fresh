@@ -13,7 +13,12 @@ import { clustersOf, unitsOf, widthOf } from "./clusters.js";
  *   bold: Boolean | Undefined, dim: Boolean | Undefined, italic: Boolean | Undefined,
  *   underline: Boolean | Undefined, reversed: Boolean | Undefined, strike: Boolean | Undefined,
  * } */
-/** type WidgetEventOut = {widget_key: String, event_type: String, payload: Object, focus_key: String} */
+/** type WidgetEventOut = {
+ *   widget_key: String,
+ *   event_type: String,
+ *   payload: Object,
+ *   focus_key: String,
+ * } */
 /** type WidgetFrame = {
  *   plugin: String, panel: Number, rows: WidgetRun[][], cursor: Number[] | Null,
  *   focus_key: String, events: WidgetEventOut[], clipboard: String | Null,
@@ -96,7 +101,14 @@ function buttonOf(e) { return e.button === 2 ? "right" : e.button === 1 ? "middl
 // One of a plugin's panels: what the server last drew of it, and the
 // operations on it, sent in order.
 export class WidgetPanel {
-  /** method constructor(panels: WidgetPanels, plugin: String, id: Number, holder: WidgetHolder, spec: Object, options: Object) => Undefined */
+  /** method constructor(
+   *   panels: WidgetPanels,
+   *   plugin: String,
+   *   id: Number,
+   *   holder: WidgetHolder,
+   *   spec: Object,
+   *   options: Object,
+   * ) => Undefined */
   constructor(panels, plugin, id, holder, spec, options) {
     this.panels = panels;
     this.plugin = plugin;
@@ -194,7 +206,11 @@ export class WidgetPanel {
 export class WidgetPanels {
   // `hear(plugin, args)`: the plugin's `widget_event` hook, with `args`.
   // `themeKey()`: the theme the page shows. `report(text)`: a failure.
-  /** method constructor(hear: (String, Object) => Undefined, themeKey: () => String, report: (String) => Undefined) => Undefined */
+  /** method constructor(
+   *   hear: (String, Object) => Undefined,
+   *   themeKey: () => String,
+   *   report: (String) => Undefined,
+   * ) => Undefined */
   constructor(hear, themeKey, report) {
     this.hear = hear;
     this.themeKey = themeKey;
@@ -224,7 +240,13 @@ export class WidgetPanels {
   ofBuffer(id) { return [...this.panels.values()].filter((p) => p.holder.bufferId === id).slice(0, 1); }
 
   // A new panel (one of the same name goes first).
-  /** method mount(plugin: String, id: Number, holder: WidgetHolder, spec: Object, options: Object) => WidgetPanel */
+  /** method mount(
+   *   plugin: String,
+   *   id: Number,
+   *   holder: WidgetHolder,
+   *   spec: Object,
+   *   options: Object,
+   * ) => WidgetPanel */
   mount(plugin, id, holder, spec, options) {
     for (const old of this.get(plugin, id)) this.unmount(old);
     const p = new WidgetPanel(this, plugin, id, holder, spec, options);
