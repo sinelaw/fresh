@@ -517,7 +517,7 @@ impl Session {
         let mut docs = self.docs.lock().unwrap();
         let d = docs.get(doc)?;
         Ok(msg::Text {
-            text: d.text(start, end)?,
+            text: d.bytes(start, end)?.into(),
             version: d.version,
         })
     }
@@ -681,7 +681,7 @@ impl Session {
     /// terminal, which the workspace's other clients see too.
     pub fn term_spawn(
         &self,
-        size: (u16, u16),
+        size: portable_pty::PtySize,
         builder: portable_pty::CommandBuilder,
     ) -> Result<u64> {
         if !self.runs_terminals() {
@@ -709,8 +709,13 @@ impl Session {
     }
 
     /// Size terminal `id`.
-    pub fn term_resize(&self, id: u64, cols: u16, rows: u16) -> Result<()> {
-        self.terms.resize(&self.room, id, cols.max(2), rows.max(2))
+    pub fn term_resize(&self, id: u64, size: portable_pty::PtySize) -> Result<()> {
+        let size = portable_pty::PtySize {
+            cols: size.cols.max(2),
+            rows: size.rows.max(2),
+            ..size
+        };
+        self.terms.resize(&self.room, id, size)
     }
 
     /// What runs in terminal `id`.
@@ -981,7 +986,7 @@ impl Session {
                 let (command, resume) = (nonblank(r.command), nonblank(r.resume));
                 json!(msg::TermOpened {
                     term: self.open_terminal(
-                        (r.cols, r.rows),
+                        msg::pty_size(r.cols, r.rows, r.px_width, r.px_height),
                         r.name.as_deref(),
                         command.as_deref(),
                         resume.as_deref(),
@@ -1003,7 +1008,10 @@ impl Session {
             }
             "term.resize" => {
                 let r: msg::TermResize = args(op, m)?;
-                self.term_resize(r.term, r.cols, r.rows)?;
+                self.term_resize(
+                    r.term,
+                    msg::pty_size(r.cols, r.rows, r.px_width, r.px_height),
+                )?;
                 json!(msg::Empty {})
             }
             "term.attach" => {
@@ -1138,7 +1146,7 @@ impl Session {
     /// ([`Self::runs_terminals`]).
     pub fn open_terminal(
         &self,
-        size: (u16, u16),
+        size: portable_pty::PtySize,
         name: Option<&str>,
         command: Option<&str>,
         resume: Option<&str>,
@@ -1490,6 +1498,16 @@ impl Session {
     /// The language server sees the old URI closed and the new one opened;
     /// the document's clients get `doc.renamed` (`from`: the old path, or
     /// null) and `doc.saved`.
+    /// Write document `doc` to the file at `path`, which it is the
+    /// document of from then on; `overwrite` a file there.
+    pub fn doc_save_as(&self, doc: u64, path: &Path, overwrite: bool) -> Result<docs::DocInfo> {
+        self.save_as(msg::DocSaveAs {
+            doc,
+            path: path.to_string_lossy().into_owned(),
+            overwrite,
+        })
+    }
+
     fn save_as(&self, r: msg::DocSaveAs) -> Result<docs::DocInfo> {
         let path = self.ws.resolve(&r.path);
         let overwrite = r.overwrite;
@@ -1624,10 +1642,10 @@ impl Session {
         Ok(())
     }
 
-    /// Hand a newly opened document of an ordinary size to its language's
-    /// server, starting the server if it is installed.
+    /// Hand a newly opened text document of an ordinary size to its
+    /// language's server, starting the server if it is installed.
     fn lsp_open(&self, d: &mut docs::Doc) -> Result<()> {
-        if d.buffer.is_large_file() {
+        if d.buffer.is_large_file() || d.buffer.is_binary() {
             return Ok(());
         }
         let (Some(lang), Some(uri)) = (d.language_id().map(String::from), d.uri()) else {

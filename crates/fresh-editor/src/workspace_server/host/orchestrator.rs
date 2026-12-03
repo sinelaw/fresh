@@ -664,7 +664,9 @@ impl Orchestrator {
         // runs none).
         if r.trusted {
             for cmd in &resume {
-                if let Err(e) = s.open_terminal((120, 30), None, Some(cmd), Some(cmd)) {
+                if let Err(e) =
+                    s.open_terminal(msg::pty_size(120, 30, 0, 0), None, Some(cmd), Some(cmd))
+                {
                     eprintln!("workspace {}: {cmd}: {e}", r.id);
                 }
             }
@@ -758,7 +760,12 @@ impl Orchestrator {
             self.save();
         }
         let agent = match o.agent {
-            Some(cmd) => Some(session.open_terminal((120, 30), None, Some(cmd), o.agent_resume)?),
+            Some(cmd) => Some(session.open_terminal(
+                msg::pty_size(120, 30, 0, 0),
+                None,
+                Some(cmd),
+                o.agent_resume,
+            )?),
             None => None,
         };
         Ok((session, agent))
@@ -1915,8 +1922,13 @@ mod tests {
                 })
                 .unwrap();
             // An agent that ended is not taken up again.
-            w.open_terminal((80, 24), None, Some("true"), Some("echo never"))
-                .unwrap();
+            w.open_terminal(
+                msg::pty_size(80, 24, 0, 0),
+                None,
+                Some("true"),
+                Some("echo never"),
+            )
+            .unwrap();
             assert!(until(|| w.status()["terminals"][1]["state"] == "exited"));
             orch.shutdown();
             w.id

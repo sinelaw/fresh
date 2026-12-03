@@ -337,7 +337,7 @@ impl TextBuffer {
         if let Some(j) = self.journal.as_mut() {
             j.push(crate::model::journal::Prim::Ins {
                 pos: offset,
-                text: String::from_utf8_lossy(text).into_owned(),
+                text: text.to_vec().into(),
             });
         }
     }
@@ -801,6 +801,22 @@ impl TextBuffer {
                 "No file path associated with buffer",
             ))
         }
+    }
+
+    /// How many bytes saving the buffer writes: its text in its encoding,
+    /// with any BOM.
+    pub fn written_len(&self) -> io::Result<u64> {
+        if self.total_bytes() == 0 {
+            return Ok(0);
+        }
+        Ok(save::build_write_recipe(
+            &self.piece_tree,
+            &self.buffers,
+            &self.format,
+            &self.file_kind,
+            &self.persistence,
+        )?
+        .len())
     }
 
     /// Build a write recipe from the piece tree for saving.
@@ -1469,6 +1485,11 @@ impl TextBuffer {
     /// This is used for bulk operations like "replace all" where applying
     /// individual edits would be prohibitively slow.
     pub fn replace_content(&mut self, new_content: &str) {
+        self.replace_content_bytes(new_content.as_bytes());
+    }
+
+    /// [`Self::replace_content`] with exact bytes, which need not be UTF-8.
+    pub fn replace_content_bytes(&mut self, new_content: &[u8]) {
         let old_len = self.piece_tree.total_bytes();
         if let Some(j) = self.journal.as_mut() {
             if old_len > 0 {
@@ -1480,12 +1501,12 @@ impl TextBuffer {
             if !new_content.is_empty() {
                 j.push(crate::model::journal::Prim::Ins {
                     pos: 0,
-                    text: new_content.to_string(),
+                    text: new_content.to_vec().into(),
                 });
             }
         }
         let bytes = new_content.len();
-        let content_bytes = new_content.as_bytes().to_vec();
+        let content_bytes = new_content.to_vec();
 
         // Count line feeds in the new content
         let line_feed_cnt = content_bytes.iter().filter(|&&b| b == b'\n').count();
@@ -1574,7 +1595,7 @@ impl TextBuffer {
                 if !text.is_empty() {
                     j.push(crate::model::journal::Prim::Ins {
                         pos: *pos,
-                        text: text.to_string(),
+                        text: (*text).into(),
                     });
                 }
             }

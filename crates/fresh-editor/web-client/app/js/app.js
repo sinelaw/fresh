@@ -1432,7 +1432,15 @@ export class App {
     const ev /*: ServerEvent */ = news;
     if (ev.ev === "doc.ops") {
       const b = this.docs.get(ev.doc);
-      if (b) { b.onOps(ev, clientId()); this.renderBuffer(b.id); }
+      if (!b) return;
+      // Bytes that are not text (a binary file read again from disk): this
+      // client holds text, so it reads the document afresh instead.
+      if (ev.ops.some((o) => o.t === "ins" && typeof o.text !== "string")) {
+        rpc("doc.info", { doc: ev.doc }).then((info) => this.reloadedDoc(b, info), (e) => this.setStatus(failure(e)));
+        return;
+      }
+      b.onOps(ev, clientId());
+      this.renderBuffer(b.id);
       return;
     }
     if (ev.ev === "doc.indexing") {

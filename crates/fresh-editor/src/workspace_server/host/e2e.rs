@@ -120,6 +120,8 @@ async fn text_of(c: &Client, doc: u64) -> String {
     .await
     .unwrap()
     .text
+    .to_str_lossy()
+    .into_owned()
 }
 
 #[test]

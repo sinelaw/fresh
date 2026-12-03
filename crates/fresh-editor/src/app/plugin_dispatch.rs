@@ -3125,37 +3125,27 @@ impl Editor {
             tracing::warn!("SaveBufferToPath: refused {}: {refusal}", path.display());
             return;
         }
-        if let Some(state) = self
-            .windows
-            .get_mut(&self.active_window)
-            .map(|w| &mut w.buffers)
-            .expect("active window present")
-            .get_mut(&buffer_id)
-        {
-            // Save to the specified path
-            match state
-                .buffer
-                .save_to_file(&path, &self.dir_context.recovery_dir())
-            {
-                Ok(()) => {
-                    // Finalize the buffer that was saved, which need not be
-                    // the active one: finalizing the active buffer deleted
-                    // the hot-exit entry of a buffer still holding unsaved
-                    // work, left the saved one marked for a backup, and ran
-                    // the saved buffer's on-save actions on the active one.
-                    if let Err(e) = self.finalize_save_buffer(buffer_id, Some(path), false) {
-                        tracing::warn!("Failed to finalize save: {}", e);
-                    }
-                    tracing::debug!("Saved buffer {:?} to path", buffer_id);
-                }
-                Err(e) => {
-                    self.handle_set_status(format!("Error saving: {}", e));
-                    tracing::error!("Failed to save buffer to path: {}", e);
-                }
-            }
-        } else {
+        if !self.buffers().contains_key(&buffer_id) {
             self.handle_set_status(format!("Buffer {:?} not found", buffer_id));
             tracing::warn!("SaveBufferToPath: buffer {:?} not found", buffer_id);
+            return;
+        }
+        match self.save_shared_doc_as(self.active_window, buffer_id, &path) {
+            Ok(()) => {
+                // Finalize the buffer that was saved, which need not be
+                // the active one: finalizing the active buffer deleted
+                // the hot-exit entry of a buffer still holding unsaved
+                // work, left the saved one marked for a backup, and ran
+                // the saved buffer's on-save actions on the active one.
+                if let Err(e) = self.finalize_save_buffer(buffer_id, Some(path), false) {
+                    tracing::warn!("Failed to finalize save: {}", e);
+                }
+                tracing::debug!("Saved buffer {:?} to path", buffer_id);
+            }
+            Err(e) => {
+                self.handle_set_status(format!("Error saving: {}", e));
+                tracing::error!("Failed to save buffer to path: {}", e);
+            }
         }
     }
 

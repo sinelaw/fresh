@@ -245,6 +245,7 @@ impl Doc {
             encoding: self.buffer.encoding().display_name().to_string(),
             line_ending: self.buffer.line_ending().display_name().to_string(),
             readonly: self.readonly,
+            binary: self.buffer.is_binary(),
         }
     }
 
@@ -373,13 +374,17 @@ impl Doc {
     }
 
     pub fn text(&mut self, start: usize, end: usize) -> Result<String> {
+        Ok(String::from_utf8_lossy(&self.bytes(start, end)?).into_owned())
+    }
+
+    /// The exact bytes from `start` to `end`.
+    pub fn bytes(&mut self, start: usize, end: usize) -> Result<Vec<u8>> {
         let end = end.min(self.len());
         let start = start.min(end);
         if end - start > READ_CAP {
             fail!(TooLarge, "range too large");
         }
-        let b = self.read(start, end - start)?;
-        Ok(String::from_utf8_lossy(&b).into_owned())
+        self.read(start, end - start)
     }
 
     /// Next occurrence of `query` at or after `from` (wrapping), or before
@@ -445,6 +450,13 @@ impl Doc {
         prims: Vec<Prim>,
         lsp_positions: bool,
     ) -> Result<Vec<Applied>> {
+        if self.buffer.is_binary() {
+            fail!(
+                Binary,
+                "{} is a binary file: it is not edited",
+                self.display()
+            );
+        }
         if base > self.version {
             fail!(
                 BadRequest,
@@ -519,7 +531,7 @@ impl Doc {
                 applied.push(Applied {
                     prim: Prim::Ins {
                         pos,
-                        text: text.to_string(),
+                        text: text.into(),
                     },
                     newlines: count_newlines(text.as_bytes()),
                     lsp,
@@ -541,9 +553,9 @@ impl Doc {
                     }
                     let lsp = lsp_positions.then(|| {
                         let at = self.buffer.position_to_lsp_position(*pos);
-                        (at, at, text.clone())
+                        (at, at, text.to_str_lossy().into_owned())
                     });
-                    self.buffer.insert(*pos, text);
+                    self.buffer.insert_bytes(*pos, text.to_vec());
                     applied.push(Applied {
                         prim: p.clone(),
                         newlines: count_newlines(text.as_bytes()),
@@ -653,9 +665,6 @@ impl Docs {
             b.set_file_path(path.clone());
             b
         };
-        if buffer.is_binary() {
-            fail!(Binary, "{} is a binary file", path.display());
-        }
         self.next_id += 1;
         let id = self.next_id;
         let language = languages::of_path(&path, buffer.first_line_lossy().as_deref());
@@ -904,10 +913,10 @@ fn bulk_groups(prims: &[Prim], len: usize) -> Option<Vec<(usize, usize, &str)>> 
     while i < prims.len() {
         let (pos, del, text, used) = match (&prims[i], prims.get(i + 1)) {
             (Prim::Del { pos, len }, Some(Prim::Ins { pos: at, text })) if at == pos => {
-                (*pos, *len, text.as_str(), 2)
+                (*pos, *len, std::str::from_utf8(text).ok()?, 2)
             }
             (Prim::Del { pos, len }, _) => (*pos, *len, "", 1),
-            (Prim::Ins { pos, text }, _) => (*pos, 0, text.as_str(), 1),
+            (Prim::Ins { pos, text }, _) => (*pos, 0, std::str::from_utf8(text).ok()?, 1),
         };
         let limit = groups.last().map_or(len, |g| g.0);
         let before = groups.last().is_none_or(|g| pos < g.0);

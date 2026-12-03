@@ -49,7 +49,7 @@ pub fn diff_prims(old: &str, new: &str) -> Vec<Prim> {
         if !ins.is_empty() {
             out.push(Prim::Ins {
                 pos,
-                text: ins.to_string(),
+                text: ins.into(),
             });
         }
     }
@@ -61,7 +61,7 @@ pub fn apply_prims(text: &str, prims: &[Prim]) -> String {
     let mut t = text.to_string();
     for p in prims {
         match p {
-            Prim::Ins { pos, text } => t.insert_str(*pos, text),
+            Prim::Ins { pos, text } => t.insert_str(*pos, &text.to_str_lossy()),
             Prim::Del { pos, len } => {
                 t.replace_range(*pos..pos + len, "");
             }

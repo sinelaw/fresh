@@ -458,6 +458,21 @@ impl SharedDocs {
         Ok(OpenedDoc { info, text, events })
     }
 
+    /// A new untitled document, followed: the one a buffer with no file
+    /// becomes to be saved as one.
+    pub fn create(&self) -> anyhow::Result<OpenedDoc> {
+        let info = match &self.link {
+            Link::InProcess { session } => session.doc_new(self.client.id()),
+            Link::Remote { .. } => self.call(&msg::DocNew {})?,
+        };
+        let events = self.client.follow(Route::Doc(info.doc));
+        Ok(OpenedDoc {
+            info,
+            text: None,
+            events,
+        })
+    }
+
     /// Send an edit made against version `base`; the server's `doc.ops`
     /// for it is the acknowledgement.
     pub fn edit(&self, doc: u64, base: u64, ops: Vec<crate::model::ot::Prim>) {
@@ -481,6 +496,20 @@ impl SharedDocs {
             return session.doc_save(doc, true);
         }
         self.call(&msg::DocSave { doc, force: true })
+    }
+
+    /// Have the server write the document to the file at `path`, which it
+    /// is the document of from then on (every client's), after every edit
+    /// sent before. The user agreed to overwrite a file there.
+    pub fn save_as(&self, doc: u64, path: &Path) -> anyhow::Result<msg::DocInfo> {
+        match &self.link {
+            Link::InProcess { session } => session.doc_save_as(doc, path, true),
+            Link::Remote { .. } => self.call(&msg::DocSaveAs {
+                doc,
+                path: path.to_string_lossy().into_owned(),
+                overwrite: true,
+            }),
+        }
     }
 
     /// Have the server read the document's file again: its text replaces
@@ -625,6 +654,14 @@ impl SharedDocs {
         }
     }
 
+    /// [`Self::check_disk`], on the calling thread (a server elsewhere
+    /// follows its files itself).
+    pub fn check_disk_blocking(&self) {
+        if let Link::InProcess { session } = &self.link {
+            session.check_disk_now();
+        }
+    }
+
     /// The workspace's language servers, for the editor's window whose
     /// client messages go to `bridge` (a server in this process only: one
     /// elsewhere runs them for its own clients).
@@ -721,7 +758,7 @@ trait TermLink: Send + Sync {
         to: Arc<TermShared>,
     ) -> anyhow::Result<u64>;
     fn input(&self, term: u64, data: &[u8]) -> anyhow::Result<()>;
-    fn resize(&self, term: u64, cols: u16, rows: u16) -> anyhow::Result<()>;
+    fn resize(&self, term: u64, size: portable_pty::PtySize) -> anyhow::Result<()>;
     fn close(&self, term: u64) -> anyhow::Result<()>;
     /// What runs in it, as its PTY tells (a server elsewhere: unknown).
     fn processes(&self, _term: u64) -> crate::workspace_server::host::terminal::TermProcesses {
@@ -764,6 +801,8 @@ impl TermLink for RemoteTerms {
         let req = msg::TermOpen {
             cols: size.cols,
             rows: size.rows,
+            px_width: size.pixel_width,
+            px_height: size.pixel_height,
             name: None,
             command,
             resume: None,
@@ -821,9 +860,15 @@ impl TermLink for RemoteTerms {
         Ok(())
     }
 
-    fn resize(&self, term: u64, cols: u16, rows: u16) -> anyhow::Result<()> {
+    fn resize(&self, term: u64, size: portable_pty::PtySize) -> anyhow::Result<()> {
         let client = self.client.clone();
-        let req = msg::TermResize { term, cols, rows };
+        let req = msg::TermResize {
+            term,
+            cols: size.cols,
+            rows: size.rows,
+            px_width: size.pixel_width,
+            px_height: size.pixel_height,
+        };
         self.runtime
             .block_on(async move { client.call(&req).await })?;
         Ok(())
@@ -847,7 +892,7 @@ impl TermLink for SessionTerms {
         cmd: portable_pty::CommandBuilder,
         to: Arc<TermShared>,
     ) -> anyhow::Result<u64> {
-        let id = self.0.term_spawn((size.cols, size.rows), cmd)?;
+        let id = self.0.term_spawn(size, cmd)?;
         let out = self.0.term_tap(id)?;
         std::thread::Builder::new()
             .name("workspace-term".into())
@@ -865,8 +910,8 @@ impl TermLink for SessionTerms {
         self.0.term_input(term, data)
     }
 
-    fn resize(&self, term: u64, cols: u16, rows: u16) -> anyhow::Result<()> {
-        self.0.term_resize(term, cols, rows)
+    fn resize(&self, term: u64, size: portable_pty::PtySize) -> anyhow::Result<()> {
+        self.0.term_resize(term, size)
     }
 
     fn close(&self, term: u64) -> anyhow::Result<()> {
@@ -999,7 +1044,7 @@ impl portable_pty::MasterPty for ServerMaster {
     fn resize(&self, size: portable_pty::PtySize) -> anyhow::Result<()> {
         *self.0.size.lock().unwrap_or_else(|e| e.into_inner()) = size;
         if let Some(term) = self.0.term() {
-            self.0.link.resize(term, size.cols, size.rows)?;
+            self.0.link.resize(term, size)?;
         }
         Ok(())
     }
@@ -1246,6 +1291,8 @@ mod tests {
         .await
         .unwrap()
         .text
+        .to_str_lossy()
+        .into_owned()
     }
 
     /// A window is a client of the process's workspace server, in process:

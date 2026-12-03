@@ -1390,10 +1390,9 @@ pub struct Editor {
     /// Pending Save-As queue for the "save and quit" flow.
     ///
     // `last_auto_revert_poll`, `last_file_tree_poll`, `git_index_resolved`,
-    // `dir_mod_times`, `pending_file_poll_rx`, `pending_dir_poll_rx`
-    // all moved onto `Window` — auto-revert and file-tree change
-    // detection are per-window, paired with the already-per-window
-    // `file_mod_times`.
+    // `dir_mod_times`, `pending_dir_poll_rx` all moved onto `Window` —
+    // the disk poll's pacing and file-tree change detection are
+    // per-window.
     /// File open dialog state (when PromptType::OpenFile is active)
     // `file_open_state` moved onto `Window`.
 

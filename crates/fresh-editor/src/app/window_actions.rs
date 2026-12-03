@@ -663,7 +663,7 @@ impl crate::app::Editor {
     /// Switch the active window to `id`.
     ///
     /// Pointer write: every per-window field
-    /// (panel_ids / file_mod_times / file_explorer / lsp / splits)
+    /// (panel_ids / file_explorer / lsp / splits)
     /// already lives on `Window`, so flipping `active_window` is the
     /// whole switch. Diving into a never-activated window seeds it
     /// with a fresh empty buffer + SplitManager so the renderer

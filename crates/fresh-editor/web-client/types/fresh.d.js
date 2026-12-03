@@ -3,6 +3,8 @@
 
 // An edit primitive over byte offsets (ot.js); an edit is a sequence of them.
 /** type Op = {t: "ins", pos: Number, text: String} | {t: "del", pos: Number, len: Number} */
+// The server sends an insert's text as `{raw: [byte]}` when it is not UTF-8
+// (a binary file read again): see `onEvent`.
 // An op as a document's log has it: with the newlines it inserted or
 // deleted (`doc.ops`).
 /** type LoggedOp =
@@ -666,6 +668,7 @@
  *   encoding: String,
  *   line_ending: String,
  *   readonly: Boolean,
+ *   binary: Boolean,
  * } */
 
 // A buffer's replica of a server document (buffer.js): the log version

@@ -1081,8 +1081,7 @@ impl Editor {
             .insert(buffer_id, metadata);
 
         // Wire the buffer into a tab on the preferred split, mirroring
-        // the host-file path. Skip `watch_file` — there's no host
-        // file to inotify, and the spawned-fetch is one-shot.
+        // the host-file path.
         let target_split = self.active_window().preferred_split_for_file();
         let line_wrap = self.active_window().resolve_line_wrap_for_buffer(buffer_id);
         let wrap_column = self
@@ -1268,8 +1267,16 @@ impl crate::app::window::Window {
             .configure_for_line_numbers(self.resources.config.editor.line_numbers);
         state.apply_occurrence_highlight(self.resources.config.editor.highlight_occurrences);
 
-        // A workspace server's document, when this window works through one.
-        let shared = self.open_shared_doc(&mut state, path);
+        // The workspace server's document of the file. One the server
+        // cannot hold is shown, not edited: nothing but the server writes it.
+        let shared = match self.open_shared_doc(&mut state, path) {
+            Ok(shared) => shared,
+            Err(e) => {
+                state.editing_disabled = true;
+                self.status_message = Some(format!("{}: read-only: {e:#}", path.display()));
+                None
+            }
+        };
 
         self.buffers.insert(buffer_id, state);
         self.event_logs
@@ -1637,9 +1644,6 @@ impl crate::app::window::Window {
                 "buffer_id": buffer_id.0
             }),
         );
-
-        // Track file for auto-revert and conflict detection
-        self.watch_file(path);
 
         // Fire AfterFileOpen hook for plugins — but not for preview opens
         // (file-explorer browse, live-grep overlay). A preview is "just

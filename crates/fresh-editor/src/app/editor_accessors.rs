@@ -1030,22 +1030,6 @@ impl Editor {
         self.last_watch_response_for_test.as_ref()
     }
 
-    /// Inject an mtime entry into the active session's mod-time
-    /// cache. Used by tests to populate `Window.file_mod_times`
-    /// without going through real file I/O. (Pre-0b this was
-    /// reaching the warm-swap stash; post-0b it's a direct
-    /// insert into the active window's cache.)
-    #[doc(hidden)]
-    pub fn insert_mtime_for_test(&mut self, path: std::path::PathBuf, t: std::time::SystemTime) {
-        self.file_mod_times_mut().insert(path, t);
-    }
-
-    /// Whether the active session's mtime cache contains `path`.
-    #[doc(hidden)]
-    pub fn has_mtime_for_test(&self, path: &std::path::Path) -> bool {
-        self.file_mod_times().contains_key(path)
-    }
-
     /// Mutable access to the active session. Used by lifecycle code
     /// that re-targets per-session state (renaming, etc.). Same
     /// panic invariant as `active_window()`.
@@ -1177,22 +1161,6 @@ impl Editor {
     /// Mutable handle to the active window's panel-id map.
     pub(crate) fn panel_ids_mut(&mut self) -> &mut std::collections::HashMap<String, BufferId> {
         &mut self.active_window_mut().panel_ids
-    }
-
-    /// Active window's open-file mtime cache. Auto-revert only
-    /// fires for files in the active window — dormant windows
-    /// keep their mtime snapshot until the next dive.
-    pub(crate) fn file_mod_times(
-        &self,
-    ) -> &std::collections::HashMap<std::path::PathBuf, std::time::SystemTime> {
-        &self.active_window().file_mod_times
-    }
-
-    /// Mutable handle to the active window's mtime cache.
-    pub(crate) fn file_mod_times_mut(
-        &mut self,
-    ) -> &mut std::collections::HashMap<std::path::PathBuf, std::time::SystemTime> {
-        &mut self.active_window_mut().file_mod_times
     }
 
     /// Active window's file-explorer view (`None` if it's never been
