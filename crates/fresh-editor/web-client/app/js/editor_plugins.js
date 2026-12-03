@@ -113,7 +113,9 @@ export class EditorPlugins {
     const editor = this.editorFor(p.name, p.strings, scope);
     const registerHandler = (name, f) => { scope[name] = f; };
     try {
-      new Function("editor", "getEditor", "registerHandler", "globalThis", p.js)(editor, () => editor, registerHandler, scope);
+      // `editor` is the plugin's own (`const editor = getEditor()`), as in
+      // the editor's runtime, where it is a global the plugin shadows.
+      new Function("getEditor", "registerHandler", "globalThis", p.js)(() => editor, registerHandler, scope);
     } catch (e) {
       this.app.report(`plugin ${p.name}: ${failure(e)}`);
     }
