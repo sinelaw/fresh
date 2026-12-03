@@ -356,9 +356,12 @@ test("markdown_compose's document: setext headings, list items where the source 
   const para = doc.locator("p", { hasText: "wrapping words" });
   const box = await para.boundingBox();
   expect(box.height).toBeGreaterThan(60);
-  await page.mouse.click(box.x + 2, box.y + 8);
   const caret = page.locator(".pane.active .doc-carets .caret");
   const at = async () => caret.evaluate((el) => ({ x: parseFloat(el.style.left), y: parseFloat(el.style.top) }));
+  // The caret is at the document's end (Ctrl+End) until the click lands.
+  const before = await at();
+  await page.mouse.click(box.x + 2, box.y + 8);
+  await expect.poll(async () => (await at()).y).not.toBe(before.y);
   const start = await at();
   await ed.press("End");
   await expect.poll(async () => (await at()).x).toBeGreaterThan(start.x + 100);
