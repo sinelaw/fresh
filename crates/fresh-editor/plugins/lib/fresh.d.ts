@@ -6820,11 +6820,11 @@ interface EditorAPI {
 	* directories are created as needed. Returns false if the path already
 	* exists — use `replaceFile` to replace a file deliberately.
 	* 
+	* @param content - UTF-8 string to write
+	* 
 	* The web client answers with a promise of the same value (its files
 	* are the workspace server's), so a plugin that runs there awaits it;
 	* awaiting the editor's answer costs nothing.
-	* 
-	* @param content - UTF-8 string to write
 	*/
 	writeFile(path: string | LocalPath | WindowPath | AuthorityPath, content: string): boolean;
 	/**

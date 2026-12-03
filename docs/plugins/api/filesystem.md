@@ -46,6 +46,7 @@ Write file contents to a NEW file on the path's filesystem. Parent
 directories are created as needed. Returns false if the path already
 exists — use `replaceFile` to replace a file deliberately.
 
+
 The web client answers with a promise of the same value (its files
 are the workspace server's), so a plugin that runs there awaits it;
 awaiting the editor's answer costs nothing.
