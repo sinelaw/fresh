@@ -559,8 +559,9 @@ to the clients of the workspace they concern; and to every client,
 `workspace.changed` (`{workspace}`: its name, folder, pin, or a retry),
 `orchestrator.folders` (`{folders}`) and `workspace.status` (`{workspace:
 id, status}`, when it changes). A workspace entry: `{id, name, label,
-root, host, folder, pinned, created, worktree, status, error}` — `label`
-the user's name, `error` (and no `status`) for one that could not be
+root, host, remote, folder, pinned, created, worktree, status, error}` —
+`label` the user's name, `remote` (`{kind, detail, connected}`, null on
+this machine) as the editor's `listWindows` names one on another machine, `error` (and no `status`) for one that could not be
 opened again.
 
 A workspace's `status`: `trusted`; `docs` and `modified` (open and unsaved

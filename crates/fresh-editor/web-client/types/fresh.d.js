@@ -1022,6 +1022,10 @@
 // A machine the user declared, or a host found in ~/.ssh/config
 // (`ssh_config`): its name and how it is reached.
 /** type Machine = {name: String, host: HostSpec, ssh_config: Boolean} */
+// A workspace on another machine as the editor's `listWindows` names it
+// (`WindowInfo.remote`): "ssh" or "kubernetes", who and where, and whether
+// it is connected.
+/** type RemoteBackend = {kind: String, detail: String, connected: Boolean} */
 /** type WorkspaceEntry = {
  *   id: Number,
  *   stable_id: String,
@@ -1029,6 +1033,7 @@
  *   label: String | Null,
  *   root: String,
  *   host: HostSpec,
+ *   remote: RemoteBackend | Null,
  *   folder: String,
  *   pinned: Boolean,
  *   created: Number,

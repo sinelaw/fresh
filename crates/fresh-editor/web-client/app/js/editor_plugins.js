@@ -38,10 +38,10 @@ function windowOf(app) {
 }
 // The editor's windows (`listWindows`): the server's workspaces, each as
 // the editor's `WindowInfo` (its project: the repository it is a worktree
-// of, else its root).
+// of, else its root; `remote` for one on another machine).
 /** function windowsOf(app: App) => Object[] */
 function windowsOf(app) {
-  return app.orchestrator.list.map((w) => ({ id: w.id, stable_id: w.stable_id, label: w.name, root: w.root, project_path: w.worktree === null ? w.root : w.worktree.repo }));
+  return app.orchestrator.list.map((w) => ({ id: w.id, stable_id: w.stable_id, label: w.name, root: w.root, project_path: w.worktree === null ? w.root : w.worktree.repo, ...(w.remote === null ? {} : { remote: w.remote }) }));
 }
 
 // The editor's hooks (`editor.on`) this client fires, each with what it

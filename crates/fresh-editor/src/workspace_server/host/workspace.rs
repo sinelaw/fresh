@@ -308,6 +308,9 @@ impl Workspace {
             "id": self.id, "stable_id": m.stable_id, "name": self.name(), "label": m.name,
             "root": self.ws.root.to_string_lossy(),
             "host": crate::workspace_server::host::authority::HostSpec::of(&m.host),
+            // On another machine: how the editor's `listWindows` names it
+            // (`remote`), connected while it is open here.
+            "remote": m.host.remote_backend_info(true),
             "folder": m.folder, "pinned": m.pinned,
             "created": m.created, "worktree": m.worktree, "status": self.status(), "error": null,
         })

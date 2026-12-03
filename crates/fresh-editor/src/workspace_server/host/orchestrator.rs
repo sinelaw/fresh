@@ -1904,6 +1904,9 @@ fn asleep_entry(r: &Record, why: Option<&str>) -> Value {
     json!({
         "id": r.id, "stable_id": r.meta.stable_id, "name": name, "label": r.meta.name, "root": r.root,
         "host": HostSpec::of(&r.meta.host),
+        // On another machine: how the editor's `listWindows` names it
+        // (`remote`), not connected while asleep.
+        "remote": r.meta.host.remote_backend_info(false),
         "folder": r.meta.folder, "pinned": r.meta.pinned, "created": r.meta.created,
         "worked": r.meta.worked, "worktree": r.meta.worktree, "status": null, "error": why,
     })
@@ -2027,6 +2030,31 @@ mod tests {
     use crate::workspace_server::host::error::code_of;
     use std::time::{Duration, Instant};
     use tokio::sync::mpsc::UnboundedReceiver;
+
+    /// A workspace on another machine says so as the editor's
+    /// `listWindows` does (`remote`); one here says nothing.
+    #[test]
+    fn a_remote_workspace_is_listed_as_the_editor_lists_it() {
+        let ssh = HostSpec::Ssh {
+            target: "deploy@build-01:2222".into(),
+            identity: None,
+            options: vec![],
+        };
+        let record = |host: &HostSpec| Record {
+            id: 7,
+            root: "/srv/app".into(),
+            trusted: true,
+            meta: Meta::new(host.spec(None).unwrap().unwrap()),
+        };
+        assert_eq!(
+            asleep_entry(&record(&ssh), None)["remote"],
+            json!({"kind": "ssh", "detail": "deploy@build-01", "connected": false})
+        );
+        assert_eq!(
+            asleep_entry(&record(&HostSpec::Local), None)["remote"],
+            Value::Null
+        );
+    }
 
     fn open(orch: &Orchestrator, root: &Path, trusted: bool) -> Arc<Workspace> {
         orch.open(&Open::new(HostSpec::Local, root.to_str().unwrap(), trusted))
