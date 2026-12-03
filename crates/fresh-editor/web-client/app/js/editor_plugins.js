@@ -223,6 +223,10 @@ export class EditorPlugins {
     const scope = Object.create(globalThis);
     this.scopes.set(p.name, scope);
     const editor = this.editorFor(p.name, p.strings, scope);
+    // A global of the plugin's, as the editor's runtime sets it in each
+    // plugin's context: library code (lib/widgets.ts's `WidgetPanel`)
+    // reads `globalThis.editor` rather than calling `getEditor()`.
+    scope.editor = editor;
     const registerHandler = (name, f) => { scope[name] = f; };
     try {
       // `editor` is the plugin's own (`const editor = getEditor()`), as in
