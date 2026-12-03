@@ -15,12 +15,11 @@
 // focus and caret from render to render by its key. Lists are virtualised
 // (any number of items) and keyboard-navigable.
 
-import { $, setClass, escapeHtml, within } from "./dom.js";
 import { listOf, found, some, none } from "./maybe.js";
 import { color } from "./highlight.js";
 import { makeMenu, menuSpec } from "./menu.js";
-import { mount } from "../tree/tree.js";
-import { domBackend, drag } from "../tree/dom.js";
+import { drag } from "../tree/dom.js";
+import { Chrome } from "./chrome.js";
 
 // ---------------------------------------------------------------- elements
 //
@@ -145,22 +144,26 @@ const ROW_H = 22;
 // a skin with a wider frame says its own in `--field-inset`).
 const FIELD_INSET = 7;
 
+// A place panels go (`PanelOptions.place`).
+/** type Place = String */
+
 export class UIKit {
   // `editor` (main.js): focus back to the editor, and redraw its panes
-  // (the dock took or gave room).
-  constructor(editor) {
-    const port /*: UIKitEditor */ = editor;
-    this.editor = port;
+  // (the dock took or gave room); `chrome`: the page, which draws the
+  // panels (its `dock` part is `UIKit.dock`).
+  /** method constructor(editor: UIKitEditor, chrome: Chrome) => Undefined */
+  constructor(editor, chrome) {
+    this.editor = editor;
+    this.chrome = chrome;
+    /** this.panels: Map<String, Panel> */
     this.panels = new Map();
-    this.dock = $("#dock");
-    this.dockTabs = this.dock.querySelector(".dock-tabs");
-    this.dockBody = this.dock.querySelector(".dock-body");
-    this.side = $("#side-panels");
-    this.right = $("#right-dock");
-    this.left = $("#left-dock");
-    this.bar = $("#bar");
     this.activeDock = []; // the dock's panel shown: a list of at most one
     this.contexts = []; // the open context menu: a list of at most one
+    // Whether the sidebar is shown (the user hides it; its panels stay).
+    this.sidebarShown = true;
+    // When the last press in a panel was (its event's time), so the
+    // backdrop it bubbles on to knows it was not its own.
+    this.pressedIn = -1;
   }
 
   // A PanelOptions (types/fresh.d.js): place "bottom" | "sidebar" | "left"
@@ -171,7 +174,6 @@ export class UIKit {
     const had = this.panels.get(id);
     if (had !== undefined) { had.show(); return had; }
     const p = new Panel(this, id, title, place, onClose);
-    p.listen();
     this.panels.set(id, p);
     p.show();
     return p;
@@ -182,6 +184,22 @@ export class UIKit {
   shown(id) {
     const p = this.panels.get(id);
     return p === undefined ? none() : some(p);
+  }
+
+  // The panels in `place`, in the order they were made.
+  /** method placed(place: Place) => Panel[] */
+  placed(place) { return [...this.panels.values()].filter((p) => p.place === place); }
+
+  // Whether `place` holds a panel (an empty place is hidden).
+  /** method docked(place: Place) => Boolean */
+  docked(place) { return this.placed(place).length > 0; }
+
+  // Show the sidebar or hide it.
+  /** method showSidebar(on: Boolean) => Undefined */
+  showSidebar(on) {
+    this.sidebarShown = on;
+    this.chrome.mark();
+    this.editor.redraw();
   }
 
   // A context menu of MenuItems (menu.js) at {x, y}; it has the keyboard
@@ -233,27 +251,46 @@ export class UIKit {
   }
 
   // Show `shown` in the dock (a list of at most one panel; none: none).
+  /** method dockShow(shown: Panel[]) => Undefined */
   dockShow(shown) {
     this.activeDock = shown;
-    for (const x of this.panels.values()) if (x.place === "bottom") x.el.style.display = shown.includes(x) ? "flex" : "none";
-    setClass(this.dock, "hidden", ![...this.panels.values()].some((x) => x.place === "bottom"));
-    this.renderDockTabs();
+    this.chrome.mark();
     this.editor.redraw();
   }
-  renderDockTabs() {
-    this.dockTabs.innerHTML = "";
-    for (const p of this.panels.values()) {
-      if (p.place !== "bottom") continue;
-      const t = document.createElement("div");
-      t.className = "tab" + (this.activeDock.includes(p) ? " active" : "");
-      t.textContent = p.title;
-      t.onmousedown = (e) => { e.preventDefault(); this.dockShow([p]); p.focusFirst(); };
-      const x = document.createElement("span");
-      x.className = "x";
-      x.textContent = "×";
-      x.onmousedown = (e) => { e.preventDefault(); e.stopPropagation(); p.close(); };
-      t.appendChild(x);
-      this.dockTabs.appendChild(t);
+
+  // The panels in `place`, drawn into it by the page. The bottom dock has
+  // its panels' tabs over the one shown (the others are kept, hidden, as
+  // they were).
+  /** method dock(b: Builder, place: Place) => Undefined */
+  dock(b, place) {
+    if (place !== "bottom") {
+      for (const p of this.placed(place)) p.view(b, true);
+      return;
+    }
+    b.open("div", "dock-tabs", "dock-tabs");
+    for (const p of this.placed("bottom")) {
+      b.open("div", p.id, "tab" + (this.activeDock.includes(p) ? " active" : ""));
+      b.text(p.title);
+      b.on("mousedown", (e) => { e.preventDefault(); this.dockShow([p]); p.focusFirst(); });
+      b.leaf("span", "x", "x", "×");
+      b.on("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); p.close(); });
+      b.close();
+    }
+    b.close();
+    b.open("div", "dock-body", "dock-body");
+    for (const p of this.placed("bottom")) p.view(b, this.activeDock.includes(p));
+    b.close();
+  }
+
+  // The dialogs, each over a backdrop that closes it when pressed.
+  /** method dialogs(b: Builder) => Undefined */
+  dialogs(b) {
+    for (const p of this.placed("dialog")) {
+      b.open("div", `dialog-${p.id}`, "backdrop");
+      // A press on the backdrop, not one that reached it from the panel.
+      b.on("mousedown", (e) => { if (e.timeStamp !== this.pressedIn) p.close(); });
+      p.view(b, true);
+      b.close();
     }
   }
 }
@@ -306,118 +343,129 @@ function noGroups() { return new Map(); }
 // whether it holds a box.
 /** type Joined = {path: String, field: Boolean} */
 
-let panelBodies = 0;
+// A button in a panel's head, before its close.
+/** type PanelAction = {icon: String, title: String, run: () => Undefined} */
 
 class Panel {
+  /** method constructor(
+   *   kit: UIKit,
+   *   id: String,
+   *   title: String,
+   *   place: Place,
+   *   onClose: (() => Undefined) | Null,
+   * ) => Undefined */
   constructor(kit, id, title, place, onClose) {
     this.kit = kit;
     this.id = id;
     this.title = title;
     this.place = place;
-    /** this.onClose: (() => Undefined) | Null */
     this.onClose = onClose;
-    this.el = document.createElement("div");
-    this.el.className = `panel panel-${place}`;
-    this.el.tabIndex = -1;
-    this.body = document.createElement("div");
-    this.body.className = "panel-body";
-    panelBodies += 1;
-    this.body.id = `panel-body-${panelBodies}`;
-    this.backdrop = place === "dialog" ? document.createElement("div") : null;
-    if (place === "sidebar" || place === "left" || place === "right" || place === "dialog") {
-      const head = document.createElement("div");
-      head.className = "panel-head";
-      head.innerHTML = `<span class="t">${escapeHtml(title)}</span><span class="x" title="Close">×</span>`;
-      this.el.appendChild(head);
-    }
-    this.el.appendChild(this.body);
-    const backdrop = this.backdrop;
-    if (backdrop) {
-      backdrop.className = "backdrop";
-      backdrop.appendChild(this.el);
-      document.body.appendChild(backdrop);
-    } else if (place === "bottom") kit.dockBody.appendChild(this.el);
-    else if (place === "sidebar") kit.side.appendChild(this.el);
-    else if (place === "left") kit.left.appendChild(this.el);
-    else if (place === "right") kit.right.appendChild(this.el);
-    else if (place === "bar") kit.bar.appendChild(this.el);
-    // Its contents, drawn into its body (in the page now).
+    // Its head's buttons, its own keys (a part's, before Escape's), and a
+    // focus asked for the panel itself (it has no control to take it).
+    /** this.headActions: PanelAction[] */
+    this.headActions = [];
+    /** this.keys: ((Ev) => Undefined)[] */
+    this.keys = [];
+    this.focusSelf = false;
+    // Whether the keyboard is in the panel.
+    this.holdsFocus = false;
+    // Its contents, drawn by the page.
     this.contents = new PanelView({ drop: (items, d, closed) => { kit.drop(items, d, closed); }, closeMenu: () => { kit.closeMenu(); } });
-    this.contents.attach(domBackend(this.body.id));
+    this.contents.drawnBy(kit.chrome);
   }
 
-  // Take the close button, Escape and a dialog's backdrop (once, after
-  // `new`).
-  listen() {
-    const x = this.el.querySelector(".panel-head .x");
-    if (x) x.onmousedown = (e) => { e.preventDefault(); this.close(); };
+  // The panel, `shown` or kept hidden as it is (a dock's panel behind
+  // another's tab).
+  /** method view(b: Builder, shown: Boolean) => Undefined */
+  view(b, shown) {
+    const place = this.place;
+    b.open("div", this.id, `panel panel-${place}`);
+    b.attr("tabindex", "-1");
+    if (place === "bottom") b.style("display", shown ? "flex" : "none");
+    if (this.focusSelf) {
+      this.focusSelf = false;
+      b.prop("focus", "true");
+      this.kit.chrome.once();
+    }
     // Escape closes a dialog or a bar; from a docked panel it goes back to
     // the editor, leaving the panel where it is.
-    this.el.addEventListener("keydown", (e) => {
+    b.on("mousedown", (e) => { this.kit.pressedIn = e.timeStamp; });
+    b.on("focusin", (_e) => { this.holdsFocus = true; });
+    b.on("focusout", (_e) => { this.holdsFocus = false; });
+    b.on("keydown", (e) => {
+      for (const k of this.keys) k(e);
       if (e.key !== "Escape") return;
       e.preventDefault();
       e.stopPropagation();
-      if (this.place === "dialog" || this.place === "bar") this.close();
+      if (place === "dialog" || place === "bar") this.close();
       else this.kit.editor.focus();
     });
-    const backdrop = this.backdrop;
-    if (backdrop) backdrop.onmousedown = (e) => { if (e.target === backdrop) this.close(); };
+    if (place === "sidebar" || place === "left" || place === "right" || place === "dialog") {
+      b.open("div", "head", "panel-head");
+      b.leaf("span", "t", "t", this.title);
+      if (this.headActions.length > 0) {
+        b.open("span", "actions", "panel-actions");
+        for (const a of this.headActions) {
+          b.leaf("button", a.title, "panel-action", a.icon);
+          b.attr("title", a.title);
+          b.attr("tabindex", "-1");
+          b.on("mousedown", (e) => { e.preventDefault(); });
+          b.on("click", (_e) => { a.run(); });
+        }
+        b.close();
+      }
+      b.leaf("span", "x", "x", "×");
+      b.attr("title", "Close");
+      b.on("mousedown", (e) => { e.preventDefault(); this.close(); });
+      b.close();
+    }
+    b.open("div", "body", "panel-body");
+    this.contents.view(b);
+    b.close();
+    b.close();
   }
 
   show() {
     if (this.place === "bottom") this.kit.dockShow([this]);
-    if (this.place === "left") this.kit.left.classList.remove("hidden");
-    if (this.place === "right") this.kit.right.classList.remove("hidden");
-    if (this.place === "bar") this.kit.bar.classList.remove("hidden");
+    this.kit.chrome.mark();
     this.kit.editor.redraw();
   }
 
   close() {
     this.kit.panels.delete(this.id);
-    const backdrop = this.backdrop;
-    if (backdrop !== null) backdrop.remove();
-    else this.el.remove();
     if (this.place === "bottom") {
-      this.kit.dockShow([...this.kit.panels.values()].filter((p) => p.place === "bottom").slice(0, 1));
+      this.kit.dockShow(this.kit.placed("bottom").slice(0, 1));
     }
-    if (this.place === "left" && !this.kit.left.children.length) this.kit.left.classList.add("hidden");
-    if (this.place === "right" && !this.kit.right.children.length) this.kit.right.classList.add("hidden");
-    if (this.place === "bar" && !this.kit.bar.children.length) this.kit.bar.classList.add("hidden");
     for (const f of listOf(this.onClose)) f();
+    this.kit.chrome.mark();
     this.kit.editor.focus();
     this.kit.editor.redraw();
   }
 
   get open() { return this.kit.panels.get(this.id) === this; }
   // Open, and in no hidden part of the page (a hidden sidebar).
-  get visible() { return this.open && this.el.closest(".hidden") === null; }
+  get visible() { return this.open && (this.place !== "sidebar" || this.kit.sidebarShown); }
 
   // Buttons in the panel's head, before its close: [{icon, title, run}].
+  /** method actions(list: PanelAction[]) => Undefined */
   actions(list) {
-    const head = this.el.querySelector(".panel-head");
-    if (!head) return;
-    head.querySelector(".panel-actions")?.remove();
-    const box = document.createElement("span");
-    box.className = "panel-actions";
-    for (const a of list) {
-      const b = document.createElement("button");
-      b.className = "panel-action";
-      b.textContent = a.icon;
-      b.title = a.title;
-      b.tabIndex = -1;
-      b.onmousedown = (e) => e.preventDefault();
-      b.onclick = () => a.run();
-      box.appendChild(b);
-    }
-    within(head, ".x").before(box);
+    this.headActions = list;
+    this.kit.chrome.mark();
   }
+
+  // A part's own keys pressed in the panel (before Escape's).
+  /** method onKey(f: (Ev) => Undefined) => Undefined */
+  onKey(f) { this.keys.push(f); }
 
   // The keyboard to the control keyed `key`, or to the first control (the
   // panel itself when it has none).
   focus(key) { this.contents.focus(key); }
   focusFirst() {
     const first = firstControl(this.contents.shownTree);
-    if (first.length === 0) this.el.focus();
+    if (first.length === 0) {
+      this.focusSelf = true;
+      this.kit.chrome.flush();
+    }
     for (const key of first) this.contents.focus(key);
   }
 
@@ -446,39 +494,44 @@ export class PanelView {
     // Lists whose selection is to be scrolled into view on the next flush.
     /** this.reveal: String[] */
     this.reveal = [];
-    // Whether the last view described a one-time property (focus, a
-    // scroll), to be taken back by a flush at once (see `flush`).
-    this.once = false;
-    // The tree it is drawn by, once attached to a backend (a list of at
-    // most one).
-    /** this.ui: Ui[] */
-    this.ui = [];
+    // What draws it: a tree of its own (`attach`), or the page's, which
+    // draws it in its panel (`drawnBy`); a list of at most one.
+    /** this.drawn: Chrome[] */
+    this.drawn = [];
   }
 
-  // Draw it on `backend` from now on.
+  // Draw it on `backend` from now on, a tree of its own.
   /** method attach(backend: Backend) => Undefined */
   attach(backend) {
-    this.ui = [mount(backend, (b) => { this.view(b); })];
+    const c = new Chrome();
+    c.attach(backend, (b) => { this.view(b); });
+    this.drawn = [c];
   }
+
+  // Drawn by `chrome` (which calls `view`) from now on.
+  /** method drawnBy(chrome: Chrome) => Undefined */
+  drawnBy(chrome) { this.drawn = [chrome]; }
 
   render(tree) {
     this.shownTree = [tree];
     this.flush();
   }
 
-  // Draw now. A one-time property (`focus`, `scrollTop`) acts when it
-  // changes, so a flush that described one is followed by one that
-  // doesn't: the next request is a change again.
+  // Draw now. (A one-time property, `focus` or `scrollTop`, acts when it
+  // changes, so a frame that described one is drawn again without it: see
+  // Chrome.once.)
   flush() {
-    for (const ui of this.ui) {
-      ui.flush();
-      if (this.once) { this.once = false; ui.flush(); }
-    }
+    for (const c of this.drawn) c.flush();
   }
 
   // Draw on the next frame.
   mark() {
-    for (const ui of this.ui) ui.mark();
+    for (const c of this.drawn) c.mark();
+  }
+
+  // The frame being drawn described a one-time property.
+  once() {
+    for (const c of this.drawn) c.once();
   }
 
   // The keyboard to the control keyed `key`.
@@ -500,7 +553,7 @@ export class PanelView {
   focusing(b, key) {
     if (!this.focusOn.includes(key)) return;
     b.prop("focus", "true");
-    this.once = true;
+    this.once();
   }
 
   /** method build(b: Builder, n: UINode, group: Joined[]) => Undefined */
@@ -659,7 +712,7 @@ export class PanelView {
     b.open("div", key, "ui-list" + classes(r.class) + (st.dragging ? " dragging" : "") + (st.drop.some((t) => t.onto.length === 0) ? " drop-target" : ""));
     b.attr("tabindex", "0");
     b.attr("data-key", key);
-    if (this.reveal.includes(key)) { b.prop("scrollTop", String(st.scroll)); this.once = true; }
+    if (this.reveal.includes(key)) { b.prop("scrollTop", String(st.scroll)); this.once(); }
     this.focusing(b, key);
     b.on("resize", (e) => { st.height = e.targetHeight; this.mark(); });
     b.on("scroll", (e) => { st.scroll = e.scrollTop; this.mark(); });

@@ -18,7 +18,7 @@ import { Editing, put, KEEP, heldTexts, lineAt, addCursorVertical, shrinkSelecti
 import { THEME } from "./highlight.js";
 import { sash, clamp } from "./sash.js";
 
-import { $, setClass } from "./dom.js";
+import { setClass } from "./dom.js";
 
 import { asCommand, asArgCommand } from "./commands.js";
 import { listOf, found, some, none } from "./maybe.js";
@@ -40,6 +40,7 @@ import { FileOpening } from "./file_opening.js";
 import { pickAmong } from "./palette.js";
 import { leaf, fork, paneAt, forkAt, panesOf, leavesOf, everyPaneOf, withSplitBy, without } from "./splits.js";
 import { UnsavedMarks } from "./unsaved.js";
+import { Chrome } from "./chrome.js";
 import { WidgetPanels } from "./widgets.js";
 
 
@@ -175,16 +176,10 @@ export function lspPosition(b, pos) {
 /** function indentationKey(b: Buffer) => String */
 function indentationKey(b) { return JSON.stringify([filePath(b.origin).at(0) ?? null, b.language]); }
 
-// `text` in the popup at `at`.
-export function popup(text, at) {
-  const h = $("#popup");
-  h.textContent = text;
-  h.style.left = `${Math.min(at.x, innerWidth - 420)}px`;
-  h.style.top = `${at.y}px`;
-  h.classList.remove("hidden");
-}
-
-export function hidePopup() { $("#popup").classList.add("hidden"); }
+// The popup shown: its text and where (`left`, `top`, in px).
+/** type PopupShown = {text: String, left: Number, top: Number} */
+/** function noPopup() => PopupShown[] */
+function noPopup() { return []; }
 
 // The application: built by main.js from its parts (each made before it,
 // holding a getter for it), with the workspace the server said this page
@@ -225,8 +220,16 @@ export class App {
     this.killRing = [];
     this.metrics = { cw: 8, lh: 18 };
     this.status = "";
-    this.statusSig = ""; // what the status bar shows, to write it only when it changes
-    this.statusRuns = []; // its items' actions
+    // The status bar's facts, and what they say (to redraw only when that
+    // changes).
+    /** this.statusFacts: StatusFact[] */
+    this.statusFacts = [];
+    this.statusSig = "";
+    // The popup shown (a list of at most one).
+    this.popupShown = noPopup();
+    // What the top bar says of the keys: its hint, and the tooltips of the
+    // workspace's name and the skin button.
+    this.keysSaid = { hint: "", workspace: "", skin: "Select Skin…" };
     this.maximized = []; // the split filling the editor area: a list of at most one
     /** this.hl: Highlighting[] */
     this.hl = []; // the syntax engine, once loaded (a list of at most one)
@@ -328,6 +331,12 @@ export class App {
     this.menubar = c.menubar;
     this.wasm = c.wasm; // the WebAssembly module (wasm.js): buffers' marker lists, the syntax engine
     this.input = c.input;
+    // The page, which draws the chrome from the parts' state.
+    /** this.chrome: Chrome */
+    this.chrome = c.chrome;
+    // The editor area: the splits are laid out in it (`relayout`).
+    this.editorArea = document.createElement("div");
+    this.editorArea.id = "editor-area";
     this.paneEditor = c.paneEditor; // what each pane asks of the editor
     const pane = new Pane(c.paneEditor);
     this.layoutTree = leaf(pane);
@@ -343,11 +352,10 @@ export class App {
     this.measure();
     // The workspace's name heads the page (the orchestrator keeps it).
     if (ws) this.orchestrator.renderTitle();
-    else { document.title = "Workspaces — Fresh"; $("#ws-name").textContent = "No workspace"; }
+    else document.title = "Workspaces — Fresh";
     this.showKeys();
     connectEvents((ev) => { this.onEvent(ev); });
     if (ws) this.session.open(hostText(ws.host), ws.root);
-    this.installSashes();
     this.prompt.listen();
     this.activePane.listen();
     this.listenInput();
@@ -358,7 +366,7 @@ export class App {
     for (const c of this.orchestrator.commands()) this.commands.set(c.id, { title: c.title, run: c.run, source: "core", hidden: () => false });
     this.orchestrator.listen();
     this.relayout();
-    new ResizeObserver(() => { this.renderAll(); }).observe($("#editor-area"));
+    new ResizeObserver(() => { this.renderAll(); }).observe(this.editorArea);
     setInterval(() => { this.autoSave(); }, 1000);
     this.engineLoad.settle(loadHighlighting(this.wasm, (b) => { this.coloursChanged(b); }, (text) => { this.note(text); }).then((hl) => {
       this.hl = [hl];
@@ -399,7 +407,7 @@ export class App {
     input.addEventListener("keydown", (e) => { this.keyboard.onKey(e); });
     // The carets show only while the editor has the keyboard (not while a
     // terminal, a panel or the palette has it).
-    const area = $("#editor-area");
+    const area = this.editorArea;
     input.addEventListener("focus", () => { setClass(area, "keyboard", true); });
     input.addEventListener("blur", () => { setClass(area, "keyboard", false); });
     window.addEventListener("keydown", (e) => {
@@ -454,7 +462,7 @@ export class App {
 
   panes() { return panesOf(this.layoutTree); } // for the plugin API
   relayout() {
-    const area = $("#editor-area");
+    const area = this.editorArea;
     area.innerHTML = "";
     const build = (n) => {
       const pane = paneAt(n), f = forkAt(n);
@@ -513,37 +521,6 @@ export class App {
     this.showMaximized();
     this.renderAll();
     this.memory.remember();
-  }
-  // The sashes of the sidebar, the right dock and the bottom dock; their
-  // sizes are remembered for the workspace.
-  installSashes() {
-    const parts = [
-      { name: "left", el: $("#left-dock"), axis: "x", dir: 1, min: 160, most: 0.4 },
-      { name: "sidebar", el: $("#sidebar"), axis: "x", dir: 1, min: 120, most: 0.5 },
-      { name: "right", el: $("#right-dock"), axis: "x", dir: -1, min: 160, most: 0.6 },
-      { name: "dock", el: $("#dock"), axis: "y", dir: -1, min: 80, most: 0.8 },
-    ];
-    const sizeOf = (name) => this.session.sizes[name];
-    const setSize = (name, px) => { this.session.setSizes(Object.fromEntries([...Object.entries(this.session.sizes).filter(([k]) => k !== name), [name, px]])); };
-    const prop = (p) => (p.axis === "x" ? "width" : "height");
-    for (const p of parts) {
-      const name = p.name;
-      const kept = sizeOf(name);
-      if (kept) p.el.style[prop(p)] = `${kept}px`;
-      for (const el of listOf(document.querySelector(`.sash[data-sash="${name}"]`))) sash(el, p.axis, {
-        // The most a part takes is a share of its container.
-        begin: () => {
-          const r = p.el.getBoundingClientRect(), box = p.el.parentElement.getBoundingClientRect();
-          return { at: p.axis === "x" ? r.width : r.height, max: (p.axis === "x" ? box.width : box.height) * p.most };
-        },
-        drag: (c, d) => { const px = Math.round(clamp(c.at + p.dir * d, p.min, Math.max(p.min, c.max))); p.el.style[prop(p)] = `${px}px`; setSize(name, px); },
-        end: () => {},
-        reset: () => {
-          p.el.style[prop(p)] = "";
-          this.session.setSizes(Object.fromEntries(Object.entries(this.session.sizes).filter(([k]) => k !== name)));
-        },
-      });
-    }
   }
   renderAll() {
     for (const p of everyPaneOf(this.layoutTree)) p.renderTabs();
@@ -768,7 +745,7 @@ export class App {
   showMaximized() {
     const panes = panesOf(this.layoutTree);
     this.maximized = this.maximized.filter((m) => panes.includes(m));
-    setClass($("#editor-area"), "maximized", this.maximized.length > 0);
+    setClass(this.editorArea, "maximized", this.maximized.length > 0);
     for (const p of panes) setClass(p.el, "max", this.maximized.includes(p));
   }
   // A group's panel closes the group; a split closes its groups with it.
@@ -1346,7 +1323,7 @@ export class App {
   // A view's cursor moved: the popup goes, the status bar follows, and
   // plugins hear of it ("cursor.moved").
   cursorMoved(v, old) {
-    hidePopup();
+    this.hidePopup();
     this.updateStatus();
     this.bufferEvent("cursor.moved", v.buf, [], false);
     this.editorPlugins.cursorMoved(v, old);
@@ -1703,9 +1680,12 @@ export class App {
   // workspace's name and the skin button.
   showKeys() {
     const said = (id, what) => this.keyboard.keyLabel(id).map((k) => `${k} ${what}`);
-    $("#topbar .hint").textContent = [...said("palette.commands", "commands"), ...said("palette.files", "files"), ...said("terminal.toggle", "terminal")].join(" · ");
-    $("#ws-name").title = this.keyboard.titled("Workspaces", "orchestrator.focus");
-    $("#skin-btn").title = this.keyboard.keyLabel("skin.next").map((k) => `Select Skin… (${k}: next skin)`).at(0) ?? "Select Skin…";
+    this.keysSaid = {
+      hint: [...said("palette.commands", "commands"), ...said("palette.files", "files"), ...said("terminal.toggle", "terminal")].join(" · "),
+      workspace: this.keyboard.titled("Workspaces", "orchestrator.focus"),
+      skin: this.keyboard.keyLabel("skin.next").map((k) => `Select Skin… (${k}: next skin)`).at(0) ?? "Select Skin…",
+    };
+    this.chrome.mark();
   }
   // Run command `id`, with its one optional argument (a theme name for
   // `theme.use`, …). Resolves when it is done; a failure is reported. A
@@ -1831,8 +1811,8 @@ export class App {
     cmd("view.zoomIn", "View: Zoom In", () => zoom(this.settings.zoom + 0.1));
     cmd("view.zoomOut", "View: Zoom Out", () => zoom(this.settings.zoom - 0.1));
     cmd("view.zoomReset", "View: Reset Zoom", () => zoom(1));
-    cmd("view.toggleSidebar", "View: Toggle Sidebar", () => { $("#sidebar").classList.toggle("hidden"); this.renderAll(); this.memory.remember(); });
-    hiddenCmd("view.showSidebar", "View: Show Sidebar", () => { $("#sidebar").classList.remove("hidden"); this.renderAll(); this.memory.remember(); });
+    cmd("view.toggleSidebar", "View: Toggle Sidebar", () => { this.ui.showSidebar(!this.ui.sidebarShown); this.memory.remember(); });
+    hiddenCmd("view.showSidebar", "View: Show Sidebar", () => { this.ui.showSidebar(true); this.memory.remember(); });
     cmd("file.recent", "File: Open Recent…", () => {
       const rel = (p) => shownFrom(this.root, p);
       const list = this.memory.recent();
@@ -1940,7 +1920,7 @@ export class App {
     mv("edit.deleteWordForward", "Delete Word Forward", mutate(() => ed().del(P(), true)));
     mv("edit.indent", "Indent", mutate(() => ed().indent(P(), 1)));
     mv("edit.dedent", "Dedent", mutate(() => ed().indent(P(), -1)));
-    mv("edit.escape", "Escape", () => { for (const v of listOf(this.view())) { v.cursors = [v.primary]; v.primary.anchor = none(); } hidePopup(); this.host.emit("escape"); P().scheduleRender(); });
+    mv("edit.escape", "Escape", () => { for (const v of listOf(this.view())) { v.cursors = [v.primary]; v.primary.anchor = none(); } this.hidePopup(); this.host.emit("escape"); P().scheduleRender(); });
     cmd("edit.deleteLine", "Delete Line", mutate(() => ed().deleteLine(P())));
     cmd("edit.duplicateLine", "Duplicate Line", mutate(() => ed().duplicateLine(P())));
     cmd("edit.moveLineUp", "Move Line Up", mutate(() => ed().moveLines(P(), -1)));
@@ -2077,7 +2057,7 @@ export class App {
       for (const f of this.hoverProviders) {
         try { const t = await f(b, p); if (t) parts.push(t); } catch {}
       }
-      if (parts.length) popup(parts.join("\n\n"), { x, y: y + this.metrics.lh });
+      if (parts.length) this.popup(parts.join("\n\n"), { x, y: y + this.metrics.lh });
     }, 600);
   }
 
@@ -2086,7 +2066,30 @@ export class App {
     const pane = this.activePane;
     const r = pane.surfaceEl.getBoundingClientRect();
     const under = pane.shown.flatMap((v) => pane.caretBox(v.primary.pos)).map((c) => ({ x: c.x, y: c.y + c.h }));
-    popup(text, under.at(0) ?? { x: r.left, y: r.top });
+    this.popup(text, under.at(0) ?? { x: r.left, y: r.top });
+  }
+
+  // `text` in the popup at `at`.
+  /** method popup(text: String, at: Point) => Undefined */
+  popup(text, at) {
+    this.popupShown = [{ text, left: Math.min(at.x, innerWidth - 420), top: at.y }];
+    this.chrome.mark();
+  }
+  hidePopup() {
+    if (this.popupShown.length === 0) return;
+    this.popupShown = [];
+    this.chrome.mark();
+  }
+  // The popup: its text where it was asked for (hidden while none is).
+  /** method popupView(b: Builder) => Undefined */
+  popupView(b) {
+    const shown = this.popupShown;
+    b.leaf("div", "popup", shown.length > 0 ? "" : "hidden", shown.map((p) => p.text).at(0) ?? "");
+    b.attr("id", "popup");
+    for (const p of shown) {
+      b.style("left", `${p.left}px`);
+      b.style("top", `${p.top}px`);
+    }
   }
 
 
@@ -2111,9 +2114,7 @@ export class App {
   // tooltip names it and its key. The bar is written only when what it
   // shows changed.
   updateStatus() {
-    const left = $("#status-left"), right = $("#status-right");
-    if (!left) return;
-    if (left.textContent !== this.status) left.textContent = this.status;
+    /** const items: StatusFact[] */
     const items = [];
     // A fact, its tooltip and what clicking it does (none: not clickable).
     const add = (text, title, run) => { items.push(statusFactOf(text, title, run)); };
@@ -2149,17 +2150,27 @@ export class App {
     }
     for (const it of this.statusItems.values()) if (it.text !== "") add(it.text, it.title, it.onClick);
     add(this.hostName, "Workspace host", null);
-    const sig = items.map((x) => `${x.text}\u0001${x.title || ""}\u0001${x.onClick ? 1 : 0}`).join("\u0002");
-    this.statusRuns = items.map((x) => x.onClick);
+    const sig = [this.status, ...items.map((x) => `${x.text}\u0001${x.title}\u0001${x.onClick ? 1 : 0}`)].join("\u0002");
+    this.statusFacts = items;
     if (sig === this.statusSig) return;
     this.statusSig = sig;
-    right.replaceChildren(...items.map((x, k) => {
-      const s = document.createElement("span");
-      s.textContent = x.text;
-      if (x.title) s.title = x.title;
-      if (x.onClick) { s.className = "click"; s.onclick = () => this.statusRuns[k]?.(); }
-      return s;
-    }));
+    this.chrome.mark();
+  }
+
+  // The status bar: the message, then the facts (one that has an action
+  // runs it when clicked).
+  /** method statusView(b: Builder) => Undefined */
+  statusView(b) {
+    b.leaf("span", "status-left", "", this.status);
+    b.attr("id", "status-left");
+    b.open("span", "status-right", "");
+    b.attr("id", "status-right");
+    this.statusFacts.forEach((x, k) => {
+      b.leaf("span", String(k), x.onClick ? "click" : "", x.text);
+      if (x.title !== "") b.attr("title", x.title);
+      for (const run of listOf(x.onClick)) b.on("click", (_e) => { run(); });
+    });
+    b.close();
   }
 }
 

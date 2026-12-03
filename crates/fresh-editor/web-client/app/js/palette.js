@@ -11,7 +11,7 @@
 import { rpc } from "./rpc.js";
 import { shownFrom } from "./paths.js";
 
-import { $, escapeHtml } from "./dom.js";
+import { escapeHtml } from "./dom.js";
 import { some, none, found, listOf } from "./maybe.js";
 
 // A palette row that runs `run` when chosen (none: a note).
@@ -154,19 +154,36 @@ export function givenPrompt(label, value, rows, onChange, onSelect, onAccept, on
 /** function givenItem(label: String, detail: String | Null) => PaletteItem */
 export function givenItem(label, detail) { return paletteItem(label, detail, null); }
 
+// A new `tag` element of class `cls`.
+/** function made(tag: String, cls: String) => El */
+function made(tag, cls) {
+  const el = document.createElement(tag);
+  el.className = cls;
+  return el;
+}
+
 export class Palette {
   // `editor` (main.js): where the active view is (to put it back), and the
   // commands, buffers, recent files and files the palette lists.
   constructor(editor) {
     this.editor = editor;
-    this.el = $("#prompt");
-    this.label = $("#prompt .label");
-    this.input = $("#prompt input");
-    this.list = $("#prompt .list");
-    this.hint = $("#prompt .hint");
-    // A plugin's toolbar for its prompt (`setPromptToolbar`), drawn by the
-    // server into this row (widgets.js); it goes with the prompt.
-    this.toolbarEl = $("#prompt .toolbar");
+    // Its elements, which the page places over the editor: the label and
+    // input, a plugin's toolbar for its prompt (`setPromptToolbar`, drawn
+    // by the server into this row: widgets.js; it goes with the prompt),
+    // the list and the hint.
+    this.label = made("span", "label");
+    this.input = document.createElement("input");
+    this.input.setAttribute("spellcheck", "false");
+    this.input.setAttribute("autocomplete", "off");
+    this.toolbarEl = made("div", "toolbar");
+    this.toolbarEl.id = "prompt-toolbar";
+    this.list = made("div", "list");
+    this.hint = made("div", "hint");
+    const bar = made("div", "bar");
+    bar.append(this.label, this.input);
+    this.el = made("div", "hidden");
+    this.el.id = "prompt";
+    this.el.append(bar, this.toolbarEl, this.list, this.hint);
     this.items = noItems();
     this.sel = 0;
     this.specs = noSpec(); // the prompt open: a list of at most one

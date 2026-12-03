@@ -12,7 +12,6 @@
 
 import { makeMenu, menuSpec, actionOf, submenu, SEPARATOR } from "./menu.js";
 
-import { $ } from "./dom.js";
 import { listOf } from "./maybe.js";
 
 // A menu bar row: a command (its label, keys and, for a toggle, the check
@@ -307,7 +306,10 @@ export class MenuBar {
   // `editor`: what the menu bar asks of the editor (js/main.js).
   constructor(editor) {
     this.editor = editor;
-    this.host = $("#menubar");
+    // Its element, which the page places in the top bar.
+    this.host = document.createElement("nav");
+    this.host.id = "menubar";
+    this.host.setAttribute("role", "menubar");
     this.menus = MENUS.map((m) => menuOf(m.label, [...m.items]));
     // The menu open, and its title's index: a list of at most one.
     this.opened = [];
@@ -318,21 +320,18 @@ export class MenuBar {
   // Draw the titles and take their pointer.
   listen() {
     this.render();
-    // The title under a pointer event, as its menu's index.
-    const titleAt = (e) => {
-      const t = e.target.closest(".mtop");
-      return t === null ? null : Number(t.dataset.i);
-    };
+    // The title under a pointer event, as its menu's index (a list of at
+    // most one).
+    const titleAt = (e) => listOf(e.target.closest(".mtop")).map((t) => Number(t.dataset.i));
     this.host.addEventListener("mousedown", (e) => {
-      const i = titleAt(e);
-      if (i === null) return;
-      e.preventDefault();
-      if (this.isOpen(i)) this.close(); else this.show(i, false);
+      for (const i of titleAt(e)) {
+        e.preventDefault();
+        if (this.isOpen(i)) this.close(); else this.show(i, false);
+      }
     });
     // Moving onto another title switches to its menu.
     this.host.addEventListener("mousemove", (e) => {
-      const i = titleAt(e);
-      if (i !== null && this.opened.length > 0 && !this.isOpen(i)) this.show(i, false);
+      for (const i of titleAt(e)) if (this.opened.length > 0 && !this.isOpen(i)) this.show(i, false);
     });
   }
 
@@ -419,7 +418,7 @@ export class MenuBar {
     this.opened = [];
     for (const o of prev) o.menu.close();
     const n = this.menus.length;
-    const menu = makeMenu(this.resolve(rowsOf(this.menus, i)), menuSpec(() => { this.editor.focus(); }, (e) => $("#menubar").contains(e.target),
+    const menu = makeMenu(this.resolve(rowsOf(this.menus, i)), menuSpec(() => { this.editor.focus(); }, (e) => this.host.contains(e.target),
       (d) => { this.show((i + d + n) % n, true); },
       () => { if (this.opened.some((o) => o.menu === menu)) { this.opened = []; this.render(); } }, null), []);
     this.opened = [{ i, menu }];

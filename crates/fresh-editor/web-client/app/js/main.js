@@ -20,6 +20,8 @@ import { noEditorKeymap } from "./keymap.js";
 import { Editing, selectWord, selectLine, setBlock, toggleFoldAt, wordAt, bracketPair } from "./editing.js";
 import { Terminals } from "./terminal.js";
 import { UIKit } from "./ui.js";
+import { Chrome, pageView } from "./chrome.js";
+import { domBackend } from "../tree/dom.js";
 import { Host } from "./host.js";
 import { Palette } from "./palette.js";
 import { Skins } from "./skins.js";
@@ -121,6 +123,7 @@ async function main() {
     say: (text) => { app.setStatus(text); },
     remeasure: () => { app.remeasure(); },
     useTheme: (key) => app.useTheme(key),
+    shown: () => { chrome.mark(); },
     pick: (o) => { app.prompt.open(o); },
     counts: () => app.counts(),
   };
@@ -227,6 +230,7 @@ async function main() {
   // it binds; its status bar item; the panels and menus it shows; and the
   // terminals it reports on and runs agents in.
   const orchestratorEditor = {
+    retitle: () => { chrome.mark(); },
     workspaceId: () => { const ids = listOf(app.workspace).map((w) => w.id); return ids.length > 0 ? some(ids[0]) : none(); },
     root: () => app.root,
     trusted: () => app.trusted,
@@ -358,8 +362,8 @@ async function main() {
     tabHost: (p) => app.tabHost(p),
     newPane: () => { const pane = new Pane(app.paneEditor); pane.listen(); return pane; },
     relayout: () => { app.relayout(); },
-    sidebarShown: () => !$("#sidebar").classList.contains("hidden"),
-    showSidebar: (on) => { if (on) $("#sidebar").classList.remove("hidden"); else $("#sidebar").classList.add("hidden"); },
+    sidebarShown: () => app.ui.sidebarShown,
+    showSidebar: (on) => { app.ui.showSidebar(on); },
     loadFile: (path) => app.loadFile(path),
     loadUntitled: (n) => app.loadUntitled(n),
     terminalBuffer: (id) => (app.terminals.has(id) ? [terminalTabs.buffer(id)] : []),
@@ -408,6 +412,14 @@ async function main() {
   };
   const files = new FileOpening(filesEditor);
   const remembered = new Session();
+  // The page (chrome.js), drawn from the parts once they are made; and the
+  // input the keyboard types into, which it places.
+  const chrome = new Chrome();
+  const input = document.createElement("textarea");
+  input.id = "input";
+  input.setAttribute("spellcheck", "false");
+  input.setAttribute("autocomplete", "off");
+  input.setAttribute("autocapitalize", "off");
   const memory = new LayoutMemory(memoryEditor, remembered);
   const app = new App({
     settings: settingsOf(editorSettings.settings, loadLocal()),
@@ -428,19 +440,50 @@ async function main() {
     orchestrator: new Orchestrator(orchestratorEditor, hello.workspaces, hello.folders, hello.machines),
     skins: new Skins(skinsEditor, ws === null ? null : ws.id),
     editing: new Editing(editingEditor),
-    ui: new UIKit(uiEditor),
+    ui: new UIKit(uiEditor, chrome),
     prompt,
     terminals,
     host,
     macros: new Macros(macrosEditor),
     menubar: new MenuBar(menuEditor),
-    input: $("#input"),
+    input,
+    chrome,
     paneEditor,
     wasm,
     editorPlugins,
     unsaved,
     widgetPanels,
   });
+  // What the page is drawn from: each part's own view or state, and the
+  // sizes the user gave the parts beside the editor (remembered for the
+  // workspace).
+  /** const parts: PageParts */
+  const parts = {
+    menubar: (b) => { b.place("menubar", app.menubar.host); },
+    title: () => ({ text: app.orchestrator.title(), title: app.keysSaid.workspace, open: () => { app.orchestrator.toggleDock(); } }),
+    hint: () => app.keysSaid.hint,
+    skin: () => ({ label: app.skins.label(), title: app.keysSaid.skin, pick: () => { app.skins.pick(); } }),
+    docked: (place) => app.ui.docked(place),
+    dock: (b, place) => { app.ui.dock(b, place); },
+    sidebarShown: () => app.ui.sidebarShown,
+    editorArea: (b) => { b.place("editor-area", app.editorArea); },
+    status: (b) => { app.statusView(b); },
+    overlays: (b) => {
+      b.place("prompt", prompt.el);
+      app.popupView(b);
+      app.ui.dialogs(b);
+    },
+    input,
+    sizes: () => remembered.sizes,
+    setSize: (name, px) => {
+      const kept = Object.entries(remembered.sizes).filter(([k]) => k !== name);
+      for (const x of px) kept.push([name, x]);
+      remembered.setSizes(Object.fromEntries(kept));
+      chrome.mark();
+    },
+  };
+  chrome.attach(domBackend("app"), (b) => { pageView(b, parts); });
+  chrome.flush();
   await app.start(PLUGINS);
   // For a page that embeds the client (Fresh Desktop): open a file in a tab
   // (those asked for while it started open now), and how many buffers hold

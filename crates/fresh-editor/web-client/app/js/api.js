@@ -18,7 +18,7 @@ import { rpc, failure } from "./rpc.js";
 import { wordAt as wordAtIn } from "./editing.js";
 import { whenSynced, filePath } from "./buffer.js";
 import { byteLen as byteLenOf } from "./utf8.js";
-import { lspOffset as lspOffsetIn, lspPosition as lspPositionIn, hidePopup } from "./app.js";
+import { lspOffset as lspOffsetIn, lspPosition as lspPositionIn } from "./app.js";
 import { found, listOf } from "./maybe.js";
 import { bufferHandle, viewHandle } from "./host.js";
 import { asCommand, asArgCommand } from "./commands.js";
@@ -215,7 +215,7 @@ export const errorText = failure;
 export const showError = (app, e) => app.setStatus(errorText(e));
 // `text` in a popup under the caret (until the caret moves, or `closePopup`).
 export const popup = (app, text) => app.popupAtCaret(text);
-export const closePopup = (_app) => { hidePopup(); };
+export const closePopup = (app) => { app.hidePopup(); };
 // Theme `key`'s colours: {"--var": css} for the page's colour variables
 // (style.css).
 export const setTheme = (app, key, vars) => app.applyTheme(key, vars);

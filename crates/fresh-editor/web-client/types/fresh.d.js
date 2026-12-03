@@ -1487,6 +1487,7 @@
  *   say: (String) => Undefined,
  *   remeasure: () => Undefined,
  *   useTheme: (String) => Promise<Undefined>,
+ *   shown: () => Undefined,
  *   pick: (PickOptions<String>) => Undefined,
  *   counts: () => {files: Number, errors: Number, warnings: Number},
  * } */
