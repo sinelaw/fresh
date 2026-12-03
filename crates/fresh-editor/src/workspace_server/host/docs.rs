@@ -14,7 +14,7 @@
 use crate::model::ot::{transform_seqs, Prim};
 use crate::workspace_server::host::error::{err, Code};
 use crate::workspace_server::host::languages::{self, Language};
-use crate::workspace_server::host::workspace::{host, mtime, Fs};
+use crate::workspace_server::host::root::{host, mtime, Fs};
 use anyhow::Result;
 use fresh_core::file_uri::{file_uri_to_path, path_to_file_uri};
 use fresh_editor_core::config::LARGE_FILE_THRESHOLD_BYTES;
@@ -96,6 +96,12 @@ pub struct Doc {
     /// edits (the editor's per-buffer auto-revert); off, the change is
     /// reported instead.
     pub auto_revert: bool,
+    /// Above this many bytes its file is read as it is viewed, not held
+    /// whole (the editor's `large_file_threshold_bytes`).
+    pub large_file_threshold: usize,
+    /// Its lines are being counted, or were (a huge file's, for a client
+    /// viewing it a window at a time).
+    pub indexing: bool,
 }
 
 /// A document that followed a rename, with where it was.
@@ -124,6 +130,9 @@ pub struct Docs {
     pub docs: HashMap<u64, Doc>,
     by_path: HashMap<PathBuf, u64>,
     next_id: u64,
+    /// The workspace's large-file threshold (default:
+    /// [`LARGE_FILE_THRESHOLD`]).
+    large_file_threshold: Option<usize>,
 }
 
 /// A line ending by the name `doc.info` gives it.
@@ -143,7 +152,7 @@ pub use crate::workspace_server::protocol::msg::DocInfo;
 /// Primitives that turn `old` into `new`, for following a change made on
 /// disk through the edit log: the editor's own (a journaling buffer records
 /// a restored snapshot the same way).
-pub use fresh_editor_core::model::journal::diff_prims;
+pub use fresh_editor_core::model::journal::{diff_bytes, diff_prims};
 
 fn count_newlines(b: &[u8]) -> usize {
     b.iter().filter(|&&c| c == b'\n').count()
@@ -175,7 +184,7 @@ impl Doc {
                     &path,
                     recorded,
                     &[&self.buffer],
-                    LARGE_FILE_THRESHOLD as u64,
+                    self.large_file_threshold as u64,
                 )
                 .is_none() =>
             {
@@ -245,6 +254,7 @@ impl Doc {
             encoding: self.buffer.encoding().display_name().to_string(),
             line_ending: self.buffer.line_ending().display_name().to_string(),
             readonly: self.readonly,
+            binary: self.buffer.is_binary(),
         }
     }
 
@@ -373,13 +383,17 @@ impl Doc {
     }
 
     pub fn text(&mut self, start: usize, end: usize) -> Result<String> {
+        Ok(String::from_utf8_lossy(&self.bytes(start, end)?).into_owned())
+    }
+
+    /// The exact bytes from `start` to `end`.
+    pub fn bytes(&mut self, start: usize, end: usize) -> Result<Vec<u8>> {
         let end = end.min(self.len());
         let start = start.min(end);
         if end - start > READ_CAP {
             fail!(TooLarge, "range too large");
         }
-        let b = self.read(start, end - start)?;
-        Ok(String::from_utf8_lossy(&b).into_owned())
+        self.read(start, end - start)
     }
 
     /// Next occurrence of `query` at or after `from` (wrapping), or before
@@ -445,6 +459,13 @@ impl Doc {
         prims: Vec<Prim>,
         lsp_positions: bool,
     ) -> Result<Vec<Applied>> {
+        if self.buffer.is_binary() {
+            fail!(
+                Binary,
+                "{} is a binary file: it is not edited",
+                self.display()
+            );
+        }
         if base > self.version {
             fail!(
                 BadRequest,
@@ -519,7 +540,7 @@ impl Doc {
                 applied.push(Applied {
                     prim: Prim::Ins {
                         pos,
-                        text: text.to_string(),
+                        text: text.into(),
                     },
                     newlines: count_newlines(text.as_bytes()),
                     lsp,
@@ -541,9 +562,9 @@ impl Doc {
                     }
                     let lsp = lsp_positions.then(|| {
                         let at = self.buffer.position_to_lsp_position(*pos);
-                        (at, at, text.clone())
+                        (at, at, text.to_str_lossy().into_owned())
                     });
-                    self.buffer.insert(*pos, text);
+                    self.buffer.insert_bytes(*pos, text.to_vec());
                     applied.push(Applied {
                         prim: p.clone(),
                         newlines: count_newlines(text.as_bytes()),
@@ -608,12 +629,33 @@ impl Doc {
     /// The whole text, for a language server's `didOpen`. Only for an
     /// indexed (ordinary-sized) file.
     pub fn full_text(&mut self) -> Result<String> {
+        Ok(String::from_utf8_lossy(&self.full_bytes()?).into_owned())
+    }
+
+    /// The whole text's exact bytes. Only for an indexed (ordinary-sized)
+    /// file.
+    pub fn full_bytes(&mut self) -> Result<Vec<u8>> {
         let n = self.len();
-        Ok(String::from_utf8_lossy(&self.read(0, n)?).into_owned())
+        self.read(0, n)
     }
 }
 
 impl Docs {
+    /// No documents yet; a file above `large_file_threshold` bytes is read
+    /// as it is viewed (the editor's threshold, so its buffer and the
+    /// document read the file alike).
+    pub fn with_threshold(large_file_threshold: usize) -> Self {
+        Self {
+            large_file_threshold: Some(large_file_threshold),
+            ..Self::default()
+        }
+    }
+
+    /// Above this many bytes a file is read as it is viewed.
+    pub fn threshold(&self) -> usize {
+        self.large_file_threshold.unwrap_or(LARGE_FILE_THRESHOLD)
+    }
+
     /// Open `path` for `client`, or join the document already open for it.
     /// Returns the id and whether it was newly opened.
     pub fn open(&mut self, client: u64, path: &Path, fs: Fs) -> Result<(u64, bool)> {
@@ -647,15 +689,12 @@ impl Docs {
         let readonly = meta.as_ref().is_some_and(|m| m.is_readonly);
         let disk = mtime(&fs, &path);
         let buffer = if meta.is_some() {
-            Buffer::load_from_file_for_editing(&path, LARGE_FILE_THRESHOLD, fs)?
+            Buffer::load_from_file_for_editing(&path, self.threshold(), fs)?
         } else {
             let mut b = Buffer::empty(fs);
             b.set_file_path(path.clone());
             b
         };
-        if buffer.is_binary() {
-            fail!(Binary, "{} is a binary file", path.display());
-        }
         self.next_id += 1;
         let id = self.next_id;
         let language = languages::of_path(&path, buffer.first_line_lossy().as_deref());
@@ -673,6 +712,8 @@ impl Docs {
                 disk,
                 reported: None,
                 auto_revert: true,
+                large_file_threshold: self.threshold(),
+                indexing: false,
             },
         );
         self.by_path.insert(path, id);
@@ -704,6 +745,8 @@ impl Docs {
                 disk: None,
                 reported: None,
                 auto_revert: true,
+                large_file_threshold: self.threshold(),
+                indexing: false,
             },
         );
         id
@@ -904,10 +947,10 @@ fn bulk_groups(prims: &[Prim], len: usize) -> Option<Vec<(usize, usize, &str)>> 
     while i < prims.len() {
         let (pos, del, text, used) = match (&prims[i], prims.get(i + 1)) {
             (Prim::Del { pos, len }, Some(Prim::Ins { pos: at, text })) if at == pos => {
-                (*pos, *len, text.as_str(), 2)
+                (*pos, *len, std::str::from_utf8(text).ok()?, 2)
             }
             (Prim::Del { pos, len }, _) => (*pos, *len, "", 1),
-            (Prim::Ins { pos, text }, _) => (*pos, 0, text.as_str(), 1),
+            (Prim::Ins { pos, text }, _) => (*pos, 0, std::str::from_utf8(text).ok()?, 1),
         };
         let limit = groups.last().map_or(len, |g| g.0);
         let before = groups.last().is_none_or(|g| pos < g.0);

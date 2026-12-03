@@ -14,12 +14,99 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Inserted text: the bytes as a buffer holds them, which need not be
+/// UTF-8 (a file's invalid sequences, put back by an undo). On the wire, a
+/// string when they are UTF-8, else `{"raw": [bytes]}`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Text(Vec<u8>);
+
+impl Text {
+    /// The bytes.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0
+    }
+
+    /// The text, any invalid sequence replaced by U+FFFD.
+    pub fn to_str_lossy(&self) -> std::borrow::Cow<'_, str> {
+        String::from_utf8_lossy(&self.0)
+    }
+}
+
+impl std::ops::Deref for Text {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl From<String> for Text {
+    fn from(s: String) -> Self {
+        Text(s.into_bytes())
+    }
+}
+
+impl From<&str> for Text {
+    fn from(s: &str) -> Self {
+        Text(s.as_bytes().to_vec())
+    }
+}
+
+impl From<Vec<u8>> for Text {
+    fn from(b: Vec<u8>) -> Self {
+        Text(b)
+    }
+}
+
+impl PartialEq<str> for Text {
+    fn eq(&self, other: &str) -> bool {
+        self.0 == other.as_bytes()
+    }
+}
+
+impl PartialEq<&str> for Text {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == other.as_bytes()
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum TextRepr {
+    Str(String),
+    Raw { raw: Vec<u8> },
+}
+
+impl Serialize for Text {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match std::str::from_utf8(&self.0) {
+            Ok(t) => s.serialize_str(t),
+            Err(_) => TextRepr::Raw {
+                raw: self.0.clone(),
+            }
+            .serialize(s),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Text {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match TextRepr::deserialize(d)? {
+            TextRepr::Str(t) => Text(t.into_bytes()),
+            TextRepr::Raw { raw } => Text(raw),
+        })
+    }
+}
+
 /// One primitive edit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "lowercase")]
 pub enum Prim {
     /// Insert `text` at `pos`.
-    Ins { pos: usize, text: String },
+    Ins { pos: usize, text: Text },
     /// Delete `len` bytes at `pos`.
     Del { pos: usize, len: usize },
 }
@@ -142,7 +229,7 @@ pub fn apply(doc: &mut Vec<u8>, p: &Prim) {
     match p {
         Prim::Ins { pos, text } => {
             let at = (*pos).min(doc.len());
-            doc.splice(at..at, text.bytes());
+            doc.splice(at..at, text.iter().copied());
         }
         Prim::Del { pos, len } => {
             let s = (*pos).min(doc.len());
@@ -184,6 +271,22 @@ mod tests {
         let y = run(doc, &ba);
         assert_eq!(x, y, "a={a:?} b={b:?}");
         x
+    }
+
+    #[test]
+    fn text_travels_as_a_string_or_its_bytes() {
+        let t = serde_json::to_value(ins(0, "é")).unwrap();
+        assert_eq!(t, serde_json::json!({"t": "ins", "pos": 0, "text": "é"}));
+        let raw = Prim::Ins {
+            pos: 0,
+            text: vec![b'a', 0xff].into(),
+        };
+        let v = serde_json::to_value(&raw).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"t": "ins", "pos": 0, "text": {"raw": [97, 255]}})
+        );
+        assert_eq!(serde_json::from_value::<Prim>(v).unwrap(), raw);
     }
 
     #[test]

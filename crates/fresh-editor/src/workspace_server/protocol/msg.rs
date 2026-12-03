@@ -282,6 +282,11 @@ pub struct TermOpen {
     pub cols: u16,
     #[serde(default = "default_rows", deserialize_with = "null_or_rows")]
     pub rows: u16,
+    /// Its size in pixels, where the client knows it (0: unknown).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub px_width: u16,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub px_height: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// A command line run in the user's shell (none: the shell itself).
@@ -322,6 +327,25 @@ pub struct TermResize {
     pub term: u64,
     pub cols: u16,
     pub rows: u16,
+    /// Its size in pixels, where the client knows it (0: unknown).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub px_width: u16,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub px_height: u16,
+}
+
+fn is_zero(n: &u16) -> bool {
+    *n == 0
+}
+
+/// A terminal's size, in cells and pixels (`px_*` 0: unknown).
+pub fn pty_size(cols: u16, rows: u16, px_width: u16, px_height: u16) -> portable_pty::PtySize {
+    portable_pty::PtySize {
+        cols,
+        rows,
+        pixel_width: px_width,
+        pixel_height: px_height,
+    }
 }
 request!(TermResize, "term.resize", Empty);
 
@@ -376,6 +400,9 @@ pub struct DocInfo {
     pub line_ending: String,
     #[serde(default, deserialize_with = "null_default")]
     pub readonly: bool,
+    /// Its file is not text: shown, never edited.
+    #[serde(default, deserialize_with = "null_default")]
+    pub binary: bool,
 }
 
 /// The text between two byte offsets, and the version it is of.
@@ -389,7 +416,8 @@ request!(DocText, "doc.text", Text);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Text {
-    pub text: String,
+    /// The exact bytes: a string when they are UTF-8.
+    pub text: crate::model::ot::Text,
     pub version: u64,
 }
 
@@ -826,6 +854,13 @@ pub struct WorkspaceClose {
     pub remove_worktree: bool,
 }
 request!(WorkspaceClose, "workspace.close", Empty);
+
+/// Every workspace (started or asleep) and the dock's folders: what
+/// `hello` gives a client, for one that says no hello (the editor's
+/// plugins).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WorkspaceList {}
+request!(WorkspaceList, "workspace.list", Value);
 
 /// Open a workspace that could not be opened again (its host unreachable,
 /// say) once more.

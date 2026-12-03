@@ -49,7 +49,12 @@ impl Editor {
                         Ok(Err(e)) => format!("{e}"),
                         Err(e) => format!("plugin thread closed: {e}"),
                     };
-                    crate::server::command_access::complete(request_id, false, None, Some(failure));
+                    crate::session_daemon::command_access::complete(
+                        request_id,
+                        false,
+                        None,
+                        Some(failure),
+                    );
                 })
                 .map_err(|e| format!("could not start script loader: {e}"))?;
             Ok(())

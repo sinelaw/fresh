@@ -200,6 +200,8 @@ import {
   childFoldersOf,
   createDockStore,
   folderOfSession,
+  onWorkspaceServerEvent,
+  syncDockServer,
 } from "./orchestrator/dock_store.ts";
 import {
   createExplainPopup,
@@ -1446,6 +1448,9 @@ editor.on("window_closed", (args) => {
 // editor last quit. They come back as paused placeholder rows the user
 // resumes (Enter) or dismisses — nothing auto-runs (§ recoverPendingWorkspaces).
 editor.on("ready", () => {
+  // The dock's folders are the workspace server's.
+  ctx.dockStore.onServerChange = () => refreshDockTree(ctx.dockUi);
+  syncDockServer(ctx.dockStore).catch((e) => editor.warn(`orchestrator: the dock's folders: ${e}`));
   syncWorktreeRefreshTimer(ctx.sync);
   void loadDetectionRules(ctx.agentState);
   recoverPendingWorkspaces(ctx.creator);
@@ -1458,6 +1463,8 @@ editor.on("ready", () => {
 });
 
 editor.on("config_changed", () => onConfigChanged(ctx.dockUi));
+
+editor.on("workspace_server_event", (args) => onWorkspaceServerEvent(ctx.dockStore, args.event));
 
 editor.on("active_window_changed", () => onActiveWindowChanged(ctx.dockUi));
 

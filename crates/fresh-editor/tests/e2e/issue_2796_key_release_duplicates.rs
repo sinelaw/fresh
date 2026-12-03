@@ -13,8 +13,8 @@
 //! assert only on what the status bar shows.
 
 use crate::common::harness::EditorTestHarness;
-use fresh::server::input_parser::Event;
-use fresh::server::input_parser::InputParser;
+use fresh::session_daemon::input_parser::Event;
+use fresh::session_daemon::input_parser::InputParser;
 
 /// Feed raw terminal bytes through the same parser the event loops use, and
 /// dispatch whatever events they produce into the editor.

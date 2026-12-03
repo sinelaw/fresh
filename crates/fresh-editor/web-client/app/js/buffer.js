@@ -851,7 +851,7 @@ export function fileBuffer(info, wasm) {
   b.len = info.len;
   b.large = info.large;
   b.totalLines = info.lines;
-  b.readOnly = !!info.readonly;
+  b.readOnly = !!info.readonly || !!info.binary; // the server edits no binary file
   return b;
 }
 

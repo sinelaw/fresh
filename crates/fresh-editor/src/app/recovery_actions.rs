@@ -245,7 +245,7 @@ impl Editor {
 
     /// The ids of this editor's windows on the active window's root.
     fn open_workspace_ids_for_active(&self) -> std::collections::HashSet<String> {
-        use crate::app::orchestrator_persistence::canonical_key;
+        use crate::workspace_server::host::registry::canonical_key;
         let key = canonical_key(&self.active_window().root);
         self.windows
             .values()

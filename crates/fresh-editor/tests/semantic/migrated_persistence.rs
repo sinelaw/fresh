@@ -17,7 +17,7 @@ use std::path::PathBuf;
 /// Build the expected post-revert `BufferState`: a single caret at
 /// `position`, no selection, buffer text `text`. Used by the
 /// external-edit scenarios to pin that auto-revert (the runner's
-/// `notify_file_changed` after `FsExternalEdit`) actually reloaded
+/// `check_disk_now` after `FsExternalEdit`) actually reloaded
 /// the editor buffer from the new disk content — mirroring the
 /// `assert_buffer_content(new_content)` claims in the original
 /// `tests/e2e/auto_revert.rs`.

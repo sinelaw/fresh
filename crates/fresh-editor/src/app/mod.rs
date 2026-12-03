@@ -65,7 +65,6 @@ mod mouse_input;
 mod navigation;
 mod on_save_actions;
 mod open_buffer_search;
-mod orchestrator_persistence;
 mod overlay;
 mod pane_mirror;
 mod path_utils;
@@ -75,6 +74,7 @@ mod plugin_buffer_guard;
 mod plugin_commands;
 #[cfg(feature = "plugins")]
 mod plugin_dispatch;
+mod plugin_global_state;
 #[cfg(feature = "plugins")]
 mod plugin_key_hold;
 #[cfg(feature = "plugins")]
@@ -110,6 +110,7 @@ mod tab_drag;
 mod terminal;
 pub(crate) mod terminal_images;
 pub(crate) mod tree_move_preview;
+mod workspace_registry;
 pub use terminal::PluginTerminalSpec;
 mod terminal_input;
 mod terminal_link;
@@ -156,6 +157,9 @@ pub fn editor_tick(
         editor.process_async_messages_budgeted()
     };
     if async_messages {
+        needs_render = true;
+    }
+    if editor.pump_workspace_server_events() {
         needs_render = true;
     }
     // Keep the status-bar remote indicator in sync with a background
@@ -1067,7 +1071,7 @@ pub struct Editor {
     /// id they will adopt as a `Window`.
     pub(crate) dormant_remote: std::collections::HashMap<
         fresh_core::WindowId,
-        crate::app::orchestrator_persistence::PersistedWindow,
+        crate::workspace_server::host::registry::PersistedWindow,
     >,
 
     /// Windows whose *contents* are still being built — the Orchestrator's
@@ -1260,6 +1264,10 @@ pub struct Editor {
     /// [`Editor::ensure_all_workspaces_loaded`].
     all_workspaces_loaded: bool,
 
+    /// The plugins as a client of the process's workspace server, from
+    /// their first request (`editor.workspaceServer`).
+    workspace_server_client: Option<workspace_registry::ServerClient>,
+
     // bookmarks moved onto `Window` (Step 0f).
     /// Macro record/playback subsystem (owns `macros`, `recording`,
     /// `last_register`, and the `playing` guard flag).
@@ -1396,10 +1404,9 @@ pub struct Editor {
     /// Pending Save-As queue for the "save and quit" flow.
     ///
     // `last_auto_revert_poll`, `last_file_tree_poll`, `git_index_resolved`,
-    // `dir_mod_times`, `pending_file_poll_rx`, `pending_dir_poll_rx`
-    // all moved onto `Window` — auto-revert and file-tree change
-    // detection are per-window, paired with the already-per-window
-    // `file_mod_times`.
+    // `dir_mod_times`, `pending_dir_poll_rx` all moved onto `Window` —
+    // the disk poll's pacing and file-tree change detection are
+    // per-window.
     /// File open dialog state (when PromptType::OpenFile is active)
     // `file_open_state` moved onto `Window`.
 

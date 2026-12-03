@@ -44,7 +44,7 @@ fn daemon_in(dir: &Path, dir_context: &DirectoryContext) -> EditorTestHarness {
     harness.editor_mut().set_session_mode(true);
     harness
         .editor_mut()
-        .set_session_name(Some(fresh::server::ORCHESTRATOR_DAEMON.into()));
+        .set_session_name(Some(fresh::session_daemon::ORCHESTRATOR_DAEMON.into()));
     harness.startup(true, &[]).unwrap();
     harness
 }
@@ -254,13 +254,13 @@ fn buffer_of(h: &EditorTestHarness, file: &Path) -> Option<(String, bool)> {
         })
 }
 
-/// (c) Two editors at once on one project — a direct launch and the
-/// Orchestrator. The second to open F gets it read-only while the first has
-/// it open, so there is never a second version of it. When the first lets
-/// go, keeping its unsaved work, the second gets the file — and that work,
-/// rather than the file as it is on disk.
+/// (c) Two editors at once on one project in one process — a direct launch
+/// and the Orchestrator — are two clients of the process's workspace server
+/// at that folder. The second to open F gets the document the first has
+/// open, its unsaved work included, so there is never a second version of
+/// it, and an edit in either is in both. Nothing is saved.
 #[test]
-fn a_second_editor_gets_a_file_the_first_has_open_read_only() {
+fn a_second_editor_in_the_process_shares_a_file_the_first_has_open() {
     let temp = TempDir::new().unwrap();
     let root = temp.path().join("project");
     std::fs::create_dir(&root).unwrap();
@@ -277,35 +277,30 @@ fn a_second_editor_gets_a_file_the_first_has_open_read_only() {
 
     let mut daemon = daemon_in(&root, &dir_context);
     daemon.open_file(&file).unwrap();
-    daemon.render().unwrap();
-    daemon.assert_screen_contains("read-only");
+    daemon
+        .wait_until(|h| buffer_of(h, &file).is_some_and(|(text, _)| text.contains("D-EDIT")))
+        .unwrap();
     daemon.type_text("O-EDIT ").unwrap();
-    tick(&mut daemon);
-    assert_eq!(
-        buffer_of(&daemon, &file),
-        Some(("base\n".to_string(), false))
-    );
-    assert!(
-        entries_holding(&dir_context, &root, "O-EDIT").is_empty(),
-        "the second editor changed a file the first has open"
-    );
 
-    // The first quits, keeping its unsaved work
-    direct.shutdown(true).unwrap();
-    drop(direct);
-    daemon.advance_time(std::time::Duration::from_secs(3));
-    tick(&mut daemon);
-    let (text, modified) = buffer_of(&daemon, &file).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        daemon.tick_and_render().unwrap();
+        direct.tick_and_render().unwrap();
+        let (text, _) = buffer_of(&direct, &file).unwrap();
+        if text.contains("O-EDIT") && text.contains("D-EDIT") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the second editor's edit never reached the first: {text:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let (daemon_text, _) = buffer_of(&daemon, &file).unwrap();
+    let (direct_text, _) = buffer_of(&direct, &file).unwrap();
+    assert_eq!(daemon_text, direct_text, "two versions of one file");
     assert!(
-        text.contains("D-EDIT") && modified,
-        "the first editor's kept work was not picked up: {text:?}"
-    );
-    daemon.type_text("LATER ").unwrap();
-    daemon.render().unwrap();
-    let (text, _) = buffer_of(&daemon, &file).unwrap();
-    assert!(text.contains("LATER"), "still read-only: {text:?}");
-    assert!(
-        !std::fs::read_to_string(&file).unwrap().contains("D-EDIT"),
+        !std::fs::read_to_string(&file).unwrap().contains("EDIT"),
         "nothing was saved"
     );
 }

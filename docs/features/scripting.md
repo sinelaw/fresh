@@ -71,7 +71,7 @@ await editor.splitWindow({
   direction: "horizontal",
   place: "before",
   ratio: 0.7,
-  file: "crates/fresh-editor/src/server/command_access.rs",
+  file: "crates/fresh-editor/src/session_daemon/command_access.rs",
 });
 await editor.splitWindow({
   direction: "vertical",

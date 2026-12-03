@@ -86,10 +86,10 @@ impl crate::app::Editor {
     /// invariant: opening a directory that already has a window
     /// reuses it rather than creating a duplicate.
     pub(crate) fn find_window_by_root(&self, root: &std::path::Path) -> Option<WindowId> {
-        let key = crate::app::orchestrator_persistence::canonical_key(root);
+        let key = crate::workspace_server::host::registry::canonical_key(root);
         self.windows
             .iter()
-            .find(|(_, w)| crate::app::orchestrator_persistence::canonical_key(&w.root) == key)
+            .find(|(_, w)| crate::workspace_server::host::registry::canonical_key(&w.root) == key)
             .map(|(id, _)| *id)
     }
 
@@ -108,8 +108,8 @@ impl crate::app::Editor {
         let here = self.active_window;
         let at_root = |editor: &Self, id: fresh_core::WindowId| {
             editor.windows.get(&id).is_some_and(|w| {
-                crate::app::orchestrator_persistence::canonical_key(&w.root)
-                    == crate::app::orchestrator_persistence::canonical_key(&root)
+                crate::workspace_server::host::registry::canonical_key(&w.root)
+                    == crate::workspace_server::host::registry::canonical_key(&root)
             })
         };
         let target = if at_root(self, here) {
@@ -174,10 +174,10 @@ impl crate::app::Editor {
     /// Number of live windows whose canonical root matches `root` — the size
     /// of a root's co-tenant session group.
     pub(crate) fn windows_at_root_count(&self, root: &std::path::Path) -> usize {
-        let key = crate::app::orchestrator_persistence::canonical_key(root);
+        let key = crate::workspace_server::host::registry::canonical_key(root);
         self.windows
             .values()
-            .filter(|w| crate::app::orchestrator_persistence::canonical_key(&w.root) == key)
+            .filter(|w| crate::workspace_server::host::registry::canonical_key(&w.root) == key)
             .count()
     }
 
@@ -280,7 +280,10 @@ impl crate::app::Editor {
         // Window ids are allocated past every workspace, and a new window's
         // root may already have one on disk: read the registry first.
         self.ensure_all_workspaces_loaded();
-        let connection = self.adopt_connection(connection);
+        // The window's durable identity is its workspace's on the server
+        // when the window is the one that brings it there.
+        let stable_id = crate::workspace::generate_stable_id();
+        let connection = self.adopt_connection(connection, &root, Some(&stable_id));
         let id = WindowId(self.next_window_id);
         self.next_window_id += 1;
 
@@ -289,6 +292,7 @@ impl crate::app::Editor {
             std::sync::Arc::clone(&connection.authority.filesystem),
         ));
         let mut session = Window::new(id, label, root.clone(), connection, resources);
+        session.stable_id = stable_id;
         session.terminal_width = self.terminal_width;
         session.terminal_height = self.terminal_height;
         let resolved_label = session.label.clone();
@@ -443,7 +447,14 @@ impl crate::app::Editor {
         // whether the active authority actually changed and skip the
         // hook/snapshot churn when it didn't.
         let previous_authority_label = self.authority().display_label.clone();
-        let connection = self.adopt_connection(connection);
+        // The window's durable identity (the placeholder's it takes over,
+        // else a new one) is its workspace's on the server when the window
+        // is the one that brings it there.
+        let stable_id = adopt_id
+            .and_then(|id| self.windows.get(&id))
+            .map(|w| w.stable_id.clone())
+            .unwrap_or_else(crate::workspace::generate_stable_id);
+        let connection = self.adopt_connection(connection, &root, Some(&stable_id));
 
         let mut resources = self.window_resources();
         // Re-derive the window's `fs_manager` from *its* backend's filesystem
@@ -453,6 +464,7 @@ impl crate::app::Editor {
             std::sync::Arc::clone(&connection.authority.filesystem),
         ));
         let mut session = Window::new(id, label, root.clone(), connection, resources);
+        session.stable_id = stable_id;
         session.terminal_width = self.terminal_width;
         session.terminal_height = self.terminal_height;
         // Drop the placeholder now — everything above that reads through the
@@ -663,7 +675,7 @@ impl crate::app::Editor {
     /// Switch the active window to `id`.
     ///
     /// Pointer write: every per-window field
-    /// (panel_ids / file_mod_times / file_explorer / lsp / splits)
+    /// (panel_ids / file_explorer / lsp / splits)
     /// already lives on `Window`, so flipping `active_window` is the
     /// whole switch. Diving into a never-activated window seeds it
     /// with a fresh empty buffer + SplitManager so the renderer
@@ -1659,13 +1671,13 @@ impl crate::app::Editor {
         id: WindowId,
         connection: std::sync::Arc<crate::services::authority::Connection>,
     ) {
-        let connection = self.adopt_connection(connection);
         let Some(descriptor) = self.dormant_remote.remove(&id) else {
             // Raced with a close / a second connect: nothing to promote.
             drop(connection);
             return;
         };
         let root = descriptor.root.clone();
+        let connection = self.adopt_connection(connection, &root, descriptor.stable_id.as_deref());
 
         // Resources rooted at this window's *own* backend filesystem (remote),
         // so its file explorer / quick-open ride the session's backend.

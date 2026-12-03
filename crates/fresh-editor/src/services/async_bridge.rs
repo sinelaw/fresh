@@ -319,9 +319,6 @@ pub enum AsyncMessage {
         registrations: Vec<(String, Option<Value>)>,
     },
 
-    /// File changed externally (future: file watching)
-    FileChanged { path: String },
-
     /// Git status updated (future: git integration)
     GitStatusChanged { status: String },
 

@@ -111,8 +111,9 @@ function whereOf(r) {
 
 
 // The dock's marks: a terminal's state's (terminal.js), and a workspace's
-// own, failed to open and on its way.
-const MARKS = new Map([["failed", "!"], ["pending", "…"], ...TERM_MARKS]);
+// own, failed to open, on its way, and kept but not started (asleep: it
+// starts when it is viewed).
+const MARKS = new Map([["failed", "!"], ["pending", "…"], ["asleep", "○"], ...TERM_MARKS]);
 // A state's mark (a state this client does not know reads as unknown).
 /** function markOf(state: String) => String */
 function markOf(state) { return MARKS.get(state) ?? "?"; }
@@ -121,10 +122,11 @@ const RANK = ["waiting", "done", "working", "idle", "unknown", "exited"];
 // A remote host's mark beside the state.
 const HOST_MARK = new Map([["ssh", "⇅"], ["container", "⬢"], ["agent", "⧉"]]);
 
-// A workspace's state: failed, else what its terminals say.
+// A workspace's state: failed, asleep, else what its terminals say.
 /** function stateOf(w: WorkspaceEntry) => String */
 function stateOf(w) {
   if (w.error !== null) return "failed";
+  if (w.status === null) return "asleep";
   const terms = listOf(w.status).flatMap((s) => s.terminals).map((t) => t.state);
   let best = terms.length > 0 ? "exited" : "idle";
   for (const s of terms) if (RANK.indexOf(s) < RANK.indexOf(best)) best = s;
@@ -494,7 +496,7 @@ export class Orchestrator {
     this.editor.pick({
       title: "Switch workspace",
       value: "",
-      items: this.list.filter((w) => w.status !== null).map((w) => ({
+      items: this.list.filter((w) => w.error === null).map((w) => ({
         label: `${markOf(stateOf(w))} ${displayName(w)}${w.id === this.current ? " (this one)" : ""}`,
         detail: [w.folder, hostText(w.host), branchOf(w), attentionOf(w)].filter((x) => x !== "").join(" · "),
         value: () => { this.switchTo(w.id); },
@@ -864,7 +866,7 @@ export class Orchestrator {
       inbox: [["needs", "Needs you"], ["review", "Ready to review"], ["working", "Working"], ["parked", "Parked"]],
       board: [["parked", "Backlog"], ["needs", "Needs me"], ["working", "Working"], ["review", "Review"]],
     };
-    const SAYS = new Map([["waiting", "waiting for you"], ["done", "finished, not looked at"], ["working", "working"], ["idle", "idle"], ["unknown", "no signal"], ["exited", "ended"]]);
+    const SAYS = new Map([["waiting", "waiting for you"], ["done", "finished, not looked at"], ["working", "working"], ["idle", "idle"], ["unknown", "no signal"], ["exited", "ended"], ["asleep", "not started"]]);
     const why = (w) => w.error ?? (attentionOf(w) !== "" ? attentionOf(w) : SAYS.get(stateOf(w)) ?? "");
     const lensKey = (e) => {
       if (e.key === "Tab" || e.key === "1" || e.key === "2") {

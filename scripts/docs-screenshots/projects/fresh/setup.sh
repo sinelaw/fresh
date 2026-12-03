@@ -2,7 +2,7 @@
 # Scripting page's commands run against the files its outputs name.
 set -e
 REPO="$(cd "$(dirname "$0")/../../../.." && pwd)"
-for f in crates/fresh-editor/src/server/command_access.rs \
+for f in crates/fresh-editor/src/session_daemon/command_access.rs \
          crates/fresh-editor/tests/terminal_restore_script_token.rs \
          crates/fresh-editor/src/app/terminal.rs \
          crates/fresh-editor/src/main.rs; do

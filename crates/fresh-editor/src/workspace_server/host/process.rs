@@ -6,7 +6,7 @@
 use crate::services::remote::{ChildIn, ChildOut};
 use crate::workspace_server::host::authority::runtime;
 use crate::workspace_server::host::hub::Room;
-use crate::workspace_server::host::workspace::Workspace;
+use crate::workspace_server::host::root::Root;
 use anyhow::Result;
 use base64::Engine;
 use serde_json::json;
@@ -68,7 +68,7 @@ impl Procs {
     pub fn run(
         &self,
         room: Room,
-        ws: &Workspace,
+        ws: &Root,
         client: u64,
         program: &str,
         args: &[String],
@@ -125,7 +125,7 @@ impl Procs {
     pub fn pipe(
         &self,
         room: Room,
-        ws: &Workspace,
+        ws: &Root,
         client: u64,
         program: &str,
         args: &[String],
@@ -288,7 +288,7 @@ impl Watches {
     /// Poll every watched path's (size, mtime) through the workspace's
     /// filesystem, so a remote host's paths are watched the same way.
     /// Stops when the watches go (their workspace was closed).
-    pub fn start(&self, room: Room, ws: Arc<Workspace>) {
+    pub fn start(&self, room: Room, ws: Arc<Root>) {
         let weak = Arc::downgrade(&self.map);
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_millis(500));
@@ -315,7 +315,7 @@ impl Watches {
         });
     }
 
-    pub fn add(&self, ws: &Workspace, client: u64, path: PathBuf) -> u64 {
+    pub fn add(&self, ws: &Root, client: u64, path: PathBuf) -> u64 {
         let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
         let last = ws.signature(&path);
         self.map

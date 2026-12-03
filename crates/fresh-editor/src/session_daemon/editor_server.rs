@@ -20,13 +20,13 @@ use crate::config::Config;
 use crate::config_io::DirectoryContext;
 // Filesystem is now owned by `self.current_authority`; the server no
 // longer constructs a `StdFileSystem` directly.
-use crate::server::capture_backend::{
+use crate::session_daemon::capture_backend::{
     terminal_setup_sequences, terminal_teardown_sequences, CaptureBackend,
 };
-use crate::server::command_access;
-use crate::server::input_parser::ClientInputParser;
-use crate::server::ipc::{ServerConnection, ServerListener, SocketPaths, StreamWrapper};
-use crate::server::protocol::{ClientControl, ServerControl, ServerHello, TermSize};
+use crate::session_daemon::command_access;
+use crate::session_daemon::input_parser::ClientInputParser;
+use crate::session_daemon::ipc::{ServerConnection, ServerListener, SocketPaths, StreamWrapper};
+use crate::session_daemon::protocol::{ClientControl, ServerControl, ServerHello, TermSize};
 use crate::view::color_support::ColorCapability;
 
 /// Configuration for the editor server
@@ -81,7 +81,7 @@ pub struct EditorServerConfig {
     /// client sends its file list as `OpenFiles` after the handshake — and
     /// populated by `fresh --web FILES…`, which has no client to send it
     /// (they open when the first terminal attaches).
-    pub startup_files: Vec<crate::server::protocol::FileRequest>,
+    pub startup_files: Vec<crate::session_daemon::protocol::FileRequest>,
 }
 
 /// Editor server that manages editor state and client connections
@@ -305,7 +305,7 @@ impl EditorServer {
         // `agent_command_env` calls `start()` itself; plain ones never did.
         // Best-effort, like every other caller: on failure the daemon still
         // serves, and nested launches open inline.
-        if let Err(e) = crate::server::local_control::start() {
+        if let Err(e) = crate::session_daemon::local_control::start() {
             tracing::warn!("Local control socket unavailable: {}", e);
         }
 
@@ -348,7 +348,7 @@ impl EditorServer {
             // agent's terminal. Cheap no-op until the socket is bound; never
             // blocks.
             if let Some(ref mut editor) = self.editor {
-                if crate::server::local_control::pump(editor) {
+                if crate::session_daemon::local_control::pump(editor) {
                     needs_render = true;
                 }
             }
@@ -496,7 +496,7 @@ impl EditorServer {
             // Process input events
             if !input_events.is_empty() {
                 self.last_client_activity = Instant::now();
-                for event in crate::server::input_parser::coalesce_motion(input_events) {
+                for event in crate::session_daemon::input_parser::coalesce_motion(input_events) {
                     if self.handle_event(event)? {
                         needs_render = true;
                     }
@@ -1844,7 +1844,7 @@ mod editor_tick_tests {
 
     use super::wave_dismiss_tests::server_with_editor_config;
     use crate::config::Config;
-    use crate::server::test_support::recovery_chunk_files;
+    use crate::session_daemon::test_support::recovery_chunk_files;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use fresh_input_parser::Event;
 

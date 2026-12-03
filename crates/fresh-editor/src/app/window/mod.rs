@@ -23,7 +23,7 @@
 //!
 //! Steps 0a–0f, 0j, 0k phases 1–3, and 0l shipped. Per-subsystem
 //! state that used to warm-swap on `setActiveWindow` —
-//! `panel_ids`, `file_mod_times`, `file_explorer`, `lsp`, the
+//! `panel_ids`, `file_explorer`, `lsp`, the
 //! `splits` pair, `buffers`, `buffer_metadata`, the terminal
 //! subsystem (`terminal_manager` + `terminal_buffers` +
 //! `terminal_backing_files` + `terminal_log_files`),
@@ -88,7 +88,7 @@ pub(crate) fn visible_range(
 /// `setActiveWindow` is a pointer write; reads of the active
 /// window's state route through Editor accessors
 /// (`split_manager()`, `file_explorer()`, `lsp()`,
-/// `panel_ids()`, `file_mod_times()`, …). Cross-window access goes
+/// `panel_ids()`, …). Cross-window access goes
 /// through `Editor.windows.get(&id)` directly.
 /// A clickable path-link highlighted under a Ctrl+hover in the live terminal
 /// grid. Coordinates are relative to the terminal content area.
@@ -516,13 +516,6 @@ pub struct Window {
     /// toggle. Each window has its own view; switching windows shows
     /// the new window's tree (or none, if it hasn't been opened yet).
     pub file_explorer: Option<FileTreeView>,
-
-    /// Polling-based mtime cache for auto-revert. Auto-revert only
-    /// fires for the active window's files; inactive windows' mtimes
-    /// stay frozen at dive-out time and resync on dive-back —
-    /// matching the user's mental model that a dormant window "is
-    /// paused".
-    pub file_mod_times: HashMap<PathBuf, std::time::SystemTime>,
 
     /// LSP manager (running language servers, configs, per-language
     /// root URIs). Each window owns its own LSP set, rooted at its
@@ -1029,10 +1022,6 @@ pub struct Window {
     /// when it's showing a buffer view.
     pub overlay_preview_state: Option<crate::app::types::OverlayPreviewState>,
 
-    /// Tracks rapid file-change events for debouncing the auto-revert
-    /// reload trigger.
-    pub file_rapid_change_counts: HashMap<PathBuf, (std::time::Instant, u32)>,
-
     /// Cursor-position snapshot captured when the user opens the
     /// goto-line prompt, restored on Esc.
     pub(crate) goto_line_preview: Option<crate::app::GotoLinePreviewSnapshot>,
@@ -1191,12 +1180,13 @@ pub struct Window {
     /// don't pin the underlying map across mutations.
     pub stored_folding_ranges: Arc<HashMap<String, Vec<lsp_types::FoldingRange>>>,
 
-    /// Per-directory mtime cache (paired with `file_mod_times`) for
+    /// Per-directory mtime cache for
     /// detecting file-tree changes in this window. Per-window because
     /// the file tree is per-window.
     pub dir_mod_times: HashMap<PathBuf, std::time::SystemTime>,
 
-    /// Last time auto-revert polled this window's open buffers.
+    /// Last time this window paced the workspace server's look at its
+    /// documents' files.
     pub last_auto_revert_poll: std::time::Instant,
 
     /// Last time the file-tree change-detection poll fired for this window.
@@ -1212,12 +1202,6 @@ pub struct Window {
     /// submodule/worktree gitdirs (`.git/modules/<x>/index`) are not
     /// dropped by a `.git/index` suffix match.
     pub watched_git_indexes: Vec<PathBuf>,
-
-    /// Receiver for background file change poll results for this window.
-    /// `Some` while a metadata poll is in flight.
-    #[allow(clippy::type_complexity)]
-    pub pending_file_poll_rx:
-        Option<std::sync::mpsc::Receiver<Vec<(PathBuf, Option<std::time::SystemTime>)>>>,
 
     /// Receiver for background directory change poll results for this window.
     /// The second element carries mtimes for all watched `.git/index` files
@@ -1510,23 +1494,42 @@ pub(crate) fn build_window_lsp(
     // trust gates spawning. Doing this here (rather than via a later
     // `set_boot_authority`) means the manager is never left pointing at a
     // backend that doesn't match the authority the window was built with.
+    configure_lsp_servers(&mut lsp, &resources.config);
+    point_lsp_at(&mut lsp, authority, bridge);
+    lsp
+}
+
+/// Point a window's language servers at `authority`'s backend: on a
+/// workspace server in this process, its language servers (one set for the
+/// workspace, not a second one here).
+fn point_lsp_at(
+    lsp: &mut LspManager,
+    authority: &crate::services::authority::Authority,
+    #[cfg_attr(not(feature = "runtime"), allow(unused_variables))]
+    bridge: &crate::services::async_bridge::AsyncBridge,
+) {
     lsp.set_long_running_spawner(authority.long_running_spawner.clone());
     lsp.set_path_translation(authority.path_translation.clone());
     lsp.set_filesystem(authority.filesystem.clone());
     lsp.set_workspace_trust(authority.workspace_trust.clone());
-
-    configure_lsp_servers(&mut lsp, &resources.config);
-    // On a workspace server in this process: its language servers, one set
-    // for the workspace, not a second one here.
     #[cfg(feature = "runtime")]
-    if let Some(shared) = authority
-        .shared_docs
-        .as_ref()
-        .and_then(|docs| docs.language_servers(bridge))
-    {
-        lsp.attach(shared);
+    lsp.attach(
+        authority
+            .shared_docs
+            .as_ref()
+            .and_then(|docs| docs.language_servers(bridge)),
+    );
+}
+
+impl Window {
+    /// Put this window on `connection`: its backend, its language servers.
+    pub(crate) fn set_connection(
+        &mut self,
+        connection: std::sync::Arc<crate::services::authority::Connection>,
+    ) {
+        point_lsp_at(&mut self.lsp, &connection.authority, &self.bridge);
+        self.connection = connection;
     }
-    lsp
 }
 
 /// Outcome of [`Window::claim_next_key`].
@@ -2594,7 +2597,6 @@ impl Window {
             recovery_notices: Vec::new(),
             connection,
             file_explorer: None,
-            file_mod_times: HashMap::new(),
             plugin_state: HashMap::new(),
             authority_spec: crate::services::authority::SessionAuthoritySpec::Local,
             remote_reconnect_error: None,
@@ -2696,7 +2698,6 @@ impl Window {
             ),
             pending_search_range: None,
             overlay_preview_state: None,
-            file_rapid_change_counts: HashMap::new(),
             goto_line_preview: None,
             pending_async_prompt_callback: None,
             pending_file_pick_callback: None,
@@ -2739,7 +2740,6 @@ impl Window {
             git_index_resolved: false,
             watched_git_indexes: Vec::new(),
             pending_git_index_rx: None,
-            pending_file_poll_rx: None,
             shared_docs: Default::default(),
             pending_dir_poll_rx: None,
             ephemeral_terminals: std::collections::HashSet::new(),

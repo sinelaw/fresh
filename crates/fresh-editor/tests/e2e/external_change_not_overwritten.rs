@@ -89,6 +89,10 @@ fn save_all_leaves_a_file_changed_on_disk_alone() {
     let (mut harness, files) = dirty_buffers(Config::default(), &["mine.txt", "theirs.txt"]);
     let (mine, theirs) = (&files[0], &files[1]);
     change_externally(theirs, "orig1\norig2\nexternal\n");
+    // The editor has seen the change before the user saves; its notice comes
+    // in on its own time and would otherwise land over Save All's report.
+    fit_poll_message(&mut harness, theirs);
+    harness.wait_for_screen_contains("changed on disk").unwrap();
 
     run_command(&mut harness, "Save All");
 

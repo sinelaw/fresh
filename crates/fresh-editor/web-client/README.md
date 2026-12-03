@@ -39,7 +39,7 @@ reload.
 `Authority` (`src/workspace_server/host/authority.rs`), which is the editor's own authority
 (`fresh::services::authority::Authority`) for that host: this machine, SSH,
 a container, or the remote agent run locally.
-Each workspace (`src/workspace_server/host/session.rs`) owns its trust, documents, terminals,
+Each workspace (`src/workspace_server/host/workspace.rs`) owns its trust, documents, terminals,
 processes, watches and language servers; nothing is shared between two. The authority supplies the host's filesystem (the
 editor's `FileSystem` trait: `StdFileSystem` or the agent's
 `RemoteFileSystem`) and runs every process, through the editor's spawners:
@@ -192,7 +192,7 @@ as another thick client of this server, next to any browsers: it opens DIR
 (default: the current directory, a path on the server's machine) as a
 workspace and keeps everything of its own — buffers, undo, layout, keymaps,
 plugins, its language-server client — while the workspace is the server's
-(`crates/fresh-editor/src/workspace_server/authority.rs`):
+(`crates/fresh-editor/src/workspace_server/editor_client.rs`):
 
 - files and one-shot processes through the editor's remote agent, which
   the server runs on the workspace's host (`agent.open`);
@@ -247,6 +247,8 @@ Operations:
   and language servers; refused with `unsaved` while it holds unsaved
   documents, unless `discard`; `remove_worktree` deletes its worktree, the
   branch stays; a workspace that could not be opened again is dismissed),
+  `workspace.list` (`{workspaces, folders}`, as `hello` answers them: for a
+  client that says no hello, the editor's plugins),
   `workspace.retry` (open again one that could not be), `workspace.set`
   (`{workspace, name, folder, pinned}`), `folder.create` / `folder.rename`
   / `folder.delete` (the dock's folders, `A/B` nested; a renamed folder's

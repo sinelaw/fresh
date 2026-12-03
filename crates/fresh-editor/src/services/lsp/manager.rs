@@ -906,8 +906,8 @@ impl LspManager {
     /// Use `shared`'s language servers instead of starting any here: the
     /// editor on a workspace server in its process shares the workspace's
     /// one set with the server's other clients.
-    pub fn attach(&mut self, shared: std::sync::Arc<dyn SharedServers>) {
-        self.shared = Some(shared);
+    pub fn attach(&mut self, shared: Option<std::sync::Arc<dyn SharedServers>>) {
+        self.shared = shared;
     }
 
     /// Whether this manager uses a workspace server's language servers.

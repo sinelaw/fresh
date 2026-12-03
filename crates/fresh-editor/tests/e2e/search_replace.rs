@@ -2079,12 +2079,9 @@ fn test_search_replace_undo_survives_auto_revert_poll() {
         .unwrap();
     confirm_replace_all(&mut harness);
 
-    // Simulate the auto-revert poller tick firing after our save —
-    // equivalent to the `file_mod_times` mismatch that production sees
-    // when `save_to_file` is followed by a polling cycle.
-    harness
-        .editor_mut()
-        .handle_file_changed(file.to_str().unwrap());
+    // The disk poll firing after our save: the workspace server looks at
+    // the file it just wrote.
+    harness.editor_mut().check_disk_now();
     harness.render().unwrap();
 
     // Close the panel.

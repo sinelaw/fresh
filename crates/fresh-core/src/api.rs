@@ -4368,6 +4368,17 @@ pub enum PluginCommand {
     /// callback resolves once the list (`listWindows`) includes them all.
     LoadWorkspaces { callback_id: JsCallbackId },
 
+    /// Request `op` of the workspace server of this editor's process, as a
+    /// client of it (the requests a browser makes: `workspace.list`,
+    /// `workspace.set`, `folder.create`, ...). The callback resolves with
+    /// the server's reply, or is rejected with its error.
+    WorkspaceServer {
+        op: String,
+        #[ts(type = "Record<string, unknown>")]
+        args: JsonValue,
+        callback_id: JsCallbackId,
+    },
+
     /// Forget a directory's persisted workspace registry entry (the
     /// `workspaces/<encoded-root>.json` file(s) the boot-time session
     /// discovery scans). `CloseWindow` only drops the in-memory window;
