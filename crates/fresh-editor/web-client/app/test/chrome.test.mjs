@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { Chrome, pageView } from "../js/chrome.js";
 import { UIKit, col, text, BOX, TEXT } from "../js/ui.js";
 import { MenuLayer, action, actionOf, submenu, SEPARATOR } from "../js/menu.js";
+import { Palette, givenPrompt, givenItem } from "../js/palette.js";
 import { memoryBackend, blankEvent } from "../tree/memory.js";
 
 // A page on a memory backend: the panel kit, its chrome, and what the
@@ -25,9 +26,11 @@ function page() {
   const layer = new MenuLayer(chrome, () => { focused.n += 1; }, (type, fn) => { heard.set(type, fn); });
   const kit = new UIKit({ focus: () => {}, redraw: () => { redraws.n += 1; } }, chrome, layer);
   const said = { title: "project · local", hint: "^P files", status: "Ready", sizes: {} };
-  const owned = { menubar: { owner: "menubar" }, area: { owner: "editor" }, prompt: { owner: "palette" }, input: { owner: "keyboard" } };
+  const owned = { area: { owner: "editor" }, input: { owner: "keyboard" } };
+  const backTo = { n: 0 };
+  const palette = new Palette({ focus: () => { backTo.n += 1; } }, chrome, { owner: "widgets" });
   const parts = {
-    menubar: (b) => { b.place("menubar", owned.menubar); },
+    menubar: (b) => { b.leaf("nav", "menubar", "", ""); },
     title: () => ({ text: said.title, title: "Workspaces", open: () => {} }),
     hint: () => said.hint,
     skin: () => ({ label: "Default", title: "Select Skin…", pick: () => {} }),
@@ -36,14 +39,14 @@ function page() {
     sidebarShown: () => kit.sidebarShown,
     editorArea: (b) => { b.place("editor-area", owned.area); },
     status: (b) => { b.leaf("span", "status-left", "", said.status); b.attr("id", "status-left"); },
-    overlays: (b) => { b.place("prompt", owned.prompt); kit.dialogs(b); layer.view(b); },
+    overlays: (b) => { palette.view(b); kit.dialogs(b); layer.view(b); },
     input: owned.input,
     sizes: () => said.sizes,
     setSize: (name, px) => { said.sizes = Object.fromEntries([...Object.entries(said.sizes).filter(([k]) => k !== name), ...px.map((x) => [name, x])]); chrome.mark(); },
   };
   chrome.attach(mem.backend, (b) => { pageView(b, parts); });
   chrome.flush();
-  return { mem, chrome, kit, layer, said, redraws, heard, focused };
+  return { mem, chrome, kit, layer, palette, said, redraws, heard, focused, backTo };
 }
 
 // The live nodes whose id is `id`, or whose class has `cls`; a node's
@@ -63,11 +66,11 @@ test("the page is drawn with the ids and classes the stylesheet selects by", () 
   // Nothing docked: the docks are hidden; the sidebar shows.
   for (const id of ["left-dock", "right-dock", "bar", "dock"]) assert.ok(byId(mem, id)[0].cls.split(" ").includes("hidden"), `#${id} hidden`);
   assert.ok(!byId(mem, "sidebar")[0].cls.includes("hidden"));
-  // The parts' own elements are placed, in order: the menu bar in the top
-  // bar, the editor area in the centre, the prompt and the input last.
-  assert.ok(dump.indexOf("placed:menubar") < dump.indexOf("placed:editor-area"));
-  assert.ok(dump.indexOf("placed:editor-area") < dump.indexOf("placed:prompt"));
-  assert.ok(dump.indexOf("placed:prompt") < dump.indexOf("placed:input"));
+  // The parts' own elements are placed: the editor area in the centre, a
+  // prompt's toolbar in the prompt, the input last.
+  assert.ok(dump.indexOf("placed:editor-area") < dump.indexOf("placed:toolbar"));
+  assert.ok(dump.indexOf("placed:toolbar") < dump.indexOf("placed:input"));
+  assert.ok(byId(mem, "prompt")[0].cls.includes("hidden"));
   // A sash beside each resizable part, named for the stylesheet.
   assert.deepEqual(byClass(mem, "sash").map((n) => attr(n, "data-sash")), ["left", "sidebar", "right", "dock"]);
 });
@@ -257,4 +260,45 @@ test("a press elsewhere closes the menu; a press in it does not", () => {
   chrome.flush();
   assert.equal(closed, 1);
   assert.equal(byClass(mem, "ctxmenu").length, 0);
+});
+
+// A frame for the palette's answers, which come back as a promise does.
+const settled = () => new Promise((resolve) => { setTimeout(resolve, 0); });
+
+test("the prompt shows its rows, moves its selection and accepts one", async () => {
+  const { mem, chrome, palette, backTo } = page();
+  const chosen = [];
+  palette.show(givenPrompt("Pick", "a", () => [givenItem("alpha", "first"), givenItem("beta", null)], (_q) => {}, (_it) => {}, (it, q) => { chosen.push([it.label, q]); }, () => { chosen.push("cancelled"); }));
+  await settled();
+  chrome.flush();
+  const prompt = byId(mem, "prompt")[0];
+  assert.ok(!prompt.cls.includes("hidden"));
+  assert.equal(byClass(mem, "label")[0].text, "Pick");
+  assert.deepEqual(byClass(mem, "t").map((n) => n.text), ["alpha", "beta"]);
+  assert.deepEqual(byClass(mem, "item").map((n) => n.cls.includes("sel")), [true, false]);
+  const input = live(mem).find((n) => n.type === "input");
+  assert.equal(input.props.find((p) => p.key === "value").value, "a");
+  // Typing asks for rows again; Down moves the selection; Enter accepts.
+  palette.query = "ab";
+  palette.key({ ...blankEvent(), key: "ArrowDown" });
+  chrome.flush();
+  assert.deepEqual(byClass(mem, "item").map((n) => n.cls.includes("sel")), [false, true]);
+  palette.key({ ...blankEvent(), key: "Enter" });
+  chrome.flush();
+  assert.deepEqual(chosen, [["beta", "ab"]]);
+  assert.ok(byId(mem, "prompt")[0].cls.includes("hidden"));
+  assert.equal(backTo.n, 1);
+});
+
+test("focus leaving the prompt for elsewhere in the page cancels it; moving inside it does not", async () => {
+  const { mem, chrome, palette } = page();
+  globalThis.document = { documentElement: {}, hasFocus: () => true };
+  const said = [];
+  palette.show(givenPrompt("Pick", "", () => [givenItem("alpha", null)], (_q) => {}, (_it) => {}, (_it, _q) => {}, () => { said.push("cancelled"); }));
+  await settled();
+  chrome.flush();
+  mem.fire("", "focusout", { ...blankEvent(), inside: true });
+  assert.ok(palette.isOpen);
+  assert.ok(mem.fire("", "focusout", blankEvent()));
+  assert.deepEqual(said, ["cancelled"]);
 });

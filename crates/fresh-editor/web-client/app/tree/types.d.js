@@ -22,7 +22,7 @@
  *   deltaX: Number, deltaY: Number, key: String, code: String,
  *   shiftKey: Boolean, ctrlKey: Boolean, metaKey: Boolean, altKey: Boolean, repeat: Boolean, timeStamp: Number,
  *   detail: Number, typing: Boolean, terminal: Boolean, onControl: Boolean, value: String, checked: Boolean,
- *   first: Boolean,
+ *   first: Boolean, inside: Boolean,
  *   targetLeft: Number, targetTop: Number, targetWidth: Number, targetHeight: Number,
  *   scrollLeft: Number, scrollTop: Number,
  *   preventDefault: () => Undefined, stopPropagation: () => Undefined,

@@ -298,6 +298,7 @@ code never touches DOM nodes:
 | `terminal`                                                          | the target is inside the terminal                                                     |
 | `onControl`                                                         | the target is inside a control (a button, field or link)                              |
 | `first`                                                             | for `resize`: this is the element's first size                                        |
+| `inside`                                                            | a focus or pointer moving within the listening element (`relatedTarget` is in it)     |
 | `preventDefault()`, `stopPropagation()`                             | passed through to the browser's event                                                 |
 
 Positions within an element are `e.clientX - e.targetLeft` and

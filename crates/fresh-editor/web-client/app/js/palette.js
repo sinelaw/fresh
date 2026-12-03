@@ -11,8 +11,7 @@
 import { rpc } from "./rpc.js";
 import { shownFrom } from "./paths.js";
 
-import { escapeHtml } from "./dom.js";
-import { some, none, found, listOf } from "./maybe.js";
+import { some, none, found } from "./maybe.js";
 
 // A palette row that runs `run` when chosen (none: a note).
 /** function paletteItem(
@@ -154,36 +153,25 @@ export function givenPrompt(label, value, rows, onChange, onSelect, onAccept, on
 /** function givenItem(label: String, detail: String | Null) => PaletteItem */
 export function givenItem(label, detail) { return paletteItem(label, detail, null); }
 
-// A new `tag` element of class `cls`.
-/** function made(tag: String, cls: String) => El */
-function made(tag, cls) {
-  const el = document.createElement(tag);
-  el.className = cls;
-  return el;
-}
-
 export class Palette {
   // `editor` (main.js): where the active view is (to put it back), and the
-  // commands, buffers, recent files and files the palette lists.
-  constructor(editor) {
+  // commands, buffers, recent files and files the palette lists; `chrome`:
+  // the page, which draws it; `toolbarEl`: the element a plugin's toolbar
+  // for its prompt (`setPromptToolbar`) is drawn into by the server
+  // (widgets.js), which the page places in the prompt.
+  /** method constructor(editor: PaletteEditor, chrome: Chrome, toolbarEl: El) => Undefined */
+  constructor(editor, chrome, toolbarEl) {
     this.editor = editor;
-    // Its elements, which the page places over the editor: the label and
-    // input, a plugin's toolbar for its prompt (`setPromptToolbar`, drawn
-    // by the server into this row: widgets.js; it goes with the prompt),
-    // the list and the hint.
-    this.label = made("span", "label");
-    this.input = document.createElement("input");
-    this.input.setAttribute("spellcheck", "false");
-    this.input.setAttribute("autocomplete", "off");
-    this.toolbarEl = made("div", "toolbar");
-    this.toolbarEl.id = "prompt-toolbar";
-    this.list = made("div", "list");
-    this.hint = made("div", "hint");
-    const bar = made("div", "bar");
-    bar.append(this.label, this.input);
-    this.el = made("div", "hidden");
-    this.el.id = "prompt";
-    this.el.append(bar, this.toolbarEl, this.list, this.hint);
+    this.chrome = chrome;
+    // What it says: its label, the text typed and its hint; the text to be
+    // focused ("focus"), or focused and selected ("select"), as it is
+    // drawn next (""; neither); and its width as laid out.
+    this.label = "";
+    this.query = "";
+    this.hint = "";
+    this.focusing = "";
+    this.width = 0;
+    this.toolbarEl = toolbarEl;
     this.items = noItems();
     this.sel = 0;
     this.specs = noSpec(); // the prompt open: a list of at most one
@@ -196,15 +184,60 @@ export class Palette {
   // (Escape puts the view back where it was).
   provide(prefix, o) { this.providers.set(prefix, o); }
 
-  // Take the input's events (once, after `new`).
-  listen() {
-    this.input.addEventListener("input", () => { this.changed(); });
-    this.input.addEventListener("keydown", (e) => { this.key(e); });
-    // Focus moved elsewhere in the page closes it (its rows keep the
-    // focus as they are pressed; switching to another window leaves it).
-    this.input.addEventListener("blur", (e) => {
-      if (this.isOpen && document.hasFocus() && !listOf(e.relatedTarget).some((t) => this.el.contains(t))) this.cancel();
+  // The prompt: its label and input, a plugin's toolbar, its rows and its
+  // hint (hidden while none is open).
+  /** method view(b: Builder) => Undefined */
+  view(b) {
+    b.open("div", "prompt", this.isOpen ? "" : "hidden");
+    b.attr("id", "prompt");
+    b.on("resize", (e) => { this.width = e.targetWidth; });
+    // Focus moved elsewhere in the page closes it (its rows keep the focus
+    // as they are pressed; switching to another window leaves it).
+    b.on("focusout", (e) => { if (this.isOpen && !e.inside && document.hasFocus()) this.cancel(); });
+    b.open("div", "bar", "bar");
+    b.leaf("span", "label", "label", this.label);
+    b.leaf("input", "input", "", "");
+    b.attr("spellcheck", "false");
+    b.attr("autocomplete", "off");
+    b.prop("value", this.query);
+    if (this.focusing !== "") {
+      b.prop(this.focusing, "true");
+      this.focusing = "";
+      this.chrome.once();
+    }
+    b.on("input", (e) => {
+      this.query = e.value;
+      this.changed();
     });
+    b.on("keydown", (e) => { this.key(e); });
+    b.close();
+    b.place("toolbar", this.toolbarEl);
+    b.open("div", "list", "list");
+    this.items.slice(0, ROWS_SHOWN).forEach((it, i) => {
+      b.open("div", String(i), "item" + (i === this.sel ? " sel" : ""));
+      if (i === this.sel) b.prop("reveal", "true");
+      b.on("mousedown", (e) => {
+        e.preventDefault();
+        this.sel = i;
+        this.accept();
+      });
+      b.leaf("span", "t", "t", it.label);
+      b.leaf("span", "d", "d", it.detail ?? "");
+      b.close();
+    });
+    // More than are shown: typing narrows them.
+    if (this.items.length > ROWS_SHOWN) b.leaf("div", "more", "item more", `${this.items.length - ROWS_SHOWN} more: type to narrow`);
+    b.close();
+    b.leaf("div", "hint", "hint", this.hint);
+    b.close();
+  }
+
+  // The keyboard to the input (`select`: its text selected, to type over),
+  // now.
+  /** method focusInput(select: Boolean) => Undefined */
+  focusInput(select) {
+    this.focusing = select ? "select" : "focus";
+    this.chrome.flush();
   }
 
   get isOpen() { return this.specs.length > 0; }
@@ -232,7 +265,7 @@ export class Palette {
         if (!ran(it)) this.openTyped(q);
       },
       () => {
-        if (!moved && !/^:\d/.test(this.input.value)) return;
+        if (!moved && !/^:\d/.test(this.query)) return;
         for (const o of origin) o.restore();
       }));
   }
@@ -332,7 +365,7 @@ export class Palette {
   ask(o) {
     return new Promise((resolve) => {
       this.show(promptSpec(o.title, o.value, o.hint, async (_q) => noItems(), (_q) => {}, (_it) => {}, (_it, q) => { resolve(some(q)); }, () => { resolve(none()); }));
-      if (o.select) this.input.select();
+      if (o.select) this.focusInput(true);
     });
   }
 
@@ -351,24 +384,27 @@ export class Palette {
   }
   // Prompt `spec`'s hint (the text right of its input).
   /** method setHint(spec: PromptSpec, text: String) => Undefined */
-  setHint(spec, text) { if (this.showing(spec)) this.hint.textContent = text; }
+  setHint(spec, text) {
+    if (!this.showing(spec)) return;
+    this.hint = text;
+    this.render();
+  }
 
   show(spec) {
     if (this.isOpen) this.cancel();
     this.specs = [spec];
-    this.label.textContent = spec.label;
-    this.hint.textContent = spec.hint;
-    this.input.value = spec.value;
+    this.label = spec.label;
+    this.hint = spec.hint;
+    this.query = spec.value;
     this.items = [];
     this.sel = 0;
-    this.el.classList.remove("hidden");
-    this.input.focus();
+    this.focusInput(false);
     this.changed();
   }
 
   async changed() {
     for (const s of this.specs) {
-      const q = this.input.value;
+      const q = this.query;
       s.onChange(q);
       const seq = ++this.seq;
       const r = await s.source(q);
@@ -380,25 +416,8 @@ export class Palette {
     }
   }
 
-  render() {
-    this.list.innerHTML = "";
-    this.items.slice(0, ROWS_SHOWN).forEach((it, i) => {
-      const d = document.createElement("div");
-      d.className = "item" + (i === this.sel ? " sel" : "");
-      d.innerHTML = `<span class="t">${escapeHtml(it.label)}</span><span class="d">${escapeHtml(it.detail ?? "")}</span>`;
-      d.onmousedown = (e) => { e.preventDefault(); this.sel = i; this.accept(); };
-      this.list.appendChild(d);
-    });
-    // More than are shown: typing narrows them.
-    if (this.items.length > ROWS_SHOWN) {
-      const more = document.createElement("div");
-      more.className = "item more";
-      more.textContent = `${this.items.length - ROWS_SHOWN} more: type to narrow`;
-      this.list.appendChild(more);
-    }
-    const sel = this.list.querySelector(".sel");
-    if (sel !== null) sel.scrollIntoView({ block: "nearest" });
-  }
+  // What it shows changed: drawn on the next frame.
+  render() { this.chrome.mark(); }
 
   key(e) {
     const move = (d) => {
@@ -416,10 +435,11 @@ export class Palette {
       // Complete to the top suggestion (a path a folder at a time).
       e.preventDefault();
       const it = this.items[this.sel];
-      const q = this.input.value;
+      const q = this.query;
       if (!/^[>#:]/.test(q) && it.label !== "") {
         const common = commonPrefix(this.items.map((x) => x.label));
-        this.input.value = common.length > q.length ? common : it.label;
+        this.query = common.length > q.length ? common : it.label;
+        this.render();
         this.changed();
       }
     }
@@ -429,20 +449,20 @@ export class Palette {
   // for rows again: a suggestion chosen with the arrows.
   /** method fill(text: String) => Undefined */
   fill(text) {
-    this.input.value = text;
-    this.input.select();
+    this.query = text;
+    this.focusInput(true);
   }
 
   close() {
     this.specs = [];
-    this.el.classList.add("hidden");
+    this.render();
     this.editor.focus();
   }
 
   accept() {
     const was = this.specs;
     const item = this.items.at(this.sel);
-    const q = this.input.value;
+    const q = this.query;
     this.close();
     for (const s of was) s.onAccept(item, q);
   }

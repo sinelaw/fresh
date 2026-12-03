@@ -984,7 +984,7 @@ export class EditorPlugins {
         const input = p.sync || i < 0 ? q : valueOf(i)[0];
         this.fire({ hook: "prompt_confirmed", args: { prompt_type: type, input, selected_index: i >= 0 ? i : null } });
       },
-      () => { ended(); this.fire({ hook: "prompt_cancelled", args: { prompt_type: type, input: ed.prompt.input.value } }); });
+      () => { ended(); this.fire({ hook: "prompt_cancelled", args: { prompt_type: type, input: ed.prompt.query } }); });
     /** const p: PluginPrompt */
     const p = { type, suggestions: [], items: [], spec, toolbar: [], sync: false };
     this.prompt = p;
@@ -1002,11 +1002,11 @@ export class EditorPlugins {
       for (const w of p.toolbar) { w.send({ op: "widget.update", args: { spec } }); return true; }
       /** const options: Dict<Json> */
       const options = {};
-      const w = ed.widgetPanels.mount(plugin, 0, { bufferId: null, focus: () => { ed.prompt.input.focus(); } }, spec, options);
+      const w = ed.widgetPanels.mount(plugin, 0, { bufferId: null, focus: () => { ed.prompt.focusInput(false); } }, spec, options);
       p.toolbar = [w];
       const { cw } = ed.metrics();
       // One row, as wide as the prompt's (less its margins: style.css).
-      w.show(ed.prompt.toolbarEl, Math.max(1, Math.floor((ed.prompt.el.clientWidth - 12) / cw)), 1, cw);
+      w.show(ed.prompt.toolbarEl, Math.max(1, Math.floor((ed.prompt.width - 12) / cw)), 1, cw);
       return true;
     }
     return false;

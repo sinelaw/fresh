@@ -107,6 +107,8 @@ async function main() {
   const editorConfig = await editorAsks.config;
   const plainIndentation = await editorAsks.indentation;
   const lspStrings = await editorAsks.lspStrings;
+  // The page (chrome.js), drawn from the parts once they are made.
+  const chrome = new Chrome();
   // What each part asks of the editor: the few functions it needs, not the
   // whole application. Terminals: let the editor take its own keys from a
   // focused terminal (true: it took one), and hear that a terminal's label
@@ -252,7 +254,11 @@ async function main() {
   // The parts the editor's plugins draw in: the palette (a plugin's
   // prompt), and the widget panels the server draws, each one's events to
   // its own plugin; the application's events; the unsaved changes' marks.
-  const prompt = new Palette(paletteEditor);
+  // A plugin's toolbar for its prompt: an element the server draws into.
+  const promptToolbar = document.createElement("div");
+  promptToolbar.className = "toolbar";
+  promptToolbar.id = "prompt-toolbar";
+  const prompt = new Palette(paletteEditor, chrome, promptToolbar);
   const widgetPanels = new WidgetPanels(
     (plugin, args) => {
       /** const e: HookEvent */
@@ -412,9 +418,7 @@ async function main() {
   };
   const files = new FileOpening(filesEditor);
   const remembered = new Session();
-  // The page (chrome.js), drawn from the parts once they are made; and the
-  // input the keyboard types into, which it places.
-  const chrome = new Chrome();
+  // The input the keyboard types into, which the page places.
   // The menus open on the page (one at a time): closing one gives the
   // keyboard back to the editor.
   const layer = new MenuLayer(chrome, () => { app.focusPane(app.activePane); }, listenWindow);
@@ -472,7 +476,7 @@ async function main() {
     editorArea: (b) => { b.place("editor-area", app.editorArea); },
     status: (b) => { app.statusView(b); },
     overlays: (b) => {
-      b.place("prompt", prompt.el);
+      prompt.view(b);
       app.popupView(b);
       app.ui.dialogs(b);
       layer.view(b);

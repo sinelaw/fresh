@@ -356,7 +356,6 @@ export class App {
     this.showKeys();
     connectEvents((ev) => { this.onEvent(ev); });
     if (ws) this.session.open(hostText(ws.host), ws.root);
-    this.prompt.listen();
     this.activePane.listen();
     this.listenInput();
     this.registerCoreCommands();

@@ -55,6 +55,7 @@ export function blankEvent() {
     value: "",
     checked: false,
     first: false,
+    inside: false,
     targetLeft: 0,
     targetTop: 0,
     targetWidth: 0,

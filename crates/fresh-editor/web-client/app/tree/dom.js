@@ -72,7 +72,12 @@ function enrich(e) {
   const had = enriched.get(e);
   if (had) return had;
   const cur = e.currentTarget;
-  const x = extras(cur && typeof cur.getBoundingClientRect === "function" ? cur : null, e.target);
+  const listening = cur && typeof cur.getBoundingClientRect === "function" ? cur : null;
+  const x = extras(listening, e.target);
+  // A focus or pointer moving within the element listening: what it comes
+  // from or goes to is in it.
+  const rel = e.relatedTarget;
+  const inside = listening !== null && rel !== null && rel !== undefined && listening.contains(rel);
   /** const ev: Ev */
   const ev = {
     clientX: e.clientX,
@@ -103,6 +108,7 @@ function enrich(e) {
     value: x.value,
     checked: x.checked,
     first: false,
+    inside,
     targetLeft: x.targetLeft,
     targetTop: x.targetTop,
     targetWidth: x.targetWidth,
@@ -150,6 +156,7 @@ function elementEv(el, first) {
     value: x.value,
     checked: x.checked,
     first: first,
+    inside: false,
     targetLeft: x.targetLeft,
     targetTop: x.targetTop,
     targetWidth: x.targetWidth,
