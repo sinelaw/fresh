@@ -474,6 +474,9 @@ export class Pane {
   }
   renderTabs() {
     this.tabsEl.innerHTML = "";
+    // A buffer group's panel has no tabs: the group's (or the buffer's
+    // it is shown in) is the split's.
+    if (this.panelOf.length > 0) return;
     const names = this.views.map((v) => v.buf.name);
     // A tab is active while it is shown: its buffer, or the group shown in
     // its tab.

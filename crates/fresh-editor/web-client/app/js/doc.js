@@ -837,10 +837,16 @@ export class DocView {
       // Where the primary caret is drawn (none: not drawn).
       const drawnCaret = carets.find((x) => x.c === v.primary);
       const pcs = drawnCaret !== undefined ? [{ y: drawnCaret.y, h: drawnCaret.h }] : folded.length > 0 && yAt.has(ci) ? [{ y: yOf(ci), h: lh }] : [];
+      // A caret on the document's first or last line keeps that end in
+      // view, its padding with it: the view is then at the end.
+      const firstOne = first === 0 && L.bof && shownFrom(ctx, ci - 1, -1) < 0;
+      const lastOne = atEnd && L.eof && shownFrom(ctx, ci + 1, 1) >= L.count;
       for (const pc of pcs) {
         if (this.want === "center") sy = pc.y - h / 2;
         else if (pc.y < sy) sy = pc.y;
         else if (pc.y + pc.h > sy + h) sy = pc.y + pc.h - h;
+        if (firstOne) sy = Math.min(sy, 0);
+        if (lastOne) sy = Math.max(sy, cr.height - h);
       }
       if (!pcs.length) {
         // Not drawn: start again from its line.
@@ -973,10 +979,12 @@ export class DocView {
         for (const q of listOf(this.posFromPoint(v, dir < 0 ? b.left + 1 : b.right - 1, y))) {
           const onRow = listOf(this.caretRect(q)).some((c) => Math.abs(c.top + (c.height > 0 ? c.height : lh) / 2 - y) < lh / 2);
           if (dir < 0 || onRow) return some(q);
-          for (const before of listOf(this.find(q))) {
+          // (The character before it is in the text piece that holds the
+          // byte before it, which may end where the next piece starts.)
+          for (const before of q > 0 ? listOf(this.find(q - 1)) : []) {
+            if (before.kind !== "p" || q <= before.start || q > before.end) return some(q);
             const t = before.el.textContent;
             const i = byteToIdx(t, q - before.start);
-            if (before.kind !== "p" || i === 0) return some(q);
             return some(before.start + byteLen(t.slice(0, i - (i > 1 && isLow(t.charCodeAt(i - 1)) ? 2 : 1))));
           }
           return some(q);
