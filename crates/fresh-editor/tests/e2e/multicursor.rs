@@ -2475,7 +2475,8 @@ fn test_alt_click_inside_selection_hits_that_cursor() {
     harness.send_key(KeyCode::End, KeyModifiers::SHIFT).unwrap();
 
     // The only cursor: clicking inside its selection leaves it alone.
-    let (col, row) = harness.find_text_on_screen("hello world").unwrap();
+    // Search for one word: selected whitespace is drawn as a marker.
+    let (col, row) = harness.find_text_on_screen("hello").unwrap();
     harness.mouse_alt_click(col + 3, row).unwrap();
     assert_single_cursor(&harness, "expected a single cursor");
 
