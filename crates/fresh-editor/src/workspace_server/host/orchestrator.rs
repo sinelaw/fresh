@@ -1703,6 +1703,11 @@ impl Orchestrator {
                 self.known(client)?;
                 self.editor_settings(client, op, m)?
             }
+            "keys.parse" => {
+                self.known(client)?;
+                let r: msg::KeysParse = args(op, m)?;
+                json!(crate::workspace_server::host::settings::parse_keys(&r.keys))
+            }
             // The editor's plugins, as its configuration for the client's
             // workspace enables them.
             "plugins.list" => {
@@ -2612,6 +2617,29 @@ mod tests {
             .unwrap();
         let gone = orch.dispatch(a, "baseline.pair", &json!({"old": head, "new": disk}));
         assert_eq!(code_of(&gone.unwrap_err()), Code::NotFound);
+        orch.shutdown();
+    }
+
+    #[test]
+    fn keys_are_read_as_the_editor_reads_a_bindings_keys() {
+        let tmp = tempfile::tempdir().unwrap();
+        let orch = Orchestrator::new(false, None);
+        let w = open(&orch, tmp.path(), true);
+        let (a, _rx) = client(&orch, w.id);
+        let r = orch
+            .dispatch(
+                a,
+                "keys.parse",
+                &json!({"keys": ["Return", "Escape", "C-x C-s", "q", "S-Tab", "nonsense-key"]}),
+            )
+            .unwrap();
+        let keys = &r["keys"];
+        assert_eq!(keys[0], "enter");
+        assert_eq!(keys[1], "escape");
+        assert_eq!(keys[2], "C-x C-s");
+        assert_eq!(keys[3], "q");
+        assert!(keys[4].is_string(), "{keys}");
+        assert_eq!(keys[5], Value::Null);
         orch.shutdown();
     }
 

@@ -16,12 +16,13 @@
 import { rpc, failure } from "./rpc.js";
 import { found, listOf } from "./maybe.js";
 import { filePath } from "./buffer.js";
-import { commandOf } from "./keymap.js";
+import { commandOf, webKey } from "./keymap.js";
 import { asCommand } from "./commands.js";
+import { givenPrompt, givenItem } from "./palette.js";
 
 // The editor's plugins that run here.
 /** const RUNS: Set<String> */
-export const RUNS = new Set(["git_statusbar", "goto_with_selection", "git_gutter", "diff_nav"]);
+export const RUNS = new Set(["git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file"]);
 
 // The editor's hooks (`editor.on`) this client fires, each with what it
 // fires on: an event of the application's on a buffer, the window's focus,
@@ -95,6 +96,13 @@ export class EditorPlugins {
     // Each buffer's view state (`setViewState`), shared by the plugins:
     // buffer id -> key -> value.
     this.viewState = new Map();
+    // The prompt a plugin opened (`startPrompt`) while it is open: its type,
+    // the suggestions it gave and their rows.
+    /** this.prompt: {type: String, suggestions: Object[], items: PaletteItem[], spec: PromptSpec} | Null */
+    this.prompt = null;
+    // Each plugin's timers (`setTimeout`, `setInterval`): id -> {plugin, stop}.
+    this.timers = new Map();
+    this.nextTimer = 1;
   }
 
   // The editor's plugins this client runs, from the server, each run in
@@ -151,6 +159,41 @@ export class EditorPlugins {
       rpc("baseline.release", { baseline }).catch((e) => { console.error(`baseline ${baseline}: ${failure(e)}`); });
     }
     this.viewState.delete(id);
+  }
+
+  // Open a plugin's prompt: `label`, of type `type` (what its hooks name),
+  // its text `value` to start. Its rows are what the plugin gives
+  // (`setPromptSuggestions`); its hooks fire as the editor fires them.
+  startPrompt(label, type, value) {
+    const app = this.app;
+    const p = { type, suggestions: [], items: [], spec: null };
+    const index = (it) => (it === undefined ? -1 : p.items.indexOf(it));
+    const ended = () => { if (this.prompt === p) this.prompt = null; };
+    p.spec = givenPrompt(label, value, () => p.items,
+      (q) => { this.fire("prompt_changed", { prompt_type: type, input: q }); },
+      (it) => {
+        const i = index(it);
+        if (i >= 0) this.fire("prompt_selection_changed", { prompt_type: type, selected_index: i });
+      },
+      (it, q) => {
+        ended();
+        const i = index(it);
+        const chosen = i >= 0 ? [p.suggestions[i]] : [];
+        this.fire("prompt_confirmed", { prompt_type: type, input: chosen.map((x) => x.value ?? x.text).at(0) ?? q, selected_index: i >= 0 ? i : null });
+      },
+      () => { ended(); this.fire("prompt_cancelled", { prompt_type: type, input: app.prompt.input.value }); });
+    this.prompt = p;
+    app.prompt.show(p.spec);
+    return true;
+  }
+
+  // A timer of `plugin`'s: `f` after `ms` (again every `ms` with `every`).
+  timer(plugin, ms, every, f) {
+    const id = this.nextTimer++;
+    const run = () => { if (!every) this.timers.delete(id); try { f(); } catch (e) { logged(plugin, "timer", e); } };
+    const t = every ? setInterval(run, Math.max(ms, 16)) : setTimeout(run, ms);
+    this.timers.set(id, { plugin, stop: () => { if (every) clearInterval(t); else clearTimeout(t); } });
+    return id;
   }
 
   // Each handler of `hook`, with `args`.
@@ -248,6 +291,23 @@ export class EditorPlugins {
           }
         }
         return all;
+      },
+      // A buffer mode's keys (single keys: a chord in a mode is not read
+      // here), each running the plugin's handler of that name, else the
+      // editor's action. The keys are read as the editor reads them
+      // (`keys.parse`); a widget panel's bindings ("shortcut", "on:…") are
+      // for widget panels, which this client does not draw.
+      defineMode: (name, bindings, _readOnly, _allowTextInput, _inheritNormalBindings, _holdKeys) => {
+        const usable = bindings.filter((b) => b.length < 3);
+        rpc("keys.parse", { keys: usable.map((b) => b[0]) }).then(({ keys }) => {
+          const run = (command) => () => {
+            const f = scope[command];
+            if (typeof f === "function") { this.call(plugin, command, undefined); return; }
+            if (action(command) === null) logged(plugin, name, new Error(`no handler or action ${command}`));
+          };
+          app.modes.set(name, usable.flatMap((b, i) => listOf(keys[i]).filter((k) => !k.includes(" ")).flatMap((k) => webKey(k)).map((key) => ({ key, run: run(b[1]) }))));
+        }, (e) => { logged(plugin, "defineMode", e); });
+        return true;
       },
       on: (event, h) => {
         this.hooks.set(event, [...(this.hooks.get(event) ?? []), { plugin, name: handlerName(h) }]);
@@ -372,6 +432,43 @@ export class EditorPlugins {
         rpc("baseline.release", { baseline }).catch((e) => { logged(plugin, "releaseDiffBaseline", e); });
       },
       diffBaselinePair: (oldBaselineId, newBaselineId) => rpc("baseline.pair", { old: oldBaselineId, new: newBaselineId }),
+
+      // ---------------------------------------------------------- prompts
+      // (A floating overlay prompt is this client's one prompt.)
+      startPrompt: (label, promptType, _floatingOverlay) => this.startPrompt(label, promptType, ""),
+      startPromptWithInitial: (label, promptType, initial, _floatingOverlay) => this.startPrompt(label, promptType, initial),
+      setPromptSuggestions: (suggestions, selectedIndex) => {
+        const ids = new Set(suggestions.map((x) => x.id));
+        if (ids.size !== suggestions.length) throw new Error("setPromptSuggestions: two suggestions share an id");
+        for (const p of found(this.prompt)) {
+          p.suggestions = suggestions;
+          p.items = suggestions.map((x) => givenItem(x.text, [x.description ?? "", x.keybinding ?? ""].filter((d) => d !== "").join("  ") || null));
+          app.prompt.setItems(p.spec, p.items, selectedIndex ?? 0);
+          return true;
+        }
+        return false;
+      },
+      setPromptStatus: (status) => {
+        for (const p of found(this.prompt)) { app.prompt.setHint(p.spec, status); return true; }
+        return false;
+      },
+      openFile: (path, line, column) => {
+        app.openFile(path, { line: line ?? null, column: column ?? 1, place: "tab", preview: null, focus: true });
+        return true;
+      },
+
+      // ---------------------------------------------------------- timers
+      delay: (ms) => new Promise((ok) => { setTimeout(ok, ms); }),
+      setTimeout: (ms, handler) => this.timer(plugin, ms, false, () => { this.call(plugin, handler, undefined); }),
+      setInterval: (ms, handler) => this.timer(plugin, ms, true, () => { this.call(plugin, handler, undefined); }),
+      // Only the plugin's own timers.
+      clearInterval: (id) => {
+        const t = this.timers.get(id);
+        if (t === undefined || t.plugin !== plugin) return false;
+        this.timers.delete(id);
+        t.stop();
+        return true;
+      },
 
       // ---------------------------------------------------------- the status bar
       registerStatusBarElement: (token, _title) => {

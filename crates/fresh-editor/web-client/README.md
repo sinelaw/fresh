@@ -182,7 +182,8 @@ run here on the editor's plugin API (`app/js/editor_plugins.js`, from
 `plugins.list`): the editor's `getEditor()` / `registerHandler` globals,
 a scope of their own each, and `editor.*` over this client. That API comes
 over in stages; `RUNS` names the plugins whose every call it answers
-(`git_statusbar`, `goto_with_selection`, `git_gutter`, `diff_nav`), and a
+(`git_statusbar`, `goto_with_selection`, `git_gutter`, `diff_nav`,
+`git_find_file`), and a
 client plugin that does what one of those does is removed. The editor's
 own marks of unsaved changes (a gutter bar and a scrollbar mark on each
 line that differs from the saved file) are drawn here too
@@ -344,6 +345,9 @@ Operations:
   written to the user's config file through the editor's own writer (the
   file the terminal editor reads; `bad_request` for another name or a value
   of the wrong type); every client then hears `settings.changed`
+- `keys.parse` (`{keys}`): keys in any spelling the editor reads
+  (`Return`, `asterisk`: a plugin's mode bindings), each as `keymap.get`
+  writes keys (`{keys}`, null for one it cannot read)
 - `plugins.list`: the editor's plugins, for a client that runs them itself
   (`{plugins: [{name, js, strings}], errors}`): every one the editor loads
   (the bundled ones, the user's, the packages'), enabled and ordered as its

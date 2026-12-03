@@ -191,6 +191,20 @@ pub struct KeyBinding {
     pub args: serde_json::Map<String, Value>,
 }
 
+/// Keys written in any spelling the editor reads (`Return`, `C-x C-s`,
+/// `asterisk`: a plugin's mode bindings), each as `keymap.get` writes keys.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct KeysParse {
+    pub keys: Vec<String>,
+}
+request!(KeysParse, "keys.parse", ParsedKeys);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParsedKeys {
+    /// In the order asked; `None` for one the editor cannot read.
+    pub keys: Vec<Option<String>>,
+}
+
 // ---- the editor's plugins ---------------------------------------------------
 
 /// The editor's plugins, for a client that runs them itself: every enabled

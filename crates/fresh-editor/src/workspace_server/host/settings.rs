@@ -91,6 +91,27 @@ pub fn keymap(config: &Config) -> msg::Keymap {
     }
 }
 
+/// `keys.parse`: each key read as the editor reads a binding's keys
+/// ([`crate::input::keybindings::parse_key_seq`]) and written as `keymap`
+/// writes them; `None` for one it cannot read.
+pub fn parse_keys(keys: &[String]) -> msg::ParsedKeys {
+    msg::ParsedKeys {
+        keys: keys
+            .iter()
+            .map(|k| {
+                crate::input::keybindings::parse_key_seq(k).map(|seq| {
+                    let keys: Vec<String> = seq
+                        .keys()
+                        .iter()
+                        .map(|key| key_text(key.code(), key.mods()))
+                        .collect();
+                    keys.join(" ")
+                })
+            })
+            .collect(),
+    }
+}
+
 /// The keymaps `keymap` can be set to: the built-in ones, then the user's.
 fn keymaps(config: &Config) -> Vec<String> {
     let mut names: Vec<String> = crate::config::KeybindingMapName::BUILTIN_OPTIONS

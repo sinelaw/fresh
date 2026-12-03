@@ -46,7 +46,8 @@ client plugin doing the same is then removed:
 |---|---|---|---|
 | 1 (done) | strings, logs, status, commands, actions, hooks (`buffer_activated`, `after_file_open`, `after_file_save`, `buffer_closed`, `focus_gained`, `path_changed`), paths, status bar elements, `runOnTarget`, path watches | `git_statusbar`, `goto_with_selection` | `git.js`'s branch |
 | 2 (done) | diff baselines held by the workspace server (`baseline.*`; loading and diffing are one implementation, `services/diff_baseline.rs`, which the editor's own baselines use too), line indicators, scrollbar markers, view state, cursor and line positions, `getBufferSavedDiff` (the editor's unsaved-change marks, drawn natively from `doc.unsaved`), `after_file_revert` | `git_gutter`, `diff_nav` | `git.js`'s gutter, HEAD watching and change navigation |
-| 3 | prompts (`startPrompt`, suggestions), virtual buffers, overlays, `defineMode`, splits | `git_find_file`, `git_grep`, `find_references`, `git_log`, `git_blame` (`lib/finder.ts`) | the rest of `git.js` |
+| 3a (done) | prompts (`startPrompt`, suggestions, status; the hooks `prompt_changed`, `prompt_selection_changed`, `prompt_confirmed`, `prompt_cancelled`), `defineMode` (keys read by the server, `keys.parse`), timers, `openFile` | `git_find_file` (`lib/finder.ts`'s prompt) | — |
+| 3b | virtual buffers, overlays, splits, previews, prompt toolbars, config | `git_grep`, `find_references`, `git_log`, `git_blame` (`lib/finder.ts`'s panel and preview) | the rest of `git.js` |
 | 4 | composite buffers, widget panels | `code-tour`, `compare_files`, `markdown_compose`, `diagnostics_panel` | `tours.js`, `compare.js`, `markdown.js` |
 
 Plugin freshness was checked (`git log` per file, and every `editor.*` call

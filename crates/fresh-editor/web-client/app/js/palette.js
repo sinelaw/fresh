@@ -118,6 +118,25 @@ function pickSpec(o) {
     () => { o.onCancel(); });
 }
 
+// A prompt whose rows its owner gives as they change (`Palette.setItems`:
+// the editor's plugin prompts, `startPrompt` and `setPromptSuggestions`).
+// Its source answers with `rows()`, the rows given so far.
+/** function givenPrompt(
+ *   label: String,
+ *   value: String,
+ *   rows: () => PaletteItem[],
+ *   onChange: (String) => Undefined,
+ *   onSelect: (PaletteItem | Undefined) => Undefined,
+ *   onAccept: (PaletteItem | Undefined, String) => Undefined,
+ *   onCancel: () => Undefined,
+ * ) => PromptSpec */
+export function givenPrompt(label, value, rows, onChange, onSelect, onAccept, onCancel) {
+  return promptSpec(label, value, "", async (_q) => rows(), onChange, onSelect, onAccept, onCancel);
+}
+// A row that only shows (choosing it is the prompt's owner's to act on).
+/** function givenItem(label: String, detail: String | Null) => PaletteItem */
+export function givenItem(label, detail) { return paletteItem(label, detail, null); }
+
 export class Palette {
   // `editor` (main.js): where the active view is (to put it back), and the
   // commands, buffers, recent files and files the palette lists.
@@ -254,6 +273,23 @@ export class Palette {
       if (o.select) this.input.select();
     });
   }
+
+  // Whether prompt `spec` is the one open.
+  /** method showing(spec: PromptSpec) => Boolean */
+  showing(spec) { return this.specs.includes(spec); }
+  // Prompt `spec`'s rows are now `items`, `sel` selected (it must be the
+  // one open).
+  /** method setItems(spec: PromptSpec, items: PaletteItem[], sel: Number) => Undefined */
+  setItems(spec, items, sel) {
+    if (!this.showing(spec)) return;
+    this.seq++;
+    this.items = items;
+    this.sel = Math.max(0, Math.min(items.length - 1, sel));
+    this.render();
+  }
+  // Prompt `spec`'s hint (the text right of its input).
+  /** method setHint(spec: PromptSpec, text: String) => Undefined */
+  setHint(spec, text) { if (this.showing(spec)) this.hint.textContent = text; }
 
   show(spec) {
     if (this.isOpen) this.cancel();

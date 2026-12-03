@@ -72,3 +72,20 @@ test("git_gutter marks the lines changed since HEAD; diff_nav steps through them
   await expect(ed.facts).toContainText("Ln 5,");
   expect(ed.consoleErrors).toEqual([]);
 });
+
+test("git_find_file's prompt lists the tracked files as typed, and opens the one chosen", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await ed.open("main.rs");
+  // From the palette (its command opens a prompt of its own).
+  const menu = await ed.openMenu("View");
+  await ed.menuItem(menu, "Command Palette…").click();
+  await ed.type("Git Find File");
+  await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText("Git Find File");
+  await ed.press("Enter");
+  await expect(ed.prompt.locator(".label")).toHaveText(/^Find file:/);
+  await ed.type("ascii");
+  await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText("ascii.txt");
+  await ed.press("Enter");
+  await expect(ed.activeTab).toHaveText(/ascii\.txt×$/);
+  expect(ed.consoleErrors).toEqual([]);
+});
