@@ -1404,6 +1404,49 @@ pub(crate) trait PanelHost {
         }
     }
 
+    /// Activate the control under `widget_key` by name, focused or not, and
+    /// emit what it queues — the plugin's own shortcut for a toolbar control
+    /// (`toggleOverlayToolbarWidget`). Dispatch is generic: the kind answers
+    /// its activation key through the same `on_key` every panel uses (a
+    /// `Toggle` queues `toggle` with the flipped value, a `Button`
+    /// `activate`). Nothing happens for an empty key or a key the spec does
+    /// not name.
+    fn toggle_widget(&mut self, panel_key: &PanelKey, widget_key: &str) {
+        if widget_key.is_empty() {
+            return;
+        }
+        let Some(widget) = self
+            .widget_registry()
+            .get(panel_key)
+            .and_then(|p| crate::widgets::find_widget_by_key(&p.spec, widget_key))
+            .cloned()
+        else {
+            return;
+        };
+        let mut fx = crate::widgets::kinds::KeyFx::default();
+        let Some(panel) = self.widget_registry_mut().get_mut(panel_key) else {
+            return;
+        };
+        // Every trigger converges on the kind's activation key; Toggle and
+        // Button treat Space and Enter identically. A Toggle has no window;
+        // the kinds reached here never read it.
+        let _ = crate::widgets::kinds::behavior(&widget).on_key(
+            &widget,
+            widget_key,
+            panel,
+            crate::widgets::kinds::Viewport::default(),
+            &crate::input::keybindings::KeySeq::one(crate::input::keybindings::Key::new(
+                crossterm::event::KeyCode::Char(' '),
+                crossterm::event::KeyModifiers::NONE,
+            )),
+            &mut fx,
+        );
+        self.rerender_widget_panel(panel_key);
+        for (event_type, payload) in fx.events {
+            self.emit_widget_event(panel_key, widget_key.to_string(), event_type, payload);
+        }
+    }
+
     /// Fire the picker target's activation event for its current
     /// selection, capability-driven: the kind declares participation
     /// (`activates_on_picker_enter`) and supplies the event

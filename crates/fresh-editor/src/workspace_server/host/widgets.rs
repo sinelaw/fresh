@@ -284,6 +284,16 @@ impl Widgets {
         })
     }
 
+    /// `widget.toggle`: the control under `key` activated by name.
+    pub fn toggle(&self, client: u64, r: msg::WidgetToggle) -> Result<msg::WidgetFrame> {
+        self.with(client, r.plugin, r.panel, move |p| {
+            p.settle();
+            let key = p.key.clone();
+            p.toggle_widget(&key, &r.key);
+            p.answer()
+        })
+    }
+
     /// A client went: its panels go with it.
     pub fn drop_client(&self, client: u64) {
         if self.jobs.lock().unwrap().is_none() {

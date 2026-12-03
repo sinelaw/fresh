@@ -2602,48 +2602,26 @@ fn populate_builtin_keybinding_labels(
     snapshot: &mut crate::services::plugins::api::EditorStateSnapshot,
     keybindings: &std::sync::Arc<std::sync::RwLock<crate::input::keybindings::KeybindingResolver>>,
 ) {
-    use crate::input::keybindings::{Action, KeyContext};
     let Ok(resolver) = keybindings.read() else {
         return;
     };
-    let contexts = [
-        KeyContext::Normal,
-        KeyContext::Prompt,
-        KeyContext::Popup,
-        KeyContext::Completion,
-        KeyContext::FileExplorer,
-        KeyContext::Menu,
-        KeyContext::Terminal,
-        KeyContext::Settings,
-        KeyContext::CompositeBuffer,
-    ];
     // Clear stale built-in entries first so a re-populate after
     // the user un-binds an action drops the label rather than
     // leaving the old key visible. Entries whose `\0<context>`
     // suffix isn't in our list are left alone — those belong to
     // plugin-defined buffer modes and have their own
     // re-population path in `handle_register_mode`.
-    let known_suffixes: Vec<String> = contexts
+    let known_suffixes: Vec<String> = crate::input::keybindings::LABEL_CONTEXTS
         .iter()
         .map(|c| format!("\0{}", c.to_when_clause()))
         .collect();
     snapshot
         .keybinding_labels
         .retain(|k, _| !known_suffixes.iter().any(|s| k.ends_with(s)));
-    // Built-in actions plus any plugin actions that are actually bound
-    // (e.g. the Universal Search scope toggles `live_grep_toggle_*`), so
-    // `getKeybindingLabel` can resolve a plugin control's accelerator.
-    let plugin_action_names = resolver.bound_plugin_action_names();
-    let action_names = Action::all_action_names()
-        .into_iter()
-        .chain(plugin_action_names);
-    for action_name in action_names {
-        for ctx in &contexts {
-            if let Some(label) = resolver.find_keybinding_for_action(&action_name, ctx.clone()) {
-                let key = format!("{}\0{}", action_name, ctx.to_when_clause());
-                snapshot.keybinding_labels.insert(key, label);
-            }
-        }
+    for (action_name, context, label) in resolver.action_labels() {
+        snapshot
+            .keybinding_labels
+            .insert(format!("{action_name}\0{context}"), label);
     }
 }
 

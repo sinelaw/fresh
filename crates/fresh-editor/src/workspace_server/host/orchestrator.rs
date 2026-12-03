@@ -575,6 +575,12 @@ impl Orchestrator {
                 let _: msg::SettingsGet = args(op, m)?;
                 serde_json::to_value(settings::settings(&self.config_for(&root))?)?
             }
+            "config.get" => {
+                let _: msg::ConfigGet = args(op, m)?;
+                serde_json::to_value(msg::ResolvedConfig {
+                    config: serde_json::to_value(&*self.config_for(&root))?,
+                })?
+            }
             _ => {
                 let r: msg::SettingsSet = args(op, m)?;
                 let Some(dirs) = self.directories() else {
@@ -1703,7 +1709,7 @@ impl Orchestrator {
             }
             // The editor's keymap and settings, for the client's workspace
             // (or the server's folder, viewing none).
-            "keymap.get" | "settings.get" | "settings.set" => {
+            "keymap.get" | "settings.get" | "settings.set" | "config.get" => {
                 self.known(client)?;
                 self.editor_settings(client, op, m)?
             }
@@ -1764,6 +1770,7 @@ impl Orchestrator {
             "widget.pointer" => serde_json::to_value(w.pointer(client, args(op, m)?)?)?,
             "widget.key" => serde_json::to_value(w.key(client, args(op, m)?)?)?,
             "widget.text" => serde_json::to_value(w.text(client, args(op, m)?)?)?,
+            "widget.toggle" => serde_json::to_value(w.toggle(client, args(op, m)?)?)?,
             _ => fail!(UnknownOp, "unknown op {op}"),
         })
     }
@@ -2686,6 +2693,88 @@ mod tests {
         assert_eq!(keys[3], "q");
         assert!(keys[4].is_string(), "{keys}");
         assert_eq!(keys[5], Value::Null);
+        // A single key's label is the editor's for a mode's binding; a
+        // chord has none.
+        let labels = &r["labels"];
+        assert_eq!(
+            labels[3],
+            json!(crate::input::keybindings::format_keybinding(
+                &crossterm::event::KeyCode::Char('q'),
+                &crossterm::event::KeyModifiers::NONE
+            ))
+        );
+        assert_eq!(labels[2], Value::Null);
+        assert_eq!(labels[5], Value::Null);
+        orch.shutdown();
+    }
+
+    #[test]
+    fn the_keymap_carries_the_labels_the_editor_gives_its_plugins() {
+        let tmp = tempfile::tempdir().unwrap();
+        let orch = Orchestrator::new(false, None);
+        let w = open(&orch, tmp.path(), true);
+        let (a, _rx) = client(&orch, w.id);
+        let r = orch.dispatch(a, "keymap.get", &json!({})).unwrap();
+        let config = crate::config::Config::default();
+        let resolver = crate::input::keybindings::KeybindingResolver::new(&config);
+        let (action, context, label) = resolver
+            .action_labels()
+            .into_iter()
+            .find(|(a, c, _)| a == "save" && c == "normal")
+            .expect("the default keymap binds save");
+        assert_eq!(
+            r["labels"][&action][&context],
+            json!(label),
+            "{}",
+            r["labels"]
+        );
+        orch.shutdown();
+    }
+
+    #[test]
+    fn the_whole_configuration_is_the_editors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let orch = Orchestrator::new(false, None);
+        let w = open(&orch, tmp.path(), true);
+        let (a, _rx) = client(&orch, w.id);
+        let r = orch.dispatch(a, "config.get", &json!({})).unwrap();
+        // Settings no client has an equivalent of are there too.
+        assert!(r["config"]["editor"]["search"].is_object(), "{r}");
+        assert!(r["config"]["active_keybinding_map"].is_string(), "{r}");
+        orch.shutdown();
+    }
+
+    #[test]
+    fn a_toolbar_control_is_activated_by_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let orch = Orchestrator::new(false, None);
+        let w = open(&orch, tmp.path(), true);
+        let (a, _rx) = client(&orch, w.id);
+        let spec = json!({"kind": "row", "wrap": false, "justifyEnd": false, "children": [
+            {"kind": "button", "label": "Go", "key": "go"},
+            {"kind": "toggle", "label": "Case", "key": "case", "checked": false,
+             "focused": false, "indeterminate": false},
+        ]});
+        orch.dispatch(
+            a,
+            "widget.mount",
+            &json!({"plugin": "p", "panel": 0, "spec": spec,
+                    "width": 30, "height": 1, "theme": "dark"}),
+        )
+        .unwrap();
+        // Not the focused control (the button is), and toggled all the same.
+        let frame = orch
+            .dispatch(
+                a,
+                "widget.toggle",
+                &json!({"plugin": "p", "panel": 0, "key": "case"}),
+            )
+            .unwrap();
+        let events = frame["events"].as_array().unwrap();
+        assert_eq!(events.len(), 1, "{frame}");
+        assert_eq!(events[0]["widget_key"], "case");
+        assert_eq!(events[0]["event_type"], "toggle");
+        assert_eq!(events[0]["payload"]["checked"], true, "{frame}");
         orch.shutdown();
     }
 

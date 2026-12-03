@@ -168,6 +168,18 @@ request!(WorkspaceTrust, "workspace.trust", Empty);
 pub struct KeymapGet {}
 request!(KeymapGet, "keymap.get", Keymap);
 
+/// The editor's whole configuration as it resolves it for the workspace the
+/// client views (defaults, the user's file, the project's), in the shape
+/// the plugin API's `getConfig()` gives it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ConfigGet {}
+request!(ConfigGet, "config.get", ResolvedConfig);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResolvedConfig {
+    pub config: Value,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Keymap {
     /// The active keymap's name (`default`, `emacs`, …).
@@ -176,6 +188,10 @@ pub struct Keymap {
     /// fewer modifiers first (the first of an action's keys is the one to
     /// show for it).
     pub bindings: Vec<KeyBinding>,
+    /// What `getKeybindingLabel(action, context)` answers for each bound
+    /// action, by action then context (`normal`, `prompt`, …), as the
+    /// editor formats it for its plugins.
+    pub labels: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
 }
 
 /// A key or chord and the editor action it runs.
@@ -203,6 +219,10 @@ request!(KeysParse, "keys.parse", ParsedKeys);
 pub struct ParsedKeys {
     /// In the order asked; `None` for one the editor cannot read.
     pub keys: Vec<Option<String>>,
+    /// Each single key's label as the editor shows a mode's binding
+    /// (`getKeybindingLabel(command, mode)`: `format_keybinding`); `None`
+    /// for a chord or a key the editor cannot read.
+    pub labels: Vec<Option<String>>,
 }
 
 // ---- the editor's plugins ---------------------------------------------------
@@ -971,6 +991,16 @@ pub struct WidgetText {
     pub text: String,
 }
 request!(WidgetText, "widget.text", WidgetFrame);
+
+/// The control under `key` activated by name, focused or not: a plugin's
+/// own shortcut for a toolbar control (`toggleOverlayToolbarWidget`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetToggle {
+    pub plugin: String,
+    pub panel: u64,
+    pub key: String,
+}
+request!(WidgetToggle, "widget.toggle", WidgetFrame);
 
 /// A panel as drawn, and what drawing it did: the events its plugin hears
 /// (the plugin API's `widget_event` hook), in order.

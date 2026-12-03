@@ -433,56 +433,22 @@ impl Editor {
     /// Activate the overlay toolbar control with `key` and emit the
     /// resulting `widget_event`s so the plugin can react. Shared by the
     /// `toggleOverlayToolbarWidget` plugin API (a plugin's own Alt+… shortcut)
-    /// and the web's toolbar clicks — one host path for a control triggered
+    /// and the web client's (`widget.toggle`) — one host path for a control triggered
     /// by name. A press on the control and Space or Enter on it when focused
     /// are the tree's, and reach the same kind through the toolbar panel
     /// (`Slot::PromptToolbar`) like any other panel's.
     ///
-    /// Dispatch is generic: the control's kind answers the activation
-    /// through the same `on_key` machinery every panel uses, queueing its
-    /// events on `KeyFx` (a `Toggle` queues `toggle` with the flipped value,
-    /// a `Button` queues `activate` — no per-kind match here). The toolbar is
-    /// the plugin's panel `PROMPT_TOOLBAR_PANEL_ID`, so the events reach it
+    /// The activation is `PanelHost::toggle_widget`'s, which the web
+    /// client's toolbar reaches through `widget.toggle`. The toolbar is the
+    /// plugin's panel `PROMPT_TOOLBAR_PANEL_ID`, so the events reach it
     /// tagged `panel_id: 0`, and the checked state the events carry is what
     /// the plugin re-emits its spec with.
     #[cfg(feature = "plugins")]
     pub(crate) fn toggle_overlay_toolbar_widget(&mut self, key: &str) {
-        if key.is_empty() {
-            return;
-        }
         let Some(panel_key) = self.prompt_toolbar_key() else {
             return;
         };
-        let Some(widget) = self
-            .widget_registry
-            .get(&panel_key)
-            .and_then(|p| crate::widgets::find_widget_by_key(&p.spec, key))
-            .cloned()
-        else {
-            return;
-        };
-        let mut fx = crate::widgets::kinds::KeyFx::default();
-        let Some(panel) = self.widget_registry.get_mut(&panel_key) else {
-            return;
-        };
-        // Every trigger converges on the kind's activation key; Toggle and
-        // Button treat Space and Enter identically. A Toggle has no window;
-        // the kinds reached here never read it.
-        let _ = crate::widgets::kinds::behavior(&widget).on_key(
-            &widget,
-            key,
-            panel,
-            crate::widgets::kinds::Viewport::default(),
-            &crate::input::keybindings::KeySeq::one(crate::input::keybindings::Key::new(
-                crossterm::event::KeyCode::Char(' '),
-                crossterm::event::KeyModifiers::NONE,
-            )),
-            &mut fx,
-        );
-        crate::app::panel_host::PanelHost::rerender_widget_panel(self, &panel_key);
-        for (event_type, payload) in fx.events {
-            self.fire_widget_event(&panel_key, key.to_string(), event_type, payload);
-        }
+        crate::app::panel_host::PanelHost::toggle_widget(self, &panel_key, key);
     }
 
     /// The registry key of the open overlay prompt's toolbar panel, when the
