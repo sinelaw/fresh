@@ -2397,6 +2397,14 @@ impl Editor {
                 self.handle_machine_env(machine, names, callback_id);
             }
 
+            PluginCommand::DiscoverSubRepos {
+                root,
+                max_depth,
+                callback_id,
+            } => {
+                self.handle_discover_sub_repos(root, max_depth, callback_id);
+            }
+
             PluginCommand::WalkTree {
                 machine,
                 root,

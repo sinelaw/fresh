@@ -3379,6 +3379,36 @@ impl JsEditorApi {
             .map_err(|e| fresh_js::Error::new_from_js_message("serialize", "", &e.to_string()))
     }
 
+    /// Find the git repos nested below `root` (async). Resolves with the path
+    /// of every directory, down to `maxDepth` levels (1 = direct children),
+    /// holding a `.git` entry. A found repo is not descended into, and hidden
+    /// directories and `node_modules` are skipped. `root` itself is not
+    /// reported, and a missing `root` resolves empty.
+    ///
+    /// Runs on the active window's filesystem, off the plugin thread. Prefer it
+    /// to a `readDir`/`fileExists` walk, which holds the plugin thread for
+    /// every directory read — on a large tree or a slow filesystem that is
+    /// seconds in which no hook, command or response reaches any plugin.
+    ///
+    /// @param root - Directory to scan below
+    /// @param maxDepth - Levels to scan; omit for the editor's own monorepo
+    /// depth, the one its git index watching uses
+    #[plugin_api(async_promise, js_name = "discoverSubRepos", ts_return = "string[]")]
+    #[qjs(rename = "_discoverSubReposStart")]
+    pub fn discover_sub_repos_start(
+        &self,
+        root: String,
+        max_depth: fresh_js::function::Opt<Option<u32>>,
+    ) -> u64 {
+        let id = self.alloc_request_id();
+        let _ = self.command_sender.send(PluginCommand::DiscoverSubRepos {
+            root,
+            max_depth: max_depth.0.flatten(),
+            callback_id: JsCallbackId::new(id),
+        });
+        id
+    }
+
     /// Create a directory (and all parent directories) recursively on the
     /// path's filesystem. Returns true if the directory was created or already
     /// exists.
@@ -11107,6 +11137,7 @@ const EDITOR_PROMISE_BOOTSTRAP: &str = r#"
                 editor.spawnProcessWait = _wrapAsync("_spawnProcessWaitStart", "spawnProcessWait");
                 editor.watchPath = _wrapAsync("_watchPathStart", "watchPath");
                 editor.getBufferText = _wrapAsync("_getBufferTextStart", "getBufferText");
+                editor.discoverSubRepos = _wrapAsync("_discoverSubReposStart", "discoverSubRepos");
                 editor.createCompositeBuffer = _wrapAsync("_createCompositeBufferStart", "createCompositeBuffer");
                 editor.getCompositeCursorInfo = _wrapAsync("_getCompositeCursorInfoStart", "getCompositeCursorInfo");
                 editor.getHighlights = _wrapAsync("_getHighlightsStart", "getHighlights");

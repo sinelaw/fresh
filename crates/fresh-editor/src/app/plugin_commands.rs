@@ -3768,6 +3768,35 @@ impl Editor {
         );
     }
 
+    /// Hand a nested-repo scan of the active window's filesystem to the
+    /// off-loop worker.
+    pub(super) fn handle_discover_sub_repos(
+        &mut self,
+        root: String,
+        max_depth: Option<u32>,
+        callback_id: fresh_core::api::JsCallbackId,
+    ) {
+        let Some((runtime, sender)) = self.off_loop_parts(callback_id) else {
+            return;
+        };
+        let Some(filesystem) = self.filesystem_for(None, callback_id) else {
+            return;
+        };
+        super::plugin_offloop::discover_sub_repos(
+            &runtime,
+            super::plugin_offloop::OffLoop {
+                filesystem,
+                sender,
+                cancel: self.cancel_for(None),
+            },
+            super::plugin_offloop::DiscoverSubReposRequest {
+                root: std::path::PathBuf::from(root),
+                max_depth: max_depth.unwrap_or(super::git_index::MONOREPO_MAX_DEPTH),
+                callback_id,
+            },
+        );
+    }
+
     /// Hand a batch of bounded reads to the off-loop worker.
     pub(super) fn handle_read_file_prefixes(
         &mut self,
