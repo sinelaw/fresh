@@ -878,6 +878,12 @@ export class Pane {
     // line's leading whitespace (a blank line takes the next line's).
     let guides = "";
     for (const col of s.rulers) guides += `<div class="ruler" style="left:${(col - 1) * cw}px"></div>`;
+    // A plugin's column guides (`setLayoutHints`): a line down the middle of
+    // each column over the rows drawn, dim in the line numbers' colour, not
+    // scrolled sideways (as the terminal editor draws its "│").
+    for (const col of v.opts.columnGuides) {
+      guides += `<div class="column-guide" style="left:${(col + v.left) * cw + cw / 2}px;height:${rows.length * lh}px;background:${themed("editor.line_number_fg")}"></div>`;
+    }
     // (A buffer may say for itself: `setIndentationGuide`.)
     if ((buf.indentGuides.at(0) ?? s.flags.show_indent_guides) === true) {
       const indentOf = (li) => {

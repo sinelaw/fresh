@@ -1733,9 +1733,13 @@ export class EditorPlugins {
       // Its compose width in split `splitId` (none: the active split's
       // view of it).
       setLayoutHints: (bufferId, splitId, hints) => {
-        if (hints.columnGuides !== undefined && hints.columnGuides !== null) throw new Error("setLayoutHints: columnGuides is not supported by this client");
         const views = splitId === null || splitId === undefined ? this.viewOf(bufferId) : app.paneById(splitId).flatMap((p) => p.views.filter((v) => v.buf.id === bufferId));
-        for (const v of views) { v.opts.composeWidth = hints.composeWidth ?? null; app.renderBuffer(bufferId); return true; }
+        for (const v of views) {
+          v.opts.composeWidth = hints.composeWidth ?? null;
+          v.opts.columnGuides = hints.columnGuides ?? [];
+          app.renderBuffer(bufferId);
+          return true;
+        }
         return false;
       },
       // What a line is in the document a compose view draws (doc.js).

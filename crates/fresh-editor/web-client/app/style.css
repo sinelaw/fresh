@@ -67,6 +67,7 @@ body {
 .dock-body > .panel { flex: 1; }
 .rulers { position: absolute; top: 0; bottom: 0; pointer-events: none; }
 .ruler { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--ruler); }
+.column-guide { position: absolute; top: 0; width: 1px; opacity: .5; }
 .guide { position: absolute; width: 1px; background: color-mix(in srgb, var(--fg) 13%, transparent); }
 .row.current { background: var(--current-line); }
 .gutter .mark { display: inline-block; width: 1ch; }
