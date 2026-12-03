@@ -458,12 +458,13 @@ function breakBefore(x, p) {
   const { L } = x;
   const li = L.indexOf(p);
   if (li < 0) return [];
-  for (const k of found(decorOf(x, li).breaks.get(p))) return [{ brk: k, at: p }];
-  // A space at p - 1 on the same line.
-  if (p <= L.starts[li] || !L.startsLine(li)) return [];
-  const idx = L.idxOf(li, p - 1);
-  if (L.lines[li].charCodeAt(idx) !== 32) return [];
-  return found(decorOf(x, li).breaks.get(p - 1)).filter((_k) => found(decorOf(x, li).conceals.get(p - 1)).length === 0).map((k) => ({ brk: k, at: p - 1 }));
+  const dec = decorOf(x, li);
+  for (const k of found(dec.breaks.get(p))) return [{ brk: k, at: p }];
+  // A space at p - 1 on the same line: the character before p, which may
+  // be a wider one (p - 1 is then inside it, and no break's).
+  if (dec.breaks.size === 0 || p <= L.starts[li] || !L.startsLine(li)) return [];
+  if (L.lines[li].charCodeAt(L.idxOf(li, p) - 1) !== 32) return [];
+  return found(dec.breaks.get(p - 1)).filter((_k) => found(dec.conceals.get(p - 1)).length === 0).map((k) => ({ brk: k, at: p - 1 }));
 }
 // `text` at the end of row `r`, standing for byte `src` (none: not the
 // buffer's), in style `base` but where its `parts` (byte ranges of it)
