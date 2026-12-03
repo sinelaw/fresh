@@ -388,8 +388,11 @@ test("markdown_compose's dual mode shows the source beside its document in the f
   const rows = source.locator(".surface .text .row");
   await expect(rows.first()).toHaveText("## Section 1");
   const doc = preview.locator(".surface.document .doc > .doc-content > .doc-body");
+  // (The document's own cursor is on its first line, whose markup shows
+  // there, as the terminal editor's compose panel shows it; the other
+  // headings' is hidden.)
   await expect(doc.locator("h2").first()).toHaveText(/Section 1$/);
-  await expect(doc).not.toContainText("##");
+  await expect(doc.locator("h2", { hasText: /Section 2$/ })).toHaveText(/^▾?Section 2$/);
   // Typed in the source: the document draws it.
   await ed.press("Control+Home");
   await ed.type("Intro words.\n\n");
