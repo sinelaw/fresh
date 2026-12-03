@@ -73,7 +73,7 @@ mod plugin_buffer_guard;
 mod plugin_commands;
 #[cfg(feature = "plugins")]
 mod plugin_dispatch;
-mod plugin_global_state;
+pub(crate) mod plugin_global_state;
 #[cfg(feature = "plugins")]
 mod plugin_key_hold;
 #[cfg(feature = "plugins")]

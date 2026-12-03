@@ -269,6 +269,28 @@ pub struct DirEntries {
     pub entries: Vec<fresh_core::api::DirEntry>,
 }
 
+/// Create the folder `path` and the folders above it, as the editor's
+/// plugin API does (`editor.createDir`): whether it is there now.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginCreateDir {
+    pub path: String,
+}
+request!(PluginCreateDir, "plugin.create_dir", PluginDone);
+
+/// Write `text` to the file `path`, replacing it (atomically), as the
+/// editor's plugin API does (`editor.replaceFile`): whether it was written.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginReplaceFile {
+    pub path: String,
+    pub text: String,
+}
+request!(PluginReplaceFile, "plugin.replace_file", PluginDone);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginDone {
+    pub ok: bool,
+}
+
 /// The plugins' window state for the client's workspace (the editor's
 /// `getWindowState`): by plugin, then key, as its workspace file keeps it
 /// for every editor window on it.
@@ -291,6 +313,29 @@ pub struct WindowStateSet {
     pub value: Option<Value>,
 }
 request!(WindowStateSet, "window_state.set", Empty);
+
+/// The plugins' global state (the editor's `getGlobalState`): by plugin,
+/// then key, as the editor keeps it in its data folder (one file a plugin,
+/// shared by every editor and server on the machine), read as it is now.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GlobalStateGet {}
+request!(GlobalStateGet, "global_state.get", GlobalState);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GlobalState {
+    pub state: std::collections::HashMap<String, std::collections::HashMap<String, Value>>,
+}
+
+/// Set `key` of `plugin`'s global state (the editor's `setGlobalState`),
+/// written as the editor writes it: null deletes it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GlobalStateSet {
+    pub plugin: String,
+    pub key: String,
+    #[serde(default)]
+    pub value: Option<Value>,
+}
+request!(GlobalStateSet, "global_state.set", Empty);
 
 /// The editor settings a client has an equivalent of, by name, as the
 /// editor's configuration holds them for the workspace the client views.

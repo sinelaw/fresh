@@ -1756,6 +1756,36 @@ impl Orchestrator {
                     json!(msg::Empty {})
                 }
             }
+            // The plugins' global state, in the editor's data folder, read
+            // and written by the editor's own code (the files every editor
+            // on the machine shares).
+            "global_state.get" | "global_state.set" => {
+                self.known(client)?;
+                let Some(dirs) = self.directories() else {
+                    fail!(Failed, "the editor's data folder cannot be found");
+                };
+                let fs = crate::model::filesystem::StdFileSystem;
+                if op == "global_state.get" {
+                    let _: msg::GlobalStateGet = args(op, m)?;
+                    json!(msg::GlobalState {
+                        state: crate::app::plugin_global_state::read_persisted_plugin_state(
+                            &fs,
+                            &dirs.data_dir,
+                            &dirs.data_dir,
+                        ),
+                    })
+                } else {
+                    let r: msg::GlobalStateSet = args(op, m)?;
+                    crate::app::plugin_global_state::write_plugin_state_keys(
+                        &fs,
+                        &dirs.data_dir,
+                        &r.plugin,
+                        [(r.key, r.value)],
+                    )
+                    .map_err(|e| err(Code::Failed, e))?;
+                    json!(msg::Empty {})
+                }
+            }
             // Plugin widget panels, laid out and folded by the editor's own
             // panel code for a client that runs the editor's plugins.
             op if op.starts_with("widget.") => {
