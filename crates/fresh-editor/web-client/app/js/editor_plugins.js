@@ -30,9 +30,20 @@ import { textWidth } from "./clusters.js";
 /** const RUNS: Set<String> */
 export const RUNS = new Set(["git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel", "git_log", "compare_files", "code-tour", "markdown_compose"]);
 
-// The editor's window this client is (`activeWindow`, and the window a
-// hook names): it is one.
-const WINDOW = 1;
+// The window a plugin runs in: the workspace this client views (the
+// editor's windows are the server's workspaces). Plugins run only in one.
+/** function windowOf(app: App) => Number */
+function windowOf(app) {
+  for (const w of listOf(app.workspace)) return w.id;
+  throw new Error("this client views no workspace");
+}
+// The editor's windows (`listWindows`): the server's workspaces, each as
+// the editor's `WindowInfo` (its project: the repository it is a worktree
+// of, else its root).
+/** function windowsOf(app: App) => Object[] */
+function windowsOf(app) {
+  return app.orchestrator.list.map((w) => ({ id: w.id, stable_id: w.stable_id, label: w.name, root: w.root, project_path: w.worktree === null ? w.root : w.worktree.repo }));
+}
 
 // The editor's hooks (`editor.on`) this client fires, each with what it
 // fires on: an event of the application's on a buffer, the window's focus,
@@ -338,7 +349,7 @@ export class EditorPlugins {
     app.host.onBuffer("buffer.changed", (b, change) => {
       for (const op of change.ops) this.moveSeen(b.id, op);
       if (change.local) for (const op of change.ops) this.edited(b.id, op, change.gone);
-      this.fire("buffer_modified", { buffer_id: b.id, window_id: WINDOW });
+      this.fire("buffer_modified", { buffer_id: b.id, window_id: windowOf(this.app) });
     });
     window.addEventListener("focus", () => { this.fire("focus_gained", {}); });
     // The editor's `resize`: the window's size in cells.
@@ -391,7 +402,7 @@ export class EditorPlugins {
   // it), here at once and on the server after.
   /** method writeWindowState(plugin: String, key: String, value: Object, windowId: Number | Null) => Boolean */
   writeWindowState(plugin, key, value, windowId) {
-    if (windowId !== null && windowId !== WINDOW) throw new Error(`setWindowState: this client has no window ${windowId}`);
+    if (windowId !== null && windowId !== windowOf(this.app)) throw new Error(`setWindowState: this client has no window ${windowId}`);
     for (const why of listOf(this.windowStateRefused)) throw new Error(`setWindowState: ${why}`);
     const kept = value === null || value === undefined ? null : structuredClone(value);
     const state = this.windowState.get(plugin) ?? new Map();
@@ -414,7 +425,7 @@ export class EditorPlugins {
     const i = L.map((x) => x.indexOf(v.top)).at(0) ?? -1;
     const topLine = i < 0 ? null : L.flatMap((x) => listOf(x.firstLine)).map((f) => f + i).at(0) ?? null;
     // (After the drawing: a handler may draw again.)
-    const args = { split_id: p.id, buffer_id: v.buf.id, window_id: WINDOW, top_byte: v.top, top_line: topLine, width: m.cols, height: m.rows };
+    const args = { split_id: p.id, buffer_id: v.buf.id, window_id: windowOf(this.app), top_byte: v.top, top_line: topLine, width: m.cols, height: m.rows };
     queueMicrotask(() => { this.fire("viewport_changed", args); });
   }
 
@@ -447,12 +458,12 @@ export class EditorPlugins {
       };
       if (op.t === "ins") {
         const n = op.text.split("\n").length - 1;
-        this.fire("after_insert", lines({ buffer_id: id, window_id: WINDOW, position: op.pos, text: op.text, affected_start: op.pos, affected_end: op.pos + byteLen(op.text), lines_added: n }, "after_insert", n));
+        this.fire("after_insert", lines({ buffer_id: id, window_id: windowOf(this.app), position: op.pos, text: op.text, affected_start: op.pos, affected_end: op.pos + byteLen(op.text), lines_added: n }, "after_insert", n));
         return;
       }
       for (const text of gone) {
         const n = text.split("\n").length - 1;
-        this.fire("after_delete", lines({ buffer_id: id, window_id: WINDOW, start: op.pos, end: op.pos + op.len, deleted_text: text, affected_start: op.pos, deleted_len: op.len, lines_removed: n }, "after_delete", n));
+        this.fire("after_delete", lines({ buffer_id: id, window_id: windowOf(this.app), start: op.pos, end: op.pos + op.len, deleted_text: text, affected_start: op.pos, deleted_len: op.len, lines_removed: n }, "after_delete", n));
       }
     }
   }
@@ -585,7 +596,7 @@ export class EditorPlugins {
     // The active split's view of it, else the first.
     const own = [...listOf(app.view()).filter((v) => v.buf === b), ...views].slice(0, 1);
     const info = {
-      id: b.id, window_id: WINDOW, path: filePath(b.origin).at(0) ?? "", name: b.name, modified: b.modified,
+      id: b.id, window_id: windowOf(this.app), path: filePath(b.origin).at(0) ?? "", name: b.name, modified: b.modified,
       length: b.len, line_count: b.totalLines, is_virtual: b.isVirtual, is_terminal: terminalOf(b.source).length > 0,
       editing_disabled: b.readOnly, view_mode: own.map((v) => v.mode).at(0) ?? "source",
       is_composing_in_any_split: views.some((v) => v.mode === "compose"),
@@ -597,9 +608,9 @@ export class EditorPlugins {
     return info;
   }
 
-  // The editor as `describeWorkspace` describes it: this client's one
-  // window, its panes left to right and top to bottom. The other open
-  // workspaces, and the window's durable id, are refused when read.
+  // The editor as `describeWorkspace` describes it: this client's window
+  // (the workspace it views) and its durable id, every window (the
+  // server's workspaces), and its panes left to right and top to bottom.
   /** method describeWorkspace() => Object */
   describeWorkspace() {
     const app = this.app;
@@ -614,16 +625,14 @@ export class EditorPlugins {
       };
     }));
     panes.sort((a, b) => a.x - b.x || a.y - b.y);
-    const description = { cwd: app.root, windowId: WINDOW, panes, activeSplitId: app.activePane.id };
-    for (const field of ["stableId", "windows"]) {
-      Object.defineProperty(description, field, { enumerable: false, get: () => { throw new Error(`describeWorkspace: ${field} is not supported by this client`); } });
-    }
-    return description;
+    const id = windowOf(app);
+    const stableId = app.orchestrator.list.filter((w) => w.id === id).map((w) => w.stable_id).at(0) ?? "";
+    return { cwd: app.root, windowId: id, stableId, windows: windowsOf(app), panes, activeSplitId: app.activePane.id };
   }
 
   // Buffer group `g` closed (by its plugin, or its tab's ×).
   /** method groupClosed(g: Group) => Undefined */
-  groupClosed(g) { this.fire("buffer_group_closed", { group_id: g.id, window_id: WINDOW }); }
+  groupClosed(g) { this.fire("buffer_group_closed", { group_id: g.id, window_id: windowOf(this.app) }); }
 
   // Gutter marks of namespace `namespace` on lines `lines` of buffer
   // `bufferId` (those whose text is held), as the editor's: one a line,
@@ -1078,7 +1087,7 @@ export class EditorPlugins {
       utf8ByteLength: (text) => byteLen(text),
       // Each buffer open here (this client is one window).
       listBuffers: (windowId) => {
-        if (windowId !== undefined && windowId !== null && windowId !== WINDOW) throw new Error(`listBuffers: this client has no window ${windowId}`);
+        if (windowId !== undefined && windowId !== null && windowId !== windowOf(this.app)) throw new Error(`listBuffers: this client has no window ${windowId}`);
         return [...app.buffers.values()].map((b) => this.bufferInfo(b));
       },
       // The plugin's state of this window, kept with the workspace by the
@@ -1133,14 +1142,9 @@ export class EditorPlugins {
         if (set === null && Object.keys(defaults).length === 0) return null;
         return structuredClone({ ...defaults, ...(set ?? {}) });
       },
-      // This client's one window: the workspace (its files and its
-      // processes are on the one host the server reaches it on, which is
-      // this plugin's host: `spawnHostProcess` runs there). Its durable
-      // id is refused when read.
-      listWindows: () => {
-        const w = { id: WINDOW, label: pathBasename(app.root), root: app.root, project_path: app.root };
-        return [unknownField(w, "listWindows", "stable_id")];
-      },
+      // The editor's windows: the server's workspaces (this client's the
+      // one it views).
+      listWindows: () => windowsOf(app),
       // (Asynchronous here, as `readFile`: in order with the plugin's
       // other commands, so a process it starts after finds them done.)
       createDir: (path) => {
@@ -1246,7 +1250,7 @@ export class EditorPlugins {
         return (await app.prompt.pickFile(label, showHidden === true, dir)).map((p) => pathJoin([dir, p])).at(0) ?? null;
       },
       // This client is one window, and is never started by `fresh --diff`.
-      activeWindow: () => WINDOW,
+      activeWindow: () => windowOf(this.app),
       diffLaunch: () => [],
       diffLaunchShown: () => true,
       // An API for other plugins (`getPluginApi`), by name.
