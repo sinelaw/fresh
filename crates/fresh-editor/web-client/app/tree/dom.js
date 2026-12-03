@@ -468,12 +468,14 @@ export function domBackend(rootId) {
       if (k === "checked") el.checked = v === "true";
       else if (k === "disabled") el.disabled = v === "true";
       else if (k === "focus" || k === "select") {
-        // "select": focus a text field with its text selected, to type over.
+        // "select": focus a text field with its text selected, to type over. Once this flush is
+        // done (the element is in the page by then) and before the next event: a part that takes
+        // the keyboard in answer to a key or a click has it for the key typed next.
         if (v === "true")
-          setTimeout(() => {
+          queueMicrotask(() => {
             el.focus();
             if (k === "select" && el instanceof HTMLInputElement) el.select();
-          }, 0);
+          });
       } else if (k === "reveal") {
         // "reveal": scroll the node into view, only as far as it takes (not at all when it shows).
         if (v === "true")

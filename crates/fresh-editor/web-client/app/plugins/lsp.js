@@ -459,8 +459,11 @@ export function activate(app) {
     // Asked about the place right after it (each request waits for the
     // edit to reach the server).
     const after = op.pos + fresh.byteLen(ch);
-    if (ch === "(" || ch === ",") signatureHelp(after);
-    else if (ch === "." && op.text.length === 1) completion(after);
+    // Asked only of a server that offers it; one that fails says so.
+    const offers = (method) => fresh.lspOffers(app, buffer, method);
+    const said = (e) => { fresh.showError(app, e); };
+    if ((ch === "(" || ch === ",") && offers("textDocument/signatureHelp")) signatureHelp(after).catch(said);
+    else if (ch === "." && op.text.length === 1 && offers("textDocument/completion")) completion(after).catch(said);
   });
 
   // ---------------------------------------------------------------- folding and status
