@@ -88,7 +88,7 @@ test("the default keymap's keys are the editor's", () => {
 });
 
 test("the client's own keys are used where the editor binds nothing", () => {
-  const plugins = new Map([["C-M-o", "orchestrator.switch"], ["F7", "compare.next"], ["C-S-m", "lsp.diagnostics"], ["C-M-Left", "select.shrink"], ["C-w", "view.closeTab"]]);
+  const plugins = new Map([["C-M-o", "orchestrator.switch"], ["F7", "compare_files.compare_next_difference"], ["C-S-m", "lsp.diagnostics"], ["C-M-Left", "select.shrink"], ["C-w", "view.closeTab"]]);
   const b = bindingsOf(DEFAULT, plugins, {});
   // A command of the client's own, on a free key.
   assert.equal(b.byKey.get("C-M-o"), "orchestrator.switch");

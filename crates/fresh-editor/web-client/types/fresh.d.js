@@ -200,7 +200,9 @@
 /** type GutterOptions = {glyph: String, color: Color, title: String} */
 
 // The decorations a buffer holds (js/decor.js), each in a plugin's
-// namespace `ns`: the options above, placed.
+// namespace `ns`: the options above, placed. An overlay's
+// `fgOnCollision`: its foreground only where the text's own is the
+// background's colour (the editor's `fgOnCollisionOnly`).
 /** type Overlay = {
  *   ns: String,
  *   start: Number,
@@ -209,6 +211,7 @@
  *   when: String,
  *   mark: Boolean,
  *   above: Boolean,
+ *   fgOnCollision: Boolean,
  * } */
 /** type Conceal = {
  *   ns: String,
@@ -305,10 +308,14 @@
 /** type Fixed = {side: String, cells: Number} */
 /** type Fork<P> = {dir: String, size: {ratio: Number, fixed: Fixed[]}, a: Layout<P>, b: Layout<P>} */
 /** type Layout<P> = {kind: "pane", pane: P} | {kind: "split", fork: Fork<P>} */
+// A piece of a group's tab title (`setBufferGroupTitle`): `panel`, the
+// panel whose file it names.
+/** type TitleSegment = {text: String, panel: String | Null} */
 // A plugin's buffer group (app.js `createGroup`).
 /** type Group = {
  *   id: Number,
  *   title: String,
+ *   segments: TitleSegment[],
  *   mode: String,
  *   tree: Layout<Pane>,
  *   host: Pane,

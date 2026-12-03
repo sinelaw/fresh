@@ -12,7 +12,7 @@ import { shiftPos } from "./ot.js";
 import { ENSURE_AFTER, terminalOf, filePath } from "./buffer.js";
 import { color, themed } from "./highlight.js";
 import { OPEN, balanceOf } from "./brackets.js";
-import { EMPTY, synAt, cssFor, styleKey, restyler, withWavy, plainStyle } from "./paint.js";
+import { EMPTY, synAt, cssFor, styleKey, restyler, collisionRestyler, withWavy, plainStyle } from "./paint.js";
 import { DocView, hiding, hiddenBy } from "./doc.js";
 import { LineSyntax } from "./hl.js";
 import { poolOf, take, sameDrawn } from "./pool.js";
@@ -477,12 +477,16 @@ export class Pane {
       t.appendChild(x);
       this.tabsEl.appendChild(t);
     });
-    // A buffer group's tab shows the group; its × closes it.
+    // A buffer group's tab shows the group; its × closes it. Its title is
+    // its segments' text when it has them, each naming a panel followed by
+    // `*` while that panel's file has unsaved changes.
     for (const g of this.groups) {
       const t = document.createElement("div");
       t.className = "tab group" + (this.groupShown.includes(g) ? " active" : "");
-      t.textContent = g.title;
-      t.title = g.title;
+      const unsaved = (panel) => listOf(panel).flatMap((id) => found(g.panels.get(id))).some((p) => p.shown.some((v) => v.buf.modified));
+      const title = g.segments.length > 0 ? g.segments.map((x) => x.text + (unsaved(x.panel) ? "*" : "")).join("") : g.title;
+      t.textContent = title;
+      t.title = title;
       t.onmousedown = (e) => { e.preventDefault(); if (e.button === 1) this.editor.closeGroup(g); else if (e.button === 0) this.editor.showGroup(g); };
       const x = document.createElement("span");
       x.className = "x";
@@ -572,7 +576,7 @@ export class Pane {
       const ls = L.posAt(li, i0), le = i1 >= text.length ? L.lineEnd(li) + 1 : L.posAt(li, i1);
       const out = [];
       const above = [];
-      for (const o of buf.decor.overlaysIn(ls, le)) if (applies(o, v.mode)) (o.above ? above : out).push({ s: o.start, e: Math.max(o.end, o.start), f: restyler(o.style) });
+      for (const o of buf.decor.overlaysIn(ls, le)) if (applies(o, v.mode)) (o.above ? above : out).push({ s: o.start, e: Math.max(o.end, o.start), f: o.fgOnCollision ? collisionRestyler(o.style) : restyler(o.style) });
       for (const ds of listOf(depths)) {
         let depth = ds[li];
         for (const x of syn.brackets(li)) {

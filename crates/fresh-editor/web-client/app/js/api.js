@@ -183,13 +183,6 @@ export const closeBuffer = async (app, buffer) => { const b = held(app, buffer);
 export const wordAt = (app, buffer, pos) => { const b = held(app, buffer); return b === undefined ? null : wordAtIn(b, pos, Infinity); };
 export const activeView = (app) => { const v = app.view(); return v ? viewHandle(app, v) : null; };
 export const views = (app) => app.panes().flatMap((p) => p.views).map((v) => viewHandle(app, v));
-// Scroll two buffers' views together through a line mapping: aToB(line of
-// a) -> line of b, bToA the other way. Returns the function that unlinks
-// them.
-export const linkScroll = (app, a, b, aToB, bToA) => {
-  const x = held(app, a), y = held(app, b);
-  return x !== undefined && y !== undefined ? app.linkScroll(x, y, aToB, bToA) : () => {};
-};
 
 // ---------------------------------------------------------------- the UI
 

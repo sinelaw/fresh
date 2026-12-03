@@ -365,7 +365,7 @@ export class App {
     this.history = { back: [], fwd: [] };
     this.opening = Promise.resolve(undefined); // the file being opened (openFile)
     this.scrollDriver = []; // the split the pointer scrolled last, if any (syncScroll)
-    this.scrollLinks = []; // [{a, b, aToB, bToA}]: buffers scrolled together
+    this.scrollLinks = []; // [{a, b, aToB, bToA}]: splits scrolled together
     this.killRing = [];
     this.metrics = { cw: 8, lh: 18 };
     this.status = "";
@@ -805,14 +805,14 @@ export class App {
   // as it reads it): a tab named `title` of the active split (of the
   // split its group is a tab of, in a group's panel), shown. Each leaf is
   // a panel showing a new read-only buffer `*<id>*` (a `fixed` one its
-  // `height` rows high); keys in it are mode `mode`'s; the first
-  // scrollable panel takes them. A leaf showing a buffer or a file the
-  // group does not own is refused.
-  /** method createGroup(title: String, mode: String, layout: Object) => Group */
-  createGroup(title, mode, layout) {
+  // `height` rows high), or one naming a buffer or a file (`bufferId`,
+  // `path`) the buffer `given` has for it; keys in it are mode `mode`'s;
+  // the first scrollable panel takes them.
+  /** method createGroup(title: String, mode: String, layout: Object, given: Map<String, Buffer>) => Group */
+  createGroup(title, mode, layout, given) {
     const host = this.tabHost(this.activePane);
     /** const g: Group */
-    const g = { id: ++this.groupCount, title, mode, tree: leaf(host), host, panels: new Map(), first: [] };
+    const g = { id: ++this.groupCount, title, segments: [], mode, tree: leaf(host), host, panels: new Map(), first: [] };
     const build = (n) => {
       if (n.type === "split") {
         const a = build(n.first), b = build(n.second);
@@ -821,18 +821,20 @@ export class App {
         return { kind: "split", fork: { dir: n.direction === "h" ? "h" : "v", size: { ratio: clamp(n.ratio ?? 0.5, 0.05, 0.95), fixed }, a, b } };
       }
       if (n.type !== "scrollable" && n.type !== "fixed") throw new Error(`createBufferGroup: no layout node of type ${n.type}`);
-      for (const k of ["bufferId", "path"]) {
-        if (n[k] !== undefined && n[k] !== null) throw new Error(`createBufferGroup: a panel's ${k} is not supported by this client`);
-      }
       if (g.panels.has(n.id)) throw new Error(`createBufferGroup: two panels named ${n.id}`);
-      const b = this.createVirtual({ name: `*${n.id}*`, entries: [], mode, readOnly: true, language: null, keep: false, place: null, lineNumbers: false });
+      const named = ["bufferId", "path"].some((k) => n[k] !== undefined && n[k] !== null);
+      const shown = found(given.get(n.id));
+      if (named && shown.length === 0) throw new Error(`createBufferGroup: panel ${n.id}'s buffer was not given`);
+      const b = shown.at(0) ?? this.createVirtual({ name: `*${n.id}*`, entries: [], mode, readOnly: true, language: null, keep: false, place: null, lineNumbers: false });
       const p = new Pane(this.paneEditor);
       p.listen();
       p.panelOf = [g];
       p.el.classList.add("panel");
       g.panels.set(n.id, p);
       if (n.type === "scrollable" && g.first.length === 0) g.first = [p];
-      p.show(b, false).opts.lineNumbers = false;
+      // (A buffer of the group's own has no line numbers; a file's has.)
+      const v = p.show(b, false);
+      if (!named) v.opts.lineNumbers = false;
       return leaf(p);
     };
     g.tree = build(typeof layout === "string" ? JSON.parse(layout) : layout);
@@ -869,8 +871,11 @@ export class App {
       p.shown = [];
     }
     for (const b of shown) this.dropIfUnshown(b);
+    // Its panels' scrolling together goes with them.
+    this.scrollLinks = this.scrollLinks.filter((k) => !panels.includes(k.a) && !panels.includes(k.b));
     this.relayout();
     this.focusPane(focused);
+    this.editorPlugins.groupClosed(g);
     return true;
   }
   /** method groupById(id: Number) => Group[] */
@@ -1122,8 +1127,9 @@ export class App {
   // After split `pane` drew view `v`: when it leads (the focused split, or
   // one the pointer scrolled since), the other splits follow its first
   // line — those showing the same buffer while Scroll Sync is on (the
-  // editor's same-buffer sync), and those showing a buffer linked to it
-  // (a comparison's two sides) always, through the link's line mapping.
+  // editor's same-buffer sync), and a split linked to it (a plugin's
+  // scroll-sync group: a comparison's two sides) always, through the
+  // link's line mapping.
   syncScroll(pane, v) {
     if (pane !== (this.scrollDriver.at(0) ?? this.activePane) || v.mode !== "source") return;
     for (const L of listOf(v.buf.text)) {
@@ -1136,18 +1142,20 @@ export class App {
           for (const M of listOf(w.buf.text)) {
             // Where its top goes: the same line (the same buffer), or the
             // linked one (its link's mapping, both held whole).
-            const links = this.scrollLinks.filter((k) => (k.a === v.buf && k.b === w.buf) || (k.b === v.buf && k.a === w.buf));
+            const links = this.scrollLinks.filter((k) => (k.a === pane && k.b === p) || (k.b === pane && k.a === p));
             const tops = w.buf === v.buf
               ? (this.settings.flags.scroll_sync === true ? [v.top] : [])
-              : links.slice(0, v.buf.full && w.buf.full ? 1 : 0).map((k) => M.starts[Math.max(0, Math.min(M.count - 1, k.a === v.buf ? k.aToB(line) : k.bToA(line)))]);
+              : links.slice(0, v.buf.full && w.buf.full ? 1 : 0).map((k) => M.starts[Math.max(0, Math.min(M.count - 1, k.a === pane ? k.aToB(line) : k.bToA(line)))]);
             for (const top of tops) if (top !== w.top) { w.setTop(top, 0); p.scheduleRender(); }
           }
         }
       }
     }
   }
-  // Scroll buffers `a` and `b` together through a line mapping (each
-  // function takes a line of one and gives the other's); returns the undo.
+  // Scroll splits `a` and `b` together through a line mapping (each
+  // function takes a line of the buffer one shows and gives the other's);
+  // returns the undo.
+  /** method linkScroll(a: Pane, b: Pane, aToB: (Number) => Number, bToA: (Number) => Number) => () => Undefined */
   linkScroll(a, b, aToB, bToA) {
     const link = { a, b, aToB, bToA };
     this.scrollLinks.push(link);
@@ -1457,7 +1465,10 @@ export class App {
     this.bufferEvent("buffer.changed", b, [op], local);
     this.unsaved.schedule(b);
     this.renderBuffer(b.id);
-    for (const p of panesOf(this.layoutTree)) if (p.views.some((v) => v.buf === b)) p.renderTabs();
+    // Its tabs, and those of the groups showing it (a group's title marks
+    // a panel's unsaved file).
+    const shows = (p) => p.views.some((v) => v.buf === b);
+    for (const p of everyPaneOf(this.layoutTree)) if (shows(p) || p.groups.some((g) => panesOf(g.tree).some(shows))) p.renderTabs();
   }
 
   // Save a file. The server refuses when the file changed on disk since it

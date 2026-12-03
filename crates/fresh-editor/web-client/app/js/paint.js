@@ -42,6 +42,21 @@ export function restyler(y) {
     markup: st.markup, wavy: st.wavy,
   });
 }
+// A decoration's Style over a drawn style whose foreground it gives only
+// where the text's own is its background's colour (would vanish on it):
+// the editor's `fgOnCollisionOnly`.
+/** function collisionRestyler(y: Style) => (Drawn) => Drawn */
+export function collisionRestyler(y) {
+  const fg = color(y.fg), bg = color(y.bg);
+  return (st) => {
+    const ground = bg ?? st.bg;
+    return {
+      fg: st.fg !== null && st.fg === ground ? fg ?? st.fg : st.fg, bg: ground,
+      bold: y.bold || st.bold, italic: y.italic || st.italic, underline: y.underline || st.underline, strike: y.strike || st.strike, mono: y.mono || st.mono,
+      markup: st.markup, wavy: st.wavy,
+    };
+  };
+}
 // A decoration's Style drawn on its own (inline text, a virtual line, a
 // conceal's text), its colours resolved.
 /** function drawnOf(s: Style) => Drawn */

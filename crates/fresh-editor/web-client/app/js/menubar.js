@@ -189,9 +189,13 @@ const MENUS = [
     sub("Git", [
       cmd("git_log.show_git_log", "Log"), cmd("git_log.show_git_log_current_file", "Log of Current File"),
       cmd("git_blame.show_git_blame", "Blame"), cmd("git.diffFile", "Diff Current File"),
-      cmd("compare.head", "Compare with Last Commit"), SEP, cmd("git_gutter.git_gutter_refresh", "Refresh"),
+      SEP, cmd("git_gutter.git_gutter_refresh", "Refresh"),
     ]),
-    sub("Compare", [cmd("compare.files", "Compare Files…"), cmd("compare.next", "Next Difference"), cmd("compare.prev", "Previous Difference")]),
+    sub("Compare", [
+      cmd("compare_files.compare_files", "Compare Files…"), cmd("compare_files.compare_with_file", "Compare Active File With…"), SEP,
+      cmd("compare_files.compare_next_difference", "Next Difference"), cmd("compare_files.compare_prev_difference", "Previous Difference"),
+      cmd("compare_files.compare_switch_side", "Switch Side"), cmd("compare_files.compare_close", "Close Comparison"),
+    ]),
     sub("Code Tour", [cmd("tour.open", "Open…"), cmd("tour.next", "Next Step"), cmd("tour.prev", "Previous Step")]),
   ]),
   menuOf("Selection", [

@@ -81,7 +81,8 @@ export const ACTIONS = new Map([
   ["keyboard_shortcuts", "keys.editor"], ["open_keybinding_editor", "keys.editor"], ["show_status_log", "help.log"],
   ["select_theme", "theme.select"], ["menu_activate", "menu.open"], ["workspace_trust_trust", "workspace.trust"],
   // Plugins' actions in the editor's keymap.
-  ["compare_next_difference", "compare.next"], ["compare_prev_difference", "compare.prev"], ["tour_next", "tour.next"], ["tour_prev", "tour.prev"],
+  ["compare_next_difference", "compare_files.compare_next_difference"], ["compare_prev_difference", "compare_files.compare_prev_difference"],
+  ["compare_switch_side", "compare_files.compare_switch_side"], ["tour_next", "tour.next"], ["tour_prev", "tour.prev"],
 ]);
 // The commands an action runs, for `isEditorCommand`.
 const TARGETS = new Set(ACTIONS.values());

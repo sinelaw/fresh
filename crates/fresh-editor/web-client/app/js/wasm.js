@@ -40,6 +40,7 @@ const enc = new TextEncoder();
  *   uc_clusters: (Number, Number) => Number,
  *   uri_from_path: (Number, Number) => Number,
  *   uri_to_path: (Number, Number) => Number,
+ *   sync_map: (Number, Number, Number) => Number,
  * } */
 export class Wasm {
   // `module`: the compiled module `exports` are an instance's of.
@@ -121,6 +122,15 @@ export function withText(w, text, f) {
 export function pathToFileUri(w, path) { return withText(w, path, (p, n) => w.str(w.x.uri_from_path(p, n))); }
 /** function fileUriToPath(w: Wasm, uri: String) => String */
 export function fileUriToPath(w, uri) { return withText(w, uri, (p, n) => w.str(w.x.uri_to_path(p, n))); }
+
+// Line `line` of one of two panes scrolled together, on the other: the
+// editor's own scroll-sync mapping (fresh-core `scroll_sync`) through
+// `anchors`, each [this side's line, the other's], ordered by this side.
+/** function syncMap(w: Wasm, anchors: Number[][], line: Number) => Number */
+export function syncMap(w, anchors, line) {
+  const bytes = encodeFields([wordField(anchors.length), ...anchors.flatMap((a) => [wordField(a[0]), wordField(a[1])])]);
+  return withBytes(w, bytes, (p, n) => w.words(w.x.sync_map(p, n, line)))[0];
+}
 
 // A list argument's parts (`hl_regions`, `hl_build`): a u32 word, or a
 // text (behind its byte length).

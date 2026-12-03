@@ -707,7 +707,7 @@ export class Buffer {
     this.decor.clearNamespace("entry-style");
     for (const r of ranges) {
       const style = r.style;
-      if (style !== null) this.decor.addOverlay({ ns: "entry-style", start: r.start, end: r.end, style, when: "always", mark: false, above: false });
+      if (style !== null) this.decor.addOverlay({ ns: "entry-style", start: r.start, end: r.end, style, when: "always", mark: false, above: false, fgOnCollision: false });
     }
     this.emit(TEXT_NEWS);
   }

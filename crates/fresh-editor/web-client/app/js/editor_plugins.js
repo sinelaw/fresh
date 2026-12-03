@@ -15,17 +15,22 @@
 
 import { rpc, failure } from "./rpc.js";
 import { found, listOf } from "./maybe.js";
-import { filePath } from "./buffer.js";
+import { filePath, synced, whenSynced, whenAt } from "./buffer.js";
 import { commandOf, webKey } from "./keymap.js";
 import { asCommand } from "./commands.js";
 import { bufferHandle } from "./host.js";
 import { lspPosition } from "./app.js";
-import { pathToFileUri, fileUriToPath } from "./wasm.js";
+import { pathToFileUri, fileUriToPath, syncMap } from "./wasm.js";
 import { givenPrompt, givenItem } from "./palette.js";
+import { insOp, delOp } from "./ot.js";
 
 // The editor's plugins that run here.
 /** const RUNS: Set<String> */
-export const RUNS = new Set(["git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel", "git_log"]);
+export const RUNS = new Set(["git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel", "git_log", "compare_files"]);
+
+// The editor's window this client is (`activeWindow`, and the window a
+// hook names): it is one.
+const WINDOW = 1;
 
 // The editor's hooks (`editor.on`) this client fires, each with what it
 // fires on: an event of the application's on a buffer, the window's focus,
@@ -147,6 +152,13 @@ export class EditorPlugins {
     this.contexts = new Set();
     // The editor's data folder (`getDataDir`), from the server.
     this.dataDir = "";
+    // The plugins' scroll-sync groups (`createScrollSyncGroup`): id ->
+    // their anchors (pairs of lines, left then right) and their link's undo.
+    /** this.syncGroups: Map<Number, {anchors: Number[][], unlink: () => Undefined}> */
+    this.syncGroups = new Map();
+    // The APIs the plugins export (`exportPluginApi`): name -> the object.
+    /** this.pluginApis: Map<String, Object> */
+    this.pluginApis = new Map();
   }
 
   // The editor's plugins this client runs, from the server, each run in
@@ -168,6 +180,8 @@ export class EditorPlugins {
         if (hook === "buffer_activated") this.showStatusValues();
       });
     }
+    // Any change to a buffer's text, made here or by another client.
+    app.host.onBuffer("buffer.changed", (b, _change) => { this.fire("buffer_modified", { buffer_id: b.id, window_id: WINDOW }); });
     window.addEventListener("focus", () => { this.fire("focus_gained", {}); });
     // The editor's `resize`: the window's size in cells.
     window.addEventListener("resize", () => {
@@ -178,6 +192,30 @@ export class EditorPlugins {
     this.dataDir = data_dir;
     for (const e of errors) app.report(`plugins: ${e}`);
     for (const p of plugins) if (RUNS.has(p.name)) this.run(p);
+    // Every plugin loaded, as the editor says it once it has started.
+    this.fire("ready", {});
+  }
+
+  // Buffer group `g` closed (by its plugin, or its tab's ×).
+  /** method groupClosed(g: Group) => Undefined */
+  groupClosed(g) { this.fire("buffer_group_closed", { group_id: g.id, window_id: WINDOW }); }
+
+  // Gutter marks of namespace `namespace` on lines `lines` of buffer
+  // `bufferId` (those whose text is held), as the editor's: one a line,
+  // the highest priority shown.
+  /** method lineIndicators(bufferId: Number, lines: Number[], namespace: String, symbol: String, color: Number[], priority: Number) => Boolean */
+  lineIndicators(bufferId, lines, namespace, symbol, color, priority) {
+    const app = this.app;
+    for (const buf of found(app.buffers.get(bufferId))) {
+      const ns = `line:${namespace}`;
+      for (const pos of lines.flatMap((line) => this.lineStart(bufferId, line))) {
+        buf.decor.clearNamespaceRange(ns, pos, pos + 1);
+        buf.decor.addGutter({ ns, start: pos, end: pos, glyph: symbol, color, title: "", priority });
+      }
+      app.renderBuffer(bufferId);
+      return true;
+    }
+    return false;
   }
 
   // Run plugin `p` ({name, js, strings}) in a scope of its own.
@@ -634,6 +672,63 @@ export class EditorPlugins {
         for (const b of found(app.buffers.get(bufferId))) return b.textAsync(start ?? 0, end ?? b.len);
         throw new Error(`no buffer ${bufferId}`);
       },
+      // The buffer of the file at `path` (0: none open).
+      findBufferByPath: (path) => [...app.buffers.values()].find((b) => filePath(b.origin).includes(path))?.id ?? 0,
+      // Two files' buffers compared by the server, in their own bytes
+      // (`doc.compare`: the editor's own diff), once every edit made here
+      // to either is sequenced; each side's version is its log version
+      // (`replaceRange`'s `expectedVersion`). A buffer with no document
+      // there (a plugin's) is refused.
+      compareBuffers: async (leftId, rightId) => {
+        const replica = (id) => {
+          for (const b of found(app.buffers.get(id))) {
+            for (const f of b.file) return f;
+            throw new Error(`${b.name} is not a file`);
+          }
+          throw new Error(`buffer ${id} is not open`);
+        };
+        const left = replica(leftId), right = replica(rightId);
+        await whenSynced(left);
+        await whenSynced(right);
+        const r = await rpc("doc.compare", { left: left.doc, right: right.doc });
+        // Its offsets are of the text at those versions: held here once
+        // the log is there.
+        await whenAt(left, r.leftVersion);
+        await whenAt(right, r.rightVersion);
+        return r;
+      },
+      // One edit and one undo step: false when the buffer is read-only,
+      // the range is outside it, or (`expectedVersion`) its text moved
+      // past that log version or has edits of its own not yet sequenced.
+      replaceRange: async (bufferId, start, end, text, expectedVersion) => {
+        for (const b of found(app.buffers.get(bufferId))) {
+          if (b.readOnly || start < 0 || start > end || end > b.len) return false;
+          if (expectedVersion !== undefined && expectedVersion !== null && !b.file.some((f) => synced(f) && f.version === expectedVersion)) return false;
+          app.applyEdit(b, [...(end > start ? [delOp(start, end - start)] : []), ...(text !== "" ? [insOp(start, text)] : [])]);
+          return true;
+        }
+        return false;
+      },
+      // A file picked in this client's Open File list (the editor's own
+      // file browser is the terminal's): its absolute path, none when
+      // given up. Another folder, or hidden files, are not offered here.
+      pickFile: async (label, directory, showHidden) => {
+        if (directory !== undefined && directory !== null) throw new Error("pickFile: directory is not supported by this client");
+        if (showHidden !== undefined && showHidden !== null) throw new Error("pickFile: showHidden is not supported by this client");
+        return (await app.prompt.pickFile(label)).map((p) => pathJoin([app.root, p])).at(0) ?? null;
+      },
+      // This client is one window, and is never started by `fresh --diff`.
+      activeWindow: () => WINDOW,
+      diffLaunch: () => [],
+      diffLaunchShown: () => true,
+      // An API for other plugins (`getPluginApi`), by name.
+      exportPluginApi: (name, api) => {
+        if (typeof name !== "string" || name === "") throw new TypeError("exportPluginApi: the name is empty");
+        if (api === null || typeof api !== "object") throw new TypeError("exportPluginApi: the API is not an object");
+        this.pluginApis.set(name, api);
+        return true;
+      },
+      getPluginApi: (name) => this.pluginApis.get(name) ?? null,
       // A file opened without a tab (none yet: empty), for a plugin to
       // show and follow as a process writes it (`refreshBufferFromDisk`).
       // (The server follows it too, as it follows any file unchanged
@@ -866,11 +961,25 @@ export class EditorPlugins {
       },
 
       // ---------------------------------------------------------- buffer groups
-      // Panels laid out as one tab (app.createGroup). A panel showing a
-      // buffer or file of its own, and `inTabOf`, are refused.
+      // Panels laid out as one tab (app.createGroup). A panel naming a
+      // file shows its buffer: the one open, else the file opened into
+      // the panel without a tab; one naming a buffer shows it. `inTabOf`
+      // is refused.
       createBufferGroup: async (name, mode, layout, options) => {
         if (options !== undefined && options !== null && options.inTabOf !== undefined && options.inTabOf !== null) throw new Error("createBufferGroup: inTabOf is not supported by this client");
-        const g = app.createGroup(name, mode, layout);
+        const tree = typeof layout === "string" ? JSON.parse(layout) : layout;
+        /** const given: Map<String, Buffer> */
+        const given = new Map();
+        const leaves = (n) => (n.type === "split" ? [...leaves(n.first), ...leaves(n.second)] : [n]);
+        for (const n of leaves(tree)) {
+          if (n.path !== undefined && n.path !== null) given.set(n.id, await app.loadFile(n.path));
+          else if (n.bufferId !== undefined && n.bufferId !== null) {
+            const b = found(app.buffers.get(n.bufferId));
+            if (b.length === 0) throw new Error(`createBufferGroup: no buffer ${n.bufferId}`);
+            given.set(n.id, b[0]);
+          }
+        }
+        const g = app.createGroup(name, mode, tree, given);
         /** const panels: Dict<Number> */
         const panels = {};
         /** const panelSplits: Dict<Number> */
@@ -882,6 +991,51 @@ export class EditorPlugins {
         return { groupId: g.id, panels, panelSplits };
       },
       closeBufferGroup: (groupId) => app.groupById(groupId).some((g) => app.closeGroup(g)),
+      // Its tab's title in pieces, a piece naming a panel marked `*` while
+      // that panel's file has unsaved changes.
+      setBufferGroupTitle: (groupId, segments) => {
+        for (const g of app.groupById(groupId)) {
+          g.segments = segments.map((x) => ({ text: x.text, panel: x.panel ?? null }));
+          g.host.renderTabs();
+          return true;
+        }
+        return false;
+      },
+      // Splits `leftSplit` and `rightSplit` scrolled together (whichever
+      // leads), line `l` of the left with the right's line the editor maps
+      // it to through the anchors (`syncMap`: its own mapping); the group
+      // goes with its splits.
+      createScrollSyncGroup: (groupId, leftSplit, rightSplit) => {
+        for (const left of app.paneById(leftSplit)) {
+          for (const right of app.paneById(rightSplit)) {
+            for (const old of found(this.syncGroups.get(groupId))) old.unlink();
+            const group = { anchors: [[0, 0]], unlink: () => {} };
+            group.unlink = app.linkScroll(left, right,
+              (line) => syncMap(app.wasm, group.anchors, line),
+              (line) => syncMap(app.wasm, group.anchors.map((a) => [a[1], a[0]]), line));
+            this.syncGroups.set(groupId, group);
+            return true;
+          }
+        }
+        return false;
+      },
+      // (Pairs with fewer than two numbers are ignored; none: the origin.)
+      setScrollSyncAnchors: (groupId, anchors) => {
+        for (const group of found(this.syncGroups.get(groupId))) {
+          const pairs = anchors.filter((a) => a.length >= 2).map((a) => [a[0], a[1]]);
+          group.anchors = pairs.length > 0 ? pairs : [[0, 0]];
+          return true;
+        }
+        return false;
+      },
+      removeScrollSyncGroup: (groupId) => {
+        for (const group of found(this.syncGroups.get(groupId))) {
+          this.syncGroups.delete(groupId);
+          group.unlink();
+          return true;
+        }
+        return false;
+      },
       focusBufferGroupPanel: (groupId, panelName) => {
         for (const g of app.groupById(groupId)) {
           for (const p of found(g.panels.get(panelName))) {
@@ -932,10 +1086,9 @@ export class EditorPlugins {
       // are refused, not dropped).
       addOverlay: (bufferId, namespace, start, end, options) => {
         if (options.reversed === true) throw new Error("addOverlay: reversed is not supported by this client");
-        if (options.fgOnCollisionOnly === true) throw new Error("addOverlay: fgOnCollisionOnly is not supported by this client");
         if (options.url !== undefined && options.url !== null) throw new Error("addOverlay: url is not supported by this client");
         for (const b of found(app.buffers.get(bufferId))) {
-          b.decor.addOverlay({ ns: `ov:${namespace}`, start, end, style: styleOf(options), when: "always", mark: false, above: false });
+          b.decor.addOverlay({ ns: `ov:${namespace}`, start, end, style: styleOf(options), when: "always", mark: false, above: false, fgOnCollision: options.fgOnCollisionOnly === true });
           app.renderBuffer(bufferId);
           return true;
         }
@@ -962,22 +1115,36 @@ export class EditorPlugins {
         for (const b of found(app.buffers.get(bufferId))) { b.decor.clearNamespace(`vline:${namespace}`); app.renderBuffer(bufferId); return true; }
         return false;
       },
+      // Text drawn in the line at `position` (`before`: before the
+      // character there, else after it), by its id: another of that id
+      // replaces it.
+      addVirtualTextStyled: (bufferId, id, position, text, options, before) => {
+        for (const k of ["padToColumn", "composeOnly"]) {
+          if (options[k] !== undefined && options[k] !== null && options[k] !== false) throw new Error(`addVirtualTextStyled: ${k} is not supported by this client`);
+        }
+        for (const b of found(app.buffers.get(bufferId))) {
+          const ns = `vtext:${id}`;
+          b.decor.clearNamespace(ns);
+          b.decor.addInline({ ns, pos: position, text, style: styleOf(options), side: before ? "before" : "after", edge: false, when: "always" });
+          app.renderBuffer(bufferId);
+          return true;
+        }
+        return false;
+      },
+      removeVirtualTextsByPrefix: (bufferId, prefix) => {
+        for (const b of found(app.buffers.get(bufferId))) {
+          for (const ns of b.decor.namespacesStarting(`vtext:${prefix}`)) b.decor.clearNamespace(ns);
+          app.renderBuffer(bufferId);
+          return true;
+        }
+        return false;
+      },
 
       // ---------------------------------------------------------- the gutter and the scrollbar
       // A namespace's marks, as the editor's: one indicator a line, the
       // highest priority shown; scrollbar markers replaced as a set.
-      setLineIndicator: (bufferId, line, namespace, symbol, r, g, b, priority) => {
-        for (const buf of found(app.buffers.get(bufferId))) {
-          for (const pos of this.lineStart(bufferId, line)) {
-            const ns = `line:${namespace}`;
-            buf.decor.clearNamespaceRange(ns, pos, pos + 1);
-            buf.decor.addGutter({ ns, start: pos, end: pos, glyph: symbol, color: [r, g, b], title: "", priority });
-            app.renderBuffer(bufferId);
-            return true;
-          }
-        }
-        return false;
-      },
+      setLineIndicator: (bufferId, line, namespace, symbol, r, g, b, priority) => this.lineStart(bufferId, line).length > 0 && this.lineIndicators(bufferId, [line], namespace, symbol, [r, g, b], priority),
+      setLineIndicators: (bufferId, lines, namespace, symbol, r, g, b, priority) => this.lineIndicators(bufferId, lines, namespace, symbol, [r, g, b], priority),
       clearLineIndicators: (bufferId, namespace) => {
         for (const buf of found(app.buffers.get(bufferId))) { buf.decor.clearNamespace(`line:${namespace}`); app.renderBuffer(bufferId); return true; }
         return false;

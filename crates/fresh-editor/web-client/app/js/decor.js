@@ -222,6 +222,10 @@ export class Decor {
     for (const ids of found(this.namespaces.get(ns))) ids.delete(id);
   }
 
+  // The namespaces whose names start with `prefix`.
+  /** method namespacesStarting(prefix: String) => String[] */
+  namespacesStarting(prefix) { return [...this.namespaces.keys()].filter((ns) => ns.startsWith(prefix)); }
+
   clearNamespace(ns) {
     for (const id of this.idsOf(ns)) this.remove(ns, id);
     this.namespaces.delete(ns);

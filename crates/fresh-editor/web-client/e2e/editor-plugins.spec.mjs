@@ -5,7 +5,10 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, expect, useServer, Editor } from "./fixtures.mjs";
 
-const server = useServer({ "gutter.txt": "one\ntwo\nthree\nfour\n", "grep.txt": "a Needle here\na needle there\n" });
+const server = useServer({
+  "gutter.txt": "one\ntwo\nthree\nfour\n", "grep.txt": "a Needle here\na needle there\n",
+  "compare-left.txt": "alpha\nbeta\ngamma\ndelta\n", "compare-right.txt": "alpha\nBETA\ngamma\ndelta\nepsilon\n",
+});
 
 /** git in the server's project. */
 function git(...args) {
@@ -173,6 +176,59 @@ test("git_log shows the commits beside the selected one's diff, as one tab; a fi
   await expect(panels.nth(1).locator(".widget-panel")).not.toContainText("second change");
   await expect(ed.status).toHaveText(/^Git log: 1 commits/);
   await ed.press("q");
+  await expect(group).toHaveCount(0);
+  await expect(ed.activeTab).toHaveText(/main\.rs×$/);
+  expect(ed.consoleErrors).toEqual([]);
+});
+
+test("compare_files shows two files side by side, diffed by the server; steps through the changes and copies one across", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await ed.open("main.rs");
+  // From the palette (its command opens prompts of its own): the two
+  // files, each picked from the Open File list.
+  const menu = await ed.openMenu("View");
+  await ed.menuItem(menu, "Command Palette…").click();
+  await ed.type("Compare Files...");
+  await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText("Compare Files...");
+  await ed.press("Enter");
+  for (const [label, file] of [[/^Compare \(left file\)/, "compare-left.txt"], [/^Compare with \(right file\)/, "compare-right.txt"]]) {
+    await expect(ed.prompt.locator(".label")).toHaveText(label);
+    await ed.type(file);
+    await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText(file);
+    await ed.press("Enter");
+  }
+  // One tab over two panels, each the file's own buffer.
+  const group = page.locator(".group-host");
+  await expect(group.locator(":scope > .tabs .tab.active")).toHaveText("compare-left.txt ↔ compare-right.txt×");
+  const panels = group.locator(".pane.panel");
+  await expect(panels).toHaveCount(2);
+  const [left, right] = [panels.nth(0), panels.nth(1)];
+  await expect(ed.status).toHaveText("Compare: 2 difference(s)");
+  await expect(right.locator(".surface .text")).toContainText("epsilon");
+  // The changed line marked on both sides, the added one on the right, and
+  // a filler row on the left where the right has a line it lacks.
+  const mark = (panel, line) => panel.locator(`.gutter .row[data-line="${line}"] .mark`);
+  await expect(mark(left, 1)).toHaveText("~");
+  await expect(mark(right, 1)).toHaveText("~");
+  await expect(mark(right, 4)).toHaveText("+");
+  await expect(left.locator(".surface .text .row.virtual")).toHaveCount(1);
+  // The left panel has the keys, the cursor at the first change: its
+  // keymap keys step on, and around.
+  await expect(left).toHaveClass(/active/);
+  await ed.press("Alt+F5");
+  await expect(ed.status).toHaveText("Difference 2/2");
+  await ed.press("Alt+F5");
+  await expect(ed.status).toHaveText("Difference 1/2 [wrapped]");
+  // The left side's line copied over the right's: one edit, conditional on
+  // the version the server diffed; the right file is then unsaved.
+  await ed.command("Compare: Copy Change to Other Side");
+  await expect(ed.status).toHaveText("Compare: 1 difference(s)");
+  await expect(right.locator(".surface .text")).toContainText("beta");
+  await expect(right.locator(".surface .text")).not.toContainText("BETA");
+  await expect(group.locator(":scope > .tabs .tab.active")).toHaveText("compare-left.txt ↔ compare-right.txt*×");
+  await expect(mark(right, 1)).not.toHaveText("~");
+  // Closed, the split shows its file again.
+  await ed.command("Compare: Close");
   await expect(group).toHaveCount(0);
   await expect(ed.activeTab).toHaveText(/main\.rs×$/);
   expect(ed.consoleErrors).toEqual([]);

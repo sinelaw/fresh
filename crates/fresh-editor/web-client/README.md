@@ -189,7 +189,11 @@ implementations are listed by it, as in the editor; `git_blame`;
 `diagnostics_panel`, in the utility dock, which replaced `lsp.js`'s own
 diagnostics panel; `git_log`, a buffer group — its toolbar, log and the
 selected commit's diff as panels of one tab — which replaced `git.js`'s
-log), and a
+log; `compare_files`, two files side by side in a buffer group whose
+panels show the files' own buffers, diffed by the server with the
+editor's own diff (`doc.compare`) and scrolled together by the editor's
+own line mapping (the WebAssembly module's `sync_map`), which replaced
+`compare.js`), and a
 client plugin that does what one of those does is removed. A buffer
 group (`createBufferGroup`) is a tab of the split it was made in: shown,
 its panels (splits without tabs of their own) take the split's place

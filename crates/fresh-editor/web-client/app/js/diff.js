@@ -64,39 +64,6 @@ function walk(a, b, edits) {
   return out;
 }
 
-// The lines of `b` unchanged from a line of `a`: b's line to a's (a line
-// changed or added is not in it). Null when the texts differ too much to
-// say.
-/** function mapLines(a: String[], b: String[]) => Map<Number, Number> | Null */
-export function mapLines(a, b) {
-  const edits = diffLines(a, b);
-  if (!edits) return null;
-  /** const map: Map<Number, Number> */
-  const map = new Map();
-  for (const [k, _line, i, j] of walk(a, b, edits)) if (k === " ") map.set(j, i);
-  return map;
-}
-
-// The changed blocks, in order: {a, b, del, ins}: `del` lines of `a` from
-// line `a` replaced by `ins` lines of `b` from line `b`. Null when the
-// texts differ too much.
-/** type Block = {a: Number, b: Number, del: Number, ins: Number} */
-/** function changeBlocks(a: String[], b: String[]) => Block[] | Null */
-export function changeBlocks(a, b) {
-  const edits = diffLines(a, b);
-  if (!edits) return null;
-  /** const out: Block[] */
-  const out = [];
-  let inBlock = false;
-  for (const [k, _line, i, j] of walk(a, b, edits)) {
-    if (k === " ") { inBlock = false; continue; }
-    if (!inBlock) { out.push({ a: i, b: j, del: 0, ins: 0 }); inBlock = true; }
-    const cur = out[out.length - 1];
-    if (k === "-") cur.del++; else cur.ins++;
-  }
-  return out;
-}
-
 // A unified diff of `a` to `b` with `CONTEXT` lines around each change:
 // "" when they are equal, null when they differ too much.
 const CONTEXT = 3;

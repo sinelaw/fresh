@@ -17,7 +17,7 @@ function decorationSet(buf, ns) {
   return asDecorations({
     clear: () => { buf.decor.clearNamespace(ns); },
     clearRange: (start, end) => { buf.decor.clearNamespaceRange(ns, start, end); },
-    overlay: (start, end, style, opts) => { buf.decor.addOverlay({ ns, start, end, style, when: opts.when, mark: opts.mark, above: opts.above }); },
+    overlay: (start, end, style, opts) => { buf.decor.addOverlay({ ns, start, end, style, when: opts.when, mark: opts.mark, above: opts.above, fgOnCollision: false }); },
     conceal: (start, end, opts) => { buf.decor.addConceal({ ns, start, end, text: opts.text, style: opts.style, reveal: opts.reveal, when: opts.when }); },
     inline: (pos, text, opts) => { buf.decor.addInline({ ns, pos, text, style: opts.style, side: opts.side, edge: opts.edge, when: opts.when }); },
     line: (pos, opts) => { buf.decor.addLine({ ns, pos, above: opts.above, text: opts.text, style: opts.style, when: opts.when, order: opts.order }); },
