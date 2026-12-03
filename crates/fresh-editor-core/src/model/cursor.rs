@@ -113,6 +113,16 @@ impl Cursor {
         self.anchor.map_or(self.position, |a| a.max(self.position))
     }
 
+    /// Forget where the cursor was heading: the goal column vertical motion
+    /// aims for, and any virtual lines it floats on below the buffer end.
+    /// For every change that puts the cursor somewhere it did not walk to —
+    /// an edit it made, or an absolute placement — after which both describe
+    /// a place the cursor no longer is.
+    pub fn forget_goal(&mut self) {
+        self.sticky_column = None;
+        self.virtual_lines_below = 0;
+    }
+
     /// Clear the selection, keeping only the position
     pub fn clear_selection(&mut self) {
         self.anchor = None;
@@ -277,6 +287,37 @@ impl Cursors {
         CursorId(self.next_id)
     }
 
+    /// Ids for several cursors added at once, in order: [`Self::next_id`]
+    /// and those after it.
+    pub fn fresh_ids(&self) -> impl Iterator<Item = CursorId> {
+        (self.next_id..).map(CursorId)
+    }
+
+    /// The cursor that survives collapsing to one — the lowest id, the
+    /// oldest — and a `RemoveCursor` for each of the others, in id order so
+    /// the logged events do not depend on hash order. What `Esc` and a plain
+    /// click both do.
+    pub fn collapse_to_oldest(&self) -> (CursorId, Vec<crate::model::event::Event>) {
+        let kept = self
+            .cursors
+            .keys()
+            .copied()
+            .min_by_key(|id| id.0)
+            .expect("Should have at least one cursor");
+        let mut others: Vec<(CursorId, &Cursor)> = self
+            .cursors
+            .iter()
+            .filter(|(id, _)| **id != kept)
+            .map(|(id, c)| (*id, c))
+            .collect();
+        others.sort_by_key(|(id, _)| id.0);
+        let removals = others
+            .into_iter()
+            .map(|(id, c)| crate::model::event::Event::remove_cursor(id, c))
+            .collect();
+        (kept, removals)
+    }
+
     /// Remove a cursor by ID
     pub fn remove(&mut self, id: CursorId) -> Option<Cursor> {
         // Can't remove the last cursor
@@ -297,25 +338,6 @@ impl Cursors {
         }
 
         cursor
-    }
-
-    /// Remove all cursors except the first one (original cursor)
-    /// When exiting multi-cursor mode, return to the original cursor position
-    pub fn remove_secondary(&mut self) {
-        // Find the cursor with the minimum ID (the original/first cursor)
-        let first_id = *self
-            .cursors
-            .keys()
-            .min_by_key(|id| id.0)
-            .expect("Should have at least one cursor");
-        let first_cursor = *self
-            .cursors
-            .get(&first_id)
-            .expect("First cursor should exist");
-
-        self.cursors.clear();
-        self.cursors.insert(first_id, first_cursor);
-        self.primary_id = first_id; // Update primary to be the first cursor
     }
 
     /// Get all cursor IDs
@@ -494,17 +516,6 @@ mod tests {
         assert_eq!(cursors.get(id).unwrap().position, 10);
 
         cursors.remove(id);
-        assert_eq!(cursors.count(), 1);
-    }
-
-    #[test]
-    fn test_cursors_remove_secondary() {
-        let mut cursors = Cursors::new();
-        cursors.add(Cursor::new(10));
-        cursors.add(Cursor::new(20));
-        assert_eq!(cursors.count(), 3);
-
-        cursors.remove_secondary();
         assert_eq!(cursors.count(), 1);
     }
 

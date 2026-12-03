@@ -509,6 +509,28 @@ pub enum MarginContentData {
 }
 
 impl Event {
+    /// Add `cursor` under `cursor_id`, carrying every part of its state the
+    /// event records — so a new field cannot be left out at one call site.
+    pub fn add_cursor(cursor_id: CursorId, cursor: &crate::model::cursor::Cursor) -> Self {
+        Self::AddCursor {
+            cursor_id,
+            position: cursor.position,
+            anchor: cursor.anchor,
+            sticky_column: cursor.sticky_column,
+        }
+    }
+
+    /// Remove the cursor `cursor_id`, recording `cursor` (its state now) so
+    /// undo restores it as it was.
+    pub fn remove_cursor(cursor_id: CursorId, cursor: &crate::model::cursor::Cursor) -> Self {
+        Self::RemoveCursor {
+            cursor_id,
+            position: cursor.position,
+            anchor: cursor.anchor,
+            sticky_column: cursor.sticky_column,
+        }
+    }
+
     /// Returns the inverse event for undo functionality
     /// Uses UNDO_SENTINEL cursor_id to avoid moving the cursor during undo
     pub fn inverse(&self) -> Option<Self> {

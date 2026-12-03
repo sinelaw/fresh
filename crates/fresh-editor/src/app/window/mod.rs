@@ -2261,8 +2261,8 @@ impl Window {
                     // `scrollToWidget`, a virtual buffer's
                     // `initialCursorLine`, and the focus↔caret seat — are
                     // all absolute placements, none of them a vertical
-                    // motion.
-                    cursor.sticky_column = None;
+                    // motion. The same goes for virtual lines it floated on.
+                    cursor.forget_goal();
                     view_state
                         .buffer_tab_state_mut()
                         .ensure_cursor_visible(&mut state.buffer, &state.marker_list);

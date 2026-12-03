@@ -293,12 +293,20 @@ fn test_remove_secondary_cursors() {
     // Should have 3 cursors
     assert_eq!(harness.editor().active_cursors().iter().count(), 3);
 
-    // Remove secondary cursors
-    harness.editor_mut().active_cursors_mut().remove_secondary();
-    harness.render().unwrap();
+    // Esc removes the secondary cursors
+    harness
+        .send_key(
+            crossterm::event::KeyCode::Esc,
+            crossterm::event::KeyModifiers::NONE,
+        )
+        .unwrap();
 
-    // Should have only 1 cursor now
+    // Should have only 1 cursor now: the oldest, still on the last line
     assert_eq!(harness.editor().active_cursors().iter().count(), 1);
+    assert_eq!(
+        harness.editor().active_cursors().primary().position,
+        "Line 1\nLine 2\nLine 3".len()
+    );
 }
 
 /// Test multi-cursor undo atomicity
@@ -2318,6 +2326,12 @@ fn test_type_over_auto_closed_paren_when_earlier_cursor_inserts() {
     }
 }
 
+/// The status bar names a cursor count only when there is more than one.
+fn assert_single_cursor(harness: &EditorTestHarness, why: &str) {
+    let screen = harness.screen_to_string();
+    assert!(!screen.contains("cursors"), "{why}, got:\n{screen}");
+}
+
 /// A plain click ends multi-cursor editing; a Shift-click, which extends
 /// the selection, does not (#3125).
 ///
@@ -2348,11 +2362,7 @@ fn test_plain_click_collapses_multiple_cursors() {
     // A plain click elsewhere collapses to one cursor, at the click.
     let (col, row) = harness.find_text_on_screen("foo qux").unwrap();
     harness.mouse_click(col + 3, row).unwrap();
-    let screen = harness.screen_to_string();
-    assert!(
-        !screen.contains("cursors"),
-        "expected a single cursor after a plain click, got:\n{screen}"
-    );
+    assert_single_cursor(&harness, "expected a single cursor after a plain click");
     harness.assert_screen_contains("Ln 3, Col 4");
 
     // Which is what makes the next keystroke land in exactly one place.
@@ -2431,11 +2441,7 @@ fn test_alt_click_last_cursor_and_id_reuse() {
     let (col, row) = harness.find_text_on_screen("aaaa").unwrap();
     // The lone cursor is at the start of the buffer: Alt-clicking it keeps it.
     harness.mouse_alt_click(col, row).unwrap();
-    let screen = harness.screen_to_string();
-    assert!(
-        !screen.contains("cursors"),
-        "expected a single cursor, got:\n{screen}"
-    );
+    assert_single_cursor(&harness, "expected a single cursor");
 
     // Cursors at b, c, d (ids 1, 2, 3); remove the one at b (id 1).
     let (bc, br) = harness.find_text_on_screen("bbbb").unwrap();
@@ -2471,11 +2477,7 @@ fn test_alt_click_inside_selection_hits_that_cursor() {
     // The only cursor: clicking inside its selection leaves it alone.
     let (col, row) = harness.find_text_on_screen("hello world").unwrap();
     harness.mouse_alt_click(col + 3, row).unwrap();
-    let screen = harness.screen_to_string();
-    assert!(
-        !screen.contains("cursors"),
-        "expected a single cursor, got:\n{screen}"
-    );
+    assert_single_cursor(&harness, "expected a single cursor");
 
     // With a second cursor, clicking inside the selection removes the
     // selecting cursor.
@@ -2483,11 +2485,7 @@ fn test_alt_click_inside_selection_hits_that_cursor() {
     harness.mouse_alt_click(col2, row2).unwrap();
     harness.assert_screen_contains("2 cursors");
     harness.mouse_alt_click(col + 3, row).unwrap();
-    let screen = harness.screen_to_string();
-    assert!(
-        !screen.contains("cursors"),
-        "expected a single cursor, got:\n{screen}"
-    );
+    assert_single_cursor(&harness, "expected a single cursor");
 
     harness.type_text("X").unwrap();
     harness.assert_buffer_content("hello world\nXsecond\n");
@@ -2505,20 +2503,15 @@ fn test_alt_click_runs_and_following_plain_click() {
     harness.mouse_alt_click(col + 1, row).unwrap();
     harness.assert_screen_contains("2 cursors");
     harness.mouse_alt_click(col + 1, row).unwrap();
-    let screen = harness.screen_to_string();
-    assert!(
-        !screen.contains("cursors"),
-        "a second Alt-click on the cell should remove the cursor:\n{screen}"
+    assert_single_cursor(
+        &harness,
+        "a second Alt-click on the cell should remove the cursor",
     );
 
     harness.mouse_alt_click(col + 1, row).unwrap();
     harness.assert_screen_contains("2 cursors");
     harness.mouse_click(col + 1, row).unwrap();
-    let screen = harness.screen_to_string();
-    assert!(
-        !screen.contains("cursors"),
-        "a plain click should collapse to one cursor:\n{screen}"
-    );
+    assert_single_cursor(&harness, "a plain click should collapse to one cursor");
     // No word was selected: typing inserts rather than replacing `foo`.
     harness.type_text("X").unwrap();
     harness.assert_buffer_content("foo bar\nfXoo baz\n");
@@ -2632,11 +2625,7 @@ fn test_status_bar_line_follows_added_and_removed_cursors() {
     // Collapsing back to one cursor hands the primary role to the original
     // cursor, which is on line 2 now.
     harness.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
-    let screen = harness.screen_to_string();
-    assert!(
-        !screen.contains("cursors"),
-        "expected a single cursor after Esc, got:\n{screen}"
-    );
+    assert_single_cursor(&harness, "expected a single cursor after Esc");
     harness.assert_screen_contains("Ln 2, Col 1");
 }
 

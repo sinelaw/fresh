@@ -787,7 +787,7 @@ fn convert_block_selection_to_cursors(
         .collect();
     blocks.sort_by_key(|(id, ..)| id.0);
 
-    let mut next_cursor_id = cursors.next_id().0;
+    let mut fresh_ids = cursors.fresh_ids();
     for (block_cursor_id, block_anchor, cursor_2d) in blocks {
         let (cursor_positions, paddings) =
             block_line_selections(state, block_anchor, cursor_2d, block_virtual);
@@ -809,19 +809,14 @@ fn convert_block_selection_to_cursors(
         // id so the pending pads can be attributed to their line's cursor.
         let mut line_cursor_ids: Vec<CursorId> = vec![block_cursor_id];
         for (position, anchor) in cursor_positions.iter().copied().skip(1) {
-            let cursor_id = CursorId(next_cursor_id);
-            next_cursor_id += 1;
+            let cursor_id = fresh_ids.next().expect("fresh ids never run out");
             line_cursor_ids.push(cursor_id);
-            events.push(Event::AddCursor {
-                cursor_id,
-                sticky_column: None,
-                position,
-                anchor: if position != anchor {
-                    Some(anchor)
-                } else {
-                    None
-                },
-            });
+            let cursor = if position != anchor {
+                Cursor::with_selection(anchor, position)
+            } else {
+                Cursor::new(position)
+            };
+            events.push(Event::add_cursor(cursor_id, &cursor));
         }
 
         pads.extend(
@@ -3001,24 +2996,11 @@ fn handle_open_line(state: &mut EditorState, cursors: &Cursors, events: &mut Vec
 /// `Action::RemoveSecondaryCursors` — drop every cursor except the original
 /// (lowest id) and clear all anchors, cancelling Emacs mark mode.
 fn remove_secondary_cursors(cursors: &Cursors, events: &mut Vec<Event>) {
-    let first_id = cursors
-        .iter()
-        .map(|(id, _)| id)
-        .min_by_key(|id| id.0)
-        .expect("Should have at least one cursor");
-
-    for (cursor_id, cursor) in cursors.iter() {
-        if cursor_id != first_id {
-            events.push(Event::RemoveCursor {
-                cursor_id,
-                position: cursor.position,
-                anchor: cursor.anchor,
-                sticky_column: cursor.sticky_column,
-            });
-        }
-        // Clear the anchor (and reset deselect_on_move) for every cursor.
-        events.push(Event::ClearAnchor { cursor_id });
-    }
+    // The same collapse a plain click makes (`Cursors::collapse_to_oldest`).
+    let (kept, removals) = cursors.collapse_to_oldest();
+    events.extend(removals);
+    // Clear the survivor's anchor (and reset deselect_on_move).
+    events.push(Event::ClearAnchor { cursor_id: kept });
 }
 
 /// `Action::SelectWord` — select the word each cursor is in or adjacent to.

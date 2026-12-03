@@ -28,6 +28,21 @@ use crate::model::buffer::Buffer;
 use crate::model::cursor::{Cursor, SelectionMode};
 use crate::primitives::display_width::visual_column_at_byte;
 
+/// How far into virtual space the cursor sits: `(columns past its line's
+/// content end, lines below the buffer end)`. Two collapsed cursors at the
+/// same byte are the same cursor only when this agrees too — the key both
+/// cursor dedup and the Alt-click hit test compare.
+pub fn cursor_virtual_offset(
+    mode: VirtualSpaceMode,
+    buffer: &Buffer,
+    cursor: &Cursor,
+) -> (usize, usize) {
+    (
+        cursor_virtual_columns(mode, buffer, cursor),
+        cursor_virtual_lines(mode, buffer, cursor),
+    )
+}
+
 /// How many visual columns past its line's content end the cursor sits.
 ///
 /// Returns 0 unless all of these hold:

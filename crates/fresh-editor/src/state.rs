@@ -992,8 +992,7 @@ impl EditorState {
             // Editing moves the cursor horizontally, so the goal column for
             // vertical navigation must re-derive from the new position. A
             // stale goal would send the next Up/Down to the pre-edit column.
-            cursor.sticky_column = None;
-            cursor.virtual_lines_below = 0;
+            cursor.forget_goal();
         }
     }
 
@@ -1051,8 +1050,7 @@ impl EditorState {
             cursor.position = range.start;
             cursor.clear_selection();
             // See apply_insert: edits invalidate the vertical-navigation goal.
-            cursor.sticky_column = None;
-            cursor.virtual_lines_below = 0;
+            cursor.forget_goal();
         }
     }
 
@@ -1336,10 +1334,7 @@ impl EditorState {
         cursors.insert_with_id(cursor_id, cursor);
         let mode = self.buffer_settings.virtual_space;
         cursors.normalize_with_key(|c| {
-            (
-                crate::model::virtual_space::cursor_virtual_columns(mode, &self.buffer, c),
-                crate::model::virtual_space::cursor_virtual_lines(mode, &self.buffer, c),
-            )
+            crate::model::virtual_space::cursor_virtual_offset(mode, &self.buffer, c)
         });
     }
 

@@ -538,18 +538,20 @@ impl Editor {
         // First check for explicit MoveCursor events (e.g., from indent operations)
         // These take precedence over implicit cursor updates from Insert/Delete
         //
-        // Sticky (goal) columns ride along: an explicit MoveCursor carries the
-        // authoritative new goal column, and a cursor that edited must
-        // re-derive its goal from the new position (`None`). Cursors that had
-        // no events keep their goal. Without this, the goal column set before
-        // a bulk edit (e.g. by a mouse click) survives the edit and sends the
-        // next vertical move to a stale column.
-        let mut sticky_updates: Vec<(CursorId, Option<usize>)> = Vec::new();
-        // Cursors that made an edit. As in a single-cursor `Insert`/`Delete`,
-        // the edit materializes any virtual lines below the buffer end the
-        // cursor was parked on, so the count must go — or the cursor, still at
-        // the buffer end, would pad the same lines again on every keystroke.
-        let mut edited_cursors: Vec<CursorId> = Vec::new();
+        // Goals ride along: an explicit MoveCursor carries the authoritative
+        // new goal column, and a cursor that edited forgets its goal
+        // (`Cursor::forget_goal`, as a single-cursor `Insert`/`Delete` does).
+        // Cursors that had no events keep theirs. Without this, the goal
+        // column set before a bulk edit (e.g. by a mouse click) survives the
+        // edit and sends the next vertical move to a stale column — and a
+        // cursor parked on virtual lines below the buffer end, still at the
+        // end after the edit materialized them, pads them again on every
+        // keystroke. Applied in order, so the last word on a cursor wins.
+        enum GoalUpdate {
+            Set(Option<usize>),
+            Forget,
+        }
+        let mut goal_updates: Vec<(CursorId, GoalUpdate)> = Vec::new();
         for (cursor_id, ref mut pos, ref mut anchor) in &mut new_cursors {
             let mut found_move_cursor = false;
             // Save original position before any modifications - needed for shift calculation
@@ -574,8 +576,8 @@ impl Editor {
                 } = event
                 {
                     if event_cursor == cursor_id {
-                        sticky_updates.retain(|(id, _)| id != cursor_id);
-                        sticky_updates.push((*cursor_id, *new_sticky_column));
+                        goal_updates.retain(|(id, _)| id != cursor_id);
+                        goal_updates.push((*cursor_id, GoalUpdate::Set(*new_sticky_column)));
                         // Only adjust for shifts if the Insert was at the cursor's original position
                         // (like auto-close). For other operations (like indent where Insert is at
                         // line start), the MoveCursor already accounts for the shift.
@@ -608,8 +610,7 @@ impl Editor {
                             *pos = adjusted_pos.saturating_add(text.len());
                             *anchor = None;
                             if !found_edit {
-                                sticky_updates.push((*cursor_id, None));
-                                edited_cursors.push(*cursor_id);
+                                goal_updates.push((*cursor_id, GoalUpdate::Forget));
                             }
                             found_edit = true;
                         }
@@ -624,8 +625,7 @@ impl Editor {
                             *pos = (range.start as isize + shift).max(0) as usize;
                             *anchor = None;
                             if !found_edit {
-                                sticky_updates.push((*cursor_id, None));
-                                edited_cursors.push(*cursor_id);
+                                goal_updates.push((*cursor_id, GoalUpdate::Forget));
                             }
                             found_edit = true;
                         }
@@ -659,14 +659,12 @@ impl Editor {
                     cursor.anchor = *anchor;
                 }
             }
-            for (cursor_id, sticky) in &sticky_updates {
+            for (cursor_id, update) in &goal_updates {
                 if let Some(cursor) = cursors.get_mut(*cursor_id) {
-                    cursor.sticky_column = *sticky;
-                }
-            }
-            for cursor_id in &edited_cursors {
-                if let Some(cursor) = cursors.get_mut(*cursor_id) {
-                    cursor.virtual_lines_below = 0;
+                    match update {
+                        GoalUpdate::Set(sticky) => cursor.sticky_column = *sticky,
+                        GoalUpdate::Forget => cursor.forget_goal(),
+                    }
                 }
             }
         }
