@@ -177,7 +177,13 @@ so they work on any host.
 **The client is the editor** (`app/`): layout, views, cursors, undo,
 search, the palette and every decoration and marker live there, and
 features are client plugins (`app/plugins/`) on a browser-native panel
-API. Its keys and settings are the editor's: the keymap as the editor
+API, and the editor's own plugins (`crates/fresh-editor/plugins/*.ts`)
+run here on the editor's plugin API (`app/js/editor_plugins.js`, from
+`plugins.list`): the editor's `getEditor()` / `registerHandler` globals,
+a scope of their own each, and `editor.*` over this client. That API comes
+over in stages; `RUNS` names the plugins whose every call it answers
+(`git_statusbar`, `goto_with_selection`), and a client plugin that does
+what one of those does is removed. Its keys and settings are the editor's: the keymap as the editor
 resolves it (`keymap.get`), each action run as the client's command
 (`app/js/keymap.js` maps them; a key whose action the client has no
 command for does nothing, and the client's own commands keep their keys
@@ -333,6 +339,12 @@ Operations:
   written to the user's config file through the editor's own writer (the
   file the terminal editor reads; `bad_request` for another name or a value
   of the wrong type); every client then hears `settings.changed`
+- `plugins.list`: the editor's plugins, for a client that runs them itself
+  (`{plugins: [{name, js, strings}], errors}`): every one the editor loads
+  (the bundled ones, the user's, the packages'), enabled and ordered as its
+  configuration for the viewed workspace has them, compiled to one script
+  by the editor's own compiler, with its strings (`editor.t`'s templates)
+  in the editor's locale (`src/workspace_server/host/plugins.rs`)
 - `skin.list` (every skin's header), `host.stats` (the host's load, for skin
   readouts); `GET /skins/<id>/<path>` serves a built-in skin's files,
   `GET /workspaces/<ws>/skins/<id>/<path>` any skin's as that workspace

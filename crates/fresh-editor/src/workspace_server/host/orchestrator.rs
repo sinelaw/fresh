@@ -1703,6 +1703,17 @@ impl Orchestrator {
                 self.known(client)?;
                 self.editor_settings(client, op, m)?
             }
+            // The editor's plugins, as its configuration for the client's
+            // workspace enables them.
+            "plugins.list" => {
+                self.known(client)?;
+                let _: msg::PluginsList = args(op, m)?;
+                let Some(dirs) = self.directories() else {
+                    fail!(Failed, "the editor's config folder cannot be found");
+                };
+                let config = self.config_for(&self.config_root(client));
+                serde_json::to_value(crate::workspace_server::host::plugins::list(&dirs, &config))?
+            }
             _ => self.viewed(client)?.dispatch(client, op, m)?,
         })
     }
@@ -2529,6 +2540,47 @@ mod tests {
         let other = json!({"name": "lsp", "value": {}});
         let refused = orch.dispatch(a, "settings.set", &other).unwrap_err();
         assert_eq!(code_of(&refused), Code::BadRequest);
+        orch.shutdown();
+    }
+
+    #[cfg(feature = "plugins")]
+    #[test]
+    fn clients_get_the_editors_plugins_compiled_with_their_strings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let dirs = crate::config_io::DirectoryContext::for_testing(&tmp.path().join("editor"));
+        let own = dirs.config_dir.join("plugins");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(
+            own.join("hello.ts"),
+            "const editor = getEditor();\nconst n: number = 1;\neditor.setStatus(editor.t(\"hi\", { n: String(n) }));\n",
+        )
+        .unwrap();
+        std::fs::write(
+            own.join("hello.i18n.json"),
+            r#"{"en": {"hi": "Hello %{n}"}, "xx": {"hi": "Other"}}"#,
+        )
+        .unwrap();
+        std::fs::write(own.join("off.ts"), "getEditor();\n").unwrap();
+        std::fs::write(
+            dirs.config_path(),
+            r#"{"plugins": {"off": {"enabled": false}}}"#,
+        )
+        .unwrap();
+        let orch = Orchestrator::new(false, None).with_directories(dirs);
+        let w = open(&orch, &root, false);
+        let (a, _rx) = client(&orch, w.id);
+
+        let listed = orch.dispatch(a, "plugins.list", &json!({})).unwrap();
+        let typed: crate::workspace_server::protocol::msg::Plugins =
+            serde_json::from_value(listed).unwrap();
+        let hello = typed.plugins.iter().find(|p| p.name == "hello").unwrap();
+        // Compiled: the type annotation is gone.
+        assert!(hello.js.contains("editor.setStatus"), "{}", hello.js);
+        assert!(!hello.js.contains(": number"), "{}", hello.js);
+        assert_eq!(hello.strings["hi"], "Hello %{n}");
+        assert!(typed.plugins.iter().all(|p| p.name != "off"));
         orch.shutdown();
     }
 }

@@ -8,7 +8,8 @@
 // Events come on three channels: `on` (no payload: "app.ready", "escape",
 // "workspace.trusted"), `onBuffer` ("buffer.changed" with its ops —
 // `onBufferChanged` —, "buffer.saved", "buffer.activated", "buffer.info",
-// "cursor.moved" (a view's cursor), "diagnostics.changed", and
+// "buffer.opened" (a file's buffer, made), "buffer.closed", "cursor.moved"
+// (a view's cursor), "diagnostics.changed", and
 // "buffer.colours" — `onColours`), `onLspStatus` and `onLspRefresh`.
 
 import { rpc, failure } from "./rpc.js";

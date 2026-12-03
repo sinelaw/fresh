@@ -1,0 +1,269 @@
+// The editor's own plugins (crates/fresh-editor/plugins/*.ts), run in this
+// client as the terminal editor runs them. The server gives them as the
+// editor loads them (`plugins.list`: the same folders, enabled and ordered
+// by the editor's configuration, compiled by the editor's own compiler,
+// with their strings in the editor's locale). Each runs in a scope of its
+// own with the globals the editor's plugin runtime gives a plugin —
+// `getEditor()` and `registerHandler(name, f)` — and its `editor` is the
+// editor's plugin API (plugins/lib/fresh.d.ts) over this client.
+//
+// That API is brought over in stages: `RUNS` names the plugins whose every
+// call this client answers, and only those run here. A handler is found by
+// its name as the editor finds it: one `registerHandler` named, or one the
+// plugin set on `globalThis` (its own scope here, as its own context is in
+// the editor).
+
+import { rpc, failure } from "./rpc.js";
+import { found, listOf } from "./maybe.js";
+import { filePath } from "./buffer.js";
+import { commandOf } from "./keymap.js";
+import { asCommand } from "./commands.js";
+
+// The editor's plugins that run here.
+/** const RUNS: Set<String> */
+export const RUNS = new Set(["git_statusbar", "goto_with_selection"]);
+
+// The editor's hooks (`editor.on`) this client fires, each with what it
+// fires on: an event of the application's on a buffer, the window's focus,
+// or a watch of a plugin's (`path_changed`, fired by its watch).
+/** const BUFFER_HOOKS: Map<String, String> */
+const BUFFER_HOOKS = new Map([
+  ["buffer.activated", "buffer_activated"],
+  ["buffer.opened", "after_file_open"],
+  ["buffer.saved", "after_file_save"],
+  ["buffer.closed", "buffer_closed"],
+]);
+
+// `%{name}` parts of a plugin's string, each its argument (left as it is
+// when there is none), as the editor fills them (fresh-i18n `interpolate`).
+/** function interpolate(template: String, args: Dict<String>) => String */
+function interpolate(template, args) {
+  return template.replace(/%\{([^}]*)\}/g, (whole, name) => (Object.hasOwn(args, name) ? String(args[name]) : whole));
+}
+
+// Paths as the editor's plugin API treats them (`pathJoin`, `pathDirname`
+// …): `/`-separated; a part that is absolute starts the path again.
+/** function pathJoin(parts: String[]) => String */
+function pathJoin(parts) {
+  /** let out: String */
+  let out = "";
+  for (const p of parts) {
+    if (p === "") continue;
+    out = p.startsWith("/") || out === "" ? p : `${out.replace(/\/+$/, "")}/${p}`;
+  }
+  return out;
+}
+/** function pathDirname(p: String) => String */
+function pathDirname(p) {
+  const trimmed = p.length > 1 ? p.replace(/\/+$/, "") : p;
+  const i = trimmed.lastIndexOf("/");
+  return i < 0 ? "" : i === 0 ? "/" : trimmed.slice(0, i);
+}
+/** function pathBasename(p: String) => String */
+function pathBasename(p) {
+  const trimmed = p.length > 1 ? p.replace(/\/+$/, "") : p;
+  return trimmed.slice(trimmed.lastIndexOf("/") + 1);
+}
+/** function pathExtname(p: String) => String */
+function pathExtname(p) {
+  const base = pathBasename(p);
+  const i = base.lastIndexOf(".");
+  return i <= 0 ? "" : base.slice(i);
+}
+
+// A plugin's handler threw or its promise rejected: said in the console,
+// where the terminal editor's log has it, with the plugin's name.
+function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${failure(e)}`); }
+
+export class EditorPlugins {
+  constructor(app) {
+    this.app = app;
+    // name -> the plugin's scope (its globals, `globalThis` to it).
+    this.scopes = new Map();
+    // hook -> [{plugin, name}], in the order they were added.
+    this.hooks = new Map();
+    // A status bar element's value for each buffer: token -> buffer id -> text.
+    this.statusValues = new Map();
+    // watch handle -> {plugin, path, stop}.
+    this.watched = new Map();
+    this.nextWatch = 1;
+  }
+
+  // The editor's plugins this client runs, from the server, each run in
+  // turn; one that fails is reported and the rest still run.
+  async load() {
+    const app = this.app;
+    for (const [event, hook] of BUFFER_HOOKS) {
+      app.host.onBuffer(event, (b, _change) => {
+        const path = filePath(found(app.buffers.get(b.id)).map((x) => x.origin).at(0) ?? { kind: "none" }).at(0) ?? "";
+        this.fire(hook, { buffer_id: b.id, path });
+        if (hook === "buffer_activated") this.showStatusValues();
+      });
+    }
+    window.addEventListener("focus", () => { this.fire("focus_gained", {}); });
+    const { plugins, errors } = await rpc("plugins.list", {});
+    for (const e of errors) app.report(`plugins: ${e}`);
+    for (const p of plugins) if (RUNS.has(p.name)) this.run(p);
+  }
+
+  // Run plugin `p` ({name, js, strings}) in a scope of its own.
+  run(p) {
+    const scope = Object.create(globalThis);
+    this.scopes.set(p.name, scope);
+    const editor = this.editorFor(p.name, p.strings, scope);
+    const registerHandler = (name, f) => { scope[name] = f; };
+    try {
+      new Function("editor", "getEditor", "registerHandler", "globalThis", p.js)(editor, () => editor, registerHandler, scope);
+    } catch (e) {
+      this.app.report(`plugin ${p.name}: ${failure(e)}`);
+    }
+  }
+
+  // Run handler `name` of `plugin` with `args`: what it returns (a promise
+  // that rejects is logged).
+  call(plugin, name, args) {
+    for (const scope of found(this.scopes.get(plugin))) {
+      const f = scope[name];
+      if (typeof f !== "function") { logged(plugin, name, new Error("no such handler")); return undefined; }
+      const r = f(args);
+      if (r instanceof Promise) r.catch((e) => { logged(plugin, name, e); });
+      return r;
+    }
+    return undefined;
+  }
+
+  // Each handler of `hook`, with `args`.
+  fire(hook, args) {
+    for (const h of this.hooks.get(hook) ?? []) {
+      try { this.call(h.plugin, h.name, args); } catch (e) { logged(h.plugin, hook, e); }
+    }
+  }
+
+  // The status bar elements' values for the active buffer.
+  showStatusValues() {
+    const id = this.activeBufferId();
+    for (const [token, values] of this.statusValues) {
+      this.app.statusItem(`plugin:${token}`).set(values.get(id) ?? "", { title: token, onClick: null });
+    }
+  }
+
+  activeBufferId() { return listOf(this.app.view()).map((v) => v.buf.id).at(0) ?? 0; }
+
+  // Plugin `plugin`'s `editor` (strings: its own, `%{name}` templates).
+  editorFor(plugin, strings, scope) {
+    const app = this.app;
+    const t = (key, args) => {
+      const template = Object.hasOwn(strings, key) ? strings[key] : key;
+      return interpolate(template, args ?? {});
+    };
+    // A name the editor resolves as one of the plugin's strings ("%cmd.x").
+    const named = (s) => (s.startsWith("%") ? t(s.slice(1), {}) : s);
+    const bufferPath = (id) => found(app.buffers.get(id)).flatMap((b) => filePath(b.origin)).at(0) ?? "";
+    // An editor action run as this client's command (none: it has none).
+    const action = (name) => {
+      const ids = commandOf({ keys: "", action: name, args: {} });
+      for (const id of ids) return app.run(id, undefined).then(() => true);
+      return null;
+    };
+    const anon = new WeakMap();
+    let anonCount = 0;
+    const handlerName = (h) => {
+      if (typeof h !== "function") return h;
+      const known = anon.get(h);
+      if (known !== undefined) return known;
+      const name = `__anon_on_${++anonCount}`;
+      anon.set(h, name);
+      scope[name] = h;
+      return name;
+    };
+    return {
+      // ---------------------------------------------------------- strings and logs
+      t,
+      debug: (msg) => { console.debug(`[${plugin}] ${msg}`); },
+      info: (msg) => { console.info(`[${plugin}] ${msg}`); },
+      warn: (msg) => { console.warn(`[${plugin}] ${msg}`); },
+      error: (msg) => { console.error(`[${plugin}] ${msg}`); },
+      setStatus: (msg) => { app.setStatus(msg); },
+
+      // ---------------------------------------------------------- commands, actions and hooks
+      // Its command in the palette (its description is the editor's
+      // tooltip, which the palette has no place for).
+      registerCommand: (name, _description, handler, _context, _options) => {
+        app.commands.set(`${plugin}.${handler}`, { title: named(name), run: asCommand(() => this.call(plugin, handler, undefined)), source: plugin, hidden: false });
+        return true;
+      },
+      executeAction: (name) => action(name) !== null,
+      executeActions: (actions) => {
+        let all = true;
+        let chain = Promise.resolve(true);
+        for (const a of actions) {
+          for (let i = 0; i < (a.count ?? 1); i++) {
+            if (commandOf({ keys: "", action: a.action, args: {} }).length === 0) { all = false; continue; }
+            chain = chain.then(() => action(a.action) ?? false);
+          }
+        }
+        return all;
+      },
+      on: (event, h) => {
+        this.hooks.set(event, [...(this.hooks.get(event) ?? []), { plugin, name: handlerName(h) }]);
+      },
+      off: (event, h) => {
+        const name = typeof h === "function" ? anon.get(h) : h;
+        if (name === undefined) return false;
+        const before = this.hooks.get(event) ?? [];
+        const after = before.filter((x) => !(x.plugin === plugin && x.name === name));
+        this.hooks.set(event, after);
+        return after.length !== before.length;
+      },
+
+      // ---------------------------------------------------------- buffers and the workspace
+      getActiveBufferId: () => this.activeBufferId(),
+      getBufferPath: (id) => bufferPath(id),
+      getCwd: () => app.root,
+      pathJoin: (...parts) => pathJoin(parts),
+      pathDirname,
+      pathBasename,
+      pathExtname,
+      pathIsAbsolute: (p) => p.startsWith("/"),
+
+      // ---------------------------------------------------------- the status bar
+      registerStatusBarElement: (token, _title) => {
+        if (!this.statusValues.has(token)) this.statusValues.set(token, new Map());
+        return true;
+      },
+      setStatusBarValue: (bufferId, token, value) => {
+        const values = this.statusValues.get(token);
+        if (values === undefined) return false;
+        values.set(bufferId, value);
+        if (bufferId === this.activeBufferId()) this.showStatusValues();
+        return true;
+      },
+
+      // ---------------------------------------------------------- processes and watches
+      runOnTarget: (program, args, cwd, stdoutTo) => {
+        if (stdoutTo !== undefined && stdoutTo !== null) throw new Error("runOnTarget: stdoutTo is not supported by this client");
+        const started = app.startProcess(program, args ?? [], { cwd: cwd ?? app.root });
+        const result = started.then((h) => h.result);
+        return {
+          result,
+          get processId() { return 0; },
+          kill: async () => (await started).kill(),
+          then: (ok, bad) => result.then(ok, bad),
+        };
+      },
+      watchPath: async (path, _recursive) => {
+        const handle = this.nextWatch++;
+        const stop = await app.watch(path, (changed) => { this.fire("path_changed", { handle, path: changed, kind: "modify" }); });
+        this.watched.set(handle, { plugin, path, stop });
+        return handle;
+      },
+      unwatchPath: (handle) => {
+        const w = this.watched.get(handle);
+        if (w === undefined) return false;
+        this.watched.delete(handle);
+        w.stop();
+        return true;
+      },
+    };
+  }
+}

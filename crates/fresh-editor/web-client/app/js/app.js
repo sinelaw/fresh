@@ -29,6 +29,7 @@ import { Terminals } from "./terminal.js";
 import { Grammars } from "./grammars.js";
 import { read, write } from "./store.js";
 import { bindingsOf, keyText } from "./keymap.js";
+import { EditorPlugins } from "./editor_plugins.js";
 import { settingsOf, editorOf, localOf, saveLocal, changes } from "./settings.js";
 
 // What a copy says when a selection reaches past the held text.
@@ -328,6 +329,8 @@ export class App {
     this.waiting = noWaiting();
     this.exited = noExits();
     this.watches = new Map();
+    // The editor's own plugins run here (editor_plugins.js).
+    this.editorPlugins = new EditorPlugins(this);
     this.hoverProviders = [];
     this.history = { back: [], fwd: [] };
     this.opening = Promise.resolve(undefined); // the file being opened (openFile)
@@ -446,6 +449,8 @@ export class App {
     for (const { name, activate } of plugins) {
       try { activate(this); } catch (e) { this.report(`plugin ${name}: ${failure(e)}`); }
     }
+    // Then the editor's own plugins (editor_plugins.js).
+    try { await this.editorPlugins.load(); } catch (e) { this.report(`plugins: ${failure(e)}`); }
     await this.terminals.adopt(ws.terminals);
     // What was open in this workspace last time, unless a file is named;
     // then an agent's terminal not open in a tab opens in one, in front.
@@ -860,6 +865,7 @@ export class App {
     if (panesOf(this.layoutTree).some((x) => x.views.some((y) => y.buf === b))) return;
     if (b.keep) return;
     this.buffers.delete(b.id);
+    this.bufferEvent("buffer.closed", b, [], false);
     for (const hl of this.hl) hl.detach(b);
     for (const doc of listOf(b.doc)) {
       this.docs.delete(doc);
@@ -1161,6 +1167,7 @@ export class App {
     }
     this.watchBuffer(b);
     await b.ensure(0, ENSURE_AFTER);
+    this.bufferEvent("buffer.opened", b, [], false);
     return b;
   }
 

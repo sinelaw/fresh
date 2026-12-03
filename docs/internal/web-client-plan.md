@@ -27,11 +27,27 @@ browser instead (`web/js/ui.js`):
 - Events are callbacks on the props; keyboard navigation and focus are the
   browser's.
 
-Every feature with UI is a client plugin (`web/plugins/*.js`) on the
-client's own plugin API (`web/js/host.js`: buffers, views, decorations,
-commands, keys, host processes, LSP, and the panel kit in `web/js/ui.js`).
-The editor's plugins are reimplemented on it, not run through a
-compatibility layer: their API is inspiration, not a contract.
+Features the client has of its own (the editor's built-in ones: search,
+the explorer, the language-server panels, keybindings, themes) are client
+plugins (`web/plugins/*.js`) on the client's own plugin API (`web/js/host.js`:
+buffers, views, decorations, commands, keys, host processes, LSP, and the
+panel kit in `web/js/ui.js`).
+
+**The editor's plugins run here, not reimplemented** (one plugin source for
+both clients). The server gives them as the editor loads them
+(`plugins.list`: the editor's plugin folders, its configuration's enabled
+set and order, its compiler, its locale's strings), and
+`web/js/editor_plugins.js` runs each in a scope of its own on the editor's
+plugin API (`plugins/lib/fresh.d.ts`) over this client. The API comes over
+in stages; `RUNS` lists the plugins whose every call it answers, and a
+client plugin doing the same is then removed:
+
+| Stage | API | Plugins | Client code removed |
+|---|---|---|---|
+| 1 (done) | strings, logs, status, commands, actions, hooks (`buffer_activated`, `after_file_open`, `after_file_save`, `buffer_closed`, `focus_gained`, `path_changed`), paths, status bar elements, `runOnTarget`, path watches | `git_statusbar`, `goto_with_selection` | `git.js`'s branch |
+| 2 | diff baselines served by the workspace server (`registerDiffBaseline`, `diffBaselinePair`, …: the editor's own then go through it), line indicators, scrollbar markers, view state | `git_gutter` | `git.js`'s gutter and change navigation |
+| 3 | prompts (`startPrompt`, suggestions), virtual buffers, overlays, `defineMode`, splits | `git_find_file`, `git_grep`, `find_references`, `git_log`, `git_blame` (`lib/finder.ts`) | the rest of `git.js` |
+| 4 | composite buffers, widget panels | `code-tour`, `compare_files`, `markdown_compose`, `diagnostics_panel` | `tours.js`, `compare.js`, `markdown.js` |
 
 Plugin freshness was checked (`git log` per file, and every `editor.*` call
 against `fresh.d.ts`): no shipped plugin calls a removed API. The

@@ -191,6 +191,32 @@ pub struct KeyBinding {
     pub args: serde_json::Map<String, Value>,
 }
 
+// ---- the editor's plugins ---------------------------------------------------
+
+/// The editor's plugins, for a client that runs them itself: every enabled
+/// one, in the order the editor loads them, compiled as the editor
+/// compiles them.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PluginsList {}
+request!(PluginsList, "plugins.list", Plugins);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Plugins {
+    pub plugins: Vec<PluginSource>,
+    /// Why a plugin could not be prepared, one line each.
+    pub errors: Vec<String>,
+}
+
+/// One plugin: its name (its file's, without the extension), its script
+/// (its imports bundled in), and its strings in the editor's locale
+/// (`editor.t`'s templates, `%{name}` taking an argument).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginSource {
+    pub name: String,
+    pub js: String,
+    pub strings: std::collections::BTreeMap<String, String>,
+}
+
 /// The editor settings a client has an equivalent of, by name, as the
 /// editor's configuration holds them for the workspace the client views.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

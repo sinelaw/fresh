@@ -1,6 +1,6 @@
 // Git, through the workspace host's own `git` (so it is the remote's git
-// for a remote workspace):
-//   * the branch in the status bar, refreshed when HEAD changes;
+// for a remote workspace). The branch in the status bar is the editor's
+// own plugin's (git_statusbar, run by editor_plugins.js). Here:
 //   * a gutter of added / modified / deleted lines, from a diff of the
 //     buffer against HEAD done here (so it follows unsaved edits);
 //   * next / previous change;
@@ -82,14 +82,10 @@ export function activate(app) {
   /** const told: Set<String> */
   const told = new Set(); // paths whose baseline git could not give, said once
 
-  // ---------------------------------------------------------------- branch
+  // ---------------------------------------------------------------- HEAD
 
-  const branch = fresh.statusItem(app, "git-branch");
-  const refreshBranch = async () => {
-    baselines.clear(); // HEAD moved: every baseline may have
-    const r = await git(["rev-parse", "--abbrev-ref", "HEAD"]);
-    branch.set(r.code === 0 ? `⎇ ${r.stdout.trim()}` : "", { title: "Git branch — click for the log", onClick: () => { fresh.run(app, "git.log"); } });
-  };
+  // HEAD moved: every baseline may have.
+  const headMoved = () => { baselines.clear(); };
   // HEAD changes on a checkout; the branch's ref file on a commit.
   // Stops watching the current branch's ref file (none on a detached HEAD).
   /** let unwatchRef: (() => Undefined) | Null */
@@ -101,15 +97,14 @@ export function activate(app) {
     if (before) before();
     if (ref.code === 0) {
       const p = await git(["rev-parse", "--path-format=absolute", "--git-path", ref.stdout.trim()]);
-      if (p.code === 0) unwatchRef = await fresh.watch(app, p.stdout.trim(), () => { refreshBranch(); const b = fresh.activeBuffer(app); if (b) schedule(b); });
+      if (p.code === 0) unwatchRef = await fresh.watch(app, p.stdout.trim(), () => { headMoved(); const b = fresh.activeBuffer(app); if (b) schedule(b); });
     }
   };
   const start = async () => {
-    await refreshBranch();
     // (Absolute: in a linked worktree HEAD is under the main repository's
     // .git, not this folder.)
     const head = await git(["rev-parse", "--path-format=absolute", "--git-path", "HEAD"]);
-    if (head.code === 0) fresh.watch(app, head.stdout.trim(), async () => { await refreshBranch(); await watchRefs(); });
+    if (head.code === 0) fresh.watch(app, head.stdout.trim(), async () => { headMoved(); await watchRefs(); });
     await watchRefs();
     const b = fresh.activeBuffer(app);
     if (b) schedule(b);
@@ -282,5 +277,5 @@ export function activate(app) {
   fresh.register(app, "git.diffFile", { title: "Git: Diff Current File", hidden: false, run: diffFile });
   fresh.registerKeyed(app, "git.nextChange", "M-F5", { title: "Git: Next Change", hidden: false, run: () => { step(1); } });
   fresh.registerKeyed(app, "git.prevChange", "M-S-F5", { title: "Git: Previous Change", hidden: false, run: () => { step(-1); } });
-  fresh.register(app, "git.refresh", { title: "Git: Refresh", hidden: false, run: async () => { baselines.clear(); for (const b of listOf(fresh.activeBuffer(app))) await markGutter(b); await refreshBranch(); } });
+  fresh.register(app, "git.refresh", { title: "Git: Refresh", hidden: false, run: async () => { baselines.clear(); for (const b of listOf(fresh.activeBuffer(app))) await markGutter(b); } });
 }

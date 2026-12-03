@@ -231,57 +231,17 @@ fn load_startup_plugins(
     config: &mut Config,
     #[cfg_attr(not(feature = "plugins"), allow(unused_variables))] async_bridge: &AsyncBridge,
     working_dir: &std::path::Path,
-    #[cfg_attr(not(feature = "embed-plugins"), allow(unused_variables))]
     enable_embedded_plugins: bool,
     defer_plugin_load: bool,
 ) -> HashMap<String, crate::services::plugins::manifest::PluginManifest> {
     if !plugin_manager.read().unwrap().is_active() {
         return HashMap::new();
     }
-    let mut plugin_dirs: Vec<std::path::PathBuf> = vec![];
-
-    // Embedded plugins. `enable_embedded_plugins` lets tests opt out so
-    // they get exactly the plugin set they pre-populated under
-    // `<config_dir>/plugins/`, without the bundled set leaking in.
-    #[cfg(feature = "embed-plugins")]
-    if enable_embedded_plugins && plugin_dirs.is_empty() {
-        if let Some(embedded_dir) = crate::services::plugins::embedded::get_embedded_plugins_dir() {
-            tracing::info!("Using embedded plugins from: {:?}", embedded_dir);
-            plugin_dirs.push(embedded_dir.clone());
-        }
-    }
-
-    // Always check user config plugins directory (~/.config/fresh/plugins)
-    let user_plugins_dir = dir_context.config_dir.join("plugins");
-    if user_plugins_dir.exists() && !plugin_dirs.contains(&user_plugins_dir) {
-        tracing::info!("Found user plugins directory: {:?}", user_plugins_dir);
-        plugin_dirs.push(user_plugins_dir.clone());
-    }
-
-    // Check for package manager installed plugins (~/.config/fresh/plugins/packages/*)
-    let packages_dir = dir_context.config_dir.join("plugins").join("packages");
-    if packages_dir.exists() {
-        if let Ok(entries) = std::fs::read_dir(&packages_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                // Skip hidden directories (like .index for registry cache)
-                if path.is_dir() {
-                    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                        if !name.starts_with('.') {
-                            tracing::info!("Found package manager plugin: {:?}", path);
-                            plugin_dirs.push(path);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Add bundle plugin directories from package scan
-    for dir in bundle_plugin_dirs {
-        tracing::info!("Found bundle plugin directory: {:?}", dir);
-        plugin_dirs.push(dir.clone());
-    }
+    let plugin_dirs = crate::services::plugins::dirs::plugin_dirs(
+        &dir_context.config_dir,
+        bundle_plugin_dirs,
+        enable_embedded_plugins,
+    );
 
     if plugin_dirs.is_empty() {
         tracing::debug!(
