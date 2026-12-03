@@ -107,6 +107,32 @@
  *   reversed: Boolean | Null | Undefined,
  *   url: String | Null | Undefined,
  * } */
+// A namespace's overlay's options, as a plugin gives them (`addOverlay`):
+// its style's, and where it is drawn (`composeOnly`: only in a composing
+// split; `fgOnCollisionOnly`: its colour only where another overlay's
+// background is).
+/** type PluginOverlay = {
+ *   fg: Color | Null | Undefined,
+ *   bg: Color | Null | Undefined,
+ *   bold: Boolean | Null | Undefined,
+ *   italic: Boolean | Null | Undefined,
+ *   underline: Boolean | Null | Undefined,
+ *   strikethrough: Boolean | Null | Undefined,
+ *   extendToLineEnd: Boolean | Null | Undefined,
+ *   reversed: Boolean | Null | Undefined,
+ *   url: String | Null | Undefined,
+ *   composeOnly: Boolean | Null | Undefined,
+ *   fgOnCollisionOnly: Boolean | Null | Undefined,
+ * } */
+// A soft break's prefix, as a plugin gives it (`addSoftBreak`): its text
+// and the few style fields the editor reads there.
+/** type SoftBreakPrefix = {
+ *   text: String | Null | Undefined,
+ *   fg: Color | Null | Undefined,
+ *   bg: Color | Null | Undefined,
+ *   bold: Boolean | Null | Undefined,
+ *   italic: Boolean | Null | Undefined,
+ * } */
 // A styled byte range of a virtual line's or a conceal's text, as a
 // plugin gives it (`VirtualLineTextOverlay`): its range, and its style's
 // fields as a `PluginStyle`'s are.

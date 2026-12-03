@@ -175,6 +175,17 @@ function partsOf(overlays) {
   return (overlays ?? []).map((o) => ({ start: o.start, end: o.end, style: styleOf({ fg: o.fg, bg: o.bg, bold: o.bold, italic: o.italic, underline: o.underline, strikethrough: o.strikethrough, extendToLineEnd: o.extendToLineEnd, reversed: o.reversed, url: o.url }) }));
 }
 
+// A namespace's overlay's style (`addOverlay`).
+/** function overlayStyleOf(o: PluginOverlay) => Style */
+function overlayStyleOf(o) {
+  return styleOf({ fg: o.fg, bg: o.bg, bold: o.bold, italic: o.italic, underline: o.underline, strikethrough: o.strikethrough, extendToLineEnd: o.extendToLineEnd, reversed: o.reversed, url: o.url });
+}
+// A soft break's prefix as drawn: its text, in its style.
+/** function prefixOf(p: SoftBreakPrefix) => {text: String, style: Style} */
+function prefixOf(p) {
+  return { text: String(p.text ?? ""), style: styleOf({ fg: p.fg, bg: p.bg, bold: p.bold, italic: p.italic, underline: null, strikethrough: null, extendToLineEnd: null, reversed: null, url: null }) };
+}
+
 // A plugin's virtual buffer entries (`TextPropertyEntry`s) as this
 // client's, laid out by the editor's own code (`normalizeEntries`: one
 // that is not an entry left out; segments joined, truncated, padded, inline
@@ -211,6 +222,9 @@ function diagnosticOf(uri, d) {
   const source = d.source;
   return { uri, message: d.message, severity: orNull(d.severity), range: d.range, source: source === null ? undefined : source };
 }
+// A plugin's buffer as made: in split `splitId` (none: in no split).
+/** function created(bufferId: Number, splitId: Number | Null) => CreatedBuffer */
+function created(bufferId, splitId) { return { bufferId, splitId }; }
 /** function noArgs() => Dict<String> */
 function noArgs() { return {}; }
 /** function noProps() => Dict<Json> */
@@ -1099,7 +1113,6 @@ export class EditorPlugins {
       for (const id of listOf(orNull(o.panelId))) this.panelIds.set(id, b.id);
       return b;
     };
-    /** const shown: (Pane, Buffer) => CreatedBuffer */
     const shown = (p, b) => {
       for (const v of p.views.filter((x) => x.buf === b)) {
         v.opts.lineNumbers = o.showLineNumbers !== false;
@@ -1109,7 +1122,7 @@ export class EditorPlugins {
         if (wrap !== undefined && wrap !== null) v.opts.wrap = wrap === true;
       }
       ed.renderAll();
-      return { bufferId: b.id, splitId: p.id };
+      return created(b.id, p.id);
     };
     const docked = o.role === "utility_dock";
     this.dock = this.dock.filter((p) => ed.panes().includes(p));
@@ -1124,14 +1137,10 @@ export class EditorPlugins {
         bufferHandle(ed, b).setEntries(entries);
         ed.renderBuffer(b.id);
         const p = ed.viewsOf(b).map((v) => v.pane).at(0);
-        /** const none: CreatedBuffer */
-        const none = { bufferId: b.id, splitId: null };
-        if (p === undefined) return none;
+        if (p === undefined) return created(b.id, null);
         p.show(b, false);
         ed.focusPane(p);
-        /** const created: CreatedBuffer */
-        const created = { bufferId: b.id, splitId: p.id };
-        return created;
+        return created(b.id, p.id);
       }
     }
     // (The editor's "horizontal" divider stacks the splits: this client's
@@ -1271,6 +1280,18 @@ export class EditorPlugins {
         const L = v.buf.held;
         const i = L.indexOf(pos);
         return { position: pos, selection: sel === null ? null : { start: sel.start, end: sel.end }, line: i < 0 ? null : listOf(L.firstLine).map((f) => f + i).at(0) ?? null };
+      }
+      return null;
+    };
+    // The active split's viewport, in cells as the editor counts them.
+    /** const getViewport: () => {height: Number, leftColumn: Number, topByte: Number, topLine: Number | Null, width: Number} | Null */
+    const getViewport = () => {
+      for (const v of listOf(ed.view())) {
+        const m = v.pane.metrics();
+        const L = listOf(v.buf.text);
+        const i = L.map((x) => x.indexOf(v.top)).at(0) ?? -1;
+        const topLine = i < 0 ? null : L.flatMap((x) => listOf(x.firstLine)).map((f) => f + i).at(0) ?? null;
+        return { topByte: v.top, topLine, leftColumn: v.left, width: m.cols, height: m.rows };
       }
       return null;
     };
@@ -1478,7 +1499,8 @@ export class EditorPlugins {
           result,
           get processId() { return 0; },
           kill: async () => (await started).kill(),
-          then: (ok, bad) => result.then(ok, bad),
+          // (`result` is never rejected: a failure is its result.)
+          then: (ok) => result.then(ok),
         };
       },
       // Pictures drawn by programs in the terminal (kitty graphics): this
@@ -1652,7 +1674,6 @@ export class EditorPlugins {
       },
       // A plugin's buffer, shown in split `splitId` in place of what it
       // showed (which keeps its tab).
-      /** const createVirtualBufferInExistingSplit: (VirtualBufferOptions) => Promise<CreatedBuffer | Null> */
       createVirtualBufferInExistingSplit: async (o) => {
         const splitId = o.splitId;
         for (const p of splitId === undefined || splitId === null ? [] : ed.paneById(splitId)) {
@@ -1663,9 +1684,9 @@ export class EditorPlugins {
           const line = o.initialCursorLine;
           for (const pos of line === undefined || line === null ? [] : this.lineStart(b.id, line)) await ed.moveTo(v, pos, { center: false, extend: false, history: false });
           ed.renderAll();
-          return { bufferId: b.id, splitId: p.id };
+          return some(created(b.id, p.id));
         }
-        return null;
+        return none();
       },
       createVirtualBufferInSplit: (o) => this.createInSplit(o),
       // A plugin's buffer in a tab of the focused split (of split
@@ -1684,9 +1705,7 @@ export class EditorPlugins {
           const b = ed.createVirtual({ name: o.name, entries: entriesOf(ed, o.entries), mode: o.mode ?? null, readOnly: o.readOnly === true || o.editingDisabled === true, language: null, keep: hidden, place: null, lineNumbers });
           b.indentGuides = [o.indentationGuide === true];
           b.hiddenFromTabs = hidden;
-          /** const shownIn: CreatedBuffer */
-          const shownIn = { bufferId: b.id, splitId: null };
-          if (hidden) return shownIn;
+          if (hidden) return some(created(b.id, null));
           const host = ed.tabHost(pane);
           const views = o.background === true && host.shown.length > 0 ? [host.behind(b)] : ed.showBufferIn(pane, b, "tab", { preview: null, focus: true });
           for (const v of views) {
@@ -1697,10 +1716,10 @@ export class EditorPlugins {
             if (typeof currentLine === "boolean") v.opts.currentLine = [currentLine];
             for (const pos of line === undefined || line === null ? [] : this.lineStart(b.id, line)) await ed.moveTo(v, pos, { center: true, extend: false, history: false });
             ed.renderAll();
-            return { bufferId: b.id, splitId: v.pane.id };
+            return some(created(b.id, v.pane.id));
           }
         }
-        return null;
+        return none();
       },
       // Close split `splitId` (not the last one).
       closeSplit: (splitId) => {
@@ -1729,7 +1748,7 @@ export class EditorPlugins {
           if (!ok) throw new Error(`setSyntaxRegions: region ${i} is not a TsSyntaxRegion`);
         });
         for (const b of found(ed.buffer(bufferId))) {
-          ed.setSyntaxRegions(b, regions.map((r) => ({ start: r.start, end: r.end, language: r.language, prefix: r.prefix, streams: r.streams }))).catch((e) => { logged(plugin, "setSyntaxRegions", e); });
+          ed.setSyntaxRegions(b, regions.map((r) => ({ start: r.start, end: r.end, language: r.language, prefix: r.prefix, streams: r.streams }))).then(() => undefined).catch((e) => { logged(plugin, "setSyntaxRegions", e); });
           return true;
         }
         return false;
@@ -1917,7 +1936,7 @@ export class EditorPlugins {
       // `url` making the text a link, as the terminal editor's OSC 8 one).
       addOverlay: (bufferId, namespace, start, end, options) => {
         for (const b of found(ed.buffer(bufferId))) {
-          b.decor.addOverlay({ ns: `ov:${namespace}`, start, end, style: styleOf(options), when: options.composeOnly === true ? "compose" : "always", mark: false, above: false, fgOnCollision: options.fgOnCollisionOnly === true });
+          b.decor.addOverlay({ ns: `ov:${namespace}`, start, end, style: overlayStyleOf(options), when: options.composeOnly === true ? "compose" : "always", mark: false, above: false, fgOnCollision: options.fgOnCollisionOnly === true });
           ed.renderBuffer(bufferId);
           return true;
         }
@@ -1962,11 +1981,12 @@ export class EditorPlugins {
       // `prefix` drawn in them.
       addSoftBreak: (bufferId, namespace, position, indent, activation, scopeStart, scopeEnd, prefix) => {
         const { scope, ifCursorIn } = activationOf("addSoftBreak", activation, scopeStart, scopeEnd);
-        for (const k of Object.keys(prefix ?? {})) {
+        const pre = listOf(orNull(prefix));
+        for (const k of pre.flatMap((x) => Object.keys(x))) {
           if (!["text", "fg", "bg", "bold", "italic"].includes(k)) throw new Error(`addSoftBreak: a prefix's ${k} is not one the editor knows`);
         }
         for (const b of found(ed.buffer(bufferId))) {
-          const given = prefix === null || prefix === undefined ? [] : [{ text: String(prefix.text ?? ""), style: styleOf(prefix) }];
+          const given = pre.map((x) => prefixOf(x));
           b.decor.addBreak({ ns: `break:${namespace}`, pos: position, indent, prefix: given, scope, ifCursorIn, when: "compose" });
           ed.renderBuffer(bufferId);
           return true;
@@ -2047,17 +2067,7 @@ export class EditorPlugins {
         return false;
       },
       getBufferInfo: (bufferId) => found(ed.buffer(bufferId)).map((b) => this.bufferInfo(b)).at(0) ?? null,
-      // The active split's viewport, in cells as the editor counts them.
-      getViewport: () => {
-        for (const v of listOf(ed.view())) {
-          const m = v.pane.metrics();
-          const L = listOf(v.buf.text);
-          const i = L.map((x) => x.indexOf(v.top)).at(0) ?? -1;
-          const topLine = i < 0 ? null : L.flatMap((x) => listOf(x.firstLine)).map((f) => f + i).at(0) ?? null;
-          return { topByte: v.top, topLine, leftColumn: v.left, width: m.cols, height: m.rows };
-        }
-        return null;
-      },
+      getViewport,
 
       // ---------------------------------------------------------- virtual lines
       addVirtualLine: (bufferId, position, text, options, above, namespace, priority) => {
@@ -2248,7 +2258,8 @@ export class EditorPlugins {
           result,
           get processId() { return 0; },
           kill: async () => (await started).kill(),
-          then: (ok, bad) => result.then(ok, bad),
+          // (`result` is never rejected: a failure is its result.)
+          then: (ok) => result.then(ok),
         };
       },
       watchPath: async (path, _recursive) => {
