@@ -118,6 +118,23 @@ function pickSpec(o) {
     () => { o.onCancel(); });
 }
 
+// Pick one of `choices` in palette `palette`: the current one
+// (none: no choice is) is marked and first selected. Resolves with the
+// value picked (a list of at most one: none when given up).
+/** function pickAmong<T>(
+ *   palette: Palette,
+ *   title: String,
+ *   choices: PickItem<T>[],
+ *   current: T | Null,
+ * ) => Promise<T[]> */
+export function pickAmong(palette, title, choices, current) {
+  const items = choices.map((c) => (c.value === current ? { label: c.label, detail: c.detail ? `${c.detail} · current` : "current", value: c.value } : c));
+  const i = Math.max(0, items.findIndex((c) => c.value === current));
+  return new Promise((resolve) => {
+    palette.show(pickSpec({ title, value: "", items: [...items.slice(i), ...items.slice(0, i)], onAccept: (it) => { resolve([it.value]); }, onChange: (_it) => {}, onCancel: () => { resolve([]); } }));
+  });
+}
+
 // A prompt whose rows its owner gives as they change (`Palette.setItems`:
 // the editor's plugin prompts, `startPrompt` and `setPromptSuggestions`).
 // Its source answers with `rows()`, the rows given so far.
@@ -251,6 +268,27 @@ export class Palette {
   // Pick a value from a list (`o`: a PickOptions, types/fresh.d.js).
   /** method open(o: PickOptions<String>) => Undefined */
   open(o) { this.show(pickSpec(o)); }
+  // Ask a question with a few answers [{label, value}]: resolves with the
+  // value of the one picked, or null when cancelled.
+  /** method choose(
+   *   title: String,
+   *   answers: {label: String, value: String}[],
+   * ) => Promise<String | Null> */
+  choose(title, answers) {
+    return new Promise((resolve) => this.open({
+      title,
+      value: "",
+      items: answers.map((a) => ({ label: a.label, detail: "", value: a.value })),
+      onAccept: (it) => { resolve(some(it.value)); },
+      onChange: (_it) => {},
+      onCancel: () => { resolve(none()); },
+    }));
+  }
+  // Ask a yes/no question: resolves true when `yes` is picked.
+  /** method confirm(title: String, yes: String) => Promise<Boolean> */
+  async confirm(title, yes) {
+    return (await this.choose(title, [{ label: yes, value: "yes" }, { label: "Cancel", value: "cancel" }])) === "yes";
+  }
   // Pick an action from a list: each item's value is what choosing it does.
   /** method openActions(o: PickOptions<() => Undefined>) => Undefined */
   openActions(o) { this.show(pickSpec(o)); }

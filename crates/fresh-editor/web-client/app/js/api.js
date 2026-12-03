@@ -201,9 +201,9 @@ export const pickFile = (app, title) => app.prompt.pickFile(title, false, null);
 // Ask for text (an AskOptions): resolves with it (none: given up).
 export const input = (app, o) => app.prompt.ask(o);
 // Ask yes or no: (title, yes label) -> Promise<boolean>.
-export const confirm = (app, title, yes) => app.confirm(title, yes);
+export const confirm = (app, title, yes) => app.prompt.confirm(title, yes);
 // Ask with a few answers: (title, [{label, value}]) -> Promise<value|null>.
-export const choose = (app, title, answers) => app.choose(title, answers);
+export const choose = (app, title, answers) => app.prompt.choose(title, answers);
 export const statusItem = (app, id) => app.statusItem(id);
 export const message = (app, text) => app.setStatus(text);
 // The editor's own words at `key` (`args` filling its `%{name}` parts), in

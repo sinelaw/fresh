@@ -12,6 +12,7 @@ import { Keyboard, loadUserKeys } from "./keyboard.js";
 import { CopyPaste } from "./clipboard.js";
 import { LayoutMemory } from "./layout_memory.js";
 import { TerminalTabs } from "./terminal_tabs.js";
+import { DocFormat } from "./doc_format.js";
 import { everyPaneOf, panesOf, leavesOf } from "./splits.js";
 import { settingsOf, loadLocal, EDITOR_DEFAULTS } from "./settings.js";
 import { noEditorKeymap } from "./keymap.js";
@@ -233,7 +234,7 @@ async function main() {
     focus: () => { app.focusPane(app.activePane); },
     pick: (o) => { app.prompt.openActions(o); },
     ask: (o) => app.prompt.ask(o),
-    confirm: (title, yes) => app.confirm(title, yes),
+    confirm: (title, yes) => prompt.confirm(title, yes),
     bindKey: (key, id) => { keyboard.bindKey(key, id); },
     passKey: (key) => { keyboard.passKey(key); },
     status: (text, o) => { app.statusItem("orchestrator").set(text, { title: o.title, onClick: some(o.onClick) }); },
@@ -383,6 +384,13 @@ async function main() {
     setStatus: (text) => { app.setStatus(text); },
   };
   const terminalTabs = new TerminalTabs(terminalTabsEditor, terminals, wasm);
+  // A document's format: the active view's buffer when it is a document's,
+  // and saying something.
+  const docFormatEditor /*: DocFormatEditor */ = {
+    activeFile: () => app.activePane.shown.filter((v) => v.buf.doc !== null).map((v) => v.buf),
+    setStatus: (text) => { app.setStatus(text); },
+  };
+  const docFormat = new DocFormat(docFormatEditor, prompt);
   const remembered = new Session();
   const memory = new LayoutMemory(memoryEditor, remembered);
   const app = new App({
@@ -396,6 +404,7 @@ async function main() {
     clipboard,
     memory,
     terminalTabs,
+    docFormat,
     session: remembered,
     workspace: ws,
     params: { get: queryParam },

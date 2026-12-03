@@ -35,14 +35,13 @@ import { Keyboard } from "./keyboard.js";
 import { CopyPaste, copyText, UNHELD_COPY } from "./clipboard.js";
 import { LayoutMemory } from "./layout_memory.js";
 import { TerminalTabs } from "./terminal_tabs.js";
+import { DocFormat } from "./doc_format.js";
+import { pickAmong } from "./palette.js";
 import { leaf, fork, paneAt, forkAt, panesOf, leavesOf, everyPaneOf, withSplitBy, without } from "./splits.js";
 import { UnsavedMarks } from "./unsaved.js";
 import { WidgetPanels } from "./widgets.js";
 
 
-// The application: built by main.js from its parts (each made before it,
-// holding a getter for it), with the workspace the server said this page
-// views. Its constructor only sets fields; start() wires it up.
 
 // A language server's (line, character) as a byte offset in held lines
 // `L`, and back: byte `pos` on held line `i`. None where the lines are not
@@ -78,8 +77,6 @@ function statusFact() { return { text: "", title: "", onClick: null }; }
 function statusFactOf(text, title, onClick) { return { text, title, onClick }; }
 /** function noFacts() => Map<String, StatusFact> */
 function noFacts() { return new Map(); }
-/** function noFormats() => DocFormats[] */
-function noFormats() { return []; }
 /** function noBytes() => Number[] */
 function noBytes() { return []; }
 /** function noCommands() => Map<String, Command> */
@@ -104,9 +101,6 @@ function noExits() { return new Map(); }
 /** function noModes() => Map<String, ModeKey[]> */
 function noModes() { return new Map(); }
 
-// Line endings, as the pickers say them.
-const LINE_ENDINGS = new Map([["LF", "LF — Unix, macOS"], ["CRLF", "CRLF — Windows"], ["CR", "CR — classic Mac"]]);
-
 // A promise settled later, as what `settle` is given settles.
 /** type Deferred<T> = {promise: Promise<T>, settle: (Promise<T>) => Undefined} */
 /** function deferred<T>() => Deferred<T> */
@@ -116,22 +110,6 @@ function deferred() {
   return { promise, settle };
 }
 
-// Pick one of `choices` through `open` (the palette's): the current one
-// (none: no choice is) is marked and first selected. Resolves with the
-// value picked (a list of at most one: none when given up).
-/** function pickAmong<T>(
- *   open: (PickOptions<T>) => Undefined,
- *   title: String,
- *   choices: PickItem<T>[],
- *   current: T | Null,
- * ) => Promise<T[]> */
-function pickAmong(open, title, choices, current) {
-  const items = choices.map((c) => (c.value === current ? { label: c.label, detail: c.detail ? `${c.detail} · current` : "current", value: c.value } : c));
-  const i = Math.max(0, items.findIndex((c) => c.value === current));
-  return new Promise((resolve) => {
-    open({ title, value: "", items: [...items.slice(i), ...items.slice(0, i)], onAccept: (it) => { resolve([it.value]); }, onChange: (_it) => {}, onCancel: () => { resolve([]); } });
-  });
-}
 
 // What the log says of a declared region the engine did not colour.
 /** const REGION_NOTES: Dict<String> */
@@ -207,6 +185,9 @@ export function popup(text, at) {
 
 export function hidePopup() { $("#popup").classList.add("hidden"); }
 
+// The application: built by main.js from its parts (each made before it,
+// holding a getter for it), with the workspace the server said this page
+// views. Its constructor only sets fields; start() wires it up.
 export class App {
   constructor(c) {
     this.buffers = new Map();
@@ -246,7 +227,6 @@ export class App {
     this.status = "";
     this.statusSig = ""; // what the status bar shows, to write it only when it changes
     this.statusRuns = []; // its items' actions
-    this.formats = noFormats(); // the server's languages, encodings and line endings, once asked (at most one)
     this.maximized = []; // the split filling the editor area: a list of at most one
     /** this.hl: Highlighting[] */
     this.hl = []; // the syntax engine, once loaded (a list of at most one)
@@ -279,6 +259,9 @@ export class App {
     // The terminals, as tabs (terminal_tabs.js).
     /** this.terminalTabs: TerminalTabs */
     this.terminalTabs = c.terminalTabs;
+    // A document's language, line ending and encoding (doc_format.js).
+    /** this.docFormat: DocFormat */
+    this.docFormat = c.docFormat;
     // The editor's whole configuration (`config.get`), as its plugins read
     // it (`getConfig`).
     /** this.editorConfig: EditorConfig */
@@ -823,7 +806,7 @@ export class App {
   async mayClose(b, views) {
     if (!b.doc || !b.modified) return true;
     if (everyPaneOf(this.layoutTree).some((p) => p.views.some((v) => v.buf === b && !views.includes(v)))) return true;
-    const pick = await this.choose(`${b.name} has unsaved changes`, [
+    const pick = await this.prompt.choose(`${b.name} has unsaved changes`, [
       { label: "Save", value: "save" },
       { label: "Discard", value: "discard" },
       { label: "Cancel", value: "cancel" },
@@ -1226,7 +1209,7 @@ export class App {
     b.language = o.language;
     // Its colours: the grammar the catalog has for its language.
     for (const lang of listOf(o.language)) {
-      this.docFormats()
+      this.docFormat.formats()
         .then((f) => { b.setSyntax(f.languages.filter((l) => l.language === lang).map((l) => l.syntax).at(0) ?? null); })
         .catch((e) => { this.report(`${b.name}: ${failure(e)}`); });
     }
@@ -1330,7 +1313,7 @@ export class App {
       b.keepMine = false;
       for (const r of refused) {
         if (!ask || r.code !== "changed_on_disk") { this.setStatus(`Not saved: ${r.detail}`); return; }
-        if (!(await this.confirm(`${b.name} changed on disk since it was opened. Overwrite it?`, "Overwrite"))) { this.setStatus(`Not saved: ${b.name}`); return; }
+        if (!(await this.prompt.confirm(`${b.name} changed on disk since it was opened. Overwrite it?`, "Overwrite"))) { this.setStatus(`Not saved: ${b.name}`); return; }
         for (const again of await b.save(true)) { this.setStatus(`Not saved: ${again.detail}`); return; }
       }
     } catch (e) { this.setStatus(`Not saved: ${failure(e)}`); return; }
@@ -1353,7 +1336,7 @@ export class App {
     if (filePath(b.origin).includes(path)) { await this.saveBuffer(b, true); return; }
     const st = await rpc("fs.stat", { path });
     if (st.dir) { this.setStatus(`${name} is a folder`); return; }
-    if (st.exists && !(await this.confirm(`${name} exists. Overwrite it?`, "Overwrite"))) return;
+    if (st.exists && !(await this.prompt.confirm(`${name} exists. Overwrite it?`, "Overwrite"))) return;
     try {
       if (b.file.length > 0) {
         const f = b.file[0];
@@ -1375,7 +1358,7 @@ export class App {
   }
 
   async askChangedOnDisk(b) {
-    const pick = await this.choose(`${b.name} changed on disk, and you have unsaved changes`, [
+    const pick = await this.prompt.choose(`${b.name} changed on disk, and you have unsaved changes`, [
       { label: "Reload (discard my changes)", value: "reload" },
       { label: "Keep mine (the next save overwrites the file)", value: "keep" },
     ]);
@@ -1825,13 +1808,13 @@ export class App {
     // file operations), which then opens; the original stays as it is.
     cmd("file.saveAs", "File: Save As…", () => { for (const v of listOf(this.view())) this.saveBufferAs(v.buf); });
     cmd("file.new", "File: New File", () => this.newUntitled());
-    cmd("file.language", "Set Language…", () => this.pickLanguage());
-    cmd("file.encoding", "Set Encoding… (reopen or save with)", () => this.pickEncoding());
-    cmd("file.lineEnding", "Set Line Ending…", () => this.pickLineEnding());
+    cmd("file.language", "Set Language…", () => this.docFormat.pickLanguage());
+    cmd("file.encoding", "Set Encoding… (reopen or save with)", () => this.docFormat.pickEncoding());
+    cmd("file.lineEnding", "Set Line Ending…", () => this.docFormat.pickLineEnding());
     cmd("file.revert", "File: Revert (reload from disk)", async () => {
       const b = V()?.buf;
       if (!b?.doc) return;
-      if (b.modified && !(await this.confirm(`Revert ${b.name}? Its unsaved changes are lost`, "Revert"))) return;
+      if (b.modified && !(await this.prompt.confirm(`Revert ${b.name}? Its unsaved changes are lost`, "Revert"))) return;
       try { await rpc("doc.reload", { doc: b.doc }); this.setStatus(`Reverted ${b.name}`); } catch (e) { this.setStatus(`Not reverted: ${failure(e)}`); }
     });
     // The clipboard, from a menu: written and read where the browser allows
@@ -1926,9 +1909,10 @@ export class App {
     hiddenCmd("view.scrollUp", "View: Scroll Up", () => P().scrollRows(-1));
     hiddenCmd("view.scrollDown", "View: Scroll Down", () => P().scrollRows(1));
     cmd("view.addRuler", "View: Add Ruler", async () => {
-      const t = await this.prompt.ask({ title: "Ruler at column", value: "80", hint: "", select: true });
-      const n = parseInt(t, 10);
-      if (n > 0) { this.settings.rulers = [...new Set([...this.settings.rulers, n])].sort((a, b) => a - b); this.saveSettings(); }
+      for (const t of listOf(await this.prompt.ask({ title: "Ruler at column", value: "80", hint: "", select: true }))) {
+        const n = parseInt(t, 10);
+        if (n > 0) { this.settings.rulers = [...new Set([...this.settings.rulers, n])].sort((a, b) => a - b); this.saveSettings(); }
+      }
     });
     cmd("view.removeRulers", "View: Remove Rulers", () => { this.settings.rulers = []; this.saveSettings(); });
     cmd("settings.autoSave", "Settings: Toggle Auto Save", toggle("auto_save"));
@@ -1938,7 +1922,7 @@ export class App {
     // Any of the editor's keymaps (the user's own among them).
     cmd("settings.keymap", "Keymap: Select…", async () => {
       const choices = this.keymaps.map((k) => ({ label: k, detail: "", value: k }));
-      for (const k of await pickAmong((o) => { this.prompt.open(o); }, "Keymap", choices, some(this.settings.keymap))) {
+      for (const k of await pickAmong(this.prompt, "Keymap", choices, some(this.settings.keymap))) {
         this.settings.keymap = k;
         this.saveSettings();
       }
@@ -2036,66 +2020,7 @@ export class App {
     mv("edit.yank", "Yank", mutate(() => { for (const text of this.killRing.slice(0, 1)) ed().type(P(), text, false); }));
   }
 
-  // ------------------------------------------------------------- a document's format
-
-  // A document's language, line ending and encoding, as the server names
-  // them (asked once).
-  async docFormats() {
-    for (const f of this.formats) return f;
-    const f /*: DocFormats */ = await rpc("doc.formats", {});
-    this.formats = [f];
-    return f;
-  }
-  // The active view's buffer, when it is a document's (a list of at most
-  // one).
-  activeFile() { return this.activePane.shown.filter((v) => v.buf.doc !== null).map((v) => v.buf); }
-  async pickLanguage() {
-    const files = this.activeFile();
-    if (files.length === 0) { this.setStatus("Not a file"); return; }
-    const b = files[0];
-    const f = await this.docFormats();
-    const choices = [{ label: "plain text", detail: "", value: none() }, ...f.languages.map((l) => ({ label: l.name, detail: l.language, value: some(l.language) }))];
-    for (const language of await pickAmong((o) => { this.prompt.open(o); }, "Language", choices, b.language)) {
-      const o = await attempt("doc.set", { doc: b.doc, language });
-      if (o.kind === "refused") this.setStatus(o.detail);
-    }
-  }
-  async pickLineEnding() {
-    const files = this.activeFile();
-    if (files.length === 0) { this.setStatus("Not a file"); return; }
-    const b = files[0];
-    const f = await this.docFormats();
-    const choices = f.line_endings.map((l) => ({ label: LINE_ENDINGS.get(l) ?? l, detail: "", value: l }));
-    for (const le of await pickAmong((o) => { this.prompt.open(o); }, "Line ending (saving converts the file)", choices, b.lineEnding)) {
-      if (le === b.lineEnding) continue;
-      const o = await attempt("doc.set", { doc: b.doc, line_ending: le });
-      this.setStatus(o.kind === "refused" ? o.detail : `${b.name} is saved with ${le} line endings`);
-    }
-  }
-  // An encoding, then what to do with it: read the file again in it, or
-  // write the file in it on the next save.
-  async pickEncoding() {
-    const files = this.activeFile();
-    if (files.length === 0) { this.setStatus("Not a file"); return; }
-    const b = files[0];
-    const f = await this.docFormats();
-    const choices = f.encodings.map((e) => ({ label: e.name, detail: e.description, value: e.name }));
-    for (const enc of await pickAmong((o) => { this.prompt.open(o); }, "Encoding", choices, b.encoding)) {
-      const how = await this.choose(`${b.name} in ${enc}`, [
-        ...(b.large ? [] : [{ label: `Reopen with ${enc} (read the file again in it)`, value: "reopen" }]),
-        { label: `Save with ${enc} (the next save writes it)`, value: "save" },
-      ]);
-      if (how === "save") {
-        const o = await attempt("doc.set", { doc: b.doc, encoding: enc });
-        if (o.kind === "refused") this.setStatus(o.detail);
-      }
-      if (how === "reopen") {
-        if (b.modified && !(await this.confirm(`Reopening ${b.name} gives up its unsaved changes`, "Reopen"))) return;
-        const o = await attempt("doc.reload", { doc: b.doc, encoding: enc });
-        this.setStatus(o.kind === "refused" ? o.detail : `Reopened ${b.name} with ${enc}`);
-      }
-    }
-  }
+  // ------------------------------------------------------------- a document's text, again
 
   // Buffer `b`'s document has a line index (`lines` long) now: its window
   // is fetched again, with line numbers.
@@ -2206,22 +2131,6 @@ export class App {
     popup(text, under.at(0) ?? { x: r.left, y: r.top });
   }
 
-  // Ask a question with a few answers [{label, value}]: resolves with the
-  // value of the one picked, or null when cancelled.
-  choose(title, answers) {
-    return new Promise((resolve) => this.prompt.open({
-      title,
-      value: "",
-      items: answers.map((a) => ({ label: a.label, detail: "", value: a.value })),
-      onAccept: (it) => { resolve(it.value); },
-      onChange: (_it) => {},
-      onCancel: () => { resolve(null); },
-    }));
-  }
-  // Ask a yes/no question: resolves true when `yes` is picked.
-  async confirm(title, yes) {
-    return (await this.choose(title, [{ label: yes, value: "yes" }, { label: "Cancel", value: "cancel" }])) === "yes";
-  }
 
   // ------------------------------------------------------------- status
 
