@@ -96,6 +96,12 @@ pub struct Doc {
     /// edits (the editor's per-buffer auto-revert); off, the change is
     /// reported instead.
     pub auto_revert: bool,
+    /// Above this many bytes its file is read as it is viewed, not held
+    /// whole (the editor's `large_file_threshold_bytes`).
+    pub large_file_threshold: usize,
+    /// Its lines are being counted, or were (a huge file's, for a client
+    /// viewing it a window at a time).
+    pub indexing: bool,
 }
 
 /// A document that followed a rename, with where it was.
@@ -124,6 +130,9 @@ pub struct Docs {
     pub docs: HashMap<u64, Doc>,
     by_path: HashMap<PathBuf, u64>,
     next_id: u64,
+    /// The workspace's large-file threshold (default:
+    /// [`LARGE_FILE_THRESHOLD`]).
+    large_file_threshold: Option<usize>,
 }
 
 /// A line ending by the name `doc.info` gives it.
@@ -143,7 +152,7 @@ pub use crate::workspace_server::protocol::msg::DocInfo;
 /// Primitives that turn `old` into `new`, for following a change made on
 /// disk through the edit log: the editor's own (a journaling buffer records
 /// a restored snapshot the same way).
-pub use fresh_editor_core::model::journal::diff_prims;
+pub use fresh_editor_core::model::journal::{diff_bytes, diff_prims};
 
 fn count_newlines(b: &[u8]) -> usize {
     b.iter().filter(|&&c| c == b'\n').count()
@@ -175,7 +184,7 @@ impl Doc {
                     &path,
                     recorded,
                     &[&self.buffer],
-                    LARGE_FILE_THRESHOLD as u64,
+                    self.large_file_threshold as u64,
                 )
                 .is_none() =>
             {
@@ -620,12 +629,33 @@ impl Doc {
     /// The whole text, for a language server's `didOpen`. Only for an
     /// indexed (ordinary-sized) file.
     pub fn full_text(&mut self) -> Result<String> {
+        Ok(String::from_utf8_lossy(&self.full_bytes()?).into_owned())
+    }
+
+    /// The whole text's exact bytes. Only for an indexed (ordinary-sized)
+    /// file.
+    pub fn full_bytes(&mut self) -> Result<Vec<u8>> {
         let n = self.len();
-        Ok(String::from_utf8_lossy(&self.read(0, n)?).into_owned())
+        self.read(0, n)
     }
 }
 
 impl Docs {
+    /// No documents yet; a file above `large_file_threshold` bytes is read
+    /// as it is viewed (the editor's threshold, so its buffer and the
+    /// document read the file alike).
+    pub fn with_threshold(large_file_threshold: usize) -> Self {
+        Self {
+            large_file_threshold: Some(large_file_threshold),
+            ..Self::default()
+        }
+    }
+
+    /// Above this many bytes a file is read as it is viewed.
+    pub fn threshold(&self) -> usize {
+        self.large_file_threshold.unwrap_or(LARGE_FILE_THRESHOLD)
+    }
+
     /// Open `path` for `client`, or join the document already open for it.
     /// Returns the id and whether it was newly opened.
     pub fn open(&mut self, client: u64, path: &Path, fs: Fs) -> Result<(u64, bool)> {
@@ -659,7 +689,7 @@ impl Docs {
         let readonly = meta.as_ref().is_some_and(|m| m.is_readonly);
         let disk = mtime(&fs, &path);
         let buffer = if meta.is_some() {
-            Buffer::load_from_file_for_editing(&path, LARGE_FILE_THRESHOLD, fs)?
+            Buffer::load_from_file_for_editing(&path, self.threshold(), fs)?
         } else {
             let mut b = Buffer::empty(fs);
             b.set_file_path(path.clone());
@@ -682,6 +712,8 @@ impl Docs {
                 disk,
                 reported: None,
                 auto_revert: true,
+                large_file_threshold: self.threshold(),
+                indexing: false,
             },
         );
         self.by_path.insert(path, id);
@@ -713,6 +745,8 @@ impl Docs {
                 disk: None,
                 reported: None,
                 auto_revert: true,
+                large_file_threshold: self.threshold(),
+                indexing: false,
             },
         );
         id

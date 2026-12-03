@@ -57,13 +57,16 @@ impl TestFixture {
             Mutex::new(path)
         });
 
-        // Lock to ensure only one test creates the file
+        // Lock to ensure only one test of this process creates the file
         let path = path_mutex.lock().unwrap().clone();
 
-        // Check if file already exists
+        // Check if file already exists. Tests run in processes of their
+        // own too: the file is written under a name of this process's and
+        // renamed into place whole, so no test reads it half-written.
         if !path.exists() {
             eprintln!("Generating shared large test file (61MB, one-time)...");
-            let mut file = fs::File::create(&path)?;
+            let partial = path.with_extension(format!("txt.{}.partial", std::process::id()));
+            let mut file = fs::File::create(&partial)?;
 
             // Each line: "@00000000: " + 'x' repeated to fill ~80 chars total + "\n"
             // Byte offset prefix is 12 chars ("@00000000: "), so ~68 x's per line
@@ -79,6 +82,8 @@ impl TestFixture {
             }
 
             file.flush()?;
+            drop(file);
+            fs::rename(&partial, &path)?;
             let line_count = byte_offset / 81; // Each line is 81 bytes
             eprintln!(
                 "Generated shared large test file with ~{} lines ({} bytes) at {path:?}",

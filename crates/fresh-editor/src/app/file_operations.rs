@@ -630,10 +630,14 @@ impl Editor {
         let active_split = self.effective_active_split();
         let old_cursors = self.active_cursors().clone();
 
-        // The workspace server reverts its document, for every client; the
-        // cursors stay where they were (clamped to the new text).
-        if !self.revert_shared_doc(self.active_buffer()) {
-            anyhow::bail!("{}: not one of the workspace's documents", path.display());
+        // The workspace server reverts its document, for every client; a
+        // file of the editor's own (its log) the editor reads again itself.
+        // The cursors stay where they were (clamped to the new text).
+        let buffer = self.active_buffer();
+        if !self.revert_shared_doc(buffer) {
+            let window = self.active_window;
+            self.reread_buffer(window, buffer)
+                .map_err(|e| anyhow::anyhow!("{}: not read again: {e:#}", path.display()))?;
         }
         let new_file_size = self.active_state().buffer.len();
         let mut restored_cursors = old_cursors;
@@ -1024,14 +1028,17 @@ impl Editor {
     }
 
     /// Revert buffer `buffer_id` of the active window, not the active one:
-    /// the workspace server reverts its document, for every client.
+    /// the workspace server reverts its document, for every client (a file
+    /// of the editor's own, the editor reads again).
     pub(crate) fn revert_buffer_by_id(
         &mut self,
         buffer_id: BufferId,
         path: &Path,
     ) -> anyhow::Result<()> {
         if !self.revert_shared_doc(buffer_id) {
-            anyhow::bail!("{}: not one of the workspace's documents", path.display());
+            let window = self.active_window;
+            self.reread_buffer(window, buffer_id)
+                .map_err(|e| anyhow::anyhow!("{}: not read again: {e:#}", path.display()))?;
         }
         Ok(())
     }

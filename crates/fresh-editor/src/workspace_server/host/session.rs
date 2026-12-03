@@ -161,7 +161,9 @@ impl Session {
         config: &crate::config::Config,
     ) -> Arc<Session> {
         let room = Room::new(hub.clone(), id);
-        let docs: Arc<Mutex<Docs>> = Arc::default();
+        let docs = Arc::new(Mutex::new(Docs::with_threshold(
+            config.editor.large_file_threshold_bytes as usize,
+        )));
         let diags: DiagCounts = Arc::default();
         let session = Arc::new_cyclic(|weak: &std::sync::Weak<Session>| {
             let on_notify: lsp::OnNotify = {
@@ -439,9 +441,6 @@ impl Session {
         let path = self.ws.resolve(path);
         let (id, new) = docs.open(client, &path, self.ws.fs())?;
         let d = docs.get(id)?;
-        if new && d.buffer.line_count().is_none() {
-            index_lines(self.docs.clone(), self.room.clone(), id);
-        }
         if new && self.trusted() {
             self.lsp_open(d)?;
         }
@@ -496,9 +495,7 @@ impl Session {
                     docs::BufferConfig::default(),
                 )?
             }
-            None => {
-                docs::Buffer::load_from_file_for_editing(&path, docs::LARGE_FILE_THRESHOLD, fs)?
-            }
+            None => docs::Buffer::load_from_file_for_editing(&path, d.large_file_threshold, fs)?,
         };
         if fresh.is_binary() {
             fail!(Binary, "{} is now a binary file", path.display());
@@ -904,6 +901,14 @@ impl Session {
                 let r: msg::DocWindow = args(op, m)?;
                 let mut docs = self.docs.lock().unwrap();
                 let d = docs.get(r.doc)?;
+                // A huge file's lines are counted once a client views it a
+                // window at a time (one that holds its text, as the editor's
+                // buffer does, counts them itself as it needs them): reading
+                // the whole file for it is not done unasked.
+                if d.buffer.line_count().is_none() && !d.indexing {
+                    d.indexing = true;
+                    index_lines(self.docs.clone(), self.room.clone(), r.doc);
+                }
                 // No cap asked for: as much as one read returns.
                 let bytes = r.bytes.unwrap_or(u64::MAX);
                 d.window(
@@ -1257,6 +1262,7 @@ impl Session {
 
     /// One look at every open document's file.
     fn check_disk(&self) {
+        let threshold = self.docs.lock().unwrap().threshold();
         // Read without the lock: a remote host's answers take time.
         // In id order, so documents are followed in the order they opened.
         let mut seen: Vec<_> = {
@@ -1306,13 +1312,8 @@ impl Session {
                 now
             };
             // The new text, when it may replace the document's.
-            let fresh = (now.is_some() && would_reload).then(|| {
-                docs::Buffer::load_from_file_for_editing(
-                    &path,
-                    docs::LARGE_FILE_THRESHOLD,
-                    fs.clone(),
-                )
-            });
+            let fresh = (now.is_some() && would_reload)
+                .then(|| docs::Buffer::load_from_file_for_editing(&path, threshold, fs.clone()));
             let mut docs = self.docs.lock().unwrap();
             let Ok(d) = docs.get(id) else { continue };
             if d.origin.path() != Some(path.as_path()) || d.disk != disk {
@@ -1396,9 +1397,8 @@ impl Session {
             if self.trusted() {
                 self.lsp_open(d)?;
             }
-            if d.buffer.line_count().is_none() {
-                index_lines(self.docs.clone(), self.room.clone(), d.id);
-            }
+            // Counted again when a client next views it (`doc.window`).
+            d.indexing = false;
             self.send_to(
                 d,
                 &json!({"ev": "doc.reloaded", "doc": d.id, "lost": lost, "info": d.info()}),
@@ -1406,9 +1406,9 @@ impl Session {
             return Ok(());
         }
         let n = fresh.len();
-        let new = String::from_utf8_lossy(&fresh.get_text_range_mut(0, n)?).into_owned();
-        let old = d.full_text()?;
-        let prims = docs::diff_prims(&old, &new);
+        let new = fresh.get_text_range_mut(0, n)?;
+        let old = d.full_bytes()?;
+        let prims = docs::diff_bytes(&old, &new);
         let ops = if prims.is_empty() {
             Vec::new()
         } else {
@@ -1447,14 +1447,14 @@ impl Session {
                 // file's line breaks are `\n` in the text). A huge file's
                 // text is converted as it is saved.
                 if !d.buffer.is_large_file() {
-                    let old = d.full_text()?;
-                    let lf = old.replace("\r\n", "\n");
+                    let old = d.full_bytes()?;
+                    let lf = replace_bytes(&old, b"\r\n", b"\n");
                     let new = if le == docs::LineEnding::CRLF {
-                        lf.replace('\n', "\r\n")
+                        replace_bytes(&lf, b"\n", b"\r\n")
                     } else {
                         lf
                     };
-                    let prims = docs::diff_prims(&old, &new);
+                    let prims = docs::diff_bytes(&old, &new);
                     if !prims.is_empty() {
                         let ops = self.sequence(d, d.version, prims)?;
                         self.broadcast_ops(d, 0, ops);
@@ -2149,6 +2149,22 @@ fn count_lines(docs: &Mutex<Docs>, room: &Room, id: u64) -> Result<()> {
         room.send(*c, &ev);
     }
     Ok(())
+}
+
+/// `text` with every `from` replaced by `to`.
+fn replace_bytes(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        if text[i..].starts_with(from) {
+            out.extend_from_slice(to);
+            i += from.len();
+        } else {
+            out.push(text[i]);
+            i += 1;
+        }
+    }
+    out
 }
 
 #[cfg(test)]

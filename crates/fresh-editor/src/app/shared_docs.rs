@@ -198,6 +198,9 @@ impl Editor {
         let mut changed_on_disk = false;
         // The server read the file again (it follows the file, or a revert).
         let mut reread = false;
+        // The server read a huge file again into a new document log: the
+        // buffer reads it again too, from that log's version on.
+        let mut reloaded = false;
         while let Ok(ev) = sync.events.try_recv() {
             match ev {
                 Event::DocOps(o) if o.version <= sync.version => {}
@@ -226,6 +229,18 @@ impl Editor {
                 Event::Other(v) if v.get("ev").and_then(|e| e.as_str()) == Some("doc.saved") => {
                     saved_elsewhere = true;
                 }
+                Event::Other(v) if v.get("ev").and_then(|e| e.as_str()) == Some("doc.reloaded") => {
+                    // What came before it, and what was not sequenced, was
+                    // of the old log.
+                    if let Some(version) = v.pointer("/info/version").and_then(|n| n.as_u64()) {
+                        sync.version = version;
+                    }
+                    sync.inflight = None;
+                    sync.pending.clear();
+                    remote.clear();
+                    reloaded = true;
+                    reread = true;
+                }
                 // The server took a change of the file it could not apply
                 // (unsaved edits here, or auto-revert off).
                 Event::Other(v)
@@ -242,9 +257,36 @@ impl Editor {
             }
         }
 
-        let changed = !remote.is_empty();
+        if reloaded {
+            if let Err(e) = self.reread_buffer(window, buffer) {
+                tracing::warn!("buffer {buffer:?}: not read again: {e:#}");
+                if let Some(s) = self
+                    .windows
+                    .get_mut(&window)
+                    .and_then(|w| w.buffers.get_mut(&buffer))
+                {
+                    s.editing_disabled = true;
+                }
+            }
+        }
+        let changed = reloaded || !remote.is_empty();
         if changed {
             self.with_window_retargeted(window, |ed| {
+                // A read of the file leaves the cursors where they were
+                // (clamped to the new text), as a revert does; another
+                // client's edit moves them along.
+                let kept: Vec<(crate::model::event::LeafId, crate::model::cursor::Cursors)> =
+                    if reread {
+                        ed.active_window()
+                            .split_view_states()
+                            .iter()
+                            .filter_map(|(id, vs)| {
+                                vs.buffer_state(buffer).map(|bs| (*id, bs.cursors.clone()))
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                 for p in &remote {
                     match p {
                         Prim::Ins { pos, text } => ed.insert_text_in_buffer(
@@ -259,6 +301,21 @@ impl Editor {
                     }
                     if let Some(log) = ed.active_window_mut().event_logs.get_mut(&buffer) {
                         log.shift_for_external_edit(p);
+                    }
+                }
+                let len = ed.buffers().get(&buffer).map_or(0, |s| s.buffer.len());
+                for (id, mut cursors) in kept {
+                    cursors.map(|c| {
+                        c.position = c.position.min(len);
+                        c.clear_selection();
+                    });
+                    if let Some(bs) = ed
+                        .active_window_mut()
+                        .split_view_states_mut()
+                        .get_mut(&id)
+                        .and_then(|vs| vs.buffer_state_mut(buffer))
+                    {
+                        bs.cursors = cursors;
                     }
                 }
             });
@@ -326,6 +383,65 @@ impl Editor {
             sync.inflight = Some(ops);
         }
         changed
+    }
+
+    /// Buffer `buffer` of `window` reads its file again through its own
+    /// filesystem: a huge file read as it is viewed, which the server read
+    /// into a new document log, or a file of the editor's own that is no
+    /// workspace document (its log). Its undo history is of the old text.
+    pub(crate) fn reread_buffer(
+        &mut self,
+        window: fresh_core::WindowId,
+        buffer: BufferId,
+    ) -> anyhow::Result<()> {
+        let threshold = self.config.editor.large_file_threshold_bytes as usize;
+        let w = self
+            .windows
+            .get_mut(&window)
+            .ok_or_else(|| anyhow::anyhow!("the window is gone"))?;
+        let shared = w.shared_docs.contains_key(&buffer);
+        let state = w
+            .buffers
+            .get_mut(&buffer)
+            .ok_or_else(|| anyhow::anyhow!("the buffer is gone"))?;
+        let path = state
+            .buffer
+            .file_path()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| anyhow::anyhow!("the buffer has no file"))?;
+        let fs = Arc::clone(state.buffer.filesystem());
+        let mut fresh =
+            crate::model::buffer::Buffer::load_from_file_for_editing(&path, threshold, fs)?;
+        if shared {
+            fresh.start_journal();
+        }
+        state.buffer = fresh;
+        state.highlighter.invalidate_all();
+        if let Some(log) = w.event_logs.get_mut(&buffer) {
+            *log = crate::model::event::EventLog::new();
+        }
+        Ok(())
+    }
+
+    /// Read buffer `buffer` of the active window's file again in
+    /// `encoding`: the workspace server reads it, for every client.
+    pub(crate) fn reload_shared_doc_in(
+        &mut self,
+        buffer: BufferId,
+        encoding: crate::model::buffer::Encoding,
+    ) -> anyhow::Result<()> {
+        let (docs, doc) = self
+            .active_window()
+            .shared_doc_of_buffer(buffer)
+            .ok_or_else(|| anyhow::anyhow!("not one of the workspace's documents"))?;
+        docs.reload_in(doc, encoding.display_name())?;
+        let window = self.active_window;
+        self.sync_shared_doc(window, buffer);
+        // What the next save writes the text in.
+        if let Some(s) = self.buffers_mut().get_mut(&buffer) {
+            s.buffer.set_default_encoding(encoding);
+        }
+        Ok(())
     }
 
     /// Revert the active buffer when it is a shared document: the server

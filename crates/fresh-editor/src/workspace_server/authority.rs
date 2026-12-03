@@ -512,6 +512,20 @@ impl SharedDocs {
         }
     }
 
+    /// Have the server read the document's file again in `encoding` (its
+    /// display name): its text replaces every client's, as edits.
+    pub fn reload_in(&self, doc: u64, encoding: &str) -> anyhow::Result<()> {
+        match &self.link {
+            Link::InProcess { session } => session.doc_reload(doc, Some(encoding)).map(|_| ()),
+            Link::Remote { .. } => self
+                .call(&msg::DocReload {
+                    doc,
+                    encoding: Some(encoding.to_string()),
+                })
+                .map(|_| ()),
+        }
+    }
+
     /// Have the server read the document's file again: its text replaces
     /// every client's, as edits.
     pub fn reload(&self, doc: u64) {
