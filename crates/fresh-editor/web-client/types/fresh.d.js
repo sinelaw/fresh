@@ -26,6 +26,112 @@
  *   focus_key: String,
  * } */
 
+// The editor's plugins' own values (js/boundary/plugin_scope.js): a
+// plugin's scope (its `globalThis`), a function of its, what it names a
+// handler by (its name, or the function), and the names its handlers
+// given as functions are kept under.
+/** nominal type PluginScope = {} */
+/** nominal type PluginFunction = {} */
+/** nominal type HandlerRef = {} */
+/** nominal type HandlerNames = {} */
+// The editor's hooks this client fires (`editor.on`), each with what its
+// handlers are given, as the editor gives it.
+/** type HookEvent =
+ *   | {hook: "buffer_activated", args: BufferPathArgs}
+ *   | {hook: "buffer_deactivated", args: {buffer_id: Number}}
+ *   | {hook: "after_file_open", args: BufferPathArgs}
+ *   | {hook: "after_file_save", args: BufferPathArgs}
+ *   | {hook: "after_file_revert", args: BufferPathArgs}
+ *   | {hook: "buffer_closed", args: BufferPathArgs}
+ *   | {hook: "buffer_modified", args: {buffer_id: Number, window_id: Number}}
+ *   | {hook: "after_insert", args: AfterInsertArgs}
+ *   | {hook: "after_delete", args: AfterDeleteArgs}
+ *   | {hook: "cursor_moved", args: CursorMovedArgs}
+ *   | {hook: "viewport_changed", args: ViewportArgs}
+ *   | {hook: "lines_changed", args: LinesChangedArgs}
+ *   | {hook: "buffer_group_closed", args: {group_id: Number, window_id: Number}}
+ *   | {hook: "prompt_changed", args: {prompt_type: String, input: String}}
+ *   | {hook: "prompt_selection_changed", args: {prompt_type: String, selected_index: Number}}
+ *   | {hook: "prompt_confirmed", args: {prompt_type: String, input: String, selected_index: Number | Null}}
+ *   | {hook: "prompt_cancelled", args: {prompt_type: String, input: String}}
+ *   | {hook: "path_changed", args: {handle: Number, path: String, kind: String}}
+ *   | {hook: "diagnostics_updated", args: {uri: String, count: Number}}
+ *   | {hook: "lsp_references", args: LspListedArgs}
+ *   | {hook: "lsp_implementation", args: LspListedArgs}
+ *   | {hook: "widget_event", args: WidgetEvent}
+ *   | {hook: "resize", args: {width: Number, height: Number}}
+ *   | {hook: "focus_gained", args: {}}
+ *   | {hook: "config_changed", args: {}}
+ *   | {hook: "plugins_loaded", args: {}}
+ *   | {hook: "ready", args: {}} */
+// A buffer and its file's path ("": none).
+/** type BufferPathArgs = {buffer_id: Number, path: String} */
+/** type AfterInsertArgs = {
+ *   buffer_id: Number,
+ *   window_id: Number,
+ *   position: Number,
+ *   text: String,
+ *   affected_start: Number,
+ *   affected_end: Number,
+ *   start_line: Number,
+ *   end_line: Number,
+ *   lines_added: Number,
+ * } */
+/** type AfterDeleteArgs = {
+ *   buffer_id: Number,
+ *   window_id: Number,
+ *   start: Number,
+ *   end: Number,
+ *   deleted_text: String,
+ *   affected_start: Number,
+ *   deleted_len: Number,
+ *   start_line: Number,
+ *   end_line: Number,
+ *   lines_removed: Number,
+ * } */
+/** type CursorMovedArgs = {
+ *   buffer_id: Number,
+ *   cursor_id: Number,
+ *   old_position: Number,
+ *   new_position: Number,
+ *   line: Number,
+ *   text_properties: Dict<String>[],
+ * } */
+// A split's view: its buffer, top byte and line (null: not known), and
+// its size in cells.
+/** type ViewportArgs = {
+ *   split_id: Number,
+ *   buffer_id: Number,
+ *   window_id: Number,
+ *   top_byte: Number,
+ *   top_line: Number | Null,
+ *   width: Number,
+ *   height: Number,
+ * } */
+// Lines offered to the plugins (`lines_changed`), of the buffer's version
+// `epoch`, each with its region and table roles where the syntax knows
+// them (absent: not known).
+/** type LinesChangedArgs = {
+ *   buffer_id: Number,
+ *   lines: LineInfo[],
+ *   epoch: Number,
+ *   is_composing_in_any_split: Boolean,
+ * } */
+/** type LineInfo = {
+ *   line_number: Number,
+ *   byte_start: Number,
+ *   byte_end: Number,
+ *   content: String,
+ *   region: RegionPart?,
+ *   table: {role: TableRole, first_row: Boolean, last: Boolean}?,
+ * } */
+// The references or implementations of a symbol a language server listed,
+// each place 1-based.
+/** type LspListedArgs = {
+ *   symbol: String,
+ *   locations: {file: String, line: Number, column: Number}[],
+ * } */
+
 // A colour as plugins and themes give it: a theme key ("syntax.keyword"), a
 // CSS colour, a colour name, "Indexed:N", or [r, g, b].
 /** type Color = String | Number[] */

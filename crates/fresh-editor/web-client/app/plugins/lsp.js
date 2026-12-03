@@ -93,27 +93,27 @@ export function activate(app) {
   // cursor and each place, 1-based) go to its own plugin, find_references
   // (editor_plugins.js), which shows them.
   /** const listed: (
-   *   String,
+   *   (LspListedArgs) => HookEvent,
    *   (ViewHandle) => Promise<LspLocation[]>,
    *   String,
    *   String,
    * ) => Promise<Undefined> */
-  const listed = async (hook, request, found1, none) => {
+  const listed = async (hookOf, request, found1, none) => {
     const v = active();
     if (!v) return;
     const word = fresh.wordAt(app, v.buffer, v.cursor());
-    const symbol = word === null ? "" : v.buffer.text(word.start, word.end);
+    const symbol = word === null ? "" : v.buffer.text(word.start, word.end) ?? "";
     const r = await request(v);
     if (!r.length) return fresh.message(app, fresh.t(app, none, {}));
     fresh.message(app, fresh.t(app, found1, { count: String(r.length), symbol }));
-    fresh.editorHook(app, hook, { symbol, locations: r.map((l) => ({ file: l.path, line: l.range.start.line + 1, column: l.range.start.character + 1 })) });
+    fresh.editorHook(app, hookOf({ symbol, locations: r.map((l) => ({ file: l.path, line: l.range.start.line + 1, column: l.range.start.character + 1 })) }));
   };
   const implementation = async () => {
     const v = active();
     if (v !== null && !fresh.lspOffers(app, v.buffer, "textDocument/implementation")) return fresh.message(app, fresh.t(app, "lsp.implementation_not_supported", {}));
-    await listed("lsp_implementation", (v) => ask(v, "textDocument/implementation", {}), "lsp.found_implementations", "lsp.no_implementation");
+    await listed((args) => ({ hook: "lsp_implementation", args }), (v) => ask(v, "textDocument/implementation", {}), "lsp.found_implementations", "lsp.no_implementation");
   };
-  const references = () => listed("lsp_references", (v) => ask(v, "textDocument/references", { context: { includeDeclaration: true } }), "lsp.found_references", "lsp.no_references");
+  const references = () => listed((args) => ({ hook: "lsp_references", args }), (v) => ask(v, "textDocument/references", { context: { includeDeclaration: true } }), "lsp.found_references", "lsp.no_references");
 
   // The palette's `@`: the active file's symbols, filtered by what is
   // typed, each previewed as it is selected. Asked once per opening.

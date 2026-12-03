@@ -1870,7 +1870,7 @@ export class App {
       // Any file's, open or not: the plugins hear of each, as the editor's
       // do.
       if (ev.items.length === 0) this.published.delete(ev.uri); else this.published.set(ev.uri, ev.items);
-      this.editorPlugins.fire("diagnostics_updated", { uri: ev.uri, count: ev.items.length });
+      this.editorPlugins.fire({ hook: "diagnostics_updated", args: { uri: ev.uri, count: ev.items.length } });
       return;
     }
     if (ev.ev === "lsp.ended") {

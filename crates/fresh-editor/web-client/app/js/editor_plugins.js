@@ -25,6 +25,7 @@ import { givenPrompt, givenItem } from "./palette.js";
 import { insOp, delOp, movedRanges } from "./ot.js";
 import { byteLen } from "./utf8.js";
 import { textWidth } from "./clusters.js";
+import { newScope, setEditor, runIn, handlerOf, callHook, callBare, newHandlerNames, nameHandler, handlerNamed } from "#plugin-scope";
 
 // The editor's plugins that run here.
 /** const RUNS: Set<String> */
@@ -48,13 +49,23 @@ function windowsOf(ed) {
 // The editor's hooks (`editor.on`) this client fires, each with what it
 // fires on: an event of the application's on a buffer, the window's focus,
 // or a watch of a plugin's (`path_changed`, fired by its watch).
-/** const BUFFER_HOOKS: Map<String, String> */
+/** function bufferActivated(args: BufferPathArgs) => HookEvent */
+function bufferActivated(args) { return { hook: "buffer_activated", args }; }
+/** function fileOpened(args: BufferPathArgs) => HookEvent */
+function fileOpened(args) { return { hook: "after_file_open", args }; }
+/** function fileSaved(args: BufferPathArgs) => HookEvent */
+function fileSaved(args) { return { hook: "after_file_save", args }; }
+/** function fileReverted(args: BufferPathArgs) => HookEvent */
+function fileReverted(args) { return { hook: "after_file_revert", args }; }
+/** function bufferClosed(args: BufferPathArgs) => HookEvent */
+function bufferClosed(args) { return { hook: "buffer_closed", args }; }
+/** const BUFFER_HOOKS: Map<String, (BufferPathArgs) => HookEvent> */
 const BUFFER_HOOKS = new Map([
-  ["buffer.activated", "buffer_activated"],
-  ["buffer.opened", "after_file_open"],
-  ["buffer.saved", "after_file_save"],
-  ["buffer.synced", "after_file_revert"],
-  ["buffer.closed", "buffer_closed"],
+  ["buffer.activated", bufferActivated],
+  ["buffer.opened", fileOpened],
+  ["buffer.saved", fileSaved],
+  ["buffer.synced", fileReverted],
+  ["buffer.closed", bufferClosed],
 ]);
 
 // Paths as the editor's plugin API treats them (`pathJoin`, `pathDirname`
@@ -229,6 +240,25 @@ function docLineOf(line) {
   };
 }
 
+// A line offered to the plugins (`lines_changed`): its number, bytes and
+// text, and its roles where the syntax knows them.
+/** function lineInfo(
+ *   line_number: Number,
+ *   byte_start: Number,
+ *   byte_end: Number,
+ *   content: String,
+ *   r: LineRoles,
+ * ) => LineInfo */
+function lineInfo(line_number, byte_start, byte_end, content, r) {
+  if (r.kind === "unknown") return { line_number, byte_start, byte_end, content, region: undefined, table: undefined };
+  const t = r.table;
+  /** const region: RegionPart? */
+  const region = r.region === "none" ? undefined : r.region;
+  /** const table: {role: TableRole, first_row: Boolean, last: Boolean}? */
+  const table = t === null ? undefined : { role: t.role, first_row: t.firstRow, last: t.last };
+  return { line_number, byte_start, byte_end, content, region, table };
+}
+
 function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${failure(e)}`); }
 
 // What the plugins ask of the editor they run in (main.js): its buffers,
@@ -248,7 +278,7 @@ function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${f
  *   host: Host,
  *   prompt: Palette,
  *   widgetPanels: WidgetPanels,
- *   unsaved: UnsavedMarks,
+ *   unsavedRanges: (Number) => Range[],
  *   buffer: (Number) => Buffer?,
  *   buffers: () => Buffer[],
  *   activePane: () => Pane,
@@ -400,14 +430,15 @@ export class EditorPlugins {
     /** let focused: Number[] */
     let focused = [];
     ed.host.onBuffer("buffer.activated", (b, _change) => {
-      for (const id of focused) if (id !== b.id) this.fire("buffer_deactivated", { buffer_id: id });
+      for (const id of focused) if (id !== b.id) this.fire({ hook: "buffer_deactivated", args: { buffer_id: id } });
       focused = [b.id];
     });
-    for (const [event, hook] of BUFFER_HOOKS) {
+    for (const [event, hookOf] of BUFFER_HOOKS) {
       ed.host.onBuffer(event, (b, _change) => {
         const path = filePath(found(ed.buffer(b.id)).map((x) => x.origin).at(0) ?? { kind: "none" }).at(0) ?? "";
-        this.fire(hook, { buffer_id: b.id, path });
-        if (hook === "buffer_activated") this.showStatusValues();
+        const e = hookOf({ buffer_id: b.id, path });
+        this.fire(e);
+        if (e.hook === "buffer_activated") this.showStatusValues();
       });
     }
     // Any change to a buffer's text, made here or by another client: the
@@ -417,13 +448,13 @@ export class EditorPlugins {
     ed.host.onBuffer("buffer.changed", (b, change) => {
       for (const op of change.ops) this.moveSeen(b.id, op);
       if (change.local) for (const op of change.ops) this.edited(b.id, op, change.gone);
-      this.fire("buffer_modified", { buffer_id: b.id, window_id: windowOf(this.editor) });
+      this.fire({ hook: "buffer_modified", args: { buffer_id: b.id, window_id: windowOf(this.editor) } });
     });
-    window.addEventListener("focus", () => { this.fire("focus_gained", {}); });
+    window.addEventListener("focus", () => { this.fire({ hook: "focus_gained", args: {} }); });
     // The editor's `resize`: the window's size in cells.
     window.addEventListener("resize", () => {
       const { cw, lh } = ed.metrics();
-      this.fire("resize", { width: Math.floor(innerWidth / cw), height: Math.floor(innerHeight / lh) });
+      this.fire({ hook: "resize", args: { width: Math.floor(innerWidth / cw), height: Math.floor(innerHeight / lh) } });
     });
     const { plugins, errors, data_dir } = await rpc("plugins.list", {});
     this.dataDir = data_dir;
@@ -441,13 +472,13 @@ export class EditorPlugins {
     const { state: global } = await rpc("global_state.get", {});
     for (const [name, keys] of Object.entries(global)) this.globalState.set(name, new Map(Object.entries(keys)));
     for (const p of plugins) if (RUNS.has(p.name)) this.run(p);
-    this.fire("plugins_loaded", {});
+    this.fire({ hook: "plugins_loaded", args: {} });
   }
 
   // The workspace restored (its layout, the file the page names): the
   // editor's `ready`, which it fires once its window is restored.
   /** method ready() => Undefined */
-  ready() { this.fire("ready", {}); }
+  ready() { this.fire({ hook: "ready", args: {} }); }
 
   // Run `f`, a command of `plugin`'s (`what`), in order with the commands
   // still being applied, as the editor applies a plugin's commands: at
@@ -512,13 +543,13 @@ export class EditorPlugins {
     const topLine = i < 0 ? null : L.flatMap((x) => listOf(x.firstLine)).map((f) => f + i).at(0) ?? null;
     // (After the drawing: a handler may draw again.)
     const args = { split_id: p.id, buffer_id: v.buf.id, window_id: windowOf(this.editor), top_byte: v.top, top_line: topLine, width: m.cols, height: m.rows };
-    queueMicrotask(() => { this.fire("viewport_changed", args); });
+    queueMicrotask(() => { this.fire({ hook: "viewport_changed", args: args }); });
   }
 
   // The editor's configuration changed (settings.changed): its
   // `config_changed`.
   /** method configChanged() => Undefined */
-  configChanged() { this.fire("config_changed", {}); }
+  configChanged() { this.fire({ hook: "config_changed", args: {} }); }
 
   // The lines offered to buffer `id`'s plugins moved through edit `op`,
   // as the editor moves them (ot.js `movedRanges`): only the lines it
@@ -544,7 +575,7 @@ export class EditorPlugins {
       const start = held.at(0) ?? estimated(op.pos);
       if (op.t === "ins") {
         const n = op.text.split("\n").length - 1;
-        this.fire("after_insert", { buffer_id: id, window_id: windowOf(ed), position: op.pos, text: op.text, affected_start: op.pos, affected_end: op.pos + byteLen(op.text), start_line: start, end_line: start + n, lines_added: n });
+        this.fire({ hook: "after_insert", args: { buffer_id: id, window_id: windowOf(ed), position: op.pos, text: op.text, affected_start: op.pos, affected_end: op.pos + byteLen(op.text), start_line: start, end_line: start + n, lines_added: n } });
         return;
       }
       for (const text of gone) {
@@ -552,7 +583,7 @@ export class EditorPlugins {
         // (The end's line before the deletion: the start's and the lines
         // it removed; estimated, by the end's own offset.)
         const end = held.map((l) => l + n).at(0) ?? estimated(op.pos + op.len);
-        this.fire("after_delete", { buffer_id: id, window_id: windowOf(ed), start: op.pos, end: op.pos + op.len, deleted_text: text, affected_start: op.pos, deleted_len: op.len, start_line: start, end_line: end, lines_removed: n });
+        this.fire({ hook: "after_delete", args: { buffer_id: id, window_id: windowOf(ed), start: op.pos, end: op.pos + op.len, deleted_text: text, affected_start: op.pos, deleted_len: op.len, start_line: start, end_line: end, lines_removed: n } });
       }
     }
   }
@@ -622,13 +653,7 @@ export class EditorPlugins {
       if (syntax.colours.length > 0 && offered.some((i) => roles[i - from].kind === "unknown")) { this.awaitingRoles.add(b.id); return; }
       const lines = offered.map((i) => {
         const r = roles[i - from];
-        const line = { line_number: firstLine + i, byte_start: L.starts[i], byte_end: L.starts[i] + L.lens[i] + (L.hasNewline(i) ? 1 : 0), content: text(i) };
-        if (r.kind === "unknown") return line;
-        return {
-          ...line,
-          ...(r.region === "none" ? {} : { region: r.region }),
-          ...(r.table === null ? {} : { table: { role: r.table.role, first_row: r.table.firstRow, last: r.table.last } }),
-        };
+        return lineInfo(firstLine + i, L.starts[i], L.starts[i] + L.lens[i] + (L.hasNewline(i) ? 1 : 0), text(i), r);
       });
       for (const i of offered) seen.add(key(i));
       this.seen.set(b.id, seen);
@@ -642,7 +667,7 @@ export class EditorPlugins {
       // (After the drawing; then the buffer is drawn again, with what its
       // handlers declared.)
       queueMicrotask(() => {
-        this.fire("lines_changed", args);
+        this.fire({ hook: "lines_changed", args: args });
         for (const k of keys) offering.delete(k);
         ed.renderBuffer(b.id);
       });
@@ -724,7 +749,7 @@ export class EditorPlugins {
 
   // Buffer group `g` closed (by its plugin, or its tab's ×).
   /** method groupClosed(g: Group) => Undefined */
-  groupClosed(g) { this.fire("buffer_group_closed", { group_id: g.id, window_id: windowOf(this.editor) }); }
+  groupClosed(g) { this.fire({ hook: "buffer_group_closed", args: { group_id: g.id, window_id: windowOf(this.editor) } }); }
 
   // Gutter marks of namespace `namespace` on lines `lines` of buffer
   // `bufferId` (those whose text is held), as the editor's: one a line,
@@ -753,34 +778,39 @@ export class EditorPlugins {
 
   // Run plugin `p` ({name, js, strings}) in a scope of its own.
   run(p) {
-    const scope = Object.create(globalThis);
+    const scope = newScope();
     this.scopes.set(p.name, scope);
     const editor = this.editorFor(p.name, p.strings, scope);
     // A global of the plugin's, as the editor's runtime sets it in each
     // plugin's context: library code (lib/widgets.ts's `WidgetPanel`)
     // reads `globalThis.editor` rather than calling `getEditor()`.
-    scope.editor = editor;
-    const registerHandler = (name, f) => { scope[name] = f; };
+    setEditor(scope, editor);
     try {
       // `editor` is the plugin's own (`const editor = getEditor()`), as in
       // the editor's runtime, where it is a global the plugin shadows.
-      new Function("getEditor", "registerHandler", "globalThis", p.js)(() => editor, registerHandler, scope);
+      runIn(scope, p.js, () => editor);
     } catch (e) {
       this.editor.report(`plugin ${p.name}: ${failure(e)}`);
     }
   }
 
-  // Run handler `name` of `plugin` with `args`: what it returns (a promise
-  // that rejects is logged).
-  call(plugin, name, args) {
+  // Run handler `name` of `plugin` (`invoke`: with what it is given): when
+  // it is done (its failure is logged).
+  /** method call(
+   *   plugin: String,
+   *   name: String,
+   *   invoke: (PluginFunction) => Promise<Undefined>,
+   * ) => Promise<Undefined> */
+  call(plugin, name, invoke) {
     for (const scope of found(this.scopes.get(plugin))) {
-      const f = scope[name];
-      if (typeof f !== "function") { logged(plugin, name, new Error("no such handler")); return undefined; }
-      const r = f(args);
-      if (r instanceof Promise) r.catch((e) => { logged(plugin, name, e); });
-      return r;
+      for (const f of handlerOf(scope, name)) {
+        const r = invoke(f);
+        r.catch((e) => { logged(plugin, name, e); });
+        return r;
+      }
+      logged(plugin, name, new Error("no such handler"));
     }
-    return undefined;
+    return Promise.resolve(undefined);
   }
 
   // Buffer `id` closed: its baselines are released, its view state goes,
@@ -813,20 +843,20 @@ export class EditorPlugins {
       p.toolbar = [];
     };
     p.spec = givenPrompt(label, value, () => p.items,
-      (q) => { this.fire("prompt_changed", { prompt_type: type, input: q }); },
+      (q) => { this.fire({ hook: "prompt_changed", args: { prompt_type: type, input: q } }); },
       (it) => {
         const i = index(it);
         if (i < 0) return;
         if (p.sync) for (const v of valueOf(i)) ed.prompt.fill(v);
-        this.fire("prompt_selection_changed", { prompt_type: type, selected_index: i });
+        this.fire({ hook: "prompt_selection_changed", args: { prompt_type: type, selected_index: i } });
       },
       (it, q) => {
         ended();
         const i = index(it);
         const input = p.sync || i < 0 ? q : valueOf(i)[0];
-        this.fire("prompt_confirmed", { prompt_type: type, input, selected_index: i >= 0 ? i : null });
+        this.fire({ hook: "prompt_confirmed", args: { prompt_type: type, input, selected_index: i >= 0 ? i : null } });
       },
-      () => { ended(); this.fire("prompt_cancelled", { prompt_type: type, input: ed.prompt.input.value }); });
+      () => { ended(); this.fire({ hook: "prompt_cancelled", args: { prompt_type: type, input: ed.prompt.input.value } }); });
     this.prompt = p;
     ed.prompt.show(p.spec);
     return true;
@@ -913,18 +943,19 @@ export class EditorPlugins {
     return id;
   }
 
-  // Each handler of `hook`, with `args`.
-  fire(hook, args) {
-    for (const h of this.hooks.get(hook) ?? []) {
-      try { this.call(h.plugin, h.name, args); } catch (e) { logged(h.plugin, hook, e); }
+  // Each handler of hook `e`, with what it gives.
+  /** method fire(e: HookEvent) => Undefined */
+  fire(e) {
+    for (const h of this.hooks.get(e.hook) ?? []) {
+      try { this.call(h.plugin, h.name, (f) => callHook(f, e)); } catch (x) { logged(h.plugin, e.hook, x); }
     }
   }
-  // Plugin `plugin`'s handlers of `hook` only, with `args` (a widget
-  // panel's events are its owner's alone, as the editor delivers them).
-  /** method fireFor(plugin: String, hook: String, args: Object) => Undefined */
-  fireFor(plugin, hook, args) {
-    for (const h of (this.hooks.get(hook) ?? []).filter((x) => x.plugin === plugin)) {
-      try { this.call(h.plugin, h.name, args); } catch (e) { logged(h.plugin, hook, e); }
+  // The handlers of `plugin`'s alone (a widget panel's events go to the
+  // plugin that mounted it).
+  /** method fireFor(plugin: String, e: HookEvent) => Undefined */
+  fireFor(plugin, e) {
+    for (const h of (this.hooks.get(e.hook) ?? []).filter((x) => x.plugin === plugin)) {
+      try { this.call(h.plugin, h.name, (f) => callHook(f, e)); } catch (x) { logged(h.plugin, e.hook, x); }
     }
   }
 
@@ -938,10 +969,10 @@ export class EditorPlugins {
     const i = L.indexOf(pos);
     if (i < 0) return;
     for (const first of listOf(L.firstLine)) {
-      this.fire("cursor_moved", {
+      this.fire({ hook: "cursor_moved", args: {
         buffer_id: v.buf.id, cursor_id: 0, old_position: old, new_position: pos,
         line: first + i + 1, text_properties: bufferHandle(this.editor, v.buf).propsAt(pos),
-      });
+      } });
     }
   }
 
@@ -1047,17 +1078,7 @@ export class EditorPlugins {
       for (const id of ids) return ed.run(id, undefined).then(() => true);
       return null;
     };
-    const anon = new WeakMap();
-    let anonCount = 0;
-    const handlerName = (h) => {
-      if (typeof h !== "function") return h;
-      const known = anon.get(h);
-      if (known !== undefined) return known;
-      const name = `__anon_on_${++anonCount}`;
-      anon.set(h, name);
-      scope[name] = h;
-      return name;
-    };
+    const names = newHandlerNames();
     return {
       // ---------------------------------------------------------- strings and logs
       t,
@@ -1075,7 +1096,7 @@ export class EditorPlugins {
       registerCommand: (name, _description, handler, context, _options) => {
         const ctx = context ?? null;
         const listed = () => ctx === null || this.contexts.has(ctx) || listOf(ed.view()).some((v) => ed.modeOf(ed.activePane(), v.buf) === ctx);
-        ed.addCommand(`${plugin}.${handler}`, { title: named(name), run: asCommand(() => this.call(plugin, handler, undefined)), source: plugin, get hidden() { return !listed(); } });
+        ed.addCommand(`${plugin}.${handler}`, { title: named(name), run: asCommand(() => this.call(plugin, handler, callBare)), source: plugin, get hidden() { return !listed(); } });
         return true;
       },
       setContext: (name, active) => {
@@ -1114,8 +1135,7 @@ export class EditorPlugins {
           usable.forEach((b, i) => { for (const l of listOf(labels[i])) if (!byCommand.has(b[1])) byCommand.set(b[1], l); });
           this.modeLabels.set(name, byCommand);
           const run = (command) => () => {
-            const f = scope[command];
-            if (typeof f === "function") { this.call(plugin, command, undefined); return; }
+            if (handlerOf(scope, command).length > 0) { this.call(plugin, command, callBare); return; }
             if (action(command) === null) logged(plugin, name, new Error(`no handler or action ${command}`));
           };
           ed.setModeKeys(name, usable.flatMap((b, i) => listOf(keys[i]).filter((k) => !k.includes(" ")).flatMap((k) => webKey(k)).map((key) => ({ key, run: run(b[1]), shortcut: b[2] === "shortcut", on: scopeOf(b) }))));
@@ -1163,15 +1183,16 @@ export class EditorPlugins {
       getConfig: () => structuredClone(ed.editorConfig()),
 
       on: (event, h) => {
-        this.hooks.set(event, [...(this.hooks.get(event) ?? []), { plugin, name: handlerName(h) }]);
+        this.hooks.set(event, [...(this.hooks.get(event) ?? []), { plugin, name: nameHandler(scope, names, h) }]);
       },
       off: (event, h) => {
-        const name = typeof h === "function" ? anon.get(h) : h;
-        if (name === undefined) return false;
-        const before = this.hooks.get(event) ?? [];
-        const after = before.filter((x) => !(x.plugin === plugin && x.name === name));
-        this.hooks.set(event, after);
-        return after.length !== before.length;
+        for (const name of handlerNamed(names, h)) {
+          const before = this.hooks.get(event) ?? [];
+          const after = before.filter((x) => !(x.plugin === plugin && x.name === name));
+          this.hooks.set(event, after);
+          return after.length !== before.length;
+        }
+        return false;
       },
 
       // ---------------------------------------------------------- buffers and the workspace
@@ -1438,7 +1459,7 @@ export class EditorPlugins {
       // unsaved changes, unsaved.js, as they are now).
       getBufferSavedDiff: (bufferId) => {
         if (ed.buffer(bufferId) === undefined) return null;
-        const ranges = ed.unsaved.rangesOf(bufferId);
+        const ranges = ed.unsavedRanges(bufferId);
         return { equal: ranges.length === 0, byte_ranges: ranges.map((x) => [x.start, x.end]) };
       },
       // A buffer's view state, shared by the plugins (not kept with the
@@ -2055,8 +2076,8 @@ export class EditorPlugins {
 
       // ---------------------------------------------------------- timers
       delay: (ms) => new Promise((ok) => { setTimeout(ok, ms); }),
-      setTimeout: (ms, handler) => this.timer(plugin, ms, false, () => { this.call(plugin, handler, undefined); }),
-      setInterval: (ms, handler) => this.timer(plugin, ms, true, () => { this.call(plugin, handler, undefined); }),
+      setTimeout: (ms, handler) => this.timer(plugin, ms, false, () => { this.call(plugin, handler, callBare); }),
+      setInterval: (ms, handler) => this.timer(plugin, ms, true, () => { this.call(plugin, handler, callBare); }),
       // Only the plugin's own timers.
       clearInterval: (id) => {
         const t = this.timers.get(id);
@@ -2093,7 +2114,7 @@ export class EditorPlugins {
       },
       watchPath: async (path, _recursive) => {
         const handle = this.nextWatch++;
-        const stop = await ed.watch(path, (changed) => { this.fire("path_changed", { handle, path: changed, kind: "modify" }); });
+        const stop = await ed.watch(path, (changed) => { this.fire({ hook: "path_changed", args: { handle, path: changed, kind: "modify" } }); });
         this.watched.set(handle, { plugin, path, stop });
         return handle;
       },

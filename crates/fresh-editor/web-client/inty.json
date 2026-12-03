@@ -1,5 +1,6 @@
 {
   "paths": {
-    "#tree-ids": ["./app/tree/ids.d.js"]
+    "#tree-ids": ["./app/tree/ids.d.js"],
+    "#plugin-scope": ["./app/js/boundary/plugin_scope.d.js"]
   }
 }

@@ -242,7 +242,7 @@ async function main() {
   // its own plugin; the application's events; the unsaved changes' marks.
   const prompt = new Palette(paletteEditor);
   const widgetPanels = new WidgetPanels(
-    (plugin, args) => { editorPlugins.fireFor(plugin, "widget_event", args); },
+    (plugin, args) => { editorPlugins.fireFor(plugin, { hook: "widget_event", args }); },
     () => app.themeKey,
     (text) => { app.report(text); });
   const host = new Host((text) => { app.report(text); });
@@ -267,7 +267,7 @@ async function main() {
     host,
     prompt,
     widgetPanels,
-    unsaved,
+    unsavedRanges: (id) => unsaved.rangesOf(id),
     buffer: (id) => app.buffers.get(id),
     buffers: () => [...app.buffers.values()],
     activePane: () => app.activePane,
