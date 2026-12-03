@@ -86,19 +86,19 @@ function keyName(k) { return k; }
 const NO_ROW = null;
 
 // How a menu behaves: `refocus()` gives the keyboard back to the editor
-// when it closes with the focus in it; `ignore`, selectors whose presses
-// do not close it (the menu bar's titles); `onSide(d)`, Left / Right past
+// when it closes with the focus in it; `ignore`, the presses that do not
+// close it (on the menu bar's titles, on a dropdown's control); `onSide(d)`, Left / Right past
 // its edge; `onClose()`; `from`, a submenu's row in its parent.
 /** type MenuSpec = {
  *   refocus: () => Undefined,
- *   ignore: El[],
+ *   ignore: (DomEvent<El>) => Boolean,
  *   onSide: ((Number) => Undefined) | Null,
  *   onClose: (() => Undefined) | Null,
  *   from: Number | Null,
  * } */
 /** function menuSpec(
  *   refocus: () => Undefined,
- *   ignore: El[],
+ *   ignore: (DomEvent<El>) => Boolean,
  *   onSide: ((Number) => Undefined) | Null,
  *   onClose: (() => Undefined) | Null,
  *   from: Number | Null,
@@ -133,7 +133,7 @@ export function makeMenu(all, o, up) {
   const away = (e) => {
     const t = e.target;
     if (contains(t)) return;
-    if (o.ignore.some((x) => x.contains(t))) return;
+    if (o.ignore(e)) return;
     close();
   };
   // Close it and its submenus; the keyboard goes back to the editor.
@@ -165,7 +165,7 @@ export function makeMenu(all, o, up) {
     if (its === null) return;
     const r = rowEls[i].getBoundingClientRect();
     // Its Left / Right past the edge are the top menu's.
-    const sub = makeMenu(its, menuSpec(o.refocus, [], o.onSide, null, i), [{ closeSub, focus, closeAll }]);
+    const sub = makeMenu(its, menuSpec(o.refocus, (_e) => false, o.onSide, null, i), [{ closeSub, focus, closeAll }]);
     subs = [sub];
     // To the right of its row, or to the left when there is no room.
     sub.putAt(r.right, r.top - 4, r.left);

@@ -10,14 +10,17 @@
 //   ]));
 //
 // Controls are real DOM controls, so focus, text editing, IME and
-// accessibility are the browser's. Re-rendering rebuilds the panel and puts
-// focus and the caret back on the control with the same key. Lists are
-// virtualised (any number of items) and keyboard-navigable.
+// accessibility are the browser's. A render describes the panel and the
+// tree library (../tree) applies only what changed, so a control keeps its
+// focus and caret from render to render by its key. Lists are virtualised
+// (any number of items) and keyboard-navigable.
 
 import { $, setClass, escapeHtml, within } from "./dom.js";
 import { listOf, found, some, none } from "./maybe.js";
 import { color } from "./highlight.js";
 import { makeMenu, menuSpec } from "./menu.js";
+import { mount } from "../tree/tree.js";
+import { domBackend, drag } from "../tree/dom.js";
 
 // ---------------------------------------------------------------- elements
 //
@@ -30,8 +33,14 @@ import { makeMenu, menuSpec } from "./menu.js";
 export const BOX = { class: "" };
 /** const TEXT: TextProps */
 export const TEXT = { class: "", dim: false, mono: false, bold: false, color: [], title: "" };
-/** const BUTTON: {primary: Boolean, field: Boolean, disabled: Boolean, title: String} */
-export const BUTTON = { primary: false, field: false, disabled: false, title: "" };
+/** const BUTTON: {
+ *   primary: Boolean,
+ *   field: Boolean,
+ *   disabled: Boolean,
+ *   title: String,
+ *   menu: (() => MenuItem[])[],
+ * } */
+export const BUTTON = { primary: false, field: false, disabled: false, title: "", menu: [] };
 /** const TOGGLE: {title: String} */
 export const TOGGLE = { title: "" };
 /** const INPUT: {
@@ -39,11 +48,11 @@ export const TOGGLE = { title: "" };
  *   grow: Boolean,
  *   list: String[],
  *   onInput: (String) => Undefined,
- *   onEnter: (String, DomEvent<El>) => Undefined,
- *   onKey: (DomEvent<El>) => Boolean,
+ *   onEnter: (String, Ev) => Undefined,
+ *   onKey: (Ev) => Boolean,
  * } */
 export const INPUT = { placeholder: "", grow: false, list: [], onInput: (_v) => {}, onEnter: (_v, _e) => {}, onKey: (_e) => false };
-/** const TEXTAREA: {rows: Number, placeholder: String, onKey: (DomEvent<El>) => Boolean} */
+/** const TEXTAREA: {rows: Number, placeholder: String, onKey: (Ev) => Boolean} */
 export const TEXTAREA = { rows: 4, placeholder: "", onKey: (_e) => false };
 /** const CHECKBOX: {disabled: Boolean, title: String} */
 export const CHECKBOX = { disabled: false, title: "" };
@@ -83,7 +92,7 @@ export function listProps(key, items, render) {
     key, class: "", items, render, selected: [], activateOnClick: false, depth: [],
     header: (_it) => false, marked: (_it) => false,
     onSelect: (_it, _i, _how, _e) => {}, onActivate: (_it, _i, _how, _e) => {},
-    onContext: (_it, _i, _at) => {}, onKey: (_e, _it, _i) => {}, drop: [],
+    onContext: (_it, _i, _at) => {}, onKey: (_e, _it, _i, _at) => {}, drop: [],
   };
 }
 // A list's rows by index: what each does with its item.
@@ -100,7 +109,7 @@ function rowsOf(p) {
     onSelect: (i, how, e) => { p.onSelect(items[i], i, how, e); },
     onActivate: (i, how, e) => { p.onActivate(items[i], i, how, e); },
     onContext: (i, at) => { p.onContext(items[i], i, at); },
-    onKey: (e, i) => { p.onKey(e, items.slice(i, i + 1), i); },
+    onKey: (e, i, at) => { p.onKey(e, items.slice(i, i + 1), i, at); },
     drop: p.drop.map((d) => ({
       canDrop: (i, onto) => d.canDrop(items[i], onto.map((j) => items[j])),
       onDrop: (i, onto) => { d.onDrop(items[i], onto.map((j) => items[j])); },
@@ -113,7 +122,7 @@ export function list(p) { return { kind: "list", rows: rowsOf(p) }; }
 // A tree's props when nothing more is said: its nodes doing nothing.
 /** function treeProps<D>(key: String, nodes: TreeNode<D>[]) => TreeProps<D> */
 export function treeProps(key, nodes) {
-  return { key, nodes, onActivate: (_d, _nd) => {}, onSelect: (_d, _nd) => {}, onContext: (_d, _nd, _at) => {}, onKey: (_e, _d) => {} };
+  return { key, nodes, onActivate: (_d, _nd) => {}, onSelect: (_d, _nd) => {}, onContext: (_d, _nd, _at) => {}, onKey: (_e, _d, _at) => {} };
 }
 // A tree's node with what it does.
 /** function branchOf<D>(p: TreeProps<D>, nd: TreeNode<D>) => Branch */
@@ -123,15 +132,18 @@ function branchOf(p, nd) {
     activate: () => { p.onActivate(nd.data, nd); },
     select: () => { p.onSelect(nd.data, nd); },
     context: (at) => { p.onContext(nd.data, nd, at); },
-    key: (e) => { p.onKey(e, [nd.data]); },
+    key: (e, at) => { p.onKey(e, [nd.data], at); },
   };
 }
 /** function tree<D>(p: TreeProps<D>) => UINode */
 export function tree(p) {
-  return { kind: "tree", key: p.key, nodes: p.nodes.map((nd) => branchOf(p, nd)), none: (e) => { p.onKey(e, []); } };
+  return { kind: "tree", key: p.key, nodes: p.nodes.map((nd) => branchOf(p, nd)), none: (e, at) => { p.onKey(e, [], at); } };
 }
 
 const ROW_H = 22;
+// The text in a box (`.ui-input`): its border and padding, in px (style.css;
+// a skin with a wider frame says its own in `--field-inset`).
+const FIELD_INSET = 7;
 
 export class UIKit {
   // `editor` (main.js): focus back to the editor, and redraw its panes
@@ -175,35 +187,36 @@ export class UIKit {
   // A context menu of MenuItems (menu.js) at {x, y}; it has the keyboard
   // until it closes. One is open at a time.
   menu(items, at) {
-    this.contextMenu(items, () => {}, []).openAt(at.x, at.y);
+    this.contextMenu(items, () => {}, (_e) => false).openAt(at.x, at.y);
   }
   // A context menu of `items`, the one open (`closed()` when it closes);
-  // presses on `ignore` leave it open.
+  // presses `ignore` says yes to leave it open.
   contextMenu(items, closed, ignore) {
-    for (const open of this.contexts) open.close();
+    this.closeMenu();
     const m = makeMenu(items, menuSpec(() => { this.editor.focus(); }, ignore, null, () => { this.contexts = this.contexts.filter((x) => x !== m); closed(); }, null), []);
     this.contexts = [m];
     return m;
   }
 
-  // A menu dropping from `anchor` (a ▾, or the joined group it is in):
-  // under it, at least as wide, and drawn as one shape with it while open.
-  // Pressing the anchor again closes it.
-  dropdown(items, anchor) {
-    const group = anchor.closest(".ui-joined") ?? anchor;
-    if (group.classList.contains("open")) { for (const open of this.contexts) open.close(); return; }
-    const m = this.contextMenu(items, () => { group.classList.remove("open"); }, [group]);
+  // The context menu open, closed.
+  closeMenu() {
+    for (const open of this.contexts) open.close();
+  }
+
+  // A menu dropping from `d.box` (a button, or the joined group it is in):
+  // under it, at least as wide, and drawn as one shape with it (the
+  // panel draws the group open until `closed()`). Under a box (`d.field`),
+  // the menu is that box's list of values, drawn as the box is: each value
+  // starting where the box's text does.
+  /** method drop(items: MenuItem[], d: DropFrom, closed: () => Undefined) => Undefined */
+  drop(items, d, closed) {
+    const r = d.box;
+    // A press on the group itself is its own: it closes the menu (the panel
+    // sees the press), not the menu's press outside.
+    const m = this.contextMenu(items, closed, (e) => inBox(r, e.clientX, e.clientY));
     m.el.classList.add("attached");
-    // Under a box, the menu is that box's list of values, drawn as the box
-    // is: in its type, each value starting where the box's text does.
-    const boxes = listOf(group.querySelector(".ui-input")).map((el) => ({ el, style: getComputedStyle(el) }));
-    for (const box of boxes) {
-      m.el.classList.add("of-field");
-      for (const k of ["font-family", "font-size", "font-weight", "letter-spacing", "text-transform"]) m.el.style.setProperty(k, box.style.getPropertyValue(k));
-    }
-    const r = group.getBoundingClientRect();
+    if (d.field) m.el.classList.add("of-field");
     m.el.style.minWidth = `${r.width}px`;
-    group.classList.add("open");
     // A group in the window's right half drops its menu ending at its right edge.
     m.openBelow(r, r.left + r.width / 2 > innerWidth / 2);
     // Where the menu is wider than the group, the corner it overhangs is its own.
@@ -213,10 +226,9 @@ export class UIKit {
     // Its top edge opens where the group sits on it, so the two are one outline.
     m.el.style.setProperty("--joint-left", `${r.left - mr.left}px`);
     m.el.style.setProperty("--joint-width", `${r.width}px`);
-    const first = m.el.querySelector(".menu-item");
-    for (const box of boxes) for (const f of listOf(first)) {
-      const textLeft = box.el.getBoundingClientRect().left + parseFloat(box.style.getPropertyValue("border-left-width")) + parseFloat(box.style.getPropertyValue("padding-left"));
-      m.el.style.setProperty("--field-text", `${Math.max(0, textLeft - f.getBoundingClientRect().left)}px`);
+    if (d.field) for (const f of listOf(m.el.querySelector(".menu-item"))) {
+      const inset = parseFloat(getComputedStyle(m.el).getPropertyValue("--field-inset")) || FIELD_INSET;
+      m.el.style.setProperty("--field-text", `${Math.max(0, r.left + inset - f.getBoundingClientRect().left)}px`);
     }
   }
 
@@ -246,19 +258,55 @@ export class UIKit {
   }
 }
 
-// A panel's controls' state, by key: lists' selection and scroll, trees'
-// expanded node ids.
-/** function noLists() => Map<String, {sel: Number, scroll: Number}> */
+// Whether (x, y) is in `r`.
+/** function inBox(r: DOMRect, x: Number, y: Number) => Boolean */
+function inBox(r, x, y) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; }
+
+// The box of the element listening for `e` (its `target…` facts).
+/** function boxOf(e: Ev) => DOMRect */
+function boxOf(e) {
+  const left = e.targetLeft, top = e.targetTop, width = e.targetWidth, height = e.targetHeight;
+  return { left, top, width, height, right: left + width, bottom: top + height, x: left, y: top };
+}
+
+// A list's state, by key: its selection, its scroll and height (as the
+// list last said), and where a dragged row would drop (a list of at most
+// one: none, no drag).
+/** type ListState = {
+ *   sel: Number,
+ *   scroll: Number,
+ *   height: Number,
+ *   drop: DropTarget[],
+ *   dragging: Boolean,
+ * } */
+/** function noLists() => Map<String, ListState> */
 function noLists() { return new Map(); }
 /** function noExpanded() => Map<String, Map<String, Boolean>> */
 function noExpanded() { return new Map(); }
-/** function noMovers() => Map<String, (Number, DomEvent<El>) => Undefined> */
+/** function noMovers() => Map<String, (Number, Ev) => Undefined> */
 function noMovers() { return new Map(); }
 /** function noTree() => UINode[] */
 function noTree() { return []; }
 // A tree's folders opened or closed by hand (true: open), by id.
 /** function noToggled() => Map<String, Boolean> */
 function noToggled() { return new Map(); }
+// The joined groups' boxes as last pressed, by the group's path.
+/** function noGroups() => Map<String, DOMRect> */
+function noGroups() { return new Map(); }
+
+// What a panel's view asks of its panel: a menu dropping from a box
+// (`closed` when it closes), and that menu closed.
+/** type ViewHost = {
+ *   drop: (MenuItem[], DropFrom, () => Undefined) => Undefined,
+ *   closeMenu: () => Undefined,
+ * } */
+// A menu's box to drop from, and whether it is a box's list of values.
+/** type DropFrom = {box: DOMRect, field: Boolean} */
+// A joined group a control is in (a list of at most one): its path, and
+// whether it holds a box.
+/** type Joined = {path: String, field: Boolean} */
+
+let panelBodies = 0;
 
 class Panel {
   constructor(kit, id, title, place, onClose) {
@@ -268,17 +316,13 @@ class Panel {
     this.place = place;
     /** this.onClose: (() => Undefined) | Null */
     this.onClose = onClose;
-    // Per-key control state: a list's selection and scroll, how the arrow
-    // keys move it, and a tree's expanded nodes.
-    this.lists = noLists();
-    this.movers = noMovers();
-    this.expanded = noExpanded();
-    this.shownTree = noTree(); // the tree shown: a list of at most one
     this.el = document.createElement("div");
     this.el.className = `panel panel-${place}`;
     this.el.tabIndex = -1;
     this.body = document.createElement("div");
     this.body.className = "panel-body";
+    panelBodies += 1;
+    this.body.id = `panel-body-${panelBodies}`;
     this.backdrop = place === "dialog" ? document.createElement("div") : null;
     if (place === "sidebar" || place === "left" || place === "right" || place === "dialog") {
       const head = document.createElement("div");
@@ -297,6 +341,9 @@ class Panel {
     else if (place === "left") kit.left.appendChild(this.el);
     else if (place === "right") kit.right.appendChild(this.el);
     else if (place === "bar") kit.bar.appendChild(this.el);
+    // Its contents, drawn into its body (in the page now).
+    this.contents = new PanelView({ drop: (items, d, closed) => { kit.drop(items, d, closed); }, closeMenu: () => { kit.closeMenu(); } });
+    this.contents.attach(domBackend(this.body.id));
   }
 
   // Take the close button, Escape and a dialog's backdrop (once, after
@@ -365,192 +412,374 @@ class Panel {
     within(head, ".x").before(box);
   }
 
-  // The keyboard to the control keyed `key`, or to the first control.
-  focus(key) {
-    for (const el of listOf(this.body.querySelector(`[data-key="${CSS.escape(key)}"]`))) el.focus();
-  }
+  // The keyboard to the control keyed `key`, or to the first control (the
+  // panel itself when it has none).
+  focus(key) { this.contents.focus(key); }
   focusFirst() {
-    for (const el of [...listOf(this.body.querySelector("input, select, button, .ui-list")), this.el].slice(0, 1)) el.focus();
+    const first = firstControl(this.contents.shownTree);
+    if (first.length === 0) this.el.focus();
+    for (const key of first) this.contents.focus(key);
+  }
+
+  render(tree) { this.contents.render(tree); }
+}
+
+// A panel's contents: the tree of elements it was last given, drawn by the
+// tree library (../tree) onto a backend, and the state of its controls by
+// key: lists' selection and scroll, trees' expanded nodes, the menu open
+// from a button.
+export class PanelView {
+  /** method constructor(host: ViewHost) => Undefined */
+  constructor(host) {
+    this.host = host;
+    this.lists = noLists();
+    this.movers = noMovers();
+    this.expanded = noExpanded();
+    this.groups = noGroups();
+    this.shownTree = noTree(); // the tree shown: a list of at most one
+    // The keyed control to focus on the next flush (a list of at most
+    // one), and the group (or button) whose menu is open.
+    /** this.focusOn: String[] */
+    this.focusOn = [];
+    /** this.dropped: String[] */
+    this.dropped = [];
+    // Lists whose selection is to be scrolled into view on the next flush.
+    /** this.reveal: String[] */
+    this.reveal = [];
+    // Whether the last view described a one-time property (focus, a
+    // scroll), to be taken back by a flush at once (see `flush`).
+    this.once = false;
+    // The tree it is drawn by, once attached to a backend (a list of at
+    // most one).
+    /** this.ui: Ui[] */
+    this.ui = [];
+  }
+
+  // Draw it on `backend` from now on.
+  /** method attach(backend: Backend) => Undefined */
+  attach(backend) {
+    this.ui = [mount(backend, (b) => { this.view(b); })];
   }
 
   render(tree) {
     this.shownTree = [tree];
-    const had = focusIn(this.body);
-    this.body.replaceChildren(this.build(tree));
-    // The keyed control that had the keyboard has it again, its selection
-    // as it was.
-    for (const f of had) {
-      for (const el of listOf(this.body.querySelector(`[data-key="${CSS.escape(f.key)}"]`))) {
-        el.focus();
-        // (A control without a text selection refuses one.)
-        try { el.selectionStart = f.start; el.selectionEnd = f.end; } catch {}
-      }
+    this.flush();
+  }
+
+  // Draw now. A one-time property (`focus`, `scrollTop`) acts when it
+  // changes, so a flush that described one is followed by one that
+  // doesn't: the next request is a change again.
+  flush() {
+    for (const ui of this.ui) {
+      ui.flush();
+      if (this.once) { this.once = false; ui.flush(); }
     }
   }
 
-  /** function build(n: UINode) => El */
-  build(n) {
-    if (n.kind === "row") return withClass(this.kids(div("ui-row"), n.children), n.props.class);
-    if (n.kind === "col") return withClass(this.kids(div("ui-col"), n.children), n.props.class);
-    if (n.kind === "spacer") return div("ui-spacer");
-    if (n.kind === "text") return textEl(n.props, n.text);
-    if (n.kind === "button") return buttonEl(n.props, n.label);
-    if (n.kind === "toggle") return toggleEl(n.props, n.label);
-    if (n.kind === "checkbox") return checkboxEl(n.props, n.label);
-    if (n.kind === "input") return this.inputEl(n.props);
-    if (n.kind === "textarea") return textareaEl(n.props);
-    if (n.kind === "select") return selectEl(n.props);
-    if (n.kind === "list") return this.list(n.rows);
-    return this.treeView(n.key, n.nodes, n.none);
-  }
-  kids(el, children) {
-    for (const c of children) el.appendChild(this.build(c));
-    return el;
+  // Draw on the next frame.
+  mark() {
+    for (const ui of this.ui) ui.mark();
   }
 
-  inputEl(p) {
-    const el = document.createElement("input");
-    el.className = "ui-input";
-    el.dataset.key = p.key;
-    el.value = p.value;
-    el.placeholder = p.placeholder;
-    el.setAttribute("spellcheck", "false");
-    if (p.grow) el.style.flex = "1 1 0";
-    el.oninput = (_e) => { p.onInput(el.value); };
-    el.onkeydown = (e) => {
+  // The keyboard to the control keyed `key`.
+  focus(key) {
+    this.focusOn = [key];
+    this.flush();
+  }
+
+  /** method view(b: Builder) => Undefined */
+  view(b) {
+    for (const n of this.shownTree) this.build(b, n, []);
+    // A focus asked for a key no longer drawn is dropped.
+    this.focusOn = [];
+    this.reveal = [];
+  }
+
+  // `key`'s focus, if it was asked for.
+  /** method focusing(b: Builder, key: String) => Undefined */
+  focusing(b, key) {
+    if (!this.focusOn.includes(key)) return;
+    b.prop("focus", "true");
+    this.once = true;
+  }
+
+  /** method build(b: Builder, n: UINode, group: Joined[]) => Undefined */
+  build(b, n, group) {
+    if (n.kind === "row" || n.kind === "col") {
+      const cls = (n.kind === "row" ? "ui-row" : "ui-col") + classes(n.props.class);
+      // A joined group (`ui-joined`): its controls drawn as one shape, a
+      // menu from one of them dropping from all of it.
+      const joined = n.kind === "row" && n.props.class.split(" ").includes("ui-joined");
+      const g = groupKey(n);
+      b.open("div", "", cls + (joined && this.dropped.includes(g) ? " open" : ""));
+      if (joined) {
+        // Its box, as it is pressed (before the press's click on a control
+        // in it opens a menu).
+        b.on("mousedown", (e) => { this.groups.set(g, boxOf(e)); });
+        const field = n.children.some((c) => c.kind === "input");
+        for (const c of n.children) this.build(b, c, [{ path: g, field }]);
+      } else for (const c of n.children) this.build(b, c, group);
+      b.close();
+      return;
+    }
+    if (n.kind === "spacer") { b.leaf("div", "", "ui-spacer", ""); return; }
+    if (n.kind === "text") { textNode(b, n.props, n.text); return; }
+    if (n.kind === "button") { this.button(b, n.props, n.label, group); return; }
+    if (n.kind === "toggle") {
+      const p = n.props;
+      b.leaf("button", p.key, "ui-toggle" + (p.on ? " on" : ""), n.label);
+      b.attr("data-key", p.key);
+      titled(b, p.title);
+      b.on("click", (_e) => { p.onChange(!p.on); });
+      this.focusing(b, p.key);
+      return;
+    }
+    if (n.kind === "checkbox") {
+      const p = n.props;
+      b.open("label", p.key, "ui-check" + (p.disabled ? " disabled" : ""));
+      titled(b, p.title);
+      b.leaf("input", "box", "", "");
+      b.attr("type", "checkbox");
+      b.attr("data-key", p.key);
+      b.prop("checked", String(p.checked));
+      b.prop("disabled", String(p.disabled));
+      b.on("change", (e) => { p.onChange(e.checked); });
+      this.focusing(b, p.key);
+      b.leaf("span", "label", "", n.label);
+      b.close();
+      return;
+    }
+    if (n.kind === "input") { this.input(b, n.props); return; }
+    if (n.kind === "textarea") {
+      const p = n.props;
+      b.leaf("textarea", p.key, "ui-textarea", "");
+      b.attr("data-key", p.key);
+      b.attr("rows", String(p.rows));
+      if (p.placeholder !== "") b.attr("placeholder", p.placeholder);
+      b.prop("value", p.value);
+      b.on("input", (e) => { p.onInput(e.value); });
+      b.on("keydown", (e) => { if (p.onKey(e)) e.preventDefault(); });
+      this.focusing(b, p.key);
+      return;
+    }
+    if (n.kind === "select") {
+      const p = n.props;
+      b.open("select", p.key, "ui-select");
+      b.attr("data-key", p.key);
+      p.labels.forEach((label, i) => {
+        b.leaf("option", String(i), "", label);
+        b.attr("value", String(i));
+      });
+      b.prop("value", String(p.selected));
+      b.on("change", (e) => { p.choose(Number(e.value)); });
+      this.focusing(b, p.key);
+      b.close();
+      return;
+    }
+    if (n.kind === "list") { this.list(b, n.rows); return; }
+    this.treeView(b, n.key, n.nodes, n.none);
+  }
+
+  /** method button(b: Builder, p: ButtonProps, label: String, group: Joined[]) => Undefined */
+  button(b, p, label, group) {
+    // A `field` button is part of a box beside it (a ▾ for its values):
+    // drawn as the box is, not as a button.
+    b.leaf("button", "", p.field ? "ui-field-button" : "ui-button" + (p.primary ? " primary" : ""), label);
+    b.prop("disabled", String(p.disabled));
+    titled(b, p.title);
+    b.on("click", (e) => {
+      p.onClick(e);
+      for (const items of p.menu) this.dropFrom(items(), e, `button:${label}`, group);
+    });
+  }
+
+  // A button's menu (pressed by `e`; `own`: the button's key), dropping
+  // from its group (or from it, in none); a second press on it closes the
+  // menu instead.
+  /** method dropFrom(items: MenuItem[], e: Ev, own: String, group: Joined[]) => Undefined */
+  dropFrom(items, e, own, group) {
+    const key = group.map((g) => g.path).at(0) ?? own;
+    if (this.dropped.includes(key)) { this.host.closeMenu(); return; }
+    const box = group.flatMap((g) => found(this.groups.get(g.path))).at(0) ?? boxOf(e);
+    this.dropped = [key];
+    this.flush();
+    this.host.drop(items, { box, field: group.some((g) => g.field) }, () => {
+      this.dropped = this.dropped.filter((d) => d !== key);
+      this.flush();
+    });
+  }
+
+  /** method input(b: Builder, p: InputProps) => Undefined */
+  input(b, p) {
+    b.leaf("input", p.key, "ui-input", "");
+    b.attr("data-key", p.key);
+    if (p.placeholder !== "") b.attr("placeholder", p.placeholder);
+    b.attr("spellcheck", "false");
+    if (p.grow) b.style("flex", "1 1 0");
+    b.prop("value", p.value);
+    b.on("input", (e) => { p.onInput(e.value); });
+    b.on("keydown", (e) => {
       if (p.onKey(e)) { e.preventDefault(); return; }
-      if (e.key === "Enter") { e.preventDefault(); p.onEnter(el.value, e); }
+      if (e.key === "Enter") { e.preventDefault(); p.onEnter(e.value, e); }
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         for (const key of p.list) { e.preventDefault(); this.listMove(key, e.key === "ArrowDown" ? 1 : -1, e); }
       }
-    };
-    return el;
+    });
+    this.focusing(b, p.key);
   }
 
   // A virtualised list: only the rows in sight are drawn. Its selection and
-  // scroll live in the panel, by key.
-  list(r) {
+  // scroll are kept by key.
+  /** method list(b: Builder, r: Rows) => Undefined */
+  list(b, r) {
     const key = r.key;
     const n = r.count;
-    const st = this.lists.get(key) ?? { sel: 0, scroll: 0 };
+    const st = this.lists.get(key) ?? { sel: 0, scroll: 0, height: 0, drop: [], dragging: false };
     this.lists.set(key, st);
     // A selection the plugin moves (the explorer following the active file)
     // is scrolled into view.
-    const moved = r.selected.some((s) => s !== st.sel);
+    if (r.selected.some((s) => s !== st.sel)) this.reveal.push(key);
     for (const s of r.selected) st.sel = s;
     st.sel = Math.max(0, Math.min(n - 1, st.sel));
     // A header is not selected: the first row past it is.
     while (st.sel < n - 1 && r.header(st.sel)) st.sel++;
-    const el = withClass(div("ui-list"), r.class);
-    el.tabIndex = 0;
-    el.dataset.key = key;
-    const inner = div("ui-list-inner");
-    inner.style.height = `${n * ROW_H}px`;
-    el.appendChild(inner);
-    /** let drawn: DrawnRow[] */
-    let drawn = []; // the rows drawn, by index
-    // A row, at `at` px; `jump` runs first when it is pressed.
-    const rowEl = (i, at, cls, jump) => {
-      const rw = div("ui-list-row" + (i === st.sel ? " sel" : "") + (r.marked(i) ? " marked" : "") + (r.header(i) ? " header" : "") + cls);
-      rw.style.top = `${at}px`;
-      rw.appendChild(this.build(r.row(i)));
-      // Mark the selection in place: redrawing here would replace the row
-      // under the pointer, and its click would never arrive.
-      rw.onmousedown = (e) => {
-        jump();
-        e.preventDefault();
-        st.sel = i;
-        for (const d of drawn) setClass(d.el, "sel", d.i === i);
-        el.focus({ preventScroll: true });
-        r.onSelect(i, "mouse", e);
-        if (e.button === 0) for (const d of r.drop) dragFrom(e, i, d);
-      };
-      rw.ondblclick = (e) => { r.onActivate(i, "double", e); };
-      rw.oncontextmenu = (e) => { e.preventDefault(); st.sel = i; draw(); r.onContext(i, { x: e.clientX, y: e.clientY }); };
-      if (r.activateOnClick) rw.onclick = (e) => { if (e.detail <= 1) r.onActivate(i, "click", e); };
-      return { i, el: rw };
-    };
-    // Dragging row `i`: past a few pixels it drags; the row under the
-    // pointer that `canDrop` accepts (or the empty space below the rows: the
-    // list itself, onto none) is marked `.drop-target`; letting go there
-    // drops.
-    const dragFrom = (e, i, d) => {
-      const x0 = e.clientX, y0 = e.clientY;
-      let dragging = false;
-      /** let target: DropTarget[] */
-      let target = []; // where it would drop: a list of at most one
-      const mark = () => {
-        for (const x of drawn) setClass(x.el, "drop-target", target.some((t) => t.onto.includes(x.i)));
-        setClass(el, "drop-target", target.some((t) => t.onto.length === 0));
-      };
-      const move = (ev) => {
-        if (!dragging && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 5) return;
-        if (!dragging) { dragging = true; el.classList.add("dragging"); }
-        const hit = listOf(document.elementFromPoint(ev.clientX, ev.clientY));
-        const under = drawn.filter((x) => hit.some((h) => x.el.contains(h)));
-        const onto = under.length > 0 ? [{ onto: under.map((x) => x.i).slice(0, 1) }] : hit.some((h) => el.contains(h)) ? [{ onto: [] }] : [];
-        target = onto.filter((t) => d.canDrop(i, t.onto));
-        mark();
-      };
-      const up = (_ev) => {
-        window.removeEventListener("mousemove", move);
-        window.removeEventListener("mouseup", up);
-        el.classList.remove("dragging");
-        const dropped = dragging ? target : [];
-        target = [];
-        mark();
-        for (const t of dropped) d.onDrop(i, t.onto);
-      };
-      window.addEventListener("mousemove", move);
-      window.addEventListener("mouseup", up);
-    };
-    const draw = () => {
-      const h0 = el.clientHeight > 0 ? el.clientHeight : 300;
-      const scroll = el.scrollTop;
-      const first = Math.max(0, Math.floor(scroll / ROW_H) - 5);
-      const last = Math.min(n, first + Math.ceil(h0 / ROW_H) + 10);
-      const rows = [];
-      for (let i = first; i < last; i++) rows.push(rowEl(i, i * ROW_H, "", () => {}));
-      // Pinned rows go over the rows they cover. A press on one scrolls
-      // its folder back to where it is (under the rows pinned above it).
-      const chain = r.depth.flatMap((depth) => pinnedAt(depth, n, Math.floor(scroll / ROW_H)));
-      chain.forEach((i, k) => {
-        rows.push(rowEl(i, scroll + k * ROW_H, " sticky" + (k === chain.length - 1 ? " last" : ""), () => { el.scrollTop = (i - k) * ROW_H; }));
-      });
-      drawn = rows;
-      inner.replaceChildren(...rows.map((x) => x.el));
-    };
-    el.onscroll = (_e) => { st.scroll = el.scrollTop; draw(); };
-    el.onkeydown = (e) => {
-      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); this.listMove(key, e.key === "ArrowDown" ? 1 : -1, e); }
-      else if (e.key === "PageDown" || e.key === "PageUp") { e.preventDefault(); this.listMove(key, (e.key === "PageDown" ? 1 : -1) * Math.floor(el.clientHeight / ROW_H), e); }
-      else if (e.key === "Enter") { e.preventDefault(); if (n > 0) r.onActivate(st.sel, "key", e); }
-      else r.onKey(e, st.sel);
-    };
+    // The rows that fit (before the list has said its height: a guess).
+    const height = st.height > 0 ? st.height : 300;
+    const page = Math.max(1, Math.floor(height / ROW_H));
     // In a tree, as many rows as the selected row has ancestors may be
-    // pinned over the top.
-    const show = () => {
+    // pinned over the top: the selection is shown under them.
+    if (this.reveal.includes(key)) {
       const top = st.sel * ROW_H;
-      const pin = r.depth.filter((_d) => st.sel < n).map((depth) => depth(st.sel) * ROW_H).reduce((a, b) => a + b, 0);
-      if (top - pin < el.scrollTop) el.scrollTop = Math.max(0, top - pin);
-      else if (top + ROW_H > el.scrollTop + el.clientHeight) el.scrollTop = top + ROW_H - el.clientHeight;
-    };
+      const pin = r.depth.filter((_d) => st.sel < n).map((depth) => depth(st.sel) * ROW_H).reduce((a, x) => a + x, 0);
+      if (top - pin < st.scroll) st.scroll = Math.max(0, top - pin);
+      else if (top + ROW_H > st.scroll + height) st.scroll = top + ROW_H - height;
+    }
+    b.open("div", key, "ui-list" + classes(r.class) + (st.dragging ? " dragging" : "") + (st.drop.some((t) => t.onto.length === 0) ? " drop-target" : ""));
+    b.attr("tabindex", "0");
+    b.attr("data-key", key);
+    if (this.reveal.includes(key)) { b.prop("scrollTop", String(st.scroll)); this.once = true; }
+    this.focusing(b, key);
+    b.on("resize", (e) => { st.height = e.targetHeight; this.mark(); });
+    b.on("scroll", (e) => { st.scroll = e.scrollTop; this.mark(); });
+    // The point under the selected row, for a menu the keys open.
+    const below = (e) => ({ x: e.targetLeft + 12, y: e.targetTop + (st.sel + 1) * ROW_H - st.scroll });
+    b.on("keydown", (e) => {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); this.listMove(key, e.key === "ArrowDown" ? 1 : -1, e); }
+      else if (e.key === "PageDown" || e.key === "PageUp") { e.preventDefault(); this.listMove(key, (e.key === "PageDown" ? 1 : -1) * page, e); }
+      else if (e.key === "Enter") { e.preventDefault(); if (n > 0) r.onActivate(st.sel, "key", e); }
+      else r.onKey(e, st.sel, below(e));
+    });
     this.movers.set(key, (d, e) => {
       // Past header rows, the way it moves; none but headers that way: it
       // stays.
       let i = Math.max(0, Math.min(n - 1, st.sel + d));
       while (i >= 0 && i < n && r.header(i)) i += Math.sign(d);
       if (i >= 0 && i < n) st.sel = i;
-      show();
-      draw();
+      this.reveal.push(key);
+      this.flush();
       if (n > 0) r.onSelect(st.sel, "key", e);
     });
-    requestAnimationFrame((_t) => { el.scrollTop = st.scroll; if (moved) show(); draw(); });
-    draw();
-    return el;
+    b.open("div", "inner", "ui-list-inner");
+    b.style("height", `${n * ROW_H}px`);
+    const first = Math.max(0, Math.floor(st.scroll / ROW_H) - 5);
+    const last = Math.min(n, first + page + 10);
+    for (let i = first; i < last; i++) this.listRow(b, r, st, i, `r${i}`, i * ROW_H, "", () => {});
+    // Pinned rows go over the rows they cover. A press on one scrolls
+    // its folder back to where it is (under the rows pinned above it).
+    const chain = r.depth.flatMap((depth) => pinnedAt(depth, n, Math.floor(st.scroll / ROW_H)));
+    chain.forEach((i, k) => {
+      this.listRow(b, r, st, i, `pin${k}`, st.scroll + k * ROW_H, " sticky" + (k === chain.length - 1 ? " last" : ""), () => {
+        st.scroll = (i - k) * ROW_H;
+        this.reveal.push(key);
+      });
+    });
+    b.close();
+    b.close();
+  }
+
+  // Row `i` of a list, keyed `rowKey`, at `at` px; `jump` runs first when
+  // it is pressed.
+  /** method listRow(
+   *   b: Builder,
+   *   r: Rows,
+   *   st: ListState,
+   *   i: Number,
+   *   rowKey: String,
+   *   at: Number,
+   *   cls: String,
+   *   jump: () => Undefined,
+   * ) => Undefined */
+  listRow(b, r, st, i, rowKey, at, cls, jump) {
+    const onto = st.drop.some((t) => t.onto.includes(i));
+    b.open("div", rowKey, "ui-list-row" + (i === st.sel ? " sel" : "") + (r.marked(i) ? " marked" : "") + (r.header(i) ? " header" : "") + (onto ? " drop-target" : "") + cls);
+    b.style("top", `${at}px`);
+    b.on("mousedown", (e) => {
+      jump();
+      e.preventDefault();
+      st.sel = i;
+      this.focusOn = [r.key];
+      this.flush();
+      r.onSelect(i, "mouse", e);
+      if (e.button === 0) for (const d of r.drop) this.dragFrom(r, st, e, i, at, d);
+    });
+    b.on("dblclick", (e) => { r.onActivate(i, "double", e); });
+    b.on("contextmenu", (e) => {
+      e.preventDefault();
+      st.sel = i;
+      this.flush();
+      r.onContext(i, { x: e.clientX, y: e.clientY });
+    });
+    if (r.activateOnClick) b.on("click", (e) => { if (e.detail <= 1) r.onActivate(i, "click", e); });
+    this.build(b, r.row(i), []);
+    b.close();
+  }
+
+  // Dragging row `i` (pressed by `e`, its row drawn `at` px down the
+  // list): past a few pixels it drags; the row under the pointer that
+  // `canDrop` accepts (or the empty space below the rows: the list itself,
+  // onto none) is marked `.drop-target`; letting go there drops. Where the
+  // pointer is, is found from the list's own layout: the row pressed says
+  // where the list's rows start.
+  /** method dragFrom(
+   *   r: Rows,
+   *   st: ListState,
+   *   e: Ev,
+   *   i: Number,
+   *   at: Number,
+   *   d: RowDrop,
+   * ) => Undefined */
+  dragFrom(r, st, e, i, at, d) {
+    const x0 = e.clientX, y0 = e.clientY;
+    const left = e.targetLeft, right = e.targetLeft + e.targetWidth;
+    // The list's top on screen: the row's, less how far down the list it is.
+    const top = e.targetTop - (at - st.scroll);
+    const height = st.height;
+    let dragging = false;
+    const under = (x, y) => {
+      if (x < left || x >= right || y < top || y >= top + height) return [];
+      const n = r.count;
+      const chain = r.depth.flatMap((depth) => pinnedAt(depth, n, Math.floor(st.scroll / ROW_H)));
+      const k = Math.floor((y - top) / ROW_H);
+      const row = k < chain.length ? chain.slice(k, k + 1) : [Math.floor((y - top + st.scroll) / ROW_H)].filter((j) => j < n);
+      return [{ onto: row }];
+    };
+    drag(e, (m) => {
+      if (!dragging && Math.hypot(m.clientX - x0, m.clientY - y0) < 5) return;
+      dragging = true;
+      st.dragging = true;
+      st.drop = under(m.clientX, m.clientY).filter((t) => d.canDrop(i, t.onto));
+      this.flush();
+    }, (_u) => {
+      const dropped = dragging ? st.drop : [];
+      st.dragging = false;
+      st.drop = [];
+      this.flush();
+      for (const t of dropped) d.onDrop(i, t.onto);
+    });
   }
 
   // Move a list's selection `d` rows (the key `e` that moved it).
+  /** method listMove(key: String, d: Number, e: Ev) => Undefined */
   listMove(key, d, e) {
     for (const move of found(this.movers.get(key))) move(d, e);
   }
@@ -558,11 +787,17 @@ class Panel {
   // A tree: its open folders' children shown under them; which are open is
   // kept by id: a folder opened or closed by hand stays so, else it is as
   // its node says (`open`).
-  treeView(key, nodes, none) {
+  /** method treeView(
+   *   b: Builder,
+   *   key: String,
+   *   nodes: Branch[],
+   *   none: (Ev, Point) => Undefined,
+   * ) => Undefined */
+  treeView(b, key, nodes, none) {
     const toggled = this.expanded.get(key) ?? noToggled();
     this.expanded.set(key, toggled);
     const shown = treeRows(nodes, toggled, 0);
-    return this.list(rowsOf({
+    this.list(b, rowsOf({
       ...listProps(key, shown, (t, _i) => row({ ...BOX, class: "ui-tree-row" }, [
         text({ ...TEXT, class: "ui-tree-indent" }, " ".repeat(t.depth * 2) + (t.b.leaf ? "  " : t.isOpen ? "▾ " : "▸ ")),
         t.b.label,
@@ -574,18 +809,36 @@ class Panel {
         // A folder opens or closes on its first click.
         if (how === "double") return;
         toggled.set(t.b.id, !t.isOpen);
-        for (const n of this.shownTree) this.render(n);
         this.focus(key);
       },
       onSelect: (t, _i, _how, _e) => { t.b.select(); },
-      onKey: (e, sel, _i) => { if (sel.length === 0) none(e); for (const t of sel) t.b.key(e); },
+      onKey: (e, sel, _i, at) => { if (sel.length === 0) none(e, at); for (const t of sel) t.b.key(e, at); },
       onContext: (t, _i, at) => { t.b.context(at); },
     }));
   }
 }
 
-// A list row drawn: its index and element.
-/** type DrawnRow = {i: Number, el: El} */
+// A joined group's key: its controls' keys (or kinds), so that the group
+// is the same one from render to render.
+/** function groupKey(n: UINode) => String */
+function groupKey(n) {
+  if (n.kind !== "row") return "";
+  return n.children.map((c) => (c.kind === "input" || c.kind === "textarea" || c.kind === "toggle" || c.kind === "checkbox" ? c.props.key : c.kind === "button" ? c.label : c.kind)).join("|");
+}
+
+// The key of the first control in `nodes` (a list of at most one).
+/** function firstControl(nodes: UINode[]) => String[] */
+function firstControl(nodes) {
+  for (const n of nodes) {
+    const keys = n.kind === "row" || n.kind === "col" ? firstControl(n.children)
+      : n.kind === "input" || n.kind === "textarea" || n.kind === "toggle" || n.kind === "checkbox" || n.kind === "select" ? [n.props.key]
+      : n.kind === "list" ? [n.rows.key]
+      : n.kind === "tree" ? [n.key] : [];
+    if (keys.length > 0) return keys;
+  }
+  return [];
+}
+
 // Where a dragged row would drop: onto a row, or (none) below the rows.
 /** type DropTarget = {onto: Number[]} */
 // A tree's row: its node, how deep, and whether it is open.
@@ -630,103 +883,20 @@ function ancestorsOf(depth, i) {
   return out;
 }
 
-// `el` with the classes `cls` (space-separated) added.
-/** function withClass(el: El, cls: String) => El */
-function withClass(el, cls) {
-  for (const c of cls.split(" ")) if (c !== "") el.classList.add(c);
-  return el;
+// The classes `cls` (space-separated) to add to a node's own.
+/** function classes(cls: String) => String */
+function classes(cls) {
+  return cls.split(" ").filter((c) => c !== "").map((c) => ` ${c}`).join("");
 }
 
-/** function textEl(p: TextProps, s: String) => El */
-function textEl(p, s) {
-  const el = document.createElement("span");
-  el.className = "ui-text" + (p.dim ? " dim" : "") + (p.mono ? " mono" : "") + (p.bold ? " bold" : "");
-  el.textContent = s;
+// A title (none when empty).
+/** function titled(b: Builder, title: String) => Undefined */
+function titled(b, title) { if (title !== "") b.attr("title", title); }
+
+/** function textNode(b: Builder, p: TextProps, s: String) => Undefined */
+function textNode(b, p, s) {
+  b.leaf("span", "", "ui-text" + (p.dim ? " dim" : "") + (p.mono ? " mono" : "") + (p.bold ? " bold" : "") + classes(p.class), s);
   // A theme key ("syntax.type") or a CSS colour.
-  for (const c of p.color) el.style.color = color(c) ?? c;
-  el.title = p.title;
-  return withClass(el, p.class);
-}
-
-/** function buttonEl(p: ButtonProps, label: String) => El */
-function buttonEl(p, label) {
-  const el = document.createElement("button");
-  // A `field` button is part of a box beside it (a ▾ for its values):
-  // drawn as the box is, not as a button.
-  el.className = p.field ? "ui-field-button" : "ui-button" + (p.primary ? " primary" : "");
-  el.textContent = label;
-  el.disabled = p.disabled;
-  el.title = p.title;
-  el.onclick = (e) => { p.onClick(e); };
-  return el;
-}
-
-/** function toggleEl(p: ToggleProps, label: String) => El */
-function toggleEl(p, label) {
-  const el = document.createElement("button");
-  el.className = "ui-toggle" + (p.on ? " on" : "");
-  el.dataset.key = p.key;
-  el.textContent = label;
-  el.title = p.title;
-  el.onclick = (_e) => { p.onChange(!p.on); };
-  return el;
-}
-
-/** function checkboxEl(p: CheckboxProps, label: String) => El */
-function checkboxEl(p, label) {
-  const el = document.createElement("label");
-  el.className = "ui-check" + (p.disabled ? " disabled" : "");
-  el.title = p.title;
-  const c = document.createElement("input");
-  c.type = "checkbox";
-  c.dataset.key = p.key;
-  c.checked = p.checked;
-  c.disabled = p.disabled;
-  c.onchange = (_e) => { p.onChange(c.checked); };
-  el.appendChild(c);
-  el.appendChild(document.createTextNode(label));
-  return el;
-}
-
-/** function textareaEl(p: TextareaProps) => El */
-function textareaEl(p) {
-  const el = document.createElement("textarea");
-  el.className = "ui-textarea";
-  el.dataset.key = p.key;
-  el.setAttribute("rows", String(p.rows));
-  el.value = p.value;
-  el.placeholder = p.placeholder;
-  el.oninput = (_e) => { p.onInput(el.value); };
-  el.onkeydown = (e) => { if (p.onKey(e)) e.preventDefault(); };
-  return el;
-}
-
-/** function selectEl(p: Choice) => El */
-function selectEl(p) {
-  const el = document.createElement("select");
-  el.className = "ui-select";
-  el.dataset.key = p.key;
-  p.labels.forEach((label, i) => {
-    const op = document.createElement("option");
-    op.value = String(i);
-    op.textContent = label;
-    el.appendChild(op);
-  });
-  el.value = String(p.selected);
-  el.onchange = (_e) => { p.choose(Number(el.value)); };
-  return el;
-}
-
-// The keyed control in `body` that has the keyboard, and its selection: a
-// list of at most one.
-function focusIn(body) {
-  const active = document.activeElement;
-  if (active === null || !body.contains(active)) return [];
-  return found(active.dataset.key).map((key) => ({ key, start: active.selectionStart, end: active.selectionEnd }));
-}
-
-function div(cls) {
-  const d = document.createElement("div");
-  d.className = cls;
-  return d;
+  for (const c of p.color) b.style("color", color(c) ?? c);
+  titled(b, p.title);
 }

@@ -224,7 +224,6 @@ async function main() {
     panel: (o) => app.ui.panel(o),
     shown: (id) => app.ui.shown(id),
     menu: (items, at) => { app.ui.menu(items, at); },
-    dropdown: (items, anchor) => { app.ui.dropdown(items, anchor); },
     terminals: (states) => { app.terminals.states(states); },
     runInTerminal: (command, resume) => app.runInTerminal(command, resume),
   };

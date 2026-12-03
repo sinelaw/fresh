@@ -477,7 +477,7 @@
 // ---------------------------------------------------------------- panel UI
 //
 // What a panel shows (ui.js): a tree of elements, each built by its
-// kind's function from its props, every prop given (start from the kind's
+// kind's function from its props (handlers get the tree library's `Ev`), every prop given (start from the kind's
 // defaults: `button({ ...BUTTON, onClick }, "Save")`). A `key` names a
 // control across renders: its focus, caret and (a list's or a tree's)
 // selection, scroll and expansion are kept by it. A list of at most one
@@ -495,12 +495,16 @@
  *   title: String,
  * } */
 // `field`: part of a box beside it (a ▾ for its values), drawn as the box is.
+// `menu`: a menu it drops (a list of at most one: its items, made as it
+// is pressed), under it or under the joined group (a row of class
+// `ui-joined`) it is in.
 /** type ButtonProps = {
  *   primary: Boolean,
  *   field: Boolean,
  *   disabled: Boolean,
  *   title: String,
- *   onClick: (DomEvent<El>) => Undefined,
+ *   menu: (() => MenuItem[])[],
+ *   onClick: (Ev) => Undefined,
  * } */
 // A compact on/off button, as in find bars: [Aa] [ab] [.*].
 /** type ToggleProps = {
@@ -518,8 +522,8 @@
  *   grow: Boolean,
  *   list: String[],
  *   onInput: (String) => Undefined,
- *   onEnter: (String, DomEvent<El>) => Undefined,
- *   onKey: (DomEvent<El>) => Boolean,
+ *   onEnter: (String, Ev) => Undefined,
+ *   onKey: (Ev) => Boolean,
  * } */
 // Text of several lines (Enter is a new line), `rows` tall.
 /** type TextareaProps = {
@@ -528,7 +532,7 @@
  *   value: String,
  *   placeholder: String,
  *   onInput: (String) => Undefined,
- *   onKey: (DomEvent<El>) => Boolean,
+ *   onKey: (Ev) => Boolean,
  * } */
 /** type CheckboxProps = {
  *   key: String,
@@ -563,7 +567,7 @@
 // `marked` rows are in a multiple selection (drawn as selected). A tree's
 // rows (`depth` given) keep the rows of the folders holding the top
 // visible row pinned at the top. `onKey` gets the selected item (none in
-// an empty list). `drop`: rows can be dragged onto rows (or empty space
+// an empty list), and the point under it (for a menu the key opens). `drop`: rows can be dragged onto rows (or empty space
 // below them: none).
 /** type ListDrop<T> = {canDrop: (T, T[]) => Boolean, onDrop: (T, T[]) => Undefined} */
 /** type ListProps<T> = {
@@ -576,10 +580,10 @@
  *   depth: ((T) => Number)[],
  *   header: (T) => Boolean,
  *   marked: (T) => Boolean,
- *   onSelect: (T, Number, String, DomEvent<El>) => Undefined,
- *   onActivate: (T, Number, String, DomEvent<El>) => Undefined,
+ *   onSelect: (T, Number, String, Ev) => Undefined,
+ *   onActivate: (T, Number, String, Ev) => Undefined,
  *   onContext: (T, Number, Point) => Undefined,
- *   onKey: (DomEvent<El>, T[], Number) => Undefined,
+ *   onKey: (Ev, T[], Number, Point) => Undefined,
  *   drop: ListDrop<T>[],
  * } */
 // A list as ui.js draws it: its rows by index (`count` of them).
@@ -597,10 +601,10 @@
  *   depth: ((Number) => Number)[],
  *   header: (Number) => Boolean,
  *   marked: (Number) => Boolean,
- *   onSelect: (Number, String, DomEvent<El>) => Undefined,
- *   onActivate: (Number, String, DomEvent<El>) => Undefined,
+ *   onSelect: (Number, String, Ev) => Undefined,
+ *   onActivate: (Number, String, Ev) => Undefined,
  *   onContext: (Number, Point) => Undefined,
- *   onKey: (DomEvent<El>, Number) => Undefined,
+ *   onKey: (Ev, Number, Point) => Undefined,
  *   drop: RowDrop[],
  * } */
 
@@ -620,7 +624,7 @@
  *   onActivate: (D, TreeNode<D>) => Undefined,
  *   onSelect: (D, TreeNode<D>) => Undefined,
  *   onContext: (D, TreeNode<D>, Point) => Undefined,
- *   onKey: (DomEvent<El>, D[]) => Undefined,
+ *   onKey: (Ev, D[], Point) => Undefined,
  * } */
 // A tree as ui.js draws it: each node with what it does.
 /** type Branch = {
@@ -632,7 +636,7 @@
  *   activate: () => Undefined,
  *   select: () => Undefined,
  *   context: (Point) => Undefined,
- *   key: (DomEvent<El>) => Undefined,
+ *   key: (Ev, Point) => Undefined,
  * } */
 
 /** type UINode =
@@ -647,7 +651,7 @@
  *   | {kind: "textarea", props: TextareaProps}
  *   | {kind: "select", props: Choice}
  *   | {kind: "list", rows: Rows}
- *   | {kind: "tree", key: String, nodes: Branch[], none: (DomEvent<El>) => Undefined} */
+ *   | {kind: "tree", key: String, nodes: Branch[], none: (Ev, Point) => Undefined} */
 
 // What the UI kit asks of the editor (ui.js): the keyboard back to it,
 // and its panes redrawn (the dock took or gave room).
