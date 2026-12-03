@@ -95,7 +95,10 @@ body {
 /* A dragged tab's landing place (app.tabPress). */
 .tab.drop-before { box-shadow: inset 2px 0 0 var(--accent); }
 .tab.drop-after { box-shadow: inset -2px 0 0 var(--accent); }
-.pane.drop-into > .surface { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* A tab dragged over a split shades all of it, tabs to text, under a frame. */
+.pane { position: relative; }
+.pane.drop-into::after { content: ""; position: absolute; inset: 0; z-index: 30; pointer-events: none;
+  background: color-mix(in srgb, var(--accent) 22%, transparent); outline: 2px solid var(--accent); outline-offset: -2px; }
 .tab-dragging, .tab-dragging * { cursor: grabbing; }
 :is(.pane, .group-host) .tabs { scrollbar-width: none; }
 .tab .x:hover { opacity: 1; }
@@ -162,7 +165,8 @@ body {
 .panel-sidebar { flex: 1 1 0; border-bottom: 1px solid var(--border); }
 .panel-right { flex: 1 1 0; }
 .panel-head { display: flex; justify-content: space-between; padding: 5px 10px; text-transform: uppercase; font-size: var(--ui-font-xs); color: var(--muted); }
-.panel-head .x { cursor: pointer; }
+.panel-head .x { cursor: pointer; padding: 0 4px; border-radius: 3px; font-size: var(--ui-font-sm); line-height: 1; text-transform: none; }
+.panel-head .x:hover { background: var(--hover-bg); color: var(--fg); }
 .panel-head .t { flex: 1; }
 .panel-actions { display: flex; gap: 2px; margin-right: 6px; }
 .panel-action { background: none; border: 0; padding: 0 4px; color: inherit; font: inherit; font-size: var(--ui-font-sm); line-height: 1; cursor: pointer; border-radius: 3px; text-transform: none; }
