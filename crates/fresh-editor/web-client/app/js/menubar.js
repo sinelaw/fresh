@@ -188,7 +188,7 @@ const MENUS = [
     ]),
     sub("Git", [
       cmd("git.log", "Log"), cmd("git.logFile", "Log of Current File"),
-      cmd("git.blame", "Toggle Blame"), cmd("git.diffFile", "Diff Current File"),
+      cmd("git_blame.show_git_blame", "Blame"), cmd("git.diffFile", "Diff Current File"),
       cmd("compare.head", "Compare with Last Commit"), SEP, cmd("git_gutter.git_gutter_refresh", "Refresh"),
     ]),
     sub("Compare", [cmd("compare.files", "Compare Files…"), cmd("compare.next", "Next Difference"), cmd("compare.prev", "Previous Difference")]),

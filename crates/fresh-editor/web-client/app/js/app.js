@@ -2181,6 +2181,8 @@ export class App {
     this.unsaved.schedule(b);
     this.bufferEvent("buffer.synced", b, [], false);
   }
+  // Every split, in layout order.
+  panes() { return panesOf(this.layoutTree); }
   // The split of id `id` (a list of at most one).
   paneById(id) { return panesOf(this.layoutTree).filter((p) => p.id === id); }
   // The views of buffer `b`, in every split.

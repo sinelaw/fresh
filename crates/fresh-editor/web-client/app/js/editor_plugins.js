@@ -18,11 +18,12 @@ import { found, listOf } from "./maybe.js";
 import { filePath } from "./buffer.js";
 import { commandOf, webKey } from "./keymap.js";
 import { asCommand } from "./commands.js";
+import { bufferHandle } from "./host.js";
 import { givenPrompt, givenItem } from "./palette.js";
 
 // The editor's plugins that run here.
 /** const RUNS: Set<String> */
-export const RUNS = new Set(["git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references"]);
+export const RUNS = new Set(["git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame"]);
 
 // The editor's hooks (`editor.on`) this client fires, each with what it
 // fires on: an event of the application's on a buffer, the window's focus,
@@ -71,6 +72,24 @@ function pathExtname(p) {
   const base = pathBasename(p);
   const i = base.lastIndexOf(".");
   return i <= 0 ? "" : base.slice(i);
+}
+
+// The editor's style options (`OverlayOptions`: a virtual line's, an
+// entry's) as this client's Style.
+function styleOf(o) {
+  return {
+    fg: o.fg ?? null, bg: o.bg ?? null, bold: o.bold === true, italic: o.italic === true,
+    underline: o.underline === true, strike: o.strikethrough === true, mono: false, extendToLineEnd: o.extendToLineEnd === true,
+  };
+}
+
+// A virtual buffer's entry (`TextPropertyEntry`) as this client's. The
+// parts this client does not draw yet are refused, not dropped.
+function entryOf(e) {
+  for (const k of ["inlineOverlays", "padToChars", "truncateToChars", "segments"]) {
+    if (e[k] !== undefined && e[k] !== null) throw new Error(`a buffer entry's ${k} is not supported by this client`);
+  }
+  return { text: e.text, props: e.properties ?? {}, style: e.style === undefined || e.style === null ? null : styleOf(e.style) };
 }
 
 // A plugin's handler threw or its promise rejected: said in the console,
@@ -418,6 +437,121 @@ export class EditorPlugins {
         return true;
       },
       getViewState: (bufferId, key) => found(this.viewState.get(bufferId)).flatMap((m) => found(m.get(key))).at(0),
+
+      // ---------------------------------------------------------- splits and virtual buffers
+      getPrimaryCursor: () => {
+        for (const v of listOf(app.view())) {
+          const pos = v.primary.pos;
+          const sel = v.selection();
+          const L = v.buf.held;
+          const i = L.indexOf(pos);
+          return { position: pos, selection: sel === null ? null : { start: sel.start, end: sel.end }, line: i < 0 ? null : listOf(L.firstLine).map((f) => f + i).at(0) ?? null };
+        }
+        return null;
+      },
+      getCursorLine: () => {
+        for (const v of listOf(app.view())) {
+          const L = v.buf.held;
+          const i = L.indexOf(v.primary.pos);
+          return i < 0 ? 0 : listOf(L.firstLine).map((f) => f + i).at(0) ?? 0;
+        }
+        return 0;
+      },
+      // Each split: its buffer and its viewport, in cells as the editor
+      // counts them (this client's character cell and line height).
+      listSplits: () => {
+        const area = document.querySelector("#editor-area");
+        const origin = area === null ? { left: 0, top: 0 } : area.getBoundingClientRect();
+        return app.panes().flatMap((p) => p.shown.slice(0, 1).map((v) => {
+          const m = p.metrics();
+          const r = p.el.getBoundingClientRect();
+          const L = listOf(v.buf.text);
+          const i = L.map((x) => x.indexOf(v.top)).at(0) ?? -1;
+          const topLine = i < 0 ? null : L.flatMap((x) => listOf(x.firstLine)).map((f) => f + i).at(0) ?? null;
+          return {
+            splitId: p.id, bufferId: v.buf.id, label: null,
+            x: Math.round((r.left - origin.left) / m.cw), y: Math.round((r.top - origin.top) / m.lh),
+            width: Math.round(r.width / m.cw), height: Math.round(r.height / m.lh),
+            viewport: { topByte: v.top, topLine, leftColumn: v.left, width: m.cols, height: m.rows },
+          };
+        }));
+      },
+      // Scroll split `splitId` so the row at byte `topByte` is its first.
+      setSplitScroll: (splitId, topByte) => {
+        for (const p of app.paneById(splitId)) {
+          for (const v of p.shown.slice(0, 1)) {
+            if (v.buf.text === null || v.buf.held.indexOf(topByte) < 0) return false;
+            v.setTop(p.topNear(v, topByte), 0);
+            p.scheduleRender();
+            return true;
+          }
+        }
+        return false;
+      },
+      setSplitBuffer: (splitId, bufferId) => {
+        for (const p of app.paneById(splitId)) for (const b of found(app.buffers.get(bufferId))) { p.show(b, false); app.renderAll(); return true; }
+        return false;
+      },
+      // A plugin's buffer, shown in split `splitId` in place of what it
+      // showed (which keeps its tab).
+      createVirtualBufferInExistingSplit: async (o) => {
+        for (const p of app.paneById(o.splitId)) {
+          const b = app.createVirtual({ name: o.name, entries: (o.entries ?? []).map(entryOf), mode: o.mode ?? null, readOnly: o.readOnly === true || o.editingDisabled === true, language: null, keep: false, place: null, lineNumbers: o.showLineNumbers !== false });
+          const v = p.show(b, false);
+          v.opts.lineNumbers = o.showLineNumbers !== false;
+          if (o.lineWrap === true) v.opts.wrap = true;
+          for (const pos of o.initialCursorLine === undefined ? [] : this.lineStart(b.id, o.initialCursorLine)) await app.moveTo(v, pos, { center: false, extend: false, history: false });
+          app.renderAll();
+          return { bufferId: b.id, splitId: p.id };
+        }
+        return null;
+      },
+      setVirtualBufferContent: (bufferId, entries) => {
+        for (const b of found(app.buffers.get(bufferId))) {
+          bufferHandle(app, b).setEntries(entries.map(entryOf));
+          app.renderBuffer(bufferId);
+          return true;
+        }
+        return false;
+      },
+      getTextPropertiesAtCursor: (bufferId) => {
+        for (const b of found(app.buffers.get(bufferId))) for (const v of this.viewOf(bufferId)) return bufferHandle(app, b).propsAt(v.primary.pos);
+        return [];
+      },
+      // Close buffer `bufferId`'s tabs (`force`: unsaved changes are let
+      // go without asking).
+      closeBuffer: (bufferId, force) => {
+        for (const b of found(app.buffers.get(bufferId))) {
+          for (const v of app.viewsOf(b)) {
+            const p = v.pane;
+            if (force === true) { b.discard = true; p.closeView(v); app.dropIfUnshown(b); } else app.closeTab(p, v).catch((e) => { logged(plugin, "closeBuffer", e); });
+          }
+          app.renderAll();
+          return true;
+        }
+        return false;
+      },
+      // The editor's text drawn here is drawn as the plugin's calls are
+      // made: there is nothing to wait for.
+      flush: async () => {},
+      copyToClipboard: (text) => { navigator.clipboard.writeText(text).catch((e) => { logged(plugin, "copyToClipboard", e); }); },
+
+      // ---------------------------------------------------------- virtual lines
+      addVirtualLine: (bufferId, position, text, options, above, namespace, priority) => {
+        for (const k of ["gutterGlyph", "gutterColor", "composeOnly", "textOverlays"]) {
+          if (options[k] !== undefined && options[k] !== null) throw new Error(`addVirtualLine: ${k} is not supported by this client`);
+        }
+        for (const b of found(app.buffers.get(bufferId))) {
+          b.decor.addLine({ ns: `vline:${namespace}`, pos: position, above, text, style: styleOf(options), when: "always", order: priority });
+          app.renderBuffer(bufferId);
+          return true;
+        }
+        return false;
+      },
+      clearVirtualTextNamespace: (bufferId, namespace) => {
+        for (const b of found(app.buffers.get(bufferId))) { b.decor.clearNamespace(`vline:${namespace}`); app.renderBuffer(bufferId); return true; }
+        return false;
+      },
 
       // ---------------------------------------------------------- the gutter and the scrollbar
       // A namespace's marks, as the editor's: one indicator a line, the

@@ -48,8 +48,8 @@ client plugin doing the same is then removed:
 | 2 (done) | diff baselines held by the workspace server (`baseline.*`; loading and diffing are one implementation, `services/diff_baseline.rs`, which the editor's own baselines use too), line indicators, scrollbar markers, view state, cursor and line positions, `getBufferSavedDiff` (the editor's unsaved-change marks, drawn natively from `doc.unsaved`), `after_file_revert` | `git_gutter`, `diff_nav` | `git.js`'s gutter, HEAD watching and change navigation |
 | 3a (done) | prompts (`startPrompt`, suggestions, status; the hooks `prompt_changed`, `prompt_selection_changed`, `prompt_confirmed`, `prompt_cancelled`), `defineMode` (keys read by the server, `keys.parse`), timers, `openFile` | `git_find_file` (`lib/finder.ts`'s prompt) | — |
 | 3b (done) | previews (`previewFileInSplit`, `dismissPreview`), `readFile`, the hooks `lsp_references` and `lsp_implementation` (fired by the client's language-server feature) | `find_references` (`lib/finder.ts`'s preview) | `lsp.js`'s references panel and its own implementation list |
-| 3c | virtual buffers, overlays, splits, prompt toolbars, config | `git_grep`, `git_log`, `git_blame` (`lib/finder.ts`'s panel) | the rest of `git.js` |
-| 4 | composite buffers, widget panels | `code-tour`, `compare_files`, `markdown_compose`, `diagnostics_panel` | `tours.js`, `compare.js`, `markdown.js` |
+| 3c (done) | virtual buffers in a split (`createVirtualBufferInExistingSplit`, `setVirtualBufferContent`, text properties), virtual lines, splits (`listSplits`, `setSplitBuffer`, `setSplitScroll`), `closeBuffer`, `copyToClipboard` | `git_blame` | `git.js`'s blame |
+| 4 | composite buffers, widget panels, prompt toolbars, config | `git_grep`, `git_log` (`lib/finder.ts`'s panel), `code-tour`, `compare_files`, `markdown_compose`, `diagnostics_panel` | the rest of `git.js`, `tours.js`, `compare.js`, `markdown.js` |
 
 Plugin freshness was checked (`git log` per file, and every `editor.*` call
 against `fresh.d.ts`): no shipped plugin calls a removed API. The

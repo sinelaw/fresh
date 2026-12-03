@@ -89,3 +89,19 @@ test("git_find_file's prompt lists the tracked files as typed, and opens the one
   await expect(ed.activeTab).toHaveText(/ascii\.txt×$/);
   expect(ed.consoleErrors).toEqual([]);
 });
+
+test("git_blame shows the file in a blame buffer with a header over each block, and q closes it", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await ed.open("main.rs");
+  await ed.command("Git Blame");
+  await expect(ed.activeTab).toHaveText(/\*blame:main\.rs\*/);
+  await expect(ed.status).toHaveText(/^Git blame: \d+ blocks \| b: blame at parent \| q: close$/);
+  // Each block's header is a virtual line above it, naming the commit.
+  const header = page.locator(".pane.active .surface .row.virtual").first();
+  await expect(header).toContainText(/── [0-9a-f]{7,} \(e2e, .*\) "fixture"/);
+  // The mode's key: back to the file.
+  await ed.press("q");
+  await expect(ed.status).toHaveText("Git blame closed");
+  await expect(ed.activeTab).toHaveText(/main\.rs×$/);
+  expect(ed.consoleErrors).toEqual([]);
+});

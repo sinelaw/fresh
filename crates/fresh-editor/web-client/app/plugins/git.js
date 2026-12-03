@@ -1,54 +1,15 @@
 // Git, through the workspace host's own `git` (so it is the remote's git
 // for a remote workspace). The branch in the status bar, the gutter of
-// changes against HEAD and next / previous change are the editor's own
-// plugins' (git_statusbar, git_gutter, diff_nav: run by
+// changes against HEAD, next / previous change and blame are the editor's
+// own plugins' (git_statusbar, git_gutter, diff_nav, git_blame: run by
 // editor_plugins.js). Here:
-//   * blame, as text at the end of each line (lines edited since the file
-//     was saved show as not committed);
 //   * the log in a panel; a commit's diff in a buffer of its own;
 //   * the diff of the current file, unsaved edits included.
 
-import { mapLines, unifiedDiff } from "../js/diff.js";
+import { unifiedDiff } from "../js/diff.js";
 import * as fresh from "../js/api.js";
-import { found, listOf } from "../js/api.js";
+import { listOf } from "../js/api.js";
 import * as ui from "../js/ui.js";
-
-// A line's blame, at the row's end.
-/** const BLAME: Style */
-const BLAME = { fg: "editor.line_number_fg", bg: null, bold: false, italic: true, underline: false, strike: false, mono: false, extendToLineEnd: false };
-
-// A line's blame (git blame --line-porcelain): its commit, its line in the
-// file on disk, and who, when and why.
-/** type Blamed = {hash: String, line: Number, author: String, time: String, summary: String} */
-
-// One porcelain entry's lines (a header, then "key value" lines).
-/** function blameEntry(lines: String[]) => Blamed | Null */
-function blameEntry(lines) {
-  const head = /^([0-9a-f]{40}) \d+ (\d+)/.exec(lines.length ? lines[0] : "");
-  if (!head) return null;
-  const field = (k) => { const l = lines.find((x) => x.startsWith(`${k} `)); return l ? l.slice(k.length + 1) : ""; };
-  const at = Number(field("author-time"));
-  return {
-    hash: head[1], line: Number(head[2]) - 1, author: field("author"),
-    time: at ? new Date(at * 1000).toISOString().slice(0, 10) : "", summary: field("summary"),
-  };
-}
-
-// Each entry ends with its line's text, tab first.
-/** function parseBlame(text: String) => Blamed[] */
-function parseBlame(text) {
-  /** const out: Blamed[] */
-  const out = [];
-  /** let entry: String[] */
-  let entry = [];
-  for (const l of text.split("\n")) {
-    if (!l.startsWith("\t")) { entry.push(l); continue; }
-    const e = blameEntry(entry);
-    if (e) out.push(e);
-    entry = [];
-  }
-  return out;
-}
 
 export function activate(app) {
   const root = fresh.root(app);
@@ -62,42 +23,6 @@ export function activate(app) {
   // git in the workspace (a restricted workspace refuses it: the command
   // that asked says so).
   const git = (args) => fresh.runProcess(app, "git", args, { cwd: root });
-
-  // ---------------------------------------------------------------- blame
-
-  const blamed = new Set();
-  const blame = async () => {
-    const b = fresh.activeBuffer(app);
-    if (b === null) return;
-    for (const f of fileOf(b)) await blameFile(b, f);
-  };
-  /** const blameFile: (BufferHandle, {path: String, rel: String}) => Promise<Undefined> */
-  const blameFile = async (b, f) => {
-    const file = f.rel;
-    const d = b.decorations("blame");
-    if (blamed.has(b.id)) { blamed.delete(b.id); d.clear(); b.render(); return; }
-    const r = await git(["blame", "--line-porcelain", "--", file]);
-    if (r.code !== 0) { fresh.message(app, r.stderr.trim() || "Not tracked by git"); return; }
-    const L = b.lines();
-    if (L === null || !b.whole()) { fresh.message(app, "Blame needs the whole file"); return; }
-    // Blame describes the file on disk; the buffer's lines map onto it.
-    const disk = (await fresh.read(app, f.path)).replace(/\n$/, "").split("\n");
-    const map = mapLines(disk, fresh.textLines(L));
-    const info = parseBlame(r.stdout);
-    /** const byLine: Map<Number, Blamed> */
-    const byLine = new Map();
-    for (const x of info) byLine.set(x.line, x);
-    d.clear();
-    fresh.textLines(L).forEach((text, i) => {
-      // The line on disk it is (none: changed since), and its blame.
-      const onDisk = map === null ? [i] : found(map.get(i));
-      const x = onDisk.flatMap((k) => found(byLine.get(k)));
-      const note = x.filter((y) => !/^0+$/.test(y.hash)).map((y) => ` ${y.author}, ${y.time} · ${y.summary}`).at(0) ?? " (not committed)";
-      d.inline(L.starts[i] + fresh.byteLen(text), note, { style: BLAME, side: "before", edge: true, when: "always" });
-    });
-    blamed.add(b.id);
-    b.render();
-  };
 
   // ---------------------------------------------------------------- log and diffs
 
@@ -153,6 +78,5 @@ export function activate(app) {
 
   fresh.registerKeyed(app, "git.log", "C-S-g", { title: "Git: Log", hidden: false, run: () => log([]) });
   fresh.register(app, "git.logFile", { title: "Git: Log of Current File", hidden: false, run: async () => { for (const b of listOf(fresh.activeBuffer(app))) await log(fileOf(b).map((f) => f.rel)); } });
-  fresh.register(app, "git.blame", { title: "Git: Toggle Blame", hidden: false, run: blame });
   fresh.register(app, "git.diffFile", { title: "Git: Diff Current File", hidden: false, run: diffFile });
 }
