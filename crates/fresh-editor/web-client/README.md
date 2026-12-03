@@ -434,8 +434,10 @@ Operations:
   it cannot be read
 - `window_state.get`: the plugins' window state for the viewed workspace
   (`editor.getWindowState`), `{state: {plugin: {key: value}}}`, and
-  `window_state.set` (`{plugin, key, value}`; null deletes): kept in the
-  workspace's file as `session_plugin_state`, where the editor's windows
+  `window_state.set` (`{plugin, key, value, workspace?}`; null deletes;
+  `workspace` names another open workspace, the editor's other window, by
+  its id): kept in the workspace's file as `session_plugin_state`, where
+  the editor's windows
   keep theirs, set by the editor's own setter
   (`registry::set_plugin_state`); a server that keeps no workspaces, or a
   workspace not kept, refuses them

@@ -322,14 +322,17 @@ pub struct WindowState {
     pub state: crate::workspace_server::host::registry::PluginState,
 }
 
-/// Set `key` of `plugin`'s window state for the client's workspace (the
-/// editor's `setWindowState`): null deletes it.
+/// Set `key` of `plugin`'s window state for the client's workspace, or
+/// for workspace `workspace` (the editor's `setWindowState`, with its
+/// `windowId`): null deletes it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WindowStateSet {
     pub plugin: String,
     pub key: String,
     #[serde(default)]
     pub value: Option<Value>,
+    #[serde(default)]
+    pub workspace: Option<u64>,
 }
 request!(WindowStateSet, "window_state.set", Empty);
 

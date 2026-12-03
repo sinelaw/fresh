@@ -1755,23 +1755,33 @@ impl Orchestrator {
             // in its file, where the editor's windows keep theirs.
             "window_state.get" | "window_state.set" => {
                 self.known(client)?;
-                let session = self.viewed(client)?;
+                let viewed = self.viewed(client)?;
                 let Some(store) = &self.store else {
                     fail!(
                         Unsupported,
                         "this server keeps no workspaces: a plugin's window state has nowhere to be kept"
                     );
                 };
-                let root = session.ws.root.clone();
-                let stable_id = session.meta().stable_id;
                 let failed = |e: anyhow::Error| err(Code::Failed, format!("{e:#}"));
                 if op == "window_state.get" {
                     let _: msg::WindowStateGet = args(op, m)?;
+                    let root = viewed.ws.root.clone();
+                    let stable_id = viewed.meta().stable_id;
                     json!(msg::WindowState {
                         state: store.plugin_state(&root, &stable_id).map_err(failed)?
                     })
                 } else {
                     let r: msg::WindowStateSet = args(op, m)?;
+                    // Another window's (`setWindowState`'s `windowId`): that
+                    // workspace's, kept as its own window keeps it.
+                    let session = match r.workspace {
+                        None => viewed,
+                        Some(id) => self.workspace(id).ok_or_else(|| {
+                            err(Code::NotFound, format!("no workspace {id} is open"))
+                        })?,
+                    };
+                    let root = session.ws.root.clone();
+                    let stable_id = session.meta().stable_id;
                     store
                         .set_plugin_state(&root, &stable_id, r.plugin, r.key, r.value)
                         .map_err(failed)?;
@@ -2343,6 +2353,41 @@ mod tests {
             Arc::new(fresh_editor_core::model::filesystem::StdFileSystem),
             dir.to_path_buf(),
         ))
+    }
+
+    #[test]
+    fn a_plugin_sets_another_windows_state() {
+        let (state, a_root, b_root) = (
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        );
+        let orch = Orchestrator::new(false, store(state.path()));
+        let (a, b) = (
+            open(&orch, a_root.path(), true),
+            open(&orch, b_root.path(), true),
+        );
+        let (c, _rx) = client(&orch, a.id);
+        orch.dispatch(
+            c,
+            "window_state.set",
+            &json!({"plugin": "p", "key": "k", "value": 1, "workspace": b.id}),
+        )
+        .unwrap();
+        // That window's, not the one viewed.
+        let mine = orch.dispatch(c, "window_state.get", &json!({})).unwrap();
+        assert_eq!(mine["state"], json!({}));
+        let (d, _rx) = client(&orch, b.id);
+        let theirs = orch.dispatch(d, "window_state.get", &json!({})).unwrap();
+        assert_eq!(theirs["state"], json!({"p": {"k": 1}}));
+        // One the server does not hold: refused.
+        let gone = orch.dispatch(
+            c,
+            "window_state.set",
+            &json!({"plugin": "p", "key": "k", "value": 1, "workspace": 999_999}),
+        );
+        assert!(gone.is_err());
+        orch.shutdown();
     }
 
     #[test]

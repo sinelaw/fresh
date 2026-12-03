@@ -391,16 +391,19 @@ export class EditorPlugins {
     return found(this.windowState.get(plugin)).flatMap((m) => found(m.get(key))).at(0);
   }
   // Set plugin `plugin`'s window state `key` (null or undefined: delete
-  // it), here at once and on the server after.
+  // it): this window's here at once and on the server after; another
+  // window's (`windowId`: a workspace the server holds) on the server.
   /** method writeWindowState(plugin: String, key: String, value: Object, windowId: Number | Null) => Boolean */
   writeWindowState(plugin, key, value, windowId) {
-    if (windowId !== null && windowId !== windowOf(this.app)) throw new Error(`setWindowState: this client has no window ${windowId}`);
     for (const why of listOf(this.windowStateRefused)) throw new Error(`setWindowState: ${why}`);
     const kept = value === null || value === undefined ? null : structuredClone(value);
-    const state = this.windowState.get(plugin) ?? new Map();
-    if (kept === null) state.delete(key); else state.set(key, kept);
-    if (state.size === 0) this.windowState.delete(plugin); else this.windowState.set(plugin, state);
-    rpc("window_state.set", { plugin, key, value: kept }).catch((e) => { logged(plugin, "setWindowState", e); });
+    const own = windowId === null || windowId === windowOf(this.app);
+    if (own) {
+      const state = this.windowState.get(plugin) ?? new Map();
+      if (kept === null) state.delete(key); else state.set(key, kept);
+      if (state.size === 0) this.windowState.delete(plugin); else this.windowState.set(plugin, state);
+    }
+    rpc("window_state.set", { plugin, key, value: kept, workspace: own ? null : windowId }).catch((e) => { logged(plugin, "setWindowState", e); });
     return true;
   }
 
