@@ -666,13 +666,27 @@ pub(super) fn build_persisted_window_shells(
                 &dir_context.project_state_dir(&trust_owner),
             ),
         );
+        let connection = std::sync::Arc::new(crate::services::authority::Connection::plain(
+            shell_authority,
+        ));
+        // A local session is a client of the process's workspace server; a
+        // container session holds this placeholder until its plugin
+        // attaches it again.
+        #[cfg(feature = "runtime")]
+        let connection = if ps.authority_spec.is_remote() {
+            connection
+        } else {
+            crate::workspace_server::authority::serve(
+                connection,
+                &ps.root,
+                Some(&shell_resources.config),
+            )
+        };
         let mut shell = crate::app::window::Window::new(
             id,
             ps.label.clone(),
             ps.root.clone(),
-            std::sync::Arc::new(crate::services::authority::Connection::plain(
-                shell_authority,
-            )),
+            connection,
             shell_resources.clone(),
         );
         shell.terminal_width = width;
@@ -988,7 +1002,7 @@ impl Editor {
         // constructed with the authority it runs under — production callers
         // that own a non-local authority pass it straight to
         // `with_working_dir_opts` instead.
-        let connection = Self::local_connection(filesystem, working_dir.as_deref(), &config);
+        let connection = Self::local_connection(filesystem);
         Self::with_working_dir_opts(
             config,
             width,
@@ -1111,7 +1125,7 @@ impl Editor {
             &config.languages,
         );
         crate::config::reload_indent_overrides(&config.languages);
-        let connection = Self::local_connection(filesystem, working_dir.as_deref(), &config);
+        let connection = Self::local_connection(filesystem);
         let mut editor = Self::with_options(
             config,
             width,
@@ -1155,34 +1169,14 @@ impl Editor {
         }
     }
 
-    /// The connection of a local editor on `filesystem`: on a workspace
-    /// server in this process for `working_dir` (plain only without a
-    /// folder, or when the server cannot start).
+    /// The connection of a local editor on `filesystem` (its window makes
+    /// it a client of the process's workspace server).
     fn local_connection(
         filesystem: Arc<dyn FileSystem + Send + Sync>,
-        working_dir: Option<&std::path::Path>,
-        #[cfg_attr(not(feature = "runtime"), allow(unused_variables))] config: &Config,
     ) -> Arc<crate::services::authority::Connection> {
-        let authority = Self::local_authority_with_filesystem(filesystem);
-        #[cfg(feature = "runtime")]
-        if let Some(root) = working_dir {
-            // The editor's files, processes, terminals and documents are
-            // the server's; its local host reaches this filesystem.
-            let fs = authority.filesystem.clone();
-            match crate::workspace_server::authority::on_local_server(authority, root, Some(config))
-            {
-                Ok(connection) => return Arc::new(connection),
-                Err(e) => {
-                    tracing::warn!("local mode without a workspace server: {e:#}");
-                    return Arc::new(crate::services::authority::Connection::plain(
-                        Self::local_authority_with_filesystem(fs),
-                    ));
-                }
-            }
-        }
-        #[cfg(not(feature = "runtime"))]
-        let _ = working_dir;
-        Arc::new(crate::services::authority::Connection::plain(authority))
+        Arc::new(crate::services::authority::Connection::plain(
+            Self::local_authority_with_filesystem(filesystem),
+        ))
     }
 
     /// Create a new editor with custom options
@@ -1668,7 +1662,18 @@ impl Editor {
             spec => spec,
         };
 
-        // The active window references the editor's boot connection.
+        // The active window references the editor's boot connection, as a
+        // client of the process's workspace server; a remote session
+        // restored onto the local boot backend holds it as a placeholder
+        // until it connects.
+        #[cfg(feature = "runtime")]
+        let connection = if active_authority_spec.is_remote()
+            && !connection.authority.session_spec().is_remote()
+        {
+            connection
+        } else {
+            crate::workspace_server::authority::serve(connection, &active_root, Some(&config_arc))
+        };
         let mut active_win = crate::app::window::Window::new(
             active_window_id,
             active_label,

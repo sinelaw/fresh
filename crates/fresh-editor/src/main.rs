@@ -2084,26 +2084,6 @@ fn initialize_app(args: &Args) -> AnyhowResult<SetupState> {
         )),
         workspace_trust.level() == fresh::services::workspace_trust::TrustLevel::Trusted,
     );
-    // Local mode is on a workspace server in this process: the editor's
-    // files, processes, terminals and documents are the server's.
-    let (authority, remote_session) = if remote_info.is_none() && args.workspace_server.is_none() {
-        let fresh::services::authority::Connection {
-            authority,
-            keepalive,
-        } = fresh::workspace_server::authority::on_local_server(
-            authority,
-            &effective_working_dir,
-            None,
-        )
-        .context("cannot start the workspace server")?;
-        (
-            authority,
-            keepalive.into_inner().unwrap_or_else(|e| e.into_inner()),
-        )
-    } else {
-        (authority, remote_session)
-    };
-
     let mut config = if let Some(config_path) = &args.config {
         // Explicit config file overrides layered system
         match config::Config::load_from_file(config_path) {
@@ -3592,20 +3572,10 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
         // The editor's configuration: its language servers among it.
         std::sync::Arc::new(editor_config.clone()),
     )?);
-    let startup_authority = if remote_info.is_some() {
-        std::sync::Arc::new(fresh::services::authority::Connection::plain(authority))
-    } else {
-        // The daemon's editor on its server: the authority it was given is
-        // now the server's local host.
-        drop(authority);
-        let (authority, keepalive) =
-            fresh::workspace_server::authority::on_server(workspace_server.clone(), &working_dir)
-                .context("cannot start the workspace server")?;
-        std::sync::Arc::new(fresh::services::authority::Connection {
-            authority,
-            keepalive: std::sync::Mutex::new(Some(Box::new(keepalive))),
-        })
-    };
+    // Every window of the daemon's editor is a workspace of this server.
+    fresh::workspace_server::authority::set_process_server(workspace_server.clone());
+    let startup_authority =
+        std::sync::Arc::new(fresh::services::authority::Connection::plain(authority));
     let startup_authority = Some(startup_authority);
     #[cfg(feature = "web")]
     if let Some(addr) = &web_addr {

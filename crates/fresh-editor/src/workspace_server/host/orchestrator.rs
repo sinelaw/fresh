@@ -269,6 +269,9 @@ pub struct Orchestrator {
     dirs: Option<crate::config_io::DirectoryContext>,
     /// The trust and environment the hosts' programs run with.
     host_env: authority::HostEnv,
+    /// The workspaces an editor's windows brought, each on the window's own
+    /// backend ([`Self::adopt`]): the editor keeps them, not the registry.
+    adopted: Mutex<std::collections::HashSet<u64>>,
 }
 
 /// How a new workspace's folder is made: a new git worktree, on a new
@@ -362,6 +365,7 @@ impl Orchestrator {
             config: None,
             dirs: None,
             host_env: authority::HostEnv::default(),
+            adopted: Mutex::default(),
         }
     }
 
@@ -587,7 +591,15 @@ impl Orchestrator {
     /// Write the registry down (when there is a store).
     fn save(&self) {
         let Some(store) = &self.store else { return };
-        let sessions: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
+        let adopted = self.adopted.lock().unwrap().clone();
+        let sessions: Vec<Arc<Session>> = self
+            .sessions
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|s| !adopted.contains(&s.id))
+            .cloned()
+            .collect();
         let mut workspaces: Vec<Record> = sessions.iter().map(|s| s.record()).collect();
         workspaces.extend(self.failed.lock().unwrap().values().map(|(r, _)| r.clone()));
         workspaces.sort_by_key(|r| r.id);
@@ -750,6 +762,65 @@ impl Orchestrator {
             None => None,
         };
         Ok((session, agent))
+    }
+
+    /// A workspace at `root` on `host`, a backend an editor window already
+    /// reached (this machine, an SSH connection, a container): the window
+    /// is a client of it from now on. Configured as `config` (none: as
+    /// the editor loads it for the folder). Never one already open, nor
+    /// kept in the registry: the window holds it, and lets it go with
+    /// [`Self::release`].
+    pub fn adopt(
+        &self,
+        host: Arc<Authority>,
+        root: PathBuf,
+        config: Option<&Config>,
+    ) -> Arc<Session> {
+        let config = match config {
+            Some(c) => {
+                crate::workspace_server::host::languages::configure(c);
+                Arc::new(c.clone())
+            }
+            None => self.config_for(&root),
+        };
+        let ws = Arc::new(Workspace {
+            root,
+            authority: host,
+        });
+        let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+        let now = now_ms();
+        let meta = Meta {
+            host: HostSpec::Local,
+            name: None,
+            folder: String::new(),
+            pinned: false,
+            created: now,
+            worked: now,
+            worktree: None,
+            resume: Vec::new(),
+        };
+        // Trusted here: the host's trust, the window's, decides
+        // (`Session::trusted`).
+        let session = Session::new(id, ws, true, meta, self.hub.clone(), &config);
+        self.adopted.lock().unwrap().insert(id);
+        self.sessions.lock().unwrap().insert(id, session.clone());
+        self.hub
+            .broadcast(&json!({"ev": "workspace.added", "workspace": session.entry()}));
+        session
+    }
+
+    /// The window that brought workspace `id` ([`Self::adopt`]) is gone:
+    /// what it ran there stops, its documents are forgotten.
+    pub fn release(&self, id: u64) {
+        if !self.adopted.lock().unwrap().remove(&id) {
+            return;
+        }
+        let Some(session) = self.sessions.lock().unwrap().remove(&id) else {
+            return;
+        };
+        session.shutdown();
+        self.hub
+            .broadcast(&json!({"ev": "workspace.removed", "workspace": id}));
     }
 
     /// Close a workspace: stop everything it runs on its host and forget

@@ -44,6 +44,16 @@ pub struct Authority {
 }
 
 impl Authority {
+    /// An editor window's backend, already reached, as a host: named
+    /// `name`, kept alive by `keepalive`.
+    pub fn adopted(
+        name: String,
+        authority: EditorAuthority,
+        keepalive: Option<Box<dyn std::any::Any + Send>>,
+    ) -> Arc<Self> {
+        Arc::new(Self::new(name, authority, keepalive))
+    }
+
     /// `authority`, named `name`, kept alive by `keepalive` (its connection,
     /// runtime and reconnect task, for a remote one).
     fn new(

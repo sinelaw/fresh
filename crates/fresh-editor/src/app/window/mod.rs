@@ -1507,23 +1507,42 @@ pub(crate) fn build_window_lsp(
     // trust gates spawning. Doing this here (rather than via a later
     // `set_boot_authority`) means the manager is never left pointing at a
     // backend that doesn't match the authority the window was built with.
+    configure_lsp_servers(&mut lsp, &resources.config);
+    point_lsp_at(&mut lsp, authority, bridge);
+    lsp
+}
+
+/// Point a window's language servers at `authority`'s backend: on a
+/// workspace server in this process, its language servers (one set for the
+/// workspace, not a second one here).
+fn point_lsp_at(
+    lsp: &mut LspManager,
+    authority: &crate::services::authority::Authority,
+    #[cfg_attr(not(feature = "runtime"), allow(unused_variables))]
+    bridge: &crate::services::async_bridge::AsyncBridge,
+) {
     lsp.set_long_running_spawner(authority.long_running_spawner.clone());
     lsp.set_path_translation(authority.path_translation.clone());
     lsp.set_filesystem(authority.filesystem.clone());
     lsp.set_workspace_trust(authority.workspace_trust.clone());
-
-    configure_lsp_servers(&mut lsp, &resources.config);
-    // On a workspace server in this process: its language servers, one set
-    // for the workspace, not a second one here.
     #[cfg(feature = "runtime")]
-    if let Some(shared) = authority
-        .shared_docs
-        .as_ref()
-        .and_then(|docs| docs.language_servers(bridge))
-    {
-        lsp.attach(shared);
+    lsp.attach(
+        authority
+            .shared_docs
+            .as_ref()
+            .and_then(|docs| docs.language_servers(bridge)),
+    );
+}
+
+impl Window {
+    /// Put this window on `connection`: its backend, its language servers.
+    pub(crate) fn set_connection(
+        &mut self,
+        connection: std::sync::Arc<crate::services::authority::Connection>,
+    ) {
+        point_lsp_at(&mut self.lsp, &connection.authority, &self.bridge);
+        self.connection = connection;
     }
-    lsp
 }
 
 /// Outcome of [`Window::claim_next_key`].

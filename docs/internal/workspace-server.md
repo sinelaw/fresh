@@ -14,7 +14,7 @@ protocol crate.
 |---|---|
 | `src/workspace_server/host/` | The server: the orchestrator (workspaces, machines, the registry), a workspace's session (documents, terminals, processes, language servers, file watches), the hub that pushes events to clients |
 | `src/workspace_server/protocol/` | The protocol: typed messages (`msg.rs`), the OT primitives (`fresh_editor_core::model::ot`, re-exported), and an async Rust client (`client.rs`) that reaches a server over HTTP or in the same process |
-| `src/workspace_server/authority.rs` | The terminal editor as a client: an `Authority` whose files, processes, terminals and documents go through a server, and `share_documents` for an editor that keeps its own disk access and shares only its documents |
+| `src/workspace_server/authority.rs` | The terminal editor as a client: `serve` makes a window's connection a client of the process's server, in process; `connect` makes the editor a client of a server in another process, over HTTP |
 | `src/workspace_server/http.rs` | The server over HTTP (`web` feature): `POST /api`, `GET /events` (Server-Sent Events), the web client's files and highlighter |
 | `src/app/shared_docs.rs` | The editor's side of a shared document: the buffer's edit journal sent to the server one edit at a time, other clients' edits applied to the buffer |
 | `web-client/` | The thick web client (`app/`), its Playwright suite (`e2e/`), and the part of `build.rs` that embeds it and builds its highlighter (`fresh-highlight-wasm`) for `wasm32-unknown-unknown` |
@@ -27,6 +27,18 @@ protocol crate.
 | `fresh --web [ADDR]` | The session daemon on a server in the same process, serving it over HTTP (Fresh Desktop runs this). Browsers and `fresh -a` terminals share the session's documents. The server runs the language servers the browsers use, and keeps its registry per session (`orchestrator-session-<name>.json`), so the next launch for the directory finds its workspaces whatever port it serves on |
 | `fresh --workspace-server ADDR` | The terminal editor as a client of a running server: files and processes through the server's agent pipe, terminals as server terminals, documents shared |
 | `fresh` | The editor on a server in its own process, as a library (no port): its documents, saves, disk following, terminals and language servers are the server's. The session daemon serves that server over HTTP too with `--web` |
+
+Every window of the terminal editor is a client of one server in its
+process (`process_server`; the session daemon's, which says so with
+`set_process_server`). When a window gets its connection
+(`Editor::adopt_connection`, and the boot windows as they are built), the
+connection's backend, whatever it is (this machine, SSH, a container),
+becomes the host of a workspace of that server at the window's folder
+(`Orchestrator::adopt`), and the window reaches its files, processes,
+terminals, documents and language servers through that workspace
+(`workspace_server::authority::serve`). The workspace goes when the window
+lets its connection go. A remote session not connected yet holds a local
+placeholder, not on the server, until it connects.
 
 One set of language servers runs per workspace, the server's. An editor in
 the same process attaches its language-server manager to it

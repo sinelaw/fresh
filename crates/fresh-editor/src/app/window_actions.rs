@@ -280,7 +280,7 @@ impl crate::app::Editor {
         // Window ids are allocated past every workspace, and a new window's
         // root may already have one on disk: read the registry first.
         self.ensure_all_workspaces_loaded();
-        let connection = self.adopt_connection(connection);
+        let connection = self.adopt_connection(connection, &root);
         let id = WindowId(self.next_window_id);
         self.next_window_id += 1;
 
@@ -443,7 +443,7 @@ impl crate::app::Editor {
         // whether the active authority actually changed and skip the
         // hook/snapshot churn when it didn't.
         let previous_authority_label = self.authority().display_label.clone();
-        let connection = self.adopt_connection(connection);
+        let connection = self.adopt_connection(connection, &root);
 
         let mut resources = self.window_resources();
         // Re-derive the window's `fs_manager` from *its* backend's filesystem
@@ -1659,13 +1659,13 @@ impl crate::app::Editor {
         id: WindowId,
         connection: std::sync::Arc<crate::services::authority::Connection>,
     ) {
-        let connection = self.adopt_connection(connection);
         let Some(descriptor) = self.dormant_remote.remove(&id) else {
             // Raced with a close / a second connect: nothing to promote.
             drop(connection);
             return;
         };
         let root = descriptor.root.clone();
+        let connection = self.adopt_connection(connection, &root);
 
         // Resources rooted at this window's *own* backend filesystem (remote),
         // so its file explorer / quick-open ride the session's backend.
