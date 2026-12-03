@@ -384,6 +384,16 @@ export class EditorPlugins {
     this.tail = r.then(() => undefined, (e) => { logged(plugin, what, e); }).finally(() => { this.busy--; });
   }
 
+  // `f`, a call of `plugin`'s (`what`) the editor answers at once and this
+  // client asks the server, made in order with the commands still being
+  // applied (as `apply`): its answer.
+  /** method inOrder(plugin: String, what: String, f: () => Promise<Object>) => Promise<Object> */
+  inOrder(plugin, what, f) {
+    const answer = this.busy === 0 ? f() : this.tail.then(f);
+    this.apply(plugin, what, () => answer);
+    return answer;
+  }
+
   // Plugin `plugin`'s window state `key` (none: undefined).
   /** method readWindowState(plugin: String, key: String) => Object */
   readWindowState(plugin, key) {
@@ -1073,14 +1083,19 @@ export class EditorPlugins {
       // Paths are the server's, whichever filesystem a plugin names.
       authorityPath: (p) => p,
       localPath: (p) => p,
-      // (Asynchronous here: what the editor answers at once, this client
-      // asks the server; a plugin that awaits it reads it the same.)
-      readFile: async (path) => {
+      // The files are the server's: these answer with a promise of what
+      // the editor answers at once (a plugin awaits them), each made in
+      // the order the plugin made its calls, as the editor makes them.
+      readFile: (path) => this.inOrder(plugin, "readFile", async () => {
         try { return (await rpc("fs.read", { path })).text; } catch (_e) { return null; }
-      },
-      fileExists: async (path) => (await rpc("fs.stat", { path })).exists === true,
+      }),
+      fileExists: (path) => this.inOrder(plugin, "fileExists", async () => {
+        try { return (await rpc("fs.stat", { path })).exists === true; } catch (_e) { return false; }
+      }),
       // A folder's entries, as the editor reads them (`plugin.read_dir`).
-      readDir: async (path) => (await rpc("plugin.read_dir", { path })).entries,
+      readDir: (path) => this.inOrder(plugin, "readDir", async () => {
+        try { return (await rpc("plugin.read_dir", { path })).entries; } catch (_e) { return []; }
+      }),
       utf8ByteLength: (text) => byteLen(text),
       // Each buffer open here (this client is one window).
       listBuffers: (windowId) => {
@@ -1094,7 +1109,7 @@ export class EditorPlugins {
       getWindowState: (key) => this.readWindowState(plugin, key),
       setWindowState: (key, value, windowId) => this.writeWindowState(plugin, key, value, windowId ?? null),
       // A new file (its folders made): false when the path is there.
-      writeFile: async (path, content) => {
+      writeFile: (path, content) => this.inOrder(plugin, "writeFile", async () => {
         try {
           if ((await rpc("fs.stat", { path })).exists === true) return false;
           await rpc("fs.write", { path, text: content });
@@ -1103,7 +1118,7 @@ export class EditorPlugins {
           logged(plugin, "writeFile", e);
           return false;
         }
-      },
+      }),
       getDataDir: () => this.dataDir,
       // The plugin's global state, kept in the editor's data folder by the
       // server (`global_state.*`, as the editor keeps it). Read as the
@@ -1142,18 +1157,14 @@ export class EditorPlugins {
       // The editor's windows: the server's workspaces (this client's the
       // one it views).
       listWindows: () => windowsOf(app),
-      // (Asynchronous here, as `readFile`: in order with the plugin's
-      // other commands, so a process it starts after finds them done.)
-      createDir: (path) => {
-        const done = rpc("plugin.create_dir", { path }).then((r) => r.ok);
-        this.apply(plugin, "createDir", () => done);
-        return done;
-      },
-      replaceFile: (path, content) => {
-        const done = rpc("plugin.replace_file", { path, text: content }).then((r) => r.ok);
-        this.apply(plugin, "replaceFile", () => done);
-        return done;
-      },
+      // (As `readFile`: so a process the plugin starts after finds them
+      // done.)
+      createDir: (path) => this.inOrder(plugin, "createDir", async () => {
+        try { return (await rpc("plugin.create_dir", { path })).ok; } catch (e) { logged(plugin, "createDir", e); return false; }
+      }),
+      replaceFile: (path, content) => this.inOrder(plugin, "replaceFile", async () => {
+        try { return (await rpc("plugin.replace_file", { path, text: content })).ok; } catch (e) { logged(plugin, "replaceFile", e); return false; }
+      }),
       // A process on this computer (the server's), whatever host the
       // workspace is on, as the editor runs it (`proc.run` with `host`),
       // started after the plugin's commands still being applied (a file it

@@ -3230,6 +3230,10 @@ impl JsEditorApi {
     ///
     /// The path may be a file or a directory. Use `fileStat` for more detailed
     /// information.
+    ///
+    /// The web client answers with a promise of the same value (its files
+    /// are the workspace server's), so a plugin that runs there awaits it;
+    /// awaiting the editor's answer costs nothing.
     pub fn file_exists(
         &self,
         #[plugin_api(ts_type = "string | LocalPath | WindowPath | AuthorityPath")]
@@ -3243,6 +3247,10 @@ impl JsEditorApi {
     /// The file is read as a UTF-8 string. Returns `null` if the file does not
     /// exist, cannot be read, or is not valid UTF-8, so binary files cannot be
     /// read this way.
+    ///
+    /// The web client answers with a promise of the same value (its files
+    /// are the workspace server's), so a plugin that runs there awaits it;
+    /// awaiting the editor's answer costs nothing.
     pub fn read_file(
         &self,
         #[plugin_api(ts_type = "string | LocalPath | WindowPath | AuthorityPath")]
@@ -3258,6 +3266,10 @@ impl JsEditorApi {
     /// exists — use `replaceFile` to replace a file deliberately.
     ///
     /// @param content - UTF-8 string to write
+    ///
+    /// The web client answers with a promise of the same value (its files
+    /// are the workspace server's), so a plugin that runs there awaits it;
+    /// awaiting the editor's answer costs nothing.
     pub fn write_file(
         &self,
         #[plugin_api(ts_type = "string | LocalPath | WindowPath | AuthorityPath")]
@@ -3277,6 +3289,10 @@ impl JsEditorApi {
     /// user asked for again. The write is atomic: the content goes to a temp
     /// file which is renamed over the destination, so a reader sees either the
     /// old file or the new one, never a partial one.
+    ///
+    /// The web client answers with a promise of the same value (its files
+    /// are the workspace server's), so a plugin that runs there awaits it;
+    /// awaiting the editor's answer costs nothing.
     pub fn replace_file(
         &self,
         #[plugin_api(ts_type = "string | LocalPath | WindowPath | AuthorityPath")]
@@ -3300,6 +3316,10 @@ impl JsEditorApi {
     ///   const fullPath = editor.pathJoin("/home/user", e.name);
     /// }
     /// ```
+    ///
+    /// The web client answers with a promise of the same value (its files
+    /// are the workspace server's), so a plugin that runs there awaits it;
+    /// awaiting the editor's answer costs nothing.
     #[plugin_api(ts_return = "DirEntry[]")]
     pub fn read_dir<'js>(
         &self,
@@ -3345,6 +3365,10 @@ impl JsEditorApi {
     /// Create a directory (and all parent directories) recursively on the
     /// path's filesystem. Returns true if the directory was created or already
     /// exists.
+    ///
+    /// The web client answers with a promise of the same value (its files
+    /// are the workspace server's), so a plugin that runs there awaits it;
+    /// awaiting the editor's answer costs nothing.
     pub fn create_dir(
         &self,
         #[plugin_api(ts_type = "string | LocalPath | WindowPath | AuthorityPath")]

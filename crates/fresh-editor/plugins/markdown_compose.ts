@@ -653,9 +653,9 @@ editor.on("config_changed", () => {
   }
 });
 
-/** The local file an image link names, or null for a URL, a file that isn't
- * there, one not of an image type, or a document on another machine. A
- * relative path is the document's folder's. */
+/** The local file an image link names, or null for a URL, one not of an
+ * image type, or a document on another machine. A relative path is the
+ * document's folder's. (Whether it is there is `picture`'s to find.) */
 function localImagePath(bufferId: number, target: string): string | null {
   // `![alt](path "title")` and `![alt](<path with spaces>)`.
   let path = target.trim();
@@ -669,12 +669,13 @@ function localImagePath(bufferId: number, target: string): string | null {
     if (!doc) return null;
     path = editor.pathJoin(editor.pathDirname(doc), path);
   }
-  return editor.fileExists(path) ? path : null;
+  return path;
 }
 
 /** The picture of the image at `path`, at most `width` columns wide, or
- * null while there is none: no program for it, it failed, or it is still
- * running (then `bufferId`'s lines are redrawn when it is done). */
+ * null while there is none: no file there, no program for it, it failed, or
+ * it is still running (then `bufferId`'s lines are redrawn when it is
+ * done). */
 function picture(bufferId: number, path: string, width: number): Picture | null {
   if (!externalImageProgramsOn()) return null;
   const tool = rendererFor(IMAGE_RENDERER);
@@ -686,7 +687,10 @@ function picture(bufferId: number, path: string, width: number): Picture | null 
   pictureCache.set(key, "pending");
   const values: Record<string, string> = { file: path, width: String(width), height: String(IMAGE_MAX_ROWS) };
   const args = tool.args.map((a) => a.replace(/\{(file|width|height)\}/g, (_m, name: string) => values[name]));
-  editor.captureProgramImage(tool.command, args, width, IMAGE_MAX_ROWS).then(
+  // No file there: no picture (asked before the program is run on it).
+  const draw = async (): Promise<Picture | null> =>
+    (await editor.fileExists(path)) ? await editor.captureProgramImage(tool.command, args, width, IMAGE_MAX_ROWS) : null;
+  draw().then(
     (drawn) => {
       pictureCache.set(key, drawn);
       editor.refreshLines(bufferId);
@@ -714,10 +718,10 @@ const INPUT_FILE_SLOTS = 16;
 let nextInputSlot = 0;
 let inputDirReady = false;
 
-function writeInputFile(lang: string, source: string): string | null {
+async function writeInputFile(lang: string, source: string): Promise<string | null> {
   const dir = editor.pathJoin(editor.getDataDir(), "markdown_compose", "renderer-input");
   if (!inputDirReady) {
-    editor.createDir(editor.localPath(dir));
+    await editor.createDir(editor.localPath(dir));
     inputDirReady = true;
   }
   // Named with the language as its extension, for a tool that reads the
@@ -725,7 +729,7 @@ function writeInputFile(lang: string, source: string): string | null {
   const ext = lang.replace(/[^a-z0-9_+-]/gi, "") || "txt";
   const file = editor.pathJoin(dir, `input-${nextInputSlot}.${ext}`);
   nextInputSlot = (nextInputSlot + 1) % INPUT_FILE_SLOTS;
-  return editor.replaceFile(editor.localPath(file), source) ? file : null;
+  return (await editor.replaceFile(editor.localPath(file), source)) ? file : null;
 }
 
 /** `{file}`, `{width}`, `{lang}` and `{source}` in an argument, each
@@ -935,7 +939,7 @@ async function runExternal(
 ): Promise<ToolRow[] | null | undefined> {
   let file = "";
   if (tool.args.some((a) => a.includes("{file}"))) {
-    const written = writeInputFile(lang, source);
+    const written = await writeInputFile(lang, source);
     if (written === null) return null;
     file = written;
   }

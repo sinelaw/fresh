@@ -6797,6 +6797,10 @@ interface EditorAPI {
 	* 
 	* The path may be a file or a directory. Use `fileStat` for more detailed
 	* information.
+	* 
+	* The web client answers with a promise of the same value (its files
+	* are the workspace server's), so a plugin that runs there awaits it;
+	* awaiting the editor's answer costs nothing.
 	*/
 	fileExists(path: string | LocalPath | WindowPath | AuthorityPath): boolean;
 	/**
@@ -6805,12 +6809,20 @@ interface EditorAPI {
 	* The file is read as a UTF-8 string. Returns `null` if the file does not
 	* exist, cannot be read, or is not valid UTF-8, so binary files cannot be
 	* read this way.
+	* 
+	* The web client answers with a promise of the same value (its files
+	* are the workspace server's), so a plugin that runs there awaits it;
+	* awaiting the editor's answer costs nothing.
 	*/
 	readFile(path: string | LocalPath | WindowPath | AuthorityPath): string | null;
 	/**
 	* Write file contents to a NEW file on the path's filesystem. Parent
 	* directories are created as needed. Returns false if the path already
 	* exists — use `replaceFile` to replace a file deliberately.
+	* 
+	* The web client answers with a promise of the same value (its files
+	* are the workspace server's), so a plugin that runs there awaits it;
+	* awaiting the editor's answer costs nothing.
 	* 
 	* @param content - UTF-8 string to write
 	*/
@@ -6825,6 +6837,10 @@ interface EditorAPI {
 	* user asked for again. The write is atomic: the content goes to a temp
 	* file which is renamed over the destination, so a reader sees either the
 	* old file or the new one, never a partial one.
+	* 
+	* The web client answers with a promise of the same value (its files
+	* are the workspace server's), so a plugin that runs there awaits it;
+	* awaiting the editor's answer costs nothing.
 	*/
 	replaceFile(path: string | LocalPath | WindowPath | AuthorityPath, content: string): boolean;
 	/**
@@ -6841,6 +6857,10 @@ interface EditorAPI {
 	*   const fullPath = editor.pathJoin("/home/user", e.name);
 	* }
 	* ```
+	* 
+	* The web client answers with a promise of the same value (its files
+	* are the workspace server's), so a plugin that runs there awaits it;
+	* awaiting the editor's answer costs nothing.
 	*/
 	readDir(path: string | LocalPath | WindowPath | AuthorityPath): DirEntry[];
 	/**
@@ -6864,6 +6884,10 @@ interface EditorAPI {
 	* Create a directory (and all parent directories) recursively on the
 	* path's filesystem. Returns true if the directory was created or already
 	* exists.
+	* 
+	* The web client answers with a promise of the same value (its files
+	* are the workspace server's), so a plugin that runs there awaits it;
+	* awaiting the editor's answer costs nothing.
 	*/
 	createDir(path: string | LocalPath | WindowPath | AuthorityPath): boolean;
 	/**
