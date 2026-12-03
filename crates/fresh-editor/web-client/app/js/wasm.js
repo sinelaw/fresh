@@ -41,6 +41,7 @@ const enc = new TextEncoder();
  *   uri_from_path: (Number, Number) => Number,
  *   uri_to_path: (Number, Number) => Number,
  *   sync_map: (Number, Number, Number) => Number,
+ *   entries_normalize: (Number, Number) => Number,
  * } */
 export class Wasm {
   // `module`: the compiled module `exports` are an instance's of.
@@ -130,6 +131,14 @@ export function fileUriToPath(w, uri) { return withText(w, uri, (p, n) => w.str(
 export function syncMap(w, anchors, line) {
   const bytes = encodeFields([wordField(anchors.length), ...anchors.flatMap((a) => [wordField(a[0]), wordField(a[1])])]);
   return withBytes(w, bytes, (p, n) => w.words(w.x.sync_map(p, n, line)))[0];
+}
+
+// A plugin's virtual buffer entries as the editor lays them into the
+// buffer (fresh-core `TextPropertyEntry::from_plugin`, then
+// `normalize_widths`), as the plugin API's entries.
+/** function normalizeEntries(w: Wasm, entries: Object[]) => Object[] */
+export function normalizeEntries(w, entries) {
+  return JSON.parse(withText(w, JSON.stringify(entries), (p, n) => w.str(w.x.entries_normalize(p, n))));
 }
 
 // A list argument's parts (`hl_regions`, `hl_build`): a u32 word, or a

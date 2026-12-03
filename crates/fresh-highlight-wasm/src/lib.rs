@@ -846,5 +846,38 @@ pub unsafe extern "C" fn uri_to_path(ptr: *const u8, len: u32) -> *const u8 {
     })
 }
 
+// ---------------------------------------------------------------- entries
+
+/// A virtual buffer's entries as the editor lays them into the buffer
+/// (fresh-core `TextPropertyEntry::normalize_widths`: segments joined,
+/// truncated, padded, inline overlays in bytes of the final text), each
+/// read as the editor reads a plugin's (`TextPropertyEntry::from_plugin`:
+/// one that is not an entry is left out). In: a JSON array of the plugin's
+/// entries; out: `[len u32][utf8]` of the JSON array of the entries laid
+/// out, null (with the error) when the input is not a JSON array.
+///
+/// # Safety
+/// `ptr` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn entries_normalize(ptr: *const u8, len: u32) -> *const u8 {
+    with(|m| {
+        // SAFETY: the caller's contract.
+        let out = unsafe { text(ptr, len) }.and_then(|json| {
+            let given: Vec<serde_json::Value> =
+                serde_json::from_str(json).map_err(|e| e.to_string())?;
+            let entries: Vec<_> = given
+                .iter()
+                .filter_map(fresh_core::text_property::TextPropertyEntry::from_plugin)
+                .map(|mut e| {
+                    e.normalize_widths();
+                    e
+                })
+                .collect();
+            serde_json::to_string(&entries).map_err(|e| e.to_string())
+        });
+        converted(m, out)
+    })
+}
+
 #[cfg(test)]
 mod tests;

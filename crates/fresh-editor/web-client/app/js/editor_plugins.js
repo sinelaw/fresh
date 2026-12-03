@@ -20,7 +20,7 @@ import { commandOf, webKey } from "./keymap.js";
 import { asCommand } from "./commands.js";
 import { bufferHandle } from "./host.js";
 import { lspPosition } from "./app.js";
-import { pathToFileUri, fileUriToPath, syncMap } from "./wasm.js";
+import { pathToFileUri, fileUriToPath, syncMap, normalizeEntries } from "./wasm.js";
 import { givenPrompt, givenItem } from "./palette.js";
 import { insOp, delOp, movedRanges } from "./ot.js";
 import { byteLen } from "./utf8.js";
@@ -123,6 +123,7 @@ function styleOf(o) {
   return {
     fg: o.fg ?? null, bg: o.bg ?? null, bold: o.bold === true, italic: o.italic === true,
     underline: o.underline === true, strike: o.strikethrough === true, mono: false, extendToLineEnd: o.extendToLineEnd === true,
+    reverse: o.reversed === true, url: typeof o.url === "string" ? o.url : null,
   };
 }
 
@@ -133,13 +134,18 @@ function partsOf(overlays) {
   return (overlays ?? []).map((o) => ({ start: o.start, end: o.end, style: styleOf(o) }));
 }
 
-// A virtual buffer's entry (`TextPropertyEntry`) as this client's. The
-// parts this client does not draw yet are refused, not dropped.
-function entryOf(e) {
-  for (const k of ["inlineOverlays", "padToChars", "truncateToChars", "segments"]) {
-    if (e[k] !== undefined && e[k] !== null) throw new Error(`a buffer entry's ${k} is not supported by this client`);
-  }
-  return { text: e.text, props: e.properties ?? {}, style: e.style === undefined || e.style === null ? null : styleOf(e.style) };
+// A plugin's virtual buffer entries (`TextPropertyEntry`s) as this
+// client's, laid out by the editor's own code (`normalizeEntries`: one
+// that is not an entry left out; segments joined, truncated, padded, inline
+// overlays in bytes of the text).
+/** function entriesOf(app: App, given: Object[] | Null) => Entry[] */
+function entriesOf(app, given) {
+  return normalizeEntries(app.wasm, given ?? []).map((e) => ({
+    text: e.text,
+    props: e.properties ?? {},
+    style: e.style === undefined ? null : styleOf(e.style),
+    inline: (e.inlineOverlays ?? []).map((o) => ({ start: o.start, end: o.end, style: styleOf(o.style), props: o.properties ?? {} })),
+  }));
 }
 
 // A plugin's handler threw or its promise rejected: said in the console,
@@ -820,7 +826,7 @@ export class EditorPlugins {
   /** method createInSplit(o: Object) => Promise<{bufferId: Number, splitId: Number | Null}> */
   async createInSplit(o) {
     const app = this.app;
-    const entries = (o.entries ?? []).map(entryOf);
+    const entries = entriesOf(app, o.entries);
     const make = () => {
       const b = app.createVirtual({ name: o.name, entries, mode: o.mode ?? null, readOnly: o.readOnly === true || o.editingDisabled === true, language: null, keep: false, place: null, lineNumbers: o.showLineNumbers !== false });
       for (const id of listOf(o.panelId ?? null)) this.panelIds.set(id, b.id);
@@ -1377,7 +1383,7 @@ export class EditorPlugins {
       // showed (which keeps its tab).
       createVirtualBufferInExistingSplit: async (o) => {
         for (const p of app.paneById(o.splitId)) {
-          const b = app.createVirtual({ name: o.name, entries: (o.entries ?? []).map(entryOf), mode: o.mode ?? null, readOnly: o.readOnly === true || o.editingDisabled === true, language: null, keep: false, place: null, lineNumbers: o.showLineNumbers !== false });
+          const b = app.createVirtual({ name: o.name, entries: entriesOf(app, o.entries), mode: o.mode ?? null, readOnly: o.readOnly === true || o.editingDisabled === true, language: null, keep: false, place: null, lineNumbers: o.showLineNumbers !== false });
           const v = p.show(b, false);
           v.opts.lineNumbers = o.showLineNumbers !== false;
           if (o.lineWrap === true) v.opts.wrap = true;
@@ -1399,7 +1405,7 @@ export class EditorPlugins {
         const target = o.splitId === undefined || o.splitId === null ? [app.activePane] : app.paneById(o.splitId);
         for (const pane of target) {
           const lineNumbers = o.showLineNumbers === true;
-          const b = app.createVirtual({ name: o.name, entries: (o.entries ?? []).map(entryOf), mode: o.mode ?? null, readOnly: o.readOnly === true || o.editingDisabled === true, language: null, keep: false, place: null, lineNumbers });
+          const b = app.createVirtual({ name: o.name, entries: entriesOf(app, o.entries), mode: o.mode ?? null, readOnly: o.readOnly === true || o.editingDisabled === true, language: null, keep: false, place: null, lineNumbers });
           b.indentGuides = [o.indentationGuide === true];
           for (const v of app.showBufferIn(pane, b, "tab", { preview: null, focus: true })) {
             v.opts.lineNumbers = lineNumbers;
@@ -1446,7 +1452,7 @@ export class EditorPlugins {
       },
       setVirtualBufferContent: (bufferId, entries) => {
         for (const b of found(app.buffers.get(bufferId))) {
-          bufferHandle(app, b).setEntries(entries.map(entryOf));
+          bufferHandle(app, b).setEntries(entriesOf(app, entries));
           app.renderBuffer(bufferId);
           return true;
         }
@@ -1617,11 +1623,9 @@ export class EditorPlugins {
       copyToClipboard: (text) => { navigator.clipboard.writeText(text).catch((e) => { logged(plugin, "copyToClipboard", e); }); },
 
       // ---------------------------------------------------------- overlays
-      // A namespace's styled ranges (the parts this client does not draw
-      // are refused, not dropped).
+      // A namespace's styled ranges (`reversed` swapping the colours, a
+      // `url` making the text a link, as the terminal editor's OSC 8 one).
       addOverlay: (bufferId, namespace, start, end, options) => {
-        if (options.reversed === true) throw new Error("addOverlay: reversed is not supported by this client");
-        if (options.url !== undefined && options.url !== null) throw new Error("addOverlay: url is not supported by this client");
         for (const b of found(app.buffers.get(bufferId))) {
           b.decor.addOverlay({ ns: `ov:${namespace}`, start, end, style: styleOf(options), when: options.composeOnly === true ? "compose" : "always", mark: false, above: false, fgOnCollision: options.fgOnCollisionOnly === true });
           app.renderBuffer(bufferId);

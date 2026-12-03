@@ -1599,6 +1599,7 @@ dependencies = [
  "fresh-highlight",
  "fresh-markers",
  "proptest",
+ "serde_json",
  "syntect",
  "unicode-segmentation",
  "unicode-width",

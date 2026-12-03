@@ -125,24 +125,19 @@ type TextPropertyEntry = {
 	inlineOverlays?: Array<InlineOverlay>;
 	/**
 	* Pad this entry's text with spaces to this many columns (Unicode
-	* codepoints) when drawing. No-op when the text already has at least
-	* this many codepoints. Applied before overlays are resolved.
-	*
-	* **Render-only**: the padding is applied at draw time, so
-	* `getBufferText()` returns the unpadded text you supplied. Column
-	* alignment cannot be checked by reading the buffer back — if you need
-	* that, embed real spaces with `padEnd` instead.
+	* codepoints). No-op when the text already has at least this many
+	* codepoints. Applied before overlays are resolved, when the entry is
+	* laid into the buffer: the padding is part of the buffer's text, and
+	* `getBufferText()` returns it.
 	*/
 	padToChars?: number;
 	/**
 	* Truncate this entry's text to at most this many columns (Unicode
-	* codepoints) when drawing. When the budget is greater than 3 the
-	* truncated tail is replaced with `...`; when it is 3 or less the text
-	* is cut at exactly the budget. Applied before `padToChars` and before
-	* overlays are resolved.
-	*
-	* **Render-only**, like `padToChars`: `getBufferText()` returns the full
-	* untruncated text.
+	* codepoints). When the budget is greater than 3 the truncated tail
+	* is replaced with `...`; when it is 3 or less the text is cut at
+	* exactly the budget. Applied before `padToChars` and before overlays
+	* are resolved, when the entry is laid into the buffer: `getBufferText()`
+	* returns the truncated text.
 	*/
 	truncateToChars?: number;
 	/**

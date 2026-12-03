@@ -47,7 +47,7 @@
 
 import { byteLen, byteToIdx, isLow } from "./utf8.js";
 import { applies, active } from "./layout.js";
-import { synAt, cssFor, styleKey, drawnOf, restyler, asMarkup, cssOf, EMPTY } from "./paint.js";
+import { synAt, cssFor, styleKey, drawnOf, restyler, asMarkup, cssOf, linkAttrs, EMPTY } from "./paint.js";
 import { within, escapeHtml } from "./dom.js";
 import { poolOf, take, sameDrawn } from "./pool.js";
 import { some, listOf } from "./maybe.js";
@@ -312,16 +312,16 @@ function walk(ctx, a, z, syn) {
     const text = L.lines[li], ls = L.starts[li], le = L.lineEnd(li);
     const { act, rev, inl } = ctx.lineInfo(li);
     const spans = syn(li);
-    let run = "", at = 0, key = "", style = "";
+    let run = "", at = 0, key = "", style = "", link = "";
     const flush = () => {
       if (!run) return;
-      out += `<span data-p="${at}"${style ? ` style="${style}"` : ""}>${escapeHtml(run)}</span>`;
+      out += `<span data-p="${at}"${style ? ` style="${style}"` : ""}${link}>${escapeHtml(run)}</span>`;
       shown = true;
       run = "";
     };
     const put = (ch, p, st) => {
       const k = styleKey(st);
-      if (k !== key || !run) { flush(); key = k; style = k === PLAIN ? "" : cssFor(st, k); at = p; }
+      if (k !== key || !run) { flush(); key = k; style = k === PLAIN ? "" : cssFor(st, k); link = linkAttrs(st); at = p; }
       run += ch;
     };
     const inline = (p, side) => {

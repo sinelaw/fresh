@@ -18,7 +18,8 @@
 
 // A style as drawn: CSS colours (null for none) and attributes. `mono` is
 // inline code; `markup` a document's markup shown as written (on a line
-// holding a cursor), drawn dim; `wavy` a diagnostic's underline colour.
+// holding a cursor), drawn dim; `wavy` a diagnostic's underline colour;
+// `reverse` swaps the colours; `url`: the text is a link to it.
 /** type Drawn = {
  *   fg: String | Null,
  *   bg: String | Null,
@@ -27,6 +28,8 @@
  *   underline: Boolean,
  *   strike: Boolean,
  *   mono: Boolean,
+ *   reverse: Boolean,
+ *   url: String | Null,
  *   markup: Boolean,
  *   wavy: String | Null,
  * } */
@@ -162,7 +165,8 @@
 
 // A decoration's style: its colours (none: the text's own) and the
 // attributes it turns on. `mono` is inline code;
-// `extendToLineEnd` carries an overlay's background to the row's end.
+// `extendToLineEnd` carries an overlay's background to the row's end;
+// `reverse` swaps the colours; `url` makes the text a link.
 /** type Style = {
  *   fg: Color | Null,
  *   bg: Color | Null,
@@ -172,6 +176,8 @@
  *   strike: Boolean,
  *   mono: Boolean,
  *   extendToLineEnd: Boolean,
+ *   reverse: Boolean,
+ *   url: String | Null,
  * } */
 
 // `mark`: the line is marked on the scrollbar in the style's background;
@@ -640,7 +646,10 @@
 
 // A piece of a virtual buffer's text: `props` are the plugin's own (read
 // back with `propsAt`), `style` overlays it.
-/** type Entry = {text: String, props: Dict<String>, style: Style | Null} */
+/** type Entry = {text: String, props: Dict<String>, style: Style | Null, inline: EntryPart[]} */
+// A styled byte range of an entry's text (its `inlineOverlays`, laid out),
+// with the props it adds there.
+/** type EntryPart = {start: Number, end: Number, style: Style, props: Dict<String>} */
 
 // A virtual buffer (`fresh.createVirtual`): `mode` names the keys
 // that apply in it (`fresh.defineMode`), `keep` keeps it while no view

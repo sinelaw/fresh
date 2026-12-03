@@ -33,7 +33,7 @@ import { insOp, delOp, found, listOf } from "../js/api.js";
 
 // An inlay hint.
 /** const HINT: Style */
-const HINT = { fg: "editor.line_number_fg", bg: null, bold: false, italic: true, underline: false, strike: false, mono: false, extendToLineEnd: false };
+const HINT = { fg: "editor.line_number_fg", bg: null, bold: false, italic: true, underline: false, strike: false, mono: false, extendToLineEnd: false, reverse: false, url: null };
 
 // A palette row that only says something.
 /** function note(label: String) => PaletteItem */
@@ -548,7 +548,7 @@ export function activate(app) {
   // its answer, asked once the cursor rests; the view highlights the word's
   // textual occurrences where it does not (view.js).
   /** const SYMBOL: Style */
-  const SYMBOL = { fg: null, bg: "editor.occurrence_bg", bold: false, italic: false, underline: false, strike: false, mono: false, extendToLineEnd: false };
+  const SYMBOL = { fg: null, bg: "editor.occurrence_bg", bold: false, italic: false, underline: false, strike: false, mono: false, extendToLineEnd: false, reverse: false, url: null };
   const highlightLater = fresh.debouncer();
   /** const highlightSymbol: (ViewHandle) => Promise<Undefined> */
   const highlightSymbol = async (v) => {
@@ -641,7 +641,7 @@ export function activate(app) {
   /** const tokenStyle: (LspToken) => Style */
   const tokenStyle = (t) => {
     const fg = t.modifiers.includes("deprecated") ? "diagnostic.warning" : TOKEN_KEYS.get(t.type) ?? "syntax.variable";
-    return { fg, bg: null, bold: false, italic: false, underline: false, strike: false, mono: false, extendToLineEnd: false };
+    return { fg, bg: null, bold: false, italic: false, underline: false, strike: false, mono: false, extendToLineEnd: false, reverse: false, url: null };
   };
   /** const refreshTokens: (BufferHandle) => Promise<Undefined> */
   const refreshTokens = async (b) => {
@@ -673,7 +673,7 @@ export function activate(app) {
   // settled after an edit. LSP: Run Code Lens… runs one: those of the
   // cursor's line, else the file's.
   /** const LENS: Style */
-  const LENS = { fg: "editor.line_number_fg", bg: null, bold: false, italic: false, underline: false, strike: false, mono: false, extendToLineEnd: false };
+  const LENS = { fg: "editor.line_number_fg", bg: null, bold: false, italic: false, underline: false, strike: false, mono: false, extendToLineEnd: false, reverse: false, url: null };
   // Each buffer's lenses, as last drawn.
   /** const lensesOf: Map<Number, LspLens[]> */
   const lensesOf = new Map();

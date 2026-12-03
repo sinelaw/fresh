@@ -145,7 +145,7 @@ function positionIn(L, i, pos) {
 
 // A line of the log as a virtual buffer's entry.
 /** function logEntry(line: String) => Entry */
-function logEntry(line) { return { text: line + "\n", props: {}, style: null }; }
+function logEntry(line) { return { text: line + "\n", props: {}, style: null, inline: [] }; }
 
 // A process's exit (types/fresh.d.js ProcResult).
 /** function procResult(code: Number | Null, stdout: String, stderr: String) => ProcResult */
@@ -1923,7 +1923,7 @@ export class App {
   }
   // A virtual buffer of `text`, shown in a tab.
   showText(name, text) {
-    this.createVirtual({ name, entries: [{ text, props: {}, style: null }], mode: null, readOnly: true, language: null, keep: false, place: "tab", lineNumbers: true });
+    this.createVirtual({ name, entries: [{ text, props: {}, style: null, inline: [] }], mode: null, readOnly: true, language: null, keep: false, place: "tab", lineNumbers: true });
   }
 
   paste(text) {

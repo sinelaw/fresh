@@ -591,80 +591,13 @@ fn run_pending_jobs_checked(ctx: &fresh_js::Ctx<'_>, context: &str) -> usize {
     count
 }
 
-/// Parse a TextPropertyEntry from a JS Object
+/// Parse a TextPropertyEntry from a JS Object, as every client reads one
+/// (`TextPropertyEntry::from_plugin`).
 fn parse_text_property_entry(
     ctx: &fresh_js::Ctx<'_>,
     obj: &Object<'_>,
 ) -> Option<TextPropertyEntry> {
-    let text: String = obj.get("text").ok()?;
-    let properties: HashMap<String, serde_json::Value> = obj
-        .get::<_, Object>("properties")
-        .ok()
-        .map(|props_obj| {
-            let mut map = HashMap::new();
-            for key in props_obj.keys::<String>().flatten() {
-                if let Ok(v) = props_obj.get::<_, Value>(&key) {
-                    map.insert(key, js_to_json(ctx, v));
-                }
-            }
-            map
-        })
-        .unwrap_or_default();
-
-    // Parse optional style field
-    let style: Option<fresh_core::api::OverlayOptions> =
-        obj.get::<_, Object>("style").ok().and_then(|style_obj| {
-            let json_val = js_to_json(ctx, Value::from_object(style_obj));
-            serde_json::from_value(json_val).ok()
-        });
-
-    // Parse optional inlineOverlays array
-    let inline_overlays: Vec<fresh_core::text_property::InlineOverlay> = obj
-        .get::<_, fresh_js::Array>("inlineOverlays")
-        .ok()
-        .map(|arr| {
-            arr.iter::<Object>()
-                .flatten()
-                .filter_map(|item| {
-                    let json_val = js_to_json(ctx, Value::from_object(item));
-                    serde_json::from_value(json_val).ok()
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let pad_to_chars: Option<u32> = obj
-        .get::<_, f64>("padToChars")
-        .ok()
-        .map(|v| v.max(0.0) as u32);
-    let truncate_to_chars: Option<u32> = obj
-        .get::<_, f64>("truncateToChars")
-        .ok()
-        .map(|v| v.max(0.0) as u32);
-
-    let segments: Vec<fresh_core::text_property::StyledSegment> = obj
-        .get::<_, fresh_js::Array>("segments")
-        .ok()
-        .map(|arr| {
-            arr.iter::<Object>()
-                .flatten()
-                .filter_map(|item| {
-                    let json_val = js_to_json(ctx, Value::from_object(item));
-                    serde_json::from_value(json_val).ok()
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    Some(TextPropertyEntry {
-        text,
-        properties,
-        style,
-        inline_overlays,
-        segments,
-        pad_to_chars,
-        truncate_to_chars,
-    })
+    TextPropertyEntry::from_plugin(&js_to_json(ctx, Value::from_object(obj.clone())))
 }
 
 /// Pending response senders type alias

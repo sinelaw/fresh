@@ -695,16 +695,30 @@ export class Buffer {
 
   // ---- a virtual buffer's
 
-  // Replace the text with `entries`: [{text, props, style}].
+  // Replace the text with `entries` (laid out as the editor lays them:
+  // `TextPropertyManager::from_entries`): an entry's props over its text,
+  // its style over it, then its inline parts' (each clamped to the entry,
+  // none when empty) over theirs.
+  /** method setEntries(entries: Entry[]) => Undefined */
   setEntries(entries) {
     const s = this.source;
     if (rangesOf(s).length === 0) throw new Error(`${this.name} is not a plugin's buffer`);
     let text = "";
     const ranges = [];
+    const styled = [];
     for (const e of entries) {
       const start = byteLen(text);
       text += e.text;
-      ranges.push(entryRange(start, byteLen(text), e.props, e.style));
+      const end = byteLen(text);
+      ranges.push(entryRange(start, end, e.props, e.style));
+      if (e.style !== null) styled.push({ start, end, style: e.style });
+      for (const part of e.inline) {
+        const from = start + Math.min(part.start, end - start);
+        const to = start + Math.min(part.end, end - start);
+        if (from >= to) continue;
+        styled.push({ start: from, end: to, style: part.style });
+        if (Object.keys(part.props).length > 0) ranges.push(entryRange(from, to, part.props, null));
+      }
     }
     this.source = virtualSource(ranges);
     this.len = byteLen(text);
@@ -712,9 +726,8 @@ export class Buffer {
     this.setHeld(some(L));
     this.totalLines = some(L.count);
     this.decor.clearNamespace("entry-style");
-    for (const r of ranges) {
-      const style = r.style;
-      if (style !== null) this.decor.addOverlay({ ns: "entry-style", start: r.start, end: r.end, style, when: "always", mark: false, above: false, fgOnCollision: false });
+    for (const r of styled) {
+      this.decor.addOverlay({ ns: "entry-style", start: r.start, end: r.end, style: r.style, when: "always", mark: false, above: false, fgOnCollision: false });
     }
     this.emit(TEXT_NEWS);
   }

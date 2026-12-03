@@ -26,7 +26,7 @@ export function activate(app) {
   // A diff in a tab. Its language is the diff grammar's, which colours each
   // file's hunks in that file's language (from its `diff --git` header).
   const showDiff = (name, text) => fresh.createVirtual(app, {
-    name, entries: [{ text, props: {}, style: null }],
+    name, entries: [{ text, props: {}, style: null, inline: [] }],
     mode: null, readOnly: true, language: "diff", keep: false, place: "tab", lineNumbers: false,
   });
 

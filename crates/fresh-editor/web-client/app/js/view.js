@@ -12,7 +12,7 @@ import { shiftPos } from "./ot.js";
 import { ENSURE_AFTER, terminalOf, filePath } from "./buffer.js";
 import { color, themed } from "./highlight.js";
 import { OPEN, balanceOf } from "./brackets.js";
-import { EMPTY, synAt, cssFor, styleKey, restyler, collisionRestyler, withWavy, plainStyle } from "./paint.js";
+import { EMPTY, synAt, cssFor, styleKey, restyler, collisionRestyler, withWavy, plainStyle, linkAttrs } from "./paint.js";
 import { LineSyntax } from "./hl.js";
 import { poolOf, take, sameDrawn } from "./pool.js";
 import { DocView, drawsDocument, laysOut, hiding } from "./doc.js";
@@ -84,7 +84,7 @@ function rowHtml(cls, fill, cells, col0) {
     if (last !== undefined && last.key === key) last.html += html;
     else runs.push({ key, style: c.style, html });
   }
-  const spans = runs.map((x) => (x.key !== "" ? `<span style="${cssFor(x.style, x.key)}">${x.html}</span>` : x.html)).join("");
+  const spans = runs.map((x) => (x.key !== "" ? `<span style="${cssFor(x.style, x.key)}"${linkAttrs(x.style)}>${x.html}</span>` : x.html)).join("");
   const css = [fill === null ? "" : `background:${fill}`, col0 > 0 ? `margin-left:calc(${col0} * var(--cw))` : ""].filter((x) => x !== "").join(";");
   return `<div class="${cls}"${css === "" ? "" : ` style="${css}"`}>${cells.length > 0 ? spans : "\u200b"}</div>`;
 }
@@ -1271,6 +1271,11 @@ export class Pane {
     const v = this.shown[0];
     // A document's fold toggle.
     for (const fold of listOf(e.target.closest("[data-fold]"))) { this.editor.toggleFold(this, Number(fold.dataset.fold)); return; }
+    // A link (an overlay's `url`) opens with Ctrl/Cmd+click, as a terminal
+    // opens the editor's OSC 8 hyperlink.
+    if (e.button === 0 && (e.ctrlKey || e.metaKey)) {
+      for (const a of listOf(e.target.closest("[data-url]"))) { window.open(a.dataset.url, "_blank", "noopener"); return; }
+    }
     const p = this.posFromPoint(e.clientX, e.clientY);
     if (p == null) return;
     // A right press moves the caret there unless it is in the selection
