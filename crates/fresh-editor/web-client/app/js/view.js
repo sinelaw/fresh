@@ -626,10 +626,12 @@ export class Pane {
       cursors: v.cursors.map((c) => c.pos),
       folds: v.folds,
       whitespace: s.flags.show_whitespace === true,
-      // The background an overlay at `b` carries to the row's end, else
-      // the syntax's row fill there (a diff's added or removed line).
-      extendAt: (b) => {
-        for (const o of found(buf.decor.overlaysIn(b, b + 1).find((x) => x.style.extendToLineEnd && x.style.bg !== null))) return color(o.style.bg);
+      // The background an overlay carries to the end of the row from
+      // `start` to its line's end `b`, as the editor's tail fill has it:
+      // one that touches the row (its text or its line break), else the
+      // syntax's row fill there (a diff's added or removed line).
+      extendAt: (start, b) => {
+        for (const o of found(buf.decor.overlaysIn(start, b + 1).find((x) => x.style.extendToLineEnd && x.style.bg !== null))) return color(o.style.bg);
         const li = L.indexOf(b);
         return li < 0 ? null : synFor(li).map((x) => x.style.bg).find((bg) => bg !== null) ?? null;
       },

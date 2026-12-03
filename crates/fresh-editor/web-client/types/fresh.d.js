@@ -51,7 +51,7 @@
  *   cursors: Number[],
  *   folds: Range[],
  *   whitespace: Boolean,
- *   extendAt: (Number) => String | Null,
+ *   extendAt: (Number, Number) => String | Null,
  *   decoStyle: (Number, Number, Number, Drawn) => Drawn,
  *   styleAt: (Number, Number, Number) => Drawn,
  *   styleAtByte: (Number) => Drawn,

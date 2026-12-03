@@ -90,7 +90,7 @@ function noLineDecor() { return new Map(); }
 // `d` (decor.js), asked for the lines the layout reaches, and the view's
 // options. `o`: {mode, wrap, width, tab, cursors, folds:[{start,end}]
 // (line indices), styleAt(b, li, idx), styleAtByte(b), whitespace,
-// extendAt(b)}.
+// extendAt(start, b)}.
 /** type Layout = {L: Lines, d: Decor, o: LayoutOptions, decor: Map<Number, LineDecor>} */
 /** function layoutOf(L: Lines, d: Decor, o: LayoutOptions) => Layout */
 export function layoutOf(L, d, o) { return { L, d, o, decor: noLineDecor() }; }
@@ -269,7 +269,7 @@ export function* blockRows(x, li, from, col0, stopCol, mark) {
       // the line is before it.
       if (L.hasNewline(cur) || cur < L.count - 1 || !L.tailCut) {
         row.eol = crBefore(text, L.hasNewline(cur)) ? b - 1 : b;
-        row.fill = o.extendAt(b);
+        row.fill = o.extendAt(row.start, b);
       }
       break;
     }
