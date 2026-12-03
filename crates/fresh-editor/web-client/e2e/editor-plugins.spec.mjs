@@ -9,6 +9,10 @@ const server = useServer({
   "gutter.txt": "one\ntwo\nthree\nfour\n", "grep.txt": "a Needle here\na needle there\n",
   "compare-left.txt": "alpha\nbeta\ngamma\ndelta\n", "compare-right.txt": "alpha\nBETA\ngamma\ndelta\nepsilon\n",
   "composed.md": "# Title\n\nSome *text*.\n\n| Name | Qty |\n| :--- | ---: |\n| apple | 3 |\n\nThe end.\n",
+  // Setext headings, a nested list and a paragraph long enough to wrap.
+  "structure.md": `Title\n=====\n\nSub\n---\n\n- one\n  - two\n    - three\n- four\n\n${"wrapping words ".repeat(60).trim()}\n\nEnd.\n`,
+  // Sections enough to scroll.
+  "dual.md": Array.from({ length: 60 }, (_x, i) => `## Section ${i + 1}\n\nParagraph ${i + 1}.\n`).join("\n"),
   // A tour of two steps on the project's files (code-tour's own format).
   ".fresh-tour.json": JSON.stringify({
     title: "Fixture tour", description: "Two stops", schema_version: "1.0",
@@ -302,7 +306,7 @@ test("markdown_compose draws a Markdown file as a document: a sized heading, emp
   await ed.press("Control+End");
   await ed.command("Markdown: Toggle Compose/Preview");
   // The plugin's document lines drawn as a web document (doc.js).
-  const doc = page.locator(".pane.active .surface.document .doc-body");
+  const doc = page.locator(".pane.active .surface.document .doc > .doc-content > .doc-body");
   await expect(doc.locator("h1")).toHaveText(/Title$/);
   const para = doc.locator("p", { hasText: "Some text." });
   await expect(para).toHaveCount(1);
@@ -324,5 +328,93 @@ test("markdown_compose draws a Markdown file as a document: a sized heading, emp
   await expect(page.locator(".pane.active .doc-carets .caret")).toHaveCount(1);
   await ed.command("Markdown: Toggle Compose/Preview");
   await ed.expectLines(["# Title", "", "Some *text*.", "", "| Name | Qty |", "| :--- | ---: |", "| apple | 3 |", "", "The end."]);
+  expect(ed.consoleErrors).toEqual([]);
+});
+
+test("markdown_compose's document: setext headings, list items where the source puts them; Home and End go along the drawn line", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await ed.open("structure.md");
+  await ed.press("Control+End");
+  await ed.command("Markdown: Toggle Compose/Preview");
+  const doc = page.locator(".pane.active .surface.document .doc > .doc-content > .doc-body");
+  // An underlined paragraph is a heading of the underline's level, the
+  // underline hidden.
+  await expect(doc.locator("h1")).toHaveText(/Title$/);
+  await expect(doc.locator("h2")).toHaveText(/Sub$/);
+  await expect(doc).not.toContainText("=");
+  await expect(doc).not.toContainText("---");
+  // Each item at its text's column in the source: a nested one under its
+  // parent's text.
+  const items = doc.locator(".doc-li");
+  await expect(items).toHaveCount(4);
+  const indents = await items.evaluateAll((els) => els.map((el) => parseFloat(getComputedStyle(el).paddingLeft)));
+  expect(indents[1]).toBeGreaterThan(indents[0]);
+  expect(indents[2]).toBeGreaterThan(indents[1]);
+  expect(indents[3]).toBe(indents[0]);
+  // The long paragraph wraps: End from its start stops at the end of its
+  // first drawn line, Home goes back to its start; neither leaves the line.
+  const para = doc.locator("p", { hasText: "wrapping words" });
+  const box = await para.boundingBox();
+  expect(box.height).toBeGreaterThan(60);
+  await page.mouse.click(box.x + 2, box.y + 8);
+  const caret = page.locator(".pane.active .doc-carets .caret");
+  const at = async () => caret.evaluate((el) => ({ x: parseFloat(el.style.left), y: parseFloat(el.style.top) }));
+  const start = await at();
+  await ed.press("End");
+  await expect.poll(async () => (await at()).x).toBeGreaterThan(start.x + 100);
+  expect((await at()).y).toBe(start.y);
+  await ed.press("Home");
+  await expect.poll(async () => (await at()).x).toBe(start.x);
+  expect((await at()).y).toBe(start.y);
+  expect(ed.consoleErrors).toEqual([]);
+});
+
+test("markdown_compose's dual mode shows the source beside its document in the file's own tab: an edit shows in both, each follows the other's scrolling, and toggled off the tab shows the file", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await ed.open("dual.md");
+  await ed.command("Markdown: Toggle Source/Compose Dual Mode");
+  await expect(ed.status).toHaveText("Markdown: Source/Compose Dual Mode");
+  // The file's tab, the only one, shows the two panels: the source on the
+  // left (it has the keys), the document on the right.
+  const group = page.locator(".group-host");
+  await expect(group.locator(":scope > .tabs .tab")).toHaveCount(1);
+  await expect(group.locator(":scope > .tabs .tab.active")).toHaveText(/dual\.md×$/);
+  const panels = group.locator(".pane.panel");
+  await expect(panels).toHaveCount(2);
+  const [source, preview] = [panels.nth(0), panels.nth(1)];
+  await expect(source).toHaveClass(/active/);
+  const rows = source.locator(".surface .text .row");
+  await expect(rows.first()).toHaveText("## Section 1");
+  const doc = preview.locator(".surface.document .doc > .doc-content > .doc-body");
+  await expect(doc.locator("h2").first()).toHaveText(/Section 1$/);
+  await expect(doc).not.toContainText("##");
+  // Typed in the source: the document draws it.
+  await ed.press("Control+Home");
+  await ed.type("Intro words.\n\n");
+  await expect(rows.first()).toHaveText("Intro words.");
+  await expect(doc.locator("p").first()).toHaveText(/Intro words\.$/);
+  // The source scrolled to its end: the document follows.
+  await ed.press("Control+End");
+  await expect(doc.locator("h2", { hasText: /Section 1$/ })).toHaveCount(0);
+  // The document (given the keys) scrolled to its end: its last section
+  // shown, its scrollbar's thumb at the scrollbar's end.
+  await doc.locator("h2").first().click();
+  await expect(preview).toHaveClass(/active/);
+  await ed.press("Control+End");
+  await expect(doc.locator("h2", { hasText: /Section 60$/ })).toBeVisible();
+  const thumbEnd = () => preview.locator(".scrollbar").evaluate((sb) => {
+    const t = sb.querySelector(".thumb");
+    return Math.abs(sb.getBoundingClientRect().bottom - t.getBoundingClientRect().bottom);
+  });
+  await expect.poll(thumbEnd).toBeLessThan(3);
+  // And to its start: the source follows.
+  await ed.press("Control+Home");
+  await expect(doc.locator("p").first()).toHaveText(/Intro words\.$/);
+  await expect(rows.first()).toHaveText("Intro words.");
+  // Toggled off: the tab shows the file alone, as source.
+  await ed.command("Markdown: Toggle Source/Compose Dual Mode");
+  await expect(group).toHaveCount(0);
+  await expect(ed.activeTab).toHaveText(/dual\.md×$/);
+  await expect(ed.rows.first()).toHaveText("Intro words.");
   expect(ed.consoleErrors).toEqual([]);
 });

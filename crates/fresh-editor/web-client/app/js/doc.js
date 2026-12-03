@@ -4,8 +4,11 @@
 // (`addDocumentLine`; nothing here knows Markdown): a line that `continues`
 // joins the block above when it can (a paragraph line a paragraph or a
 // list item, a quote line a quote as deep, a code or table line a block of
-// its kind); every other line starts a block; a line with no document line
-// is a paragraph of its own.
+// its kind); a line that `underlines` joins a paragraph above as its
+// underline, all markup, making it a heading; every other line starts a
+// block; a line with no document line is a paragraph of its own. A list
+// item sits at its source indent. No line is drawn before the buffer's
+// plugins have had it (`render`'s `pending`).
 //
 // The blocks take the place of the buffer's compose-only conceals, soft
 // breaks, virtual lines and virtual text (they draw the same document in
@@ -28,18 +31,22 @@
 // block down to what fills the view, measures each line's top once after
 // writing, and translates the document so the scroll position is at the top.
 //
+// The scrollbar is the document's: the whole document is laid out unseen
+// (`size`), again when what it shows changed, and the view's place is
+// read from it.
+//
 // Folds are the view's, as in a source view: a fold hides the lines after
 // its first. A block offers one over what belongs to it: a heading its
 // section, an item or quote the deeper ones after it, a code block or table
 // its lines after the first shown. A joined block holding a fold's first
 // line is drawn whole (its lines read as one).
 
-import { byteLen, byteToIdx } from "./utf8.js";
+import { byteLen, byteToIdx, isLow } from "./utf8.js";
 import { applies, active } from "./layout.js";
 import { synAt, cssFor, styleKey, drawnOf, restyler, asMarkup, cssOf, EMPTY } from "./paint.js";
 import { within, escapeHtml } from "./dom.js";
 import { poolOf, take, sameDrawn } from "./pool.js";
-import { some, listOf } from "./maybe.js";
+import { some, listOf, found } from "./maybe.js";
 
 // Block kinds that keep their lines (the others are joined into one run).
 const LINES = new Set(["code", "table"]);
@@ -125,6 +132,13 @@ function noInlines() { return new Map(); }
 function noDocLines() { return new Map(); }
 /** function noBlocks() => Map<Number, DocBlock> */
 function noBlocks() { return new Map(); }
+/** function noUps() => Map<Number, Boolean> */
+function noUps() { return new Map(); }
+// Block tops by first line, and the blocks drawn, typed.
+/** function noTopsByLine() => Map<Number, Number> */
+function noTopsByLine() { return new Map(); }
+/** function noDocBlocks() => DocBlock[] */
+function noDocBlocks() { return []; }
 // What hides or replaces source text in a line: a conceal's or markup's
 // range, its text and its text's styled parts.
 /** type Hide = {start: Number, end: Number, text: String, parts: TextPart[]} */
@@ -156,9 +170,32 @@ function docAt(ctx, li) {
   ctx.docs.set(li, x);
   return x;
 }
-// Whether line `li` joins the block of the line above it.
+// Whether line `li` joins the block of the line above it, found once a
+// frame: as a paragraph's underline, or as its kind continues one; nothing
+// joins below an underline.
 function joinsAbove(ctx, li) {
-  return li > 0 && docAt(ctx, li).some((line) => joins(docAt(ctx, li - 1), line));
+  const hit = ctx.ups.get(li);
+  if (hit !== undefined) return hit;
+  const x = li > 0 && !underlined(ctx, li - 1) && (underlined(ctx, li) || docAt(ctx, li).some((line) => joins(docAt(ctx, li - 1), line)));
+  ctx.ups.set(li, x);
+  return x;
+}
+// Whether line `li` is an underline (`underlines`) joined to a paragraph
+// right above it, found once a frame.
+function underlined(ctx, li) {
+  const hit = ctx.unders.get(li);
+  if (hit !== undefined) return hit;
+  const x = li > 0 && docAt(ctx, li).some((line) => line.underlines > 0) && docAt(ctx, li - 1).length > 0
+    && !underlined(ctx, li - 1) && headAbove(ctx, li).some((h) => h.kind === "paragraph");
+  ctx.unders.set(li, x);
+  return x;
+}
+// The document line heading the block of the line above `li` (looking
+// only upwards, so the block need not be known below).
+function headAbove(ctx, li) {
+  let k = li - 1;
+  while (joinsAbove(ctx, k)) k--;
+  return docAt(ctx, k);
 }
 
 // The block holding line `li`: its first line's document line (none: a
@@ -170,8 +207,10 @@ function blockAt(ctx, li) {
   let first = li, last = li;
   while (joinsAbove(ctx, first)) first--;
   while (last + 1 < ctx.L.count && joinsAbove(ctx, last + 1)) last++;
+  // A paragraph underlined is a heading of the underline's level.
+  const under = underlined(ctx, last) ? docAt(ctx, last) : [];
   /** const blk: DocBlock */
-  const blk = { head: docAt(ctx, first), first, last };
+  const blk = { head: docAt(ctx, first).map((h) => (under.length > 0 ? { ...h, kind: "heading", level: under[0].underlines } : h)), first, last };
   for (let k = first; k <= last; k++) ctx.blocks.set(k, blk);
   return blk;
 }
@@ -245,7 +284,7 @@ function foldOf(ctx, blk, probe) {
   // quote holds the deeper ones after it. Blank lines in between belong.
   const child = (b) => n.kind === "heading"
     ? !nodeOf(b).some((x) => x.kind === "heading" && x.level <= n.level)
-    : nodeOf(b).some((x) => x.kind === n.kind && x.depth > n.depth);
+    : nodeOf(b).some((x) => x.kind === n.kind && (n.kind === "item" ? x.indent > n.indent : x.depth > n.depth));
   let end = -1;
   for (let k = blk.last + 1; k < L.count;) {
     const b = blockAt(ctx, k);
@@ -370,7 +409,7 @@ function context(v) {
     return x;
   };
   // The frame's document lines and blocks, found as asked.
-  const base = { v, L, d, mode: v.mode, folds, docs: noDocLines(), blocks: noBlocks() };
+  const base = { v, L, d, mode: v.mode, folds, docs: noDocLines(), blocks: noBlocks(), ups: noUps(), unders: noUps() };
   const lineCache = new Map();
   // What a line hides (its active conceals and, unless a cursor is on
   // it, its markup; sorted, the longest first at one start), its markup
@@ -387,8 +426,10 @@ function context(v) {
       if (c.end > c.start && laysOut(v, c) && active(c, cursors)) act.push({ start: c.start, end: c.end, text: c.text, parts: c.parts });
     }
     const here = cursors.some((c) => c >= ls && c <= le);
+    // An underline joined to its paragraph is all markup.
+    const marks = (line) => (underlined(base, li) ? (le > ls ? [{ start: ls, end: le, text: "" }] : []) : line.markup);
     for (const line of docAt(base, li)) {
-      for (const m of line.markup) {
+      for (const m of marks(line)) {
         if (m.end <= m.start) continue;
         if (here) rev.push({ start: m.start, end: m.end });
         else act.push({ start: m.start, end: m.end, text: m.text, parts: [] });
@@ -415,15 +456,31 @@ function context(v) {
 export function hiding(v, li) {
   /** const folds: Range[] */
   const folds = v.folds;
-  return hider({ v, L: v.buf.held, d: v.buf.decor, mode: v.mode, folds, docs: noDocLines(), blocks: noBlocks() })(li);
+  return hider({ v, L: v.buf.held, d: v.buf.decor, mode: v.mode, folds, docs: noDocLines(), blocks: noBlocks(), ups: noUps(), unders: noUps() })(li);
 }
 
 // The fold the block holding line `li` offers: {start, end} lines, or null.
 export function foldRange(v, li) {
   /** const folds: Range[] */
   const folds = v.folds;
-  const ctx = { v, L: v.buf.held, d: v.buf.decor, mode: v.mode, folds, docs: noDocLines(), blocks: noBlocks() };
+  const ctx = { v, L: v.buf.held, d: v.buf.decor, mode: v.mode, folds, docs: noDocLines(), blocks: noBlocks(), ups: noUps(), unders: noUps() };
   return foldOf(ctx, blockAt(ctx, li), false);
+}
+
+// Blocks `blocks` drawn, each with the virtual lines above and below its
+// lines, an element reused from `pool` where its HTML is unchanged; and
+// each block's element.
+function drawBlocks(ctx, blocks, pool) {
+  const drawn = [];
+  const blockEls = [];
+  for (const blk of blocks) {
+    for (let k = blk.first; k <= blk.last; k++) for (const x of ctx.vlines(k)) if (x.above) drawn.push(take(pool, vline(x)));
+    const b = take(pool, blockHTML(ctx, blk));
+    blockEls.push(b.el);
+    drawn.push(b);
+    for (let k = blk.first; k <= blk.last; k++) for (const x of ctx.vlines(k)) if (!x.above) drawn.push(take(pool, vline(x)));
+  }
+  return { drawn, blockEls };
 }
 
 // A table block `blk`; `tog`: its fold toggle. Its columns' alignment is
@@ -489,7 +546,7 @@ function blockHTML(ctx, blk) {
   if (type === "item") {
     const m = n.marker || "•";
     const cls = m === "☑" ? " done" : m === "☐" ? " todo" : /\d/.test(m) ? " num" : "";
-    return `<div class="doc-li" style="--depth:${n.depth || 0}"><div class="l"><span class="mk${cls}">${escapeHtml(m)}</span>${joined()}</div></div>`;
+    return `<div class="doc-li" style="--indent:${n.indent}"><div class="l"><span class="mk${cls}">${escapeHtml(m)}</span>${joined()}</div></div>`;
   }
   if (type === "quote") return `<blockquote class="l" style="--depth:${n.depth || 1}">${joined()}</blockquote>`;
   if (type === "rule") return `<div class="doc-hr l">${joined()}</div>`;
@@ -534,15 +591,30 @@ export class DocView {
   constructor() {
     this.el = document.createElement("div");
     this.el.className = "doc";
-    this.el.innerHTML = `<div class="doc-content"><div class="doc-body"></div><div class="doc-carets"></div></div>`;
+    this.el.innerHTML = `<div class="doc-content"><div class="doc-body"></div><div class="doc-carets"></div></div><div class="doc-sizer"><div class="doc-content"><div class="doc-body"></div></div></div>`;
     this.content = within(this.el, ".doc-content");
     this.body = within(this.el, ".doc-body");
     this.caretsEl = within(this.el, ".doc-carets");
+    // The whole document laid out unseen (the scrollbar's measure): its
+    // drawn blocks, each block's top by its first line, its height, and
+    // what it was laid out for.
+    this.sizerContent = within(this.el, ".doc-sizer .doc-content");
+    this.sizerBody = within(this.el, ".doc-sizer .doc-body");
+    this.sized = noDrawn();
+    this.sizedTops = noLineTops();
+    this.sizedFirst = noTopsByLine();
+    this.total = 0;
+    this.sizeKey = "";
+    // Where the view is in the document (a list of at most one: none
+    // while the document is not laid out): the scrollbar's thumb.
+    /** this.place: {at: Number, size: Number}[] */
+    this.place = [];
     this.drawn = noDrawn(); // the drawn blocks and rows, with their HTML
     this.caretsHtml = ""; // the carets drawn
     this.map = noPieces(); // drawn pieces in byte order
     this.dom = noPieces(); // the same, in document order
     this.lineY = noLineTops(); // each drawn line's top, in order, in document px
+    this.blocks = noDocBlocks(); // the blocks drawn
     this.sy = 0; // the scroll position, in document px
     this.want = "none"; // keep the primary cursor in view: "keep", "center" or "none"
     this.moved = 0; // how far the last frame went past the asked scroll, in px
@@ -551,6 +623,12 @@ export class DocView {
 
   clear() {
     this.body.textContent = "";
+    this.sizerBody.textContent = "";
+    this.sized = [];
+    this.sizedTops = [];
+    this.sizedFirst = noTopsByLine();
+    this.sizeKey = "";
+    this.place = [];
     this.caretsEl.textContent = "";
     this.caretsHtml = "";
     this.drawn = [];
@@ -561,7 +639,13 @@ export class DocView {
 
   // ---------------------------------------------------------------- frame
 
-  render(v) {
+  // A frame: `pending(lines)` gives those of `lines` whose document lines
+  // are still to come from the buffer's plugins (editor_plugins.js). A
+  // frame that would draw one is not drawn (the last stays as it was)
+  // and gives the lines to offer, `drawn` false; the frame drawn once
+  // they are declared draws them. The same holds for the unseen layout of
+  // the whole document, which waits (the thumb kept) for every line.
+  render(v, pending) {
     const pane = v.pane;
     const { cw, lh } = pane.metrics();
     const g = pane.geometry(v);
@@ -569,15 +653,26 @@ export class DocView {
     const room = pane.textWidth() - 2 * FOLD_MARGIN;
     const w = `${Math.max(10 * cw, Math.min(g.width * cw, room))}px`;
     if (this.content.style.width !== w) this.content.style.width = w;
+    if (this.sizerContent.style.width !== w) this.sizerContent.style.width = w;
     const ctx = context(v);
     // A frame is normally one pass; a jump (keeping a far cursor in view)
     // or an offset beyond what was drawn takes another, from the new top.
+    // A pass that would draw a pending line puts back what was drawn.
+    const before = { drawn: this.drawn, dom: this.dom, map: this.map, lineY: this.lineY, blocks: this.blocks, want: this.want, top: v.top, topPx: v.topPx, scrolledTo: v.scrolledTo };
     let last;
     this.moved = 0;
     for (let pass = 0; pass < 4; pass++) {
-      last = this.pass(v, ctx, lh);
+      last = this.pass(v, ctx, lh, pending);
+      if (last.wait.length > 0) {
+        if (!sameDrawn(before.drawn, this.drawn)) this.body.replaceChildren(...before.drawn.map((d) => d.el));
+        this.drawn = before.drawn; this.dom = before.dom; this.map = before.map; this.lineY = before.lineY; this.blocks = before.blocks; this.want = before.want;
+        v.setDocTop(before.top, before.topPx);
+        v.scrolledTo = before.scrolledTo;
+        return { drawn: false, wait: last.wait };
+      }
       if (!last.again) break;
     }
+    const wait = this.size(v, ctx, w, lh, pending);
     // Writes only from here: the translation and the carets.
     this.content.style.transform = `translateY(${-this.sy}px)`;
     let html = "";
@@ -585,9 +680,55 @@ export class DocView {
       for (const c of last.carets) html += `<div class="caret" style="left:${c.x}px;top:${c.y}px;height:${c.h}px"></div>`;
     }
     if (this.caretsHtml !== html) { this.caretsEl.innerHTML = html; this.caretsHtml = html; }
+    return { drawn: true, wait };
   }
 
-  pass(v, ctx, lh) {
+  // The whole document laid out unseen, again when what it shows changed
+  // (its text, decorations, folds, width or the lines holding cursors,
+  // whose markup shows): each block's top and the height, read once. Then
+  // where the view is in it, for the scrollbar: the top of the first
+  // block drawn there, plus how far the view is below that block's top.
+  // Gives the lines pending (laid out once they are declared).
+  size(v, ctx, w, lh, pending) {
+    const { L } = ctx;
+    if (!v.buf.full) { this.place = []; return []; }
+    const key = `${v.buf.id}:${v.buf.textGen}:${v.buf.decor.gen}:${w}:${lh}:${v.folds.map((f) => `${f.start}-${f.end}`).join()}:${ctx.cursors.map((c) => L.indexOf(c)).join()}`;
+    if (key !== this.sizeKey) {
+      const all = [];
+      for (let k = 0; k < L.count; k++) all.push(k);
+      const wait = pending(all);
+      if (wait.length > 0) return wait;
+      const blocks = [];
+      for (let k = shownFrom(ctx, 0, 1); k < L.count; k = shownFrom(ctx, blocks[blocks.length - 1].last + 1, 1)) blocks.push(blockAt(ctx.base, k));
+      const out = drawBlocks(ctx, blocks, poolOf(this.sized));
+      if (!sameDrawn(out.drawn, this.sized)) this.sizerBody.replaceChildren(...out.drawn.map((d) => d.el));
+      this.sized = out.drawn;
+      const y0 = this.sizerContent.getBoundingClientRect().top;
+      this.sizedTops = blocks.map((b, i) => ({ line: b.first, y: out.blockEls[i].getBoundingClientRect().top - y0 }));
+      this.sizedFirst = new Map(this.sizedTops.map((t) => [t.line, t.y]));
+      this.total = this.sizerContent.getBoundingClientRect().height;
+      this.sizeKey = key;
+    }
+    const h = v.pane.size.h > 0 ? v.pane.size.h : v.pane.surfaceEl.clientHeight;
+    const first = this.blocks.slice(0, 1).flatMap((b) => found(this.sizedFirst.get(b.first)).flatMap((y) => this.lineY.filter((t) => t.line === b.first).map((t) => y - t.y)));
+    this.place = first.map((dy) => ({ at: Math.max(0, Math.min(1, (this.sy + dy) / Math.max(1, this.total))), size: Math.min(1, h / Math.max(1, this.total)) }));
+    return [];
+  }
+
+  // The view's top for the scrollbar's place `f` (a fraction of the laid
+  // out document): the block there and how far into it (a list of at
+  // most one: none while the document is not laid out).
+  /** method topAt(f: Number) => {line: Number, px: Number}[] */
+  topAt(f) {
+    const tops = this.sizedTops;
+    if (tops.length === 0) return [];
+    const y = f * this.total;
+    let k = 0;
+    while (k + 1 < tops.length && tops[k + 1].y <= y) k++;
+    return [{ line: tops[k].line, px: y - tops[k].y }];
+  }
+
+  pass(v, ctx, lh, pending) {
     const { L } = ctx;
     const h = v.pane.size.h > 0 ? v.pane.size.h : v.pane.surfaceEl.clientHeight;
     for (const k of ctx.hidden(L.indexOf(v.top))) v.setDocTop(L.starts[k.keep], 0);
@@ -610,19 +751,17 @@ export class DocView {
       below += atLeastHeight(ctx, cur, lh, cur.first);
     }
 
+    // No line is drawn before its plugins had it.
+    const lines = [];
+    for (const blk of blocks) for (let k = blk.first; k <= blk.last; k++) lines.push(k);
+    const wait = pending(lines);
+    if (wait.length > 0) return { again: false, carets: [], wait };
+
     // Write: each block's HTML, its element reused while that is unchanged.
-    const pool = poolOf(this.drawn);
-    const drawn = [];
-    const blockEls = [];
-    for (const blk of blocks) {
-      for (let k = blk.first; k <= blk.last; k++) for (const x of ctx.vlines(k)) if (x.above) drawn.push(take(pool, vline(x)));
-      const b = take(pool, blockHTML(ctx, blk));
-      blockEls.push(b.el);
-      drawn.push(b);
-      for (let k = blk.first; k <= blk.last; k++) for (const x of ctx.vlines(k)) if (!x.above) drawn.push(take(pool, vline(x)));
-    }
+    const { drawn, blockEls } = drawBlocks(ctx, blocks, poolOf(this.drawn));
     if (!sameDrawn(drawn, this.drawn)) this.body.replaceChildren(...drawn.map((d) => d.el));
     this.drawn = drawn;
+    this.blocks = blocks;
 
     // Read: the pieces, and each line's top (a block's first line: the
     // block's top; others: their first piece; a line drawing nothing: the
@@ -685,7 +824,7 @@ export class DocView {
         // Not drawn: start again from its line.
         const back = this.want === "center" ? h / 2 : ci < ti ? lh : h - 3 * lh;
         v.setDocTop(L.starts[ci], -Math.max(0, back));
-        return { again: true, carets: [] };
+        return { again: true, carets: [], wait: [] };
       }
       this.want = "none";
     }
@@ -703,7 +842,7 @@ export class DocView {
     this.moved += sy - asked;
     // Drawn too little above or below (an offset past what was estimated)?
     const again = (sy < lineY[0].y && first > 0) || (sy + h > bottom && !atEnd);
-    return { again, carets };
+    return { again, carets, wait: [] };
   }
 
   // ---------------------------------------------------------------- blocks
@@ -796,6 +935,34 @@ export class DocView {
   }
 
   // ---------------------------------------------------------------- motion
+
+  // The byte at the start (`dir` -1) or end (1) of the visual line holding
+  // `p` as drawn (a paragraph's wrapped line, its markup as drawn): where
+  // the browser puts a point at that line's edge. An end the browser draws
+  // on the next line (a wrap after a space) is the byte before it.
+  rowEdge(v, p, dir) {
+    const lh = v.pane.metrics().lh;
+    for (const e of listOf(this.find(p))) {
+      const box = e.el.closest(".l");
+      for (const r of listOf(this.caretRect(p))) {
+        if (box === null) return NO_POS;
+        const b = box.getBoundingClientRect();
+        const y = r.top + (r.height > 0 ? r.height : lh) / 2;
+        for (const q of listOf(this.posFromPoint(v, dir < 0 ? b.left + 1 : b.right - 1, y))) {
+          const onRow = listOf(this.caretRect(q)).some((c) => Math.abs(c.top + (c.height > 0 ? c.height : lh) / 2 - y) < lh / 2);
+          if (dir < 0 || onRow) return some(q);
+          for (const before of listOf(this.find(q))) {
+            const t = before.el.textContent;
+            const i = byteToIdx(t, q - before.start);
+            if (before.kind !== "p" || i === 0) return some(q);
+            return some(before.start + byteLen(t.slice(0, i - (i > 1 && isLow(t.charCodeAt(i - 1)) ? 2 : 1))));
+          }
+          return some(q);
+        }
+      }
+    }
+    return NO_POS;
+  }
 
   // The byte one visual line above or below `p`, at x `goal` (document px):
   // probe points beyond the caret's line until one lands on another line,

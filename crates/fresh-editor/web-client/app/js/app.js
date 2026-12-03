@@ -13,6 +13,7 @@ import { plural } from "./words.js";
 import { hostText } from "./hosts.js";
 import { fileBuffer, virtualBuffer, terminalBuffer, terminalOf, ENSURE_AFTER, synced, whenSynced, opsSince, filePath, untitledNumber } from "./buffer.js";
 import { Pane, View, copyTab, cursorAt, selecting, sel, showsLineNumbers } from "./view.js";
+import { drawsDocument } from "./doc.js";
 import { Editing, put, KEEP, heldTexts, lineAt, addCursorVertical, shrinkSelection, unfoldAll, selectLine, foldAll, blockSelect, toggleFold } from "./editing.js";
 import { THEME } from "./highlight.js";
 import { sash, clamp } from "./sash.js";
@@ -274,6 +275,8 @@ export async function scrollToFraction(pane, f) {
   const b = v.buf;
   // The document's line count, when its line index is built.
   const lines = b.doc === null ? [] : listOf(b.totalLines).filter((n) => n > 0);
+  // A document: the place in it laid out (doc.js).
+  for (const t of drawsDocument(v) ? pane.doc.topAt(f) : []) { v.setDocTop(b.held.starts[t.line], t.px); pane.scheduleRender(); return; }
   if (b.full) {
     if (b.text !== null) v.setTop(pane.topAtFraction(v, f));
   } else if (v.opts.wrap && v.mode === "source") {
@@ -810,12 +813,19 @@ export class App {
   // a panel showing a new read-only buffer `*<id>*` (a `fixed` one its
   // `height` rows high), or one naming a buffer or a file (`bufferId`,
   // `path`) the buffer `given` has for it; keys in it are mode `mode`'s;
-  // the first scrollable panel takes them.
-  /** method createGroup(title: String, mode: String, layout: Object, given: Map<String, Buffer>) => Group */
-  createGroup(title, mode, layout, given) {
+  // the first scrollable panel takes them. Asked to be in the tab of a
+  // buffer (`inTabOf`) that is the split's tab shown, it is shown in that
+  // tab instead of a tab of its own: the tab stays the buffer's (its name,
+  // its place, closing it), only what it shows changes, and the group goes
+  // when the tab does (`closeGroupsOutOfTabs`).
+  /** method createGroup(title: String, mode: String, layout: Object, given: Map<String, Buffer>, inTabOf: Buffer[]) => Group */
+  createGroup(title, mode, layout, given, inTabOf) {
     const host = this.tabHost(this.activePane);
+    const tabOf = host.groupShown.length > 0 ? [] : inTabOf.filter((b) => host.shown.some((v) => v.buf === b));
+    // (One group to a tab: one already there gives the tab up.)
+    for (const old of host.groups.filter((x) => x.tabOf.some((b) => tabOf.includes(b)))) old.tabOf = [];
     /** const g: Group */
-    const g = { id: ++this.groupCount, title, segments: [], mode, tree: leaf(host), host, panels: new Map(), first: [] };
+    const g = { id: ++this.groupCount, title, segments: [], mode, tree: leaf(host), host, panels: new Map(), first: [], tabOf };
     const build = (n) => {
       if (n.type === "split") {
         const a = build(n.first), b = build(n.second);
@@ -881,6 +891,19 @@ export class App {
     this.editorPlugins.groupClosed(g);
     return true;
   }
+  // Close the groups shown in a buffer's tab that no tab of their split
+  // shows any more: a tab leaves its split by closing, by a drag or by its
+  // buffer going, and the group goes with it.
+  /** method closeGroupsOutOfTabs() => Undefined */
+  closeGroupsOutOfTabs() {
+    for (const p of everyPaneOf(this.layoutTree)) {
+      for (const g of p.groups.filter((x) => x.tabOf.length > 0 && !p.views.some((v) => x.tabOf.includes(v.buf)))) this.closeGroup(g);
+    }
+  }
+  // The group shown in the tab of buffer `b` in split `p` (a list of at
+  // most one).
+  /** method groupInTab(p: Pane, b: Buffer) => Group[] */
+  groupInTab(p, b) { return p.groups.filter((g) => g.tabOf.includes(b)).slice(0, 1); }
   /** method groupById(id: Number) => Group[] */
   groupById(id) { return everyPaneOf(this.layoutTree).flatMap((p) => p.groups).filter((g) => g.id === id).slice(0, 1); }
 
@@ -1001,9 +1024,12 @@ export class App {
   }
   // Close a tab; resolves false when the user cancelled.
   async closeTab(p, v) {
-    if (!(await this.mayClose(v.buf, [v]))) return false;
+    // (The views of a group shown in the tab close with it.)
+    const inTab = this.groupInTab(p, v.buf).flatMap((g) => panesOf(g.tree).flatMap((x) => x.views));
+    if (!(await this.mayClose(v.buf, [v, ...inTab]))) return false;
     if (!p.views.includes(v)) return true; // closed meanwhile
     p.closeView(v);
+    this.closeGroupsOutOfTabs();
     // A terminal's last tab closed closes the terminal.
     terminalOf(v.buf.source).forEach((id) => { if (this.terminalViews(id).length === 0) { this.buffers.delete(v.buf.id); this.terminals.close(id); } });
     this.dropIfUnshown(v.buf);
@@ -1064,6 +1090,13 @@ export class App {
     else { this.terminals.unfocus(); this.input.focus({ preventScroll: true }); }
   }
   onViewShown(pane, v) {
+    // A tab a group is shown in shows the group.
+    for (const g of this.groupInTab(pane, v.buf)) {
+      if (!pane.groupShown.includes(g)) this.showGroup(g);
+      this.rememberLayout();
+      this.updateStatus();
+      return;
+    }
     // A tab of its own shown in a split showing a buffer group: the split
     // shows it again in the group's place (the group stays a tab).
     if (pane.groupShown.length > 0) {
@@ -1128,28 +1161,29 @@ export class App {
   // ------------------------------------------------------------- scrolling together
 
   // After split `pane` drew view `v`: when it leads (the focused split, or
-  // one the pointer scrolled since), the other splits follow its first
-  // line — those showing the same buffer while Scroll Sync is on (the
-  // editor's same-buffer sync), and a split linked to it (a plugin's
-  // scroll-sync group: a comparison's two sides) always, through the
-  // link's line mapping.
+  // one the pointer scrolled since), the other splits follow the line at
+  // its top — a split linked to it (a plugin's scroll-sync group: a
+  // comparison's two sides, or one file's source beside its document)
+  // always, through the link's line mapping (both held whole), whatever
+  // either is drawn as; else one showing the same buffer in source while
+  // Scroll Sync is on (the editor's same-buffer sync).
   syncScroll(pane, v) {
-    if (pane !== (this.scrollDriver.at(0) ?? this.activePane) || v.mode !== "source") return;
+    if (pane !== (this.scrollDriver.at(0) ?? this.activePane)) return;
     for (const L of listOf(v.buf.text)) {
       const line = L.indexOf(v.top);
       if (line < 0) return;
       for (const p of panesOf(this.layoutTree)) {
         if (p === pane) continue;
         for (const w of p.shown) {
-          if (w.mode !== "source") continue;
           for (const M of listOf(w.buf.text)) {
-            // Where its top goes: the same line (the same buffer), or the
-            // linked one (its link's mapping, both held whole).
             const links = this.scrollLinks.filter((k) => (k.a === pane && k.b === p) || (k.b === pane && k.a === p));
-            const tops = w.buf === v.buf
-              ? (this.settings.flags.scroll_sync === true ? [v.top] : [])
-              : links.slice(0, v.buf.full && w.buf.full ? 1 : 0).map((k) => M.starts[Math.max(0, Math.min(M.count - 1, k.a === pane ? k.aToB(line) : k.bToA(line)))]);
-            for (const top of tops) if (top !== w.top) { w.setTop(top); p.scheduleRender(); }
+            const tops = links.length > 0
+              ? links.slice(0, v.buf.full && w.buf.full ? 1 : 0).map((k) => M.starts[Math.max(0, Math.min(M.count - 1, k.a === pane ? k.aToB(line) : k.bToA(line)))])
+              : w.buf === v.buf && v.mode === "source" && w.mode === "source" && this.settings.flags.scroll_sync === true ? [v.top] : [];
+            // (A linked follower at that line already, scrolled into it,
+            // stays: a link maps lines.)
+            const at = (top) => (links.length > 0 ? M.indexOf(top) === M.indexOf(w.top) : top === w.top);
+            for (const top of tops) if (!at(top)) { w.setTop(top); p.scheduleRender(); }
           }
         }
       }
@@ -1231,6 +1265,7 @@ export class App {
     if (!to.views.some((x) => x.buf === v.buf)) copyTab(v, to, index);
     to.show(v.buf, false);
     from.closeView(v);
+    this.closeGroupsOutOfTabs();
     if (from.views.length === 0 && from.panelOf.length === 0 && leavesOf(this.layoutTree).length > 1) this.closePane(from);
     this.focusPane(to);
     this.renderAll();

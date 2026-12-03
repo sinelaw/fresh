@@ -87,6 +87,9 @@ function pathExtname(p) {
 // as the editor's `line_is_blank`): empty, or nothing but whitespace.
 /** function blank(text: String) => Boolean */
 function blank(text) { return text.trim() === ""; }
+// Held line `i`'s bytes with its line break, as a key of the lines offered.
+/** function lineKey(L: Lines, i: Number) => String */
+function lineKey(L, i) { return `${L.starts[i]}:${L.starts[i] + L.lens[i] + (L.hasNewline(i) ? 1 : 0)}`; }
 // How far a composing buffer's offer reaches past the viewport to close a
 // run, and back above it to find the run's start; and the bytes one offer
 // carries at most (the editor's FLOW_RUN_MAX_LINES,
@@ -145,7 +148,7 @@ function entryOf(e) {
 // the editor checks a `DocumentLine`: a field it does not know, or one of
 // another type, throws. A field not given (or null) is at its default
 // (false, 0, "", []); a markup's `text` none is "".
-const DOC_FIELDS = ["kind", "continues", "level", "depth", "marker", "lang", "row", "align", "cells", "markup"];
+const DOC_FIELDS = ["kind", "continues", "level", "depth", "indent", "underlines", "marker", "lang", "row", "align", "cells", "markup"];
 const DOC_KINDS = ["paragraph", "heading", "item", "quote", "code", "table", "rule"];
 const DOC_ROWS = ["header", "delimiter", "body"];
 const DOC_ALIGNS = ["left", "center", "right"];
@@ -185,6 +188,8 @@ function docLineOf(line) {
     continues: line.continues === true,
     level: whole(line, "level", 0xff, "the line"),
     depth: whole(line, "depth", 0xffffffff, "the line"),
+    indent: whole(line, "indent", 0xffffffff, "the line"),
+    underlines: given(line, "underlines") ? oneOf(line.underlines, [1, 2], "the line's underlines") : 0,
     marker: text(line, "marker", "the line"),
     lang: text(line, "lang", "the line"),
     row: given(line, "row") ? oneOf(line.row, DOC_ROWS, "the line's row") : "",
@@ -273,6 +278,9 @@ export class EditorPlugins {
     // them; and the buffers whose offer waits for their lines' roles.
     /** this.seen: Map<Number, Set<String>> */
     this.seen = new Map();
+    // Of those, the ones offered in a batch its handlers have not had yet.
+    /** this.offering: Map<Number, Set<String>> */
+    this.offering = new Map();
     /** this.awaitingRoles: Set<Number> */
     this.awaitingRoles = new Set();
     // The plugins' global state (`getGlobalState`), read from the server as
@@ -289,7 +297,7 @@ export class EditorPlugins {
   // turn; one that fails is reported and the rest still run.
   async load() {
     const app = this.app;
-    app.host.onBuffer("buffer.closed", (b, _change) => { this.closed(b.id); this.seen.delete(b.id); });
+    app.host.onBuffer("buffer.closed", (b, _change) => { this.closed(b.id); this.seen.delete(b.id); this.offering.delete(b.id); });
     // A buffer's roles known: an offer that waited for them is made.
     app.host.onBuffer("buffer.colours", (b, _change) => {
       if (this.awaitingRoles.delete(b.id)) app.renderBuffer(b.id);
@@ -457,13 +465,15 @@ export class EditorPlugins {
   // the end of the run the last row is in. Each line carries its roles
   // (an embedded region, a table row); until they are known for a buffer
   // that has colours, the offer waits for them.
+  // A document's `drawn` are the lines it is about to draw or lay out
+  // (`pendingLines`), from the first of them.
   /** method offerLines(p: Pane, v: View, drawn: Number[]) => Undefined */
   offerLines(p, v, drawn) {
     if ((this.hooks.get("lines_changed") ?? []).length === 0) return;
     const app = this.app;
     const b = v.buf;
     const L = b.held;
-    const top = L.indexOf(v.top);
+    const top = Math.min(L.indexOf(v.top), ...drawn.slice(0, 1));
     if (top < 0 || drawn.length === 0) return;
     for (const firstLine of listOf(L.firstLine)) {
       const composing = app.viewsOf(b).some((x) => x.mode === "compose");
@@ -489,7 +499,7 @@ export class EditorPlugins {
         if (!composing || blank(L.lines[i]) || i >= last + FLOW_RUN_MAX_LINES) break;
       }
       const seen = this.seen.get(b.id) ?? new Set();
-      const key = (i) => `${L.starts[i]}:${L.starts[i] + L.lens[i] + (L.hasNewline(i) ? 1 : 0)}`;
+      const key = (i) => lineKey(L, i);
       const send = walked.map((i) => !seen.has(key(i)));
       if (composing) {
         for (let k = 0; k < walked.length;) {
@@ -518,13 +528,36 @@ export class EditorPlugins {
       });
       for (const i of offered) seen.add(key(i));
       this.seen.set(b.id, seen);
+      const keys = offered.map(key);
+      const offering = this.offering.get(b.id) ?? new Set();
+      for (const k of keys) offering.add(k);
+      this.offering.set(b.id, offering);
       // (The editor's `epoch`, for remapping coordinates echoed back late,
       // has no counterpart here: this client applies a plugin's calls to
       // the text as it is when they are made.)
       const args = unknownField({ buffer_id: b.id, lines, is_composing_in_any_split: composing }, "lines_changed", "epoch");
-      // (After the drawing: a handler draws again.)
-      queueMicrotask(() => { this.fire("lines_changed", args); });
+      // (After the drawing; then the buffer is drawn again, with what its
+      // handlers declared.)
+      queueMicrotask(() => {
+        this.fire("lines_changed", args);
+        for (const k of keys) offering.delete(k);
+        app.renderBuffer(b.id);
+      });
     }
+  }
+
+  // Of buffer `b`'s lines `lines` (held indices), those whose plugins'
+  // word on them is pending: not offered to them yet, or offered in a
+  // batch they have not had (none when no plugin takes `lines_changed`).
+  // Lines that cannot be offered (their line numbers not known) are not
+  // pending. A document draws no line before its plugins had it (doc.js).
+  /** method pendingLines(b: Buffer, lines: Number[]) => Number[] */
+  pendingLines(b, lines) {
+    const L = b.held;
+    if ((this.hooks.get("lines_changed") ?? []).length === 0 || L.firstLine === null) return [];
+    const seen = this.seen.get(b.id) ?? new Set();
+    const offering = this.offering.get(b.id) ?? new Set();
+    return lines.filter((i) => { const k = lineKey(L, i); return !seen.has(k) || offering.has(k); });
   }
 
   // Pane `p`'s place and size, in cells as the editor counts them (this
@@ -1267,7 +1300,9 @@ export class EditorPlugins {
       },
       // A split is a pane here; the buffer is scrolled in the pane it is
       // acted on in (`viewOf`).
-      getActiveSplitId: () => app.activePane.id,
+      // The split in focus, as the editor's: a group's split while one of
+      // its panels has the keys (its panels are the group's own).
+      getActiveSplitId: () => app.tabHost(app.activePane).id,
       scrollToLineCenter: (_splitId, bufferId, line) => {
         for (const v of this.viewOf(bufferId)) for (const p of this.lineStart(bufferId, line)) { v.pane.centerOn(p); return true; }
         return false;
@@ -1473,10 +1508,15 @@ export class EditorPlugins {
       // ---------------------------------------------------------- buffer groups
       // Panels laid out as one tab (app.createGroup). A panel naming a
       // file shows its buffer: the one open, else the file opened into
-      // the panel without a tab; one naming a buffer shows it. `inTabOf`
-      // is refused.
+      // the panel without a tab; one naming a buffer shows it. With
+      // `inTabOf` naming the buffer of the active split's tab, the group is
+      // shown in that tab rather than a tab of its own.
       createBufferGroup: async (name, mode, layout, options) => {
-        if (options !== undefined && options !== null && options.inTabOf !== undefined && options.inTabOf !== null) throw new Error("createBufferGroup: inTabOf is not supported by this client");
+        const inTabOf = options === undefined || options === null ? [] : listOf(options.inTabOf).flatMap((id) => {
+          const b = found(app.buffers.get(id));
+          if (b.length === 0) throw new Error(`createBufferGroup: inTabOf names no buffer ${id}`);
+          return b;
+        });
         const tree = typeof layout === "string" ? JSON.parse(layout) : layout;
         /** const given: Map<String, Buffer> */
         const given = new Map();
@@ -1489,7 +1529,7 @@ export class EditorPlugins {
             given.set(n.id, b[0]);
           }
         }
-        const g = app.createGroup(name, mode, tree, given);
+        const g = app.createGroup(name, mode, tree, given, inTabOf);
         /** const panels: Dict<Number> */
         const panels = {};
         /** const panelSplits: Dict<Number> */

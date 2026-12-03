@@ -297,6 +297,7 @@ export function copyTab(v, to, index) {
  *   widgetPanel: (Buffer) => WidgetPanel[],
  *   viewport: (Pane, View) => Undefined,
  *   offerLines: (Pane, View, Number[]) => Undefined,
+ *   pendingLines: (Buffer, Number[]) => Number[],
  *   wordAt: (Buffer, Number) => Range | Null,
  *   lspOffers: (Buffer, String) => Boolean,
  *   bracketPair: (Buffer, Number) => {at: Number, match: Number} | Null,
@@ -469,10 +470,13 @@ export class Pane {
   renderTabs() {
     this.tabsEl.innerHTML = "";
     const names = this.views.map((v) => v.buf.name);
+    // A tab is active while it is shown: its buffer, or the group shown in
+    // its tab.
     const grouped = this.groupShown.length > 0;
+    const inTab = (v) => this.groupShown.some((g) => g.tabOf.includes(v.buf));
     this.views.forEach((v, i) => {
       const t = document.createElement("div");
-      t.className = "tab" + (this.shown.includes(v) && !grouped ? " active" : "") + (v.preview ? " preview" : "");
+      t.className = "tab" + (this.shown.includes(v) && (!grouped || inTab(v)) ? " active" : "") + (v.preview ? " preview" : "");
       t.dataset.i = String(i);
       // Tabs of files with one name show their parent folder.
       // Two tabs of one name: each says its folder too.
@@ -493,8 +497,9 @@ export class Pane {
     });
     // A buffer group's tab shows the group; its × closes it. Its title is
     // its segments' text when it has them, each naming a panel followed by
-    // `*` while that panel's file has unsaved changes.
-    for (const g of this.groups) {
+    // `*` while that panel's file has unsaved changes. (A group shown in a
+    // buffer's tab has no tab of its own.)
+    for (const g of this.groups.filter((x) => x.tabOf.length === 0)) {
       const t = document.createElement("div");
       t.className = "tab group" + (this.groupShown.includes(g) ? " active" : "");
       const unsaved = (panel) => listOf(panel).flatMap((id) => found(g.panels.get(id))).some((p) => p.shown.some((v) => v.buf.modified));
@@ -892,14 +897,17 @@ export class Pane {
     }, 0)];
   }
 
-  // A view drawn as a document (doc.js): the lines it drew are offered to
-  // the buffer's plugins and coloured, as rows' are.
+  // A view drawn as a document (doc.js): the lines it drew are coloured,
+  // as rows' are. A line the buffer's plugins have not had yet is not
+  // drawn: the frame offers it to them (as rows' lines are offered) and
+  // the frame after they had it draws it.
   renderDoc(v) {
     const g = this.geometry(v);
-    this.doc.render(v);
+    const r = this.doc.render(v, (lines) => this.editor.pendingLines(v.buf, lines));
+    if (r.wait.length > 0) this.editor.offerLines(this, v, r.wait);
+    if (!r.drawn) return;
     const drawnLines = this.doc.lineY.map((t) => t.line);
     for (const first of drawnLines.slice(0, 1)) this.editor.wantColours(v.buf, first, drawnLines[drawnLines.length - 1] + 1);
-    this.editor.offerLines(this, v, drawnLines);
     this.finishRender(v, g);
   }
 
@@ -918,7 +926,9 @@ export class Pane {
     const counted = listOf(buf.totalLines).filter((n) => n > 0).flatMap((n) => listOf(L.firstLine).map((first) => ({ n, first })));
     const shown = this.rows.map((r) => r.end ?? v.top).reduce((m, e) => Math.max(m, e), v.top) - v.top;
     const wrapped = v.opts.wrap;
-    const whole = buf.full ? [fractionOf(this.layoutFor(v), v.top, g.rows, shown)] : wrapped ? [{ at: v.top / Math.max(1, buf.len), size: Math.min(1, shown / Math.max(1, buf.len)) }] : [];
+    // A document: where it is in the document laid out (doc.js).
+    const laidOut = drawsDocument(v) ? this.doc.place : [];
+    const whole = laidOut.length > 0 ? laidOut : buf.full ? [fractionOf(this.layoutFor(v), v.top, g.rows, shown)] : wrapped ? [{ at: v.top / Math.max(1, buf.len), size: Math.min(1, shown / Math.max(1, buf.len)) }] : [];
     const frac = whole.map((f) => f.at).at(0) ?? counted.map((c) => (c.first + L.indexOf(v.top)) / c.n).at(0) ?? v.top / Math.max(1, buf.len);
     const size = whole.map((f) => f.size).at(0) ?? counted.map((c) => Math.min(1, g.rows / c.n)).at(0) ?? 0.02;
     const h = this.size.sb;
@@ -1085,6 +1095,14 @@ export class Pane {
   rowOf(v, x, p) {
     const L = x.L;
     return x.o.wrap ? rowStart(x, v.index, p) : L.starts[blockOf(x, L.indexOf(p))];
+  }
+
+  // Where Home (`dir` -1) or End (1) goes from byte `p` in a view drawn as
+  // a document: its visual line's start or end, as drawn (a list of at
+  // most one: none where `p` is not drawn).
+  docRowEdge(v, p, dir) {
+    this.renderNow();
+    return listOf(this.doc.rowEdge(v, p, dir));
   }
 
   // Where Home goes from byte `p` in a wrapped line, by rows: the start of
@@ -1287,11 +1305,18 @@ export class Pane {
   // The screen line and column at client point (x, y), for a block's
   // corner: {line, col} (the column may be past the line's end); none
   // off the text.
+  // In a document, the corner is the byte drawn there (its line and
+  // source column): a block of a document is between the bytes drawn
+  // under its corners.
   /** method cornerFromPoint(v: View, x: Number, y: Number) => Corner[] */
   cornerFromPoint(v, x, y) {
     const L = v.buf.text;
     const p = this.posFromPoint(x, y);
     if (p == null || L === null) return noCorner();
+    if (drawsDocument(v)) {
+      const li = L.indexOf(p);
+      return [{ line: li, col: widthFrom(L.lines[li].slice(0, L.idxOf(li, p)), 0, TAB) }];
+    }
     const rect = this.textEl.getBoundingClientRect();
     return [{ line: L.indexOf(p), col: Math.max(0, Math.round((x - rect.left) / this.metrics().cw)) }];
   }

@@ -182,6 +182,7 @@ async function main() {
     widgetPanel: (buf) => app.widgetPanels.ofBuffer(buf.id),
     viewport: (pane, v) => { app.editorPlugins.viewport(pane, v); },
     offerLines: (pane, v, drawn) => { app.editorPlugins.offerLines(pane, v, drawn); },
+    pendingLines: (buf, lines) => app.editorPlugins.pendingLines(buf, lines),
     wordAt: (buf, pos) => wordAt(buf, pos, OCCURRENCE_MAX),
     lspOffers: (buf, method) => app.lspOffers(buf, method),
     bracketPair: (buf, pos) => bracketPair(app.syntaxOf(buf), buf, pos),

@@ -208,23 +208,42 @@ from one parse. For the terminal it conceals the markup, reflows
 paragraphs by soft breaks at the compose width, frames tables and draws
 code blocks with box-drawing virtual lines, all `composeOnly`. For a
 document it also declares what each line is (`addDocumentLine`: a
-heading and its level, a paragraph, a list item with its depth and
-marker, a quote, a code line, a table row with its cells and the
-delimiter row's alignment, a rule; whether the line continues the block
-above; its markup). A compose view of a buffer with document lines is
-drawn by `app/js/doc.js` as a web document, in a proportional font:
-sized headings, paragraphs the browser wraps, lists, quotes, code blocks
-in the editor's font with their language, HTML tables, folding by
-section. There the blocks take the place of the compose-only conceals,
-soft breaks, virtual lines and virtual text (any plugin's, by that rule,
-not by plugin); overlays still style the text, and a line's markup shows
-as written, dim, while a cursor is on it. The terminal editor checks a
+heading and its level, a paragraph, a list item with its indent as
+written (the column its text starts at, where a nested item puts its
+marker) and marker, a quote and its depth, a code line, a table row with
+its cells and the delimiter row's alignment, a rule; whether the line
+continues the block above; an underline (`===`, `---`) that makes the
+paragraph above it a heading; its markup). A compose view of a buffer
+with document lines is drawn by `app/js/doc.js` as a web document, in a
+proportional font: sized headings (setext ones too, their underline
+hidden), paragraphs the browser wraps, lists laid out at their source
+columns, quotes, code blocks in the editor's font with their language,
+HTML tables, folding by section. There the blocks take the place of the
+compose-only conceals, soft breaks, virtual lines and virtual text (any
+plugin's, by that rule, not by plugin); overlays still style the text,
+and a line's markup shows as written, dim, while a cursor is on it. No
+line is drawn before the buffer's plugins have had it: a frame that would
+draw a line not yet offered (or offered in a batch its handlers have not
+run) offers it and leaves the last frame as it was, and the frame after
+draws it as declared. Home and End go to the start and end of the line as
+drawn (a wrapped paragraph's visual line); Alt+drag selects the block
+between the bytes drawn under its corners (their source lines and
+columns). The scrollbar is the document's: the whole document is laid
+out unseen (again when its text, decorations, folds, width or cursor
+lines change), so the thumb's place and size, and a click or drag on it,
+are by the document's real height. The terminal editor checks a
 declaration (an invalid one throws) and keeps nothing of it: it draws its
 compose views in cells. A buffer
 group (`createBufferGroup`) is a tab of the split it was made in: shown,
 its panels (splits without tabs of their own) take the split's place
 under its tab bar; another of the split's tabs shown puts the split back,
-and closing the group's tab closes its panels' buffers. A plugin's
+and closing the group's tab closes its panels' buffers. Made `inTabOf`
+the buffer whose tab the split shows, it is shown in that tab instead,
+as the editor shows it: the tab stays the buffer's (its name, its place,
+closing it closes the group too), and the group closes when that tab
+leaves the split. `markdown_compose`'s dual mode is such a group: the
+file's source beside its document, kept at the same line by a scroll-sync
+group (`createScrollSyncGroup`, whichever side scrolls). A plugin's
 widget panels (`mountWidgetPanel`, `setPromptToolbar`) are the server's to
 lay out and run (`widget.*`, below): `app/js/widgets.js` draws the cells it
 answers, in place of the buffer's text or under the prompt, and sends the

@@ -266,6 +266,8 @@
  *   continues: Boolean,
  *   level: Number,
  *   depth: Number,
+ *   indent: Number,
+ *   underlines: Number,
  *   marker: String,
  *   lang: String,
  *   row: String,
@@ -280,6 +282,8 @@
  *   continues: Boolean,
  *   level: Number,
  *   depth: Number,
+ *   indent: Number,
+ *   underlines: Number,
  *   marker: String,
  *   lang: String,
  *   row: String,
@@ -294,6 +298,8 @@
  *   continues: Boolean,
  *   level: Number,
  *   depth: Number,
+ *   indent: Number,
+ *   underlines: Number,
  *   marker: String,
  *   lang: String,
  *   row: String,
@@ -368,6 +374,7 @@
  *   host: Pane,
  *   panels: Map<String, Pane>,
  *   first: Pane[],
+ *   tabOf: Buffer[],
  * } */
 
 /** type SavedNode =

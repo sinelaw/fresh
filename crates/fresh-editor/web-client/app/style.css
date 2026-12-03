@@ -263,6 +263,9 @@ body {
 .surface.document .gutter, .surface.document .text, .surface.document .carets, .surface.document .rulers { display: none; }
 .doc-content { position: relative; margin: 0 auto; padding: 10px 0 40px; font: var(--doc-size)/1.6 var(--doc-font); color: var(--fg); white-space: pre-wrap; overflow-wrap: break-word; user-select: none; will-change: transform; }
 .doc-carets { position: absolute; inset: 0; pointer-events: none; }
+/* The whole document laid out unseen, as drawn, for the scrollbar (doc.js). */
+.doc-sizer { position: absolute; top: 0; left: 0; right: 0; visibility: hidden; pointer-events: none; }
+.doc-sizer .doc-content { will-change: auto; }
 .doc-body > * { margin: 0; }
 .doc-body h1, .doc-body h2, .doc-body h3, .doc-body h4, .doc-body h5, .doc-body h6 { margin: .55em 0 .25em; line-height: 1.3; font-weight: 600; }
 .doc-body h1 { font-size: 2em; padding-bottom: .15em; border-bottom: 1px solid var(--border); }
@@ -271,7 +274,9 @@ body {
 .doc-body h4 { font-size: 1.1em; }
 .doc-body h5 { font-size: 1em; }
 .doc-body h6 { font-size: .9em; color: var(--muted); }
-.doc-li { padding-left: calc((var(--depth) + 1) * 1.6em); }
+/* An item's text sits at its source column (`--indent`), so a nested item
+   sits under its parent's text as written. */
+.doc-li { padding-left: calc(var(--indent) * .8em); }
 .doc-li > .l { position: relative; }
 .doc-li .mk { position: absolute; right: calc(100% + .45em); color: var(--syntax-keyword); white-space: pre; }
 .doc-li .mk.num { font-variant-numeric: tabular-nums; }

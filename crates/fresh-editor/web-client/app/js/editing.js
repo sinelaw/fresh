@@ -753,11 +753,12 @@ export class Editing {
   }
   // Home: on a wrapped line's later rows, the start of the caret's row
   // (from there, the row before's); on a line's first row, its text's
-  // start, then the line's.
+  // start, then the line's. In a document, its visual line's start as drawn.
   home(pane, extend) {
     const v = pane.view;
     const b = v.buf;
     this.move(pane, (c) => {
+      if (drawsDocument(v)) return pane.docRowEdge(v, c.pos, -1).at(0) ?? c.pos;
       for (const p of v.opts.wrap && v.mode === "source" ? pane.rowHome(v, c.pos) : []) return p;
       const ln = lineAt(b, c.pos);
       const indent = b.held.posAt(ln.i, ln.text.length - ln.text.trimStart().length);
@@ -765,11 +766,12 @@ export class Editing {
     }, extend);
   }
   // End: the end of the caret's row of a wrapped line (from there, the next
-  // row's), else of its line.
+  // row's), else of its line. In a document, its visual line's end as drawn.
   end(pane, extend) {
     const v = pane.view;
     const b = v.buf;
     this.move(pane, (c) => {
+      if (drawsDocument(v)) return pane.docRowEdge(v, c.pos, 1).at(0) ?? c.pos;
       if (v.opts.wrap && v.mode === "source") return pane.rowEnd(v, c.pos);
       const ln = lineAt(b, c.pos);
       return crBefore(ln.text, ln.next !== null) ? ln.end - 1 : ln.end;
