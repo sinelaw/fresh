@@ -31,9 +31,6 @@ import { Terminals } from "./terminal.js";
 import { Grammars } from "./grammars.js";
 import { read, write } from "./store.js";
 import { bindingsOf, keyText } from "./keymap.js";
-import { EditorPlugins } from "./editor_plugins.js";
-import { UnsavedMarks } from "./unsaved.js";
-import { WidgetPanels } from "./widgets.js";
 import { settingsOf, editorOf, localOf, saveLocal, changes } from "./settings.js";
 
 // What a copy says when a selection reaches past the held text.
@@ -371,9 +368,9 @@ export class App {
     this.exited = noExits();
     this.watches = new Map();
     // The editor's own plugins run here (editor_plugins.js).
-    this.editorPlugins = new EditorPlugins(this);
+    this.editorPlugins = c.editorPlugins;
     // The marks of each buffer's unsaved changes (unsaved.js).
-    this.unsaved = new UnsavedMarks(this);
+    this.unsaved = c.unsaved;
     this.hoverProviders = [];
     this.history = { back: [], fwd: [] };
     this.opening = Promise.resolve(undefined); // the file being opened (openFile)
@@ -430,10 +427,7 @@ export class App {
     this.themeKey = settings.theme;
     // The editor's plugins' widget panels, which the server draws
     // (widgets.js): each one's events to its own plugin.
-    this.widgetPanels = new WidgetPanels(
-      (plugin, args) => { this.editorPlugins.fireFor(plugin, "widget_event", args); },
-      () => this.themeKey,
-      (text) => { this.report(text); });
+    this.widgetPanels = c.widgetPanels;
     // The settings being written, one after another (saveSettings).
     /** this.settingWrites: Promise<Undefined> */
     this.settingWrites = Promise.resolve(undefined);

@@ -18,9 +18,14 @@ const PRIORITY = 5;
 // How long edits settle before the marks are asked for again.
 const SETTLE_MS = 150;
 
+// What the marks ask of the editor (main.js): whether it still has a
+// buffer, and to draw a buffer's views again.
+/** type UnsavedEditor = {has: (Number) => Boolean, renderBuffer: (Number) => Undefined} */
+
 export class UnsavedMarks {
-  constructor(app) {
-    this.app = app;
+  constructor(editor) {
+    /** this.editor: UnsavedEditor */
+    this.editor = editor;
     // buffer id -> its last ranges, as they are now ([start, end)).
     /** this.ranges: Map<Number, Range[]> */
     this.ranges = new Map();
@@ -50,10 +55,10 @@ export class UnsavedMarks {
 
   async mark(b) {
     const doc = b.doc;
-    if (doc === null || !this.app.buffers.has(b.id)) return;
+    if (doc === null || !this.editor.has(b.id)) return;
     const r = await rpc("doc.unsaved", { doc });
     for (const f of b.file) await whenAt(f, r.version);
-    if (!this.app.buffers.has(b.id)) return;
+    if (!this.editor.has(b.id)) return;
     // Carried to the text held now (none: older than the log kept here;
     // the next edit asks again).
     const since = b.file.flatMap((f) => opsSince(f, r.version));
@@ -79,6 +84,6 @@ export class UnsavedMarks {
         }
       }
     }
-    this.app.renderBuffer(b.id);
+    this.editor.renderBuffer(b.id);
   }
 }

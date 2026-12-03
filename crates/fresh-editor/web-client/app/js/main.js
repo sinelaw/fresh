@@ -19,6 +19,9 @@ import { Orchestrator } from "./orchestrator.js";
 import { Session } from "./session.js";
 import { MenuBar } from "./menubar.js";
 import { Macros } from "./macros.js";
+import { EditorPlugins } from "./editor_plugins.js";
+import { UnsavedMarks } from "./unsaved.js";
+import { WidgetPanels } from "./widgets.js";
 import { PLUGINS } from "../plugins/index.js";
 import { loadWasm } from "./wasm.js";
 import { useClusters } from "./clusters.js";
@@ -234,6 +237,82 @@ async function main() {
     terminals: (states) => { app.terminals.states(states); },
     runInTerminal: (command, resume) => app.runInTerminal(command, resume),
   };
+  // The parts the editor's plugins draw in: the palette (a plugin's
+  // prompt), and the widget panels the server draws, each one's events to
+  // its own plugin; the application's events; the unsaved changes' marks.
+  const prompt = new Palette(paletteEditor);
+  const widgetPanels = new WidgetPanels(
+    (plugin, args) => { editorPlugins.fireFor(plugin, "widget_event", args); },
+    () => app.themeKey,
+    (text) => { app.report(text); });
+  const host = new Host((text) => { app.report(text); });
+  const unsavedEditor /*: UnsavedEditor */ = {
+    has: (id) => app.buffers.has(id),
+    renderBuffer: (id) => { app.renderBuffer(id); },
+  };
+  const unsaved = new UnsavedMarks(unsavedEditor);
+  // The editor's own plugins (editor_plugins.js): its buffers, splits,
+  // groups and tabs, its status bar, commands and modes, processes and
+  // watches, and those parts.
+  const pluginsEditor /*: PluginsEditor */ = {
+    workspaceId: () => listOf(app.workspace).map((w) => w.id),
+    workspaces: () => app.orchestrator.list,
+    root: () => app.root,
+    editorConfig: () => app.editorConfig,
+    keyLabelIn: (command, mode) => app.editorKeymap.labels[command]?.[mode] ?? null,
+    plainIndentation: () => app.plainIndentation,
+    published: () => app.published,
+    metrics: () => app.metrics,
+    wasm,
+    host,
+    prompt,
+    widgetPanels,
+    unsaved,
+    buffer: (id) => app.buffers.get(id),
+    buffers: () => [...app.buffers.values()],
+    activePane: () => app.activePane,
+    panes: () => app.panes(),
+    paneById: (id) => app.paneById(id),
+    view: () => app.view(),
+    viewsOf: (b) => app.viewsOf(b),
+    tabHost: (p) => app.tabHost(p),
+    modeOf: (p, b) => app.modeOf(p, b),
+    groupById: (id) => app.groupById(id),
+    renderBuffer: (id) => { app.renderBuffer(id); },
+    renderAll: () => { app.renderAll(); },
+    updateStatus: () => { app.updateStatus(); },
+    setStatus: (text) => { app.setStatus(text); },
+    report: (text) => { app.report(text); },
+    statusItem: (id) => app.statusItem(id),
+    focusPane: (p) => { app.focusPane(p); },
+    moveTo: (v, pos, o) => app.moveTo(v, pos, o),
+    applyEdit: (b, ops) => { app.applyEdit(b, ops); },
+    saveBuffer: (b, ask) => app.saveBuffer(b, ask),
+    syntaxOf: (b) => app.syntaxOf(b),
+    wantColours: (b, from, to) => { for (const hl of app.hl) hl.want(b, from, to); },
+    setSyntaxRegions: (b, regions) => app.setSyntaxRegions(b, regions),
+    loadFile: (path) => app.loadFile(path),
+    openFile: (path, at) => app.openFile(path, at),
+    openFileIn: (pane, path, at) => app.openFileIn(pane, path, at),
+    createVirtual: (o) => app.createVirtual(o),
+    showBufferIn: (pane, b, place, o) => app.showBufferIn(pane, b, place, o),
+    splitAt: (target, dir, ratio, before, shown) => app.splitAt(target, dir, ratio, before, shown),
+    linkScroll: (a, b, aToB, bToA) => app.linkScroll(a, b, aToB, bToA),
+    createGroup: (title, mode, layout, given, inTabOf) => app.createGroup(title, mode, layout, given, inTabOf),
+    showGroup: (g) => { app.showGroup(g); },
+    closeGroup: (g) => app.closeGroup(g),
+    closeTab: (p, v) => app.closeTab(p, v),
+    closePane: (p) => app.closePane(p),
+    dropIfUnshown: (b) => { app.dropIfUnshown(b); },
+    run: (id, arg) => app.run(id, arg),
+    addCommand: (id, c) => { app.commands.set(id, c); },
+    setModeKeys: (mode, keys) => { app.modes.set(mode, keys); },
+    setReadOnly: (mode, on) => { if (on) app.readOnlyModes.add(mode); else app.readOnlyModes.delete(mode); },
+    startProcess: (program, args, opts, stdoutTo) => app.startProcess(program, args, opts, stdoutTo),
+    startHostProcess: (program, args, cwd) => app.startHostProcess(program, args, cwd),
+    watch: (path, f) => app.watch(path, f),
+  };
+  const editorPlugins = new EditorPlugins(pluginsEditor);
   const app = new App({
     settings: settingsOf(editorSettings.settings, loadLocal()),
     editorSettings: editorSettings.settings,
@@ -250,14 +329,17 @@ async function main() {
     skins: new Skins(skinsEditor, ws === null ? null : ws.id),
     editing: new Editing(editingEditor),
     ui: new UIKit(uiEditor),
-    prompt: new Palette(paletteEditor),
+    prompt,
     terminals: new Terminals(terminalsEditor),
-    host: new Host((text) => { app.report(text); }),
+    host,
     macros: new Macros(macrosEditor),
     menubar: new MenuBar(menuEditor),
     input: $("#input"),
     paneEditor,
     wasm,
+    editorPlugins,
+    unsaved,
+    widgetPanels,
   });
   await app.start(PLUGINS);
   // For a page that embeds the client (Fresh Desktop): open a file in a tab
