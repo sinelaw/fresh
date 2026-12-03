@@ -11,7 +11,7 @@ import { rpc, failure } from "./rpc.js";
 import { clustersOf, unitsOf, widthOf } from "./clusters.js";
 import { mount } from "../tree/tree.js";
 import { domBackend } from "../tree/dom.js";
-import { found, listOf } from "./maybe.js";
+import { found, listOf, none } from "./maybe.js";
 
 /** type WidgetRun = {
  *   text: String, fg: String | Null, bg: String | Null,
@@ -21,7 +21,7 @@ import { found, listOf } from "./maybe.js";
 /** type WidgetEventOut = {
  *   widget_key: String,
  *   event_type: String,
- *   payload: Object,
+ *   payload: Json,
  *   focus_key: String,
  * } */
 /** type WidgetFrame = {
@@ -84,7 +84,7 @@ function frameView(b, f, cw) {
     });
     b.close();
   });
-  for (const [x, y] of f.cursor === null ? [] : [f.cursor]) {
+  for (const [x, y] of listOf(f.cursor)) {
     b.leaf("div", "caret", "caret", "");
     b.style("left", `${x * cw}px`);
     b.style("top", `calc(${y} * var(--lh))`);
@@ -108,19 +108,25 @@ export class WidgetPanel {
    *   plugin: String,
    *   id: Number,
    *   holder: WidgetHolder,
-   *   spec: Object,
-   *   options: Object,
+   *   spec: Json,
+   *   options: Json,
    * ) => Undefined */
   constructor(panels, plugin, id, holder, spec, options) {
+    /** this.panels: WidgetPanels */
     this.panels = panels;
+    /** this.plugin: String */
     this.plugin = plugin;
+    /** this.id: Number */
     this.id = id;
     // What a press on the panel's own surface focuses, and the buffer it
     // is mounted into (none: the prompt's toolbar).
+    /** this.holder: WidgetHolder */
     this.holder = holder;
     // The spec and options to mount with, until it is mounted (it is
     // mounted once it has a box: shown somewhere).
+    /** this.spec: Json */
     this.spec = spec;
+    /** this.options: Json */
     this.options = options;
     this.mounted = false;
     this.gone = false;
@@ -137,7 +143,7 @@ export class WidgetPanel {
     this.queue = Promise.resolve(undefined);
   }
 
-  get focusKey() { return this.frame === null ? "" : this.frame.focus_key; }
+  get focusKey() { return listOf(this.frame).map((f) => f.focus_key).at(0) ?? ""; }
 
   // Operation `op` with `args` on this panel, after the ones before it:
   // resolves with its frame, applied (none: the panel is not mounted, has
@@ -145,19 +151,19 @@ export class WidgetPanel {
   /** method send(op: String, args: Object) => Promise<WidgetFrame | Null> */
   send(op, args) {
     if (!this.mounted && op !== "widget.mount") {
-      if (op === "widget.update") { this.spec = args.spec; return Promise.resolve(null); }
+      if (op === "widget.update") { for (const spec of found(args.spec)) this.spec = spec; return Promise.resolve(none()); }
       this.pending.push({ op, args });
-      return Promise.resolve(null);
+      return Promise.resolve(none());
     }
     const run = this.queue.then(async () => {
-      if (this.gone) return null;
+      if (this.gone) return none();
       const f = await rpc(op, { plugin: this.plugin, panel: this.id, ...args });
       if (op === "widget.mount") this.mounted = true;
       await this.panels.apply(this, f);
       return f;
     });
-    this.queue = run.then(() => undefined, (e) => { this.panels.report(this, op, e); });
-    return run.then((f) => f, (_e) => null);
+    this.queue = run.then(() => undefined).catch((e) => { this.panels.report(this, op, e); });
+    return run.catch((_e) => null);
   }
 
   // Shown in `el`, `cols` by `rows` cells of `cw` px: mounted at that size
@@ -199,7 +205,7 @@ export class WidgetPanel {
     this.gone = true;
     this.pending = [];
     this.shownIn.clear();
-    if (was) this.queue = this.queue.then(() => rpc("widget.unmount", { plugin: this.plugin, panel: this.id })).then(() => undefined, (e) => { this.panels.report(this, "widget.unmount", e); });
+    if (was) this.queue = this.queue.then(() => rpc("widget.unmount", { plugin: this.plugin, panel: this.id })).then(() => undefined).catch((e) => { this.panels.report(this, "widget.unmount", e); });
   }
 }
 
@@ -208,7 +214,7 @@ export class WidgetPanels {
   // `hear(plugin, args)`: the plugin's `widget_event` hook, with `args`.
   // `themeKey()`: the theme the page shows. `report(text)`: a failure.
   /** method constructor(
-   *   hear: (String, Object) => Undefined,
+   *   hear: (String, WidgetEvent) => Undefined,
    *   themeKey: () => String,
    *   report: (String) => Undefined,
    * ) => Undefined */
@@ -246,8 +252,8 @@ export class WidgetPanels {
    *   plugin: String,
    *   id: Number,
    *   holder: WidgetHolder,
-   *   spec: Object,
-   *   options: Object,
+   *   spec: Json,
+   *   options: Json,
    * ) => WidgetPanel */
   mount(plugin, id, holder, spec, options) {
     for (const old of this.get(plugin, id)) this.unmount(old);
@@ -272,7 +278,7 @@ export class WidgetPanels {
   async apply(p, f) {
     p.frame = f;
     for (const el of p.shownIn) this.draw(el);
-    if (f.clipboard !== null) await navigator.clipboard.writeText(f.clipboard);
+    for (const text of listOf(f.clipboard)) await navigator.clipboard.writeText(text);
     if (f.pressed !== null) p.holder.focus();
     for (const ev of f.events) {
       this.hear(p.plugin, { window_id: 0, panel_id: p.id, widget_key: ev.widget_key, event_type: ev.event_type, payload: ev.payload, focus_key: ev.focus_key });
@@ -289,7 +295,7 @@ export class WidgetPanels {
     if (![...this.panels.values()].some((p) => p.mounted)) return;
     rpc("widget.theme", { theme: key }).then(async ({ frames }) => {
       for (const f of frames) for (const p of this.get(f.plugin, f.panel)) await this.apply(p, f);
-    }, (e) => { this.reporter(`widget panels: theme ${key}: ${failure(e)}`); });
+    }).catch((e) => { this.reporter(`widget panels: theme ${key}: ${failure(e)}`); });
   }
 
   // What `el` draws, drawn as its panel last answered.

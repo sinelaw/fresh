@@ -12,6 +12,20 @@
  *   | {t: "del", pos: Number, len: Number, nl: Number}
  */
 
+// A JSON value: what a plugin hands the client to pass on as it is (a
+// widget panel's spec, which the server reads), and what the client hands
+// a plugin's handler as the editor would (a hook's arguments).
+/** type Json = Null | Boolean | Number | String | Json[] | Dict<Json> */
+// A widget panel's event, as its plugin's `widget_event` hook hears it.
+/** type WidgetEvent = {
+ *   window_id: Number,
+ *   panel_id: Number,
+ *   widget_key: String,
+ *   event_type: String,
+ *   payload: Json,
+ *   focus_key: String,
+ * } */
+
 // A colour as plugins and themes give it: a theme key ("syntax.keyword"), a
 // CSS colour, a colour name, "Indexed:N", or [r, g, b].
 /** type Color = String | Number[] */
