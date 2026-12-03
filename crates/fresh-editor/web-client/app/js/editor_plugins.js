@@ -685,7 +685,11 @@ export class EditorPlugins {
   // (`setPromptSuggestions`); its hooks fire as the editor fires them.
   startPrompt(label, type, value) {
     const app = this.app;
-    const p = { type, suggestions: [], items: [], spec: null, toolbar: [] };
+    // `sync` (`setPromptInputSync`): the input follows the selected
+    // suggestion, and Enter confirms the input; else Enter confirms the
+    // selected suggestion (the editor's `sync_input_on_navigate`).
+    const p = { type, suggestions: [], items: [], spec: null, toolbar: [], sync: false };
+    const valueOf = (i) => [p.suggestions[i]].map((x) => x.value ?? x.text);
     const index = (it) => (it === undefined ? -1 : p.items.indexOf(it));
     // Its toolbar (`setPromptToolbar`) goes with it.
     const ended = () => {
@@ -697,13 +701,15 @@ export class EditorPlugins {
       (q) => { this.fire("prompt_changed", { prompt_type: type, input: q }); },
       (it) => {
         const i = index(it);
-        if (i >= 0) this.fire("prompt_selection_changed", { prompt_type: type, selected_index: i });
+        if (i < 0) return;
+        if (p.sync) for (const v of valueOf(i)) app.prompt.fill(v);
+        this.fire("prompt_selection_changed", { prompt_type: type, selected_index: i });
       },
       (it, q) => {
         ended();
         const i = index(it);
-        const chosen = i >= 0 ? [p.suggestions[i]] : [];
-        this.fire("prompt_confirmed", { prompt_type: type, input: chosen.map((x) => x.value ?? x.text).at(0) ?? q, selected_index: i >= 0 ? i : null });
+        const input = p.sync || i < 0 ? q : valueOf(i)[0];
+        this.fire("prompt_confirmed", { prompt_type: type, input, selected_index: i >= 0 ? i : null });
       },
       () => { ended(); this.fire("prompt_cancelled", { prompt_type: type, input: app.prompt.input.value }); });
     this.prompt = p;
@@ -1907,12 +1913,11 @@ export class EditorPlugins {
         }
         return false;
       },
-      // The prompt's input follows the selected suggestion (this client's
-      // prompt always fills its input from the row chosen; not following
-      // it is refused).
+      // Whether the open prompt's input follows the selected suggestion
+      // (and Enter confirms the input as it is).
       setPromptInputSync: (sync) => {
-        if (sync !== true) throw new Error("setPromptInputSync: false is not supported by this client");
-        return this.prompt !== null;
+        for (const p of found(this.prompt)) { p.sync = sync === true; return true; }
+        return false;
       },
       setPromptStatus: (status) => {
         for (const p of found(this.prompt)) { app.prompt.setHint(p.spec, status); return true; }

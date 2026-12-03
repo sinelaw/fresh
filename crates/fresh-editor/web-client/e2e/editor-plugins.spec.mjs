@@ -423,3 +423,25 @@ test("markdown_compose's dual mode shows the source beside its document in the f
   await expect(ed.rows.first()).toHaveText("Intro words.");
   expect(ed.consoleErrors).toEqual([]);
 });
+
+test("a plugin's prompt with its input synced to the suggestions (markdown_compose's width) fills the input as the arrows move", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await ed.open("composed.md");
+  // From the palette (not `ed.command`, which waits for the palette to
+  // close: this command opens a prompt of its own).
+  const menu = await ed.openMenu("View");
+  await ed.menuItem(menu, "Command Palette…").click();
+  await ed.type("Markdown: Set Compose Width");
+  await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText("Markdown: Set Compose Width");
+  await ed.press("Enter");
+  const input = ed.prompt.locator("input");
+  await expect(input).toHaveValue("None");
+  await expect(ed.prompt.locator(".list .item")).toHaveCount(2);
+  await ed.press("ArrowDown");
+  await expect(input).toHaveValue("120");
+  await ed.press("ArrowUp");
+  await expect(input).toHaveValue("None");
+  await ed.press("Escape");
+  await expect(ed.prompt).toBeHidden();
+  expect(ed.consoleErrors).toEqual([]);
+});

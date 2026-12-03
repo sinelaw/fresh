@@ -368,6 +368,14 @@ export class Palette {
     }
   }
 
+  // The input made `text`, selected (typing replaces it), without asking
+  // for rows again: a suggestion chosen with the arrows.
+  /** method fill(text: String) => Undefined */
+  fill(text) {
+    this.input.value = text;
+    this.input.select();
+  }
+
   close() {
     this.specs = [];
     this.el.classList.add("hidden");
