@@ -477,16 +477,19 @@ export class EditorPlugins {
   // the end of the run the last row is in. Each line carries its roles
   // (an embedded region, a table row); until they are known for a buffer
   // that has colours, the offer waits for them.
-  // A document's `drawn` are the lines it is about to draw or lay out
-  // (`pendingLines`), from the first of them.
+  // An offer carries a screenful of bytes at most, as the editor's does:
+  // what the walk did not reach is offered by the frames after it, one
+  // offer each, so a document laying out a whole file (whose `drawn` are
+  // every line it waits on, `pendingLines`) has it offered from its
+  // first pending line a screenful at a time, never in one call.
   /** method offerLines(p: Pane, v: View, drawn: Number[]) => Undefined */
   offerLines(p, v, drawn) {
     if ((this.hooks.get("lines_changed") ?? []).length === 0) return;
     const app = this.app;
     const b = v.buf;
     const L = b.held;
-    const top = Math.min(L.indexOf(v.top), ...drawn.slice(0, 1));
-    if (top < 0 || drawn.length === 0) return;
+    if (drawn.length === 0) return;
+    const top = drawn[0];
     for (const firstLine of listOf(L.firstLine)) {
       const composing = app.viewsOf(b).some((x) => x.mode === "compose");
       const m = p.metrics();
@@ -507,7 +510,8 @@ export class EditorPlugins {
         bytes += L.lens[i] + (L.hasNewline(i) ? 1 : 0);
         // A line whose end is not held is the last.
         if (!L.hasNewline(i) && !L.eof) break;
-        if (bytes >= budget || i < last) continue;
+        if (bytes >= budget) break;
+        if (i < last) continue;
         if (!composing || blank(L.lines[i]) || i >= last + FLOW_RUN_MAX_LINES) break;
       }
       const seen = this.seen.get(b.id) ?? new Set();

@@ -11,6 +11,9 @@ const server = useServer({
   "composed.md": "# Title\n\nSome *text*.\n\n| Name | Qty |\n| :--- | ---: |\n| apple | 3 |\n\nThe end.\n",
   // Setext headings, a nested list and a paragraph long enough to wrap.
   "structure.md": `Title\n=====\n\nSub\n---\n\n- one\n  - two\n    - three\n- four\n\n${"wrapping words ".repeat(60).trim()}\n\nEnd.\n`,
+  // More than one offer's bytes (64 KB): its first pass is offered a
+  // screenful at a time.
+  "long.md": Array.from({ length: 2500 }, (_x, i) => `Paragraph ${i + 1} of the long document.\n`).join("\n"),
   // Sections enough to scroll.
   "dual.md": Array.from({ length: 60 }, (_x, i) => `## Section ${i + 1}\n\nParagraph ${i + 1}.\n`).join("\n"),
   // A tour of two steps on the project's files (code-tour's own format).
@@ -328,6 +331,20 @@ test("markdown_compose draws a Markdown file as a document: a sized heading, emp
   await expect(page.locator(".pane.active .doc-carets .caret")).toHaveCount(1);
   await ed.command("Markdown: Toggle Compose/Preview");
   await ed.expectLines(["# Title", "", "Some *text*.", "", "| Name | Qty |", "| :--- | ---: |", "| apple | 3 |", "", "The end."]);
+  expect(ed.consoleErrors).toEqual([]);
+});
+
+test("markdown_compose lays out a document longer than one offer: its lines go to the plugin a screenful at a time, and all of them are drawn", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await ed.open("long.md");
+  await ed.command("Markdown: Toggle Compose/Preview");
+  const doc = page.locator(".pane.active .surface.document .doc > .doc-content > .doc-body");
+  await expect(doc).toContainText("Paragraph 1 of the long document.");
+  // The end, reached once every line was offered and laid out.
+  await ed.press("Control+End");
+  await expect(doc).toContainText("Paragraph 2500 of the long document.");
+  await ed.press("Control+Home");
+  await expect(doc).toContainText("Paragraph 1 of the long document.");
   expect(ed.consoleErrors).toEqual([]);
 });
 
