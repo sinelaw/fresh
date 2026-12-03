@@ -63,6 +63,7 @@ for (const [file, type, cls, built] of [
   ["editor_plugins.js", "PluginsEditor", "EditorPlugins", "pluginsEditor"],
   ["unsaved.js", "UnsavedEditor", "UnsavedMarks", "unsavedEditor"],
   ["keyboard.js", "KeyboardEditor", "Keyboard", "keyboardEditor"],
+  ["clipboard.js", "CopyPasteEditor", "CopyPaste", "clipboardEditor"],
 ]) {
   const text = source(file);
   const members = membersOf(text, type);

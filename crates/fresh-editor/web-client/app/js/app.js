@@ -32,11 +32,10 @@ import { Grammars } from "./grammars.js";
 import { settingsOf, editorOf, localOf, saveLocal, changes } from "./settings.js";
 import { EditorPlugins } from "./editor_plugins.js";
 import { Keyboard } from "./keyboard.js";
+import { CopyPaste, copyText, UNHELD_COPY } from "./clipboard.js";
 import { UnsavedMarks } from "./unsaved.js";
 import { WidgetPanels } from "./widgets.js";
 
-// What a copy says when a selection reaches past the held text.
-const UNHELD_COPY = "The selection reaches past the loaded part of the file: nothing copied";
 
 // The application: built by main.js from its parts (each made before it,
 // holding a getter for it), with the workspace the server said this page
@@ -228,14 +227,6 @@ function spot(remember, restore) { return { remember, restore }; }
 
 // A tab's key, to find it again (a list of at most one).
 function tabKeys(b) { return tabRef(b).map(refKey); }
-// What a copy takes from view `v` (a list of at most one: none when a
-// selection reaches past the held text): its selections in document
-// order, joined by newlines as paste hands them out, or with nothing
-// selected the cursor's line.
-function copyText(v) {
-  if (v.selections().length === 0) return [lineAt(v.buf, v.primary.pos).text + "\n"];
-  return heldTexts(v.buf, v.cursors, sel).map((held) => [...held.values()].sort((x, y) => x.start - y.start).map((h) => h.text).join("\n"));
-}
 // A list's first string (none: it is empty).
 /** function firstOf(xs: String[]) => String | Null */
 function firstOf(xs) { return xs.length > 0 ? some(xs[0]) : none(); }
@@ -367,6 +358,9 @@ export class App {
     // The keymap and the keys pressed (keyboard.js).
     /** this.keyboard: Keyboard */
     this.keyboard = c.keyboard;
+    // Copy, cut and paste in the active view (clipboard.js).
+    /** this.clipboard: CopyPaste */
+    this.clipboard = c.clipboard;
     // The editor's whole configuration (`config.get`), as its plugins read
     // it (`getConfig`).
     /** this.editorConfig: EditorConfig */
@@ -511,9 +505,9 @@ export class App {
     input.addEventListener("compositionstart", () => { this.composing = true; });
     input.addEventListener("compositionend", () => { this.composing = false; this.onInput(); });
     input.addEventListener("input", () => { if (!this.composing) this.onInput(); });
-    input.addEventListener("paste", (e) => { e.preventDefault(); const data = e.clipboardData; if (data) this.paste(data.getData("text")); });
-    input.addEventListener("copy", (e) => { this.onCopy(e, false); });
-    input.addEventListener("cut", (e) => { this.onCopy(e, true); });
+    input.addEventListener("paste", (e) => { e.preventDefault(); const data = e.clipboardData; if (data) this.clipboard.paste(data.getData("text")); });
+    input.addEventListener("copy", (e) => { this.clipboard.onCopy(e, false); });
+    input.addEventListener("cut", (e) => { this.clipboard.onCopy(e, true); });
   }
 
   // ------------------------------------------------------------- the workspace's layout, remembered
@@ -1963,51 +1957,9 @@ export class App {
     this.editing.type(this.activePane, t, true);
   }
 
-  // Text into the active view (unless it is read-only): typed (one undo
-  // run, as typing) or pasted.
-  insertText(text, typed) {
-    const pane = this.activePane;
-    if (!pane.shown.some((v) => !v.buf.readOnly)) return;
-    if (typed) this.editing.type(pane, text, true);
-    else this.paste(text);
-  }
   // A virtual buffer of `text`, shown in a tab.
   showText(name, text) {
     this.createVirtual({ name, entries: [{ text, props: {}, style: null, inline: [] }], mode: null, readOnly: true, language: null, keep: false, place: "tab", lineNumbers: true });
-  }
-
-  paste(text) {
-    if (this.activePane.shown.length === 0) return;
-    const v = this.activePane.shown[0];
-    if (v.buf.readOnly) return;
-    this.macros.text(text, false);
-    // One line per cursor when the counts match, as editors do.
-    const parts = text.split("\n");
-    if (v.cursors.length > 1 && parts.length === v.cursors.length) {
-      // A line to each cursor, in the order they are in the text.
-      const sorted = [...v.cursors].sort((a, b) => a.pos - b.pos);
-      this.editing.replace(this.activePane, (c) => { const s = sel(c) ?? { start: c.pos, end: c.pos }; return put(s.start, s.end, parts[sorted.indexOf(c)]); });
-    } else this.editing.type(this.activePane, text, false);
-  }
-
-  // The browser's copy and cut (Ctrl+C, Ctrl+X): the text copied, as
-  // `copied` takes it.
-  onCopy(e, cut) {
-    for (const text of this.copied(cut)) { e.preventDefault(); e.clipboardData.setData("text/plain", text); }
-  }
-  // What a copy takes from the active view (a list of at most one: none
-  // without a view, or when a selection reaches past the held text); a
-  // cut deletes it.
-  copied(cut) {
-    return this.activePane.shown.slice(0, 1).flatMap((v) => {
-      const text = copyText(v);
-      if (text.length === 0) this.setStatus(UNHELD_COPY);
-      else if (cut && !v.buf.readOnly) {
-        if (v.selections().length > 0) this.editing.replace(this.activePane, (c) => { const s = sel(c); return s ? put(s.start, s.end, "") : KEEP; });
-        else this.editing.deleteLine(this.activePane);
-      }
-      return text;
-    });
   }
 
   // Theme `key`: every colour variable ({"--bg": "#1e1e1e", ...}). Everything
@@ -2097,10 +2049,10 @@ export class App {
     });
     // The clipboard, from a menu: written and read where the browser allows
     // it (the keys go through the browser's own copy and paste).
-    cmd("edit.copy", "Edit: Copy", async () => { for (const t of this.copied(false)) await navigator.clipboard.writeText(t); });
-    cmd("edit.cut", "Edit: Cut", async () => { for (const t of this.copied(true)) await navigator.clipboard.writeText(t); });
+    cmd("edit.copy", "Edit: Copy", async () => { for (const t of this.clipboard.copied(false)) await navigator.clipboard.writeText(t); });
+    cmd("edit.cut", "Edit: Cut", async () => { for (const t of this.clipboard.copied(true)) await navigator.clipboard.writeText(t); });
     cmd("edit.paste", "Edit: Paste", async () => {
-      try { this.paste(await navigator.clipboard.readText()); } catch { this.setStatus("The browser did not allow reading the clipboard here: paste with Ctrl+V"); }
+      try { this.clipboard.paste(await navigator.clipboard.readText()); } catch { this.setStatus("The browser did not allow reading the clipboard here: paste with Ctrl+V"); }
     });
     cmd("edit.undo", "Edit: Undo", () => { for (const v of listOf(this.view())) this.afterUndo(v, v.buf.doUndo()); });
     cmd("edit.redo", "Edit: Redo", () => { for (const v of listOf(this.view())) this.afterUndo(v, v.buf.doRedo()); });

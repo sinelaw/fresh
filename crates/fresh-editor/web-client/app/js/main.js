@@ -8,6 +8,7 @@ import { filePath } from "./buffer.js";
 import { rpc, session, failure } from "./rpc.js";
 import { App, scrollToFraction, lspPosition, lspOffset } from "./app.js";
 import { Keyboard, loadUserKeys } from "./keyboard.js";
+import { CopyPaste } from "./clipboard.js";
 import { settingsOf, loadLocal, EDITOR_DEFAULTS } from "./settings.js";
 import { noEditorKeymap } from "./keymap.js";
 import { Editing, selectWord, selectLine, setBlock, toggleFoldAt, wordAt, bracketPair } from "./editing.js";
@@ -125,7 +126,7 @@ async function main() {
     keyLabel: (id) => keyboard.keyLabel(id),
     updateStatus: () => { app.updateStatus(); },
     run: (id, arg) => app.run(id, arg),
-    insert: (text, typed) => { app.insertText(text, typed); },
+    insert: (text, typed) => { clipboard.insertText(text, typed); },
     pick: (o) => { app.prompt.open(o); },
     titleOf: (id) => found(app.commands.get(id)).map((c) => c.title).at(0) ?? id,
     showText: (name, text) => { app.showText(name, text); },
@@ -330,6 +331,17 @@ async function main() {
     keysChanged: () => { app.showKeys(); app.menubar.render(); },
   };
   const keyboard = new Keyboard(keyboardEditor, editorKeymap, loadUserKeys());
+  // Copy, cut and paste: the active split's view, editing it, the macro
+  // being recorded, and saying something.
+  const clipboardEditor /*: CopyPasteEditor */ = {
+    view: () => app.activePane.shown.slice(0, 1),
+    replace: (f) => { app.editing.replace(app.activePane, f); },
+    type: (text, typed) => { app.editing.type(app.activePane, text, typed); },
+    deleteLine: () => { app.editing.deleteLine(app.activePane); },
+    recordText: (text, typed) => { app.macros.text(text, typed); },
+    setStatus: (text) => { app.setStatus(text); },
+  };
+  const clipboard = new CopyPaste(clipboardEditor);
   const app = new App({
     settings: settingsOf(editorSettings.settings, loadLocal()),
     editorSettings: editorSettings.settings,
@@ -338,6 +350,7 @@ async function main() {
     plainIndentation,
     editorStrings: lspStrings.strings,
     keyboard,
+    clipboard,
     session: new Session(),
     workspace: ws,
     params: { get: queryParam },
