@@ -1742,11 +1742,11 @@ fn joined_run(buffer: &Buffer, line: usize, decorations: &IndexDecorations) -> (
     // finds the same bounds — a window centred on the asking line would give
     // overlapping runs — and a chain longer than that is cut into blocks.
     let mut first = line;
-    while first % MAX_RUN_LINES != 0 && joins_next(first - 1) {
+    while !first.is_multiple_of(MAX_RUN_LINES) && joins_next(first - 1) {
         first -= 1;
     }
     let mut last = line;
-    while (last + 1) % MAX_RUN_LINES != 0 && joins_next(last) {
+    while !(last + 1).is_multiple_of(MAX_RUN_LINES) && joins_next(last) {
         last += 1;
     }
     (first, last)

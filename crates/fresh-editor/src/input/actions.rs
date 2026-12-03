@@ -1075,6 +1075,15 @@ fn indent_to_string(indent_width: usize, use_tabs: bool, tab_size: usize) -> Str
     }
 }
 
+/// Where a closing delimiter is being typed: the cursor typing it, the
+/// position it goes in at, and the start of that line.
+#[derive(Clone, Copy)]
+struct DelimiterSite {
+    cursor_id: CursorId,
+    insert_position: usize,
+    line_start: usize,
+}
+
 /// Handle skip-over with dedent: when typing a closing delimiter that exists after cursor,
 /// and the line has incorrect indentation, fix the indent and skip over.
 /// Returns true if handled (caller should continue to next cursor).
@@ -1082,12 +1091,15 @@ fn handle_skip_over_with_dedent(
     state: &mut EditorState,
     region: Option<&RegionLanguage>,
     events: &mut Vec<Event>,
-    cursor_id: CursorId,
+    site: DelimiterSite,
     ch: char,
-    insert_position: usize,
-    line_start: usize,
     tab_size: usize,
 ) -> bool {
+    let DelimiterSite {
+        cursor_id,
+        insert_position,
+        line_start,
+    } = site;
     let correct_indent =
         calculate_closing_delimiter_indent(state, region, insert_position, ch, tab_size);
     let use_tabs = state.buffer_settings.use_tabs;
@@ -1248,12 +1260,15 @@ fn handle_auto_dedent(
     state: &mut EditorState,
     region: Option<&RegionLanguage>,
     events: &mut Vec<Event>,
-    cursor_id: CursorId,
+    site: DelimiterSite,
     ch: char,
-    insert_position: usize,
-    line_start: usize,
     tab_size: usize,
 ) {
+    let DelimiterSite {
+        cursor_id,
+        insert_position,
+        line_start,
+    } = site;
     let correct_indent =
         calculate_closing_delimiter_indent(state, region, insert_position, ch, tab_size);
 
@@ -1669,6 +1684,12 @@ fn insert_char_events(
             });
         }
 
+        let site = DelimiterSite {
+            cursor_id: data.cursor_id,
+            insert_position: data.insert_position,
+            line_start: data.line_start,
+        };
+
         // Try skip-over logic for closing brackets/quotes
         // Single quotes are excluded in markdown (apostrophes, not paired quotes)
         let skip_single_quote = ch == '\'' && matches!(state.language.as_str(), "markdown" | "mdx");
@@ -1679,16 +1700,7 @@ fn insert_char_events(
                     if is_closing_delimiter
                         && data.only_spaces
                         && data.insert_position > data.line_start
-                        && handle_skip_over_with_dedent(
-                            state,
-                            region,
-                            events,
-                            data.cursor_id,
-                            ch,
-                            data.insert_position,
-                            data.line_start,
-                            tab_size,
-                        )
+                        && handle_skip_over_with_dedent(state, region, events, site, ch, tab_size)
                     {
                         skip_over_moves.push(events.len() - 1);
                         continue;
@@ -1707,16 +1719,7 @@ fn insert_char_events(
             && data.only_spaces
             && data.insert_position > data.line_start
         {
-            handle_auto_dedent(
-                state,
-                region,
-                events,
-                data.cursor_id,
-                ch,
-                data.insert_position,
-                data.line_start,
-                tab_size,
-            );
+            handle_auto_dedent(state, region, events, site, ch, tab_size);
             continue;
         }
 

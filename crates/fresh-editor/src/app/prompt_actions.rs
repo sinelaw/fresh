@@ -318,6 +318,11 @@ impl Editor {
                     custom_type
                 );
             }
+            PromptType::PluginConfirm { id } => {
+                // A button writes its id into the prompt's input; that is
+                // the answer, whatever it says.
+                self.fire_confirm_result(id.clone(), input);
+            }
             PromptType::ConfirmRevert => {
                 let input_lower = input.trim().to_lowercase();
                 let revert_key = t!("prompt.key.revert").to_string().to_lowercase();

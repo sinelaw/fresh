@@ -666,8 +666,20 @@ fn readable_fg(fg: Color, bg: Color) -> Color {
 /// WCAG contrast ratio. Adjusts fg colors when contrast is too low.
 fn enforce_minimum_contrast(buffer: &mut ratatui::buffer::Buffer) {
     for cell in buffer.content.iter_mut() {
+        if is_half_block(cell.symbol()) {
+            continue;
+        }
         cell.fg = readable_fg(cell.fg, cell.bg);
     }
+}
+
+/// `▀` and `▄` are two pixels, not a glyph on a background: their foreground
+/// and background are the colors of the upper and lower half (a picture drawn
+/// in half blocks, by Fresh or by a program in a terminal). Two halves of
+/// nearly the same color are the picture, so making the foreground "readable"
+/// would repaint it, turning a dark area green.
+fn is_half_block(symbol: &str) -> bool {
+    matches!(symbol, "▀" | "▄")
 }
 
 #[cfg(test)]
@@ -1043,5 +1055,37 @@ mod tests {
             buffer.content[0].fg,
             buffer.content[0].bg
         );
+    }
+
+    /// A half block's two colors are the picture's upper and lower pixel, so
+    /// they keep their nearest palette entries even when nearly equal; text on
+    /// the same pair still has its foreground made readable.
+    #[test]
+    fn half_blocks_keep_their_colors_in_256_color_mode() {
+        use ratatui::buffer::Buffer;
+        use ratatui::layout::Rect;
+
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 3, 1));
+        for (i, symbol) in ["▀", "▄", "X"].into_iter().enumerate() {
+            buffer.content[i].set_symbol(symbol);
+            buffer.content[i].fg = Color::Rgb(30, 30, 30);
+            buffer.content[i].bg = Color::Rgb(42, 42, 42);
+        }
+
+        convert_buffer_colors(&mut buffer, ColorCapability::Color256);
+
+        let (fg, bg) = (
+            Color::Indexed(rgb_to_256(30, 30, 30)),
+            Color::Indexed(rgb_to_256(42, 42, 42)),
+        );
+        for i in 0..2 {
+            assert_eq!(
+                (buffer.content[i].fg, buffer.content[i].bg),
+                (fg, bg),
+                "{:?}",
+                buffer.content[i].symbol()
+            );
+        }
+        assert_ne!(buffer.content[2].fg, fg, "text is still made readable");
     }
 }

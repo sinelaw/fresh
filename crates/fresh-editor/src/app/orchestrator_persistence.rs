@@ -1049,7 +1049,7 @@ impl Editor {
         let Some(mut env) = read_persisted_windows(
             &local,
             &self.dir_context.data_dir,
-            &self.working_dir().to_path_buf(),
+            self.working_dir(),
             WorkspaceScope::All,
         ) else {
             return;

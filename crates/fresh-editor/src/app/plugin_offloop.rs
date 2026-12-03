@@ -150,6 +150,48 @@ pub(crate) fn walk_tree(runtime: &LiveRuntime, cap: OffLoop, req: WalkTreeReques
     });
 }
 
+/// One `discoverSubRepos` request.
+pub(crate) struct DiscoverSubReposRequest {
+    pub root: PathBuf,
+    pub max_depth: u32,
+    pub callback_id: JsCallbackId,
+}
+
+/// Find the git repos nested below `root` — the same scan the index watcher
+/// uses ([`super::git_index::find_sub_repos`]) — and hand their paths back as
+/// a JSON array. A plugin that ran this walk itself, with `readDir` and
+/// `fileExists`, held the plugin thread for the whole walk, and every
+/// editor-thread request to that thread waited behind it (#3922).
+pub(crate) fn discover_sub_repos(
+    runtime: &LiveRuntime,
+    cap: OffLoop,
+    req: DiscoverSubReposRequest,
+) {
+    runtime.spawn_blocking(move || {
+        let DiscoverSubReposRequest {
+            root,
+            max_depth,
+            callback_id,
+        } = req;
+        let repos: Vec<String> = super::git_index::find_sub_repos(
+            cap.filesystem.as_ref(),
+            &root,
+            max_depth,
+            &cap.cancel,
+        )
+        .into_iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+        // A cancelled scan stopped early: its list would read as complete.
+        let result = if cap.cancel.load(Ordering::Relaxed) {
+            Err(format!("{}: scan cancelled", root.display()))
+        } else {
+            serde_json::to_string(&repos).map_err(|err| format!("could not serialise repos: {err}"))
+        };
+        cap.settle(callback_id, result);
+    });
+}
+
 /// One `readFilePrefixes` request: many bounded reads in a single call.
 pub(crate) struct ReadPrefixesRequest {
     /// `(path, max_bytes)` pairs.

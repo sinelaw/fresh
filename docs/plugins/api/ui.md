@@ -744,7 +744,9 @@ launches), "center", "focus", "blur", "fullscreen" (`arg != 0` makes
 a centered panel cover the whole frame over the dock), "fill" (`arg != 0`
 makes a centered panel `heightPct` tall instead of as tall as its
 rows, so a list or tree with `visibleRows` omitted has a height to
-fill — in a box that hugs its rows it draws nothing), "sidebar"
+fill — in a box that hugs its rows it draws nothing), "frameless"
+(`arg != 0` draws a centered panel without its ring, title and `[×]`),
+"sidebar"
 (`arg` = requested rows; re-anchors the panel as a sidebar section
 under the file explorer — "dock" / "center" re-anchor it back out),
 "sidebar_rows" (`arg` = requested rows for a section; a divider the
@@ -776,6 +778,39 @@ showActionPopup(opts: ActionPopupOptions): boolean;
 | Parameter | Description |
 |-----------|-------------|
 | `opts` | Popup configuration with id, title, message, and actions |
+
+### `showConfirm`
+
+Ask a question in the editor's confirmation dialog
+
+The dialog is the one the editor asks its own questions in (quit with
+unsaved changes, delete a file): a card in the middle of the frame,
+over everything else — a floating panel such as a full-screen board
+included — with one button per answer. List the answers in order of
+consequence with the retreat last: Esc chooses the last button, and
+the dialog never opens on a `destructive` one.
+
+The message and detail wrap as prose. A line of either indented by two
+spaces is shown verbatim — use it for a path, a URL or a command the
+user is confirming — and the dialog widens, up to the screen, to keep
+such a line on one row.
+
+The answer fires `confirm_result` with the dialog's `id` and the
+chosen button's id. Another prompt or dialog opened over this one
+replaces it, and it then answers `""`.
+
+Button ids must be unique, there must be at least one, and the last
+(what Esc chooses) must not be `destructive`; otherwise the call
+throws, as do options that don't match the type. A prompt already
+open is cancelled first, as Esc would cancel it.
+
+```typescript
+showConfirm(opts: ConfirmOptions): boolean;
+```
+
+| Parameter | Description |
+|-----------|-------------|
+| `opts` | The dialog's id, title, message, optional detail, and buttons |
 
 ### `addMenuItem`
 

@@ -3138,6 +3138,7 @@ impl Editor {
                     .iter()
                     .map(|ch| ch.label.clone())
                     .collect::<Vec<_>>(),
+                &[c.body.as_str(), c.detail.as_str()],
                 size.width,
             ),
             max_height: size.height.saturating_sub(2),
@@ -6170,6 +6171,7 @@ impl Editor {
                 .cloned()
                 .unwrap_or_default(),
         );
+        let spec = self.with_board_motion(&key, spec);
         Some(crate::view::shell::panel::Interior {
             spec,
             states: Rc::new(states),
@@ -6266,7 +6268,22 @@ impl Editor {
             fullscreen: p.fullscreen,
             fill_height_pct: (p.fill && p.placement == super::PanelPlacement::Centered)
                 .then_some(p.height_pct),
+            frameless: (p.frameless && p.placement == super::PanelPlacement::Centered)
+                .then(|| frameless_margin(self.terminal_width, self.terminal_height)),
         })
+    }
+}
+
+/// The empty margin a frameless panel keeps around its content, in
+/// `(cols, rows)`: two columns and a row of air on a roomy terminal, so a
+/// full-screen surface does not run into the screen's edges, and none on a
+/// small one, where every cell is content.
+pub(crate) fn frameless_margin(width: u16, height: u16) -> (u16, u16) {
+    const ROOMY_COLS: u16 = 100;
+    const ROOMY_ROWS: u16 = 30;
+    match width >= ROOMY_COLS && height >= ROOMY_ROWS {
+        true => (2, 1),
+        false => (0, 0),
     }
 }
 

@@ -462,7 +462,7 @@ impl Editor {
         walk: Option<PendingWheelScroll>,
         applied: crate::app::shell_host::Applied,
     ) {
-        if applied.wheel_forwarded {
+        if applied.notch_spent() {
             return;
         }
         if let Some(walk) = walk {
@@ -567,7 +567,7 @@ impl Editor {
         // The surface under the walk can stop wanting its lines one at a
         // time — a terminal's child that turned the mouse on mid-walk takes
         // the line whole — and then the rest of the walk is not owed either.
-        if self.deliver_wheel(col, row, direction, due).wheel_forwarded {
+        if self.deliver_wheel(col, row, direction, due).notch_spent() {
             self.pending_wheel_scroll = None;
         }
     }

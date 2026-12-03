@@ -1,70 +1,53 @@
 /**
- * Workboard's model: how workspaces and sessions are sorted, grouped and
- * placed on the board. Pure — no `editor` — so it is unit-tested without one
- * (`tests/workboard_model.test.ts`); `workboard.ts` feeds it the
- * Orchestrator's `listWorkspaces()` and every registered session source's
- * items, and draws what it returns.
+ * Workboard's model: cards from any backend, sorted, grouped and placed on
+ * named boards. Pure — no `editor` — so it is unit-tested without one
+ * (`tests/workboard_model.test.ts`).
  *
- * Four lenses over one list of cards:
+ * **A card is the same thing whatever it stands for.** Every backend — the
+ * Orchestrator's workspaces, agents running outside the editor, sessions
+ * found in history, the user's own hand-made tasks, and any source another
+ * plugin registers — implements one interface (`WorkboardSource`) and lists
+ * `WorkboardItem`s. The board keeps no notion of what a workspace is: what a
+ * workspace says about itself (its branch, its failed create, its agent's
+ * question) is said by its backend, in the item's generic fields.
+ *
+ * A board has its own columns, which the user edits, and picks which
+ * backends feed it. Four lenses over a board's cards:
  *   * Inbox    — urgency first: needs you, ready to review, working, parked,
  *                then sessions found in history.
  *   * Projects — one group per project (`lib/project_identity.ts`).
- *   * Folders  — the dock's own folders, so a hand-made arrangement is a lens.
- *   * Board    — columns derived from agent state; a card can be pinned to a
- *                column by hand, and the pin wins until it is removed.
+ *   * Folders  — the folders of the backends that file their items (the
+ *                Orchestrator dock's), so a hand-made arrangement is a lens.
+ *   * Board    — the board's columns. A card goes to the column its backend
+ *                keeps it in (a task), else the one it is pinned to, else the
+ *                column that claims its state, else the first.
+ * The first three are about agents: they show cards that have a state, and
+ * only on a board one of whose backends lists such cards.
  */
+
+import { commandLine, type OutsideOpen } from "../lib/open_outside.ts";
+
+export type { OutsideOpen };
 
 export type AgentState = "working" | "blocked" | "done" | "idle" | "unknown";
 
-/** One card's subject: a workspace (the part of the Orchestrator's
- *  `WorkspaceSummary` this needs), or a session from a registered source in
- *  the same shape. */
-export interface WorkspaceLike {
-  /** `live`, `discovered`, `pending`: an Orchestrator workspace. `external`:
-   *  a session running outside the editor. `detected`: one found in an
-   *  agent's history. */
-  kind: "live" | "discovered" | "pending" | "external" | "detected";
-  workspaceId: string;
-  windowId: number;
-  active: boolean;
-  folderId: string | null;
-  name: string;
-  root: string;
-  projectPath: string;
-  branch?: string;
-  agentState: AgentState;
-  title: string;
-  git?: { branch?: string; dirty?: number; ahead?: number; behind?: number };
-  backend?: string;
-  pending?: { phase: "creating" | "error" | "paused"; message: string };
-  /** The project, as `lib/project_identity.ts` resolves it: `id` groups
-   *  every checkout of one repository, `label` names it. */
-  project?: { id: string; label: string };
-  /** A source's session: which source, and its item id there. */
-  source?: { id: string; item: string };
-  /** Where a source's session runs, when not on this computer. */
-  where?: string;
-  /** A source's session: its last activity, epoch ms. */
-  updatedAt?: number;
-  /** A source's session: one line about it (`claude.ai`, `codex · devbox`). */
-  note?: string;
-}
+// ── Backends: what feeds a board ─────────────────────────────────────────────
 
-/** Whether `ws` is a workspace in this editor, rather than a session found
- *  outside it. */
-export function inEditor(ws: WorkspaceLike): boolean {
-  return ws.kind === "live" || ws.kind === "pending" || ws.kind === "discovered";
-}
-
-// ── Session sources: what other plugins add to the board ───────────────────
-
-/** One session a source reports. */
+/** One card's worth of data, as a backend lists it. Only `id` and `title`
+ *  are required; every other field is something the card shows, or a way
+ *  the board files or places it, when the backend has it to say. */
 export interface WorkboardItem {
   /** Unique within its source, stable across `list()` calls. */
   id: string;
+  /** Other ids the same thing has gone by, for one whose id can change
+   *  between runs (a workspace whose window was not saved gets a new one):
+   *  what the board saved under them — a pin — is still its. */
+  aliases?: string[];
   title: string;
-  /** Running sessions are placed by it, as workspaces are. */
-  state: AgentState;
+  /** An agent's state: the card's mark, its Inbox section, the column it
+   *  goes to on its own. Omitted for a plain card (a task), which has no
+   *  mark and is shown on the Board lens only. */
+  state?: AgentState;
   /** The agent (`claude`, `codex`) or tool that runs it. */
   agent?: string;
   /** Its working directory, when it has one on a machine. */
@@ -78,21 +61,76 @@ export interface WorkboardItem {
   where?: string;
   /** What it is waiting for, when it is waiting. */
   question?: string;
-  /** One line about it when it is not waiting (`stopped`, `offline`). */
+  /** One line about it when it is not waiting (`stopped`, `codex cloud`). */
   status?: string;
+  /** The status is a problem (a create that failed): drawn in the alarm ink. */
+  alarm?: boolean;
+  /** The quieter detail on a card's second line (a branch, the agent). */
+  detail?: string;
+  /** A short badge in the card's corner (`±2 ↑1`). */
+  changes?: string;
+  /** Idle, but with work nobody has looked at (uncommitted, unpushed): it
+   *  waits in the column that claims `review`, not `backlog`. */
+  unshipped?: boolean;
+  /** The folder its backend files it in (`null`: in none), for a backend
+   *  that has `folders()`. */
+  folder?: string | null;
+  /** The one the user is in now: drawn as such, never a jump's target. */
+  active?: boolean;
+  /** Counts in the status-bar beacon and is a target of Next Waiting Agent:
+   *  something in the editor the user can be taken to. */
+  attention?: boolean;
   /** Last activity, epoch ms. */
   updatedAt?: number;
+  /** A task's labels, drawn as chips. */
+  labels?: string[];
+  /** A task's due date, `YYYY-MM-DD`. */
+  due?: string;
+  /** A task's notes. */
+  notes?: string;
+  /** Its place in its column, for a backend that keeps an order of its own
+   *  (lower is higher up). Cards without one follow, soonest due first. */
+  rank?: number;
+  /** The column the backend keeps this card in (a task's own column). It
+   *  wins over every automatic placement while the board has that column. */
+  column?: string;
+  /** The one board the card belongs to (a task); unset: every board its
+   *  backend feeds. */
+  board?: string;
+  /** Which machine `cwd` is on, for resolving its project: `local`, or
+   *  `window:<id>` for a workspace on a remote backend. Unset: `local`
+   *  unless `where` says it runs elsewhere. */
+  machine?: string;
 }
 
-/** A source of sessions for the board: the editor's own (`external`,
- *  `detected`) are registered this way too. */
+/** A task's editable fields. */
+export interface TaskFields {
+  title: string;
+  notes: string;
+  labels: string[];
+  due: string | null;
+}
+
+/** The part of the Orchestrator's `FolderSummary` a folder lens needs. */
+export interface FolderLike {
+  folderId: string;
+  name: string;
+  parent: string | null;
+  depth: number;
+}
+
+/** A backend: where a board's cards come from. The editor's own are
+ *  registered this way too — workspaces, sessions outside the editor,
+ *  sessions found in history, hand-made tasks — and each capability below
+ *  is optional, so a backend implements what it can do. */
 export interface WorkboardSource {
   /** Unique among sources; part of each card's key, so keep it stable. */
   id: string;
   label: string;
-  /** `running`: live sessions, placed by state like workspaces. `history`:
-   *  sessions found on disk, listed apart and parked on the Board. */
-  kind: "running" | "history";
+  /** `running`: live items, placed by state. `history`: found on disk,
+   *  listed apart and parked. `tasks`: cards the user makes and edits on
+   *  the board itself (needs `create`, `update`, `remove`, `move`). */
+  kind: "running" | "history" | "tasks";
   /** The items now. Called on every board refresh, so answer from what is
    *  in hand; fetch in `refresh`. */
   list(): WorkboardItem[];
@@ -101,9 +139,29 @@ export interface WorkboardSource {
   refresh?(): void | Promise<void>;
   /** How often `refresh` runs while the board is open. Default 30 s. */
   refreshMs?: number;
-  /** Enter or a double click on the item. Return a reason to show when it
-   *  could not be opened. */
-  open(id: string): void | string | null | Promise<void | string | null>;
+  /** Enter or a double click on the item (`asJump` from Next Waiting
+   *  Agent). Return a reason to show when it could not be opened. A `tasks`
+   *  backend's items open in the board's card editor instead. */
+  open?(id: string, options?: { asJump?: boolean }): void | string | null | Promise<void | string | null>;
+  /** What opening the item does when that is outside the editor, or null
+   *  when it opens in the editor. An item that opens outside asks first,
+   *  showing exactly what will run, and the board stays open on it. */
+  opensOutside?(id: string): OutsideOpen | null;
+  /** The folders this backend files its items in (`item.folder`). */
+  folders?(): FolderLike[];
+  /** File an item in a folder (`null`: in none). Return a reason when not. */
+  file?(id: string, folderId: string | null): void | string | null;
+  /** Keep an item in a column of a board: the backend stores it
+   *  (`item.column`), and with `before` its place there too (`item.rank`):
+   *  just above the item `before`, or at the bottom for null. `before` is
+   *  omitted when only the column changes. Return false when it cannot. */
+  move?(id: string, column: string, before?: string | null): boolean;
+  /** Make a card on `board`, in `column`; returns its id. */
+  create?(board: string, column: string, fields: TaskFields): string;
+  /** Change a card's fields. */
+  update?(id: string, fields: TaskFields): void;
+  /** Remove a card. */
+  remove?(id: string): void;
 }
 
 /** The Workboard's surface, reachable through
@@ -111,9 +169,11 @@ export interface WorkboardSource {
 export interface WorkboardApi {
   open(): void;
   close(): void;
-  /** The lens the board shows (and opens on next time). */
+  /** The lens the current board shows (and opens on next time). */
   setLens(lens: LensId): void;
-  /** Add a source of sessions; returns a function that removes it. A source
+  /** Show the board with this id or name. Throws for an unknown one. */
+  setBoard(board: string): void;
+  /** Add a source of cards; returns a function that removes it. A source
    *  with the id of one already registered replaces it. */
   registerSource(source: WorkboardSource): () => void;
 }
@@ -124,103 +184,42 @@ declare global {
   }
 }
 
-/** A source's item as a card's subject. */
-export function itemSubject(source: WorkboardSource, item: WorkboardItem): WorkspaceLike {
-  return {
-    kind: source.kind === "running" ? "external" : "detected",
-    workspaceId: "",
-    windowId: -1,
-    active: false,
-    folderId: null,
-    name: item.title,
-    root: item.cwd ?? "",
-    projectPath: item.cwd ?? "",
-    agentState: source.kind === "running" ? item.state : "idle",
-    ...(item.branch ? { branch: item.branch } : {}),
-    title: item.agent ?? source.label,
-    ...(item.project ? { project: item.project } : {}),
-    source: { id: source.id, item: item.id },
-    ...(item.where ? { where: item.where } : {}),
-    ...(item.updatedAt !== undefined ? { updatedAt: item.updatedAt } : {}),
-    ...(item.status ? { note: item.status } : {}),
-  };
-}
+// ── Cards ──────────────────────────────────────────────────────────────────
 
-/** Drop the sessions found in history whose directory is already on the
- *  board — a workspace's root, or where a running session works: that
- *  workspace or session is the card for that work. */
-export function withoutCovered(subjects: readonly WorkspaceLike[]): WorkspaceLike[] {
-  const trim = (p: string) => p.replace(/[\\/]+$/, "");
-  const covered = new Set<string>();
-  for (const ws of subjects) {
-    if (ws.kind === "detected" || ws.where) continue;
-    if (ws.root) covered.add(trim(ws.root));
-  }
-  return subjects.filter((ws) => ws.kind !== "detected" || ws.where !== undefined || !covered.has(trim(ws.root)));
-}
-
-/** The part of the Orchestrator's `FolderSummary` this needs. */
-export interface FolderLike {
-  folderId: string;
-  name: string;
-  parent: string | null;
-  depth: number;
-}
-
-export type LensId = "inbox" | "projects" | "folders" | "board";
-
-export const LENSES: readonly { id: LensId; label: string }[] = [
-  { id: "inbox", label: "Inbox" },
-  { id: "projects", label: "Projects" },
-  { id: "folders", label: "Folders" },
-  { id: "board", label: "Board" },
-];
-
-export type ColumnId = "backlog" | "needs" | "working" | "review" | "shipped";
-
-export const COLUMNS: readonly { id: ColumnId; label: string }[] = [
-  { id: "backlog", label: "Backlog" },
-  { id: "needs", label: "Needs me" },
-  { id: "working", label: "Working" },
-  { id: "review", label: "Review" },
-  { id: "shipped", label: "Shipped" },
-];
-
-/** One workspace as the board shows it. */
+/** One card as the board shows it: an item, the backend it came from, and
+ *  what the board itself keeps about it. */
 export interface Card {
-  /** Durable key: the workspace id, or its root when it has none yet. */
+  /** Durable key: `<source>:<item id>`. */
   key: string;
-  ws: WorkspaceLike;
-  /** When the plugin first saw the workspace in its current state (ms). */
+  source: string;
+  kind: WorkboardSource["kind"];
+  item: WorkboardItem;
+  /** When the board first saw it in its current state (ms). */
   since: number;
-  /** The column it is pinned to on the Board, if any. */
-  pin: ColumnId | null;
-  /** The agent's question, for a workspace waiting on the user. */
-  question: string | null;
+  /** The column this board's user pinned it to, if any. */
+  pin: string | null;
+  /** Its item's aliases, as card keys: where its pin may also be saved. */
+  aliases?: string[];
 }
 
-/** A titled run of cards (an Inbox section, a project, a folder). */
-export interface Group {
-  id: string;
-  label: string;
-  /** Colours the header: the state a whole Inbox section stands for. */
-  tone: AgentState | null;
-  cards: Card[];
+export function cardKey(source: string, id: string): string {
+  return `${source}:${id}`;
 }
 
-/** What is saved between runs. */
-export interface SavedState {
-  lens: LensId;
-  pins: Record<string, ColumnId>;
+/** A card's agent state: a found session is parked whatever it last did;
+ *  a plain card has none. */
+export function stateOf(card: Pick<Card, "kind" | "item">): AgentState | null {
+  if (card.kind === "history") return "idle";
+  return card.item.state ?? null;
 }
 
-export function cardKey(ws: { workspaceId: string; root: string; source?: { id: string; item: string } }): string {
-  if (ws.source) return `src:${ws.source.id}:${ws.source.item}`;
-  return ws.workspaceId !== "" ? ws.workspaceId : `root:${ws.root}`;
+/** Whether a card belongs on the agent lenses (Inbox, Projects, Folders). */
+export function isAgentCard(card: Pick<Card, "kind" | "item">): boolean {
+  return stateOf(card) !== null;
 }
 
 /** Lower is more urgent. */
-export function urgency(state: AgentState): number {
+export function urgency(state: AgentState | null): number {
   switch (state) {
     case "blocked":
       return 0;
@@ -235,63 +234,201 @@ export function urgency(state: AgentState): number {
   }
 }
 
-/** The state a card is shown in. A workspace still being created counts
- *  as working: something is happening and nobody is waiting on it. One
- *  whose create failed counts as needing you: it waits for a retry or a
- *  dismiss, and nothing else will move it. One restored but not resumed is
- *  parked. The Orchestrator reports a pending row's agent state as idle, so
- *  the kind and phase decide, not the agent state. */
-export function effectiveState(ws: WorkspaceLike): AgentState {
-  if (ws.kind === "pending") {
-    switch (ws.pending?.phase) {
-      case "error":
-        return "blocked";
-      case "paused":
-        return "idle";
-      default:
-        return "working";
-    }
+/** Drop the sessions found in history whose directory is already on the
+ *  board — a workspace's root, or where a running session works: that
+ *  card is the one for that work. */
+export function withoutCovered(cards: readonly Card[]): Card[] {
+  const trim = (p: string) => p.replace(/[\\/]+$/, "");
+  const covered = new Set<string>();
+  for (const c of cards) {
+    if (c.kind !== "running" || c.item.where || !c.item.cwd) continue;
+    covered.add(trim(c.item.cwd));
   }
-  return ws.agentState;
+  return cards.filter((c) => c.kind !== "history" || c.item.where !== undefined || !covered.has(trim(c.item.cwd ?? "")));
 }
 
-/** Whether the worktree carries work nobody has shipped yet. */
-export function hasUnshippedWork(ws: WorkspaceLike): boolean {
-  return (ws.git?.dirty ?? 0) > 0 || (ws.git?.ahead ?? 0) > 0;
+// ── Boards ──────────────────────────────────────────────────────────────────
+
+export type LensId = "inbox" | "projects" | "folders" | "board";
+
+export const LENSES: readonly { id: LensId; label: string }[] = [
+  { id: "inbox", label: "Inbox" },
+  { id: "projects", label: "Projects" },
+  { id: "folders", label: "Folders" },
+  { id: "board", label: "Board" },
+];
+
+/** What a column is for. The first four are where an agent's card goes on
+ *  its own; `done` (work that is finished) is reached only by hand, and
+ *  colours the column as finished. */
+export type Slot = "backlog" | "needs" | "working" | "review" | "done";
+
+export const SLOTS: readonly Slot[] = ["backlog", "needs", "working", "review", "done"];
+
+export interface ColumnDef {
+  id: string;
+  name: string;
+  /** The cards that come here on their own: an agent waiting (`needs`),
+   *  working, finished or idle with work to look at (`review`), idle and
+   *  clean (`backlog`). */
+  slot?: Slot;
 }
 
-/** Where a card sits on the Board when nobody pinned it. Idle workspaces
- *  with uncommitted or unpushed work wait in Review — the agent stopped,
- *  someone has to look — and clean idle ones fall back to Backlog. Shipped
- *  is reached only by pinning: nothing on the workspace says "merged". */
-export function autoColumn(ws: WorkspaceLike): ColumnId {
-  switch (effectiveState(ws)) {
+export interface BoardDef {
+  id: string;
+  name: string;
+  columns: ColumnDef[];
+  /** The backends that feed it, by source id. `*` is every backend that is
+   *  not a `tasks` one, those registered later included. */
+  sources: string[];
+  lens: LensId;
+  /** Cards the user moved to a column by hand (card key → column id). */
+  pins: Record<string, string>;
+  /** Where it sits among the boards: given once, when it is made, so
+   *  removing a board leaves the others' records as they were. */
+  order?: number;
+}
+
+/** Every source a board's `sources` lets in. */
+export function boardIncludes(board: BoardDef, source: { id: string; kind: WorkboardSource["kind"] }): boolean {
+  return board.sources.includes(source.id) || (source.kind !== "tasks" && board.sources.includes("*"));
+}
+
+/** The columns of the board every user starts with: where agents' cards
+ *  go on their own. Their ids are the ones pins were saved under before
+ *  boards had columns of their own, so those pins still land. */
+export function agentColumns(): ColumnDef[] {
+  return [
+    { id: "backlog", name: "Backlog", slot: "backlog" },
+    { id: "needs", name: "Needs me", slot: "needs" },
+    { id: "working", name: "Working", slot: "working" },
+    { id: "review", name: "Review", slot: "review" },
+    { id: "shipped", name: "Shipped", slot: "done" },
+  ];
+}
+
+/** A new task board's columns. */
+export function taskColumns(): ColumnDef[] {
+  return [
+    { id: "todo", name: "To do", slot: "backlog" },
+    { id: "doing", name: "Doing", slot: "working" },
+    { id: "done", name: "Done", slot: "done" },
+  ];
+}
+
+export function agentsBoard(): BoardDef {
+  return { id: "agents", name: "Agents", columns: agentColumns(), sources: ["*", "tasks"], lens: "inbox", pins: {} };
+}
+
+export function tasksBoard(): BoardDef {
+  return { id: "tasks", name: "Tasks", columns: taskColumns(), sources: ["tasks"], lens: "board", pins: {} };
+}
+
+/** The lenses a board offers: the agent lenses only when a backend feeding
+ *  it lists agents, Folders only when one of them files its items. */
+export function lensesFor(
+  board: BoardDef,
+  sources: readonly { id: string; kind: WorkboardSource["kind"]; hasFolders: boolean }[],
+): LensId[] {
+  const fed = sources.filter((s) => boardIncludes(board, s));
+  const agents = fed.some((s) => s.kind !== "tasks");
+  if (!agents) return ["board"];
+  return LENSES.map((l) => l.id).filter((id) => id !== "folders" || fed.some((s) => s.hasFolders));
+}
+
+/** The column a card goes to on its own. */
+export function autoSlot(card: Pick<Card, "kind" | "item">): Slot {
+  switch (stateOf(card)) {
     case "blocked":
       return "needs";
     case "working":
       return "working";
     case "done":
       return "review";
+    case null:
+      return "backlog";
     default:
-      return hasUnshippedWork(ws) ? "review" : "backlog";
+      return card.item.unshipped ? "review" : "backlog";
   }
 }
 
-export function columnOf(card: Card): ColumnId {
-  return card.pin ?? autoColumn(card.ws);
+/** Where `card` sits on `board`: the column its backend keeps it in, else
+ *  the one it is pinned to, else the column that claims its state, else
+ *  the first column. */
+export function columnOf(card: Card, board: BoardDef): string {
+  const has = (id: string | null | undefined): id is string => !!id && board.columns.some((c) => c.id === id);
+  if (has(card.item.column)) return card.item.column;
+  if (has(card.pin)) return card.pin;
+  return autoColumn(card, board);
+}
+
+/** The column `card` goes to with no pin: the one claiming its state, else
+ *  the first. */
+export function autoColumn(card: Card, board: BoardDef): string {
+  const slot = autoSlot(card);
+  return board.columns.find((c) => c.slot === slot)?.id ?? board.columns[0]?.id ?? "";
+}
+
+/** The keys `card`'s pin is saved under: its own and its aliases'. A pin
+ *  is written under all of them, so it is found again when the card comes
+ *  back under another id. */
+function pinKeys(card: Pick<Card, "key" | "aliases">): string[] {
+  return [card.key, ...(card.aliases ?? [])];
+}
+
+/** The column `card` is pinned to on `board`, under any of its keys. */
+export function pinOf(board: BoardDef, card: Pick<Card, "key" | "aliases">): string | null {
+  for (const k of pinKeys(card)) if (board.pins[k]) return board.pins[k];
+  return null;
+}
+
+/** Pin `card` to `column` on `board` (`null`: unpin it), under every key. */
+export function setPin(board: BoardDef, card: Pick<Card, "key" | "aliases">, column: string | null): void {
+  for (const k of pinKeys(card)) {
+    if (column === null) delete board.pins[k];
+    else board.pins[k] = column;
+  }
+}
+
+/** The pin a card has once moved to `column`: none when that is where it
+ *  would go on its own. */
+export function pinFor(card: Card, board: BoardDef, column: string): string | null {
+  return column === autoColumn(card, board) ? null : column;
+}
+
+// ── Groups ──────────────────────────────────────────────────────────────────
+
+/** A titled run of cards (an Inbox section, a project, a folder, a column). */
+export interface Group {
+  id: string;
+  label: string;
+  /** Colours the header: the state a whole Inbox section stands for. */
+  tone: AgentState | null;
+  cards: Card[];
 }
 
 /** Stable sort by urgency, then longest in that state first. */
 function byUrgency(a: Card, b: Card): number {
-  return (
-    urgency(effectiveState(a.ws)) - urgency(effectiveState(b.ws)) ||
-    a.since - b.since
-  );
+  return urgency(stateOf(a)) - urgency(stateOf(b)) || a.since - b.since;
+}
+
+/** Plain cards in a column: in the order the user put them, then soonest
+ *  due first, undated after, then oldest first — a list someone works down. */
+function byOrder(a: Card, b: Card): number {
+  const ra = a.item.rank ?? Infinity;
+  const rb = b.item.rank ?? Infinity;
+  return ra !== rb ? (ra < rb ? -1 : 1) : byDue(a, b);
+}
+
+function byDue(a: Card, b: Card): number {
+  const da = a.item.due ?? "￿";
+  const db = b.item.due ?? "￿";
+  return da < db ? -1 : da > db ? 1 : a.since - b.since;
 }
 
 /** Inbox: four sections in the order they need you; empty ones are left
  *  out. Needs-you and review are oldest first — the one that has waited
- *  longest is next — while working and parked keep the dock's order. */
+ *  longest is next — while working and parked keep the backends' order. */
 export function inboxGroups(cards: readonly Card[]): Group[] {
   const sections: { id: string; label: string; tone: AgentState; states: AgentState[]; oldestFirst: boolean }[] = [
     { id: "needs", label: "Needs you", tone: "blocked", states: ["blocked"], oldestFirst: true },
@@ -299,18 +436,18 @@ export function inboxGroups(cards: readonly Card[]): Group[] {
     { id: "working", label: "Working", tone: "working", states: ["working"], oldestFirst: false },
     { id: "parked", label: "Parked", tone: "idle", states: ["idle", "unknown"], oldestFirst: false },
   ];
-  const live = cards.filter((c) => c.ws.kind !== "detected");
+  const live = cards.filter((c) => c.kind === "running" && isAgentCard(c));
   const groups: Group[] = [];
   for (const s of sections) {
-    const members = live.filter((c) => s.states.includes(effectiveState(c.ws)));
+    const members = live.filter((c) => s.states.includes(stateOf(c)!));
     if (members.length === 0) continue;
     if (s.oldestFirst) members.sort((a, b) => a.since - b.since);
     groups.push({ id: s.id, label: s.label, tone: s.tone, cards: members });
   }
   // Sessions found in history are not waiting on anyone: last, newest first.
   const history = cards
-    .filter((c) => c.ws.kind === "detected")
-    .sort((a, b) => (b.ws.updatedAt ?? 0) - (a.ws.updatedAt ?? 0));
+    .filter((c) => c.kind === "history")
+    .sort((a, b) => (b.item.updatedAt ?? 0) - (a.item.updatedAt ?? 0));
   if (history.length > 0) groups.push({ id: "detected", label: "Detected", tone: null, cards: history });
   return groups;
 }
@@ -322,19 +459,19 @@ function basename(path: string): string {
 
 /** What a card's project is, for grouping: its resolved identity when it
  *  has one, else its directory. */
-export function projectKey(ws: WorkspaceLike): string {
-  return ws.project?.id ?? `path:${ws.projectPath || ws.root}`;
+export function projectKey(item: WorkboardItem): string {
+  return item.project?.id ?? `path:${item.cwd ?? ""}`;
 }
 
 /** A card's project, as a heading or a cell names it. */
-export function projectOf(ws: WorkspaceLike): string {
-  return ws.project?.label ?? (basename(ws.projectPath || ws.root) || "No directory");
+export function projectOf(item: WorkboardItem): string {
+  return item.project?.label ?? (basename(item.cwd ?? "") || "No directory");
 }
 
 /** How long a card's age reads: a found session's since its last activity,
  *  anything else's since it entered its state. */
 export function cardAge(card: Card, now: number): number {
-  return card.ws.kind === "detected" && card.ws.updatedAt !== undefined ? now - card.ws.updatedAt : now - card.since;
+  return card.kind === "history" && card.item.updatedAt !== undefined ? now - card.item.updatedAt : now - card.since;
 }
 
 /** The project key of a card with no directory and no project: a session
@@ -342,16 +479,16 @@ export function cardAge(card: Card, now: number): number {
 const NO_PROJECT = "path:";
 
 /** Projects: one group per project, alphabetical, each sorted by urgency;
- *  sessions with no directory last, since they belong to no project.
- *  Two projects that would read the same (`api` here and `api` there) are
- *  told apart by their identity, which names the host or the path. */
+ *  agents with no directory last, since they belong to no project. Two
+ *  projects that would read the same (`api` here and `api` there) are told
+ *  apart by their identity, which names the host or the path. */
 export function projectGroups(cards: readonly Card[]): Group[] {
   const byKey = new Map<string, Card[]>();
-  for (const c of cards) {
-    const k = projectKey(c.ws);
+  for (const c of cards.filter(isAgentCard)) {
+    const k = projectKey(c.item);
     byKey.set(k, [...(byKey.get(k) ?? []), c]);
   }
-  const named = [...byKey].map(([k, members]) => ({ k, label: projectOf(members[0].ws), members }));
+  const named = [...byKey].map(([k, members]) => ({ k, label: projectOf(members[0].item), members }));
   const groups = named.map(({ k, label, members }) => ({
     id: `project:${k}`,
     label: named.some((o) => o.k !== k && o.label === label) ? k.replace(/^(repo|root|path):/, "") : label,
@@ -377,71 +514,106 @@ export function folderPath(folderId: string, folders: readonly FolderLike[]): st
   return names.join(" / ");
 }
 
-/** Folders: the dock's folders in the dock's order, then the workspaces
- *  filed in none of them. Members keep the dock's order: the user arranged
- *  them, so this lens does not re-sort. An empty folder is listed too: it
- *  is where a workspace dragged onto it goes, and leaving it out left no
- *  way to fill it from the board. */
-export function folderGroups(cards: readonly Card[], folders: readonly FolderLike[]): Group[] {
-  const known = new Set(folders.map((f) => f.folderId));
-  const groups: Group[] = [];
-  for (const f of folders) {
-    const members = cards.filter((c) => c.ws.folderId === f.folderId);
-    groups.push({ id: `folder:${f.folderId}`, label: folderPath(f.folderId, folders), tone: null, cards: members });
+/** A folder of one backend, as the Folders lens files it. */
+export interface SourceFolders {
+  source: string;
+  folders: readonly FolderLike[];
+}
+
+/** The group id a folder's heading carries: which backend's, which folder
+ *  (`""`: in none of that backend's). */
+export function folderGroupId(source: string, folderId: string): string {
+  return `folder:${JSON.stringify([source, folderId])}`;
+}
+
+/** What `folderGroupId` packed, or null for another group id. */
+export function parseFolderGroupId(id: string): { source: string; folderId: string } | null {
+  if (!id.startsWith("folder:")) return null;
+  try {
+    const v: unknown = JSON.parse(id.slice("folder:".length));
+    if (Array.isArray(v) && v.length === 2 && typeof v[0] === "string" && typeof v[1] === "string") {
+      return { source: v[0], folderId: v[1] };
+    }
+  } catch {
+    // Not one of ours.
   }
-  const loose = cards.filter((c) => inEditor(c.ws) && (c.ws.folderId === null || !known.has(c.ws.folderId)));
-  if (loose.length > 0) groups.push({ id: "folder:", label: "Not in a folder", tone: null, cards: loose });
-  // Sessions outside the editor are in no dock folder; they have their own.
-  const outside = cards.filter((c) => !inEditor(c.ws));
+  return null;
+}
+
+/** Folders: each filing backend's folders in its own order, then its cards
+ *  filed in none of them. Members keep the backend's order: the user
+ *  arranged them, so this lens does not re-sort. An empty folder is listed
+ *  too: it is where a card dragged onto it goes. Agents from backends that
+ *  do not file theirs are grouped as Outside the editor. */
+export function folderGroups(cards: readonly Card[], filing: readonly SourceFolders[]): Group[] {
+  const groups: Group[] = [];
+  const agents = cards.filter(isAgentCard);
+  for (const { source, folders } of filing) {
+    const known = new Set(folders.map((f) => f.folderId));
+    for (const f of folders) {
+      const members = agents.filter((c) => c.source === source && c.item.folder === f.folderId);
+      groups.push({ id: folderGroupId(source, f.folderId), label: folderPath(f.folderId, folders), tone: null, cards: members });
+    }
+    const loose = agents.filter(
+      (c) => c.source === source && c.item.folder !== undefined && (c.item.folder === null || !known.has(c.item.folder)),
+    );
+    if (loose.length > 0) groups.push({ id: folderGroupId(source, ""), label: "Not in a folder", tone: null, cards: loose });
+  }
+  const filers = new Set(filing.map((f) => f.source));
+  const outside = agents.filter((c) => !filers.has(c.source) || c.item.folder === undefined);
   if (outside.length > 0) groups.push({ id: "outside", label: "Outside the editor", tone: null, cards: outside });
   return groups;
 }
 
 /** Board columns, every column present even when empty so cards have
- *  somewhere to be pinned to. Each column is sorted by urgency. */
-export function boardColumns(cards: readonly Card[]): Group[] {
-  return COLUMNS.map((col) => ({
+ *  somewhere to go. Agents first, by urgency; then plain cards, in the
+ *  order the user put them. */
+export function boardColumns(cards: readonly Card[], board: BoardDef): Group[] {
+  return board.columns.map((col) => ({
     id: col.id,
-    label: col.label,
+    label: col.name,
     tone: null,
-    cards: cards.filter((c) => columnOf(c) === col.id).sort(byUrgency),
+    cards: cards
+      .filter((c) => columnOf(c, board) === col.id)
+      .sort((a, b) => {
+        const pa = isAgentCard(a) ? 0 : 1;
+        const pb = isAgentCard(b) ? 0 : 1;
+        return pa - pb || (pa === 0 ? byUrgency(a, b) : byOrder(a, b));
+      }),
   }));
 }
 
-export function groupsFor(lens: LensId, cards: readonly Card[], folders: readonly FolderLike[]): Group[] {
+export function groupsFor(
+  lens: LensId,
+  cards: readonly Card[],
+  board: BoardDef,
+  filing: readonly SourceFolders[],
+): Group[] {
   switch (lens) {
     case "inbox":
       return inboxGroups(cards);
     case "projects":
       return projectGroups(cards);
     case "folders":
-      return folderGroups(cards, folders);
+      return folderGroups(cards, filing);
     case "board":
-      return boardColumns(cards);
+      return boardColumns(cards, board);
   }
 }
 
-/** Pin `card` one column left (`-1`) or right (`+1`) of where it is shown.
- *  Returns the new pin, or `null` when moving it there lands on its
- *  automatic column — that is the same as having no pin. */
-export function shiftPin(card: Card, delta: number): ColumnId | null {
-  const ids = COLUMNS.map((c) => c.id);
-  const at = ids.indexOf(columnOf(card));
-  const to = ids[Math.max(0, Math.min(ids.length - 1, at + delta))];
-  return to === autoColumn(card.ws) ? null : to;
-}
+// ── Attention ───────────────────────────────────────────────────────────────
 
 /** The status-bar beacon: how many agents want you, and how many finished
  *  work nobody has looked at. Empty when there is nothing to act on, so it
- *  takes no room — a light that is always on is a light nobody reads. */
+ *  takes no room — a light that is always on is a light nobody reads.
+ *  Counts only what its backend marks `attention`: something in the
+ *  editor there is to jump to. */
 export function beaconText(cards: readonly Card[]): string {
   let blocked = 0;
   let done = 0;
-  // Only what the editor holds: a session outside it is the board's to
-  // show, not the status bar's to count — there is nowhere to jump to.
   for (const c of cards) {
-    if (!inEditor(c.ws)) continue;
-    const s = effectiveState(c.ws);
+    if (!c.item.attention) continue;
+    const s = stateOf(c);
     if (s === "blocked") blocked++;
     else if (s === "done") done++;
   }
@@ -452,13 +624,11 @@ export function beaconText(cards: readonly Card[]): string {
 }
 
 /** The card to visit next: the longest-waiting agent that needs you, else
- *  the oldest unseen finished work — never the workspace already open. */
-export function nextAttention(cards: readonly Card[], activeWindowId: number): Card | null {
-  const open = cards.filter(
-    (c) => c.ws.windowId !== activeWindowId && (c.ws.kind === "live" || c.ws.kind === "pending"),
-  );
+ *  the oldest unseen finished work — never the one already open. */
+export function nextAttention(cards: readonly Card[]): Card | null {
+  const open = cards.filter((c) => c.item.attention && !c.item.active);
   for (const state of ["blocked", "done"] as const) {
-    const hit = open.filter((c) => effectiveState(c.ws) === state).sort((a, b) => a.since - b.since)[0];
+    const hit = open.filter((c) => stateOf(c) === state).sort((a, b) => a.since - b.since)[0];
     if (hit) return hit;
   }
   return null;
@@ -475,25 +645,89 @@ export function formatAge(ms: number): string {
   return `${Math.floor(h / 24)}d`;
 }
 
-/** Track when each workspace entered its current state. A workspace seen
- *  for the first time counts from `now`: the plugin cannot know earlier. */
+/** Track when each card entered its current state. A card seen for the
+ *  first time counts from `now`: the board cannot know earlier. */
 export function trackSince(
-  prev: ReadonlyMap<string, { state: AgentState; since: number }>,
-  workspaces: readonly WorkspaceLike[],
+  prev: ReadonlyMap<string, { state: AgentState | null; since: number }>,
+  cards: readonly Pick<Card, "key" | "kind" | "item">[],
   now: number,
-): Map<string, { state: AgentState; since: number }> {
-  const next = new Map<string, { state: AgentState; since: number }>();
-  for (const ws of workspaces) {
-    const key = cardKey(ws);
-    const state = effectiveState(ws);
-    const old = prev.get(key);
-    next.set(key, old && old.state === state ? old : { state, since: now });
+): Map<string, { state: AgentState | null; since: number }> {
+  const next = new Map<string, { state: AgentState | null; since: number }>();
+  for (const c of cards) {
+    const state = stateOf(c);
+    const old = prev.get(c.key);
+    next.set(c.key, old && old.state === state ? old : { state, since: now });
   }
   return next;
 }
 
+// ── Tasks: due dates and labels ─────────────────────────────────────────────
+
+/** Labels as typed: comma-separated, trimmed, empties and repeats dropped. */
+export function parseLabels(text: string): string[] {
+  const out: string[] = [];
+  for (const raw of text.split(",")) {
+    const l = raw.trim();
+    // `ui` and `UI` are one label: the first spelling stands.
+    if (l && !out.some((o) => o.toLowerCase() === l.toLowerCase())) out.push(l);
+  }
+  return out;
+}
+
+/** A due date as typed: `YYYY-MM-DD`, or empty for none. Null for one that
+ *  is not a real date. */
+export function parseDue(text: string): { due: string | null } | null {
+  const t = text.trim();
+  if (t === "") return { due: null };
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(t);
+  if (!m) return null;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const date = new Date(Date.UTC(y, mo - 1, d));
+  if (date.getUTCFullYear() !== y || date.getUTCMonth() !== mo - 1 || date.getUTCDate() !== d) return null;
+  return { due: t };
+}
+
+/** Today, `YYYY-MM-DD`, in the local time zone. */
+export function today(now: number): string {
+  const d = new Date(now);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+/** How a due date reads on a card, and how urgent it is. */
+export function dueText(due: string, now: number): { text: string; tone: "overdue" | "soon" | "later" } {
+  const t = today(now);
+  const days = Math.round((Date.parse(`${due}T00:00:00Z`) - Date.parse(`${t}T00:00:00Z`)) / 86_400_000);
+  if (days < 0) return { text: days === -1 ? "due yesterday" : `${-days}d overdue`, tone: "overdue" };
+  if (days === 0) return { text: "due today", tone: "soon" };
+  if (days === 1) return { text: "due tomorrow", tone: "soon" };
+  const [y, mo, d] = due.split("-");
+  const month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][Number(mo) - 1];
+  // Another year's date says its year: "Dec 25" alone reads as this one.
+  const year = y === t.slice(0, 4) ? "" : ` ${y}`;
+  return { text: `due ${month} ${Number(d)}${year}`, tone: "later" };
+}
+
+// ── Opening outside the editor ──────────────────────────────────────────────
+
+/** The confirmation's text for opening `name` outside the editor: where it
+ *  opens and every command, one per line, as they will run. The URL is
+ *  shown on its own only when no command carries it. */
+export function outsideOpenText(name: string, o: OutsideOpen): string {
+  const lines = [`${name} opens in ${o.where}.`];
+  const cmds = o.commands ?? [];
+  if (cmds.length > 0) {
+    lines.push("", cmds.length === 1 ? "Fresh will run:" : "Fresh will run each of:");
+    for (const argv of cmds) lines.push(`  ${commandLine(argv, o.quoting)}`);
+  }
+  if (o.url && !cmds.some((argv) => argv.includes(o.url!))) lines.push("", "URL:", `  ${o.url}`);
+  return lines.join("\n");
+}
+
+// ── Saved state ─────────────────────────────────────────────────────────────
+
 const LENS_IDS = new Set<string>(LENSES.map((l) => l.id));
-const COLUMN_IDS = new Set<string>(COLUMNS.map((c) => c.id));
+const SLOT_IDS = new Set<string>(SLOTS);
 
 /** Whether `x` names a lens — `setLens` is reachable from scripts, which
  *  can pass anything. */
@@ -501,17 +735,102 @@ export function isLensId(x: unknown): x is LensId {
   return typeof x === "string" && LENS_IDS.has(x);
 }
 
-/** Read saved state back, dropping anything malformed rather than failing:
- *  a hand-edited or older file must not stop the board from opening. */
-export function normalizeSaved(raw: unknown): SavedState {
-  const out: SavedState = { lens: "inbox", pins: {} };
-  if (raw === null || typeof raw !== "object") return out;
+/** What the board saves between runs: the boards and which one is up. The
+ *  cards themselves are their backends' (a task backend saves its own). */
+export interface SavedState {
+  version: 2;
+  board: string;
+  boards: BoardDef[];
+}
+
+function str(x: unknown): string | null {
+  return typeof x === "string" && x !== "" ? x : null;
+}
+
+/** A saved board read back, or null when it is not one. */
+export function normalizeBoard(raw: unknown): BoardDef | null {
+  if (raw === null || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
-  if (typeof r.lens === "string" && LENS_IDS.has(r.lens)) out.lens = r.lens as LensId;
+  const id = str(r.id);
+  const name = str(r.name);
+  if (!id || !name || !Array.isArray(r.columns)) return null;
+  const columns: ColumnDef[] = [];
+  for (const c of r.columns as unknown[]) {
+    if (c === null || typeof c !== "object") continue;
+    const cr = c as Record<string, unknown>;
+    const cid = str(cr.id);
+    const cname = str(cr.name);
+    if (!cid || !cname || columns.some((x) => x.id === cid)) continue;
+    const col: ColumnDef = { id: cid, name: cname };
+    if (typeof cr.slot === "string" && SLOT_IDS.has(cr.slot) && !columns.some((x) => x.slot === cr.slot)) {
+      col.slot = cr.slot as Slot;
+    }
+    columns.push(col);
+  }
+  if (columns.length === 0) return null;
+  const sources = Array.isArray(r.sources) ? (r.sources as unknown[]).filter((s): s is string => typeof s === "string") : [];
+  const pins: Record<string, string> = {};
   if (r.pins !== null && typeof r.pins === "object") {
     for (const [k, v] of Object.entries(r.pins as Record<string, unknown>)) {
-      if (typeof v === "string" && COLUMN_IDS.has(v)) out.pins[k] = v as ColumnId;
+      if (typeof v === "string" && columns.some((c) => c.id === v)) pins[k] = v;
     }
   }
-  return out;
+  return {
+    id,
+    name,
+    columns,
+    sources,
+    lens: isLensId(r.lens) ? r.lens : "board",
+    pins,
+    ...(typeof r.order === "number" && Number.isFinite(r.order) ? { order: r.order } : {}),
+  };
+}
+
+/** Boards in the order they were made. */
+export function sortBoards(boards: readonly BoardDef[]): BoardDef[] {
+  return [...boards].sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.id.localeCompare(b.id));
+}
+
+/** A pin's key from before cards were keyed by their source: a workspace's
+ *  id or root, or `src:<source>:<item>`. */
+function migratePinKey(k: string): string {
+  return k.startsWith("src:") ? k.slice("src:".length) : `workspaces:${k}`;
+}
+
+/** Read the boards saved under one key, as the Workboard kept them before
+ *  each board had a key of its own — dropping anything malformed rather
+ *  than failing: a hand-edited or older file must not stop the board from
+ *  opening. The state saved before boards existed (`{ lens, pins }`) becomes
+ *  the Agents board, with its lens and pins, next to a new Tasks board.
+ *  Each board gets its place as its `order`. */
+export function normalizeSaved(raw: unknown): SavedState {
+  const r = raw !== null && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  if (r.version === 2 && Array.isArray(r.boards)) {
+    const boards: BoardDef[] = [];
+    for (const b of r.boards as unknown[]) {
+      const nb = normalizeBoard(b);
+      if (nb && !boards.some((x) => x.id === nb.id)) boards.push(nb);
+    }
+    if (boards.length > 0) {
+      const board = typeof r.board === "string" && boards.some((b) => b.id === r.board) ? r.board : boards[0].id;
+      return { version: 2, board, boards: boards.map((b, i) => ({ ...b, order: i })) };
+    }
+  }
+  const agents = agentsBoard();
+  if (isLensId(r.lens)) agents.lens = r.lens;
+  if (r.pins !== null && typeof r.pins === "object") {
+    for (const [k, v] of Object.entries(r.pins as Record<string, unknown>)) {
+      if (typeof v === "string" && agents.columns.some((c) => c.id === v)) agents.pins[migratePinKey(k)] = v;
+    }
+  }
+  return { version: 2, board: agents.id, boards: [{ ...agents, order: 0 }, { ...tasksBoard(), order: 1 }] };
+}
+
+/** An id for a new board or column, unique among `taken`, read from its
+ *  name where it can be. */
+export function freshId(name: string, taken: readonly string[]): string {
+  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "item";
+  let id = base;
+  for (let n = 2; taken.includes(id); n++) id = `${base}-${n}`;
+  return id;
 }

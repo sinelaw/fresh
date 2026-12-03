@@ -125,12 +125,6 @@ pub enum PluginRequest {
         target: Option<String>,
     },
 
-    /// Check if any handlers are registered for a hook
-    HasHookHandlers {
-        hook_name: String,
-        response: oneshot::Sender<bool>,
-    },
-
     /// List all loaded plugins
     ListPlugins {
         response: oneshot::Sender<Vec<TsPluginInfo>>,
@@ -760,25 +754,6 @@ impl PluginThreadHandle {
         }
     }
 
-    /// Check if any handlers are registered for a hook (blocking)
-    pub fn has_hook_handlers(&self, hook_name: &str) -> bool {
-        let (tx, rx) = oneshot::channel();
-        let Some(sender) = self.request_sender.as_ref() else {
-            return false;
-        };
-        if sender
-            .send(PluginRequest::HasHookHandlers {
-                hook_name: hook_name.to_string(),
-                response: tx,
-            })
-            .is_err()
-        {
-            return false;
-        }
-
-        rx.recv().unwrap_or(false)
-    }
-
     /// See [`PluginRequest::SyncRuntime`]. `None` if there is no plugin
     /// thread.
     ///
@@ -1275,14 +1250,6 @@ async fn handle_request(
                     "RunHook completed"
                 );
             }
-        }
-
-        PluginRequest::HasHookHandlers {
-            hook_name,
-            response,
-        } => {
-            let has_handlers = runtime.borrow().has_handlers(&hook_name);
-            fire_and_forget(response.send(has_handlers));
         }
 
         PluginRequest::ListPlugins { response } => {

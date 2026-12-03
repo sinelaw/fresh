@@ -3379,6 +3379,36 @@ impl JsEditorApi {
             .map_err(|e| fresh_js::Error::new_from_js_message("serialize", "", &e.to_string()))
     }
 
+    /// Find the git repos nested below `root` (async). Resolves with the path
+    /// of every directory, down to `maxDepth` levels (1 = direct children),
+    /// holding a `.git` entry. A found repo is not descended into, and hidden
+    /// directories and `node_modules` are skipped. `root` itself is not
+    /// reported, and a missing `root` resolves empty.
+    ///
+    /// Runs on the active window's filesystem, off the plugin thread. Prefer it
+    /// to a `readDir`/`fileExists` walk, which holds the plugin thread for
+    /// every directory read — on a large tree or a slow filesystem that is
+    /// seconds in which no hook, command or response reaches any plugin.
+    ///
+    /// @param root - Directory to scan below
+    /// @param maxDepth - Levels to scan; omit for the editor's own monorepo
+    /// depth, the one its git index watching uses
+    #[plugin_api(async_promise, js_name = "discoverSubRepos", ts_return = "string[]")]
+    #[qjs(rename = "_discoverSubReposStart")]
+    pub fn discover_sub_repos_start(
+        &self,
+        root: String,
+        max_depth: fresh_js::function::Opt<Option<u32>>,
+    ) -> u64 {
+        let id = self.alloc_request_id();
+        let _ = self.command_sender.send(PluginCommand::DiscoverSubRepos {
+            root,
+            max_depth: max_depth.0.flatten(),
+            callback_id: JsCallbackId::new(id),
+        });
+        id
+    }
+
     /// Create a directory (and all parent directories) recursively on the
     /// path's filesystem. Returns true if the directory was created or already
     /// exists.
@@ -4680,7 +4710,7 @@ impl JsEditorApi {
         &self,
         ctx: fresh_js::Ctx<'js>,
     ) -> fresh_js::Result<Value<'js>> {
-        fresh_js::serde::to_value(ctx, &self.services.builtin_file_icons())
+        fresh_js::serde::to_value(ctx, self.services.builtin_file_icons())
             .map_err(|e| fresh_js::Error::new_from_js_message("serialize", "", &e.to_string()))
     }
 
@@ -7923,6 +7953,25 @@ impl JsEditorApi {
         Ok(Value::new_undefined(ctx.clone()))
     }
 
+    /// The keys of this plugin's global state, sorted: what `getGlobalState`
+    /// can read. For a plugin that keeps one record per key — so a save
+    /// touches only the record it changed, and two editors running at once
+    /// cannot overwrite each other's records — and needs to find them all.
+    pub fn get_global_state_keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self
+            .state_snapshot
+            .read()
+            .ok()
+            .and_then(|s| {
+                s.plugin_global_states
+                    .get(&self.plugin_name)
+                    .map(|m| m.keys().cloned().collect())
+            })
+            .unwrap_or_default();
+        keys.sort();
+        keys
+    }
+
     // Write-through to snapshot + dispatched to editor; the underlying
     // storage lives on `Session.plugin_state`.
     /// Set per-session state on the **active** session, or on the window
@@ -8143,6 +8192,66 @@ impl JsEditorApi {
                 message: opts.message,
                 actions: opts.actions,
                 buffer_id: opts.buffer_id,
+            })
+            .is_ok())
+    }
+
+    #[plugin_api(section = "Popups & Menus")]
+    /// Ask a question in the editor's confirmation dialog
+    ///
+    /// The dialog is the one the editor asks its own questions in (quit with
+    /// unsaved changes, delete a file): a card in the middle of the frame,
+    /// over everything else — a floating panel such as a full-screen board
+    /// included — with one button per answer. List the answers in order of
+    /// consequence with the retreat last: Esc chooses the last button, and
+    /// the dialog never opens on a `destructive` one.
+    ///
+    /// The message and detail wrap as prose. A line of either indented by two
+    /// spaces is shown verbatim — use it for a path, a URL or a command the
+    /// user is confirming — and the dialog widens, up to the screen, to keep
+    /// such a line on one row.
+    ///
+    /// The answer fires `confirm_result` with the dialog's `id` and the
+    /// chosen button's id. Another prompt or dialog opened over this one
+    /// replaces it, and it then answers `""`.
+    ///
+    /// Button ids must be unique, there must be at least one, and the last
+    /// (what Esc chooses) must not be `destructive`; otherwise the call
+    /// throws, as do options that don't match the type. A prompt already
+    /// open is cancelled first, as Esc would cancel it.
+    ///
+    /// @param opts - The dialog's id, title, message, optional detail, and buttons
+    #[plugin_api(ts_return = "boolean")]
+    pub fn show_confirm<'js>(
+        &self,
+        ctx: fresh_js::Ctx<'js>,
+        opts: fresh_core::api::ConfirmOptions,
+    ) -> fresh_js::Result<bool> {
+        let problem = match opts.buttons.last() {
+            None => Some("showConfirm: a dialog needs at least one button".to_string()),
+            // Esc chooses the last button: a dialog that would do the
+            // destructive thing on Esc is refused outright.
+            Some(b) if b.destructive == Some(true) => Some(format!(
+                "showConfirm: the last button ({:?}) is what Esc chooses, so it cannot be destructive; put the retreat last",
+                b.id
+            )),
+            Some(_) => {
+                fresh_core::api::first_duplicate_id(opts.buttons.iter().map(|b| b.id.as_str()))
+                    .map(|id| format!("showConfirm: duplicate button id {id:?}"))
+            }
+        };
+        if let Some(problem) = problem {
+            let msg = fresh_js::String::from_str(ctx.clone(), &problem)?;
+            return Err(ctx.throw(msg.into_value()));
+        }
+        Ok(self
+            .command_sender
+            .send(PluginCommand::ShowConfirm {
+                id: opts.id,
+                title: opts.title,
+                message: opts.message,
+                detail: opts.detail.unwrap_or_default(),
+                buttons: opts.buttons,
             })
             .is_ok())
     }
@@ -9290,7 +9399,9 @@ impl JsEditorApi {
     /// a centered panel cover the whole frame over the dock), "fill" (`arg != 0`
     /// makes a centered panel `heightPct` tall instead of as tall as its
     /// rows, so a list or tree with `visibleRows` omitted has a height to
-    /// fill — in a box that hugs its rows it draws nothing), "sidebar"
+    /// fill — in a box that hugs its rows it draws nothing), "frameless"
+    /// (`arg != 0` draws a centered panel without its ring, title and `[×]`),
+    /// "sidebar"
     /// (`arg` = requested rows; re-anchors the panel as a sidebar section
     /// under the file explorer — "dock" / "center" re-anchor it back out),
     /// "sidebar_rows" (`arg` = requested rows for a section; a divider the
@@ -11105,6 +11216,7 @@ const EDITOR_PROMISE_BOOTSTRAP: &str = r#"
                 editor.spawnProcessWait = _wrapAsync("_spawnProcessWaitStart", "spawnProcessWait");
                 editor.watchPath = _wrapAsync("_watchPathStart", "watchPath");
                 editor.getBufferText = _wrapAsync("_getBufferTextStart", "getBufferText");
+                editor.discoverSubRepos = _wrapAsync("_discoverSubReposStart", "discoverSubRepos");
                 editor.createCompositeBuffer = _wrapAsync("_createCompositeBufferStart", "createCompositeBuffer");
                 editor.getCompositeCursorInfo = _wrapAsync("_getCompositeCursorInfoStart", "getCompositeCursorInfo");
                 editor.getHighlights = _wrapAsync("_getHighlightsStart", "getHighlights");

@@ -636,7 +636,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // A path whose base64 is padded, so there is padding to leave off.
         let mut file_name = String::from("frames.raw");
-        while dir.path().join(&file_name).to_str().unwrap().len() % 3 == 0 {
+        while dir
+            .path()
+            .join(&file_name)
+            .to_str()
+            .unwrap()
+            .len()
+            .is_multiple_of(3)
+        {
             file_name.insert(0, 'x');
         }
         let path = dir.path().join(file_name);

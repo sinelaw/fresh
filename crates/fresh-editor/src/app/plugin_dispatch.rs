@@ -2013,6 +2013,16 @@ impl Editor {
                 self.handle_show_action_popup(popup_id, title, message, actions, buffer_id);
             }
 
+            PluginCommand::ShowConfirm {
+                id,
+                title,
+                message,
+                detail,
+                buttons,
+            } => {
+                self.handle_show_confirm(id, title, message, detail, buttons);
+            }
+
             PluginCommand::SetLspMenuContributions {
                 plugin_id,
                 language,
@@ -2395,6 +2405,14 @@ impl Editor {
                 callback_id,
             } => {
                 self.handle_machine_env(machine, names, callback_id);
+            }
+
+            PluginCommand::DiscoverSubRepos {
+                root,
+                max_depth,
+                callback_id,
+            } => {
+                self.handle_discover_sub_repos(root, max_depth, callback_id);
             }
 
             PluginCommand::WalkTree {
@@ -4892,6 +4910,43 @@ impl Editor {
         }
     }
 
+    /// A plugin's question in the editor's own confirmation dialog: the same
+    /// card the quit and delete prompts use, drawn over everything the frame
+    /// holds — a floating plugin panel included, which is what an action
+    /// popup (drawn under that panel) cannot be.
+    fn handle_show_confirm(
+        &mut self,
+        id: String,
+        title: String,
+        message: String,
+        detail: String,
+        buttons: Vec<fresh_core::api::ConfirmButton>,
+    ) {
+        use crate::view::confirm::{Choice, Confirm, Tone};
+        let choices = buttons
+            .into_iter()
+            .map(|b| {
+                let tone = match b.destructive {
+                    Some(true) => Tone::Destructive,
+                    _ => Tone::Safe,
+                };
+                Choice::new(b.label, b.id, tone)
+            })
+            .collect();
+        let confirm = Confirm::new(title, message.clone(), choices).detail(detail);
+        // A prompt already open is cancelled the way Esc cancels it, so its
+        // own cleanup runs (a rename's overlay, a plugin's `prompt_cancelled`)
+        // rather than being dropped from under it.
+        if self.active_window().prompt.is_some() {
+            self.cancel_prompt();
+        }
+        self.start_confirm_prompt(
+            message,
+            crate::view::prompt::PromptType::PluginConfirm { id },
+            confirm,
+        );
+    }
+
     fn handle_show_action_popup(
         &mut self,
         popup_id: String,
@@ -6297,6 +6352,11 @@ impl Editor {
                     panel.set_selected_index(&widget_key, index);
                 }
             }
+            WidgetMutation::SetSelectedKey { widget_key, key } => {
+                if let Some(panel) = self.widget_registry.get_mut(panel_key) {
+                    panel.set_selected_key(&widget_key, &key);
+                }
+            }
             WidgetMutation::SetNumber { widget_key, value } => {
                 // Number value is host-owned instance state; clamp to
                 // the widget's bounds and write it. The trailing
@@ -6615,6 +6675,7 @@ impl Editor {
             scrollbar_flash_until: None,
             fullscreen: false,
             fill: false,
+            frameless: false,
             focus_marker,
             label_align,
             // The native modal frame is a centered-modal affordance; the dock
@@ -6728,6 +6789,7 @@ impl Editor {
             scrollbar_flash_until: None,
             fullscreen: false,
             fill: false,
+            frameless: false,
             focus_marker: false,
             label_align: Default::default(),
             title: None,
@@ -7049,6 +7111,13 @@ impl Editor {
             // changes, so no relayout.
             "fill" => {
                 fwp.fill = arg != 0.0;
+                false
+            }
+            // Draw a centered panel without its ring, title or `[×]`.
+            // `arg != 0` enables it. Only how the box paints changes, so no
+            // relayout.
+            "frameless" => {
+                fwp.frameless = arg != 0.0;
                 false
             }
             other => {

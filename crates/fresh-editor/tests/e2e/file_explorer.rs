@@ -4646,6 +4646,71 @@ fn test_file_explorer_git_decorations_monorepo_subrepos() {
     );
 }
 
+/// git_explorer keeps the list of nested repos between refreshes instead of
+/// rescanning the workspace on every open and save (#3922), so a repo that
+/// appears while the editor is open — a `git init` or `git clone` in a
+/// terminal — must still be picked up when the user comes back to the editor.
+///
+/// Layout: workspace (not a repo) with project-a (repo, modified file) and
+/// project-b (a plain folder with a file, turned into a repo after startup).
+#[test]
+#[cfg_attr(windows, ignore)] // Git plugin tests are flaky on Windows CI
+fn test_file_explorer_git_decorations_pick_up_a_repo_created_later() {
+    use crate::common::git_test_helper::git_command;
+    use crate::common::harness::{copy_plugin, copy_plugin_lib};
+    use tempfile::TempDir;
+
+    let workspace_dir = TempDir::new().expect("Failed to create workspace dir");
+    let ws = workspace_dir.path();
+
+    let project_a = ws.join("project-a");
+    fs::create_dir_all(&project_a).unwrap();
+    let output = git_command(&project_a).arg("init").output().unwrap();
+    assert!(output.status.success(), "git init project-a failed");
+    fs::write(project_a.join("file-a.txt"), "original").unwrap();
+    git_command(&project_a).args(["add", "."]).output().unwrap();
+    git_command(&project_a)
+        .args(["commit", "-m", "init-a"])
+        .output()
+        .unwrap();
+    fs::write(project_a.join("file-a.txt"), "modified").unwrap();
+
+    let project_b = ws.join("project-b");
+    fs::create_dir_all(&project_b).unwrap();
+    fs::write(project_b.join("new-file.txt"), "untracked content").unwrap();
+
+    let plugins_dir = ws.join("plugins");
+    fs::create_dir_all(&plugins_dir).unwrap();
+    copy_plugin(&plugins_dir, "git_explorer");
+    copy_plugin_lib(&plugins_dir);
+
+    let mut harness = EditorTestHarness::with_working_dir(120, 40, ws.to_path_buf()).unwrap();
+    harness.editor_mut().toggle_file_explorer();
+
+    let decorated = |screen: &str, dir: &str| {
+        screen
+            .lines()
+            .any(|line| line.contains(dir) && line.contains("●"))
+    };
+    harness
+        .wait_until(|h| decorated(&h.screen_to_string(), "project-a"))
+        .unwrap();
+    let screen = harness.screen_to_string();
+    assert!(
+        !decorated(&screen, "project-b"),
+        "project-b is not a repo yet, so it has no status.\nScreen:\n{screen}"
+    );
+
+    // Made a repo behind the editor's back, then the user comes back to it.
+    let output = git_command(&project_b).arg("init").output().unwrap();
+    assert!(output.status.success(), "git init project-b failed");
+    harness.editor_mut().focus_gained();
+
+    harness
+        .wait_until(|h| decorated(&h.screen_to_string(), "project-b"))
+        .unwrap();
+}
+
 /// Regression test for #2592: git status decorations must appear for files in a
 /// nested sub-repo even when the workspace root is *itself* a git repo (the
 /// classic monorepo-with-vendored-repo layout). Previously the explorer only

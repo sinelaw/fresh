@@ -1722,6 +1722,7 @@ mod wave_dismiss_tests {
             scrollbar_flash_until: None,
             fullscreen: false,
             fill: false,
+            frameless: false,
             focus_marker: false,
             label_align: Default::default(),
             title: None,

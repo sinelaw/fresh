@@ -72,6 +72,12 @@ pub struct Panel {
     /// a box that hugs its contents has no leftover height to share out.
     /// `None` — every dialog that sizes to its form — keeps the hug.
     pub fill_height_pct: Option<u8>,
+    /// Drawn without the ring: no border, no title strip, no `[×]`
+    /// (`FloatingPanelControl` `"frameless"`). `Some((cols, rows))` is the
+    /// empty margin of the panel's ground kept around the content in place
+    /// of the ring — air, so a full-screen surface does not run into the
+    /// terminal's edges; `(0, 0)` on a terminal too small to spare it.
+    pub frameless: Option<(u16, u16)>,
     /// **The interior: the spec, and the host state it reads.** Every
     /// mounted panel is described — `view::shell::widgets` has a node for
     /// every variant, a `WindowEmbed` included — so the box is as tall and
@@ -707,7 +713,11 @@ pub fn layer_for(p: &Panel) -> Node<UiMsg> {
 /// fix.
 fn frame_box(p: &Panel) -> Node<UiMsg> {
     let ring = ring_theme(p);
-    let framed = col().theme(ring).border().child(body(p));
+    // A frameless box keeps the ring's ground and drops the ring.
+    let framed = match p.frameless {
+        None => col().theme(ring).border().child(body(p)),
+        Some((x, y)) => col().theme(ring).pad(x, y).child(body(p)),
+    };
     // A box with a height of its own (`fill_height_pct`) hands it down: the
     // ring and the content area fill it, so the interior's flexible children
     // — an auto-sized list or tree, a `flexSpacer` — share out what the rows
@@ -720,7 +730,10 @@ fn frame_box(p: &Panel) -> Node<UiMsg> {
         e.stop();
         None
     };
-    let mut g = gesture(fresh_ui::stack().children([framed, border_strip(p)]));
+    let mut g = match p.frameless {
+        None => gesture(fresh_ui::stack().children([framed, border_strip(p)])),
+        Some(_) => gesture(framed),
+    };
     for kind in [GestureKind::Press, GestureKind::Release, GestureKind::Move] {
         g = g.on(kind, Rc::new(claim));
     }
@@ -758,8 +771,11 @@ fn border_strip(p: &Panel) -> Node<UiMsg> {
         // `Block::title` starts one cell in from the corner.
         clear(row().w(Sizing::Cells(1))),
         clear(match (centred, p.title.as_deref()) {
+            // The title in the panel's own text ink: in the border's, it
+            // read as part of the rule — and on a focused panel, whose ring
+            // is the bright accent, it was the one dim run on a bright line.
             (true, Some(t)) => text(format!(" {t} ")).theme(attrs(
-                "ui.popup_border_fg",
+                "ui.popup_text_fg",
                 "ui.suggestion_bg",
                 &["bold"],
             )),
@@ -864,7 +880,7 @@ fn body(p: &Panel) -> Node<UiMsg> {
                 hovered_item_key: i.hovered_item_key.clone(),
                 hovered_popup_row: i.hovered_popup_row.clone(),
                 avail_height: i.avail_height,
-                fill: fill,
+                fill,
                 scrollbar_reveal: i.scrollbar_reveal,
                 surface: super::widgets::panel_surface(),
                 markdown: i.markdown.as_ref().map(|m| m.ctx()),
@@ -1037,6 +1053,7 @@ mod tests {
             focused: true,
             fullscreen: true,
             fill_height_pct: None,
+            frameless: None,
             interior,
         }
     }

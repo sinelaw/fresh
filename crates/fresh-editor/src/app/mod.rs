@@ -5,6 +5,7 @@ mod agent_resume;
 mod agent_scripts;
 mod async_dispatch;
 mod async_messages;
+pub(crate) mod board_motion;
 mod bookmark_actions;
 mod bookmarks;
 pub mod buffer_capabilities;
@@ -217,6 +218,10 @@ pub fn editor_tick(
         needs_render = true;
     }
     if editor.step_tree_move_previews() {
+        needs_render = true;
+    }
+    // A board's card sliding into place, and the gaps around it.
+    if editor.step_board_motion() {
         needs_render = true;
     }
     // Hide the dock's keyboard-flashed overlay scrollbar once its deadline
@@ -1135,7 +1140,7 @@ pub struct Editor {
     /// Plugin manager, wrapped in `Arc<RwLock<>>` so windows can fire
     /// hooks (`run_hook`) via WindowResources without holding an
     /// `&mut Editor` reference. `&self` methods (run_hook,
-    /// deliver_response, has_hook_handlers, …) take a read lock; the
+    /// deliver_response, has_subscribers, …) take a read lock; the
     /// few `&mut self` methods (process_commands, check_thread_health,
     /// test_inject_command) take a write lock.
     plugin_manager: std::rc::Rc<RwLock<PluginManager>>,
@@ -1845,6 +1850,9 @@ pub struct Editor {
     /// The moves plugin trees are previewing (`WidgetMutation::PreviewTreeMove`),
     /// at most one per tree.
     pub(crate) tree_move_previews: Vec<crate::app::tree_move_preview::TreeMovePreview>,
+    /// A card dragged across a `Board` widget, and the gaps still sliding
+    /// after it. See [`board_motion`].
+    pub(crate) board_motion: Option<crate::app::board_motion::BoardMotion>,
     /// Each mounted panel's memoised tree projections, kept across frames so
     /// the description of an unchanged tree is not an O(nodes) walk. Keyed
     /// the way `prose_reveal` is, and dropped with the panel.
@@ -2036,6 +2044,14 @@ pub(crate) struct FloatingWidgetState {
     /// draws nothing; a box with a height has height to fill. Ignored for
     /// every other placement.
     pub fill: bool,
+    /// When true, a `Centered` panel is drawn without its ring: no border,
+    /// no title, no `[×]` — the content area is the whole box. Set via
+    /// `FloatingPanelControl{op: "frameless"}`. For a full-screen surface
+    /// that is a view of its own rather than a dialog over the editor (the
+    /// Workboard), where a frame around the whole screen is a border with
+    /// nothing outside it to part from. Esc still closes it. Ignored for
+    /// every other placement.
+    pub frameless: bool,
     /// When true, every focusable control of this panel reserves a
     /// two-column gutter for the
     /// `▸ ` focus marker so focus is legible from a plain capture and
@@ -2492,6 +2508,7 @@ mod tests {
             scrollbar_flash_until: None,
             fullscreen: false,
             fill: false,
+            frameless: false,
             focus_marker: false,
             label_align: Default::default(),
             title: None,

@@ -1,9 +1,11 @@
-/// <reference path="../../types/fresh.d.ts" />
+/// <reference path="../lib/fresh.d.ts" />
 
 /**
  * Buffer Query Demo Plugin
  * Demonstrates the buffer query APIs in Phase 2
  */
+
+const editor = getEditor();
 
 // Show buffer info
 function show_buffer_info_demo() : void {
@@ -92,7 +94,7 @@ function show_viewport_demo() : void {
   const vp = editor.getViewport();
 
   if (vp) {
-    const msg = `Viewport: ${vp.width}x${vp.height}, top_byte=${vp.top_byte}, left_col=${vp.left_column}`;
+    const msg = `Viewport: ${vp.width}x${vp.height}, top_byte=${vp.topByte}, left_col=${vp.leftColumn}`;
     editor.setStatus(msg);
   } else {
     editor.setStatus("No viewport info available");

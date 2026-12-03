@@ -1,0 +1,10 @@
+{
+  // The unit tests, type-checked as the plugins are. They run under Node
+  // (`run.sh`), so they also see the few Node globals and modules they
+  // use, declared in `node.d.ts`; the plugins, which run in the editor's
+  // own runtime, do not.
+  "extends": "../tsconfig.json",
+  "compilerOptions": { "target": "ES2022", "module": "ES2022", "lib": ["ES2022"] },
+  "include": ["**/*.ts", "../lib/fresh.d.ts"],
+  "exclude": []
+}

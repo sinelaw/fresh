@@ -951,6 +951,7 @@ impl Editor {
             explorer_drag: None,
             explorer_move_preview: None,
             tree_move_previews: Vec::new(),
+            board_motion: None,
             prose_reveal: std::cell::RefCell::new(HashMap::new()),
             tree_projections: std::cell::RefCell::new(HashMap::new()),
         };

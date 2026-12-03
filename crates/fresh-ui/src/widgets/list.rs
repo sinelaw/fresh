@@ -361,6 +361,8 @@ pub struct List<M> {
     autofocus: bool,
     scrollbar: bool,
     stable_gutter: bool,
+    /// How far one wheel notch moves the window. See [`List::wheel_notch`].
+    wheel_notch: u16,
     bar_hidden: bool,
     overlay: bool,
     bar_theme: Option<String>,
@@ -505,6 +507,7 @@ impl<M: 'static> List<M> {
             bar_hidden: false,
             overlay: false,
             stable_gutter: false,
+            wheel_notch: 0,
             bar_theme: None,
             row_theme: None,
             row_height: RowHeight::default(),
@@ -739,6 +742,14 @@ impl<M: 'static> List<M> {
         self
     }
 
+    /// One wheel notch moves the window `units` of its offset — rows for an
+    /// item window, cells for one with [`row_heights`](Self::row_heights) —
+    /// see [`Node::wheel_notch`](crate::Node::wheel_notch).
+    pub fn wheel_notch(mut self, units: u16) -> Self {
+        self.wheel_notch = units;
+        self
+    }
+
     /// The same, with the bar's column reserved whether the bar is there or
     /// not — see [`Node::scrollbar_gutter`](crate::Node::scrollbar_gutter).
     pub fn scrollbar_gutter(mut self) -> Self {
@@ -883,7 +894,7 @@ impl<M: 'static> Component<M> for List<M> {
             // token moves — so a wheel since then is not fought, and a layout
             // since then is still answered.
             (Some(token), Some(a), Some(sel)) => {
-                let (top, _) = band_of(sel);
+                let (top, rows) = band_of(sel);
                 let key = self.source.key_of(sel);
                 let armed_on = |t: u64| match self.follow_by_token {
                     true => (None, t),
@@ -896,6 +907,12 @@ impl<M: 'static> Component<M> for List<M> {
                 }
                 let armed = a.clone();
                 let row = s.followed.get_or(armed_on(token), || {
+                    // Armed: the whole band in view once, as a moved
+                    // selection is shown (a row taller than one cell — a
+                    // card — would otherwise show only its first), and its
+                    // top kept in view from then on.
+                    armed.reveal(top + rows.saturating_sub(1));
+                    armed.reveal(top);
                     armed.follow(top);
                     key.clone()
                 });
@@ -1193,6 +1210,9 @@ impl<M: 'static> Component<M> for List<M> {
         }
         if let Some(a) = anchor.clone() {
             body = body.anchor_to(a);
+        }
+        if self.wheel_notch > 0 {
+            body = body.wheel_notch(self.wheel_notch);
         }
         if self.overlay {
             body = body.scrollbar_revealed(!self.bar_hidden);

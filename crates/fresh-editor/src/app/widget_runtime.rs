@@ -116,6 +116,7 @@ impl Editor {
             match hit.widget_kind {
                 "list" => crate::widgets::kinds::list::activate_event(spec, &owner, p),
                 "tree" => crate::widgets::kinds::tree::activate_event(spec, &owner, p),
+                "board" => crate::widgets::kinds::board::activate_event(spec, &owner, p),
                 _ => None,
             }
         });
@@ -259,7 +260,7 @@ impl Editor {
             .plugin_manager
             .read()
             .unwrap()
-            .has_hook_handlers("widget_event")
+            .has_subscribers("widget_event")
         {
             return;
         }
@@ -3255,7 +3256,7 @@ impl Editor {
             .plugin_manager
             .read()
             .unwrap()
-            .has_hook_handlers("widget_event")
+            .has_subscribers("widget_event")
         {
             return false;
         }
@@ -3433,6 +3434,7 @@ mod tests {
             scrollbar_flash_until: None,
             fullscreen: false,
             fill: false,
+            frameless: false,
             focus_marker: false,
             label_align: Default::default(),
             title: None,
@@ -4510,6 +4512,7 @@ mod tests {
             item_height: 2,
             card_borders: true,
             toggle_on_click: false,
+            wheel_step: None,
             columns: Vec::new(),
         };
         assert_eq!(
@@ -4544,6 +4547,7 @@ mod tests {
                 item_height: 1,
                 card_borders: false,
                 toggle_on_click: false,
+                wheel_step: None,
                 columns: Vec::new(),
             },
             other => other,
@@ -5098,6 +5102,7 @@ mod tests {
             item_height: 1,
             card_borders: cards,
             toggle_on_click: false,
+            wheel_step: None,
             columns: Vec::new(),
         }
     }

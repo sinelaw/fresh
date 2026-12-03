@@ -16,6 +16,7 @@
 //! the description's (`view::shell::widgets`), and what a kind still answers
 //! for is its state, its keys and its presses.
 
+pub mod board;
 mod button;
 mod component;
 pub mod containers;
@@ -471,6 +472,7 @@ pub fn behavior(spec: &WidgetSpec) -> &'static dyn WidgetImpl {
         WidgetSpec::DualList { .. } => &dual_list::DualList,
         WidgetSpec::List { .. } => &list::List,
         WidgetSpec::Tree { .. } => &tree::Tree,
+        WidgetSpec::Board { .. } => &board::Board,
         WidgetSpec::Text { .. } => &text::Text,
         WidgetSpec::Row { .. } => &containers::Row,
         WidgetSpec::Col { .. } => &containers::Col,

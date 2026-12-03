@@ -37,6 +37,10 @@ pub struct Dispatch<M> {
     /// Whether a node claimed the event, so nothing behind this tree should
     /// also act on it.
     pub claimed: bool,
+    /// A wheel moved a window that takes a notch whole
+    /// ([`Node::wheel_notch`](crate::Node::wheel_notch)): the notch is spent,
+    /// and a host walking it line by line has nothing left to deliver.
+    pub wheel_whole: bool,
 }
 
 impl<M> std::ops::Deref for Dispatch<M> {
@@ -102,8 +106,9 @@ pub(crate) struct Drag {
 /// What one stacked path did with a wheel notch.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Chain {
-    /// A window moved.
-    Scrolled,
+    /// A window moved — `whole` when it takes a notch whole
+    /// ([`crate::Dispatch::wheel_whole`]).
+    Scrolled { whole: bool },
     /// A floating surface stopped the search before anything moved.
     Contained,
     /// Nothing along this path could take it.
@@ -116,8 +121,20 @@ impl<M: 'static> Ui<M> {
     /// call; the tree is not rebuilt by it.
     pub fn dispatch(&mut self, input: Input) -> Dispatch<M> {
         let mut out = Vec::new();
-        let claimed = self.route_input(input, &mut out);
-        Dispatch { msgs: out, claimed }
+        let (claimed, wheel_whole) = match input {
+            Input::Wheel {
+                pos,
+                delta,
+                axis,
+                mods,
+            } => self.route_wheel(pos, Wheel { delta, axis }, mods, &mut out),
+            input => (self.route_input(input, &mut out), false),
+        };
+        Dispatch {
+            msgs: out,
+            claimed,
+            wheel_whole,
+        }
     }
 
     /// **A pointer event a pointer-blocking modal let nothing answer is the
@@ -327,58 +344,63 @@ impl<M: 'static> Ui<M> {
                 delta,
                 axis,
                 mods,
-            } => {
-                let wheel = Wheel { delta, axis };
-                let paths = self.route(pos);
-                let (claimed, prevented) = self.propagate_all(
-                    &paths,
-                    GestureKind::Wheel,
-                    pos,
-                    MouseButton::Left,
-                    mods,
-                    wheel,
-                    1,
-                    out,
-                );
-                if !claimed && !prevented {
-                    // Scroll chaining: the first viewport along the path whose
-                    // offset can actually move takes it. One at its bound does
-                    // not claim, so the wheel continues outward — and a wheel
-                    // that moved a window *is* claimed, or a host with its own
-                    // pipeline behind this tree scrolls something a second time
-                    // for the same notch. The editor found this the expensive
-                    // way: a wheel over a hover popup scrolled the popup here
-                    // and then scrolled the buffer underneath, which also
-                    // dismissed the popup it had just scrolled.
-                    // Every stacked path, in the order the routing produced
-                    // them — the same order `propagate_all` uses, and for the
-                    // same reason: a transparent region is *why* there is more
-                    // than one path, so a decorative strip lying over a
-                    // scrollable window must not be where the search stops.
-                    // Every stacked path, in the order the routing produced
-                    // them — the same order `propagate_all` uses, and for the
-                    // same reason: a transparent region is *why* there is more
-                    // than one path, so a decorative strip lying over a
-                    // scrollable window must not be where the search stops.
-                    //
-                    // Containment is decided after all of them, never during:
-                    // a strip's own path reaches the layer immediately, and
-                    // absorbing there would leave the window behind it — the
-                    // one the wheel was aimed at — never asked.
-                    let mut contained = false;
-                    for p in paths.iter() {
-                        let p = p.clone();
-                        match self.scroll_chain(&p, wheel, out) {
-                            Chain::Scrolled => return true,
-                            Chain::Contained => contained = true,
-                            Chain::Nothing => {}
-                        }
-                    }
-                    return contained || self.pointer_owned();
-                }
-                claimed
-            }
+            } => self.route_wheel(pos, Wheel { delta, axis }, mods, out).0,
         }
+    }
+
+    /// Route a wheel: to the handlers along the paths under it first, then,
+    /// unclaimed, to the first window that can move. Whether it was claimed,
+    /// and whether the window that moved takes a notch whole.
+    fn route_wheel(
+        &mut self,
+        pos: Point,
+        wheel: Wheel,
+        mods: Mods,
+        out: &mut Vec<M>,
+    ) -> (bool, bool) {
+        let paths = self.route(pos);
+        let (claimed, prevented) = self.propagate_all(
+            &paths,
+            GestureKind::Wheel,
+            pos,
+            MouseButton::Left,
+            mods,
+            wheel,
+            1,
+            out,
+        );
+        if !claimed && !prevented {
+            // Scroll chaining: the first viewport along the path whose
+            // offset can actually move takes it. One at its bound does
+            // not claim, so the wheel continues outward — and a wheel
+            // that moved a window *is* claimed, or a host with its own
+            // pipeline behind this tree scrolls something a second time
+            // for the same notch. The editor found this the expensive
+            // way: a wheel over a hover popup scrolled the popup here
+            // and then scrolled the buffer underneath, which also
+            // dismissed the popup it had just scrolled.
+            // Every stacked path, in the order the routing produced
+            // them — the same order `propagate_all` uses, and for the
+            // same reason: a transparent region is *why* there is more
+            // than one path, so a decorative strip lying over a
+            // scrollable window must not be where the search stops.
+            //
+            // Containment is decided after all of them, never during:
+            // a strip's own path reaches the layer immediately, and
+            // absorbing there would leave the window behind it — the
+            // one the wheel was aimed at — never asked.
+            let mut contained = false;
+            for p in paths.iter() {
+                let p = p.clone();
+                match self.scroll_chain(&p, wheel, out) {
+                    Chain::Scrolled { whole } => return (true, whole),
+                    Chain::Contained => contained = true,
+                    Chain::Nothing => {}
+                }
+            }
+            return (contained || self.pointer_owned(), false);
+        }
+        (claimed, false)
     }
 
     /// How far a wheel turned and along which axis, as one parameter — so the
@@ -1380,7 +1402,17 @@ impl<M: 'static> Ui<M> {
                 Axis::Vertical => (scroll.y, max.y),
                 Axis::Horizontal => (scroll.x, max.x),
             };
-            let next = (at + wheel.delta).clamp(0, limit.max(0));
+            // A window that takes a notch whole moves its own amount, in the
+            // notch's direction, whatever the host said the notch was worth.
+            let notch = match axis == own_axis {
+                true => self.wheel_notch_of(r),
+                false => 0,
+            };
+            let delta = match notch {
+                0 => wheel.delta,
+                n => wheel.delta.signum() * n as i32,
+            };
+            let next = (at + delta).clamp(0, limit.max(0));
             if next != at {
                 // The reader is choosing where to look: a standing follow
                 // (`Anchor::follow`) gives way until its owner asks again.
@@ -1400,10 +1432,22 @@ impl<M: 'static> Ui<M> {
                 if axis == own_axis {
                     self.report_scroll(r, next, out);
                 }
-                return Chain::Scrolled;
+                return Chain::Scrolled { whole: notch > 0 };
             }
         }
         Chain::Nothing
+    }
+
+    /// How far one wheel notch moves the window `r` is, from its description:
+    /// `0` when it takes the host's notch. See `Node::wheel_notch`.
+    fn wheel_notch_of(&self, r: RenderId) -> u16 {
+        let Some(el) = self.render.get(r).and_then(|n| self.arena.get(n.element)) else {
+            return 0;
+        };
+        match &resolve(&el.desc).desc {
+            Desc::Viewport(p) => p.notch,
+            _ => 0,
+        }
     }
 
     /// The one part of a layer that cannot live on the render object: a
