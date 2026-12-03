@@ -239,6 +239,9 @@ pub struct Plugins {
     pub plugins: Vec<PluginSource>,
     /// Why a plugin could not be prepared, one line each.
     pub errors: Vec<String>,
+    /// The editor's data folder (`editor.getDataDir()`), where a plugin
+    /// keeps state that outlives a session.
+    pub data_dir: String,
 }
 
 /// One plugin: its name (its file's, without the extension), its script
@@ -1110,7 +1113,9 @@ fn default_max() -> usize {
 // ---- processes and terminals ---------------------------------------------
 
 /// Run `program` with `args` in `cwd` (default: the workspace's root); its
-/// output arrives as `proc.data`, its end as `proc.exit`.
+/// output arrives as `proc.data`, its end as `proc.exit`. With `stdout_to`,
+/// its standard output goes to that file instead (written as it comes, so
+/// a reader can follow it), as the editor's `runOnTarget` does.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProcRun {
     pub program: String,
@@ -1118,6 +1123,8 @@ pub struct ProcRun {
     pub args: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdout_to: Option<String>,
 }
 request!(ProcRun, "proc.run", PipeOpened);
 

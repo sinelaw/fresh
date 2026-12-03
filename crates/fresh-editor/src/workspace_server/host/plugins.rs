@@ -41,14 +41,19 @@ pub fn list(dirs: &DirectoryContext, config: &Config) -> msg::Plugins {
             }
         }));
     }
-    msg::Plugins { plugins, errors }
+    msg::Plugins {
+        plugins,
+        errors,
+        data_dir: dirs.data_dir.to_string_lossy().into_owned(),
+    }
 }
 
 /// An editor built without plugins has none to give.
 #[cfg(not(feature = "plugins"))]
-pub fn list(_dirs: &DirectoryContext, _config: &Config) -> msg::Plugins {
+pub fn list(dirs: &DirectoryContext, _config: &Config) -> msg::Plugins {
     msg::Plugins {
         plugins: Vec::new(),
         errors: Vec::new(),
+        data_dir: dirs.data_dir.to_string_lossy().into_owned(),
     }
 }

@@ -2885,6 +2885,7 @@ mod tests {
             r#"{"plugins": {"off": {"enabled": false}}}"#,
         )
         .unwrap();
+        let dirs_data = dirs.data_dir.clone();
         let orch = Orchestrator::new(false, None).with_directories(dirs);
         let w = open(&orch, &root, false);
         let (a, _rx) = client(&orch, w.id);
@@ -2898,6 +2899,8 @@ mod tests {
         assert!(!hello.js.contains(": number"), "{}", hello.js);
         assert_eq!(hello.strings["hi"], "Hello %{n}");
         assert!(typed.plugins.iter().all(|p| p.name != "off"));
+        // The editor's data folder, for `editor.getDataDir()`.
+        assert_eq!(typed.data_dir, dirs_data.to_string_lossy());
         orch.shutdown();
     }
 }

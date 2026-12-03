@@ -64,7 +64,9 @@ fn stop(running: &Table, id: u64) -> bool {
 impl Procs {
     /// Start `program` through the host's spawner; its result is sent to
     /// `client` as `proc.exit` (with the reason in `stderr` when it could
-    /// not be started).
+    /// not be started). With `stdout_to`, its standard output is written to
+    /// that file instead of being sent.
+    #[allow(clippy::too_many_arguments)]
     pub fn run(
         &self,
         room: Room,
@@ -73,10 +75,12 @@ impl Procs {
         program: &str,
         args: &[String],
         cwd: Option<&str>,
+        stdout_to: Option<&str>,
     ) -> Result<u64> {
         let cwd = cwd
             .map(|c| ws.resolve(c))
             .unwrap_or_else(|| ws.root.clone());
+        let stdout_to = stdout_to.map(|p| ws.resolve(p));
         let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
         let (tx, rx) = oneshot::channel();
         self.running.lock().unwrap().insert(
@@ -93,7 +97,7 @@ impl Procs {
         let cwd = cwd.to_string_lossy().into_owned();
         runtime().spawn(async move {
             let result = spawner
-                .spawn_cancellable(program.clone(), args, Some(cwd), None, rx)
+                .spawn_cancellable(program.clone(), args, Some(cwd), stdout_to, rx)
                 .await;
             let killed = running
                 .lock()

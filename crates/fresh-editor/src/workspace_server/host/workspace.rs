@@ -1085,7 +1085,8 @@ impl Workspace {
                         client,
                         &r.program,
                         &r.args,
-                        r.cwd.as_deref()
+                        r.cwd.as_deref(),
+                        r.stdout_to.as_deref()
                     )?
                 })
             }
@@ -2319,6 +2320,33 @@ mod tests {
         assert_eq!(
             (exit["proc"].clone(), exit["stdout"].clone()),
             (p, json!("ran\n"))
+        );
+    }
+
+    #[test]
+    fn a_process_output_can_go_to_a_file() {
+        let (dir, orch, _s) = app(true);
+        let (c, mut rx) = client(&orch);
+        let p = orch
+            .dispatch(
+                c,
+                "proc.run",
+                &json!({"program": "sh", "args": ["-c", "echo to-file"], "stdout_to": "out/run.txt"}),
+            )
+            .unwrap()["proc"]
+            .clone();
+        let exit = event(&mut rx, "proc.exit", Duration::from_secs(10)).unwrap();
+        assert_eq!(
+            (
+                exit["proc"].clone(),
+                exit["code"].clone(),
+                exit["stdout"].clone()
+            ),
+            (p, json!(0), json!(""))
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("out/run.txt")).unwrap(),
+            "to-file\n"
         );
     }
 
