@@ -406,7 +406,7 @@ export class App {
     this.editorKeymap = c.editorKeymap;
     // The editor's whole configuration (`config.get`), as its plugins read
     // it (`getConfig`).
-    /** this.editorConfig: Object */
+    /** this.editorConfig: EditorConfig */
     this.editorConfig = c.editorConfig;
     // The indentation the editor gives a buffer of no file and no
     // language (`config.indentation`); a buffer's own is asked for
@@ -493,10 +493,10 @@ export class App {
     this.activePane.listen();
     this.listenInput();
     this.registerCoreCommands();
-    for (const c of this.macros.commands()) this.commands.set(c.id, { title: c.title, run: asCommand(c.run), source: "core", hidden: false });
+    for (const c of this.macros.commands()) this.commands.set(c.id, { title: c.title, run: asCommand(c.run), source: "core", hidden: () => false });
     this.menubar.listen();
-    for (const c of this.menubar.commands()) this.commands.set(c.id, { title: c.title, run: asCommand(c.run), source: "core", hidden: true });
-    for (const c of this.orchestrator.commands()) this.commands.set(c.id, { title: c.title, run: c.run, source: "core", hidden: false });
+    for (const c of this.menubar.commands()) this.commands.set(c.id, { title: c.title, run: asCommand(c.run), source: "core", hidden: () => true });
+    for (const c of this.orchestrator.commands()) this.commands.set(c.id, { title: c.title, run: c.run, source: "core", hidden: () => false });
     this.orchestrator.listen();
     this.relayout();
     new ResizeObserver(() => { this.renderAll(); }).observe($("#editor-area"));
@@ -667,11 +667,13 @@ export class App {
     const build = (n) => {
       const pane = paneAt(n), f = forkAt(n);
       // A split showing a buffer group: its tabs over the group's panels.
-      for (const g of pane === null ? [] : pane.groupShown) {
-        const box = document.createElement("div");
-        box.className = "group-host";
-        box.append(pane.tabsEl, build(g.tree));
-        return box;
+      if (pane !== null) {
+        for (const g of pane.groupShown) {
+          const box = document.createElement("div");
+          box.className = "group-host";
+          box.append(pane.tabsEl, build(g.tree));
+          return box;
+        }
       }
       if (pane !== null && pane.tabsEl.parentElement !== pane.el) pane.el.prepend(pane.tabsEl);
       if (pane !== null || f === null) return pane !== null ? pane.el : document.createElement("div");
@@ -837,7 +839,7 @@ export class App {
   /** method createGroup(
    *   title: String,
    *   mode: String,
-   *   layout: Object,
+   *   layout: GroupLayout,
    *   given: Map<String, Buffer>,
    *   inTabOf: Buffer[],
    * ) => Group */
@@ -848,31 +850,35 @@ export class App {
     for (const old of host.groups.filter((x) => x.tabOf.some((b) => tabOf.includes(b)))) old.tabOf = [];
     /** const g: Group */
     const g = { id: ++this.groupCount, title, segments: [], mode, tree: leaf(host), host, panels: new Map(), first: [], tabOf };
+    /** const build: (GroupLayout) => Layout<Pane> */
     const build = (n) => {
       if (n.type === "split") {
         const a = build(n.first), b = build(n.second);
         // The editor's "h" puts them side by side, as this client's does.
-        const fixed = [["a", n.first], ["b", n.second]].filter(([, x]) => x.type === "fixed").slice(0, 1).map(([side, x]) => ({ side, cells: Math.max(1, x.height | 0) }));
-        return { kind: "split", fork: { dir: n.direction === "h" ? "h" : "v", size: { ratio: clamp(n.ratio ?? 0.5, 0.05, 0.95), fixed }, a, b } };
+        /** const fixed: {side: String, cells: Number}[] */
+        /** const sides: [String, GroupLayout][] */
+        const sides = [["a", n.first], ["b", n.second]];
+        const fixed = sides.flatMap(([side, x]) => (x.type === "fixed" ? [{ side, cells: x.height }] : [])).slice(0, 1);
+        return { kind: "split", fork: { dir: n.direction === "h" ? "h" : "v", size: { ratio: clamp(n.ratio, 0.05, 0.95), fixed }, a, b } };
       }
-      if (n.type !== "scrollable" && n.type !== "fixed") throw new Error(`createBufferGroup: no layout node of type ${n.type}`);
-      if (g.panels.has(n.id)) throw new Error(`createBufferGroup: two panels named ${n.id}`);
-      const named = ["bufferId", "path"].some((k) => n[k] !== undefined && n[k] !== null);
-      const shown = found(given.get(n.id));
-      if (named && shown.length === 0) throw new Error(`createBufferGroup: panel ${n.id}'s buffer was not given`);
-      const b = shown.at(0) ?? this.createVirtual({ name: `*${n.id}*`, entries: [], mode, readOnly: true, language: null, keep: false, place: null, lineNumbers: false });
+      const { id, bufferId, path } = n.panel;
+      if (g.panels.has(id)) throw new Error(`createBufferGroup: two panels named ${id}`);
+      const named = bufferId !== null || path !== null;
+      const shown = found(given.get(id));
+      if (named && shown.length === 0) throw new Error(`createBufferGroup: panel ${id}'s buffer was not given`);
+      const b = shown.at(0) ?? this.createVirtual({ name: `*${id}*`, entries: [], mode, readOnly: true, language: null, keep: false, place: null, lineNumbers: false });
       const p = new Pane(this.paneEditor);
       p.listen();
       p.panelOf = [g];
       p.el.classList.add("panel");
-      g.panels.set(n.id, p);
+      g.panels.set(id, p);
       if (n.type === "scrollable" && g.first.length === 0) g.first = [p];
       // (A buffer of the group's own has no line numbers; a file's has.)
       const v = p.show(b, false);
       if (!named) v.opts.lineNumbers = false;
       return leaf(p);
     };
-    g.tree = build(typeof layout === "string" ? JSON.parse(layout) : layout);
+    g.tree = build(layout);
     if (g.first.length === 0) g.first = panesOf(g.tree).slice(0, 1);
     host.groups.push(g);
     this.showGroup(g);
@@ -1757,7 +1763,7 @@ export class App {
       // Bytes that are not text (a binary file read again from disk): this
       // client holds text, so it reads the document afresh instead.
       if (ev.ops.some((o) => o.t === "ins" && typeof o.text !== "string")) {
-        rpc("doc.info", { doc: ev.doc }).then((info) => this.reloadedDoc(b, info), (e) => this.setStatus(failure(e)));
+        rpc("doc.info", { doc: ev.doc }).then((info) => this.reloadedDoc(b, info)).catch((e) => { this.setStatus(failure(e)); });
         return;
       }
       b.onOps(ev, clientId());
@@ -2219,8 +2225,8 @@ export class App {
     // A command, listed in the palette or not (`hiddenCmd`). Declared
     // functions, so each takes an action of its own kind.
     const commands = this.commands;
-    function cmd(id, title, run) { commands.set(id, { title, run: asCommand(run), source: "core", hidden: false }); }
-    function hiddenCmd(id, title, run) { commands.set(id, { title, run: asCommand(run), source: "core", hidden: true }); }
+    function cmd(id, title, run) { commands.set(id, { title, run: asCommand(run), source: "core", hidden: () => false }); }
+    function hiddenCmd(id, title, run) { commands.set(id, { title, run: asCommand(run), source: "core", hidden: () => true }); }
     const toggle = (k) => () => {
       const on = this.settings.flags[k] !== true;
       this.settings.flags[k] = on;
@@ -2263,7 +2269,7 @@ export class App {
     cmd("palette.files", "Open File…", () => this.prompt.palette(""));
     cmd("palette.buffers", "Switch Buffer…", () => this.prompt.palette("#"));
     cmd("palette.line", "Go to Line…", () => this.prompt.palette(":"));
-    commands.set("palette.open", { title: "Palette with a Prefix", run: asArgCommand((prefix) => this.prompt.palette(prefix ?? "")), source: "core", hidden: true });
+    commands.set("palette.open", { title: "Palette with a Prefix", run: asArgCommand((prefix) => this.prompt.palette(prefix ?? "")), source: "core", hidden: () => true });
     cmd("terminal.toggle", "Terminal: Toggle", () => this.toggleTerminal());
     cmd("terminal.new", "Terminal: New", async () => { this.showTerminal(await this.terminals.create(null, null, null), this.terminalPane()); });
     // The current terminal closed and a new one started in its tab's place.
@@ -2373,8 +2379,8 @@ export class App {
 
     // Motion and selection: nothing to do without a view.
     // Commands on the active view (nothing without one); a motion's is hidden.
-    function vcmd(id, title, f) { commands.set(id, { title, run: asCommand(() => (hasView() ? f() : undefined)), source: "core", hidden: false }); }
-    function mv(id, title, f) { commands.set(id, { title, run: asCommand(() => (hasView() ? f() : undefined)), source: "core", hidden: true }); }
+    function vcmd(id, title, f) { commands.set(id, { title, run: asCommand(() => (hasView() ? f() : undefined)), source: "core", hidden: () => false }); }
+    function mv(id, title, f) { commands.set(id, { title, run: asCommand(() => (hasView() ? f() : undefined)), source: "core", hidden: () => true }); }
     mv("cursor.left", "Left", () => ed().left(P(), false, false)); mv("cursor.right", "Right", () => ed().right(P(), false, false));
     mv("select.left", "Select Left", () => ed().left(P(), true, false)); mv("select.right", "Select Right", () => ed().right(P(), true, false));
     mv("cursor.wordLeft", "Word Left", () => ed().left(P(), false, true)); mv("cursor.wordRight", "Word Right", () => ed().right(P(), false, true));

@@ -102,7 +102,7 @@ export { read as recall, write as remember } from "./store.js";
 // A command's failure (a promise it returns that rejects, or what it
 // throws) is reported by `run`.
 export const register = (app, id, spec) => {
-  app.commands.set(id, { title: spec.title, run: asCommand(spec.run), source: id.split(".")[0], hidden: spec.hidden });
+  app.commands.set(id, { title: spec.title, run: asCommand(spec.run), source: id.split(".")[0], hidden: () => spec.hidden === true });
 };
 // The same, bound to `key` ("C-S-g").
 export const registerKeyed = (app, id, key, spec) => {
@@ -111,12 +111,12 @@ export const registerKeyed = (app, id, key, spec) => {
 };
 // A command whose action takes its argument (`runWith`'s).
 export const registerWith = (app, id, spec) => {
-  app.commands.set(id, { title: spec.title, run: asArgCommand(spec.run), source: id.split(".")[0], hidden: spec.hidden });
+  app.commands.set(id, { title: spec.title, run: asArgCommand(spec.run), source: id.split(".")[0], hidden: () => spec.hidden === true });
 };
 export const run = (app, id) => app.run(id, undefined);
 // A command with its argument (a palette prefix: "palette.open", "@").
 export const runWith = (app, id, arg) => app.run(id, arg);
-export const commands = (app) => [...app.commands].map(([id, c]) => ({ id, title: c.title, source: c.source, hidden: c.hidden }));
+export const commands = (app) => [...app.commands].map(([id, c]) => ({ id, title: c.title, source: c.source, hidden: c.hidden() }));
 export const bindKey = (app, key, command) => app.bindKey(key, command);
 // The keys bound to a command (none for most), in the keymap's order.
 export const keyFor = (app, command) => app.keyFor(command);

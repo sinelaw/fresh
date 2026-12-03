@@ -20,3 +20,9 @@ export const newHandlerNames;
 export const nameHandler;
 /** const handlerNamed: (HandlerNames, HandlerRef) => String[] */
 export const handlerNamed;
+/** const viewOf: (PluginValue) => PluginValueView */
+export const viewOf;
+/** const parsed: (String) => PluginValue */
+export const parsed;
+/** const fromJson: (Json) => PluginValue */
+export const fromJson;

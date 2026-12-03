@@ -971,7 +971,7 @@ export function terminalOf(s) { return s.kind === "terminal" ? [s.term] : []; }
 /** function entryRange(
  *   start: Number,
  *   end: Number,
- *   props: Dict<String>,
+ *   props: Dict<Json>,
  *   style: Style | Null,
  * ) => EntryRange */
 function entryRange(start, end, props, style) { return { start, end, props, style }; }

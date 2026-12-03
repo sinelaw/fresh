@@ -51,3 +51,23 @@ export const handlerNamed = (names, h) => {
   const known = names.anon.get(h);
   return known === undefined ? [] : [known];
 };
+
+// A value a plugin gave, as what it is: nothing (null or undefined), a
+// boolean, a number, a string, a list or an object of more such values,
+// or something else (a function).
+export const viewOf = (v) => {
+  if (v === null || v === undefined) return { kind: "none" };
+  if (typeof v === "boolean") return { kind: "boolean", value: v };
+  if (typeof v === "number") return { kind: "number", value: v };
+  if (typeof v === "string") return { kind: "string", value: v };
+  if (Array.isArray(v)) return { kind: "list", items: v };
+  if (typeof v === "object") return { kind: "object", fields: v };
+  return { kind: "other" };
+};
+
+// JSON a plugin gave as a string, read.
+export const parsed = (text) => JSON.parse(text);
+
+// A JSON value (the editor's configuration, as the server gives it), as a
+// value handed to a plugin: it is one as it is.
+export const fromJson = (v) => v;

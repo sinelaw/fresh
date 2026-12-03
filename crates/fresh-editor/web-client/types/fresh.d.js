@@ -64,6 +64,156 @@
 /** nominal type PluginFunction = {} */
 /** nominal type HandlerRef = {} */
 /** nominal type HandlerNames = {} */
+// A plugin's buffer group's layout (`createBufferGroup`): splits ("h":
+// side by side) of panels, each named, scrollable or of a fixed height in
+// rows, showing a file, a buffer, or (neither) a buffer of the group's own.
+/** type GroupPanel = {id: String, bufferId: Number | Null, path: String | Null} */
+/** type GroupLayout =
+ *   | {type: "split", direction: String, ratio: Number, first: GroupLayout, second: GroupLayout}
+ *   | {type: "scrollable", panel: GroupPanel}
+ *   | {type: "fixed", panel: GroupPanel, height: Number} */
+
+// A window as the editor's `listWindows` gives it (`WindowInfo`): a
+// workspace, its project (the repository it is a worktree of, else its
+// root), and `remote` for one on another machine (else undefined).
+/** type WindowInfo = {
+ *   id: Number,
+ *   stable_id: String,
+ *   label: String,
+ *   root: String,
+ *   project_path: String,
+ *   remote: RemoteBackend?,
+ * } */
+// A suggestion a plugin gives its prompt (`setPromptSuggestions`): its
+// text, and the value it puts in the input (none: its text).
+/** type PromptSuggestion = {
+ *   id: String?,
+ *   text: String,
+ *   value: String?,
+ *   description: String?,
+ *   keybinding: String?,
+ * } */
+
+// A style as a plugin gives it (the editor's `OverlayOptions`): a
+// virtual buffer entry's, an inline overlay's, a virtual line's part.
+/** type PluginStyle = {
+ *   fg: Color | Null | Undefined,
+ *   bg: Color | Null | Undefined,
+ *   bold: Boolean | Null | Undefined,
+ *   italic: Boolean | Null | Undefined,
+ *   underline: Boolean | Null | Undefined,
+ *   strikethrough: Boolean | Null | Undefined,
+ *   extendToLineEnd: Boolean | Null | Undefined,
+ *   reversed: Boolean | Null | Undefined,
+ *   url: String | Null | Undefined,
+ * } */
+// A styled byte range of a virtual line's or a conceal's text, as a
+// plugin gives it (`VirtualLineTextOverlay`): its range, and its style's
+// fields as a `PluginStyle`'s are.
+/** type TextOverlay = {
+ *   start: Number,
+ *   end: Number,
+ *   fg: Color | Null | Undefined,
+ *   bg: Color | Null | Undefined,
+ *   bold: Boolean | Null | Undefined,
+ *   italic: Boolean | Null | Undefined,
+ *   underline: Boolean | Null | Undefined,
+ *   strikethrough: Boolean | Null | Undefined,
+ *   extendToLineEnd: Boolean | Null | Undefined,
+ *   reversed: Boolean | Null | Undefined,
+ *   url: String | Null | Undefined,
+ * } */
+// A plugin's virtual buffer entry as the editor lays it out
+// (`TextPropertyEntry`, normalized: wasm.js `normalizeEntries`), with its
+// inline overlays in bytes of its text.
+/** type LaidEntry = {
+ *   text: String,
+ *   properties: Dict<Json>,
+ *   style: PluginStyle | Undefined,
+ *   inlineOverlays: LaidOverlay[] | Undefined,
+ * } */
+/** type LaidOverlay = {start: Number, end: Number, style: PluginStyle, properties: Dict<Json> | Undefined} */
+// A virtual buffer as a plugin asks for one (`createVirtualBuffer`,
+// `createVirtualBufferInSplit`, `createVirtualBufferInExistingSplit`):
+// the editor's options, each but the name optional.
+/** type VirtualBufferOptions = {
+ *   name: String,
+ *   entries: PluginValue[] | Null | Undefined,
+ *   mode: String | Null | Undefined,
+ *   readOnly: Boolean | Null | Undefined,
+ *   editingDisabled: Boolean | Null | Undefined,
+ *   showLineNumbers: Boolean | Null | Undefined,
+ *   showCursors: Boolean | Null | Undefined,
+ *   scrollable: Boolean | Null | Undefined,
+ *   lineWrap: Boolean | Null | Undefined,
+ *   panelId: String | Null | Undefined,
+ *   role: String | Null | Undefined,
+ *   direction: String | Null | Undefined,
+ *   ratio: Number | Null | Undefined,
+ *   before: Boolean | Null | Undefined,
+ *   splitId: Number | Null | Undefined,
+ *   initialCursorLine: Number | Null | Undefined,
+ *   hiddenFromTabs: Boolean | Null | Undefined,
+ *   indentationGuide: Boolean | Null | Undefined,
+ *   background: Boolean | Null | Undefined,
+ *   highlightCurrentLine: Boolean | Null | Undefined,
+ * } */
+// The buffer a plugin's virtual buffer is, and the split showing it (none:
+// it is shown in none).
+/** type CreatedBuffer = {bufferId: Number, splitId: Number | Null} */
+// A buffer as the editor's `listBuffers` describes it.
+/** type BufferInfo = {
+ *   id: Number,
+ *   window_id: Number,
+ *   path: String,
+ *   name: String,
+ *   modified: Boolean,
+ *   length: Number,
+ *   line_count: Number | Null,
+ *   is_virtual: Boolean,
+ *   is_terminal: Boolean,
+ *   editing_disabled: Boolean,
+ *   view_mode: String,
+ *   is_composing_in_any_split: Boolean,
+ *   compose_width: Number | Null,
+ *   language: String,
+ *   is_preview: Boolean,
+ *   splits: Number[],
+ *   tab_size: Number,
+ *   use_tabs: Boolean,
+ * } */
+// The editor as its `describeWorkspace` describes it: its window, every
+// window, and its panes, each with its place and size in cells.
+/** type WorkspaceDescription = {
+ *   cwd: String,
+ *   windowId: Number,
+ *   stableId: String,
+ *   windows: WindowInfo[],
+ *   panes: PaneDescription[],
+ *   activeSplitId: Number,
+ * } */
+/** type PaneDescription = {
+ *   splitId: Number,
+ *   bufferId: Number,
+ *   kind: String,
+ *   label: String | Null,
+ *   path: String | Null,
+ *   name: String,
+ *   active: Boolean,
+ *   modified: Boolean,
+ *   x: Number,
+ *   y: Number,
+ *   width: Number,
+ *   height: Number,
+ * } */
+// The editor's configuration (`config.get`) as the client reads it: the
+// estimated line length, and each plugin's settings; the plugins read the
+// whole of it (`getConfig`).
+/** type EditorConfig = {
+ *   editor: {estimated_line_length: Number},
+ *   plugins: Dict<{settings: Dict<Json> | Undefined}>,
+ * } */
+
 // The editor's hooks this client fires (`editor.on`), each with what its
 // handlers are given, as the editor gives it.
 /** type HookEvent =
@@ -125,7 +275,7 @@
  *   old_position: Number,
  *   new_position: Number,
  *   line: Number,
- *   text_properties: Dict<String>[],
+ *   text_properties: Dict<Json>[],
  * } */
 // A split's view: its buffer, top byte and line (null: not known), and
 // its size in cells.
@@ -392,6 +542,17 @@
 // `payload`: whatever value the plugin gave, handed back to it as given.
 /** nominal type PluginValue = {} */
 /** type PluginMarker = {key: String, start: Number, end: Number, payload: PluginValue | Null} */
+// A plugin's value as what it is (js/boundary/plugin_scope.js `viewOf`):
+// what a plugin gives where the editor's API takes any value (a buffer
+// group's layout, a document line), read here as the editor reads it.
+/** type PluginValueView =
+ *   | {kind: "none"}
+ *   | {kind: "boolean", value: Boolean}
+ *   | {kind: "number", value: Number}
+ *   | {kind: "string", value: String}
+ *   | {kind: "list", items: PluginValue[]}
+ *   | {kind: "object", fields: Dict<PluginValue>}
+ *   | {kind: "other"} */
 // `spaced`: set off from the text by a space as the editor spaces a
 // plugin's virtual text; `pad`: drawn at its row's end, padded to that
 // column.
@@ -815,10 +976,10 @@
 
 // A piece of a virtual buffer's text: `props` are the plugin's own (read
 // back with `propsAt`), `style` overlays it.
-/** type Entry = {text: String, props: Dict<String>, style: Style | Null, inline: EntryPart[]} */
+/** type Entry = {text: String, props: Dict<Json>, style: Style | Null, inline: EntryPart[]} */
 // A styled byte range of an entry's text (its `inlineOverlays`, laid out),
 // with the props it adds there.
-/** type EntryPart = {start: Number, end: Number, style: Style, props: Dict<String>} */
+/** type EntryPart = {start: Number, end: Number, style: Style, props: Dict<Json>} */
 
 // A virtual buffer (`fresh.createVirtual`): `mode` names the keys
 // that apply in it (`fresh.defineMode`), `keep` keeps it while no view
@@ -880,7 +1041,7 @@
  *   decorations: (String) => DecorationSet,
  *   views: () => ViewHandle[],
  *   setEntries: (Entry[]) => Undefined,
- *   propsAt: (Number) => Dict<String>[],
+ *   propsAt: (Number) => Dict<Json>[],
  *   setFoldRanges: (LspFold[]) => Undefined,
  *   render: () => Undefined,
  * } */
@@ -947,7 +1108,7 @@
  *   waiting: (() => Boolean)[],
  * } */
 // A plugin's entry in its buffer: its bytes, properties and style.
-/** type EntryRange = {start: Number, end: Number, props: Dict<String>, style: Style | Null} */
+/** type EntryRange = {start: Number, end: Number, props: Dict<Json>, style: Style | Null} */
 // Where a buffer's text comes from: a server document (its replica), a
 // plugin's entries, or a terminal (its tab has no text).
 // What a buffer's text is, as people name it: a file (its path), an
@@ -1233,7 +1394,7 @@
  *   title: String,
  *   run: (CommandArg) => Promise<Undefined>,
  *   source: String,
- *   hidden: Boolean,
+ *   hidden: () => Boolean,
  * } */
 // A command as the plugin API lists it.
 /** type CommandInfo = {id: String, title: String, source: String, hidden: Boolean} */
@@ -1347,6 +1508,7 @@
  *   | {ev: "lsp.status", status: Dict<LspState>}
  *   | {ev: "lsp.ended", language: String, why: String}
  *   | {ev: "lsp.edited", label: String | Null, changes: Number, opened: String[]}
+ *   | {ev: "lsp.published", uri: String, items: PublishedDiagnostic[]}
  *   | {ev: "lsp.refresh", language: String, what: String}
  *   | {ev: "workspace.added", workspace: WorkspaceEntry}
  *   | {ev: "workspace.changed", workspace: WorkspaceEntry}
