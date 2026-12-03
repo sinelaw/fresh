@@ -1966,9 +1966,10 @@ export class App {
     for (const w of this.activePane.shown.flatMap((v) => this.widgetPanels.ofBuffer(v.buf.id))) {
       e.preventDefault();
       w.key(k, bound.length > 0).then((f) => {
-        if (f === null || f.consumed) return;
+        if (f === null) return;
+        // A key the panel hands to the mode is one its route took too.
         if (f.mode) { for (const b of bound) b.run(); return; }
-        this.editorKey(k);
+        if (!f.consumed) this.editorKey(k);
       });
       return;
     }
