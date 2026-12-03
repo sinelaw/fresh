@@ -614,7 +614,7 @@ pub fn interior_capturing(
         // control never did: a field whose suggestion list the user had
         // stepped into could not accept on Tab. It goes to the runtime like
         // every other key, where the control answers first and the panel's
-        // Tab (`Editor::handle_widget_focus_advance`, the same `move_focus`
+        // Tab (`PanelHost::handle_widget_focus_advance`, the same `move_focus`
         // on the same ring) is what is left.
         e.stop();
         Some(UiMsg::Ui(UiFact::PanelKey(slot)))

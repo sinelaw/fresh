@@ -723,7 +723,7 @@ impl WidgetRegistry {
     /// Decide which widget holds this panel's focus.
     ///
     /// **The one writer of the fact, for every decision.** Two callers, each
-    /// a decision and not a mirror: `Editor::set_panel_focus_and_notify` —
+    /// a decision and not a mirror: `PanelHost::set_panel_focus_and_notify` —
     /// the host's door for a Tab, a click, a key policy, a `FocusAdvance`,
     /// and the tree's own ring reporting a landing — and the plugin's
     /// `WidgetMutation::SetFocusKey`. The third way the fact changes is a

@@ -16,6 +16,7 @@
 //! Executing a resolved [`Action`] is the editor's own high-level
 //! behaviour and lives in `app/action_dispatch.rs`.
 
+use super::panel_host::PanelHost as _;
 use super::*;
 use crate::input::router;
 use anyhow::Result as AnyhowResult;

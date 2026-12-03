@@ -479,7 +479,7 @@ impl Editor {
             )),
             &mut fx,
         );
-        self.rerender_widget_panel(&panel_key);
+        crate::app::panel_host::PanelHost::rerender_widget_panel(self, &panel_key);
         for (event_type, payload) in fx.events {
             self.fire_widget_event(&panel_key, key.to_string(), event_type, payload);
         }
@@ -577,7 +577,7 @@ impl Editor {
                 false,
             );
         }
-        self.rerender_widget_panel(key);
+        crate::app::panel_host::PanelHost::rerender_widget_panel(self, key);
     }
 
     /// Put `prompt` up in the active window, taking down the one that was

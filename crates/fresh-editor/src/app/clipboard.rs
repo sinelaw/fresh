@@ -5,6 +5,7 @@
 //! - Copy with formatting (HTML with syntax highlighting)
 //! - Multi-cursor add above/below/at next match
 
+use super::panel_host::PanelHost as _;
 use fresh_i18n::t;
 use ratatui::style::{Modifier, Style};
 use std::sync::atomic::{AtomicU64, Ordering};
