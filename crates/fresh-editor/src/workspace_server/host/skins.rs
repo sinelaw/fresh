@@ -378,7 +378,7 @@ mod tests {
         for id in ["default", "compact", "winamp", "bridge"] {
             assert!(ids.contains(&id), "{id} in {ids:?}");
         }
-        let t = theme(Some(&ws), "skin/bridge").unwrap();
+        let t = crate::workspace_server::host::themes::get(Some(&ws), "skin/bridge").unwrap();
         assert!(
             t["editor"]["bg"].is_array() || t["editor"]["bg"].is_string(),
             "{t}"
