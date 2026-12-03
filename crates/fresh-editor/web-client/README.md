@@ -421,6 +421,9 @@ Operations:
   written to the user's config file through the editor's own writer (the
   file the terminal editor reads; `bad_request` for another name or a value
   of the wrong type); every client then hears `settings.changed`
+- `i18n.strings` (`{prefix}`): the editor's own words under `prefix`
+  (`"lsp."`) in its locale, each it lacks in English, as its `t!` finds
+  them: `{strings: {key: text}}`
 - `keys.parse` (`{keys}`): keys in any spelling the editor reads
   (`Return`, `asterisk`: a plugin's mode bindings), each as `keymap.get`
   writes keys (`{keys}`, null for one it cannot read)

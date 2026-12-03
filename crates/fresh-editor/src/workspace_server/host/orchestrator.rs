@@ -1735,6 +1735,18 @@ impl Orchestrator {
                 self.known(client)?;
                 self.editor_settings(client, op, m)?
             }
+            "i18n.strings" => {
+                self.known(client)?;
+                let r: msg::I18nStrings = args(op, m)?;
+                crate::i18n::embedded::ensure_registered();
+                let locale = fresh_i18n::locale();
+                serde_json::to_value(msg::Strings {
+                    strings: fresh_i18n::strings_under(&locale, &r.prefix)
+                        .into_iter()
+                        .map(|(k, v)| (k.to_string(), v.to_string()))
+                        .collect(),
+                })?
+            }
             "keys.parse" => {
                 self.known(client)?;
                 let r: msg::KeysParse = args(op, m)?;
@@ -2907,6 +2919,13 @@ mod tests {
         let orch = Orchestrator::new(false, None);
         let w = open(&orch, tmp.path(), true);
         let (a, _rx) = client(&orch, w.id);
+        // The editor's own words, as `t!` finds them.
+        let r = orch
+            .dispatch(a, "i18n.strings", &json!({"prefix": "lsp."}))
+            .unwrap();
+        let strings = r["strings"].as_object().unwrap();
+        assert!(strings.contains_key("lsp.no_references"), "{r}");
+        assert!(strings.keys().all(|k| k.starts_with("lsp.")), "{r}");
         // A file the project's .editorconfig names: its indentation.
         let c = tmp.path().join("x.c").to_string_lossy().into_owned();
         let r = orch

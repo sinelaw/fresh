@@ -13,6 +13,7 @@
 // plugin set on `globalThis` (its own scope here, as its own context is in
 // the editor).
 
+import { interpolate } from "./words.js";
 import { rpc, failure } from "./rpc.js";
 import { found, listOf } from "./maybe.js";
 import { filePath, synced, whenSynced, whenAt, terminalOf } from "./buffer.js";
@@ -55,13 +56,6 @@ const BUFFER_HOOKS = new Map([
   ["buffer.synced", "after_file_revert"],
   ["buffer.closed", "buffer_closed"],
 ]);
-
-// `%{name}` parts of a plugin's string, each its argument (left as it is
-// when there is none), as the editor fills them (fresh-i18n `interpolate`).
-/** function interpolate(template: String, args: Dict<String>) => String */
-function interpolate(template, args) {
-  return template.replace(/%\{([^}]*)\}/g, (whole, name) => (Object.hasOwn(args, name) ? String(args[name]) : whole));
-}
 
 // Paths as the editor's plugin API treats them (`pathJoin`, `pathDirname`
 // …): `/`-separated; a part that is absolute starts the path again.

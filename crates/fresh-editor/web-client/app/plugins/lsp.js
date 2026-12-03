@@ -72,7 +72,7 @@ export function activate(app) {
     if (!v) return;
     /** const r: LspLocation[] */
     const r = await ask(v, method, {});
-    if (!r.length) return fresh.message(app, `No ${what} found`);
+    if (!r.length) return fresh.message(app, what === "definition" ? fresh.t(app, "lsp.no_definition") : `No ${what} found`);
     if (r.length === 1) { await goto(r[0].path, r[0].range, null); return; }
     fresh.pick(app, { title, value: "", items: r.map((l) => ({ label: `${rel(l.path)}:${l.range.start.line + 1}`, detail: "", value: l })), onAccept: (it) => { goto(it.value.path, it.value.range, null); }, onChange: (_it) => {}, onCancel: () => {} });
   };
@@ -100,16 +100,16 @@ export function activate(app) {
     const symbol = word === null ? "" : v.buffer.text(word.start, word.end);
     /** const r: LspLocation[] */
     const r = await ask(v, method, params);
-    if (!r.length) return fresh.message(app, none);
-    fresh.message(app, found1.replace("%{count}", String(r.length)).replace("%{symbol}", symbol));
+    if (!r.length) return fresh.message(app, fresh.t(app, none));
+    fresh.message(app, fresh.t(app, found1, { count: String(r.length), symbol }));
     fresh.editorHook(app, hook, { symbol, locations: r.map((l) => ({ file: l.path, line: l.range.start.line + 1, column: l.range.start.character + 1 })) });
   };
   const implementation = async () => {
     const v = active();
-    if (v !== null && !fresh.lspOffers(app, v.buffer, "textDocument/implementation")) return fresh.message(app, "Go to Implementation is not supported by the language server");
-    await listed("textDocument/implementation", "lsp_implementation", {}, "Found %{count} implementation(s) for '%{symbol}'", "No implementation found");
+    if (v !== null && !fresh.lspOffers(app, v.buffer, "textDocument/implementation")) return fresh.message(app, fresh.t(app, "lsp.implementation_not_supported"));
+    await listed("textDocument/implementation", "lsp_implementation", {}, "lsp.found_implementations", "lsp.no_implementation");
   };
-  const references = () => listed("textDocument/references", "lsp_references", { context: { includeDeclaration: true } }, "Found %{count} reference(s) for '%{symbol}'", "No references found");
+  const references = () => listed("textDocument/references", "lsp_references", { context: { includeDeclaration: true } }, "lsp.found_references", "lsp.no_references");
 
   // The palette's `@`: the active file's symbols, filtered by what is
   // typed, each previewed as it is selected. Asked once per opening.
@@ -171,7 +171,7 @@ export function activate(app) {
     items: async (q) => {
       if (!q) return [note("Type a symbol's name")];
       const langs = await runningLanguages();
-      if (!langs.length) return [note("No language server is running (open a file of its language)")];
+      if (!langs.length) return [note(fresh.t(app, "lsp.no_servers_running"))];
       /** const out: PaletteItem[] */
       const out = [];
       for (const l of langs) {
@@ -257,7 +257,7 @@ export function activate(app) {
     if (fresh.lspOffers(app, v.buffer, "textDocument/prepareRename")) {
       /** let at: LspRenameAt | Null */
       let at = null;
-      try { at = await ask(v, "textDocument/prepareRename", {}); } catch (e) { return fresh.message(app, `Cannot rename: ${fresh.errorText(e)}`); }
+      try { at = await ask(v, "textDocument/prepareRename", {}); } catch (e) { return fresh.message(app, fresh.t(app, "lsp.rename_failed", { error: fresh.errorText(e) })); }
       /** const checked: LspRenameAt | Null */
       const checked = at;
       if (checked === null) return fresh.message(app, "Cannot rename at this position");
@@ -268,7 +268,7 @@ export function activate(app) {
     /** const r: LspFileEdit[] */
     const r = await ask(v, "textDocument/rename", { newName: name });
     if (!r.length) return fresh.message(app, "Nothing to rename here");
-    fresh.message(app, `Renamed: ${await applyWorkspaceEdit(r)} edit(s)`);
+    fresh.message(app, fresh.t(app, "lsp.renamed", { count: String(await applyWorkspaceEdit(r)) }));
   };
 
   const codeActions = async () => {
@@ -282,7 +282,7 @@ export function activate(app) {
       range: { start: toPos(sel.start), end: toPos(sel.end) },
       context: { diagnostics: diags.map((d) => ({ message: d.message, severity: d.severity, range: { start: toPos(d.start), end: toPos(d.end) } })) },
     });
-    if (!r.length) return fresh.message(app, "No code actions here");
+    if (!r.length) return fresh.message(app, fresh.t(app, "lsp.no_code_actions"));
     fresh.pick(app, {
       title: "Code actions",
       value: "",
@@ -302,7 +302,7 @@ export function activate(app) {
     let a = given;
     if (lazy !== null && lang !== null && fresh.lspOffers(app, v.buffer, "codeAction/resolve")) a = await fresh.lspWorkspaceRequest(app, lang, "codeAction/resolve", JSON.parse(lazy));
     const edit = a.edit, cmd = a.command;
-    if (edit) fresh.message(app, `Applied: ${a.title} (${await applyWorkspaceEdit(edit)} change(s))`);
+    if (edit) fresh.message(app, fresh.t(app, "lsp.code_action_applied", { title: a.title, count: String(await applyWorkspaceEdit(edit)) }));
     if (cmd) await ask(v, "workspace/executeCommand", { command: cmd.command, arguments: JSON.parse(cmd.arguments) });
   };
 

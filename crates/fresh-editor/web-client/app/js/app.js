@@ -9,7 +9,7 @@ import { rpc, attempt, clientId, connectEvents, failure, onFailure } from "./rpc
 import { shiftRange } from "./decor.js";
 import { byteLen, codePoints } from "./utf8.js";
 import { shownFrom, baseName } from "./paths.js";
-import { plural } from "./words.js";
+import { plural, interpolate } from "./words.js";
 import { hostText } from "./hosts.js";
 import { fileBuffer, virtualBuffer, terminalBuffer, terminalOf, ENSURE_AFTER, synced, whenSynced, opsSince, filePath, untitledNumber } from "./buffer.js";
 import { Pane, View, copyTab, cursorAt, selecting, sel, showsLineNumbers } from "./view.js";
@@ -410,6 +410,10 @@ export class App {
     // (`learnIndentation`).
     /** this.plainIndentation: Indentation */
     this.plainIndentation = c.plainIndentation;
+    // The editor's own words this client shows where the editor does, in
+    // its locale (`i18n.strings`), by their keys (`t`).
+    /** this.editorStrings: Map<String, String> */
+    this.editorStrings = new Map(Object.entries(c.editorStrings));
     // The settings as the client uses them: the editor's, with what this
     // browser keeps (settings.js).
     const settings /*: Settings */ = c.settings;
@@ -2609,6 +2613,10 @@ export class App {
   // ------------------------------------------------------------- status
 
   setStatus(m) { this.status = m; this.updateStatus(); }
+  // The editor's own words at `key`, its `%{name}` parts filled from
+  // `args`, as its `t!` gives them (the key itself when it has none).
+  /** method t(key: String, args: Dict<String>) => String */
+  t(key, args) { return interpolate(this.editorStrings.get(key) ?? key, args); }
 
   // A status bar item of a part's own (made the first time): `set(text,
   // {title, onClick})` shows it (onClick null: not clickable).

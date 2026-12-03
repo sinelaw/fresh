@@ -78,11 +78,13 @@ async function main() {
   // The editor's settings and keymap (its configuration's, for the
   // workspace viewed); its defaults, when they cannot be had. And its whole
   // configuration, which its plugins read (`getConfig`).
-  const [editorSettings, editorKeymap, editorConfig, plainIndentation] = await Promise.all([
+  const [editorSettings, editorKeymap, editorConfig, plainIndentation, lspStrings] = await Promise.all([
     rpc("settings.get", {}).catch((e) => { console.warn(`settings: ${failure(e)}`); return { settings: EDITOR_DEFAULTS, keymaps: ["default"] }; }),
     rpc("keymap.get", {}).catch((e) => { console.warn(`keymap: ${failure(e)}`); return noEditorKeymap(); }),
     rpc("config.get", {}),
     rpc("config.indentation", {}),
+    // The editor's own words for its language servers, in its locale.
+    rpc("i18n.strings", { prefix: "lsp." }),
   ]);
   // What each part asks of the editor: the few functions it needs, not the
   // whole application. Terminals: let the editor take its own keys from a
@@ -233,6 +235,7 @@ async function main() {
     editorKeymap,
     editorConfig: editorConfig.config,
     plainIndentation,
+    editorStrings: lspStrings.strings,
     userKeys: loadUserKeys(),
     session: new Session(),
     workspace: ws,

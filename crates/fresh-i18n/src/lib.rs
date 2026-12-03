@@ -27,7 +27,9 @@ pub use plugins::{
     register_plugin_strings, strings_in_locale, translate_plugin_string, unregister_plugin_strings,
 };
 pub use plural::{plural_category, translate_plural, PluralCategory};
-pub use store::{available_locales, register_locales, translate_in, unregister_locales};
+pub use store::{
+    available_locales, register_locales, strings_under, translate_in, unregister_locales,
+};
 
 use store::FALLBACK_LOCALE;
 

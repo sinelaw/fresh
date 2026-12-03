@@ -193,6 +193,21 @@ pub struct ConfigIndentation {
 }
 request!(ConfigIndentation, "config.indentation", Indentation);
 
+/// The editor's own words under `prefix` (`"lsp."`), in its locale (each
+/// one it lacks in English), as `t!` finds them: what a client shows where
+/// the editor shows those words.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct I18nStrings {
+    pub prefix: String,
+}
+request!(I18nStrings, "i18n.strings", Strings);
+
+/// `{key: text}`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Strings {
+    pub strings: std::collections::BTreeMap<String, String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Indentation {
     pub tab_size: usize,
