@@ -270,8 +270,15 @@ pub struct Orchestrator {
     /// The trust and environment the hosts' programs run with.
     host_env: authority::HostEnv,
     /// The workspaces an editor's windows brought, each on the window's own
-    /// backend ([`Self::adopt`]): the editor keeps them, not the registry.
+    /// backend ([`Self::adopt`]), that no client has opened since: the
+    /// windows keep them, not the registry.
     adopted: Mutex<std::collections::HashSet<u64>>,
+    /// How many editor windows are clients of each workspace
+    /// ([`Self::adopt`]); a workspace they hold is not closed under them.
+    windows: Mutex<BTreeMap<u64, usize>>,
+    /// Held while a workspace is found or made for a folder, so two asking
+    /// for one folder at once get one workspace.
+    joining: Mutex<()>,
 }
 
 /// How a new workspace's folder is made: a new git worktree, on a new
@@ -366,6 +373,8 @@ impl Orchestrator {
             dirs: None,
             host_env: authority::HostEnv::default(),
             adopted: Mutex::default(),
+            windows: Mutex::default(),
+            joining: Mutex::default(),
         }
     }
 
@@ -726,14 +735,19 @@ impl Orchestrator {
                 .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
             check_mounted(&authority, &root)?;
         }
+        let _joining = self.joining.lock().unwrap();
+        let same = self.open_at(&authority.name(), &authority.fs(), &root);
         let ws = Arc::new(Workspace { root, authority });
         let (session, added) = {
-            let mut sessions = self.sessions.lock().unwrap();
-            let same = sessions
-                .values()
-                .find(|s| s.ws.root == ws.root && s.ws.authority.name() == ws.authority.name());
             match same {
-                Some(s) => (s.clone(), false),
+                Some(s) => {
+                    // A workspace an editor window brought is the registry's
+                    // too from now on: it stays when the window goes.
+                    if self.adopted.lock().unwrap().remove(&s.id) {
+                        self.save();
+                    }
+                    (s, false)
+                }
                 None => {
                     let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
                     let now = now_ms();
@@ -749,11 +763,12 @@ impl Orchestrator {
                     };
                     let config = self.config_for(&ws.root);
                     let s = Session::new(id, ws, o.trusted, meta, self.hub.clone(), &config);
-                    sessions.insert(id, s.clone());
+                    self.sessions.lock().unwrap().insert(id, s.clone());
                     (s, true)
                 }
             }
         };
+        drop(_joining);
         if added {
             self.hub
                 .broadcast(&json!({"ev": "workspace.added", "workspace": session.entry()}));
@@ -771,18 +786,48 @@ impl Orchestrator {
         Ok((session, agent))
     }
 
-    /// A workspace at `root` on `host`, a backend an editor window already
+    /// The open workspace at `root` on the host named `host`, whose
+    /// filesystem is `fs`: the same folder however its path is written
+    /// (a link to it, a trailing separator).
+    fn open_at(&self, host: &str, fs: &Fs, root: &Path) -> Option<Arc<Session>> {
+        let canonical = |fs: &Fs, p: &Path| {
+            fs.canonicalize(workspace::host(p).as_host_path())
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| p.to_path_buf())
+        };
+        let root = canonical(fs, root);
+        let on_host: Vec<Arc<Session>> = self
+            .sessions
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|s| s.ws.authority.name() == host)
+            .cloned()
+            .collect();
+        on_host
+            .into_iter()
+            .find(|s| canonical(&s.ws.authority.fs(), &s.ws.root) == root)
+    }
+
+    /// The workspace at `root` on `host`, a backend an editor window already
     /// reached (this machine, an SSH connection, a container): the window
-    /// is a client of it from now on. Configured as `config` (none: as
-    /// the editor loads it for the folder). Never one already open, nor
-    /// kept in the registry: the window holds it, and lets it go with
-    /// [`Self::release`].
+    /// is a client of it from now on, and lets it go with
+    /// [`Self::release`]. One already open there (a browser's, another
+    /// window's) is that workspace, so they share its documents, and the
+    /// window's own backend is not needed. A new one is configured as
+    /// `config` (none: as the editor loads it for the folder) and is not
+    /// kept in the registry: it goes when its last window does.
     pub fn adopt(
         &self,
         host: Arc<Authority>,
         root: PathBuf,
         config: Option<&Config>,
     ) -> Arc<Session> {
+        let _joining = self.joining.lock().unwrap();
+        if let Some(session) = self.open_at(&host.name(), &host.fs(), &root) {
+            *self.windows.lock().unwrap().entry(session.id).or_default() += 1;
+            return session;
+        }
         let config = match config {
             Some(c) => {
                 crate::workspace_server::host::languages::configure(c);
@@ -810,15 +855,30 @@ impl Orchestrator {
         // (`Session::trusted`).
         let session = Session::new(id, ws, true, meta, self.hub.clone(), &config);
         self.adopted.lock().unwrap().insert(id);
+        *self.windows.lock().unwrap().entry(id).or_default() += 1;
         self.sessions.lock().unwrap().insert(id, session.clone());
+        drop(_joining);
         self.hub
             .broadcast(&json!({"ev": "workspace.added", "workspace": session.entry()}));
         session
     }
 
-    /// The window that brought workspace `id` ([`Self::adopt`]) is gone:
-    /// what it ran there stops, its documents are forgotten.
+    /// A window that was a client of workspace `id` ([`Self::adopt`]) is
+    /// gone. When it was the last, and the registry does not keep the
+    /// workspace, what it ran there stops and its documents are forgotten.
     pub fn release(&self, id: u64) {
+        let _joining = self.joining.lock().unwrap();
+        {
+            let mut windows = self.windows.lock().unwrap();
+            let Some(n) = windows.get_mut(&id) else {
+                return;
+            };
+            *n -= 1;
+            if *n > 0 {
+                return;
+            }
+            windows.remove(&id);
+        }
         if !self.adopted.lock().unwrap().remove(&id) {
             return;
         }
@@ -846,6 +906,13 @@ impl Orchestrator {
         let session = self
             .session(id)
             .ok_or_else(|| err(Code::NotFound, format!("no workspace {id}")))?;
+        if self.windows.lock().unwrap().contains_key(&id) {
+            fail!(
+                Failed,
+                "{} is open in an editor window: close it there",
+                session.name()
+            );
+        }
         let unsaved = session.modified();
         if unsaved > 0 && !discard {
             fail!(
@@ -1555,6 +1622,46 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(code_of(&agent), Code::Untrusted, "an agent needs trust");
+    }
+
+    #[test]
+    fn windows_and_browsers_at_one_folder_share_its_workspace() {
+        let (d, reg) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let orch = Orchestrator::new(false, store(reg.path()));
+        let window = |orch: &Orchestrator| {
+            orch.adopt(
+                Arc::new(Authority::local()),
+                d.path().join("."),
+                Some(&Config::default()),
+            )
+        };
+        let first = window(&orch);
+        let second = window(&orch);
+        assert_eq!(second.id, first.id, "a second window joins the first's");
+        let browser = open(&orch, d.path(), true);
+        assert_eq!(
+            browser.id, first.id,
+            "a browser opens the windows' workspace"
+        );
+        let (c, _rx) = client(&orch, first.id);
+        let close = json!({"workspace": first.id});
+        let held = orch.dispatch(c, "workspace.close", &close).unwrap_err();
+        assert_eq!(code_of(&held), Code::Failed, "not closed under a window");
+
+        orch.release(first.id);
+        orch.release(first.id);
+        assert!(
+            orch.session(first.id).is_some(),
+            "the registry keeps what a browser opened"
+        );
+        orch.dispatch(c, "workspace.close", &close).unwrap();
+
+        let alone = window(&orch);
+        orch.release(alone.id);
+        assert!(
+            orch.session(alone.id).is_none(),
+            "a window's own workspace goes with its last window"
+        );
     }
 
     #[test]

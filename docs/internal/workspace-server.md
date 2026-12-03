@@ -36,9 +36,13 @@ connection's backend, whatever it is (this machine, SSH, a container),
 becomes the host of a workspace of that server at the window's folder
 (`Orchestrator::adopt`), and the window reaches its files, processes,
 terminals, documents and language servers through that workspace
-(`workspace_server::authority::serve`). The workspace goes when the window
-lets its connection go. A remote session not connected yet holds a local
-placeholder, not on the server, until it connects.
+(`workspace_server::authority::serve`). A folder already open on that host
+— in a browser, in another window — is that workspace: the window joins it
+and they share its documents. The workspace goes when its last window lets
+its connection go, unless a client opened it from the dock
+(`workspace.open`), which keeps it in the registry; and a workspace a window
+holds is not closed from the dock under it. A remote session not connected
+yet holds a local placeholder, not on the server, until it connects.
 
 One set of language servers runs per workspace, the server's. An editor in
 the same process attaches its language-server manager to it
