@@ -13,6 +13,7 @@ import { CopyPaste } from "./clipboard.js";
 import { LayoutMemory } from "./layout_memory.js";
 import { TerminalTabs } from "./terminal_tabs.js";
 import { DocFormat } from "./doc_format.js";
+import { FileOpening } from "./file_opening.js";
 import { everyPaneOf, panesOf, leavesOf } from "./splits.js";
 import { settingsOf, loadLocal, EDITOR_DEFAULTS } from "./settings.js";
 import { noEditorKeymap } from "./keymap.js";
@@ -152,7 +153,7 @@ async function main() {
   const openInTab = (path, line, column) => {
     /** const at: OpenOptions */
     const at = { line, column, place: "tab", preview: null, focus: true };
-    app.openFile(path, at);
+    files.open(path, at);
   };
   const paletteEditor /*: PaletteEditor */ = {
     here: () => app.here(),
@@ -303,8 +304,8 @@ async function main() {
     wantColours: (b, from, to) => { for (const hl of app.hl) hl.want(b, from, to); },
     setSyntaxRegions: (b, regions) => app.setSyntaxRegions(b, regions),
     loadFile: (path) => app.loadFile(path),
-    openFile: (path, at) => app.openFile(path, at),
-    openFileIn: (pane, path, at) => app.openFileIn(pane, path, at),
+    openFile: (path, at) => files.open(path, at),
+    openFileIn: (pane, path, at) => files.openIn(pane, path, at),
     createVirtual: (o) => app.createVirtual(o),
     showBufferIn: (pane, b, place, o) => app.showBufferIn(pane, b, place, o),
     splitAt: (target, dir, ratio, before, shown) => app.splitAt(target, dir, ratio, before, shown),
@@ -391,6 +392,21 @@ async function main() {
     setStatus: (text) => { app.setStatus(text); },
   };
   const docFormat = new DocFormat(docFormatEditor, prompt);
+  // Showing a file: its buffer, the active split, Go Back's history,
+  // showing a buffer in a split, going to a line, the files opened lately,
+  // remembering the layout, the status bar, and saying something.
+  const filesEditor /*: FileOpeningEditor */ = {
+    loadFile: (path) => app.loadFile(path),
+    activePane: () => app.activePane,
+    pushHistory: (v) => { app.pushHistory(v, v.primary.pos); },
+    showBufferIn: (pane, b, place, o) => app.showBufferIn(pane, b, place, o),
+    gotoLineIn: (v, line, col) => app.gotoLineIn(v, line, col, false),
+    noteRecent: (path) => { memory.noteRecent(path); },
+    remember: () => { memory.remember(); },
+    updateStatus: () => { app.updateStatus(); },
+    setStatus: (text) => { app.setStatus(text); },
+  };
+  const files = new FileOpening(filesEditor);
   const remembered = new Session();
   const memory = new LayoutMemory(memoryEditor, remembered);
   const app = new App({
@@ -405,6 +421,7 @@ async function main() {
     memory,
     terminalTabs,
     docFormat,
+    files,
     session: remembered,
     workspace: ws,
     params: { get: queryParam },

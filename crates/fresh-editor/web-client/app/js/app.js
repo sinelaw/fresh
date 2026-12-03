@@ -36,6 +36,7 @@ import { CopyPaste, copyText, UNHELD_COPY } from "./clipboard.js";
 import { LayoutMemory } from "./layout_memory.js";
 import { TerminalTabs } from "./terminal_tabs.js";
 import { DocFormat } from "./doc_format.js";
+import { FileOpening } from "./file_opening.js";
 import { pickAmong } from "./palette.js";
 import { leaf, fork, paneAt, forkAt, panesOf, leavesOf, everyPaneOf, withSplitBy, without } from "./splits.js";
 import { UnsavedMarks } from "./unsaved.js";
@@ -219,7 +220,6 @@ export class App {
     this.unsaved = c.unsaved;
     this.hoverProviders = [];
     this.history = { back: [], fwd: [] };
-    this.opening = Promise.resolve(undefined); // the file being opened (openFile)
     this.scrollDriver = []; // the split the pointer scrolled last, if any (syncScroll)
     this.scrollLinks = []; // [{a, b, aToB, bToA}]: splits scrolled together
     this.killRing = [];
@@ -262,6 +262,9 @@ export class App {
     // A document's language, line ending and encoding (doc_format.js).
     /** this.docFormat: DocFormat */
     this.docFormat = c.docFormat;
+    // Showing a file, in the order asked for (file_opening.js).
+    /** this.files: FileOpening */
+    this.files = c.files;
     // The editor's whole configuration (`config.get`), as its plugins read
     // it (`getConfig`).
     /** this.editorConfig: EditorConfig */
@@ -383,7 +386,7 @@ export class App {
     window.addEventListener("pagehide", () => { this.memory.remember(); this.session.flush(); });
     document.addEventListener("visibilitychange", () => { if (document.hidden) { this.memory.remember(); this.session.flush(); } });
     this.host.emit("app.ready");
-    if (open) await this.openFile(open, { line: null, column: 1, place: "tab", preview: null, focus: true });
+    if (open) await this.files.open(open, { line: null, column: 1, place: "tab", preview: null, focus: true });
     this.focusPane(this.activePane);
     // The window restored: the editor's plugins' `ready`.
     this.editorPlugins.ready();
@@ -878,7 +881,7 @@ export class App {
   showInTab(b) { return this.showBuffer(b, "tab", { preview: null, focus: true }); }
   // Show a buffer: in the active pane ("tab"), a new split below ("split")
   // or to the right ("right").
-  // `preview` and `focus` as for `openFile`; preview tabs are a setting.
+  // `preview` and `focus` as for `FileOpening.open`; preview tabs are a setting.
   /** method showBuffer(
    *   b: Buffer,
    *   place: String,
@@ -1109,17 +1112,6 @@ export class App {
     if (open) return open;
     return this.adoptDoc(await rpc("doc.open", { path: abs }));
   }
-  // A file in a tab of the active split behind the one shown (the
-  // tab it has there, if it has one).
-  /** method openBehind(path: String) => Promise<Undefined> */
-  async openBehind(path) {
-    const b = await this.loadFile(path);
-    const pane = this.activePane;
-    if (pane.views.some((v) => v.buf === b)) return;
-    pane.newTab(b, false);
-    pane.renderTabs();
-    this.memory.remember();
-  }
   // The buffer for an untitled document the server keeps (the page was
   // reloaded with its unsaved text).
   async loadUntitled(n) {
@@ -1166,40 +1158,6 @@ export class App {
     this.unsaved.schedule(b);
     this.bufferEvent("buffer.opened", b, [], false);
     return b;
-  }
-
-  // Show a file, as `at` says (OpenOptions, types/fresh.d.js). A
-  // navigation: Go Back returns to where the active view was. A file shown
-  // in a tab of its own (`preview` false) keeps a preview tab showing it.
-  // Files open in the order they were asked for (a click's preview, then
-  // the double-click's keep).
-  /** method openFile(path: String, at: OpenOptions) => Promise<View[]> */
-  async openFile(path, at) { return this.openFileIn([], path, at); }
-  // As `openFile`, a "tab" being one of split `pane`'s (a list of at most
-  // one; none: the active split, as it is when the file's turn comes).
-  /** method openFileIn(pane: Pane[], path: String, at: OpenOptions) => Promise<View[]> */
-  async openFileIn(pane, path, at) {
-    const { line, column, place, preview, focus } = at;
-    const turn = this.opening;
-    let done = () => {};
-    this.opening = new Promise((r) => { done = () => { r(undefined); }; });
-    try {
-      await turn;
-      const target = pane.at(0) ?? this.activePane;
-      const from = target.shown;
-      const b = await this.loadFile(path);
-      for (const f of from) this.pushHistory(f, f.primary.pos);
-      const v = this.showBufferIn(target, b, place, { preview, focus });
-      for (const p of filePath(b.origin)) this.memory.noteRecent(p);
-      for (const w of v.slice(0, 1)) for (const l of listOf(line)) await this.gotoLineIn(w, l - 1, column - 1, false);
-      this.updateStatus();
-      return v;
-    } catch (e) {
-      this.setStatus(failure(e));
-      return [];
-    } finally {
-      done();
-    }
   }
 
   // A virtual buffer (`o`: VirtualOptions, types/fresh.d.js).
@@ -1351,7 +1309,7 @@ export class App {
         this.bufferEvent("buffer.saved", b, [], false);
       } else {
         await rpc("fs.write", { path, text: await b.textAsync(0, b.len) });
-        await this.openFile(path, { line: null, column: 1, place: "tab", preview: null, focus: true });
+        await this.files.open(path, { line: null, column: 1, place: "tab", preview: null, focus: true });
       }
     } catch (e) { this.setStatus(`Not saved: ${failure(e)}`); return; }
     this.setStatus(`Saved as ${name}`);
@@ -1617,7 +1575,7 @@ export class App {
       // A language server edited files (running a command, typically a
       // code action's): those that were not open are opened, unsaved, in
       // tabs behind the one shown, as the terminal editor opens them.
-      for (const p of ev.opened) this.openBehind(p).catch((e) => { this.setStatus(failure(e)); });
+      for (const p of ev.opened) this.files.openBehind(p).catch((e) => { this.setStatus(failure(e)); });
       for (const l of listOf(ev.label)) this.setStatus(`Applied: ${l} (${ev.changes} change(s))`);
       return;
     }
@@ -1883,7 +1841,7 @@ export class App {
         title: "Open Recent",
         value: "",
         items: list.map((p) => ({ label: rel(p), detail: baseName(p), value: p })),
-        onAccept: (it) => { this.openFile(it.value, { line: null, column: 1, place: "tab", preview: null, focus: true }); },
+        onAccept: (it) => { this.files.open(it.value, { line: null, column: 1, place: "tab", preview: null, focus: true }); },
         onChange: (_it) => {},
         onCancel: () => {},
       });

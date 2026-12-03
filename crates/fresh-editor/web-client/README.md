@@ -836,6 +836,19 @@ dynamic import, and a constructor only sets fields (whatever needs
 `this`, such as event listeners, is set up by a `listen()` its creator
 calls).
 
+The application (`app.js`'s `App`) is built by `main.js` from its parts,
+each a module of its own: the keyboard (`keyboard.js`), copy and paste
+(`clipboard.js`), the layout tree (`splits.js`) and what is remembered of
+it (`layout_memory.js`), the terminals' tabs (`terminal_tabs.js`), a
+document's format (`doc_format.js`), opening files (`file_opening.js`),
+the editor's plugins (`editor_plugins.js`) and the unsaved marks
+(`unsaved.js`). Each asks the editor only for what it uses, through a
+record type it declares (`KeyboardEditor`, `PluginsEditor`, …); `main.js`
+builds each record from closures over the App made after them, so no
+part is handed `this` while App is being built and none imports
+`app.js`. `app/test/narrow_editors.test.mjs` checks each record against
+its type and its uses.
+
 inty's records are closed: a key left out of an object literal is not in
 its type, so an option bag whose callers each pass some of its keys does
 not check. So a record lists every field, at every place one is made:

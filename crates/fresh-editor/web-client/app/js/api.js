@@ -171,7 +171,7 @@ export const buffers = (app) => [...app.buffers.values()].map((b) => bufferHandl
 export const bufferById = (app, id) => { const b = app.buffers.get(id); return b === undefined ? null : bufferHandle(app, b); };
 export const bufferByPath = (app, path) => { const b = [...app.buffers.values()].find((x) => filePath(x.origin).includes(path)); return b === undefined ? null : bufferHandle(app, b); };
 // `at`: OpenOptions (types/fresh.d.js).
-export const open = async (app, path, at) => (await app.openFile(path, at)).map((v) => bufferHandle(app, v.buf)).at(0) ?? null;
+export const open = async (app, path, at) => (await app.files.open(path, at)).map((v) => bufferHandle(app, v.buf)).at(0) ?? null;
 // The buffer for a file, without showing it.
 export const load = async (app, path) => bufferHandle(app, await app.loadFile(path));
 // A VirtualOptions (types/fresh.d.js).
