@@ -1055,18 +1055,29 @@ fn user_env_probe_must_apply_captured_env_to_lifecycle_commands() {
 // B1 — passing guards: waitFor cuts the timeline.
 // ============================================================================
 
-/// Wait until `path` exists, polling at 25ms with a deadline.
-/// Doesn't tick the harness — the bg hooks run as detached host
-/// subshells so harness ticks don't matter for their progress.
-fn wait_for_file_path(path: &Path, deadline: std::time::Duration) -> bool {
-    let start = std::time::Instant::now();
-    while start.elapsed() < deadline {
-        if path.exists() {
-            return true;
+/// A hook command that runs `cmd` only once the test creates `gate`:
+/// the first background hook waits on it, so what ran before `up`
+/// returned can be read with no race against the background, however
+/// slow the runner. It gives up, running nothing, once the gate's
+/// directory is gone (the test ended without opening it).
+fn gated(gate: &Path, cmd: &str) -> String {
+    let dir = shell_path(gate.parent().unwrap());
+    let gate = shell_path(gate);
+    format!("while [ -d {dir} ] && [ ! -f {gate} ]; do sleep 0.05; done; [ -f {gate} ] && {cmd}")
+}
+
+/// Wait until `order.log` holds `n` lines, however long that takes (the
+/// test runner's own timeout bounds it). Doesn't tick the harness — the
+/// bg hooks run as detached host subshells so harness ticks don't matter
+/// for their progress.
+fn wait_for_order_lines(path: &Path, n: usize) -> Vec<String> {
+    loop {
+        let lines = read_order_log(path);
+        if lines.len() >= n {
+            return lines;
         }
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
-    false
 }
 
 /// Read `order.log` (if present) into a Vec<String> of trimmed
@@ -1088,11 +1099,11 @@ fn read_order_log(path: &Path) -> Vec<String> {
 /// (postCreate, postStart, postAttach) run in the background so
 /// the editor reaches "ready" without waiting for slow setup.
 ///
-/// Test definition: each post-waitFor hook sleeps then writes
-/// its name to `order.log`. After the harness sees the container
-/// authority land, `order.log` must contain only the pre-waitFor
-/// names and NONE of the post-waitFor names. Eventually (a few
-/// seconds later) all six lines must materialize.
+/// Test definition: each hook writes its name to `order.log`; the
+/// first post-waitFor hook waits for a gate file the test opens. After
+/// the harness sees the container authority land, `order.log` must
+/// contain only the pre-waitFor names and NONE of the post-waitFor
+/// names. Once the gate opens, all six lines must materialize.
 ///
 /// This is a regression guard for fake-CLI fidelity: if the fake
 /// stops backgrounding post-waitFor hooks (e.g. someone reverts
@@ -1103,13 +1114,13 @@ fn read_order_log(path: &Path) -> Vec<String> {
 fn wait_for_default_blocks_up_at_update_content_command() {
     let probe_temp = tempfile::tempdir().unwrap();
     let order = probe_temp.path().join("order.log");
+    let gate = probe_temp.path().join("gate");
 
-    // Pre-waitFor hooks are instant. The first post-waitFor hook sleeps
-    // long enough that the test reliably observes the gap (the harness
-    // needs ~hundreds of ms to attach + take the staged authority + run
-    // the assertion before it ends). The background hooks run one after
-    // another, as the real CLI's do, so the later ones need no sleep of
-    // their own to stay out of the immediate read.
+    // The first post-waitFor hook holds until the test opens the gate,
+    // so the immediate read sees exactly what ran before `up` returned
+    // (a `sleep` there raced the read, and lost on slow runners). The
+    // background hooks run one after another, as the real CLI's do, so
+    // the later ones wait behind it.
     let dc_json = format!(
         r#"{{
   "name": "b1a-default-waitfor",
@@ -1118,12 +1129,13 @@ fn wait_for_default_blocks_up_at_update_content_command() {
   "initializeCommand":   "echo init >> {p}",
   "onCreateCommand":     "echo onCreate >> {p}",
   "updateContentCommand":"echo updateContent >> {p}",
-  "postCreateCommand":   "sleep 1 && echo postCreate >> {p}",
+  "postCreateCommand":   "{post_create}",
   "postStartCommand":    "echo postStart >> {p}",
   "postAttachCommand":   "echo postAttach >> {p}"
 }}
 "#,
         p = shell_path(&order),
+        post_create = gated(&gate, &format!("echo postCreate >> {}", shell_path(&order))),
     );
     let (_w_temp, workspace) = workspace_with_devcontainer(&dc_json);
 
@@ -1138,13 +1150,9 @@ fn wait_for_default_blocks_up_at_update_content_command() {
     harness.tick_and_render().unwrap();
     attach(&mut harness);
 
-    // The order log must exist by now (pre-waitFor hooks ran
-    // synchronously during `up`). Read it immediately so we
-    // catch the pre-only window before the bg sleeps finish.
-    assert!(
-        wait_for_file_path(&order, std::time::Duration::from_secs(3)),
-        "order.log should exist after attach (pre-waitFor hooks ran synchronously)"
-    );
+    // The pre-waitFor hooks ran synchronously during `up`, and the
+    // background ones are held at the gate: the log says exactly what
+    // `up` waited for.
     let immediate = read_order_log(&order);
     let expected_pre: Vec<String> = ["init", "onCreate", "updateContent"]
         .iter()
@@ -1157,17 +1165,9 @@ fn wait_for_default_blocks_up_at_update_content_command() {
          Got: {immediate:?}"
     );
 
-    // Now wait for all bg hooks to drain: about 1s of sleep in all, with
-    // a generous deadline for slow runners.
-    let final_done_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while std::time::Instant::now() < final_done_deadline {
-        let lines = read_order_log(&order);
-        if lines.len() >= 6 {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    let final_lines = read_order_log(&order);
+    // Open the gate: the bg hooks drain, in order.
+    fs::write(&gate, "").unwrap();
+    let final_lines = wait_for_order_lines(&order, 6);
     assert_eq!(
         final_lines,
         vec![
@@ -1196,6 +1196,7 @@ fn wait_for_default_blocks_up_at_update_content_command() {
 fn wait_for_explicit_value_changes_the_cutoff() {
     let probe_temp = tempfile::tempdir().unwrap();
     let order = probe_temp.path().join("order.log");
+    let gate = probe_temp.path().join("gate");
 
     let dc_json = format!(
         r#"{{
@@ -1205,11 +1206,15 @@ fn wait_for_explicit_value_changes_the_cutoff() {
   "waitFor": "onCreateCommand",
   "initializeCommand":   "echo init >> {p}",
   "onCreateCommand":     "echo onCreate >> {p}",
-  "updateContentCommand":"sleep 1 && echo updateContent >> {p}",
+  "updateContentCommand":"{update_content}",
   "postCreateCommand":   "echo postCreate >> {p}"
 }}
 "#,
         p = shell_path(&order),
+        update_content = gated(
+            &gate,
+            &format!("echo updateContent >> {}", shell_path(&order))
+        ),
     );
     let (_w_temp, workspace) = workspace_with_devcontainer(&dc_json);
 
@@ -1224,10 +1229,6 @@ fn wait_for_explicit_value_changes_the_cutoff() {
     harness.tick_and_render().unwrap();
     attach(&mut harness);
 
-    assert!(
-        wait_for_file_path(&order, std::time::Duration::from_secs(3)),
-        "order.log should exist after attach"
-    );
     let immediate = read_order_log(&order);
     assert_eq!(
         immediate,
@@ -1236,15 +1237,9 @@ fn wait_for_explicit_value_changes_the_cutoff() {
          later must NOT have run when `up` returned. Got: {immediate:?}"
     );
 
-    let final_done_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while std::time::Instant::now() < final_done_deadline {
-        let lines = read_order_log(&order);
-        if lines.len() >= 4 {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    let final_lines = read_order_log(&order);
+    // Open the gate: the bg hooks drain, in order.
+    fs::write(&gate, "").unwrap();
+    let final_lines = wait_for_order_lines(&order, 4);
     assert_eq!(
         final_lines,
         vec![
