@@ -14,7 +14,7 @@ use super::Editor;
 /// The editor's plugins as a client of the process's workspace server:
 /// they make the requests a browser makes, and are told what it is told
 /// (the `workspace_server_event` hook).
-pub(crate) struct ServerClient {
+pub(super) struct ServerClient {
     orch: Arc<Orchestrator>,
     id: u64,
     events: tokio::sync::mpsc::UnboundedReceiver<crate::workspace_server::host::hub::Message>,
@@ -47,11 +47,25 @@ impl Editor {
         }
         self.all_workspaces_loaded = true;
         let start = std::time::Instant::now();
-        let Some(mut env) = process_server(&self.dir_context.data_dir)
+        let Some(env) = process_server(&self.dir_context.data_dir)
             .registered(self.working_dir(), WorkspaceScope::All)
         else {
             return;
         };
+        let added = self.add_workspace_windows(env).len();
+        tracing::info!(
+            added,
+            elapsed = ?start.elapsed(),
+            "loaded the rest of the workspace registry"
+        );
+    }
+
+    /// The workspaces of `env` no window is yet, each as an inert shell
+    /// under a new window id; their ids.
+    fn add_workspace_windows(
+        &mut self,
+        mut env: crate::workspace_server::host::registry::PersistedWindows,
+    ) -> Vec<fresh_core::WindowId> {
         // Already here: the launch directory's workspaces, and any window
         // created since. Matched by durable identity; an id-less legacy file
         // is the one a window at its root adopted.
@@ -80,7 +94,11 @@ impl Editor {
             next += 1;
         }
         env.next_id = next;
-        let added = env.windows.len();
+        let added: Vec<fresh_core::WindowId> = env
+            .windows
+            .iter()
+            .map(|ps| fresh_core::WindowId(ps.id))
+            .collect();
 
         let mut shell_resources = self.window_resources();
         shell_resources.fs_manager = std::sync::Arc::new(crate::services::fs::FsManager::new(
@@ -114,11 +132,68 @@ impl Editor {
         self.dormant_remote.extend(dormant);
         self.adopt_existing_window_connections();
         self.mark_plugin_snapshot_dirty();
-        tracing::info!(
-            added,
-            elapsed = ?start.elapsed(),
-            "loaded the rest of the workspace registry"
-        );
+        added
+    }
+
+    /// A client of the workspace server (a browser) opened a workspace the
+    /// registry keeps: it is a window here too, as the ones read at launch
+    /// are.
+    fn window_for_opened_workspace(&mut self, ev: &serde_json::Value) {
+        if ev["ev"] != "workspace.added" {
+            return;
+        }
+        let w = &ev["workspace"];
+        let (Some(sid), Some(root)) = (w["stable_id"].as_str(), w["root"].as_str()) else {
+            return;
+        };
+        // A window's own workspace (it brought it to the server).
+        if self.windows.values().any(|w| w.stable_id == sid)
+            || self
+                .dormant_remote
+                .values()
+                .any(|d| d.stable_id.as_deref() == Some(sid))
+        {
+            return;
+        }
+        let Some(mut env) = process_server(&self.dir_context.data_dir)
+            .registered(std::path::Path::new(root), WorkspaceScope::LaunchDir)
+        else {
+            return;
+        };
+        env.windows
+            .retain(|ps| ps.stable_id.as_deref() == Some(sid));
+        if env.windows.is_empty() {
+            return;
+        }
+        for id in self.add_workspace_windows(env) {
+            #[cfg(feature = "plugins")]
+            if let Some(win) = self.windows.get(&id) {
+                let (label, root) = (win.label.clone(), win.root.to_string_lossy().into_owned());
+                self.plugin_manager.read().unwrap().run_hook(
+                    "window_created",
+                    fresh_core::hooks::HookArgs::WindowCreated {
+                        id: id.0,
+                        label,
+                        root,
+                    },
+                );
+            }
+            #[cfg(not(feature = "plugins"))]
+            let _ = id;
+        }
+    }
+
+    /// The editor as a client of the process's workspace server.
+    fn server_client(&mut self) -> &mut ServerClient {
+        self.workspace_server_client.get_or_insert_with(|| {
+            let orch = process_server(&self.dir_context.data_dir);
+            let id = orch.hub.register(None);
+            let events = orch
+                .hub
+                .take_stream(id)
+                .expect("a client just registered has its stream");
+            ServerClient { orch, id, events }
+        })
     }
 
     /// Request `op` of the process's workspace server for the plugins
@@ -128,27 +203,21 @@ impl Editor {
         op: &str,
         args: &serde_json::Value,
     ) -> anyhow::Result<serde_json::Value> {
-        let client = self.workspace_server_client.get_or_insert_with(|| {
-            let orch = process_server(&self.dir_context.data_dir);
-            let id = orch.hub.register(None);
-            let events = orch
-                .hub
-                .take_stream(id)
-                .expect("a client just registered has its stream");
-            ServerClient { orch, id, events }
-        });
+        let client = self.server_client();
         client.orch.dispatch(client.id, op, args)
     }
 
-    /// Hand what the workspace server told its clients since to the
-    /// plugins (`workspace_server_event`). True when there was something.
+    /// Take what the workspace server told its clients since: a workspace
+    /// a browser opened becomes a window, and the plugins are told
+    /// (`workspace_server_event`). True when there was something.
     pub(crate) fn pump_workspace_server_events(&mut self) -> bool {
-        let Some(client) = self.workspace_server_client.as_mut() else {
-            return false;
-        };
+        let client = self.server_client();
         let mut events = Vec::new();
         while let Ok(ev) = client.events.try_recv() {
             events.push(ev);
+        }
+        for ev in &events {
+            self.window_for_opened_workspace(ev);
         }
         #[cfg(feature = "plugins")]
         for ev in &events {
