@@ -1296,24 +1296,6 @@
 // `closest`) are elements again.
 /** type El = Element<El> */
 
-// A menu (js/menu.js `makeMenu`), built, then shown: at a point
-// (`openAt`), under or beside a menu bar title (`openUnder`, true:
-// beside), dropping from a control (`openBelow`, true: ending at its
-// right edge), or as a submenu at (x, y), left of the third value when
-// there is no room (`putAt`). `from`: a submenu's row in its parent.
-/** type Menu = {
- *   el: El,
- *   from: Number | Null,
- *   enter: () => Undefined,
- *   close: () => Undefined,
- *   closeSub: () => Undefined,
- *   contains: (El) => Boolean,
- *   putAt: (Number, Number, Number) => Undefined,
- *   openAt: (Number, Number) => Undefined,
- *   openUnder: (DOMRect, Boolean) => Undefined,
- *   openBelow: (DOMRect, Boolean) => Undefined,
- * } */
-
 // A skin as the server lists it (`skin.list`, src/skins.rs): what it
 // extends, its frame ("full" or "bezel"), its scale (null: the base's),
 // its furniture stylesheet and theme, and whether it is built in or the
@@ -1506,13 +1488,12 @@
  * } */
 // What the menu bar asks of the editor (menubar.js): a command's title
 // (none: no such command), its keys, run it, whether a toggle is on (a
-// "setting" or a view "state"), and focus.
+// "setting" or a view "state").
 /** type MenuEditor = {
  *   title: (String) => String | Null,
  *   keyLabel: (String) => String[],
  *   run: (String) => Undefined,
  *   isOn: ("setting" | "state", String) => Boolean,
- *   focus: () => Undefined,
  * } */
 // What terminals ask of the editor (terminal.js): to take a key pressed
 // in a terminal (true: it did), and that a terminal's label changed or a

@@ -10,6 +10,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Chrome, pageView } from "../js/chrome.js";
 import { UIKit, col, text, BOX, TEXT } from "../js/ui.js";
+import { MenuLayer, action, actionOf, submenu, SEPARATOR } from "../js/menu.js";
 import { memoryBackend, blankEvent } from "../tree/memory.js";
 
 // A page on a memory backend: the panel kit, its chrome, and what the
@@ -18,7 +19,11 @@ function page() {
   const mem = memoryBackend();
   const chrome = new Chrome();
   const redraws = { n: 0 };
-  const kit = new UIKit({ focus: () => {}, redraw: () => { redraws.n += 1; } }, chrome);
+  // The window's events the menus hear, by type.
+  const heard = new Map();
+  const focused = { n: 0 };
+  const layer = new MenuLayer(chrome, () => { focused.n += 1; }, (type, fn) => { heard.set(type, fn); });
+  const kit = new UIKit({ focus: () => {}, redraw: () => { redraws.n += 1; } }, chrome, layer);
   const said = { title: "project · local", hint: "^P files", status: "Ready", sizes: {} };
   const owned = { menubar: { owner: "menubar" }, area: { owner: "editor" }, prompt: { owner: "palette" }, input: { owner: "keyboard" } };
   const parts = {
@@ -31,14 +36,14 @@ function page() {
     sidebarShown: () => kit.sidebarShown,
     editorArea: (b) => { b.place("editor-area", owned.area); },
     status: (b) => { b.leaf("span", "status-left", "", said.status); b.attr("id", "status-left"); },
-    overlays: (b) => { b.place("prompt", owned.prompt); kit.dialogs(b); },
+    overlays: (b) => { b.place("prompt", owned.prompt); kit.dialogs(b); layer.view(b); },
     input: owned.input,
     sizes: () => said.sizes,
     setSize: (name, px) => { said.sizes = Object.fromEntries([...Object.entries(said.sizes).filter(([k]) => k !== name), ...px.map((x) => [name, x])]); chrome.mark(); },
   };
   chrome.attach(mem.backend, (b) => { pageView(b, parts); });
   chrome.flush();
-  return { mem, chrome, kit, said, redraws };
+  return { mem, chrome, kit, layer, said, redraws, heard, focused };
 }
 
 // The live nodes whose id is `id`, or whose class has `cls`; a node's
@@ -163,4 +168,93 @@ test("a part's remembered size is drawn, and a double click on its sash forgets 
   assert.deepEqual(said.sizes, { dock: 180 });
   chrome.flush();
   assert.equal(style(byId(mem, "left-dock")[0], "width"), undefined);
+});
+
+// The window, as the menus place themselves in it (and its style: no skin
+// says a box's text inset).
+globalThis.innerWidth = 1000;
+globalThis.innerHeight = 600;
+globalThis.document = { documentElement: {} };
+globalThis.getComputedStyle = (_el) => ({ getPropertyValue: (_name) => "" });
+
+test("a context menu is drawn hidden where it was asked for, then placed in the window by its size", () => {
+  const { mem, chrome, kit } = page();
+  const ran = [];
+  kit.menu([action("Copy", "^C", () => { ran.push("copy"); }), SEPARATOR, actionOf("Wrap", null, true, false, () => {}), actionOf("Cut", null, null, true, () => { ran.push("cut"); })], { x: 950, y: 100 });
+  chrome.flush();
+  const menu = byClass(mem, "ctxmenu");
+  assert.equal(menu.length, 1);
+  assert.ok(menu[0].cls.includes("checks"));
+  assert.equal(style(menu[0], "visibility"), "hidden");
+  assert.deepEqual(byClass(mem, "menu-item").map((n) => n.cls), ["menu-item", "menu-item", "menu-item disabled"]);
+  assert.equal(attr(byClass(mem, "menu-item")[1], "aria-checked"), "true");
+  assert.equal(mem.dump().split("\n").filter((l) => l.trim() === "hr").length, 1);
+  // Laid out 200 wide: it would cross the right edge, so it goes left.
+  assert.ok(mem.fire("ctxmenu", "resize", { ...blankEvent(), targetLeft: 950, targetTop: 100, targetWidth: 200, targetHeight: 80 }));
+  chrome.flush();
+  const placed = byClass(mem, "ctxmenu")[0];
+  assert.equal(style(placed, "visibility"), undefined);
+  assert.equal(style(placed, "left"), "796px");
+  assert.equal(style(placed, "top"), "100px");
+  // A disabled row does nothing; a row runs and closes the menu.
+  const rows = byClass(mem, "menu-item");
+  mem.fire("disabled", "click", blankEvent());
+  assert.deepEqual(ran, []);
+  assert.ok(mem.fire("menu-item", "click", blankEvent()));
+  chrome.flush();
+  assert.deepEqual(ran, ["copy"]);
+  assert.equal(byClass(mem, "ctxmenu").length, 0);
+  assert.ok(rows.length === 3);
+});
+
+test("a menu's keys move its highlight, open a submenu and close it", () => {
+  const { mem, chrome, kit, layer, focused } = page();
+  kit.menu([action("One", null, () => {}), submenu("More", [action("Deep", null, () => {})])], { x: 10, y: 10 });
+  chrome.flush();
+  mem.fire("ctxmenu", "resize", { ...blankEvent(), targetLeft: 10, targetTop: 10, targetWidth: 100, targetHeight: 50 });
+  mem.fire("menu-item", "resize", { ...blankEvent(), targetLeft: 11, targetTop: 14, targetWidth: 98, targetHeight: 20 });
+  // The keyboard is in it as it is drawn.
+  chrome.flush();
+  mem.fire("ctxmenu", "focusin", blankEvent());
+  const key = (k) => { mem.fire("ctxmenu", "keydown", { ...blankEvent(), key: k }); chrome.flush(); };
+  key("ArrowDown");
+  assert.deepEqual(byClass(mem, "menu-item").map((n) => n.cls.includes("hi")), [true, false]);
+  key("ArrowUp");
+  assert.deepEqual(byClass(mem, "menu-item").map((n) => n.cls.includes("hi")), [false, true]);
+  // Its second row's box, as laid out: Right opens its submenu beside it.
+  const rows = byClass(mem, "menu-item");
+  assert.equal(rows.length, 2);
+  layer.open[0].rowBoxes.set(1, { left: 11, top: 34, width: 98, height: 20, right: 109, bottom: 54, x: 11, y: 34 });
+  key("ArrowRight");
+  const menus = byClass(mem, "ctxmenu");
+  assert.equal(menus.length, 2);
+  assert.equal(style(menus[1], "left"), "109px");
+  assert.equal(style(menus[1], "top"), "30px");
+  // Escape in the submenu (which has the keyboard) closes it, then in the
+  // menu closes the menu; the keyboard goes back.
+  const [top] = layer.open;
+  assert.ok(layer.key(top.sub[0], [top], { ...blankEvent(), key: "Escape" }));
+  chrome.flush();
+  assert.equal(byClass(mem, "ctxmenu").length, 1);
+  key("Escape");
+  assert.equal(byClass(mem, "ctxmenu").length, 0);
+  assert.equal(focused.n, 1);
+});
+
+test("a press elsewhere closes the menu; a press in it does not", () => {
+  const { mem, chrome, kit, heard } = page();
+  let closed = 0;
+  kit.drop([action("A", null, () => {})], { box: { left: 0, top: 0, width: 50, height: 20, right: 50, bottom: 20, x: 0, y: 0 }, field: false }, () => { closed += 1; });
+  chrome.flush();
+  const press = { ...blankEvent(), timeStamp: 7, clientX: 500, clientY: 500 };
+  mem.fire("ctxmenu", "pointerdown", press);
+  heard.get("pointerdown")(press);
+  assert.equal(closed, 0);
+  // A press on the control it drops from is the control's.
+  heard.get("pointerdown")({ ...blankEvent(), timeStamp: 8, clientX: 10, clientY: 10 });
+  assert.equal(closed, 0);
+  heard.get("pointerdown")({ ...blankEvent(), timeStamp: 9, clientX: 500, clientY: 500 });
+  chrome.flush();
+  assert.equal(closed, 1);
+  assert.equal(byClass(mem, "ctxmenu").length, 0);
 });

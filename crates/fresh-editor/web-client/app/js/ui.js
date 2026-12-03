@@ -17,7 +17,7 @@
 
 import { listOf, found, some, none } from "./maybe.js";
 import { color } from "./highlight.js";
-import { makeMenu, menuSpec } from "./menu.js";
+import { MenuLayer, menuSpec, anchorAt, anchorBelow, boxOf, PLAIN } from "./menu.js";
 import { drag } from "../tree/dom.js";
 import { Chrome } from "./chrome.js";
 
@@ -150,15 +150,16 @@ const FIELD_INSET = 7;
 export class UIKit {
   // `editor` (main.js): focus back to the editor, and redraw its panes
   // (the dock took or gave room); `chrome`: the page, which draws the
-  // panels (its `dock` part is `UIKit.dock`).
-  /** method constructor(editor: UIKitEditor, chrome: Chrome) => Undefined */
-  constructor(editor, chrome) {
+  // panels (its `dock` part is `UIKit.dock`); `layer`: the menus open on
+  // the page.
+  /** method constructor(editor: UIKitEditor, chrome: Chrome, layer: MenuLayer) => Undefined */
+  constructor(editor, chrome, layer) {
     this.editor = editor;
     this.chrome = chrome;
+    this.layer = layer;
     /** this.panels: Map<String, Panel> */
     this.panels = new Map();
     this.activeDock = []; // the dock's panel shown: a list of at most one
-    this.contexts = []; // the open context menu: a list of at most one
     // Whether the sidebar is shown (the user hides it; its panels stay).
     this.sidebarShown = true;
     // When the last press in a panel was (its event's time), so the
@@ -203,51 +204,30 @@ export class UIKit {
   }
 
   // A context menu of MenuItems (menu.js) at {x, y}; it has the keyboard
-  // until it closes. One is open at a time.
+  // until it closes. One menu is open at a time.
   menu(items, at) {
-    this.contextMenu(items, () => {}, (_e) => false).openAt(at.x, at.y);
-  }
-  // A context menu of `items`, the one open (`closed()` when it closes);
-  // presses `ignore` says yes to leave it open.
-  contextMenu(items, closed, ignore) {
-    this.closeMenu();
-    const m = makeMenu(items, menuSpec(() => { this.editor.focus(); }, ignore, null, () => { this.contexts = this.contexts.filter((x) => x !== m); closed(); }, null), []);
-    this.contexts = [m];
-    return m;
+    this.layer.show(items, anchorAt(at.x, at.y), PLAIN, menuSpec((_e) => false, null, null), false);
   }
 
-  // The context menu open, closed.
-  closeMenu() {
-    for (const open of this.contexts) open.close();
-  }
+  // The menu open, closed.
+  closeMenu() { this.layer.close(); }
 
   // A menu dropping from `d.box` (a button, or the joined group it is in):
   // under it, at least as wide, and drawn as one shape with it (the
   // panel draws the group open until `closed()`). Under a box (`d.field`),
   // the menu is that box's list of values, drawn as the box is: each value
-  // starting where the box's text does.
+  // starting where the box's text does. A press on the group itself is
+  // its own (it closes the menu, as the panel sees it), not a press
+  // outside the menu.
   /** method drop(items: MenuItem[], d: DropFrom, closed: () => Undefined) => Undefined */
   drop(items, d, closed) {
     const r = d.box;
-    // A press on the group itself is its own: it closes the menu (the panel
-    // sees the press), not the menu's press outside.
-    const m = this.contextMenu(items, closed, (e) => inBox(r, e.clientX, e.clientY));
-    m.el.classList.add("attached");
-    if (d.field) m.el.classList.add("of-field");
-    m.el.style.minWidth = `${r.width}px`;
+    // Where a box's text starts: its edge, then its border and padding (a
+    // skin with a wider frame says its own in `--field-inset`).
+    const inset = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--field-inset")) || FIELD_INSET;
+    const look = { cls: d.field ? "attached of-field" : "attached", minWidth: r.width, joint: [r], fieldText: d.field ? [r.left + inset] : [] };
     // A group in the window's right half drops its menu ending at its right edge.
-    m.openBelow(r, r.left + r.width / 2 > innerWidth / 2);
-    // Where the menu is wider than the group, the corner it overhangs is its own.
-    const mr = m.el.getBoundingClientRect();
-    if (mr.left < r.left - 1) m.el.classList.add("overhang-left");
-    if (mr.right > r.right + 1) m.el.classList.add("overhang-right");
-    // Its top edge opens where the group sits on it, so the two are one outline.
-    m.el.style.setProperty("--joint-left", `${r.left - mr.left}px`);
-    m.el.style.setProperty("--joint-width", `${r.width}px`);
-    if (d.field) for (const f of listOf(m.el.querySelector(".menu-item"))) {
-      const inset = parseFloat(getComputedStyle(m.el).getPropertyValue("--field-inset")) || FIELD_INSET;
-      m.el.style.setProperty("--field-text", `${Math.max(0, r.left + inset - f.getBoundingClientRect().left)}px`);
-    }
+    this.layer.show(items, anchorBelow(r, r.left + r.width / 2 > innerWidth / 2), look, menuSpec((e) => inBox(r, e.clientX, e.clientY), null, closed), false);
   }
 
   // Show `shown` in the dock (a list of at most one panel; none: none).
@@ -300,12 +280,6 @@ export class UIKit {
 function inBox(r, x, y) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; }
 
 // The box of the element listening for `e` (its `target…` facts).
-/** function boxOf(e: Ev) => DOMRect */
-function boxOf(e) {
-  const left = e.targetLeft, top = e.targetTop, width = e.targetWidth, height = e.targetHeight;
-  return { left, top, width, height, right: left + width, bottom: top + height, x: left, y: top };
-}
-
 // A list's state, by key: its selection, its scroll and height (as the
 // list last said), and where a dragged row would drop (a list of at most
 // one: none, no drag).

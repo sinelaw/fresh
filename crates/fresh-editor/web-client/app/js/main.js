@@ -21,7 +21,8 @@ import { Editing, selectWord, selectLine, setBlock, toggleFoldAt, wordAt, bracke
 import { Terminals } from "./terminal.js";
 import { UIKit } from "./ui.js";
 import { Chrome, pageView } from "./chrome.js";
-import { domBackend } from "../tree/dom.js";
+import { domBackend, listenWindow } from "../tree/dom.js";
+import { MenuLayer } from "./menu.js";
 import { Host } from "./host.js";
 import { Palette } from "./palette.js";
 import { Skins } from "./skins.js";
@@ -141,13 +142,12 @@ async function main() {
     showText: (name, text) => { app.showText(name, text); },
   };
   // The menu bar: a command's title (none: no such command), its key,
-  // running it, whether a check is on, and giving the keyboard back.
+  // running it, and whether a check is on.
   const menuEditor /*: MenuEditor */ = {
     title: (id) => found(app.commands.get(id)).map((c) => c.title).at(0) ?? null,
     keyLabel: (id) => keyboard.keyLabel(id),
     run: (id) => { app.run(id, undefined); },
     isOn: (kind, name) => app.isOn(kind, name),
-    focus: () => { app.focusPane(app.activePane); },
   };
   // The palette: where the active view is (to put it back after a
   // preview), go to a line, and the commands, buffers and files it lists.
@@ -415,6 +415,9 @@ async function main() {
   // The page (chrome.js), drawn from the parts once they are made; and the
   // input the keyboard types into, which it places.
   const chrome = new Chrome();
+  // The menus open on the page (one at a time): closing one gives the
+  // keyboard back to the editor.
+  const layer = new MenuLayer(chrome, () => { app.focusPane(app.activePane); }, listenWindow);
   const input = document.createElement("textarea");
   input.id = "input";
   input.setAttribute("spellcheck", "false");
@@ -440,12 +443,12 @@ async function main() {
     orchestrator: new Orchestrator(orchestratorEditor, hello.workspaces, hello.folders, hello.machines),
     skins: new Skins(skinsEditor, ws === null ? null : ws.id),
     editing: new Editing(editingEditor),
-    ui: new UIKit(uiEditor, chrome),
+    ui: new UIKit(uiEditor, chrome, layer),
     prompt,
     terminals,
     host,
     macros: new Macros(macrosEditor),
-    menubar: new MenuBar(menuEditor),
+    menubar: new MenuBar(menuEditor, layer, chrome),
     input,
     chrome,
     paneEditor,
@@ -459,7 +462,7 @@ async function main() {
   // workspace).
   /** const parts: PageParts */
   const parts = {
-    menubar: (b) => { b.place("menubar", app.menubar.host); },
+    menubar: (b) => { app.menubar.view(b); },
     title: () => ({ text: app.orchestrator.title(), title: app.keysSaid.workspace, open: () => { app.orchestrator.toggleDock(); } }),
     hint: () => app.keysSaid.hint,
     skin: () => ({ label: app.skins.label(), title: app.keysSaid.skin, pick: () => { app.skins.pick(); } }),
@@ -472,6 +475,7 @@ async function main() {
       b.place("prompt", prompt.el);
       app.popupView(b);
       app.ui.dialogs(b);
+      layer.view(b);
     },
     input,
     sizes: () => remembered.sizes,
