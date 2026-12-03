@@ -186,6 +186,11 @@ impl Workspace {
                         publish_diagnostics(&room, &docs, &diags, params)
                     }
                     lsp::ServerEvent::Notification(..) => {}
+                    // Every client keeps every file's, open or not (the
+                    // editor's `getAllDiagnostics`).
+                    lsp::ServerEvent::Published(uri, items) => room.broadcast(&json!({
+                        "ev": "lsp.published", "uri": uri, "items": items,
+                    })),
                     // Every client learns what it can ask of it; documents
                     // opened before it could be asked for their
                     // diagnostics are.
@@ -321,6 +326,8 @@ impl Workspace {
             "lsp": if trusted { self.lsp.languages() } else { vec![] },
             // Those started so far, as `lsp.status` reports them.
             "servers": self.lsp.status(),
+            // Every file's diagnostics so far (`lsp.published` after).
+            "published": self.lsp.published(),
         })
     }
 
@@ -754,10 +761,8 @@ impl Workspace {
         // as the editor's `spawnHostProcess` is (a Restricted level runs
         // what is on `PATH`), once the workspace was trusted here.
         let on_host = op == "proc.run" && m.get("host") == Some(&Value::Bool(true));
-        if !trusted
-            && !(on_host && self.trusted.load(Ordering::SeqCst))
-            && (matches!(op, "proc.run" | "proc.pipe") || op.starts_with("lsp."))
-        {
+        let allowed = trusted || (on_host && self.trusted.load(Ordering::SeqCst));
+        if !allowed && (matches!(op, "proc.run" | "proc.pipe") || op.starts_with("lsp.")) {
             fail!(
                 Untrusted,
                 "workspace is restricted: trust it to run processes, terminals and language servers"
@@ -3125,6 +3130,46 @@ mod tests {
             (ev["language"].clone(), ev["what"].clone()),
             (json!("python"), json!("inlayHint"))
         );
+    }
+
+    /// Diagnostics of a file no one has open reach every client and stay
+    /// with the workspace (`getAllDiagnostics`); an empty report drops it.
+    #[test]
+    fn every_files_diagnostics_are_kept_open_or_not() {
+        let (dir, orch, s) = app(true);
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("a.py"), "x = 1\n").unwrap();
+        std::fs::write(root.join("b.py"), "y = 2\n").unwrap();
+        let b = path_to_file_uri(&root.join("b.py")).unwrap();
+        assert!(s.lsp.start("python", &fake_lsp(json!({}))).is_some());
+        let (c, mut rx) = client(&orch);
+        // Started with a document of its language.
+        orch.dispatch(c, "doc.open", &json!({"path": "a.py"}))
+            .unwrap();
+        let item = json!({"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
+                          "severity": 2, "message": "unused", "source": "fake"});
+        let publish = |items: Value| {
+            fake_command(
+                &orch,
+                c,
+                "fake.notify",
+                json!(["textDocument/publishDiagnostics", {"uri": b, "diagnostics": items}]),
+            )
+        };
+        publish(json!([item]));
+        let ev = event(&mut rx, "lsp.published", Duration::from_secs(10)).unwrap();
+        assert_eq!(
+            (ev["uri"].clone(), ev["items"].clone()),
+            (json!(b), json!([item]))
+        );
+        assert_eq!(s.hello()["published"], json!({ b.clone(): [item] }));
+        publish(json!([]));
+        let ev = event(&mut rx, "lsp.published", Duration::from_secs(10)).unwrap();
+        assert_eq!(
+            (ev["uri"].clone(), ev["items"].clone()),
+            (json!(b), json!([]))
+        );
+        assert_eq!(s.hello()["published"], json!({}));
     }
 
     #[test]

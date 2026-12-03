@@ -35,7 +35,7 @@ use crate::workspace_server::host::root::Root;
 use anyhow::Result;
 use fresh_core::file_uri::{file_uri_to_path, path_to_file_uri};
 use serde_json::{json, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
@@ -59,6 +59,10 @@ pub enum ServerEvent<'a> {
     /// `initialize`, or registered or unregistered a capability.
     Offers,
     Ended,
+    /// Every server's diagnostics of the file at `uri` now (a server's
+    /// report replaces its own), open or not: what the editor's
+    /// `getAllDiagnostics` reads.
+    Published(&'a str, &'a [Value]),
 }
 
 /// How long a notification waits for room in the client's queue to a
@@ -137,6 +141,10 @@ struct Shared {
     /// folder is mounted elsewhere in it): the workspace names files by
     /// the host's paths, its servers by theirs.
     translation: Option<PathTranslation>,
+    /// Each file's diagnostics, by its URI (the host's) and the server
+    /// that reported them: every file a server reported on, as the editor
+    /// keeps them (`stored_push_diagnostics`).
+    published: Mutex<HashMap<String, BTreeMap<String, Vec<Value>>>>,
 }
 
 /// Every `file://` URI in `v` (values and keys: a `WorkspaceEdit`'s
@@ -390,6 +398,25 @@ impl Shared {
         ))
     }
 
+    /// Keep `server`'s report of the file at `uri` (its last replaces its
+    /// earlier one; an empty one leaves the file to the others): every
+    /// server's diagnostics of the file now.
+    fn publish(&self, uri: &str, server: &str, diagnostics: &Value) -> Vec<Value> {
+        let items = diagnostics.as_array().cloned().unwrap_or_default();
+        let mut published = self.published.lock().unwrap();
+        let file = published.entry(uri.to_string()).or_default();
+        if items.is_empty() {
+            file.remove(server);
+        } else {
+            file.insert(server.to_string(), items);
+        }
+        let all: Vec<Value> = file.values().flatten().cloned().collect();
+        if file.is_empty() {
+            published.remove(uri);
+        }
+        all
+    }
+
     /// `language`'s server ended: it says why, and what was asked of it
     /// fails now rather than when each times out.
     fn ended(&self, language: &str, server: &Server) {
@@ -458,6 +485,8 @@ impl Shared {
                 let mut params = json!({"uri": uri, "diagnostics": diagnostics});
                 self.to_host_paths(&mut params);
                 let uri = params["uri"].as_str().unwrap_or_default().to_string();
+                let all = self.publish(&uri, &server_name, &params["diagnostics"]);
+                (self.on_notify)(&language, ServerEvent::Published(&uri, &all));
                 // The client dropped a report older than what it last sent:
                 // this one is about that version, which the session knows
                 // by its own number.
@@ -1187,6 +1216,7 @@ impl Lsp {
             on_request,
             editors: Mutex::default(),
             translation: editor.path_translation.clone(),
+            published: Mutex::default(),
         });
         let hook: ServerRequestHook = {
             let shared = Arc::downgrade(&shared);
@@ -1554,6 +1584,20 @@ impl Lsp {
         json!(m
             .iter()
             .map(|(k, v)| (k.clone(), v.state()))
+            .collect::<serde_json::Map<_, _>>())
+    }
+
+    /// Every file's diagnostics the servers reported, open or not, by its
+    /// URI (the host's), each in the servers' terms (lines and UTF-16
+    /// columns): `{uri: [diagnostic]}`.
+    pub fn published(&self) -> Value {
+        let published = self.shared.published.lock().unwrap();
+        json!(published
+            .iter()
+            .map(|(uri, by)| (
+                uri.clone(),
+                json!(by.values().flatten().collect::<Vec<_>>())
+            ))
             .collect::<serde_json::Map<_, _>>())
     }
 }

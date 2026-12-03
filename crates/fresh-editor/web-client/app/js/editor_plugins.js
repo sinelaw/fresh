@@ -19,7 +19,6 @@ import { filePath, synced, whenSynced, whenAt, terminalOf } from "./buffer.js";
 import { commandOf, webKey } from "./keymap.js";
 import { asCommand } from "./commands.js";
 import { bufferHandle } from "./host.js";
-import { lspPosition } from "./app.js";
 import { pathToFileUri, fileUriToPath, syncMap, normalizeEntries } from "./wasm.js";
 import { givenPrompt, givenItem } from "./palette.js";
 import { insOp, delOp, movedRanges } from "./ot.js";
@@ -1192,15 +1191,11 @@ export class EditorPlugins {
       // The editor's own conversions (fresh-core, in the client's module).
       fileUriToPath: (uri) => fileUriToPath(app.wasm, uri),
       pathToFileUri: (p) => pathToFileUri(app.wasm, p),
-      // The language servers' diagnostics, by the URI each names its
-      // document by: those of the documents open here (the server sends a
-      // document's to the clients that have it open), each where its text
-      // is held (a position is read from the held text).
-      getAllDiagnostics: () => [...app.buffers.values()].flatMap((b) => listOf(b.lspUri).flatMap((uri) => b.decor.diagsIn(0, b.len + 1).flatMap((d) => {
-        const start = lspPosition(b, d.start);
-        const end = lspPosition(b, d.end);
-        if (start === null || end === null) return [];
-        return [{ uri, message: d.message, severity: d.severity, range: { start, end }, ...(d.source === null ? {} : { source: d.source }) }];
+      // The language servers' diagnostics of every file they reported on,
+      // open or not, by its URI, in their terms: kept by the server
+      // (`lsp.published`), as the editor keeps them.
+      getAllDiagnostics: () => [...app.published].flatMap(([uri, items]) => items.map((d) => ({
+        uri, message: d.message, severity: d.severity ?? null, range: d.range, ...(d.source === undefined || d.source === null ? {} : { source: d.source }),
       }))),
 
       getCursorPosition: () => listOf(app.view()).map((v) => v.primary.pos).at(0) ?? 0,

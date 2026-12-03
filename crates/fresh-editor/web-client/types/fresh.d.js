@@ -1049,6 +1049,7 @@
  *   terminals: TermInfo[],
  *   lsp: String[],
  *   servers: Dict<LspState>,
+ *   published: Dict<Object[]>,
  * } */
 
 // A command's argument: what the palette passes after a prefix, a

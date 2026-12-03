@@ -448,6 +448,11 @@ export class App {
     this.lspLanguages = new Set(ws.flatMap((w) => w.lsp));
     // Each language's server started so far, as `lsp.status` says.
     this.lspStatus = ws.map((w) => w.servers).at(0) ?? noStatus();
+    // Every file's diagnostics the language servers reported, open or not,
+    // by its URI, in their terms (`lsp.published`): the editor's
+    // `getAllDiagnostics`.
+    /** this.published: Map<String, Object[]> */
+    this.published = new Map(ws.flatMap((w) => Object.entries(w.published)));
     this.orchestrator = c.orchestrator;
     this.skins = c.skins;
     /** this.editing: Editing */
@@ -1835,6 +1840,10 @@ export class App {
       this.lspStatus = ev.status;
       this.host.emitStatus(ev.status);
       this.updateStatus();
+      return;
+    }
+    if (ev.ev === "lsp.published") {
+      if (ev.items.length === 0) this.published.delete(ev.uri); else this.published.set(ev.uri, ev.items);
       return;
     }
     if (ev.ev === "lsp.ended") {

@@ -544,7 +544,9 @@ is null for an untitled document saved as a file),
 `doc.deleted` (`{doc, info}`), `doc.changed_on_disk` (`{doc, info}`),
 `doc.reloaded` (`{doc, lost, info}`), `doc.info` (`{doc, info}`, after `doc.set`), `doc.indexing`, `doc.indexed`,
 `lsp.diagnostics` (`{doc, uri, version, items}`: `uri` is the one the
-language server names the document by), `term.data`, `term.size`, `term.exit`, `proc.exit`,
+language server names the document by), `lsp.published` (`{uri, items}`:
+every server's diagnostics of a file now, open or not, in the servers'
+terms; `hello` carries them all, as `published`), `term.data`, `term.size`, `term.exit`, `proc.exit`,
 `fs.changed`, `workspace.trusted` (with the available language servers),
 `lsp.status` (`{status}`, after a server was restarted or stopped, or said
 what it offers; `hello` carries it too, as `servers`),
