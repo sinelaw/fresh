@@ -1,12 +1,26 @@
 // A view in compose mode, drawn as a web document: headings, paragraphs the
 // browser wraps, lists, quotes, code blocks and tables, in a proportional
-// font. The structure comes from `nodes` decorations (a plugin declares it;
-// nothing here knows Markdown); a line in no node is a paragraph of its own.
+// font. The structure is what the buffer's plugin declares each line to be
+// (`addDocumentLine`; nothing here knows Markdown): a line that `continues`
+// joins the block above when it can (a paragraph line a paragraph or a
+// list item, a quote line a quote as deep, a code or table line a block of
+// its kind); a line that `underlines` joins a paragraph above as its
+// underline, all markup, making it a heading; every other line starts a
+// block; a line with no document line is a paragraph of its own. A list
+// item sits at its source indent. No line is drawn before the buffer's
+// plugins have had it (`render`'s `pending`).
+//
+// The blocks take the place of the buffer's compose-only conceals, soft
+// breaks, virtual lines and virtual text (they draw the same document in
+// character cells); its overlays still style the text, and decorations for
+// every mode still draw. A line's markup is hidden (or drawn as its
+// `text`), except on a line holding a cursor, where it shows as written,
+// dim.
 //
 // Every drawn piece of source text is a span carrying its first byte
 // (`data-p`) whose text is that source substring (a joined line break draws
-// as a space: one byte either way). A concealed range draws as a span with
-// its range (`data-at`, `data-e`) and its replacement; a line with nothing
+// as a space: one byte either way). Hidden markup (or a conceal) draws as a
+// span with its range (`data-at`, `data-e`) and its text; a line with nothing
 // to show gets a zero-width anchor (`data-a`). The spans, in byte order, are
 // the map between bytes and the page: a caret is a collapsed Range at a
 // byte's text offset, and a point is a byte through the browser's
@@ -17,22 +31,29 @@
 // block down to what fills the view, measures each line's top once after
 // writing, and translates the document so the scroll position is at the top.
 //
+// The scrollbar is the document's: each block's height is kept in the
+// view's DocIndex (docindex.js) and the view's place read from their sums.
+// A block is laid out unseen and measured only when what it draws changed
+// (`size`): its lines' text, their declarations or decorations, a fold
+// over it, a cursor entering or leaving it (its markup shows), or the
+// width. An edit asks the plugins again only for the lines it touched
+// (editor_plugins.js); a view opened asks once for every line.
+//
 // Folds are the view's, as in a source view: a fold hides the lines after
 // its first. A block offers one over what belongs to it: a heading its
 // section, an item or quote the deeper ones after it, a code block or table
 // its lines after the first shown. A joined block holding a fold's first
 // line is drawn whole (its lines read as one).
 
-import { byteLen, byteToIdx } from "./utf8.js";
-import { applies, revealed } from "./layout.js";
-import { EMPTY, synAt, cssFor, styleKey, drawnOf, asMarkup, cssOf } from "./paint.js";
+import { byteLen, byteToIdx, isLow } from "./utf8.js";
+import { applies, active } from "./layout.js";
+import { synAt, cssFor, styleKey, drawnOf, restyler, asMarkup, cssOf, linkAttrs, EMPTY } from "./paint.js";
 import { within, escapeHtml } from "./dom.js";
 import { poolOf, take, sameDrawn } from "./pool.js";
-import { some, listOf, found } from "./maybe.js";
+import { some, listOf } from "./maybe.js";
+import { refresh } from "./docindex.js";
 
-// Node types that live inside a block rather than being one.
-const PART = new Set(["row", "cell"]);
-// Block types that keep their lines (the others are joined into one run).
+// Block kinds that keep their lines (the others are joined into one run).
 const LINES = new Set(["code", "table"]);
 // Pixels kept clear left (and right) of the document for fold toggles.
 const FOLD_MARGIN = 40;
@@ -40,11 +61,30 @@ const FOLD_MARGIN = 40;
 const PLAIN = styleKey(EMPTY);
 const anchor = (p) => `<span data-a="${p}">​</span>`;
 
-// A table's row nodes and cell nodes by line, typed.
-/** function noNodeAt() => Map<Number, DocNode> */
-function noNodeAt() { return new Map(); }
-/** function noNodesAt() => Map<Number, DocNode[]> */
-function noNodesAt() { return new Map(); }
+// Whether view `v` is drawn as a document: a compose view of a buffer
+// whose plugin declares its document lines.
+/** function drawsDocument(v: View) => Boolean */
+export function drawsDocument(v) { return v.mode === "compose" && v.buf.decor.hasDocLines(); }
+
+// Whether decoration `d` (a conceal, soft break, inline text or virtual
+// line) lays out the text of view `v`: as its mode has it, but in a
+// document only one for every mode (the blocks take the compose-only
+// ones' place).
+/** function laysOut(v: View, d: {when: String}) => Boolean */
+export function laysOut(v, d) { return drawsDocument(v) ? d.when === "always" : applies(d, v.mode); }
+
+// Whether document line `line` joins the block of line `above` (its
+// document line; none: it has none), as `addDocumentLine` says.
+/** function joins(above: DocLine[], line: DocLine) => Boolean */
+function joins(above, line) {
+  if (!line.continues) return false;
+  return above.some((a) => {
+    if (line.kind === "paragraph") return a.kind === "paragraph" || a.kind === "item";
+    if (line.kind === "quote") return a.kind === "quote" && a.depth === line.depth;
+    if (LINES.has(line.kind)) return a.kind === line.kind;
+    return false;
+  });
+}
 
 // A drawn piece of the document: text (`p`, its bytes), an anchor (`a`,
 // a position drawing nothing) or a concealed range drawn as other text
@@ -83,17 +123,28 @@ function noDrawn() { return []; }
 /** function noLineTops() => LineTop[] */
 function noLineTops() { return []; }
 
-// No fold there; no document node there.
+// No fold there.
 /** const NO_FOLD: Range | Null */
 const NO_FOLD = null;
-/** const NO_NODE: DocNode | Null */
-const NO_NODE = null;
 
 // Decorations by line, and inline texts by position and side, typed.
 /** function noLines() => Map<Number, VirtualLine[]> */
 function noLines() { return new Map(); }
 /** function noInlines() => Map<String, InlineText[]> */
 function noInlines() { return new Map(); }
+// Document lines and blocks by line, typed.
+/** function noDocLines() => Map<Number, DocLine[]> */
+function noDocLines() { return new Map(); }
+/** function noBlocks() => Map<Number, DocBlock> */
+function noBlocks() { return new Map(); }
+/** function noUps() => Map<Number, Boolean> */
+function noUps() { return new Map(); }
+// The blocks drawn, typed.
+/** function noDocBlocks() => DocBlock[] */
+function noDocBlocks() { return []; }
+// What hides or replaces source text in a line: a conceal's or markup's
+// range, its text and its text's styled parts.
+/** type Hide = {start: Number, end: Number, text: String, parts: TextPart[]} */
 
 // The fold hiding line `li` (of `folds`, keeping lines up to `keeps`
 // each) and the last line it keeps (none: the line shows).
@@ -114,24 +165,65 @@ function shownFrom(ctx, k, dir) {
   return k;
 }
 
-// The block holding line `li`: its node (or none) and its lines.
-function blockAt(ctx, li) {
-  const { L, d } = ctx;
-  const nodes = d.nodesIn(L.starts[li], L.lineEnd(li) + 1).filter((n) => !PART.has(n.type) && applies(n, ctx.mode));
-  // The one starting first (the first of those at one start).
-  for (const best of [...nodes].sort((a, b) => a.start - b.start).slice(0, 1)) {
-    const f = L.indexOf(best.start), l = L.indexOf(best.end);
-    return { node: some(best), first: f < 0 ? 0 : Math.min(f, li), last: l < 0 ? L.count - 1 : Math.max(l, li) };
-  }
-  return { node: NO_NODE, first: li, last: li };
+// Line `li`'s document line (none: it has none), found once a frame.
+function docAt(ctx, li) {
+  const hit = ctx.docs.get(li);
+  if (hit !== undefined) return hit;
+  const x = ctx.d.docLineAt(ctx.L.starts[li]);
+  ctx.docs.set(li, x);
+  return x;
+}
+// Whether line `li` joins the block of the line above it, found once a
+// frame: as a paragraph's underline, or as its kind continues one; nothing
+// joins below an underline.
+function joinsAbove(ctx, li) {
+  const hit = ctx.ups.get(li);
+  if (hit !== undefined) return hit;
+  const x = li > 0 && !underlined(ctx, li - 1) && (underlined(ctx, li) || docAt(ctx, li).some((line) => joins(docAt(ctx, li - 1), line)));
+  ctx.ups.set(li, x);
+  return x;
+}
+// Whether line `li` is an underline (`underlines`) joined to a paragraph
+// right above it, found once a frame.
+function underlined(ctx, li) {
+  const hit = ctx.unders.get(li);
+  if (hit !== undefined) return hit;
+  const x = li > 0 && docAt(ctx, li).some((line) => line.underlines > 0) && docAt(ctx, li - 1).length > 0
+    && !underlined(ctx, li - 1) && headAbove(ctx, li).some((h) => h.kind === "paragraph");
+  ctx.unders.set(li, x);
+  return x;
+}
+// The document line heading the block of the line above `li` (looking
+// only upwards, so the block need not be known below).
+function headAbove(ctx, li) {
+  let k = li - 1;
+  while (joinsAbove(ctx, k)) k--;
+  return docAt(ctx, k);
 }
 
-// A block of the document: its Markdown node (none: plain lines) and its
-// first and last line.
-/** type DocBlock = {node: DocNode | Null, first: Number, last: Number} */
-// Its node, as a list of at most one.
-/** function nodeOf(b: DocBlock) => DocNode[] */
-function nodeOf(b) { return listOf(b.node); }
+// The block holding line `li`: its first line's document line (none: a
+// line with none, a paragraph of its own) and its lines; found once a
+// frame.
+function blockAt(ctx, li) {
+  const hit = ctx.blocks.get(li);
+  if (hit !== undefined) return hit;
+  let first = li, last = li;
+  while (joinsAbove(ctx, first)) first--;
+  while (last + 1 < ctx.L.count && joinsAbove(ctx, last + 1)) last++;
+  // A paragraph underlined is a heading of the underline's level.
+  const under = underlined(ctx, last) ? docAt(ctx, last) : [];
+  /** const blk: DocBlock */
+  const blk = { head: docAt(ctx, first).map((h) => (under.length > 0 ? { ...h, kind: "heading", level: under[0].underlines } : h)), first, last };
+  for (let k = first; k <= last; k++) ctx.blocks.set(k, blk);
+  return blk;
+}
+
+// A block of the document: its first line's document line (none: a line
+// with none) and its first and last line.
+/** type DocBlock = {head: DocLine[], first: Number, last: Number} */
+// Its first line's document line, as a list of at most one.
+/** function nodeOf(b: DocBlock) => DocLine[] */
+function nodeOf(b) { return b.head; }
 
 // A height the block surely has at least, from line `from` on: a line
 // draws at least a line height; a code block's fences and a table's
@@ -140,8 +232,8 @@ function atLeastHeight(ctx, blk, lh, from) {
   for (const node of nodeOf(blk)) {
     let n = 0;
     for (let k = from; k <= blk.last; k++) if (ctx.hidden(k).length === 0) n++;
-    if (node.type === "code") n -= 2;
-    if (node.type === "table") n -= 1;
+    if (node.kind === "code") n -= 2;
+    if (node.kind === "table") n -= 1;
     return Math.max(0, n) * lh;
   }
   return from > blk.last ? 0 : lh;
@@ -152,10 +244,24 @@ function vline(x) {
   return `<div class="vline"${st ? ` style="${st}"` : ""}>${escapeHtml(x.text || "")}​</div>`;
 }
 
-function concealHTML(c) {
-  const st = cssOf(drawnOf(c.style));
-  const body = c.text === "\n" ? "<br>" : escapeHtml(c.text);
-  return `<span class="cc" data-at="${c.start}" data-e="${c.end}"${st ? ` style="${st}"` : ""}>${body}</span>`;
+// Hidden text drawn as its text (in style `base`, its parts styled their
+// way, the last covering a byte winning; a line break as one).
+/** function concealHTML(c: Hide, base: Drawn) => String */
+function concealHTML(c, base) {
+  let body = "";
+  if (c.text === "\n") body = "<br>";
+  else {
+    const len = byteLen(c.text);
+    const cuts = [...new Set([0, len, ...c.parts.flatMap((p) => [p.start, p.end]).filter((n) => n > 0 && n < len)])].sort((a, b) => a - b);
+    for (let k = 0; k + 1 < cuts.length; k++) {
+      const a = cuts[k], z = cuts[k + 1];
+      const part = c.parts.filter((p) => p.start <= a && a < p.end).at(-1);
+      const st = cssOf(part === undefined ? base : restyler(part.style)(base));
+      const piece = escapeHtml(c.text.slice(byteToIdx(c.text, a), byteToIdx(c.text, z)));
+      body += st ? `<span style="${st}">${piece}</span>` : piece;
+    }
+  }
+  return `<span class="cc" data-at="${c.start}" data-e="${c.end}">${body}</span>`;
 }
 
 // hidden(li): the fold hiding line `li` and the last line it keeps
@@ -163,7 +269,7 @@ function concealHTML(c) {
 function hider(ctx) {
   const keeps = ctx.folds.map((f) => {
     const sb = blockAt(ctx, f.start);
-    return nodeOf(sb).some((n) => !LINES.has(n.type)) ? Math.max(f.start, sb.last) : f.start;
+    return nodeOf(sb).some((n) => !LINES.has(n.kind)) ? Math.max(f.start, sb.last) : f.start;
   });
   return (li) => hiddenBy(ctx.v.folds, keeps, li);
 }
@@ -174,13 +280,14 @@ function foldOf(ctx, blk, probe) {
   const nodes = nodeOf(blk);
   if (nodes.length === 0) return NO_FOLD;
   const n = nodes[0];
-  if (n.type === "code") return blk.last - blk.first >= 3 ? some({ start: blk.first + 1, end: blk.last }) : NO_FOLD;
-  if (n.type === "table") return blk.last - blk.first >= 2 ? some({ start: blk.first, end: blk.last }) : NO_FOLD;
+  if (n.kind === "code") return blk.last - blk.first >= 3 ? some({ start: blk.first + 1, end: blk.last }) : NO_FOLD;
+  if (n.kind === "table") return blk.last - blk.first >= 2 ? some({ start: blk.first, end: blk.last }) : NO_FOLD;
+  if (n.kind !== "heading" && n.kind !== "item" && n.kind !== "quote") return NO_FOLD;
   // A heading's section runs to the next heading as high; an item or a
   // quote holds the deeper ones after it. Blank lines in between belong.
-  const child = (b) => n.type === "heading"
-    ? !nodeOf(b).some((x) => x.type === "heading" && x.level <= n.level)
-    : nodeOf(b).some((x) => x.type === n.type && x.depth > n.depth);
+  const child = (b) => n.kind === "heading"
+    ? !nodeOf(b).some((x) => x.kind === "heading" && x.level <= n.level)
+    : nodeOf(b).some((x) => x.kind === n.kind && (n.kind === "item" ? x.indent > n.indent : x.depth > n.depth));
   let end = -1;
   for (let k = blk.last + 1; k < L.count;) {
     const b = blockAt(ctx, k);
@@ -205,16 +312,16 @@ function walk(ctx, a, z, syn) {
     const text = L.lines[li], ls = L.starts[li], le = L.lineEnd(li);
     const { act, rev, inl } = ctx.lineInfo(li);
     const spans = syn(li);
-    let run = "", at = 0, key = "", style = "";
+    let run = "", at = 0, key = "", style = "", link = "";
     const flush = () => {
       if (!run) return;
-      out += `<span data-p="${at}"${style ? ` style="${style}"` : ""}>${escapeHtml(run)}</span>`;
+      out += `<span data-p="${at}"${style ? ` style="${style}"` : ""}${link}>${escapeHtml(run)}</span>`;
       shown = true;
       run = "";
     };
     const put = (ch, p, st) => {
       const k = styleKey(st);
-      if (k !== key || !run) { flush(); key = k; style = k === PLAIN ? "" : cssFor(st, k); at = p; }
+      if (k !== key || !run) { flush(); key = k; style = k === PLAIN ? "" : cssFor(st, k); link = linkAttrs(st); at = p; }
       run += ch;
     };
     const inline = (p, side) => {
@@ -242,7 +349,7 @@ function walk(ctx, a, z, syn) {
       const c = concealAt(b);
       if (c) {
         flush();
-        out += concealHTML(c);
+        out += concealHTML(c, styleAt(b, i));
         if (c.text) shown = true;
         b = c.end;
         if (b > le) { jumped = true; break; }
@@ -261,17 +368,19 @@ function walk(ctx, a, z, syn) {
       inline(le, "b");
       inline(le, "a");
       if (z > le && L.hasNewline(li)) {
-        // The line break inside a joined block.
-        const c = concealAt(le);
+        // The line break inside a joined block (before an underline, the
+        // underline's markup: hidden with it, or shown with it).
+        const next = ctx.lineInfo(li + 1);
+        const c = concealAt(le) ?? next.act.find((x) => x.start === le) ?? null;
         if (c) {
           flush();
-          out += concealHTML(c);
+          out += concealHTML(c, styleAt(le, i));
           if (c.text) shown = true;
           b = c.end;
           li = L.indexOf(b);
           continue;
         }
-        put(" ", le, styleAt(le, i));
+        put(" ", le, next.rev.some((x) => x.start === le) ? asMarkup(styleAt(le, i)) : styleAt(le, i));
       }
     }
     flush();
@@ -300,27 +409,42 @@ function context(v) {
   const vlines = (li) => {
     const hit = vlineCache.get(li);
     if (hit !== undefined) return hit;
-    const x = d.linesIn(L.starts[li], L.lineEnd(li) + 1).filter((l) => applies(l, v.mode));
+    const x = d.linesIn(L.starts[li], L.lineEnd(li) + 1).filter((l) => laysOut(v, l));
     vlineCache.set(li, x);
     return x;
   };
+  // The frame's document lines and blocks, found as asked.
+  const base = { v, L, d, mode: v.mode, folds, docs: noDocLines(), blocks: noBlocks(), ups: noUps(), unders: noUps() };
   const lineCache = new Map();
-  // A line's active conceals (sorted, the longest first at one start),
-  // the revealed ones (drawn dim) and its inline texts by position.
+  // What a line hides (its active conceals and, unless a cursor is on
+  // it, its markup; sorted, the longest first at one start), its markup
+  // shown as written (drawn dim) and its inline texts by position.
   const lineInfo = (li) => {
     const hit = lineCache.get(li);
     if (hit !== undefined) return hit;
     const ls = L.starts[li], le = L.lineEnd(li);
-    const act = [], rev = [];
+    /** const act: Hide[] */
+    const act = [];
+    /** const rev: Range[] */
+    const rev = [];
     for (const c of d.concealsIn(ls, le + 1)) {
-      if (c.end <= c.start || !applies(c, v.mode)) continue;
-      if (revealed(c, cursors)) rev.push(c);
-      else act.push(c);
+      if (c.end > c.start && laysOut(v, c) && active(c, cursors)) act.push({ start: c.start, end: c.end, text: c.text, parts: c.parts });
+    }
+    const here = cursors.some((c) => c >= ls && c <= le);
+    // An underline joined to its paragraph is all markup, from the line
+    // break before it.
+    const marks = (line) => (underlined(base, li) ? [{ start: ls - 1, end: le, text: "" }] : line.markup);
+    for (const line of docAt(base, li)) {
+      for (const m of marks(line)) {
+        if (m.end <= m.start) continue;
+        if (here) rev.push({ start: m.start, end: m.end });
+        else act.push({ start: m.start, end: m.end, text: m.text, parts: [] });
+      }
     }
     act.sort((a, b) => (a.start !== b.start ? a.start - b.start : b.end - a.end));
     const inl = noInlines();
     for (const t of d.inlinesIn(ls, le + 1)) {
-      if (!applies(t, v.mode) || t.pos < ls || t.pos > le) continue;
+      if (!laysOut(v, t) || t.pos < ls || t.pos > le) continue;
       const k = `${t.pos}${t.side === "after" ? "a" : "b"}`;
       inl.set(k, [...(inl.get(k) ?? []), t]);
     }
@@ -330,7 +454,6 @@ function context(v) {
   };
   // The folds hide lines by the blocks they fold, which takes only the
   // view, its text and its decorations (as `hiding` asks).
-  const base = { v, L, d, mode: v.mode, folds };
   const hidden = hider(base);
   return { base, v, L, d, o, cursors, folds, vlines, lineInfo, mode: v.mode, hidden };
 }
@@ -339,32 +462,68 @@ function context(v) {
 export function hiding(v, li) {
   /** const folds: Range[] */
   const folds = v.folds;
-  return hider({ v, L: v.buf.held, d: v.buf.decor, mode: v.mode, folds })(li);
+  return hider({ v, L: v.buf.held, d: v.buf.decor, mode: v.mode, folds, docs: noDocLines(), blocks: noBlocks(), ups: noUps(), unders: noUps() })(li);
 }
 
 // The fold the block holding line `li` offers: {start, end} lines, or null.
 export function foldRange(v, li) {
-  const ctx = { v, L: v.buf.held, d: v.buf.decor, mode: v.mode };
+  /** const folds: Range[] */
+  const folds = v.folds;
+  const ctx = { v, L: v.buf.held, d: v.buf.decor, mode: v.mode, folds, docs: noDocLines(), blocks: noBlocks(), ups: noUps(), unders: noUps() };
   return foldOf(ctx, blockAt(ctx, li), false);
 }
 
-// A table block `blk` of node `n`; `tog`: its fold toggle.
-function tableHTML(ctx, blk, n, tog) {
-  const { L, d } = ctx;
-  const parts = d.nodesIn(n.start, n.end + 1).filter((x) => PART.has(x.type) && applies(x, ctx.mode));
-  const rows = noNodeAt(), cells = noNodesAt();
-  for (const x of parts) {
-    const li = L.indexOf(x.start);
-    if (x.type === "row") rows.set(li, x);
-    else cells.set(li, [...(cells.get(li) ?? []), x]);
+// Blocks `blocks` drawn, each with the virtual lines above and below its
+// lines, an element reused from `pool` where its HTML is unchanged; and
+// each block's group: its element and all the elements drawn for it.
+/** type Group = {el: El, els: El[]} */
+function drawBlocks(ctx, blocks, pool) {
+  const drawn = [];
+  /** const groups: Group[] */
+  const groups = [];
+  for (const blk of blocks) {
+    const at = drawn.length;
+    for (let k = blk.first; k <= blk.last; k++) for (const x of ctx.vlines(k)) if (x.above) drawn.push(take(pool, vline(x)));
+    const b = take(pool, blockHTML(ctx, blk));
+    drawn.push(b);
+    for (let k = blk.first; k <= blk.last; k++) for (const x of ctx.vlines(k)) if (!x.above) drawn.push(take(pool, vline(x)));
+    groups.push({ el: b.el, els: drawn.slice(at).map((d) => d.el) });
   }
+  return { drawn, groups };
+}
+
+// The height element `el` adds to the document: its box and its margins
+// (the document being a column whose margins do not collapse).
+/** function outerHeight(el: El) => Number */
+function outerHeight(el) {
+  const cs = getComputedStyle(el);
+  return el.getBoundingClientRect().height + parseFloat(cs.marginTop) + parseFloat(cs.marginBottom);
+}
+
+// Where group `g` begins: its first element's top less its margin, in
+// px below `y0`.
+/** function groupTop(g: Group, y0: Number) => Number */
+function groupTop(g, y0) { return g.els[0].getBoundingClientRect().top - y0 - parseFloat(getComputedStyle(g.els[0]).marginTop); }
+
+// A table block `blk`; `tog`: its fold toggle. Its columns' alignment is
+// its delimiter row's.
+function tableHTML(ctx, blk, tog) {
+  const { L } = ctx;
+  const lineOf = (k) => docAt(ctx.base, k);
   let ncol = 1;
-  for (const list of cells.values()) { list.sort((a, b) => a.start - b.start); ncol = Math.max(ncol, list.length); }
+  /** let align: (String | Null)[] */
+  let align = [];
+  for (let k = blk.first; k <= blk.last; k++) {
+    for (const x of lineOf(k)) {
+      ncol = Math.max(ncol, x.cells.length);
+      if (x.row === "delimiter") align = x.align;
+    }
+  }
   let html = `<table class="doc-table"><tbody>`;
   for (let k = blk.first; k <= blk.last; k++) {
     if (ctx.hidden(k).length > 0) continue;
     const ls = L.starts[k], le = L.lineEnd(k);
-    const list = cells.get(k) ?? [];
+    const list = lineOf(k).flatMap((x) => x.cells);
     // The fold toggle sits in the first cell drawn, placed by the table.
     const t = tog;
     tog = "";
@@ -375,12 +534,12 @@ function tableHTML(ctx, blk, n, tog) {
       html += `<tr class="raw"><td class="l" colspan="${ncol}">${t}${r.html}${r.shown ? "" : anchor(le)}</td></tr>`;
       continue;
     }
-    const tag = found(rows.get(k)).some((r) => r.header) ? "th" : "td";
+    const tag = lineOf(k).some((x) => x.row === "header") ? "th" : "td";
     html += "<tr>";
     list.forEach((c, i) => {
       const a = i === 0 ? ls : c.start, z = i + 1 < list.length ? list[i + 1].start : le;
       const r = walk(ctx, a, z, NO_SYNTAX);
-      const al = n.align.slice(i, i + 1).flatMap((x) => listOf(x)).map((x) => ` style="text-align:${x}"`).at(0) ?? "";
+      const al = align.slice(i, i + 1).flatMap((x) => listOf(x)).map((x) => ` style="text-align:${x}"`).at(0) ?? "";
       html += `<${tag} class="l"${al}>${i === 0 ? t : ""}${r.html}${r.shown ? "" : anchor(z)}</${tag}>`;
     });
     for (let i = list.length; i < ncol; i++) html += `<${tag}></${tag}>`;
@@ -401,7 +560,7 @@ function blockHTML(ctx, blk) {
   const joined = () => { const r = walk(ctx, ls, le, NO_SYNTAX); return tog + r.html + (r.shown ? "" : anchor(le)) + more; };
   if (nodes.length === 0) return `<p class="l">${joined()}</p>`;
   const n = nodes[0];
-  const type = n.type;
+  const type = n.kind;
   if (type === "heading") {
     const lv = Math.max(1, Math.min(6, n.level || 1));
     return `<h${lv} class="l">${joined()}</h${lv}>`;
@@ -409,7 +568,7 @@ function blockHTML(ctx, blk) {
   if (type === "item") {
     const m = n.marker || "•";
     const cls = m === "☑" ? " done" : m === "☐" ? " todo" : /\d/.test(m) ? " num" : "";
-    return `<div class="doc-li" style="--depth:${n.depth || 0}"><div class="l"><span class="mk${cls}">${escapeHtml(m)}</span>${joined()}</div></div>`;
+    return `<div class="doc-li" style="--indent:${n.indent}"><div class="l"><span class="mk${cls}">${escapeHtml(m)}</span>${joined()}</div></div>`;
   }
   if (type === "quote") return `<blockquote class="l" style="--depth:${n.depth || 1}">${joined()}</blockquote>`;
   if (type === "rule") return `<div class="doc-hr l">${joined()}</div>`;
@@ -426,7 +585,7 @@ function blockHTML(ctx, blk) {
       }
       return html + (folded ? `<div class="ln">${more}</div>` : "") + "</div>";
   }
-  if (type === "table") return tableHTML(ctx, blk, n, tog);
+  if (type === "table") return tableHTML(ctx, blk, tog);
   return `<p class="l">${joined()}</p>`;
 }
 
@@ -454,15 +613,28 @@ export class DocView {
   constructor() {
     this.el = document.createElement("div");
     this.el.className = "doc";
-    this.el.innerHTML = `<div class="doc-content"><div class="doc-body"></div><div class="doc-carets"></div></div>`;
+    this.el.innerHTML = `<div class="doc-content"><div class="doc-body"></div><div class="doc-carets"></div></div><div class="doc-sizer"><div class="doc-content"><div class="doc-body"></div></div></div>`;
     this.content = within(this.el, ".doc-content");
     this.body = within(this.el, ".doc-body");
     this.caretsEl = within(this.el, ".doc-carets");
+    // Where the blocks whose height changed are laid out unseen to be
+    // measured (`size`); the document's height and its top padding; where
+    // the first block drawn begins, in document px.
+    this.sizerContent = within(this.el, ".doc-sizer .doc-content");
+    this.sizerBody = within(this.el, ".doc-sizer .doc-body");
+    this.total = 0;
+    this.padTop = 0;
+    this.firstTop = 0;
+    // Where the view is in the document (a list of at most one: none
+    // while the document is not laid out): the scrollbar's thumb.
+    /** this.place: {at: Number, size: Number}[] */
+    this.place = [];
     this.drawn = noDrawn(); // the drawn blocks and rows, with their HTML
     this.caretsHtml = ""; // the carets drawn
     this.map = noPieces(); // drawn pieces in byte order
     this.dom = noPieces(); // the same, in document order
     this.lineY = noLineTops(); // each drawn line's top, in order, in document px
+    this.blocks = noDocBlocks(); // the blocks drawn
     this.sy = 0; // the scroll position, in document px
     this.want = "none"; // keep the primary cursor in view: "keep", "center" or "none"
     this.moved = 0; // how far the last frame went past the asked scroll, in px
@@ -471,6 +643,8 @@ export class DocView {
 
   clear() {
     this.body.textContent = "";
+    this.sizerBody.textContent = "";
+    this.place = [];
     this.caretsEl.textContent = "";
     this.caretsHtml = "";
     this.drawn = [];
@@ -481,7 +655,13 @@ export class DocView {
 
   // ---------------------------------------------------------------- frame
 
-  render(v) {
+  // A frame: `pending(lines)` gives those of `lines` whose document lines
+  // are still to come from the buffer's plugins (editor_plugins.js). A
+  // frame that would draw one is not drawn (the last stays as it was)
+  // and gives the lines to offer, `drawn` false; the frame drawn once
+  // they are declared draws them. The document's height waits (the thumb
+  // kept) for every line's declaration.
+  render(v, pending) {
     const pane = v.pane;
     const { cw, lh } = pane.metrics();
     const g = pane.geometry(v);
@@ -489,28 +669,89 @@ export class DocView {
     const room = pane.textWidth() - 2 * FOLD_MARGIN;
     const w = `${Math.max(10 * cw, Math.min(g.width * cw, room))}px`;
     if (this.content.style.width !== w) this.content.style.width = w;
+    if (this.sizerContent.style.width !== w) this.sizerContent.style.width = w;
     const ctx = context(v);
     // A frame is normally one pass; a jump (keeping a far cursor in view)
     // or an offset beyond what was drawn takes another, from the new top.
+    // A pass that would draw a pending line puts back what was drawn.
+    const before = { drawn: this.drawn, dom: this.dom, map: this.map, lineY: this.lineY, blocks: this.blocks, want: this.want, sy: this.sy, firstTop: this.firstTop, top: v.top, topPx: v.topPx, scrolledTo: v.scrolledTo };
     let last;
     this.moved = 0;
     for (let pass = 0; pass < 4; pass++) {
-      last = this.pass(v, ctx, lh);
+      last = this.pass(v, ctx, lh, pending);
+      if (last.wait.length > 0) {
+        if (!sameDrawn(before.drawn, this.drawn)) this.body.replaceChildren(...before.drawn.map((d) => d.el));
+        this.drawn = before.drawn; this.dom = before.dom; this.map = before.map; this.lineY = before.lineY; this.blocks = before.blocks; this.want = before.want; this.sy = before.sy; this.firstTop = before.firstTop;
+        v.setDocTop(before.top, before.topPx);
+        v.scrolledTo = before.scrolledTo;
+        return { drawn: false, wait: last.wait };
+      }
       if (!last.again) break;
     }
+    const wait = this.size(v, ctx, w, lh, pending);
     // Writes only from here: the translation and the carets.
     this.content.style.transform = `translateY(${-this.sy}px)`;
     let html = "";
-    if (pane.active) {
+    if (pane.active && v.opts.cursors) {
       for (const c of last.carets) html += `<div class="caret" style="left:${c.x}px;top:${c.y}px;height:${c.h}px"></div>`;
     }
     if (this.caretsHtml !== html) { this.caretsEl.innerHTML = html; this.caretsHtml = html; }
+    return { drawn: true, wait };
   }
 
-  pass(v, ctx, lh) {
+  // The document's height kept (view `v`'s DocIndex): the blocks whose
+  // drawing changed since (their lines edited or redeclared, their
+  // decorations, a fold over them, a cursor come or gone; every block
+  // when the width or line height changed) laid out unseen and measured,
+  // nothing else. Then where the view is in it, for the scrollbar: the
+  // height above the first block drawn, plus how far the view is below
+  // that block's start. Gives the lines pending (measured once they are
+  // declared).
+  size(v, ctx, w, lh, pending) {
+    const { L } = ctx;
+    if (!v.buf.full) { this.place = []; return []; }
+    const ix = v.docIndex;
+    if (!ix.ready) ix.reset(L.count);
+    const key = `${w}:${lh}`;
+    if (ix.key !== key) { ix.dirtyAll(); ix.key = key; }
+    ix.cursorsAt(L, ctx.d, ctx.cursors);
+    ix.foldsAre(v.folds);
+    const shows = (b) => { for (let k = b.first; k <= b.last; k++) if (ctx.hidden(k).length === 0) return true; return false; };
+    const wait = refresh(ix, (li) => blockAt(ctx.base, li), pending, shows, (blocks) => this.measure(ctx, blocks));
+    if (wait.length > 0) return wait;
+    const cs = getComputedStyle(this.content);
+    this.padTop = parseFloat(cs.paddingTop);
+    this.total = this.padTop + ix.total() + parseFloat(cs.paddingBottom);
+    const h = v.pane.size.h > 0 ? v.pane.size.h : v.pane.surfaceEl.clientHeight;
+    const y = this.padTop + ix.before(this.blocks[0].first) + this.sy - this.firstTop;
+    this.place = [{ at: Math.max(0, Math.min(1, y / Math.max(1, this.total))), size: Math.min(1, h / Math.max(1, this.total)) }];
+    return [];
+  }
+
+  // Blocks `blocks`' heights: laid out unseen, each with its virtual lines.
+  /** method measure(ctx: Object, blocks: DocBlock[]) => Number[] */
+  measure(ctx, blocks) {
+    if (blocks.length === 0) return [];
+    const { drawn, groups } = drawBlocks(ctx, blocks, poolOf(noDrawn()));
+    this.sizerBody.replaceChildren(...drawn.map((d) => d.el));
+    const hs = groups.map((g) => g.els.reduce((sum, el) => sum + outerHeight(el), 0));
+    this.sizerBody.textContent = "";
+    return hs;
+  }
+
+  // View `v`'s top for the scrollbar's place `f` (a fraction of the
+  // document's height): the block there and how far into it (a list of
+  // at most one: none while the height is not known).
+  /** method topAt(v: View, f: Number) => {line: Number, px: Number}[] */
+  topAt(v, f) {
+    if (this.place.length === 0) return [];
+    return v.docIndex.lineAt(f * this.total - this.padTop);
+  }
+
+  pass(v, ctx, lh, pending) {
     const { L } = ctx;
     const h = v.pane.size.h > 0 ? v.pane.size.h : v.pane.surfaceEl.clientHeight;
-    for (const k of ctx.hidden(L.indexOf(v.top))) v.setTop(L.starts[k.keep], 0);
+    for (const k of ctx.hidden(L.indexOf(v.top))) v.setDocTop(L.starts[k.keep], 0);
     const ti = L.indexOf(v.top);
     // The blocks to draw: one above the top's block (more when the offset
     // is negative), and down to what surely fills the view.
@@ -530,23 +771,22 @@ export class DocView {
       below += atLeastHeight(ctx, cur, lh, cur.first);
     }
 
+    // No line is drawn before its plugins had it.
+    const lines = [];
+    for (const blk of blocks) for (let k = blk.first; k <= blk.last; k++) lines.push(k);
+    const wait = pending(lines);
+    if (wait.length > 0) return { again: false, carets: [], wait };
+
     // Write: each block's HTML, its element reused while that is unchanged.
-    const pool = poolOf(this.drawn);
-    const drawn = [];
-    const blockEls = [];
-    for (const blk of blocks) {
-      for (let k = blk.first; k <= blk.last; k++) for (const x of ctx.vlines(k)) if (x.above) drawn.push(take(pool, vline(x)));
-      const b = take(pool, blockHTML(ctx, blk));
-      blockEls.push(b.el);
-      drawn.push(b);
-      for (let k = blk.first; k <= blk.last; k++) for (const x of ctx.vlines(k)) if (!x.above) drawn.push(take(pool, vline(x)));
-    }
+    const { drawn, groups } = drawBlocks(ctx, blocks, poolOf(this.drawn));
     if (!sameDrawn(drawn, this.drawn)) this.body.replaceChildren(...drawn.map((d) => d.el));
     this.drawn = drawn;
+    this.blocks = blocks;
 
-    // Read: the pieces, and each line's top (a block's first line: the
-    // block's top; others: their first piece; a line drawing nothing: the
-    // line before it).
+    // Read: the pieces, and each line's top (a block's first line: where
+    // its group begins, as the document's height counts it (docindex.js);
+    // others: their first piece; a line drawing nothing: the line before
+    // it).
     const cr = this.content.getBoundingClientRect();
     const y0 = cr.top;
     const dom = noPieces();
@@ -560,7 +800,8 @@ export class DocView {
     this.dom = dom;
     this.map = [...dom].sort((a, b) => a.start - b.start);
     const ys = new Map();
-    blocks.forEach((blk, i) => { ys.set(blk.first, blockEls[i].getBoundingClientRect().top - y0); });
+    blocks.forEach((blk, i) => { ys.set(blk.first, groupTop(groups[i], y0)); });
+    this.firstTop = ys.get(blocks[0].first) ?? 0;
     for (const e of dom) {
       const li = L.indexOf(e.start);
       if (li >= 0 && !ys.has(li)) ys.set(li, e.el.getBoundingClientRect().top - y0);
@@ -596,16 +837,22 @@ export class DocView {
       // Where the primary caret is drawn (none: not drawn).
       const drawnCaret = carets.find((x) => x.c === v.primary);
       const pcs = drawnCaret !== undefined ? [{ y: drawnCaret.y, h: drawnCaret.h }] : folded.length > 0 && yAt.has(ci) ? [{ y: yOf(ci), h: lh }] : [];
+      // A caret on the document's first or last line keeps that end in
+      // view, its padding with it: the view is then at the end.
+      const firstOne = first === 0 && L.bof && shownFrom(ctx, ci - 1, -1) < 0;
+      const lastOne = atEnd && L.eof && shownFrom(ctx, ci + 1, 1) >= L.count;
       for (const pc of pcs) {
         if (this.want === "center") sy = pc.y - h / 2;
         else if (pc.y < sy) sy = pc.y;
         else if (pc.y + pc.h > sy + h) sy = pc.y + pc.h - h;
+        if (firstOne) sy = Math.min(sy, 0);
+        if (lastOne) sy = Math.max(sy, cr.height - h);
       }
       if (!pcs.length) {
         // Not drawn: start again from its line.
         const back = this.want === "center" ? h / 2 : ci < ti ? lh : h - 3 * lh;
-        v.setTop(L.starts[ci], -Math.max(0, back));
-        return { again: true, carets: [] };
+        v.setDocTop(L.starts[ci], -Math.max(0, back));
+        return { again: true, carets: [], wait: [] };
       }
       this.want = "none";
     }
@@ -616,14 +863,14 @@ export class DocView {
     // The new top: the last line starting at or above the scroll position.
     let k = 0;
     while (k + 1 < lineY.length && lineY[k + 1].y <= sy) k++;
-    v.setTop(L.starts[lineY[k].line], sy - lineY[k].y);
+    v.setDocTop(L.starts[lineY[k].line], sy - lineY[k].y);
     this.sy = sy;
     // How far the view went past what was asked (held at an end, or kept
     // on the cursor), in pixels.
     this.moved += sy - asked;
     // Drawn too little above or below (an offset past what was estimated)?
     const again = (sy < lineY[0].y && first > 0) || (sy + h > bottom && !atEnd);
-    return { again, carets };
+    return { again, carets, wait: [] };
   }
 
   // ---------------------------------------------------------------- blocks
@@ -717,6 +964,36 @@ export class DocView {
 
   // ---------------------------------------------------------------- motion
 
+  // The byte at the start (`dir` -1) or end (1) of the visual line holding
+  // `p` as drawn (a paragraph's wrapped line, its markup as drawn): where
+  // the browser puts a point at that line's edge. An end the browser draws
+  // on the next line (a wrap after a space) is the byte before it.
+  rowEdge(v, p, dir) {
+    const lh = v.pane.metrics().lh;
+    for (const e of listOf(this.find(p))) {
+      const box = e.el.closest(".l");
+      for (const r of listOf(this.caretRect(p))) {
+        if (box === null) return NO_POS;
+        const b = box.getBoundingClientRect();
+        const y = r.top + (r.height > 0 ? r.height : lh) / 2;
+        for (const q of listOf(this.posFromPoint(v, dir < 0 ? b.left + 1 : b.right - 1, y))) {
+          const onRow = listOf(this.caretRect(q)).some((c) => Math.abs(c.top + (c.height > 0 ? c.height : lh) / 2 - y) < lh / 2);
+          if (dir < 0 || onRow) return some(q);
+          // (The character before it is in the text piece that holds the
+          // byte before it, which may end where the next piece starts.)
+          for (const before of q > 0 ? listOf(this.find(q - 1)) : []) {
+            if (before.kind !== "p" || q <= before.start || q > before.end) return some(q);
+            const t = before.el.textContent;
+            const i = byteToIdx(t, q - before.start);
+            return some(before.start + byteLen(t.slice(0, i - (i > 1 && isLow(t.charCodeAt(i - 1)) ? 2 : 1))));
+          }
+          return some(q);
+        }
+      }
+    }
+    return NO_POS;
+  }
+
   // The byte one visual line above or below `p`, at x `goal` (document px):
   // probe points beyond the caret's line until one lands on another line,
   // scrolling when the probe leaves the view.
@@ -746,8 +1023,8 @@ export class DocView {
   // Scroll by `dy` pixels and draw: how far the view really moved (less at
   // the document's ends).
   scrollBy(v, dy) {
-    v.setTop(v.top, v.topPx + dy);
-    this.render(v);
+    v.setDocTop(v.top, v.topPx + dy);
+    v.pane.renderDoc(v);
     return dy + this.moved;
   }
 

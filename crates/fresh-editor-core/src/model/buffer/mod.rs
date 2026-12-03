@@ -2477,6 +2477,21 @@ impl TextBuffer {
         self.file_kind.is_binary()
     }
 
+    /// The whole text, to compare with another (`compareBuffers`): refused
+    /// for a binary or large file, in a message that names it `name` (it
+    /// reaches the user).
+    pub fn text_to_compare(&mut self, name: &str) -> std::result::Result<Vec<u8>, String> {
+        if self.is_binary() {
+            return Err(format!("{name} is a binary file"));
+        }
+        if self.is_large_file() {
+            return Err(format!("{name} is too large to compare"));
+        }
+        let len = self.len();
+        self.get_text_range_mut(0, len)
+            .map_err(|e| format!("cannot read {name}: {e}"))
+    }
+
     /// Get the line ending format for this buffer
     pub fn line_ending(&self) -> LineEnding {
         self.format.line_ending()

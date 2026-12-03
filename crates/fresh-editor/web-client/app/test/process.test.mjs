@@ -39,7 +39,7 @@ test("a started process is killed through its handle, and its result comes", asy
   const requests = serve((r) => (r.op === "proc.run" ? { proc: 7 } : { killed: r.proc === 7 }));
   const p = await fresh.startProcess(app, "sleep", ["30"], { cwd: "." });
   assert.equal(p.id, 7);
-  assert.deepEqual(requests[0], { op: "proc.run", program: "sleep", args: ["30"], cwd: ".", client: null });
+  assert.deepEqual(requests[0], { op: "proc.run", program: "sleep", args: ["30"], cwd: ".", stdout_to: null, client: null });
   assert.equal(await p.kill(), true);
   assert.deepEqual(requests[1], { op: "proc.kill", proc: 7, client: null });
   // The server tells of its end: no code, a signal ended it.

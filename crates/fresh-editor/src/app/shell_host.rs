@@ -23,6 +23,7 @@
 //! leaf is what belongs to no pane: the pass they share, and the separators
 //! between them.
 
+use super::panel_host::PanelHost as _;
 use crate::app::types::PointerDrag;
 
 /// An explorer row held by the pointer.
@@ -1171,6 +1172,13 @@ pub struct ShellPalette {
     theme: std::sync::Arc<crate::view::theme::Theme>,
 }
 
+impl ShellPalette {
+    /// The colours `theme` resolves the shell's names to.
+    pub(crate) fn new(theme: std::sync::Arc<crate::view::theme::Theme>) -> Self {
+        ShellPalette { theme }
+    }
+}
+
 impl crate::view::shell::fold::Palette for ShellPalette {
     fn style(&self, theme: &fresh_ui::ThemeKey) -> Style {
         shell_theme::resolve(theme.as_str(), &self.theme)
@@ -1713,9 +1721,7 @@ pub mod shell_theme {
 impl Editor {
     /// Snapshot the colours the shell's themes resolve to this frame.
     pub(crate) fn shell_palette(&self) -> ShellPalette {
-        ShellPalette {
-            theme: self.theme.read().unwrap().clone().into(),
-        }
+        ShellPalette::new(self.theme.read().unwrap().clone().into())
     }
 }
 
@@ -2052,21 +2058,6 @@ impl Editor {
         }
     }
 
-    /// The widget the *tree* holds the keyboard on right now, as the panel's
-    /// own key — `None` when focus is outside any described widget, or when
-    /// there is no tree yet.
-    ///
-    /// Read by [`UiFact::WidgetFocus`] to tell a live landing from one a later
-    /// settle has already replaced; see the note there.
-    pub(super) fn tree_focused_widget_key(&self) -> Option<String> {
-        let ui = self.shell_ui.as_ref()?;
-        let id = ui.focused()?;
-        ui.key_of(id)
-            .as_ref()
-            .and_then(crate::view::shell::widgets::widget_key_of)
-            .map(str::to_string)
-    }
-
     /// Apply what the tree decided on its own since the last input: the
     /// facts `apply_autofocus` leaves in `Ui::pending_messages` when a frame
     /// settles focus.
@@ -2078,7 +2069,7 @@ impl Editor {
     /// `Ui::frame`, with no input in hand.
     ///
     /// Default `EventFacts` for the same reason
-    /// `Editor::advance_panel_focus_in_tree` uses them: they describe the
+    /// `PanelHost::advance_panel_focus_in_tree` uses them: they describe the
     /// pointer event a message was produced *by*, and a settle has none.
     ///
     /// The tree is put back before the facts are applied, because an applier
@@ -2101,7 +2092,7 @@ impl Editor {
     /// only thing that produces messages: `Ui::take_messages` carries the ones
     /// framework-initiated activity raises — a focus change asked for
     /// imperatively, which is how a plugin's `FocusAdvance` reaches the tree's
-    /// ring (`Editor::advance_panel_focus_in_tree`). One loop, so a fact
+    /// ring (`PanelHost::advance_panel_focus_in_tree`). One loop, so a fact
     /// cannot mean one thing when a key produced it and another when the host
     /// did.
     pub(super) fn apply_shell_messages(
@@ -2198,52 +2189,6 @@ impl Editor {
             }
             _ => None,
         })
-    }
-
-    /// Put a markdown document's caret on `byte`, extending the selection
-    /// from its anchor when `extend`, and ask the run's viewport to bring the
-    /// row holding that byte into its window. The row is layout's answer —
-    /// the tree wrapped the text — which is why the reveal goes through the
-    /// anchor rather than through a scroll the host computes.
-    pub(crate) fn move_prose_caret(
-        &mut self,
-        panel_key: &crate::widgets::PanelKey,
-        widget: &str,
-        byte: usize,
-        extend: bool,
-    ) {
-        let moved = match self
-            .widget_registry
-            .get_mut(panel_key)
-            .and_then(|p| p.instance_states.get_mut(widget))
-        {
-            Some(crate::widgets::WidgetInstanceState::Text { editor, .. }) => {
-                match extend {
-                    true => editor.set_cursor_from_flat_selecting(byte),
-                    false => editor.set_cursor_from_flat(byte),
-                }
-                true
-            }
-            _ => false,
-        };
-        if !moved {
-            return;
-        }
-        self.prose_reveal_for(panel_key)
-            .reveal_byte(crate::view::shell::widgets::prose_run_key(widget), byte);
-        self.shell_description_stale = true;
-    }
-
-    /// The length of a markdown document's text, for a drag past its end.
-    fn prose_len(&self, panel_key: &crate::widgets::PanelKey, widget: &str) -> usize {
-        match self
-            .widget_registry
-            .get(panel_key)
-            .and_then(|p| p.instance_states.get(widget))
-        {
-            Some(crate::widgets::WidgetInstanceState::Text { editor, .. }) => editor.value().len(),
-            _ => 0,
-        }
     }
 
     /// Apply a positional fact — the half of a message that never becomes a
@@ -2398,19 +2343,13 @@ impl Editor {
                         // `PaneContentPress`, which focuses the pane itself.
                         self.focus_pane(pane);
                         if let Some(panel_key) = self.pane_panel_key(pane) {
-                            self.deliver_widget_hit(&panel_key, &hit, clicked_byte);
-                            if clicks >= 2 {
-                                self.activate_on_double_click(&panel_key, &hit);
-                            }
+                            self.widget_pressed(&panel_key, &hit, clicked_byte, clicks);
                         }
                         return;
                     }
                 };
                 if let Some(panel_key) = self.panel(slot).map(|p| p.panel_key.clone()) {
-                    self.deliver_widget_hit(&panel_key, &hit, clicked_byte);
-                    if clicks >= 2 {
-                        self.activate_on_double_click(&panel_key, &hit);
-                    }
+                    self.widget_pressed(&panel_key, &hit, clicked_byte, clicks);
                 }
             }
             UiFact::SettingsItem(idx) => {
@@ -2433,17 +2372,7 @@ impl Editor {
                 };
                 let panel_key = panel.and_then(|p| self.panel(p).map(|p| p.panel_key.clone()));
                 if let Some(panel_key) = panel_key {
-                    let ev = crate::widgets::WidgetEvent {
-                        row_target: false,
-                        context_click: false,
-                        drag_source: false,
-                        widget_key: key,
-                        widget_kind: "overlay",
-                        payload: serde_json::json!({}),
-                        event_type: "dismiss",
-                        owner_key: None,
-                    };
-                    self.deliver_widget_hit(&panel_key, &ev, None);
+                    self.dismiss_overlay(&panel_key, key);
                 }
             }
             // The pop-over's rows report their own hover, because nothing else
@@ -2473,40 +2402,8 @@ impl Editor {
                             Slot::Sidebar(i) => crate::app::PanelSlot::Sidebar(i),
                             _ => crate::app::PanelSlot::Floating,
                         };
-                        // **Asked of the spec and the state, not of a field
-                        // the last render left.** The dismissal needs one
-                        // string — which dropdown is up — and
-                        // `dropdown::open_key` answers it through the same
-                        // `resolve` the description painted the list from, so
-                        // the two cannot name different widgets.
-                        let open = self.panel(panel).and_then(|p| {
-                            let panel_key = p.panel_key.clone();
-                            let st = self.widget_registry.get(&panel_key)?;
-                            let key = crate::widgets::kinds::dropdown::open_key(
-                                &st.spec,
-                                &st.instance_states,
-                                &st.focus_key,
-                            )?;
-                            (!key.is_empty()).then_some((panel_key, key))
-                        });
-                        if let Some((panel_key, widget_key)) = open {
-                            let ev = crate::widgets::WidgetEvent {
-                                row_target: false,
-                                context_click: false,
-                                drag_source: false,
-                                widget_key,
-                                widget_kind: "dropdown",
-                                payload: serde_json::json!({}),
-                                event_type: "dropdown_toggle",
-                                owner_key: None,
-                            };
-                            self.deliver_widget_hit(&panel_key, &ev, None);
-                        } else if let Some(panel_key) =
-                            self.panel(panel).map(|p| p.panel_key.clone())
-                        {
-                            // No dropdown is up, so it is the focused field's
-                            // suggestion list the press landed outside of.
-                            self.dismiss_focused_completions(&panel_key);
+                        if let Some(panel_key) = self.panel(panel).map(|p| p.panel_key.clone()) {
+                            self.dismiss_popup(&panel_key);
                         }
                     }
                 }
@@ -2561,46 +2458,15 @@ impl Editor {
                 let Some(pk) = self.panel_key_of_slot(&slot) else {
                     return;
                 };
-                if self.widget_registry.focus_key(&pk) != Some(widget.as_str()) {
-                    self.apply_ui_fact(
-                        UiFact::WidgetFocus {
-                            slot,
-                            widget: widget.clone(),
-                        },
-                        ev,
-                        applied,
-                    );
-                }
-                self.move_prose_caret(&pk, &widget, byte, mods.shift);
-                self.prose_drag = Some((pk, widget));
+                self.prose_pressed(&pk, widget, byte, mods.shift);
             }
             UiFact::WidgetProseDrag {
                 widget,
                 byte,
                 above,
                 ..
-            } => {
-                let Some((pk, w)) = self.prose_drag.clone() else {
-                    return;
-                };
-                if w != widget {
-                    return;
-                }
-                // Off the run is one of its two ends, and the fact says which:
-                // a drag that leaves the last row selects to the document's
-                // end, one that leaves the first selects back to its start, as
-                // both did in the buffer. Reading `None` as "the end" alone
-                // made a drag upward past the top select forward to it.
-                let target = match byte {
-                    Some(b) => b,
-                    None if above => 0,
-                    None => self.prose_len(&pk, &w),
-                };
-                self.move_prose_caret(&pk, &w, target, true);
-            }
-            UiFact::WidgetProseRelease { .. } => {
-                self.prose_drag = None;
-            }
+            } => self.prose_dragged(&widget, byte, above),
+            UiFact::WidgetProseRelease { .. } => self.prose_released(),
             UiFact::WidgetDragStart {
                 slot,
                 event,
@@ -2733,39 +2599,7 @@ impl Editor {
                 let Some(key) = self.panel_key_of_slot(&slot) else {
                     return;
                 };
-                if self.widget_registry.focus_key(&key) == Some(widget.as_str()) {
-                    return;
-                }
-                // **Only while it is still true.**
-                //
-                // This fact is a *gain* the tree fired at some past settle, and
-                // gains are queued (`Ui::pending_messages`) until the next
-                // input drains them — so a batch can carry two, and the first
-                // is a landing the second already superseded. The tree itself
-                // is the authority on where focus is *now*: a gain it no longer
-                // agrees with describes a frame that has been laid out over,
-                // and applying it walks the panel's focus backwards.
-                //
-                // The dock's `⋯` was that walk. Its press focused the button
-                // (click-to-focus), the menu opened and took the keyboard, and
-                // the two frames in between queued `dock-menu` and then
-                // `menu-pick`. Both landed on the release: `dock-menu` first,
-                // which the plugin reads as focus leaving its menu — so the
-                // menu closed on the release of the very click that opened it,
-                // and only a click fast enough to beat the frames left it up.
-                if self.tree_focused_widget_key().is_some_and(|k| k != widget) {
-                    return;
-                }
-                // **Through the same door every other focus move uses.** This
-                // wrote `set_focus_key` directly while the comment above
-                // claimed the plugin was told, and it was not: the plugin's
-                // `focus` event and the kinds' own `on_focus_change` hook —
-                // which is how a `Tree` keeps its selected row coherent with
-                // focus — both hang off `set_panel_focus_and_notify`, and
-                // neither ran for a focus the tree decided. Tab ran them and
-                // a click did not.
-                self.set_panel_focus_and_notify(&key, widget);
-                self.rerender_widget_panel(&key);
+                self.focus_landed(&key, widget);
             }
             UiFact::WidgetWheel {
                 slot,
@@ -2851,17 +2685,7 @@ impl Editor {
                     _ => None,
                 };
                 if let Some(key) = entry {
-                    let (w, i) = self.widget_registry.hover_keys(&key);
-                    let next = match entered {
-                        true => Some((widget, item)),
-                        false if w == widget && i == item => Some((String::new(), String::new())),
-                        false => None,
-                    };
-                    if let Some((w, i)) = next {
-                        if self.widget_registry.set_hover_keys(&key, w, i) {
-                            self.shell_description_stale = true;
-                        }
-                    }
+                    self.hover_memo(&key, widget, item, entered);
                     return;
                 }
                 let panel = match slot {

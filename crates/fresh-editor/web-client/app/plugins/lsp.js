@@ -10,12 +10,13 @@
 //   Alt+.              code actions            LSP: Format Document
 //                                              (the selection, when there
 //                                              is one: Format Selection)
-//   Ctrl+Shift+O       document symbols        Ctrl+Shift+M diagnostics panel
+//   Ctrl+Shift+O       document symbols
 //   ( and ,            signature help
 //
 // Those are the default keymap's: a command the editor has an action for
 // has the editor's keys (keymap.js), the keys given here are kept only for
-// the others (symbols, the diagnostics panel).
+// the others (symbols). The diagnostics panel is the editor's own plugin
+// (diagnostics_panel, run by app/js/editor_plugins.js).
 //
 // The palette's `@` lists the file's symbols, its `%` the workspace's
 // (`workspace/symbol`, asked of every running server). Inlay hints
@@ -29,33 +30,14 @@
 
 import * as fresh from "../js/api.js";
 import { insOp, delOp, found, listOf } from "../js/api.js";
-import * as ui from "../js/ui.js";
 
 // An inlay hint.
 /** const HINT: Style */
-const HINT = { fg: "editor.line_number_fg", bg: null, bold: false, italic: true, underline: false, strike: false, mono: false, extendToLineEnd: false };
+const HINT = { fg: "editor.line_number_fg", bg: null, bold: false, italic: true, underline: false, strike: false, mono: false, extendToLineEnd: false, reverse: false, url: null };
 
 // A palette row that only says something.
 /** function note(label: String) => PaletteItem */
 function note(label) { return { label, detail: null, run: null, preview: null }; }
-
-// The references list's rows: a file's header, or a reference in it (with
-// its line's text).
-/** type RefRow = {kind: "file", path: String} | {kind: "ref", at: LspLocation, text: String} */
-/** function refFile(path: String) => RefRow */
-function refFile(path) { return { kind: "file", path }; }
-/** function refRow(at: LspLocation, text: String) => RefRow */
-function refRow(at, text) { return { kind: "ref", at, text }; }
-// The diagnostics list's rows: a buffer's header, or one of its problems
-// (with its line's number, as shown).
-/** type DiagRow =
- *   | {kind: "file", b: BufferHandle}
- *   | {kind: "problem", b: BufferHandle, d: Diagnostic, line: String}
- */
-/** function diagFile(b: BufferHandle) => DiagRow */
-function diagFile(b) { return { kind: "file", b }; }
-/** function problemRow(b: BufferHandle, d: Diagnostic, line: String) => DiagRow */
-function problemRow(b, d, line) { return { kind: "problem", b, d, line }; }
 
 export function activate(app) {
   const SEV = ["", "error", "warning", "info", "hint"];
@@ -72,13 +54,6 @@ export function activate(app) {
   // The same, about position `pos` of view `v`'s buffer.
   const askAt = (v, method, params, pos) => fresh.lspRequestAt(app, v.buffer, method, params, pos);
   const rel = (p) => fresh.shownFrom(fresh.root(app), p);
-  // A buffer as a list names it: its path from the root, or its name.
-  /** const shownName: (BufferHandle) => String */
-  const shownName = (b) => {
-    for (const p of b.path()) return rel(p);
-    return b.name();
-  };
-
   // Open a location: `preview` as for OpenOptions (a list's selection
   // previews it, the keyboard staying in the list).
   /** const goto: (String, LspRange, Boolean | Null) => Promise<Undefined> */
@@ -97,7 +72,7 @@ export function activate(app) {
     if (!v) return;
     /** const r: LspLocation[] */
     const r = await ask(v, method, {});
-    if (!r.length) return fresh.message(app, `No ${what} found`);
+    if (!r.length) return fresh.message(app, what === "definition" ? fresh.t(app, "lsp.no_definition") : `No ${what} found`);
     if (r.length === 1) { await goto(r[0].path, r[0].range, null); return; }
     fresh.pick(app, { title, value: "", items: r.map((l) => ({ label: `${rel(l.path)}:${l.range.start.line + 1}`, detail: "", value: l })), onAccept: (it) => { goto(it.value.path, it.value.range, null); }, onChange: (_it) => {}, onCancel: () => {} });
   };
@@ -112,44 +87,29 @@ export function activate(app) {
   };
   const declaration = () => goToOffered("textDocument/declaration", "declaration", "Declarations", "Go to Declaration");
   const typeDefinition = () => goToOffered("textDocument/typeDefinition", "type definition", "Type definitions", "Go to Type Definition");
-  const implementation = () => goToOffered("textDocument/implementation", "implementation", "Implementations", "Go to Implementation");
 
-  const references = async () => {
+  // References and implementations are listed as the editor lists them:
+  // its hooks (`lsp_references`, `lsp_implementation`: the symbol at the
+  // cursor and each place, 1-based) go to its own plugin, find_references
+  // (editor_plugins.js), which shows them.
+  /** const listed: (String, String, Object, String, String) => Promise<Undefined> */
+  const listed = async (method, hook, params, found1, none) => {
     const v = active();
     if (!v) return;
+    const word = fresh.wordAt(app, v.buffer, v.cursor());
+    const symbol = word === null ? "" : v.buffer.text(word.start, word.end);
     /** const r: LspLocation[] */
-    const r = await ask(v, "textDocument/references", { context: { includeDeclaration: true } });
-    if (!r.length) return fresh.message(app, "No references found");
-    // Show each reference's line: read it from the file through the server.
-    /** const texts: Map<String, String[]> */
-    const texts = new Map();
-    for (const l of r) {
-      if (!texts.has(l.path)) {
-        try { texts.set(l.path, (await fresh.read(app, l.path)).split("\n")); } catch { texts.set(l.path, []); }
-      }
-    }
-    const lineOf = (l) => {
-      const lines = texts.get(l.path) ?? [];
-      const i = l.range.start.line;
-      return i < lines.length ? lines[i].trim() : "";
-    };
-    // Each file's header row, then its references.
-    /** const items: RefRow[] */
-    const items = r.flatMap((l, i) => {
-      const row = refRow(l, lineOf(l));
-      return i === 0 || r[i - 1].path !== l.path ? [refFile(l.path), row] : [row];
-    });
-    const refsPanel = fresh.panel(app, { id: "references", title: `References (${r.length})`, place: "bottom", onClose: null });
-    refsPanel.render(ui.list({
-      ...ui.listProps("refs", items, (it) => it.kind === "file" ? ui.text({ ...ui.TEXT, bold: true }, rel(it.path)) : ui.row(ui.BOX, [ui.text({ ...ui.TEXT, dim: true }, `  ${it.at.range.start.line + 1}:${it.at.range.start.character + 1}`), ui.text({ ...ui.TEXT, mono: true }, it.text)])),
-      header: (it) => it.kind === "file",
-      // Selected, a reference shows in the preview tab (the keyboard stays
-      // in the list); Enter or a double-click opens it for good.
-      onSelect: (it) => { if (it.kind === "ref") goto(it.at.path, it.at.range, true); },
-      onActivate: (it) => { if (it.kind === "ref") goto(it.at.path, it.at.range, false); },
-    }));
-    refsPanel.focus("refs");
+    const r = await ask(v, method, params);
+    if (!r.length) return fresh.message(app, fresh.t(app, none));
+    fresh.message(app, fresh.t(app, found1, { count: String(r.length), symbol }));
+    fresh.editorHook(app, hook, { symbol, locations: r.map((l) => ({ file: l.path, line: l.range.start.line + 1, column: l.range.start.character + 1 })) });
   };
+  const implementation = async () => {
+    const v = active();
+    if (v !== null && !fresh.lspOffers(app, v.buffer, "textDocument/implementation")) return fresh.message(app, fresh.t(app, "lsp.implementation_not_supported"));
+    await listed("textDocument/implementation", "lsp_implementation", {}, "lsp.found_implementations", "lsp.no_implementation");
+  };
+  const references = () => listed("textDocument/references", "lsp_references", { context: { includeDeclaration: true } }, "lsp.found_references", "lsp.no_references");
 
   // The palette's `@`: the active file's symbols, filtered by what is
   // typed, each previewed as it is selected. Asked once per opening.
@@ -211,7 +171,7 @@ export function activate(app) {
     items: async (q) => {
       if (!q) return [note("Type a symbol's name")];
       const langs = await runningLanguages();
-      if (!langs.length) return [note("No language server is running (open a file of its language)")];
+      if (!langs.length) return [note(fresh.t(app, "lsp.no_servers_running"))];
       /** const out: PaletteItem[] */
       const out = [];
       for (const l of langs) {
@@ -297,7 +257,7 @@ export function activate(app) {
     if (fresh.lspOffers(app, v.buffer, "textDocument/prepareRename")) {
       /** let at: LspRenameAt | Null */
       let at = null;
-      try { at = await ask(v, "textDocument/prepareRename", {}); } catch (e) { return fresh.message(app, `Cannot rename: ${fresh.errorText(e)}`); }
+      try { at = await ask(v, "textDocument/prepareRename", {}); } catch (e) { return fresh.message(app, fresh.t(app, "lsp.rename_failed", { error: fresh.errorText(e) })); }
       /** const checked: LspRenameAt | Null */
       const checked = at;
       if (checked === null) return fresh.message(app, "Cannot rename at this position");
@@ -308,7 +268,7 @@ export function activate(app) {
     /** const r: LspFileEdit[] */
     const r = await ask(v, "textDocument/rename", { newName: name });
     if (!r.length) return fresh.message(app, "Nothing to rename here");
-    fresh.message(app, `Renamed: ${await applyWorkspaceEdit(r)} edit(s)`);
+    fresh.message(app, fresh.t(app, "lsp.renamed", { count: String(await applyWorkspaceEdit(r)) }));
   };
 
   const codeActions = async () => {
@@ -322,7 +282,7 @@ export function activate(app) {
       range: { start: toPos(sel.start), end: toPos(sel.end) },
       context: { diagnostics: diags.map((d) => ({ message: d.message, severity: d.severity, range: { start: toPos(d.start), end: toPos(d.end) } })) },
     });
-    if (!r.length) return fresh.message(app, "No code actions here");
+    if (!r.length) return fresh.message(app, fresh.t(app, "lsp.no_code_actions"));
     fresh.pick(app, {
       title: "Code actions",
       value: "",
@@ -342,7 +302,7 @@ export function activate(app) {
     let a = given;
     if (lazy !== null && lang !== null && fresh.lspOffers(app, v.buffer, "codeAction/resolve")) a = await fresh.lspWorkspaceRequest(app, lang, "codeAction/resolve", JSON.parse(lazy));
     const edit = a.edit, cmd = a.command;
-    if (edit) fresh.message(app, `Applied: ${a.title} (${await applyWorkspaceEdit(edit)} change(s))`);
+    if (edit) fresh.message(app, fresh.t(app, "lsp.code_action_applied", { title: a.title, count: String(await applyWorkspaceEdit(edit)) }));
     if (cmd) await ask(v, "workspace/executeCommand", { command: cmd.command, arguments: JSON.parse(cmd.arguments) });
   };
 
@@ -499,46 +459,6 @@ export function activate(app) {
     else if (ch === "." && op.text.length === 1) completion(after);
   });
 
-  // ---------------------------------------------------------------- diagnostics
-
-  // The line number (1-based, as text) of byte `pos` in `b`, or "?".
-  /** const lineLabel: (BufferHandle, Number) => String */
-  const lineLabel = (b, pos) => {
-    const L = b.lines();
-    if (L === null) return "?";
-    const first = L.firstLine;
-    for (const i of fresh.heldLineAt(L, pos)) if (first !== null) return String(first + i + 1);
-    return "?";
-  };
-  const renderDiagnostics = () => {
-    const diagPanel = fresh.shown(app, "diagnostics");
-    if (!diagPanel) return;
-    // Each file with problems: a header row, then a row per problem.
-    /** const items: DiagRow[] */
-    const items = fresh.buffers(app).flatMap((b) => {
-      const ds = fresh.diagnostics(app, b, 0, b.length() + 1);
-      return ds.length ? [diagFile(b), ...ds.map((d) => problemRow(b, d, lineLabel(b, d.start)))] : [];
-    });
-    diagPanel.render(ui.list({
-      ...ui.listProps("diags", items, (it) => it.kind === "file"
-        ? ui.text({ ...ui.TEXT, bold: true }, shownName(it.b))
-        : ui.row(ui.BOX, [ui.text({ ...ui.TEXT, color: [it.d.severity === 1 ? "diagnostic.error" : "diagnostic.warning"] }, it.d.severity === 1 ? "  ●" : "  ▲"), ui.text({ ...ui.TEXT, dim: true }, it.line), ui.text({ ...ui.TEXT, mono: true }, it.d.message.split("\n")[0])])),
-      header: (it) => it.kind === "file",
-      // The problem's buffer shown, at the problem.
-      onActivate: (it) => {
-        if (it.kind === "file") return;
-        fresh.show(app, it.b, "tab");
-        for (const v of listOf(fresh.activeView(app))) v.setCursor(it.d.start, { center: true });
-      },
-    }));
-  };
-  const diagnosticsPanel = () => {
-    const diagPanel = fresh.panel(app, { id: "diagnostics", title: "Diagnostics", place: "bottom", onClose: null });
-    renderDiagnostics();
-    diagPanel.focus("diags");
-  };
-  fresh.onBuffer(app, "diagnostics.changed", (_b) => { renderDiagnostics(); });
-
   // ---------------------------------------------------------------- folding and status
 
   /** const refreshFolds: (BufferHandle) => Promise<Undefined> */
@@ -628,7 +548,7 @@ export function activate(app) {
   // its answer, asked once the cursor rests; the view highlights the word's
   // textual occurrences where it does not (view.js).
   /** const SYMBOL: Style */
-  const SYMBOL = { fg: null, bg: "editor.occurrence_bg", bold: false, italic: false, underline: false, strike: false, mono: false, extendToLineEnd: false };
+  const SYMBOL = { fg: null, bg: "editor.occurrence_bg", bold: false, italic: false, underline: false, strike: false, mono: false, extendToLineEnd: false, reverse: false, url: null };
   const highlightLater = fresh.debouncer();
   /** const highlightSymbol: (ViewHandle) => Promise<Undefined> */
   const highlightSymbol = async (v) => {
@@ -721,7 +641,7 @@ export function activate(app) {
   /** const tokenStyle: (LspToken) => Style */
   const tokenStyle = (t) => {
     const fg = t.modifiers.includes("deprecated") ? "diagnostic.warning" : TOKEN_KEYS.get(t.type) ?? "syntax.variable";
-    return { fg, bg: null, bold: false, italic: false, underline: false, strike: false, mono: false, extendToLineEnd: false };
+    return { fg, bg: null, bold: false, italic: false, underline: false, strike: false, mono: false, extendToLineEnd: false, reverse: false, url: null };
   };
   /** const refreshTokens: (BufferHandle) => Promise<Undefined> */
   const refreshTokens = async (b) => {
@@ -753,7 +673,7 @@ export function activate(app) {
   // settled after an edit. LSP: Run Code Lens… runs one: those of the
   // cursor's line, else the file's.
   /** const LENS: Style */
-  const LENS = { fg: "editor.line_number_fg", bg: null, bold: false, italic: false, underline: false, strike: false, mono: false, extendToLineEnd: false };
+  const LENS = { fg: "editor.line_number_fg", bg: null, bold: false, italic: false, underline: false, strike: false, mono: false, extendToLineEnd: false, reverse: false, url: null };
   // Each buffer's lenses, as last drawn.
   /** const lensesOf: Map<Number, LspLens[]> */
   const lensesOf = new Map();
@@ -839,7 +759,6 @@ export function activate(app) {
   fresh.register(app, "lsp.formatSelection", { title: "LSP: Format Selection", hidden: false, run: formatSelection });
   fresh.registerKeyed(app, "lsp.symbols", "C-S-o", { title: "Go to Symbol in File…", hidden: false, run: symbols });
   fresh.registerKeyed(app, "lsp.signatureHelp", "C-S-Space", { title: "LSP: Signature Help", hidden: false, run: async () => { for (const v of listOf(active())) await signatureHelp(v.cursor()); } });
-  fresh.registerKeyed(app, "lsp.diagnostics", "C-S-m", { title: "Diagnostics: Show Panel", hidden: false, run: diagnosticsPanel });
   // The next (previous) diagnostic after (before) the cursor, round the
   // end of the file; its message in the status bar.
   const stepDiagnostic = async (dir) => {

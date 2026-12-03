@@ -17,8 +17,9 @@
 /** type Color = String | Number[] */
 
 // A style as drawn: CSS colours (null for none) and attributes. `mono` is
-// inline code in a document; `markup` revealed Markdown source, drawn dim;
-// `wavy` a diagnostic's underline colour.
+// inline code; `markup` a document's markup shown as written (on a line
+// holding a cursor), drawn dim; `wavy` a diagnostic's underline colour;
+// `reverse` swaps the colours; `url`: the text is a link to it.
 /** type Drawn = {
  *   fg: String | Null,
  *   bg: String | Null,
@@ -27,6 +28,8 @@
  *   underline: Boolean,
  *   strike: Boolean,
  *   mono: Boolean,
+ *   reverse: Boolean,
+ *   url: String | Null,
  *   markup: Boolean,
  *   wavy: String | Null,
  * } */
@@ -37,8 +40,8 @@
 // A bracket on a line (brackets.js): its UTF-16 index and character.
 /** type Bracket = {k: Number, c: String} */
 
-// What a view's layout is made with (view.js `layoutOpts`; layout.js,
-// doc.js): the view's mode, wrapping and width, tab stop, carets (bytes),
+// What a view's layout is made with (view.js `layoutOpts`; layout.js):
+// the view's mode, wrapping and width, tab stop, carets (bytes),
 // folds (line ranges) and whitespace setting, a line's syntax spans, the
 // decorated style at a byte, and the background an overlay or the syntax
 // carries to a row's end at a byte (none: no fill).
@@ -51,7 +54,7 @@
  *   cursors: Number[],
  *   folds: Range[],
  *   whitespace: Boolean,
- *   extendAt: (Number) => String | Null,
+ *   extendAt: (Number, Number) => String | Null,
  *   decoStyle: (Number, Number, Number, Drawn) => Drawn,
  *   styleAt: (Number, Number, Number) => Drawn,
  *   styleAtByte: (Number) => Drawn,
@@ -133,9 +136,21 @@
 // A block selection's corner: a line and a screen column (perhaps past
 // the line's end).
 /** type Corner = {line: Number, col: Number} */
-// A view's options: its compose width in columns (none: the setting's),
-// whether lines wrap, and whether line numbers show.
-/** type ViewOptions = {composeWidth: Number | Null, wrap: Boolean, lineNumbers: Boolean} */
+// A view's options: its compose width in columns (none: the pane's),
+// whether lines wrap, and whether line numbers show (`lineNumbersPinned`:
+// as the user chose, over its buffer's default); `currentLine`: whether the
+// cursor's line is highlighted, when its buffer's plugin said (none: the
+// setting); `columnGuides`: a plugin's guide columns (`setLayoutHints`).
+/** type ViewOptions = {
+ *   composeWidth: Number | Null,
+ *   wrap: Boolean,
+ *   lineNumbers: Boolean,
+ *   lineNumbersPinned: Boolean,
+ *   cursors: Boolean,
+ *   scrollable: Boolean,
+ *   currentLine: Boolean[],
+ *   columnGuides: Number[],
+ * } */
 
 // A buffer's held lines (a BufferHandle's lines()): their text, their byte
 // starts, and the document line of the first (null without a line index).
@@ -153,8 +168,9 @@
 // decoration applies in ("source" or "compose").
 
 // A decoration's style: its colours (none: the text's own) and the
-// attributes it turns on. `mono` is inline code in a compose view;
-// `extendToLineEnd` carries an overlay's background to the row's end.
+// attributes it turns on. `mono` is inline code;
+// `extendToLineEnd` carries an overlay's background to the row's end;
+// `reverse` swaps the colours; `url` makes the text a link.
 /** type Style = {
  *   fg: Color | Null,
  *   bg: Color | Null,
@@ -164,15 +180,13 @@
  *   strike: Boolean,
  *   mono: Boolean,
  *   extendToLineEnd: Boolean,
+ *   reverse: Boolean,
+ *   url: String | Null,
  * } */
 
 // `mark`: the line is marked on the scrollbar in the style's background;
 // `above`: drawn over the selection and the occurrence highlight.
 /** type OverlayOptions = {when: String, mark: Boolean, above: Boolean} */
-
-// `text` is drawn instead of the range; `reveal`: the range shown as source
-// while a cursor is inside it.
-/** type ConcealOptions = {text: String, style: Style, reveal: Range | Null, when: String} */
 
 // `side`: "before" or "after" the character at the position; `edge`: at the
 // row's right edge instead.
@@ -181,26 +195,12 @@
 // A whole row of text above or below a line; rows at one line go by `order`.
 /** type LineOptions = {text: String, style: Style, above: Boolean, order: Number, when: String} */
 
-// Document structure a compose view draws: `type` is "heading" (`level`),
-// "paragraph", "item" (`depth`, `marker`), "quote" (`depth`), "code"
-// (`lang`), "table" (`align`: per column "left", "center", "right" or
-// null), "rule", and inside a table "row" (`header`, `delimiter`) and
-// "cell". A field a type doesn't use is at its default (0, "", [], false).
-/** type Block = {
- *   type: String,
- *   level: Number,
- *   depth: Number,
- *   marker: String,
- *   lang: String,
- *   align: (String | Null)[],
- *   header: Boolean,
- *   delimiter: Boolean,
- * } */
-
 /** type GutterOptions = {glyph: String, color: Color, title: String} */
 
 // The decorations a buffer holds (js/decor.js), each in a plugin's
-// namespace `ns`: the options above, placed.
+// namespace `ns`: the options above, placed. An overlay's
+// `fgOnCollision`: its foreground only where the text's own is the
+// background's colour (the editor's `fgOnCollisionOnly`).
 /** type Overlay = {
  *   ns: String,
  *   start: Number,
@@ -209,16 +209,42 @@
  *   when: String,
  *   mark: Boolean,
  *   above: Boolean,
+ *   fgOnCollision: Boolean,
  * } */
+// Part of a drawn text styled (bytes [start, end) of it).
+/** type TextPart = {start: Number, end: Number, style: Style} */
+// A conceal: the range drawn as `text` (its `parts` styled), active while
+// a cursor is in `scope` (`ifCursorIn`), else while none is (no scope:
+// always), as the editor's `activation`.
 /** type Conceal = {
  *   ns: String,
  *   start: Number,
  *   end: Number,
  *   text: String,
- *   style: Style,
- *   reveal: Range | Null,
+ *   parts: TextPart[],
+ *   scope: Range | Null,
+ *   ifCursorIn: Boolean,
  *   when: String,
  * } */
+// A row break before byte `pos` (a space there is consumed), the next row
+// indented `indent` columns with `prefix` drawn in them; active as a
+// conceal is.
+/** type SoftBreak = {
+ *   ns: String,
+ *   pos: Number,
+ *   indent: Number,
+ *   prefix: {text: String, style: Style}[],
+ *   scope: Range | Null,
+ *   ifCursorIn: Boolean,
+ *   when: String,
+ * } */
+// A plugin's marker (`createMarker`): a range kept by its key.
+// `payload`: whatever value the plugin gave, handed back to it as given.
+/** nominal type PluginValue = {} */
+/** type PluginMarker = {key: String, start: Number, end: Number, payload: PluginValue | Null} */
+// `spaced`: set off from the text by a space as the editor spaces a
+// plugin's virtual text; `pad`: drawn at its row's end, padded to that
+// column.
 /** type InlineText = {
  *   ns: String,
  *   pos: Number,
@@ -226,6 +252,8 @@
  *   style: Style,
  *   side: String,
  *   edge: Boolean,
+ *   spaced: Boolean,
+ *   pad: Number | Null,
  *   when: String,
  * } */
 /** type VirtualLine = {
@@ -233,23 +261,67 @@
  *   pos: Number,
  *   text: String,
  *   style: Style,
+ *   parts: TextPart[],
  *   above: Boolean,
  *   order: Number,
  *   when: String,
+ *   glyph: GutterGlyph[],
  * } */
-/** type DocNode = {
- *   ns: String,
- *   start: Number,
- *   end: Number,
- *   type: String,
+// A virtual line's mark in the gutter (at most one): its text and colour
+// (none: the line numbers').
+/** type GutterGlyph = {text: String, color: Color | Null} */
+// What a line is in a document (the editor's `DocumentLine`, as a plugin
+// declares it, checked): its block's `kind`, whether it `continues` the
+// block above, a heading's `level`, an item's or a quote's `depth`, an
+// item's `marker`, a code block's `lang`, a table line's `row` ("header",
+// "delimiter", "body"; "": none) with the delimiter row's `align` and a
+// row's `cells`, and its markup (`text`: drawn in its place; "": nothing).
+/** type DocMarkup = {start: Number, end: Number, text: String} */
+/** type DocDeclaration = {
+ *   kind: String,
+ *   continues: Boolean,
  *   level: Number,
  *   depth: Number,
+ *   indent: Number,
+ *   underlines: Number,
  *   marker: String,
  *   lang: String,
+ *   row: String,
  *   align: (String | Null)[],
- *   header: Boolean,
- *   delimiter: Boolean,
- *   when: String,
+ *   cells: Range[],
+ *   markup: DocMarkup[],
+ * } */
+// As decor.js holds it: in a namespace, its cells and markup as markers.
+/** type HeldDocLine = {
+ *   ns: String,
+ *   kind: String,
+ *   continues: Boolean,
+ *   level: Number,
+ *   depth: Number,
+ *   indent: Number,
+ *   underlines: Number,
+ *   marker: String,
+ *   lang: String,
+ *   row: String,
+ *   align: (String | Null)[],
+ *   cells: Number[],
+ *   markup: {id: Number, text: String}[],
+ * } */
+// As a lookup gives it: at its line's start, placed where it is now.
+/** type DocLine = {
+ *   start: Number,
+ *   kind: String,
+ *   continues: Boolean,
+ *   level: Number,
+ *   depth: Number,
+ *   indent: Number,
+ *   underlines: Number,
+ *   marker: String,
+ *   lang: String,
+ *   row: String,
+ *   align: (String | Null)[],
+ *   cells: Range[],
+ *   markup: DocMarkup[],
  * } */
 /** type GutterMark = {
  *   ns: String,
@@ -258,6 +330,16 @@
  *   glyph: String,
  *   color: Color,
  *   title: String,
+ *   priority: Number,
+ * } */
+// A mark on the scrollbar over the lines of [start, end] (the editor's
+// scrollbar markers); of several on one row, the highest `priority` shows.
+/** type ScrollMark = {
+ *   ns: String,
+ *   start: Number,
+ *   end: Number,
+ *   color: Color,
+ *   priority: Number,
  * } */
 
 // ---------------------------------------------------------------- navigation
@@ -290,6 +372,20 @@
  *   | {kind: "terminal", term: Number}
  */
 /** type SavedTab = {ref: TabRef, pos: Number, top: Number, preview: Boolean} */
+// The editor area's layout (app.js): a pane, or a split of two layouts;
+// a split's `fixed` side is that many rows or columns (app.js `relayout`).
+/** type Fixed = {side: String, cells: Number} */
+/** type Fork<P> = {
+ *   dir: String,
+ *   size: {ratio: Number, fixed: Fixed[]},
+ *   a: Layout<P>,
+ *   b: Layout<P>,
+ * } */
+/** type Layout<P> = {kind: "pane", pane: P} | {kind: "split", fork: Fork<P>} */
+// A piece of a group's tab title (`setBufferGroupTitle`): `panel`, the
+// panel whose file it names.
+/** type TitleSegment = {text: String, panel: String | Null} */
+
 /** type SavedNode =
  *   | {kind: "pane", tabs: SavedTab[], active: String | Null}
  *   | {kind: "split", dir: String, ratio: Number, a: SavedNode, b: SavedNode} */
@@ -330,17 +426,28 @@
  * } */
 /** type EditorSettingsReply = {settings: EditorSettings, keymaps: String[]} */
 // What this browser keeps of the settings (settings.js says why each).
-/** type LocalSettings = {show_whitespace: Boolean, scroll_sync: Boolean, zoom: Number, skin_theme: String | Null} */
+/** type LocalSettings = {
+ *   show_whitespace: Boolean,
+ *   scroll_sync: Boolean,
+ *   zoom: Number,
+ *   skin_theme: String | Null,
+ * } */
 // A setting to write: its name and its value as JSON.
 /** type SettingChange = {name: String, json: String} */
 // The editor's keymap (`keymap.get`): each key or chord in the editor's
 // compact syntax ("C-x C-s", "M-S-<", "f12") with the action it runs and
 // the action's arguments, single keys first and fewer modifiers first.
 /** type EditorBinding = {keys: String, action: String, args: Dict<String>} */
-/** type EditorKeymap = {keymap: String, bindings: EditorBinding[]} */
+// `labels`: what `getKeybindingLabel(action, context)` answers, by action then
+// context.
+/** type EditorKeymap = {keymap: String, bindings: EditorBinding[], labels: Dict<Dict<String>>} */
 // A keymap both ways (keymap.js): key -> command, command -> its keys
 // (the first is the one shown), and the keys that begin a chord.
-/** type Bindings = {byKey: Map<String, String>, byCommand: Map<String, String[]>, prefixes: Set<String>} */
+/** type Bindings = {
+ *   byKey: Map<String, String>,
+ *   byCommand: Map<String, String[]>,
+ *   prefixes: Set<String>,
+ * } */
 
 // A cursor moved (`setCursor`, `select`): `center` scrolls it to the middle.
 /** type CursorOptions = {center: Boolean} */
@@ -533,7 +640,6 @@
  *   | {kind: "col", props: BoxProps, children: UINode[]}
  *   | {kind: "spacer"}
  *   | {kind: "text", props: TextProps, text: String}
- *   | {kind: "markdown", text: String}
  *   | {kind: "button", props: ButtonProps, label: String}
  *   | {kind: "toggle", props: ToggleProps, label: String}
  *   | {kind: "checkbox", props: CheckboxProps, label: String}
@@ -550,9 +656,15 @@
 
 // ---------------------------------------------------------------- buffers
 
+// A buffer's indentation as the editor resolves it (`config.indentation`).
+/** type Indentation = {tab_size: Number, use_tabs: Boolean} */
+
 // A piece of a virtual buffer's text: `props` are the plugin's own (read
 // back with `propsAt`), `style` overlays it.
-/** type Entry = {text: String, props: Dict<String>, style: Style | Null} */
+/** type Entry = {text: String, props: Dict<String>, style: Style | Null, inline: EntryPart[]} */
+// A styled byte range of an entry's text (its `inlineOverlays`, laid out),
+// with the props it adds there.
+/** type EntryPart = {start: Number, end: Number, style: Style, props: Dict<String>} */
 
 // A virtual buffer (`fresh.createVirtual`): `mode` names the keys
 // that apply in it (`fresh.defineMode`), `keep` keeps it while no view
@@ -580,10 +692,8 @@
  *   clear: () => Undefined,
  *   clearRange: (Number, Number) => Undefined,
  *   overlay: (Number, Number, Style, OverlayOptions) => Undefined,
- *   conceal: (Number, Number, ConcealOptions) => Undefined,
  *   inline: (Number, String, InlineOptions) => Undefined,
  *   line: (Number, LineOptions) => Undefined,
- *   node: (Number, Number, Block, String) => Undefined,
  *   gutter: (Number, GutterOptions) => Undefined,
  *   gutters: () => {pos: Number, glyph: String}[],
  *   overlays: () => Range[],
@@ -621,25 +731,19 @@
  *   render: () => Undefined,
  * } */
 
-// A view of a buffer: its primary cursor and selection, its mode
-// ("source" or "compose") and a compose view's width (null: the
-// setting's). `setCursor` and `select` (the caret at the end) resolve once
+// A view of a buffer: its primary cursor and selection. `setCursor` and `select` (the caret at the end) resolve once
 // the text there is loaded and the view shows it.
 /** type ViewHandle = {
  *   buffer: BufferHandle,
  *   cursor: () => Number,
  *   selection: () => Range | Null,
- *   mode: () => String,
- *   composeWidth: () => Number | Null,
- *   setMode: (String) => Undefined,
- *   setComposeWidth: (Number | Null) => Undefined,
  *   setCursor: (Number, CursorOptions) => Promise<Undefined>,
  *   select: (Number, Number, CursorOptions) => Promise<Undefined>,
  * } */
 
-// What a buffer event says of a change: its ops ("buffer.changed"), and
-// whether it was made here.
-/** type BufferChange = {ops: Op[], local: Boolean} */
+// What a buffer event says of a change: its ops ("buffer.changed"),
+// whether it was made here, and the text an edit deleted (when known).
+/** type BufferChange = {ops: Op[], local: Boolean, gone: String[]} */
 
 // A process's exit (`proc.exit`): its code (none when a signal ended it,
 // or it was killed) and output.
@@ -716,6 +820,15 @@
 // Positions are the protocol's: lines and UTF-16 columns.
 /** type LspPos = {line: Number, character: Number} */
 /** type LspRange = {start: LspPos, end: LspPos} */
+// A language server's diagnostic as it sent it (`lsp.published`, a
+// workspace's `published`): its fields as the protocol writes them, some
+// left out.
+/** type PublishedDiagnostic = {
+ *   range: LspRange,
+ *   message: String,
+ *   severity: Number | Undefined,
+ *   source: String | Null | Undefined,
+ * } */
 // definition, declaration, typeDefinition, implementation, references:
 /** type LspLocation = {path: String, range: LspRange} */
 // documentSymbol (the range is the name's):
@@ -856,8 +969,10 @@
 /** type AskOptions = {title: String, value: String, hint: String, select: Boolean} */
 
 // A key of a buffer mode (`fresh.defineMode`): `run` when it is pressed
-// in a buffer of that mode.
-/** type ModeKey = {key: String, run: () => Undefined} */
+// in a buffer of that mode; `shortcut`: on a widget panel, ahead of its
+// controls; `on`: on a widget panel, only while one of the controls of
+// these focus keys holds its focus (none: whichever does).
+/** type ModeKey = {key: String, run: () => Undefined, shortcut: Boolean, on: String[]} */
 
 // A row a palette mode lists (`fresh.paletteMode`): `run` when it is
 // chosen, `preview` when it is selected; a row with neither is a note.
@@ -920,6 +1035,10 @@
 // A machine the user declared, or a host found in ~/.ssh/config
 // (`ssh_config`): its name and how it is reached.
 /** type Machine = {name: String, host: HostSpec, ssh_config: Boolean} */
+// A workspace on another machine as the editor's `listWindows` names it
+// (`WindowInfo.remote`): "ssh" or "kubernetes", who and where, and whether
+// it is connected.
+/** type RemoteBackend = {kind: String, detail: String, connected: Boolean} */
 /** type WorkspaceEntry = {
  *   id: Number,
  *   stable_id: String,
@@ -927,6 +1046,7 @@
  *   label: String | Null,
  *   root: String,
  *   host: HostSpec,
+ *   remote: RemoteBackend | Null,
  *   folder: String,
  *   pinned: Boolean,
  *   created: Number,
@@ -947,6 +1067,7 @@
  *   terminals: TermInfo[],
  *   lsp: String[],
  *   servers: Dict<LspState>,
+ *   published: Dict<PublishedDiagnostic[]>,
  * } */
 
 // A command's argument: what the palette passes after a prefix, a
@@ -1052,10 +1173,12 @@
  *   lines: Number | Null,
  *   modified: Boolean,
  * } */
-// A document's diagnostics, at the version they describe.
+// A document's diagnostics, at the version they describe, with the URI
+// its language server names it by (null: it has none, it is no file).
 /** type LspDiagnostics = {
  *   ev: "lsp.diagnostics",
  *   doc: Number,
+ *   uri: String | Null,
  *   version: Number,
  *   items: Diagnostic[],
  * } */

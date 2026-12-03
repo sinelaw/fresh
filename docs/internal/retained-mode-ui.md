@@ -923,10 +923,16 @@ node's.
 
 ### The web
 
-**The web does not use the shell.** It is a client-side app on the core's data
-and commands — buffers served as views of visual lines, editing as commands —
-and owns all of its UI; the descriptions, elements, layout and display list
-here are the terminal's. See [web-ui.md](web-ui.md).
+**The web uses the shell for plugin widget panels, and for nothing else.** It
+is a client-side app on the core's data and commands — buffers served as views
+of visual lines, editing as commands — and owns its own UI. A plugin's widget
+panel is the exception: the workspace server describes it with the same
+`splits::panel_content` a pane-mounted panel has here, lays it out and folds it
+into cells, and answers its keys and presses through the same `PanelHost`
+behaviour (`workspace_server::host::widgets`), so the browser draws runs of
+styled cells and sends input back rather than implementing the widgets a
+second time. See [web-ui.md](web-ui.md) and the web client's README
+(`widget.*`).
 
 ### The shell's stylesheet
 

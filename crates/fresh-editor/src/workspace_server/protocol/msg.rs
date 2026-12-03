@@ -168,6 +168,52 @@ request!(WorkspaceTrust, "workspace.trust", Empty);
 pub struct KeymapGet {}
 request!(KeymapGet, "keymap.get", Keymap);
 
+/// The editor's whole configuration as it resolves it for the workspace the
+/// client views (defaults, the user's file, the project's), in the shape
+/// the plugin API's `getConfig()` gives it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ConfigGet {}
+request!(ConfigGet, "config.get", ResolvedConfig);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResolvedConfig {
+    pub config: Value,
+}
+
+/// A buffer's indentation as the editor resolves it when it opens one
+/// (`BufferSettings::apply_config`: the file's `.editorconfig`, else the
+/// configuration for `language`, else the editor's): `path` the file's (none:
+/// a buffer of no file), `language` its language id (none: no language).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ConfigIndentation {
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub language: Option<String>,
+}
+request!(ConfigIndentation, "config.indentation", Indentation);
+
+/// The editor's own words under `prefix` (`"lsp."`), in its locale (each
+/// one it lacks in English), as `t!` finds them: what a client shows where
+/// the editor shows those words.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct I18nStrings {
+    pub prefix: String,
+}
+request!(I18nStrings, "i18n.strings", Strings);
+
+/// `{key: text}`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Strings {
+    pub strings: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Indentation {
+    pub tab_size: usize,
+    pub use_tabs: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Keymap {
     /// The active keymap's name (`default`, `emacs`, …).
@@ -176,6 +222,10 @@ pub struct Keymap {
     /// fewer modifiers first (the first of an action's keys is the one to
     /// show for it).
     pub bindings: Vec<KeyBinding>,
+    /// What `getKeybindingLabel(action, context)` answers for each bound
+    /// action, by action then context (`normal`, `prompt`, …), as the
+    /// editor formats it for its plugins.
+    pub labels: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
 }
 
 /// A key or chord and the editor action it runs.
@@ -190,6 +240,139 @@ pub struct KeyBinding {
     #[serde(default, deserialize_with = "null_default")]
     pub args: serde_json::Map<String, Value>,
 }
+
+/// Keys written in any spelling the editor reads (`Return`, `C-x C-s`,
+/// `asterisk`: a plugin's mode bindings), each as `keymap.get` writes keys.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct KeysParse {
+    pub keys: Vec<String>,
+}
+request!(KeysParse, "keys.parse", ParsedKeys);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParsedKeys {
+    /// In the order asked; `None` for one the editor cannot read.
+    pub keys: Vec<Option<String>>,
+    /// Each single key's label as the editor shows a mode's binding
+    /// (`getKeybindingLabel(command, mode)`: `format_keybinding`); `None`
+    /// for a chord or a key the editor cannot read.
+    pub labels: Vec<Option<String>>,
+}
+
+// ---- the editor's plugins ---------------------------------------------------
+
+/// The editor's plugins, for a client that runs them itself: every enabled
+/// one, in the order the editor loads them, compiled as the editor
+/// compiles them.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PluginsList {}
+request!(PluginsList, "plugins.list", Plugins);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Plugins {
+    pub plugins: Vec<PluginSource>,
+    /// Why a plugin could not be prepared, one line each.
+    pub errors: Vec<String>,
+    /// The editor's data folder (`editor.getDataDir()`), where a plugin
+    /// keeps state that outlives a session.
+    pub data_dir: String,
+}
+
+/// One plugin: its name (its file's, without the extension), its script
+/// (its imports bundled in), and its strings in the editor's locale
+/// (`editor.t`'s templates, `%{name}` taking an argument).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginSource {
+    pub name: String,
+    pub js: String,
+    pub strings: std::collections::BTreeMap<String, String>,
+}
+
+/// A folder's entries as the editor's plugin API reads them
+/// (`editor.readDir`, the editor's own `PluginFilesystem`): `{name,
+/// is_file, is_dir}` each, a symlink as its target, in no particular
+/// order; none when the folder cannot be read.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginReadDir {
+    pub path: String,
+}
+request!(PluginReadDir, "plugin.read_dir", DirEntries);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DirEntries {
+    pub entries: Vec<fresh_core::api::DirEntry>,
+}
+
+/// Create the folder `path` and the folders above it, as the editor's
+/// plugin API does (`editor.createDir`): whether it is there now.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginCreateDir {
+    pub path: String,
+}
+request!(PluginCreateDir, "plugin.create_dir", PluginDone);
+
+/// Write `text` to the file `path`, replacing it (atomically), as the
+/// editor's plugin API does (`editor.replaceFile`): whether it was written.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginReplaceFile {
+    pub path: String,
+    pub text: String,
+}
+request!(PluginReplaceFile, "plugin.replace_file", PluginDone);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginDone {
+    pub ok: bool,
+}
+
+/// The plugins' window state for the client's workspace (the editor's
+/// `getWindowState`): by plugin, then key, as its workspace file keeps it
+/// for every editor window on it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WindowStateGet {}
+request!(WindowStateGet, "window_state.get", WindowState);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WindowState {
+    pub state: crate::workspace_server::host::registry::PluginState,
+}
+
+/// Set `key` of `plugin`'s window state for the client's workspace, or
+/// for workspace `workspace` (the editor's `setWindowState`, with its
+/// `windowId`): null deletes it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WindowStateSet {
+    pub plugin: String,
+    pub key: String,
+    #[serde(default)]
+    pub value: Option<Value>,
+    #[serde(default)]
+    pub workspace: Option<u64>,
+}
+request!(WindowStateSet, "window_state.set", Empty);
+
+/// The plugins' global state (the editor's `getGlobalState`): by plugin,
+/// then key, as the editor keeps it in its data folder (one file a plugin,
+/// shared by every editor and server on the machine), read as it is now.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GlobalStateGet {}
+request!(GlobalStateGet, "global_state.get", GlobalState);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GlobalState {
+    pub state: std::collections::HashMap<String, std::collections::HashMap<String, Value>>,
+}
+
+/// Set `key` of `plugin`'s global state (the editor's `setGlobalState`),
+/// written as the editor writes it: null deletes it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GlobalStateSet {
+    pub plugin: String,
+    pub key: String,
+    #[serde(default)]
+    pub value: Option<Value>,
+}
+request!(GlobalStateSet, "global_state.set", Empty);
 
 /// The editor settings a client has an equivalent of, by name, as the
 /// editor's configuration holds them for the workspace the client views.
@@ -633,6 +816,33 @@ pub struct DocLineStart {
 // None: the document has no such line.
 request!(DocLineStart, "doc.line_start", Found);
 
+/// The byte ranges where the document differs from its saved text (the
+/// editor's unsaved-change marks: `TextBuffer::diff_since_saved`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocUnsaved {
+    pub doc: u64,
+}
+request!(DocUnsaved, "doc.unsaved", Unsaved);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Unsaved {
+    /// The log version the ranges are of.
+    pub version: u64,
+    /// `[start, end)` byte ranges, ascending.
+    pub ranges: Vec<[usize; 2]>,
+}
+
+/// The line diff of two documents, in their own bytes (the plugin API's
+/// `compareBuffers`, built as the editor builds it:
+/// `fresh_core::diff::compare`); each side's version is its log version.
+/// Refused for a binary or large document.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocCompare {
+    pub left: u64,
+    pub right: u64,
+}
+request!(DocCompare, "doc.compare", fresh_core::api::CompareResult);
+
 /// Write the document to the file `path`, which it is then of;
 /// `overwrite` a file there.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -687,10 +897,17 @@ pub struct FsWrite {
 }
 request!(FsWrite, "fs.write", Empty);
 
-/// The project's files matching `query`, best first (Quick Open's).
+/// The project's files matching `query`, best first (Quick Open's);
+/// `hidden`: the hidden ones git does not track too (a pick of a dotfile);
+/// `dir`: those under that folder instead (relative: to the project's
+/// root), relative to it (a plugin's `pickFile` anchored elsewhere).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FsFind {
     pub query: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub hidden: bool,
+    #[serde(default)]
+    pub dir: Option<String>,
 }
 request!(FsFind, "fs.find", Files);
 
@@ -736,6 +953,261 @@ pub struct Copied {
     pub path: String,
 }
 
+// ---- diff baselines --------------------------------------------------------
+
+/// A diff baseline of the file at `path`, kept for this client and loaded:
+/// `kind` `disk` (the file on disk), `gitRef` (at `git_ref`: `HEAD`, a
+/// branch, a commit) or `gitIndex` (git's index). The editor's plugin API's
+/// `registerDiffBaseline` for a client that runs the editor's plugins.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BaselineRegister {
+    pub path: String,
+    pub kind: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub git_ref: Option<String>,
+}
+request!(BaselineRegister, "baseline.register", BaselineId);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BaselineId {
+    pub baseline: u64,
+}
+
+/// A baseline's text loaded again.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BaselineRefresh {
+    pub baseline: u64,
+}
+request!(BaselineRefresh, "baseline.refresh", Empty);
+
+/// A baseline no longer kept.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BaselineRelease {
+    pub baseline: u64,
+}
+request!(BaselineRelease, "baseline.release", Empty);
+
+/// Two baselines diffed, `old` against `new`: the line hunks
+/// (`fresh_core::api::DiffBaselineResult`, as the plugin API gives them).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BaselinePair {
+    pub old: u64,
+    pub new: u64,
+}
+request!(
+    BaselinePair,
+    "baseline.pair",
+    fresh_core::api::DiffBaselineResult
+);
+
+// ---- widget panels -----------------------------------------------------------
+
+/// A plugin widget panel the server lays out for this client: the editor's
+/// `mountWidgetPanel`, for a client that runs the editor's plugins. The
+/// panel is `width` × `height` cells, drawn in theme `theme` (a key
+/// `theme.list` names). Panels are the client's own: `plugin` and `panel`
+/// name one among the client's, as the plugin API's ids do.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetMount {
+    pub plugin: String,
+    pub panel: u64,
+    pub spec: fresh_core::api::WidgetSpec,
+    #[serde(default, deserialize_with = "null_default")]
+    pub options: fresh_core::api::WidgetPanelOptions,
+    pub width: u16,
+    pub height: u16,
+    pub theme: String,
+}
+request!(WidgetMount, "widget.mount", WidgetFrame);
+
+/// A mounted panel's spec replaced (`updateWidgetPanel`): its widgets'
+/// state carried over by key.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetUpdate {
+    pub plugin: String,
+    pub panel: u64,
+    pub spec: fresh_core::api::WidgetSpec,
+}
+request!(WidgetUpdate, "widget.update", WidgetFrame);
+
+/// A panel no longer shown (`unmountWidgetPanel`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetUnmount {
+    pub plugin: String,
+    pub panel: u64,
+}
+request!(WidgetUnmount, "widget.unmount", Empty);
+
+/// A change to a mounted panel's state (`widgetMutate`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetMutate {
+    pub plugin: String,
+    pub panel: u64,
+    pub mutation: fresh_core::api::WidgetMutation,
+}
+request!(WidgetMutate, "widget.mutate", WidgetFrame);
+
+/// An action on a mounted panel's focused widget (`widgetCommand`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetCommand {
+    pub plugin: String,
+    pub panel: u64,
+    pub action: fresh_core::api::WidgetAction,
+}
+request!(WidgetCommand, "widget.command", WidgetFrame);
+
+/// A panel's box changed size.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetResize {
+    pub plugin: String,
+    pub panel: u64,
+    pub width: u16,
+    pub height: u16,
+}
+request!(WidgetResize, "widget.resize", WidgetFrame);
+
+/// Every panel of this client drawn in theme `theme` from now on; their
+/// frames, each with its panel.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetTheme {
+    pub theme: String,
+}
+request!(WidgetTheme, "widget.theme", WidgetFrames);
+
+/// A pointer event on a panel, at a cell of its box.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetPointer {
+    pub plugin: String,
+    pub panel: u64,
+    pub input: PointerInput,
+}
+request!(WidgetPointer, "widget.pointer", WidgetFrame);
+
+/// What the pointer did, at cell (`x`, `y`) of the panel's box.
+/// `button` ("left", "right", "middle") for a press or release; `clicks`
+/// for a press (2 for the second of a double); `delta` (notches, positive
+/// down or right) and `axis` ("vertical", "horizontal") for a wheel.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PointerInput {
+    /// "press", "release", "move" or "wheel".
+    pub kind: String,
+    pub x: i32,
+    pub y: i32,
+    #[serde(default, deserialize_with = "null_default")]
+    pub button: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub clicks: u8,
+    #[serde(default, deserialize_with = "null_default")]
+    pub delta: i32,
+    #[serde(default, deserialize_with = "null_default")]
+    pub axis: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub ctrl: bool,
+    #[serde(default, deserialize_with = "null_default")]
+    pub alt: bool,
+    #[serde(default, deserialize_with = "null_default")]
+    pub shift: bool,
+}
+
+/// A key on a panel that holds the keyboard, in the editor's key notation
+/// (`Down`, `S-Tab`, `C-c`, `a`). `mode_bound`: the panel's plugin mode
+/// binds the key, so a key the focused control leaves is the mode's
+/// (`WidgetFrame::mode`) rather than the panel's own default.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetKey {
+    pub plugin: String,
+    pub panel: u64,
+    pub key: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub mode_bound: bool,
+}
+request!(WidgetKey, "widget.key", WidgetFrame);
+
+/// Text into the panel's focused field: typed, or pasted (the answer to
+/// `WidgetFrame::paste`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetText {
+    pub plugin: String,
+    pub panel: u64,
+    pub text: String,
+}
+request!(WidgetText, "widget.text", WidgetFrame);
+
+/// The control under `key` activated by name, focused or not: a plugin's
+/// own shortcut for a toolbar control (`toggleOverlayToolbarWidget`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetToggle {
+    pub plugin: String,
+    pub panel: u64,
+    pub key: String,
+}
+request!(WidgetToggle, "widget.toggle", WidgetFrame);
+
+/// A panel as drawn, and what drawing it did: the events its plugin hears
+/// (the plugin API's `widget_event` hook), in order.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WidgetFrame {
+    pub plugin: String,
+    pub panel: u64,
+    /// One row per line of the box, each a run of cells in one style.
+    pub rows: Vec<Vec<WidgetRun>>,
+    /// The caret: `[x, y]` in the box, when a focused field shows one.
+    pub cursor: Option<[u16; 2]>,
+    /// The widget the panel's focus is on ("" for none): the plugin API's
+    /// `getPanelFocusKey`.
+    pub focus_key: String,
+    pub events: Vec<WidgetEventOut>,
+    /// Text a copy put on the clipboard.
+    pub clipboard: Option<String>,
+    /// A paste was asked for: the client sends its clipboard's text as
+    /// `widget.text`.
+    pub paste: bool,
+    /// For `widget.key`: the panel took the key.
+    pub consumed: bool,
+    /// For `widget.key`: the key is the panel's plugin mode's — the
+    /// focused control left it and the client said the mode binds it.
+    pub mode: bool,
+    /// A press on the box that no widget took (`[x, y]`): the panel's own
+    /// surface was pressed.
+    pub pressed: Option<[u16; 2]>,
+}
+
+/// Every frame `widget.theme` drew.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WidgetFrames {
+    pub frames: Vec<WidgetFrame>,
+}
+
+/// Cells in one style. Colours are `#rrggbb`; none is the theme's own
+/// ground.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct WidgetRun {
+    pub text: String,
+    pub fg: Option<String>,
+    pub bg: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bold: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dim: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub italic: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub underline: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reversed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strike: bool,
+}
+
+/// A `widget_event` for the panel's plugin: the hook's fields.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WidgetEventOut {
+    pub widget_key: String,
+    pub event_type: String,
+    pub payload: Value,
+    pub focus_key: String,
+}
+
 /// Follow `path` on disk (`fs.changed` events) until unwatched.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FsWatch {
@@ -779,7 +1251,13 @@ fn default_max() -> usize {
 // ---- processes and terminals ---------------------------------------------
 
 /// Run `program` with `args` in `cwd` (default: the workspace's root); its
-/// output arrives as `proc.data`, its end as `proc.exit`.
+/// output arrives as `proc.data`, its end as `proc.exit`. With `stdout_to`,
+/// its standard output goes to that file instead (written as it comes, so
+/// a reader can follow it), as the editor's `runOnTarget` does. With
+/// `host`, it runs on the server's own computer whatever host the
+/// workspace is on (a plugin's `spawnHostProcess`), in `cwd` there
+/// (default: the workspace's root when that is a folder on this computer,
+/// else the server's own folder); `stdout_to` is not taken then.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProcRun {
     pub program: String,
@@ -787,6 +1265,10 @@ pub struct ProcRun {
     pub args: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdout_to: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub host: bool,
 }
 request!(ProcRun, "proc.run", PipeOpened);
 

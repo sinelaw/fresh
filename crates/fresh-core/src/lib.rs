@@ -143,6 +143,7 @@ pub mod file_uri;
 pub mod menu;
 pub mod overlay;
 pub mod plugin_schemas;
+pub mod scroll_sync;
 pub mod services;
 pub mod text_property;
 

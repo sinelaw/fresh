@@ -491,6 +491,10 @@ export class Buffer {
     this.len = 0;
     this.totalLines = none(); // none while a huge file has no line index
     this.decor = new Decor(wasm);
+    // The URI its language server names it by (its diagnostics' last:
+    // none before any).
+    /** this.lspUri: String | Null */
+    this.lspUri = null;
     this.followers = noFollowers(); // what moves through its edits (views' cursors and scroll)
     this.undo = [];
     this.redo = [];
@@ -503,9 +507,27 @@ export class Buffer {
     this.textFollowers = new Set();
     // Kept by the app and plugins.
     this.keep = false; // stays open while no view shows it
+    this.hiddenFromTabs = false; // shown in no tab bar (a plugin's `hiddenFromTabs`)
+    // Its version: one more at each edit or replacement of its text (the
+    // editor's `buffer.version()`, a `lines_changed` epoch).
+    /** this.version: Number */
+    this.version = 0;
+    /** this.indentation: Indentation[] */
+    this.indentation = []; // as the editor resolves it (app.js learnIndentation); none yet
     this.discard = false; // closing gives up its unsaved changes
     this.keepMine = false; // the next save overwrites a change on disk
     this.foldRanges = noFoldRanges(); // a language server's, as line ranges (none known: empty)
+    // Whether indentation guides are drawn in it, when it says
+    // (`setIndentationGuide`; none: the setting's).
+    /** this.indentGuides: Boolean[] */
+    this.indentGuides = [];
+    // Whether its views show line numbers unless their user chose, and
+    // whether its gutter marks folds, when a plugin says
+    // (`setLineNumbersDefault`, `setFoldIndicators`; none: as they would).
+    /** this.lineNumbersDefault: Boolean[] */
+    this.lineNumbersDefault = [];
+    /** this.foldIndicators: Boolean[] */
+    this.foldIndicators = [];
   }
   emit(news) { for (const f of this.listeners) f(news); }
   // Follow every change to its held text, in order: `fn(change)`. Returns
@@ -557,6 +579,7 @@ export class Buffer {
   // Move everything anchored in this buffer through `op`: text, decorations,
   // cursors in every view, and undo entries.
   moveThrough(op) {
+    this.version++;
     this.decor.shift(op);
     for (const f of this.followers) f(op);
   }
@@ -680,26 +703,40 @@ export class Buffer {
 
   // ---- a virtual buffer's
 
-  // Replace the text with `entries`: [{text, props, style}].
+  // Replace the text with `entries` (laid out as the editor lays them:
+  // `TextPropertyManager::from_entries`): an entry's props over its text,
+  // its style over it, then its inline parts' (each clamped to the entry,
+  // none when empty) over theirs.
+  /** method setEntries(entries: Entry[]) => Undefined */
   setEntries(entries) {
     const s = this.source;
     if (rangesOf(s).length === 0) throw new Error(`${this.name} is not a plugin's buffer`);
     let text = "";
     const ranges = [];
+    const styled = [];
     for (const e of entries) {
       const start = byteLen(text);
       text += e.text;
-      ranges.push(entryRange(start, byteLen(text), e.props, e.style));
+      const end = byteLen(text);
+      ranges.push(entryRange(start, end, e.props, e.style));
+      if (e.style !== null) styled.push({ start, end, style: e.style });
+      for (const part of e.inline) {
+        const from = start + Math.min(part.start, end - start);
+        const to = start + Math.min(part.end, end - start);
+        if (from >= to) continue;
+        styled.push({ start: from, end: to, style: part.style });
+        if (Object.keys(part.props).length > 0) ranges.push(entryRange(from, to, part.props, null));
+      }
     }
     this.source = virtualSource(ranges);
+    this.version++;
     this.len = byteLen(text);
     const L = new Lines(wholeText(text));
     this.setHeld(some(L));
     this.totalLines = some(L.count);
     this.decor.clearNamespace("entry-style");
-    for (const r of ranges) {
-      const style = r.style;
-      if (style !== null) this.decor.addOverlay({ ns: "entry-style", start: r.start, end: r.end, style, when: "always", mark: false, above: false });
+    for (const r of styled) {
+      this.decor.addOverlay({ ns: "entry-style", start: r.start, end: r.end, style: r.style, when: "always", mark: false, above: false, fgOnCollision: false });
     }
     this.emit(TEXT_NEWS);
   }
@@ -873,6 +910,10 @@ function until(f, ready) {
 // Resolves once every local edit is sequenced.
 /** function whenSynced(f: Replica) => Promise<Undefined> */
 export function whenSynced(f) { return until(f, () => synced(f)); }
+// Resolves once replica `f` has the log up to `version` (a reply naming a
+// version can come before the log's events do).
+/** function whenAt(f: Replica, version: Number) => Promise<Undefined> */
+export function whenAt(f, version) { return until(f, () => f.version >= version); }
 // The replica's log moved: the waits it satisfies end.
 /** function wake(f: Replica) => Undefined */
 function wake(f) { f.waiting = f.waiting.filter((w) => !w()); }

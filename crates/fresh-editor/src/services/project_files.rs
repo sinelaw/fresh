@@ -430,23 +430,44 @@ pub fn for_each_file_blocking(
     cancel: &AtomicBool,
     on_file: &mut dyn FnMut(&HostPath, &str, bool) -> bool,
 ) -> std::io::Result<()> {
-    if cancel.load(Ordering::Relaxed) {
-        return Ok(());
-    }
     let listing = Listing {
         include_hidden: false,
         include_gitignored: false,
         custom_ignore,
     };
+    for_each_listed_file_blocking(spawner, fs, root, listing, cancel, on_file)
+}
+
+/// [`for_each_file_blocking`] for the files `listing` reports: hidden files
+/// too with `include_hidden` (the walk enters hidden directories then).
+///
+/// Must be called from the runtime's blocking pool (see
+/// [`git_files_blocking`]).
+pub fn for_each_listed_file_blocking(
+    spawner: &Arc<dyn ProcessSpawner>,
+    fs: &dyn FileSystem,
+    root: &Path,
+    listing: Listing<'_>,
+    cancel: &AtomicBool,
+    on_file: &mut dyn FnMut(&HostPath, &str, bool) -> bool,
+) -> std::io::Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     #[allow(clippy::disallowed_types)] // on the blocking pool, as documented
     let git = tokio::runtime::Handle::try_current()
         .ok()
         .and_then(|handle| for_each_git_file(spawner, &handle, fs, root, listing, cancel, on_file));
     match git {
         Some(result) => result,
-        None => walk_files(fs, root, false, custom_ignore, cancel, &mut |path, rel| {
-            on_file(path, rel, false)
-        }),
+        None => walk_files(
+            fs,
+            root,
+            listing.include_hidden,
+            listing.custom_ignore,
+            cancel,
+            &mut |path, rel| on_file(path, rel, false),
+        ),
     }
 }
 

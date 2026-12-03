@@ -106,9 +106,17 @@ pub fn args<T: serde::de::DeserializeOwned>(op: &str, m: &Value) -> Result<T> {
     serde_json::from_value(m.clone()).map_err(|e| err(Code::BadRequest, format!("{op}: {e}")))
 }
 
-/// Each document's diagnostics counts (errors, warnings), from its latest
-/// report.
-type DiagCounts = Arc<Mutex<HashMap<u64, (usize, usize)>>>;
+/// Each document's latest diagnostics report: its counts (errors,
+/// warnings), for the workspace's status, and the `lsp.diagnostics` event
+/// sent for it, for a client that joins the document later.
+type DiagCounts = Arc<Mutex<HashMap<u64, DiagReport>>>;
+
+struct DiagReport {
+    errors: usize,
+    warnings: usize,
+    /// The event as sent, anchored at the version it describes.
+    event: Value,
+}
 
 /// What the status looked at last time: each terminal's state and bells
 /// (to see what changed), and the status last sent.
@@ -130,6 +138,8 @@ pub struct Workspace {
     terms: terminal::Terms,
     procs: process::Procs,
     watches: process::Watches,
+    /// Diff baselines kept for clients that ask (`baseline.*`).
+    baselines: crate::workspace_server::host::baselines::Baselines,
     lsp: lsp::Lsp,
     trusted: AtomicBool,
     diags: DiagCounts,
@@ -176,6 +186,11 @@ impl Workspace {
                         publish_diagnostics(&room, &docs, &diags, params)
                     }
                     lsp::ServerEvent::Notification(..) => {}
+                    // Every client keeps every file's, open or not (the
+                    // editor's `getAllDiagnostics`).
+                    lsp::ServerEvent::Published(uri, items) => room.broadcast(&json!({
+                        "ev": "lsp.published", "uri": uri, "items": items,
+                    })),
                     // Every client learns what it can ask of it; documents
                     // opened before it could be asked for their
                     // diagnostics are.
@@ -211,6 +226,7 @@ impl Workspace {
                 terms: terminal::Terms::default(),
                 procs: process::Procs::default(),
                 watches: process::Watches::default(),
+                baselines: Default::default(),
                 trusted: AtomicBool::new(trusted),
                 diags,
                 attention: Mutex::new(None),
@@ -292,6 +308,9 @@ impl Workspace {
             "id": self.id, "stable_id": m.stable_id, "name": self.name(), "label": m.name,
             "root": self.ws.root.to_string_lossy(),
             "host": crate::workspace_server::host::authority::HostSpec::of(&m.host),
+            // On another machine: how the editor's `listWindows` names it
+            // (`remote`), connected while it is open here.
+            "remote": m.host.remote_backend_info(true),
             "folder": m.folder, "pinned": m.pinned,
             "created": m.created, "worktree": m.worktree, "status": self.status(), "error": null,
         })
@@ -310,6 +329,8 @@ impl Workspace {
             "lsp": if trusted { self.lsp.languages() } else { vec![] },
             // Those started so far, as `lsp.status` reports them.
             "servers": self.lsp.status(),
+            // Every file's diagnostics so far (`lsp.published` after).
+            "published": self.lsp.published(),
         })
     }
 
@@ -342,7 +363,7 @@ impl Workspace {
             diags.retain(|id, _| ids.contains(id));
             diags
                 .values()
-                .fold((0, 0), |(e, w), (de, dw)| (e + de, w + dw))
+                .fold((0, 0), |(e, w), r| (e + r.errors, w + r.warnings))
         };
         json!({
             "trusted": self.trusted(),
@@ -434,7 +455,9 @@ impl Workspace {
     pub fn doc_join_untitled(&self, client: u64, n: u64) -> Result<docs::DocInfo> {
         let mut docs = self.docs.lock().unwrap();
         let id = docs.join_untitled(client, n)?;
-        docs.get(id).map(|d| d.info())
+        let d = docs.get(id)?;
+        self.send_diagnostics(client, d);
+        Ok(d.info())
     }
 
     /// Open (or join) the document of the file at `path` (relative: to the
@@ -446,6 +469,8 @@ impl Workspace {
         let d = docs.get(id)?;
         if new && self.trusted() {
             self.lsp_open(d)?;
+        } else {
+            self.send_diagnostics(client, d);
         }
         Ok(d.info())
     }
@@ -734,8 +759,13 @@ impl Workspace {
         // terminals, no language servers, until the user trusts it.
         let trusted = self.trusted();
         // What only acts on a process already started (its input, killing
-        // it) needs no trust; starting one does.
-        if !trusted && (matches!(op, "proc.run" | "proc.pipe") || op.starts_with("lsp.")) {
+        // it) needs no trust; starting one does. One on this computer
+        // (`proc.run` with `host`) is the host's Workspace Trust's to decide,
+        // as the editor's `spawnHostProcess` is (a Restricted level runs
+        // what is on `PATH`), once the workspace was trusted here.
+        let on_host = op == "proc.run" && m.get("host") == Some(&Value::Bool(true));
+        let allowed = trusted || (on_host && self.trusted.load(Ordering::SeqCst));
+        if !allowed && (matches!(op, "proc.run" | "proc.pipe") || op.starts_with("lsp.")) {
             fail!(
                 Untrusted,
                 "workspace is restricted: trust it to run processes, terminals and language servers"
@@ -797,10 +827,45 @@ impl Workspace {
                 self.files_changed(&[(p, change)]);
                 json!(msg::Empty {})
             }
+            "plugin.read_dir" => {
+                use fresh_core::services::PluginFilesystem;
+                let r: msg::PluginReadDir = args(op, m)?;
+                let fs = crate::services::plugins::bridge::RoutedFilesystem::fixed(ws.fs());
+                json!(msg::DirEntries {
+                    entries: fs.read_dir(&ws.resolve(&r.path))
+                })
+            }
+            "plugin.create_dir" => {
+                use fresh_core::services::PluginFilesystem;
+                let r: msg::PluginCreateDir = args(op, m)?;
+                let fs = crate::services::plugins::bridge::RoutedFilesystem::fixed(ws.fs());
+                json!(msg::PluginDone {
+                    ok: fs.create_dir_all(&ws.resolve(&r.path))
+                })
+            }
+            "plugin.replace_file" => {
+                use fresh_core::services::PluginFilesystem;
+                let r: msg::PluginReplaceFile = args(op, m)?;
+                let p = ws.resolve(&r.path);
+                let change = self.change_to(&p);
+                let fs = crate::services::plugins::bridge::RoutedFilesystem::fixed(ws.fs());
+                let ok = fs.replace_file(&p, r.text.as_bytes());
+                if ok {
+                    self.files_changed(&[(p, change)]);
+                }
+                json!(msg::PluginDone { ok })
+            }
             "fs.find" => {
                 let r: msg::FsFind = args(op, m)?;
+                let dir = r.dir.map(|d| ws.resolve(&d));
                 json!(msg::Files {
-                    files: ws.find_files(&self.custom_ignore, &r.query, 100)?
+                    files: ws.find_files(
+                        &self.custom_ignore,
+                        dir.as_deref(),
+                        r.hidden,
+                        &r.query,
+                        100
+                    )?
                 })
             }
             "fs.create" => {
@@ -851,6 +916,37 @@ impl Workspace {
                 let r: msg::FsUnwatch = args(op, m)?;
                 self.watches.remove(r.watch);
                 json!(msg::Empty {})
+            }
+            "baseline.register" => {
+                let r: msg::BaselineRegister = args(op, m)?;
+                let path = ws.resolve(&r.path);
+                // Decoded as its document is, when it is open.
+                let encoding = {
+                    let mut docs = self.docs.lock().unwrap();
+                    match docs.by_path(&path) {
+                        Some(d) => docs.get(d)?.buffer.encoding(),
+                        None => Default::default(),
+                    }
+                };
+                json!(msg::BaselineId {
+                    baseline: self
+                        .baselines
+                        .register(ws, trusted, client, path, &r.kind, r.git_ref, encoding)?
+                })
+            }
+            "baseline.refresh" => {
+                let r: msg::BaselineRefresh = args(op, m)?;
+                self.baselines.refresh(ws, trusted, client, r.baseline)?;
+                json!(msg::Empty {})
+            }
+            "baseline.release" => {
+                let r: msg::BaselineRelease = args(op, m)?;
+                self.baselines.release(client, r.baseline);
+                json!(msg::Empty {})
+            }
+            "baseline.pair" => {
+                let r: msg::BaselinePair = args(op, m)?;
+                serde_json::to_value(self.baselines.pair(client, r.old, r.new)?)?
             }
 
             "doc.new" => {
@@ -944,6 +1040,36 @@ impl Workspace {
                     pos: d.buffer.resolve_line_byte_offset(r.line)
                 })
             }
+            "doc.unsaved" => {
+                let r: msg::DocUnsaved = args(op, m)?;
+                let mut docs = self.docs.lock().unwrap();
+                let d = docs.get(r.doc)?;
+                let diff = d.buffer.diff_since_saved();
+                json!(msg::Unsaved {
+                    version: d.version,
+                    ranges: diff.byte_ranges.iter().map(|x| [x.start, x.end]).collect(),
+                })
+            }
+            "doc.compare" => {
+                let r: msg::DocCompare = args(op, m)?;
+                // The texts are copied under the lock; the diff runs after it
+                // is let go, so other requests don't wait on it.
+                let (left, right) = {
+                    let mut docs = self.docs.lock().unwrap();
+                    let mut read = |id: u64| -> Result<(Vec<u8>, u64)> {
+                        let d = docs.get(id)?;
+                        let name = d.display();
+                        match d.buffer.text_to_compare(&name) {
+                            Ok(bytes) => Ok((bytes, d.version)),
+                            Err(e) => fail!(BadRequest, "{e}"),
+                        }
+                    };
+                    (read(r.left)?, read(r.right)?)
+                };
+                json!(fresh_core::diff::compare(
+                    &left.0, &right.0, left.1, right.1
+                ))
+            }
             "doc.edit" => {
                 let r: msg::DocEdit = args(op, m)?;
                 json!(msg::Edited {
@@ -1034,16 +1160,30 @@ impl Workspace {
 
             "proc.run" => {
                 let r: msg::ProcRun = args(op, m)?;
-                json!(msg::PipeOpened {
-                    proc: self.procs.run(
+                let proc = if r.host {
+                    if r.stdout_to.is_some() {
+                        fail!(BadRequest, "proc.run: `stdout_to` is not taken with `host`");
+                    }
+                    self.procs.run_on_host(
                         self.room.clone(),
                         ws,
                         client,
                         &r.program,
                         &r.args,
-                        r.cwd.as_deref()
+                        r.cwd.as_deref(),
+                    )
+                } else {
+                    self.procs.run(
+                        self.room.clone(),
+                        ws,
+                        client,
+                        &r.program,
+                        &r.args,
+                        r.cwd.as_deref(),
+                        r.stdout_to.as_deref(),
                     )?
-                })
+                };
+                json!(msg::PipeOpened { proc })
             }
             "proc.kill" => {
                 let r: msg::ProcKill = args(op, m)?;
@@ -1540,6 +1680,20 @@ impl Workspace {
         Ok(info)
     }
 
+    /// Send `client`, which has just joined document `d`, the document's
+    /// latest diagnostics, as its other clients had them. Only a report of
+    /// the version the document is at: an older one is anchored at a text
+    /// the client never held, and the report the edits since ask for
+    /// replaces it.
+    fn send_diagnostics(&self, client: u64, d: &docs::Doc) {
+        let diags = self.diags.lock().unwrap();
+        if let Some(r) = diags.get(&d.id) {
+            if r.event["version"] == json!(d.version) {
+                self.room.send(client, &r.event);
+            }
+        }
+    }
+
     fn send_to(&self, d: &docs::Doc, ev: &Value) {
         for c in &d.clients {
             self.room.send(*c, ev);
@@ -1731,7 +1885,7 @@ impl Workspace {
                     diags.remove(&d.id);
                     self.send_to(
                         d,
-                        &json!({"ev": "lsp.diagnostics", "doc": d.id, "version": d.version, "items": []}),
+                        &json!({"ev": "lsp.diagnostics", "doc": d.id, "uri": d.uri(), "version": d.version, "items": []}),
                     );
                 }
             }
@@ -1836,6 +1990,9 @@ impl Workspace {
             }
             for (uri, version, r) in reports {
                 if r["kind"] == "full" {
+                    if let Some(uri) = uri.as_str() {
+                        server.pulled(uri, &r["items"]);
+                    }
                     let params = json!({"uri": uri, "version": version, "diagnostics": r["items"]});
                     publish_diagnostics(&s.room, &s.docs, &s.diags, &params);
                 }
@@ -1992,6 +2149,7 @@ impl Workspace {
     /// A client's event stream ended: what it opened is released.
     pub fn drop_client(&self, client: u64) {
         self.watches.drop_client(client);
+        self.baselines.drop_client(client);
         self.procs.drop_client(client);
         let closed = self.docs.lock().unwrap().drop_client(client);
         for d in closed {
@@ -2033,8 +2191,9 @@ fn git_branch(ws: &Root) -> Option<String> {
 }
 
 /// Diagnostics as data, in byte offsets, tagged with the version they
-/// describe; a report for an older version than the document's is dropped
-/// (the server will send a fresh one).
+/// describe and the URI the language server named the document by (what the
+/// editor's plugin API keys diagnostics by); a report for an older version
+/// than the document's is dropped (the server will send a fresh one).
 /// Their counts are kept for the workspace's status.
 fn publish_diagnostics(room: &Room, docs: &Mutex<Docs>, diags: &DiagCounts, params: &Value) {
     let Some(uri) = params["uri"].as_str() else {
@@ -2069,11 +2228,19 @@ fn publish_diagnostics(room: &Room, docs: &Mutex<Docs>, diags: &DiagCounts, para
         })
         .collect();
     let count = |sev: u64| items.iter().filter(|i| i["severity"] == sev).count();
-    diags.lock().unwrap().insert(id, (count(1), count(2)));
-    let ev = json!({"ev": "lsp.diagnostics", "doc": id, "version": d.version, "items": items});
+    let (errors, warnings) = (count(1), count(2));
+    let ev = json!({"ev": "lsp.diagnostics", "doc": id, "uri": uri, "version": d.version, "items": items});
     for c in &d.clients {
         room.send(*c, &ev);
     }
+    diags.lock().unwrap().insert(
+        id,
+        DiagReport {
+            errors,
+            warnings,
+            event: ev,
+        },
+    );
 }
 
 /// Build a document's line index in the background: every document gets
@@ -2274,6 +2441,64 @@ mod tests {
             (exit["proc"].clone(), exit["stdout"].clone()),
             (p, json!("ran\n"))
         );
+    }
+
+    #[test]
+    fn a_process_output_can_go_to_a_file() {
+        let (dir, orch, _s) = app(true);
+        let (c, mut rx) = client(&orch);
+        let p = orch
+            .dispatch(
+                c,
+                "proc.run",
+                &json!({"program": "sh", "args": ["-c", "echo to-file"], "stdout_to": "out/run.txt"}),
+            )
+            .unwrap()["proc"]
+            .clone();
+        let exit = event(&mut rx, "proc.exit", Duration::from_secs(10)).unwrap();
+        assert_eq!(
+            (
+                exit["proc"].clone(),
+                exit["code"].clone(),
+                exit["stdout"].clone()
+            ),
+            (p, json!(0), json!(""))
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("out/run.txt")).unwrap(),
+            "to-file\n"
+        );
+    }
+
+    /// `host` runs on this computer, in the workspace's folder when it is
+    /// one here (`spawnHostProcess`); a file for its output is refused.
+    #[test]
+    fn a_host_process_runs_on_this_computer() {
+        let (dir, orch, _s) = app(true);
+        let (c, mut rx) = client(&orch);
+        let p = orch
+            .dispatch(
+                c,
+                "proc.run",
+                &json!({"program": "sh", "args": ["-c", "pwd; exit 3"], "host": true}),
+            )
+            .unwrap()["proc"]
+            .clone();
+        let exit = event(&mut rx, "proc.exit", Duration::from_secs(10)).unwrap();
+        let here = std::fs::canonicalize(dir.path()).unwrap();
+        assert_eq!((exit["proc"].clone(), exit["code"].clone()), (p, json!(3)));
+        assert_eq!(
+            std::fs::canonicalize(exit["stdout"].as_str().unwrap().trim()).unwrap(),
+            here
+        );
+        let e = orch
+            .dispatch(
+                c,
+                "proc.run",
+                &json!({"program": "true", "host": true, "stdout_to": "x"}),
+            )
+            .unwrap_err();
+        assert_eq!(code_of(&e), Code::BadRequest, "{e}");
     }
 
     #[test]
@@ -2911,6 +3136,60 @@ mod tests {
             (ev["language"].clone(), ev["what"].clone()),
             (json!("python"), json!("inlayHint"))
         );
+    }
+
+    /// Diagnostics of a file no one has open reach every client and stay
+    /// with the workspace (`getAllDiagnostics`); an empty report drops it.
+    #[test]
+    fn every_files_diagnostics_are_kept_open_or_not() {
+        let (dir, orch, s) = app(true);
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("a.py"), "x = 1\n").unwrap();
+        std::fs::write(root.join("b.py"), "y = 2\n").unwrap();
+        let b = path_to_file_uri(&root.join("b.py")).unwrap();
+        assert!(s.lsp.start("python", &fake_lsp(json!({}))).is_some());
+        let (c, mut rx) = client(&orch);
+        // Started with a document of its language.
+        orch.dispatch(c, "doc.open", &json!({"path": "a.py"}))
+            .unwrap();
+        let item = json!({"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
+                          "severity": 2, "message": "unused", "source": "fake"});
+        let publish = |items: Value| {
+            fake_command(
+                &orch,
+                c,
+                "fake.notify",
+                json!(["textDocument/publishDiagnostics", {"uri": b, "diagnostics": items}]),
+            )
+        };
+        publish(json!([item]));
+        let ev = event(&mut rx, "lsp.published", Duration::from_secs(10)).unwrap();
+        assert_eq!(
+            (ev["uri"].clone(), ev["items"].clone()),
+            (json!(b), json!([item]))
+        );
+        assert_eq!(s.hello()["published"], json!({ b.clone(): [item] }));
+        publish(json!([]));
+        let ev = event(&mut rx, "lsp.published", Duration::from_secs(10)).unwrap();
+        assert_eq!(
+            (ev["uri"].clone(), ev["items"].clone()),
+            (json!(b), json!([]))
+        );
+        assert_eq!(s.hello()["published"], json!({}));
+        // Pulled (`textDocument/diagnostic`) are kept as published are:
+        // the fake server warns of each "bad".
+        std::fs::write(root.join("c.py"), "x = bad\n").unwrap();
+        let c_uri = path_to_file_uri(&root.join("c.py")).unwrap();
+        orch.dispatch(c, "doc.open", &json!({"path": "c.py"}))
+            .unwrap();
+        let ev = event(&mut rx, "lsp.published", Duration::from_secs(10)).unwrap();
+        let pulled = json!({"range": {"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 7}},
+                            "severity": 2, "message": "bad on line 1", "source": "fake"});
+        assert_eq!(
+            (ev["uri"].clone(), ev["items"].clone()),
+            (json!(c_uri), json!([pulled]))
+        );
+        assert_eq!(s.hello()["published"], json!({ c_uri: [pulled] }));
     }
 
     #[test]

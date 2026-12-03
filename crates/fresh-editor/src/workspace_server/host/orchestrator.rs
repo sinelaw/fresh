@@ -411,6 +411,9 @@ pub struct Orchestrator {
     /// started when the last editor window on them goes. Others a window
     /// started go back to sleep with it.
     held: Mutex<std::collections::HashSet<u64>>,
+    /// The plugin widget panels laid out for clients that draw none
+    /// themselves (`widget.*`).
+    widgets: crate::workspace_server::host::widgets::Widgets,
 }
 
 /// How a new workspace's folder is made: a new git worktree, on a new
@@ -509,6 +512,7 @@ impl Orchestrator {
             joining: Mutex::default(),
             loaded: std::sync::atomic::AtomicBool::new(false),
             held: Mutex::default(),
+            widgets: Default::default(),
         }
     }
 
@@ -570,6 +574,33 @@ impl Orchestrator {
             "settings.get" => {
                 let _: msg::SettingsGet = args(op, m)?;
                 serde_json::to_value(settings::settings(&self.config_for(&root))?)?
+            }
+            "config.get" => {
+                let _: msg::ConfigGet = args(op, m)?;
+                serde_json::to_value(msg::ResolvedConfig {
+                    config: serde_json::to_value(&*self.config_for(&root))?,
+                })?
+            }
+            "config.indentation" => {
+                let r: msg::ConfigIndentation = args(op, m)?;
+                // The editor's own resolution for a buffer it opens: a
+                // file's `.editorconfig` (read through the workspace's
+                // filesystem), then the language's and global settings.
+                let mut buffer = crate::state::BufferSettings::default();
+                if let (Some(path), Ok(s)) = (&r.path, self.viewed(client)) {
+                    buffer.editorconfig = crate::services::editorconfig::resolve_for_file(
+                        &*s.ws.fs(),
+                        Path::new(path),
+                    );
+                }
+                buffer.apply_config(&crate::config::BufferConfig::resolve(
+                    &self.config_for(&root),
+                    r.language.as_deref(),
+                ));
+                serde_json::to_value(msg::Indentation {
+                    tab_size: buffer.tab_size,
+                    use_tabs: buffer.use_tabs,
+                })?
             }
             _ => {
                 let r: msg::SettingsSet = args(op, m)?;
@@ -1699,11 +1730,149 @@ impl Orchestrator {
             }
             // The editor's keymap and settings, for the client's workspace
             // (or the server's folder, viewing none).
-            "keymap.get" | "settings.get" | "settings.set" => {
+            "keymap.get" | "settings.get" | "settings.set" | "config.get"
+            | "config.indentation" => {
                 self.known(client)?;
                 self.editor_settings(client, op, m)?
             }
+            "i18n.strings" => {
+                self.known(client)?;
+                let r: msg::I18nStrings = args(op, m)?;
+                crate::i18n::embedded::ensure_registered();
+                let locale = fresh_i18n::locale();
+                serde_json::to_value(msg::Strings {
+                    strings: fresh_i18n::strings_under(&locale, &r.prefix)
+                        .into_iter()
+                        .map(|(k, v)| (k.to_string(), v.to_string()))
+                        .collect(),
+                })?
+            }
+            "keys.parse" => {
+                self.known(client)?;
+                let r: msg::KeysParse = args(op, m)?;
+                json!(crate::workspace_server::host::settings::parse_keys(&r.keys))
+            }
+            // The editor's plugins, as its configuration for the client's
+            // workspace enables them.
+            "plugins.list" => {
+                self.known(client)?;
+                let _: msg::PluginsList = args(op, m)?;
+                let Some(dirs) = self.directories() else {
+                    fail!(Failed, "the editor's config folder cannot be found");
+                };
+                let config = self.config_for(&self.config_root(client));
+                serde_json::to_value(crate::workspace_server::host::plugins::list(&dirs, &config))?
+            }
+            // The plugins' window state, kept with the client's workspace
+            // in its file, where the editor's windows keep theirs.
+            "window_state.get" | "window_state.set" => {
+                self.known(client)?;
+                let viewed = self.viewed(client)?;
+                let Some(store) = &self.store else {
+                    fail!(
+                        Unsupported,
+                        "this server keeps no workspaces: a plugin's window state has nowhere to be kept"
+                    );
+                };
+                let failed = |e: anyhow::Error| err(Code::Failed, format!("{e:#}"));
+                if op == "window_state.get" {
+                    let _: msg::WindowStateGet = args(op, m)?;
+                    let root = viewed.ws.root.clone();
+                    let stable_id = viewed.meta().stable_id;
+                    json!(msg::WindowState {
+                        state: store.plugin_state(&root, &stable_id).map_err(failed)?
+                    })
+                } else {
+                    let r: msg::WindowStateSet = args(op, m)?;
+                    // Another window's (`setWindowState`'s `windowId`): that
+                    // workspace's, kept as its own window keeps it.
+                    let session = match r.workspace {
+                        None => viewed,
+                        Some(id) => self.workspace(id).ok_or_else(|| {
+                            err(Code::NotFound, format!("no workspace {id} is open"))
+                        })?,
+                    };
+                    let root = session.ws.root.clone();
+                    let stable_id = session.meta().stable_id;
+                    store
+                        .set_plugin_state(&root, &stable_id, r.plugin, r.key, r.value)
+                        .map_err(failed)?;
+                    json!(msg::Empty {})
+                }
+            }
+            // The plugins' global state, in the editor's data folder, read
+            // and written by the editor's own code (the files every editor
+            // on the machine shares).
+            "global_state.get" | "global_state.set" => {
+                self.known(client)?;
+                let Some(dirs) = self.directories() else {
+                    fail!(Failed, "the editor's data folder cannot be found");
+                };
+                let fs = crate::model::filesystem::StdFileSystem;
+                if op == "global_state.get" {
+                    let _: msg::GlobalStateGet = args(op, m)?;
+                    json!(msg::GlobalState {
+                        state: crate::app::plugin_global_state::read_persisted_plugin_state(
+                            &fs,
+                            &dirs.data_dir,
+                            &dirs.data_dir,
+                        ),
+                    })
+                } else {
+                    let r: msg::GlobalStateSet = args(op, m)?;
+                    crate::app::plugin_global_state::write_plugin_state_keys(
+                        &fs,
+                        &dirs.data_dir,
+                        &r.plugin,
+                        [(r.key, r.value)],
+                    )
+                    .map_err(|e| err(Code::Failed, e))?;
+                    json!(msg::Empty {})
+                }
+            }
+            // Plugin widget panels, laid out and folded by the editor's own
+            // panel code for a client that runs the editor's plugins.
+            op if op.starts_with("widget.") => {
+                self.known(client)?;
+                self.widget_op(client, op, m)?
+            }
             _ => self.viewed(client)?.dispatch(client, op, m)?,
+        })
+    }
+
+    /// A `widget.*` operation. A panel's theme is resolved here, from the
+    /// client's workspace (whose skins it may name), and its keymap is the
+    /// editor's configuration for that workspace.
+    fn widget_op(&self, client: u64, op: &str, m: &Value) -> Result<Value> {
+        let w = &self.widgets;
+        let theme = |key: &str| {
+            let session = self.viewed(client).ok();
+            crate::workspace_server::host::themes::resolved(session.as_ref().map(|s| &*s.ws), key)
+        };
+        Ok(match op {
+            "widget.mount" => {
+                let r: msg::WidgetMount = args(op, m)?;
+                let t = theme(&r.theme)?;
+                let config = self.config_for(&self.config_root(client));
+                serde_json::to_value(w.mount(client, r, t, config)?)?
+            }
+            "widget.update" => serde_json::to_value(w.update(client, args(op, m)?)?)?,
+            "widget.unmount" => {
+                w.unmount(client, args(op, m)?)?;
+                json!({})
+            }
+            "widget.mutate" => serde_json::to_value(w.mutate(client, args(op, m)?)?)?,
+            "widget.command" => serde_json::to_value(w.command(client, args(op, m)?)?)?,
+            "widget.resize" => serde_json::to_value(w.resize(client, args(op, m)?)?)?,
+            "widget.theme" => {
+                let r: msg::WidgetTheme = args(op, m)?;
+                serde_json::to_value(w.theme(client, theme(&r.theme)?)?)?
+            }
+            "widget.pointer" => serde_json::to_value(w.pointer(client, args(op, m)?)?)?,
+            "widget.key" => serde_json::to_value(w.key(client, args(op, m)?)?)?,
+            "widget.text" => serde_json::to_value(w.text(client, args(op, m)?)?)?,
+            "widget.toggle" => serde_json::to_value(w.toggle(client, args(op, m)?)?)?,
+            _ => fail!(UnknownOp, "unknown op {op}"),
         })
     }
 
@@ -1714,6 +1883,7 @@ impl Orchestrator {
     /// A client's event stream ended: what it opened in its workspace is
     /// released, and it is forgotten.
     pub fn drop_client(&self, client: u64) {
+        self.widgets.drop_client(client);
         if let Ok(Some(id)) = self.hub.workspace_of(client) {
             if let Some(s) = self.workspace(id) {
                 s.drop_client(client);
@@ -1746,6 +1916,9 @@ fn asleep_entry(r: &Record, why: Option<&str>) -> Value {
     json!({
         "id": r.id, "stable_id": r.meta.stable_id, "name": name, "label": r.meta.name, "root": r.root,
         "host": HostSpec::of(&r.meta.host),
+        // On another machine: how the editor's `listWindows` names it
+        // (`remote`), not connected while asleep.
+        "remote": r.meta.host.remote_backend_info(false),
         "folder": r.meta.folder, "pinned": r.meta.pinned, "created": r.meta.created,
         "worked": r.meta.worked, "worktree": r.meta.worktree, "status": null, "error": why,
     })
@@ -1869,6 +2042,31 @@ mod tests {
     use crate::workspace_server::host::error::code_of;
     use std::time::{Duration, Instant};
     use tokio::sync::mpsc::UnboundedReceiver;
+
+    /// A workspace on another machine says so as the editor's
+    /// `listWindows` does (`remote`); one here says nothing.
+    #[test]
+    fn a_remote_workspace_is_listed_as_the_editor_lists_it() {
+        let ssh = HostSpec::Ssh {
+            target: "deploy@build-01:2222".into(),
+            identity: None,
+            options: vec![],
+        };
+        let record = |host: &HostSpec| Record {
+            id: 7,
+            root: "/srv/app".into(),
+            trusted: true,
+            meta: Meta::new(host.spec(None).unwrap().unwrap()),
+        };
+        assert_eq!(
+            asleep_entry(&record(&ssh), None)["remote"],
+            json!({"kind": "ssh", "detail": "deploy@build-01", "connected": false})
+        );
+        assert_eq!(
+            asleep_entry(&record(&HostSpec::Local), None)["remote"],
+            Value::Null
+        );
+    }
 
     fn open(orch: &Orchestrator, root: &Path, trusted: bool) -> Arc<Workspace> {
         orch.open(&Open::new(HostSpec::Local, root.to_str().unwrap(), trusted))
@@ -2195,6 +2393,41 @@ mod tests {
             Arc::new(fresh_editor_core::model::filesystem::StdFileSystem),
             dir.to_path_buf(),
         ))
+    }
+
+    #[test]
+    fn a_plugin_sets_another_windows_state() {
+        let (state, a_root, b_root) = (
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        );
+        let orch = Orchestrator::new(false, store(state.path()));
+        let (a, b) = (
+            open(&orch, a_root.path(), true),
+            open(&orch, b_root.path(), true),
+        );
+        let (c, _rx) = client(&orch, a.id);
+        orch.dispatch(
+            c,
+            "window_state.set",
+            &json!({"plugin": "p", "key": "k", "value": 1, "workspace": b.id}),
+        )
+        .unwrap();
+        // That window's, not the one viewed.
+        let mine = orch.dispatch(c, "window_state.get", &json!({})).unwrap();
+        assert_eq!(mine["state"], json!({}));
+        let (d, _rx) = client(&orch, b.id);
+        let theirs = orch.dispatch(d, "window_state.get", &json!({})).unwrap();
+        assert_eq!(theirs["state"], json!({"p": {"k": 1}}));
+        // One the server does not hold: refused.
+        let gone = orch.dispatch(
+            c,
+            "window_state.set",
+            &json!({"plugin": "p", "key": "k", "value": 1, "workspace": 999_999}),
+        );
+        assert!(gone.is_err());
+        orch.shutdown();
     }
 
     #[test]
@@ -2529,6 +2762,390 @@ mod tests {
         let other = json!({"name": "lsp", "value": {}});
         let refused = orch.dispatch(a, "settings.set", &other).unwrap_err();
         assert_eq!(code_of(&refused), Code::BadRequest);
+        orch.shutdown();
+    }
+
+    #[test]
+    fn a_clients_baselines_diff_the_file_at_head_against_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("a.txt");
+        std::fs::write(&file, "one\ntwo\nthree\n").unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(&root)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "first"]);
+        std::fs::write(&file, "one\nTWO\nthree\nfour\n").unwrap();
+
+        let orch = Orchestrator::new(false, None);
+        let w = open(&orch, &root, true);
+        let (a, _rx) = client(&orch, w.id);
+        let path = file.to_string_lossy().into_owned();
+        let register = |kind: &str, git_ref: Value| {
+            let r = orch
+                .dispatch(
+                    a,
+                    "baseline.register",
+                    &json!({"path": path, "kind": kind, "git_ref": git_ref}),
+                )
+                .unwrap();
+            r["baseline"].as_u64().unwrap()
+        };
+        let head = register("gitRef", json!("HEAD"));
+        let disk = register("disk", Value::Null);
+        let pair = orch
+            .dispatch(a, "baseline.pair", &json!({"old": head, "new": disk}))
+            .unwrap();
+        let typed: fresh_core::api::DiffBaselineResult = serde_json::from_value(pair).unwrap();
+        // "two" became "TWO" (line 1), and "four" was added (line 3).
+        let new_lines: Vec<u32> = typed
+            .hunks
+            .iter()
+            .flat_map(|h| h.new_start..h.new_start + h.new_count)
+            .collect();
+        assert_eq!(new_lines, vec![1, 3], "{:?}", typed.hunks);
+
+        // Refreshed after the file changes back, the two are the same.
+        std::fs::write(&file, "one\ntwo\nthree\n").unwrap();
+        orch.dispatch(a, "baseline.refresh", &json!({"baseline": disk}))
+            .unwrap();
+        let pair = orch
+            .dispatch(a, "baseline.pair", &json!({"old": head, "new": disk}))
+            .unwrap();
+        assert_eq!(pair["hunks"], json!([]));
+
+        // Another client does not see them; released, they are gone.
+        let (b, _rx_b) = client(&orch, w.id);
+        let other = orch.dispatch(b, "baseline.pair", &json!({"old": head, "new": disk}));
+        assert_eq!(code_of(&other.unwrap_err()), Code::NotFound);
+        orch.dispatch(a, "baseline.release", &json!({"baseline": disk}))
+            .unwrap();
+        let gone = orch.dispatch(a, "baseline.pair", &json!({"old": head, "new": disk}));
+        assert_eq!(code_of(&gone.unwrap_err()), Code::NotFound);
+        orch.shutdown();
+    }
+
+    #[test]
+    fn keys_are_read_as_the_editor_reads_a_bindings_keys() {
+        let tmp = tempfile::tempdir().unwrap();
+        let orch = Orchestrator::new(false, None);
+        let w = open(&orch, tmp.path(), true);
+        let (a, _rx) = client(&orch, w.id);
+        let r = orch
+            .dispatch(
+                a,
+                "keys.parse",
+                &json!({"keys": ["Return", "Escape", "C-x C-s", "q", "S-Tab", "nonsense-key"]}),
+            )
+            .unwrap();
+        let keys = &r["keys"];
+        assert_eq!(keys[0], "enter");
+        assert_eq!(keys[1], "escape");
+        assert_eq!(keys[2], "C-x C-s");
+        assert_eq!(keys[3], "q");
+        assert!(keys[4].is_string(), "{keys}");
+        assert_eq!(keys[5], Value::Null);
+        // A single key's label is the editor's for a mode's binding; a
+        // chord has none.
+        let labels = &r["labels"];
+        assert_eq!(
+            labels[3],
+            json!(crate::input::keybindings::format_keybinding(
+                &crossterm::event::KeyCode::Char('q'),
+                &crossterm::event::KeyModifiers::NONE
+            ))
+        );
+        assert_eq!(labels[2], Value::Null);
+        assert_eq!(labels[5], Value::Null);
+        orch.shutdown();
+    }
+
+    #[test]
+    fn the_keymap_carries_the_labels_the_editor_gives_its_plugins() {
+        let tmp = tempfile::tempdir().unwrap();
+        let orch = Orchestrator::new(false, None);
+        let w = open(&orch, tmp.path(), true);
+        let (a, _rx) = client(&orch, w.id);
+        let r = orch.dispatch(a, "keymap.get", &json!({})).unwrap();
+        let config = crate::config::Config::default();
+        let resolver = crate::input::keybindings::KeybindingResolver::new(&config);
+        let (action, context, label) = resolver
+            .action_labels()
+            .into_iter()
+            .find(|(a, c, _)| a == "save" && c == "normal")
+            .expect("the default keymap binds save");
+        assert_eq!(
+            r["labels"][&action][&context],
+            json!(label),
+            "{}",
+            r["labels"]
+        );
+        orch.shutdown();
+    }
+
+    #[test]
+    fn the_whole_configuration_is_the_editors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let orch = Orchestrator::new(false, None);
+        let w = open(&orch, tmp.path(), true);
+        let (a, _rx) = client(&orch, w.id);
+        let r = orch.dispatch(a, "config.get", &json!({})).unwrap();
+        // Settings no client has an equivalent of are there too.
+        assert!(r["config"]["editor"]["search"].is_object(), "{r}");
+        assert!(r["config"]["active_keybinding_map"].is_string(), "{r}");
+        orch.shutdown();
+    }
+
+    #[test]
+    fn a_buffers_indentation_is_the_editors() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join(".editorconfig"),
+            "root = true\n[*.c]\nindent_style = tab\nindent_size = 8\n",
+        )
+        .unwrap();
+        let orch = Orchestrator::new(false, None);
+        let w = open(&orch, tmp.path(), true);
+        let (a, _rx) = client(&orch, w.id);
+        // The editor's own words, as `t!` finds them.
+        let r = orch
+            .dispatch(a, "i18n.strings", &json!({"prefix": "lsp."}))
+            .unwrap();
+        let strings = r["strings"].as_object().unwrap();
+        assert!(strings.contains_key("lsp.no_references"), "{r}");
+        assert!(strings.keys().all(|k| k.starts_with("lsp.")), "{r}");
+        // A file the project's .editorconfig names: its indentation.
+        let c = tmp.path().join("x.c").to_string_lossy().into_owned();
+        let r = orch
+            .dispatch(
+                a,
+                "config.indentation",
+                &json!({"path": c, "language": "c"}),
+            )
+            .unwrap();
+        assert_eq!(r, json!({"tab_size": 8, "use_tabs": true}));
+        // No file: the configuration's.
+        let config = orch.dispatch(a, "config.get", &json!({})).unwrap();
+        let editor = &config["config"]["editor"];
+        let r = orch.dispatch(a, "config.indentation", &json!({})).unwrap();
+        assert_eq!(
+            r,
+            json!({"tab_size": editor["tab_size"], "use_tabs": editor["use_tabs"]})
+        );
+        orch.shutdown();
+    }
+
+    #[test]
+    fn a_toolbar_control_is_activated_by_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let orch = Orchestrator::new(false, None);
+        let w = open(&orch, tmp.path(), true);
+        let (a, _rx) = client(&orch, w.id);
+        let spec = json!({"kind": "row", "wrap": false, "justifyEnd": false, "children": [
+            {"kind": "button", "label": "Go", "key": "go"},
+            {"kind": "toggle", "label": "Case", "key": "case", "checked": false,
+             "focused": false, "indeterminate": false},
+        ]});
+        orch.dispatch(
+            a,
+            "widget.mount",
+            &json!({"plugin": "p", "panel": 0, "spec": spec,
+                    "width": 30, "height": 1, "theme": "dark"}),
+        )
+        .unwrap();
+        // Not the focused control (the button is), and toggled all the same.
+        let frame = orch
+            .dispatch(
+                a,
+                "widget.toggle",
+                &json!({"plugin": "p", "panel": 0, "key": "case"}),
+            )
+            .unwrap();
+        let events = frame["events"].as_array().unwrap();
+        assert_eq!(events.len(), 1, "{frame}");
+        assert_eq!(events[0]["widget_key"], "case");
+        assert_eq!(events[0]["event_type"], "toggle");
+        assert_eq!(events[0]["payload"]["checked"], true, "{frame}");
+        orch.shutdown();
+    }
+
+    #[test]
+    fn a_widget_panel_is_the_clients_and_goes_with_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let orch = Orchestrator::new(false, None);
+        let w = open(&orch, tmp.path(), true);
+        let (a, _rx) = client(&orch, w.id);
+        let spec = json!({"kind": "button", "label": "Save", "key": "save"});
+        let frame = orch
+            .dispatch(
+                a,
+                "widget.mount",
+                &json!({"plugin": "p", "panel": 1, "spec": spec,
+                        "width": 20, "height": 3, "theme": "dark"}),
+            )
+            .unwrap();
+        let text: String = frame["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|row| row.as_array().unwrap().iter())
+            .map(|run| run["text"].as_str().unwrap().to_string())
+            .collect();
+        assert!(text.contains("Save"), "{frame}");
+        assert_eq!(frame["focus_key"], "save");
+
+        // Another client has no such panel.
+        let (b, _rx_b) = client(&orch, w.id);
+        let other = orch.dispatch(
+            b,
+            "widget.update",
+            &json!({"plugin": "p", "panel": 1, "spec": spec}),
+        );
+        assert_eq!(code_of(&other.unwrap_err()), Code::NotFound);
+
+        // Its client gone, it is gone.
+        orch.drop_client(a);
+        let (c, _rx_c) = client(&orch, w.id);
+        let gone = orch.dispatch(c, "widget.unmount", &json!({"plugin": "p", "panel": 1}));
+        assert_eq!(code_of(&gone.unwrap_err()), Code::NotFound);
+        orch.shutdown();
+    }
+
+    #[test]
+    fn two_documents_are_compared_as_the_editor_compares_buffers() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        std::fs::write(tmp.path().join("b.txt"), "one\nTWO\nthree\nfour\n").unwrap();
+        std::fs::write(tmp.path().join("c.bin"), b"\x00\x01\x02binary").unwrap();
+        let orch = Orchestrator::new(false, None);
+        let w = open(&orch, tmp.path(), true);
+        let (a, _rx) = client(&orch, w.id);
+        let doc = |path: &str| {
+            orch.dispatch(a, "doc.open", &json!({ "path": path }))
+                .unwrap()["doc"]
+                .clone()
+        };
+        let (left, right) = (doc("a.txt"), doc("b.txt"));
+        orch.dispatch(
+            a,
+            "doc.edit",
+            &json!({"doc": right, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": "zero\n"}]}),
+        )
+        .unwrap();
+        let got = orch
+            .dispatch(a, "doc.compare", &json!({"left": left, "right": right}))
+            .unwrap();
+        // The live text, edits included, read at the documents' versions.
+        let want =
+            fresh_core::diff::compare(b"one\ntwo\nthree\n", b"zero\none\nTWO\nthree\nfour\n", 0, 1);
+        assert_eq!(got, serde_json::to_value(&want).unwrap());
+        assert_eq!(got["rightVersion"], 1);
+        assert!(!want.hunks.is_empty());
+
+        let binary = orch.dispatch(
+            a,
+            "doc.compare",
+            &json!({"left": left, "right": doc("c.bin")}),
+        );
+        let e = binary.unwrap_err();
+        assert_eq!(code_of(&e), Code::BadRequest);
+        assert!(e.to_string().contains("is a binary file"), "{e}");
+        orch.shutdown();
+    }
+
+    #[test]
+    fn a_document_says_where_it_differs_from_its_saved_text() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        let orch = Orchestrator::new(false, None);
+        let w = open(&orch, tmp.path(), true);
+        let (a, _rx) = client(&orch, w.id);
+        let doc = orch
+            .dispatch(a, "doc.open", &json!({"path": "a.txt"}))
+            .unwrap()["doc"]
+            .clone();
+        let unsaved = || {
+            orch.dispatch(a, "doc.unsaved", &json!({"doc": doc}))
+                .unwrap()
+        };
+        assert_eq!(unsaved()["ranges"], json!([]));
+        orch.dispatch(
+            a,
+            "doc.edit",
+            &json!({"doc": doc, "base": 0, "ops": [{"t": "ins", "pos": 4, "text": "TWO "}]}),
+        )
+        .unwrap();
+        let after: crate::workspace_server::protocol::msg::Unsaved =
+            serde_json::from_value(unsaved()).unwrap();
+        assert_eq!(after.version, 1);
+        // The ranges cover the inserted text, on the second line.
+        assert!(!after.ranges.is_empty());
+        assert!(
+            after
+                .ranges
+                .iter()
+                .all(|[s, e]| *s >= 4 && *e <= 12 && s < e),
+            "{:?}",
+            after.ranges
+        );
+        orch.dispatch(a, "doc.save", &json!({"doc": doc})).unwrap();
+        assert_eq!(unsaved()["ranges"], json!([]));
+        orch.shutdown();
+    }
+
+    #[cfg(feature = "plugins")]
+    #[test]
+    fn clients_get_the_editors_plugins_compiled_with_their_strings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let dirs = crate::config_io::DirectoryContext::for_testing(&tmp.path().join("editor"));
+        let own = dirs.config_dir.join("plugins");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(
+            own.join("hello.ts"),
+            "const editor = getEditor();\nconst n: number = 1;\neditor.setStatus(editor.t(\"hi\", { n: String(n) }));\n",
+        )
+        .unwrap();
+        std::fs::write(
+            own.join("hello.i18n.json"),
+            r#"{"en": {"hi": "Hello %{n}"}, "xx": {"hi": "Other"}}"#,
+        )
+        .unwrap();
+        std::fs::write(own.join("off.ts"), "getEditor();\n").unwrap();
+        std::fs::write(
+            dirs.config_path(),
+            r#"{"plugins": {"off": {"enabled": false}}}"#,
+        )
+        .unwrap();
+        let dirs_data = dirs.data_dir.clone();
+        let orch = Orchestrator::new(false, None).with_directories(dirs);
+        let w = open(&orch, &root, false);
+        let (a, _rx) = client(&orch, w.id);
+
+        let listed = orch.dispatch(a, "plugins.list", &json!({})).unwrap();
+        let typed: crate::workspace_server::protocol::msg::Plugins =
+            serde_json::from_value(listed).unwrap();
+        let hello = typed.plugins.iter().find(|p| p.name == "hello").unwrap();
+        // Compiled: the type annotation is gone.
+        assert!(hello.js.contains("editor.setStatus"), "{}", hello.js);
+        assert!(!hello.js.contains(": number"), "{}", hello.js);
+        assert_eq!(hello.strings["hi"], "Hello %{n}");
+        assert!(typed.plugins.iter().all(|p| p.name != "off"));
+        // The editor's data folder, for `editor.getDataDir()`.
+        assert_eq!(typed.data_dir, dirs_data.to_string_lossy());
         orch.shutdown();
     }
 }

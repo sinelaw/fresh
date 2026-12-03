@@ -8,6 +8,7 @@
 //! the split from `app/input.rs` keeps *deciding what a key means*
 //! separate from *doing what the action says*.
 
+use super::panel_host::PanelHost as _;
 use super::*;
 use crate::view::confirm::{Choice, Confirm, Tone};
 use anyhow::Result as AnyhowResult;

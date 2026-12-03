@@ -57,9 +57,6 @@ export function col(p, children) { return { kind: "col", props: p, children }; }
 export function spacer() { return { kind: "spacer" }; }
 /** function text(p: TextProps, s: String) => UINode */
 export function text(p, s) { return { kind: "text", props: p, text: s }; }
-// Markdown (`markdownHtml`): a tour step's description.
-/** function markdown(s: String) => UINode */
-export function markdown(s) { return { kind: "markdown", text: s }; }
 /** function button(p: ButtonProps, label: String) => UINode */
 export function button(p, label) { return { kind: "button", props: p, label }; }
 /** function toggle(p: ToggleProps, label: String) => UINode */
@@ -397,7 +394,6 @@ class Panel {
     if (n.kind === "col") return withClass(this.kids(div("ui-col"), n.children), n.props.class);
     if (n.kind === "spacer") return div("ui-spacer");
     if (n.kind === "text") return textEl(n.props, n.text);
-    if (n.kind === "markdown") return markdownEl(n.text);
     if (n.kind === "button") return buttonEl(n.props, n.label);
     if (n.kind === "toggle") return toggleEl(n.props, n.label);
     if (n.kind === "checkbox") return checkboxEl(n.props, n.label);
@@ -652,13 +648,6 @@ function textEl(p, s) {
   return withClass(el, p.class);
 }
 
-/** function markdownEl(s: String) => El */
-function markdownEl(s) {
-  const el = div("ui-markdown");
-  el.innerHTML = markdownHtml(s);
-  return el;
-}
-
 /** function buttonEl(p: ButtonProps, label: String) => El */
 function buttonEl(p, label) {
   const el = document.createElement("button");
@@ -726,88 +715,6 @@ function selectEl(p) {
   el.value = String(p.selected);
   el.onchange = (_e) => { p.choose(Number(el.value)); };
   return el;
-}
-
-// Markdown as HTML, for text a plugin shows (a tour step's description):
-// headings, paragraphs, lists, quotes, fenced code, rules, and inline code,
-// bold, italic and links. Everything is escaped first; links keep only web,
-// mail and relative targets.
-// `text` with each match of `re` (a global pattern) replaced by `f` of the
-// match and its groups (`m[0]` the match; a group that took no part is
-// undefined).
-/** function replacing(text: String, re: Regex, f: (String[]) => String) => String */
-function replacing(text, re, f) {
-  let out = "", last = 0;
-  for (;;) {
-    const m = re.exec(text);
-    if (m === null) break;
-    const at = re.lastIndex - m[0].length;
-    out += text.slice(last, at) + f(m);
-    last = re.lastIndex;
-    if (m[0] === "") re.lastIndex = last + 1;
-  }
-  return out + text.slice(last);
-}
-const SAFE_URL = /^(https?:|mailto:|#|\.{0,2}\/|[\w.-]+(\/|$|#))/i;
-/** function inline(t: String) => String */
-function inline(t) {
-  return t.split(/(`[^`]+`)/).map((part, i) => {
-    if (i % 2) return `<code>${escapeHtml(part.slice(1, -1))}</code>`;
-    const links = replacing(escapeHtml(part), /\[([^\]]+)\]\(([^)\s]+)\)/g, (m) => (SAFE_URL.test(m[2]) ? `<a href="${m[2]}" target="_blank" rel="noopener">${m[1]}</a>` : m[1]));
-    const strong = replacing(links, /\*\*([^*]+)\*\*|__([^_]+)__/g, (m) => `<strong>${m[1] || m[2]}</strong>`);
-    return replacing(strong, /(^|[^\w*])\*([^*\s][^*]*)\*|(^|\W)_([^_\s][^_]*)_(?!\w)/g, (m) => `${m[1] ?? m[3]}<em>${m[2] ?? m[4]}</em>`);
-  }).join("");
-}
-// A list being read: its tag ("ul", "ol") and its items so far.
-/** type MdList = {tag: String, items: String[]} */
-/** function markdownHtml(text: String) => String */
-function markdownHtml(text) {
-  /** const out: String[] */
-  const out = [];
-  const lines = text.replace(/\r\n?/g, "\n").split("\n");
-  /** let para: String[] */
-  let para = [];
-  /** let list: MdList[] */
-  let list = []; // the list being read: a list of at most one
-  const flush = () => {
-    if (para.length) out.push(`<p>${inline(para.join(" "))}</p>`);
-    para = [];
-    for (const x of list) out.push(`<${x.tag}>${x.items.map((y) => `<li>${inline(y)}</li>`).join("")}</${x.tag}>`);
-    list = [];
-  };
-  for (let i = 0; i < lines.length; i++) {
-    const l = lines[i];
-    const fence = /^\s*(```|~~~)/.exec(l);
-    const heading = /^(#{1,6})\s+(.*)$/.exec(l);
-    const quote = /^\s*>\s?(.*)$/.exec(l);
-    const item = /^\s*(?:([-*+])|\d+[.)])\s+(.*)$/.exec(l);
-    if (fence !== null) {
-      flush();
-      const code = [];
-      while (++i < lines.length && !lines[i].trimStart().startsWith(fence[1])) code.push(lines[i]);
-      out.push(`<pre><code>${escapeHtml(code.join("\n"))}</code></pre>`);
-    } else if (heading !== null) {
-      flush();
-      out.push(`<h${heading[1].length}>${inline(heading[2])}</h${heading[1].length}>`);
-    } else if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) {
-      flush();
-      out.push("<hr>");
-    } else if (quote !== null) {
-      flush();
-      out.push(`<blockquote>${inline(quote[1])}</blockquote>`);
-    } else if (item !== null) {
-      const tag = item[1] ? "ul" : "ol";
-      if (para.length || list.some((x) => x.tag !== tag)) flush();
-      list = list.length ? list.map((x) => ({ tag: x.tag, items: [...x.items, item[2]] })) : [{ tag, items: [item[2]] }];
-    } else if (!l.trim()) flush();
-    else if (list.length && /^\s+\S/.test(l)) list = list.map((x) => ({ tag: x.tag, items: [...x.items.slice(0, -1), `${x.items.at(-1) ?? ""} ${l.trim()}`] }));
-    else {
-      if (list.length) flush();
-      para.push(l.trim());
-    }
-  }
-  flush();
-  return out.join("");
 }
 
 // The keyed control in `body` that has the keyboard, and its selection: a

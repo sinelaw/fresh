@@ -12,7 +12,7 @@ import { View, Pane, sel, cursorAt, selecting } from "./view.js";
 import { rpc } from "./rpc.js";
 import { clustersOf, clustersAround, unitsOf, widthOf, widthFrom, wordCharAt, TAB } from "./clusters.js";
 import { crBefore } from "./layout.js";
-import { foldRange as docFoldRange } from "./doc.js";
+import { drawsDocument, foldRange as docFoldRange } from "./doc.js";
 import { CLOSE, partnerOf, openerBefore } from "./brackets.js";
 import { LineSyntax } from "./hl.js";
 
@@ -238,12 +238,11 @@ function cornerAt(b, p) {
   return { line: li, col: colOf(L.lines[li], L.idxOf(li, p)) };
 }
 
-// The block that starts at window line `li`: the language server's range
-// when it gave one, else the lines indented deeper than it. A compose
-// view folds its document's blocks (a heading's section, a list's deeper
-// items, a code block's lines).
+// The block that starts at window line `li`: in a document, the one its
+// block offers (doc.js); else the language server's range when it gave
+// one, else the lines indented deeper than it.
 function foldRangeAt(v, li) {
-  if (v.mode === "compose") return listOf(docFoldRange(v, li));
+  if (drawsDocument(v)) return listOf(docFoldRange(v, li));
   const b = v.buf;
   const L = b.held;
   // The language server's range (its lines are the file's: known once the
@@ -754,11 +753,12 @@ export class Editing {
   }
   // Home: on a wrapped line's later rows, the start of the caret's row
   // (from there, the row before's); on a line's first row, its text's
-  // start, then the line's.
+  // start, then the line's. In a document, its visual line's start as drawn.
   home(pane, extend) {
     const v = pane.view;
     const b = v.buf;
     this.move(pane, (c) => {
+      if (drawsDocument(v)) return pane.docRowEdge(v, c.pos, -1).at(0) ?? c.pos;
       for (const p of v.opts.wrap && v.mode === "source" ? pane.rowHome(v, c.pos) : []) return p;
       const ln = lineAt(b, c.pos);
       const indent = b.held.posAt(ln.i, ln.text.length - ln.text.trimStart().length);
@@ -766,11 +766,12 @@ export class Editing {
     }, extend);
   }
   // End: the end of the caret's row of a wrapped line (from there, the next
-  // row's), else of its line.
+  // row's), else of its line. In a document, its visual line's end as drawn.
   end(pane, extend) {
     const v = pane.view;
     const b = v.buf;
     this.move(pane, (c) => {
+      if (drawsDocument(v)) return pane.docRowEdge(v, c.pos, 1).at(0) ?? c.pos;
       if (v.opts.wrap && v.mode === "source") return pane.rowEnd(v, c.pos);
       const ln = lineAt(b, c.pos);
       return crBefore(ln.text, ln.next !== null) ? ln.end - 1 : ln.end;

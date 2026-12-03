@@ -1788,7 +1788,7 @@ fn page_layers(
 /// floating panel know their inner height as state — it is the box they were
 /// placed in — so they hand it down on the `Interior`; a pane's arrives here,
 /// which is why [`super::panel::Interior::avail_height`] is `None` for one.
-fn panel_content(id: LeafId, i: super::panel::Interior, active: bool) -> Node<UiMsg> {
+pub(crate) fn panel_content(id: LeafId, i: super::panel::Interior, active: bool) -> Node<UiMsg> {
     // Where the tree's focus rests when this is the active pane and no
     // widget of the panel holds it: on the panel itself, as the base's own
     // surface does. A widget the registry names is marked by `widgets::node`

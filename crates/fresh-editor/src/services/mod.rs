@@ -24,6 +24,7 @@ pub mod http;
 pub use fresh_editor_core::log_dirs;
 pub mod lsp;
 pub use fresh_editor_core::packages;
+pub mod diff_baseline;
 pub mod plugins;
 pub mod program_resume;
 /// The project's file list, shared by Quick Open and project search.

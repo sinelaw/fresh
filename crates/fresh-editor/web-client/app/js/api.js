@@ -8,7 +8,10 @@
 // Events come on three channels: `on` (no payload: "app.ready", "escape",
 // "workspace.trusted"), `onBuffer` ("buffer.changed" with its ops —
 // `onBufferChanged` —, "buffer.saved", "buffer.activated", "buffer.info",
-// "cursor.moved" (a view's cursor), "diagnostics.changed", and
+// "buffer.opened" (a file's buffer, made), "buffer.synced" (its text is
+// its file's again: saved by another client, or reloaded),
+// "buffer.closed", "cursor.moved"
+// (a view's cursor), "diagnostics.changed", and
 // "buffer.colours" — `onColours`), `onLspStatus` and `onLspRefresh`.
 
 import { rpc, failure } from "./rpc.js";
@@ -141,7 +144,7 @@ export { cmd as menuCommand, SEP as MENU_BAR_SEPARATOR } from "./menubar.js";
 // A toggle row at the end of a menu bar menu, checked while `read()` is true.
 export const addMenuToggle = (app, menu, command, label, read) => app.menubar.addToggle(menu, command, label, read);
 // The menu bar's rows of a plugin's toggle command (the built-in menus
-// list some: "explorer.toggle", "markdown.toggleCompose") are checked
+// list some: "explorer.toggle") are checked
 // while `read()` is true.
 export const setMenuCheck = (app, command, read) => app.menubar.setCheck(command, read);
 // A context menu's items (fresh.menu): an action, one with its keys, check
@@ -180,13 +183,6 @@ export const closeBuffer = async (app, buffer) => { const b = held(app, buffer);
 export const wordAt = (app, buffer, pos) => { const b = held(app, buffer); return b === undefined ? null : wordAtIn(b, pos, Infinity); };
 export const activeView = (app) => { const v = app.view(); return v ? viewHandle(app, v) : null; };
 export const views = (app) => app.panes().flatMap((p) => p.views).map((v) => viewHandle(app, v));
-// Scroll two buffers' views together through a line mapping: aToB(line of
-// a) -> line of b, bToA the other way. Returns the function that unlinks
-// them.
-export const linkScroll = (app, a, b, aToB, bToA) => {
-  const x = held(app, a), y = held(app, b);
-  return x !== undefined && y !== undefined ? app.linkScroll(x, y, aToB, bToA) : () => {};
-};
 
 // ---------------------------------------------------------------- the UI
 
@@ -201,7 +197,7 @@ export const menu = (app, items, at) => app.ui.menu(items, at);
 export const pick = (app, o) => app.prompt.open(o);
 // Pick a file of the workspace, searched as it is typed: its path (a list
 // of at most one: none when given up).
-export const pickFile = (app, title) => app.prompt.pickFile(title);
+export const pickFile = (app, title) => app.prompt.pickFile(title, false, null);
 // Ask for text (an AskOptions): resolves with it (none: given up).
 export const input = (app, o) => app.prompt.ask(o);
 // Ask yes or no: (title, yes label) -> Promise<boolean>.
@@ -210,6 +206,9 @@ export const confirm = (app, title, yes) => app.confirm(title, yes);
 export const choose = (app, title, answers) => app.choose(title, answers);
 export const statusItem = (app, id) => app.statusItem(id);
 export const message = (app, text) => app.setStatus(text);
+// The editor's own words at `key` (`args` filling its `%{name}` parts), in
+// its locale: what a part says where the editor says the same.
+export const t = (app, key, args) => app.t(key, args ?? {});
 // A failure's text in the status bar: a refused request's detail (the
 // server's own words), else the error as written.
 export const errorText = failure;
@@ -217,8 +216,9 @@ export const showError = (app, e) => app.setStatus(errorText(e));
 // `text` in a popup under the caret (until the caret moves, or `closePopup`).
 export const popup = (app, text) => app.popupAtCaret(text);
 export const closePopup = (_app) => { hidePopup(); };
-// Colours: {"--var": css} for the page's colour variables (style.css).
-export const setTheme = (app, vars) => app.applyTheme(vars);
+// Theme `key`'s colours: {"--var": css} for the page's colour variables
+// (style.css).
+export const setTheme = (app, key, vars) => app.applyTheme(key, vars);
 // Text shown when the pointer rests on a position: f(buffer, pos) -> string|null.
 export const hoverProvider = (app, f) => app.hoverProvide((b, p) => f(bufferHandle(app, b), p));
 
@@ -229,9 +229,13 @@ export const runProcess = (app, program, args, opts) => app.runProcess(program, 
 // A process started: a handle with its `id`, its `result` once it exits,
 // and `kill()` (whether it was still running), as the terminal editor's
 // process handles have.
-export const startProcess = (app, program, args, opts) => app.startProcess(program, args, opts);
+export const startProcess = (app, program, args, opts) => app.startProcess(program, args, opts, []);
 export const watch = (app, path, f) => app.watch(path, f);
 export const read = async (_app, path) => (await rpc("fs.read", { path })).text;
+// Fire the editor's plugin hook `hook` with `args` (editor_plugins.js): what
+// the editor's core fires, from the client feature that does that work here
+// (the language-server answers the editor's own plugins show).
+export const editorHook = (app, hook, args) => { app.editorPlugins.fire(hook, args); };
 export const write = (_app, path, text) => rpc("fs.write", { path, text });
 export const list = async (_app, path) => (await rpc("fs.list", { path })).entries;
 export const stat = (_app, path) => rpc("fs.stat", { path });

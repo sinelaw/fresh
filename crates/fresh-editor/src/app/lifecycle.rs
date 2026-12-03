@@ -2,6 +2,7 @@
 //! focus/resize hooks, theme/settings queries, escape-sequence + clipboard
 //! piping, and the should_quit confirmation flow that walks modified buffers.
 
+use super::panel_host::PanelHost as _;
 use super::*;
 use crate::view::confirm::{Choice, Confirm, Tone};
 use fresh_core::WindowId;

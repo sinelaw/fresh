@@ -238,91 +238,88 @@ impl Editor {
     /// the file even when the result is empty (`{}`) so clearing a plugin's
     /// last key survives a crash too.
     pub(crate) fn persist_plugin_global_state(&mut self, plugin: &str) {
-        if !plugin_name_is_safe(plugin) {
-            tracing::warn!(
-                "orchestrator persistence: skipping plugin with unsafe name: {plugin:?}"
-            );
-            return;
-        }
         let Some(dirty) = self.plugin_global_dirty.get(plugin) else {
             return;
         };
         if dirty.is_empty() {
             return;
         }
-        let data_dir = self.dir_context.data_dir.clone();
-        // Plugin global state — one file per plugin. Single global
-        // directory (no per-cwd split), so two editor processes writing
-        // the same plugin's state still need atomic-rename safety.
-        let state_dir = global_state_dir(&data_dir);
-        if let Err(e) = self
-            .authority()
-            .filesystem
-            .create_dir_all(state_dir.as_host())
-        {
-            tracing::warn!("orchestrator persistence: failed to create {state_dir:?}: {e}");
-            return;
-        }
-        // Merge base: the file's current content. Absent → empty; unparseable
-        // → warn and start empty (the boot loader skips such files too).
-        let path = global_plugin_state_path(&data_dir, plugin);
-        let mut merged: HashMap<String, serde_json::Value> =
-            match self.authority().filesystem.read_file(path.as_host()) {
-                Ok(bytes) => match serde_json::from_slice(&bytes) {
-                    Ok(map) => map,
-                    Err(e) => {
-                        tracing::warn!(
-                            "orchestrator persistence: failed to parse {path:?}, rewriting: {e}"
-                        );
-                        HashMap::new()
-                    }
-                },
-                Err(_) => HashMap::new(),
-            };
         let mem = self.plugin_global_state.get(plugin);
-        for key in dirty {
-            match mem.and_then(|m| m.get(key)) {
-                Some(v) => {
-                    merged.insert(key.clone(), v.clone());
-                }
-                None => {
-                    merged.remove(key);
-                }
-            }
-        }
-        match serde_json::to_vec_pretty(&merged) {
-            Ok(bytes) => {
-                let tmp = path.with_extension("json.tmp");
-                if let Err(e) = self
-                    .authority()
-                    .filesystem
-                    .write_file(tmp.as_host(), &bytes)
-                {
-                    tracing::warn!("orchestrator persistence: failed to write {tmp:?}: {e}");
-                    return;
-                }
-                if let Err(e) = self
-                    .authority()
-                    .filesystem
-                    .rename(tmp.as_host(), path.as_host())
-                {
-                    tracing::warn!(
-                        "orchestrator persistence: failed to rename {tmp:?} → {path:?}: {e}"
-                    );
-                    return;
-                }
-                // Flushed: these keys are on disk now. Clearing them keeps a
-                // later flush from re-imposing old values over a concurrent
-                // instance's newer write of the same key.
+        let changes: Vec<(String, Option<serde_json::Value>)> = dirty
+            .iter()
+            .map(|key| (key.clone(), mem.and_then(|m| m.get(key)).cloned()))
+            .collect();
+        let data_dir = self.dir_context.data_dir.clone();
+        match write_plugin_state_keys(&*self.authority().filesystem, &data_dir, plugin, changes) {
+            // Flushed: these keys are on disk now. Clearing them keeps a
+            // later flush from re-imposing old values over a concurrent
+            // instance's newer write of the same key.
+            Ok(()) => {
                 self.plugin_global_dirty.remove(plugin);
             }
+            Err(e) => tracing::warn!("orchestrator persistence: {e}"),
+        }
+    }
+}
+
+/// Write `changes` (a key's new value, or none to delete it) into
+/// `plugin`'s global state file under `data_dir`, as the editor flushes the
+/// keys it changed: the file is read again and only those keys overlaid,
+/// so keys another process wrote in the meantime stay (atomic tmp+rename).
+/// A deletion still writes the file, even when that leaves it empty (`{}`).
+/// The editor's own flush and the workspace server's `global_state.set`
+/// (a web client's plugins) both write through here.
+pub(crate) fn write_plugin_state_keys(
+    filesystem: &(dyn crate::model::filesystem::FileSystem + Send + Sync),
+    data_dir: &Path,
+    plugin: &str,
+    changes: impl IntoIterator<Item = (String, Option<serde_json::Value>)>,
+) -> Result<(), String> {
+    if !plugin_name_is_safe(plugin) {
+        return Err(format!("unsafe plugin name {plugin:?}"));
+    }
+    // Plugin global state — one file per plugin. Single global
+    // directory (no per-cwd split), so two editor processes writing
+    // the same plugin's state still need atomic-rename safety.
+    let state_dir = global_state_dir(data_dir);
+    filesystem
+        .create_dir_all(state_dir.as_host())
+        .map_err(|e| format!("failed to create {state_dir:?}: {e}"))?;
+    // Merge base: the file's current content. Absent → empty; unparseable
+    // → warn and start empty (the boot loader skips such files too).
+    let path = global_plugin_state_path(data_dir, plugin);
+    let mut merged: HashMap<String, serde_json::Value> = match filesystem.read_file(path.as_host())
+    {
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(map) => map,
             Err(e) => {
                 tracing::warn!(
-                    "orchestrator persistence: failed to serialise plugin {plugin}: {e}"
+                    "orchestrator persistence: failed to parse {path:?}, rewriting: {e}"
                 );
+                HashMap::new()
+            }
+        },
+        Err(_) => HashMap::new(),
+    };
+    for (key, value) in changes {
+        match value {
+            Some(v) => {
+                merged.insert(key, v);
+            }
+            None => {
+                merged.remove(&key);
             }
         }
     }
+    let bytes = serde_json::to_vec_pretty(&merged)
+        .map_err(|e| format!("failed to serialise plugin {plugin}: {e}"))?;
+    let tmp = path.with_extension("json.tmp");
+    filesystem
+        .write_file(tmp.as_host(), &bytes)
+        .map_err(|e| format!("failed to write {tmp:?}: {e}"))?;
+    filesystem
+        .rename(tmp.as_host(), path.as_host())
+        .map_err(|e| format!("failed to rename {tmp:?} → {path:?}: {e}"))
 }
 
 #[cfg(test)]

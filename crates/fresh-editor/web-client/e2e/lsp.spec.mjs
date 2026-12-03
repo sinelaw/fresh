@@ -9,11 +9,14 @@ const server = useServer({
   "resolve.py": "x = 1\n",
   "complete.py": "x = 1\n",
   "goto.py": "a = 1\nb = a\nc = a\nd = a\n",
+  "refs.py": "a = 1\nb = a\nc = a\nd = a\n",
   "format.py": "abc\ndef\nghi\n",
   "highlight.py": "foo = 1\n# foo\nbar = foo\n",
   "rename.py": "fixed = 1\nvalue = fixed\n",
   "hints.py": "x = 1\n",
   "pull.py": "x = bad\n",
+  "panel.py": "x = bad\n",
+  "joined.py": "x = bad\n",
   "tokens.py": "thing = 1\nother = thing\n",
   "lens.py": "def go():\n    pass\n",
 }, null, {});
@@ -83,8 +86,27 @@ test("go to declaration, type definition and implementation", async ({ page }) =
   const menu = await ed.openMenu("Go");
   await ed.menuItem(menu, "Go to Type Definition").click();
   await expect(ed.facts).toContainText("Ln 3, Col 5");
+  // Implementations are listed as the editor lists them (its own
+  // find_references plugin), even one.
   await ed.press("Control+F12");
+  await expect(ed.prompt.locator(".label")).toHaveText("Implementations of 'a' (1)");
+  await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText("goto.py:4");
+  await ed.press("Enter");
   await expect(ed.facts).toContainText("Ln 4, Col 5");
+});
+
+test("references are listed by the editor's find_references, and the one chosen is opened", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await openPython(ed, "refs.py");
+  await ed.press("Shift+F12");
+  await expect(ed.prompt.locator(".label")).toHaveText("References to 'a' (4)");
+  await expect(ed.prompt.locator(".list .item")).toHaveCount(4);
+  await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText("refs.py:1");
+  await ed.press("ArrowDown", "ArrowDown");
+  await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText("refs.py:3");
+  await ed.press("Enter");
+  await expect(ed.prompt).toBeHidden();
+  await expect(ed.facts).toContainText("Ln 3, Col 5");
 });
 
 test("formatting formats the selection when there is one", async ({ page }) => {
@@ -148,6 +170,39 @@ test("diagnostics are pulled from a server that is asked for them", async ({ pag
   await ed.press("Control+End");
   await ed.type("bad");
   await expect(ed.facts).toContainText("▲ 2");
+});
+
+test("a page that opens a document another page holds is given its diagnostics", async ({ page }) => {
+  const first = new Editor(page, server());
+  await openPython(first, "joined.py");
+  await expect(first.facts).toContainText("▲ 1");
+  // The document is open already: no language server is asked again, and
+  // the report the first page has is the second's too.
+  const other = await page.context().newPage();
+  const second = new Editor(other, server());
+  await openPython(second, "joined.py");
+  await expect(second.facts).toContainText("▲ 1");
+  expect(second.consoleErrors).toEqual([]);
+  await other.close();
+});
+
+test("the editor's diagnostics panel lists them in the utility dock, and the one chosen is opened", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await openPython(ed, "panel.py");
+  await expect(ed.facts).toContainText("▲ 1");
+  await ed.command("Show Diagnostics Panel");
+  // The plugin's panel: a split of its own (the dock), with the keys.
+  await expect(page.locator(".pane")).toHaveCount(2);
+  await expect(ed.activeTab).toHaveText("*Diagnostics*×");
+  await ed.expectLines(["Diagnostics (Current File):", "", "panel.py:", "[W] 1:5 bad on line 1", "", "Enter:select | Esc:close"]);
+  // Down to the diagnostic (the cursor_moved hook follows it), and Enter
+  // closes the panel and opens it.
+  await ed.press("ArrowDown", "ArrowDown", "ArrowDown");
+  await ed.press("Enter");
+  await expect(page.locator(".pane")).toHaveCount(1);
+  await expect(ed.activeTab).toHaveText("panel.py×");
+  await expect(ed.facts).toContainText("Ln 1, Col 5");
+  expect(ed.consoleErrors).toEqual([]);
 });
 
 test("semantic tokens colour what the server knows of the code", async ({ page }) => {
