@@ -376,11 +376,18 @@ impl Editor {
                         // Told first, as a save's own write tells it, so a
                         // crash on either side of the write leaves something
                         // the next start can settle (#3633, A7).
-                        journaled = self.buffers().get(&buffer_id).is_some_and(|state| {
-                            state
-                                .buffer
-                                .begin_external_save(&info.dest_path, data.len() as u64)
-                        });
+                        // A workspace server's document is told through its
+                        // entry there, which keeps its unsaved text.
+                        journaled = match self.active_window().shared_doc_of_buffer(buffer_id) {
+                            Some((docs, doc)) => {
+                                docs.begin_external_save(doc, &info.dest_path, data.len() as u64)
+                            }
+                            None => self.buffers().get(&buffer_id).is_some_and(|state| {
+                                state
+                                    .buffer
+                                    .begin_external_save(&info.dest_path, data.len() as u64)
+                            }),
+                        };
                         self.authority().filesystem.sudo_write(
                             info.dest_path.as_host(),
                             &data,
@@ -407,8 +414,13 @@ impl Editor {
                         ),
                         Err(e) => {
                             tracing::warn!("Sudo save failed: {}", e);
-                            if let Some(state) = self.buffers().get(&buffer_id) {
-                                state.buffer.abandon_external_save(journaled);
+                            match self.active_window().shared_doc_of_buffer(buffer_id) {
+                                Some((docs, doc)) => docs.abandon_external_save(doc, journaled),
+                                None => {
+                                    if let Some(state) = self.buffers().get(&buffer_id) {
+                                        state.buffer.abandon_external_save(journaled);
+                                    }
+                                }
                             }
                             // `sudo tee` truncates and then writes, and the
                             // chmod/chown come after: failing part-way, it
@@ -2127,6 +2139,9 @@ impl Editor {
 /// Mark every buffer of `window` unmodified and drop its pending recovery
 /// write, so hot exit does not preserve changes the user threw away.
 fn discard_unsaved_changes(window: &mut crate::app::window::Window) {
+    // The workspace server keeps its documents' unsaved text (and their
+    // recovery): given up there too.
+    window.discard_shared_docs();
     for (_, state) in &mut window.buffers {
         state.buffer.clear_modified();
         state.buffer.set_recovery_pending(false);
