@@ -14,6 +14,10 @@ const server = useServer({
   // file of its own (changed on disk, or in its buffer, by its test).
   "a-review.txt": Array.from({ length: 12 }, (_x, i) => `line ${i + 1}\n`).join(""),
   "cmp.txt": Array.from({ length: 10 }, (_x, i) => `c${i + 1}\n`).join(""),
+  // A composite's line with a tab and a wide character, and a composite
+  // shown in two splits.
+  "cmp-wide.txt": "t\tb中\nx\n",
+  "cmp-split.txt": "s1\ns2\ns3\n",
   "live.txt": "alpha\nbeta\ngamma\n",
   "composed.md": "# Title\n\nSome *text*.\n\n| Name | Qty |\n| :--- | ---: |\n| apple | 3 |\n\nThe end.\n",
   // Setext headings, a nested list and a paragraph long enough to wrap.
@@ -647,18 +651,23 @@ test("audit_mode's Review Diff shows a changed file's hunk, numbered by the serv
   const group = page.locator(".group-host");
   await expect(group).toHaveCount(1);
   await expect(ed.status).toHaveText(/^Review Diff/);
-  // The diff stream: the hunk's lines as git wrote them.
-  const diff = group.locator(".pane.panel", { has: page.locator(".surface .text .row", { hasText: "+LINE 11" }) });
-  await expect(diff).toHaveCount(1);
-  await expect(diff.locator(".surface .text")).toContainText("-line 11");
-  await expect(diff.locator(".surface .text")).toContainText("@@ -8,5 +8,5 @@");
+  // The diff stream: the panel of the most text rows (the others are the
+  // sticky header's one and widget panels). Every changed file is in it,
+  // in the review's order, so the file's changed line is scrolled to.
+  const panels = group.locator(".pane.panel");
+  const rowCounts = () => panels.evaluateAll((els) => els.map((el) => el.querySelectorAll(".surface .text .row").length));
+  await expect.poll(async () => Math.max(0, ...(await rowCounts()))).toBeGreaterThan(3);
+  const counts = await rowCounts();
+  const diff = panels.nth(counts.indexOf(Math.max(...counts)));
+  const added = diff.locator(".surface .text .row", { hasText: /LINE 11\s*$/ });
+  await scrolledTo(page, diff, added);
   // Its gutter numbers each row by the old and new files' lines: the
   // removed line by the old file's only, the added one by the new file's.
   const numbers = () => diff.evaluate((el) => {
     const nums = [...el.querySelectorAll(".surface .gutter .row")].map((r) => (r.firstChild !== null && r.firstChild.nodeType === 3 ? r.firstChild.textContent ?? "" : ""));
-    const texts = [...el.querySelectorAll(".surface .text .row")].map((r) => (r.textContent ?? "").replace(/\u200b/g, "").replace(/\u00a0/g, " "));
-    const at = (prefix) => nums[texts.findIndex((t) => t.startsWith(prefix))] ?? null;
-    return { removed: at("-line 11"), added: at("+LINE 11"), context: at(" line 10") };
+    const texts = [...el.querySelectorAll(".surface .text .row")].map((r) => (r.textContent ?? "").replace(/\u200b/g, "").replace(/\u00a0/g, " ").trimEnd());
+    const at = (re) => nums[texts.findIndex((t) => re.test(t))] ?? null;
+    return { removed: at(/line 11$/), added: at(/LINE 11$/), context: at(/line 10$/) };
   });
   await expect.poll(async () => (await numbers()).removed?.trimEnd()).toBe("11");
   const n = await numbers();
@@ -686,31 +695,88 @@ test("live_diff marks a buffer's changes against HEAD as they are typed: the old
   expect(ed.consoleErrors).toEqual([]);
 });
 
-test("Compare with Last Commit shows the file beside its committed version, aligned by the server; n goes to the hunk and q closes it", async ({ page }) => {
-  const ed = new Editor(page, server());
-  writeFileSync(join(server().project, "cmp.txt"), Array.from({ length: 10 }, (_x, i) => (i === 7 ? "C8\n" : `c${i + 1}\n`)).join(""));
-  await ed.open("cmp.txt");
+// Compare with Last Commit (View > Git) on file `name`: its composite in
+// the active split.
+async function compareWithLastCommit(page, ed, name) {
+  await ed.open(name);
   const menu = await ed.openMenu("View");
   await ed.menuItem(menu, "Git").click();
   await ed.menuItem(page.locator(".ctxmenu").last(), "Compare with Last Commit").click();
-  await expect(ed.status).toHaveText("Side-by-side diff: +1 -1 ~1 | 'q' to return");
-  // The composite: a header of the two panes' labels, then the rows.
   const rows = page.locator(".pane.active .composite-view .crow");
   await expect(rows.first()).toContainText("OLD (HEAD)");
   await expect(rows.first()).toContainText("NEW (Working)");
-  await expect(page.locator(".pane.active .composite-view")).toContainText("c8");
-  await expect(page.locator(".pane.active .composite-view")).toContainText("C8");
-  // The cursor starts on the first row; n puts it on the hunk's header
-  // (a blank row above the hunk's lines).
+  return rows;
+}
+
+// Scroll pane `pane` down with the wheel until `row` is on screen.
+async function scrolledTo(page, pane, row) {
+  await expect.poll(async () => {
+    if ((await row.count()) > 0) return true;
+    await pane.locator(".surface").hover();
+    await page.mouse.wheel(0, 120);
+    return false;
+  }, { timeout: 20000 }).toBe(true);
+}
+
+test("Compare with Last Commit shows the file beside its committed version, aligned by the server; n goes to the hunk and q closes it", async ({ page }) => {
+  const ed = new Editor(page, server());
+  writeFileSync(join(server().project, "cmp.txt"), Array.from({ length: 10 }, (_x, i) => (i === 7 ? "C8\n" : `c${i + 1}\n`)).join(""));
+  const rows = await compareWithLastCommit(page, ed, "cmp.txt");
+  await expect(ed.status).toHaveText("Side-by-side diff: +1 -1 ~1 | 'q' to return");
+  // The composite: a header of the two panes' labels, then the rows.
+  const view = page.locator(".pane.active .composite-view");
+  await expect(view).toContainText("c8");
+  await expect(view).toContainText("C8");
+  // n puts the cursor on the hunk's header (a blank row), the hunk's
+  // lines after it, wherever the composite frames it.
   const cursorRow = rows.filter({ has: page.locator('span[style*="background:var(--fg)"]') });
   await expect(cursorRow).toHaveCount(1);
-  await expect(cursorRow).toContainText("c1");
   await ed.press("n");
-  await expect(cursorRow).not.toContainText("c1");
+  await expect(cursorRow).toHaveCount(1);
   await expect(cursorRow).toHaveText(/^[ │]*$/);
+  const hunk = cursorRow.locator("xpath=following-sibling::div[position() <= 2]");
+  await expect(hunk.filter({ hasText: /\bc8\b/ })).toHaveCount(1);
+  await expect(hunk.filter({ hasText: /\bC8\b/ })).toHaveCount(1);
   // q, the keymap's close in a composite: the file's tab again.
   await ed.press("q");
   await expect(page.locator(".pane.active .surface.composite")).toHaveCount(0);
   await expect(ed.activeTab).toHaveText(/cmp\.txt×$/);
+  expect(ed.consoleErrors).toEqual([]);
+});
+
+test("a composite's lines are laid out by the editor: a tab to its stop, a wide character two cells", async ({ page }) => {
+  const ed = new Editor(page, server());
+  writeFileSync(join(server().project, "cmp-wide.txt"), "t\tb中\nX\n");
+  await compareWithLastCommit(page, ed, "cmp-wide.txt");
+  const view = page.locator(".pane.active .composite-view");
+  await expect(view).toContainText("X");
+  // The tab after `t` runs to column 4 in both panes (whitespace as drawn,
+  // not as a locator normalises it).
+  const text = () => view.evaluate((el) => el.textContent ?? "");
+  await expect.poll(async () => (await text()).split("t   b中").length - 1).toBe(2);
+  // The wide character is drawn in a box two cells wide.
+  const wide = view.locator(".cl.w2", { hasText: "中" });
+  await expect(wide).toHaveCount(2);
+  const cw = await view.evaluate((el) => Number.parseFloat(getComputedStyle(el).getPropertyValue("--cw")));
+  const box = await wide.first().boundingBox();
+  expect(box?.width ?? 0).toBeCloseTo(2 * cw, 0);
+  expect(ed.consoleErrors).toEqual([]);
+});
+
+test("a composite shown in two splits has a view in each: Tab moves one split's focus to the other pane, not the other split's", async ({ page }) => {
+  const ed = new Editor(page, server());
+  writeFileSync(join(server().project, "cmp-split.txt"), "s1\nS2\ns3\n");
+  await compareWithLastCommit(page, ed, "cmp-split.txt");
+  await ed.command("View: Split Right");
+  const shown = page.locator(".surface.composite .composite-view");
+  await expect(shown).toHaveCount(2);
+  // Each split's header marks its focused pane's label as the active tab.
+  const focused = () => shown.evaluateAll((els) => els.map((el) => {
+    const label = el.querySelector('.crow span[style*="var(--tab-active-bg)"]');
+    return (label?.textContent ?? "").trim().split(/\s+/)[0];
+  }));
+  await expect.poll(focused).toEqual(["OLD", "OLD"]);
+  await ed.press("Tab");
+  await expect.poll(async () => (await focused()).sort()).toEqual(["NEW", "OLD"]);
   expect(ed.consoleErrors).toEqual([]);
 });
