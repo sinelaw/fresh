@@ -126,11 +126,7 @@ impl RuntimeSettings {
         config: &mut crate::config::Config,
         changed_pointers: &[String],
     ) {
-        self.0.retain(|(pointer, _)| {
-            !changed_pointers
-                .iter()
-                .any(|c| super::pointers_overlap(pointer, c))
-        });
+        self.supersede(changed_pointers);
         if self.0.is_empty() {
             return;
         }
@@ -143,6 +139,69 @@ impl RuntimeSettings {
             Err(e) => tracing::warn!("Could not re-apply setSetting values: {e}"),
         }
     }
+
+    /// `changed_pointers` were just written to disk: a value on (or under,
+    /// or above) one of them is superseded by that newer, explicit change
+    /// and is forgotten.
+    pub(crate) fn supersede(&mut self, changed_pointers: &[String]) {
+        self.0.retain(|(pointer, _)| {
+            !changed_pointers
+                .iter()
+                .any(|c| super::pointers_overlap(pointer, c))
+        });
+    }
+}
+
+/// A settings field a plugin declared (`defineConfigX`), as its default
+/// is laid over the config: the plugin, the field and the default.
+pub(crate) type DeclaredDefault = (String, String, serde_json::Value);
+
+/// The defaults of the fields declared in plugins' accumulated schemas
+/// (`plugin name -> {"properties": {field: {"default": …}}}`).
+fn declared_defaults(schemas: &HashMap<String, serde_json::Value>) -> Vec<DeclaredDefault> {
+    let mut out = Vec::new();
+    for (plugin_name, schema) in schemas {
+        let Some(props) = schema.get("properties").and_then(|p| p.as_object()) else {
+            continue;
+        };
+        for (field_name, field_schema) in props {
+            if let Some(default) = field_schema.get("default") {
+                out.push((plugin_name.clone(), field_name.clone(), default.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// Lay a session's config state that no config file holds onto a config
+/// freshly resolved from disk: the `setSetting` writes (`runtime`; one on
+/// or around a pointer of `changed_pointers`, just written to disk, is
+/// forgotten), then the default of each plugin-declared settings field the
+/// config leaves unset (`defaults`). What `getConfig()` and
+/// `getPluginConfig()` read: the editor's own session, and a workspace
+/// server client's (`config.get`).
+pub(crate) fn lay_session_settings(
+    config: &mut crate::config::Config,
+    runtime: &mut RuntimeSettings,
+    defaults: &[DeclaredDefault],
+    changed_pointers: &[String],
+) {
+    runtime.reapply(config, changed_pointers);
+    for (plugin_name, field_name, default) in defaults {
+        insert_plugin_setting_default(config, plugin_name, field_name, default.clone());
+    }
+}
+
+/// `config` with `value` at dot path `path`, as `setSetting` sets it: the
+/// config round-tripped through JSON, refused when that is no config.
+pub(crate) fn with_setting(
+    config: &crate::config::Config,
+    path: &str,
+    value: serde_json::Value,
+) -> Result<crate::config::Config, serde_json::Error> {
+    let mut json = serde_json::to_value(config).unwrap_or_default();
+    set_dot_path(&mut json, path, value);
+    serde_json::from_value::<crate::config::Config>(json)
 }
 
 /// Set `plugins.<plugin>.settings.<field>` to `default` unless the config
@@ -166,7 +225,7 @@ fn insert_plugin_setting_default(
 ///
 /// `~` and `/` are escaped because a pointer says so; no config key contains
 /// either today, and a silently mangled pointer is worse than a pedantic one.
-fn json_pointer_for_dot_path(path: &str) -> String {
+pub(crate) fn json_pointer_for_dot_path(path: &str) -> String {
     json_pointer(path.split('.').filter(|s| !s.is_empty()))
 }
 
@@ -190,7 +249,11 @@ pub(crate) fn json_pointer<'a>(segments: impl IntoIterator<Item = &'a str>) -> S
 /// `save_changes_to_layer` validates writes against — and check the value
 /// survives unchanged. An unknown key is dropped by serde on the way through
 /// and fails here; so does a real key given the wrong type.
-fn pointer_is_a_real_setting(path: &str, pointer: &str, value: &serde_json::Value) -> bool {
+pub(crate) fn pointer_is_a_real_setting(
+    path: &str,
+    pointer: &str,
+    value: &serde_json::Value,
+) -> bool {
     if pointer.is_empty() {
         return false;
     }
@@ -2203,9 +2266,7 @@ impl Editor {
     /// directly via JSON round-trip. No overlay, no per-plugin tracking,
     /// no revert on unload — same model as Neovim/VS Code/Emacs/Sublime.
     pub fn handle_set_setting(&mut self, path: String, value: serde_json::Value) {
-        let mut json = serde_json::to_value(&*self.config).unwrap_or_default();
-        set_dot_path(&mut json, &path, value.clone());
-        match serde_json::from_value::<crate::config::Config>(json) {
+        match with_setting(&self.config, &path, value.clone()) {
             Ok(new_config) => {
                 // Remember the write so a config re-resolved from disk (a
                 // Settings save, `reloadConfig()`) keeps it (#3791).
@@ -2311,24 +2372,17 @@ impl Editor {
         // Packs' languages first, so `setSetting` writes and registered
         // languages apply on top.
         self.session_languages.reapply(config);
-        self.runtime_settings.reapply(config, changed_pointers);
-        if let Ok(schemas) = self.plugin_schemas.read() {
-            for (plugin_name, schema) in schemas.iter() {
-                let Some(props) = schema.get("properties").and_then(|p| p.as_object()) else {
-                    continue;
-                };
-                for (field_name, field_schema) in props {
-                    if let Some(default) = field_schema.get("default") {
-                        insert_plugin_setting_default(
-                            config,
-                            plugin_name,
-                            field_name,
-                            default.clone(),
-                        );
-                    }
-                }
-            }
-        }
+        let defaults = self
+            .plugin_schemas
+            .read()
+            .map(|schemas| declared_defaults(&schemas))
+            .unwrap_or_default();
+        lay_session_settings(
+            config,
+            &mut self.runtime_settings,
+            &defaults,
+            changed_pointers,
+        );
     }
 
     /// Append a single config field to a plugin's accumulated schema and

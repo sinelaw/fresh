@@ -1256,9 +1256,15 @@ impl crate::app::window::Window {
             }
         };
 
+        // A buffer that took the server's unsaved text (another client's, or
+        // restored from recovery) starts away from its file: no point in its
+        // undo history is the saved one, so undo never marks it unmodified.
+        let mut log = crate::model::event::EventLog::new();
+        if state.buffer.is_modified() {
+            log.clear_saved_position();
+        }
         self.buffers.insert(buffer_id, state);
-        self.event_logs
-            .insert(buffer_id, crate::model::event::EventLog::new());
+        self.event_logs.insert(buffer_id, log);
 
         // Create metadata for this buffer
         let mut metadata = crate::app::types::BufferMetadata::with_file(

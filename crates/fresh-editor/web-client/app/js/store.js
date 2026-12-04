@@ -31,3 +31,17 @@ export function write(key, value) { writeIn("local", key, value); }
 export function readTab(key) { return readIn("tab", key); }
 /** function writeTab<T>(key: String, value: T) => Undefined */
 export function writeTab(key, value) { writeIn("tab", key, value); }
+
+// The window (the workspace) this tab's page left for the one it loads:
+// kept by the page that switches, taken once by the page that loads it,
+// which tells its plugins (`active_window_changed`).
+const WINDOW_LEFT = "fresh-web:window-left";
+/** function leaveWindow(id: Number) => Undefined */
+export function leaveWindow(id) { writeTab(WINDOW_LEFT, id); }
+/** function windowLeft() => Number | Null */
+export function windowLeft() {
+  /** const id: Number | Null */
+  const id = readTab(WINDOW_LEFT);
+  writeTab(WINDOW_LEFT, null);
+  return id;
+}

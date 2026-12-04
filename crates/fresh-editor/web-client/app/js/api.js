@@ -5,14 +5,16 @@
 // client's own features (search, git, the language-server panels,
 // markdown compose, the explorer…) are written against this API.
 //
-// Events come on three channels: `on` (no payload: "app.ready", "escape",
-// "workspace.trusted"), `onBuffer` ("buffer.changed" with its ops —
-// `onBufferChanged` —, "buffer.saved", "buffer.activated", "buffer.info",
+// Events come on these channels: `on` (no payload: "app.ready", "escape",
+// "workspace.trusted", "theme.changed", "explorer.slots": the editor
+// plugins' file-explorer decorations or slots changed), `onBuffer`
+// ("buffer.changed" with its ops — `onBufferChanged` —, "buffer.saved", "buffer.activated", "buffer.info",
 // "buffer.opened" (a file's buffer, made), "buffer.synced" (its text is
 // its file's again: saved by another client, or reloaded),
 // "buffer.closed", "cursor.moved"
 // (a view's cursor) and "diagnostics.changed"), `onLspStatus` and
-// `onLspRefresh`.
+// `onLspRefresh`; and `onPath` ("explorer.changed" with the path the
+// explorer changed on disk).
 
 import { rpc, failure } from "./rpc.js";
 import { wordAt as wordAtIn } from "./editing.js";
@@ -120,9 +122,6 @@ export const commands = (app) => [...app.commands].map(([id, c]) => ({ id, title
 export const bindKey = (app, key, command) => app.keyboard.bindKey(key, command);
 // The keys bound to a command (none for most), in the keymap's order.
 export const keyFor = (app, command) => app.keyboard.keyFor(command);
-// The first key for a command as people write it ("Ctrl+Shift+K"): a list
-// of at most one.
-export const keyLabel = (app, command) => app.keyboard.keyLabel(command);
 // The effective keymap: a Map of key -> command.
 export const keymap = (app) => new Map(app.keyboard.keymap());
 // The same the other way: a Map of command -> its keys (the browser's
@@ -134,9 +133,6 @@ export const userKeys = (app) => new Map(Object.entries(app.keyboard.userKeys));
 export const setUserKey = (app, key, command) => { app.keyboard.setUserKey(key, command); };
 // The next key pressed, as the keymap names it.
 export const captureKey = (app) => app.keyboard.captureKey();
-// Keys for a buffer kind: defineMode(app, "welcome", [{ key: "Enter",
-// run }]) (a ModeKey each, types/fresh.d.js).
-export const defineMode = (app, mode, keys) => { app.modes.set(mode, keys); };
 // A row at the end of a menu bar menu: addMenuItem(app, "Go",
 // fresh.menuCommand("bookmark.list", "Bookmarks…")); MENU_BAR_SEPARATOR parts.
 export const addMenuItem = (app, menu, row) => app.menubar.add(menu, row);
@@ -159,6 +155,11 @@ export const on = (app, event, f) => app.host.on(event, () => { f(); });
 export const onBuffer = (app, event, f) => app.host.onBuffer(event, (b, _change) => { f(b); });
 // "buffer.changed" with what changed: its ops, and whether it was typed here.
 export const onBufferChanged = (app, f) => app.host.onBuffer("buffer.changed", (b, change) => { f(b, change); });
+// An event about a path ("explorer.changed"), and saying one.
+export const onPath = (app, event, f) => app.host.onPath(event, (p) => { f(p); });
+export const emitPath = (app, event, path) => { app.host.emitPath(event, path); };
+// The theme the page is drawn in (its key, as the server names it).
+export const themeKey = (app) => app.themeKey;
 export const onLspStatus = (app, f) => app.host.onStatus((status) => { f(status); });
 // A language's server asks for what it said of its documents again:
 // f(language, what), `what` a feature ("inlayHint").
@@ -245,6 +246,10 @@ export const rename = (_app, from, to) => rpc("fs.rename", { from, to });
 export const remove = (_app, path) => rpc("fs.delete", { path });
 export const copy = (_app, from, to) => rpc("fs.copy", { from, to });
 export const findFiles = async (_app, query) => (await rpc("fs.find", { query })).files;
+// Explorer rows with their slots, resolved by the server in theme `theme`
+// (the editor plugins' decorations and overrides, file-type icons), with
+// the files that hold unsaved changes: one per row, in order.
+export const explorerRows = async (_app, theme, rows, unsaved) => (await rpc("explorer.rows", { theme, rows, unsaved })).rows;
 // `o`: {regex, case, whole, max}.
 export const searchWorkspace = (_app, query, o) => rpc("search.project", { query, regex: o.regex, case: o.case, whole: o.whole, max: o.max });
 // The next (or previous) occurrence of `query` in a document, found by the

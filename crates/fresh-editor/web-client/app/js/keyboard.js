@@ -6,7 +6,8 @@
 // What it asks of the editor is `KeyboardEditor` (main.js builds it).
 
 import { WidgetPanel } from "./widgets.js";
-import { CompositeView } from "./composite.js";
+import { PluginPanel } from "./widget_runtime.js";
+import { CompositeIn } from "./composite.js";
 import { read, write } from "./store.js";
 import { bindingsOf, keyText } from "./keymap.js";
 import { listOf, found, some, none } from "./maybe.js";
@@ -51,9 +52,19 @@ export function keyNamed(key, code, shiftKey, ctrlKey, altKey) {
   let k = found(KEY_NAMES.get(key)).at(0) ?? key;
   // A digit is named by its key, shifted or not (Shift+1 is "S-1", not "!").
   if (/^Digit\d$/.test(code)) k = code.slice(5);
+  // A capital letter is the shifted letter, Shift held or not (Caps Lock).
+  const capital = k.length === 1 && k !== k.toLowerCase();
   if (k.length === 1) k = k.toLowerCase();
-  const shift = shiftKey && (k.length > 1 || /[a-z0-9]/.test(k));
+  const shift = capital || (shiftKey && (k.length > 1 || /[a-z0-9]/.test(k)));
   return (ctrlKey ? "C-" : "") + (altKey ? "M-" : "") + (shift ? "S-" : "") + k;
+}
+// The character a key event typed (its `key`; a capital, a shifted
+// symbol), as a terminal reports a typed key; "" for a key that types
+// none, or one pressed with Ctrl (or Meta) or Alt (a binding's key, not
+// text).
+/** function typedBy(key: String, ctrlKey: Boolean, altKey: Boolean) => String */
+export function typedBy(key, ctrlKey, altKey) {
+  return [...key].length === 1 && !ctrlKey && !altKey ? key : "";
 }
 /** function keyName(e: DomEvent<El>) => String */
 function keyName(e) { return keyNamed(e.key, e.code, e.shiftKey, e.ctrlKey || e.metaKey, e.altKey); }
@@ -68,8 +79,8 @@ function keyName(e) { return keyNamed(e.key, e.code, e.shiftKey, e.ctrlKey || e.
  *   run: (String) => Promise<Undefined>,
  *   setStatus: (String) => Undefined,
  *   modeBinding: (String) => ModeKey[],
- *   panelsShown: () => WidgetPanel[],
- *   compositeShown: () => CompositeView[],
+ *   panelsShown: () => PluginPanel[],
+ *   compositeShown: () => CompositeIn[],
  *   compositeAction: (EditorBinding) => Undefined,
  *   copied: (String) => Undefined,
  *   input: () => El,
@@ -99,7 +110,6 @@ export class Keyboard {
     this.chord = null;
     // A chord of a panel's mode is being typed (the server holds its keys;
     // the status says them).
-    this.panelChord = false;
     /** this.bindings: Bindings */
     this.bindings = bindingsOf(this.editorKeymap, this.pluginActions, this.keys, this.userKeys);
   }
@@ -148,21 +158,11 @@ export class Keyboard {
       this.chordKey(`${held} ${k}`);
       return;
     }
-    // A widget panel mounted into the buffer shown takes every key first,
-    // routed by the server as the editor routes a panel's keys: a shortcut
-    // of the buffer's mode or a chord's next key, then the focused
-    // control, then the mode's binding (a chord's first key held for the
-    // next), then the panel's own; a command of the mode runs here
-    // (widgets.js), and a key it leaves is the editor's.
-    for (const w of this.editor.panelsShown()) {
+    // A plugin's panel shown in the buffer takes the keyboard, and the
+    // key, as the editor gives a panel its keys (widget_runtime.js).
+    for (const p of this.editor.panelsShown()) {
       e.preventDefault();
-      w.key(k).then((f) => {
-        for (const x of listOf(f)) {
-          if (x.chord !== "") { this.panelChord = true; this.editor.setStatus(`${x.chord} …`); continue; }
-          if (this.panelChord) { this.panelChord = false; this.editor.setStatus(""); }
-          if (!x.consumed) this.editorKey(k);
-        }
-      });
+      p.given(k, typedBy(e.key, e.ctrlKey || e.metaKey, e.altKey));
       return;
     }
     // A buffer's mode's binding for the key (a plugin's buffer).
@@ -192,7 +192,7 @@ export class Keyboard {
   sectionKey(e, w) {
     const k = keyNamed(e.key, e.code, e.shiftKey, e.ctrlKey || e.metaKey, e.altKey);
     e.preventDefault();
-    w.key(k).then((f) => { for (const x of listOf(f)) if (!x.consumed) this.editorKey(k); });
+    w.key(k, typedBy(e.key, e.ctrlKey || e.metaKey, e.altKey)).then((f) => { for (const x of listOf(f)) if (!x.consumed) this.editorKey(k); });
   }
   // Key `k` as the editor's keymap has it: a chord's first key waits for
   // the next, a bound key runs its command.

@@ -237,6 +237,15 @@ export class Decor {
       .filter((m) => m.end >= start && m.start <= end);
   }
 
+  // A plugin's marker `key` as it is now (a list of at most one).
+  /** method pluginMarker(key: String) => PluginMarker[] */
+  pluginMarker(key) {
+    return found(this.markerKeys.get(key)).flatMap((id) => found(this.pluginMarkers.get(id)).map((m) => {
+      const p = this.markers.get(id);
+      return { ...m, start: p.start, end: p.end };
+    }));
+  }
+
   // Namespace `ns`'s overlays and gutter marks, as they are now.
   /** method overlaysOf(ns: String) => Overlay[] */
   overlaysOf(ns) {

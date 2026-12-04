@@ -111,6 +111,10 @@ pub struct Doc {
     /// The file whose unsaved version this untitled document is: restored
     /// beside it, as the file changed on disk since.
     pub copy_of: Option<PathBuf>,
+    /// Its view state while untitled (a file's is kept per file): what a
+    /// client last showed of it, kept with its recovery entry
+    /// ([`crate::workspace_server::host::view_state`]).
+    pub view: Option<crate::workspace::SerializedFileState>,
 }
 
 /// A document that followed a rename, with where it was.
@@ -732,6 +736,7 @@ impl Docs {
                 recovery: None,
                 unshown: false,
                 copy_of: None,
+                view: None,
             },
         );
         self.by_path.insert(path, id);
@@ -782,6 +787,7 @@ impl Docs {
                 recovery: None,
                 unshown: false,
                 copy_of: None,
+                view: None,
             },
         );
         id

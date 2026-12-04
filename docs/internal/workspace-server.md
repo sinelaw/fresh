@@ -115,11 +115,14 @@ no unsaved text (saved, reloaded, undone back to its file, discarded). A
 workspace that stops lets its entries go as unsaved work; one that dies
 leaves them under a dead lease, which the next start takes as the same.
 
-When a workspace starts, the unsaved text last edited on its root comes back
-as documents no client shows yet, modified (`doc.unshown` lists them); a
-client opening the file, or the untitled document by its number, finds the
-text there, and a document opened later takes the text kept for its file.
-A file changed on disk since comes back as an untitled copy beside it. The
+A document a client opens for a file takes the unsaved text kept for that
+file that nobody holds. When a client asks what is left to show
+(`doc.unshown`), the rest of the unsaved text last edited on the root comes
+back as documents no client shows yet, modified: not when the workspace
+starts, since another workspace on the same root may open the file first,
+and then it is that one's. Untitled documents come back when the workspace
+starts, for a client to join by number. A file changed on disk since comes
+back as an untitled copy beside it. The
 terminal editor opens what came back as tabs at startup, and so does the
 web client, after the tabs it remembers: modified, and a copy named as the
 file's unsaved copy (the document's info says whose copy it is, `copy_of`).
@@ -131,6 +134,75 @@ failed write leaves the file as it was and the unsaved text kept.
 
 The editor writes entries itself only for its unnamed buffers, which are no
 server's document until they are saved.
+
+## Plugin panels: the browser's own (decided 2026-12-04)
+
+The server holds data; it does not host or draw a browser's UI. Today it
+does for plugin widget panels: `host/widgets.rs` runs each browser panel
+with the editor's `PanelHost` on a server thread, lays it out in character
+cells and answers the `widget.*` ops with the cells to draw, so every key
+and click goes to the server and back and a plugin's dialog in the browser
+looks like terminal text. That goes.
+
+The browser gets a widget runtime of its own. The plugin (already in the
+page), its panels' state and their drawing all live in the page: the
+browser reads the plugin's widget spec and draws real controls with `tree`,
+laid out by CSS. `host/widgets.rs` and the `widget.*` ops are removed.
+
+| Option | What it is | Outcome |
+|---|---|---|
+| A | The editor's widget code (`fresh-ui`, which depends on no backend, and the panel host) compiled to wasm, its draw list turned into page elements | Rejected: one implementation, but laid out in character cells, so controls sit on a grid rather than in CSS layout |
+| B | A browser-native widget runtime | Chosen: native look, layout and input (input methods, text selection, screen readers), no round trip |
+
+Scope: what the orchestrator needs, nothing more. The runtime takes the
+existing plugin API, so the orchestrator plugin runs on it with at most
+minor changes, but only the part of that API the orchestrator calls is
+built:
+
+- Panels: `mountWidgetPanel` / `updateWidgetPanel` / `unmountWidgetPanel`,
+  `mountFloatingWidget` / `updateFloatingWidget` / `unmountFloatingWidget`
+  (through `plugins/lib/widgets.ts`'s `WidgetPanel` and
+  `FloatingWidgetPanel`), `widgetMutate`, `widgetCommand`,
+  `getPanelFocusKey`, and the widget events back to the plugin.
+- `floatingPanelControl`: focus, blur, anchor, fullscreen.
+- Widget kinds: row, col, text, label, button, toggle, radio, dropdown,
+  list, tree, labeledSection, divider, spacer, hintBar, overlay, raw.
+- The editor's behaviour is the reference for what each kind does with keys,
+  focus and events; how it looks is the browser's. Sizes in character cells
+  become hints to CSS layout; where a spec only makes sense on a cell grid
+  (`raw`), the plugin changes a little.
+
+Built (`web-client/app/js/widget_runtime.js`, the spec read by
+`widget_spec.js`, floating panels placed by `floating.js`): the panels and
+kinds above, in a pane and floating (a dialog, a popup at a cell, the left
+column's dock). A pane's panel that is a page (`options.page`: the Welcome
+screen) is the whole pane, scrolled by the keys none of its controls
+takes. Keys go as the editor routes a panel's: a chord of the panel's mode
+held key by key, its shortcuts, the focused control, the panel's own keys,
+its mode's other keys, then the panel's place (a dialog keeps a key,
+the dock gives a chord on to the editor, a pane keeps a character and
+gives the editor another key). The plugins already running in the
+browser with pane and floating panels (welcome_screen, git_log,
+code-tour, audit_mode, search_replace) run on it too, and workboard,
+whose Board lens is the runtime's board: the editor's selection by card
+key, its keys (fresh-editor-core `widgets/kinds/board.rs`) and its drag
+(src/app/board_motion.rs: the ring where the card was, the landing gap
+opening and the gaps closing, the card drawn where it was dropped until
+the plugin sends the board again), the gaps' motion a CSS animation.
+
+Not built: the kinds dualList, number, popup, component, windowEmbed.
+
+Open: sidebar sections (markdown_toc) and prompt toolbars (git_grep,
+live_grep) are still laid out by the server (`widgets.js`, `widget.*`);
+they stop working in the browser when the server's widget host goes,
+unless the runtime grows to cover them first.
+
+The cost accepted: widget behaviour (focus, keys, list and tree navigation,
+toolbar wrapping, dragging) exists in the editor and in the browser, and
+new widget features are written in both. What the server lays out for
+browser panels today goes with it: sidebar sections, floating panels,
+dragging in trees and boards, multi-row toolbars, the `pickFile` folder
+browser (`browse.*`); page panels are to be weighed against this too.
 
 ## Known gaps
 

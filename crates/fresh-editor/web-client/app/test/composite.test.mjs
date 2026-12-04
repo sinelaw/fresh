@@ -1,5 +1,6 @@
-// Composite buffers in this client: the frame the server answers drawn
-// as the editor's composite renderer draws it (composite.js), and a
+// Composite buffers in this client: the frame the server answers (each
+// pane's line laid out in cells by the editor's code) drawn as the
+// editor's composite renderer draws it (composite.js), and a
 // buffer group's panels laid out without those a plugin hides
 // (`setBufferGroupPanelVisible`, splits.js).
 //
@@ -9,6 +10,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { frameHtml } from "../js/composite.js";
 import { shownTree } from "../js/splits.js";
+
+// A pane's line as the server lays it out: one cell per character (each
+// one column, at its own UTF-16 index), `changed` the indices marked, the
+// cursor on cell `cursor` (none: not on the line), padded to `room`.
+const laid = (text, room, { changed = [], cursor = null } = {}) => ({
+  cells: [...text].map((ch, i) => ({ text: ch, width: 1, at: i, changed: changed.includes(i), selected: false, cursor: i === cursor })),
+  pad: room - text.length,
+  pad_cursor: null,
+});
 
 // A two-pane frame of a one-line change: "two" made "TWO" under an
 // unchanged "one", the cursor at the start of the new line.
@@ -25,8 +35,8 @@ const frame = () => ({
   separator_width: 1,
   gutter_width: 3,
   visible: [
-    { kind: "context", lines: [0, 0], texts: ["one", "one"], inline: [[], []], selection: null },
-    { kind: "modification", lines: [1, 1], texts: ["two", "TWO"], inline: [[[0, 3]], [[1, 3]]], selection: null },
+    { kind: "context", lines: [0, 0], cells: [laid("one", 5), laid("one", 5)], selection: null },
+    { kind: "modification", lines: [1, 1], cells: [laid("two", 5, { changed: [0, 1, 2] }), laid("TWO", 5, { changed: [1, 2], cursor: 0 })], selection: null },
   ],
   cursor_lines: [1, 1],
   consumed: true,
@@ -62,13 +72,14 @@ test("the cursor's cell is reversed in the focused pane, and only where the spli
 });
 
 test("a changed row is on its diff colour with its changed characters marked in each pane", () => {
-  const html = frameHtml(frame(), 3, drawing(false));
+  const html = frameHtml(frame(), 3, drawing(true));
   const changed = html.split("</div>")[2];
   assert.ok(changed.includes('<span style="background:var(--diff-remove-highlight-bg);">two</span>'));
   assert.ok(changed.includes('<span style="background:var(--diff-add-highlight-bg);">WO</span>'));
   assert.ok(changed.includes("background:var(--diff-modify-bg)"));
-  // The cursor's row in the focused pane is on the current line's colour.
-  assert.ok(changed.includes('<span style="background:var(--current-line);">T</span>'));
+  // The cursor's row in the focused pane of the active split is on the
+  // current line's colour.
+  assert.ok(changed.includes('<span style="background:var(--current-line);">  </span>'));
 });
 
 test("the focused pane's label is drawn as the active tab", () => {
@@ -79,16 +90,52 @@ test("the focused pane's label is drawn as the active tab", () => {
 
 test("a padding row (no line in a pane) is blank in that pane", () => {
   const f = frame();
-  f.visible = [{ kind: "addition", lines: [null, 0], texts: [null, "new"], inline: [[], []], selection: null }];
+  f.visible = [{ kind: "addition", lines: [null, 0], cells: [null, laid("new", 5)], selection: null }];
   f.cursor_row = 5;
   assert.deepEqual(rowsOf(frameHtml(f, 2, drawing(true))).slice(1), ["        │ 1 new  "]);
 });
 
-test("a line is drawn from its pane's first shown column", () => {
+test("a line its source no longer has is numbered and blank", () => {
   const f = frame();
-  f.panes[0].left_column = 1;
+  f.visible = [{ kind: "context", lines: [7, 7], cells: [null, laid("x", 5)], selection: null }];
   f.cursor_row = 5;
-  assert.equal(rowsOf(frameHtml(f, 2, drawing(true)))[1], " 1 ne   │ 1 one  ");
+  assert.deepEqual(rowsOf(frameHtml(f, 2, drawing(true))).slice(1), [" 8      │ 8 x    "]);
+});
+
+test("a line's cells are drawn as the server laid them out: a tab's spaces, wide and combining characters in boxes of their columns", () => {
+  const f = frame();
+  f.panes = [{ label: "OLD", width: 13, left_column: 0 }, { label: "NEW", width: 13, left_column: 0 }];
+  // "a\tb中é" (the é a combining accent), a tab four columns wide.
+  const cell = (text, width, at) => ({ text, width, at, changed: false, selected: false, cursor: false });
+  const line = {
+    cells: [cell("a", 1, 0), cell(" ", 1, 1), cell(" ", 1, 1), cell(" ", 1, 1), cell("b", 1, 2), cell("中", 2, 3), cell("e\u0301", 1, 4)],
+    pad: 2,
+    pad_cursor: null,
+  };
+  f.visible = [{ kind: "context", lines: [0, 0], cells: [line, line], selection: null }];
+  f.cursor_row = 5;
+  const html = frameHtml(f, 2, drawing(true));
+  const row = html.split("</div>")[1];
+  assert.ok(row.includes('a   b<span class="cl w2">中</span><span class="cl w1">e\u0301</span>'));
+  assert.equal(rowsOf(html)[1], " 1 a   b中e\u0301  │ 1 a   b中e\u0301  ");
+});
+
+test("a cell takes its syntax colour from the UTF-16 index of the character it shows", () => {
+  const f = frame();
+  const cell = (text, width, at) => ({ text, width, at, changed: false, selected: false, cursor: false });
+  f.visible = [{ kind: "context", lines: [0, 0], cells: [{ cells: [cell("中", 2, 0), cell("x", 1, 1)], pad: 2, pad_cursor: null }, laid("y", 5)], selection: null }];
+  f.cursor_row = 5;
+  const d = { active: true, cw: 10, syntax: (pane) => (pane === 0 ? [{ s: 1, e: 2, style: { fg: "red", bg: null } }] : []) };
+  assert.ok(frameHtml(f, 2, d).includes('<span style="color:red;">x</span>'));
+});
+
+test("the cursor past a line's end is drawn in the blank after it", () => {
+  const f = frame();
+  const line = laid("TWO", 5);
+  line.pad_cursor = 1;
+  f.visible[1].cells[1] = line;
+  const row = frameHtml(f, 3, drawing(true)).split("</div>")[2];
+  assert.ok(row.includes('<span style="background:var(--current-line);"> </span><span style="color:var(--bg);background:var(--fg);"> </span>'));
 });
 
 // Panels as splits.js lays them out: a tree of splits of panes.

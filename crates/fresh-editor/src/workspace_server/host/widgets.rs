@@ -47,13 +47,24 @@
 //! a frame that owes another says when (`wake`), and the client asks for it
 //! (`widget.tick`).
 //!
+//! **A page is read as the editor reads one** ([`PageReader`]): a pane's
+//! panel mounted with `page` has a window of its own over all of its
+//! content, and with `focusFollowsCursor` a reader the keyboard follows. In
+//! the editor the reader follows the caret of the buffer the page is
+//! mirrored into; here that buffer is the client's (a plugin's buffer is
+//! local to it), so its rows are sent (`WidgetFrame::mirror`), its caret is
+//! moved by the client's own motions and told (`widget.read`), and a move of
+//! the reader the page makes (a Tab onto a control, a press, a sweep) is
+//! sent back for the caret (`WidgetFrame::reader`). The page keys move its
+//! window too, as the editor's action dispatch has them.
+//!
 //! **What this host does not do, it refuses** (`unsupported`), at mount
 //! rather than halfway through a gesture: a place other than those four, a
-//! page (`page`, `focusFollowsCursor`: the editor's page reader follows the
-//! buffer the page mirrors, and a client has no such buffer here), and a
-//! window embed (an editor window this host has none of).
+//! page anywhere but a pane, and a window embed (an editor window this host
+//! has none of).
 
 use crate::app::board_motion::BoardMotions as _;
+use crate::app::page_reader::PageReader;
 use crate::app::panel_drag::WidgetDrags as _;
 use crate::app::panel_host::{pane_panel_interior, PaneInteriorHost, PanelHost, PanelKeyRest};
 use crate::app::shell_host::ShellPalette;
@@ -235,7 +246,6 @@ fn define(resolver: &mut KeybindingResolver, m: &msg::WidgetMode) {
 pub(super) struct Panels {
     panels: HashMap<(u64, String, u64), ServerPanel>,
     keys: HashMap<u64, ClientKeys>,
-    pub(super) browsers: HashMap<u64, super::file_browser::HostedBrowser>,
 }
 
 impl Panels {
@@ -340,13 +350,14 @@ impl Widgets {
         theme: Theme,
         config: Arc<Config>,
     ) -> Result<msg::WidgetFrame> {
-        if r.options.page() || r.options.focus_follows_cursor() {
+        let place = Place::named(&r.place)?;
+        if place != Place::Pane && (r.options.page() || r.options.focus_follows_cursor()) {
             return Err(err(
                 Code::Unsupported,
-                "a page panel follows a buffer's reader, which a widget panel here has none of",
+                "a page (`page`, `focusFollowsCursor`) is a pane's panel: its reader follows \
+                 the caret of the buffer it is mounted into",
             ));
         }
-        let place = Place::named(&r.place)?;
         let float = match (place, &r.floating) {
             (Place::Floating, Some(f)) => Some(f.clone()),
             (Place::Floating, None) => {
@@ -385,7 +396,13 @@ impl Widgets {
                 p.focused = !f.start_blurred;
                 p.mode = f.mode.unwrap_or_default();
             }
+            p.compose = r.compose;
             p.mount_widget_panel(key, BufferId(0), r.spec, &r.options);
+            // A page's window is the tree's; this is the host's handle on
+            // it, born with the panel, as the editor's is.
+            if r.options.page() {
+                p.page = Some(fresh_ui::behavior::Anchor::new());
+            }
             let frame = p.answer();
             panels.panels.insert((client, r.plugin, r.panel), p);
             frame
@@ -479,6 +496,7 @@ impl Widgets {
         }
         self.with(client, r.plugin, r.panel, move |p| {
             p.size = (r.width, r.height);
+            p.compose = r.compose;
             p.stale = true;
             p.answer()
         })
@@ -527,7 +545,15 @@ impl Widgets {
                 ),
             ));
         };
-        let (code, modifiers) = (key.code(), key.mods());
+        let (mut code, modifiers) = (key.code(), key.mods());
+        // A key that typed a character gives the widgets that character (a
+        // capital, a shifted symbol), as the terminal reports it.
+        let mut typed = r.text.chars();
+        if let (crossterm::event::KeyCode::Char(_), Some(c), None) =
+            (code, typed.next(), typed.next())
+        {
+            code = crossterm::event::KeyCode::Char(c);
+        }
         self.with(client, r.plugin, r.panel, move |p| {
             let Some(ui_code) = crate::view::shell::input::key_code(code) else {
                 // A key the tree has no word for reaches no widget.
@@ -547,7 +573,23 @@ impl Widgets {
             p.key_now = None;
             // The panel's answer when the key reached its route; the tree's
             // claim when a node took it first.
-            let consumed = p.out.consumed.take().unwrap_or(claimed);
+            let mut consumed = p.out.consumed.take().unwrap_or(claimed);
+            // A key the page left is the editor's action, and the few whose
+            // subject is a page's window move it, as the editor's action
+            // dispatch has them (`Editor::page_takes_action`): the caret's
+            // own move, if any, is the client's.
+            if !consumed && p.page.is_some() {
+                let action = p
+                    .resolver
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .resolve(
+                        &crossterm::event::KeyEvent::new(code, modifiers),
+                        crate::input::keybindings::KeyContext::Normal,
+                    );
+                let key = p.key.clone();
+                consumed = p.page_window_action(&key, &action);
+            }
             let mut frame = p.answer()?;
             frame.consumed = consumed;
             Ok(frame)
@@ -607,12 +649,54 @@ impl Widgets {
                     Code::Unsupported,
                     format!(
                         "widget.floating({:?}): panel {} of plugin {} is not a floating panel",
-                        r.op, r.panel, r.plugin
+                        r.control, r.panel, r.plugin
                     ),
                 ));
             }
             p.settle();
-            p.float_op(&r.op, r.arg)?;
+            p.float_op(&r.control, r.arg)?;
+            p.answer()
+        })
+    }
+
+    /// `widget.read`: where the caret of a page's buffer is now (the client
+    /// moved it): the page's reader follows it, as the editor's follows its
+    /// mirror buffer's (`Editor::page_follows_caret`), and the selection it
+    /// ends is washed over the page.
+    pub fn read(&self, client: u64, r: msg::WidgetRead) -> Result<msg::WidgetFrame> {
+        self.with(client, r.plugin.clone(), r.panel, move |p| {
+            if p.page.is_none() {
+                return Err(err(
+                    Code::Unsupported,
+                    format!(
+                        "widget.read: panel {} of plugin {} is not a page",
+                        r.panel, r.plugin
+                    ),
+                ));
+            }
+            p.settle();
+            let line = |row: usize| p.mirror.get(row).cloned().unwrap_or_default();
+            let row = r.at[0] as usize;
+            let at = (row, r.at[1] as usize);
+            let mut selection = Vec::new();
+            if let Some(anchor) = r.anchor.map(|a| (a[0] as usize, a[1] as usize)) {
+                if anchor != at {
+                    crate::app::page_reader::selection_bands(
+                        line,
+                        anchor.min(at),
+                        anchor.max(at),
+                        crate::app::page_reader::MAX_SELECTION_BANDS,
+                        &mut selection,
+                    );
+                }
+            }
+            let col = crate::app::page_reader::display_col_of(&line(row), at.1);
+            if p.selection != selection {
+                p.selection = selection;
+                p.stale = true;
+            }
+            let key = p.key.clone();
+            p.page_reader_at(&key, (r.at[0], col));
             p.answer()
         })
     }
@@ -651,7 +735,6 @@ impl Widgets {
         let _gone = self.run(move |panels| {
             panels.panels.retain(|(c, _, _), _| *c != client);
             panels.keys.remove(&client);
-            panels.browsers.remove(&client);
             Ok(())
         });
     }
@@ -660,14 +743,11 @@ impl Widgets {
 /// The parts of a spec this host does not draw, refused before it is
 /// mounted.
 fn refuse_spec(spec: &WidgetSpec) -> Result<()> {
-    match spec {
-        WidgetSpec::WindowEmbed { .. } => {
-            return Err(err(
-                Code::Unsupported,
-                "a window embed shows an editor window, which a widget panel here has none of",
-            ))
-        }
-        _ => {}
+    if let WidgetSpec::WindowEmbed { .. } = spec {
+        return Err(err(
+            Code::Unsupported,
+            "a window embed shows an editor window, which a widget panel here has none of",
+        ));
     }
     spec.children().try_for_each(refuse_spec)
 }
@@ -785,6 +865,21 @@ struct ServerPanel {
     /// A floating panel's placement and frame (`None` for every other
     /// place).
     float: Option<Float>,
+    /// For a pane's panel: the column its buffer is composed into.
+    compose: Option<u16>,
+    /// For a page: its window ([`PageReader::page_anchor`]), its reader, and
+    /// the selection of its buffer as bands of display columns.
+    page: Option<Rc<fresh_ui::behavior::Anchor>>,
+    reading: Option<(u32, u16)>,
+    selection: Vec<(u32, u16, u16)>,
+    /// For a page: the rows last sent (`WidgetFrame::mirror`), whether the
+    /// tree was laid out since, where its reader moved for its buffer's
+    /// caret (and whether the selection goes with it), and whether a press
+    /// on it holds the pointer for a sweep.
+    mirror: Vec<String>,
+    relaid: bool,
+    seat: Option<((u32, u16), bool)>,
+    sweeping: bool,
 }
 
 impl ServerPanel {
@@ -806,6 +901,14 @@ impl ServerPanel {
             place,
             focused: false,
             float: None,
+            compose: None,
+            page: None,
+            reading: None,
+            selection: Vec::new(),
+            mirror: Vec::new(),
+            relaid: false,
+            seat: None,
+            sweeping: false,
             registry: WidgetRegistry::new(),
             ui: Some(fresh_ui::Ui::new()),
             projections: Rc::new(Projections::kept()),
@@ -1027,8 +1130,11 @@ impl ServerPanel {
         if let Some(why) = out.refused {
             return Err(err(Code::Unsupported, why));
         }
+        let (mirror, reader) = self.page_report();
         let (rows, cursor, at) = self.paint();
         Ok(msg::WidgetFrame {
+            mirror,
+            reader,
             at,
             scrim: self
                 .float
@@ -1059,6 +1165,40 @@ impl ServerPanel {
             keyboard: out.keyboard,
             closed: out.closed,
         })
+    }
+
+    /// For a page: its rows, when the tree was laid out since they were last
+    /// sent and they changed (`app::pane_mirror`'s, the editor's page's
+    /// buffer); and where its reader moved, in those rows.
+    fn page_report(&mut self) -> (Option<Vec<String>>, Option<msg::WidgetReader>) {
+        if self.page.is_none() {
+            return (None, None);
+        }
+        let mut sent = None;
+        if std::mem::take(&mut self.relaid) {
+            let vp = self.page_viewport(&self.key);
+            let rows = self.ui.as_mut().and_then(|ui| {
+                let root = ui.find_by_key(&crate::view::shell::splits::content_key(LEAF))?;
+                Some(crate::app::pane_mirror::mirror_of(ui, root, vp).rows)
+            });
+            if let Some(rows) = rows.filter(|r| *r != self.mirror) {
+                self.mirror = rows.clone();
+                sent = Some(rows);
+            }
+        }
+        let reader = self.seat.take().map(|((row, col), extend)| {
+            let line = self
+                .mirror
+                .get(row as usize)
+                .map(String::as_str)
+                .unwrap_or("");
+            let byte = crate::app::page_reader::byte_at_display_col(line, col);
+            msg::WidgetReader {
+                at: [row, byte as u32],
+                extend,
+            }
+        });
+        (sent, reader)
     }
 
     /// A section takes the keyboard: the plugin hears `focus`, as the
@@ -1280,14 +1420,22 @@ impl ServerPanel {
             | UiFact::GripRelease { .. }
                 if self.slot() == Slot::Dock => {}
             // A press no widget took: the panel's own surface. The client
-            // focuses what holds the panel.
-            UiFact::PaneContentPress { x, y, .. } => self.out.pressed = Some([x, y]),
+            // focuses what holds the panel. On a page whose focus follows its
+            // reader it is where the reader now is, and holds the pointer
+            // for a sweep, as the editor's `press_moved_the_page_reader`.
+            UiFact::PaneContentPress { x, y, .. } => {
+                if self.page_pressed_at(&key, x, y) {
+                    self.sweeping = true;
+                }
+                self.out.pressed = Some([x, y]);
+            }
+            // The sweep the press armed: the selection grows to the pointer.
+            UiFact::PaneContentDrag { x, y, .. } if self.sweeping => self.page_swept_to(&key, x, y),
+            UiFact::PaneContentRelease { .. } => self.sweeping = false,
             // A panel that is not a page captures no sweep, and a pane's
             // keyboard is the tree's focus: the editor does nothing with
             // these for a pane-mounted panel either.
-            UiFact::PaneContentDrag { .. }
-            | UiFact::PaneContentRelease { .. }
-            | UiFact::PanelKeyboard { .. } => {}
+            UiFact::PaneContentDrag { .. } | UiFact::PanelKeyboard { .. } => {}
             // What the editor ignores for a pane-mounted panel: its wheel is
             // its viewports' own, it raises no context menu, and it has no
             // pop-over or overlay.
@@ -1405,7 +1553,7 @@ fn same_style(a: &msg::WidgetRun, b: &msg::WidgetRun) -> bool {
 }
 
 /// A cell's colour as `#rrggbb`; `None` for the ground's own (`Reset`).
-fn colour(c: ratatui::style::Color) -> Option<String> {
+pub(crate) fn colour(c: ratatui::style::Color) -> Option<String> {
     use fresh_editor_core::color_support::{painted_rgb, ColorCapability};
     if c == ratatui::style::Color::Reset {
         return None;
@@ -1444,6 +1592,23 @@ impl crate::app::panel_drag::DragHost for ServerPanel {
     }
     fn panel_of_slot(&self, slot: &Slot) -> Option<PanelKey> {
         (*slot == self.slot()).then(|| self.key.clone())
+    }
+}
+
+/// A page here reads the caret of its client's buffer (`widget.read`), and
+/// tells the client where to seat it (`WidgetFrame::reader`).
+impl PageReader for ServerPanel {
+    fn page_anchor(&self, _: &PanelKey) -> Option<Rc<fresh_ui::behavior::Anchor>> {
+        self.page.clone()
+    }
+    fn page_reading(&self, _: &PanelKey) -> Option<(u32, u16)> {
+        self.reading
+    }
+    fn set_page_reading(&mut self, _: &PanelKey, at: (u32, u16)) {
+        self.reading = Some(at);
+    }
+    fn seat_page_caret(&mut self, _: &PanelKey, at: (u32, u16), extend: bool) {
+        self.seat = Some((at, extend));
     }
 }
 
@@ -1497,10 +1662,10 @@ impl PanelHost for ServerPanel {
             projections: self.projections.clone(),
             reveal: self.reveal.clone(),
             markdown: self.ink.clone(),
-            page: None,
-            reading: None,
-            selection: Vec::new(),
-            compose: None,
+            page: self.page.clone(),
+            reading: self.reading,
+            selection: self.selection.clone(),
+            compose: self.compose,
             keymap: self.keymap(),
         };
         let Some(mut interior) = pane_panel_interior(&self.registry, &self.key, host) else {
@@ -1547,6 +1712,7 @@ impl PanelHost for ServerPanel {
             ui.frame(root, fresh_ui::Size::new(w, h));
         }
         self.stale = false;
+        self.relaid = true;
     }
     fn mark_description_stale(&mut self) {
         self.stale = true;
@@ -1592,11 +1758,16 @@ impl PanelHost for ServerPanel {
     /// A pane's panel's bars are ordinary bars, always shown
     /// (`scrollbar_reveal` is `None`): there is no overlay bar to flash.
     fn flash_scrollbar(&mut self, _: &PanelKey) {}
-    /// Nothing of this host follows focus: it has no page reader.
-    fn focus_decided(&mut self, _: &PanelKey, _: &str) {}
-    fn focus_set_by_plugin(&mut self, _: &PanelKey, _: &str) {}
-    fn focus_ring_seed(&self, _: &PanelKey, _: bool) -> Option<String> {
-        None
+    /// On a `focusFollowsCursor` page the reader follows focus, as the
+    /// editor's does (`PageReader`).
+    fn focus_decided(&mut self, panel_key: &PanelKey, new_key: &str) {
+        self.seat_reading_row_on_focused_widget(panel_key, new_key);
+    }
+    fn focus_set_by_plugin(&mut self, panel_key: &PanelKey, widget_key: &str) {
+        self.seat_reading_row_on_focused_widget(panel_key, widget_key);
+    }
+    fn focus_ring_seed(&self, panel_key: &PanelKey, forward: bool) -> Option<String> {
+        self.page_ring_seed(panel_key, forward)
     }
     fn spec_replaced(&mut self, _: &PanelKey, spec: &WidgetSpec) {
         self.projections.retain_trees_of(spec);
@@ -1717,6 +1888,7 @@ mod tests {
                 theme: "dark".into(),
                 place: String::new(),
                 floating: None,
+                compose: None,
             },
             Theme::load_builtin("dark").expect("the dark theme"),
             Arc::new(Config::default()),
@@ -1792,6 +1964,7 @@ mod tests {
                     panel: 7,
                     key: "Down".into(),
                     mode: String::new(),
+                    text: String::new(),
                 },
             )
             .expect("keyed");
@@ -1840,33 +2013,141 @@ mod tests {
                 panel: 7,
                 width: 10,
                 height: 2,
+                compose: None,
             },
         );
         assert!(gone.is_err());
     }
 
-    #[test]
-    fn a_page_is_refused() {
-        let w = Widgets::default();
-        let options: fresh_core::api::WidgetPanelOptions =
-            serde_json::from_value(serde_json::json!({"page": true})).unwrap();
-        let refused = w.mount(
+    /// A page as the welcome screen mounts one (`page`, `focusFollowsCursor`)
+    /// in a pane 30 × 8: twelve rows of prose, a `Save` button, and twelve
+    /// rows more, so its window has somewhere to scroll.
+    fn mount_page(w: &Widgets, place: &str) -> Result<msg::WidgetFrame> {
+        let prose = |from: usize| -> WidgetSpec {
+            serde_json::from_value(serde_json::json!({
+                "kind": "raw",
+                "entries": (from..from + 12)
+                    .map(|i| serde_json::json!({"text": format!("line {i}")}))
+                    .collect::<Vec<_>>(),
+            }))
+            .expect("a raw spec")
+        };
+        let options: fresh_core::api::WidgetPanelOptions = serde_json::from_value(
+            serde_json::json!({"page": true, "focusFollowsCursor": true, "autoFocusFirst": false}),
+        )
+        .expect("page options");
+        w.mount(
             1,
             msg::WidgetMount {
                 plugin: "p".into(),
                 panel: 7,
-                spec: button("Save"),
+                spec: col(vec![prose(0), button("Save"), prose(12)]),
                 options,
                 width: 30,
                 height: 8,
                 theme: "dark".into(),
-                place: String::new(),
+                place: place.into(),
                 floating: None,
+                compose: None,
             },
             Theme::load_builtin("dark").expect("the dark theme"),
             Arc::new(Config::default()),
+        )
+    }
+
+    /// The caret of the page's buffer reported at `[row, byte]`.
+    fn read_at(w: &Widgets, at: [u32; 2], anchor: Option<[u32; 2]>) -> msg::WidgetFrame {
+        w.read(
+            1,
+            msg::WidgetRead {
+                plugin: "p".into(),
+                panel: 7,
+                at,
+                anchor,
+            },
+        )
+        .expect("read")
+    }
+
+    /// Where `needle` is in the page's rows, as `[row, byte]`.
+    fn in_mirror(rows: &[String], needle: &str) -> [u32; 2] {
+        rows.iter()
+            .enumerate()
+            .find_map(|(y, r)| r.find(needle).map(|b| [y as u32, b as u32]))
+            .unwrap_or_else(|| panic!("{needle:?} is not in the page's rows: {rows:?}"))
+    }
+
+    #[test]
+    fn a_page_is_mirrored_whole_and_its_reader_follows_the_reported_caret() {
+        let w = Widgets::default();
+        let f = mount_page(&w, "").expect("a page is hosted in a pane");
+        let rows = f.mirror.expect("its rows, as its buffer's lines");
+        assert!(
+            rows.len() > 24,
+            "every row of the page, not its window's: {rows:?}"
         );
-        let e = refused.expect_err("a page is not hosted");
+        assert_eq!(rows[0].trim(), "line 0");
+        assert_eq!(f.focus_key, "", "nothing focused at rest");
+        let save = in_mirror(&rows, "Save");
+        // The caret onto the button's row and column: the window brings it
+        // into view and the keyboard points at it.
+        let f = read_at(&w, save, None);
+        assert_eq!(f.focus_key, "Save");
+        assert!(text_of(&f).contains("Save"), "{}", text_of(&f));
+        assert!(!text_of(&f).contains("line 0"), "{}", text_of(&f));
+        assert!(f.reader.is_none(), "the client's own move is not sent back");
+        assert!(
+            f.mirror.is_none(),
+            "rows that did not change are not sent again"
+        );
+        // On prose, nothing is focused: the reader is not on a control.
+        let f = read_at(&w, [0, 0], None);
+        assert_eq!(f.focus_key, "");
+        assert!(text_of(&f).contains("line 0"), "{}", text_of(&f));
+    }
+
+    #[test]
+    fn a_tab_on_a_page_seats_its_reader_on_the_control_it_focuses() {
+        let w = Widgets::default();
+        let rows = mount_page(&w, "").expect("mounted").mirror.expect("rows");
+        let save = in_mirror(&rows, "Save");
+        let f = mode_key(&w, "Tab", "");
+        assert_eq!(f.focus_key, "Save");
+        let reader = f.reader.expect("the reader moved onto the button");
+        assert_eq!(reader.at[0], save[0], "{reader:?}");
+        assert!(!reader.extend);
+    }
+
+    #[test]
+    fn a_page_key_moves_the_pages_window_and_leaves_the_caret_to_the_client() {
+        let w = Widgets::default();
+        mount_page(&w, "").expect("mounted");
+        let f = mode_key(&w, "PageDown", "");
+        assert!(!f.consumed, "the caret's move is the client's");
+        assert!(!text_of(&f).contains("line 0"), "{}", text_of(&f));
+    }
+
+    #[test]
+    fn a_press_on_a_page_moves_its_reader_and_a_drag_sweeps_from_it() {
+        let w = Widgets::default();
+        let f = mount_page(&w, "").expect("mounted");
+        let rows = f.mirror.clone().expect("rows");
+        let [row, byte] = in_mirror(&rows, "line 2");
+        let (x, y) = find(&f, "line 2");
+        let f = pointer_at(&w, "press", (x + 2, y));
+        let reader = f.reader.expect("the press seats the caret");
+        assert_eq!((reader.at, reader.extend), ([row, byte + 2], false));
+        assert_eq!(f.focus_key, "", "prose: nothing focused");
+        let f = pointer_at(&w, "move", (x + 1, y + 1));
+        let reader = f.reader.expect("the drag sweeps");
+        assert_eq!((reader.at, reader.extend), ([row + 1, byte + 1], true));
+        pointer_at(&w, "release", (x + 1, y + 1));
+    }
+
+    #[test]
+    fn a_page_anywhere_but_a_pane_is_refused() {
+        let w = Widgets::default();
+        let e = mount_page(&w, "section").expect_err("a section is no page");
         assert_eq!(
             crate::workspace_server::host::error::code_of(&e),
             Code::Unsupported
@@ -1908,6 +2189,7 @@ mod tests {
                 theme: "dark".into(),
                 place: "section".into(),
                 floating: None,
+                compose: None,
             },
             Theme::load_builtin("dark").expect("the dark theme"),
             Arc::new(Config::default()),
@@ -1935,6 +2217,7 @@ mod tests {
                 panel: 1,
                 key: key.into(),
                 mode: String::new(),
+                text: String::new(),
             },
         )
         .expect("keyed")
@@ -2093,6 +2376,7 @@ mod tests {
                 theme: "dark".into(),
                 place: "window".into(),
                 floating: None,
+                compose: None,
             },
             Theme::load_builtin("dark").expect("the dark theme"),
             Arc::new(Config::default()),
@@ -2113,6 +2397,7 @@ mod tests {
                 panel: 7,
                 key: key.into(),
                 mode: mode.into(),
+                text: String::new(),
             },
         )
         .expect("keyed")
@@ -2217,6 +2502,7 @@ mod tests {
                 theme: "dark".into(),
                 place: String::new(),
                 floating: None,
+                compose: None,
             },
             Theme::load_builtin("dark").expect("the dark theme"),
             Arc::new(Config::default()),
@@ -2411,6 +2697,7 @@ mod tests {
                     theme: "dark".into(),
                     place: "toolbar".into(),
                     floating: None,
+                    compose: None,
                 },
                 Theme::load_builtin("dark").expect("the dark theme"),
                 Arc::new(Config::default()),
@@ -2447,6 +2734,7 @@ mod tests {
                 theme: "dark".into(),
                 place: "floating".into(),
                 floating: Some(f),
+                compose: None,
             },
             Theme::load_builtin("dark").expect("the dark theme"),
             Arc::new(Config::default()),
@@ -2470,7 +2758,7 @@ mod tests {
             msg::WidgetFloating {
                 plugin: "p".into(),
                 panel: 7,
-                op: op.into(),
+                control: op.into(),
                 arg,
             },
         )
@@ -2485,6 +2773,7 @@ mod tests {
                 panel: 7,
                 key: key.into(),
                 mode: String::new(),
+                text: String::new(),
             },
         )
         .expect("keyed")
@@ -2640,7 +2929,7 @@ mod tests {
             msg::WidgetFloating {
                 plugin: "p".into(),
                 panel: 7,
-                op: "sideways".into(),
+                control: "sideways".into(),
                 arg: 0.0,
             },
         );
@@ -2678,6 +2967,7 @@ mod tests {
                 theme: "dark".into(),
                 place: "floating".into(),
                 floating: None,
+                compose: None,
             },
             Theme::load_builtin("dark").expect("the dark theme"),
             Arc::new(Config::default()),

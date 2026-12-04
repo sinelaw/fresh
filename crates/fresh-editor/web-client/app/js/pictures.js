@@ -18,10 +18,14 @@ const TYPES = new Map([
 // A picture: its object URL and natural size in pixels.
 /** type Picture = {url: String, width: Number, height: Number} */
 // What is known of a file: read and decoded, being read (with what to do
-// once it is), or not to be shown (why).
+// once it is, the picture shown meanwhile — the one read before it changed
+// — and whether it changed again since it was asked for), changed on disk
+// since it was read (its picture shown until it is read again), or not to
+// be shown (why).
 /** type PictureState =
  *   | {kind: "ready", picture: Picture}
- *   | {kind: "loading", waiting: (() => Undefined)[]}
+ *   | {kind: "loading", waiting: (() => Undefined)[], shown: Picture[], again: Boolean}
+ *   | {kind: "stale", picture: Picture}
  *   | {kind: "failed", why: String} */
 
 // The bytes of base64 `b64`.
@@ -57,19 +61,42 @@ export class Pictures {
   }
 
   // The picture of file `path` (a list of at most one: none while it is
-  // read, or when it cannot be). Asked for first, it is read, and `ready`
-  // is called once it is in (or known not to be).
+  // first read, or when it cannot be; while it is read again after it
+  // changed, the one read before). Asked for first, or after it changed,
+  // it is read, and `ready` is called once it is in (or known not to be).
   /** method of(path: String, ready: () => Undefined) => Picture[] */
   of(path, ready) {
     const st = this.files.get(path);
-    if (st === undefined) {
-      this.files.set(path, { kind: "loading", waiting: [ready] });
-      this.load(path);
-      return [];
-    }
+    if (st === undefined) return this.reading(path, ready, []);
+    if (st.kind === "stale") return this.reading(path, ready, [st.picture]);
     if (st.kind === "ready") return [st.picture];
-    if (st.kind === "loading" && !st.waiting.includes(ready)) st.waiting.push(ready);
+    if (st.kind === "loading") {
+      if (!st.waiting.includes(ready)) st.waiting.push(ready);
+      return st.shown;
+    }
     return [];
+  }
+
+  // File `path` read, `ready` called once it is in, `shown` (its picture
+  // read before, if any) shown meanwhile: that.
+  /** method reading(path: String, ready: () => Undefined, shown: Picture[]) => Picture[] */
+  reading(path, ready, shown) {
+    this.files.set(path, { kind: "loading", waiting: [ready], shown, again: false });
+    this.load(path);
+    return shown;
+  }
+
+  // File `path` changed on disk (the server said so, `fs.changed`): read
+  // again when it is next asked for, its picture shown until then; one
+  // being read is read again once that read is in, as it may have read
+  // what was there before; one that could not be read is tried again.
+  /** method changed(path: String) => Undefined */
+  changed(path) {
+    const st = this.files.get(path);
+    if (st === undefined) return;
+    if (st.kind === "ready") this.files.set(path, { kind: "stale", picture: st.picture });
+    else if (st.kind === "loading") st.again = true;
+    else if (st.kind === "failed") this.files.delete(path);
   }
 
   // Why file `path` has no picture ("" while it may still have one).
@@ -79,16 +106,32 @@ export class Pictures {
     return st !== undefined && st.kind === "failed" ? st.why : "";
   }
 
+  // File `path`'s picture: its bytes read through the server, decoded.
+  /** method read(path: String) => Promise<Picture> */
+  read(path) {
+    return rpc("fs.read_bytes", { path }).then((r) => decoded(bytesOf(r.data64), typeOf(path)));
+  }
+
   /** method load(path: String) => Undefined */
   load(path) {
     /** const done: (PictureState) => Undefined */
     const done = (st) => {
       const was = this.files.get(path);
+      if (was === undefined || was.kind !== "loading") { this.files.set(path, st); return; }
+      // The picture read before goes once this one is in.
+      for (const old of was.shown) if (st.kind !== "ready" || old.url !== st.picture.url) URL.revokeObjectURL(old.url);
+      if (was.again) {
+        // Changed again while it was read: read once more, this one shown
+        // meanwhile.
+        const shown = st.kind === "ready" ? [st.picture] : [];
+        this.files.set(path, { kind: "loading", waiting: was.waiting, shown, again: false });
+        this.load(path);
+        return;
+      }
       this.files.set(path, st);
-      if (was !== undefined && was.kind === "loading") for (const f of was.waiting) f();
+      for (const f of was.waiting) f();
     };
-    rpc("fs.read_bytes", { path })
-      .then((r) => decoded(bytesOf(r.data64), typeOf(path)))
+    this.read(path)
       .then((picture) => { done({ kind: "ready", picture }); })
       .catch((e) => {
         const why = failure(e);

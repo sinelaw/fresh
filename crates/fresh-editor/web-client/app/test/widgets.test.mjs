@@ -15,7 +15,7 @@ function frame(plugin, panel, rows, extra = {}) {
   return {
     plugin, panel, rows: rows.map((t) => [{ text: t, fg: null, bg: null }]), cursor: null, focus_key: "",
     events: [], clipboard: null, paste: false, consumed: false, action: null, chord: "",
-    pressed: null, keyboard: null, closed: false, wake: null, at: null, scrim: false, ...extra,
+    pressed: null, keyboard: null, closed: false, wake: null, ...extra,
   };
 }
 
@@ -50,10 +50,11 @@ function element(id) {
   };
 }
 
-// A holder of a pane's panel, keeping the mode commands it was told to run.
+// A holder of a section's panel, keeping the mode commands it was told
+// to run, in order.
 function holder(mode = "") {
   const ran = [];
-  return { ran, bufferId: 1, focus: () => {}, keyboard: () => {}, closed: () => {}, mode: () => mode, run: (a) => { ran.push(a); } };
+  return { ran, focus: () => {}, keyboard: () => {}, closed: () => {}, mode: () => mode, run: (a) => { ran.push(a); } };
 }
 
 // Panels drawing on memory backends: the panels, and each element's
@@ -72,7 +73,7 @@ const settled = () => new Promise((ok) => { setTimeout(ok, 0); });
 test("a panel's frame is drawn as its rows of runs", async () => {
   server((_op, args) => frame(args.plugin, args.panel, ["Save", "row 0"]));
   const { p, mems } = panels();
-  const w = p.mount("plug", 7, holder(), { kind: "button" }, {}, "pane");
+  const w = p.mount("plug", 7, holder(), { kind: "button" }, {}, "section");
   w.show(element("area"), 20, 2, 8);
   await settled();
   const dump = mems.get("area").dump();
@@ -83,13 +84,13 @@ test("a panel's frame is drawn as its rows of runs", async () => {
 test("a remount's unmount reaches the server before the new mount", async () => {
   const s = server();
   const { p } = panels();
-  const first = p.mount("plug", 1, holder(), { kind: "button" }, {}, "pane");
+  const first = p.mount("plug", 1, holder(), { kind: "button" }, {}, "section");
   first.show(element("a"), 10, 2, 8);
   await settled();
   // The old panel's unmount is slow to be answered: the new mount still
   // waits for it.
   s.hold("widget.unmount");
-  const second = p.mount("plug", 1, holder(), { kind: "button" }, {}, "pane");
+  const second = p.mount("plug", 1, holder(), { kind: "button" }, {}, "section");
   second.show(element("b"), 10, 2, 8);
   await settled();
   assert.deepEqual(s.seen.map((x) => x.op), ["widget.mount", "widget.unmount"]);
@@ -104,13 +105,13 @@ test("a key goes with the holder's mode, and the mode's command runs here", asyn
   const s = server((op, args) => frame(args.plugin, args.panel, ["x"], op === "widget.key" ? { consumed: true, action: args.key === "a" ? "collapse_all" : null, chord: args.key === "z" ? "z" : "" } : {}));
   const { p } = panels();
   const h = holder("review");
-  const w = p.mount("plug", 3, h, { kind: "button" }, {}, "pane");
+  const w = p.mount("plug", 3, h, { kind: "button" }, {}, "section");
   w.show(element("c"), 10, 2, 8);
   await settled();
-  const z = await w.key("z");
+  const z = await w.key("z", "z");
   assert.equal(z?.chord, "z");
   assert.deepEqual(h.ran, []);
-  await w.key("a");
+  await w.key("a", "a");
   assert.deepEqual(h.ran, ["collapse_all"]);
   const keys = s.seen.filter((x) => x.op === "widget.key").map((x) => [x.args.key, x.args.mode]);
   assert.deepEqual(keys, [["z", "review"], ["a", "review"]]);
@@ -125,7 +126,7 @@ test("a frame that owes another asks for it when it is due, once", async () => {
     return frame(args.plugin, args.panel, ["x"], { wake: op === "widget.mount" || ticks === 1 ? 5 : null });
   });
   const { p } = panels();
-  const w = p.mount("plug", 4, holder(), { kind: "button" }, {}, "pane");
+  const w = p.mount("plug", 4, holder(), { kind: "button" }, {}, "section");
   w.show(element("d"), 10, 2, 8);
   await settled();
   // A second frame owing one before the first is asked for asks no more.
@@ -137,7 +138,7 @@ test("a frame that owes another asks for it when it is due, once", async () => {
 test("a press holds the pointer: its moves off the panel and its release are sent", async () => {
   const s = server();
   const { p } = panels();
-  const w = p.mount("plug", 5, holder(), { kind: "button" }, {}, "pane");
+  const w = p.mount("plug", 5, holder(), { kind: "button" }, {}, "section");
   const el = element("e");
   el.contains = () => false;
   w.show(el, 10, 2, 8);

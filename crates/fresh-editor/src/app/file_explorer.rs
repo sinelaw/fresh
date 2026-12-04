@@ -2579,29 +2579,8 @@ impl crate::app::window::Window {
         namespace: String,
         decorations: Vec<crate::view::file_tree::FileExplorerDecoration>,
     ) {
-        let root = self.root.clone();
-        // One root for the whole batch: its canonical spelling is the same
-        // answer for every path, and resolving it per path was two
-        // `canonicalize` syscalls per decoration.
         let fs = std::sync::Arc::clone(&self.authority().filesystem);
-        let explorer_root = crate::app::ExplorerRoot::new(&*fs, &root);
-        let normalized: Vec<crate::view::file_tree::FileExplorerDecoration> = decorations
-            .into_iter()
-            .filter_map(|mut decoration| {
-                // A plugin's path is the *workspace's*, so the workspace's
-                // filesystem says whether it is rooted and how to join it.
-                let path = if fs.at(decoration.path.as_host()).is_absolute() {
-                    std::mem::take(&mut decoration.path)
-                } else {
-                    fs.at(root.as_host())
-                        .join_rel(&decoration.path.to_string_lossy())
-                        .into_path_buf()
-                };
-                decoration.path = explorer_root.admit(&path)?;
-                Some(decoration)
-            })
-            .collect();
-
+        let normalized = admit_explorer_paths(&*fs, &self.root, decorations, |d| &mut d.path);
         self.file_explorer_decorations.insert(namespace, normalized);
         self.rebuild_file_explorer_decoration_cache();
     }
@@ -2621,26 +2600,8 @@ impl crate::app::window::Window {
         namespace: String,
         slots: Vec<fresh_core::file_explorer::FileExplorerSlotEntry>,
     ) {
-        let root = self.root.clone();
-        // One root for the whole batch, as in the decoration handler above,
-        // and the same filesystem answering for the plugin's paths.
         let fs = std::sync::Arc::clone(&self.authority().filesystem);
-        let explorer_root = crate::app::ExplorerRoot::new(&*fs, &root);
-        let normalized: Vec<fresh_core::file_explorer::FileExplorerSlotEntry> = slots
-            .into_iter()
-            .filter_map(|mut slot| {
-                let path = if fs.at(slot.path.as_host()).is_absolute() {
-                    std::mem::take(&mut slot.path)
-                } else {
-                    fs.at(root.as_host())
-                        .join_rel(&slot.path.to_string_lossy())
-                        .into_path_buf()
-                };
-                slot.path = explorer_root.admit(&path)?;
-                Some(slot)
-            })
-            .collect();
-
+        let normalized = admit_explorer_paths(&*fs, &self.root, slots, |s| &mut s.path);
         self.file_explorer_slot_overrides
             .insert(namespace, normalized);
         self.rebuild_file_explorer_slot_override_cache();
@@ -3104,6 +3065,38 @@ fn creation_path_is_within_project(
     let canonical_root = fs.canonicalize(project_root.as_host())?;
     let canonical_target = crate::app::path_utils::canonicalize_deepest_existing(fs, target)?;
     Ok(fs.at(&canonical_target).starts_with(&canonical_root))
+}
+
+/// A plugin's file-explorer entries (decorations or slot overrides) under
+/// `root`, each path rewritten into the spelling the file tree stores; an
+/// entry outside `root` is left out. A plugin's path is the workspace's, so
+/// `fs`, the workspace's filesystem, says whether it is rooted (a relative
+/// one is joined to `root`) and canonicalizes it. One root for the whole
+/// batch: its canonical spelling is the same answer for every path.
+/// The window and the workspace server (for a client's explorer) both
+/// admit them here.
+pub fn admit_explorer_paths<T>(
+    fs: &dyn crate::model::filesystem::FileSystem,
+    root: &std::path::Path,
+    entries: Vec<T>,
+    path_of: impl Fn(&mut T) -> &mut std::path::PathBuf,
+) -> Vec<T> {
+    let explorer_root = crate::app::ExplorerRoot::new(fs, root);
+    entries
+        .into_iter()
+        .filter_map(|mut entry| {
+            let given = std::mem::take(path_of(&mut entry));
+            let path = if fs.at(given.as_host()).is_absolute() {
+                given
+            } else {
+                fs.at(root.as_host())
+                    .join_rel(&given.to_string_lossy())
+                    .into_path_buf()
+            };
+            *path_of(&mut entry) = explorer_root.admit(&path)?;
+            Some(entry)
+        })
+        .collect()
 }
 
 #[cfg(test)]

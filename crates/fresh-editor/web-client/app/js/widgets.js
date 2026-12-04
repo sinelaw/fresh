@@ -1,16 +1,18 @@
-// The editor's plugins' widget panels (`mountWidgetPanel`,
-// `setPromptToolbar`), as the server hosts them for this client
+// The editor's plugins' sidebar sections and prompt toolbars
+// (`mountSidebarSection`, `setPromptToolbar`), as the server hosts them
+// for this client
 // (`widget.*`, src/workspace_server/host/widgets.rs): laid out by the
 // editor's own panel code, answered by its own widget behaviour, and sent
 // back folded into cells. This client draws the cells (on the tree
 // library, ../tree: only what changed from one frame to the next reaches
 // the page) and sends the pointer, the keys and typed text back; it
-// decides nothing about a widget.
+// decides nothing about a widget. (A plugin's own panels, in a pane or
+// floating, are the page's: widget_runtime.js.)
 
 import { rpc, failure } from "./rpc.js";
 import { clustersOf, unitsOf, widthOf } from "./clusters.js";
 import { mount } from "../tree/tree.js";
-import { domBackend } from "../tree/dom.js";
+import { elementBackend } from "../tree/dom.js";
 import { found, listOf, none, some } from "./maybe.js";
 
 /** type WidgetRun = {
@@ -30,15 +32,12 @@ import { found, listOf, none, some } from "./maybe.js";
  *   paste: Boolean, consumed: Boolean, action: String | Null, chord: String,
  *   pressed: Number[] | Null,
  *   keyboard: Boolean | Null, closed: Boolean, wake: Number | Null,
- *   at: Number[] | Null, scrim: Boolean,
  * } */
-// What holds a panel: the buffer it is mounted into (none: the prompt's
-// toolbar, a sidebar section); what a press on its own surface focuses;
-// for a section, the keyboard it took or gave up and its closing; and the
-// plugin mode its keys are read against ("" for none: the buffer's mode,
-// as the editor gives a pane's panel) with what runs a command of it.
+// What holds a panel (the prompt's toolbar, a sidebar section): what a
+// press on its own surface focuses; for a section, the keyboard it took
+// or gave up and its closing; and the plugin mode its keys are read
+// against ("" for none) with what runs a command of it.
 /** type WidgetHolder = {
- *   bufferId: Number | Null,
  *   focus: () => Undefined,
  *   keyboard: (Boolean) => Undefined,
  *   closed: () => Undefined,
@@ -86,7 +85,7 @@ function runText(b, text) {
 }
 
 // A frame's rows of runs and its caret (none: it shows none), cells `cw`
-// px wide: a widget panel's, or the file browser's (file_browser.js).
+// px wide: a widget panel's.
 /** function frameView(
  *   b: Builder,
  *   rows: WidgetRun[][],
@@ -138,7 +137,6 @@ function widgetRequest(plugin, panel, o) {
     case "widget.pointer": return rpc(o.op, { plugin, panel, ...o.args });
     case "widget.focus": return rpc(o.op, { plugin, panel, ...o.args });
     case "widget.close": return rpc(o.op, { plugin, panel, ...o.args });
-    case "widget.floating": return rpc(o.op, { plugin, panel, ...o.args });
     case "widget.tick": return rpc(o.op, { plugin, panel, ...o.args });
   }
 }
@@ -206,17 +204,6 @@ export function listenPointer(el, cw, send) {
   el.addEventListener("contextmenu", (e) => { e.preventDefault(); e.stopPropagation(); });
 }
 
-// Operation `o` as the server takes it, `frame` the panel's last: a
-// pointer at a cell of a floating panel's box is at that cell of the
-// page, which is the panel's box on the server (a press outside it is a
-// press away from it).
-/** function placed(o: WidgetOp, frame: WidgetFrame | Null) => WidgetOp */
-function placed(o, frame) {
-  if (o.op !== "widget.pointer") return o;
-  for (const f of listOf(frame)) for (const [x, y] of listOf(f.at)) return { op: "widget.pointer", args: { input: { ...o.args.input, x: o.args.input.x + x, y: o.args.input.y + y } } };
-  return o;
-}
-
 // One of a plugin's panels: what the server last drew of it, and the
 // operations on it, sent in order.
 export class WidgetPanel {
@@ -236,8 +223,7 @@ export class WidgetPanel {
     this.plugin = plugin;
     /** this.id: Number */
     this.id = id;
-    // What a press on the panel's own surface focuses, and the buffer it
-    // is mounted into (none: the prompt's toolbar).
+    // What holds it.
     /** this.holder: WidgetHolder */
     this.holder = holder;
     // The spec and options to mount with, until it is mounted (it is
@@ -246,16 +232,11 @@ export class WidgetPanel {
     this.spec = spec;
     /** this.options: Json */
     this.options = options;
-    // What it is, as the server describes it: "pane" (a buffer's),
-    // "section" (a sidebar section's body), "toolbar" (a prompt's, as
-    // tall as its controls: its frame has the rows it took) or "floating"
-    // (floating.js: its box is the page, the frame's cells the panel's
-    // box in it, at the frame's `at`).
+    // What it is, as the server describes it: "section" (a sidebar
+    // section's body) or "toolbar" (a prompt's, as tall as its controls:
+    // its frame has the rows it took).
     /** this.place: String */
     this.place = place;
-    // A floating panel's mount arguments (none: not one).
-    /** this.floating: FloatArgs | Null */
-    this.floating = null;
     this.mounted = false;
     this.gone = false;
     // Its close sent (`widget.close`): the server drops it, so it is not
@@ -293,7 +274,7 @@ export class WidgetPanel {
     if (o.op === "widget.close") this.closing = true;
     const run = this.queue.then(async () => {
       if (this.gone && o.op !== "widget.close") return none();
-      const f = await widgetRequest(this.plugin, this.id, placed(o, this.frame));
+      const f = await widgetRequest(this.plugin, this.id, o);
       if (o.op === "widget.mount") this.mounted = true;
       await this.panels.apply(this, f);
       return some(f);
@@ -311,7 +292,7 @@ export class WidgetPanel {
     if (cols <= 0 || rows <= 0) return;
     if (!this.mounted && this.size[0] === 0) {
       this.size = [cols, rows];
-      this.send({ op: "widget.mount", args: { spec: this.spec, options: this.options, width: cols, height: rows, theme: this.panels.theme(), place: this.place, floating: this.floating } })
+      this.send({ op: "widget.mount", args: { spec: this.spec, options: this.options, width: cols, height: rows, theme: this.panels.theme(), place: this.place } })
         .then((f) => {
           if (f === null) return;
           const later = this.pending;
@@ -333,9 +314,9 @@ export class WidgetPanel {
   // against its holder's mode: the server holds a chord's keys as they
   // come, and a command of the mode it runs is run here (`apply`).
   // Resolves with the answer: whether the panel took it, and the chord
-  // typed so far.
-  /** method key(key: String) => Promise<WidgetFrame | Null> */
-  key(key) { return this.send({ op: "widget.key", args: { key, mode: this.holder.mode() } }); }
+  // typed so far. `text` is the character it typed, if any (`typedBy`).
+  /** method key(key: String, text: String) => Promise<WidgetFrame | Null> */
+  key(key, text) { return this.send({ op: "widget.key", args: { key, text, mode: this.holder.mode() } }); }
 
   // Asked again in `ms` ms (`widget.tick`): a move preview typing, a
   // board card's gaps, step on the server's clock; one ask at a time.
@@ -382,7 +363,7 @@ export class WidgetPanels {
     // The tree backend an element draws through: the page's (the tests
     // draw on the memory backend).
     /** this.backendOf: (El) => Backend */
-    this.backendOf = (el) => domBackend(el.id);
+    this.backendOf = (el) => elementBackend(el);
   }
 
   theme() { return this.themeKey(); }
@@ -392,10 +373,6 @@ export class WidgetPanels {
 
   /** method get(plugin: String, id: Number) => WidgetPanel[] */
   get(plugin, id) { const p = this.panels.get(`${plugin}\0${id}`); return p === undefined ? [] : [p]; }
-
-  // The panel mounted into buffer `id` (a list of at most one).
-  /** method ofBuffer(id: Number) => WidgetPanel[] */
-  ofBuffer(id) { return [...this.panels.values()].filter((p) => p.holder.bufferId === id).slice(0, 1); }
 
   // A new panel, `place` as the server describes it (one of the same name
   // goes first).
@@ -466,23 +443,11 @@ export class WidgetPanels {
     }).catch((e) => { this.reporter(`widget panels: theme ${key}: ${failure(e)}`); });
   }
 
-  // What `el` draws, drawn as its panel last answered: a floating panel's
-  // cells at the corner of the page its box is at (style.css), the page
-  // dimmed behind a centred one.
+  // What `el` draws, drawn as its panel last answered.
   /** method draw(el: El) => Undefined */
   draw(el) {
     for (const d of found(this.drawing.get(el))) {
       el.style.setProperty("--cw", `${d.cw}px`);
-      for (const p of d.panel) {
-        for (const f of listOf(p.frame)) {
-          for (const [x, y] of listOf(f.at)) {
-            el.style.setProperty("--fx", String(x));
-            el.style.setProperty("--fy", String(y));
-            if (f.scrim) el.classList.add("scrim");
-            else el.classList.remove("scrim");
-          }
-        }
-      }
       d.ui.flush();
     }
   }

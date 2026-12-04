@@ -29,6 +29,7 @@ pub mod plugins;
 pub mod program_resume;
 /// The project's file list, shared by Quick Open and project search.
 pub mod project_files;
+pub mod project_search;
 pub use fresh_editor_core::process_hidden;
 // Lives in `fresh-editor-core`: the impl blocks hang off `types::ProcessLimits`,
 // which is defined down there.

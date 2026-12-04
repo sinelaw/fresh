@@ -54,6 +54,7 @@ export function blankEvent() {
     onControl: false,
     value: "",
     checked: false,
+    caret: -1,
     first: false,
     inside: false,
     targetLeft: 0,
@@ -194,6 +195,8 @@ export function memoryBackend() {
       for (const hd of handlers) {
         const n = node(hd.handle);
         if (n.alive && hd.event === event && n.cls.split(" ").includes(cls)) {
+          // As in a browser, the text typed is the field's before its input event.
+          if (event === "input") setKS(n.props, "value", e.value);
           hd.fn(e);
           return true;
         }

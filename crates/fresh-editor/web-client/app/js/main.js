@@ -6,16 +6,16 @@
 
 import { filePath } from "./buffer.js";
 import { Pane } from "./view.js";
-import { Composites } from "./composite.js";
-import { rpc, session, failure } from "./rpc.js";
+import { Composites, CompositeIn } from "./composite.js";
+import { rpc, session, failure, leave } from "./rpc.js";
 import { App, scrollToFraction, lspPosition, lspOffset } from "./app.js";
-import { Keyboard, loadUserKeys } from "./keyboard.js";
+import { Keyboard, loadUserKeys, keyNamed, typedBy } from "./keyboard.js";
 import { CopyPaste } from "./clipboard.js";
 import { LayoutMemory } from "./layout_memory.js";
 import { TerminalTabs } from "./terminal_tabs.js";
 import { DocFormat } from "./doc_format.js";
 import { FileOpening } from "./file_opening.js";
-import { everyPaneOf, panesOf, leavesOf } from "./splits.js";
+import { everyPaneOf, panesOf, leavesOf, distributeEvenly } from "./splits.js";
 import { settingsOf, loadLocal, EDITOR_DEFAULTS } from "./settings.js";
 import { noEditorKeymap } from "./keymap.js";
 import { Editing, selectWord, selectLine, setBlock, toggleFoldAt, wordAt, bracketPair } from "./editing.js";
@@ -29,14 +29,15 @@ import { Palette } from "./palette.js";
 import { Skins } from "./skins.js";
 import { Orchestrator } from "./orchestrator.js";
 import { Session } from "./session.js";
-import { MenuBar, cmd } from "./menubar.js";
+import { MenuBar } from "./menubar.js";
 import { Macros } from "./macros.js";
-import { EditorPlugins } from "./editor_plugins.js";
+import { EditorPlugins, entriesOf } from "./editor_plugins.js";
 import { UnsavedMarks } from "./unsaved.js";
 import { ViewStates } from "./view_state.js";
 import { WidgetPanels } from "./widgets.js";
 import { Sections } from "./sections.js";
 import { Floats } from "./floating.js";
+import { WidgetRuntime } from "./widget_runtime.js";
 import { PLUGINS } from "../plugins/index.js";
 import { loadWasm } from "./wasm.js";
 import { useClusters } from "./clusters.js";
@@ -48,6 +49,15 @@ import { found, listOf, some, none } from "./maybe.js";
 // occurrences are highlighted (a run of letters longer than that, as CJK
 // prose without spaces is, has none).
 const OCCURRENCE_MAX = 256;
+
+// The editor's menu context keys of its file explorer, each the explorer's
+// menu check here (the command whose rows it checks).
+/** const EXPLORER_CONTEXT: Map<String, String> */
+const EXPLORER_CONTEXT = new Map([
+  ["file_explorer", "explorer.toggle"],
+  ["file_explorer_show_hidden", "explorer.toggleHidden"],
+  ["file_explorer_show_gitignored", "explorer.toggleIgnored"],
+]);
 
 // The page cannot start: it says why, in place of the editor.
 function cannotStart(why) {
@@ -68,6 +78,9 @@ const embedder = {
 window.fresh = embedder;
 
 async function main() {
+  // The page going (reloaded, closed) from the start: what the browser then
+  // cuts off is not a failure.
+  window.addEventListener("pagehide", () => { leave(); });
   // The module, or why it did not load (a list of at most one).
   /** const loaded: Wasm[] */
   const loaded = await loadWasm()
@@ -147,13 +160,24 @@ async function main() {
     titleOf: (id) => found(app.commands.get(id)).map((c) => c.title).at(0) ?? id,
     showText: (name, text) => { app.showText(name, text); },
   };
+  // The editor's menu context key `name` (app.js `menuContext`). The left
+  // dock's (`dock`: a dock panel is mounted) is the page's, on while a
+  // panel is docked there; the explorer's are its menu checks (its
+  // plugin's, plugins/explorer.js).
+  /** const menuContext: (String) => Boolean[] */
+  const menuContext = (name) => {
+    if (name === "dock") return [app.ui.docked("left") || floats.docked()];
+    for (const command of found(EXPLORER_CONTEXT.get(name))) return [app.menubar.reads(command)];
+    return app.menuContext(name);
+  };
   // The menu bar: a command's title (none: no such command), its key,
-  // running it, and whether a check is on.
+  // running it, whether a check is on, and the editor's menu context.
   const menuEditor /*: MenuEditor */ = {
     title: (id) => found(app.commands.get(id)).map((c) => c.title).at(0) ?? null,
     keyLabel: (id) => keyboard.keyLabel(id),
     run: (id) => { app.run(id, undefined); },
     isOn: (kind, name) => app.isOn(kind, name),
+    menuContext: (name) => menuContext(name),
   };
   // The palette: where the active view is (to put it back after a
   // preview), go to a line, and the commands, buffers and files it lists.
@@ -174,9 +198,8 @@ async function main() {
     open: (path) => { openInTab(path, null, 1); },
     openAt: (path, line, column) => { openInTab(path, line, column); },
     focus: () => { app.focusPane(app.activePane); },
-    metrics: () => app.metrics,
-    themeKey: () => app.themeKey,
     activeFile: () => app.activePane.shown.slice(0, 1).flatMap((v) => filePath(v.buf.origin)),
+    showHidden: () => app.editorConfig.file_browser.show_hidden,
     report: (text) => { app.report(text); },
   };
   // The panel kit: give the keyboard back, and redraw the panes when the
@@ -215,7 +238,7 @@ async function main() {
     toggleFold: (pane, line) => { toggleFoldAt(pane, line); },
     viewMade: (v) => { viewStates.restore(v); },
     mountTerminal: (id, box) => { app.terminals.mount(id, box); },
-    widgetPanel: (buf) => app.widgetPanels.ofBuffer(buf.id),
+    widgetPanel: (buf) => runtime.ofBuffer(buf.id),
     compositeOf: (buf) => composites.ofBuffer(buf.id),
     compositeSyntax: (c, pane, line) => editorPlugins.compositeSyntax(c, pane, line),
     mouseClick: (pane, buf, pos, at) => { editorPlugins.mouseClick(pane, buf, pos, at); },
@@ -301,24 +324,34 @@ async function main() {
     focusEditor: () => { app.focusPane(app.activePane); },
     key: (e, w) => { keyboard.sectionKey(e, w); },
   });
+  // The plugins' own panels, drawn here (widget_runtime.js): each one's
+  // events to its plugin; its rows laid out as the editor lays out a
+  // plugin's entries; its mode's keys; a key it and its place leave to
+  // the editor.
+  const runtime = new WidgetRuntime({
+    hear: (plugin, args) => {
+      /** const e: HookEvent */
+      const e = { hook: "widget_event", args };
+      editorPlugins.fireFor(plugin, e);
+    },
+    entries: (vs) => entriesOf(pluginsEditor, vs),
+    modeKeys: (mode) => app.modes.get(mode) ?? [],
+    keyName: (e) => keyNamed(e.key, e.code, e.shiftKey, e.ctrlKey || e.metaKey, e.altKey),
+    typed: (e) => typedBy(e.key, e.ctrlKey || e.metaKey, e.altKey),
+    editorKey: (k) => { keyboard.editorKey(k); },
+    metrics: () => app.metrics,
+  });
   // The plugins' floating panels (floating.js): over the page, or in the
-  // left column; a key in one that holds the keyboard is its own first,
-  // as in a section.
+  // left column.
   const floats = new Floats({
     chrome,
-    panels: widgetPanels,
+    runtime,
     sections,
-    surface: (id) => {
-      const el = document.createElement("div");
-      el.id = id;
-      el.className = "float-surface";
-      return el;
-    },
     metrics: () => app.metrics,
     focusEditor: () => { app.focusPane(app.activePane); },
-    key: (e, w) => { keyboard.sectionKey(e, w); },
-    run: (mode, action) => { editorPlugins.runMode(mode, action); },
     setDockWidth: (cols) => { parts.setSize("left", [Math.round(cols * app.metrics.cw)]); },
+    // (As the page last laid it out.)
+    dockWidth: () => { const el = document.querySelector("#left-dock"); return el === null ? 0 : el.getBoundingClientRect().width; },
   });
   const host = new Host((text) => { app.report(text); });
   const unsavedEditor /*: UnsavedEditor */ = {
@@ -337,6 +370,11 @@ async function main() {
     workspaces: () => app.orchestrator.list,
     root: () => app.root,
     editorConfig: () => app.editorConfig,
+    // The configuration with this session's over it, as the server
+    // answered a change of the session (`config.set`, `config.declare`).
+    useConfig: (config) => { app.editorConfig = config; },
+    // The page opened naming a file (`?open=`): the editor's file launch.
+    fileLaunch: () => queryParam("open") !== null,
     keyLabelIn: (command, mode) => keyboard.editorKeymap.labels[command]?.[mode] ?? null,
     pluginAction: (name, id) => { keyboard.pluginAction(name, id); },
     pluginActions: () => keyboard.pluginActions,
@@ -348,15 +386,18 @@ async function main() {
     host,
     prompt,
     widgetPanels,
+    runtime,
     composites,
     sections,
     floats,
-    // A plugin's row at the end of a menu bar menu the bar has.
-    addMenuRow: (menu, command, label) => {
+    // A plugin's row in a menu bar menu the bar has, where `next` places
+    // it (none: at the end).
+    addMenuRow: (menu, row, next) => {
       if (!app.menubar.menus.some((m) => m.label === menu)) return false;
-      app.menubar.add(menu, cmd(command, label));
+      app.menubar.insert(menu, row, next);
       return true;
     },
+    menuContext: (name) => menuContext(name),
     unsavedRanges: (id) => unsaved.rangesOf(id),
     buffer: (id) => app.buffers.get(id),
     buffers: () => Array.from(app.buffers.values()),
@@ -372,6 +413,7 @@ async function main() {
     renderAll: () => { app.renderAll(); },
     updateStatus: () => { app.updateStatus(); },
     setStatus: (text) => { app.setStatus(text); },
+    explorerSlotsChanged: () => { app.host.emit("explorer.slots"); },
     report: (text) => { app.report(text); },
     statusItem: (id) => app.statusItem(id),
     focusPane: (p) => { app.focusPane(p); },
@@ -387,7 +429,7 @@ async function main() {
     createVirtual: (o) => app.createVirtual(o),
     showBufferIn: (pane, b, place, o) => app.showBufferIn(pane, b, place, o),
     splitAt: (target, dir, ratio, before, shown) => app.splitAt(target, dir, ratio, before, shown),
-    linkScroll: (a, b, aToB, bToA) => app.linkScroll(a, b, aToB, bToA),
+    linkScroll: (a, b, anchors) => app.linkScroll(a, b, anchors),
     createGroup: (title, mode, layout, given, inTabOf) => app.createGroup(title, mode, layout, given, inTabOf),
     showGroup: (g) => { app.showGroup(g); },
     closeGroup: (g) => app.closeGroup(g),
@@ -398,6 +440,9 @@ async function main() {
     dropIfUnshown: (b) => { app.dropIfUnshown(b); },
     run: (id, arg) => app.run(id, arg),
     addCommand: (id, c) => { app.commands.set(id, c); },
+    removeCommand: (id) => { app.commands.delete(id); },
+    bufferOfDoc: (doc) => found(app.docs.get(doc)),
+    distributeSplitsEvenly: () => { distributeEvenly(app.layoutTree); app.relayout(); },
     setModeKeys: (mode, keys) => { app.modes.set(mode, keys); },
     setReadOnly: (mode, on) => { if (on) app.readOnlyModes.add(mode); else app.readOnlyModes.delete(mode); },
     startProcess: (program, args, opts, stdoutTo) => app.startProcess(program, args, opts, stdoutTo),
@@ -412,8 +457,8 @@ async function main() {
     run: (id) => app.run(id, undefined),
     setStatus: (text) => { app.setStatus(text); },
     modeBinding: (k) => app.modeBinding(k),
-    panelsShown: () => app.activePane.shown.flatMap((v) => widgetPanels.ofBuffer(v.buf.id)),
-    compositeShown: () => app.activePane.shown.flatMap((v) => composites.ofBuffer(v.buf.id)),
+    panelsShown: () => app.activePane.shown.flatMap((v) => runtime.ofBuffer(v.buf.id)),
+    compositeShown: () => app.activePane.shown.flatMap((v) => composites.ofBuffer(v.buf.id).map((c) => new CompositeIn(c, app.activePane.id))),
     compositeAction: (b) => editorPlugins.compositeAction(b),
     copied: (text) => { editorPlugins.copied(text); },
     input: () => app.input,
@@ -447,7 +492,7 @@ async function main() {
     loadUntitled: (n) => app.loadUntitled(n),
     terminalBuffer: (id) => (app.terminals.has(id) ? [terminalTabs.buffer(id)] : []),
     closePane: (p) => app.closePane(p),
-    focusPane: (p) => { app.focusPane(p); },
+    activate: (p) => { app.activate(p); },
     renderAll: () => { app.renderAll(); },
   };
   const terminals = new Terminals(terminalsEditor);
@@ -480,7 +525,7 @@ async function main() {
   // remembering the layout, the status bar, and saying something.
   const filesEditor /*: FileOpeningEditor */ = {
     loadFile: (path) => app.loadFile(path),
-    activePane: () => app.activePane,
+    fileTarget: () => app.fileTarget(),
     pushHistory: (v) => { app.pushHistory(v, v.primary.pos); },
     showBufferIn: (pane, b, place, o) => app.showBufferIn(pane, b, place, o),
     gotoLineIn: (v, line, col) => app.gotoLineIn(v, line, col, false),
@@ -534,6 +579,7 @@ async function main() {
     unsaved,
     viewStates,
     widgetPanels,
+    runtime,
     composites,
   });
   // What the page is drawn from: each part's own view or state, and the
@@ -573,6 +619,8 @@ async function main() {
   };
   chrome.attach(domBackend("app"), (b) => { pageView(b, parts); });
   chrome.flush();
+  // What the explorer changes on disk is the editor plugins' hook.
+  app.host.onPath("explorer.changed", (p) => { editorPlugins.explorerChanged(p); });
   await app.start(PLUGINS);
   // For a page that embeds the client (Fresh Desktop): open a file in a tab
   // (those asked for while it started open now), and how many buffers hold

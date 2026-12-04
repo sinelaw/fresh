@@ -34,6 +34,7 @@ function isTyping(target) {
  *   onControl: Boolean,
  *   value: String,
  *   checked: Boolean,
+ *   caret: Number,
  *   targetLeft: Number,
  *   targetTop: Number,
  *   targetWidth: Number,
@@ -52,6 +53,7 @@ function extras(current, target) {
     onControl: found && target.closest(CONTROLS) !== null,
     value: target.value !== undefined ? String(target.value) : "",
     checked: !!target.checked,
+    caret: typeof target.selectionStart === "number" ? target.selectionStart : -1,
     targetLeft: r ? r.left : 0,
     targetTop: r ? r.top : 0,
     targetWidth: r ? r.width : 0,
@@ -107,6 +109,7 @@ function enrich(e) {
     onControl: x.onControl,
     value: x.value,
     checked: x.checked,
+    caret: x.caret,
     first: false,
     inside,
     targetLeft: x.targetLeft,
@@ -155,6 +158,7 @@ function elementEv(el, first) {
     onControl: x.onControl,
     value: x.value,
     checked: x.checked,
+    caret: x.caret,
     first: first,
     inside: false,
     targetLeft: x.targetLeft,
@@ -380,12 +384,19 @@ export function nodeEvents(el) {
   return heard.get(el) ?? [];
 }
 
-/** The DOM backend for ./tree.js: primitive operations on handles. */
+/** The DOM backend for ./tree.js on the element of id `rootId`. */
 /** function domBackend(rootId: String) => Backend */
 export function domBackend(rootId) {
+  return elementBackend(document.getElementById(rootId));
+}
+
+/** The DOM backend for ./tree.js on element `root`: primitive operations on handles. The element
+ * need not be in the document yet (a surface its owner places later). */
+/** function elementBackend(root: DomNode | Null) => Backend */
+export function elementBackend(root) {
   /** The elements by handle (the root first); a removed one's is null. */
   /** const nodes: (DomNode | Null)[] */
-  const nodes = [document.getElementById(rootId)];
+  const nodes = [root];
   /** The handle of each element placed in the tree (its owner's), by the element. */
   /** const placed: Map<DomNode, Number> */
   const placed = new Map();
@@ -490,6 +501,10 @@ export function domBackend(rootId) {
         // Scrolling a node that is not in the document yet is ignored.
         if (el.isConnected) scroll();
         else requestAnimationFrame(() => scroll());
+      } else if (typeof Reflect.get(el, k) === "boolean") {
+        // A flag (readOnly, indeterminate, …): "true" sets it, anything else clears it (the string
+        // "false" stored as it is would be truthy, and set it).
+        if (Reflect.get(el, k) !== (v === "true")) Reflect.set(el, k, v === "true");
       } else if (Reflect.get(el, k) !== v) {
         // Any other property, by its name (a record is read by a name written out, so through
         // Reflect). A store strict code refuses (a read-only property) throws, as `el[k] = v` does.

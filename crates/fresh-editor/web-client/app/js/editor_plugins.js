@@ -18,16 +18,20 @@ import { rpc, failure } from "./rpc.js";
 import { found, listOf, orNull, some, none } from "./maybe.js";
 import { filePath, synced, whenSynced, whenAt, terminalOf } from "./buffer.js";
 import { commandOf, webKey } from "./keymap.js";
+import { pluginRow } from "./menubar.js";
 import { asCommand } from "./commands.js";
 import { bufferHandle } from "./host.js";
-import { pathToFileUri, fileUriToPath, syncMap, normalizeEntries } from "./wasm.js";
+import { pathToFileUri, fileUriToPath, normalizeEntries } from "./wasm.js";
 import { givenPrompt, givenItem, pickAmong } from "./palette.js";
 import { insOp, delOp, movedRanges } from "./ot.js";
 import { byteLen } from "./utf8.js";
 import { Sections } from "./sections.js";
 import { Floats } from "./floating.js";
 import { textWidth } from "./clusters.js";
-import { CompositeView, Composites } from "./composite.js";
+import { WidgetRuntime } from "./widget_runtime.js";
+import { jsonOf } from "./widget_spec.js";
+import { windowLeft } from "./store.js";
+import { CompositeView, CompositeIn, Composites } from "./composite.js";
 import { plainStyle } from "./paint.js";
 import { bytesOf } from "./pictures.js";
 import { newScope, setEditor, runIn, handlerOf, callHook, callBare, newHandlerNames, nameHandler, handlerNamed, viewOf, parsed, fromJson } from "#plugin-scope";
@@ -43,7 +47,7 @@ const PICTURE_ORDER = -2147483648;
 
 // The editor's plugins that run here.
 /** const RUNS: Set<String> */
-export const RUNS = new Set(["git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel", "git_log", "compare_files", "code-tour", "markdown_compose", "markdown_toc", "image_viewer", "audit_mode", "live_diff", "workboard"]);
+export const RUNS = new Set(["welcome_screen", "git_explorer", "merge_conflict", "search_replace", "git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel", "git_log", "compare_files", "markdown_compose", "markdown_toc", "image_viewer", "audit_mode", "live_diff", "workboard"]);
 
 // The window a plugin runs in: the workspace this client views (the
 // editor's windows are the server's workspaces). Plugins run only in one.
@@ -211,7 +215,7 @@ function prefixOf(p) {
 // that is not an entry left out; segments joined, truncated, padded, inline
 // overlays in bytes of the text).
 /** function entriesOf(ed: PluginsEditor, given: PluginValue[] | Null | Undefined) => Entry[] */
-function entriesOf(ed, given) {
+export function entriesOf(ed, given) {
   return normalizeEntries(ed.wasm, given === undefined || given === null ? noEntries() : given).map((e) => {
     const style = e.style;
     const inline = e.inlineOverlays;
@@ -225,6 +229,13 @@ function entriesOf(ed, given) {
       }),
     };
   });
+}
+// A key or chord in the editor's syntax ("z a") as the page names its
+// keys ("z a"; none: one of its keys this client cannot read).
+/** function pageChord(keys: String) => String[] */
+function pageChord(keys) {
+  const parts = keys.split(" ").map(webKey);
+  return parts.every((p) => p.length > 0) ? [parts.map((p) => p[0]).join(" ")] : [];
 }
 // No entries; no properties (an entry's or an overlay's, none given).
 /** function noEntries() => PluginValue[] */
@@ -448,32 +459,52 @@ function fieldOf(o, k) {
   const v = o[k];
   return v === undefined ? { kind: "none" } : viewOf(v);
 }
-// What holds a pane's panel (a buffer's, or the prompt's toolbar: none):
-// what a press on its own surface focuses, the plugin mode its keys are
-// read against and what runs a command of it. Its keyboard is its pane's,
-// and it closes with what holds it, so the server says nothing of either.
-/** function paneHolder(
- *   bufferId: Number | Null,
- *   focus: () => Undefined,
- *   mode: () => String,
- *   run: (String) => Undefined,
- * ) => WidgetHolder */
-function paneHolder(bufferId, focus, mode, run) { return { bufferId, focus, keyboard: (_on) => {}, closed: () => {}, mode, run }; }
-
-// `value` at `path` in `o` (an object: none, nothing set), the objects on
-// the way made where missing.
-/** function setAt(o: PluginValue, path: String[], value: PluginValue) => Undefined */
-function setAt(o, path, value) {
-  const v = viewOf(o);
-  if (v.kind !== "object" || path.length === 0) return;
-  const k = path[0];
-  if (path.length === 1) { v.fields[k] = value; return; }
-  const next = fieldOf(v.fields, k).kind === "object" ? found(v.fields[k]) : [fromJson(noProps())];
-  for (const n of next) {
-    v.fields[k] = n;
-    setAt(n, path.slice(1), value);
-  }
+// `addMenuItem`'s options read as the editor reads them
+// (`AddMenuItemOptions::into_parts`): a row of menu `menu` labelled
+// `label`, running `action` (the plugin's handler of that name, else the
+// editor's action: none when this client has no command for it). Placed
+// after the row `after` names (by its action or its label), or, with no
+// `after`, before the one `before` names; at the end when that names
+// none. Checked while the editor's menu context key `checkbox` is on,
+// enabled while `when` is (`context`: a key's value, none when this
+// client has none, which is refused).
+/** function menuItemOf(
+ *   opts: PluginValue,
+ *   pluginActions: Map<String, String>,
+ *   context: (String) => Boolean[],
+ * ) => {menu: String, row: MenuRow, next: MenuPlace[]}[] */
+export function menuItemOf(opts, pluginActions, context) {
+  const o = fieldsOf(opts, "addMenuItem: its options");
+  const menu = fieldOf(o, "menu"), label = fieldOf(o, "label"), act = fieldOf(o, "action");
+  if (menu.kind !== "string" || label.kind !== "string" || act.kind !== "string") throw new TypeError("addMenuItem: `menu`, `label` and `action` are strings");
+  /** const optional: (String) => String[] */
+  const optional = (k) => {
+    const f = fieldOf(o, k);
+    if (f.kind === "none") return [];
+    if (f.kind !== "string") throw new TypeError(`addMenuItem: \`${k}\` is a string`);
+    return [f.value];
+  };
+  /** const contextKey: (String) => String | Null */
+  const contextKey = (k) => {
+    for (const name of optional(k)) {
+      if (context(name).length === 0) throw new Error(`addMenuItem: \`${k}\` names the editor's menu context key "${name}", which this client has no value for`);
+      return name;
+    }
+    return null;
+  };
+  const checkbox = contextKey("checkbox"), when = contextKey("when");
+  const commandsOf = (action) => commandOf({ keys: "", action, args: {} }, pluginActions);
+  /** const place: (String, Boolean) => MenuPlace[] */
+  const place = (k, after) => optional(k).map((name) => ({ after, name, commands: commandsOf(name) }));
+  const next = [...place("after", true), ...place("before", false)].slice(0, 1);
+  return commandsOf(act.value).slice(0, 1).map((id) => ({ menu: menu.value, row: pluginRow(id, label.value, checkbox, when), next }));
 }
+// What holds the prompt's toolbar: what a press on its own surface
+// focuses, and what runs a command of the editor's it is bound to. Its
+// keyboard is the prompt's, and it closes with the prompt, so the server
+// says nothing of either.
+/** function toolbarHolder(focus: () => Undefined, run: (String) => Undefined) => WidgetHolder */
+function toolbarHolder(focus, run) { return { focus, keyboard: (_on) => {}, closed: () => {}, mode: () => "", run }; }
 
 function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${failure(e)}`); }
 
@@ -499,6 +530,8 @@ function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${f
  *   workspaces: () => WorkspaceEntry[],
  *   root: () => String,
  *   editorConfig: () => EditorConfig,
+ *   useConfig: (EditorConfig) => Undefined,
+ *   fileLaunch: () => Boolean,
  *   keyLabelIn: (String, String) => String | Null,
  *   pluginAction: (String, String) => Undefined,
  *   pluginActions: () => Map<String, String>,
@@ -510,12 +543,14 @@ function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${f
  *   host: Host,
  *   prompt: Palette,
  *   widgetPanels: WidgetPanels,
+ *   runtime: WidgetRuntime,
  *   composites: Composites,
  *   languageOfName: (Buffer, String) => Undefined,
  *   setPanelShown: (Group, Pane, Boolean) => Boolean,
  *   sections: Sections,
  *   floats: Floats,
- *   addMenuRow: (String, String, String) => Boolean,
+ *   addMenuRow: (String, MenuRow, MenuPlace[]) => Boolean,
+ *   menuContext: (String) => Boolean[],
  *   unsavedRanges: (Number) => Range[],
  *   buffer: (Number) => Buffer?,
  *   buffers: () => Buffer[],
@@ -531,6 +566,7 @@ function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${f
  *   renderAll: () => Undefined,
  *   updateStatus: () => Undefined,
  *   setStatus: (String) => Undefined,
+ *   explorerSlotsChanged: () => Undefined,
  *   report: (String) => Undefined,
  *   statusItem: (String) => StatusItem,
  *   focusPane: (Pane) => Undefined,
@@ -546,7 +582,7 @@ function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${f
  *   createVirtual: (VirtualOptions) => Buffer,
  *   showBufferIn: (Pane, Buffer, String, {preview: Boolean | Null, focus: Boolean}) => View[],
  *   splitAt: (Pane[], String, Number, Boolean, Buffer[]) => Pane,
- *   linkScroll: (Pane, Pane, (Number) => Number, (Number) => Number) => () => Undefined,
+ *   linkScroll: (Pane, Pane, () => Number[][]) => () => Undefined,
  *   createGroup: (String, String, GroupLayout, Map<String, Buffer>, Buffer[]) => Group,
  *   showGroup: (Group) => Undefined,
  *   closeGroup: (Group) => Boolean,
@@ -555,6 +591,9 @@ function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${f
  *   dropIfUnshown: (Buffer) => Undefined,
  *   run: (String, CommandArg) => Promise<Undefined>,
  *   addCommand: (String, Command) => Undefined,
+ *   removeCommand: (String) => Undefined,
+ *   bufferOfDoc: (Number) => Buffer[],
+ *   distributeSplitsEvenly: () => Undefined,
  *   setModeKeys: (String, ModeKey[]) => Undefined,
  *   setReadOnly: (String, Boolean) => Undefined,
  *   startProcess: (String, String[], {cwd: String}, String[]) => Promise<ProcessHandle>,
@@ -570,6 +609,14 @@ export class EditorPlugins {
     this.scopes = new Map();
     // hook -> [{plugin, name}], in the order they were added.
     this.hooks = new Map();
+    // A command's id by its plugin and name (`plugin \0 name`), for
+    // `unregisterCommand`.
+    /** this.commandIds: Map<String, String> */
+    this.commandIds = new Map();
+    // The project searches started (`beginSearch`), by id, until drained.
+    /** this.searches: Map<Number, SearchFound> */
+    this.searches = new Map();
+    this.lastSearch = 0;
     // A status bar element's value for each buffer: token -> buffer id -> text.
     this.statusValues = new Map();
     // watch handle -> {plugin, path, stop}.
@@ -605,10 +652,6 @@ export class EditorPlugins {
     // panel id -> its buffer's id.
     /** this.panelIds: Map<String, Number> */
     this.panelIds = new Map();
-    // The utility dock (`role: "utility_dock"`): the split the panels that
-    // ask for it share (a list of at most one; gone with its split).
-    /** this.dock: Pane[] */
-    this.dock = [];
     // The contexts the plugins set (`setContext`): a command registered
     // in one is listed while it is set, or while the focused buffer's mode
     // is of its name, as the editor lists it.
@@ -653,22 +696,16 @@ export class EditorPlugins {
     // they load and written back as it is set.
     /** this.globalState: Map<String, Map<String, PluginValue>> */
     this.globalState = new Map();
-    // The settings the plugins set for this session (`setSetting`), by
-    // their dotted path, in the order set: the editor's runtime layer,
-    // over the configuration `getConfig` answers, never written to the
-    // user's file.
-    /** this.runtimeSettings: Map<String, PluginValue> */
-    this.runtimeSettings = new Map();
+    // The latest release's notes (`releaseNotes`), read as the plugins
+    // load (none: this build has none).
+    /** this.releaseNotes: ReleaseNotes | Null */
+    this.releaseNotes = null;
     // Pictures programs drew (`captureProgramImage`), by handle, the least
     // recently used first; past PROGRAM_IMAGES the oldest go, as the
     // editor's do. A placed one stays shown (its placement holds its URL).
     /** this.programImages: Map<Number, ProgramImage> */
     this.programImages = new Map();
     this.nextImage = 0;
-    // The config fields the plugins declared (`defineConfigMap`): plugin ->
-    // field -> its default.
-    /** this.configDefaults: Map<String, Map<String, PluginValue>> */
-    this.configDefaults = new Map();
     // The buffers whose cursor's line carries a plugin's overlay
     // (`setCursorLineOverlay`): buffer id -> its style.
     /** this.cursorLines: Map<Number, Style> */
@@ -736,6 +773,7 @@ export class EditorPlugins {
     // tells its own edits (`after_insert`, `after_delete`), then
     // `buffer_modified` for every change.
     ed.host.onBuffer("buffer.changed", (b, change) => {
+      for (const x of found(ed.buffer(b.id))) this.compositeSourceChanged(x);
       for (const op of change.ops) this.moveSeen(b.id, op);
       if (change.local) for (const op of change.ops) this.edited(b.id, op, change.gone);
       this.fire({ hook: "buffer_modified", args: { buffer_id: b.id, window_id: windowOf(this.editor) } });
@@ -761,8 +799,21 @@ export class EditorPlugins {
     // folder when it starts.
     const { state: global } = await rpc("global_state.get", {});
     for (const [name, keys] of Object.entries(global)) this.globalState.set(name, new Map(Object.entries(keys)));
+    // The release notes the editor was built with.
+    const { notes } = await rpc("release.notes", {});
+    this.releaseNotes = notes;
     for (const p of plugins) if (RUNS.has(p.name)) this.run(p);
     this.fire({ hook: "plugins_loaded", args: {} });
+    // The editor's `editor_initialized`, which it fires once its plugins
+    // are loaded and it is made.
+    this.fire({ hook: "editor_initialized", args: {} });
+    // This window entered from another (the page switched workspaces):
+    // the editor's `active_window_changed`, as its window switch fires it,
+    // before the buffer the user is on is announced.
+    for (const left of listOf(windowLeft())) {
+      const here = windowOf(ed);
+      if (left !== here) this.fire({ hook: "active_window_changed", args: { previous_id: left, active_id: here } });
+    }
   }
 
   // The workspace restored (its layout, the file the page names): the
@@ -787,13 +838,120 @@ export class EditorPlugins {
     else this.apply(plugin, what, async () => { f(); });
   }
 
-  // The editor's configuration as a plugin reads it: the server's, with
-  // the settings set for this session over it, each at its path.
-  /** method configNow() => PluginValue */
-  configNow() {
-    const config = parsed(JSON.stringify(this.editor.editorConfig()));
-    for (const [path, value] of this.runtimeSettings) setAt(config, path.split("."), value);
-    return config;
+  // A project search's handle (`beginSearch`): its matches as the server
+  // sends them (`searchFound`), each attributed to this client's buffer of
+  // the document the server names (0: none here). `defaultMax` when the
+  // options give none.
+  /** method beginSearch(
+   *   pattern: String,
+   *   o: SearchOptions | Undefined,
+   *   defaultMax: Number,
+   * ) => SearchHandle */
+  beginSearch(pattern, o, defaultMax) {
+    const ed = this.editor;
+    const id = ++this.lastSearch;
+    /** const s: SearchFound */
+    const s = { matches: [], done: false, truncated: false, error: null };
+    this.searches.set(id, s);
+    /** const replica: (Number) => Replica */
+    const replica = (bufferId) => {
+      for (const b of found(ed.buffer(bufferId))) {
+        for (const f of b.file) return f;
+        throw new Error(`beginSearch: ${b.name} is not a file`);
+      }
+      throw new Error(`beginSearch: buffer ${bufferId} is not open`);
+    };
+    const bufferId = o?.bufferId ?? 0;
+    const one = bufferId !== 0 ? [replica(bufferId)] : [];
+    const source = bufferId !== 0 ? [] : found(ed.buffer(o?.sourceBufferId ?? 0)).flatMap((b) => b.file);
+    const start = async () => {
+      for (const f of [...one, ...source]) await whenSynced(f);
+      await rpc("search.begin", {
+        search: id, pattern, fixed: o?.fixedString ?? true, case: o?.caseSensitive ?? true, whole: o?.wholeWords ?? false,
+        max: o?.maxResults || defaultMax, glob: o?.fileGlob ?? "", doc: one.at(0)?.doc ?? null, source_doc: source.at(0)?.doc ?? null,
+      });
+    };
+    start().catch((e) => { s.error = failure(e); s.done = true; });
+    /** const take: () => SearchTake */
+    const take = () => {
+      const matches = s.matches.splice(0).map((m) => ({ ...m, bufferId: m.bufferId === 0 ? 0 : ed.bufferOfDoc(m.bufferId).at(0)?.id ?? 0 }));
+      if (s.done) this.searches.delete(id);
+      return { matches, done: s.done, truncated: s.truncated, error: s.error ?? undefined };
+    };
+    /** const cancel: () => Undefined */
+    const cancel = () => {
+      if (s.done) return;
+      s.done = true;
+      rpc("search.cancel", { search: id }).catch((e) => { ed.report(`search: ${failure(e)}`); });
+    };
+    return { searchId: id, take, cancel };
+  }
+  // A search's matches from the server (`search.found`).
+  /** method searchFound(ev: SearchFoundEvent) => Undefined */
+  searchFound(ev) {
+    for (const s of found(this.searches.get(ev.search))) {
+      s.matches.push(...ev.matches);
+      if (ev.done) { s.done = true; s.truncated = ev.truncated; s.error = ev.error; }
+    }
+  }
+  // `replaceInFile`: the replace made in the file's buffer and saved; how
+  // many matches it replaced, and in which buffer.
+  /** method replaceInFile(
+   *   path: String,
+   *   matches: Number[][],
+   *   replacement: String,
+   *   bufferId: Number | Null,
+   *   regex: ReplaceRegex | Null,
+   * ) => Promise<ReplaceResult> */
+  async replaceInFile(path, matches, replacement, bufferId, regex) {
+    const ed = this.editor;
+    if (matches.length === 0) return { replacements: 0, bufferId: 0 };
+    const given = bufferId === null || bufferId === 0 ? [] : found(ed.buffer(bufferId));
+    const b = given.at(0) ?? await ed.loadFile(path);
+    if (b.readOnly) throw new Error(`${path} is read-only`);
+    const f = b.file.at(0);
+    if (f === undefined) throw new Error(`${b.name} is not a file`);
+    await whenSynced(f);
+    const version = f.version;
+    // From the end backwards: each edit leaves the earlier offsets as
+    // they were.
+    const sorted = [...matches].sort((x, y) => y[0] - x[0]);
+    const texts = regex === null ? sorted.map((_m) => replacement)
+      : (await rpc("doc.expand", { doc: f.doc, version, pattern: regex.pattern, case: regex.caseSensitive, whole: regex.wholeWords, matches: sorted, replacement })).texts;
+    if (!synced(f) || f.version !== version) throw new Error(`${path} changed while its replacements were made: search again`);
+    ed.applyEdit(b, sorted.flatMap((m, i) => [...(m[1] > 0 ? [delOp(m[0], m[1])] : []), ...(texts[i] !== "" ? [insOp(m[0], texts[i])] : [])]));
+    await ed.saveBuffer(b, false);
+    ed.dropIfUnshown(b);
+    return { replacements: sorted.length, bufferId: b.id };
+  }
+
+  // A plugin's file-explorer entries given to the server (`send`), in
+  // order with its other commands, and the explorer drawn again with them.
+  /** method explorerSlots(plugin: String, what: String, send: () => Promise<{}>) => Boolean */
+  explorerSlots(plugin, what, send) {
+    this.apply(plugin, what, async () => {
+      await send();
+      this.editor.explorerSlotsChanged();
+    });
+    return true;
+  }
+  // The explorer changed a file or folder on disk (made, renamed, moved,
+  // removed): the editor's `after_file_explorer_change`, with one path
+  // it changed.
+  /** method explorerChanged(path: String) => Undefined */
+  explorerChanged(path) { this.fire({ hook: "after_file_explorer_change", args: { path } }); }
+
+  // A change of this client's session over the configuration
+  // (`config.set`: a plugin's `setSetting`; `config.declare`: a settings
+  // field it declared), made by the server as the editor makes it in its
+  // own, in the order asked: the configuration it answers, layered there,
+  // is the one the plugins read from then on. A refusal is said by `failed`.
+  /** method changeSession(
+   *   answer: Promise<{config: EditorConfig}>,
+   *   failed: (String) => Undefined,
+   * ) => Undefined */
+  changeSession(answer, failed) {
+    answer.then((r) => { this.editor.useConfig(r.config); }).catch((e) => { failed(failure(e)); });
   }
 
   // Plugin `plugin`'s window state `key` (none: undefined).
@@ -844,7 +1002,23 @@ export class EditorPlugins {
   // The editor's configuration changed (settings.changed): its
   // `config_changed`.
   /** method configChanged() => Undefined */
-  configChanged() { this.fire({ hook: "config_changed", args: {} }); }
+  configChanged() {
+    this.fire({ hook: "config_changed", args: {} });
+  }
+
+  // A plugin's `saveSetting(path, value)`: written to the user's config
+  // file by the server as the editor writes it (`config.save`, which
+  // supersedes a session's value there, and refuses a path that names no
+  // setting: said in the status bar, as the editor says it); every client
+  // then reads the configuration again (`settings.changed`).
+  /** method saveSetting(path: String, value: PluginValue) => Boolean */
+  saveSetting(path, value) {
+    if (path.split(".").some((k) => k === "")) throw new Error(`saveSetting(${JSON.stringify(path)}): not a dotted setting path`);
+    /** const json: Json */
+    const json = JSON.parse(JSON.stringify(value ?? null));
+    rpc("config.save", { path, value: json }).catch((e) => { this.editor.setStatus(failure(e)); });
+    return true;
+  }
 
   // The lines offered to buffer `id`'s plugins moved through edit `op`,
   // as the editor moves them (ot.js `movedRanges`): only the lines it
@@ -1066,6 +1240,28 @@ export class EditorPlugins {
     }
     return [];
   }
+  // Buffer `id`'s composite as the active split shows it (none: it shows
+  // none there).
+  /** method compositeInActive(id: Number) => CompositeIn[] */
+  compositeInActive(id) {
+    const ed = this.editor;
+    const pane = ed.activePane();
+    return found(ed.buffer(id))
+      .filter((b) => ed.viewsOf(b).some((v) => v.pane === pane))
+      .flatMap((_b) => ed.composites.ofBuffer(id).map((c) => new CompositeIn(c, pane.id)));
+  }
+  // Buffer `b`'s text changed: each composite it is a source of reads it
+  // as it is now (as the editor's composite reads its source buffers
+  // whenever it is drawn), and is drawn again. A file's document is the
+  // server's, read there once this client's edits to it are sequenced;
+  // any other buffer's text is sent.
+  /** method compositeSourceChanged(b: Buffer) => Undefined */
+  compositeSourceChanged(b) {
+    for (const c of this.editor.composites.ofSource(b.id)) {
+      if (b.file.length > 0) for (const f of b.file) c.sourceDoc(whenSynced(f));
+      else c.sources.forEach((id, pane) => { if (id === b.id) c.sourceText(pane, b.textAsync(0, b.len)); });
+    }
+  }
   // A composite's key bound to an action it does not do itself (a
   // command's key in the editor's keymap): that action, run here.
   /** method compositeAction(b: EditorBinding) => Undefined */
@@ -1210,7 +1406,7 @@ export class EditorPlugins {
   // Buffer `id` closed: its baselines are released, its view state goes,
   // and a widget panel mounted into it with it (as the editor drops it).
   closed(id) {
-    for (const w of this.editor.widgetPanels.ofBuffer(id)) this.editor.widgetPanels.unmount(w);
+    for (const p of this.editor.runtime.ofBuffer(id)) this.editor.runtime.unmount(p);
     for (const c of this.editor.composites.ofBuffer(id)) this.coloursAsked.delete(c.id);
     this.editor.composites.remove(id);
     this.cursorLines.delete(id);
@@ -1273,7 +1469,8 @@ export class EditorPlugins {
       for (const w of p.toolbar) { w.send({ op: "widget.update", args: { spec } }); return true; }
       /** const options: Dict<Json> */
       const options = {};
-      const w = ed.widgetPanels.mount(plugin, 0, paneHolder(null, () => { ed.prompt.focusInput(false); }, () => "", (a) => { this.runMode("", a); }), spec, options, "toolbar");
+      const holder = toolbarHolder(() => { ed.prompt.focusInput(false); }, (a) => { this.runMode("", a); });
+      const w = ed.widgetPanels.mount(plugin, 0, holder, spec, options, "toolbar");
       p.toolbar = [w];
       const { cw } = ed.metrics();
       // As wide as the prompt (less its margins: style.css); as tall as the
@@ -1294,26 +1491,34 @@ export class EditorPlugins {
     run(command);
   }
 
-  // Plugin `plugin`'s widget panel `id` (a list of at most one).
+  // Plugin `plugin`'s server-drawn panel `id`: a sidebar section's, or
+  // the prompt's toolbar's (a list of at most one).
   /** method panelOf(plugin: String, id: Number) => WidgetPanel[] */
   panelOf(plugin, id) { return this.editor.widgetPanels.get(plugin, id); }
 
   // Plugin `plugin`'s panel `id`, mounted into buffer `bufferId`: drawn
-  // in place of its text in every split showing it (`mountWidgetPanel`).
+  // in place of its text in every split showing it (`mountWidgetPanel`),
+  // by the page's widget runtime (widget_runtime.js). Its options as the
+  // editor reads them: its focus resting on its first control unless
+  // `autoFocusFirst` is false; a page when `page` is true.
   /** method mountPanel(
    *   plugin: String,
    *   id: Number,
    *   bufferId: Number,
-   *   spec: Json,
-   *   options: Json,
+   *   spec: PluginValue,
+   *   options: PluginValue,
    * ) => Boolean */
   mountPanel(plugin, id, bufferId, spec, options) {
     const ed = this.editor;
+    const o = fieldsOf(options, "mountWidgetPanel: its options");
+    const auto = fieldOf(o, "autoFocusFirst"), page = fieldOf(o, "page");
     for (const b of found(ed.buffer(bufferId))) {
-      const focus = () => { for (const v of ed.viewsOf(b).slice(0, 1)) ed.focusPane(v.pane); };
       // Its buffer's mode, as the pane showing it has it.
       const mode = () => ed.viewsOf(b).slice(0, 1).map((v) => ed.modeOf(v.pane, b)).at(0) ?? b.mode ?? "";
-      ed.widgetPanels.mount(plugin, id, paneHolder(b.id, focus, mode, (a) => { this.runMode(mode(), a); }), spec, options, "pane");
+      ed.runtime.mount(plugin, id, {
+        bufferId: b.id, autoFocusFirst: !(auto.kind === "boolean" && !auto.value), page: page.kind === "boolean" && page.value,
+        place: () => "pane", mode, blurred: () => {}, cancelled: () => {},
+      }, spec);
       ed.renderBuffer(b.id);
       return true;
     }
@@ -1352,13 +1557,13 @@ export class EditorPlugins {
   }
 
   // Plugin `plugin`'s floating panel `id` (`mountFloatingWidget`, as
-  // floating.js places it and the server lays it out), its arguments read
+  // floating.js places it), its arguments read
   // as the editor's binding reads them: the percents clamped to 1–100, an
   // empty title or mode none.
   /** method mountFloat(
    *   plugin: String,
    *   id: Number,
-   *   spec: Json,
+   *   spec: PluginValue,
    *   widthPct: Number,
    *   heightPct: Number,
    *   rest: PluginValue[],
@@ -1513,8 +1718,7 @@ export class EditorPlugins {
       return created(b.id, p.id);
     };
     const docked = o.role === "utility_dock";
-    this.dock = this.dock.filter((p) => ed.panes().includes(p));
-    for (const p of docked ? this.dock : []) {
+    for (const p of docked ? ed.panes().filter((x) => x.dock).slice(0, 1) : []) {
       const b = make();
       p.show(b, false);
       ed.focusPane(p);
@@ -1536,7 +1740,7 @@ export class EditorPlugins {
     const dir = o.direction === "vertical" ? "h" : "v";
     const b = make();
     const p = ed.splitAt(docked ? [] : [ed.activePane()], dir, orNull(o.ratio) ?? 0.5, o.before === true, [b]);
-    if (docked) this.dock = [p];
+    p.dock = docked;
     return shown(p, b);
   }
 
@@ -1658,27 +1862,21 @@ export class EditorPlugins {
       }
       return w.fields;
     };
-    // Settings field `name` declared with default `d`: what the user set it
-    // to (none: null).
+    // Settings field `name` declared with default `d`: its default laid
+    // under the plugin's settings for this session by the server, as the
+    // editor lays it (`config.declare`); what the configuration holds
+    // there now (none: null), as the editor reads it at once.
     /** const declare: (String, Json) => Json */
     const declare = (name, d) => {
-      const defaults = this.configDefaults.get(plugin) ?? new Map();
-      defaults.set(name, fromJson(d));
-      this.configDefaults.set(plugin, defaults);
+      this.changeSession(rpc("config.declare", { plugin, field: name, default: d }), (why) => { logged(plugin, `defineConfig("${name}")`, why); });
       return ed.editorConfig()?.plugins?.[plugin]?.settings?.[name] ?? null;
     };
-    // The plugin's settings: the user's over the defaults it declared
-    // (none of either: null).
-    /** const getPluginConfig: () => Dict<PluginValue> | Null */
-    const getPluginConfig = () => {
-      const defaults = [...(this.configDefaults.get(plugin) ?? new Map())];
-      const set = ed.editorConfig().plugins[plugin]?.settings;
-      if (set === undefined && defaults.length === 0) return null;
-      /** const user: [String, PluginValue][] */
-      const user = [];
-      if (set !== undefined) for (const [k, v] of Object.entries(set)) user.push([k, fromJson(v)]);
-      return structuredClone(Object.fromEntries([...defaults, ...user]));
-    };
+    // The plugin's settings as the editor's `getPluginConfig` reads them:
+    // `plugins.<name>.settings` of the configuration the server lays this
+    // session over (the user's, the session's `setSetting`s, the defaults
+    // of the fields it declared; none: null).
+    /** const getPluginConfig: () => PluginValue */
+    const getPluginConfig = () => parsed(JSON.stringify(ed.editorConfig().plugins[plugin]?.settings ?? null));
     // ---------------------------------------------------------- splits and virtual buffers
     /** const getPrimaryCursor: () => {
      *   position: Number,
@@ -1736,13 +1934,30 @@ export class EditorPlugins {
         const id = `${plugin}.${handler}`;
         ed.addCommand(id, { title: named(name), run: asCommand(() => this.call(plugin, handler, callBare)), source: plugin, hidden: () => !listed() });
         ed.pluginAction(handler, id);
+        this.commandIds.set(`${plugin}\u0000${name}`, id);
         return true;
+      },
+      // The plugin's own command of that name goes from the palette (one
+      // it never registered: false).
+      unregisterCommand: (name) => {
+        const key = `${plugin}\u0000${name}`;
+        for (const id of listOf(orNull(this.commandIds.get(key)))) {
+          this.commandIds.delete(key);
+          ed.removeCommand(id);
+          return true;
+        }
+        return false;
       },
       setContext: (name, active) => {
         if (active) this.contexts.add(name); else this.contexts.delete(name);
         return true;
       },
-      executeAction: (name) => action(name) !== null,
+      // An action this client has no command for is refused: the editor
+      // would run it.
+      executeAction: (name) => {
+        if (action(name) === null) throw new Error(`executeAction(${JSON.stringify(name)}): an action this client does not have`);
+        return true;
+      },
       executeActions: (actions) => {
         let all = true;
         let chain = Promise.resolve(true);
@@ -1755,11 +1970,10 @@ export class EditorPlugins {
         return all;
       },
       // A buffer mode's keys, each running the plugin's handler of that
-      // name, else the editor's action. A widget panel's keys are read
-      // against its buffer's mode by the server, with the editor's keymap
-      // (`widget.mode`: its chords too, held key by key); a plain buffer's
-      // single keys are read here, as the editor reads them
-      // (`keys.parse`). A binding's third element: "shortcut" (a panel's
+      // name, else the editor's action, as the editor reads them
+      // (`keys.parse`): a plugin's panel holds a chord's keys as they
+      // come (widget_runtime.js); a plain buffer takes single keys. (A
+      // sidebar section's are read by the server, `widget.mode`.) A binding's third element: "shortcut" (a panel's
       // dialog-wide key, ahead of its focused control), or "on:a,b" (on a
       // panel, only while control a or b has its focus), as the editor
       // reads them.
@@ -1786,44 +2000,46 @@ export class EditorPlugins {
           const byCommand = new Map();
           usable.forEach((b, i) => { for (const l of listOf(labels[i])) if (!byCommand.has(b[1])) byCommand.set(b[1], l); });
           this.modeLabels.set(name, byCommand);
-          ed.setModeKeys(name, usable.flatMap((b, i) => listOf(keys[i]).filter((k) => !k.includes(" ")).flatMap((k) => webKey(k)).map((key) => ({ key, run: () => { runCommand(b[1]); }, shortcut: b[2] === "shortcut", on: scopeOf(b) }))));
+          ed.setModeKeys(name, usable.flatMap((b, i) => listOf(keys[i]).flatMap(pageChord).map((key) => ({ key, run: () => { runCommand(b[1]); }, shortcut: b[2] === "shortcut", on: scopeOf(b) }))));
         }).catch((e) => { logged(plugin, "defineMode", e); });
         return true;
       },
       // ---------------------------------------------------------- widget panels
-      // Drawn by the server (`widget.*`, widgets.js), with the editor's own
-      // widget code; this client only shows them and sends input back.
-      mountWidgetPanel: (panelId, bufferId, spec, options) => this.mountPanel(plugin, panelId, bufferId, spec, orNull(options) ?? noProps()),
+      // A pane's panel and a floating one are the page's own, drawn by
+      // its widget runtime (widget_runtime.js); a sidebar section is drawn
+      // by the server (`widget.*`, widgets.js).
+      mountWidgetPanel: (panelId, bufferId, spec, options) => this.mountPanel(plugin, panelId, bufferId, spec, options),
       updateWidgetPanel: (panelId, spec) => {
-        for (const w of this.panelOf(plugin, panelId)) { w.send({ op: "widget.update", args: { spec } }); return true; }
+        for (const p of ed.runtime.get(plugin, panelId)) { p.update(ed.runtime.spec(spec)); return true; }
         return false;
       },
       unmountWidgetPanel: (panelId) => {
-        for (const w of this.panelOf(plugin, panelId)) {
-          ed.widgetPanels.unmount(w);
-          for (const id of listOf(w.holder.bufferId)) ed.renderBuffer(id);
+        for (const p of ed.runtime.get(plugin, panelId)) {
+          ed.runtime.unmount(p);
+          for (const id of listOf(p.holder.bufferId)) ed.renderBuffer(id);
           return true;
         }
         return false;
       },
       widgetMutate: (panelId, mutation) => {
-        for (const w of this.panelOf(plugin, panelId)) { w.send({ op: "widget.mutate", args: { mutation } }); return true; }
+        for (const p of ed.runtime.get(plugin, panelId)) { ed.runtime.mutate(p, mutation); return true; }
+        for (const w of this.panelOf(plugin, panelId)) { w.send({ op: "widget.mutate", args: { mutation: jsonOf(mutation) } }); return true; }
         return false;
       },
       widgetCommand: (panelId, action) => {
-        for (const w of this.panelOf(plugin, panelId)) { w.send({ op: "widget.command", args: { action } }); return true; }
+        for (const p of ed.runtime.get(plugin, panelId)) { ed.runtime.command(p, action); return true; }
+        for (const w of this.panelOf(plugin, panelId)) { w.send({ op: "widget.command", args: { action: jsonOf(action) } }); return true; }
         return false;
       },
       // ---------------------------------------------------------- sidebar sections
       // A section of the sidebar under the explorer (sections.js), and a
-      // floating panel (floating.js: centred, anchored, or the left dock),
-      // each a widget panel the server lays out as the editor lays it out;
+      // floating panel (floating.js: centred, anchored, or the left dock);
       // the floating calls answer either.
       mountSidebarSection: (panelId, spec, title, rows, opts) => this.mountSection(plugin, panelId, spec, title, rows, opts),
       mountFloatingWidget: (panelId, spec, widthPct, heightPct, asDock, focusMarker, title, closable, startBlurred, mode, labelAlign) => this.mountFloat(plugin, panelId, spec, widthPct, heightPct, [asDock, focusMarker, title, closable, startBlurred, mode, labelAlign]),
       updateFloatingWidget: (panelId, spec) => {
-        for (const f of ed.floats.get(plugin, panelId)) { f.panel.send({ op: "widget.update", args: { spec } }); return true; }
-        for (const s of ed.sections.get(plugin, panelId)) { s.panel.send({ op: "widget.update", args: { spec } }); return true; }
+        for (const f of ed.floats.get(plugin, panelId)) { f.panel.update(ed.runtime.spec(spec)); return true; }
+        for (const s of ed.sections.get(plugin, panelId)) { s.panel.send({ op: "widget.update", args: { spec: jsonOf(spec) } }); return true; }
         return false;
       },
       unmountFloatingWidget: (panelId) => {
@@ -1832,23 +2048,33 @@ export class EditorPlugins {
         return false;
       },
       floatingPanelControl: (panelId, op, arg) => this.panelControl(plugin, panelId, op, arg),
-      getPanelFocusKey: (panelId) => this.panelOf(plugin, panelId).map((w) => w.focusKey).at(0) ?? "",
+      getPanelFocusKey: (panelId) => [...ed.runtime.get(plugin, panelId).map((p) => p.focusKey), ...this.panelOf(plugin, panelId).map((w) => w.focusKey)].at(0) ?? "",
       setPromptToolbar: (spec) => this.promptToolbar(plugin, spec),
       toggleOverlayToolbarWidget: (key) => {
         for (const p of listOf(this.prompt)) for (const w of p.toolbar) { w.send({ op: "widget.toggle", args: { key } }); return true; }
         return false;
       },
       getKeybindingLabel: keybindingLabel,
-      // The editor's configuration for this workspace (`config.get`), with
-      // the settings the plugins set for this session over it.
-      getConfig: () => this.configNow(),
-      // A setting for this session (the editor's runtime layer): over the
-      // configuration from now on, not written to the user's file.
+      // The editor's configuration for this workspace with this session's
+      // over it (`config.get`), as the server lays it.
+      getConfig: () => parsed(JSON.stringify(ed.editorConfig())),
+      // A setting for this session (the editor's runtime layer, kept by
+      // the server: `config.set`): over the configuration once answered,
+      // not written to the user's file; refused as the editor refuses it,
+      // said in the status bar.
       setSetting: (path, value) => {
         if (typeof path !== "string" || path.split(".").some((k) => k === "")) throw new Error(`setSetting(${JSON.stringify(path)}): not a dotted setting path`);
-        this.runtimeSettings.set(path, parsed(JSON.stringify(value ?? null)));
+        /** const json: Json */
+        const json = JSON.parse(JSON.stringify(value ?? null));
+        this.changeSession(rpc("config.set", { path, value: json }), (why) => { ed.setStatus(why); });
         return true;
       },
+      saveSetting: (path, value) => {
+        if (typeof path !== "string") throw new Error(`saveSetting(${JSON.stringify(path)}): not a dotted setting path`);
+        return this.saveSetting(path, value);
+      },
+      // The release notes this editor was built with.
+      releaseNotes: () => structuredClone(this.releaseNotes),
 
       on: (event, h) => {
         this.hooks.set(event, [...(this.hooks.get(event) ?? []), { plugin, name: nameHandler(scope, names, h) }]);
@@ -1913,17 +2139,10 @@ export class EditorPlugins {
       getGlobalState: (key) => found(this.globalState.get(plugin)).flatMap((m) => found(m.get(key))).at(0),
       getGlobalStateKeys: () => [...found(this.globalState.get(plugin)).flatMap((m) => [...m.keys()])].sort(),
       pluginName: () => plugin,
-      // A row in a menu of the menu bar, running `action` (the plugin's
-      // handler of that name, else the editor's action); a menu the bar
-      // does not have takes none, as in the editor. Where it goes among
-      // the menu's rows (`after`, `before`) and a check or an enabling
-      // context on it (`checkbox`, `when`) are not supported here: refused.
+      // A row in a menu of the menu bar (`menuItemOf`); a menu the bar
+      // does not have takes none, as in the editor.
       addMenuItem: (opts) => {
-        const o = fieldsOf(opts, "addMenuItem: its options");
-        for (const k of ["after", "before", "checkbox", "when"]) if (fieldOf(o, k).kind !== "none") throw new Error(`addMenuItem: \`${k}\` is not supported by this client`);
-        const menu = fieldOf(o, "menu"), label = fieldOf(o, "label"), act = fieldOf(o, "action");
-        if (menu.kind !== "string" || label.kind !== "string" || act.kind !== "string") throw new TypeError("addMenuItem: `menu`, `label` and `action` are strings");
-        for (const id of commandOf({ keys: "", action: act.value, args: {} }, ed.pluginActions())) return ed.addMenuRow(menu.value, id, label.value);
+        for (const item of menuItemOf(opts, ed.pluginActions(), (name) => ed.menuContext(name))) return ed.addMenuRow(item.menu, item.row, item.next);
         return false;
       },
       // The editor's confirmation dialog, as this client asks a question
@@ -1964,18 +2183,17 @@ export class EditorPlugins {
         rpc("global_state.set", { plugin, key, value: kept }).catch((e) => { logged(plugin, "setGlobalState", e); });
         return true;
       },
-      // A map field of the plugin's settings, its default declared: its
-      // value (the user's, else the default). The Settings UI's own
-      // schema for it is the editor's; this client keeps the default.
+      // A map field of the plugin's settings, its default declared (laid
+      // for this session by the server): its value (the user's, else the
+      // default). The Settings UI's own schema for it is the editor's.
       defineConfigMap: (name, options) => {
         for (const k of Object.keys(options)) {
           if (!["default", "value", "displayField", "description"].includes(k)) throw new Error(`defineConfigMap("${name}"): option ${k} is not one the editor knows`);
         }
         if (options.default === null || typeof options.default !== "object") throw new Error(`defineConfigMap("${name}"): \`default\` (an object of entries) is required`);
-        const defaults = this.configDefaults.get(plugin) ?? new Map();
-        defaults.set(name, structuredClone(options.default));
-        this.configDefaults.set(plugin, defaults);
-        const set = ed.editorConfig()?.plugins?.[plugin]?.settings?.[name];
+        /** const d: Json */
+        const d = JSON.parse(JSON.stringify(options.default));
+        const set = declare(name, d);
         return set !== null && typeof set === "object" ? structuredClone(set) : structuredClone(options.default);
       },
       // A boolean, an integer or a choice among strings of the plugin's
@@ -2184,6 +2402,38 @@ export class EditorPlugins {
         }
         return false;
       },
+      // One edit each, as `replaceRange` without its version check (false:
+      // the buffer is read-only or the place is outside it).
+      insertText: (bufferId, position, text) => {
+        for (const b of found(ed.buffer(bufferId))) {
+          if (b.readOnly || position < 0 || position > b.len) return false;
+          if (text !== "") ed.applyEdit(b, [insOp(position, text)]);
+          return true;
+        }
+        return false;
+      },
+      deleteRange: (bufferId, start, end) => {
+        for (const b of found(ed.buffer(bufferId))) {
+          if (b.readOnly || start < 0 || start > end || end > b.len) return false;
+          if (end > start) ed.applyEdit(b, [delOp(start, end - start)]);
+          return true;
+        }
+        return false;
+      },
+      // The editor's project search, run by the server (`search.begin`):
+      // its matches come as `search.found` events and `take()` drains them.
+      // With `bufferId`, that buffer's document as the server has it once
+      // this client's edits are sequenced (a plugin's buffer, which has no
+      // document there, is refused).
+      beginSearch: (pattern, opts) => this.beginSearch(pattern, opts, 10000),
+      // The plugin's marker `key` as it is now (none: no such marker).
+      getMarker: (bufferId, key) => found(ed.buffer(bufferId)).flatMap((b) => b.decor.pluginMarker(`${plugin}:${key}`))
+        .map((m) => ({ id: key, start: m.start, end: m.end, payload: m.payload })).at(0) ?? null,
+      // The matches (`[offset, length]`) in a file's buffer replaced, as one
+      // edit and one undo step, and the file saved. The file is opened
+      // (not shown) when no buffer has it. With `regex`, the replacement is
+      // a template expanded per match by the server (`doc.expand`).
+      replaceInFile: (path, matches, replacement, bufferId, regex) => this.replaceInFile(path, matches, replacement, orNull(bufferId), orNull(regex)),
       // A file picked with the editor's own file browser, as the server
       // hosts it: folder by folder from `directory` (relative: under the
       // workspace's root; none: the active file's folder), hidden files
@@ -2193,6 +2443,10 @@ export class EditorPlugins {
       activeWindow: () => windowOf(this.editor),
       diffLaunch: () => [],
       diffLaunchShown: () => true,
+      // A file launch is the page opened naming a file (`?open=`); a page
+      // is never given piped input.
+      fileLaunch: () => ed.fileLaunch(),
+      stdinLaunch: () => false,
       // An API for other plugins (`getPluginApi`), by name.
       exportPluginApi: (name, api) => {
         if (typeof name !== "string" || name === "") throw new TypeError("exportPluginApi: the name is empty");
@@ -2342,6 +2596,12 @@ export class EditorPlugins {
           return true;
         }
         return false;
+      },
+      // Each split's ratio set so every split gets an equal part (after the
+      // splits still being made).
+      distributeSplitsEvenly: () => {
+        this.apply(plugin, "distributeSplitsEvenly", async () => { ed.distributeSplitsEvenly(); });
+        return true;
       },
       // (After the commands still being applied: a file the plugin opened
       // takes the focus as it opens, and gives it back here after.)
@@ -2541,17 +2801,15 @@ export class EditorPlugins {
         return false;
       },
       // Splits `leftSplit` and `rightSplit` scrolled together (whichever
-      // leads), line `l` of the left with the right's line the editor maps
-      // it to through the anchors (`syncMap`: its own mapping); the group
-      // goes with its splits.
+      // leads) through the anchors pairing their lines, as the editor
+      // scrolls them (app.js `syncScroll`); the group goes with its
+      // splits.
       createScrollSyncGroup: (groupId, leftSplit, rightSplit) => {
         for (const left of ed.paneById(leftSplit)) {
           for (const right of ed.paneById(rightSplit)) {
             for (const old of found(this.syncGroups.get(groupId))) old.unlink();
             const group = { anchors: [[0, 0]], unlink: () => {} };
-            group.unlink = ed.linkScroll(left, right,
-              (line) => syncMap(ed.wasm, group.anchors, line),
-              (line) => syncMap(ed.wasm, group.anchors.map((a) => [a[1], a[0]]), line));
+            group.unlink = ed.linkScroll(left, right, () => group.anchors);
             this.syncGroups.set(groupId, group);
             return true;
           }
@@ -2632,6 +2890,15 @@ export class EditorPlugins {
       addOverlay: (bufferId, namespace, start, end, options) => {
         for (const b of found(ed.buffer(bufferId))) {
           b.decor.addOverlay({ ns: `ov:${namespace}`, start, end, style: overlayStyleOf(options), when: options.composeOnly === true ? "compose" : "always", mark: false, above: false, fgOnCollision: options.fgOnCollisionOnly === true });
+          ed.renderBuffer(bufferId);
+          return true;
+        }
+        return false;
+      },
+      // Every overlay plugins gave the buffer, whatever its namespace.
+      clearAllOverlays: (bufferId) => {
+        for (const b of found(ed.buffer(bufferId))) {
+          for (const ns of b.decor.namespacesStarting("ov:")) if (!ns.startsWith("ov:\u0000")) b.decor.clearNamespace(ns);
           ed.renderBuffer(bufferId);
           return true;
         }
@@ -2907,17 +3174,25 @@ export class EditorPlugins {
 
       // ---------------------------------------------------------- composite buffers
       // Laid out by the server with the editor's composite code
-      // (composite.js): its sources' texts go with it, as they are now.
-      // The buffer showing it is a read-only one of this client's, in no
-      // split until it is shown (`showBuffer`, a group's panel), and closed
-      // with its last view, as the editor closes a composite's tab.
+      // (composite.js), over its sources as they are whenever it is drawn:
+      // a file's document, which the server holds (once this client's
+      // edits to it are there), or the text of a buffer of this client's,
+      // sent again when it changes (`compositeSourceChanged`). The buffer
+      // showing it is a read-only one of this client's, in no split until
+      // it is shown (`showBuffer`, a group's panel), and closed with its
+      // last view, as the editor closes a composite's tab.
       createCompositeBuffer: async (o) => {
         const sources = o.sources.map((x) => {
           for (const b of found(ed.buffer(x.bufferId))) return b;
           throw new Error(`createCompositeBuffer: no buffer ${x.bufferId}`);
         });
-        const texts = await Promise.all(sources.map((b) => b.textAsync(0, b.len)));
-        const { composite } = await rpc("composite.create", { options: o, texts });
+        /** const read: ({doc: Number} | {text: String})[] */
+        const read = [];
+        for (const b of sources) {
+          if (b.file.length > 0) for (const f of b.file) { await whenSynced(f); read.push({ doc: f.doc }); }
+          else read.push({ text: await b.textAsync(0, b.len) });
+        }
+        const { composite } = await rpc("composite.create", { options: o, sources: read });
         const b = ed.createVirtual({ name: o.name, entries: [], mode: o.mode ?? null, readOnly: true, language: null, keep: false, place: null, lineNumbers: false });
         ed.composites.add(new CompositeView(composite, b.id, sources.map((x) => x.id), (text) => { ed.report(text); }));
         return b.id;
@@ -2938,24 +3213,33 @@ export class EditorPlugins {
       // (The server keeps a composite's view from when it is made: no
       // layout waits.)
       flushLayout: () => true,
+      // These move the active split's view of the composite, as the
+      // editor's do (each split has its own); none when the active split
+      // does not show it.
       setCompositeCursorLine: (bufferId, pane, line) => {
-        for (const c of ed.composites.ofBuffer(bufferId)) { c.send({ kind: "line", pane, line }, false); return true; }
-        return false;
+        for (const c of this.compositeInActive(bufferId)) { c.send({ kind: "line", pane, line }, false); return true; }
+        return ed.composites.ofBuffer(bufferId).length > 0;
       },
       compositeNextHunk: (bufferId) => {
-        for (const c of ed.composites.ofBuffer(bufferId)) { c.send({ kind: "action", action: "composite_next_hunk" }, false); return true; }
-        return false;
+        for (const c of this.compositeInActive(bufferId)) { c.send({ kind: "action", action: "composite_next_hunk" }, false); return true; }
+        return ed.composites.ofBuffer(bufferId).length > 0;
       },
       compositePrevHunk: (bufferId) => {
-        for (const c of ed.composites.ofBuffer(bufferId)) { c.send({ kind: "action", action: "composite_prev_hunk" }, false); return true; }
+        for (const c of this.compositeInActive(bufferId)) { c.send({ kind: "action", action: "composite_prev_hunk" }, false); return true; }
+        return ed.composites.ofBuffer(bufferId).length > 0;
+      },
+      // Aligned again by `hunks` over its sources' lines as they are now.
+      updateCompositeAlignment: (bufferId, hunks) => {
+        for (const c of ed.composites.ofBuffer(bufferId)) { c.align(hunks); return true; }
         return false;
       },
-      // The active buffer's composite's cursor, once the moves asked for
-      // before are made (none: the active buffer is not a composite).
+      // The active buffer's composite's cursor in the active split, once
+      // the moves asked for before are made (none: the active buffer is
+      // not a composite).
       getCompositeCursorInfo: async () => {
         /** let info: {focusedPane: Number, paneCount: Number, lines: (Number | Null)[]} | Null */
         let info = null;
-        for (const c of ed.composites.ofBuffer(this.activeBufferId())) {
+        for (const c of this.compositeInActive(this.activeBufferId())) {
           for (const f of listOf(await c.current())) info = { focusedPane: f.focused_pane, paneCount: f.panes.length, lines: f.cursor_lines };
         }
         return info;
@@ -2965,6 +3249,16 @@ export class EditorPlugins {
         for (const b of found(ed.buffer(bufferId))) { ed.showBufferIn(ed.activePane(), b, "tab", { preview: null, focus: true }); ed.renderAll(); return true; }
         return false;
       },
+
+      // ---------------------------------------------------------- the file explorer
+      // A namespace of the plugin's decorations or slot overrides (scoped
+      // by its name, as the editor scopes it), kept for this client by the
+      // server, which resolves the explorer's rows with them by the
+      // editor's slot resolver; the explorer is drawn again.
+      setFileExplorerDecorations: (namespace, decorations) => this.explorerSlots(plugin, "setFileExplorerDecorations", () => rpc("explorer.decorations", { namespace: `${plugin}::${namespace}`, decorations })),
+      clearFileExplorerDecorations: (namespace) => this.explorerSlots(plugin, "clearFileExplorerDecorations", () => rpc("explorer.decorations", { namespace: `${plugin}::${namespace}`, decorations: null })),
+      setFileExplorerSlots: (namespace, slots) => this.explorerSlots(plugin, "setFileExplorerSlots", () => rpc("explorer.slots", { namespace: `${plugin}::${namespace}`, slots })),
+      clearFileExplorerSlots: (namespace) => this.explorerSlots(plugin, "clearFileExplorerSlots", () => rpc("explorer.slots", { namespace: `${plugin}::${namespace}`, slots: null })),
 
       // ---------------------------------------------------------- staging directories
       // Made and removed by the editor's own store on the server; a

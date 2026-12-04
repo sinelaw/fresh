@@ -2,7 +2,8 @@
 // keeps them: an image line declared (`addDocumentLine`, checked as the
 // editor checks a `DocumentLine`) keeps its file and text, a code block
 // its program's drawing; a picture placed over a virtual line is shown at
-// that line's place and goes with it.
+// that line's place and goes with it; a picture whose file changed on
+// disk is read again, the one read before shown meanwhile.
 //
 // Run (after building the WebAssembly module, see support.mjs):
 //   node --test crates/fresh-editor/web-client/app/test/
@@ -13,7 +14,7 @@ import { wasmModule } from "./support.mjs";
 import { docLineOf } from "../js/editor_plugins.js";
 import { Decor } from "../js/decor.js";
 import { plainStyle } from "../js/paint.js";
-import { bytesOf, typeOf } from "../js/pictures.js";
+import { bytesOf, typeOf, Pictures } from "../js/pictures.js";
 
 /** let w: Wasm */
 let w;
@@ -87,4 +88,74 @@ test("a picture is shown at its line's place, and goes when its line is cleared"
   assert.equal(d.picturesShown().length, 1);
   d.clearNamespace("vline:pic");
   assert.deepEqual(d.picturesShown(), []);
+});
+
+// Pictures whose reads the test answers (`reads`, in order), in place of
+// the server's.
+class HeldPictures extends Pictures {
+  constructor() {
+    super();
+    /** The reads asked for: the file, and its answer. */
+    this.reads = [];
+  }
+  read(path) { return new Promise((ok, fail) => { this.reads.push({ path, ok, fail }); }); }
+}
+const pic = (n) => ({ url: `blob:test-${n}`, width: n, height: n });
+// Every answer given so far taken in.
+const settled = () => new Promise((ok) => { setImmediate(ok); });
+
+test("a picture whose file changed is read again as it is drawn, the one read before shown meanwhile", async () => {
+  const p = new HeldPictures();
+  let drawn = 0;
+  const ready = () => { drawn++; };
+  assert.deepEqual(p.of("/w/a.png", ready), []);
+  p.reads[0].ok(pic(1));
+  await settled();
+  assert.equal(drawn, 1);
+  assert.deepEqual(p.of("/w/a.png", ready), [pic(1)]);
+
+  // Another file, or one never read: nothing changes.
+  p.changed("/w/b.png");
+  assert.deepEqual(p.of("/w/a.png", ready), [pic(1)]);
+  assert.equal(p.reads.length, 1);
+
+  // Changed: read when next drawn, not before, the old picture shown
+  // until the new one is in.
+  p.changed("/w/a.png");
+  assert.equal(p.reads.length, 1);
+  assert.deepEqual(p.of("/w/a.png", ready), [pic(1)]);
+  assert.equal(p.reads.length, 2);
+  assert.deepEqual(p.of("/w/a.png", ready), [pic(1)]);
+  assert.equal(p.reads.length, 2, "asked again while it is read: read once");
+
+  // Changed again while it was read: what that read found may be what
+  // was there before, so it is read once more, that one shown meanwhile.
+  p.changed("/w/a.png");
+  p.reads[1].ok(pic(2));
+  await settled();
+  assert.equal(p.reads.length, 3);
+  assert.equal(drawn, 1, "not drawn for a read already out of date");
+  assert.deepEqual(p.of("/w/a.png", ready), [pic(2)]);
+  p.reads[2].ok(pic(3));
+  await settled();
+  assert.equal(drawn, 2);
+  assert.deepEqual(p.of("/w/a.png", ready), [pic(3)]);
+});
+
+test("a file that could not be read is tried again once it changes", async () => {
+  const p = new HeldPictures();
+  const ready = () => {};
+  p.of("/w/gone.png", ready);
+  p.reads[0].fail(new Error("no such file"));
+  await settled();
+  assert.deepEqual(p.of("/w/gone.png", ready), []);
+  assert.match(p.why("/w/gone.png"), /no such file/);
+  assert.equal(p.reads.length, 1);
+  p.changed("/w/gone.png");
+  assert.equal(p.why("/w/gone.png"), "");
+  assert.deepEqual(p.of("/w/gone.png", ready), []);
+  assert.equal(p.reads.length, 2);
+  p.reads[1].ok(pic(4));
+  await settled();
+  assert.deepEqual(p.of("/w/gone.png", ready), [pic(4)]);
 });

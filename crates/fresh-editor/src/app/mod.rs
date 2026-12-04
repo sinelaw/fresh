@@ -43,7 +43,7 @@ mod file_open_queue;
 mod file_operations;
 mod focus_announcer;
 mod git_index;
-mod help;
+pub(crate) mod help;
 mod help_actions;
 mod hover;
 mod input;
@@ -67,7 +67,8 @@ mod navigation;
 mod on_save_actions;
 mod open_buffer_search;
 mod overlay;
-mod pane_mirror;
+pub(crate) mod page_reader;
+pub(crate) mod pane_mirror;
 mod path_utils;
 #[cfg(feature = "plugins")]
 mod plugin_buffer_guard;
@@ -280,7 +281,13 @@ pub fn editor_tick(
     Ok(needs_render)
 }
 
+pub(crate) use editor_init::{
+    json_pointer_for_dot_path, lay_session_settings, pointer_is_a_real_setting, with_setting,
+    DeclaredDefault, RuntimeSettings,
+};
+pub(crate) use file_explorer::admit_explorer_paths;
 pub(crate) use path_utils::{normalize_path, resolve_prompt_path, ExplorerRoot};
+pub(crate) use toggle_actions::persist_config_pointer_in;
 
 use self::types::{LspMenuItem, LspMessageEntry, LspProgressInfo, DEFAULT_BACKGROUND_FILE};
 use crate::config::Config;

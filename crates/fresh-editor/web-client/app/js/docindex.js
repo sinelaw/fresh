@@ -256,6 +256,24 @@ export class DocIndex {
   }
   /** method total() => Number */
   total() { return this.chunks.reduce((s, c) => s + c.sum, 0); }
+  // Each line's height, in whole pixels (a block's on its first line):
+  // the measured heights rounded where they add up to, so the lines'
+  // heights sum to the document's.
+  /** method heights() => Number[] */
+  heights() {
+    /** const out: Number[] */
+    const out = [];
+    let y = 0, at = 0;
+    for (const c of this.chunks) {
+      for (const h of c.h) {
+        y += h;
+        const end = Math.round(y);
+        out.push(end - at);
+        at = end;
+      }
+    }
+    return out;
+  }
 
   // The line whose block is at height `y` and how far into it (a list of
   // at most one: none when nothing is measured).

@@ -208,6 +208,7 @@ check("a placed element that moves keeps its node, and is not taken out", mem6.d
 placing.swap = true;
 ui6.flush();
 check("another element in its place puts the old one out", mem6.nodes().filter((m) => m.type === "placed:surface" && m.alive).length === 1 && mem6.nodes().filter((m) => m.type === "placed:surface").length === 2);
+check("another element in its place is put in", mem6.dump() === "div.left\ndiv.right\n  placed:surface\n");
 placing.shown = false;
 ui6.flush();
 check("a placed element no longer described is taken out", mem6.nodes().every((m) => m.type !== "placed:surface" || !m.alive));

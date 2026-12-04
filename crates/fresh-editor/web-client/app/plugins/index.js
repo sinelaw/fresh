@@ -3,7 +3,6 @@
 // (and a checker reads) up front: no module URL is ever built at run time.
 // Adding a plugin is adding its import and its line here.
 
-import * as welcome from "./welcome.js";
 import * as explorer from "./explorer.js";
 import * as search from "./search.js";
 import * as lsp from "./lsp.js";
@@ -13,7 +12,6 @@ import * as themes from "./themes.js";
 import * as bookmarks from "./bookmarks.js";
 
 export const PLUGINS = [
-  { name: "welcome", activate: welcome.activate },
   { name: "explorer", activate: explorer.activate },
   { name: "search", activate: search.activate },
   { name: "lsp", activate: lsp.activate },

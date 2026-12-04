@@ -9,9 +9,19 @@
 
 import * as fresh from "../js/api.js";
 import * as ui from "../js/ui.js";
+import { listOf } from "../js/maybe.js";
+import { textWidth } from "../js/clusters.js";
 
 // A row of the tree.
-/** type Row = {name: String, path: String, dir: Boolean, ignored: Boolean, depth: Number} */
+/** type Row = {
+ *   name: String,
+ *   path: String,
+ *   dir: Boolean,
+ *   ignored: Boolean,
+ *   symlink: Boolean,
+ *   hidden: Boolean,
+ *   depth: Number,
+ * } */
 
 // The selection: the cursor row, the rows marked (Ctrl+click, Shift+click,
 // Shift+arrows, Ctrl+A) and the row a range is extended from. With none
@@ -100,6 +110,37 @@ export function activate(app) {
   let clip = NO_CLIP;
   /** let show: Show */
   let show = savedShow();
+  // Each row's slots as the server resolved them last (by the editor's
+  // slot resolver, with the editor plugins' decorations and overrides):
+  // path -> its leading slot, badge, badge tooltip and name colour.
+  /** let slots: Map<String, ExplorerRowSlot> */
+  let slots = new Map();
+  // The rows' slots asked again (the rows, the plugins' entries, the
+  // theme or the unsaved files changed), and the tree drawn with them when
+  // they differ. One question at a time; one more asked after it when
+  // something changed meanwhile.
+  let asking = false, askAgain = false;
+  const resolveSlots = async () => {
+    if (asking) { askAgain = true; return; }
+    asking = true;
+    try {
+      const shown = rows;
+      const unsaved = fresh.buffers(app).filter((b) => b.modified()).flatMap((b) => b.path());
+      const theme = fresh.themeKey(app);
+      const answer = await fresh.explorerRows(app, theme, shown.map((r) => ({ path: r.path, dir: r.dir, expanded: open.has(r.path), symlink: r.symlink, hidden: r.hidden })), unsaved);
+      /** const next: Map<String, ExplorerRowSlot> */
+      const next = new Map();
+      shown.forEach((r, i) => { next.set(r.path, answer[i]); });
+      const same = next.size === slots.size && [...next].every(([p, x]) => JSON.stringify(slots.get(p)) === JSON.stringify(x));
+      slots = next;
+      if (!same) draw();
+    } catch (e) {
+      fresh.message(app, `Explorer: ${fresh.errorText(e)}`);
+    } finally {
+      asking = false;
+      if (askAgain) { askAgain = false; resolveSlots(); }
+    }
+  };
   const visible = (e) => (show.hidden || !e.name.startsWith(".")) && (show.ignored || !e.ignored);
   // The explorer's panel, made again when it is reopened after a close.
   const makePanel = () => {
@@ -143,7 +184,7 @@ export function activate(app) {
       if (!list) return;
       for (const e of list) {
         if (!visible(e)) continue;
-        out.push({ name: e.name, path: e.path, dir: e.dir, ignored: e.ignored, depth });
+        out.push({ name: e.name, path: e.path, dir: e.dir, ignored: e.ignored, symlink: e.symlink, hidden: e.hidden, depth });
         if (e.dir && open.has(e.path)) walk(e.path, depth + 1);
       }
     };
@@ -167,13 +208,39 @@ export function activate(app) {
   const targets = (r) => targetsOf(sel, rows, r);
   const named = (list) => (list.length === 1 ? list[0].name : `${list.length} items`);
   const cutPending = (r) => { const c = clip; return c.kind === "cut" && c.paths.includes(r.path); };
+  // A row as drawn: its indent and folder arrow, its leading slot (a
+  // file-type icon, or a plugin's), its name (in the colour a decoration
+  // gives it) and its badge.
+  const rowNode = (r) => {
+    const x = slots.get(r.path);
+    const dim = r.ignored || cutPending(r);
+    const lead = " ".repeat(r.depth * 2) + (r.dir ? (open.has(r.path) ? "▾ " : "▸ ") : "  ");
+    const out = [ui.text({ ...ui.TEXT, mono: true, dim }, lead)];
+    if (x !== undefined) {
+      for (const l of listOf(x.leading)) out.push(ui.text({ ...ui.TEXT, mono: true, dim, color: listOf(l.fg) }, l.text + " ".repeat(Math.max(0, l.width - textWidth(l.text)))));
+    }
+    const name = x === undefined || dim ? [] : listOf(x.name);
+    out.push(ui.text({ ...ui.TEXT, mono: true, dim, color: name }, r.name));
+    if (x !== undefined) {
+      for (const t of listOf(x.trailing)) {
+        const tip = listOf(x.tooltip).map((tt) => [tt.title, ...tt.lines].join("\n")).at(0) ?? "";
+        out.push(ui.spacer());
+        out.push(ui.text({ ...ui.TEXT, mono: true, color: listOf(t.fg), title: tip }, t.text));
+      }
+    }
+    return ui.row(ui.BOX, out);
+  };
   const render = () => {
     rows = tree();
+    draw();
+    resolveSlots();
+  };
+  const draw = () => {
     const idx = Math.max(0, rows.findIndex((r) => r.path === sel.cursor));
     panel.render(ui.list({
       // Files the ignore rules leave out, and what is cut and not yet
       // pasted, are shown dimmed.
-      ...ui.listProps("tree", rows, (r) => ui.text({ ...ui.TEXT, mono: true, dim: r.ignored || cutPending(r) }, " ".repeat(r.depth * 2) + (r.dir ? (open.has(r.path) ? "▾ " : "▸ ") : "  ") + r.name)),
+      ...ui.listProps("tree", rows, rowNode),
       selected: [idx],
       // Folders of the top row stay pinned (the UI kit's tree rows).
       depth: [(r) => r.depth],
@@ -228,6 +295,9 @@ export function activate(app) {
   const showFile = (r, preview) => fresh.open(app, r.path, { line: null, column: 1, place: "tab", preview, focus: !preview });
   const parentOf = fresh.parentOf;
   const rel = (p) => (p === root ? "the workspace's root" : fresh.shownFrom(root, p));
+  // A file or folder the explorer changed on disk: the editor's
+  // `after_file_explorer_change` (once per operation, with one path).
+  const changed = (path) => { fresh.emitPath(app, "explorer.changed", path); };
   const forget = (path) => { for (const d of [...open]) if (d === path || d.startsWith(path + "/")) collapse(d); };
   // Run `f` on each of `list`, one after the other; says what failed.
   /** const each: (Named[], (Named) => Promise<Undefined>) => Promise<Number> */
@@ -245,6 +315,7 @@ export function activate(app) {
       if (!name) return;
       const p = `${dir}/${name}`;
       await fresh.create(app, p, false);
+      changed(p);
       await expand(dir);
       sel = selectOnly(p);
       await refresh();
@@ -254,6 +325,7 @@ export function activate(app) {
       const name = await fresh.input(app, { title: "New folder", value: "", hint: "", select: true });
       if (!name) return;
       await fresh.create(app, `${dir}/${name}`, true);
+      changed(`${dir}/${name}`);
       await expand(dir);
       await refresh();
     },
@@ -262,6 +334,7 @@ export function activate(app) {
       if (!name || name === r.name) return;
       const to = r.path.replace(/[^/]*$/, name);
       await fresh.rename(app, r.path, to);
+      changed(to);
       sel = selectOnly(to);
       await refresh();
     },
@@ -270,6 +343,7 @@ export function activate(app) {
       const folders = list.some((x) => x.dir);
       if (!(await fresh.confirm(app, `Delete ${named(list)}${folders ? " and everything in them" : ""}?`, "Delete"))) return;
       const n = await each(list.map(namedOf), async (x) => { await fresh.remove(app, x.path); forget(x.path); });
+      if (n) changed(list[0].path);
       sel = NO_SEL;
       await refresh();
       if (n) fresh.message(app, `Deleted ${n === list.length ? named(list) : `${n} of ${list.length} items`}`);
@@ -286,6 +360,7 @@ export function activate(app) {
         await each(list.filter((x) => parentOf(x.path) !== dest), async (x) => { await fresh.rename(app, x.path, `${dest}/${x.name}`); forget(x.path); });
         clip = NO_CLIP;
       } else await each(list, async (x) => { await fresh.copy(app, x.path, dest); });
+      changed(dest);
       await expand(dest);
       await refresh();
     },
@@ -294,6 +369,7 @@ export function activate(app) {
     move: async (list, to) => {
       if (!(await fresh.confirm(app, `Move ${named(list)} into ${rel(to)}?`, "Move"))) return;
       const n = await each(list.map(namedOf), async (x) => { await fresh.rename(app, x.path, `${to}/${x.name}`); forget(x.path); });
+      if (n) changed(to);
       await expand(to);
       sel = selectPaths(list.map((x) => `${to}/${x.name}`));
       await refresh();
@@ -359,6 +435,12 @@ export function activate(app) {
 
   fresh.onBuffer(app, "buffer.activated", (buffer) => { for (const p of buffer.path()) reveal(p); });
   fresh.onBuffer(app, "buffer.saved", (_b) => { refresh(); });
+  // The rows' slots asked again when the editor plugins' entries, the
+  // theme or the unsaved files change.
+  const later = fresh.debouncer();
+  fresh.on(app, "explorer.slots", () => { resolveSlots(); });
+  fresh.on(app, "theme.changed", () => { resolveSlots(); });
+  fresh.onBufferChanged(app, (_b, _change) => { later("unsaved", 300, () => { resolveSlots(); }); });
   fresh.register(app, "explorer.focus", { title: "Explorer: Focus", hidden: false, run: () => panel.focus("tree") });
   // Hide the explorer when it shows; else show it (in the sidebar, which
   // is shown too).
