@@ -135,6 +135,32 @@ failed write leaves the file as it was and the unsaved text kept.
 The editor writes entries itself only for its unnamed buffers, which are no
 server's document until they are saved.
 
+## Plugin panels: the browser's own (decided 2026-12-04)
+
+The server holds data; it does not host or draw a browser's UI. Today it
+does for plugin widget panels: `host/widgets.rs` runs each browser panel
+with the editor's `PanelHost` on a server thread, lays it out in character
+cells and answers the `widget.*` ops with the cells to draw, so every key
+and click goes to the server and back and a plugin's dialog in the browser
+looks like terminal text. That goes.
+
+The browser gets a widget runtime of its own. The plugin (already in the
+page), its panels' state and their drawing all live in the page: the
+browser reads the plugin's widget spec and draws real controls with `tree`,
+laid out by CSS. `host/widgets.rs` and the `widget.*` ops are removed.
+
+| Option | What it is | Outcome |
+|---|---|---|
+| A | The editor's widget code (`fresh-ui`, which depends on no backend, and the panel host) compiled to wasm, its draw list turned into page elements | Rejected: one implementation, but laid out in character cells, so controls sit on a grid rather than in CSS layout |
+| B | A browser-native widget runtime | Chosen: native look, layout and input (input methods, text selection, screen readers), no round trip |
+
+The cost accepted: widget behaviour (focus, keys, list and tree navigation,
+toolbar wrapping, dragging) exists in the editor and in the browser, and
+new widget features are written in both. What the server lays out for
+browser panels today goes with it: sidebar sections, floating panels,
+dragging in trees and boards, multi-row toolbars, the `pickFile` folder
+browser (`browse.*`); page panels are to be weighed against this too.
+
 ## Known gaps
 
 - Files whose text is not UTF-8, and huge files (read as they are viewed),
