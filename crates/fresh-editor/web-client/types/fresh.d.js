@@ -43,7 +43,7 @@
  *   | {op: "widget.tick", args: {}} */
 // A plugin's widget panel as this client's widget runtime reads it
 // (widget_spec.js, from `plugins/lib/widgets.ts`' builders): the kinds the
-// orchestrator plugin uses. `key` is "" for a widget given none.
+// orchestrator and workboard plugins use. `key` is "" for a widget given none.
 /** type WSpec =
  *   | {kind: "row", key: String, children: WSpec[], wrap: Boolean, justifyEnd: Boolean}
  *   | {kind: "col", key: String, children: WSpec[]}
@@ -60,7 +60,21 @@
  *   | {kind: "tree", key: String, nodes: WNode[], itemKeys: String[], selectedIndex: Number, visibleRows: Number, expandedKeys: String[], checkable: Boolean, itemHeight: Number, cardBorders: Boolean, indentCols: Number, toggleOnClick: Boolean}
  *   | {kind: "text", key: String, value: String, cursorByte: Number, label: String, placeholder: String, rows: Number, minRows: Number, maxRows: Number, fieldWidth: Number, fullWidth: Boolean, completions: String[], labelWidth: Number, readOnly: Boolean, combo: Boolean}
  *   | {kind: "labeledSection", key: String, label: String, child: WSpec, widthPct: Number, widthCols: Number, hoverStyle: Style | Null}
+ *   | {kind: "board", key: String, columns: WColumn[], selected: String}
  *   | {kind: "overlay", key: String, child: WSpec} */
+// A board's column: its key (what `move` names it by), its heading, the
+// theme key of the rule under it ("" for the border's colour), what an
+// empty one says, and its cards.
+/** type WColumn = {
+ *   key: String,
+ *   heading: Entry,
+ *   accent: String,
+ *   emptyText: String,
+ *   cards: WCard[],
+ * } */
+// A board's card: its key (unique on the board), its lines, and whether
+// it can be dragged to another place.
+/** type WCard = {key: String, lines: Entry[], draggable: Boolean} */
 // A tree's node: its row, how deep it is, whether it has children, its
 // check box (none: no box), the rows under it, and the plugin's action of
 // its hover `⋯` (none: none).

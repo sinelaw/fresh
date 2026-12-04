@@ -2,7 +2,8 @@
 // library's memory backend: a plugin's spec drawn as controls, the keys
 // routed as the editor routes a panel's (its mode's shortcuts, the focused
 // control, the panel's own, its mode's other keys, then the editor), the
-// events its plugin hears, and its mutations and commands.
+// events its plugin hears, and its mutations and commands; a board's
+// columns of cards and its keys.
 //
 // Run: node --test crates/fresh-editor/web-client/app/test/
 
@@ -13,13 +14,13 @@ import { Chrome } from "../js/chrome.js";
 import { memoryBackend, blankEvent } from "../tree/memory.js";
 
 // A runtime whose plugin events, editor keys and mode keys are kept: an
-// entry is a string or `{text}`, a key named by its `key`.
+// entry is a string or `{text, inline?}`, a key named by its `key`.
 function rig(modes = new Map()) {
   const heard = [];
   const editorKeys = [];
   const runtime = new WidgetRuntime({
     hear: (_plugin, e) => { heard.push([e.widget_key, e.event_type, e.payload]); },
-    entries: (vs) => vs.map((v) => ({ text: typeof v === "string" ? v : String(v.text ?? ""), props: {}, style: null, inline: [] })),
+    entries: (vs) => vs.map((v) => ({ text: typeof v === "string" ? v : String(v.text ?? ""), props: {}, style: null, inline: typeof v === "string" ? [] : v.inline ?? [] })),
     modeKeys: (mode) => modes.get(mode) ?? [],
     keyName: (e) => e.key,
     typed: (e) => (e.key.length === 1 && !e.ctrlKey ? e.key : ""),
@@ -71,7 +72,7 @@ test("a spec is drawn as its controls, its focus on the first that takes it", ()
 
 test("a kind this client does not draw is refused, with what it was", () => {
   const r = rig();
-  assert.throws(() => r.runtime.spec({ kind: "board" }), /"board" widget is not drawn/);
+  assert.throws(() => r.runtime.spec({ kind: "dualList" }), /"dualList" widget is not drawn/);
   assert.throws(() => r.runtime.spec({ kind: "button", label: 3 }), /label is not a string/);
 });
 
@@ -216,4 +217,100 @@ test("a chord of the panel's mode is held key by key, and its command runs; a ke
   press(mem, "z");
   press(mem, "q");
   assert.deepEqual(ran, ["collapse_all", "quit"]);
+});
+
+// A board: "todo" [a, b, c], "empty" [] and "done" [d], the cards
+// draggable unless `fixed`.
+function boardSpec(fixed = false, cols = [["todo", ["a", "b", "c"]], ["empty", []], ["done", ["d"]]]) {
+  return {
+    kind: "board", key: "board",
+    columns: cols.map(([key, cards]) => ({
+      key, heading: { text: key.toUpperCase() }, ...(key === "empty" ? { emptyText: "Nothing yet" } : {}),
+      cards: cards.map((c) => ({ key: c, lines: [{ text: `card ${c}` }, { text: "2 days" }], draggable: !fixed })),
+    })),
+  };
+}
+// The text under node `n`.
+const textOf = (mem, n) => n.text + n.children.map((i) => textOf(mem, mem.nodes()[i])).join("");
+// Each column's heading and what it draws.
+const columns = (mem) => live(mem, "wboard-col").map((col) => {
+  const under = (cls) => live(mem, cls).filter((n) => { for (let p = n.parent; p >= 0; p = mem.nodes()[p].parent) if (mem.nodes()[p] === col) return true; return false; });
+  return [textOf(mem, under("wboard-head")[0]), [...under("wboard-card").map((n) => textOf(mem, n).split("2 days")[0] + (n.cls.includes("sel") ? "*" : "")), ...under("wboard-empty").map((n) => `(${n.text})`)]];
+});
+
+test("a board draws its columns side by side, each a heading and its cards; an empty one says so; the first card is the selection", () => {
+  const { p, mem } = pane(rig(), boardSpec());
+  assert.equal(p.focus, "board");
+  assert.deepEqual(columns(mem), [["TODO", ["card a*", "card b", "card c"]], ["EMPTY", ["(Nothing yet)"]], ["DONE", ["card d"]]]);
+});
+
+test("a board's keys: ↑/↓, Home/End in a column, ←/→ to the next that has cards and back to the card left, Enter opens", () => {
+  const r = rig();
+  const { mem } = pane(r, boardSpec());
+  for (const k of ["Down", "Right", "Left", "End", "Home", "Up", "Enter"]) press(mem, k);
+  assert.deepEqual(r.heard, [
+    ["board", "select", { key: "b", column: "todo" }],
+    ["board", "select", { key: "d", column: "done" }],
+    ["board", "select", { key: "b", column: "todo" }],
+    ["board", "select", { key: "c", column: "todo" }],
+    ["board", "select", { key: "a", column: "todo" }],
+    ["board", "activate", { key: "a", column: "todo" }],
+  ]);
+  press(mem, "Left");
+  assert.deepEqual(r.editorKeys, [], "a wall: the key goes on to the panel, which has nowhere else to go");
+  assert.deepEqual(columns(mem)[0][1], ["card a*", "card b", "card c"]);
+});
+
+test("Shift+arrows ask the plugin to move a draggable card; the selection stays on the card where the plugin puts it", () => {
+  const r = rig();
+  const { p, mem } = pane(r, boardSpec());
+  press(mem, "Down");
+  press(mem, "S-Right");
+  press(mem, "S-Up");
+  press(mem, "S-Left");
+  assert.deepEqual(r.heard.slice(1), [
+    ["board", "move", { key: "b", from: "todo", to: "empty", index: 0 }],
+    ["board", "move", { key: "b", from: "todo", to: "todo", index: 0 }],
+  ], "into the empty column; no column left of the first");
+  // The plugin makes the move and sends the board again.
+  p.update(r.runtime.spec(boardSpec(false, [["todo", ["a", "c"]], ["empty", ["b"]], ["done", ["d"]]])));
+  assert.deepEqual(columns(mem).map((c) => c[1]), [["card a", "card c"], ["card b*"], ["card d"]]);
+  press(mem, "Right");
+  assert.deepEqual(r.heard.at(-1), ["board", "select", { key: "d", column: "done" }]);
+  // A card that cannot be dragged is not moved: the key goes on.
+  const fr = rig();
+  const f = pane(fr, boardSpec(true));
+  press(f.mem, "S-Down");
+  assert.deepEqual([fr.heard, fr.editorKeys], [[], ["S-Down"]]);
+});
+
+test("a click selects a card, which the plugin hears; a double click opens it; the plugin's setSelectedKey selects one unheard", () => {
+  const r = rig();
+  const { p, mem } = pane(r, boardSpec(true));
+  press(mem, "End");
+  assert.ok(mem.fire("wboard-card", "mousedown", blankEvent()));
+  assert.ok(mem.fire("wboard-card", "dblclick", blankEvent()));
+  assert.deepEqual(r.heard.slice(1), [["board", "select", { key: "a", column: "todo" }], ["board", "activate", { key: "a", column: "todo" }]]);
+  r.runtime.mutate(p, { kind: "setSelectedKey", widgetKey: "board", key: "d" });
+  assert.equal(r.heard.length, 3);
+  assert.deepEqual(columns(mem)[2][1], ["card d*"]);
+  press(mem, "Left");
+  assert.deepEqual(r.heard.at(-1), ["board", "select", { key: "a", column: "todo" }]);
+});
+
+test("a board with no cards keeps the keys it would move with", () => {
+  const r = rig();
+  const { mem } = pane(r, boardSpec(false, [["todo", []], ["done", []]]));
+  for (const k of ["Down", "Right", "S-Left", "End"]) press(mem, k);
+  press(mem, "C-k");
+  assert.deepEqual(r.editorKeys, ["C-k"]);
+  assert.deepEqual(r.heard, []);
+});
+
+test("an entry's plain text around a styled part is all drawn, each piece its own span", () => {
+  const bold = { fg: null, bg: null, bold: true, italic: false, underline: false, strike: false, mono: false, extendToLineEnd: false, reverse: false, url: null };
+  const { mem } = pane(rig(), { kind: "raw", entries: [{ text: "one two three", inline: [{ start: 4, end: 7, style: bold }] }] });
+  const [line] = live(mem, "wline");
+  assert.equal(textOf(mem, line), "one two three");
+  assert.deepEqual(line.children.map((i) => [mem.nodes()[i].text, mem.nodes()[i].attrs.find((a) => a.key === "style")?.value ?? ""]), [["one ", ""], ["two", "font-weight:bold;"], [" three", ""]]);
 });

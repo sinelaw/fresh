@@ -1,7 +1,7 @@
 // A plugin's panel as the page's widget runtime draws it (app/js/
 // widget_runtime.js), driven with the real pointer and keyboard: a tree
-// row dragged onto another, and a chord of the panel's mode typed key by
-// key. The runtime's host here keeps what the plugin hears
+// row dragged onto another, a board's card dragged to another column (and
+// let go off the board), and a chord of the panel's mode typed key by key. The runtime's host here keeps what the plugin hears
 // (`window.heard`), the mode's commands run (`window.ran`) and the keys
 // left to the editor (`window.passed`).
 import { test, expect, useServer, Editor } from "./fixtures.mjs";
@@ -79,5 +79,42 @@ test("a chord of the panel's mode is held key by key, and its command runs", asy
   expect(await page.evaluate(() => window.passed)).toEqual(["C-x"]);
   await page.keyboard.press("Enter");
   expect(await heard(page)).toEqual([{ type: "activate", payload: {} }]);
+  expect(ed.consoleErrors).toEqual([]);
+});
+
+test("a board's card dragged to another column is a move there; let go off the board, it is back where it was", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await ed.goto();
+  const card = (k) => ({ key: k, lines: [{ text: k }], draggable: true });
+  await mountPanel(page, {
+    kind: "board", key: "b",
+    columns: [
+      { key: "todo", heading: { text: "Todo" }, cards: [card("a"), card("b")] },
+      { key: "done", heading: { text: "Done" }, cards: [card("c")] },
+    ],
+  }, []);
+  const host = page.locator("#e2e-widget-host");
+  const at = async (k) => { const b = await host.locator(".wboard-card", { hasText: new RegExp(`^${k}$`) }).boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2]; };
+  // "a" onto "c": the gap opens before "c", and the drop says so.
+  const [ax, ay] = await at("a");
+  await page.mouse.move(ax, ay);
+  await page.mouse.down();
+  const [cx, cy] = await at("c");
+  await page.mouse.move(cx, cy, { steps: 8 });
+  await expect(host.locator(".wboard-col").nth(1).locator(".wboard-gap.landing")).toHaveCount(1);
+  await expect(host.locator(".wboard-col").nth(0).locator(".wboard-gap.ring")).toHaveCount(1);
+  await page.mouse.up();
+  await expect.poll(async () => (await heard(page)).filter((e) => e.type === "move")).toEqual([{ type: "move", payload: { key: "a", from: "todo", to: "done", index: 0 } }]);
+  // "b" taken off the board and let go there: no move, and it is drawn
+  // where it was.
+  const [bx, by] = await at("b");
+  await page.mouse.move(bx, by);
+  await page.mouse.down();
+  await page.mouse.move(bx, by + 60, { steps: 4 });
+  await page.mouse.move(600, 500, { steps: 8 });
+  await page.mouse.up();
+  await expect(host.locator(".wboard-gap")).toHaveCount(0);
+  expect((await heard(page)).filter((e) => e.type === "move").length).toBe(1);
+  await expect(host.locator(".wboard-col").nth(0).locator(".wboard-card", { hasText: /^b$/ })).toHaveCount(1);
   expect(ed.consoleErrors).toEqual([]);
 });

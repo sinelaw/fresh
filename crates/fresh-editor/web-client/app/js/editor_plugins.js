@@ -47,7 +47,7 @@ const PICTURE_ORDER = -2147483648;
 
 // The editor's plugins that run here.
 /** const RUNS: Set<String> */
-export const RUNS = new Set(["welcome_screen", "git_explorer", "merge_conflict", "search_replace", "git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel", "git_log", "compare_files", "code-tour", "markdown_compose", "markdown_toc", "image_viewer", "audit_mode", "live_diff"]);
+export const RUNS = new Set(["welcome_screen", "git_explorer", "merge_conflict", "search_replace", "git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel", "git_log", "compare_files", "code-tour", "markdown_compose", "markdown_toc", "image_viewer", "audit_mode", "live_diff", "workboard"]);
 
 // The window a plugin runs in: the workspace this client views (the
 // editor's windows are the server's workspaces). Plugins run only in one.

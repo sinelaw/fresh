@@ -287,6 +287,34 @@ body {
 .wtree.dragging, .wtree.dragging * { cursor: grabbing; }
 .wtree-row.lifted { opacity: .5; }
 .wtree-row.drop-target { outline: 1px solid var(--accent); outline-offset: -1px; }
+/* A board: its columns side by side, each scrolling its cards on its own.
+   A dragged card leaves a ring of its size; where it would land a gap
+   opens (its lines dimmed in it), and the gaps it leaves close. */
+/* The columns holding a board grow with it, to the panel's height. */
+.wcol:has(.wboard) { flex: 1 1 auto; }
+.wboard { flex: 1 1 auto; display: flex; gap: 2ch; min-height: 0; min-width: 0; outline: none; }
+.wboard-col { flex: 1 1 0; min-width: 6ch; min-height: 0; display: flex; flex-direction: column; }
+.wboard-head { display: block; white-space: pre; overflow: hidden; text-overflow: ellipsis; font-weight: bold; }
+.wboard-rule { border-bottom: 1px solid var(--border); margin: 2px 0 4px; }
+.wboard-body { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 4px; padding-right: 2px; }
+.wboard-empty { color: var(--muted); font-style: italic; padding-left: 1ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wboard-card { flex: 0 0 auto; border: 1px solid var(--border); border-radius: 4px; padding: 2px 1ch; cursor: pointer; user-select: none; }
+.wboard-card.draggable { cursor: grab; }
+.wboard:not(.dragging) .wboard-card:hover { background: var(--hover-bg); }
+.wboard-card.sel { border-color: var(--accent); background: var(--sel-inactive-bg); }
+.wboard.focused .wboard-card.sel, .wboard:focus .wboard-card.sel { background: var(--sel-bg); color: var(--sel-fg); }
+.wboard.dragging, .wboard.dragging * { cursor: grabbing; }
+.wboard-gap { flex: 0 0 auto; display: grid; grid-template-rows: 1fr; }
+.wboard-clip { min-height: 0; overflow: hidden; }
+.wboard-ghost { border: 1px dashed var(--border); border-radius: 4px; padding: 2px 1ch; }
+.wboard-gap.ring .wboard-ghost > *, .wboard-gap.closing .wboard-ghost > * { visibility: hidden; }
+.wboard-gap.landing .wboard-ghost { border-color: var(--accent); }
+.wboard-gap.landing .wline { opacity: .45; }
+.wboard-gap.landing { animation: wboard-open 160ms ease-out; }
+.wboard-gap.closing { animation: wboard-close 160ms ease-out forwards; }
+@keyframes wboard-open { from { grid-template-rows: 0fr; } to { grid-template-rows: 1fr; } }
+@keyframes wboard-close { from { grid-template-rows: 1fr; } to { grid-template-rows: 0fr; } }
+@media (prefers-reduced-motion: reduce) { .wboard-gap.landing, .wboard-gap.closing { animation-duration: 1ms; } }
 .panel-dialog { position: fixed; top: 12vh; left: 50%; transform: translateX(-50%); width: min(820px, 92vw); max-height: 70vh; border: 1px solid var(--popup-border); box-shadow: 0 8px 24px var(--shadow); }
 .backdrop { position: fixed; inset: 0; background: var(--shadow); z-index: 20; }
 .ui-row { display: flex; gap: 6px; align-items: center; min-width: 0; }

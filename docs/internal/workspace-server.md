@@ -183,10 +183,14 @@ its mode's other keys, then the panel's place (a dialog keeps a key,
 the dock gives a chord on to the editor, a pane keeps a character and
 gives the editor another key). The plugins already running in the
 browser with pane and floating panels (welcome_screen, git_log,
-code-tour, audit_mode, search_replace) run on it too.
+code-tour, audit_mode, search_replace) run on it too, and workboard,
+whose Board lens is the runtime's board: the editor's selection by card
+key, its keys (fresh-editor-core `widgets/kinds/board.rs`) and its drag
+(src/app/board_motion.rs: the ring where the card was, the landing gap
+opening and the gaps closing, the card drawn where it was dropped until
+the plugin sends the board again), the gaps' motion a CSS animation.
 
-Not built: the kinds board, dualList, number, popup, component,
-windowEmbed. workboard (a board) has left the browser's set.
+Not built: the kinds dualList, number, popup, component, windowEmbed.
 
 Open: sidebar sections (markdown_toc) and prompt toolbars (git_grep,
 live_grep) are still laid out by the server (`widgets.js`, `widget.*`);

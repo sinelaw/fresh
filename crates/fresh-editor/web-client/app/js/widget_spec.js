@@ -4,10 +4,10 @@
 // field missing is at the builder's default; a field of the wrong type, or
 // a kind the runtime does not draw, is refused with what it was.
 //
-// The runtime draws the kinds the orchestrator plugin uses (decided
-// 2026-12-04, docs/internal/workspace-server.md "Plugin panels"); the
-// others (board, dualList, number, popup, component, windowEmbed) are
-// refused here.
+// The runtime draws the kinds the orchestrator and workboard plugins use
+// (decided 2026-12-04, docs/internal/workspace-server.md "Plugin
+// panels"); the others (dualList, number, popup, component, windowEmbed)
+// are refused here.
 
 import { viewOf } from "#plugin-scope";
 
@@ -78,7 +78,7 @@ function styleIn(o, k) {
   };
 }
 
-// One entry (a tree node's row) laid out as the editor lays it out.
+// One entry (a tree node's row, a board column's heading) laid out as the editor lays it out.
 /** function entryOf(host: SpecHost, v: PluginValue) => Entry */
 function entryOf(host, v) {
   for (const e of host.entries([v])) return e;
@@ -160,6 +160,17 @@ export function specOf(host, v) {
       fieldWidth: num(o, "fieldWidth", 0), fullWidth: flag(o, "fullWidth", false), completions: strings(o, "completions"),
       labelWidth: num(o, "labelWidth", 0), readOnly: flag(o, "readOnly", false), combo: flag(o, "combo", false),
     };
+  }
+  if (kind === "board") {
+    const columns = items(o, "columns").map((c) => {
+      const f = fieldsOf(c, "a board column");
+      const cards = items(f, "cards").map((x) => {
+        const d = fieldsOf(x, "a board card");
+        return { key: text(d, "key", ""), lines: host.entries(items(d, "lines")), draggable: flag(d, "draggable", false) };
+      });
+      return { key: text(f, "key", ""), heading: entryOf(host, f.heading ?? bad("a board column has no heading")), accent: text(f, "accent", ""), emptyText: text(f, "emptyText", "nothing here"), cards };
+    });
+    return { kind: "board", key, columns, selected: text(o, "selected", "") };
   }
   if (kind === "labeledSection") {
     return { kind: "labeledSection", key, label: text(o, "label", ""), child: child("child"), widthPct: num(o, "widthPct", 0), widthCols: num(o, "widthCols", 0), hoverStyle: styleIn(o, "hoverStyle") };

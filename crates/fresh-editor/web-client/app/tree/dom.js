@@ -501,6 +501,10 @@ export function elementBackend(root) {
         // Scrolling a node that is not in the document yet is ignored.
         if (el.isConnected) scroll();
         else requestAnimationFrame(() => scroll());
+      } else if (typeof Reflect.get(el, k) === "boolean") {
+        // A flag (readOnly, indeterminate, …): "true" sets it, anything else clears it (the string
+        // "false" stored as it is would be truthy, and set it).
+        if (Reflect.get(el, k) !== (v === "true")) Reflect.set(el, k, v === "true");
       } else if (Reflect.get(el, k) !== v) {
         // Any other property, by its name (a record is read by a name written out, so through
         // Reflect). A store strict code refuses (a read-only property) throws, as `el[k] = v` does.

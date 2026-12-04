@@ -22,6 +22,7 @@
 import { Chrome } from "./chrome.js";
 import { elementBackend } from "../tree/dom.js";
 import { drawnOf, cssOf } from "./paint.js";
+import { color } from "./highlight.js";
 import { byteLen, byteToIdx } from "./utf8.js";
 import { specOf } from "./widget_spec.js";
 import { viewOf } from "#plugin-scope";
@@ -71,6 +72,47 @@ import { viewOf } from "#plugin-scope";
 // "" — over no row), and whether it has strayed from where it was pressed.
 /** type Drag = {tree: String, key: String, index: Number, target: String, strayed: Boolean} */
 
+// A place on a board: a column (by its key) and an index among its cards
+// with the dragged one taken out, what `move` says.
+/** type Place = {column: String, index: Number} */
+// Where a card is on a board: its column's index, its index there, its key.
+/** type At = {column: Number, index: Number, key: String} */
+// A gap closing (numbered, so a timer ends the one it began).
+/** type Slide = {at: Place, n: Number} */
+// A card dragged on a board, and what still moves after it: the card as
+// it was picked up and where from; whether the pointer has taken it off
+// its place (it is drawn as the gap it left); the place the pointer is
+// over (none: off the board); where the gap is open, the gaps closing;
+// where it was dropped, drawn there until the plugin sends the board
+// again; whether it has been let go.
+/** type Motion = {
+ *   board: String,
+ *   card: WCard,
+ *   source: Place,
+ *   lifted: Boolean,
+ *   over: Place[],
+ *   target: Place[],
+ *   closing: Slide[],
+ *   dropped: Place[],
+ *   released: Boolean,
+ * } */
+// What a board's column draws at one place: a card (`gap` ""), or the gap
+// a dragged card left ("ring"), opens where it would land ("landing") or
+// closes behind it ("closing") — the card's lines in it, to be its height.
+/** type Laid = {card: WCard, gap: String, place: Place} */
+// Something laid into a column at a place: the lowest `order` first among
+// those at one place.
+/** type Insert = {place: Place, order: Number, item: Laid} */
+
+// How long a board's gap takes to open or close (as style.css has it),
+// and how long a dropped card is drawn where it was dropped when the
+// plugin does not send the board again, in ms.
+const SLIDE = 160;
+const SETTLE = 1500;
+
+/** function samePlace(a: Place, b: Place) => Boolean */
+function samePlace(a, b) { return a.column === b.column && a.index === b.index; }
+
 /** function clamp(n: Number, lo: Number, hi: Number) => Number */
 function clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }
 // The entries of `m` keyed by none of `keys` dropped.
@@ -91,13 +133,14 @@ function entryView(b, key, cls, e) {
   const cuts = [0, len];
   for (const p of e.inline) { cuts.push(clamp(p.start, 0, len)); cuts.push(clamp(p.end, 0, len)); }
   const at = [...new Set(cuts)].sort((x, y) => x - y);
-  for (let i = 0; i + 1 < at.length; i++) {
+  // An element has one text: all of it, or a span for each piece.
+  if (e.inline.length === 0) b.text(e.text);
+  else for (let i = 0; i + 1 < at.length; i++) {
     const from = at[i], to = at[i + 1];
     const s = e.text.slice(byteToIdx(e.text, from), byteToIdx(e.text, to));
     const parts = e.inline.filter((p) => p.start <= from && p.end >= to);
-    if (parts.length === 0) { b.text(s); continue; }
     b.leaf("span", `p${i}`, "", s);
-    b.attr("style", parts.map((p) => cssOf(drawnOf(p.style))).join(""));
+    if (parts.length > 0) b.attr("style", parts.map((p) => cssOf(drawnOf(p.style))).join(""));
   }
   b.close();
 }
@@ -164,6 +207,21 @@ export class PluginPanel {
     this.moving = new Map();
     /** this.drag: Drag[] */
     this.drag = noDrag();
+    // Each board's selected card, by the board's key, and the card ←/→
+    // last left on it (`→` then `←` comes back to it).
+    /** this.cards: Map<String, String> */
+    this.cards = new Map();
+    /** this.back: Map<String, String> */
+    this.back = new Map();
+    // A card's drag on a board (a list of at most one), and the number of
+    // the last gap set closing.
+    /** this.motion: Motion[] */
+    this.motion = [];
+    this.slides = 0;
+    // A board's cards' height, by its key, and each of its columns', by
+    // "board\0column", as last laid out (px): what a page of cards is.
+    /** this.sizes: Map<String, Number> */
+    this.sizes = new Map();
     // The list or tree whose selection is to be scrolled into view on the
     // next draw ("" for none).
     this.reveal = "";
@@ -224,7 +282,13 @@ export class PluginPanel {
     prune(this.choice, keys);
     prune(this.completions, keys);
     prune(this.moving, keys);
+    prune(this.cards, keys);
+    prune(this.back, keys);
     for (const k of [...this.touched]) if (!keys.has(k)) this.touched.delete(k);
+    // The plugin has sent the board again since a card was dropped: the
+    // card is where the plugin has put it.
+    this.motion = this.motion.filter((m) => keys.has(m.board));
+    for (const m of this.motion) { m.dropped = []; this.settled(m); }
     this.seed(s);
     this.refocus();
     if (!keys.has(this.open)) this.open = "";
@@ -265,7 +329,7 @@ export class PluginPanel {
 
   // The widgets that take the focus, in order (Tab's ring): keyed; a
   // button enabled and focusable, a toggle enabled, a list focusable, a
-  // field, a dropdown, a radio group and a tree always.
+  // field, a dropdown, a radio group, a tree and a board always.
   /** method ring() => String[] */
   ring() {
     /** const walk: (WSpec) => String[] */
@@ -276,7 +340,7 @@ export class PluginPanel {
       if (s.kind === "button") return s.focusable && !s.disabled ? [s.key] : [];
       if (s.kind === "toggle") return s.disabled ? [] : [s.key];
       if (s.kind === "list") return s.focusable ? [s.key] : [];
-      if (s.kind === "dropdown" || s.kind === "radio" || s.kind === "text" || s.kind === "tree") return [s.key];
+      if (s.kind === "dropdown" || s.kind === "radio" || s.kind === "text" || s.kind === "tree" || s.kind === "board") return [s.key];
       return [];
     };
     return walk(this.spec);
@@ -537,6 +601,7 @@ export class PluginPanel {
     if (s.kind === "dropdown") { this.dropdown(b, c, s, id); return; }
     if (s.kind === "text") { this.text(b, c, s, id); return; }
     if (s.kind === "list") { this.list(b, c, s, id); return; }
+    if (s.kind === "board") { this.board(b, c, s, id); return; }
     this.tree(b, c, s, id);
   }
 
@@ -953,6 +1018,384 @@ export class PluginPanel {
     }
   }
 
+  // ------------------------------------------------------------ boards
+
+  // Where card `key` is on board `s` (a list of at most one).
+  /** method locate(s: WSpec, key: String) => At[] */
+  locate(s, key) {
+    if (s.kind !== "board") return [];
+    for (let c = 0; c < s.columns.length; c++) {
+      const i = s.columns[c].cards.findIndex((x) => x.key === key);
+      if (i >= 0) return [{ column: c, index: i, key }];
+    }
+    return [];
+  }
+
+  // Board `s`'s selected card, wherever it is now: the one chosen while
+  // it is on the board, else the spec's while it is, else the first card
+  // (none, on a board of no cards).
+  /** method cardAt(s: WSpec) => At[] */
+  cardAt(s) {
+    if (s.kind !== "board") return [];
+    const chosen = this.locate(s, this.cards.get(s.key) ?? "");
+    if (chosen.length > 0) return chosen;
+    const seed = s.selected === "" ? [] : this.locate(s, s.selected);
+    if (seed.length > 0) return seed;
+    for (const col of s.columns) for (const card of col.cards.slice(0, 1)) return this.locate(s, card.key);
+    return [];
+  }
+
+  // Card `key` of board `s` chosen by a press, a drop or the plugin
+  // (unheard): the card ←/→ last left forgotten. Whether it is there.
+  /** method chooseCard(s: WSpec, key: String) => Boolean */
+  chooseCard(s, key) {
+    if (this.locate(s, key).length === 0) return false;
+    this.cards.set(s.key, key);
+    this.back.delete(s.key);
+    this.touched.add(s.key);
+    return true;
+  }
+
+  // Board `s`'s selection moved from `from` to `to` by a key: the plugin
+  // hears it when it moved. `back`: the card a step across left ("" keeps
+  // the one recorded).
+  /** method moveCard(s: WSpec, from: At, to: At, back: String) => Undefined */
+  moveCard(s, from, to, back) {
+    if (s.kind !== "board") return;
+    if (back !== "") this.back.set(s.key, back);
+    this.cards.set(s.key, to.key);
+    this.touched.add(s.key);
+    this.reveal = s.key;
+    if (from.key !== to.key) this.emit(s.key, "select", { key: to.key, column: s.columns[to.column].key });
+    this.redraw();
+  }
+
+  // The card `delta` columns from `at`, in the next column that has
+  // cards: the one a step across came from when it is there, else the
+  // one at the nearest height (none at a wall).
+  /** method across(s: WSpec, at: At, delta: Number) => At[] */
+  across(s, at, delta) {
+    if (s.kind !== "board") return [];
+    const back = this.back.get(s.key) ?? "";
+    for (let c = at.column + delta; c >= 0 && c < s.columns.length; c += delta) {
+      const cards = s.columns[c].cards;
+      if (cards.length === 0) continue;
+      const b = cards.findIndex((x) => x.key === back);
+      const i = b >= 0 ? b : Math.min(at.index, cards.length - 1);
+      return [{ column: c, index: i, key: cards[i].key }];
+    }
+    return [];
+  }
+
+  // The move Shift+`dir` asks of card `at`: into the column beside (an
+  // empty one too) at its height, or one place up or down in its own;
+  // none at a wall.
+  /** method shiftedTo(s: WSpec, at: At, dir: String) => Place[] */
+  shiftedTo(s, at, dir) {
+    if (s.kind !== "board") return [];
+    if (dir === "Left" || dir === "Right") {
+      const c = at.column + (dir === "Right" ? 1 : -1);
+      if (c < 0 || c >= s.columns.length) return [];
+      return [{ column: s.columns[c].key, index: Math.min(at.index, s.columns[c].cards.length) }];
+    }
+    const i = at.index + (dir === "Down" ? 1 : -1);
+    if (i < 0 || i >= s.columns[at.column].cards.length) return [];
+    return [{ column: s.columns[at.column].key, index: i }];
+  }
+
+  // The cards a page of column `column` of board `s` moves: those it
+  // shows, less one (the card at the edge stays in view).
+  /** method cardsPerPage(s: WSpec, column: String) => Number */
+  cardsPerPage(s, column) {
+    const shown = this.sizes.get(`${s.key}\0${column}`) ?? 0, card = this.sizes.get(s.key) ?? 0;
+    return card > 0 ? Math.max(1, Math.floor(shown / card) - 1) : 1;
+  }
+
+  // A key to board `s`, as the editor's board takes it: ↑/↓, PgUp/PgDn,
+  // Home/End move the selection in its column; ←/→ to the next column
+  // that has cards (at a wall the key passes on, for the focus to move);
+  // Shift+arrows ask the plugin to move a draggable card; Enter opens
+  // it. A board of no cards keeps the keys it would move with.
+  /** method boardKey(k: String, s: WSpec) => String */
+  boardKey(k, s) {
+    if (s.kind !== "board") return "pass";
+    const nav = ["Up", "Down", "Left", "Right", "Home", "End", "PageUp", "PageDown"];
+    const shifted = k.startsWith("S-") ? k.slice(2) : "";
+    const ats = this.cardAt(s);
+    if (ats.length === 0) return nav.includes(k) || nav.includes(shifted) ? "took" : "pass";
+    const at = ats[0];
+    const col = s.columns[at.column];
+    if (["Left", "Right", "Up", "Down"].includes(shifted)) {
+      if (!col.cards[at.index].draggable) return "pass";
+      for (const to of this.shiftedTo(s, at, shifted)) this.emit(s.key, "move", { key: at.key, from: col.key, to: to.column, index: to.index });
+      return "took";
+    }
+    if (k === "Left" || k === "Right") {
+      const to = this.across(s, at, k === "Right" ? 1 : -1);
+      if (to.length === 0) return "pass";
+      this.moveCard(s, at, to[0], at.key);
+      return "took";
+    }
+    const to = (i) => {
+      const j = clamp(i, 0, col.cards.length - 1);
+      this.moveCard(s, at, { column: at.column, index: j, key: col.cards[j].key }, "");
+      return "took";
+    };
+    const page = this.cardsPerPage(s, col.key);
+    if (k === "Up") return to(at.index - 1);
+    if (k === "Down") return to(at.index + 1);
+    if (k === "Home") return to(0);
+    if (k === "End") return to(col.cards.length - 1);
+    if (k === "PageUp") return to(at.index - page);
+    if (k === "PageDown") return to(at.index + page);
+    if (k === "Enter") { this.emit(s.key, "activate", { key: at.key, column: col.key }); return "took"; }
+    return "pass";
+  }
+
+  // What each column of board `s` draws: its cards, and while a card is
+  // dragged, the card and its gaps laid in (the plugin's board as it is,
+  // the card taken out of it and put where it is drawn).
+  /** method laid(s: WSpec) => Laid[][] */
+  laid(s) {
+    if (s.kind !== "board") return [];
+    const ms = this.motion.filter((m) => m.board === s.key);
+    const dragged = ms.map((m) => m.card.key);
+    /** const out: Laid[][] */
+    const out = s.columns.map((col) => col.cards.filter((x) => !dragged.includes(x.key)).map((card, index) => ({ card, gap: "", place: { column: col.key, index } })));
+    for (const m of ms) {
+      /** const inserts: Insert[] */
+      const inserts = [];
+      // The card: nowhere while it is off its place; where it was dropped
+      // until the plugin moves it; else where the plugin has it.
+      const held = this.locate(s, m.card.key);
+      const heldAt = held.map((a) => ({ column: s.columns[a.column].key, index: a.index }));
+      const card = held.map((a) => s.columns[a.column].cards[a.index]).at(0) ?? m.card;
+      const at = m.lifted ? [] : m.dropped.length > 0 && heldAt.some((h) => samePlace(h, m.source)) ? m.dropped : heldAt;
+      for (const p of at) inserts.push({ place: p, order: 1, item: { card, gap: "", place: p } });
+      if (m.lifted) inserts.push({ place: m.source, order: 0, item: { card: m.card, gap: "ring", place: m.source } });
+      for (const p of m.target) inserts.push({ place: p, order: 2, item: { card: m.card, gap: "landing", place: p } });
+      for (const g of m.closing) inserts.push({ place: g.at, order: 2, item: { card: m.card, gap: "closing", place: g.at } });
+      // The highest place first, so each leaves the places under it as
+      // they were.
+      inserts.sort((a, b) => b.place.index - a.place.index || b.order - a.order);
+      for (const ins of inserts) {
+        const ci = s.columns.findIndex((c) => c.key === ins.place.column);
+        if (ci < 0) continue;
+        const list = out[ci];
+        list.splice(Math.min(ins.place.index, list.length), 0, ins.item);
+      }
+    }
+    return out;
+  }
+
+  // The end of column `column` of board `s`: after its last card but the
+  // one dragged.
+  /** method endOf(s: WSpec, column: String) => Place[] */
+  endOf(s, column) {
+    if (s.kind !== "board") return [];
+    const dragged = this.motion.filter((m) => m.board === s.key).map((m) => m.card.key);
+    return s.columns.filter((c) => c.key === column).map((c) => ({ column, index: c.cards.filter((x) => !dragged.includes(x.key)).length }));
+  }
+
+  // A board: its columns side by side, each a heading, a rule in its
+  // accent and its cards, scrolling on its own.
+  /** method board(b: Builder, c: Chrome, s: WSpec, id: String) => Undefined */
+  board(b, c, s, id) {
+    if (s.kind !== "board") return;
+    const sel = this.cardAt(s).map((a) => a.key);
+    const dragging = this.motion.some((m) => m.board === s.key && m.lifted);
+    b.open("div", id, "wboard" + (this.focus === s.key ? " focused" : "") + (dragging ? " dragging" : ""));
+    b.attr("tabindex", "0");
+    if (s.key !== "") this.focusable(b, c, s.key);
+    const laid = this.laid(s);
+    s.columns.forEach((col, ci) => {
+      b.open("div", `col:${col.key}`, "wboard-col");
+      // Below its cards, a column is its end.
+      b.on("mousemove", (e) => { this.pointed(s, e, this.endOf(s, col.key)); });
+      entryView(b, "head", "wboard-head", col.heading);
+      b.leaf("div", "rule", "wboard-rule", "");
+      for (const accent of [color(col.accent === "" ? null : col.accent)]) if (accent !== null) b.style("border-color", accent);
+      b.open("div", "body", "wboard-body");
+      b.on("resize", (e) => { this.sizes.set(`${s.key}\0${col.key}`, e.targetHeight); });
+      const items = laid.at(ci) ?? [];
+      if (items.length === 0) b.leaf("div", "empty", "wboard-empty", col.emptyText);
+      for (const it of items) {
+        if (it.gap === "") this.cardView(b, c, s, col, it, sel.includes(it.card.key) && !dragging);
+        else this.gapView(b, s, it);
+      }
+      b.close();
+      b.close();
+    });
+    b.close();
+    if (this.reveal === s.key) this.reveal = "";
+  }
+
+  // A card of column `col` of board `s`: pressed, it is selected (a
+  // draggable one picked up); a double click opens it.
+  /** method cardView(
+   *   b: Builder,
+   *   c: Chrome,
+   *   s: WSpec,
+   *   col: WColumn,
+   *   it: Laid,
+   *   sel: Boolean,
+   * ) => Undefined */
+  cardView(b, c, s, col, it, sel) {
+    const card = it.card;
+    b.open("div", `c:${card.key}`, "wboard-card" + (sel ? " sel" : "") + (card.draggable ? " draggable" : ""));
+    if (sel && this.reveal === s.key) { b.prop("reveal", "true"); c.once(); }
+    b.on("resize", (e) => { this.sizes.set(s.key, e.targetHeight); });
+    b.on("mousedown", (e) => { this.cardPress(s, col.key, card, e); });
+    b.on("dblclick", (_e) => { this.emit(s.key, "activate", { key: card.key, column: col.key }); });
+    b.on("mousemove", (e) => { this.pointed(s, e, [it.place]); });
+    card.lines.forEach((e, i) => { entryView(b, `l${i}`, "wline", e); });
+    b.close();
+  }
+
+  // A gap a dragged card left, opens or closes: an outline of the card's
+  // size, as it would land (its lines dimmed) where it opens.
+  /** method gapView(b: Builder, s: WSpec, it: Laid) => Undefined */
+  gapView(b, s, it) {
+    b.open("div", `g:${it.place.column}:${it.place.index}`, `wboard-gap ${it.gap}`);
+    b.on("mousemove", (e) => { this.pointed(s, e, [it.place]); });
+    b.open("div", "clip", "wboard-clip");
+    b.open("div", "ghost", "wboard-ghost");
+    it.card.lines.forEach((e, i) => { entryView(b, `l${i}`, "wline", e); });
+    b.close();
+    b.close();
+    b.close();
+  }
+
+  // A press (`e`) on card `card` of column `column`: the board takes the
+  // focus; a card that cannot be dragged is selected at once, and the
+  // plugin hears it; a draggable one is picked up, and is that click
+  // when it is let go where it was pressed.
+  /** method cardPress(s: WSpec, column: String, card: WCard, e: Ev) => Undefined */
+  cardPress(s, column, card, e) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    if (this.focus !== s.key) this.focusOn(s.key, true);
+    else this.takeKeyboard();
+    if (!card.draggable) { this.clickCard(s, column, card.key); return; }
+    for (const at of this.locate(s, card.key)) {
+      /** const m: Motion */
+      const m = { board: s.key, card, source: { column, index: at.index }, lifted: false, over: [], target: [], closing: [], dropped: [], released: false };
+      m.over = [m.source];
+      this.motion = [m];
+      /** const move: (DomEvent<El>) => Undefined */
+      const move = (_m) => { this.settle(m, []); };
+      /** const up: (DomEvent<El>) => Undefined */
+      const up = (_u) => {
+        window.removeEventListener("mousemove", move);
+        window.removeEventListener("mouseup", up);
+        this.release(s, m);
+      };
+      window.addEventListener("mousemove", move);
+      window.addEventListener("mouseup", up);
+    }
+  }
+
+  // Card `key` of column `column` clicked: selected, and the plugin hears
+  // it.
+  /** method clickCard(s: WSpec, column: String, key: String) => Undefined */
+  clickCard(s, column, key) {
+    if (!this.chooseCard(s, key)) return;
+    this.emit(s.key, "select", { key, column });
+    this.redraw();
+  }
+
+  // The pointer over `place` of board `s` (none: no place) while a card
+  // is held there: settled here, so the page and the column under it do
+  // not take it for another.
+  /** method pointed(s: WSpec, e: Ev, place: Place[]) => Undefined */
+  pointed(s, e, place) {
+    for (const m of this.motion) {
+      if (m.board !== s.key || m.released) continue;
+      e.stopPropagation();
+      this.settle(m, place);
+    }
+  }
+
+  // Held card `m` over `place`: off its own place the first time, it is
+  // lifted; lifted, the gap opens where it is over.
+  /** method settle(m: Motion, place: Place[]) => Undefined */
+  settle(m, place) {
+    if (m.released) return;
+    m.over = place;
+    const off = place.some((p) => !samePlace(p, m.source));
+    const lifted = !m.lifted && off;
+    if (lifted) m.lifted = true;
+    if (!m.lifted) return;
+    if (this.retarget(m, place.filter((p) => !samePlace(p, m.source))) || lifted) this.redraw();
+  }
+
+  // The gap of `m` open at `to` (none: nowhere): the one open closes,
+  // one closing there opens again. Whether it moved.
+  /** method retarget(m: Motion, to: Place[]) => Boolean */
+  retarget(m, to) {
+    if (to.length === m.target.length && to.every((p, i) => samePlace(p, m.target[i]))) return false;
+    for (const t of m.target) this.closeGap(m, t);
+    m.closing = m.closing.filter((g) => !to.some((p) => samePlace(p, g.at)));
+    m.target = to;
+    return true;
+  }
+
+  // The gap of `m` at `at` closing: gone once it has.
+  /** method closeGap(m: Motion, at: Place) => Undefined */
+  closeGap(m, at) {
+    if (m.closing.some((g) => samePlace(g.at, at))) return;
+    this.slides += 1;
+    const n = this.slides;
+    m.closing.push({ at, n });
+    setTimeout(() => {
+      m.closing = m.closing.filter((g) => g.n !== n);
+      this.settled(m);
+      this.redraw();
+    }, SLIDE);
+  }
+
+  // A motion with nothing left to show is over.
+  /** method settled(m: Motion) => Undefined */
+  settled(m) {
+    if (m.released && m.closing.length === 0 && m.dropped.length === 0) this.motion = this.motion.filter((x) => x !== m);
+  }
+
+  // Held card `m` let go where the pointer is: back on its place before
+  // it ever left, the click it was; on another place of the board, the
+  // plugin hears `move`, the card is drawn there and is the selection,
+  // and the gap it left closes; anywhere else it is back where it was.
+  /** method release(s: WSpec, m: Motion) => Undefined */
+  release(s, m) {
+    if (m.released || s.kind !== "board") return;
+    const click = !m.lifted && m.over.some((p) => samePlace(p, m.source));
+    const to = m.over.filter((p) => !samePlace(p, m.source));
+    if (to.length === 0) {
+      this.retarget(m, []);
+      m.lifted = false;
+      m.released = true;
+      this.settled(m);
+      if (click) this.clickCard(s, m.source.column, m.card.key);
+      this.redraw();
+      return;
+    }
+    const at = to[0];
+    m.released = true;
+    m.lifted = false;
+    for (const t of m.target) if (!samePlace(t, at)) this.closeGap(m, t);
+    m.closing = m.closing.filter((g) => !samePlace(g.at, at));
+    m.target = [];
+    this.closeGap(m, m.source);
+    m.dropped = [at];
+    setTimeout(() => {
+      m.dropped = [];
+      this.settled(m);
+      this.redraw();
+    }, SETTLE);
+    this.chooseCard(s, m.card.key);
+    this.emit(s.key, "move", { key: m.card.key, from: m.source.column, to: at.column, index: at.index });
+    this.redraw();
+  }
+
   // ------------------------------------------------------------- keys
 
   // A key pressed in the panel (or given it by the page while it holds
@@ -1048,6 +1491,7 @@ export class PluginPanel {
       if (s.kind === "text") return this.fieldKey(k, ch, s);
       if (s.kind === "list") return this.listKey(k, s);
       if (s.kind === "tree") return this.treeKey(k, s);
+      if (s.kind === "board") return this.boardKey(k, s);
     }
     return "pass";
   }
@@ -1366,6 +1810,13 @@ export class WidgetRuntime {
     if (m.kind === "setSelectedIndex") {
       p.sel.set(key, m.index);
       p.reveal = key;
+    } else if (m.kind === "setSelectedKey") {
+      // A board's card, or a list's or tree's item, by its key.
+      for (const s of p.find(key)) {
+        if (s.kind === "board") p.chooseCard(s, m.item);
+        else if (s.kind === "list" || s.kind === "tree") { const i = s.itemKeys.indexOf(m.item); if (i >= 0) p.sel.set(key, i); }
+      }
+      p.reveal = key;
     } else if (m.kind === "setValue") {
       p.fields.set(key, { value: m.value, cursor: m.cursor < 0 ? byteLen(m.value) : Math.min(m.cursor, byteLen(m.value)) });
     } else if (m.kind === "setDropdown") {
@@ -1421,6 +1872,7 @@ export class WidgetRuntime {
  *   kind: String,
  *   key: String,
  *   index: Number,
+ *   item: String,
  *   value: String,
  *   cursor: Number,
  *   keys: String[],
@@ -1456,7 +1908,7 @@ function mutationOf(v) {
   const commit = o.commit;
   const c = commit === undefined ? null : viewOf(commit);
   return {
-    kind: str("kind"), key: str("widgetKey"), index: num("index", -1), value: str("value"), cursor: num("cursorByte", -1),
+    kind: str("kind"), key: str("widgetKey"), index: num("index", -1), item: str("key"), value: str("value"), cursor: num("cursorByte", -1),
     keys: strs("keys"), items: strs("items"), source: str("sourceKey"), commit: c !== null && c.kind === "boolean" && c.value,
   };
 }

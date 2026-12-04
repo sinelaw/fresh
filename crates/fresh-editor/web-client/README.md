@@ -279,10 +279,18 @@ trees), with the editor's widget behaviour: the keys routed as the
 editor routes a panel's (a chord of its mode held key by key, its
 shortcuts, the focused control, the panel's own keys, its mode's other
 keys, then the editor), the events its plugin hears, its mutations and
-commands. It draws the kinds the orchestrator plugin uses (row, col,
-hint bar, label, raw rows, toggle, dropdown, radio, button, spacer,
-divider, list, tree, text, labelled section, overlay); another kind
-(`board`, so not `workboard`) is refused. A sidebar section's body and a
+commands. It draws the kinds the orchestrator and workboard plugins use
+(row, col, hint bar, label, raw rows, toggle, dropdown, radio, button,
+spacer, divider, list, tree, text, labelled section, overlay, board);
+another kind (dualList, number, popup, component, windowEmbed) is
+refused. A board is the editor's: its columns side by side, each
+scrolling its cards; one selection across them that stays on its card
+wherever the plugin moves it (↑/↓, Home/End, PgUp/PgDn in a column,
+←/→ to the nearest card of the next column with cards and back to the
+one left, Enter or a double click to open); Shift+arrows and a drag ask
+the plugin to `move` a draggable card, the drag drawn as the editor
+draws it (a ring where the card was, a gap opening where it would land
+with its lines dimmed in it, the gaps it leaves closing). A sidebar section's body and a
 prompt's toolbar are still the server's to lay out and run (`widget.*`,
 below): `app/js/widgets.js` draws the cells it answers and sends the
 pointer, keys and typed text back. Either way the events go to the
