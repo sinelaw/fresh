@@ -1830,24 +1830,6 @@ impl Orchestrator {
                     json!(msg::Empty {})
                 }
             }
-            // The plugins' global state, in the editor's data folder, read
-            // and written by the editor's own code (the files every editor
-            // on the machine shares).
-            "global_state.get" | "global_state.set" => {
-                self.known(client)?;
-                let Some(dirs) = self.directories() else {
-                    fail!(Failed, "the editor's data folder cannot be found");
-                };
-                let fs = crate::model::filesystem::StdFileSystem;
-                if op == "global_state.get" {
-                    let _: msg::GlobalStateGet = args(op, m)?;
-                    json!(msg::GlobalState {
-                        state: crate::app::plugin_global_state::read_persisted_plugin_state(
-                            &fs,
-                            &dirs.data_dir,
-                            &dirs.data_dir,
-                        ),
-                    })
             // A document's file's view state, kept where and as the editor
             // keeps it per file (`view_state.rs`).
             "view_state.get" | "view_state.set" => {
@@ -1883,6 +1865,24 @@ impl Orchestrator {
                     json!(msg::Empty {})
                 }
             }
+            // The plugins' global state, in the editor's data folder, read
+            // and written by the editor's own code (the files every editor
+            // on the machine shares).
+            "global_state.get" | "global_state.set" => {
+                self.known(client)?;
+                let Some(dirs) = self.directories() else {
+                    fail!(Failed, "the editor's data folder cannot be found");
+                };
+                let fs = crate::model::filesystem::StdFileSystem;
+                if op == "global_state.get" {
+                    let _: msg::GlobalStateGet = args(op, m)?;
+                    json!(msg::GlobalState {
+                        state: crate::app::plugin_global_state::read_persisted_plugin_state(
+                            &fs,
+                            &dirs.data_dir,
+                            &dirs.data_dir,
+                        ),
+                    })
                 } else {
                     let r: msg::GlobalStateSet = args(op, m)?;
                     crate::app::plugin_global_state::write_plugin_state_keys(
@@ -3172,24 +3172,6 @@ mod tests {
         orch.shutdown();
     }
 
-    #[cfg(feature = "plugins")]
-    #[test]
-    fn clients_get_the_editors_plugins_compiled_with_their_strings() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("project");
-        std::fs::create_dir_all(&root).unwrap();
-        let dirs = crate::config_io::DirectoryContext::for_testing(&tmp.path().join("editor"));
-        let own = dirs.config_dir.join("plugins");
-        std::fs::create_dir_all(&own).unwrap();
-        std::fs::write(
-            own.join("hello.ts"),
-            "const editor = getEditor();\nconst n: number = 1;\neditor.setStatus(editor.t(\"hi\", { n: String(n) }));\n",
-        )
-        .unwrap();
-        std::fs::write(
-            own.join("hello.i18n.json"),
-            r#"{"en": {"hi": "Hello %{n}"}, "xx": {"hi": "Other"}}"#,
-        )
     #[test]
     fn a_virtual_buffers_language_is_the_file_its_name_stands_for() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3309,6 +3291,24 @@ mod tests {
         orch.shutdown();
     }
 
+    #[cfg(feature = "plugins")]
+    #[test]
+    fn clients_get_the_editors_plugins_compiled_with_their_strings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let dirs = crate::config_io::DirectoryContext::for_testing(&tmp.path().join("editor"));
+        let own = dirs.config_dir.join("plugins");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(
+            own.join("hello.ts"),
+            "const editor = getEditor();\nconst n: number = 1;\neditor.setStatus(editor.t(\"hi\", { n: String(n) }));\n",
+        )
+        .unwrap();
+        std::fs::write(
+            own.join("hello.i18n.json"),
+            r#"{"en": {"hi": "Hello %{n}"}, "xx": {"hi": "Other"}}"#,
+        )
         .unwrap();
         std::fs::write(own.join("off.ts"), "getEditor();\n").unwrap();
         std::fs::write(
