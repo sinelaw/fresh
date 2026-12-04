@@ -312,6 +312,11 @@ body {
 .wboard-ghost { border: 1px dashed var(--border); border-radius: 4px; padding: 2px 1ch; }
 .wboard-gap.ring .wboard-ghost > *, .wboard-gap.closing .wboard-ghost > * { visibility: hidden; }
 .wboard-gap.landing .wboard-ghost { border-color: var(--accent); }
+/* The space under a card or a gap is its own, not the column's: held
+   over it, a drag is over that card, not at the column's end. */
+.wboard-card, .wboard-gap { position: relative; }
+.wboard-card::after { content: ""; position: absolute; left: -1px; right: -1px; bottom: -5px; height: 4px; }
+.wboard-gap::after { content: ""; position: absolute; left: 0; right: 0; bottom: -4px; height: 4px; }
 .wboard-gap.landing .wline { opacity: .45; }
 .wboard-gap.landing { animation: wboard-open 160ms ease-out; }
 .wboard-gap.closing { animation: wboard-close 160ms ease-out forwards; }

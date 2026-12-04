@@ -19,6 +19,7 @@
 // other keys, then Esc as its place has it; one none of them takes is the
 // editor's (a dock gives the keyboard up with it; a dialog keeps it).
 
+import { found } from "./maybe.js";
 import { Chrome } from "./chrome.js";
 import { elementBackend } from "../tree/dom.js";
 import { drawnOf, cssOf } from "./paint.js";
@@ -445,10 +446,14 @@ export class PluginPanel {
   }
 
   // The panel is to take the keyboard: the page's focus goes to its
-  // focused control (to the panel itself, with none) on the next draw.
+  // focused control (to the panel itself, with none) now, as it goes to
+  // the editor's input; a panel not drawn yet takes it when it is. (Put
+  // off to the next frame, it would come after a focus given meanwhile:
+  // the palette's, opened from a menu that gave the keyboard back.)
   takeKeyboard() {
     this.focusNext = true;
     this.redraw();
+    for (const c of this.drawn.values()) c.flush();
   }
 
   // The page's focus came into the panel or left it. A floating panel's
@@ -483,14 +488,22 @@ export class PluginPanel {
   show(el) {
     if (this.drawn.has(el)) return;
     const c = new Chrome();
-    c.attach(elementBackend(el), (b) => { this.view(b, c); });
+    // (Drawn only while it is the panel's tree there: once hidden, it
+    // draws nothing.)
+    c.attach(elementBackend(el), (b) => { if (this.drawn.get(el) === c) this.view(b, c); });
     this.drawn.set(el, c);
     c.flush();
   }
 
-  // No longer drawn in `el`.
+  // No longer drawn in `el`: what it drew there goes, for what the pane
+  // shows next.
   /** method hide(el: El) => Undefined */
-  hide(el) { this.drawn.delete(el); }
+  hide(el) {
+    for (const c of found(this.drawn.get(el))) {
+      this.drawn.delete(el);
+      c.flush();
+    }
+  }
 
   // The panel, in the tree `c` draws: its controls in a column; its keys,
   // its focus and its presses listened for on it.
@@ -1828,9 +1841,10 @@ export class WidgetRuntime {
     const m = mutationOf(v);
     const key = m.key;
     if (m.kind === "setFocusKey") {
-      // Unheard, as the editor writes it.
+      // Unheard, as the editor writes it. The page's focus goes there if
+      // the panel has the keyboard, or is about to (a panel just mounted).
       p.focus = key;
-      p.focusNext = p.active;
+      p.focusNext = p.focusNext || p.active;
       p.redraw();
       return;
     }
