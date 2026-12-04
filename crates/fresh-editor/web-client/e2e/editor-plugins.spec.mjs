@@ -316,6 +316,12 @@ test("code-tour opens a tour in the dock: its steps, the step's prose as markdow
   const marked = code.locator('.surface .text .row[style*="tour-step-bg"]');
   await expect(marked).toHaveCount(2);
   await expect(marked.first()).toHaveText("    let x = 1;");
+  // Its first line pointed at in the gutter (the plugin's line indicator,
+  // as the terminal editor draws it).
+  const mark = (pane, line) => pane.locator(`.surface .gutter .row[data-line="${line}"] .mark`);
+  await expect(mark(code, 1)).toHaveText("▶");
+  await expect(mark(code, 1)).toHaveCSS("color", "rgb(97, 175, 239)");
+  await expect(mark(code, 2)).toHaveText(" ");
   await expect(dock).toHaveClass(/active/);
   // The next step: its prose, and its file in the same pane at its line.
   await ed.command("Tour: Next Step");
@@ -323,6 +329,7 @@ test("code-tour opens a tour in the dock: its steps, the step's prose as markdow
   await expect(panel).toContainText("Plain words");
   const ascii = page.locator(".pane", { has: page.locator(".tab.active", { hasText: /^ascii\.txt×$/ }) });
   await expect(ascii.locator('.surface .text .row[style*="tour-step-bg"]')).toHaveText(["foo bar foo baz foo"]);
+  await expect(mark(ascii, 1)).toHaveText("▶");
   // The editor's keymap binds the plugin's actions (Ctrl+Alt+P: tour_prev,
   // Ctrl+Alt+N: tour_next), as the terminal editor binds them: from the
   // editor split, their keys step through the tour.
@@ -335,6 +342,8 @@ test("code-tour opens a tour in the dock: its steps, the step's prose as markdow
   await ed.command("Tour: Exit");
   await expect(ed.status).toHaveText("Tour ended: Fixture tour");
   await expect(dock).toHaveCount(0);
+  // Its marks go with it.
+  await expect(mark(ascii, 1)).toHaveText(" ");
   expect(ed.consoleErrors).toEqual([]);
 });
 
