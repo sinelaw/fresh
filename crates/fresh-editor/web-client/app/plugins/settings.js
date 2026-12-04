@@ -4,16 +4,20 @@
 // keeps what is edited until Save, and hands it back to be written as the
 // editor writes it (`settings.save`), to the user's file or the project's.
 // A map's entry or an array's item is edited in the editor's entry editor
-// (`settings.entry`, saved by `settings.entry_save`).
+// (`settings.entry`, saved by `settings.entry_save`): a dialog floating
+// over the Settings, and a map or array inside an entry in another over
+// it, as the editor stacks its entry dialogs.
 
 import * as fresh from "../js/api.js";
 import * as ui from "../js/ui.js";
 import { listOf } from "../js/maybe.js";
 
-// An entry being edited: the setting it is of, its index (none: a new
-// one), its fields, and the fields edited.
+// An entry being edited: the setting it is of, the field of the entry
+// below holding it ("" for the setting's own), its index (none: a new
+// one), and its fields as edited.
 /** type OpenEntry = {
  *   path: String,
+ *   field: String,
  *   title: String,
  *   entry: Number | Null,
  *   items: SettingItem[],
@@ -109,43 +113,93 @@ export function activate(app) {
     refresh();
   };
 
-  // Entry `index` (none: a new one) of the map or array setting `it`, in
-  // the entry editor.
-  /** const openEntry: (SettingItem, Number | Null, String) => Promise<Undefined> */
-  const openEntry = async (it, index, title) => {
-    try {
-      /** const e: SettingsEntry */
-      const e = await fresh.settingsEntry(app, it.path, index, control(it));
-      entry = [{ path: it.path, title: `${it.name} › ${title}`, entry: index, items: e.items, isNew: e.is_new, noDelete: e.no_delete }];
-    } catch (err) { fresh.showError(app, err); }
-    refresh();
+  // The kinds of field drawn as one keyed control, which can take the
+  // keyboard.
+  /** const FOCUSABLE: String[] */
+  const FOCUSABLE = ["toggle", "number", "dropdown", "text", "text_list", "json"];
+  // The keyboard to the top entry's first field it can take (none open, or
+  // none it can: the search), so it stays in the Settings as entry dialogs
+  // open and close.
+  const focusTop = () => {
+    for (const p of listOf(fresh.shown(app, "settings"))) {
+      const fields = entry.slice(-1).flatMap((o) => o.items.filter((f) => !f.read_only && FOCUSABLE.includes(f.control.kind)));
+      p.focus(fields.length > 0 ? `entry${entry.length - 1}:${fields[0].path}` : "q");
+    }
   };
-  // The entry saved (or, `del`, removed), as the editor's entry editor does.
-  /** const saveEntry: (OpenEntry, Boolean) => Promise<Undefined> */
-  const saveEntry = async (o, del) => {
-    const it = pages.pages.flatMap((p) => p.items).find((x) => x.path === o.path);
-    if (!it) return;
-    try {
-      /** const r: SettingsEntrySaved */
-      const r = await fresh.settingsEntrySave(app, o.path, o.entry, control(it), o.items.map((f) => ({ path: f.path, control: f.control, is_null: f.is_null })), del);
-      held.set(o.path, r.control);
-      for (const c of r.changes) { changes.set(c.path, c.value); deletions.delete(c.path); }
-      for (const d of r.deletions) { deletions.add(d); changes.delete(d); }
-      entry = [];
-    } catch (err) { fresh.showError(app, err); }
+  // The top entry dialog closed, its edits dropped.
+  const closeTop = () => {
+    entry = entry.slice(0, -1);
     refresh();
+    focusTop();
+  };
+
+  // The open entries as the server rebuilds them, one over another.
+  /** const levels: (OpenEntry[]) => EntryLevel[] */
+  const levels = (open) => open.map((o) => ({ field: o.field, entry: o.entry, items: o.items.map((f) => ({ path: f.path, control: f.control, is_null: f.is_null })) }));
+  /** const settingAt: (String) => SettingItem[] */
+  const settingAt = (path) => pages.pages.flatMap((p) => p.items).filter((x) => x.path === path);
+
+  // Entry `index` (none: a new one) of the map or array setting `it` — or,
+  // `f` being a field of the open entry `below`, of that field — in an
+  // entry editor over those open.
+  /** const openEntry: (
+   *   String,
+   *   String,
+   *   OpenEntry[],
+   *   String,
+   *   Number | Null,
+   *   String,
+   * ) => Promise<Undefined> */
+  const openEntry = async (path, field, below, name, index, title) => {
+    for (const it of settingAt(path)) {
+      try {
+        /** const e: SettingsEntry */
+        const e = await fresh.settingsEntry(app, path, control(it), levels([...below, { path, field, title, entry: index, items: [], isNew: false, noDelete: false }]));
+        const head = below.map((o) => `${o.title} › `).slice(-1).join("");
+        entry = [...below, { path, field, title: `${head}${name} › ${title}`, entry: index, items: e.items, isNew: e.is_new, noDelete: e.no_delete }];
+      } catch (err) { fresh.showError(app, err); }
+    }
+    refresh();
+    focusTop();
+  };
+  // The top entry saved (or, `del`, removed), as the editor's entry editor
+  // does: the first into its setting, one over another into its field
+  // there.
+  /** const saveEntry: (Boolean) => Promise<Undefined> */
+  const saveEntry = async (del) => {
+    for (const top of entry.slice(-1)) {
+      for (const it of settingAt(top.path)) {
+        try {
+          /** const r: SettingsEntrySaved */
+          const r = await fresh.settingsEntrySave(app, top.path, control(it), levels(entry), del);
+          entry = entry.slice(0, -1);
+          for (const o of entry.slice(-1)) {
+            o.items = o.items.map((g) => (g.path === top.field ? { ...g, control: r.control, is_null: false } : g));
+          }
+          if (entry.length === 0) {
+            held.set(top.path, r.control);
+            for (const c of r.changes) { changes.set(c.path, c.value); deletions.delete(c.path); }
+            for (const d of r.deletions) { deletions.add(d); changes.delete(d); }
+          }
+        } catch (err) { fresh.showError(app, err); }
+      }
+    }
+    refresh();
+    focusTop();
   };
 
   // ------------------------------------------------------------ drawing
 
-  // The control of setting `it` (shown as `c`), changing by `set`.
+  // The control of setting `it` (shown as `c`), changing by `set`; a map's
+  // or array's entry opened by `open` (its index, none: a new one).
   /** const controlView: (
    *   String,
    *   SettingItem,
    *   SettingControl,
    *   (SettingControl) => Undefined,
+   *   (Number | Null, String) => Undefined,
    * ) => UINode */
-  const controlView = (key, it, c, set) => {
+  const controlView = (key, it, c, set, open) => {
     if (it.read_only) return ui.text({ ...ui.TEXT, dim: true, mono: true }, shownValue(c));
     if (c.kind === "toggle") {
       return ui.checkbox({ ...ui.CHECKBOX, key, checked: c.checked && !c.inherited, title: c.inherited ? "Inherited" : "", onChange: (v) => { set({ ...c, checked: v, inherited: false }); } }, "");
@@ -194,9 +248,9 @@ export function activate(app) {
         ...rows.map((r) => ui.row({ ...ui.BOX, class: "settings-entry" }, [
           ui.text({ ...ui.TEXT, mono: true }, r.text),
           ui.text({ ...ui.TEXT, dim: true }, r.detail),
-          ...(c.editable ? [ui.button({ ...ui.BUTTON, onClick: () => { openEntry(it, r.i, r.text); } }, "Edit")] : []),
+          ...(c.editable ? [ui.button({ ...ui.BUTTON, onClick: () => { open(r.i, [r.text, r.detail].find((t) => t !== "") ?? `#${r.i + 1}`); } }, "Edit")] : []),
         ])),
-        ...(canAdd ? [ui.row(ui.BOX, [ui.button({ ...ui.BUTTON, onClick: () => { openEntry(it, null, "new"); } }, c.kind === "map" ? "Add Entry" : "Add Item")])] : []),
+        ...(canAdd ? [ui.row(ui.BOX, [ui.button({ ...ui.BUTTON, onClick: () => { open(null, "new"); } }, c.kind === "map" ? "Add Entry" : "Add Item")])] : []),
       ]);
     }
     return ui.text({ ...ui.TEXT, dim: true }, `${c.type_name}: edited in the config file`);
@@ -235,20 +289,24 @@ export function activate(app) {
       it.name,
       changed ? [ui.text({ ...ui.TEXT, class: "settings-badge changed" }, "unsaved")] : it.modified ? [ui.text({ ...ui.TEXT, class: "settings-badge", title: "Set in this layer" }, it.layer)] : [],
       c,
-      controlView(it.path, it, c, (x) => { edit(it, x); }),
+      controlView(it.path, it, c, (x) => { edit(it, x); }, (i, t) => { openEntry(it.path, "", [], it.name, i, t); }),
       !inEntry && it.modified && !deletions.has(it.path) && !it.read_only ? [ui.button({ ...ui.BUTTON, title: "Take it out of this layer: it inherits", onClick: () => { reset(it); } }, "Reset")] : [],
       it.description
     );
   };
 
-  // An entry field, edited in the open entry.
-  /** const fieldView: (OpenEntry, SettingItem) => UINode */
-  const fieldView = (o, f) => card(
+  // A field of entry `o`, the `depth`th of those open, edited there.
+  /** const fieldView: (OpenEntry, Number, SettingItem) => UINode */
+  const fieldView = (o, depth, f) => card(
     "",
     f.name,
     f.nullable && f.is_null ? [ui.text({ ...ui.TEXT, class: "settings-badge" }, "inherited")] : [],
     f.control,
-    controlView(`entry:${f.path}`, f, f.control, (x) => { o.items = o.items.map((g) => (g.path === f.path ? { ...g, control: x, is_null: false } : g)); refresh(); }),
+    controlView(
+      `entry${depth}:${f.path}`, f, f.control,
+      (x) => { o.items = o.items.map((g) => (g.path === f.path ? { ...g, control: x, is_null: false } : g)); refresh(); },
+      (i, t) => { openEntry(o.path, f.path, entry.slice(0, depth + 1), f.name, i, t); }
+    ),
     f.nullable && !f.is_null && !f.read_only ? [ui.button({ ...ui.BUTTON, title: "Leave it unset: it inherits", onClick: () => { o.items = o.items.map((g) => (g.path === f.path ? { ...g, is_null: true } : g)); refresh(); } }, "Inherit")] : [],
     f.description
   );
@@ -261,22 +319,32 @@ export function activate(app) {
     if (q === "") return pages.pages[page]?.items ?? [];
     return pages.pages.flatMap((p) => p.items).filter((it) => it.name.toLowerCase().includes(q) || it.path.toLowerCase().includes(q) || listOf(it.description).some((d) => d.toLowerCase().includes(q)));
   };
-  // The right side: the open entry (its head, then its fields, scrolled),
-  // or the settings shown.
+  // The open entries, each a dialog floating over the Settings and the
+  // ones below it (dimmed; only the top one takes the mouse): its head,
+  // then its fields, scrolled.
+  /** const entriesView: () => UINode[] */
+  const entriesView = () => {
+    if (entry.length === 0) return [];
+    return [ui.col({ ...ui.BOX, class: "settings-modals" }, entry.map((o, depth) => {
+      const top = depth === entry.length - 1;
+      return ui.col({ ...ui.BOX, class: top ? "settings-scrim top" : "settings-scrim", key: `scrim${depth}` }, [
+        ui.col({ ...ui.BOX, class: "settings-modal" }, [
+          ui.row({ ...ui.BOX, class: "settings-entry-head" }, [
+            ui.text({ ...ui.TEXT, bold: true }, o.title),
+            ui.spacer(),
+            ...(!o.isNew && !o.noDelete ? [ui.button({ ...ui.BUTTON, disabled: !top, onClick: () => { saveEntry(true); } }, "Delete")] : []),
+            ui.button({ ...ui.BUTTON, disabled: !top, onClick: closeTop }, "Cancel"),
+            ui.button({ ...ui.BUTTON, primary: true, disabled: !top, onClick: () => { saveEntry(false); } }, "Done"),
+          ]),
+          ui.col({ ...ui.BOX, class: "settings-items", key: `entry${depth}:${o.path}:${o.title}` }, o.items.map((f) => fieldView(o, depth, f))),
+        ]),
+      ]);
+    }))];
+  };
+
+  // The right side: the settings shown.
   /** const bodyView: () => UINode */
   const bodyView = () => {
-    for (const o of entry) {
-      return ui.col({ ...ui.BOX, class: "settings-entry-pane" }, [
-        ui.row({ ...ui.BOX, class: "settings-entry-head" }, [
-          ui.text({ ...ui.TEXT, bold: true }, o.title),
-          ui.spacer(),
-          ...(!o.isNew && !o.noDelete ? [ui.button({ ...ui.BUTTON, onClick: () => { saveEntry(o, true); } }, "Delete")] : []),
-          ui.button({ ...ui.BUTTON, onClick: () => { entry = []; refresh(); } }, "Cancel"),
-          ui.button({ ...ui.BUTTON, primary: true, onClick: () => { saveEntry(o, false); } }, "Done"),
-        ]),
-        ui.col({ ...ui.BOX, class: "settings-items" }, o.items.map((f) => fieldView(o, f))),
-      ]);
-    }
     const items = shownItems();
     /** const out: UINode[] */
     const out = [];
@@ -288,7 +356,8 @@ export function activate(app) {
       out.push(itemView(it, false));
     }
     if (items.length === 0) out.push(ui.text({ ...ui.TEXT, dim: true }, busy ? "Loading…" : "No settings match"));
-    return ui.col({ ...ui.BOX, class: "settings-items" }, out);
+    // Keyed by the page (or the search): another one starts at its top.
+    return ui.col({ ...ui.BOX, class: "settings-items", key: query.trim() === "" ? `page:${page}` : "search" }, out);
   };
 
   /** const render: (Panel) => Undefined */
@@ -318,14 +387,24 @@ export function activate(app) {
         }),
         bodyView(),
       ]),
+      ...entriesView(),
     ]));
   };
 
   const open = () => {
+    const was = listOf(fresh.shown(app, "settings")).length > 0;
     const panel = fresh.panel(app, {
       id: "settings", title: "Settings", place: "dialog",
       onClose: () => { if (unsaved() > 0) fresh.message(app, "Settings closed: unsaved changes discarded"); clear(); },
     });
+    // Escape closes the top entry dialog first, then the Settings.
+    if (!was) {
+      panel.onKey((e) => {
+        if (e.key !== "Escape" || entry.length === 0) return false;
+        closeTop();
+        return true;
+      });
+    }
     render(panel);
     panel.focus("q");
     load();

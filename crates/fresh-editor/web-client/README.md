@@ -488,11 +488,15 @@ Operations:
   each with its control as the screen holds it (`{kind: "toggle" |
   "number" | "dropdown" | "text" | "text_list" | "dual_list" | "map" |
   "object_array" | "json" | "complex", …}`), where its value comes from
-  and whether the layer sets it. `settings.entry` (`{path, entry,
-  control}`): a map's entry or an array's item as the screen's entry editor
-  builds it (its fields as items; none: a new one); `settings.entry_save`
-  (`{path, entry, control, items, delete}`): it saved or removed as that
-  editor does, answering the setting's control and the changes it makes.
+  and whether the layer sets it. `settings.entry` (`{path, control,
+  levels}`): a map's entry or an array's item as the screen's entry editor
+  builds it (its fields as items), `levels` being the entry editors open
+  one over another (`{field, entry, items}`: the field of the one below
+  holding the entry, `""` for the setting's own; its index, none: a new
+  one; the fields as edited), so a map or array inside an entry opens its
+  own; `settings.entry_save` (`{path, control, levels, delete}`): the top
+  one saved or removed as that editor does, answering the setting's control
+  and the changes it makes, or, over another, its field's control there.
   `settings.save` (`{layer, edits, changes, deletions}`): the edits
   written to the layer as the screen's save writes them; every client
   hears `settings.changed`. The browser's Settings page

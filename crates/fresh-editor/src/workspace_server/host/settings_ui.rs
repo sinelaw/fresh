@@ -76,9 +76,8 @@ fn state(w: &Workspace, layer: ConfigLayer) -> Result<SettingsState> {
     Ok(state)
 }
 
-/// A control as the client draws it. Inside an entry (`flat`), a map or an
-/// array is edited as JSON.
-fn wire(control: &SettingControl, flat: bool) -> msg::SettingControl {
+/// A control as the client draws it.
+fn wire(control: &SettingControl) -> msg::SettingControl {
     use msg::SettingControl as W;
     match control {
         SettingControl::Toggle {
@@ -137,9 +136,6 @@ fn wire(control: &SettingControl, flat: bool) -> msg::SettingControl {
             included: included.clone(),
             excluded: excluded.clone(),
         },
-        SettingControl::Map { .. } | SettingControl::ObjectArray { .. } if flat => W::Json {
-            text: serde_json::to_string_pretty(&control_to_value(control)).unwrap_or_default(),
-        },
         SettingControl::Map {
             entries,
             value_schema,
@@ -185,7 +181,7 @@ fn wire(control: &SettingControl, flat: bool) -> msg::SettingControl {
 }
 
 /// `control` as the client edited it, onto the screen's control (its
-/// label and schemas kept). A map or array a client edited as JSON is JSON.
+/// label and schemas kept). A setting a client edited as JSON is JSON.
 fn apply(control: &mut SettingControl, edited: msg::SettingControl) {
     use msg::SettingControl as W;
     match (control, edited) {
@@ -223,12 +219,12 @@ fn apply(control: &mut SettingControl, edited: msg::SettingControl) {
     }
 }
 
-fn item(i: &SettingItem, flat: bool) -> msg::SettingItem {
+fn item(i: &SettingItem) -> msg::SettingItem {
     msg::SettingItem {
         path: i.path.clone(),
         name: i.name.clone(),
         description: i.description.clone(),
-        control: wire(&i.control, flat),
+        control: wire(&i.control),
         default: i.default.clone(),
         modified: i.modified,
         layer: layer_name(i.layer_source).to_string(),
@@ -245,7 +241,7 @@ fn page(p: &SettingsPage) -> msg::SettingsPage {
         display_name: p.display_name.clone(),
         path: p.path.clone(),
         description: p.description.clone(),
-        items: p.items.iter().map(|i| item(i, false)).collect(),
+        items: p.items.iter().map(item).collect(),
         subpages: p.subpages.iter().map(page).collect(),
         parent: p.parent.clone(),
     }
@@ -294,12 +290,54 @@ fn dialog(state: &SettingsState, path: &str, entry: Option<usize>) -> Result<Ent
         .ok_or_else(|| err(Code::NotFound, format!("{path}: no such entry")))
 }
 
+/// The selected setting's entry editors as the client has them open, one
+/// over another: the first opened on the setting's entry, each next on the
+/// entry of its field in the one below (as the editor opens a nested
+/// entry), each holding the fields as the client edited them.
+fn opened(state: &mut SettingsState, path: &str, levels: Vec<msg::EntryLevel>) -> Result<()> {
+    let missing = || err(Code::NotFound, format!("{path}: no such entry"));
+    for level in levels {
+        if state.entry_dialog_stack.is_empty() {
+            let d = dialog(state, path, level.entry)?;
+            state.entry_dialog_stack.push(d);
+        } else {
+            let depth = state.entry_dialog_stack.len();
+            if let Some(below) = state.entry_dialog_stack.last_mut() {
+                below.selected_item = below
+                    .items
+                    .iter()
+                    .position(|i| i.path == level.field)
+                    .ok_or_else(missing)?;
+                below.focus_on_buttons = false;
+            }
+            state.open_nested_entry_dialog_at(level.entry);
+            if state.entry_dialog_stack.len() == depth {
+                return Err(missing());
+            }
+        }
+        let d = state.entry_dialog_stack.last_mut().ok_or_else(missing)?;
+        for edit in level.items {
+            if let Some(i) = d.items.iter_mut().find(|i| i.path == edit.path) {
+                apply(&mut i.control, edit.control);
+                i.is_null = edit.is_null;
+            }
+        }
+    }
+    if state.entry_dialog_stack.is_empty() {
+        return Err(missing());
+    }
+    Ok(())
+}
+
 /// `settings.entry`.
 pub fn entry(w: &Workspace, r: msg::SettingsEntryGet) -> Result<msg::SettingsEntry> {
-    let state = selected(state(w, ConfigLayer::User)?, &r.path, r.control)?;
-    let d = dialog(&state, &r.path, r.entry)?;
+    let mut state = selected(state(w, ConfigLayer::User)?, &r.path, r.control)?;
+    opened(&mut state, &r.path, r.levels)?;
+    let d = state
+        .entry_dialog()
+        .ok_or_else(|| err(Code::NotFound, format!("{}: no such entry", r.path)))?;
     Ok(msg::SettingsEntry {
-        items: d.items.iter().map(|i| item(i, true)).collect(),
+        items: d.items.iter().map(item).collect(),
         is_new: d.is_new,
         no_delete: d.no_delete,
     })
@@ -308,22 +346,30 @@ pub fn entry(w: &Workspace, r: msg::SettingsEntryGet) -> Result<msg::SettingsEnt
 /// `settings.entry_save`.
 pub fn entry_save(w: &Workspace, r: msg::SettingsEntrySave) -> Result<msg::SettingsEntrySaved> {
     let mut state = selected(state(w, ConfigLayer::User)?, &r.path, r.control)?;
-    let mut d = dialog(&state, &r.path, r.entry)?;
-    for edit in r.items {
-        if let Some(i) = d.items.iter_mut().find(|i| i.path == edit.path) {
-            apply(&mut i.control, edit.control);
-            i.is_null = edit.is_null;
-        }
-    }
-    state.entry_dialog_stack.push(d);
+    let field = r.levels.last().map(|l| l.field.clone()).unwrap_or_default();
+    opened(&mut state, &r.path, r.levels)?;
     if r.delete {
         state.delete_entry_dialog();
     } else {
         state.save_entry_dialog();
     }
+    // A level over another: its field there, which that level's save writes.
+    if let Some(below) = state.entry_dialog() {
+        let control = below
+            .items
+            .iter()
+            .find(|i| i.path == field)
+            .map(|i| wire(&i.control))
+            .ok_or_else(|| err(Code::NotFound, format!("{field}: no such field")))?;
+        return Ok(msg::SettingsEntrySaved {
+            control,
+            changes: Vec::new(),
+            deletions: Vec::new(),
+        });
+    }
     let control = state
         .current_item()
-        .map(|i| wire(&i.control, false))
+        .map(|i| wire(&i.control))
         .ok_or_else(|| err(Code::NotFound, format!("{}: no such setting", r.path)))?;
     Ok(msg::SettingsEntrySaved {
         control,

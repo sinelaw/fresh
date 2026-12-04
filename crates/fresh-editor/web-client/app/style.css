@@ -390,8 +390,17 @@ body {
 .ui-row.settings-entry { display: grid; grid-template-columns: minmax(10ch, 22ch) minmax(0, 1fr) auto; column-gap: 12px; padding: 2px 6px; border-radius: 4px; }
 .settings-entry > .ui-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .settings-entry:hover { background: var(--hover-bg); }
-/* An open entry: its head stays, its fields scroll. */
-.ui-col.settings-entry-pane { min-height: 0; gap: 8px; }
+/* The open entries: dialogs floating over the Settings, one over another,
+   each a step further in, the ones below dimmed. Its head stays, its
+   fields scroll. */
+.ui-col.settings { position: relative; }
+.ui-col.settings-modals { position: absolute; inset: 0; z-index: 2; }
+.ui-col.settings-scrim { position: absolute; inset: 0; align-items: center; padding: 28px 32px; background: color-mix(in srgb, var(--shadow) 60%, transparent); pointer-events: none; }
+.ui-col.settings-scrim.top { pointer-events: auto; }
+.settings-scrim:nth-child(2) { padding: 56px 32px 20px 64px; }
+.settings-scrim:nth-child(3) { padding: 84px 32px 12px 96px; }
+.settings-scrim:nth-child(n+4) { padding: 112px 32px 8px 128px; }
+.ui-col.settings-modal { flex: 0 1 auto; width: min(880px, 100%); max-height: 100%; min-height: 0; gap: 8px; padding: 12px 14px; background: var(--panel); border: 1px solid var(--popup-border); border-radius: 10px; box-shadow: 0 12px 32px var(--shadow); }
 .ui-row.settings-entry-head { flex: none; padding: 2px 0 8px; border-bottom: 1px solid var(--border); }
 .ui-col.settings-dual { flex: none; gap: 1px; max-height: 240px; overflow: auto; }
 .ui-row { display: flex; gap: 6px; align-items: center; min-width: 0; }

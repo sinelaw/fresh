@@ -184,6 +184,10 @@
 // A setting or entry field as edited: its control, and whether it is left
 // unset (inherited).
 /** type SettingEdit = {path: String, control: SettingControl, is_null: Boolean} */
+// An entry editor of those open one over another: the field of the one
+// below holding its entry ("" for the first: the setting's own), the
+// entry's index there (none: a new one), and its fields as edited.
+/** type EntryLevel = {field: String, entry: Number | Null, items: SettingEdit[]} */
 /** type SettingsEntrySaved = {
  *   control: SettingControl,
  *   changes: SettingWrite[],
@@ -1025,7 +1029,9 @@
 
 /** type Point = {x: Number, y: Number} */
 
-/** type BoxProps = {class: String} */
+// A box's class, and its key among its siblings ("": its place): a box
+// given another key is another box (its scroll, its children's state anew).
+/** type BoxProps = {class: String, key: String} */
 /** type TextProps = {
  *   class: String,
  *   dim: Boolean,

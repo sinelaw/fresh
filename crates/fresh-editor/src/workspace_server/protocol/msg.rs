@@ -632,15 +632,28 @@ pub struct SettingChange {
     pub value: Value,
 }
 
-/// The entry editor for entry `entry` of the map or array setting at
-/// `path` (its index in the entries; none: a new entry), the setting's
-/// control being `control` (as the client holds it, edits and all).
+/// One entry editor of those a client has open, one over another: the
+/// field of the editor below that holds its entry (`""` for the first, whose
+/// entry is the setting's own), the entry's index there (none: a new one),
+/// and its fields as the client edited them.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EntryLevel {
+    #[serde(default)]
+    pub field: String,
+    #[serde(default)]
+    pub entry: Option<usize>,
+    #[serde(default)]
+    pub items: Vec<SettingEdit>,
+}
+
+/// The entry editor at the top of `levels`, over the map or array setting
+/// at `path`, the setting's control being `control` (as the client holds
+/// it, edits and all).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SettingsEntryGet {
     pub path: String,
-    #[serde(default)]
-    pub entry: Option<usize>,
     pub control: SettingControl,
+    pub levels: Vec<EntryLevel>,
 }
 request!(SettingsEntryGet, "settings.entry", SettingsEntry);
 
@@ -662,17 +675,16 @@ pub struct SettingEdit {
     pub is_null: bool,
 }
 
-/// Entry `entry` of the setting at `path` saved with fields `items` (or,
-/// `delete`, removed), as the editor's entry editor saves it: answers the
-/// setting's control after it, and the changes it makes to the layer.
+/// The entry editor at the top of `levels` saved (or, `delete`, its entry
+/// removed), as the editor's entry editor saves it. Answers, for the first
+/// level, the setting's control after it and the changes it makes to the
+/// layer; for a level over another, the control of the field it is of in
+/// the level below (that level's save writes it).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SettingsEntrySave {
     pub path: String,
-    #[serde(default)]
-    pub entry: Option<usize>,
     pub control: SettingControl,
-    #[serde(default)]
-    pub items: Vec<SettingEdit>,
+    pub levels: Vec<EntryLevel>,
     #[serde(default)]
     pub delete: bool,
 }

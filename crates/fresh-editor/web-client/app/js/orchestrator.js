@@ -1128,7 +1128,12 @@ export class Orchestrator {
     this.formGo = [go];
     if (!FORMS.has(panel)) {
       FORMS.add(panel);
-      panel.onKey((e) => { if (launchKey(e)) { e.preventDefault(); for (const g of this.formGo) g(e.altKey); } });
+      panel.onKey((e) => {
+        if (!launchKey(e)) return false;
+        e.preventDefault();
+        for (const g of this.formGo) g(e.altKey);
+        return true;
+      });
     }
     const labelled = (label, control) => ui.row({ ...ui.BOX, class: "orch-opt" }, [ui.text({ ...ui.TEXT, dim: true }, label), control]);
     const field = (label, controls) => ui.row({ ...ui.BOX, class: "orch-field" }, [ui.text({ ...ui.TEXT, class: "orch-label" }, label), ...controls]);

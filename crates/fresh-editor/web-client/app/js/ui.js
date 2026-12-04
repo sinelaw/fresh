@@ -30,7 +30,7 @@ import { proseView } from "./prose.js";
 // A part shown only sometimes is spread in: `...(error ? [text(TEXT, error)] : [])`.
 
 /** const BOX: BoxProps */
-export const BOX = { class: "" };
+export const BOX = { class: "", key: "" };
 /** const TEXT: TextProps */
 export const TEXT = { class: "", dim: false, mono: false, bold: false, color: [], title: "" };
 /** const BUTTON: {
@@ -338,11 +338,12 @@ class Panel {
     this.title = title;
     this.place = place;
     this.onClose = onClose;
-    // Its head's buttons, its own keys (a part's, before Escape's), and a
+    // Its head's buttons, its own keys (a part's, before Escape's: one
+    // that answers true has taken the key), and a
     // focus asked for the panel itself (it has no control to take it).
     /** this.headActions: PanelAction[] */
     this.headActions = [];
-    /** this.keys: ((Ev) => Undefined)[] */
+    /** this.keys: ((Ev) => Boolean)[] */
     this.keys = [];
     this.focusSelf = false;
     // Whether the keyboard is in the panel.
@@ -371,7 +372,7 @@ class Panel {
     b.on("focusin", (_e) => { this.holdsFocus = true; });
     b.on("focusout", (_e) => { this.holdsFocus = false; });
     b.on("keydown", (e) => {
-      for (const k of this.keys) k(e);
+      if (this.keys.some((k) => k(e))) return;
       if (e.key !== "Escape") return;
       e.preventDefault();
       e.stopPropagation();
@@ -431,8 +432,9 @@ class Panel {
     this.kit.chrome.mark();
   }
 
-  // A part's own keys pressed in the panel (before Escape's).
-  /** method onKey(f: (Ev) => Undefined) => Undefined */
+  // A part's own keys pressed in the panel (before Escape's): `f` answers
+  // whether it took the key.
+  /** method onKey(f: (Ev) => Boolean) => Undefined */
   onKey(f) { this.keys.push(f); }
 
   // The keyboard to the control keyed `key`, or to the first control (the
@@ -542,7 +544,7 @@ export class PanelView {
       // menu from one of them dropping from all of it.
       const joined = n.kind === "row" && n.props.class.split(" ").includes("ui-joined");
       const g = groupKey(n);
-      b.open("div", "", cls + (joined && this.dropped.includes(g) ? " open" : ""));
+      b.open("div", n.props.key, cls + (joined && this.dropped.includes(g) ? " open" : ""));
       if (joined) {
         // Its box, as it is pressed (before the press's click on a control
         // in it opens a menu).

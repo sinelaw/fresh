@@ -1785,6 +1785,14 @@ impl SettingsState {
     /// This enables recursive editing: if a dialog field is itself a Map or ObjectArray,
     /// pressing Enter will open a new dialog on top of the stack for that nested structure.
     pub fn open_nested_entry_dialog(&mut self) {
+        // The row the dialog's cursor is on: an entry, or the add row.
+        let cursor = self.entry_dialog().and_then(|d| d.composite_cursor());
+        self.open_nested_entry_dialog_at(cursor);
+    }
+
+    /// Open, over the entry dialog, the editor of row `cursor` (none: a new
+    /// one) of its focused map or array field.
+    pub fn open_nested_entry_dialog_at(&mut self, cursor: Option<usize>) {
         // Get info from the current dialog's focused field
         let nested_info = self.entry_dialog().and_then(|dialog| {
             let item = dialog.current_item()?;
@@ -1804,8 +1812,6 @@ impl SettingsState {
                 format!("{}/{}", base, relative)
             };
 
-            // The row the dialog's cursor is on: an entry, or the add row.
-            let cursor = dialog.composite_cursor();
             match &item.control {
                 SettingControl::Map {
                     entries,
