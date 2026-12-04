@@ -5,7 +5,7 @@ import { listOf, found, some } from "./maybe.js";
 
 import { setClass, escapeHtml } from "./dom.js";
 import { layoutOf, measuring, layoutKey, rowsFrom, blockRows, blockOf, ignoreMark, applies, active, columnIn, byteAtColumn, rowEndOf } from "./layout.js";
-import { RowIndex, rowStart, settledTop, rowsDown, rowsUp, columnStart, columnOf, fractionOf, topAtFraction, lineRows, rowsInto } from "./rows.js";
+import { RowIndex, rowStart, settledTop, rowsDown, rowsUp, earlier, textPlace, columnStart, columnOf, fractionOf, topAtFraction, lineRows, rowsInto } from "./rows.js";
 import { byteLen } from "./utf8.js";
 import { clustersAround, widthFrom, wordCharAt, isPrintable, TAB } from "./clusters.js";
 import { shiftPos } from "./ot.js";
@@ -196,6 +196,11 @@ export class View {
     // The byte the view was scrolled to: the top row is the one holding it
     // (at another width, another row; a resize keeps it at the top).
     this.scrolledTo = 0;
+    // The rows drawn from the top row's start scrolled past (rows.js
+    // `Placed`): a top inside the virtual rows above its block, or below
+    // its line (the text row then scrolled past too) — a comparison's
+    // filler rows, which its two panes scroll through row for row.
+    this.topSkip = 0;
     // A document view's (doc.js) pixels scrolled past the top line's drawn
     // top (elsewhere 0).
     this.topPx = 0;
@@ -223,13 +228,19 @@ export class View {
   get primary() { return this.cursors[0]; }
   get top() { return this._top; }
   // Show the row starting at `b` at the top.
-  setTop(b) { this._top = b; this.scrolledTo = b; this.topPx = 0; }
+  setTop(b) { this.setRowTop(b, 0); }
+  // Show the row at place (`b`, `skip`) at the top: the rows drawn from
+  // the row starting at `b`, the first `skip` scrolled past.
+  setRowTop(b, skip) { this._top = b; this.scrolledTo = b; this.topPx = 0; this.topSkip = skip; }
   // Show the line starting at `b` at the top of a document view, `px`
   // pixels of it scrolled past.
-  setDocTop(b, px) { this._top = b; this.scrolledTo = b; this.topPx = px; }
+  setDocTop(b, px) { this._top = b; this.scrolledTo = b; this.topPx = px; this.topSkip = 0; }
   // The top row found to start at `b` (the view still scrolled to the
-  // byte it was).
-  rowTop(b) { this._top = b; }
+  // byte it was; elsewhere, the rows scrolled past it no longer its).
+  rowTop(b) {
+    if (b !== this._top) this.topSkip = 0;
+    this._top = b;
+  }
   // The primary cursor alone (the others dropped).
   keepPrimary() { this.cursors = [this.primary]; }
   // A preview tab made a tab of its own: whether it was a preview.
@@ -816,13 +827,21 @@ export class Pane {
     const px = (r) => Math.round(r * lh);
     /** const heights: Number[] */
     const heights = [];
-    let at = 0, above = 0;
-    rows.forEach((n, k) => {
+    let at = 0;
+    for (const n of rows) {
       heights.push(px(at + n) - px(at));
       at += n;
-      if (k < blockOf(x, li)) above = at;
-    });
-    return [{ rows: heights, top: px(above + rowsInto(x, v.top)), height }];
+    }
+    return [{ rows: heights, top: px(this.topRow(v, x, rows)), height }];
+  }
+  // View `v`'s top (in layout `x`, its held lines taking `rows` each) as
+  // a row of the held text.
+  /** method topRow(v: View, x: TextLayout, rows: Number[]) => Number */
+  topRow(v, x, rows) {
+    const block = blockOf(x, Math.max(0, x.L.indexOf(v.top)));
+    let above = 0;
+    for (let k = 0; k < block; k++) above += rows[k];
+    return above + rowsInto(x, v.top) + v.topSkip;
   }
   // View `v` (shown here) scrolled so its top is at `top`, as `syncSide`
   // measures it: where its top then is.
@@ -846,9 +865,9 @@ export class Pane {
       if (row < at + rows[k]) break;
     }
     const into = Math.max(0, Math.min(rows[line] - 1, row - first));
-    const b = into === 0 ? L.starts[line] : rowsDown(x, v.index, L.starts[line], into, false).top;
-    v.setTop(b);
-    return Math.round((first + rowsInto(x, b)) * lh);
+    const to = rowsDown(x, v.index, L.starts[line], 0, into, false);
+    v.setRowTop(to.top, to.skip);
+    return Math.round((first + rowsInto(x, to.top) + to.skip) * lh);
   }
   // The rows each held line of view `v` takes in layout `x` (rows.js
   // `lineRows`), kept while the text and its layout are as they were.
@@ -866,7 +885,7 @@ export class Pane {
   rowsOf(v, x, n) {
     const g = this.geometry(v);
     const from = (li) => columnStart(x, v.index, li, v.left);
-    return rowsFrom(x, v.top, n, from, v.left + g.width + 1);
+    return rowsFrom(x, v.top, v.topSkip, n, from, v.left + g.width + 1);
   }
 
   // The rows view `v` draws (layout `x`), its colours asked for.
@@ -1358,7 +1377,7 @@ export class Pane {
     const row = this.textRowAt(v, x, this.rowOf(v, x, p), 0);
     const start = row.start ?? p;
     if (!row.cont) return noBytes();
-    return [p === start ? rowsUp(x, v.index, start, 1, true).top : start];
+    return [p === start ? rowsUp(x, v.index, start, 0, 1, true).top : start];
   }
   // Where End goes from byte `p` in a wrapped line, by rows: the end of the
   // row holding it (its line's end, or before the row's last cluster), or
@@ -1369,7 +1388,7 @@ export class Pane {
     const row = this.textRowAt(v, x, this.rowOf(v, x, p), 0);
     const end = rowEndOf(row);
     if (p !== end || row.eol !== null) return end;
-    return rowEndOf(this.textRowAt(v, x, rowsDown(x, v.index, row.start ?? p, 1, true).top, 0));
+    return rowEndOf(this.textRowAt(v, x, rowsDown(x, v.index, row.start ?? p, 0, 1, true).top, 0));
   }
 
 
@@ -1384,8 +1403,8 @@ export class Pane {
     const L = v.buf.held;
     if (L.indexOf(v.top) < 0) return;
     const x = measuring(this.layoutFor(v));
-    const to = n > 0 ? rowsDown(x, v.index, v.top, n, false) : rowsUp(x, v.index, v.top, -n, false);
-    v.setTop(to.top);
+    const to = n > 0 ? rowsDown(x, v.index, v.top, v.topSkip, n, false) : rowsUp(x, v.index, v.top, v.topSkip, -n, false);
+    v.setRowTop(to.top, to.skip);
     // Past the start of a window: the text before it, then the rest.
     if (n < 0 && to.moved < -n && !L.bof) { this.scrollPast(v, L.start - 1, n + to.moved); return; }
     const li = L.indexOf(v.top);
@@ -1419,13 +1438,20 @@ export class Pane {
     const x = measuring(this.layoutFor(v));
     const rows = this.metrics().rows;
     const caret = this.rowOf(v, x, v.primary.pos);
+    // (The caret's row's place: after the virtual rows above its block.)
+    const skip = textPlace(x, caret);
+    const to = (n) => {
+      const at = rowsUp(x, v.index, caret, skip, n, false);
+      v.setRowTop(at.top, at.skip);
+    };
     // Mid-screen, as asked or from a top no longer held (a jump far into a
     // huge file).
-    if (center || L.indexOf(v.top) < 0) { v.setTop(rowsUp(x, v.index, caret, Math.floor(rows / 2), false).top); return; }
-    if (caret < v.top) { v.setTop(caret); return; }
+    if (center || L.indexOf(v.top) < 0) { to(Math.floor(rows / 2)); return; }
+    if (earlier(caret, skip, v.top, v.topSkip)) { v.setTop(caret); return; }
     // On screen: at or before the last row drawn from the top.
-    if (caret <= rowsDown(x, v.index, v.top, rows - 1, false).top) return;
-    v.setTop(rowsUp(x, v.index, caret, rows - 1, false).top);
+    const end = rowsDown(x, v.index, v.top, v.topSkip, rows - 1, false);
+    if (!earlier(end.top, end.skip, caret, skip)) return;
+    to(rows - 1);
   }
 
   // Scroll so byte `p` is mid-screen; the cursor stays where it is (a
@@ -1436,7 +1462,9 @@ export class Pane {
     if (v.buf.text === null || drawsDocument(v)) return;
     if (v.buf.held.indexOf(p) < 0) return;
     const x = measuring(this.layoutFor(v));
-    v.setTop(rowsUp(x, v.index, this.rowOf(v, x, p), Math.floor(this.metrics().rows / 2), false).top);
+    const row = this.rowOf(v, x, p);
+    const at = rowsUp(x, v.index, row, textPlace(x, row), Math.floor(this.metrics().rows / 2), false);
+    v.setRowTop(at.top, at.skip);
     this.scheduleRender();
   }
 
@@ -1464,7 +1492,7 @@ export class Pane {
     const x = measuring(this.layoutFor(v));
     const here = this.rowOf(v, x, c.pos);
     const goal = c.goalX ?? (v.opts.wrap ? columnIn(this.textRowAt(v, x, here, 0), c.pos) : columnOf(x, v.index, c.pos));
-    const to = n > 0 ? rowsDown(x, v.index, here, n, true) : rowsUp(x, v.index, here, -n, true);
+    const to = n > 0 ? rowsDown(x, v.index, here, 0, n, true) : rowsUp(x, v.index, here, 0, -n, true);
     if (to.moved === 0) return;
     this.editor.place(this, byteAtColumn(this.textRowAt(v, x, to.top, goal), goal), extend);
     c.goalX = goal;

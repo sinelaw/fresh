@@ -518,18 +518,21 @@ function finishRow(r, width) {
   r.edge = [];
 }
 
-// The rows from byte `top` (where a row starts) on, at most `maxRows`,
-// across blocks and folds. Without wrapping, `from(li)` says where each
-// block's row starts drawing: its byte and column (a long line is drawn
-// from the columns on screen), and `stopCol` where it may stop.
+// The rows from byte `top` (where a row starts) on, the first `skip` of
+// them scrolled past (a top inside the virtual rows drawn with it: below
+// its line, a comparison's filler rows), at most `maxRows`, across blocks
+// and folds. Without wrapping, `from(li)` says where each block's row
+// starts drawing: its byte and column (a long line is drawn from the
+// columns on screen), and `stopCol` where it may stop.
 /** function rowsFrom(
  *   x: TextLayout,
  *   top: Number,
+ *   skip: Number,
  *   maxRows: Number,
  *   from: (Number) => {at: Number, col: Number},
  *   stopCol: Number,
  * ) => Row[] */
-export function rowsFrom(x, top, maxRows, from, stopCol) {
+export function rowsFrom(x, top, skip, maxRows, from, stopCol) {
   const { L } = x;
   /** const rows: Row[] */
   const rows = [];
@@ -538,8 +541,10 @@ export function rowsFrom(x, top, maxRows, from, stopCol) {
   let li = blockOf(x, li0);
   let at = { at: top, col: 0 };
   if (!x.o.wrap) at = from(li);
+  let passed = 0;
   for (;;) {
     for (const r of blockRows(x, li, at.at, at.col, stopCol, ignoreMark)) {
+      if (passed < skip) { passed++; continue; }
       rows.push(r);
       if (rows.length >= maxRows) return rows;
     }

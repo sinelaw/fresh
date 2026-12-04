@@ -286,64 +286,105 @@ export function settledTop(x, idx, top) {
   return rowStart(x, idx, top);
 }
 
-// A walk of rows: where it landed (a text row's start) and how many rows
-// it moved.
-/** type Landed = {top: Number, moved: Number} */
+// A place in the rows, as a view's top is: the start of a text row and how
+// many rows drawn from there come before it (`skip`). A virtual row is
+// drawn from the text row it goes with: those above a block from the
+// block's start (which draws them first), those below it from its last
+// text row (after the text). Without virtual rows, `skip` is 0.
+/** type Placed = {row: Row, top: Number, skip: Number} */
 
-// From the row starting at `top`, `n` rows down, as drawn from there
-// (`text`: counting only text rows, from the text row at `top`; else
-// virtual ones too, landing on the text row at or after them). It stops
-// at the last text row.
+// The rows of block `li` from byte `from` (its start, or where one of its
+// rows starts), each with its place.
+/** function placed(x: TextLayout, li: Number, from: Number) => Iterator<Placed> */
+function* placed(x, li, from) {
+  let top = from, skip = 0;
+  for (const row of blockRows(x, li, from, 0, walkCol(x), ignoreMark)) {
+    if (row.kind === "text" && startOf(row) !== top) { top = startOf(row); skip = 0; }
+    yield { row, top, skip };
+    skip++;
+  }
+}
+
+// Whether place (`top`, `skip`) comes before (`top2`, `skip2`).
+/** function earlier(top: Number, skip: Number, top2: Number, skip2: Number) => Boolean */
+export function earlier(top, skip, top2, skip2) { return top < top2 || (top === top2 && skip < skip2); }
+
+// The `skip` of the text row starting at `p`'s place: the virtual rows
+// above its block when it starts the block (drawn from there first), else
+// none.
+/** function textPlace(x: TextLayout, p: Number) => Number */
+export function textPlace(x, p) {
+  const L = x.L;
+  for (const at of placed(x, blockOf(x, L.indexOf(p)), p)) if (at.row.kind === "text") return at.skip;
+  return 0;
+}
+
+// A walk of rows: where it landed (a place) and how many rows it moved.
+/** type Landed = {top: Number, skip: Number, moved: Number} */
+
+// From the row at place (`top`, `skip`), `n` rows down, as drawn from
+// there (`text`: counting only text rows, from the text row at or after
+// it, and landing on one; else virtual ones too, and landing on any). It
+// stops at the last row (`text`: the last text row).
 /** function rowsDown(
  *   x: TextLayout,
  *   idx: RowIndex,
  *   top: Number,
+ *   skip: Number,
  *   n: Number,
  *   text: Boolean,
  * ) => Landed */
-export function rowsDown(x, idx, top, n, text) {
+export function rowsDown(x, idx, top, skip, n, text) {
   const L = x.L;
   let li = blockOf(x, L.indexOf(top));
-  let from = top, moved = 0, last = top, lastMoved = 0;
+  let from = top, passed = 0, moved = 0;
+  /** let last: Landed */
+  let last = { top, skip, moved: 0 };
   while (li < L.count) {
-    for (const r of blockRows(x, li, from, 0, walkCol(x), ignoreMark)) {
-      if (text && r.kind !== "text") continue;
-      if (r.kind === "text") {
-        if (moved >= n) return { top: startOf(r), moved };
-        last = startOf(r);
-        lastMoved = moved;
-      }
+    for (const at of placed(x, li, from)) {
+      if (passed < skip) { passed++; continue; }
+      if (text && at.row.kind !== "text") continue;
+      if (moved >= n) return { top: at.top, skip: at.skip, moved };
+      last = { top: at.top, skip: at.skip, moved };
       moved++;
     }
     li = nextShown(x, li, blockLast(x, li));
     if (li < L.count) from = L.starts[li];
   }
-  return { top: last, moved: lastMoved };
+  return last;
 }
 
-// A row before a view's top, and where a top that shows it is: its own
-// start, or for a virtual row the text row it goes with (above a line:
-// the line's start, which draws it; below: the line's last row).
-/** type Before = {row: Row, top: Number} */
-
-// The rows before the one starting at `top`, nearest first: a checkpoint's
-// worth of a long line at a time.
-/** function rowsBefore(x: TextLayout, idx: RowIndex, top: Number) => Iterator<Before> */
-function* rowsBefore(x, idx, top) {
+// The rows before the one at place (`top`, `skip`), nearest first: a
+// checkpoint's worth of a long line at a time.
+/** function rowsBefore(
+ *   x: TextLayout,
+ *   idx: RowIndex,
+ *   top: Number,
+ *   skip: Number,
+ * ) => Iterator<Placed> */
+function* rowsBefore(x, idx, top, skip) {
   const L = x.L;
   let li = blockOf(x, L.indexOf(top));
+  // Those drawn from `top` before it.
+  /** const passed: Placed[] */
+  const passed = [];
+  for (const at of placed(x, li, top)) {
+    if (passed.length >= skip) break;
+    passed.push(at);
+  }
+  for (let k = passed.length - 1; k >= 0; k--) yield passed[k];
   let hi = top;
   for (;;) {
     const ls = L.starts[li];
     if (hi === Infinity || hi > ls) {
       const lo = hi === Infinity ? walkFrom(x, idx, li, L.lineEnd(blockLast(x, li))) : walkFrom(x, idx, li, hi - 1);
-      const rows = rowsTo(x, idx, li, lo, hi).filter((r) => r.kind !== "text" || startOf(r) < hi);
-      const texts = rows.filter((r) => r.kind === "text");
-      const first = texts.map(startOf).at(0) ?? ls, lastText = texts.map(startOf).at(-1) ?? ls;
-      for (let k = rows.length - 1; k >= 0; k--) {
-        const r = rows[k];
-        yield { row: r, top: r.kind === "text" ? startOf(r) : k < rows.indexOf(texts[0] ?? r) ? first : lastText };
+      /** const rows: Placed[] */
+      const rows = [];
+      for (const at of placed(x, li, lo)) {
+        if (at.row.kind === "text" && startOf(at.row) >= hi) break;
+        rows.push(at);
       }
+      for (let k = rows.length - 1; k >= 0; k--) yield rows[k];
       hi = lo;
       if (lo > ls) continue;
     }
@@ -353,25 +394,27 @@ function* rowsBefore(x, idx, top) {
   }
 }
 
-// From the row starting at `top`, `n` rows up (`text` as for rowsDown). It
-// stops at the first row.
+// From the row at place (`top`, `skip`), `n` rows up (`text` as for
+// rowsDown). It stops at the first row.
 /** function rowsUp(
  *   x: TextLayout,
  *   idx: RowIndex,
  *   top: Number,
+ *   skip: Number,
  *   n: Number,
  *   text: Boolean,
  * ) => Landed */
-export function rowsUp(x, idx, top, n, text) {
-  let moved = 0, at = top;
-  if (n <= 0) return { top, moved };
-  for (const b of rowsBefore(x, idx, top)) {
+export function rowsUp(x, idx, top, skip, n, text) {
+  let moved = 0, at = top, atSkip = skip;
+  if (n <= 0) return { top, skip, moved };
+  for (const b of rowsBefore(x, idx, top, skip)) {
     if (text && b.row.kind !== "text") continue;
     moved++;
     at = b.top;
+    atSkip = b.skip;
     if (moved >= n) break;
   }
-  return { top: at, moved };
+  return { top: at, skip: atSkip, moved };
 }
 
 // Without wrapping: where block `li` is drawn from to show column `col`
