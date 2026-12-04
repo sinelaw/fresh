@@ -1155,6 +1155,15 @@ pub struct WidgetResize {
 }
 request!(WidgetResize, "widget.resize", WidgetFrame);
 
+/// A panel drawn again because what is moving in it owes a frame
+/// (`WidgetFrame::wake`): a move preview typing, a board card's gaps.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetTick {
+    pub plugin: String,
+    pub panel: u64,
+}
+request!(WidgetTick, "widget.tick", WidgetFrame);
+
 /// Every panel of this client drawn in theme `theme` from now on; their
 /// frames, each with its panel.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1315,6 +1324,11 @@ pub struct WidgetFrame {
     /// The panel is gone (a section closed): the client draws it no more.
     #[serde(default)]
     pub closed: bool,
+    /// Something in the panel is moving (a move preview typing, a board
+    /// card's gaps opening and closing): in this many ms it owes its next
+    /// frame, which the client asks for with `widget.tick`.
+    #[serde(default)]
+    pub wake: Option<u32>,
 }
 
 /// Every frame `widget.theme` drew.

@@ -1,5 +1,7 @@
 use super::lsp_status::compose_lsp_status;
 use super::*;
+use crate::app::board_motion::BoardMotions as _;
+use crate::app::tree_move_preview::TreeMovePreviews as _;
 use crate::config::FileExplorerSide;
 use crate::view::settings::surface::SettingsSurface as _;
 use fresh_editor_core::model::host_path::{AsHostPath, HostPathBuf};

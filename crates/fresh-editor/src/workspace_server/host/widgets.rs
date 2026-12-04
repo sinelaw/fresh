@@ -16,25 +16,44 @@
 //! every panel the server hosts lives on one thread of its own, and each
 //! operation is a job sent to it.
 //!
-//! **Two places, each described as the editor describes it.** A panel is
+//! **Three places, each described as the editor describes it.** A panel is
 //! mounted into a pane (`mountWidgetPanel`: the pane's content,
-//! `splits::panel_content`) or is a sidebar section's body
+//! `splits::panel_content`), is a sidebar section's body
 //! (`mountSidebarSection`: `sidebar::panel_body` with `Slot::Sidebar`, the
 //! press on its dead space that focuses it, and the keyboard a section takes
 //! and gives up, told to its plugin as `focus` and `blur` exactly as the
-//! editor tells it). Where the client puts the section, and its header and
-//! close button, are the client's; what the section is, is this.
+//! editor tells it), or is a prompt's toolbar (`setPromptToolbar`:
+//! `overlay_prompt::toolbar_panel` with `Slot::PromptToolbar`, as many rows
+//! tall as its controls wrap onto). Where the client puts the section or
+//! the toolbar, and a section's header and close button, are the client's;
+//! what they are, is this.
+//!
+//! **Keys are read as the editor reads them.** A pane's panel reads a key
+//! against its buffer's plugin mode first, with the editor's
+//! [`KeybindingResolver`] holding the modes the client's plugins defined
+//! (`widget.mode`): a chord's keys are held here one at a time, and the
+//! command a key or chord resolves to is named in the frame for the client
+//! to run (`action`), with the chord typed so far (`chord`).
+//!
+//! **Drags are the editor's** ([`crate::app::panel_drag`]): a tree's
+//! `draggable` rows, a board's `draggable` cards and a tree's move preview
+//! are decided by the same code the editor runs, from the pointer the client
+//! forwards. The board's motion and the preview play on this host's clock:
+//! a frame that owes another says when (`wake`), and the client asks for it
+//! (`widget.tick`).
 //!
 //! **What this host does not do, it refuses** (`unsupported`), at mount
-//! rather than halfway through a gesture: a place other than those two (a
+//! rather than halfway through a gesture: a place other than those three (a
 //! centred or docked floating panel), a page (`page`,
 //! `focusFollowsCursor`: the editor's page reader follows the buffer the
-//! page mirrors, and a client has no such buffer here), a window embed (an
-//! editor window this host has none of), and rows that drag (a tree's
-//! `draggable` nodes, a board's `draggable` cards, a tree's move preview).
+//! page mirrors, and a client has no such buffer here), and a window embed
+//! (an editor window this host has none of).
 
+use crate::app::board_motion::BoardMotions as _;
+use crate::app::panel_drag::WidgetDrags as _;
 use crate::app::panel_host::{pane_panel_interior, PaneInteriorHost, PanelHost, PanelKeyRest};
 use crate::app::shell_host::ShellPalette;
+use crate::app::tree_move_preview::TreeMovePreviews as _;
 use crate::config::Config;
 use crate::input::keybindings::KeybindingResolver;
 use crate::model::event::{BufferId, LeafId, SplitId};
@@ -46,7 +65,7 @@ use crate::widgets::{PanelKey, WidgetRegistry};
 use crate::workspace_server::host::error::{err, Code};
 use crate::workspace_server::protocol::msg;
 use anyhow::Result;
-use fresh_core::api::{WidgetMutation, WidgetSpec};
+use fresh_core::api::WidgetSpec;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{mpsc, Arc, Mutex, RwLock};
@@ -66,6 +85,10 @@ enum Place {
     /// A sidebar section's body (`mountSidebarSection`): it holds the
     /// keyboard while it is focused, as a section does.
     Section,
+    /// A plugin's toolbar under its prompt's input (`setPromptToolbar`):
+    /// as tall as its controls lay out, up to its box (the rows its frame
+    /// has).
+    Toolbar,
 }
 
 impl Place {
@@ -74,11 +97,12 @@ impl Place {
         match place {
             "" | "pane" => Ok(Place::Pane),
             "section" => Ok(Place::Section),
+            "toolbar" => Ok(Place::Toolbar),
             other => Err(err(
                 Code::Unsupported,
                 format!(
                     "a widget panel placed {other:?} is not hosted here: \
-                     only a pane's panel and a sidebar section are"
+                     only a pane's panel, a sidebar section and a prompt's toolbar are"
                 ),
             )),
         }
@@ -89,6 +113,7 @@ impl Place {
         match self {
             Place::Pane => Slot::Pane(LEAF),
             Place::Section => Slot::Sidebar(SECTION),
+            Place::Toolbar => Slot::PromptToolbar,
         }
     }
 }
@@ -250,7 +275,14 @@ impl Widgets {
         self.run(move |panels| {
             let resolver = panels.rekey(client, &config);
             let key = PanelKey::new(r.plugin.clone(), r.panel);
-            let mut p = ServerPanel::new(key.clone(), theme, resolver, (r.width, r.height), place);
+            let mut p = ServerPanel::new(
+                key.clone(),
+                theme,
+                resolver,
+                (r.width, r.height),
+                place,
+                config.editor.animations,
+            );
             p.mount_widget_panel(key, BufferId(0), r.spec, &r.options);
             let frame = p.answer();
             panels.panels.insert((client, r.plugin, r.panel), p);
@@ -311,7 +343,6 @@ impl Widgets {
 
     /// `widget.mutate`.
     pub fn mutate(&self, client: u64, r: msg::WidgetMutate) -> Result<msg::WidgetFrame> {
-        refuse_mutation(&r.mutation)?;
         self.with(client, r.plugin, r.panel, move |p| {
             p.settle();
             let key = p.key.clone();
@@ -326,6 +357,15 @@ impl Widgets {
             p.settle();
             let key = p.key.clone();
             p.handle_widget_command(&key, r.action);
+            p.answer()
+        })
+    }
+
+    /// `widget.tick`: the panel again, once what was moving in it (a move
+    /// preview, a board's gaps) owes a frame (`WidgetFrame::wake`).
+    pub fn tick(&self, client: u64, r: msg::WidgetTick) -> Result<msg::WidgetFrame> {
+        self.with(client, r.plugin, r.panel, move |p| {
+            p.stale = true;
             p.answer()
         })
     }
@@ -500,45 +540,9 @@ fn refuse_spec(spec: &WidgetSpec) -> Result<()> {
                 "a window embed shows an editor window, which a widget panel here has none of",
             ))
         }
-        WidgetSpec::Tree { nodes, .. } if nodes.iter().any(|n| n.draggable) => {
-            return Err(err(
-                Code::Unsupported,
-                "a tree with draggable rows: dragging is not hosted here",
-            ))
-        }
-        WidgetSpec::Board { columns, .. }
-            if columns.iter().any(|c| c.cards.iter().any(|c| c.draggable)) =>
-        {
-            return Err(err(
-                Code::Unsupported,
-                "a board with draggable cards: dragging is not hosted here",
-            ))
-        }
         _ => {}
     }
     spec.children().try_for_each(refuse_spec)
-}
-
-/// The mutations this host does not apply: a tree's move preview, and rows
-/// that drag.
-fn refuse_mutation(m: &WidgetMutation) -> Result<()> {
-    match m {
-        WidgetMutation::PreviewTreeMove { .. } | WidgetMutation::EndTreeMovePreview { .. } => {
-            Err(err(
-                Code::Unsupported,
-                "a tree's move preview is not hosted here",
-            ))
-        }
-        WidgetMutation::AppendTreeNodes { new_nodes, .. }
-            if new_nodes.iter().any(|n| n.draggable) =>
-        {
-            Err(err(
-                Code::Unsupported,
-                "draggable tree rows: dragging is not hosted here",
-            ))
-        }
-        _ => Ok(()),
-    }
 }
 
 /// The library's input for a pointer event on the wire.
@@ -636,6 +640,16 @@ struct ServerPanel {
     resolver: Arc<RwLock<KeybindingResolver>>,
     /// What the panel is: a pane's, or a sidebar section.
     place: Place,
+    /// A tree row held by the pointer, a board card held or still moving,
+    /// and the move previews playing in its trees (`app::panel_drag`).
+    widget_drag: Option<crate::app::panel_drag::WidgetDrag>,
+    board_motion: Option<crate::app::board_motion::BoardMotion>,
+    tree_move_previews: Vec<crate::app::tree_move_preview::TreeMovePreview>,
+    /// Whether motions play (`editor.animations`).
+    animations: bool,
+    /// How long until what is moving owes the next frame, in ms, as of the
+    /// last answer.
+    wake: Option<u32>,
     /// For a section: whether it holds the keyboard (the editor's
     /// `FloatingWidgetState::focused`). A section mounts without it; the
     /// client gives it (`widget.focus`) or a press on it takes it.
@@ -649,8 +663,14 @@ impl ServerPanel {
         resolver: Arc<RwLock<KeybindingResolver>>,
         size: (u16, u16),
         place: Place,
+        animations: bool,
     ) -> Self {
         ServerPanel {
+            widget_drag: None,
+            board_motion: None,
+            tree_move_previews: Vec::new(),
+            animations,
+            wake: None,
             key,
             place,
             focused: false,
@@ -748,20 +768,51 @@ impl ServerPanel {
         let Some(mut ui) = self.ui.take() else {
             return false;
         };
+        let pointer = !matches!(input, fresh_ui::Input::Key(_));
         let d = ui.dispatch(input);
         let settled = ui.take_messages();
         if ui.needs_frame() {
             self.stale = true;
         }
+        let dragging = ui.dragging();
         self.ui = Some(ui);
         let mut msgs = d.msgs;
         msgs.extend(settled);
         self.apply_ui_messages(msgs);
+        // **A drag ends when the tree's does**, after its drop was applied,
+        // as in the editor's pointer path: where a held drag is now is told
+        // once for the whole event.
+        if pointer {
+            match dragging {
+                true => self.flush_widget_drag(),
+                false => self.end_widget_drag(),
+            }
+        }
         d.claimed
+    }
+
+    /// What is still moving — a move preview typing, a board's gaps — is
+    /// stepped on the host's clock; how long until it next owes a frame.
+    fn step_motion(&mut self) -> Option<u32> {
+        self.step_tree_move_previews();
+        self.step_board_motion();
+        let next = [
+            self.tree_move_previews_deadline(),
+            self.board_motion_deadline(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()?;
+        let wait = next.saturating_duration_since(std::time::Instant::now());
+        Some(wait.as_millis().clamp(1, u32::MAX as u128) as u32)
     }
 
     /// The panel, settled and folded, and what the operation did.
     fn answer(&mut self) -> Result<msg::WidgetFrame> {
+        self.wake = self.step_motion();
+        if self.wake.is_some() {
+            self.stale = true;
+        }
         self.settle();
         let out = std::mem::take(&mut self.out);
         if let Some(why) = out.refused {
@@ -769,6 +820,7 @@ impl ServerPanel {
         }
         let (rows, cursor) = self.paint();
         Ok(msg::WidgetFrame {
+            wake: self.wake,
             plugin: self.key.plugin.clone(),
             panel: self.key.id,
             rows,
@@ -853,8 +905,17 @@ impl ServerPanel {
         let Some(ui) = self.ui.as_ref() else {
             return (Vec::new(), None);
         };
-        let (w, h) = self.size;
-        let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
+        let (w, box_h) = self.size;
+        // A toolbar is as tall as its controls laid out; the rest of its box
+        // is not its.
+        let h = match self.place {
+            Place::Toolbar => ui
+                .find_by_key(&crate::view::shell::panel::interior_key(self.place.slot()))
+                .map(|id| ui.rect_of(id).h.min(box_h))
+                .unwrap_or(0),
+            Place::Pane | Place::Section => box_h,
+        };
+        let mut buf = Buffer::empty(Rect::new(0, 0, w, box_h));
         let palette = ShellPalette::new(self.ink.theme.clone());
         let spec = ui.spec();
         crate::view::shell::fold::fold(
@@ -877,7 +938,23 @@ impl ServerPanel {
     /// pane-mounted panel.
     fn apply_fact(&mut self, fact: UiFact) {
         let key = self.key.clone();
+        // A tree drawn with a move preview's empty row in it reports indexes
+        // counting that row; the plugin's rows do not.
+        let Some(fact) = self.unspliced(fact) else {
+            return;
+        };
         match fact {
+            // A row or a card dragged: what it means is the editor's
+            // (`app::panel_drag`), and what it leads to — the press as the
+            // click it was, a row's hover — is applied as any fact is.
+            fact @ (UiFact::WidgetDragStart { .. }
+            | UiFact::WidgetDragOver { .. }
+            | UiFact::WidgetDragLeave { .. }
+            | UiFact::WidgetDrop { .. }) => {
+                if let Some(next) = self.widget_drag_fact(fact) {
+                    self.apply_fact(next);
+                }
+            }
             UiFact::WidgetHit {
                 event,
                 byte,
@@ -908,7 +985,7 @@ impl ServerPanel {
                 let Some((code, modifiers)) = self.key_now else {
                     return;
                 };
-                let pane = self.place == Place::Pane;
+                let pane = self.place != Place::Section;
                 let taken = match self.route_panel_key(&key, true, pane, code, modifiers) {
                     PanelKeyRest::Taken => true,
                     PanelKeyRest::Declined => false,
@@ -936,6 +1013,9 @@ impl ServerPanel {
             // keymap took ahead of the focused control.
             UiFact::ChordPending { code, modifiers } => self.chord_goes_on(code, modifiers),
             UiFact::ChordAbandoned => self.chord_over(),
+            // A key a toolbar control leaves to the prompt's input (one that
+            // types or steps the results): the client's.
+            UiFact::PromptKey => self.out.consumed = Some(false),
             // A press on a section's dead space: it takes the keyboard, as
             // the editor's `focus_sidebar_section` gives it.
             UiFact::SectionFocus { .. } => self.take_keyboard(),
@@ -1023,6 +1103,38 @@ fn colour(c: ratatui::style::Color) -> Option<String> {
     Some(format!("#{r:02x}{g:02x}{b:02x}"))
 }
 
+impl crate::app::panel_drag::DragHost for ServerPanel {
+    fn widget_drag(&self) -> Option<&crate::app::panel_drag::WidgetDrag> {
+        self.widget_drag.as_ref()
+    }
+    fn widget_drag_mut(&mut self) -> &mut Option<crate::app::panel_drag::WidgetDrag> {
+        &mut self.widget_drag
+    }
+    fn board_motion(&self) -> Option<&crate::app::board_motion::BoardMotion> {
+        self.board_motion.as_ref()
+    }
+    fn board_motion_mut(&mut self) -> &mut Option<crate::app::board_motion::BoardMotion> {
+        &mut self.board_motion
+    }
+    fn tree_move_previews(&self) -> &[crate::app::tree_move_preview::TreeMovePreview] {
+        &self.tree_move_previews
+    }
+    fn tree_move_previews_mut(
+        &mut self,
+    ) -> &mut Vec<crate::app::tree_move_preview::TreeMovePreview> {
+        &mut self.tree_move_previews
+    }
+    fn drag_now(&self) -> std::time::Instant {
+        std::time::Instant::now()
+    }
+    fn animations(&self) -> bool {
+        self.animations
+    }
+    fn panel_of_slot(&self, slot: &Slot) -> Option<PanelKey> {
+        (*slot == self.place.slot()).then(|| self.key.clone())
+    }
+}
+
 impl PanelHost for ServerPanel {
     fn widget_registry(&self) -> &WidgetRegistry {
         &self.registry
@@ -1058,7 +1170,7 @@ impl PanelHost for ServerPanel {
         _: &PanelKey,
     ) -> Option<fresh_ui::ElementId> {
         match self.place {
-            Place::Pane => None,
+            Place::Pane | Place::Toolbar => None,
             Place::Section => {
                 ui.find_by_key(&crate::view::shell::panel::interior_key(self.place.slot()))
             }
@@ -1082,6 +1194,18 @@ impl PanelHost for ServerPanel {
         let Some(mut interior) = pane_panel_interior(&self.registry, &self.key, host) else {
             return;
         };
+        // A move preview playing in one of its trees, or a board card held
+        // or moving, is drawn into a copy of the spec, as the editor draws a
+        // panel's (`Editor::panel_interior`).
+        if !self.tree_move_previews.is_empty() || self.board_motion.is_some() {
+            let (spec, states) = self.with_tree_move_previews(
+                &self.key,
+                interior.spec.clone(),
+                (*interior.states).clone(),
+            );
+            interior.spec = self.with_board_motion(&self.key, spec);
+            interior.states = Rc::new(states);
+        }
         let (w, h) = self.size;
         let root = match self.place {
             Place::Pane => crate::view::shell::splits::panel_content(LEAF, interior, true),
@@ -1096,6 +1220,12 @@ impl PanelHost for ServerPanel {
                     crate::view::shell::sidebar::panel_body(SECTION, &interior),
                 )
             }
+            // The toolbar as the editor's prompt card holds it, at the top
+            // of its box and as tall as it lays out.
+            Place::Toolbar => fresh_ui::col().child(
+                crate::view::shell::overlay_prompt::toolbar_panel(interior)
+                    .h(fresh_ui::Sizing::Auto),
+            ),
         };
         if let Some(ui) = self.ui.as_mut() {
             ui.frame(root, fresh_ui::Size::new(w, h));
@@ -1155,19 +1285,18 @@ impl PanelHost for ServerPanel {
     fn spec_replaced(&mut self, _: &PanelKey, spec: &WidgetSpec) {
         self.projections.retain_trees_of(spec);
     }
-    /// Refused before it reaches here ([`refuse_mutation`]).
     fn start_move_preview(
         &mut self,
-        _: &PanelKey,
-        _: String,
-        _: String,
-        _: Option<String>,
-        _: String,
+        panel_key: &PanelKey,
+        widget_key: String,
+        source_key: String,
+        after_key: Option<String>,
+        label: String,
     ) {
-        self.refuse("a tree's move preview is not hosted here".into());
+        self.start_tree_move_preview(panel_key, widget_key, source_key, after_key, label);
     }
-    fn end_move_preview(&mut self, _: &PanelKey, _: &str, _: bool) {
-        self.refuse("a tree's move preview is not hosted here".into());
+    fn end_move_preview(&mut self, panel_key: &PanelKey, widget_key: &str, commit: bool) {
+        self.end_tree_move_preview(panel_key, widget_key, commit);
     }
     fn panel_key_meaning(
         &self,
@@ -1741,5 +1870,226 @@ mod tests {
         mount(&w, button("Save"));
         define_mode(&w, &[("q", "second")], &[]);
         assert_eq!(mode_key(&w, "q", "m").action.as_deref(), Some("second"));
+    }
+
+    fn mount_sized(w: &Widgets, spec: WidgetSpec, width: u16, height: u16) -> msg::WidgetFrame {
+        w.mount(
+            1,
+            msg::WidgetMount {
+                plugin: "p".into(),
+                panel: 7,
+                spec,
+                options: Default::default(),
+                width,
+                height,
+                theme: "dark".into(),
+                place: String::new(),
+            },
+            Theme::load_builtin("dark").expect("the dark theme"),
+            Arc::new(Config::default()),
+        )
+        .expect("mounted")
+    }
+
+    fn pointer_at(w: &Widgets, kind: &str, (x, y): (i32, i32)) -> msg::WidgetFrame {
+        w.pointer(
+            1,
+            msg::WidgetPointer {
+                plugin: "p".into(),
+                panel: 7,
+                input: msg::PointerInput {
+                    kind: kind.into(),
+                    x,
+                    y,
+                    clicks: if kind == "press" { 1 } else { 0 },
+                    ..Default::default()
+                },
+            },
+        )
+        .expect("pointer")
+    }
+
+    /// A tree whose rows drag, as the orchestrator's dock has them.
+    fn draggable_tree(titles: &[(&str, &str)]) -> WidgetSpec {
+        serde_json::from_value(serde_json::json!({
+            "kind": "tree",
+            "key": "rows",
+            "nodes": titles.iter().map(|(_, t)| serde_json::json!({
+                "text": {"text": t},
+                "depth": 0,
+                "hasChildren": false,
+                "draggable": true,
+            })).collect::<Vec<_>>(),
+            "itemKeys": titles.iter().map(|(k, _)| k.to_string()).collect::<Vec<_>>(),
+            "selectedIndex": 0,
+            "expandedKeys": [],
+            "checkable": false,
+            "itemHeight": 1,
+            "cardBorders": false,
+            "toggleOnClick": false,
+            "indentCols": 1,
+        }))
+        .expect("a tree spec")
+    }
+
+    /// Every event a gesture's frames carried, in order.
+    fn gesture(w: &Widgets, steps: &[(&str, (i32, i32))]) -> Vec<msg::WidgetEventOut> {
+        steps
+            .iter()
+            .flat_map(|(kind, at)| pointer_at(w, kind, *at).events)
+            .collect()
+    }
+
+    #[test]
+    fn a_tree_row_dragged_onto_another_is_dropped_there() {
+        let w = Widgets::default();
+        let f = mount(
+            &w,
+            draggable_tree(&[("a", "alpha"), ("b", "beta"), ("c", "gamma")]),
+        );
+        let (alpha, gamma) = (find(&f, "alpha"), find(&f, "gamma"));
+        let events = gesture(&w, &[("press", alpha), ("move", gamma), ("release", gamma)]);
+        let of = |t: &str| events.iter().find(|e| e.event_type == t).cloned();
+        let drag = of("drag").unwrap_or_else(|| panic!("no drag: {events:?}"));
+        assert_eq!(drag.payload["key"], "a");
+        assert_eq!(drag.payload["target"], "c");
+        let drop = of("drop").unwrap_or_else(|| panic!("no drop: {events:?}"));
+        assert_eq!(drop.payload["key"], "a");
+        assert_eq!(drop.payload["target"], "c");
+        assert!(of("dragend").is_some(), "the drag ends: {events:?}");
+    }
+
+    #[test]
+    fn a_draggable_row_pressed_and_let_go_in_place_is_a_click() {
+        let w = Widgets::default();
+        let f = mount(&w, draggable_tree(&[("a", "alpha"), ("b", "beta")]));
+        let beta = find(&f, "beta");
+        let events = gesture(&w, &[("press", beta), ("release", beta)]);
+        assert!(
+            !events
+                .iter()
+                .any(|e| ["drag", "drop", "dragend"].contains(&e.event_type.as_str())),
+            "{events:?}"
+        );
+        let select = events
+            .iter()
+            .find(|e| e.event_type == "select")
+            .unwrap_or_else(|| panic!("no select: {events:?}"));
+        assert_eq!(select.payload["index"], 1);
+    }
+
+    #[test]
+    fn a_trees_move_preview_plays_on_the_servers_clock() {
+        let w = Widgets::default();
+        mount(
+            &w,
+            draggable_tree(&[("a", "alpha"), ("b", "beta"), ("c", "gamma")]),
+        );
+        let mutate = |m: serde_json::Value| {
+            w.mutate(
+                1,
+                msg::WidgetMutate {
+                    plugin: "p".into(),
+                    panel: 7,
+                    mutation: serde_json::from_value(m).expect("a mutation"),
+                },
+            )
+            .expect("mutated")
+        };
+        let f = mutate(serde_json::json!({
+            "kind": "previewTreeMove", "widgetKey": "rows",
+            "sourceKey": "a", "afterKey": "c", "label": "alpha",
+        }));
+        assert!(f.wake.is_some(), "the preview types: it owes frames");
+        // Committed, it is made once it has played out: the plugin hears
+        // `movepreviewend` from a later frame.
+        let mut events = mutate(serde_json::json!({
+            "kind": "endTreeMovePreview", "widgetKey": "rows", "commit": true,
+        }))
+        .events;
+        let start = std::time::Instant::now();
+        while !events.iter().any(|e| e.event_type == "movepreviewend") {
+            assert!(start.elapsed().as_secs() < 10, "the preview never ended");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let tick = w
+                .tick(
+                    1,
+                    msg::WidgetTick {
+                        plugin: "p".into(),
+                        panel: 7,
+                    },
+                )
+                .expect("ticked");
+            events.extend(tick.events);
+        }
+        let end = events
+            .iter()
+            .find(|e| e.event_type == "movepreviewend")
+            .expect("ended");
+        assert_eq!(end.payload["key"], "a");
+    }
+
+    #[test]
+    fn a_board_card_dragged_to_another_column_is_moved_there() {
+        let w = Widgets::default();
+        let card = |k: &str| serde_json::json!({"key": k, "lines": [{"text": format!("card {k}")}], "draggable": true});
+        let spec: WidgetSpec = serde_json::from_value(serde_json::json!({
+            "kind": "board",
+            "key": "board",
+            "columns": [
+                {"key": "todo", "heading": {"text": "Todo"}, "cards": [card("a"), card("b")]},
+                {"key": "done", "heading": {"text": "Done"}, "cards": [card("c")]},
+            ],
+        }))
+        .expect("a board spec");
+        let f = mount_sized(&w, spec, 60, 16);
+        let (a, c) = (find(&f, "card a"), find(&f, "card c"));
+        let events = gesture(&w, &[("press", a), ("move", c), ("release", c)]);
+        let mv = events
+            .iter()
+            .find(|e| e.event_type == "move")
+            .unwrap_or_else(|| panic!("no move: {events:?}\n{}", text_of(&f)));
+        assert_eq!(mv.payload["key"], "a");
+        assert_eq!(mv.payload["from"], "todo");
+        assert_eq!(mv.payload["to"], "done");
+    }
+
+    #[test]
+    fn a_prompts_toolbar_wraps_onto_as_many_rows_as_its_controls_need() {
+        let w = Widgets::default();
+        let names = ["Case", "Whole word", "Regex", "Hidden", "Ignored"];
+        let spec: WidgetSpec = serde_json::from_value(serde_json::json!({
+            "kind": "row",
+            "wrap": true,
+            "justifyEnd": false,
+            "children": names.iter().map(|n| button(n)).collect::<Vec<_>>(),
+        }))
+        .expect("a row spec");
+        let f = w
+            .mount(
+                1,
+                msg::WidgetMount {
+                    plugin: "p".into(),
+                    panel: 0,
+                    spec,
+                    options: Default::default(),
+                    width: 24,
+                    height: 8,
+                    theme: "dark".into(),
+                    place: "toolbar".into(),
+                },
+                Theme::load_builtin("dark").expect("the dark theme"),
+                Arc::new(Config::default()),
+            )
+            .expect("mounted as a toolbar");
+        let text = text_of(&f);
+        for n in names {
+            assert!(text.contains(n), "{n} is drawn:\n{text}");
+        }
+        assert!(
+            f.rows.len() > 1 && f.rows.len() < 8,
+            "as tall as its rows, not its box: {}\n{text}",
+            f.rows.len()
+        );
     }
 }

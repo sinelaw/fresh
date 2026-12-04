@@ -1939,6 +1939,7 @@ impl Orchestrator {
             "widget.mutate" => serde_json::to_value(w.mutate(client, args(op, m)?)?)?,
             "widget.command" => serde_json::to_value(w.command(client, args(op, m)?)?)?,
             "widget.resize" => serde_json::to_value(w.resize(client, args(op, m)?)?)?,
+            "widget.tick" => serde_json::to_value(w.tick(client, args(op, m)?)?)?,
             "widget.theme" => {
                 let r: msg::WidgetTheme = args(op, m)?;
                 serde_json::to_value(w.theme(client, theme(&r.theme)?)?)?

@@ -117,6 +117,7 @@ mod terminal_mouse;
 mod text_ops;
 mod theme_inspect;
 pub use theme_inspect::CellsProvenance;
+pub(crate) mod panel_drag;
 pub(crate) mod panel_host;
 mod toggle_actions;
 pub mod types;
@@ -131,6 +132,8 @@ mod window_actions;
 pub mod window_resources;
 pub mod workspace;
 
+use crate::app::board_motion::BoardMotions as _;
+use crate::app::tree_move_preview::TreeMovePreviews as _;
 use anyhow::Result as AnyhowResult;
 use fresh_i18n::t;
 
@@ -1848,8 +1851,8 @@ pub struct Editor {
     /// a `Move` event cannot say for itself.
     pub(crate) prose_drag: Option<(crate::widgets::PanelKey, String)>,
     /// A draggable tree row held by the pointer, from its press to its
-    /// release. See [`shell_host::WidgetDrag`].
-    pub(crate) widget_drag: Option<shell_host::WidgetDrag>,
+    /// release. See [`panel_drag::WidgetDrag`].
+    pub(crate) widget_drag: Option<panel_drag::WidgetDrag>,
     /// The explorer row the pointer is holding, if any.
     pub(crate) explorer_drag: Option<shell_host::ExplorerDrag>,
     /// The move a drop in the explorer asked for, while its preview plays

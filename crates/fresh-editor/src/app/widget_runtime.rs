@@ -10,6 +10,7 @@
 //! `plugins`-gated `plugin_dispatch` / `plugin_commands` modules.
 
 use super::panel_host::PanelHost as _;
+use super::tree_move_preview::TreeMovePreviews as _;
 use crate::model::event::{BufferId, LeafId, SplitId};
 
 use super::Editor;
@@ -1655,6 +1656,41 @@ impl crate::app::window::Window {
                 bs.viewport.left_column = 0;
             }
         }
+    }
+}
+
+/// The editor's drags of panel rows: its own fields, its clock (the one
+/// its animations run on) and the panel a slot is about.
+impl super::panel_drag::DragHost for Editor {
+    fn widget_drag(&self) -> Option<&super::panel_drag::WidgetDrag> {
+        self.widget_drag.as_ref()
+    }
+    fn widget_drag_mut(&mut self) -> &mut Option<super::panel_drag::WidgetDrag> {
+        &mut self.widget_drag
+    }
+    fn board_motion(&self) -> Option<&super::board_motion::BoardMotion> {
+        self.board_motion.as_ref()
+    }
+    fn board_motion_mut(&mut self) -> &mut Option<super::board_motion::BoardMotion> {
+        &mut self.board_motion
+    }
+    fn tree_move_previews(&self) -> &[super::tree_move_preview::TreeMovePreview] {
+        &self.tree_move_previews
+    }
+    fn tree_move_previews_mut(&mut self) -> &mut Vec<super::tree_move_preview::TreeMovePreview> {
+        &mut self.tree_move_previews
+    }
+    fn drag_now(&self) -> std::time::Instant {
+        self.time_source().now()
+    }
+    fn animations(&self) -> bool {
+        self.config.editor.animations
+    }
+    fn panel_of_slot(
+        &self,
+        slot: &crate::view::shell::widgets::Slot,
+    ) -> Option<crate::widgets::PanelKey> {
+        self.panel_key_of_slot(slot)
     }
 }
 
