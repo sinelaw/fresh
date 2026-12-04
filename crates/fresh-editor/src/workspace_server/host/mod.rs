@@ -25,6 +25,7 @@ pub mod lsp_shapes;
 pub mod orchestrator;
 pub mod plugins;
 pub mod process;
+pub mod recovery;
 pub mod registry;
 pub mod root;
 pub mod settings;

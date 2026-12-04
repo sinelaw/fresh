@@ -102,6 +102,15 @@ pub struct Doc {
     /// Its lines are being counted, or were (a huge file's, for a client
     /// viewing it a window at a time).
     pub indexing: bool,
+    /// The recovery entry its unsaved text is kept in (see
+    /// [`crate::workspace_server::host::recovery`]).
+    pub recovery: Option<String>,
+    /// It holds unsaved text no client shows: restored from recovery, or
+    /// left by the last client to let it go. Until a client opens it.
+    pub unshown: bool,
+    /// The file whose unsaved version this untitled document is: restored
+    /// beside it, as the file changed on disk since.
+    pub copy_of: Option<PathBuf>,
 }
 
 /// A document that followed a rename, with where it was.
@@ -660,7 +669,9 @@ impl Docs {
     /// Returns the id and whether it was newly opened.
     pub fn open(&mut self, client: u64, path: &Path, fs: Fs) -> Result<(u64, bool)> {
         let (id, new) = self.load(path, fs)?;
-        self.get(id)?.clients.insert(client);
+        let d = self.get(id)?;
+        d.clients.insert(client);
+        d.unshown = false;
         Ok((id, new))
     }
 
@@ -714,6 +725,9 @@ impl Docs {
                 auto_revert: true,
                 large_file_threshold: self.threshold(),
                 indexing: false,
+                recovery: None,
+                unshown: false,
+                copy_of: None,
             },
         );
         self.by_path.insert(path, id);
@@ -723,12 +737,26 @@ impl Docs {
     /// A new untitled document for `client`: empty, bound to no file,
     /// numbered with the smallest number no open untitled document has.
     pub fn create(&mut self, client: u64, fs: Fs) -> u64 {
+        let id = self.create_untitled(None, fs);
+        if let Some(d) = self.docs.get_mut(&id) {
+            d.clients.insert(client);
+        }
+        id
+    }
+
+    /// A new untitled document held by no client: empty, bound to no file,
+    /// numbered `n` when no open untitled document has that number, else
+    /// with the smallest number none has.
+    pub fn create_untitled(&mut self, n: Option<u64>, fs: Fs) -> u64 {
         let taken: HashSet<u64> = self
             .docs
             .values()
             .filter_map(|d| d.origin.untitled())
             .collect();
-        let n = (1..).find(|n| !taken.contains(n)).unwrap_or(1);
+        let n = n
+            .filter(|n| !taken.contains(n))
+            .or_else(|| (1..).find(|n| !taken.contains(n)))
+            .unwrap_or(1);
         self.next_id += 1;
         let id = self.next_id;
         self.docs.insert(
@@ -740,13 +768,16 @@ impl Docs {
                 buffer: Buffer::empty(fs),
                 version: 0,
                 log: VecDeque::new(),
-                clients: HashSet::from([client]),
+                clients: HashSet::new(),
                 readonly: false,
                 disk: None,
                 reported: None,
                 auto_revert: true,
                 large_file_threshold: self.threshold(),
                 indexing: false,
+                recovery: None,
+                unshown: false,
+                copy_of: None,
             },
         );
         id
@@ -763,6 +794,7 @@ impl Docs {
             fail!(NotFound, "no document Untitled-{n}");
         };
         d.clients.insert(client);
+        d.unshown = false;
         Ok(d.id)
     }
 
@@ -832,8 +864,13 @@ impl Docs {
     }
 
     fn drop_unheld(&mut self, id: u64, discard: bool) -> Option<Doc> {
-        let d = self.docs.get(&id)?;
-        if !d.clients.is_empty() || (d.buffer.is_modified() && !discard) {
+        let d = self.docs.get_mut(&id)?;
+        if !d.clients.is_empty() {
+            return None;
+        }
+        if d.buffer.is_modified() && !discard {
+            // Its unsaved text stays, for the next client to show
+            d.unshown = true;
             return None;
         }
         let d = self.docs.remove(&id)?;
@@ -876,6 +913,10 @@ impl Docs {
             self.by_path.insert(np.clone(), id);
             d.buffer.rename_file_path(np.clone());
             d.origin = Origin::File(np.clone());
+            // Its unsaved text, if any, is kept under the new name next
+            if d.recovery.is_some() {
+                d.buffer.set_recovery_pending(true);
+            }
             let language = d.detect_language();
             out.push(Moved {
                 id,
@@ -899,6 +940,8 @@ impl Docs {
             if d.origin.path().is_some_and(|p| mtime(&fs, p).is_none()) {
                 d.disk = None;
                 d.buffer.set_modified(true);
+                // Its text is the only copy now
+                d.buffer.set_recovery_pending(true);
                 out.push(id);
             }
         }

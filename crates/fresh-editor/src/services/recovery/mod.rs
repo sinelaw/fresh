@@ -40,10 +40,75 @@ pub use types::{
     RecoveryResult, SaveOutcome, SessionInfo, MAX_CHUNK_SIZE,
 };
 
+use crate::model::buffer::TextBuffer;
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use store::Store;
+
+/// How an entry's content comes back ([`RecoveryService::restore`]),
+/// decided in one place for whatever restores it: the editor's own buffers
+/// and the workspace server's documents.
+#[derive(Debug)]
+pub enum Restore {
+    /// The whole content, for its file's buffer (or a new one, with no file).
+    Whole(Vec<u8>),
+    /// Changes over its file as it is on disk (a large file's): only for
+    /// that file's buffer.
+    Chunks(Vec<RecoveryChunk>),
+    /// Less than was written, and no file to fall back on: it is the only
+    /// copy, so it comes back, said to be incomplete.
+    Partial {
+        content: Vec<u8>,
+        found: usize,
+        expected: usize,
+    },
+    /// Its file changed on disk since: the unsaved version comes back as a
+    /// copy beside the file, never over the newer file.
+    Copy {
+        content: Vec<u8>,
+        original_path: PathBuf,
+    },
+    /// Not restored: kept in the store for a later look. `changed_on_disk`
+    /// names a file whose change on disk is the reason.
+    Kept {
+        why: String,
+        changed_on_disk: Option<PathBuf>,
+    },
+}
+
+/// What a buffer restored from an entry is given.
+pub enum Content {
+    /// The whole content.
+    Whole(Vec<u8>),
+    /// Changes to replay over the file it holds (a large file).
+    Chunks(Vec<RecoveryChunk>),
+}
+
+/// Replace `buffer`'s content with `content`, and mark it modified: its
+/// content is unsaved work again.
+pub fn fill(buffer: &mut TextBuffer, content: Content) {
+    match content {
+        Content::Whole(bytes) => {
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            let total = buffer.total_bytes();
+            buffer.delete(0..total);
+            buffer.insert(0, &text);
+        }
+        Content::Chunks(chunks) => {
+            // Deltas against what is on disk: replayed later offsets first,
+            // so earlier ones don't shift them. As bytes: a chunk carries the
+            // file's own bytes between nearby edits, which need not be UTF-8.
+            for chunk in chunks.into_iter().rev() {
+                if chunk.original_len > 0 {
+                    buffer.delete(chunk.offset..chunk.offset + chunk.original_len);
+                }
+                buffer.insert_bytes(chunk.offset, chunk.content);
+            }
+        }
+    }
+    buffer.set_modified(true);
+}
 
 /// Configuration for the recovery service
 #[derive(Debug, Clone)]
@@ -138,6 +203,68 @@ impl RecoveryService {
             host,
         )?;
         Ok(Some(store.own_handle(id)))
+    }
+
+    /// Write `buffer`'s unsaved content to entry `id`, as a buffer last
+    /// edited on `root` holding the file `path` (none: an unnamed buffer,
+    /// named `buffer_name` when it has a name), and make the buffer the one
+    /// that entry backs. A large file's buffer writes only its changes to
+    /// the file. Returns whether it wrote: a large file with no changes, or
+    /// content that could not be read (logged), writes nothing.
+    pub fn back_up(
+        &mut self,
+        root: &Path,
+        id: &str,
+        buffer: &mut TextBuffer,
+        path: Option<&Path>,
+        buffer_name: Option<&str>,
+    ) -> io::Result<bool> {
+        let host = buffer
+            .filesystem()
+            .remote_connection_info()
+            .map(str::to_owned);
+        let line_count = buffer.line_count();
+        let (chunks, original_size, final_size) = if buffer.is_large_file() {
+            let chunks = match buffer.get_recovery_chunks() {
+                Ok(chunks) => chunks,
+                Err(e) => {
+                    tracing::warn!("Failed to read the changes for a recovery save: {}", e);
+                    return Ok(false);
+                }
+            };
+            if chunks.is_empty() {
+                buffer.set_recovery_pending(false);
+                return Ok(false);
+            }
+            let original_size = buffer.original_file_size().unwrap_or(0);
+            (chunks, original_size, buffer.total_bytes())
+        } else {
+            let total_bytes = buffer.total_bytes();
+            let content = match buffer.get_text_range_mut(0, total_bytes) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    tracing::warn!("Failed to get buffer content for recovery save: {}", e);
+                    return Ok(false);
+                }
+            };
+            (vec![RecoveryChunk::new(0, 0, content)], 0, total_bytes)
+        };
+        let handle = self.save_buffer(
+            root,
+            id,
+            chunks,
+            path,
+            buffer_name,
+            line_count,
+            original_size,
+            final_size,
+            host.as_deref(),
+        )?;
+        match handle {
+            Some(handle) => buffer.set_backed_by(handle),
+            None => buffer.set_recovery_pending(false),
+        }
+        Ok(true)
     }
 
     /// Where this editor keeps entry `id`, so it can be deleted off the main
@@ -336,6 +463,72 @@ impl RecoveryService {
                 id: entry.id.clone(),
                 reason: "Invalid recovery format: expected single chunk for new buffer".to_string(),
             })
+        }
+    }
+
+    /// How `entry` (one this editor claimed) comes back: whole, as changes
+    /// over its file, as an incomplete only copy, as a copy beside a file
+    /// that changed since, or not at all for now.
+    pub fn restore(&self, entry: &RecoveryEntry) -> Restore {
+        match self.load_recovery(entry) {
+            Ok(RecoveryResult::Recovered { content, .. }) => Restore::Whole(content),
+            Ok(RecoveryResult::RecoveredChunks { chunks, .. }) => Restore::Chunks(chunks),
+            // A short read must never replace a file's contents: the next
+            // save would write the truncation over the real file. With no
+            // file it is the only copy, so it comes back — loudly.
+            Ok(RecoveryResult::RecoveredPartial {
+                content,
+                expected,
+                found,
+                original_path,
+            }) => match original_path {
+                Some(_) => Restore::Kept {
+                    why: format!(
+                        "it holds {found} of {expected} bytes, so the file on disk is the \
+                         better copy"
+                    ),
+                    changed_on_disk: None,
+                },
+                None => Restore::Partial {
+                    content,
+                    found,
+                    expected,
+                },
+            },
+            // The file changed since: its unsaved version comes back beside
+            // it, never over the newer file.
+            Ok(RecoveryResult::OriginalFileModified { original_path, .. })
+                if entry.metadata.original_file_size == 0 =>
+            {
+                let mut unpinned = entry.clone();
+                unpinned.metadata.original_path = None;
+                unpinned.metadata.original_mtime = None;
+                match self.load_recovery(&unpinned) {
+                    Ok(RecoveryResult::Recovered { content, .. }) => Restore::Copy {
+                        content,
+                        original_path,
+                    },
+                    other => Restore::Kept {
+                        why: format!("its copy could not be read: {other:?}"),
+                        changed_on_disk: None,
+                    },
+                }
+            }
+            // Deltas against a file that changed, or an entry that can't be
+            // read: kept for a later look.
+            Ok(other) => Restore::Kept {
+                changed_on_disk: match &other {
+                    RecoveryResult::OriginalFileModified { original_path, .. } => {
+                        Some(original_path.clone())
+                    }
+                    _ => None,
+                },
+                why: format!("{other:?}"),
+            },
+            Err(e) => Restore::Kept {
+                why: format!("it could not be read: {e}"),
+                changed_on_disk: None,
+            },
         }
     }
 }

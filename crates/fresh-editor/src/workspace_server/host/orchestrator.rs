@@ -952,6 +952,16 @@ impl Orchestrator {
         }
     }
 
+    /// Keep the documents' unsaved text of workspace `s`, just made with
+    /// `config`, in the editor's recovery store beside the registry, and
+    /// bring back what its root left there. A server that keeps no registry
+    /// (a test's) keeps none.
+    fn start_recovery(&self, s: &Arc<Workspace>, config: &Config) {
+        if let Some(registry) = &self.store {
+            s.start_recovery(&registry.data_dir.join("recovery"), config);
+        }
+    }
+
     /// Reach a record's host (or take `host`, already reached), find its
     /// root there and start following it.
     fn start(&self, r: Record, host: Option<Arc<Authority>>) -> Result<Arc<Workspace>> {
@@ -980,6 +990,7 @@ impl Orchestrator {
         let resume = r.meta.resume.clone();
         let config = self.config_for(&ws.root);
         let s = Workspace::new(r.id, ws, r.trusted, r.meta, self.hub.clone(), &config);
+        self.start_recovery(&s, &config);
         self.workspaces.lock().unwrap().insert(r.id, s.clone());
         // Its agents take up where they left off (a restricted workspace
         // runs none).
@@ -1094,6 +1105,7 @@ impl Orchestrator {
                 let ws = Arc::new(Root { root, authority });
                 let config = self.config_for(&ws.root);
                 let s = Workspace::new(id, ws, o.trusted, meta, self.hub.clone(), &config);
+                self.start_recovery(&s, &config);
                 if kept.is_none() {
                     self.adopted.lock().unwrap().insert(id);
                 }
@@ -1204,6 +1216,7 @@ impl Orchestrator {
         // Trusted here: the host's trust, the window's, decides
         // (`Workspace::trusted`).
         let session = Workspace::new(id, ws, true, meta, self.hub.clone(), &config);
+        self.start_recovery(&session, &config);
         self.adopted.lock().unwrap().insert(id);
         *self.windows.lock().unwrap().entry(id).or_default() += 1;
         self.workspaces.lock().unwrap().insert(id, session.clone());
@@ -1231,6 +1244,11 @@ impl Orchestrator {
             windows.remove(&id);
         }
         if self.held.lock().unwrap().contains(&id) {
+            // Its clients now are the server's own: it keeps their
+            // documents' recovery on its own clock again.
+            if let Some(session) = self.workspace(id) {
+                session.unpace_recovery();
+            }
             return;
         }
         let Some(session) = self.workspaces.lock().unwrap().remove(&id) else {
@@ -1294,6 +1312,9 @@ impl Orchestrator {
         }
         self.workspaces.lock().unwrap().remove(&id);
         self.held.lock().unwrap().remove(&id);
+        if discard {
+            session.discard_recovery();
+        }
         session.shutdown();
         let kept = !self.adopted.lock().unwrap().remove(&id);
         if let (true, Some(registry)) = (kept, &self.store) {

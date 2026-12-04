@@ -860,6 +860,31 @@ pub struct DocLineStart {
 // None: the document has no such line.
 request!(DocLineStart, "doc.line_start", Found);
 
+/// The documents holding unsaved text no client shows: brought back from
+/// recovery when the workspace started, or left by the last client to let
+/// them go. A client shows one by opening it (`doc.open`, by its path or
+/// its untitled number).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DocUnshown {}
+request!(DocUnshown, "doc.unshown", Unshown);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Unshown {
+    pub docs: Vec<UnshownDoc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnshownDoc {
+    pub doc: u64,
+    /// Its file; none while untitled.
+    pub path: Option<String>,
+    /// Its number while untitled.
+    pub untitled: Option<u64>,
+    /// The file it is an unsaved copy of, beside it: that file changed on
+    /// disk after this text was kept.
+    pub copy_of: Option<String>,
+}
+
 /// The byte ranges where the document differs from its saved text (the
 /// editor's unsaved-change marks: `TextBuffer::diff_since_saved`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
