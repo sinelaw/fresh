@@ -113,6 +113,10 @@ const SETTLE = 1500;
 /** function samePlace(a: Place, b: Place) => Boolean */
 function samePlace(a, b) { return a.column === b.column && a.index === b.index; }
 
+// Tree node `n` with its box ticked or not.
+/** function boxed(n: WNode, checked: Boolean) => WNode */
+function boxed(n, checked) { return { ...n, checked }; }
+
 /** function clamp(n: Number, lo: Number, hi: Number) => Number */
 function clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }
 // The entries of `m` keyed by none of `keys` dropped.
@@ -302,6 +306,23 @@ export class PluginPanel {
     const ring = this.ring();
     if (ring.includes(this.focus)) return;
     this.focus = this.holder.autoFocusFirst ? ring.at(0) ?? "" : "";
+  }
+
+  // The spec with the widget keyed `key` given by `f`: what the editor's
+  // mutations that write into the spec (a toggle's state, a tree's boxes,
+  // a raw widget's rows) do.
+  /** method rewrite(key: String, f: (WSpec) => WSpec) => Undefined */
+  rewrite(key, f) {
+    /** const walk: (WSpec) => WSpec */
+    const walk = (s) => {
+      if (s.key === key) return f(s);
+      if (s.kind === "row") return { ...s, children: s.children.map(walk) };
+      if (s.kind === "col") return { ...s, children: s.children.map(walk) };
+      if (s.kind === "labeledSection") return { ...s, child: walk(s.child) };
+      if (s.kind === "overlay") return { ...s, child: walk(s.child) };
+      return s;
+    };
+    this.spec = walk(this.spec);
   }
 
   // The keys of the widgets in `s`.
@@ -1405,7 +1426,13 @@ export class PluginPanel {
     if (["Control", "Shift", "Alt", "Meta"].includes(e.key)) return;
     e.stopPropagation();
     const { keyName, typed } = this.runtime.host;
-    if (this.key(keyName(e), typed(e)) !== "native") e.preventDefault();
+    const ch = typed(e);
+    const took = this.key(keyName(e), ch);
+    // The page's focus not yet in the control the panel's focus moved to
+    // (it goes there on the next draw): what the browser would type into
+    // the control it is still in is typed into the panel's.
+    if (took === "native" && this.focusNext) { e.preventDefault(); if (ch !== "") this.typed(ch); return; }
+    if (took !== "native") e.preventDefault();
   }
 
   // A key pressed while the page's focus was elsewhere (the editor's),
@@ -1817,6 +1844,15 @@ export class WidgetRuntime {
         else if (s.kind === "list" || s.kind === "tree") { const i = s.itemKeys.indexOf(m.item); if (i >= 0) p.sel.set(key, i); }
       }
       p.reveal = key;
+    } else if (m.kind === "setChecked") {
+      // A toggle's state is its spec's, written there as the editor
+      // writes it; so are a tree's boxes and a raw widget's rows.
+      p.rewrite(key, (s) => (s.kind === "toggle" ? { ...s, checked: m.checked } : s));
+    } else if (m.kind === "setCheckedKeys") {
+      p.rewrite(key, (s) => (s.kind === "tree" ? { ...s, nodes: s.nodes.map((n, i) => (n.checked !== null && m.keys.includes(s.itemKeys.at(i) ?? String(i)) ? boxed(n, m.checked) : n)) } : s));
+    } else if (m.kind === "setRawEntries") {
+      const entries = this.host.entries(m.entries);
+      p.rewrite(key, (s) => (s.kind === "raw" ? { ...s, entries } : s));
     } else if (m.kind === "setValue") {
       p.fields.set(key, { value: m.value, cursor: m.cursor < 0 ? byteLen(m.value) : Math.min(m.cursor, byteLen(m.value)) });
     } else if (m.kind === "setDropdown") {
@@ -1879,6 +1915,8 @@ export class WidgetRuntime {
  *   items: String[],
  *   source: String,
  *   commit: Boolean,
+ *   checked: Boolean,
+ *   entries: PluginValue[],
  * } */
 /** function mutationOf(v: PluginValue) => Mutation */
 function mutationOf(v) {
@@ -1905,11 +1943,14 @@ function mutationOf(v) {
     if (w.kind !== "list") return [];
     return w.items.flatMap((x) => { const y = viewOf(x); return y.kind === "string" ? [y.value] : []; });
   };
-  const commit = o.commit;
+  const commit = o.commit, checked = o.checked, entries = o.entries;
   const c = commit === undefined ? null : viewOf(commit);
+  const ch = checked === undefined ? null : viewOf(checked);
+  const es = entries === undefined ? null : viewOf(entries);
   return {
     kind: str("kind"), key: str("widgetKey"), index: num("index", -1), item: str("key"), value: str("value"), cursor: num("cursorByte", -1),
     keys: strs("keys"), items: strs("items"), source: str("sourceKey"), commit: c !== null && c.kind === "boolean" && c.value,
+    checked: ch !== null && ch.kind === "boolean" && ch.value, entries: es !== null && es.kind === "list" ? es.items : [],
   };
 }
 

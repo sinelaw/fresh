@@ -314,3 +314,34 @@ test("an entry's plain text around a styled part is all drawn, each piece its ow
   assert.equal(textOf(mem, line), "one two three");
   assert.deepEqual(line.children.map((i) => [mem.nodes()[i].text, mem.nodes()[i].attrs.find((a) => a.key === "style")?.value ?? ""]), [["one ", ""], ["two", "font-weight:bold;"], [" three", ""]]);
 });
+
+test("setChecked, setCheckedKeys and setRawEntries write into the spec, unheard, as the editor's do", () => {
+  const r = rig();
+  const { mem, p } = pane(r, {
+    kind: "col",
+    children: [
+      { kind: "toggle", key: "case", label: "Case", checked: false },
+      { kind: "tree", key: "t", itemKeys: ["a", "b"], nodes: [{ text: "a", checked: true }, { text: "b", checked: true }], checkable: true },
+      { kind: "raw", key: "status", entries: ["old"] },
+    ],
+  });
+  r.runtime.mutate(p, { kind: "setChecked", widgetKey: "case", checked: true });
+  r.runtime.mutate(p, { kind: "setCheckedKeys", widgetKey: "t", checked: false, keys: ["b"] });
+  r.runtime.mutate(p, { kind: "setRawEntries", widgetKey: "status", entries: ["2 matches", "1 file"] });
+  assert.equal(prop(live(mem, "wtoggle").flatMap((n) => n.children.map((i) => mem.nodes()[i])).find((n) => n.type === "input"), "checked"), "true");
+  assert.deepEqual(live(mem, "wtree-check").map((n) => prop(n, "checked")), ["true", "false"]);
+  assert.deepEqual(live(mem, "wline").filter((n) => mem.nodes()[n.parent].cls === "wraw").map((n) => n.text), ["2 matches", "1 file"]);
+  assert.deepEqual(r.heard, []);
+});
+
+test("a character typed before the page's focus has followed the panel's goes to the panel's field", () => {
+  const r = rig();
+  const { p, mem } = pane(r, { kind: "row", children: [{ kind: "text", key: "a", value: "" }, { kind: "text", key: "b", value: "" }] });
+  r.runtime.mutate(p, { kind: "setFocusKey", widgetKey: "b" });
+  // Its draw not yet made (it is in a browser until the next frame).
+  p.focusNext = true;
+  let prevented = false;
+  press(mem, "w", { preventDefault: () => { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.deepEqual(p.fields.get("b"), { value: "w", cursor: 1 });
+});
