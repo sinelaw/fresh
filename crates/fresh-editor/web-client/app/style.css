@@ -392,12 +392,6 @@ body .ui-joined > .ui-field-button { border-left: 0; }
 .orch-add-machine { gap: 6px; padding: 6px 0 6px 10px; border-left: 2px solid var(--accent); }
 .orch-browse { gap: 4px; padding: 6px 0 6px 10px; border-left: 2px solid var(--accent); }
 .orch-browse .orch-browse-list { height: 240px; flex: none; }
-.wb { gap: 6px; }
-.wb .wb-list { min-height: 320px; }
-.wb-why { color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.wb-board { align-items: stretch; gap: 8px; min-height: 320px; }
-.wb-column { flex: 1 1 0; gap: 4px; min-width: 0; padding: 4px; border: 1px solid var(--border); }
-.wb-column .ui-list { min-height: 280px; }
 .orch-agent-name { color: var(--accent); flex-shrink: 0; width: 6ch; }
 /* On the focused selection, the selection's own colours. */
 .ui-list:focus .ui-list-row.sel .orch-row .ui-text { color: inherit; }

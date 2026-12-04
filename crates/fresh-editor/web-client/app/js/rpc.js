@@ -68,7 +68,17 @@ function answered(value) { return { kind: "ok", value }; }
 /** function refused<T>(code: String, detail: String) => Outcome<T> */
 function refused(code, detail) { return { kind: "refused", code, detail }; }
 
-// The answer is `{ok: result}` or `{error: {code, message}}`.
+// Whether the page is going (reloaded, closed, navigated away): the
+// requests it still has out are cut off by the browser, on purpose.
+/** const page: {leaving: Boolean} */
+const page = { leaving: false };
+// The page is going (app.js says so on `pagehide`).
+/** function leave() => Undefined */
+export function leave() { page.leaving = true; }
+
+// The answer is `{ok: result}` or `{error: {code, message}}`. A request the
+// browser cuts off as the page goes is not answered at all: nothing on a
+// page that is going acts on it, or reports it as a failure.
 async function send(op, args) {
   const r = await fetch("/api", {
     method: "POST",
@@ -76,6 +86,9 @@ async function send(op, args) {
     // takes nothing else).
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ...args, op, client: session.client }),
+  }).catch((e) => {
+    if (page.leaving) return new Promise(() => {});
+    throw e;
   });
   const j = await r.json();
   const e = j.error;

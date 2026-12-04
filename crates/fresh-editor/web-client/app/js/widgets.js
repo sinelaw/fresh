@@ -10,7 +10,7 @@
 import { rpc, failure } from "./rpc.js";
 import { clustersOf, unitsOf, widthOf } from "./clusters.js";
 import { mount } from "../tree/tree.js";
-import { domBackend } from "../tree/dom.js";
+import { elementBackend } from "../tree/dom.js";
 import { found, listOf, none, some } from "./maybe.js";
 
 /** type WidgetRun = {
@@ -415,7 +415,7 @@ export class WidgetPanels {
     // The tree backend an element draws through: the page's (the tests
     // draw on the memory backend).
     /** this.backendOf: (El) => Backend */
-    this.backendOf = (el) => domBackend(el.id);
+    this.backendOf = (el) => elementBackend(el);
   }
 
   theme() { return this.themeKey(); }

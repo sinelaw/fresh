@@ -9,7 +9,7 @@
 import { rpc } from "./rpc.js";
 import { frameView, listenPointer } from "./widgets.js";
 import { mount } from "../tree/tree.js";
-import { domBackend } from "../tree/dom.js";
+import { elementBackend } from "../tree/dom.js";
 
 // The browser as the server drew it: its rows, the prompt's text, whether
 // a key was its own, and where it ended (`picked`: the file chosen, by its
@@ -73,7 +73,7 @@ export class FileBrowser {
     this.queue = Promise.resolve(undefined);
     /** const drawn: {frame: BrowseFrame[]} */
     const drawn = this.drawn;
-    this.ui = mount(domBackend(el.id), (b) => { for (const f of drawn.frame) frameView(b, f.rows, null, cw); });
+    this.ui = mount(elementBackend(el), (b) => { for (const f of drawn.frame) frameView(b, f.rows, null, cw); });
   }
 
   // Operation `ask` after the ones before it, its frame drawn and heard

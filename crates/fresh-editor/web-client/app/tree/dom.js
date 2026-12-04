@@ -380,12 +380,19 @@ export function nodeEvents(el) {
   return heard.get(el) ?? [];
 }
 
-/** The DOM backend for ./tree.js: primitive operations on handles. */
+/** The DOM backend for ./tree.js on the element of id `rootId`. */
 /** function domBackend(rootId: String) => Backend */
 export function domBackend(rootId) {
+  return elementBackend(document.getElementById(rootId));
+}
+
+/** The DOM backend for ./tree.js on element `root`: primitive operations on handles. The element
+ * need not be in the document yet (a surface its owner places later). */
+/** function elementBackend(root: DomNode | Null) => Backend */
+export function elementBackend(root) {
   /** The elements by handle (the root first); a removed one's is null. */
   /** const nodes: (DomNode | Null)[] */
-  const nodes = [document.getElementById(rootId)];
+  const nodes = [root];
   /** The handle of each element placed in the tree (its owner's), by the element. */
   /** const placed: Map<DomNode, Number> */
   const placed = new Map();

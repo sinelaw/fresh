@@ -252,17 +252,6 @@ function machineOption(value, label) { return { value, label }; }
  *   error: String,
  * } */
 
-// The inbox's rows: a column's heading, or a workspace (`header`: what
-// the list draws as a heading and the arrow keys pass over).
-/** type BoardItem =
- *   | {kind: "header", header: true, label: String}
- *   | {kind: "ws", header: false, w: WorkspaceEntry}
- */
-/** function headerItem(label: String) => BoardItem */
-function headerItem(label) { return { kind: "header", header: true, label }; }
-/** function wsItem(w: WorkspaceEntry) => BoardItem */
-function wsItem(w) { return { kind: "ws", header: false, w }; }
-
 // Workspace `id` of `list` (a list of at most one).
 /** function workspaceIn(list: WorkspaceEntry[], id: Number | Null) => WorkspaceEntry[] */
 function workspaceIn(list, id) { return list.filter((w) => w.id === id).slice(0, 1); }
@@ -323,9 +312,8 @@ export class Orchestrator {
     this.filter = "";
     this.pending = []; // workspaces being made in the background: {key, spec, name, error}
     this.nextPending = 0;
-    this.prefs = { dock: false, group: "folders", lens: "inbox", agent: "claude", auto: false, custom: "", recent: [], machine: noMachine(), git: "worktree" };
+    this.prefs = { dock: false, group: "folders", agent: "claude", auto: false, custom: "", recent: [], machine: noMachine(), git: "worktree" };
     this.formGo = []; // the open New Workspace form's launch: a list of at most one
-    this.boards = []; // the open Workboard's redraw: a list of at most one
     this.closedHere = false; // the workspace this page viewed was closed
   }
 
@@ -361,8 +349,6 @@ export class Orchestrator {
       orchestratorCommand("orchestrator.pin", "Orchestrator: Pin / Unpin Workspace", () => { for (const w of workspaceIn(this.list, this.current)) this.pin(w); }),
       orchestratorCommand("orchestrator.newFolder", "Orchestrator: New Folder…", () => this.newFolder("")),
       orchestratorCommand("orchestrator.import", "Orchestrator: Import Sessions…", () => this.importSessions()),
-      orchestratorCommand("workboard.open", "Workboard: Open", () => this.workboard()),
-      orchestratorCommand("workboard.next", "Workboard: Next Waiting Agent", () => this.jump()),
       orchestratorCommand("orchestrator.group", "Orchestrator: Group by Folders / by Date", () => this.setGroup(this.prefs.group === "folders" ? "date" : "folders")),
       orchestratorCommand("orchestrator.jump", "Orchestrator: Jump to Attention", () => this.jump()),
       orchestratorCommand("orchestrator.jumpBack", "Orchestrator: Jump Back", () => this.jumpBack()),
@@ -418,7 +404,6 @@ export class Orchestrator {
   redraw() {
     this.renderDock();
     this.renderBeacon();
-    for (const redraw of this.boards) redraw();
   }
 
   // What this workspace needed, once this page is looked at: said in the
@@ -725,7 +710,6 @@ export class Orchestrator {
       action("New Workspace…", null, () => this.newWorkspace(this.lastForm())),
       action("New Folder…", null, () => this.newFolder("")),
       action("Import Sessions…", null, () => this.importSessions()),
-      action("Workboard", null, () => this.workboard()),
       SEPARATOR,
       action("Jump to Attention", null, () => this.jump()),
       action("Jump Back", null, () => this.jumpBack()),
@@ -847,98 +831,6 @@ export class Orchestrator {
       this.savePrefs();
       await this.editor.runInTerminal(command, resumeFor(choice, this.prefs.auto));
     }
-  }
-
-  // ----------------------------------------------------------- workboard
-
-  // The Workboard (docs/features/workboard.md): every workspace on one
-  // board, by what it needs from you. Inbox: Needs you, Ready to review,
-  // Working, Parked. Board: Backlog, Needs me, Working, Review. Tab or 1–2
-  // switch the lens, Enter opens, n goes to the next one that needs you.
-  workboard() {
-    const panel = this.editor.panel(panelOf("workboard", "Workboard", "dialog", null));
-    // Where each workspace goes, from its state; idle with unsaved files
-    // is work to review.
-    const column = (w) => {
-      const st = stateOf(w);
-      if (st === "waiting" || st === "failed") return "needs";
-      if (st === "done" || (st === "idle" && listOf(w.status).some((s) => s.modified > 0))) return "review";
-      if (st === "working") return "working";
-      return "parked";
-    };
-    const lenses = {
-      inbox: [["needs", "Needs you"], ["review", "Ready to review"], ["working", "Working"], ["parked", "Parked"]],
-      board: [["parked", "Backlog"], ["needs", "Needs me"], ["working", "Working"], ["review", "Review"]],
-    };
-    const SAYS = new Map([["waiting", "waiting for you"], ["done", "finished, not looked at"], ["working", "working"], ["idle", "idle"], ["unknown", "no signal"], ["exited", "ended"], ["asleep", "not started"]]);
-    const why = (w) => w.error ?? (attentionOf(w) !== "" ? attentionOf(w) : SAYS.get(stateOf(w)) ?? "");
-    const lensKey = (e) => {
-      if (e.key === "Tab" || e.key === "1" || e.key === "2") {
-        e.preventDefault();
-        this.prefs.lens = e.key === "1" ? "inbox" : e.key === "2" ? "board" : this.prefs.lens === "board" ? "inbox" : "board";
-        this.savePrefs();
-        render();
-        if (this.prefs.lens === "board") panel.focusFirst(); else panel.focus("cards");
-        return true;
-      }
-      if (e.key === "n") { e.preventDefault(); panel.close(); this.jump(); return true; }
-      return false;
-    };
-    // A workspace on the board: its state, name, and what it needs.
-    const card = (w) => ui.row({ ...ui.BOX, class: "orch-row" }, [
-      ui.text({ ...ui.TEXT, class: `orch-mark ${stateOf(w)}` }, markOf(stateOf(w))),
-      ui.text({ ...ui.TEXT, class: "orch-name keep", bold: w.id === this.current, title: [w.root, w.folder, branchOf(w)].filter((x) => x !== "").join(" · ") }, displayName(w)),
-      ui.text({ ...ui.TEXT, class: "wb-why" }, why(w)),
-    ]);
-    const render = () => {
-      const lens = this.prefs.lens === "board" ? "board" : "inbox";
-      const ws = this.list;
-      const tabs = ui.row({ ...ui.BOX, class: "wb-lenses" }, [
-        ui.toggle({ ...ui.TOGGLE, key: "lens-inbox", on: lens === "inbox", onChange: () => { this.prefs.lens = "inbox"; this.savePrefs(); render(); } }, "1 Inbox"),
-        ui.toggle({ ...ui.TOGGLE, key: "lens-board", on: lens === "board", onChange: () => { this.prefs.lens = "board"; this.savePrefs(); render(); } }, "2 Board"),
-        ui.spacer(),
-        ui.text({ ...ui.TEXT, dim: true }, "Tab: lens · Enter: open · n: next that needs you · Esc: close"),
-        ui.button({ ...ui.BUTTON, onClick: () => panel.close() }, "Close"),
-      ]);
-      if (lens === "inbox") {
-        const items = lenses.inbox.flatMap(([key, label]) => {
-          const group = ws.filter((w) => column(w) === key);
-          return group.length === 0 ? [] : [headerItem(`${label}  ${group.length}`), ...group.map(wsItem)];
-        });
-        panel.render(ui.col({ ...ui.BOX, class: "wb" }, [
-          tabs,
-          ui.list({
-          ...ui.listProps("cards", items, (it) => {
-            if (it.kind === "header") return ui.text({ ...ui.TEXT, bold: true }, it.label);
-            return ui.row({ ...ui.BOX, class: "orch-row" }, [
-              card(it.w),
-              ui.text({ ...ui.TEXT, dim: true }, [it.w.folder, branchOf(it.w)].filter((x) => x !== "").join(" · ")),
-            ]);
-          }),
-          class: "wb-list",
-          onActivate: (it) => { if (it.kind === "ws") this.switchTo(it.w.id); },
-        }),
-]));
-      } else {
-        panel.render(ui.col({ ...ui.BOX, class: "wb" }, [
-          tabs,
-          ui.row({ ...ui.BOX, class: "wb-board" },  lenses.board.map(([key, label]) => {
-          const group = ws.filter((w) => column(w) === key);
-          return ui.col({ ...ui.BOX, class: "wb-column" }, [
-            ui.text({ ...ui.TEXT, bold: true }, `${label}  ${group.length}`),
-            ui.list({ ...ui.listProps(`column-${key}`, group, card), onActivate: (w) => { if (w !== undefined) this.switchTo(w.id); } }),
-          ]);
-        })),
-]));
-      }
-    };
-    if (!WIRED.has(panel)) {
-      WIRED.add(panel);
-      panel.onKey((e) => { if (!e.typing) lensKey(e); });
-    }
-    this.boards = [() => { if (panel.open) render(); }];
-    render();
-    if (this.prefs.lens === "board") panel.focusFirst(); else panel.focus("cards");
   }
 
   // ----------------------------------------------------------- machines
@@ -1364,5 +1256,3 @@ const ago = (ms) => {
 
 // The New Workspace panels whose keys are wired.
 const FORMS = new WeakSet();
-// The Workboard panels whose keys are wired.
-const WIRED = new WeakSet();
