@@ -18,6 +18,7 @@ import { poolOf, take, sameDrawn } from "./pool.js";
 import { DocView, drawsDocument, laysOut, hiding } from "./doc.js";
 import { DocIndex } from "./docindex.js";
 import { WidgetPanel } from "./widgets.js";
+import { CompositeView } from "./composite.js";
 
 
 let nextPaneId = 1;
@@ -316,7 +317,14 @@ export function copyTab(v, to, index) {
  *   bracketPair: (Buffer, Number) => {at: Number, match: Number} | Null,
  *   syntaxOf: (Buffer) => LineSyntax,
  *   wantColours: (Buffer, Number, Number) => Undefined,
+ *   compositeOf: (Buffer) => CompositeView[],
+ *   compositeSyntax: (CompositeView, Number, Number) => Span[],
+ *   mouseClick: (Pane, Buffer, Number | Null, MouseAt) => Undefined,
  * } */
+
+// A press on a pane: where (the page's coordinates), its button, and
+// whether Shift was held.
+/** type MouseAt = {x: Number, y: Number, button: Number, shift: Boolean} */
 
 // Where a dragged tab would drop: in split `pane`, at `index` among its
 // tabs; over its tab `tab` (on its `side`, "before" or "after"), or into the
@@ -336,6 +344,7 @@ export function copyTab(v, to, index) {
  *   panels: Map<String, Pane>,
  *   first: Pane[],
  *   tabOf: Buffer[],
+ *   hidden: Pane[],
  * } */
 
 export class Pane {
@@ -371,7 +380,12 @@ export class Pane {
     // A compose view whose buffer declares its document lines is drawn as
     // a document instead of rows (doc.js).
     this.doc = new DocView();
-    this.surfaceEl = div("surface", [this.rulersEl, this.gutterEl, this.textEl, this.picturesEl, this.caretsEl, this.doc.el, this.scrollbarEl, this.panelEl]);
+    // A composite buffer (a side-by-side diff) is drawn here instead, as
+    // the server lays it out (composite.js).
+    this.compositeEl = div("composite-view", []);
+    /** this.compositeShown: CompositeView[] */
+    this.compositeShown = [];
+    this.surfaceEl = div("surface", [this.rulersEl, this.gutterEl, this.textEl, this.picturesEl, this.caretsEl, this.doc.el, this.scrollbarEl, this.panelEl, this.compositeEl]);
     // The panel drawn in `panelEl` (a list of at most one).
     /** this.panelShown: WidgetPanel[] */
     this.panelShown = [];
@@ -439,6 +453,8 @@ export class Pane {
     // columns.
     this.surfaceEl.addEventListener("wheel", (e) => {
       e.preventDefault();
+      // A composite scrolls on the server, which lays it out.
+      for (const c of this.compositeShown) { if (e.deltaY !== 0) c.send({ kind: "scroll", delta: Math.sign(e.deltaY) * 3 }, false); return; }
       if (this.shown.some((v) => !v.opts.scrollable)) return;
       // The split scrolled leads the ones that scroll with it.
       this.editor.drive(this);
@@ -630,9 +646,11 @@ export class Pane {
     const compose = v.mode === "compose";
     // Line numbers, when the text's place in the file is known: the last
     // one's digits.
+    // A diff stream's numbers (`setBufferDiffGutter`) take their place.
     const last = showsLineNumbers(v) ? listOf(v.buf.text).flatMap((L) => listOf(L.firstLine).map((f) => f + L.count)) : [];
-    const nums = last.length > 0;
-    const digits = last.map((n) => String(n).length).at(0) ?? 0;
+    const diff = v.buf.diffGutter.map((d) => d.width);
+    const nums = last.length > 0 || diff.length > 0;
+    const digits = [...diff, ...last.map((n) => String(n).length)].at(0) ?? 0;
     const gutter = (nums ? digits + 1 : 0) + 2;
     const avail = cols - gutter;
     // A compose view's text is its compose width (`setLayoutHints`; none:
@@ -853,6 +871,18 @@ export class Pane {
       this.editor.updateStatus();
       return;
     }
+    const composite = this.editor.compositeOf(buf);
+    for (const c of this.compositeShown) if (!composite.includes(c)) c.hide(this.compositeEl);
+    this.compositeShown = composite;
+    setClass(this.surfaceEl, "composite", composite.length > 0);
+    for (const c of composite) {
+      this.clearRows();
+      const { rows, cw } = this.metrics();
+      const cols = Math.max(1, Math.floor((this.size.w > 0 ? this.size.w : this.surfaceEl.clientWidth) / cw));
+      c.show(this.compositeEl, cols, rows, { active: this.active, cw, syntax: (pane, line) => this.editor.compositeSyntax(c, pane, line) });
+      this.editor.updateStatus();
+      return;
+    }
     if (!this.ready(v)) {
       this.fetch(v);
       if (!listOf(buf.text).some((L) => L.indexOf(v.top) >= 0)) { this.clearRows(); this.textEl.textContent = "Loading…"; return; }
@@ -941,7 +971,7 @@ export class Pane {
         const mark = folded.has(li) && foldMarks ? "▸" : sev !== undefined ? (sev === 1 ? "●" : "▲") : m !== undefined ? m.glyph : " ";
         /** const mcol: String | Null */
         const mcol = sev !== undefined ? themed(diagKey(sev)) : m !== undefined ? color(m.color) : null;
-        const num = g.nums ? listOf(L.firstLine).map((f) => String(f + li + 1).padStart(g.digits) + " ").at(0) ?? "" : "";
+        const num = !g.nums ? "" : buf.diffGutter.length > 0 ? buf.diffGutter.flatMap((d) => listOf(L.firstLine).map((f) => (d.numbers[f + li] ?? "").padEnd(g.digits) + " ")).at(0) ?? "" : listOf(L.firstLine).map((f) => String(f + li + 1).padStart(g.digits) + " ").at(0) ?? "";
         const title = m !== undefined && sev === undefined && m.title !== "" ? ` title="${escapeHtml(m.title)}"` : "";
         ghtml = `<div class="row${current ? " current" : ""}" data-line="${li}"${title}>${num}<span class="mark"${mcol !== null ? ` style="color:${mcol}"` : ""}>${escapeHtml(mark)}</span></div>`;
       }
@@ -1402,6 +1432,17 @@ export class Pane {
     if (this.panelEl.contains(e.target)) return;
     if (this.shown.length === 0) return;
     const v = this.shown[0];
+    const at = { x: e.clientX, y: e.clientY, button: e.button, shift: e.shiftKey };
+    // A composite's press: told to the plugins (it has no line of its
+    // own), and placed by the server, which lays it out.
+    for (const c of this.compositeShown) {
+      this.editor.mouseClick(this, v.buf, null, at);
+      if (e.button !== 0) return;
+      const r = this.compositeEl.getBoundingClientRect();
+      const { cw, lh } = this.metrics();
+      c.send({ kind: "click", x: Math.max(0, Math.floor((e.clientX - r.left) / cw)), row: Math.max(0, Math.floor((e.clientY - r.top) / lh)) }, false);
+      return;
+    }
     // A document's fold toggle.
     for (const fold of listOf(e.target.closest("[data-fold]"))) { this.editor.toggleFold(this, Number(fold.dataset.fold)); return; }
     // A link (an overlay's `url`) opens with Ctrl/Cmd+click, as a terminal
@@ -1410,6 +1451,7 @@ export class Pane {
       for (const a of listOf(e.target.closest("[data-url]"))) for (const url of found(a.dataset.url)) { window.open(url, "_blank", "noopener"); return; }
     }
     const p = this.posFromPoint(e.clientX, e.clientY);
+    this.editor.mouseClick(this, v.buf, p ?? null, at);
     if (p == null) return;
     // A right press moves the caret there unless it is in the selection
     // (the context menu acts on it); the menu opens on `contextmenu`.

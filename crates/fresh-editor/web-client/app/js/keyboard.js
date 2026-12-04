@@ -6,6 +6,7 @@
 // What it asks of the editor is `KeyboardEditor` (main.js builds it).
 
 import { WidgetPanel } from "./widgets.js";
+import { CompositeView } from "./composite.js";
 import { read, write } from "./store.js";
 import { bindingsOf, keyText } from "./keymap.js";
 import { listOf, found, some, none } from "./maybe.js";
@@ -59,14 +60,18 @@ function keyName(e) { return keyNamed(e.key, e.code, e.shiftKey, e.ctrlKey || e.
 
 // What the keyboard asks of the editor: running a command, saying
 // something, the active view's mode's binding for a key (a list of at
-// most one), the widget panels mounted into the buffer shown, the hidden
-// input that takes the keyboard, and that the keys changed (what the page
-// says of them).
+// most one), the widget panels mounted into the buffer shown, the
+// composite buffer shown, with what runs an action its keys are bound to
+// and what takes the text it copied, the hidden input that takes the
+// keyboard, and that the keys changed (what the page says of them).
 /** type KeyboardEditor = {
  *   run: (String) => Promise<Undefined>,
  *   setStatus: (String) => Undefined,
  *   modeBinding: (String) => ModeKey[],
  *   panelsShown: () => WidgetPanel[],
+ *   compositeShown: () => CompositeView[],
+ *   compositeAction: (EditorBinding) => Undefined,
+ *   copied: (String) => Undefined,
  *   input: () => El,
  *   keysChanged: () => Undefined,
  * } */
@@ -162,6 +167,22 @@ export class Keyboard {
     }
     // A buffer's mode's binding for the key (a plugin's buffer).
     for (const b of this.editor.modeBinding(k)) { e.preventDefault(); b.run(); return; }
+    // A composite buffer's key is resolved by the server as the editor
+    // resolves one: its pane and scroll keys, then the keymap's composite
+    // context, whose moves, hunk jumps and copy the server makes; a key
+    // bound to another action runs it here, and one it leaves is the
+    // editor's.
+    for (const c of this.editor.compositeShown()) {
+      e.preventDefault();
+      c.send({ kind: "key", key: k }, false).then((f) => {
+        for (const x of listOf(f)) {
+          for (const text of listOf(x.copied)) this.editor.copied(text);
+          for (const b of listOf(x.action)) this.editor.compositeAction(b);
+          if (!x.consumed) this.editorKey(k);
+        }
+      });
+      return;
+    }
     if (this.bindings.prefixes.has(k) || this.keymap().has(k)) { e.preventDefault(); this.editorKey(k); }
   }
   // A key pressed in a sidebar section that holds the keyboard (a page

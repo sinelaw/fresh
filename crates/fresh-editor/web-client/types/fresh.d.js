@@ -309,6 +309,7 @@
  *   | {hook: "widget_event", args: WidgetEvent}
  *   | {hook: "chrome_focus_changed", args: ChromeFocusArgs}
  *   | {hook: "resize", args: {width: Number, height: Number}}
+ *   | {hook: "mouse_click", args: MouseClickArgs}
  *   | {hook: "focus_gained", args: {}}
  *   | {hook: "config_changed", args: {}}
  *   | {hook: "plugins_loaded", args: {}}
@@ -321,6 +322,26 @@
  *   plugin: String | Null,
  *   panel_id: Number | Null,
  * } */
+// A press in a buffer's split: in cells from the page's corner, the
+// button ("left", "right", "middle"), "shift" or "", the split's text's
+// corner, and the buffer's line and byte column pressed (none: on no
+// text, as on a composite).
+/** type MouseClickArgs = {
+ *   column: Number,
+ *   row: Number,
+ *   button: String,
+ *   modifiers: String,
+ *   content_x: Number,
+ *   content_y: Number,
+ *   buffer_id: Number,
+ *   buffer_row: Number | Null,
+ *   buffer_col: Number | Null,
+ * } */
+// A line hunk between a baseline and a text (`diffAgainstBaseline`).
+/** type LineDiffHunk = {oldStart: Number, oldCount: Number, newStart: Number, newCount: Number} */
+// A text diffed against a baseline: the hunks, and the version of the
+// text diffed.
+/** type DiffBaselineResult = {revision: Number, fidelity: String, hunks: LineDiffHunk[]} */
 // A buffer and its file's path ("": none).
 /** type BufferPathArgs = {buffer_id: Number, path: String} */
 /** type AfterInsertArgs = {

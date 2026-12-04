@@ -6,6 +6,7 @@
 
 import { filePath } from "./buffer.js";
 import { Pane } from "./view.js";
+import { Composites } from "./composite.js";
 import { rpc, session, failure } from "./rpc.js";
 import { App, scrollToFraction, lspPosition, lspOffset } from "./app.js";
 import { Keyboard, loadUserKeys } from "./keyboard.js";
@@ -210,6 +211,9 @@ async function main() {
     viewMade: (v) => { viewStates.restore(v); },
     mountTerminal: (id, box) => { app.terminals.mount(id, box); },
     widgetPanel: (buf) => app.widgetPanels.ofBuffer(buf.id),
+    compositeOf: (buf) => composites.ofBuffer(buf.id),
+    compositeSyntax: (c, pane, line) => editorPlugins.compositeSyntax(c, pane, line),
+    mouseClick: (pane, buf, pos, at) => { editorPlugins.mouseClick(pane, buf, pos, at); },
     viewport: (pane, v) => { app.editorPlugins.viewport(pane, v); viewStates.note(v); },
     offerLines: (pane, v, drawn) => { app.editorPlugins.offerLines(pane, v, drawn); },
     pendingLines: (buf, lines) => app.editorPlugins.pendingLines(buf, lines),
@@ -263,6 +267,9 @@ async function main() {
   promptToolbar.className = "toolbar";
   promptToolbar.id = "prompt-toolbar";
   const prompt = new Palette(paletteEditor, chrome, promptToolbar);
+  // The plugins' composite buffers, which the server lays out
+  // (composite.js).
+  const composites = new Composites();
   const widgetPanels = new WidgetPanels(
     (plugin, args) => {
       /** const e: HookEvent */
@@ -317,6 +324,7 @@ async function main() {
     host,
     prompt,
     widgetPanels,
+    composites,
     sections,
     unsavedRanges: (id) => unsaved.rangesOf(id),
     buffer: (id) => app.buffers.get(id),
@@ -352,6 +360,8 @@ async function main() {
     createGroup: (title, mode, layout, given, inTabOf) => app.createGroup(title, mode, layout, given, inTabOf),
     showGroup: (g) => { app.showGroup(g); },
     closeGroup: (g) => app.closeGroup(g),
+    setPanelShown: (g, p, shown) => app.setPanelShown(g, p, shown),
+    languageOfName: (b, name) => { app.languageOfName(b, name); },
     closeTab: (p, v) => app.closeTab(p, v),
     closePane: (p) => app.closePane(p),
     dropIfUnshown: (b) => { app.dropIfUnshown(b); },
@@ -372,6 +382,9 @@ async function main() {
     setStatus: (text) => { app.setStatus(text); },
     modeBinding: (k) => app.modeBinding(k),
     panelsShown: () => app.activePane.shown.flatMap((v) => widgetPanels.ofBuffer(v.buf.id)),
+    compositeShown: () => app.activePane.shown.flatMap((v) => composites.ofBuffer(v.buf.id)),
+    compositeAction: (b) => editorPlugins.compositeAction(b),
+    copied: (text) => { editorPlugins.copied(text); },
     input: () => app.input,
     keysChanged: () => { app.showKeys(); app.menubar.render(); },
   };
@@ -490,6 +503,7 @@ async function main() {
     unsaved,
     viewStates,
     widgetPanels,
+    composites,
   });
   // What the page is drawn from: each part's own view or state, and the
   // sizes the user gave the parts beside the editor (remembered for the

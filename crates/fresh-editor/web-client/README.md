@@ -586,7 +586,35 @@ Operations:
   editor's line diff of two, `DiffBaselineResult`): diff baselines a
   client holds on the server, as the editor's plugins ask for them
   (`registerDiffBaseline` …); loading and diffing are the editor's own
-  (`src/services/diff_baseline.rs`), and go when the client does
+  (`src/services/diff_baseline.rs`), and go when the client does;
+  `baseline.diff` (`{baseline, doc}`: the document's text as it is now
+  diffed against the baseline, `revision` its version:
+  `diffAgainstBaseline`) and `baseline.lines` (`{baseline, ranges}`, each
+  range `[start, count]`: answers `{lines}`, `getBaselineLines`)
+- `composite.create` (`{options, texts}`: `createCompositeBuffer`'s
+  options, and each source's text in order; answers `{composite}`),
+  `composite.view` (`{composite, width, height, act}`: the composite
+  shown at that size, its header row included, after `act`, none or one
+  of `{kind: "key", key}`, `{kind: "action", action}`, `{kind: "click",
+  x, row}`, `{kind: "scroll", delta}`, `{kind: "line", pane, line}`),
+  `composite.close` (`{composite}`): a composite buffer laid out by the
+  editor's own composite code (`src/app/composite_nav.rs`: the
+  alignment, the cursor and every move of it), a key resolved by its
+  pane and scroll keys and then the keymap's composite context. A view
+  answers the frame (`rows`, `scroll_row`, the cursor, `panes` with
+  their labels and widths, `visible`: each row's kind, each pane's line
+  and text, its changed characters and selection) and what the act did
+  (`consumed`, `copied`, `action`: a key bound to an action a composite
+  does not do, for the client to run; `no_hunk`). A client's composites
+  go when it does
+- `diff.gutter` (`{text}`): a diff stream's line numbers from its hunk
+  headers, drawn as the editor draws them (`setBufferDiffGutter`):
+  `{numbers, width}`
+- `scratch.create` (`{label}`: answers `{token, path}`),
+  `scratch.discard` (`{token}`: answers `{discarded}`): a plugin's
+  staging directories (`scratchCreate` …), made and removed by the
+  editor's own store in its configuration folder; a token is its
+  client's, and its directories go when it does
 - `skin.list` (every skin's header), `host.stats` (the host's load, for skin
   readouts); `GET /skins/<id>/<path>` serves a built-in skin's files,
   `GET /workspaces/<ws>/skins/<id>/<path>` any skin's as that workspace
@@ -616,8 +644,12 @@ Error codes (`src/workspace_server/host/error.rs`):
 
 A document's info (`doc.open`, `doc.new`, events) is `{doc, path,
 untitled, len, version, lines, large, modified, language, encoding,
-line_ending, readonly}`; `path` is null and `untitled` the number for an
-untitled document.
+line_ending, readonly, binary, copy_of}`; `path` is null and `untitled` the
+number for an untitled document, and `copy_of` names the file an untitled
+document is an unsaved copy of (restored after that file changed on disk).
+`doc.unshown` lists the documents holding unsaved text no client shows
+(`{docs: [{doc, path, untitled, copy_of}]}`); the client opens them in tabs
+when it starts.
 
 Events: `doc.ops`, `doc.saved`, `doc.renamed` (`{doc, from, info}`; `from`
 is null for an untitled document saved as a file),

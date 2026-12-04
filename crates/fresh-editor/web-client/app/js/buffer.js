@@ -454,6 +454,10 @@ function noFollowers() { return new Set(); }
 // source (a Source, types/fresh.d.js): a server document's replica, a
 // plugin's entries, or a terminal. Make one with `fileBuffer`,
 // `virtualBuffer` or `terminalBuffer`.
+// A diff stream's gutter, as the server numbers it (`diff.gutter`): each
+// line's old and new numbers as one text, and the gutter's width.
+/** type DiffGutterNumbers = {numbers: String[], width: Number} */
+
 export class Buffer {
   // `source`: where its text comes from (a Source); `wasm`: the module its
   // decorations' marker list lives in (wasm.js).
@@ -473,6 +477,14 @@ export class Buffer {
     this.modified = false;
     this.readOnly = false;
     this.mode = none(); // the plugin mode whose keys apply (a virtual buffer's)
+    // The mode a plugin switched it to (`setBufferMode`): it applies over
+    // its group's, in a group's panel (a list of at most one).
+    /** this.modeSet: String[] */
+    this.modeSet = [];
+    // Its rows numbered from a diff stream's hunk headers, as the server
+    // numbers them (`setBufferDiffGutter`; a list of at most one).
+    /** this.diffGutter: DiffGutterNumbers[] */
+    this.diffGutter = [];
     this.text = none(); // the held text (none until fetched, and again)
     this.textGen = 0; // bumped on every change to the held text
     this.len = 0;

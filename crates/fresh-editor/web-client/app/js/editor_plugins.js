@@ -26,6 +26,7 @@ import { insOp, delOp, movedRanges } from "./ot.js";
 import { byteLen } from "./utf8.js";
 import { Sections } from "./sections.js";
 import { textWidth } from "./clusters.js";
+import { CompositeView, Composites } from "./composite.js";
 import { plainStyle } from "./paint.js";
 import { bytesOf } from "./pictures.js";
 import { newScope, setEditor, runIn, handlerOf, callHook, callBare, newHandlerNames, nameHandler, handlerNamed, viewOf, parsed, fromJson } from "#plugin-scope";
@@ -41,7 +42,7 @@ const PICTURE_ORDER = -2147483648;
 
 // The editor's plugins that run here.
 /** const RUNS: Set<String> */
-export const RUNS = new Set(["git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel", "git_log", "compare_files", "code-tour", "markdown_compose", "markdown_toc", "image_viewer"]);
+export const RUNS = new Set(["git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel", "git_log", "compare_files", "code-tour", "markdown_compose", "markdown_toc", "image_viewer", "audit_mode", "live_diff"]);
 
 // The window a plugin runs in: the workspace this client views (the
 // editor's windows are the server's workspaces). Plugins run only in one.
@@ -493,6 +494,9 @@ function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${f
  *   host: Host,
  *   prompt: Palette,
  *   widgetPanels: WidgetPanels,
+ *   composites: Composites,
+ *   languageOfName: (Buffer, String) => Undefined,
+ *   setPanelShown: (Group, Pane, Boolean) => Boolean,
  *   sections: Sections,
  *   unsavedRanges: (Number) => Range[],
  *   buffer: (Number) => Buffer?,
@@ -641,6 +645,20 @@ export class EditorPlugins {
     // field -> its default.
     /** this.configDefaults: Map<String, Map<String, PluginValue>> */
     this.configDefaults = new Map();
+    // The buffers whose cursor's line carries a plugin's overlay
+    // (`setCursorLineOverlay`): buffer id -> its style.
+    /** this.cursorLines: Map<Number, Style> */
+    this.cursorLines = new Map();
+    // The buffers numbered as diff streams (`setBufferDiffGutter`).
+    /** this.diffGutters: Set<Number> */
+    this.diffGutters = new Set();
+    // The plugins' staging directories (`scratchCreate`): token -> path.
+    /** this.scratch: Map<String, String> */
+    this.scratch = new Map();
+    // Each composite's lines whose colours were asked for: composite id ->
+    // "pane:line".
+    /** this.coloursAsked: Map<Number, Set<String>> */
+    this.coloursAsked = new Map();
   }
 
   // The editor's plugins this client runs, from the server, each run in
@@ -994,6 +1012,104 @@ export class EditorPlugins {
 
   // Buffer group `g` closed (by its plugin, or its tab's ×).
   /** method groupClosed(g: Group) => Undefined */
+  // Composite `c`'s pane `pane`'s line `line` (0-based): its source
+  // buffer's syntax spans, asked for (once) while it has none.
+  /** method compositeSyntax(c: CompositeView, pane: Number, line: Number) => Span[] */
+  compositeSyntax(c, pane, line) {
+    const ed = this.editor;
+    for (const b of found(ed.buffer(c.sources[pane] ?? -1))) {
+      for (const L of listOf(b.text)) {
+        const li = line - (listOf(L.firstLine).at(0) ?? 0);
+        if (li < 0 || li >= L.count) return [];
+        const spans = ed.syntaxOf(b).spans(li);
+        const asked = this.coloursAsked.get(c.id) ?? new Set();
+        if (spans.length === 0 && !asked.has(`${pane}:${line}`)) {
+          asked.add(`${pane}:${line}`);
+          this.coloursAsked.set(c.id, asked);
+          ed.wantColours(b, li, li + 1);
+        }
+        return spans;
+      }
+    }
+    return [];
+  }
+  // A composite's key bound to an action it does not do itself (a
+  // command's key in the editor's keymap): that action, run here.
+  /** method compositeAction(b: EditorBinding) => Undefined */
+  compositeAction(b) {
+    const ed = this.editor;
+    for (const id of commandOf(b, ed.pluginActions())) { ed.run(id, undefined); return; }
+    ed.setStatus(`${b.action} is not supported in a composite buffer by this client`);
+  }
+  // Text a composite copied, onto the clipboard.
+  /** method copied(text: String) => Undefined */
+  copied(text) {
+    navigator.clipboard.writeText(text).catch((e) => { this.editor.report(`copy: ${failure(e)}`); });
+  }
+  // A press in split `pane` showing buffer `b`, on byte `pos` of it (none:
+  // on no text, as on a composite): the editor's `mouse_click`, in cells
+  // from the page's corner, the line and byte column pressed where known.
+  /** method mouseClick(pane: Pane, b: Buffer, pos: Number | Null, at: MouseAt) => Undefined */
+  mouseClick(pane, b, pos, at) {
+    if ((this.hooks.get("mouse_click") ?? []).length === 0) return;
+    const { cw, lh } = this.editor.metrics();
+    const box = pane.surfaceEl.getBoundingClientRect();
+    /** let row: Number | Null */
+    let row = null;
+    /** let col: Number | Null */
+    let col = null;
+    for (const p of listOf(pos)) {
+      for (const L of listOf(b.text)) {
+        const i = L.indexOf(p);
+        for (const first of listOf(L.firstLine)) if (i >= 0) { row = first + i; col = p - L.starts[i]; }
+      }
+    }
+    this.fire({ hook: "mouse_click", args: {
+      column: Math.floor(at.x / cw), row: Math.floor(at.y / lh),
+      button: at.button === 2 ? "right" : at.button === 1 ? "middle" : "left", modifiers: at.shift ? "shift" : "",
+      content_x: Math.floor(box.left / cw), content_y: Math.floor(box.top / lh),
+      buffer_id: b.id, buffer_row: row, buffer_col: col,
+    } });
+  }
+  // Buffer `b`'s text replaced by `entries` (a plugin's buffer): its diff
+  // gutter numbered again from it, when it has one.
+  /** method setContent(b: Buffer, entries: PluginValue[]) => Undefined */
+  setContent(b, entries) {
+    bufferHandle(this.editor, b).setEntries(entriesOf(this.editor, entries));
+    this.editor.renderBuffer(b.id);
+    if (this.diffGutters.has(b.id)) this.numberDiff(b);
+  }
+  // Buffer `b`'s rows numbered from its diff stream's hunk headers by the
+  // server, as the editor numbers them (an answer for text since replaced
+  // is not kept).
+  /** method numberDiff(b: Buffer) => Undefined */
+  numberDiff(b) {
+    const gen = b.textGen;
+    rpc("diff.gutter", { text: b.textRange(0, b.len) })
+      .then((r) => {
+        /** const d: DiffGutterNumbers */
+        const d = r;
+        if (b.textGen !== gen || !this.diffGutters.has(b.id)) return;
+        b.diffGutter = [d];
+        this.editor.renderBuffer(b.id);
+      })
+      .catch((e) => { this.editor.report(`${b.name}: ${failure(e)}`); });
+  }
+  // View `v`'s cursor's line given its buffer's cursor-line overlay
+  // (`setCursorLineOverlay`), before the frame that draws the move.
+  /** method placeCursorLine(v: View) => Undefined */
+  placeCursorLine(v) {
+    const b = v.buf;
+    for (const style of found(this.cursorLines.get(b.id))) {
+      b.decor.clearNamespace("ov:\u0000cursor-line");
+      for (const L of listOf(b.text)) {
+        const i = L.indexOf(v.primary.pos);
+        if (i < 0) continue;
+        b.decor.addOverlay({ ns: "ov:\u0000cursor-line", start: L.starts[i], end: L.starts[i + 1] ?? b.len, style, when: "always", mark: false, above: false, fgOnCollision: false });
+      }
+    }
+  }
+
   groupClosed(g) { this.fire({ hook: "buffer_group_closed", args: { group_id: g.id, window_id: windowOf(this.editor) } }); }
 
   // Gutter marks of namespace `namespace` on lines `lines` of buffer
@@ -1062,6 +1178,10 @@ export class EditorPlugins {
   // and a widget panel mounted into it with it (as the editor drops it).
   closed(id) {
     for (const w of this.editor.widgetPanels.ofBuffer(id)) this.editor.widgetPanels.unmount(w);
+    for (const c of this.editor.composites.ofBuffer(id)) this.coloursAsked.delete(c.id);
+    this.editor.composites.remove(id);
+    this.cursorLines.delete(id);
+    this.diffGutters.delete(id);
     for (const [baseline, of] of [...this.baselines]) {
       if (of !== id) continue;
       this.baselines.delete(baseline);
@@ -1290,6 +1410,7 @@ export class EditorPlugins {
   // the line it is on is known (its text there held, with its line).
   /** method cursorMoved(v: View, old: Number) => Undefined */
   cursorMoved(v, old) {
+    this.placeCursorLine(v);
     if ((this.hooks.get("cursor_moved") ?? []).length === 0) return;
     const pos = v.primary.pos;
     const L = v.buf.held;
@@ -2135,8 +2256,49 @@ export class EditorPlugins {
         return false;
       },
       setVirtualBufferContent: (bufferId, entries) => {
+        for (const b of found(ed.buffer(bufferId))) { this.setContent(b, entries); return true; }
+        return false;
+      },
+      // The text of the buffer group's panel `panelName` replaced.
+      setPanelContent: (groupId, panelName, entries) => {
+        for (const g of ed.groupById(groupId)) {
+          for (const p of found(g.panels.get(panelName))) for (const v of p.shown) { this.setContent(v.buf, entries); return true; }
+        }
+        return false;
+      },
+      // Its rows numbered from a diff stream's hunk headers (the server's
+      // numbering, the editor's), in place of its line numbers; again
+      // whenever its text is set.
+      setBufferDiffGutter: (bufferId, enabled) => {
         for (const b of found(ed.buffer(bufferId))) {
-          bufferHandle(ed, b).setEntries(entriesOf(ed, entries));
+          if (enabled) { this.diffGutters.add(b.id); this.numberDiff(b); } else {
+            this.diffGutters.delete(b.id);
+            b.diffGutter = [];
+            ed.renderBuffer(bufferId);
+          }
+          return true;
+        }
+        return false;
+      },
+      // Its language and colours, as the editor gives a virtual buffer
+      // named `name` (a grammar's name, `review.diff`, or a file's).
+      setBufferLanguage: (bufferId, name) => {
+        for (const b of found(ed.buffer(bufferId))) { ed.languageOfName(b, name); return true; }
+        return false;
+      },
+      // The keys that apply in it: mode `mode`'s, over its group's.
+      setBufferMode: (bufferId, mode) => {
+        for (const b of found(ed.buffer(bufferId))) { b.modeSet = [mode]; ed.updateStatus(); return true; }
+        return false;
+      },
+      // A one-line overlay on the line of its cursor, placed as the cursor
+      // moves, before the frame draws it (null: none).
+      setCursorLineOverlay: (bufferId, options) => {
+        for (const b of found(ed.buffer(bufferId))) {
+          if (options === null || options === undefined) { this.cursorLines.delete(b.id); b.decor.clearNamespace("ov:\u0000cursor-line"); } else {
+            this.cursorLines.set(b.id, overlayStyleOf(options));
+            for (const v of ed.viewsOf(b).slice(0, 1)) this.placeCursorLine(v);
+          }
           ed.renderBuffer(bufferId);
           return true;
         }
@@ -2251,6 +2413,12 @@ export class EditorPlugins {
         return { groupId: g.id, panels, panelSplits };
       },
       closeBufferGroup: (groupId) => ed.groupById(groupId).some((g) => ed.closeGroup(g)),
+      // Panel `panelName` shown or hidden, its buffer kept (false: the
+      // group's last panel shown would be hidden).
+      setBufferGroupPanelVisible: (groupId, panelName, visible) => {
+        for (const g of ed.groupById(groupId)) for (const p of found(g.panels.get(panelName))) return ed.setPanelShown(g, p, visible);
+        return false;
+      },
       // Its tab's title in pieces, a piece naming a panel marked `*` while
       // that panel's file has unsaved changes.
       setBufferGroupTitle: (groupId, segments) => {
@@ -2299,6 +2467,8 @@ export class EditorPlugins {
       focusBufferGroupPanel: (groupId, panelName) => {
         for (const g of ed.groupById(groupId)) {
           for (const p of found(g.panels.get(panelName))) {
+            // (A hidden panel is not focused.)
+            if (g.hidden.includes(p)) return false;
             if (!g.host.groupShown.includes(g)) ed.showGroup(g);
             ed.focusPane(p);
             return true;
@@ -2595,6 +2765,105 @@ export class EditorPlugins {
         rpc("baseline.release", { baseline }).catch((e) => { logged(plugin, "releaseDiffBaseline", e); });
       },
       diffBaselinePair: (oldBaselineId, newBaselineId) => rpc("baseline.pair", { old: oldBaselineId, new: newBaselineId }),
+      // The buffer's text diffed against a baseline by the server, once
+      // every edit made here is sequenced; its revision is the version of
+      // the text diffed, held here when this resolves. A plugin's buffer
+      // has no text there: refused.
+      diffAgainstBaseline: async (bufferId, baselineId) => {
+        for (const b of found(ed.buffer(bufferId))) {
+          for (const f of b.file) {
+            await whenSynced(f);
+            /** const r: DiffBaselineResult */
+            const r = await rpc("baseline.diff", { baseline: baselineId, doc: f.doc });
+            await whenAt(f, r.revision);
+            return r;
+          }
+          throw new Error(`diffAgainstBaseline(${bufferId}, ${baselineId}): ${b.name} is not a file, whose text the server holds`);
+        }
+        throw new Error(`diffAgainstBaseline(${bufferId}, ${baselineId}): no buffer ${bufferId}`);
+      },
+      // Lines of a baseline: each [start, count] range, without line breaks.
+      getBaselineLines: async (baselineId, ranges) => {
+        const { lines } = await rpc("baseline.lines", { baseline: baselineId, ranges: ranges.map((r) => [r[0] ?? 0, r[1] ?? 0]) });
+        return lines;
+      },
+
+      // ---------------------------------------------------------- composite buffers
+      // Laid out by the server with the editor's composite code
+      // (composite.js): its sources' texts go with it, as they are now.
+      // The buffer showing it is a read-only one of this client's, in no
+      // split until it is shown (`showBuffer`, a group's panel).
+      createCompositeBuffer: async (o) => {
+        const sources = o.sources.map((x) => {
+          for (const b of found(ed.buffer(x.bufferId))) return b;
+          throw new Error(`createCompositeBuffer: no buffer ${x.bufferId}`);
+        });
+        const texts = await Promise.all(sources.map((b) => b.textAsync(0, b.len)));
+        const { composite } = await rpc("composite.create", { options: o, texts });
+        const b = ed.createVirtual({ name: o.name, entries: [], mode: o.mode ?? null, readOnly: true, language: null, keep: true, place: null, lineNumbers: false });
+        ed.composites.add(new CompositeView(composite, b.id, sources.map((x) => x.id), (text) => { ed.report(text); }));
+        return b.id;
+      },
+      // The composite let go, and its buffer closed.
+      closeCompositeBuffer: (bufferId) => {
+        if (ed.composites.ofBuffer(bufferId).length === 0) return false;
+        for (const b of found(ed.buffer(bufferId))) {
+          b.keep = false;
+          b.discard = true;
+          for (const v of ed.viewsOf(b)) v.pane.closeView(v);
+          ed.dropIfUnshown(b);
+          ed.renderAll();
+        }
+        ed.composites.remove(bufferId);
+        return true;
+      },
+      // (The server keeps a composite's view from when it is made: no
+      // layout waits.)
+      flushLayout: () => true,
+      setCompositeCursorLine: (bufferId, pane, line) => {
+        for (const c of ed.composites.ofBuffer(bufferId)) { c.send({ kind: "line", pane, line }, false); return true; }
+        return false;
+      },
+      compositeNextHunk: (bufferId) => {
+        for (const c of ed.composites.ofBuffer(bufferId)) { c.send({ kind: "action", action: "composite_next_hunk" }, false); return true; }
+        return false;
+      },
+      compositePrevHunk: (bufferId) => {
+        for (const c of ed.composites.ofBuffer(bufferId)) { c.send({ kind: "action", action: "composite_prev_hunk" }, false); return true; }
+        return false;
+      },
+      // The active buffer's composite's cursor, once the moves asked for
+      // before are made (none: the active buffer is not a composite).
+      getCompositeCursorInfo: async () => {
+        /** let info: {focusedPane: Number, paneCount: Number, lines: (Number | Null)[]} | Null */
+        let info = null;
+        for (const c of ed.composites.ofBuffer(this.activeBufferId())) {
+          for (const f of listOf(await c.current())) info = { focusedPane: f.focused_pane, paneCount: f.panes.length, lines: f.cursor_lines };
+        }
+        return info;
+      },
+      // Shown in the active split (in the split its group is a tab of).
+      showBuffer: (bufferId) => {
+        for (const b of found(ed.buffer(bufferId))) { ed.showBufferIn(ed.activePane(), b, "tab", { preview: null, focus: true }); ed.renderAll(); return true; }
+        return false;
+      },
+
+      // ---------------------------------------------------------- staging directories
+      // Made and removed by the editor's own store on the server; a
+      // directory's path is known here from when it is made.
+      scratchCreate: async (label) => {
+        const { token, path } = await rpc("scratch.create", { label });
+        /** let made: String | Null */
+        let made = null;
+        for (const t of listOf(token)) { for (const p of listOf(path)) this.scratch.set(t, p); made = t; }
+        return made;
+      },
+      scratchPath: (token) => this.scratch.get(token) ?? null,
+      scratchDiscard: async (token) => {
+        this.scratch.delete(token);
+        const { discarded } = await rpc("scratch.discard", { token });
+        return discarded;
+      },
 
       // ---------------------------------------------------------- prompts
       // (A floating overlay prompt is this client's one prompt.)

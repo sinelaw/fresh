@@ -39,11 +39,12 @@ import { TerminalTabs } from "./terminal_tabs.js";
 import { DocFormat } from "./doc_format.js";
 import { FileOpening } from "./file_opening.js";
 import { pickAmong } from "./palette.js";
-import { leaf, fork, paneAt, forkAt, panesOf, leavesOf, everyPaneOf, withSplitBy, without } from "./splits.js";
+import { leaf, fork, paneAt, forkAt, panesOf, leavesOf, everyPaneOf, withSplitBy, without, shownTree } from "./splits.js";
 import { UnsavedMarks } from "./unsaved.js";
 import { ViewStates } from "./view_state.js";
 import { Chrome } from "./chrome.js";
 import { WidgetPanels } from "./widgets.js";
+import { Composites } from "./composite.js";
 
 
 
@@ -303,6 +304,10 @@ export class App {
     // (widgets.js): each one's events to its own plugin.
     /** this.widgetPanels: WidgetPanels */
     this.widgetPanels = c.widgetPanels;
+    // The plugins' composite buffers, which the server lays out
+    // (composite.js).
+    /** this.composites: Composites */
+    this.composites = c.composites;
     // The settings being written, one after another (saveSettings).
     /** this.settingWrites: Promise<Undefined> */
     this.settingWrites = Promise.resolve(undefined);
@@ -509,7 +514,7 @@ export class App {
         b.open("div", `group-${pane.id}`, "group-host");
         b.style("flex", flex);
         pane.tabsView(b, [], (_e, _d) => {});
-        this.layoutView(b, g.tree, `${key}g`, "1 1 0");
+        this.layoutView(b, shownTree(g), `${key}g`, "1 1 0");
         b.close();
         return;
       }
@@ -625,7 +630,8 @@ export class App {
       throw e;
     });
   }
-  renderBuffer(id) { for (const p of panesOf(this.layoutTree)) if (p.shown.some((v) => v.buf.id === id)) p.scheduleRender(); }
+  // (A composite is drawn again with its sources: their colours.)
+  renderBuffer(id) { for (const p of panesOf(this.layoutTree)) if (p.shown.some((v) => v.buf.id === id || this.composites.shows(v.buf.id, id))) p.scheduleRender(); }
   // The active view (none: the active split shows nothing).
   view() { return this.activePane.shown.length > 0 ? some(this.activePane.view) : none(); }
   // Where the active view is, to go back to (a list of at most one):
@@ -655,7 +661,7 @@ export class App {
   // The mode of buffer `b` shown in `p`: a group's in its panels, else
   // the buffer's own.
   /** method modeOf(p: Pane, b: Buffer) => String | Null */
-  modeOf(p, b) { return p.panelOf.map((g) => g.mode).at(0) ?? b.mode; }
+  modeOf(p, b) { return b.modeSet.at(0) ?? p.panelOf.map((g) => g.mode).at(0) ?? b.mode; }
   // A plugin's buffer group (the editor's `createBufferGroup`, `layout`
   // as it reads it): a tab named `title` of the active split (of the
   // split its group is a tab of, in a group's panel), shown. Each leaf is
@@ -680,7 +686,7 @@ export class App {
     // (One group to a tab: one already there gives the tab up.)
     for (const old of host.groups.filter((x) => x.tabOf.some((b) => tabOf.includes(b)))) old.tabOf = [];
     /** const g: Group */
-    const g = { id: ++this.groupCount, title, segments: [], mode, tree: leaf(host), host, panels: new Map(), first: [], tabOf };
+    const g = { id: ++this.groupCount, title, segments: [], mode, tree: leaf(host), host, panels: new Map(), first: [], tabOf, hidden: [] };
     /** const build: (GroupLayout) => Layout<Pane> */
     const build = (n) => {
       if (n.type === "split") {
@@ -721,7 +727,8 @@ export class App {
     if (!g.host.groups.includes(g)) return;
     g.host.groupShown = [g];
     this.relayout();
-    for (const p of g.first) this.focusPane(p);
+    // (Its first panel, unless that is hidden: then the first shown.)
+    for (const p of [...g.first.filter((x) => !g.hidden.includes(x)), ...panesOf(shownTree(g))].slice(0, 1)) this.focusPane(p);
   }
   // Close group `g`: its split shows its own tab again, and the buffers
   // its panels show go, as the editor's group closes them (its own, and
@@ -762,6 +769,20 @@ export class App {
   // most one).
   /** method groupInTab(p: Pane, b: Buffer) => Group[] */
   groupInTab(p, b) { return p.groups.filter((g) => g.tabOf.includes(b)).slice(0, 1); }
+  // Group `g`'s panel `p` shown or hidden (the editor's
+  // `setBufferGroupPanelVisible`): a hidden panel keeps its buffer and its
+  // place, its neighbours taking its room until it is shown again; the
+  // keys of a hidden panel that had them go to one still shown. False:
+  // the group's last panel shown would be hidden.
+  /** method setPanelShown(g: Group, p: Pane, shown: Boolean) => Boolean */
+  setPanelShown(g, p, shown) {
+    const hidden = shown ? g.hidden.filter((x) => x !== p) : [...new Set([...g.hidden, p])];
+    if (panesOf(g.tree).every((x) => hidden.includes(x))) return false;
+    g.hidden = hidden;
+    this.relayout();
+    if (!shown && this.activePane === p) for (const q of panesOf(shownTree(g)).slice(0, 1)) this.focusPane(q);
+    return true;
+  }
   /** method groupById(id: Number) => Group[] */
   groupById(id) { return everyPaneOf(this.layoutTree).flatMap((p) => p.groups).filter((g) => g.id === id).slice(0, 1); }
 
@@ -1207,16 +1228,7 @@ export class App {
         .then((f) => { b.setSyntax(f.languages.filter((l) => l.language === lang).map((l) => l.syntax).at(0) ?? null); })
         .catch((e) => { this.report(`${b.name}: ${failure(e)}`); });
     }
-    if (o.language === null) {
-      rpc("language.of_name", { name: o.name })
-        .then((r) => {
-          /** const named: NamedLanguage */
-          const named = r;
-          b.language = named.language;
-          b.setSyntax(named.syntax);
-        })
-        .catch((e) => { this.report(`${b.name}: ${failure(e)}`); });
-    }
+    if (o.language === null) this.languageOfName(b, o.name);
     b.keep = o.keep;
     this.buffers.set(b.id, b);
     this.watchBuffer(b);
@@ -1224,6 +1236,21 @@ export class App {
       for (const v of this.showBuffer(b, place, { preview: null, focus: true })) if (!o.lineNumbers) v.opts.lineNumbers = false;
     }
     return b;
+  }
+
+  // Buffer `b`'s language and colours: those a buffer named `name` has, as
+  // the editor detects a virtual buffer's from its name (`*a.rs*`, or the
+  // name of a language's grammar, `review.diff`).
+  /** method languageOfName(b: Buffer, name: String) => Undefined */
+  languageOfName(b, name) {
+    rpc("language.of_name", { name })
+      .then((r) => {
+        /** const named: NamedLanguage */
+        const named = r;
+        b.language = named.language;
+        b.setSyntax(named.syntax);
+      })
+      .catch((e) => { this.report(`${b.name}: ${failure(e)}`); });
   }
 
   // Buffer `b`'s document's `info`; its indentation asked for again when
