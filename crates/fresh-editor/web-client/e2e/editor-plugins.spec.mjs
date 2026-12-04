@@ -390,15 +390,16 @@ test("pickFile browses folder by folder with the editor's file browser: into a f
   await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText("Compare Files...");
   await ed.press("Enter");
   // The browser the server hosts, in the prompt's place for a list: the
-  // active file's folder, its folders and files in rows of cells.
+  // active file's folder, its folders and files in rows of cells, by name
+  // (the ones the window reaches: main.rs is further down).
   await expect(ed.prompt.locator(".label")).toHaveText(/^Compare \(left file\)/);
   const browser = ed.prompt.locator("#prompt-browser");
-  await expect(browser).toContainText("main.rs");
+  await expect(browser).toContainText("compare-left.txt");
   await expect(ed.prompt.locator(".list .item")).toHaveCount(0);
   // A folder's row double-clicked: its files, the prompt's text empty.
   await browser.locator(".row", { hasText: "pick-dir/" }).dblclick();
   await expect(browser).toContainText("chosen.txt");
-  await expect(browser).not.toContainText("main.rs");
+  await expect(browser).not.toContainText("compare-left.txt");
   // Its file filtered to by name, and chosen.
   await ed.type("chos");
   await ed.press("Enter");

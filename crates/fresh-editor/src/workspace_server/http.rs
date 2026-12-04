@@ -72,6 +72,11 @@ pub fn serve_command(args: &[&str]) -> Result<()> {
     if hosts > 1 {
         return Err(anyhow!("--ssh, --container and --agent exclude each other"));
     }
+    // The port first: taken, the server stops here, before it opens or
+    // keeps anything, and announces nothing.
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port))
+        .map_err(|e| anyhow!("cannot serve on 127.0.0.1:{port}: {e}"))?;
+    listener.set_nonblocking(true)?;
     // The first workspace opens as every other does.
     let given = root.unwrap_or_else(|| ".".into());
     // The user's registry first (its workspaces asleep), then the command
@@ -90,7 +95,7 @@ pub fn serve_command(args: &[&str]) -> Result<()> {
         first.ws.authority.name()
     );
     drop(first);
-    tokio::runtime::Runtime::new()?.block_on(serve(orch, port))
+    tokio::runtime::Runtime::new()?.block_on(serve(orch, listener))
 }
 
 /// Serve `orch` on `addr` (`host:port`) from a thread of its own, for as
@@ -126,9 +131,9 @@ pub fn serve_in_background(orch: Arc<Orchestrator>, addr: &str) -> Result<()> {
 /// `GET /events` (the client's Server-Sent Events stream), skins' files,
 /// the client's syntax highlighter and its grammars (`/hl/`), and the
 /// client's own files.
-async fn serve(orch: Arc<Orchestrator>, port: u16) -> Result<()> {
+async fn serve(orch: Arc<Orchestrator>, listener: std::net::TcpListener) -> Result<()> {
     let router = router(orch.clone());
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    let listener = tokio::net::TcpListener::from_std(listener)?;
     tokio::select! {
         r = axum::serve(listener, router) => r?,
         r = stop_signal() => r?,

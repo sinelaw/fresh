@@ -87,6 +87,8 @@ test("the caret's motion reaches the page's end, and its startup toggle is saved
   const ed = new Editor(page, server());
   await ed.goto();
   await tab(page).click();
+  // Its rows in its buffer first (mounted: before, the buffer is empty).
+  await expect(panel(page)).toContainText(/\S/);
   // The end of the page's buffer: the page's reader follows the caret
   // there, and the window shows the page's last rows.
   await ed.press("Control+End");
