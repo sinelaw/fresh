@@ -270,6 +270,51 @@ fn uri_calls_convert_as_the_editor_does() {
 }
 
 #[test]
+fn sync_rows_lines_up_as_the_editor_does() {
+    use fresh_core::scroll_sync::{partner_top, LineRows, SyncPane};
+    // A source of 100 one-row lines beside a document where each line takes
+    // two rows, both 21 rows tall: the source leads from row 50.
+    let (source, doc) = (vec![1u32; 100], vec![2u32; 100]);
+    let mut input = Vec::new();
+    for w in [1u32, 50, 21, 0, 21, 0, 0, 0] {
+        input.extend(encoded_word(w));
+    }
+    for rows in [&source, &doc] {
+        input.extend(encoded_word(word(rows.len())));
+        for r in rows.iter() {
+            input.extend(encoded_word(*r));
+        }
+    }
+    // SAFETY: the pointer and length are the vector's; the answer is read
+    // before the next call.
+    let got = unsafe {
+        let answer = sync_rows(input.as_ptr(), word(input.len()));
+        assert!(!answer.is_null(), "{}", error());
+        answer_words(answer)
+    };
+    let pane = |top, total| SyncPane {
+        top,
+        height: 21,
+        max_top: total - 21,
+    };
+    let want = partner_top(
+        &LineRows::new(&source),
+        &LineRows::new(&doc),
+        pane(50, 100),
+        pane(0, 200),
+        true,
+        None,
+    );
+    assert_eq!(got, vec![want]);
+    // A short list fails, said why.
+    // SAFETY: as above.
+    unsafe {
+        assert!(sync_rows(input.as_ptr(), 12).is_null());
+    }
+    assert!(error().contains("pane rows"), "{}", error());
+}
+
+#[test]
 fn sync_map_maps_as_the_editor_does() {
     // The left side has three lines (3..6) the right side lacks.
     let anchors = [(0usize, 0usize), (6, 3)];

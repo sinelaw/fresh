@@ -221,7 +221,9 @@ impl crate::app::window::Window {
     /// "same top line" keeps only the top row together, lets everything below
     /// drift apart, and moves the partner by whole lines of uneven height. Rows
     /// carry the position inside a line too, so the partner moves smoothly, and
-    /// a row is lined up wherever the window is (`scroll_sync::synced_top`).
+    /// a row is lined up wherever the window is
+    /// ([`fresh_core::scroll_sync::partner_top`], which the web client lines
+    /// its panes up by too).
     fn sync_same_buffer_rows(
         &mut self,
         group_id: crate::view::scroll_sync::ScrollSyncGroupId,
@@ -229,7 +231,8 @@ impl crate::app::window::Window {
         active: LeafId,
         other: LeafId,
     ) -> bool {
-        use crate::view::scroll_sync::{inverse_synced_top, map_row, synced_top, RowSyncState};
+        use crate::view::scroll_sync::{IndexRows, RowSyncState};
+        use fresh_core::scroll_sync::{partner_top, SyncPane};
 
         let Some(left_is_active) = self
             .scroll_sync_manager
@@ -255,7 +258,7 @@ impl crate::app::window::Window {
         // pane moved (a redraw, an idle tick, the focus moving across) the
         // lead stays with the pane the user last scrolled. Deriving from the
         // focused pane instead undid a scroll of the taller pane, which can
-        // stop between two of the curve's values (`inverse_synced_top`): the
+        // stop between two of the curve's values (`partner_top`'s inverse): the
         // next frame put it back on the curve, so a notch of the wheel lasted
         // a frame. Deriving again from the leader is a no-op while nothing
         // changed, and lines the pair up again when the layout did.
@@ -285,39 +288,29 @@ impl crate::app::window::Window {
             return false;
         };
         // One curve relates the pair, driven from the group's left pane (the
-        // source): the right pane's top for each left top. Scrolling the right
-        // pane inverts it, so the pair sits on the same curve whichever pane
-        // the user scrolls.
+        // source), and the partner never moves against the scroll.
         let (left, right, index_l, index_r) = if driver_is_left {
             (d, p, index_d, index_p)
         } else {
             (p, d, index_p, index_d)
         };
-        let curve = |top: u32| {
-            synced_top(top, left.max_top, left.height, right.max_top, |row| {
-                map_row(index_l, index_r, &state.buffer, row)
-            })
+        let rows = |index| IndexRows {
+            index,
+            buffer: &state.buffer,
         };
-        let mut target = if driver_is_left {
-            curve(d.top)
-        } else if d.top == 0 {
-            0
-        } else if d.top >= d.max_top {
-            p.max_top
-        } else {
-            inverse_synced_top(d.top, p.max_top, curve)
+        let pane = |rows: &PaneRows| SyncPane {
+            top: rows.top,
+            height: rows.height,
+            max_top: rows.max_top,
         };
-        // Never against the scroll: the leader went down, so the partner does
-        // not go up, and the other way round. The curve is monotonic, but the
-        // aligned row slides with the window and a line laid out shorter in the
-        // partner could still pull it back a row.
-        if let Some(last) = previous {
-            if d.top > last.driver_top {
-                target = target.max(last.partner_top.min(p.max_top));
-            } else {
-                target = target.min(last.partner_top);
-            }
-        }
+        let target = partner_top(
+            &rows(index_l),
+            &rows(index_r),
+            pane(left),
+            pane(right),
+            driver_is_left,
+            previous.map(|last| (last.driver_top, last.partner_top)),
+        );
         // Moved only when it must. The hold that keeps the partner where the
         // sync puts it lasts until a key or a jump releases it; set again on
         // every frame, it held the focused pane against its own cursor — a
