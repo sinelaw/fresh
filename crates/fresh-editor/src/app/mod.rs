@@ -108,7 +108,7 @@ mod smart_home;
 mod split_actions;
 mod stdin_stream;
 mod tab_drag;
-mod terminal;
+pub(crate) mod terminal;
 pub(crate) mod terminal_images;
 pub(crate) mod tree_move_preview;
 mod workspace_registry;

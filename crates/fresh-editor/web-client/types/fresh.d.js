@@ -1553,12 +1553,18 @@
  *   title: String,
  *   state: String,
  *   bells: Number,
+ *   question: {line: String, rule: String, index: Number} | Null,
+ *   lines: String[],
+ *   output_at: Number | Null,
+ *   osc: Boolean | Null,
+ *   worked: Boolean,
  * } */
 /** type WorkspaceStatus = {
  *   trusted: Boolean,
  *   docs: Number,
  *   modified: Number,
  *   terminals: TermInfo[],
+ *   agent: {state: String, terminal: Number | Null},
  *   procs: Number,
  *   errors: Number,
  *   warnings: Number,

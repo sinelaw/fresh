@@ -184,9 +184,7 @@ export function reconcileSessions(sy: SessionSync): void {
         projectPath: s.project_path,
         sharedWorktree: s.shared_worktree ?? false,
         terminalId: null,
-        // Idle until the terminal actually prints something — we have
-        // no evidence of work yet. `lastOutputAt` is the real signal;
-        // `state` is recomputed from it at render time.
+        // Idle until the server reads its terminals (`sessionState`).
         state: "idle",
         lastOutputAt: null,
         createdAt: Date.now(),

@@ -29,6 +29,7 @@
 use crate::config::Config;
 use crate::services::authority::SessionAuthoritySpec;
 use crate::workspace_server::host::authority::{self, Authority, HostSpec};
+use crate::workspace_server::host::detection::Detection;
 use crate::workspace_server::host::error::{err, Code};
 use crate::workspace_server::host::hub::Hub;
 use crate::workspace_server::host::registry::{self, PersistedWindow, Registry};
@@ -392,6 +393,8 @@ pub struct Orchestrator {
     dirs: Option<crate::config_io::DirectoryContext>,
     /// The trust and environment the hosts' programs run with.
     host_env: authority::HostEnv,
+    /// What tells a terminal waits on the user ([`Self::detection`]).
+    detection: Arc<Detection>,
     /// The workspaces the registry does not keep: ones an editor's windows
     /// brought, each on the window's own backend ([`Self::adopt`]), that no
     /// client has opened since (the windows keep them), and ones on the
@@ -513,6 +516,7 @@ impl Orchestrator {
             store,
             config: None,
             dirs: None,
+            detection: Arc::default(),
             host_env: authority::HostEnv::default(),
             adopted: Mutex::default(),
             windows: Mutex::default(),
@@ -539,6 +543,19 @@ impl Orchestrator {
     pub fn with_directories(mut self, dirs: crate::config_io::DirectoryContext) -> Self {
         self.dirs = Some(dirs);
         self
+    }
+
+    /// The rules terminals are read by, from the data folder's rules file
+    /// (the registry's data folder: the editor's) once one can be told.
+    fn detection(&self) -> Arc<Detection> {
+        self.detection.init(|| {
+            let data = match &self.store {
+                Some(r) => Some(r.data_dir.clone()),
+                None => self.directories().map(|d| d.data_dir),
+            };
+            data.map(|d| crate::workspace_server::host::detection::folder(&d))
+        });
+        self.detection.clone()
     }
 
     /// Where the editor keeps its configuration, when that can be told.
@@ -1096,7 +1113,15 @@ impl Orchestrator {
         let ws = Arc::new(Root { root, authority });
         let resume = r.meta.resume.clone();
         let config = self.config_for(&ws.root);
-        let s = Workspace::new(r.id, ws, r.trusted, r.meta, self.hub.clone(), &config);
+        let s = Workspace::new(
+            r.id,
+            ws,
+            r.trusted,
+            r.meta,
+            self.hub.clone(),
+            &config,
+            self.detection(),
+        );
         self.start_recovery(&s, &config);
         self.workspaces.lock().unwrap().insert(r.id, s.clone());
         // Its agents take up where they left off (a restricted workspace
@@ -1211,7 +1236,15 @@ impl Orchestrator {
                 meta.worktree = worktree;
                 let ws = Arc::new(Root { root, authority });
                 let config = self.config_for(&ws.root);
-                let s = Workspace::new(id, ws, o.trusted, meta, self.hub.clone(), &config);
+                let s = Workspace::new(
+                    id,
+                    ws,
+                    o.trusted,
+                    meta,
+                    self.hub.clone(),
+                    &config,
+                    self.detection(),
+                );
                 self.start_recovery(&s, &config);
                 if kept.is_none() {
                     self.adopted.lock().unwrap().insert(id);
@@ -1322,7 +1355,15 @@ impl Orchestrator {
         }
         // Trusted here: the host's trust, the window's, decides
         // (`Workspace::trusted`).
-        let session = Workspace::new(id, ws, true, meta, self.hub.clone(), &config);
+        let session = Workspace::new(
+            id,
+            ws,
+            true,
+            meta,
+            self.hub.clone(),
+            &config,
+            self.detection(),
+        );
         self.start_recovery(&session, &config);
         self.adopted.lock().unwrap().insert(id);
         *self.windows.lock().unwrap().entry(id).or_default() += 1;
@@ -2023,6 +2064,26 @@ impl Orchestrator {
                     .map_err(|e| err(Code::Failed, e))?;
                     json!(msg::Empty {})
                 }
+            }
+            // Seeing a workspace the client does not view.
+            "workspace.seen" if m.get("workspace").is_some_and(|w| !w.is_null()) => {
+                self.known(client)?;
+                let r: msg::WorkspaceSeen = args(op, m)?;
+                let id = r.workspace.unwrap_or_default();
+                let w = self.workspaces.lock().unwrap().get(&id).cloned();
+                w.ok_or_else(|| err(Code::NotFound, format!("no workspace {id}")))?
+                    .seen();
+                json!(msg::Empty {})
+            }
+            "detection.load" => {
+                self.known(client)?;
+                let r: msg::DetectionLoad = args(op, m)?;
+                let hub = self.hub.clone();
+                self.detection().load(r.url.as_deref(), move |report| {
+                    let mut ev = report;
+                    ev["ev"] = json!("detection.rules");
+                    hub.broadcast(&ev);
+                })
             }
             // An environment variable of the server's, as the editor's
             // plugins read theirs (`getEnv`).

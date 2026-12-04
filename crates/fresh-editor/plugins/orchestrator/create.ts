@@ -733,9 +733,7 @@ export async function runLocalCreate(cr: Creator, id: number): Promise<void> {
       sharedWorktree,
       terminalId: result.terminalId,
       state: "idle",
-      // Quiet, not unheard-from (`null` would show `?`): the shell's first
-      // prompt arrives before this row exists, so it never stamps it.
-      lastOutputAt: 0,
+      lastOutputAt: null,
       createdAt: Date.now(),
       branch: reportedBranch || undefined,
     });

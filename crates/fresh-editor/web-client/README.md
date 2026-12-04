@@ -366,7 +366,18 @@ client.
 Operations:
 
 - `hello`, `workspace.trust`, `workspace.seen` (the user has seen what
-  needed attention)
+  needed attention, and the work its terminals did; `{workspace}` names
+  another workspace, for a client viewing none: the editor's plugins)
+- `detection.load` (`{url}`, optional): read the rules that tell a
+  terminal waits on the user again — the data folder's
+  `orchestrator/detection-rules.json` (`{version, blocked: [regex…],
+  idleAfterMs, workMinMs, recentLines}`), else the built-ins — and, with
+  `url`, download the published set and take it (and keep it in the file)
+  when its version is newer. Answers `{version, source, rules,
+  idle_after_ms, work_min_ms, recent_lines, problem, messages: [{level,
+  text}]}`; a download's answer comes later, to every client, as the
+  `detection.rules` event. One set for the process: every client shows the
+  server's reading.
 - `workspace.open` (`{root, host, trusted, agent, worktree, name, folder}`; `host`
   is `{kind: "local"}`, `{kind: "ssh", target, identity, options}` (an
   identity file and more `ssh` arguments, both optional), `{kind: "container", id}`
@@ -709,8 +720,9 @@ what it offers; `hello` carries it too, as `servers`),
 to the clients of the workspace they concern; and to every client,
 `workspace.added` (`{workspace}`), `workspace.removed` (`{workspace: id}`),
 `workspace.changed` (`{workspace}`: its name, folder, pin, or a retry),
-`orchestrator.folders` (`{folders}`) and `workspace.status` (`{workspace:
-id, status}`, when it changes). A workspace entry: `{id, name, label,
+`orchestrator.folders` (`{folders}`), `workspace.status` (`{workspace:
+id, status}`, when it changes) and `detection.rules` (what
+`detection.load` answers, once its download is over). A workspace entry: `{id, name, label,
 root, host, remote, folder, pinned, created, worktree, status, error}` —
 `label` the user's name, `remote` (`{kind, detail, connected}`, null on
 this machine) as the editor's `listWindows` names one on another machine, `error` (and no `status`) for one that could not be
@@ -718,8 +730,18 @@ opened again.
 
 A workspace's `status`: `trusted`; `docs` and `modified` (open and unsaved
 documents); `terminals` (each `{id, name, command, agent, title, state,
-bells}`; `state` is `working`, `waiting`, `done`, `idle`, `unknown` or
-`exited`); `procs`; `errors` and `warnings` (from the language servers'
+bells, question, lines, output_at, osc, worked}`; `title` the program in
+the foreground and the title it set, as a terminal tab reads; `state` is
+`working`, `waiting`, `done`, `idle`, `unknown` or `exited`, read by the
+server's rules (`detection.load`) from when output came, shell
+integration's marks (`osc`: a command runs, or ended) and the screen the
+server keeps of it: `question` (`{line, rule, index}`) the line on it that
+asks the user, `lines` its last lines once quiet, `output_at` when it last
+printed (epoch ms), `worked` work nobody has seen); `agent` (`{state,
+terminal}`: the state its agent terminals, or all of them when none runs
+an agent, decide — the first of waiting, working, done, idle, unknown,
+exited that one is in — and that terminal's id; `idle` and none with no
+terminal); `procs`; `errors` and `warnings` (from the language servers'
 latest reports for its open documents); `branch` (read from `.git/HEAD`
 through its filesystem); `viewers` (clients viewing it); `worked` (when
 the user last typed into its files or terminals); and `attention`, why it

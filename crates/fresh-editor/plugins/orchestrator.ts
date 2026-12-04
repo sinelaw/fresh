@@ -118,18 +118,17 @@ import {
 import {
   createActivity,
   AGENT_REPORT_MS,
-  onTerminalExit,
-  onTerminalOutput,
+  applyReadings,
   refreshAgentReports,
 } from "./orchestrator/activity.ts";
 import {
+  adoptDetectionRules,
   createAgentStateRules,
   explainState,
   loadDetectionRules,
+  readingFor,
   rulesFileProblem,
   sessionState,
-  terminalExitTime,
-  terminalOutputTime,
 } from "./orchestrator/agent_state.ts";
 import {
   agentEntryForCmd,
@@ -300,6 +299,7 @@ import {
   type DockView,
   type FormView,
   type LifecycleAction,
+  type DetectionReport,
   type StateExplanation,
 } from "./orchestrator/types.ts";
 import {
@@ -403,6 +403,10 @@ function createContext(dock: DockView, formView: FormView) {
 }
 
 const ctx = createContext(dockLink, formHandle);
+
+// The rules the server reads terminals by, for Explain State; a published
+// set is downloaded once the editor is up (`ready`).
+loadDetectionRules(ctx.agentState, false).catch((e) => editor.warn(`orchestrator: detection rules: ${e}`));
 
 // What running agents report about themselves (Claude Code's session
 // registry), read for every local workspace.
@@ -963,6 +967,14 @@ async function runAgent(options: RunAgentOptions = {}): Promise<AgentLaunchResul
   // Same gating and the same launch function as `submitForm`'s
   // current-workspace branch, so a bare terminal never gets stray flags.
   const gated = gateAgentOptions(cmd, agentOptionsFrom(options));
+  // The terminals the workspace has now: the launch's is a newer one (the
+  // server numbers them in order).
+  const before = currentWorkspaceIds();
+  const known = (): number[] => {
+    const s0 = getSession(ctx.sessions, before.windowId);
+    return s0 ? (readingFor(ctx.agentState, s0)?.terminals ?? []).map((t) => t.id) : [];
+  };
+  const last = Math.max(0, ...known());
   const launchedAt = Date.now();
   const terminalId = await launchAgentInCurrentWorkspace(cmd, {
     auto: gated.auto,
@@ -985,14 +997,16 @@ async function runAgent(options: RunAgentOptions = {}): Promise<AgentLaunchResul
   }
   // A launch is "up" once *its* terminal has said anything; one that exits
   // first is the silent failure this exists to catch (a missing binary, a
-  // bad flag, an auth prompt on a tty that closed). Judged per terminal, so
-  // another shell printing in the same window cannot vouch for it.
+  // bad flag, an auth prompt on a tty that closed). Judged by its terminal
+  // as the server reads it (the first opened since), so another shell
+  // printing in the same window cannot vouch for it.
   const deadline = launchedAt + Math.max(1000, options.readyTimeoutMs ?? 15000);
   while (Date.now() < deadline) {
-    const out = terminalOutputTime(ctx.agentState, terminalId);
-    const exit = terminalExitTime(ctx.agentState, terminalId);
-    const printed = out !== undefined && out >= launchedAt;
-    if (exit !== undefined && exit >= launchedAt) {
+    const t = s
+      ? (readingFor(ctx.agentState, s)?.terminals ?? []).filter((x) => x.id > last).sort((a, b) => a.id - b.id)[0]
+      : undefined;
+    const printed = t?.output_at != null && t.output_at >= launchedAt;
+    if (t?.state === "exited") {
       return {
         ...ids,
         agent,
@@ -1426,8 +1440,9 @@ editor.on("window_created", () => {
   // before returning), so by the time this hook fires for one of
   // our spawns the session is already tracked. Other plugins or
   // host actions creating windows just need the dock to
-  // refresh.
+  // refresh, and the server's reading of the new row.
   refreshOpenDialog(ctx.dockUi);
+  applyReadings(ctx.activity);
 });
 
 editor.on("window_interaction", (args) => onWindowInteraction(ctx.dockUi, args));
@@ -1450,9 +1465,11 @@ editor.on("window_closed", (args) => {
 editor.on("ready", () => {
   // The dock's folders are the workspace server's.
   ctx.dockStore.onServerChange = () => refreshDockTree(ctx.dockUi);
-  syncDockServer(ctx.dockStore).catch((e) => editor.warn(`orchestrator: the dock's folders: ${e}`));
+  syncDockServer(ctx.dockStore)
+    .then(() => applyReadings(ctx.activity))
+    .catch((e) => editor.warn(`orchestrator: the dock's folders: ${e}`));
   syncWorktreeRefreshTimer(ctx.sync);
-  void loadDetectionRules(ctx.agentState);
+  void loadDetectionRules(ctx.agentState, true);
   recoverPendingWorkspaces(ctx.creator);
   // Blurred, so the keyboard stays with the editor. Whether it opens is the
   // host's call (`orchestrator.manifest.json`, what the user left, and never
@@ -1464,15 +1481,21 @@ editor.on("ready", () => {
 
 editor.on("config_changed", () => onConfigChanged(ctx.dockUi));
 
-editor.on("workspace_server_event", (args) => onWorkspaceServerEvent(ctx.dockStore, args.event));
+editor.on("workspace_server_event", (args) => {
+  const ev = args.event as { ev: string; [key: string]: unknown };
+  // A download of the detection rules finished.
+  if (ev.ev === "detection.rules") {
+    adoptDetectionRules(ctx.agentState, ev as unknown as DetectionReport);
+    refreshOpenDialog(ctx.dockUi);
+    return;
+  }
+  onWorkspaceServerEvent(ctx.dockStore, ev);
+});
 
 editor.on("active_window_changed", () => onActiveWindowChanged(ctx.dockUi));
 
 editor.on("resize", () => onResize(ctx.dockUi));
 
-editor.on("terminal_output", (payload) => onTerminalOutput(ctx.activity, payload));
-
-editor.on("terminal_exit", (payload) => onTerminalExit(ctx.activity, payload));
 
 // =============================================================================
 // Commands
@@ -1536,7 +1559,7 @@ editor.registerCommand("%cmd.explain", "%cmd.explain_desc", "orchestrator_explai
   terminalBypass: true,
 });
 registerHandler("orchestrator_reload_rules", () => {
-  void loadDetectionRules(ctx.agentState).then((r) => {
+  void loadDetectionRules(ctx.agentState, true).then((r) => {
     const loaded = editor.t("explain.rules_loaded", { version: String(r.version), source: r.source });
     const bad = rulesFileProblem(ctx.agentState);
     editor.setStatus(bad !== null ? editor.t("explain.rules_bad", { path: bad, loaded }) : loaded);

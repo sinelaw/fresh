@@ -344,6 +344,19 @@ pub struct Plugins {
     pub home_dir: String,
 }
 
+/// Read the rules that tell a terminal waits on the user again (the data
+/// folder's `orchestrator/detection-rules.json`), and, with `url`, download
+/// the published set and take it when it is newer. Answers with the rules
+/// in force: `{version, source, rules, idle_after_ms, work_min_ms,
+/// recent_lines, problem, messages: [{level, text}]}`; a download's comes
+/// later, to every client, as the `detection.rules` event.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DetectionLoad {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+request!(DetectionLoad, "detection.load", Value);
+
 /// An environment variable of the server's (the editor's `getEnv`: the
 /// environment its plugins' programs run in); none when unset.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2005,9 +2018,14 @@ request!(LspStop, "lsp.stop", Value);
 
 // ---- workspaces, machines, folders, looks ------------------------------------
 
-/// The workspace was looked at: what it asked of the user is seen.
+/// The workspace was looked at: what it asked of the user is seen, and the
+/// work it did. The one the client views, or `workspace` (a client that
+/// views none, as the editor's plugins).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct WorkspaceSeen {}
+pub struct WorkspaceSeen {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<u64>,
+}
 request!(WorkspaceSeen, "workspace.seen", Empty);
 
 /// Close workspace `workspace`: its terminals and agents stop; `discard`

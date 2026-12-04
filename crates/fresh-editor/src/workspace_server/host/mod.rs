@@ -13,6 +13,7 @@ pub mod assets;
 pub mod authority;
 pub mod baselines;
 pub mod composites;
+pub mod detection;
 #[macro_use]
 pub mod error;
 pub mod docs;
