@@ -19,7 +19,7 @@ function frame(plugin, panel, rows, at, extra = {}) {
   return {
     plugin, panel, rows: rows.map((t) => [{ text: t, fg: null, bg: null }]), cursor: null, focus_key: "",
     events: [], clipboard: null, paste: false, consumed: false, action: null, chord: "",
-    pressed: null, keyboard: null, closed: false, wake: null, at, scrim: true, ...extra,
+    pressed: null, keyboard: null, closed: false, wake: null, at, scrim: true, mirror: null, reader: null, ...extra,
   };
 }
 
