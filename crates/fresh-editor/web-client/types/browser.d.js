@@ -202,6 +202,11 @@ const EventSource;
     } */
 const window;
 
+// An image's bytes decoded (pictures.js reads its size).
+/** type ImageBitmap = {width: Number, height: Number, close: () => Undefined} */
+/** const createImageBitmap: (Blob) => Promise<ImageBitmap> */
+const createImageBitmap;
+
 // The window's size in CSS pixels.
 /** const innerWidth: Number */
 const innerWidth;

@@ -646,13 +646,14 @@ function gitCwd(): string {
  * filesystem errors never surface to the user — the UI is the source of
  * truth during the session and writes are just a cache for restore.
  */
-function persistReview(): void {
+async function persistReview(): Promise<void> {
     if (!state.repo) return;
     const path = reviewStoragePathFor(state.repo.root, state.reviewKey);
     if (!path) return;
     const dir = reviewStorageDirFor(state.repo.root);
+    // (Awaited: a client of a server answers the file calls asynchronously.)
     if (dir) {
-        try { editor.createDir(editor.localPath(dir)); } catch {}
+        try { await editor.createDir(editor.localPath(dir)); } catch {}
     }
     const payload: PersistedReview = {
         version: REVIEW_STORAGE_VERSION,
@@ -663,18 +664,18 @@ function persistReview(): void {
         updated_at: new Date().toISOString(),
     };
     try {
-        editor.replaceFile(editor.localPath(path), JSON.stringify(payload, null, 2));
+        await editor.replaceFile(editor.localPath(path), JSON.stringify(payload, null, 2));
     } catch {}
 }
 
 /** Read back a persisted review (if any). Returns null on any failure. */
-function loadPersistedReview(repoRoot: string, reviewKey: string): PersistedReview | null {
+async function loadPersistedReview(repoRoot: string, reviewKey: string): Promise<PersistedReview | null> {
     if (!repoRoot) return null;
     const path = reviewStoragePathFor(repoRoot, reviewKey);
     if (!path) return null;
-    if (!editor.fileExists(editor.localPath(path))) return null;
+    if (!(await editor.fileExists(editor.localPath(path)))) return null;
     try {
-        const raw = editor.readFile(editor.localPath(path));
+        const raw = await editor.readFile(editor.localPath(path));
         if (!raw) return null;
         const parsed = JSON.parse(raw) as PersistedReview;
         if (!parsed || typeof parsed !== 'object') return null;
@@ -4145,13 +4146,13 @@ async function applyHunkPatch(patch: string, flags: string[]): Promise<boolean> 
     // this used to leave a `fresh-review-*.patch` file behind for every hunk
     // applied, because there was never any cleanup here. The editor takes the
     // directory back on `scratchDiscard`, on every path out of this function.
-    const token = editor.scratchCreate("review-patch");
+    const token = await editor.scratchCreate("review-patch");
     if (!token) return false;
     const dir = editor.scratchPath(token);
     if (!dir) return false;
     const patchPath = editor.pathJoin(dir, "hunk.patch");
-    if (!editor.writeFile(editor.localPath(patchPath), patch)) {
-        editor.scratchDiscard(token);
+    if (!(await editor.writeFile(editor.localPath(patchPath), patch))) {
+        await editor.scratchDiscard(token);
         return false;
     }
     try {
@@ -4165,7 +4166,7 @@ async function applyHunkPatch(patch: string, flags: string[]): Promise<boolean> 
         const result = await editor.runOnTarget("git", ["apply", ...flags, patchPath], cwd);
         return result.code === 0;
     } finally {
-        editor.scratchDiscard(token);
+        await editor.scratchDiscard(token);
     }
 }
 
@@ -5307,12 +5308,12 @@ async function fetchFileVersions(file: FileEntry): Promise<FileVersions> {
         return shown.code === 0 ? shown.stdout : null;
     };
     const gitShow = async (rev: string): Promise<string> => (await tryGitShow(rev)) ?? "";
-    const readWorking = (): string => editor.readFile(editor.authorityPath(absPath)) ?? "";
+    const readWorking = async (): Promise<string> => (await editor.readFile(editor.authorityPath(absPath))) ?? "";
     // The index copy (`git show :path`). An unmerged (conflicted) path has
     // no stage-0 entry there, so `fallback` stands in for it, and
     // `indexMissing` tells the pane labels so.
     let indexMissing = false;
-    const indexOr = async (fallback: () => Promise<string> | string): Promise<string> => {
+    const indexOr = async (fallback: () => Promise<string>): Promise<string> => {
         const staged = await tryGitShow("");
         if (staged !== null) return staged;
         indexMissing = true;
@@ -5337,12 +5338,13 @@ async function fetchFileVersions(file: FileEntry): Promise<FileVersions> {
     }
     // Unstaged hunks are `git diff`: the index against the working file. The
     // index equals HEAD unless part of the file is staged, and then only the
-    // index lines up with the hunks. Reading the working file is a
-    // synchronous host call, so there is nothing to overlap it with.
-    const oldContent = file.category !== 'untracked' && file.status !== 'A'
-        ? await indexOr(() => gitShow("HEAD"))
-        : "";
-    const newContent = file.status !== 'D' ? readWorking() : "";
+    // index lines up with the hunks.
+    const [oldContent, newContent] = await Promise.all([
+        file.category !== 'untracked' && file.status !== 'A'
+            ? indexOr(() => gitShow("HEAD"))
+            : Promise.resolve(""),
+        file.status !== 'D' ? readWorking() : Promise.resolve(""),
+    ]);
     return { oldContent, newContent, absPath, indexMissing };
 }
 
@@ -7425,11 +7427,11 @@ registerHandler("review_edit_note", review_edit_note);
  * `git status` — or in the review that produced it — without touching the
  * repository's own ignore rules.
  */
-function reviewExportDir(): string {
+async function reviewExportDir(): Promise<string> {
     const reviewDir = editor.pathJoin(editor.getCwd(), ".review");
     // `writeFile` refuses an existing file, so a `.gitignore` already there
     // (ours from an earlier export, or the user's own) is left alone.
-    editor.writeFile(
+    await editor.writeFile(
         editor.authorityPath(editor.pathJoin(reviewDir, ".gitignore")),
         "# Fresh Review Diff exports; not part of the project.\n*\n",
     );
@@ -7437,7 +7439,7 @@ function reviewExportDir(): string {
 }
 
 async function review_export_session() {
-    const reviewDir = reviewExportDir();
+    const reviewDir = await reviewExportDir();
 
     let md = `# Code Review Session\n`;
     md += `Date: ${new Date().toISOString()}\n\n`;
@@ -7496,7 +7498,7 @@ async function review_export_session() {
 registerHandler("review_export_session", review_export_session);
 
 async function review_export_json() {
-    const reviewDir = reviewExportDir();
+    const reviewDir = await reviewExportDir();
 
     const session = {
         version: "2.0",
@@ -7730,7 +7732,7 @@ async function start_review_diff() {
 
     // Restore persisted comments (if any). We drop orphans so the UI
     // doesn't display comments that no longer point at visible lines.
-    const loaded = loadPersistedReview(state.repo?.root ?? '', state.reviewKey);
+    const loaded = await loadPersistedReview(state.repo?.root ?? '', state.reviewKey);
     state.comments = loaded ? pruneOrphanComments(loaded.comments, state.hunks) : [];
     state.note = loaded?.note ?? '';
 
@@ -7984,7 +7986,7 @@ async function bootstrapRangeReview(range: ReviewRange): Promise<void> {
 
     // Load persisted comments for this exact range — the diff is static
     // so they always line up.
-    const loaded = loadPersistedReview(state.repo?.root ?? '', state.reviewKey);
+    const loaded = await loadPersistedReview(state.repo?.root ?? '', state.reviewKey);
     state.comments = loaded ? loaded.comments : [];
     state.note = loaded?.note ?? '';
 

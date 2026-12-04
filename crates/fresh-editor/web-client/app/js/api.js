@@ -11,8 +11,8 @@
 // "buffer.opened" (a file's buffer, made), "buffer.synced" (its text is
 // its file's again: saved by another client, or reloaded),
 // "buffer.closed", "cursor.moved"
-// (a view's cursor), "diagnostics.changed", and
-// "buffer.colours" — `onColours`), `onLspStatus` and `onLspRefresh`.
+// (a view's cursor) and "diagnostics.changed"), `onLspStatus` and
+// `onLspRefresh`.
 
 import { rpc, failure } from "./rpc.js";
 import { wordAt as wordAtIn } from "./editing.js";
@@ -195,9 +195,10 @@ export const shown = (app, id) => app.ui.shown(id);
 export const menu = (app, items, at) => app.ui.menu(items, at);
 // Pick from a list: a PickOptions (types/fresh.d.js).
 export const pick = (app, o) => app.prompt.open(o);
-// Pick a file of the workspace, searched as it is typed: its path (a list
-// of at most one: none when given up).
-export const pickFile = (app, title) => app.prompt.pickFile(title, false, null);
+// Pick a file with the editor's file browser, folder by folder from the
+// active file's: its absolute path (a list of at most one: none when given
+// up).
+export const pickFile = (app, title) => app.prompt.pickFile(title, null, null);
 // Ask for text (an AskOptions): resolves with it (none: given up).
 export const input = (app, o) => app.prompt.ask(o);
 // Ask yes or no: (title, yes label) -> Promise<boolean>.
@@ -270,15 +271,6 @@ export const categoryAt = (app, buffer, pos) => {
   const b = held(app, buffer);
   return b === undefined ? { kind: "unknown" } : app.syntaxOf(b).categoryAt(pos);
 };
-// Told when a buffer's syntax colours changed, after the frame that draws
-// them; its line roles may have changed with them.
-export const onColours = (app, f) => app.host.onBuffer("buffer.colours", (b, _change) => { f(b); });
-// The roles of lines [from, to) of a buffer's held lines (`lines()`), as
-// far as they are known now (LineRoles, types/fresh.d.js): each line's part
-// in an embedded region (a Markdown fence) and in a table, or unknown (not
-// parsed yet, or touched by an edit the engine has not answered).
-// `onColours` says when they may have changed.
-export const lineRoles = (app, buffer, from, to) => found(held(app, buffer)).flatMap((b) => b.text === null ? [] : app.syntaxOf(b).roles(from, to));
 // Colour a plugin's (virtual) buffer by the code regions in it rather than
 // by a grammar: SyntaxRegions (types/fresh.d.js), whole rows, sorted and
 // not overlapping, replacing those declared before; replacing the buffer's

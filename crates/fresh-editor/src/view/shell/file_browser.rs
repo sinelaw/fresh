@@ -300,7 +300,14 @@ pub fn layer(b: &Browser) -> Node<UiMsg> {
         // is untouched: the browser's keys are the prompt's, through the
         // prompt's own `Modality::Focus` layer. See `Modality::Pointer`.
         .modality(fresh_ui::Modality::Pointer)
-        .child(dialog(b).h(Sizing::Cells(b.height)).key(key()))
+        .child(content(b))
+}
+
+/// The dialog itself, `b.height` rows tall: what the layer above the prompt
+/// holds, and what a workspace server's hosted browser lays out alone, as
+/// the whole of its box.
+pub fn content(b: &Browser) -> Node<UiMsg> {
+    dialog(b).h(Sizing::Cells(b.height)).key(key())
 }
 
 /// The dialog: a bordered box with the directory captioned on its top edge.

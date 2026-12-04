@@ -16,6 +16,8 @@ const server = useServer({
   "words-right.txt": "foo 👨‍👩‍👧 中文 bar",
   "words-left.txt": "foo 👨‍👩‍👧 中文 bar",
   "trim.txt": "keep  \nclean\ntabs\t\t\nnone\n   \n",
+  "view.txt": "top\n  a\n  b\nnext\nlast line\n",
+  "over.txt": "first line\nsecond line\n",
 });
 
 test("typing, undo, redo and save", async ({ page }) => {
@@ -25,9 +27,12 @@ test("typing, undo, redo and save", async ({ page }) => {
   await ed.expectLines(["Hi hello world"]);
   await expect(ed.activeTab).toHaveText("● type.txt×");
 
+  // One undo step a keystroke, as the editor's event log keeps them.
   await ed.press("Control+z");
+  await ed.expectLines(["Hihello world"]);
+  await ed.press("Control+z", "Control+z");
   await ed.expectLines(["hello world"]);
-  await ed.press("Control+y");
+  await ed.press("Control+y", "Control+y", "Control+y");
   await ed.expectLines(["Hi hello world"]);
   expect(server().read("type.txt")).toBe("hello world\n");
 
@@ -35,6 +40,25 @@ test("typing, undo, redo and save", async ({ page }) => {
   await expect(ed.status).toHaveText("Saved type.txt");
   await expect(ed.activeTab).toHaveText("type.txt×");
   await expect.poll(() => server().read("type.txt")).toBe("Hi hello world\n");
+});
+
+test("a line typed over is one undo step: one Ctrl+Z puts the line back, and only it", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await ed.open("over.txt");
+  // Typed at the line's end, then the line selected back from there (the
+  // caret where the typing left it): the typing over it is a step of its
+  // own, not part of the "!" before it.
+  await ed.press("End");
+  await ed.type("!");
+  await ed.press("Home", "Shift+End");
+  await ed.type("x");
+  await ed.expectLines(["x", "second line"]);
+  await ed.press("Control+z");
+  await ed.expectLines(["first line!", "second line"]);
+  await ed.press("Control+z");
+  await ed.expectLines(["first line", "second line"]);
+  await ed.press("Control+y", "Control+y");
+  await ed.expectLines(["x", "second line"]);
 });
 
 test("Select Next Occurrence without a selection selects the word", async ({ page }) => {
@@ -166,4 +190,25 @@ test("Trim Trailing Whitespace says how many lines it trimmed", async ({ page })
   await ed.expectLines(["keep", "clean", "tabs", "none", ""]);
   await ed.command("Trim Trailing Whitespace");
   await expect(ed.status).toHaveText("No trailing whitespace");
+});
+
+test("a file's cursor and folds come back after a reload, kept by the server where the terminal editor keeps them", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await ed.open("view.txt");
+  // The indented lines under the first folded, and the cursor on the line
+  // after them, two columns in.
+  await ed.command("Toggle Fold");
+  await ed.expectLines(["top", "next", "last line"]);
+  await ed.press("ArrowDown", "ArrowRight", "ArrowRight");
+  await expect(ed.facts).toContainText("Ln 4, Col 3");
+  // In the editor's own per-file store, in its format: the cursor's byte,
+  // and the fold by its lines and its header's text.
+  await expect.poll(() => {
+    const kept = server().viewState("view.txt");
+    return kept === null ? null : [kept.state.cursor.position, kept.state.folds.map((f) => [f.header_line, f.end_line, f.header_text])];
+  }).toEqual([14, [[0, 2, "top"]]]);
+  await ed.reload();
+  await ed.expectLines(["top", "next", "last line"]);
+  await expect(ed.facts).toContainText("Ln 4, Col 3");
+  expect(ed.consoleErrors).toEqual([]);
 });

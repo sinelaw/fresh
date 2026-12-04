@@ -29,15 +29,32 @@
 // An operation on a mounted widget panel (widgets.js `send`), as the
 // server's `widget.*` requests take it, less the panel's plugin and id.
 /** type WidgetOp =
- *   | {op: "widget.mount", args: {spec: Json, options: Json, width: Number, height: Number, theme: String}}
+ *   | {op: "widget.mount", args: {spec: Json, options: Json, width: Number, height: Number, theme: String, place: String, floating: FloatArgs | Null}}
  *   | {op: "widget.resize", args: {width: Number, height: Number}}
  *   | {op: "widget.update", args: {spec: Json}}
  *   | {op: "widget.mutate", args: {mutation: Json}}
  *   | {op: "widget.command", args: {action: Json}}
- *   | {op: "widget.key", args: {key: String, mode_bound: Boolean}}
+ *   | {op: "widget.key", args: {key: String, mode: String}}
  *   | {op: "widget.text", args: {text: String}}
  *   | {op: "widget.toggle", args: {key: String}}
- *   | {op: "widget.pointer", args: {input: PointerInput}} */
+ *   | {op: "widget.pointer", args: {input: PointerInput}}
+ *   | {op: "widget.focus", args: {focused: Boolean}}
+ *   | {op: "widget.close", args: {}}
+ *   | {op: "widget.tick", args: {}}
+ *   | {op: "widget.floating", args: {op: String, arg: Number}} */
+// A floating panel's mount (floating.js): `mountFloatingWidget`'s
+// arguments after the spec, as the server takes them (`WidgetFloat`).
+/** type FloatArgs = {
+ *   width_pct: Number,
+ *   height_pct: Number,
+ *   dock: Boolean,
+ *   focus_marker: Boolean,
+ *   title: String | Null,
+ *   closable: Boolean,
+ *   start_blurred: Boolean,
+ *   mode: String | Null,
+ *   label_align: String | Null,
+ * } */
 // What the pointer did on a panel, at cell (`x`, `y`) of its box: `kind`
 // "press", "release", "move" or "wheel"; `button` ("left", "right",
 // "middle") for a press or release (else ""); `clicks` for a press (else
@@ -304,11 +321,42 @@
  *   | {hook: "lsp_references", args: LspListedArgs}
  *   | {hook: "lsp_implementation", args: LspListedArgs}
  *   | {hook: "widget_event", args: WidgetEvent}
+ *   | {hook: "chrome_focus_changed", args: ChromeFocusArgs}
  *   | {hook: "resize", args: {width: Number, height: Number}}
+ *   | {hook: "mouse_click", args: MouseClickArgs}
+ *   | {hook: "confirm_result", args: {id: String, button_id: String}}
  *   | {hook: "focus_gained", args: {}}
  *   | {hook: "config_changed", args: {}}
  *   | {hook: "plugins_loaded", args: {}}
  *   | {hook: "ready", args: {}} */
+// Where the keyboard is (`region`: "editor", "explorer", "dock" or
+// "section"; for a section, its plugin and panel).
+/** type ChromeFocusArgs = {
+ *   window_id: Number,
+ *   region: String,
+ *   plugin: String | Null,
+ *   panel_id: Number | Null,
+ * } */
+// A press in a buffer's split: in cells from the page's corner, the
+// button ("left", "right", "middle"), "shift" or "", the split's text's
+// corner, and the buffer's line and byte column pressed (none: on no
+// text, as on a composite).
+/** type MouseClickArgs = {
+ *   column: Number,
+ *   row: Number,
+ *   button: String,
+ *   modifiers: String,
+ *   content_x: Number,
+ *   content_y: Number,
+ *   buffer_id: Number,
+ *   buffer_row: Number | Null,
+ *   buffer_col: Number | Null,
+ * } */
+// A line hunk between a baseline and a text (`diffAgainstBaseline`).
+/** type LineDiffHunk = {oldStart: Number, oldCount: Number, newStart: Number, newCount: Number} */
+// A text diffed against a baseline: the hunks, and the version of the
+// text diffed.
+/** type DiffBaselineResult = {revision: Number, fidelity: String, hunks: LineDiffHunk[]} */
 // A buffer and its file's path ("": none).
 /** type BufferPathArgs = {buffer_id: Number, path: String} */
 /** type AfterInsertArgs = {
@@ -635,6 +683,22 @@
  *   when: String,
  *   glyph: GutterGlyph[],
  * } */
+// A program's picture over a buffer's rows (`placeProgramImage`): its
+// image (an object URL), the cells it takes, whether it covers its line's
+// own row too (then it steps aside while a cursor is on the line), and
+// whether only a compose view draws it (as it does its blank lines); as
+// shown, at its line's place.
+/** type PlacedPicture = {
+ *   url: String,
+ *   cols: Number,
+ *   rows: Number,
+ *   overLine: Boolean,
+ *   compose: Boolean,
+ * } */
+/** type ShownPicture = {pos: Number, picture: PlacedPicture} */
+// A picture a program drew, as a plugin's handle keeps it: its image (an
+// object URL), its size in cells, and whether it was placed.
+/** type ProgramImage = {url: String, cols: Number, rows: Number, placed: Boolean} */
 // A virtual line's mark in the gutter (at most one): its text and colour
 // (none: the line numbers').
 /** type GutterGlyph = {text: String, color: Color | Null} */
@@ -643,8 +707,12 @@
 // block above, a heading's `level`, an item's or a quote's `depth`, an
 // item's `marker`, a code block's `lang`, a table line's `row` ("header",
 // "delimiter", "body"; "": none) with the delimiter row's `align` and a
-// row's `cells`, and its markup (`text`: drawn in its place; "": nothing).
+// row's `cells`, and its markup (`text`: drawn in its place; "": nothing);
+// an image's file (`src`; "": none) and text (`alt`), a code block's
+// drawing (a list of at most one: rows of text a program drew).
 /** type DocMarkup = {start: Number, end: Number, text: String} */
+/** type DrawnRow = {text: String, parts: TextPart[]} */
+/** type DocDrawing = {title: String, rows: DrawnRow[]} */
 /** type DocDeclaration = {
  *   kind: String,
  *   continues: Boolean,
@@ -658,6 +726,9 @@
  *   align: (String | Null)[],
  *   cells: Range[],
  *   markup: DocMarkup[],
+ *   src: String,
+ *   alt: String,
+ *   drawing: DocDrawing[],
  * } */
 // As decor.js holds it: in a namespace, its cells and markup as markers.
 /** type HeldDocLine = {
@@ -674,6 +745,9 @@
  *   align: (String | Null)[],
  *   cells: Number[],
  *   markup: {id: Number, text: String}[],
+ *   src: String,
+ *   alt: String,
+ *   drawing: DocDrawing[],
  * } */
 // As a lookup gives it: at its line's start, placed where it is now.
 /** type DocLine = {
@@ -690,6 +764,9 @@
  *   align: (String | Null)[],
  *   cells: Range[],
  *   markup: DocMarkup[],
+ *   src: String,
+ *   alt: String,
+ *   drawing: DocDrawing[],
  * } */
 /** type GutterMark = {
  *   ns: String,
@@ -730,16 +807,16 @@
 /** type Cursor = {pos: Number, anchor: Number | Null, goalX: Number | Null} */
 
 // The layout a workspace's page remembers (session.js): each split's
-// tabs (a file by its path, an untitled document by its number) with
-// their cursor and scroll and the one shown, the splits' directions and
-// ratios, the active split, and whether the sidebar and terminal show.
+// tabs (a file by its path, an untitled document by its number) and the
+// one shown, the splits' directions and ratios, the active split, and
+// whether the sidebar and terminal show.
 // What a remembered tab shows: a file, an untitled document, a terminal.
 /** type TabRef =
  *   | {kind: "file", path: String}
  *   | {kind: "untitled", n: Number}
  *   | {kind: "terminal", term: Number}
  */
-/** type SavedTab = {ref: TabRef, pos: Number, top: Number, preview: Boolean} */
+/** type SavedTab = {ref: TabRef, preview: Boolean} */
 // The editor area's layout (app.js): a pane, or a split of two layouts;
 // a split's `fixed` side is that many rows or columns (app.js `relayout`).
 /** type Fixed = {side: String, cells: Number} */
@@ -1145,6 +1222,16 @@
  *   line_ending: String,
  *   readonly: Boolean,
  *   binary: Boolean,
+ *   copy_of: String | Null,
+ * } */
+// A document holding unsaved text no client shows (`doc.unshown`): its
+// file, or its number while untitled, and the file it is an unsaved copy
+// of (none: it is no copy).
+/** type UnshownDoc = {
+ *   doc: Number,
+ *   path: String | Null,
+ *   untitled: Number | Null,
+ *   copy_of: String | Null,
  * } */
 
 // A buffer's replica of a server document (buffer.js): the log version
@@ -1376,6 +1463,9 @@
  *   encodings: {name: String, description: String}[],
  *   line_endings: String[],
  * } */
+// The language a virtual buffer's name stands for (`language.of_name`),
+// none when it stands for no file of a known one.
+/** type NamedLanguage = {language: String | Null, syntax: String | Null} */
 // A machine a workspace is on (host/authority.rs HostSpec): this one,
 // another over ssh (with an identity file and more ssh options), a
 // container, the remote agent here, or one an editor window reached another
@@ -1508,6 +1598,10 @@
  *   open: (String) => Undefined,
  *   openAt: (String, Number, Number) => Undefined,
  *   focus: () => Undefined,
+ *   metrics: () => {cw: Number, lh: Number},
+ *   themeKey: () => String,
+ *   activeFile: () => String[],
+ *   report: (String) => Undefined,
  * } */
 
 // An operation's outcome (rpc.js `attempt`): its answer, or the server's

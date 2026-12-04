@@ -128,7 +128,23 @@ impl Root {
         }
     }
 
+    /// The folder a program run on the server's own computer starts in:
+    /// `cwd` when given, else the workspace's folder when it is on this
+    /// computer, else the server's own (none).
+    pub fn host_cwd(&self, cwd: Option<&str>) -> Option<String> {
+        cwd.map(str::to_string).or_else(|| {
+            self.root
+                .is_dir()
+                .then(|| self.root.to_string_lossy().into_owned())
+        })
+    }
+
     pub fn read_file(&self, path: &Path, max: u64) -> Result<String> {
+        Ok(String::from_utf8_lossy(&self.read_bytes(path, max)?).into_owned())
+    }
+
+    /// A file's bytes, when it holds at most `max`.
+    pub fn read_bytes(&self, path: &Path, max: u64) -> Result<Vec<u8>> {
         let fs = self.fs();
         let p = host(path);
         if fs.metadata(p.as_host_path())?.size > max {
@@ -137,7 +153,7 @@ impl Root {
                 "file too large to read whole; open it as a document"
             );
         }
-        Ok(String::from_utf8_lossy(&fs.read_file(p.as_host_path())?).into_owned())
+        Ok(fs.read_file(p.as_host_path())?)
     }
 
     pub fn write_file(&self, path: &Path, text: &str) -> Result<()> {
@@ -240,17 +256,14 @@ impl Root {
         signature(&self.fs(), p)
     }
 
-    /// Every project file under the root (or folder `dir`) as (absolute
-    /// path, path relative to it), as the editor lists them
+    /// Every project file under the root as (absolute path, path relative
+    /// to it), as the editor lists them
     /// ([`project_files::for_each_listed_file_blocking`]: git's listing in a
-    /// work tree, else a walk; ignored files, what `custom` matches and,
-    /// unless `hidden`, hidden files git does not track left out), at most
-    /// `max`.
+    /// work tree, else a walk; ignored files, what `custom` matches and
+    /// hidden files git does not track left out), at most `max`.
     fn files(
         &self,
         custom: &CustomIgnore,
-        dir: Option<&Path>,
-        hidden: bool,
         max: usize,
         mut f: impl FnMut(&Path, &str) -> bool,
     ) -> Result<()> {
@@ -265,14 +278,14 @@ impl Root {
             .is_err()
             .then(|| crate::workspace_server::host::authority::runtime().enter());
         let listing = project_files::Listing {
-            include_hidden: hidden,
+            include_hidden: false,
             include_gitignored: false,
             custom_ignore: custom,
         };
         project_files::for_each_listed_file_blocking(
             &spawner,
             &*self.fs(),
-            dir.unwrap_or(&self.root),
+            &self.root,
             listing,
             &cancel,
             &mut |path, rel, _link| {
@@ -283,19 +296,16 @@ impl Root {
         Ok(())
     }
 
-    /// Files whose path relative to the root (or to folder `dir`) matches
-    /// `query`, best first, by the editor's fuzzy matcher (Quick Open's);
-    /// hidden ones git does not track too with `hidden`.
+    /// Files whose relative path matches `query`, best first, by the
+    /// editor's fuzzy matcher (Quick Open's).
     pub fn find_files(
         &self,
         custom: &CustomIgnore,
-        dir: Option<&Path>,
-        hidden: bool,
         query: &str,
         limit: usize,
     ) -> Result<Vec<String>> {
         let mut hits: Vec<(i32, usize, String)> = Vec::new();
-        self.files(custom, dir, hidden, 500_000, |_, rel| {
+        self.files(custom, 500_000, |_, rel| {
             let m = crate::input::fuzzy::fuzzy_match(query, rel);
             if m.matched {
                 hits.push((-m.score, rel.len(), rel.to_string()));
@@ -328,7 +338,7 @@ impl Root {
         }
         let fs = self.fs();
         let mut paths = Vec::new();
-        self.files(custom, None, false, 200_000, |abs, rel| {
+        self.files(custom, 200_000, |abs, rel| {
             paths.push((abs.to_path_buf(), rel.to_string()));
             true
         })?;
@@ -479,9 +489,7 @@ mod tests {
         // Git's listing, as the editor's Quick Open (whether it reports
         // the untracked .gitignore files themselves is git's affair: they
         // are left out of the comparison).
-        let mut found = ws
-            .find_files(&CustomIgnore::default(), None, false, "", 100)
-            .unwrap();
+        let mut found = ws.find_files(&CustomIgnore::default(), "", 100).unwrap();
         found.retain(|f| !f.rsplit('/').next().is_some_and(|n| n.starts_with('.')));
         found.sort();
         assert_eq!(
@@ -562,32 +570,16 @@ mod tests {
         // As the editor's Quick Open lists them: git's listing, where an
         // untracked file inside a hidden folder, or under `target/` that
         // no ignore rule names, is a project file.
-        let mut rs = ws
-            .find_files(&CustomIgnore::default(), None, false, "rs", 10)
-            .unwrap();
+        let mut rs = ws.find_files(&CustomIgnore::default(), "rs", 10).unwrap();
         rs.sort();
         assert_eq!(
             rs,
             [".hidden/x.rs", "src/lib.rs", "src/main.rs", "target/y.rs"]
         );
         assert_eq!(
-            ws.find_files(&CustomIgnore::default(), None, false, "smn", 10)
-                .unwrap(),
+            ws.find_files(&CustomIgnore::default(), "smn", 10).unwrap(),
             ["src/main.rs"]
         );
-        // Under another folder (a plugin's `pickFile` anchored there): its
-        // files, relative to it.
-        let mut under = ws
-            .find_files(
-                &CustomIgnore::default(),
-                Some(&r.join("src")),
-                false,
-                "rs",
-                10,
-            )
-            .unwrap();
-        under.sort();
-        assert_eq!(under, ["lib.rs", "main.rs"]);
 
         let res = ws
             .search(

@@ -23,6 +23,8 @@
   --syntax-variable: #9cdcfe; --syntax-constant: #4fc1ff; --syntax-number: #4fc1ff; --syntax-operator: #d4d4d4; --syntax-punctuation: #d4d4d4;
   --syntax-punctuation-bracket: #d4d4d4; --syntax-punctuation-delimiter: #d4d4d4; --syntax-property: #9cdcfe;
   --syntax-attribute: #4ec9b0; --syntax-variable-builtin: #569cd6; --diff-modify-bg: #3c3c1e;
+  --diff-add-highlight-bg: #235023; --diff-remove-highlight-bg: #5f2323;
+  --tab-active-fg: #e5e510; --tab-active-bg: #2472c8; --tab-inactive-fg: #e5e5e5; --tab-inactive-bg: #666666;
   --conflict-ours-bg: #1c283e; --conflict-base-bg: #2c2c2c; --conflict-theirs-bg: #34243e;
   /* Diagnostics */
   --error: #cd3131; --warning: #e5e510; --info: #2472c8; --hint: #808080;
@@ -108,6 +110,9 @@ body {
 .gutter { position: absolute; left: 0; top: 0; z-index: 1; background: var(--bg); color: var(--faint); white-space: pre; user-select: none; text-align: right; }
 .text { position: absolute; top: 0; right: 12px; white-space: pre; user-select: none; }
 .carets { position: absolute; top: 0; right: 12px; pointer-events: none; }
+/* Programs' pictures over the rows (view.js renderPictures). */
+.pictures { position: absolute; top: 0; pointer-events: none; }
+.pictures .picture { position: absolute; left: 0; display: block; }
 .row { height: var(--lh); white-space: pre; overflow: hidden; }
 /* A cluster other than one printable ASCII character, in a box exactly its
    columns wide (--cw: a cell's width, set by the pane), so a fallback font
@@ -146,11 +151,18 @@ body {
 #prompt .list { max-height: 50vh; overflow: auto; }
 #prompt .toolbar { margin: 0 6px; font-family: var(--mono); font-size: var(--editor-font-size); line-height: var(--lh); position: relative; cursor: default; }
 #prompt .toolbar:empty { display: none; }
+#prompt .browser { margin: 0 6px 6px; font-family: var(--mono); font-size: var(--editor-font-size); line-height: var(--lh); position: relative; overflow: hidden; white-space: pre; cursor: default; }
 /* A plugin's widget panel, drawn by the server in cells (widgets.js), in
    place of the buffer's text. */
 .widget-panel { display: none; }
 .surface.panel .widget-panel { display: block; position: absolute; inset: 0; overflow: hidden; cursor: default; }
 .surface.panel .gutter, .surface.panel .text, .surface.panel .carets, .surface.panel .rulers, .surface.panel .scrollbar, .surface.panel .doc { display: none; }
+/* A composite buffer (composite.js): rows of panes, each a fixed number of cells. */
+.composite-view { display: none; }
+.surface.composite .composite-view { display: block; position: absolute; inset: 0; overflow: hidden; }
+.surface.composite .gutter, .surface.composite .text, .surface.composite .carets, .surface.composite .rulers, .surface.composite .scrollbar, .surface.composite .doc, .surface.composite .pictures { display: none; }
+.crow { height: var(--lh); white-space: pre; overflow: hidden; }
+.crow .cpane { display: inline-block; vertical-align: top; height: var(--lh); overflow: hidden; }
 .surface.pinned .scrollbar { display: none; }
 #prompt .item { display: flex; justify-content: space-between; gap: 12px; padding: 3px 10px; cursor: pointer; font-family: var(--mono); font-size: var(--ui-font-sm); }
 #prompt .item .d { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -174,6 +186,18 @@ body {
 .panel-action:hover { background: var(--hover-bg); color: var(--fg); }
 .panel-body { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 4px 6px; gap: 4px; overflow: hidden; }
 .panel-bar .panel-body { flex-direction: row; padding: 4px 8px; }
+/* A plugin's sidebar section (sections.js): its body a widget panel the
+   server draws in cells, as tall as the rows its plugin asks for (or what
+   the column has left); its head lit while it holds the keyboard. */
+.panel-section.sized { flex: 0 0 auto; }
+.panel-section.focused .panel-head { color: var(--fg); }
+.section-body { padding: 0; }
+.section-surface { position: relative; height: 100%; overflow: hidden; font-family: var(--mono); font-size: var(--editor-font-size); line-height: var(--lh); cursor: default; }
+.float-layer { position: fixed; inset: 0; z-index: 15; outline: none; }
+/* A floating panel's cells (floating.js), at the corner of the page the server placed its box at (--fx, --fy: widgets.js). */
+.float-surface { position: absolute; left: calc(var(--fx, 0) * var(--cw)); top: calc(var(--fy, 0) * var(--lh)); font-family: var(--mono); font-size: var(--editor-font-size); line-height: var(--lh); white-space: pre; cursor: default; }
+.float-surface.scrim { box-shadow: 0 0 0 100vmax var(--shadow); }
+.float-dock { position: relative; flex: 1; min-height: 0; overflow: hidden; outline: none; }
 .panel-dialog { position: fixed; top: 12vh; left: 50%; transform: translateX(-50%); width: min(820px, 92vw); max-height: 70vh; border: 1px solid var(--popup-border); box-shadow: 0 8px 24px var(--shadow); }
 .backdrop { position: fixed; inset: 0; background: var(--shadow); z-index: 20; }
 .ui-row { display: flex; gap: 6px; align-items: center; min-width: 0; }
@@ -261,7 +285,7 @@ body {
 }
 .doc { display: none; }
 .surface.document .doc { display: block; position: absolute; top: 0; bottom: 0; left: 0; right: 12px; overflow: hidden; contain: strict; }
-.surface.document .gutter, .surface.document .text, .surface.document .carets, .surface.document .rulers { display: none; }
+.surface.document .gutter, .surface.document .text, .surface.document .carets, .surface.document .rulers, .surface.document .pictures { display: none; }
 .doc-content { position: relative; margin: 0 auto; padding: 10px 0 40px; font: var(--doc-size)/1.6 var(--doc-font); color: var(--fg); white-space: pre-wrap; overflow-wrap: break-word; user-select: none; will-change: transform; }
 .doc-carets { position: absolute; inset: 0; pointer-events: none; }
 /* The whole document laid out unseen, as drawn, for the scrollbar (doc.js). */
@@ -288,6 +312,11 @@ body {
 .doc-code { position: relative; margin: .35em 0 !important; padding: 8px 14px; border-radius: 6px; background: var(--code-bg); font: var(--editor-font-size)/var(--lh) var(--mono); }
 .doc-code[data-lang]::after { content: attr(data-lang); position: absolute; top: 3px; right: 8px; font: var(--ui-font-xs) var(--doc-font); color: var(--muted); }
 .doc-code .ln { min-height: var(--lh); }
+/* A program's drawing of a code block (a diagram, a formula): its rows as
+   printed, never wrapped. An image line's picture, at its size or the
+   document's width. */
+.doc-drawing > .cc { display: block; overflow-x: auto; white-space: pre; }
+.doc-img img { display: block; max-width: 100%; height: auto; margin: .3em 0; }
 .doc-table { border-collapse: collapse; margin: .4em 0 !important; align-self: flex-start; }
 .doc-table th, .doc-table td { border: 1px solid var(--border); padding: 3px 12px; vertical-align: top; }
 .doc-table th { background: var(--panel); font-weight: 600; text-align: left; }

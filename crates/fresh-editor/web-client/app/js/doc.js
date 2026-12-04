@@ -52,6 +52,7 @@ import { within, escapeHtml } from "./dom.js";
 import { poolOf, take, sameDrawn } from "./pool.js";
 import { some, listOf, found } from "./maybe.js";
 import { refresh } from "./docindex.js";
+import { pictures } from "./pictures.js";
 
 // Block kinds that keep their lines (the others are joined into one run).
 const LINES = new Set(["code", "table"]);
@@ -226,6 +227,9 @@ function atLeastHeight(ctx, blk, lh, from) {
   for (const node of nodeOf(blk)) {
     let n = 0;
     for (let k = from; k <= blk.last; k++) if (ctx.hidden(k).length === 0) n++;
+    // A picture may be smaller than a line; a drawing has its own rows.
+    if (node.kind === "image") return 0;
+    for (const d of node.drawing) n = Math.min(n, d.rows.length + 2);
     if (node.kind === "code") n -= 2;
     if (node.kind === "table") n -= 1;
     return Math.max(0, n) * lh;
@@ -238,24 +242,58 @@ function vline(x) {
   return `<div class="vline"${st ? ` style="${st}"` : ""}>${escapeHtml(x.text || "")}​</div>`;
 }
 
-// Hidden text drawn as its text (in style `base`, its parts styled their
-// way, the last covering a byte winning; a line break as one).
+// Text drawn in style `base`, its parts styled their way (the last
+// covering a byte winning).
+/** function partsHTML(text: String, parts: TextPart[], base: Drawn) => String */
+function partsHTML(text, parts, base) {
+  let body = "";
+  const len = byteLen(text);
+  const cuts = [...new Set([0, len, ...parts.flatMap((p) => [p.start, p.end]).filter((n) => n > 0 && n < len)])].sort((a, b) => a - b);
+  for (let k = 0; k + 1 < cuts.length; k++) {
+    const a = cuts[k], z = cuts[k + 1];
+    const part = parts.filter((p) => p.start <= a && a < p.end).at(-1);
+    const st = cssOf(part === undefined ? base : restyler(part.style)(base));
+    const piece = escapeHtml(text.slice(byteToIdx(text, a), byteToIdx(text, z)));
+    body += st ? `<span style="${st}">${piece}</span>` : piece;
+  }
+  return body;
+}
+
+// Hidden text drawn as its text (in style `base`, its parts styled; a
+// line break as one).
 /** function concealHTML(c: Hide, base: Drawn) => String */
 function concealHTML(c, base) {
-  let body = "";
-  if (c.text === "\n") body = "<br>";
-  else {
-    const len = byteLen(c.text);
-    const cuts = [...new Set([0, len, ...c.parts.flatMap((p) => [p.start, p.end]).filter((n) => n > 0 && n < len)])].sort((a, b) => a - b);
-    for (let k = 0; k + 1 < cuts.length; k++) {
-      const a = cuts[k], z = cuts[k + 1];
-      const part = c.parts.filter((p) => p.start <= a && a < p.end).at(-1);
-      const st = cssOf(part === undefined ? base : restyler(part.style)(base));
-      const piece = escapeHtml(c.text.slice(byteToIdx(c.text, a), byteToIdx(c.text, z)));
-      body += st ? `<span style="${st}">${piece}</span>` : piece;
-    }
-  }
+  const body = c.text === "\n" ? "<br>" : partsHTML(c.text, c.parts, base);
   return `<span class="cc" data-at="${c.start}" data-e="${c.end}">${body}</span>`;
+}
+
+// Whether a cursor of the frame is on source bytes [ls, le].
+function cursorIn(ctx, ls, le) { return ctx.cursors.some((c) => c >= ls && c <= le); }
+
+// An image line `n` of bytes [ls, le]: its picture, read from its file
+// (pictures.js) and laid out at its size, all of the line hidden under
+// it; while there is none (being read, or none to read) or a cursor is on
+// the line, the line as `walk` draws it (its markup names the image, or
+// shows as written). `joined`: that line's HTML.
+function imageHTML(ctx, n, ls, le, tog, joined) {
+  const v = ctx.v, d = ctx.d;
+  // Once it is read, the block is laid out again and drawn.
+  const ready = () => { d.touched(ls, ls); v.pane.scheduleRender(); };
+  const pic = n.src === "" || cursorIn(ctx, ls, le) ? [] : pictures.of(n.src, ready);
+  for (const p of pic) {
+    return `<div class="doc-img l">${tog}<div class="cc" data-at="${ls}" data-e="${le}"><img src="${p.url}" alt="${escapeHtml(n.alt)}" width="${p.width}" height="${p.height}" draggable="false"></div></div>`;
+  }
+  return `<p class="l">${joined()}</p>`;
+}
+
+// A code block's drawing (`d`: rows a program drew, of bytes [ls, le])
+// in its place, the source hidden under it.
+/** function drawingHTML(d: DocDrawing, ls: Number, le: Number, tog: String) => String */
+function drawingHTML(d, ls, le, tog) {
+  const base = EMPTY;
+  let rows = "";
+  for (const r of d.rows) rows += `<div class="ln">${partsHTML(r.text, r.parts, base)}​</div>`;
+  return `<div class="doc-code doc-drawing" data-lang="${escapeHtml(d.title)}">${tog}<div class="cc" data-at="${ls}" data-e="${le}">${rows}</div></div>`;
 }
 
 // hidden(li): the fold hiding line `li` and the last line it keeps
@@ -566,7 +604,11 @@ function blockHTML(ctx, blk) {
   }
   if (type === "quote") return `<blockquote class="l" style="--depth:${n.depth || 1}">${joined()}</blockquote>`;
   if (type === "rule") return `<div class="doc-hr l">${joined()}</div>`;
+  if (type === "image") return imageHTML(ctx, n, ls, le, tog, joined);
   if (type === "code") {
+      // A program's drawing of it in its place, unless a cursor is in it
+      // (its source shows, to edit) or it is folded.
+      if (!folded && !cursorIn(ctx, ls, le)) for (const d of n.drawing) return drawingHTML(d, ls, le, tog);
       // The grammar colours a fenced block in its own language.
       const syn = ctx.o.syntax;
       let html = `<div class="doc-code"${n.lang ? ` data-lang="${escapeHtml(n.lang)}"` : ""}>${tog}`;

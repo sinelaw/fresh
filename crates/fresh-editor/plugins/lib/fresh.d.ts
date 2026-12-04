@@ -2122,7 +2122,7 @@ type GrammarInfoSnapshot = {
 /**
 * What a source line is in a document's structure (`addDocumentLine`).
 */
-type DocumentLineKind = "paragraph" | "heading" | "item" | "quote" | "code" | "table" | "rule";
+type DocumentLineKind = "paragraph" | "heading" | "item" | "quote" | "code" | "table" | "rule" | "image";
 /**
 * A table line's row: its header, the delimiter row under it, or a body row.
 */
@@ -2151,6 +2151,27 @@ type DocumentMarkup = {
 	* `"\n"`); none: nothing.
 	*/
 	text?: string;
+};
+/**
+* A drawing a program made of a code block (a diagram, a formula), which
+* a document shows in the block's place: rows of text, each with the
+* colours the program printed.
+*/
+type DocumentDrawing = {
+	/**
+	* What it is and what drew it, as the block's label
+	* (`"mermaid · termaid"`).
+	*/
+	title: string;
+	rows: Array<DocumentDrawingRow>;
+};
+/**
+* A row of a [`DocumentDrawing`]: its text, and its styled parts (byte
+* ranges of the text).
+*/
+type DocumentDrawingRow = {
+	text: string;
+	overlays?: Array<VirtualLineTextOverlay>;
 };
 /**
 * A rectangular region, in cells. Used by the animation plugin API so
@@ -3911,6 +3932,22 @@ type DocumentLine = {
 	* The line's markup.
 	*/
 	markup?: Array<DocumentMarkup>;
+	/**
+	* An image's file (`kind: "image"`): its absolute path, on the
+	* document's filesystem. Only a file is named here, never a URL: the
+	* editor fetches nothing from the network to show a document.
+	*/
+	src?: string;
+	/**
+	* An image's text, said in its place where it is not shown.
+	*/
+	alt?: string;
+	/**
+	* On a code block's opening line: a program's drawing of the block,
+	* shown in its place while no cursor is in the block (the source is
+	* shown then, to edit).
+	*/
+	drawing?: DocumentDrawing;
 };
 /**
 * A plugin's edit rules for some languages; see `registerEditRules`.

@@ -8,12 +8,21 @@ import { test, expect, useServer, Editor } from "./fixtures.mjs";
 const server = useServer({
   "gutter.txt": "one\ntwo\nthree\nfour\n", "grep.txt": "a Needle here\na needle there\n",
   "compare-left.txt": "alpha\nbeta\ngamma\ndelta\n", "compare-right.txt": "alpha\nBETA\ngamma\ndelta\nepsilon\n",
+  // A file in a folder of its own, picked by browsing into it.
+  "pick-dir/chosen.txt": "alpha\nbeta\n",
+  // audit_mode's review and side-by-side diff, and live_diff, each on a
+  // file of its own (changed on disk, or in its buffer, by its test).
+  "a-review.txt": Array.from({ length: 12 }, (_x, i) => `line ${i + 1}\n`).join(""),
+  "cmp.txt": Array.from({ length: 10 }, (_x, i) => `c${i + 1}\n`).join(""),
+  "live.txt": "alpha\nbeta\ngamma\n",
   "composed.md": "# Title\n\nSome *text*.\n\n| Name | Qty |\n| :--- | ---: |\n| apple | 3 |\n\nThe end.\n",
   // Setext headings, a nested list and a paragraph long enough to wrap.
   "structure.md": `Title\n=====\n\nSub\n---\n\n- one\n  - two\n    - three\n- four\n\n${"wrapping words ".repeat(60).trim()}\n\nEnd.\n`,
   // More than one offer's bytes (64 KB): its first pass is offered a
   // screenful at a time.
   "long.md": Array.from({ length: 2500 }, (_x, i) => `Paragraph ${i + 1} of the long document.\n`).join("\n"),
+  // Headings to list and jump to (markdown_toc).
+  "toc.md": "# Title\n\nIntro.\n\n## Second\n\nMore.\n\n## Third\n\nEnd.\n",
   // Sections enough to scroll.
   "dual.md": Array.from({ length: 60 }, (_x, i) => `## Section ${i + 1}\n\nParagraph ${i + 1}.\n`).join("\n"),
   // A tour of two steps on the project's files (code-tour's own format).
@@ -197,11 +206,39 @@ test("git_log shows the commits beside the selected one's diff, as one tab; a fi
   expect(ed.consoleErrors).toEqual([]);
 });
 
+test("git_log opens a file as it was at a commit, coloured as the file's language", async ({ page }) => {
+  const ed = new Editor(page, server());
+  writeFileSync(join(server().project, "hist.rs"), "fn old() {\n    let n = 1;\n}\n");
+  git("add", "hist.rs");
+  git("-c", "commit.gpgsign=false", "commit", "-q", "-m", "a rust file");
+  await ed.open("main.rs");
+  await ed.command("Git Log");
+  const group = page.locator(".group-host");
+  const panels = group.locator(".pane.panel");
+  await expect(panels.nth(1).locator(".widget-panel")).toContainText("a rust file");
+  const detail = panels.nth(2).locator(".surface .text");
+  await expect(detail).toContainText("+fn old() {");
+  // Enter on the log goes into the commit's diff; Enter on a line of the
+  // file's hunk opens the file as it was at the commit.
+  await ed.press("Enter");
+  await expect(panels.nth(2)).toHaveClass(/active/);
+  await ed.press("Control+End");
+  await ed.press("Enter");
+  await expect(ed.status).toContainText("hist.rs @");
+  // Named `*<hash>:hist.rs*`, which the editor reads as a Rust file: its
+  // text coloured by the Rust grammar.
+  const view = page.locator(".pane", { has: page.locator(".tab.active", { hasText: /:hist\.rs\*/ }) });
+  await expect(view.locator(".surface .text")).toContainText("fn old() {");
+  await expect(view.locator('.surface .text .row span[style*="syntax-"]').first()).toBeVisible();
+  expect(ed.consoleErrors).toEqual([]);
+});
+
 test("compare_files shows two files side by side, diffed by the server; steps through the changes and copies one across", async ({ page }) => {
   const ed = new Editor(page, server());
   await ed.open("main.rs");
   // From the palette (its command opens prompts of its own): the two
-  // files, each picked from the Open File list.
+  // files, each picked with the editor's file browser, which the server
+  // hosts, by its name typed.
   const menu = await ed.openMenu("View");
   await ed.menuItem(menu, "Command Palette…").click();
   await ed.type("Compare Files...");
@@ -209,8 +246,8 @@ test("compare_files shows two files side by side, diffed by the server; steps th
   await ed.press("Enter");
   for (const [label, file] of [[/^Compare \(left file\)/, "compare-left.txt"], [/^Compare with \(right file\)/, "compare-right.txt"]]) {
     await expect(ed.prompt.locator(".label")).toHaveText(label);
+    await expect(ed.prompt.locator("#prompt-browser")).toContainText(file);
     await ed.type(file);
-    await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText(file);
     await ed.press("Enter");
   }
   // One tab over two panels, each the file's own buffer.
@@ -250,6 +287,40 @@ test("compare_files shows two files side by side, diffed by the server; steps th
   expect(ed.consoleErrors).toEqual([]);
 });
 
+test("pickFile browses folder by folder with the editor's file browser: into a folder, a file there chosen", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await ed.open("main.rs");
+  const menu = await ed.openMenu("View");
+  await ed.menuItem(menu, "Command Palette…").click();
+  await ed.type("Compare Files...");
+  await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText("Compare Files...");
+  await ed.press("Enter");
+  // The browser the server hosts, in the prompt's place for a list: the
+  // active file's folder, its folders and files in rows of cells.
+  await expect(ed.prompt.locator(".label")).toHaveText(/^Compare \(left file\)/);
+  const browser = ed.prompt.locator("#prompt-browser");
+  await expect(browser).toContainText("main.rs");
+  await expect(ed.prompt.locator(".list .item")).toHaveCount(0);
+  // A folder's row double-clicked: its files, the prompt's text empty.
+  await browser.locator(".row", { hasText: "pick-dir/" }).dblclick();
+  await expect(browser).toContainText("chosen.txt");
+  await expect(browser).not.toContainText("main.rs");
+  // Its file filtered to by name, and chosen.
+  await ed.type("chos");
+  await ed.press("Enter");
+  // The second pick starts from the active file's folder again; Escape
+  // gives it up, and the plugin with it.
+  await expect(ed.prompt.locator(".label")).toHaveText(/^Compare with \(right file\)/);
+  await expect(browser).toContainText("compare-right.txt");
+  await ed.type("compare-right.txt");
+  await ed.press("Enter");
+  const group = page.locator(".group-host");
+  await expect(group.locator(":scope > .tabs .tab.active")).toHaveText("chosen.txt ↔ compare-right.txt×");
+  await ed.command("Compare: Close");
+  await expect(group).toHaveCount(0);
+  expect(ed.consoleErrors).toEqual([]);
+});
+
 test("code-tour opens a tour in the dock: its steps, the step's prose as markdown, its file at its lines; steps on and closes", async ({ page }) => {
   // Wide enough for the steps rail beside the prose (the plugin shows it
   // from 110 columns).
@@ -257,15 +328,16 @@ test("code-tour opens a tour in the dock: its steps, the step's prose as markdow
   const ed = new Editor(page, server());
   await ed.open("main.rs");
   // From the palette (its command opens a prompt of its own): the tour
-  // file, a dotfile, picked from the Open File list.
+  // file, a dotfile (the plugin shows hidden files), picked with the
+  // editor's file browser.
   const menu = await ed.openMenu("View");
   await ed.menuItem(menu, "Command Palette…").click();
   await ed.type("Tour: Load Definition...");
   await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText("Tour: Load Definition...");
   await ed.press("Enter");
   await expect(ed.prompt.locator(".label")).toHaveText(/^Enter tour file path:/);
+  await expect(ed.prompt.locator("#prompt-browser")).toContainText(".fresh-tour.json");
   await ed.type(".fresh-tour.json");
-  await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText(".fresh-tour.json");
   await ed.press("Enter");
   // The dock: the server's panel, with the steps rail and the first
   // step's prose, its markdown rendered (the heading without its #, the
@@ -287,6 +359,12 @@ test("code-tour opens a tour in the dock: its steps, the step's prose as markdow
   const marked = code.locator('.surface .text .row[style*="tour-step-bg"]');
   await expect(marked).toHaveCount(2);
   await expect(marked.first()).toHaveText("    let x = 1;");
+  // Its first line pointed at in the gutter (the plugin's line indicator,
+  // as the terminal editor draws it).
+  const mark = (pane, line) => pane.locator(`.surface .gutter .row[data-line="${line}"] .mark`);
+  await expect(mark(code, 1)).toHaveText("▶");
+  await expect(mark(code, 1)).toHaveCSS("color", "rgb(97, 175, 239)");
+  await expect(mark(code, 2)).toHaveText(" ");
   await expect(dock).toHaveClass(/active/);
   // The next step: its prose, and its file in the same pane at its line.
   await ed.command("Tour: Next Step");
@@ -294,6 +372,7 @@ test("code-tour opens a tour in the dock: its steps, the step's prose as markdow
   await expect(panel).toContainText("Plain words");
   const ascii = page.locator(".pane", { has: page.locator(".tab.active", { hasText: /^ascii\.txt×$/ }) });
   await expect(ascii.locator('.surface .text .row[style*="tour-step-bg"]')).toHaveText(["foo bar foo baz foo"]);
+  await expect(mark(ascii, 1)).toHaveText("▶");
   // The editor's keymap binds the plugin's actions (Ctrl+Alt+P: tour_prev,
   // Ctrl+Alt+N: tour_next), as the terminal editor binds them: from the
   // editor split, their keys step through the tour.
@@ -306,6 +385,41 @@ test("code-tour opens a tour in the dock: its steps, the step's prose as markdow
   await ed.command("Tour: Exit");
   await expect(ed.status).toHaveText("Tour ended: Fixture tour");
   await expect(dock).toHaveCount(0);
+  // Its marks go with it.
+  await expect(mark(ascii, 1)).toHaveText(" ");
+  expect(ed.consoleErrors).toEqual([]);
+});
+
+test("markdown_toc lists a Markdown file's headings in a sidebar section; toggled by its command; a click jumps to a heading, and the keys browse and jump", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await ed.open("toc.md");
+  const contents = page.locator("#sidebar .panel-section", { has: page.locator(".panel-head .t", { hasText: /^Contents$/ }) });
+  const rows = contents.locator(".section-surface .row");
+  // Opened with the file (its `auto_open`), the keyboard left in the editor.
+  await expect(rows.filter({ hasText: "Title" })).toHaveCount(1);
+  await expect(rows.filter({ hasText: "Second" })).toHaveCount(1);
+  await expect(rows.filter({ hasText: "Third" })).toHaveCount(1);
+  await expect(page.locator("#input")).toBeFocused();
+  // Its command closes it, and opens it again.
+  await ed.command("Markdown: Toggle Table of Contents");
+  await expect(contents).toHaveCount(0);
+  await expect(ed.status).toHaveText("Markdown Contents: OFF");
+  await ed.command("Markdown: Toggle Table of Contents");
+  await expect(rows.filter({ hasText: "Third" })).toHaveCount(1);
+  // A click on a heading: the cursor goes to it, and the section keeps
+  // the keyboard.
+  await rows.filter({ hasText: "Third" }).click();
+  await expect(ed.facts).toContainText("Ln 9,");
+  await expect(contents).toHaveClass(/focused/);
+  await expect(contents).toBeFocused();
+  // Up browses the outline without moving the cursor; Enter jumps, and
+  // the keyboard goes back to the editor.
+  await ed.press("ArrowUp");
+  await expect(ed.facts).toContainText("Ln 9,");
+  await ed.press("Enter");
+  await expect(ed.facts).toContainText("Ln 5,");
+  await expect(page.locator("#input")).toBeFocused();
+  await expect(contents).not.toHaveClass(/focused/);
   expect(ed.consoleErrors).toEqual([]);
 });
 
@@ -473,5 +587,82 @@ test("a plugin's prompt with its input synced to the suggestions (markdown_compo
   await expect(input).toHaveValue("None");
   await ed.press("Escape");
   await expect(ed.prompt).toBeHidden();
+  expect(ed.consoleErrors).toEqual([]);
+});
+
+test("audit_mode's Review Diff shows a changed file's hunk, numbered by the server from its hunk header", async ({ page }) => {
+  const ed = new Editor(page, server());
+  // Changed on disk since the commit: line 11.
+  writeFileSync(join(server().project, "a-review.txt"), Array.from({ length: 12 }, (_x, i) => (i === 10 ? "LINE 11\n" : `line ${i + 1}\n`)).join(""));
+  await ed.open("main.rs");
+  await ed.command("Review Diff");
+  const group = page.locator(".group-host");
+  await expect(group).toHaveCount(1);
+  await expect(ed.status).toHaveText(/^Review Diff/);
+  // The diff stream: the hunk's lines as git wrote them.
+  const diff = group.locator(".pane.panel", { has: page.locator(".surface .text .row", { hasText: "+LINE 11" }) });
+  await expect(diff).toHaveCount(1);
+  await expect(diff.locator(".surface .text")).toContainText("-line 11");
+  await expect(diff.locator(".surface .text")).toContainText("@@ -8,5 +8,5 @@");
+  // Its gutter numbers each row by the old and new files' lines: the
+  // removed line by the old file's only, the added one by the new file's.
+  const numbers = () => diff.evaluate((el) => {
+    const nums = [...el.querySelectorAll(".surface .gutter .row")].map((r) => (r.firstChild !== null && r.firstChild.nodeType === 3 ? r.firstChild.textContent ?? "" : ""));
+    const texts = [...el.querySelectorAll(".surface .text .row")].map((r) => (r.textContent ?? "").replace(/\u200b/g, "").replace(/\u00a0/g, " "));
+    const at = (prefix) => nums[texts.findIndex((t) => t.startsWith(prefix))] ?? null;
+    return { removed: at("-line 11"), added: at("+LINE 11"), context: at(" line 10") };
+  });
+  await expect.poll(async () => (await numbers()).removed?.trimEnd()).toBe("11");
+  const n = await numbers();
+  expect(n.added).toMatch(/^ +11 *$/);
+  expect(n.context).toMatch(/^10 +10 *$/);
+  expect(ed.consoleErrors).toEqual([]);
+});
+
+test("live_diff marks a buffer's changes against HEAD as they are typed: the old line shown above the changed one", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await ed.open("live.txt");
+  await ed.command("Live Diff: Toggle (Buffer)");
+  await expect(ed.status).toHaveText("Live Diff: enabled for this buffer");
+  const old = page.locator(".pane.active .surface .text .row.virtual", { hasText: "beta" });
+  await expect(old).toHaveCount(0);
+  // An unsaved edit of line 2: the committed text above it.
+  await ed.press("ArrowDown", "End");
+  await ed.type("!");
+  await expect(old).toHaveCount(1);
+  await expect(old).not.toContainText("!");
+  await expect(ed.rows.filter({ hasText: "beta!" })).toHaveCount(1);
+  // Undone, the buffer matches HEAD again: nothing is marked.
+  await ed.press("Control+z");
+  await expect(old).toHaveCount(0);
+  expect(ed.consoleErrors).toEqual([]);
+});
+
+test("Compare with Last Commit shows the file beside its committed version, aligned by the server; n goes to the hunk and q closes it", async ({ page }) => {
+  const ed = new Editor(page, server());
+  writeFileSync(join(server().project, "cmp.txt"), Array.from({ length: 10 }, (_x, i) => (i === 7 ? "C8\n" : `c${i + 1}\n`)).join(""));
+  await ed.open("cmp.txt");
+  const menu = await ed.openMenu("View");
+  await ed.menuItem(menu, "Git").click();
+  await ed.menuItem(page.locator(".ctxmenu").last(), "Compare with Last Commit").click();
+  await expect(ed.status).toHaveText("Side-by-side diff: +1 -1 ~1 | 'q' to return");
+  // The composite: a header of the two panes' labels, then the rows.
+  const rows = page.locator(".pane.active .composite-view .crow");
+  await expect(rows.first()).toContainText("OLD (HEAD)");
+  await expect(rows.first()).toContainText("NEW (Working)");
+  await expect(page.locator(".pane.active .composite-view")).toContainText("c8");
+  await expect(page.locator(".pane.active .composite-view")).toContainText("C8");
+  // The cursor starts on the first row; n puts it on the hunk's header
+  // (a blank row above the hunk's lines).
+  const cursorRow = rows.filter({ has: page.locator('span[style*="background:var(--fg)"]') });
+  await expect(cursorRow).toHaveCount(1);
+  await expect(cursorRow).toContainText("c1");
+  await ed.press("n");
+  await expect(cursorRow).not.toContainText("c1");
+  await expect(cursorRow).toHaveText(/^[ │]*$/);
+  // q, the keymap's close in a composite: the file's tab again.
+  await ed.press("q");
+  await expect(page.locator(".pane.active .surface.composite")).toHaveCount(0);
+  await expect(ed.activeTab).toHaveText(/cmp\.txt×$/);
   expect(ed.consoleErrors).toEqual([]);
 });

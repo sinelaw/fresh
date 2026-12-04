@@ -414,6 +414,11 @@ pub struct Orchestrator {
     /// The plugin widget panels laid out for clients that draw none
     /// themselves (`widget.*`).
     widgets: crate::workspace_server::host::widgets::Widgets,
+    /// The composite buffers laid out for clients that run the editor's
+    /// plugins (`composite.*`).
+    composites: crate::workspace_server::host::composites::Composites,
+    /// The plugins' staging directories (`scratch.*`).
+    scratch: crate::workspace_server::host::scratch::Scratch,
 }
 
 /// How a new workspace's folder is made: a new git worktree, on a new
@@ -513,6 +518,8 @@ impl Orchestrator {
             loaded: std::sync::atomic::AtomicBool::new(false),
             held: Mutex::default(),
             widgets: Default::default(),
+            composites: Default::default(),
+            scratch: Default::default(),
         }
     }
 
@@ -952,6 +959,16 @@ impl Orchestrator {
         }
     }
 
+    /// Keep the documents' unsaved text of workspace `s`, just made with
+    /// `config`, in the editor's recovery store beside the registry, and
+    /// bring back what its root left there. A server that keeps no registry
+    /// (a test's) keeps none.
+    fn start_recovery(&self, s: &Arc<Workspace>, config: &Config) {
+        if let Some(registry) = &self.store {
+            s.start_recovery(&registry.data_dir.join("recovery"), config);
+        }
+    }
+
     /// Reach a record's host (or take `host`, already reached), find its
     /// root there and start following it.
     fn start(&self, r: Record, host: Option<Arc<Authority>>) -> Result<Arc<Workspace>> {
@@ -980,6 +997,7 @@ impl Orchestrator {
         let resume = r.meta.resume.clone();
         let config = self.config_for(&ws.root);
         let s = Workspace::new(r.id, ws, r.trusted, r.meta, self.hub.clone(), &config);
+        self.start_recovery(&s, &config);
         self.workspaces.lock().unwrap().insert(r.id, s.clone());
         // Its agents take up where they left off (a restricted workspace
         // runs none).
@@ -1094,6 +1112,7 @@ impl Orchestrator {
                 let ws = Arc::new(Root { root, authority });
                 let config = self.config_for(&ws.root);
                 let s = Workspace::new(id, ws, o.trusted, meta, self.hub.clone(), &config);
+                self.start_recovery(&s, &config);
                 if kept.is_none() {
                     self.adopted.lock().unwrap().insert(id);
                 }
@@ -1204,6 +1223,7 @@ impl Orchestrator {
         // Trusted here: the host's trust, the window's, decides
         // (`Workspace::trusted`).
         let session = Workspace::new(id, ws, true, meta, self.hub.clone(), &config);
+        self.start_recovery(&session, &config);
         self.adopted.lock().unwrap().insert(id);
         *self.windows.lock().unwrap().entry(id).or_default() += 1;
         self.workspaces.lock().unwrap().insert(id, session.clone());
@@ -1231,6 +1251,11 @@ impl Orchestrator {
             windows.remove(&id);
         }
         if self.held.lock().unwrap().contains(&id) {
+            // Its clients now are the server's own: it keeps their
+            // documents' recovery on its own clock again.
+            if let Some(session) = self.workspace(id) {
+                session.unpace_recovery();
+            }
             return;
         }
         let Some(session) = self.workspaces.lock().unwrap().remove(&id) else {
@@ -1294,6 +1319,9 @@ impl Orchestrator {
         }
         self.workspaces.lock().unwrap().remove(&id);
         self.held.lock().unwrap().remove(&id);
+        if discard {
+            session.discard_recovery();
+        }
         session.shutdown();
         let kept = !self.adopted.lock().unwrap().remove(&id);
         if let (true, Some(registry)) = (kept, &self.store) {
@@ -1735,6 +1763,15 @@ impl Orchestrator {
                 self.known(client)?;
                 self.editor_settings(client, op, m)?
             }
+            "language.of_name" => {
+                self.known(client)?;
+                let r: msg::LanguageOfName = args(op, m)?;
+                let found = crate::workspace_server::host::languages::of_virtual_name(&r.name);
+                serde_json::to_value(msg::NamedLanguage {
+                    syntax: found.as_ref().and_then(|l| l.syntax.clone()),
+                    language: found.map(|l| l.id),
+                })?
+            }
             "i18n.strings" => {
                 self.known(client)?;
                 let r: msg::I18nStrings = args(op, m)?;
@@ -1762,6 +1799,16 @@ impl Orchestrator {
                 };
                 let config = self.config_for(&self.config_root(client));
                 serde_json::to_value(crate::workspace_server::host::plugins::list(&dirs, &config))?
+            }
+            // A picture a program draws (a plugin's `captureProgramImage`),
+            // under the editor's configuration for the client's workspace.
+            "image.capture" => {
+                let r: msg::ImageCapture = args(op, m)?;
+                let viewed = self.viewed(client)?;
+                let config = self.config_for(&viewed.ws.root);
+                json!(crate::workspace_server::host::images::capture(
+                    &viewed, &config, r
+                )?)
             }
             // The plugins' window state, kept with the client's workspace
             // in its file, where the editor's windows keep theirs.
@@ -1797,6 +1844,41 @@ impl Orchestrator {
                     store
                         .set_plugin_state(&root, &stable_id, r.plugin, r.key, r.value)
                         .map_err(failed)?;
+                    json!(msg::Empty {})
+                }
+            }
+            // A document's file's view state, kept where and as the editor
+            // keeps it per file (`view_state.rs`).
+            "view_state.get" | "view_state.set" => {
+                self.known(client)?;
+                let viewed = self.viewed(client)?;
+                let Some(dirs) = self.directories() else {
+                    fail!(Failed, "the editor's data folder cannot be found");
+                };
+                let config = self.config_for(&viewed.ws.root);
+                let ephemeral = &config.editor.ephemeral_file_patterns;
+                use crate::workspace_server::host::view_state;
+                if op == "view_state.get" {
+                    let r: msg::ViewStateGet = args(op, m)?;
+                    let state = viewed.with_doc(r.doc, |path, buffer| {
+                        path.and_then(|p| view_state::read(&dirs.data_dir, ephemeral, p, buffer))
+                    })?;
+                    json!(msg::ViewState { state })
+                } else {
+                    let r: msg::ViewStateSet = args(op, m)?;
+                    viewed.with_doc(r.doc, |path, buffer| match path {
+                        None => Err(err(
+                            Code::BadRequest,
+                            "an untitled document has no file to keep a view state for",
+                        )),
+                        Some(p) => view_state::write(&dirs.data_dir, ephemeral, p, buffer, r.state)
+                            .map_err(|e| {
+                                err(
+                                    Code::Failed,
+                                    format!("{}: view state not kept: {e}", p.display()),
+                                )
+                            }),
+                    })??;
                     json!(msg::Empty {})
                 }
             }
@@ -1836,7 +1918,81 @@ impl Orchestrator {
                 self.known(client)?;
                 self.widget_op(client, op, m)?
             }
+            // The editor's file browser (a plugin's `pickFile`), hosted on
+            // the client's workspace's filesystem.
+            op if op.starts_with("browse.") => self.browse_op(client, op, m)?,
+            // Composite buffers (a plugin's side-by-side diff), aligned and
+            // navigated by the editor's own composite code, with the keymap
+            // of the editor's configuration for the client's workspace.
+            "composite.create" => {
+                self.known(client)?;
+                let composite = self.composites.create(client, args(op, m)?)?;
+                json!(msg::CompositeId { composite })
+            }
+            "composite.view" => {
+                self.known(client)?;
+                let keys = || {
+                    let config = self.config_for(&self.config_root(client));
+                    crate::input::keybindings::KeybindingResolver::new(&config)
+                };
+                serde_json::to_value(self.composites.view(client, args(op, m)?, keys)?)?
+            }
+            "composite.close" => {
+                let r: msg::CompositeClose = args(op, m)?;
+                self.composites.close(client, r.composite);
+                json!(msg::Empty {})
+            }
+            // The gutter of a diff stream (`setBufferDiffGutter`).
+            "diff.gutter" => {
+                let r: msg::DiffGutter = args(op, m)?;
+                json!(crate::workspace_server::host::composites::diff_gutter(
+                    &r.text
+                ))
+            }
+            // A plugin's staging directories, in the editor's configuration
+            // folder, made and removed by the editor's own store.
+            "scratch.create" => {
+                self.known(client)?;
+                let r: msg::ScratchCreate = args(op, m)?;
+                json!(self
+                    .scratch
+                    .create(client, &r.label, || self.directories())?)
+            }
+            "scratch.discard" => {
+                let r: msg::ScratchDiscard = args(op, m)?;
+                json!(msg::Discarded {
+                    discarded: self.scratch.discard(client, &r.token),
+                })
+            }
             _ => self.viewed(client)?.dispatch(client, op, m)?,
+        })
+    }
+
+    /// A `browse.*` operation: the client's file browser, on the
+    /// filesystem of the workspace it views, configured as the editor is
+    /// for that workspace.
+    fn browse_op(&self, client: u64, op: &str, m: &Value) -> Result<Value> {
+        let session = self.viewed(client)?;
+        let fs = session.ws.fs();
+        let w = &self.widgets;
+        Ok(match op {
+            "browse.open" => {
+                let r: msg::BrowseOpen = args(op, m)?;
+                let theme =
+                    crate::workspace_server::host::themes::resolved(Some(&session.ws), &r.theme)?;
+                let config = self.config_for(&session.ws.root);
+                json!(w.browse_open(client, r, fs, &session.ws.root, config, theme)?)
+            }
+            "browse.text" => json!(w.browse_text(client, &fs, args(op, m)?)?),
+            "browse.key" => json!(w.browse_key(client, &fs, args(op, m)?)?),
+            "browse.pointer" => json!(w.browse_pointer(client, &fs, args(op, m)?)?),
+            "browse.resize" => json!(w.browse_resize(client, &fs, args(op, m)?)?),
+            "browse.close" => {
+                let _: msg::BrowseClose = args(op, m)?;
+                w.browse_close(client)?;
+                json!(msg::Empty {})
+            }
+            _ => fail!(UnknownOp, "unknown op {op}"),
         })
     }
 
@@ -1864,6 +2020,7 @@ impl Orchestrator {
             "widget.mutate" => serde_json::to_value(w.mutate(client, args(op, m)?)?)?,
             "widget.command" => serde_json::to_value(w.command(client, args(op, m)?)?)?,
             "widget.resize" => serde_json::to_value(w.resize(client, args(op, m)?)?)?,
+            "widget.tick" => serde_json::to_value(w.tick(client, args(op, m)?)?)?,
             "widget.theme" => {
                 let r: msg::WidgetTheme = args(op, m)?;
                 serde_json::to_value(w.theme(client, theme(&r.theme)?)?)?
@@ -1872,6 +2029,14 @@ impl Orchestrator {
             "widget.key" => serde_json::to_value(w.key(client, args(op, m)?)?)?,
             "widget.text" => serde_json::to_value(w.text(client, args(op, m)?)?)?,
             "widget.toggle" => serde_json::to_value(w.toggle(client, args(op, m)?)?)?,
+            "widget.focus" => serde_json::to_value(w.focus(client, args(op, m)?)?)?,
+            "widget.close" => serde_json::to_value(w.close(client, args(op, m)?)?)?,
+            "widget.floating" => serde_json::to_value(w.floating(client, args(op, m)?)?)?,
+            "widget.mode" => {
+                let config = self.config_for(&self.config_root(client));
+                w.mode(client, args(op, m)?, config)?;
+                json!({})
+            }
             _ => fail!(UnknownOp, "unknown op {op}"),
         })
     }
@@ -1884,6 +2049,8 @@ impl Orchestrator {
     /// released, and it is forgotten.
     pub fn drop_client(&self, client: u64) {
         self.widgets.drop_client(client);
+        self.composites.drop_client(client);
+        self.scratch.drop_client(client);
         if let Ok(Some(id)) = self.hub.workspace_of(client) {
             if let Some(s) = self.workspace(id) {
                 s.drop_client(client);
@@ -3102,6 +3269,126 @@ mod tests {
         );
         orch.dispatch(a, "doc.save", &json!({"doc": doc})).unwrap();
         assert_eq!(unsaved()["ranges"], json!([]));
+        orch.shutdown();
+    }
+
+    #[test]
+    fn a_virtual_buffers_language_is_the_file_its_name_stands_for() {
+        let tmp = tempfile::tempdir().unwrap();
+        let orch = Orchestrator::new(false, None);
+        let w = open(&orch, tmp.path(), true);
+        let (a, _rx) = client(&orch, w.id);
+        let of = |name: &str| {
+            orch.dispatch(a, "language.of_name", &json!({ "name": name }))
+                .unwrap()
+        };
+        // A file at a commit (git_log, git_blame): the file's language.
+        let at_commit = of("*abc1234:src/main.rs*");
+        assert_eq!(at_commit["language"], "rust");
+        let file = crate::workspace_server::host::languages::of_path(
+            std::path::Path::new("src/main.rs"),
+            None,
+        )
+        .unwrap();
+        assert!(file.syntax.is_some());
+        assert_eq!(at_commit["syntax"], json!(file.syntax));
+        assert_eq!(of("*OLD:web/app.ts*")["language"], "typescript");
+        // A panel's name stands for no file.
+        assert_eq!(of("*Git Log*"), json!({"language": null, "syntax": null}));
+        orch.shutdown();
+    }
+
+    #[test]
+    fn a_files_view_state_is_kept_as_the_editor_keeps_it_and_its_folds_follow_their_lines() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let text = "fn a() {\n    x\n}\n\nfn b() {\n    y\n}\n";
+        std::fs::write(root.join("a.rs"), text).unwrap();
+        let dirs = crate::config_io::DirectoryContext::for_testing(&tmp.path().join("editor"));
+        let orch = Orchestrator::new(false, None).with_directories(dirs.clone());
+        let w = open(&orch, &root, true);
+        let (a, _rx) = client(&orch, w.id);
+        let doc = orch
+            .dispatch(a, "doc.open", &json!({"path": "a.rs"}))
+            .unwrap()["doc"]
+            .clone();
+        let get = || {
+            orch.dispatch(a, "view_state.get", &json!({"doc": doc}))
+                .unwrap()["state"]
+                .clone()
+        };
+        assert!(get().is_null());
+        let state = json!({
+            "cursor": {"position": 27, "anchor": 25},
+            "additional_cursors": [{"position": 9}],
+            "scroll": {"top_byte": 18, "left_column": 2},
+            "folds": [{"header_line": 4, "end_line": 5}],
+        });
+        orch.dispatch(a, "view_state.set", &json!({"doc": doc, "state": state}))
+            .unwrap();
+        // In the editor's own per-file store, where the terminal editor
+        // reads it when it opens the file; the fold's header text taken
+        // from the document.
+        let kept = crate::workspace::PersistedFileWorkspace::load_in(
+            &dirs.data_dir,
+            &root.join("a.rs"),
+            &[],
+        )
+        .expect("kept in file_states");
+        assert_eq!(kept.cursor.position, 27);
+        assert_eq!(kept.folds[0].header_text.as_deref(), Some("fn b() {"));
+        let got = get();
+        assert_eq!(got["cursor"]["position"], 27);
+        assert_eq!(got["cursor"]["anchor"], 25);
+        assert_eq!(got["additional_cursors"][0]["position"], 9);
+        assert_eq!(got["scroll"]["top_byte"], 18);
+        assert_eq!(got["scroll"]["left_column"], 2);
+        assert_eq!(got["folds"][0]["header_line"], 4);
+        assert_eq!(got["folds"][0]["end_line"], 5);
+
+        // Two lines added above: the fold is found on the line its header
+        // is now on, its end moved as much.
+        orch.dispatch(
+            a,
+            "doc.edit",
+            &json!({"doc": doc, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": "// a\n// b\n"}]}),
+        )
+        .unwrap();
+        let got = get();
+        assert_eq!(got["folds"][0]["header_line"], 6);
+        assert_eq!(got["folds"][0]["end_line"], 7);
+        // The header's text gone: the fold is dropped, not put on other text.
+        let at = "// a\n// b\nfn a() {\n    x\n}\n\n".len();
+        orch.dispatch(
+            a,
+            "doc.edit",
+            &json!({"doc": doc, "base": 1, "ops": [{"t": "del", "pos": at, "len": "fn b() {".len()}, {"t": "ins", "pos": at, "text": "struct S {"}]}),
+        )
+        .unwrap();
+        // No folds kept: the editor leaves the field out.
+        assert_eq!(get().get("folds"), None);
+
+        // Positions past the end are brought within the text.
+        let state = json!({"cursor": {"position": 10_000}, "scroll": {"top_byte": 10_000}});
+        orch.dispatch(a, "view_state.set", &json!({"doc": doc, "state": state}))
+            .unwrap();
+        let len = text.len() + "// a\n// b\n".len() + "struct S {".len() - "fn b() {".len();
+        assert_eq!(get()["cursor"]["position"], len);
+        assert_eq!(get()["scroll"]["top_byte"], len);
+
+        // An untitled document has no file to keep it for.
+        let untitled = orch.dispatch(a, "doc.new", &json!({})).unwrap()["doc"].clone();
+        let refused = orch.dispatch(
+            a,
+            "view_state.set",
+            &json!({"doc": untitled, "state": {"cursor": {"position": 0}, "scroll": {"top_byte": 0}}}),
+        );
+        assert_eq!(code_of(&refused.unwrap_err()), Code::BadRequest);
+        let none = orch
+            .dispatch(a, "view_state.get", &json!({"doc": untitled}))
+            .unwrap();
+        assert!(none["state"].is_null());
         orch.shutdown();
     }
 

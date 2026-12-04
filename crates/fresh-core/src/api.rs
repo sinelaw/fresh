@@ -1106,6 +1106,8 @@ pub enum DocumentLineKind {
     Code,
     Table,
     Rule,
+    /// An image on a line of its own (`src`, `alt`).
+    Image,
 }
 
 /// A table line's row: its header, the delimiter row under it, or a body row.
@@ -1135,6 +1137,31 @@ pub enum DocumentAlign {
 pub struct DocumentRange {
     pub start: u32,
     pub end: u32,
+}
+
+/// A drawing a program made of a code block (a diagram, a formula), which
+/// a document shows in the block's place: rows of text, each with the
+/// colours the program printed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct DocumentDrawing {
+    /// What it is and what drew it, as the block's label
+    /// (`"mermaid · termaid"`).
+    pub title: String,
+    pub rows: Vec<DocumentDrawingRow>,
+}
+
+/// A row of a [`DocumentDrawing`]: its text, and its styled parts (byte
+/// ranges of the text).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct DocumentDrawingRow {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub overlays: Option<Vec<VirtualLineTextOverlay>>,
 }
 
 /// Source bytes `[start, end)` that are markup: a document hides them (or
@@ -1218,6 +1245,22 @@ pub struct DocumentLine {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub markup: Option<Vec<DocumentMarkup>>,
+    /// An image's file (`kind: "image"`): its absolute path, on the
+    /// document's filesystem. Only a file is named here, never a URL: the
+    /// editor fetches nothing from the network to show a document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub src: Option<String>,
+    /// An image's text, said in its place where it is not shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub alt: Option<String>,
+    /// On a code block's opening line: a program's drawing of the block,
+    /// shown in its place while no cursor is in the block (the source is
+    /// shown then, to edit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub drawing: Option<DocumentDrawing>,
 }
 
 /// Styling for a byte range within a piece of injected text: a virtual
@@ -1225,7 +1268,7 @@ pub struct DocumentLine {
 /// to bold and underline the removed words on a deletion line; Markdown
 /// compose uses it to keep the colours a renderer printed. Anything left
 /// out keeps the text's own style.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, rename_all = "camelCase")]
 pub struct VirtualLineTextOverlay {
@@ -1758,7 +1801,7 @@ pub enum ViewTokenWireKind {
 // `Color::Indexed(N)` round-trips through the `"Indexed:N"` form so
 // 256-color values from a ratatui `Color` survive the `ViewTokenStyle`
 // boundary.
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(untagged)]
 #[ts(export)]
 pub enum TokenColor {

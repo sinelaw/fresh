@@ -98,6 +98,14 @@ pub fn of_path(path: &Path, first_line: Option<&str>) -> Option<Language> {
         .map(|entry| Language::of_entry(entry, Some(path)))
 }
 
+/// The language of a virtual buffer named `name`, as the editor detects
+/// it when it makes one (`DetectedLanguage::from_virtual_name`): the
+/// language of the file the name stands for (`*abc123:src/a.rs*`).
+pub fn of_virtual_name(name: &str) -> Option<Language> {
+    let path = fresh_editor_core::primitives::detected_language::virtual_name_file(name);
+    of_path(path, None)
+}
+
 /// The language of id `id`, for a document of the file at `path` (if any).
 pub fn by_id(id: &str, path: Option<&Path>) -> Option<Language> {
     table()

@@ -158,7 +158,7 @@ fn last_screen(buffer: &mut crate::model::buffer::Buffer, rows: usize) -> (usize
 /// hidden line is then the *real* block opener while the blank header row
 /// shows nothing but the placeholder, with no text and no line number to
 /// say a fold is there at all.
-fn resolve_fold_header_line(
+pub(crate) fn resolve_fold_header_line(
     buffer: &crate::model::buffer::Buffer,
     saved_line: usize,
     header_text: Option<&str>,
@@ -204,6 +204,36 @@ fn resolve_fold_header_line(
         }
     };
     candidate.filter(|line| line_text(*line).is_some_and(|text| !text.is_empty()))
+}
+
+/// A saved fold resolved against the buffer as it is now: its header line
+/// validated, or moved to where its text now is ([`resolve_fold_header_line`],
+/// issue #1568), and its last line moved by as much. Answers the header line,
+/// the last hidden line and the byte the hidden lines start at; none when the
+/// fold no longer resolves (it is dropped, not re-attached elsewhere).
+pub(crate) fn resolve_saved_fold(
+    buffer: &crate::model::buffer::Buffer,
+    fold: &SerializedFoldRange,
+) -> Option<(usize, usize, usize)> {
+    let Some(resolved_header) =
+        resolve_fold_header_line(buffer, fold.header_line, fold.header_text.as_deref())
+    else {
+        tracing::debug!(
+            "Dropping stale fold: header_line={} no longer resolves to a \
+             usable header (text drift, or the line it lands on is blank)",
+            fold.header_line,
+        );
+        return None;
+    };
+    // Adjust end_line by the same shift we applied to the header.
+    let shift = resolved_header as i64 - fold.header_line as i64;
+    let end_line = (fold.end_line as i64 + shift).max(0) as usize;
+    let start_line = resolved_header.saturating_add(1);
+    if start_line > end_line {
+        return None;
+    }
+    let start_byte = buffer.line_start_offset(start_line)?;
+    Some((resolved_header, end_line, start_byte))
 }
 
 /// Workspace persistence state tracker
@@ -1957,34 +1987,8 @@ impl crate::app::window::Window {
                         }
                         buf_state.folds.clear(&mut state.marker_list);
                         for fold in &file_state.folds {
-                            // Resolve the stored line numbers against the current
-                            // buffer content. If a header_text was recorded (issue
-                            // #1568), validate — and if necessary relocate — the
-                            // fold so it lands on the line it was actually meant
-                            // for, even after an external edit shifted line
-                            // numbers.
-                            let Some(resolved_header) = resolve_fold_header_line(
-                                &state.buffer,
-                                fold.header_line,
-                                fold.header_text.as_deref(),
-                            ) else {
-                                tracing::debug!(
-                                    "Dropping stale fold: header_line={} no longer resolves to a \
-                             usable header (text drift, or the line it lands on is blank)",
-                                    fold.header_line,
-                                );
-                                continue;
-                            };
-
-                            // Adjust end_line by the same shift we applied to the header.
-                            let shift = resolved_header as i64 - fold.header_line as i64;
-                            let adjusted_end = (fold.end_line as i64 + shift).max(0) as usize;
-                            let start_line = resolved_header.saturating_add(1);
-                            let end_line = adjusted_end;
-                            if start_line > end_line {
-                                continue;
-                            }
-                            let Some(start_byte) = state.buffer.line_start_offset(start_line)
+                            let Some((_, end_line, start_byte)) =
+                                resolve_saved_fold(&state.buffer, fold)
                             else {
                                 continue;
                             };

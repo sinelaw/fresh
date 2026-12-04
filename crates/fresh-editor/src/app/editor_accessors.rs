@@ -11,6 +11,8 @@
 //! orchestration.
 
 use super::*;
+use crate::app::board_motion::BoardMotions as _;
+use crate::app::tree_move_preview::TreeMovePreviews as _;
 
 impl Editor {
     /// Get a reference to the async bridge (if available)

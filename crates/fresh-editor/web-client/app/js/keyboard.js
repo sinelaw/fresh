@@ -6,6 +6,7 @@
 // What it asks of the editor is `KeyboardEditor` (main.js builds it).
 
 import { WidgetPanel } from "./widgets.js";
+import { CompositeView } from "./composite.js";
 import { read, write } from "./store.js";
 import { bindingsOf, keyText } from "./keymap.js";
 import { listOf, found, some, none } from "./maybe.js";
@@ -37,26 +38,40 @@ const KEY_NAMES = new Map([["ArrowUp", "Up"], ["ArrowDown", "Down"], ["ArrowLeft
 // toggle, moving between tabs, and the workspaces'.
 const TERMINAL_COMMANDS = new Set(["terminal.toggle", "view.nextTab", "view.prevTab", "orchestrator.focus", "orchestrator.switch"]);
 
-/** function keyName(e: DomEvent<El>) => String */
-function keyName(e) {
-  let k = found(KEY_NAMES.get(e.key)).at(0) ?? e.key;
+// A key as the keymap names it: its key and code, and whether Shift, Ctrl
+// (or Meta) and Alt were held.
+/** function keyNamed(
+ *   key: String,
+ *   code: String,
+ *   shiftKey: Boolean,
+ *   ctrlKey: Boolean,
+ *   altKey: Boolean,
+ * ) => String */
+export function keyNamed(key, code, shiftKey, ctrlKey, altKey) {
+  let k = found(KEY_NAMES.get(key)).at(0) ?? key;
   // A digit is named by its key, shifted or not (Shift+1 is "S-1", not "!").
-  if (/^Digit\d$/.test(e.code)) k = e.code.slice(5);
+  if (/^Digit\d$/.test(code)) k = code.slice(5);
   if (k.length === 1) k = k.toLowerCase();
-  const shift = e.shiftKey && (k.length > 1 || /[a-z0-9]/.test(k));
-  return (e.ctrlKey || e.metaKey ? "C-" : "") + (e.altKey ? "M-" : "") + (shift ? "S-" : "") + k;
+  const shift = shiftKey && (k.length > 1 || /[a-z0-9]/.test(k));
+  return (ctrlKey ? "C-" : "") + (altKey ? "M-" : "") + (shift ? "S-" : "") + k;
 }
+/** function keyName(e: DomEvent<El>) => String */
+function keyName(e) { return keyNamed(e.key, e.code, e.shiftKey, e.ctrlKey || e.metaKey, e.altKey); }
 
 // What the keyboard asks of the editor: running a command, saying
 // something, the active view's mode's binding for a key (a list of at
-// most one), the widget panels mounted into the buffer shown, the hidden
-// input that takes the keyboard, and that the keys changed (what the page
-// says of them).
+// most one), the widget panels mounted into the buffer shown, the
+// composite buffer shown, with what runs an action its keys are bound to
+// and what takes the text it copied, the hidden input that takes the
+// keyboard, and that the keys changed (what the page says of them).
 /** type KeyboardEditor = {
  *   run: (String) => Promise<Undefined>,
  *   setStatus: (String) => Undefined,
  *   modeBinding: (String) => ModeKey[],
  *   panelsShown: () => WidgetPanel[],
+ *   compositeShown: () => CompositeView[],
+ *   compositeAction: (EditorBinding) => Undefined,
+ *   copied: (String) => Undefined,
  *   input: () => El,
  *   keysChanged: () => Undefined,
  * } */
@@ -82,6 +97,9 @@ export class Keyboard {
     // The keys of a chord typed so far (none: no chord is being typed).
     /** this.chord: String | Null */
     this.chord = null;
+    // A chord of a panel's mode is being typed (the server holds its keys;
+    // the status says them).
+    this.panelChord = false;
     /** this.bindings: Bindings */
     this.bindings = bindingsOf(this.editorKeymap, this.pluginActions, this.keys, this.userKeys);
   }
@@ -130,28 +148,51 @@ export class Keyboard {
       this.chordKey(`${held} ${k}`);
       return;
     }
-    // A buffer's mode's binding for the key (a plugin's panel buffer).
-    const bound = this.editor.modeBinding(k);
-    // One the mode declares a shortcut runs ahead of a panel's controls.
-    for (const b of bound.filter((x) => x.shortcut)) { e.preventDefault(); b.run(); return; }
     // A widget panel mounted into the buffer shown takes every key first,
-    // as the editor routes a panel's keys: the focused control, then the
-    // mode's binding, then the panel's own; one it leaves is the editor's.
-    // (A binding scoped to some of its controls is the mode's only while
-    // one of them has the focus.)
+    // routed by the server as the editor routes a panel's keys: a shortcut
+    // of the buffer's mode or a chord's next key, then the focused
+    // control, then the mode's binding (a chord's first key held for the
+    // next), then the panel's own; a command of the mode runs here
+    // (widgets.js), and a key it leaves is the editor's.
     for (const w of this.editor.panelsShown()) {
       e.preventDefault();
-      const scoped = bound.filter((b) => b.on.length === 0 || b.on.includes(w.focusKey));
-      w.key(k, scoped.length > 0).then((f) => {
-        if (f === null) return;
-        // A key the panel hands to the mode is one its route took too.
-        if (f.mode) { for (const b of scoped) b.run(); return; }
-        if (!f.consumed) this.editorKey(k);
+      w.key(k).then((f) => {
+        for (const x of listOf(f)) {
+          if (x.chord !== "") { this.panelChord = true; this.editor.setStatus(`${x.chord} …`); continue; }
+          if (this.panelChord) { this.panelChord = false; this.editor.setStatus(""); }
+          if (!x.consumed) this.editorKey(k);
+        }
       });
       return;
     }
-    for (const b of bound) { e.preventDefault(); b.run(); return; }
+    // A buffer's mode's binding for the key (a plugin's buffer).
+    for (const b of this.editor.modeBinding(k)) { e.preventDefault(); b.run(); return; }
+    // A composite buffer's key is resolved by the server as the editor
+    // resolves one: its pane and scroll keys, then the keymap's composite
+    // context, whose moves, hunk jumps and copy the server makes; a key
+    // bound to another action runs it here, and one it leaves is the
+    // editor's.
+    for (const c of this.editor.compositeShown()) {
+      e.preventDefault();
+      c.send({ kind: "key", key: k }, false).then((f) => {
+        for (const x of listOf(f)) {
+          for (const text of listOf(x.copied)) this.editor.copied(text);
+          for (const b of listOf(x.action)) this.editor.compositeAction(b);
+          if (!x.consumed) this.editorKey(k);
+        }
+      });
+      return;
+    }
     if (this.bindings.prefixes.has(k) || this.keymap().has(k)) { e.preventDefault(); this.editorKey(k); }
+  }
+  // A key pressed in a sidebar section that holds the keyboard (a page
+  // event, sections.js): the section's first, routed by the server as the
+  // editor routes a focused section's keys; one it leaves is the editor's.
+  /** method sectionKey(e: Ev, w: WidgetPanel) => Undefined */
+  sectionKey(e, w) {
+    const k = keyNamed(e.key, e.code, e.shiftKey, e.ctrlKey || e.metaKey, e.altKey);
+    e.preventDefault();
+    w.key(k).then((f) => { for (const x of listOf(f)) if (!x.consumed) this.editorKey(k); });
   }
   // Key `k` as the editor's keymap has it: a chord's first key waits for
   // the next, a bound key runs its command.

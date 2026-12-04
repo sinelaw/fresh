@@ -25,13 +25,31 @@ export function forkAt(n) { return n.kind === "split" ? n.fork : null; }
 // in every panel; `first` is the panel that takes them when it is shown
 // (types/fresh.d.js).
 // Its splits, in order: the layout's own, or in the place of one that
-// shows a buffer group, the group's panels.
+// shows a buffer group, the group's panels it shows.
 /** function panesOf(n: Layout<Pane>) => Pane[] */
 export function panesOf(n) {
   if (n.kind !== "pane") return [...panesOf(n.fork.a), ...panesOf(n.fork.b)];
   const shown = n.pane.groupShown;
-  return shown.length > 0 ? panesOf(shown[0].tree) : [n.pane];
+  return shown.length > 0 ? panesOf(shownTree(shown[0])) : [n.pane];
 }
+// Layout `n` without the splits `hidden`: a split one side of which is
+// all hidden is its other side (a list of at most one: none when every
+// split is hidden).
+/** function withoutPanes(n: Layout<Pane>, hidden: Pane[]) => Layout<Pane>[] */
+function withoutPanes(n, hidden) {
+  if (n.kind === "pane") return hidden.includes(n.pane) ? [] : [n];
+  const f = n.fork;
+  const a = withoutPanes(f.a, hidden), b = withoutPanes(f.b, hidden);
+  for (const x of a) {
+    for (const y of b) return x === f.a && y === f.b ? [n] : [{ kind: "split", fork: { dir: f.dir, size: f.size, a: x, b: y } }];
+    return a;
+  }
+  return b;
+}
+// Group `g`'s panels as laid out: its layout without the panels it hides
+// (`setBufferGroupPanelVisible`), whose neighbours take their place.
+/** function shownTree(g: Group) => Layout<Pane> */
+export function shownTree(g) { return withoutPanes(g.tree, g.hidden).at(0) ?? g.tree; }
 // The layout's own splits (each a tab bar of its own), groups aside.
 /** function leavesOf<P>(n: Layout<P>) => P[] */
 export function leavesOf(n) { return n.kind === "pane" ? [n.pane] : [...leavesOf(n.fork.a), ...leavesOf(n.fork.b)]; }

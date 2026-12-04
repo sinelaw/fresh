@@ -138,6 +138,8 @@ fn get_type_decl(type_name: &str) -> Option<String> {
         "DocumentAlign" => Some(decl_with_docs::<fresh_core::api::DocumentAlign>(&cfg)),
         "DocumentRange" => Some(decl_with_docs::<fresh_core::api::DocumentRange>(&cfg)),
         "DocumentMarkup" => Some(decl_with_docs::<fresh_core::api::DocumentMarkup>(&cfg)),
+        "DocumentDrawing" => Some(decl_with_docs::<fresh_core::api::DocumentDrawing>(&cfg)),
+        "DocumentDrawingRow" => Some(decl_with_docs::<fresh_core::api::DocumentDrawingRow>(&cfg)),
         "DocumentLine" => Some(decl_with_docs::<fresh_core::api::DocumentLine>(&cfg)),
 
         // UI types (ts-rs renames these with Ts prefix)
@@ -470,6 +472,8 @@ const DEPENDENCY_TYPES: &[&str] = &[
     "DocumentAlign",                   // Used by DocumentLine.align
     "DocumentRange",                   // Used by DocumentLine.cells
     "DocumentMarkup",                  // Used by DocumentLine.markup
+    "DocumentDrawing",                 // Used by DocumentLine.drawing
+    "DocumentDrawingRow",              // Used by DocumentDrawing.rows
     "AnimationRect",                   // Used by animateArea
     "PluginAnimationEdge",             // Used by PluginAnimationKind
     "PluginAnimationKind",             // Used by animateArea/animateVirtualBuffer
@@ -1446,6 +1450,8 @@ mod tests {
             "DocumentAlign",
             "DocumentRange",
             "DocumentMarkup",
+            "DocumentDrawing",
+            "DocumentDrawingRow",
             "DocumentLine",
             "TsActionPopupAction",
             "ActionPopupOptions",

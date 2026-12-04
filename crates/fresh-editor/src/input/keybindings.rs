@@ -2127,6 +2127,51 @@ impl KeybindingResolver {
             .insert(sequence, action);
     }
 
+    /// A plugin mode's keys (`defineMode`), in place of any it had: each
+    /// binding's key (a key, or a chord's keys with spaces between) runs its
+    /// command — the editor's action of that name, else the plugin's own
+    /// (`Action::PluginAction`). `shortcuts` are the keys a panel's keymap
+    /// takes ahead of its focused control, and `scoped` the keys bound only
+    /// while one of the named controls has a panel's focus. A key that does
+    /// not parse is left out. The editor's `defineMode` and the workspace
+    /// server's widget host both load a mode with this.
+    pub fn define_plugin_mode(
+        &mut self,
+        name: &str,
+        bindings: &[(String, String)],
+        shortcuts: &[String],
+        scoped: &[(String, Vec<String>)],
+        inherit_normal_bindings: bool,
+    ) {
+        self.clear_plugin_defaults_for_mode(name);
+        self.set_mode_inherits_normal_bindings(name, inherit_normal_bindings);
+        let context = KeyContext::Mode(name.to_string());
+        for (key_str, command) in bindings {
+            let Some(seq) = parse_key_seq(key_str) else {
+                tracing::warn!("Failed to parse key binding: {}", key_str);
+                continue;
+            };
+            let action = Action::from_str(command, &HashMap::new())
+                .unwrap_or_else(|| Action::PluginAction(command.clone()));
+            match seq.single() {
+                Some(key) => {
+                    if shortcuts.contains(key_str) {
+                        self.set_mode_shortcut(name, key.code(), key.mods());
+                    }
+                    if let Some((_, widgets)) = scoped.iter().find(|(k, _)| k == key_str) {
+                        self.set_mode_binding_scope(name, key.code(), key.mods(), widgets.clone());
+                    }
+                    self.load_plugin_default(context.clone(), key.code(), key.mods(), action)
+                }
+                None => {
+                    tracing::debug!("Adding chord binding: {} -> {}", seq, command);
+                    let sequence = seq.keys().iter().map(|k| (k.code(), k.mods())).collect();
+                    self.load_plugin_chord_default(context.clone(), sequence, action)
+                }
+            }
+        }
+    }
+
     /// Clear all plugin default bindings (single-key and chord) for a specific mode
     pub fn clear_plugin_defaults_for_mode(&mut self, mode_name: &str) {
         let context = KeyContext::Mode(mode_name.to_string());

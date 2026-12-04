@@ -102,6 +102,36 @@ included, which is how a client learns its edit landed. The terminal editor
 keeps one edit in flight per document, and applies other clients' edits to
 its buffer without recording them for undo, so undo stays the user's own.
 
+### Unsaved text: hot exit and interrupted saves
+
+The server keeps every document's unsaved text in the editor's recovery
+store (`<data dir>/recovery`), with the editor's own code
+(`services::recovery`: the same entries, the same writer and reader), for
+whichever client edits it (`host/recovery.rs`). Each workspace holds a lease
+in the store as a running editor does. It writes the documents whose text
+changed every `auto_recovery_save_interval_secs`, or when an editor in its
+process asks on its own clock, and deletes an entry once its document has
+no unsaved text (saved, reloaded, undone back to its file, discarded). A
+workspace that stops lets its entries go as unsaved work; one that dies
+leaves them under a dead lease, which the next start takes as the same.
+
+When a workspace starts, the unsaved text last edited on its root comes back
+as documents no client shows yet, modified (`doc.unshown` lists them); a
+client opening the file, or the untitled document by its number, finds the
+text there, and a document opened later takes the text kept for its file.
+A file changed on disk since comes back as an untitled copy beside it. The
+terminal editor opens what came back as tabs at startup, and so does the
+web client, after the tabs it remembers: modified, and a copy named as the
+file's unsaved copy (the document's info says whose copy it is, `copy_of`).
+
+A save records itself in the document's entry before it writes, and writes
+a temporary file renamed over the old one (or in place, with a copy kept in
+the store where the editor looks for interrupted writes): a crash or a
+failed write leaves the file as it was and the unsaved text kept.
+
+The editor writes entries itself only for its unnamed buffers, which are no
+server's document until they are saved.
+
 ## Known gaps
 
 - Files whose text is not UTF-8, and huge files (read as they are viewed),
@@ -112,3 +142,7 @@ its buffer without recording them for undo, so undo stays the user's own.
 - No reconnection: a client whose server goes away keeps its buffers but no
   longer shares them.
 - The agent behind `--workspace-server` needs `python3` on the server's host.
+- A server in another process (`--workspace-server`) writes its documents'
+  unsaved text on its own clock, so a crash there loses up to one interval
+  of edits; an editor joining a large file's unsaved changes there is
+  refused.

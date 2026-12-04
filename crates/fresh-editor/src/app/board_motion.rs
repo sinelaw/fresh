@@ -227,22 +227,20 @@ impl BoardMotion {
     }
 }
 
-impl crate::app::Editor {
-    fn board_animations(&self) -> bool {
-        self.config.editor.animations
-    }
-
+/// A board's card drags, for every host of panels
+/// ([`crate::app::panel_drag::DragHost`]).
+pub(crate) trait BoardMotions: crate::app::panel_drag::DragHost {
     /// A draggable card was pressed: hold it, not yet lifted — a release
     /// back on it is a click.
-    pub(crate) fn board_drag_start(&mut self, slot: Slot, event: &crate::widgets::WidgetEvent) {
-        let Some(panel_key) = self.panel_key_of_slot(&slot) else {
+    fn board_drag_start(&mut self, slot: Slot, event: &crate::widgets::WidgetEvent) {
+        let Some(panel_key) = self.panel_of_slot(&slot) else {
             return;
         };
         let Some(key) = event_card(event) else {
             return;
         };
         let Some(cols) = self
-            .widget_registry
+            .widget_registry()
             .get(&panel_key)
             .and_then(|p| columns_of(&p.spec, &event.widget_key))
         else {
@@ -260,7 +258,7 @@ impl crate::app::Editor {
                 .filter(|c| c.gap.is_none())
                 .count(),
         };
-        self.board_motion = Some(BoardMotion {
+        *self.board_motion_mut() = Some(BoardMotion {
             panel_key,
             slot,
             widget_key: event.widget_key.clone(),
@@ -279,15 +277,17 @@ impl crate::app::Editor {
     /// Whether `event` is on the board a card is held on (picked up, not yet
     /// let go).
     fn held_board(&self, slot: Slot, event: &crate::widgets::WidgetEvent) -> bool {
-        self.board_motion
-            .as_ref()
+        self.board_motion()
             .is_some_and(|m| !m.released && m.slot == slot && m.widget_key == event.widget_key)
     }
 
     /// The motion, and the columns of its board as the plugin has them.
     fn held_columns(&self) -> Option<(&BoardMotion, &[BoardColumn])> {
-        let m = self.board_motion.as_ref()?;
-        let cols = columns_of(&self.widget_registry.get(&m.panel_key)?.spec, &m.widget_key)?;
+        let m = self.board_motion()?;
+        let cols = columns_of(
+            &self.widget_registry().get(&m.panel_key)?.spec,
+            &m.widget_key,
+        )?;
         Some((m, cols))
     }
 
@@ -304,12 +304,12 @@ impl crate::app::Editor {
     /// The pointer came onto a place on the board while a card is held.
     /// Settled once the whole pointer event is in ([`Self::flush_board_motion`]):
     /// coming off one card and onto the next is one move.
-    pub(crate) fn board_drag_over(&mut self, slot: Slot, event: &crate::widgets::WidgetEvent) {
+    fn board_drag_over(&mut self, slot: Slot, event: &crate::widgets::WidgetEvent) {
         if !self.held_board(slot, event) {
             return;
         }
         let place = self.board_place(event);
-        if let Some(m) = self.board_motion.as_mut() {
+        if let Some(m) = self.board_motion_mut().as_mut() {
             m.pending = place;
         }
     }
@@ -317,7 +317,7 @@ impl crate::app::Editor {
     /// The pointer went off a place: a card or a gap leaves the drag over its
     /// column's end (the column is still under the pointer, or its own leave
     /// follows); the column leaves it over nothing.
-    pub(crate) fn board_drag_leave(&mut self, slot: Slot, event: &crate::widgets::WidgetEvent) {
+    fn board_drag_leave(&mut self, slot: Slot, event: &crate::widgets::WidgetEvent) {
         if !self.held_board(slot, event) {
             return;
         }
@@ -332,17 +332,17 @@ impl crate::app::Editor {
             true => None,
             false => place.and_then(|p| end_of(cols, &m.card.key, &p.column)),
         };
-        if let Some(m) = self.board_motion.as_mut() {
+        if let Some(m) = self.board_motion_mut().as_mut() {
             m.pending = next;
         }
     }
 
     /// Settle what this pointer event did to the held card: lift it the first
     /// time it is off its own place, and point the open gap where it is now.
-    pub(crate) fn flush_board_motion(&mut self) {
-        let now = self.time_source().now();
-        let animations = self.board_animations();
-        let Some(m) = self.board_motion.as_mut() else {
+    fn flush_board_motion(&mut self) {
+        let now = self.drag_now();
+        let animations = self.animations();
+        let Some(m) = self.board_motion_mut().as_mut() else {
             return;
         };
         if m.released {
@@ -356,7 +356,7 @@ impl crate::app::Editor {
         }
         let to = m.pending.clone();
         m.retarget(to, now, animations);
-        self.shell_description_stale = true;
+        self.mark_description_stale();
     }
 
     /// The held card was released on `event`'s place. A release back on the
@@ -364,7 +364,7 @@ impl crate::app::Editor {
     /// delivers the press). Anywhere else on the board is a `move`, which the
     /// plugin hears; the card is drawn there from now on and the gap it left
     /// closes.
-    pub(crate) fn board_drop(&mut self, slot: Slot, event: &crate::widgets::WidgetEvent) -> bool {
+    fn board_drop(&mut self, slot: Slot, event: &crate::widgets::WidgetEvent) -> bool {
         if !self.held_board(slot, event) {
             return false;
         }
@@ -389,28 +389,28 @@ impl crate::app::Editor {
             m.widget_key.clone(),
             m.card.key.clone(),
         );
-        let now = self.time_source().now();
-        let animations = self.board_animations();
-        let Some(panel) = self.widget_registry.get_mut(&panel_key) else {
+        let now = self.drag_now();
+        let animations = self.animations();
+        let Some(panel) = self.widget_registry_mut().get_mut(&panel_key) else {
             return false;
         };
         let spec = panel.spec.clone();
         // The moved card is the selection, wherever the plugin puts it.
         crate::widgets::kinds::board::select_key(panel, &widget_key, &key);
-        if let Some(m) = self.board_motion.as_mut() {
+        if let Some(m) = self.board_motion_mut().as_mut() {
             m.drop_at(to, spec, now, animations);
         }
-        self.fire_widget_event(&panel_key, widget_key, name, payload);
-        self.shell_description_stale = true;
+        self.emit_widget_event(&panel_key, widget_key, name, payload);
+        self.mark_description_stale();
         false
     }
 
     /// The drag ended without a drop on the board: the card is back where
     /// it was, and every gap closes.
-    pub(crate) fn board_cancel(&mut self) {
-        let now = self.time_source().now();
-        let animations = self.board_animations();
-        let Some(m) = self.board_motion.as_mut() else {
+    fn board_cancel(&mut self) {
+        let now = self.drag_now();
+        let animations = self.animations();
+        let Some(m) = self.board_motion_mut().as_mut() else {
             return;
         };
         if m.released {
@@ -419,58 +419,53 @@ impl crate::app::Editor {
         m.retarget(None, now, animations);
         m.lifted = false;
         m.released = true;
-        self.shell_description_stale = true;
+        self.mark_description_stale();
     }
 
     /// Whether the plugin has answered the motion's drop, if it had one.
     fn board_answered(&self, m: &BoardMotion) -> bool {
         m.dropped
             .as_ref()
-            .is_some_and(|d| d.answered(self.widget_registry.get(&m.panel_key).map(|p| &p.spec)))
+            .is_some_and(|d| d.answered(self.widget_registry().get(&m.panel_key).map(|p| &p.spec)))
     }
 
     /// Forget a motion that has nothing left to show. True while one still
     /// owes frames.
-    pub(crate) fn step_board_motion(&mut self) -> bool {
-        let now = self.time_source().now();
-        let animations = self.board_animations();
-        let answered = self
-            .board_motion
-            .as_ref()
-            .is_some_and(|m| self.board_answered(m));
-        let Some(m) = self.board_motion.as_mut() else {
+    fn step_board_motion(&mut self) -> bool {
+        let now = self.drag_now();
+        let animations = self.animations();
+        let answered = self.board_motion().is_some_and(|m| self.board_answered(m));
+        let Some(m) = self.board_motion_mut().as_mut() else {
             return false;
         };
+        let mut stale = false;
         if let Some(d) = &m.dropped {
             if answered || now.saturating_duration_since(d.since) >= SETTLE {
                 m.dropped = None;
-                self.shell_description_stale = true;
+                stale = true;
             }
         }
         let sliding = m.sliding(now, animations);
         if !sliding {
             let before = m.slides.len();
             m.slides.retain(|s| s.to > 0.0);
-            if m.slides.len() != before {
-                self.shell_description_stale = true;
-            }
+            stale |= m.slides.len() != before;
         }
-        if m.released && m.slides.is_empty() && m.dropped.is_none() {
-            self.board_motion = None;
-            self.shell_description_stale = true;
-            return false;
+        let over = m.released && m.slides.is_empty() && m.dropped.is_none();
+        if over {
+            *self.board_motion_mut() = None;
         }
-        if sliding {
-            self.shell_description_stale = true;
+        if over || stale || sliding {
+            self.mark_description_stale();
         }
-        sliding
+        sliding && !over
     }
 
     /// When the board's motion next moves, for the loop to wake.
-    pub(crate) fn board_motion_deadline(&self) -> Option<Instant> {
-        let m = self.board_motion.as_ref()?;
-        let now = self.time_source().now();
-        match m.sliding(now, self.board_animations()) {
+    fn board_motion_deadline(&self) -> Option<Instant> {
+        let m = self.board_motion()?;
+        let now = self.drag_now();
+        match m.sliding(now, self.animations()) {
             true => Some(now + FRAME),
             false => m.dropped.as_ref().map(|d| d.since + SETTLE),
         }
@@ -479,24 +474,22 @@ impl crate::app::Editor {
     /// The spec `key`'s panel is drawn from, with the held card and its gaps
     /// laid into the board they are on. Untouched — the same handle — when
     /// no motion is on this panel.
-    pub(crate) fn with_board_motion(
-        &self,
-        key: &PanelKey,
-        mut spec: Rc<WidgetSpec>,
-    ) -> Rc<WidgetSpec> {
-        let Some(m) = self.board_motion.as_ref().filter(|m| &m.panel_key == key) else {
+    fn with_board_motion(&self, key: &PanelKey, mut spec: Rc<WidgetSpec>) -> Rc<WidgetSpec> {
+        let Some(m) = self.board_motion().filter(|m| &m.panel_key == key) else {
             return spec;
         };
         if !m.lifted && m.slides.is_empty() && m.dropped.is_none() {
             return spec;
         }
-        let now = self.time_source().now();
-        let animations = self.board_animations();
+        let now = self.drag_now();
+        let animations = self.animations();
         let answered = self.board_answered(m);
         splice_board(Rc::make_mut(&mut spec), m, now, animations, answered);
         spec
     }
 }
+
+impl<T: crate::app::panel_drag::DragHost + ?Sized> BoardMotions for T {}
 
 /// What goes into a column, in "dragged card taken out" places.
 enum Laid {

@@ -653,23 +653,30 @@ editor.on("config_changed", () => {
   }
 });
 
-/** The local file an image link names, or null for a URL, one not of an
- * image type, or a document on another machine. A relative path is the
- * document's folder's. (Whether it is there is `picture`'s to find.) */
-function localImagePath(bufferId: number, target: string): string | null {
+/** The file an image link names, on the document's filesystem, or null
+ * for a URL (nothing is fetched from the network to show a document) or
+ * one not of an image type. A relative path is the document's folder's.
+ * (Whether it is there is for whoever reads it to find.) */
+function imageFilePath(bufferId: number, target: string): string | null {
   // `![alt](path "title")` and `![alt](<path with spaces>)`.
   let path = target.trim();
   const angled = path.match(/^<([^>]+)>/);
   path = angled ? angled[1] : path.split(/\s+/)[0];
   if (!path || /^[a-z][a-z0-9+.-]*:/i.test(path)) return null;
   const ext = editor.pathExtname(path).toLowerCase().replace(/^\./, "");
-  if (!IMAGE_EXTENSIONS.has(ext) || !filesAreLocal()) return null;
+  if (!IMAGE_EXTENSIONS.has(ext)) return null;
   if (!editor.pathIsAbsolute(path)) {
     const doc = editor.getBufferPath(bufferId);
     if (!doc) return null;
     path = editor.pathJoin(editor.pathDirname(doc), path);
   }
   return path;
+}
+
+/** The local file an image link names, where the `image` program runs on
+ * it: as `imageFilePath`, and null for a document on another machine. */
+function localImagePath(bufferId: number, target: string): string | null {
+  return filesAreLocal() ? imageFilePath(bufferId, target) : null;
 }
 
 /** The picture of the image at `path`, at most `width` columns wide, or
@@ -4345,6 +4352,17 @@ function declareDocumentLine(bufferId: number, line: LineInfoLike, verbatim: boo
   const under: { underlines?: number } = underline === null ? {} : { underlines: underline[1][0] === "=" ? 1 : 2 };
   if (/^(-{3,}|\*{3,}|_{3,})$/.test(t.trim())) { declare({ kind: "rule", ...under, markup: whole }); return; }
 
+  // An image on a line of its own: the picture, read from its file (a URL
+  // is not fetched); its line names it where it is not shown, as the
+  // cells do.
+  const image = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(t.trim());
+  if (image) {
+    const src = imageFilePath(bufferId, image[2]);
+    const named: DocumentMarkup[] = end > s ? [{ start: s, end, text: `Image: ${image[1]} — ${image[2]}` }] : [];
+    declare({ kind: "image", alt: image[1], ...(src === null ? {} : { src }), markup: named });
+    return;
+  }
+
   const heading = atxHeading(t);
   if (heading) {
     const [indent, markerLen, level] = heading;
@@ -4708,6 +4726,31 @@ editor.on("lines_changed", (data) => {
 
   // What each line is in the document (for a client that draws one).
   data.lines.forEach((line, i) => { declareDocumentLine(data.buffer_id, line, verbatim[i]); });
+  // A block its program drew is a code block whose drawing takes its place
+  // (the source shows while a cursor is in it), as the cells draw it.
+  for (const sb of specialBlocks) {
+    const lines = [sb.openLine, ...sb.bodyLines, sb.closeLine];
+    const label = sb.kind === "fence" ? sb.lang : "math";
+    lines.forEach((line, i) => {
+      const s = line.byte_start;
+      editor.clearDocumentLinesInRange(data.buffer_id, DOC_NS, s, Math.max(line.byte_end, s + 1));
+      // A fence is markup, as in any code block; display math is shown as
+      // written.
+      const e = lineContentEndByte(line.content, s);
+      const fence = sb.kind === "fence" && (i === 0 || i === lines.length - 1) && e > s;
+      const markup: DocumentMarkup[] = fence ? [{ start: s, end: e }] : [];
+      if (i > 0) { editor.addDocumentLine(data.buffer_id, DOC_NS, s, { kind: "code", continues: true, markup }); return; }
+      editor.addDocumentLine(data.buffer_id, DOC_NS, s, {
+        kind: "code",
+        ...(sb.kind === "fence" ? { lang: sb.lang } : {}),
+        markup,
+        drawing: {
+          title: `${label} · ${toolName(sb.lang)}`,
+          rows: sb.rows!.map((row) => ({ text: row.text, overlays: rowOverlays(row, "") })),
+        },
+      });
+    });
+  }
 
   // Special blocks: Mermaid diagrams and LaTeX Math blocks
   const cursorPos = composeCursor(data.buffer_id);

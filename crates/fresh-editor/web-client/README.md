@@ -199,9 +199,19 @@ each step's file opened at its lines in the pane the tour started from,
 the open tours kept in the workspace's window state, which replaced
 `tours.js`; `markdown_compose`, a Markdown file composed in place, the
 lines offered to it as drawn (`lines_changed`) as the editor offers them,
-which replaced `markdown.js`'s compose view; that plugin's Contents panel
-stays, as `markdown_contents.js`, until the editor's `markdown_toc` runs
-here), and a client plugin that does what one of those does is removed.
+which replaced `markdown.js`'s compose view; `markdown_toc`, a Markdown
+file's headings in a section of the sidebar (`mountSidebarSection`: its
+body laid out by the server as the editor lays out a section's, placed
+by `sections.js` under the client's own sidebar panels, shown while its
+buffer is the active one), which replaced `markdown_contents.js`;
+`image_viewer`, an image file opened as its picture, below;
+`workboard`, the boards of tasks, workspaces and agent sessions, in a
+floating panel the server lays out as the editor lays one out over its
+frame, placed over the page by `floating.js`: its cards made, moved and
+dragged by the editor's board widget on the server; a machine of its own
+(`openMachine`, which resolves the projects of the folders its cards are
+in) is refused here, so its cards show no project), and a client plugin
+that does what one of those does is removed.
 
 `markdown_compose` is the one Markdown parser, and draws for both clients
 from one parse. For the terminal it conceals the markup, reflows
@@ -218,7 +228,16 @@ with document lines is drawn by `app/js/doc.js` as a web document, in a
 proportional font: sized headings (setext ones too, their underline
 hidden), paragraphs the browser wraps, lists laid out at their source
 columns, quotes, code blocks in the editor's font with their language,
-HTML tables, folding by section. There the blocks take the place of the
+HTML tables, folding by section. An image on a line of its own (`kind:
+"image"`, its file in `src`) is its picture, read through the server
+(`fs.read_bytes`, `app/js/pictures.js`) and drawn at its natural size, no
+wider than the document; a URL is not fetched (its line names it, as the
+terminal editor's does), and while the picture is read, when it cannot
+be, or while a cursor is on the line, the line's text is drawn. A code
+block a program drew (a mermaid diagram, math: its `drawing`) is the rows
+the program drew, as the terminal editor draws them, unless it is folded
+or a cursor is in it; with the renderer missing, those rows are the
+editor's message saying so. There the blocks take the place of the
 compose-only conceals, soft breaks, virtual lines and virtual text (any
 plugin's, by that rule, not by plugin); overlays still style the text,
 and a line's markup shows as written, dim, while a cursor is on it. No
@@ -253,7 +272,12 @@ widget panels (`mountWidgetPanel`, `setPromptToolbar`) are the server's to
 lay out and run (`widget.*`, below): `app/js/widgets.js` draws the cells it
 answers, in place of the buffer's text or under the prompt, and sends the
 pointer, keys and typed text back; the events go to the owning plugin's
-`widget_event` hook. `getConfig` is the editor's configuration for the
+`widget_event` hook. A program's picture (`captureProgramImage`) is
+captured on the server as the editor captures it (`image.capture`), at
+this client's cell size in device pixels, and placed
+(`placeProgramImage`) over the blank virtual lines the editor adds for
+it: `app/js/view.js` draws it over the rows where the editor places it.
+`getConfig` is the editor's configuration for the
 workspace (`config.get`), and `getKeybindingLabel` the editor's labels
 (`keymap.get`'s `labels`, and a mode's from `keys.parse`). The editor's
 own marks of unsaved changes (a gutter bar and a scrollbar mark on each
@@ -356,10 +380,9 @@ Operations:
   dirs: [{name, path}]}`; a host is connected once and kept), and
   `machine.git` (`{host, path}`: whether git, run there, says the folder
   is in a work tree: `{repo, folder, toplevel}`)
-- `fs.list`, `fs.stat`, `fs.read`, `fs.write`, `fs.find` (`{query,
-  hidden, dir}`: the editor's project listing, matched by its fuzzy matcher;
-  `hidden` adds the hidden files git does not track; `dir` lists the files
-  under that folder instead, by their paths in it), `fs.create`,
+- `fs.list`, `fs.stat`, `fs.read`, `fs.read_bytes` (`{path}`: the
+  file's bytes as they are, base64, `{data64}`; up to 16 MiB), `fs.write`, `fs.find` (`{query}`:
+  the editor's project listing, matched by its fuzzy matcher), `fs.create`,
   `fs.rename`, `fs.delete`, `fs.copy`, `fs.watch`, `fs.unwatch`,
   `search.project`
 - `doc.new` (an untitled document), `doc.open` (`{path}`, or `{untitled:
@@ -395,6 +418,13 @@ Operations:
   `proc.data` events `{proc, stream: "out"|"err", data}` (base64), then
   `proc.exit` `{proc, code}`; answers `{proc}`), `proc.write` (`{proc,
   data}`, base64, to its input) and `proc.close_stdin` (`{proc}`)
+- `image.capture` (`{program, args, cwd, cols, rows, cell: [w, h]}`: a
+  plugin's `captureProgramImage`; the program runs on the server's own
+  computer, as `proc.run` with `host`, in a terminal of `cols` × `rows`
+  no pane shows, under `editor.external_image_programs`,
+  `terminal.graphics` and the host's Workspace Trust; what it drew with
+  the kitty graphics protocol answers `{cols, rows, width, height,
+  png64}`, one PNG of the cells it took at `cell` pixels each)
 - `agent.open`: the editor's remote agent on the workspace's host as a
   piped process (answers `{proc}`; its first output line says it is
   ready), for a client that reaches the workspace's files and runs its
@@ -427,6 +457,10 @@ Operations:
 - `i18n.strings` (`{prefix}`): the editor's own words under `prefix`
   (`"lsp."`) in its locale, each it lacks in English, as its `t!` finds
   them: `{strings: {key: text}}`
+- `language.of_name` (`{name}`): the language of a virtual buffer named
+  `name`, as the editor detects it when it makes one: the language of the
+  file the name stands for (`*abc1234:src/a.rs*`, a file at a commit:
+  Rust), `{language, syntax}` (null: none)
 - `keys.parse` (`{keys}`): keys in any spelling the editor reads
   (`Return`, `asterisk`: a plugin's mode bindings), each as `keymap.get`
   writes keys (`{keys}`, null for one it cannot read)
@@ -449,6 +483,18 @@ Operations:
   keep theirs, set by the editor's own setter
   (`registry::set_plugin_state`); a server that keeps no workspaces, or a
   workspace not kept, refuses them
+- `view_state.get` (`{doc}`): the view state kept for a document's file —
+  its cursors, scroll and folds, the editor's `SerializedFileState` — as
+  the editor keeps it per file (`file_states/` in its data folder, its
+  `PersistedFileWorkspace`, which the terminal editor reads when it opens
+  the file), `{state}` (null: none kept, or an untitled document): its
+  positions within the text, and each fold resolved against the text as
+  the editor resolves a restored fold (moved with its header line's text,
+  or dropped); `view_state.set` (`{doc, state}`): kept there, each fold's
+  header text taken from the document (`src/workspace_server/host/view_state.rs`).
+  The client reads a file's as its document opens and puts it on the
+  file's first view, and writes a view's a moment after it changes
+  (`app/js/view_state.js`)
 - `global_state.get`: the plugins' global state (`editor.getGlobalState`),
   `{state: {plugin: {key: value}}}`, read from the editor's data folder as
   it is now, and `global_state.set` (`{plugin, key, value}`; null
@@ -460,16 +506,26 @@ Operations:
   `replaceFile` (written atomically, replacing the file), through the
   editor's own `PluginFilesystem` on the workspace's filesystem:
   `{ok}`; a replaced file is announced as changed
-- `widget.*`: plugin widget panels (`mountWidgetPanel`), laid out by
-  the server with the editor's own panel code (the description a
-  pane-mounted panel has in the terminal, and the behaviour behind it,
-  `app::panel_host::PanelHost`) and sent back folded into cells, so a
+- `widget.*`: plugin widget panels (`mountWidgetPanel`, a sidebar
+  section's body, `mountSidebarSection`, a prompt's toolbar,
+  `setPromptToolbar`, and a floating panel, `mountFloatingWidget`),
+  laid out by the server with the
+  editor's own panel code (the description a pane-mounted panel or a
+  sidebar section's body has in the terminal, and the behaviour behind
+  it, `app::panel_host::PanelHost`) and sent back folded into cells, so a
   client that runs the editor's plugins draws them without a second
   implementation (`src/workspace_server/host/widgets.rs`). A panel is the
   client's own, named by `{plugin, panel}`; it goes with the client.
   - `widget.mount` (`{plugin, panel, spec, options, width, height,
-    theme}`: `spec` and `options` as the plugin API has them, the box in
-    cells, `theme` a key `theme.list` names), `widget.update` (`{plugin,
+    theme, place}`: `spec` and `options` as the plugin API has them, the
+    box in cells, `theme` a key `theme.list` names, `place` `"pane"` (the
+    default), `"section"`, a sidebar section's body, or `"toolbar"`, a
+    prompt's toolbar: its frame has as many rows as its controls wrap
+    onto, at most the box's, or `"floating"`, a floating panel: the box
+    is the client's whole page, or its left column for a dock, and
+    `floating` is `{width_pct, height_pct, dock, focus_marker, title,
+    closable, start_blurred, mode, label_align}`, the rest of
+    `mountFloatingWidget`'s arguments), `widget.update` (`{plugin,
     panel, spec}`), `widget.unmount` (`{plugin, panel}`), `widget.mutate`
     (`{plugin, panel, mutation}`), `widget.command` (`{plugin, panel,
     action}`), `widget.resize` (`{plugin, panel, width, height}`),
@@ -478,13 +534,41 @@ Operations:
   - `widget.pointer` (`{plugin, panel, input}`; `input` is `{kind:
     "press"|"release"|"move"|"wheel", x, y, button: "left"|"right"|"middle",
     clicks, delta, axis: "vertical"|"horizontal", ctrl, alt, shift}`, at a
-    cell of the box), `widget.key` (`{plugin, panel, key, mode_bound}`:
-    one key in the editor's notation, `Down`, `S-Tab`, `C-c`, `a`; a chord,
-    and a mode's dialog-wide shortcut, are the client's to resolve first;
-    `mode_bound` says the panel's mode binds the key), `widget.text`
-    (`{plugin, panel, text}`: into the focused field)
+    cell of the box, or off it: a press holds the pointer, and its moves
+    and release are sent wherever they go, so a `draggable` tree row or
+    board card dragged there is decided by the editor's drag code),
+    `widget.key` (`{plugin, panel, key, mode}`:
+    one key in the editor's notation, `Down`, `S-Tab`, `C-c`, `a`; `mode`
+    the plugin mode of the panel's buffer, "" for none: its shortcuts, the
+    keys the focused control leaves, and a chord's keys, sent one at a time
+    and held by the panel, are resolved by the editor's keymap), `widget.text`
+    (`{plugin, panel, text}`: into the focused field), `widget.tick`
+    (`{plugin, panel}`: the frame a moving panel owes, below)
+  - `widget.mode` (`{name, bindings, shortcuts, scoped,
+    inherit_normal_bindings}`: `bindings` `[[key, command]]`, a chord's
+    keys with spaces between; `shortcuts` the keys that run ahead of the
+    focused control; `scoped` `[[key, [control]]]`): a plugin mode
+    (`defineMode`) the client's panels read their keys against, loaded as
+    the editor loads it, in place of one of the same name
+  - `widget.focus` (`{plugin, panel, focused}`): a section or a
+    floating panel takes the keyboard or gives it up (its plugin hears
+    `focus` / `blur` as the editor sends them); `widget.close` (`{plugin,
+    panel}`): a section closed by its user (its `×`, or the buffer it is
+    about closing), its plugin told `cancel`; both refused for a pane's
+    panel
+  - `widget.floating` (`{plugin, panel, op, arg}`): a floating panel
+    moved or restyled as `floatingPanelControl` asks, applied by the
+    editor's code: `"dock"`, `"center"`, `"anchor"` (`arg` the page's
+    cell `y << 16 | x`), `"focus"`, `"blur"`, `"fullscreen"`, `"fill"`,
+    `"frameless"` (`arg` non-zero: on). The dock's width is the client's
+    column's (`"dock_width"` sizes it); a floating panel is moved into
+    the sidebar's sections (`"sidebar"`), or a section out of it, by no
+    client here, which refuses it. The panel's Esc, its `[×]` and a
+    press away from an anchored one close it as the editor closes it:
+    its plugin hears `cancel` and the frame says `closed`
   - Each answers the panel's frame: `{plugin, panel, rows, cursor,
-    focus_key, events, clipboard, paste, consumed, mode, pressed}`. `rows`
+    focus_key, events, clipboard, paste, consumed, action, chord, pressed,
+    keyboard, closed, wake, at, scrim}`. `rows`
     is one array per line of runs `{text, fg, bg, bold, dim, italic,
     underline, reversed, strike}` (colours `#rrggbb`, null for the ground;
     a wide glyph is one run character over two cells); `cursor` is `[x,
@@ -492,13 +576,48 @@ Operations:
     (`{widget_key, event_type, payload, focus_key}`), in order;
     `clipboard` is text a copy put there; `paste` asks the client for its
     clipboard's text as `widget.text`; for `widget.key`, `consumed` says
-    the panel took the key (otherwise it is the client's own) and `mode`
-    that it is the panel's mode's binding to run; `pressed` (`[x, y]`) is
-    a press no widget took, on the panel's own surface
+    the panel took the key (otherwise it is the client's own), `action`
+    the command of the panel's mode it ran (the client runs it: the
+    plugin's handler of that name, else the editor's action), and `chord`
+    the keys of a chord typed so far, as the editor shows keys ("" for
+    none); `pressed` (`[x, y]`) is
+    a press no widget took, on the panel's own surface; `keyboard` says a
+    section took the keyboard (a press on it) or gave it up (its Esc), so
+    the client moves its focus to match; `closed` that the section is
+    gone; `wake`, in ms, that something in the panel is moving on the
+    server's clock (a tree's move preview, a board card's gaps opening or
+    settling) and the client asks for the next frame then (`widget.tick`);
+    for a floating panel, `rows` are its box's cells and `at` (`[x, y]`)
+    the box's corner in the page (the pointer is sent at the page's
+    cells), and `scrim` says the page behind a centred panel is dimmed
   - `widget.toggle` (`{plugin, panel, key}`): the control under `key`
     activated by name, focused or not (`toggleOverlayToolbarWidget`)
   - `unsupported`: a page (`page`, `focusFollowsCursor`), a window embed,
-    draggable tree rows or board cards, and a tree's move preview
+    and a place other than a pane's panel, a sidebar section, a prompt's
+    toolbar or a floating panel
+- The editor's file browser (Open File's, which a plugin's `pickFile`
+  opens), hosted by the server for the client: its listing, sorting,
+  filtering, selection and steps through folders are the editor's own
+  (`app::file_open::FileOpenState`), its dialog laid out by the editor's
+  own description and sent back folded into cells
+  (`src/workspace_server/host/file_browser.rs`). One per client.
+  - `browse.open` (`{width, height, theme, directory, file, show_hidden}`:
+    the box in cells, `theme` a key `theme.list` names; where it starts,
+    `directory` (relative: under the workspace's root), else the folder
+    of `file` (the active file), else the workspace's; `show_hidden` as
+    the editor's configuration has it when null), `browse.text` (`{text}`:
+    the prompt's text, which filters, or names a path), `browse.key`
+    (`{key}`: one key in the editor's notation; the prompt's own keys, a
+    toggle bound in the editor's keymap), `browse.pointer` (`{input}`, as
+    `widget.pointer`'s), `browse.resize` (`{width, height}`)
+  - Each answers `{rows, input, consumed, picked, closed}`: `rows` as a
+    panel's; `input` the prompt's text as the browser left it (a folder
+    stepped into empties it); `consumed` whether the key was the
+    browser's; `picked` the file chosen, by its absolute path, and
+    `closed` that the browser is done (picked or given up: Escape); an
+    operation on a closed browser is refused. A name of nothing on disk
+    is no pick: the browser stays open, as the editor's does.
+    `browse.close` (`{}`) lets it go.
 - `config.get`: the editor's whole configuration as it resolves it for the
   workspace viewed (`{config}`, the plugin API's `getConfig()`)
 - `config.indentation` (`{path, language}`, each optional): a buffer's
@@ -512,7 +631,35 @@ Operations:
   editor's line diff of two, `DiffBaselineResult`): diff baselines a
   client holds on the server, as the editor's plugins ask for them
   (`registerDiffBaseline` …); loading and diffing are the editor's own
-  (`src/services/diff_baseline.rs`), and go when the client does
+  (`src/services/diff_baseline.rs`), and go when the client does;
+  `baseline.diff` (`{baseline, doc}`: the document's text as it is now
+  diffed against the baseline, `revision` its version:
+  `diffAgainstBaseline`) and `baseline.lines` (`{baseline, ranges}`, each
+  range `[start, count]`: answers `{lines}`, `getBaselineLines`)
+- `composite.create` (`{options, texts}`: `createCompositeBuffer`'s
+  options, and each source's text in order; answers `{composite}`),
+  `composite.view` (`{composite, width, height, act}`: the composite
+  shown at that size, its header row included, after `act`, none or one
+  of `{kind: "key", key}`, `{kind: "action", action}`, `{kind: "click",
+  x, row}`, `{kind: "scroll", delta}`, `{kind: "line", pane, line}`),
+  `composite.close` (`{composite}`): a composite buffer laid out by the
+  editor's own composite code (`src/app/composite_nav.rs`: the
+  alignment, the cursor and every move of it), a key resolved by its
+  pane and scroll keys and then the keymap's composite context. A view
+  answers the frame (`rows`, `scroll_row`, the cursor, `panes` with
+  their labels and widths, `visible`: each row's kind, each pane's line
+  and text, its changed characters and selection) and what the act did
+  (`consumed`, `copied`, `action`: a key bound to an action a composite
+  does not do, for the client to run; `no_hunk`). A client's composites
+  go when it does
+- `diff.gutter` (`{text}`): a diff stream's line numbers from its hunk
+  headers, drawn as the editor draws them (`setBufferDiffGutter`):
+  `{numbers, width}`
+- `scratch.create` (`{label}`: answers `{token, path}`),
+  `scratch.discard` (`{token}`: answers `{discarded}`): a plugin's
+  staging directories (`scratchCreate` …), made and removed by the
+  editor's own store in its configuration folder; a token is its
+  client's, and its directories go when it does
 - `skin.list` (every skin's header), `host.stats` (the host's load, for skin
   readouts); `GET /skins/<id>/<path>` serves a built-in skin's files,
   `GET /workspaces/<ws>/skins/<id>/<path>` any skin's as that workspace
@@ -542,8 +689,12 @@ Error codes (`src/workspace_server/host/error.rs`):
 
 A document's info (`doc.open`, `doc.new`, events) is `{doc, path,
 untitled, len, version, lines, large, modified, language, encoding,
-line_ending, readonly}`; `path` is null and `untitled` the number for an
-untitled document.
+line_ending, readonly, binary, copy_of}`; `path` is null and `untitled` the
+number for an untitled document, and `copy_of` names the file an untitled
+document is an unsaved copy of (restored after that file changed on disk).
+`doc.unshown` lists the documents holding unsaved text no client shows
+(`{docs: [{doc, path, untitled, copy_of}]}`); the client opens them in tabs
+when it starts.
 
 Events: `doc.ops`, `doc.saved`, `doc.renamed` (`{doc, from, info}`; `from`
 is null for an untitled document saved as a file),

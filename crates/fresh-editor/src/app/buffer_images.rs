@@ -29,7 +29,7 @@ use std::sync::Arc;
 /// its placement holds it.
 const MAX_CAPTURED: usize = 512;
 /// How long a program may take to draw.
-const CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+pub(crate) const CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// A picture shown in a buffer.
 struct Placed {

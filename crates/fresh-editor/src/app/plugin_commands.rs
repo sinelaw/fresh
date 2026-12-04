@@ -2212,14 +2212,11 @@ impl Editor {
         self.start_prompt(label, PromptType::OpenFile);
         self.active_window_mut().pending_file_pick_callback = Some(callback_id);
         self.prefill_open_file_prompt();
-        let dir_override = directory.map(|d| {
-            let path = std::path::PathBuf::from(d);
-            if path.is_absolute() {
-                path
-            } else {
-                self.working_dir().join(path)
-            }
-        });
+        // A directory asked for is the pick's anchor; none keeps Ctrl+O's
+        // (the active file's, a terminal's working directory).
+        let dir_override = directory
+            .as_deref()
+            .map(|d| crate::app::file_open::pick_anchor(Some(d), None, self.working_dir()));
         self.init_file_open_state_at(dir_override, show_hidden);
     }
 
@@ -2355,8 +2352,6 @@ impl Editor {
         hold_keys: bool,
     ) {
         use crate::input::buffer_mode::BufferMode;
-        use crate::input::keybindings::parse_key_seq;
-        use crate::input::keybindings::{Action, KeyContext};
 
         let mode = BufferMode::new(name.clone())
             .with_read_only(read_only)
@@ -2365,46 +2360,23 @@ impl Editor {
             .with_hold_keys(hold_keys)
             .with_plugin_name(plugin_name);
 
-        // Clear any existing plugin defaults for this mode before re-registering
-        {
-            let mut kb = self.keybindings.write().unwrap();
-            kb.clear_plugin_defaults_for_mode(&name);
-            kb.set_mode_inherits_normal_bindings(&name, inherit_normal_bindings);
-        }
-
-        let mode_context = KeyContext::Mode(name.clone());
-
-        for (key_str, command) in &bindings {
-            let Some(seq) = parse_key_seq(key_str) else {
-                tracing::warn!("Failed to parse key binding: {}", key_str);
-                continue;
-            };
-            let action = Action::from_str(command, &std::collections::HashMap::new())
-                .unwrap_or_else(|| Action::PluginAction(command.clone()));
-            let mut kb = self.keybindings.write().unwrap();
-            match seq.single() {
-                Some(key) => {
-                    if shortcuts.contains(key_str) {
-                        kb.set_mode_shortcut(&name, key.code(), key.mods());
-                    }
-                    if let Some((_, widgets)) = scoped.iter().find(|(k, _)| k == key_str) {
-                        kb.set_mode_binding_scope(&name, key.code(), key.mods(), widgets.clone());
-                    }
-                    kb.load_plugin_default(mode_context.clone(), key.code(), key.mods(), action)
-                }
-                None => {
-                    tracing::debug!("Adding chord binding: {} -> {}", seq, command);
-                    let sequence = seq.keys().iter().map(|k| (k.code(), k.mods())).collect();
-                    kb.load_plugin_chord_default(mode_context.clone(), sequence, action)
-                }
-            }
-        }
+        // The mode's keys, in place of any it had: loaded as the workspace
+        // server's widget host loads them for a client's panels.
+        self.keybindings.write().unwrap().define_plugin_mode(
+            &name,
+            &bindings,
+            &shortcuts,
+            &scoped,
+            inherit_normal_bindings,
+        );
 
         self.mode_registry.register(mode);
 
         // Update keybinding labels in plugin state snapshot for getKeybindingLabel API
         #[cfg(feature = "plugins")]
         {
+            use crate::input::keybindings::parse_key_seq;
+            let mode_context = crate::input::keybindings::KeyContext::Mode(name.clone());
             if let Some(snapshot_handle) =
                 self.plugin_manager.read().unwrap().state_snapshot_handle()
             {
