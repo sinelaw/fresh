@@ -689,20 +689,25 @@ test("markdown_compose's dual mode lines the wrapped source and its document up 
     }
     return -1;
   });
-  // The source scrolled (the pointer's wheel over it): the document
-  // follows, the same part at the middle of both.
-  await source.locator(".surface").hover();
-  await page.mouse.wheel(0, 900);
+  // The wheel turned `times` over a pane (each turn three rows, as in the
+  // terminal).
+  const wheel = async (pane, times) => {
+    await pane.locator(".surface").hover();
+    for (let i = 0; i < times; i++) await page.mouse.wheel(0, 100);
+  };
   const together = async () => {
     const [a, b] = [await middlePart(source), await middlePart(preview)];
     return a === b ? a : -1;
   };
+  // The source scrolled past half a window (where the rows lined up move
+  // from its top to its middle): the document follows, the same part at
+  // the middle of both.
+  await wheel(source, 12);
   await expect.poll(together).toBeGreaterThan(3);
-  // Further on, and the document scrolled in turn: the source follows it.
-  await page.mouse.wheel(0, 900);
-  await preview.locator(".surface").hover();
-  await page.mouse.wheel(0, 1200);
-  await expect.poll(together).toBeGreaterThan(8);
+  const first = await together();
+  // The document scrolled in turn: the source follows it, further on.
+  await wheel(preview, 12);
+  await expect.poll(together).toBeGreaterThan(first);
   expect(ed.consoleErrors).toEqual([]);
 });
 
