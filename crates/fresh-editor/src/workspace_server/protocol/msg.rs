@@ -444,6 +444,31 @@ pub struct SettingsSet {
 }
 request!(SettingsSet, "settings.set", Settings);
 
+/// A plugin's `saveSetting(path, value)`: the setting at dot path `path`
+/// written to the layer of the configuration that defines it (the user's,
+/// when none does), as the editor writes it; refused when `path` is no
+/// setting the configuration keeps, or `value` not of its shape. Every
+/// client hears `settings.changed`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigSave {
+    pub path: String,
+    pub value: Value,
+}
+request!(ConfigSave, "config.save", Empty);
+
+/// The editor's release notes for its version, compiled in from its
+/// changelog (`editor.releaseNotes()`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ReleaseNotesGet {}
+request!(ReleaseNotesGet, "release.notes", ReleaseNotes);
+
+/// The latest release's notes as written (none: a build without the
+/// changelog).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ReleaseNotes {
+    pub notes: Option<fresh_core::api::ReleaseNotes>,
+}
+
 // ---- pipes: processes with their standard streams --------------------------
 
 /// The editor's remote agent on the workspace's host, started by the server

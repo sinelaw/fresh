@@ -609,6 +609,22 @@ impl Orchestrator {
                     use_tabs: buffer.use_tabs,
                 })?
             }
+            // As the editor's `handle_save_setting` checks the path and
+            // writes it (`persist_config_pointer`).
+            "config.save" => {
+                let r: msg::ConfigSave = args(op, m)?;
+                let pointer = crate::app::json_pointer_for_dot_path(&r.path);
+                if !crate::app::pointer_is_a_real_setting(&r.path, &pointer, &r.value) {
+                    fail!(BadRequest, "saveSetting({}): not a config setting", r.path);
+                }
+                let Some(dirs) = self.directories() else {
+                    fail!(Failed, "the editor's config folder cannot be found");
+                };
+                crate::app::persist_config_pointer_in(dirs, &root, &pointer, r.value)
+                    .map_err(|e| err(Code::Failed, format!("saveSetting({}): {e}", r.path)))?;
+                self.hub.broadcast(&json!({ "ev": "settings.changed" }));
+                json!({})
+            }
             _ => {
                 let r: msg::SettingsSet = args(op, m)?;
                 let Some(dirs) = self.directories() else {
@@ -1759,9 +1775,20 @@ impl Orchestrator {
             // The editor's keymap and settings, for the client's workspace
             // (or the server's folder, viewing none).
             "keymap.get" | "settings.get" | "settings.set" | "config.get"
-            | "config.indentation" => {
+            | "config.indentation" | "config.save" => {
                 self.known(client)?;
                 self.editor_settings(client, op, m)?
+            }
+            "release.notes" => {
+                let _: msg::ReleaseNotesGet = args(op, m)?;
+                serde_json::to_value(msg::ReleaseNotes {
+                    notes: crate::release_notes::latest().map(|(version, markdown)| {
+                        fresh_core::api::ReleaseNotes {
+                            version: version.to_string(),
+                            markdown: markdown.to_string(),
+                        }
+                    }),
+                })?
             }
             "language.of_name" => {
                 self.known(client)?;
@@ -2917,6 +2944,42 @@ mod tests {
             .collect();
         assert_eq!(commands, ["echo resumed; sleep 7305"]);
         assert_eq!(terms[0]["resume"], "echo resumed; sleep 7305");
+        orch.shutdown();
+    }
+
+    #[test]
+    fn a_plugins_save_setting_is_written_as_the_editor_writes_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let dirs = crate::config_io::DirectoryContext::for_testing(&tmp.path().join("editor"));
+        let orch = Orchestrator::new(false, None).with_directories(dirs.clone());
+        let w = open(&orch, &root, false);
+        let (a, mut rx) = client(&orch, w.id);
+        let save = json!({"path": "editor.nerd_font_icons", "value": true});
+        orch.dispatch(a, "config.save", &save).unwrap();
+        assert!(events(&mut rx)
+            .iter()
+            .any(|e| e["ev"] == "settings.changed"));
+        let config = orch.dispatch(a, "config.get", &json!({})).unwrap();
+        assert_eq!(config["config"]["editor"]["nerd_font_icons"], true);
+        // A path the configuration does not keep, or a value not of its
+        // shape, is refused, as the editor refuses it.
+        for bad in [
+            json!({"path": "editor.no_such_setting", "value": true}),
+            json!({"path": "editor.nerd_font_icons", "value": "yes"}),
+        ] {
+            let refused = orch.dispatch(a, "config.save", &bad).unwrap_err();
+            assert_eq!(code_of(&refused), Code::BadRequest);
+        }
+        // The release notes the editor was built with, as it has them.
+        let notes = orch.dispatch(a, "release.notes", &json!({})).unwrap();
+        let typed: crate::workspace_server::protocol::msg::ReleaseNotes =
+            serde_json::from_value(notes).unwrap();
+        assert_eq!(
+            typed.notes.map(|n| n.version),
+            crate::release_notes::latest().map(|(v, _)| v.to_string())
+        );
         orch.shutdown();
     }
 

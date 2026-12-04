@@ -166,7 +166,7 @@ fn insert_plugin_setting_default(
 ///
 /// `~` and `/` are escaped because a pointer says so; no config key contains
 /// either today, and a silently mangled pointer is worse than a pedantic one.
-fn json_pointer_for_dot_path(path: &str) -> String {
+pub(crate) fn json_pointer_for_dot_path(path: &str) -> String {
     json_pointer(path.split('.').filter(|s| !s.is_empty()))
 }
 
@@ -190,7 +190,11 @@ pub(crate) fn json_pointer<'a>(segments: impl IntoIterator<Item = &'a str>) -> S
 /// `save_changes_to_layer` validates writes against — and check the value
 /// survives unchanged. An unknown key is dropped by serde on the way through
 /// and fails here; so does a real key given the wrong type.
-fn pointer_is_a_real_setting(path: &str, pointer: &str, value: &serde_json::Value) -> bool {
+pub(crate) fn pointer_is_a_real_setting(
+    path: &str,
+    pointer: &str,
+    value: &serde_json::Value,
+) -> bool {
     if pointer.is_empty() {
         return false;
     }
