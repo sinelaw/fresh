@@ -5,7 +5,7 @@ import { listOf, found, some } from "./maybe.js";
 
 import { setClass, escapeHtml } from "./dom.js";
 import { layoutOf, measuring, layoutKey, rowsFrom, blockRows, blockOf, ignoreMark, applies, active, columnIn, byteAtColumn, rowEndOf } from "./layout.js";
-import { RowIndex, rowStart, settledTop, rowsDown, rowsUp, columnStart, columnOf, fractionOf, topAtFraction } from "./rows.js";
+import { RowIndex, rowStart, settledTop, rowsDown, rowsUp, columnStart, columnOf, fractionOf, topAtFraction, lineRows, rowsInto } from "./rows.js";
 import { byteLen } from "./utf8.js";
 import { clustersAround, widthFrom, wordCharAt, isPrintable, TAB } from "./clusters.js";
 import { shiftPos } from "./ot.js";
@@ -346,6 +346,11 @@ export function copyTab(v, to, index) {
  *   tabOf: Buffer[],
  *   hidden: Pane[],
  * } */
+
+// Each view's rows per line as a pane of two scrolled together last
+// counted them (Pane `lineRowsOf`), and what they were counted for.
+/** const lineRowsKept: WeakMap<View, {key: String, rows: Number[]}> */
+const lineRowsKept = new WeakMap();
 
 export class Pane {
   /** method constructor(editor: PaneEditor) => Undefined */
@@ -786,6 +791,74 @@ export class Pane {
     const x = layoutOf(buf.held, buf.decor, this.layoutOpts(v, g.width));
     v.index.use(layoutKey(x, buf.decor.layoutGen), v.opts.wrap);
     return x;
+  }
+
+  // View `v` (shown here) as one of two panes of one text scrolled
+  // together lines up (wasm.js `syncRows`), in pixels: each held line's
+  // height (its rows', or its block's in a document), its top and its
+  // height (a list of at most one: none while a document is not measured
+  // through).
+  /** method syncSide(v: View) => SyncSide[] */
+  syncSide(v) {
+    const L = v.buf.held;
+    const height = Math.round(this.size.h > 0 ? this.size.h : this.surfaceEl.clientHeight);
+    const li = Math.max(0, L.indexOf(v.top));
+    if (drawsDocument(v)) {
+      const ix = v.docIndex;
+      if (!ix.ready || ix.count !== L.count || ix.nextDirty(0) >= 0) return [];
+      return [{ rows: ix.heights(), top: Math.max(0, Math.round(ix.before(li) + v.topPx)), height }];
+    }
+    const { lh } = this.metrics();
+    const x = measuring(this.layoutFor(v));
+    const rows = this.lineRowsOf(v, x);
+    // In whole pixels, rounded where the rows add up to (so the lines'
+    // heights sum to the text's).
+    const px = (r) => Math.round(r * lh);
+    /** const heights: Number[] */
+    const heights = [];
+    let at = 0, above = 0;
+    rows.forEach((n, k) => {
+      heights.push(px(at + n) - px(at));
+      at += n;
+      if (k < blockOf(x, li)) above = at;
+    });
+    return [{ rows: heights, top: px(above + rowsInto(x, v.top)), height }];
+  }
+  // View `v` (shown here) scrolled so its top is at `top`, as `syncSide`
+  // measures it: where its top then is.
+  /** method syncTo(v: View, top: Number) => Number */
+  syncTo(v, top) {
+    const L = v.buf.held;
+    if (drawsDocument(v)) {
+      for (const at of v.docIndex.lineAt(top)) v.setDocTop(L.starts[at.line], at.px);
+      return top;
+    }
+    const { lh } = this.metrics();
+    const x = measuring(this.layoutFor(v));
+    const rows = this.lineRowsOf(v, x);
+    const row = Math.round(top / lh);
+    // The line drawn on that row, and how far into its rows.
+    let line = 0, first = 0;
+    for (let k = 0, at = 0; k < rows.length; at += rows[k], k++) {
+      if (rows[k] === 0) continue;
+      line = k;
+      first = at;
+      if (row < at + rows[k]) break;
+    }
+    const into = Math.max(0, Math.min(rows[line] - 1, row - first));
+    const b = into === 0 ? L.starts[line] : rowsDown(x, v.index, L.starts[line], into, false).top;
+    v.setTop(b);
+    return Math.round((first + rowsInto(x, b)) * lh);
+  }
+  // The rows each held line of view `v` takes in layout `x` (rows.js
+  // `lineRows`), kept while the text and its layout are as they were.
+  /** method lineRowsOf(v: View, x: TextLayout) => Number[] */
+  lineRowsOf(v, x) {
+    const key = `${layoutKey(x, v.buf.decor.layoutGen)}:${v.buf.version}:${x.L.count}:${v.folds.map((f) => `${f.start}-${f.end}`).join(",")}`;
+    for (const kept of found(lineRowsKept.get(v))) if (kept.key === key) return kept.rows;
+    const rows = lineRows(x);
+    lineRowsKept.set(v, { key, rows });
+    return rows;
   }
 
   // The rows from view `v`'s top, at most `n` (a long line drawn without

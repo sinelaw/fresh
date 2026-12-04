@@ -23,6 +23,7 @@ import { boxOf } from "./menu.js";
 
 import { asCommand, asArgCommand } from "./commands.js";
 import { listOf, found, some, none } from "./maybe.js";
+import { syncRows } from "./wasm.js";
 import { bufferHandle } from "./host.js";
 import { action, actionOf, SEPARATOR } from "./menu.js";
 import { cmd as menuRow, SEP, COMPOSE_TOGGLE } from "./menubar.js";
@@ -223,7 +224,8 @@ export class App {
     this.hoverProviders = [];
     this.history = { back: [], fwd: [] };
     this.scrollDriver = []; // the split the pointer scrolled last, if any (syncScroll)
-    this.scrollLinks = []; // [{a, b, aToB, bToA}]: splits scrolled together
+    /** this.scrollLinks: ScrollLink[] */
+    this.scrollLinks = []; // splits scrolled together
     this.killRing = [];
     this.metrics = { cw: 8, lh: 18 };
     this.status = "";
@@ -982,13 +984,26 @@ export class App {
 
   // ------------------------------------------------------------- scrolling together
 
+  // Two splits scrolled together (`linkScroll`): the line mapping each
+  // way, and where the last row sync left them (`syncRows`; none yet): the
+  // split that led, its top, and the top it gave the other.
+  /** type ScrollLink = {
+   *   a: Pane,
+   *   b: Pane,
+   *   aToB: (Number) => Number,
+   *   bToA: (Number) => Number,
+   *   last: RowSync | Null,
+   * } */
+  /** type RowSync = {driver: Pane, driverTop: Number, partnerTop: Number} */
+
   // After split `pane` drew view `v`: when it leads (the focused split, or
-  // one the pointer scrolled since), the other splits follow the line at
-  // its top — a split linked to it (a plugin's scroll-sync group: a
-  // comparison's two sides, or one file's source beside its document)
-  // always, through the link's line mapping (both held whole), whatever
-  // either is drawn as; else one showing the same buffer in source while
-  // Scroll Sync is on (the editor's same-buffer sync).
+  // one the pointer scrolled since), the other splits follow it — a split
+  // linked to it (a plugin's scroll-sync group) always, both held whole:
+  // one showing the same buffer (a file's source beside its document)
+  // lined up in visual rows (`syncRows`), a comparison's other side
+  // through the link's line mapping, at the line at its top; else one
+  // showing the same buffer in source while Scroll Sync is on (the
+  // editor's same-buffer sync), at the same top.
   syncScroll(pane, v) {
     if (pane !== (this.scrollDriver.at(0) ?? this.activePane)) return;
     for (const L of listOf(v.buf.text)) {
@@ -999,6 +1014,7 @@ export class App {
         for (const w of p.shown) {
           for (const M of listOf(w.buf.text)) {
             const links = this.scrollLinks.filter((k) => (k.a === pane && k.b === p) || (k.b === pane && k.a === p));
+            if (w.buf === v.buf && v.buf.full && links.slice(0, 1).some((k) => this.syncRows(k, pane, v, p, w))) continue;
             const tops = links.length > 0
               ? links.slice(0, v.buf.full && w.buf.full ? 1 : 0).map((k) => M.starts[Math.max(0, Math.min(M.count - 1, k.a === pane ? k.aToB(line) : k.bToA(line)))])
               : w.buf === v.buf && v.mode === "source" && w.mode === "source" && this.settings.flags.scroll_sync === true ? [v.top] : [];
@@ -1011,6 +1027,37 @@ export class App {
       }
     }
   }
+  // Link `k`'s two splits, showing one text laid out differently, lined
+  // up in visual rows as the editor lines its same-buffer pairs up
+  // (fresh-core `scroll_sync::partner_top`, through wasm.js `syncRows`):
+  // `pane` (showing `v`) and `p` (showing `w`). The one that moved since
+  // the last sync leads, else the one that led then; the other follows,
+  // never against the scroll. Whether both panes' rows were had (not for a
+  // document not measured through yet: the line mapping does then).
+  /** method syncRows(k: ScrollLink, pane: Pane, v: View, p: Pane, w: View) => Boolean */
+  syncRows(k, pane, v, p, w) {
+    for (const a of pane.syncSide(v)) {
+      for (const o of p.syncSide(w)) {
+        const activeLeads = listOf(k.last).every((l) => (l.driver === pane ? a.top !== l.driverTop || o.top === l.partnerTop : a.top !== l.partnerTop));
+        const driver = activeLeads ? pane : p, partner = activeLeads ? p : pane;
+        const d = activeLeads ? a : o, q = activeLeads ? o : a, shown = activeLeads ? w : v;
+        // (The leader's last tops, when it led the last sync too and has
+        // moved since: what "against the scroll" is measured from.)
+        const previous = listOf(k.last).filter((l) => l.driver === driver && l.driverTop !== d.top).map((l) => [l.driverTop, l.partnerTop]);
+        const leftLeads = k.a === driver;
+        const target = leftLeads ? syncRows(this.wasm, d, q, true, previous) : syncRows(this.wasm, q, d, false, previous);
+        let now = q.top;
+        if (target !== q.top) {
+          now = partner.syncTo(shown, target);
+          partner.scheduleRender();
+        }
+        k.last = some({ driver, driverTop: d.top, partnerTop: now });
+        return true;
+      }
+    }
+    return false;
+  }
+
   // Scroll splits `a` and `b` together through a line mapping (each
   // function takes a line of the buffer one shows and gives the other's);
   // returns the undo.
@@ -1021,7 +1068,8 @@ export class App {
    *   bToA: (Number) => Number,
    * ) => () => Undefined */
   linkScroll(a, b, aToB, bToA) {
-    const link = { a, b, aToB, bToA };
+    /** const link: ScrollLink */
+    const link = { a, b, aToB, bToA, last: none() };
     this.scrollLinks.push(link);
     return () => { this.scrollLinks = this.scrollLinks.filter((k) => k !== link); };
   }

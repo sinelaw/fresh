@@ -413,6 +413,41 @@ export function columnOf(x, idx, p) {
   return 0;
 }
 
+// ---------------------------------------------------------------- scrolling together
+
+// The rows each held line takes, virtual rows included (a block's on its
+// first line; none for its other lines, or for lines folded away): a
+// pane's layout as the editor's scroll sync lines two panes of one text
+// up by (wasm.js `syncRows`).
+/** function lineRows(x: TextLayout) => Number[] */
+export function lineRows(x) {
+  const L = x.L;
+  /** const out: Number[] */
+  const out = new Array(L.count).fill(0);
+  for (let li = 0; li < L.count;) {
+    let n = 0;
+    for (const _r of blockRows(x, li, L.starts[li], 0, walkCol(x), ignoreMark)) n++;
+    out[li] = n;
+    li = nextShown(x, li, blockLast(x, li));
+  }
+  return out;
+}
+// How many rows of its block are above the row starting at `top` (the
+// virtual rows above the block's first line drawn when the top is its
+// start, so none then).
+/** function rowsInto(x: TextLayout, top: Number) => Number */
+export function rowsInto(x, top) {
+  const L = x.L;
+  const li = blockOf(x, L.indexOf(top));
+  if (top === L.starts[li]) return 0;
+  let n = 0;
+  for (const r of blockRows(x, li, L.starts[li], 0, walkCol(x), ignoreMark)) {
+    if (r.kind === "text" && startOf(r) >= top) break;
+    n++;
+  }
+  return n;
+}
+
 // ---------------------------------------------------------------- the scrollbar
 
 // Where row `top` is in the held text, from 0 to 1: without wrapping by

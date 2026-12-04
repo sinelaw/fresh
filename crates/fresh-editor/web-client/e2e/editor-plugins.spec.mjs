@@ -25,6 +25,8 @@ const server = useServer({
   "toc.md": "# Title\n\nIntro.\n\n## Second\n\nMore.\n\n## Third\n\nEnd.\n",
   // Sections enough to scroll.
   "dual.md": Array.from({ length: 60 }, (_x, i) => `## Section ${i + 1}\n\nParagraph ${i + 1}.\n`).join("\n"),
+  // Sections of a paragraph long enough to wrap, its words naming it.
+  "rows.md": Array.from({ length: 40 }, (_x, i) => `## Part ${i + 1}\n\n${Array.from({ length: 30 }, (_y, k) => `p${i + 1}w${k + 1}`).join(" ")}\n`).join("\n"),
   // A tour of two steps on the project's files (code-tour's own format).
   ".fresh-tour.json": JSON.stringify({
     title: "Fixture tour", description: "Two stops", schema_version: "1.0",
@@ -563,6 +565,52 @@ test("markdown_compose's dual mode shows the source beside its document in the f
   await expect(group).toHaveCount(0);
   await expect(ed.activeTab).toHaveText(/dual\.md×$/);
   await expect(ed.rows.first()).toHaveText("Intro words.");
+  expect(ed.consoleErrors).toEqual([]);
+});
+
+test("markdown_compose's dual mode lines the wrapped source and its document up by visual rows: what the middle of one shows, the middle of the other does, whichever is scrolled", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await ed.open("rows.md");
+  await ed.command("Markdown: Toggle Source/Compose Dual Mode");
+  await expect(ed.status).toHaveText("Markdown: Source/Compose Dual Mode");
+  const panels = page.locator(".group-host .pane.panel");
+  await expect(panels).toHaveCount(2);
+  const [source, preview] = [panels.nth(0), panels.nth(1)];
+  await expect(source).toHaveClass(/active/);
+  // The source wraps: its paragraphs take rows of their own.
+  await ed.command("View: Toggle Line Wrap (Current Buffer)");
+  const doc = preview.locator(".surface.document .doc > .doc-content > .doc-body");
+  await expect(doc.locator("h2").first()).toHaveText(/Part 1$/);
+  // The part shown at the middle of a pane: its paragraph's words, or its
+  // heading, name it.
+  const middlePart = (pane) => pane.evaluate((el) => {
+    const surface = el.querySelector(".surface");
+    const r = surface.getBoundingClientRect();
+    for (let dy = 0; dy < r.height / 2; dy += 4) {
+      for (const y of [r.top + r.height / 2 + dy, r.top + r.height / 2 - dy]) {
+        const hit = document.elementFromPoint(r.left + r.width / 2, y);
+        // (One block or row: not a container of many.)
+        const text = hit?.textContent ?? "";
+        const m = /(?:p(\d+)w\d+|Part (\d+))/.exec(text);
+        if (m !== null && text.length < 400 && surface.contains(hit)) return Number(m[1] ?? m[2]);
+      }
+    }
+    return -1;
+  });
+  // The source scrolled (the pointer's wheel over it): the document
+  // follows, the same part at the middle of both.
+  await source.locator(".surface").hover();
+  await page.mouse.wheel(0, 900);
+  const together = async () => {
+    const [a, b] = [await middlePart(source), await middlePart(preview)];
+    return a === b ? a : -1;
+  };
+  await expect.poll(together).toBeGreaterThan(3);
+  // Further on, and the document scrolled in turn: the source follows it.
+  await page.mouse.wheel(0, 900);
+  await preview.locator(".surface").hover();
+  await page.mouse.wheel(0, 1200);
+  await expect.poll(together).toBeGreaterThan(8);
   expect(ed.consoleErrors).toEqual([]);
 });
 
