@@ -264,6 +264,10 @@ impl Doc {
             line_ending: self.buffer.line_ending().display_name().to_string(),
             readonly: self.readonly,
             binary: self.buffer.is_binary(),
+            copy_of: self
+                .copy_of
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
         }
     }
 

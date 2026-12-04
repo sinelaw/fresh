@@ -486,6 +486,55 @@ mod tests {
         orch.shutdown();
     }
 
+    /// A file that changed on disk after its unsaved text was kept comes
+    /// back as an untitled copy, and says so wherever a client meets it
+    /// (`doc.unshown`, its info), until it is saved as a file of its own.
+    #[test]
+    fn a_copy_of_a_file_changed_on_disk_says_whose_copy_it_is() {
+        let (data, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let file = root.path().join("a.txt");
+        std::fs::write(&file, ORIGINAL).unwrap();
+        {
+            let orch = server(data.path());
+            let c = client(&orch, root.path());
+            let doc = call(&orch, c, "doc.open", json!({"path": "a.txt"}))["doc"].clone();
+            call(
+                &orch,
+                c,
+                "doc.edit",
+                json!({"doc": doc, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": "UNSAVED "}]}),
+            );
+            orch.shutdown();
+        }
+        std::fs::write(&file, "changed meanwhile\n").unwrap();
+
+        let orch = server(data.path());
+        let c = client(&orch, root.path());
+        let unshown = call(&orch, c, "doc.unshown", json!({}))["docs"].clone();
+        let file_name = file.to_string_lossy().into_owned();
+        assert_eq!(unshown.as_array().unwrap().len(), 1);
+        assert_eq!(unshown[0]["path"], Value::Null);
+        assert_eq!(unshown[0]["copy_of"], json!(file_name));
+        let n = unshown[0]["untitled"].clone();
+        let copy = call(&orch, c, "doc.open", json!({"untitled": n}));
+        assert_eq!(copy["copy_of"], json!(file_name));
+        assert_eq!(copy["modified"], json!(true));
+        assert_eq!(text(&orch, c, &copy), "UNSAVED original\n");
+
+        let saved = call(
+            &orch,
+            c,
+            "doc.save_as",
+            json!({"doc": copy["doc"], "path": root.path().join("b.txt").to_string_lossy()}),
+        );
+        assert_eq!(saved["copy_of"], Value::Null, "saved: a file of its own");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "changed meanwhile\n"
+        );
+        orch.shutdown();
+    }
+
     /// A server that dies without stopping (its lease let go, its entries
     /// still held under it) leaves what it last wrote for the next one.
     #[test]

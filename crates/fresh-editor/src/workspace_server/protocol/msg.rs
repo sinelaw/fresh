@@ -630,6 +630,11 @@ pub struct DocInfo {
     /// Its file is not text: shown, never edited.
     #[serde(default, deserialize_with = "null_default")]
     pub binary: bool,
+    /// The file this untitled document is an unsaved copy of, beside it:
+    /// restored from recovery after that file changed on disk. Until it is
+    /// saved.
+    #[serde(default, deserialize_with = "null_default")]
+    pub copy_of: Option<String>,
 }
 
 /// The text between two byte offsets, and the version it is of.
