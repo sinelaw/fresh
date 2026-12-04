@@ -8,6 +8,8 @@ import { test, expect, useServer, Editor } from "./fixtures.mjs";
 const server = useServer({
   "gutter.txt": "one\ntwo\nthree\nfour\n", "grep.txt": "a Needle here\na needle there\n",
   "compare-left.txt": "alpha\nbeta\ngamma\ndelta\n", "compare-right.txt": "alpha\nBETA\ngamma\ndelta\nepsilon\n",
+  // A file in a folder of its own, picked by browsing into it.
+  "pick-dir/chosen.txt": "alpha\nbeta\n",
   // audit_mode's review and side-by-side diff, and live_diff, each on a
   // file of its own (changed on disk, or in its buffer, by its test).
   "a-review.txt": Array.from({ length: 12 }, (_x, i) => `line ${i + 1}\n`).join(""),
@@ -235,7 +237,8 @@ test("compare_files shows two files side by side, diffed by the server; steps th
   const ed = new Editor(page, server());
   await ed.open("main.rs");
   // From the palette (its command opens prompts of its own): the two
-  // files, each picked from the Open File list.
+  // files, each picked with the editor's file browser, which the server
+  // hosts, by its name typed.
   const menu = await ed.openMenu("View");
   await ed.menuItem(menu, "Command Palette…").click();
   await ed.type("Compare Files...");
@@ -243,8 +246,8 @@ test("compare_files shows two files side by side, diffed by the server; steps th
   await ed.press("Enter");
   for (const [label, file] of [[/^Compare \(left file\)/, "compare-left.txt"], [/^Compare with \(right file\)/, "compare-right.txt"]]) {
     await expect(ed.prompt.locator(".label")).toHaveText(label);
+    await expect(ed.prompt.locator("#prompt-browser")).toContainText(file);
     await ed.type(file);
-    await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText(file);
     await ed.press("Enter");
   }
   // One tab over two panels, each the file's own buffer.
@@ -284,6 +287,40 @@ test("compare_files shows two files side by side, diffed by the server; steps th
   expect(ed.consoleErrors).toEqual([]);
 });
 
+test("pickFile browses folder by folder with the editor's file browser: into a folder, a file there chosen", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await ed.open("main.rs");
+  const menu = await ed.openMenu("View");
+  await ed.menuItem(menu, "Command Palette…").click();
+  await ed.type("Compare Files...");
+  await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText("Compare Files...");
+  await ed.press("Enter");
+  // The browser the server hosts, in the prompt's place for a list: the
+  // active file's folder, its folders and files in rows of cells.
+  await expect(ed.prompt.locator(".label")).toHaveText(/^Compare \(left file\)/);
+  const browser = ed.prompt.locator("#prompt-browser");
+  await expect(browser).toContainText("main.rs");
+  await expect(ed.prompt.locator(".list .item")).toHaveCount(0);
+  // A folder's row double-clicked: its files, the prompt's text empty.
+  await browser.locator(".row", { hasText: "pick-dir/" }).dblclick();
+  await expect(browser).toContainText("chosen.txt");
+  await expect(browser).not.toContainText("main.rs");
+  // Its file filtered to by name, and chosen.
+  await ed.type("chos");
+  await ed.press("Enter");
+  // The second pick starts from the active file's folder again; Escape
+  // gives it up, and the plugin with it.
+  await expect(ed.prompt.locator(".label")).toHaveText(/^Compare with \(right file\)/);
+  await expect(browser).toContainText("compare-right.txt");
+  await ed.type("compare-right.txt");
+  await ed.press("Enter");
+  const group = page.locator(".group-host");
+  await expect(group.locator(":scope > .tabs .tab.active")).toHaveText("chosen.txt ↔ compare-right.txt×");
+  await ed.command("Compare: Close");
+  await expect(group).toHaveCount(0);
+  expect(ed.consoleErrors).toEqual([]);
+});
+
 test("code-tour opens a tour in the dock: its steps, the step's prose as markdown, its file at its lines; steps on and closes", async ({ page }) => {
   // Wide enough for the steps rail beside the prose (the plugin shows it
   // from 110 columns).
@@ -291,15 +328,16 @@ test("code-tour opens a tour in the dock: its steps, the step's prose as markdow
   const ed = new Editor(page, server());
   await ed.open("main.rs");
   // From the palette (its command opens a prompt of its own): the tour
-  // file, a dotfile, picked from the Open File list.
+  // file, a dotfile (the plugin shows hidden files), picked with the
+  // editor's file browser.
   const menu = await ed.openMenu("View");
   await ed.menuItem(menu, "Command Palette…").click();
   await ed.type("Tour: Load Definition...");
   await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText("Tour: Load Definition...");
   await ed.press("Enter");
   await expect(ed.prompt.locator(".label")).toHaveText(/^Enter tour file path:/);
+  await expect(ed.prompt.locator("#prompt-browser")).toContainText(".fresh-tour.json");
   await ed.type(".fresh-tour.json");
-  await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText(".fresh-tour.json");
   await ed.press("Enter");
   // The dock: the server's panel, with the steps rail and the first
   // step's prose, its markdown rendered (the heading without its #, the

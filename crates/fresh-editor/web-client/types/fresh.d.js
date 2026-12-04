@@ -1597,6 +1597,10 @@
  *   open: (String) => Undefined,
  *   openAt: (String, Number, Number) => Undefined,
  *   focus: () => Undefined,
+ *   metrics: () => {cw: Number, lh: Number},
+ *   themeKey: () => String,
+ *   activeFile: () => String[],
+ *   report: (String) => Undefined,
  * } */
 
 // An operation's outcome (rpc.js `attempt`): its answer, or the server's

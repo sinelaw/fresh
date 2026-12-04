@@ -2100,17 +2100,11 @@ export class EditorPlugins {
         }
         return false;
       },
-      // A file picked in this client's Open File list (the editor's own
-      // file browser is the terminal's), which lists the workspace's
-      // files: its absolute path, none when given up. `showHidden` offers
-      // the hidden files git does not track too; a `directory` other than
-      // the workspace's folder is refused.
-      // A file picked from the workspace's (from `directory`'s, relative to
-      // the workspace's root), as its absolute path.
-      pickFile: async (label, directory, showHidden) => {
-        const dir = pathJoin([ed.root(), directory ?? ""]);
-        return (await ed.prompt.pickFile(label, showHidden === true, dir)).map((p) => pathJoin([dir, p])).at(0) ?? null;
-      },
+      // A file picked with the editor's own file browser, as the server
+      // hosts it: folder by folder from `directory` (relative: under the
+      // workspace's root; none: the active file's folder), hidden files
+      // shown as `showHidden` says; its absolute path, none when given up.
+      pickFile: async (label, directory, showHidden) => (await ed.prompt.pickFile(label, orNull(directory), orNull(showHidden))).at(0) ?? null,
       // This client is one window, and is never started by `fresh --diff`.
       activeWindow: () => windowOf(this.editor),
       diffLaunch: () => [],

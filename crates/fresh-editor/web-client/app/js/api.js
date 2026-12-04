@@ -195,9 +195,10 @@ export const shown = (app, id) => app.ui.shown(id);
 export const menu = (app, items, at) => app.ui.menu(items, at);
 // Pick from a list: a PickOptions (types/fresh.d.js).
 export const pick = (app, o) => app.prompt.open(o);
-// Pick a file of the workspace, searched as it is typed: its path (a list
-// of at most one: none when given up).
-export const pickFile = (app, title) => app.prompt.pickFile(title, false, null);
+// Pick a file with the editor's file browser, folder by folder from the
+// active file's: its absolute path (a list of at most one: none when given
+// up).
+export const pickFile = (app, title) => app.prompt.pickFile(title, null, null);
 // Ask for text (an AskOptions): resolves with it (none: given up).
 export const input = (app, o) => app.prompt.ask(o);
 // Ask yes or no: (title, yes label) -> Promise<boolean>.

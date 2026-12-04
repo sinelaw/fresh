@@ -47,7 +47,7 @@ const TERMINAL_COMMANDS = new Set(["terminal.toggle", "view.nextTab", "view.prev
  *   ctrlKey: Boolean,
  *   altKey: Boolean,
  * ) => String */
-function keyNamed(key, code, shiftKey, ctrlKey, altKey) {
+export function keyNamed(key, code, shiftKey, ctrlKey, altKey) {
   let k = found(KEY_NAMES.get(key)).at(0) ?? key;
   // A digit is named by its key, shifted or not (Shift+1 is "S-1", not "!").
   if (/^Digit\d$/.test(code)) k = code.slice(5);

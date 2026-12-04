@@ -174,6 +174,10 @@ async function main() {
     open: (path) => { openInTab(path, null, 1); },
     openAt: (path, line, column) => { openInTab(path, line, column); },
     focus: () => { app.focusPane(app.activePane); },
+    metrics: () => app.metrics,
+    themeKey: () => app.themeKey,
+    activeFile: () => app.activePane.shown.slice(0, 1).flatMap((v) => filePath(v.buf.origin)),
+    report: (text) => { app.report(text); },
   };
   // The panel kit: give the keyboard back, and redraw the panes when the
   // dock takes or gives room.

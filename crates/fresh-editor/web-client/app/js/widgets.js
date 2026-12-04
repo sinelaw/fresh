@@ -85,10 +85,16 @@ function runText(b, text) {
   if (plain !== "") b.leaf("span", "", "", plain);
 }
 
-// Frame `f` (cells `cw` px wide): its rows of runs, and its caret.
-/** function frameView(b: Builder, f: WidgetFrame, cw: Number) => Undefined */
-function frameView(b, f, cw) {
-  f.rows.forEach((runs, i) => {
+// A frame's rows of runs and its caret (none: it shows none), cells `cw`
+// px wide: a widget panel's, or the file browser's (file_browser.js).
+/** function frameView(
+ *   b: Builder,
+ *   rows: WidgetRun[][],
+ *   cursor: Number[] | Null,
+ *   cw: Number,
+ * ) => Undefined */
+export function frameView(b, rows, cursor, cw) {
+  rows.forEach((runs, i) => {
     b.open("div", `r${i}`, "row");
     runs.forEach((r, k) => {
       b.open("span", `s${k}`, "");
@@ -99,7 +105,7 @@ function frameView(b, f, cw) {
     });
     b.close();
   });
-  for (const [x, y] of listOf(f.cursor)) {
+  for (const [x, y] of listOf(cursor)) {
     b.leaf("div", "caret", "caret", "");
     b.style("left", `${x * cw}px`);
     b.style("top", `calc(${y} * var(--lh))`);
@@ -135,6 +141,69 @@ function widgetRequest(plugin, panel, o) {
     case "widget.floating": return rpc(o.op, { plugin, panel, ...o.args });
     case "widget.tick": return rpc(o.op, { plugin, panel, ...o.args });
   }
+}
+
+// The pointer over `el`, which draws a frame of cells `cw()` px wide, sent
+// as the server takes it (`send`): a press, a move into another cell, the
+// release, the wheel; the context menu is the frame's, not the page's.
+/** function listenPointer(
+ *   el: El,
+ *   cw: () => Number,
+ *   send: (PointerInput) => Undefined,
+ * ) => Undefined */
+export function listenPointer(el, cw, send) {
+  // The cell under the pointer, in the box (outside it, a cell off its
+  // edge: a drag let go there is let go off every row).
+  const cell = (e) => {
+    const r = el.getBoundingClientRect();
+    const lh = parseFloat(getComputedStyle(el).lineHeight) || 1;
+    return { x: Math.floor((e.clientX - r.left) / cw()), y: Math.floor((e.clientY - r.top) / lh) };
+  };
+  // (`button` and `clicks` for a press or release, `delta` and `axis` for
+  // a wheel: "" and 0 for the others, as the server takes them.)
+  /** const pointer: (DomEvent<El>, String, String, Number, Number, String) => Undefined */
+  const pointer = (e, kind, button, clicks, delta, axis) => {
+    const { x, y } = cell(e);
+    send({ kind, x, y, button, clicks, delta, axis, ctrl: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey });
+  };
+  // The cell the pointer was last reported over: a move into another cell
+  // is reported.
+  let hovered = "";
+  /** const moved: (DomEvent<El>) => Undefined */
+  const moved = (e) => {
+    const { x, y } = cell(e);
+    const at = `${x},${y}`;
+    if (at === hovered) return;
+    hovered = at;
+    pointer(e, "move", "", 0, 0, "");
+  };
+  // A press holds the pointer until it is let go, wherever it goes (a row
+  // or a card dragged, a text selection): its moves and its release are
+  // the frame's, as the tree's capture has them.
+  el.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    pointer(e, "press", buttonOf(e), Math.max(1, e.detail), 0, "");
+    /** const away: (DomEvent<El>) => Undefined */
+    const away = (m) => { if (m.target === null || !el.contains(m.target)) moved(m); };
+    /** const up: (DomEvent<El>) => Undefined */
+    const up = (u) => {
+      window.removeEventListener("mousemove", away);
+      window.removeEventListener("mouseup", up);
+      pointer(u, "release", buttonOf(u), 0, 0, "");
+    };
+    window.addEventListener("mousemove", away);
+    window.addEventListener("mouseup", up);
+  });
+  el.addEventListener("mousemove", moved);
+  el.addEventListener("mouseleave", () => { hovered = ""; });
+  el.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const horizontal = e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY);
+    const amount = horizontal ? (e.deltaX || e.deltaY) : e.deltaY;
+    pointer(e, "wheel", "", 0, Math.sign(amount) * 3, horizontal ? "horizontal" : "vertical");
+  }, { passive: false });
+  el.addEventListener("contextmenu", (e) => { e.preventDefault(); e.stopPropagation(); });
 }
 
 // Operation `o` as the server takes it, `frame` the panel's last: a
@@ -310,10 +379,6 @@ export class WidgetPanels {
     // the panel and its cell width, and the tree drawing it.
     /** this.drawing: Map<El, Drawing> */
     this.drawing = new Map();
-    // The cell the pointer was last reported over (a move into another
-    // cell is reported).
-    /** this.hovered: String */
-    this.hovered = "";
     // The tree backend an element draws through: the page's (the tests
     // draw on the memory backend).
     /** this.backendOf: (El) => Backend */
@@ -433,59 +498,8 @@ export class WidgetPanels {
     }
     if (had !== undefined) return;
     /** const d: Drawing */
-    const d = { panel: [p], cw, ui: mount(this.backendOf(el), (b) => { for (const q of d.panel) for (const f of listOf(q.frame)) frameView(b, f, d.cw); }) };
+    const d = { panel: [p], cw, ui: mount(this.backendOf(el), (b) => { for (const q of d.panel) for (const f of listOf(q.frame)) frameView(b, f.rows, f.cursor, d.cw); }) };
     this.drawing.set(el, d);
-    // The cell under the pointer, in the panel's box (outside it, a cell
-    // off its edge: a drag let go there is let go off every row).
-    const cell = (e) => {
-      const r = el.getBoundingClientRect();
-      const lh = parseFloat(getComputedStyle(el).lineHeight) || 1;
-      return { x: Math.floor((e.clientX - r.left) / d.cw), y: Math.floor((e.clientY - r.top) / lh) };
-    };
-    // (`button` and `clicks` for a press or release, `delta` and `axis`
-    // for a wheel: "" and 0 for the others, as the server takes them.)
-    /** const pointer: (DomEvent<El>, String, String, Number, Number, String) => Undefined */
-    const pointer = (e, kind, button, clicks, delta, axis) => {
-      const { x, y } = cell(e);
-      /** const input: PointerInput */
-      const input = { kind, x, y, button, clicks, delta, axis, ctrl: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey };
-      for (const q of d.panel) if (q.mounted) q.send({ op: "widget.pointer", args: { input } });
-    };
-    // A move into another cell is reported.
-    /** const moved: (DomEvent<El>) => Undefined */
-    const moved = (e) => {
-      const { x, y } = cell(e);
-      const at = `${x},${y}`;
-      if (at === this.hovered) return;
-      this.hovered = at;
-      pointer(e, "move", "", 0, 0, "");
-    };
-    // A press holds the pointer until it is let go, wherever it goes (a
-    // row or a card dragged, a text selection): its moves and its release
-    // are the panel's, as the tree's capture has them.
-    el.addEventListener("mousedown", (e) => {
-      e.preventDefault();
-      pointer(e, "press", buttonOf(e), Math.max(1, e.detail), 0, "");
-      /** const away: (DomEvent<El>) => Undefined */
-      const away = (m) => { if (m.target === null || !el.contains(m.target)) moved(m); };
-      /** const up: (DomEvent<El>) => Undefined */
-      const up = (u) => {
-        window.removeEventListener("mousemove", away);
-        window.removeEventListener("mouseup", up);
-        pointer(u, "release", buttonOf(u), 0, 0, "");
-      };
-      window.addEventListener("mousemove", away);
-      window.addEventListener("mouseup", up);
-    });
-    el.addEventListener("mousemove", moved);
-    el.addEventListener("mouseleave", () => { this.hovered = ""; });
-    el.addEventListener("wheel", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const horizontal = e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY);
-      const amount = horizontal ? (e.deltaX || e.deltaY) : e.deltaY;
-      pointer(e, "wheel", "", 0, Math.sign(amount) * 3, horizontal ? "horizontal" : "vertical");
-    }, { passive: false });
-    el.addEventListener("contextmenu", (e) => { e.preventDefault(); e.stopPropagation(); });
+    listenPointer(el, () => d.cw, (input) => { for (const q of d.panel) if (q.mounted) q.send({ op: "widget.pointer", args: { input } }); });
   }
 }
