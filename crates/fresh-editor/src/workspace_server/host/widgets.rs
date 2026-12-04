@@ -737,14 +737,11 @@ impl Widgets {
 /// The parts of a spec this host does not draw, refused before it is
 /// mounted.
 fn refuse_spec(spec: &WidgetSpec) -> Result<()> {
-    match spec {
-        WidgetSpec::WindowEmbed { .. } => {
-            return Err(err(
-                Code::Unsupported,
-                "a window embed shows an editor window, which a widget panel here has none of",
-            ))
-        }
-        _ => {}
+    if let WidgetSpec::WindowEmbed { .. } = spec {
+        return Err(err(
+            Code::Unsupported,
+            "a window embed shows an editor window, which a widget panel here has none of",
+        ));
     }
     spec.children().try_for_each(refuse_spec)
 }

@@ -50,7 +50,7 @@ enum Source {
     /// A document of the client's workspace, as it is now.
     Doc(u64),
     /// A buffer of the client's own: the text it last sent.
-    Text(TextBuffer),
+    Text(Box<TextBuffer>),
 }
 
 /// `f` of pane `pane`'s text as it is now (none: the pane has no source, or
@@ -200,7 +200,7 @@ impl Composites {
                     docs(doc, &mut |_| {})?;
                     Source::Doc(doc)
                 }
-                msg::CompositeSource::Text(t) => Source::Text(text_buffer(t)),
+                msg::CompositeSource::Text(t) => Source::Text(Box::new(text_buffer(t))),
             });
         }
         let line_counts = line_counts(&mut sources, docs);
@@ -235,7 +235,7 @@ impl Composites {
     pub fn set_source(&self, client: u64, r: msg::CompositeSourceText) -> Result<()> {
         self.with(client, r.composite, |c| match c.sources.get_mut(r.pane) {
             Some(s @ Source::Text(_)) => {
-                *s = Source::Text(text_buffer(r.text));
+                *s = Source::Text(Box::new(text_buffer(r.text)));
                 Ok(())
             }
             Some(Source::Doc(doc)) => Err(err(
