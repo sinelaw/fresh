@@ -33,6 +33,7 @@ pub mod recovery;
 pub mod registry;
 pub mod root;
 pub mod scratch;
+pub mod session_config;
 pub mod settings;
 pub mod skins;
 pub mod terminal;

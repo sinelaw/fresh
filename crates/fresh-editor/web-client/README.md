@@ -285,7 +285,9 @@ this client's cell size in device pixels, and placed
 (`placeProgramImage`) over the blank virtual lines the editor adds for
 it: `app/js/view.js` draws it over the rows where the editor places it.
 `getConfig` is the editor's configuration for the
-workspace (`config.get`), and `getKeybindingLabel` the editor's labels
+workspace with this client's session over it (`config.get`; `setSetting`
+is `config.set`, a declared settings field `config.declare`, and
+`getPluginConfig` reads the plugin's settings from the same), and `getKeybindingLabel` the editor's labels
 (`keymap.get`'s `labels`, and a mode's from `keys.parse`). The editor's
 own marks of unsaved changes (a gutter bar and a scrollbar mark on each
 line that differs from the saved file) are drawn here too
@@ -490,18 +492,22 @@ Operations:
   keep theirs, set by the editor's own setter
   (`registry::set_plugin_state`); a server that keeps no workspaces, or a
   workspace not kept, refuses them
-- `view_state.get` (`{doc}`): the view state kept for a document's file —
-  its cursors, scroll and folds, the editor's `SerializedFileState` — as
-  the editor keeps it per file (`file_states/` in its data folder, its
-  `PersistedFileWorkspace`, which the terminal editor reads when it opens
-  the file), `{state}` (null: none kept, or an untitled document): its
-  positions within the text, and each fold resolved against the text as
-  the editor resolves a restored fold (moved with its header line's text,
-  or dropped); `view_state.set` (`{doc, state}`): kept there, each fold's
-  header text taken from the document (`src/workspace_server/host/view_state.rs`).
-  The client reads a file's as its document opens and puts it on the
-  file's first view, and writes a view's a moment after it changes
-  (`app/js/view_state.js`)
+- `view_state.get` (`{doc}`): the view state kept for a document — its
+  cursors, scroll and folds, the editor's `SerializedFileState` — as the
+  editor keeps it: a file's per file (`file_states/` in its data folder,
+  its `PersistedFileWorkspace`, which the terminal editor reads when it
+  opens the file); an untitled document's as the editor keeps an unnamed
+  buffer's for hot exit, by its unsaved text's recovery entry
+  (`__unnamed__<id>`, in the same store), so it comes back with the text
+  after a restart and goes with the entry. `{state}` (null: none kept):
+  its positions within the text, and each fold resolved against the text
+  as the editor resolves a restored fold (moved with its header line's
+  text, or dropped); `view_state.set` (`{doc, state}`): kept there, each
+  fold's header text taken from the document
+  (`src/workspace_server/host/view_state.rs`). The client reads a
+  document's as it opens and puts it on its first view (a second view of
+  it starts at the top, as a new split's does in the terminal editor), and
+  writes a view's a moment after it changes (`app/js/view_state.js`)
 - `global_state.get`: the plugins' global state (`editor.getGlobalState`),
   `{state: {plugin: {key: value}}}`, read from the editor's data folder as
   it is now, and `global_state.set` (`{plugin, key, value}`; null
@@ -644,7 +650,20 @@ Operations:
     is no pick: the browser stays open, as the editor's does.
     `browse.close` (`{}`) lets it go.
 - `config.get`: the editor's whole configuration as it resolves it for the
-  workspace viewed (`{config}`, the plugin API's `getConfig()`)
+  workspace viewed, with the client's session laid over it as the editor
+  lays its own (`lay_session_settings`: its plugins' `setSetting`s, then
+  the defaults of the settings fields they declared): `{config}`, the
+  plugin API's `getConfig()`, its `plugins.<name>.settings` the plugin's
+  `getPluginConfig()`. `keymap.get`, `settings.get` and
+  `config.indentation` read the same
+- `config.set` (`{path, value}`): a plugin's `setSetting`, for the
+  client's session, checked as the editor checks it (refused when it makes
+  no configuration); `config.declare` (`{plugin, field, default}`): a
+  settings field a plugin declared (`defineConfigX`), its default laid
+  under the plugin's settings when the configuration sets none. Each
+  answers `{config}` as `config.get` now would; the client's plugins read
+  that from then on (`src/workspace_server/host/session_config.rs`). A
+  client's session goes with it
 - `config.indentation` (`{path, language}`, each optional): a buffer's
   indentation as the editor resolves it when it opens one (the file's
   `.editorconfig`, else the language's settings, else the editor's):
@@ -652,7 +671,9 @@ Operations:
 - `config.save` (`{path, value}`): a plugin's `saveSetting`, a setting by
   its dotted path (`plugins.welcome_screen.settings.show_on_startup`) written to the user's config
   file as the editor writes it (`Editor::persist_config_pointer`); a path
-  that names no setting is refused. Every client hears `settings.changed`
+  that names no setting is refused. A session's value there (`config.set`)
+  is superseded, every client's, as a save supersedes the editor's. Every
+  client hears `settings.changed`
 - `release.notes` (`{}`): the latest release's notes, as the editor's
   `releaseNotes()` gives them (`{notes}`: `{version, markdown}`, or null)
 - `help.manual` (`{}`): the editor's manual as its Help shows it

@@ -280,7 +280,10 @@ pub fn editor_tick(
     Ok(needs_render)
 }
 
-pub(crate) use editor_init::{json_pointer_for_dot_path, pointer_is_a_real_setting};
+pub(crate) use editor_init::{
+    json_pointer_for_dot_path, lay_session_settings, pointer_is_a_real_setting, with_setting,
+    DeclaredDefault, RuntimeSettings,
+};
 pub(crate) use path_utils::{normalize_path, resolve_prompt_path, ExplorerRoot};
 pub(crate) use toggle_actions::persist_config_pointer_in;
 

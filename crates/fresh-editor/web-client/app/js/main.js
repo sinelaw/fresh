@@ -357,6 +357,9 @@ async function main() {
     workspaces: () => app.orchestrator.list,
     root: () => app.root,
     editorConfig: () => app.editorConfig,
+    // The configuration with this session's over it, as the server
+    // answered a change of the session (`config.set`, `config.declare`).
+    useConfig: (config) => { app.editorConfig = config; },
     // The page opened naming a file (`?open=`): the editor's file launch.
     fileLaunch: () => queryParam("open") !== null,
     keyLabelIn: (command, mode) => keyboard.editorKeymap.labels[command]?.[mode] ?? null,

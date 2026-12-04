@@ -34,14 +34,16 @@ export function failure(e) { return String(e); }
 /** function onFailure<T>(p: Promise<T>, f: (String) => Undefined) => Undefined */
 export function onFailure(p, f) { p.then((_x) => undefined).catch((e) => { f(failure(e)); }); }
 
-// Operations that change documents or files. A client's are sent one at a
-// time, each once the one before it is answered, so the server applies them
-// in the order the client made them (a close and the reopen after it, an
-// edit and the save after it). Reads, searches and language-server requests
-// go at once.
+// Operations that change documents, files or the configuration. A client's
+// are sent one at a time, each once the one before it is answered, so the
+// server applies them in the order the client made them (a close and the
+// reopen after it, an edit and the save after it, a session's setting and
+// the save of it after). Reads, searches and language-server requests go at
+// once.
 const ORDERED = new Set([
   "doc.new", "doc.open", "doc.close", "doc.edit", "doc.save", "doc.save_as", "doc.reload", "doc.set",
   "fs.write", "fs.create", "fs.rename", "fs.delete", "fs.copy", "workspace.trust", "view_state.set",
+  "config.set", "config.declare", "config.save",
 ]);
 // Settles once the last ordered operation is answered (or refused).
 let ordered = Promise.resolve(undefined);

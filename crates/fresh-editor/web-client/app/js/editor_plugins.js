@@ -516,21 +516,6 @@ function rowByte(L, pos) {
   return i < 0 ? [] : [[i, pos - L.starts[i]]];
 }
 
-// `value` at `path` in `o` (an object: none, nothing set), the objects on
-// the way made where missing.
-/** function setAt(o: PluginValue, path: String[], value: PluginValue) => Undefined */
-function setAt(o, path, value) {
-  const v = viewOf(o);
-  if (v.kind !== "object" || path.length === 0) return;
-  const k = path[0];
-  if (path.length === 1) { v.fields[k] = value; return; }
-  const next = fieldOf(v.fields, k).kind === "object" ? found(v.fields[k]) : [fromJson(noProps())];
-  for (const n of next) {
-    v.fields[k] = n;
-    setAt(n, path.slice(1), value);
-  }
-}
-
 function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${failure(e)}`); }
 
 // What the plugins ask of the editor they run in (main.js): its buffers,
@@ -555,6 +540,7 @@ function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${f
  *   workspaces: () => WorkspaceEntry[],
  *   root: () => String,
  *   editorConfig: () => EditorConfig,
+ *   useConfig: (EditorConfig) => Undefined,
  *   fileLaunch: () => Boolean,
  *   keyLabelIn: (String, String) => String | Null,
  *   pluginAction: (String, String) => Undefined,
@@ -715,21 +701,6 @@ export class EditorPlugins {
     // they load and written back as it is set.
     /** this.globalState: Map<String, Map<String, PluginValue>> */
     this.globalState = new Map();
-    // The settings the plugins set for this session (`setSetting`), by
-    // their dotted path, in the order set: the editor's runtime layer,
-    // over the configuration `getConfig` answers, never written to the
-    // user's file.
-    /** this.runtimeSettings: Map<String, PluginValue> */
-    this.runtimeSettings = new Map();
-    // The settings the plugins saved to the user's file (`saveSetting`),
-    // by their dotted path: over the configuration at once, as the editor
-    // sets one in memory before it writes it, until the configuration the
-    // server sends after the write holds it; and the writes of each not
-    // yet answered.
-    /** this.savedSettings: Map<String, PluginValue> */
-    this.savedSettings = new Map();
-    /** this.settingWrites: Map<String, Number> */
-    this.settingWrites = new Map();
     // The latest release's notes (`releaseNotes`), read as the plugins
     // load (none: this build has none).
     /** this.releaseNotes: ReleaseNotes | Null */
@@ -740,10 +711,6 @@ export class EditorPlugins {
     /** this.programImages: Map<Number, ProgramImage> */
     this.programImages = new Map();
     this.nextImage = 0;
-    // The config fields the plugins declared (`defineConfigMap`): plugin ->
-    // field -> its default.
-    /** this.configDefaults: Map<String, Map<String, PluginValue>> */
-    this.configDefaults = new Map();
     // The buffers whose cursor's line carries a plugin's overlay
     // (`setCursorLineOverlay`): buffer id -> its style.
     /** this.cursorLines: Map<Number, Style> */
@@ -873,14 +840,17 @@ export class EditorPlugins {
     else this.apply(plugin, what, async () => { f(); });
   }
 
-  // The editor's configuration as a plugin reads it: the server's, with
-  // the settings set for this session over it, each at its path.
-  /** method configNow() => PluginValue */
-  configNow() {
-    const config = parsed(JSON.stringify(this.editor.editorConfig()));
-    for (const [path, value] of this.runtimeSettings) setAt(config, path.split("."), value);
-    for (const [path, value] of this.savedSettings) setAt(config, path.split("."), value);
-    return config;
+  // A change of this client's session over the configuration
+  // (`config.set`: a plugin's `setSetting`; `config.declare`: a settings
+  // field it declared), made by the server as the editor makes it in its
+  // own, in the order asked: the configuration it answers, layered there,
+  // is the one the plugins read from then on. A refusal is said by `failed`.
+  /** method changeSession(
+   *   answer: Promise<{config: EditorConfig}>,
+   *   failed: (String) => Undefined,
+   * ) => Undefined */
+  changeSession(answer, failed) {
+    answer.then((r) => { this.editor.useConfig(r.config); }).catch((e) => { failed(failure(e)); });
   }
 
   // Plugin `plugin`'s window state `key` (none: undefined).
@@ -932,35 +902,20 @@ export class EditorPlugins {
   // `config_changed`.
   /** method configChanged() => Undefined */
   configChanged() {
-    // A saved setting whose writes are answered is the configuration's now.
-    for (const path of [...this.savedSettings.keys()]) if (!this.settingWrites.has(path)) this.savedSettings.delete(path);
     this.fire({ hook: "config_changed", args: {} });
   }
 
-  // A plugin's `saveSetting(path, value)`: held over the
-  // configuration at once, and written to the user's config file by the
-  // server as the editor writes it (`config.save`, which refuses a path
-  // that names no setting: said in the status bar, as the editor says it).
+  // A plugin's `saveSetting(path, value)`: written to the user's config
+  // file by the server as the editor writes it (`config.save`, which
+  // supersedes a session's value there, and refuses a path that names no
+  // setting: said in the status bar, as the editor says it); every client
+  // then reads the configuration again (`settings.changed`).
   /** method saveSetting(path: String, value: PluginValue) => Boolean */
   saveSetting(path, value) {
     if (path.split(".").some((k) => k === "")) throw new Error(`saveSetting(${JSON.stringify(path)}): not a dotted setting path`);
+    /** const json: Json */
     const json = JSON.parse(JSON.stringify(value ?? null));
-    // As the editor forgets a session's setting the file now holds.
-    this.runtimeSettings.delete(path);
-    this.savedSettings.set(path, parsed(JSON.stringify(json)));
-    this.settingWrites.set(path, (this.settingWrites.get(path) ?? 0) + 1);
-    const answered = () => {
-      const left = (this.settingWrites.get(path) ?? 1) - 1;
-      if (left > 0) this.settingWrites.set(path, left); else this.settingWrites.delete(path);
-    };
-    rpc("config.save", { path, value: json })
-      .then((_r) => { answered(); })
-      .catch((e) => {
-        answered();
-        // Not a setting: nothing was set.
-        this.savedSettings.delete(path);
-        this.editor.setStatus(failure(e));
-      });
+    rpc("config.save", { path, value: json }).catch((e) => { this.editor.setStatus(failure(e)); });
     return true;
   }
 
@@ -1829,27 +1784,21 @@ export class EditorPlugins {
       }
       return w.fields;
     };
-    // Settings field `name` declared with default `d`: what the user set it
-    // to (none: null).
+    // Settings field `name` declared with default `d`: its default laid
+    // under the plugin's settings for this session by the server, as the
+    // editor lays it (`config.declare`); what the configuration holds
+    // there now (none: null), as the editor reads it at once.
     /** const declare: (String, Json) => Json */
     const declare = (name, d) => {
-      const defaults = this.configDefaults.get(plugin) ?? new Map();
-      defaults.set(name, fromJson(d));
-      this.configDefaults.set(plugin, defaults);
+      this.changeSession(rpc("config.declare", { plugin, field: name, default: d }), (why) => { logged(plugin, `defineConfig("${name}")`, why); });
       return ed.editorConfig()?.plugins?.[plugin]?.settings?.[name] ?? null;
     };
-    // The plugin's settings: the user's over the defaults it declared
-    // (none of either: null).
-    /** const getPluginConfig: () => Dict<PluginValue> | Null */
-    const getPluginConfig = () => {
-      const defaults = [...(this.configDefaults.get(plugin) ?? new Map())];
-      const set = ed.editorConfig().plugins[plugin]?.settings;
-      if (set === undefined && defaults.length === 0) return null;
-      /** const user: [String, PluginValue][] */
-      const user = [];
-      if (set !== undefined) for (const [k, v] of Object.entries(set)) user.push([k, fromJson(v)]);
-      return structuredClone(Object.fromEntries([...defaults, ...user]));
-    };
+    // The plugin's settings as the editor's `getPluginConfig` reads them:
+    // `plugins.<name>.settings` of the configuration the server lays this
+    // session over (the user's, the session's `setSetting`s, the defaults
+    // of the fields it declared; none: null).
+    /** const getPluginConfig: () => PluginValue */
+    const getPluginConfig = () => parsed(JSON.stringify(ed.editorConfig().plugins[plugin]?.settings ?? null));
     // ---------------------------------------------------------- splits and virtual buffers
     /** const getPrimaryCursor: () => {
      *   position: Number,
@@ -2015,14 +1964,18 @@ export class EditorPlugins {
         return false;
       },
       getKeybindingLabel: keybindingLabel,
-      // The editor's configuration for this workspace (`config.get`), with
-      // the settings the plugins set for this session over it.
-      getConfig: () => this.configNow(),
-      // A setting for this session (the editor's runtime layer): over the
-      // configuration from now on, not written to the user's file.
+      // The editor's configuration for this workspace with this session's
+      // over it (`config.get`), as the server lays it.
+      getConfig: () => parsed(JSON.stringify(ed.editorConfig())),
+      // A setting for this session (the editor's runtime layer, kept by
+      // the server: `config.set`): over the configuration once answered,
+      // not written to the user's file; refused as the editor refuses it,
+      // said in the status bar.
       setSetting: (path, value) => {
         if (typeof path !== "string" || path.split(".").some((k) => k === "")) throw new Error(`setSetting(${JSON.stringify(path)}): not a dotted setting path`);
-        this.runtimeSettings.set(path, parsed(JSON.stringify(value ?? null)));
+        /** const json: Json */
+        const json = JSON.parse(JSON.stringify(value ?? null));
+        this.changeSession(rpc("config.set", { path, value: json }), (why) => { ed.setStatus(why); });
         return true;
       },
       saveSetting: (path, value) => {
@@ -2139,18 +2092,17 @@ export class EditorPlugins {
         rpc("global_state.set", { plugin, key, value: kept }).catch((e) => { logged(plugin, "setGlobalState", e); });
         return true;
       },
-      // A map field of the plugin's settings, its default declared: its
-      // value (the user's, else the default). The Settings UI's own
-      // schema for it is the editor's; this client keeps the default.
+      // A map field of the plugin's settings, its default declared (laid
+      // for this session by the server): its value (the user's, else the
+      // default). The Settings UI's own schema for it is the editor's.
       defineConfigMap: (name, options) => {
         for (const k of Object.keys(options)) {
           if (!["default", "value", "displayField", "description"].includes(k)) throw new Error(`defineConfigMap("${name}"): option ${k} is not one the editor knows`);
         }
         if (options.default === null || typeof options.default !== "object") throw new Error(`defineConfigMap("${name}"): \`default\` (an object of entries) is required`);
-        const defaults = this.configDefaults.get(plugin) ?? new Map();
-        defaults.set(name, structuredClone(options.default));
-        this.configDefaults.set(plugin, defaults);
-        const set = ed.editorConfig()?.plugins?.[plugin]?.settings?.[name];
+        /** const d: Json */
+        const d = JSON.parse(JSON.stringify(options.default));
+        const set = declare(name, d);
         return set !== null && typeof set === "object" ? structuredClone(set) : structuredClone(options.default);
       },
       // A boolean, an integer or a choice among strings of the plugin's

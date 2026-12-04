@@ -419,6 +419,9 @@ pub struct Orchestrator {
     composites: crate::workspace_server::host::composites::Composites,
     /// The plugins' staging directories (`scratch.*`).
     scratch: crate::workspace_server::host::scratch::Scratch,
+    /// Each client's session layers over the configuration (`config.set`,
+    /// `config.declare`).
+    session_config: crate::workspace_server::host::session_config::SessionConfigs,
 }
 
 /// How a new workspace's folder is made: a new git worktree, on a new
@@ -520,6 +523,7 @@ impl Orchestrator {
             widgets: Default::default(),
             composites: Default::default(),
             scratch: Default::default(),
+            session_config: Default::default(),
         }
     }
 
@@ -567,26 +571,54 @@ impl Orchestrator {
         }
     }
 
+    /// The configuration client `client` reads: the editor's for its
+    /// workspace's folder `root`, with the client's session over it
+    /// ([`crate::workspace_server::host::session_config`]).
+    fn client_config(&self, client: u64, root: &Path) -> Config {
+        self.session_config.resolve(client, &self.config_for(root))
+    }
+
     /// `keymap.get`, `settings.get` and `settings.set` (see
     /// [`crate::workspace_server::host::settings`]): the editor's keymap and
-    /// settings as its configuration for the client's workspace has them.
+    /// settings as its configuration for the client's workspace has them;
+    /// `config.*`, that configuration.
     fn editor_settings(&self, client: u64, op: &str, m: &Value) -> Result<Value> {
         use crate::workspace_server::host::settings;
         let root = self.config_root(client);
+        let resolved = |config: Config| -> Result<Value> {
+            Ok(serde_json::to_value(msg::ResolvedConfig {
+                config: serde_json::to_value(&config)?,
+            })?)
+        };
         Ok(match op {
             "keymap.get" => {
                 let _: msg::KeymapGet = args(op, m)?;
-                serde_json::to_value(settings::keymap(&self.config_for(&root)))?
+                serde_json::to_value(settings::keymap(&self.client_config(client, &root)))?
             }
             "settings.get" => {
                 let _: msg::SettingsGet = args(op, m)?;
-                serde_json::to_value(settings::settings(&self.config_for(&root))?)?
+                serde_json::to_value(settings::settings(&self.client_config(client, &root))?)?
             }
             "config.get" => {
                 let _: msg::ConfigGet = args(op, m)?;
-                serde_json::to_value(msg::ResolvedConfig {
-                    config: serde_json::to_value(&*self.config_for(&root))?,
-                })?
+                resolved(self.client_config(client, &root))?
+            }
+            // A plugin's `setSetting`, for the client's session, as the
+            // editor's `handle_set_setting` checks and keeps it.
+            "config.set" => {
+                let r: msg::ConfigSet = args(op, m)?;
+                let now = self.client_config(client, &root);
+                self.session_config.set(client, &now, &r.path, r.value)?;
+                resolved(self.client_config(client, &root))?
+            }
+            // A plugin's settings field declared (`defineConfigX`): its
+            // default, for the client's session, as the editor's
+            // `handle_add_plugin_config_field` lays it.
+            "config.declare" => {
+                let r: msg::ConfigDeclare = args(op, m)?;
+                self.session_config
+                    .declare(client, r.plugin, r.field, r.default);
+                resolved(self.client_config(client, &root))?
             }
             "config.indentation" => {
                 let r: msg::ConfigIndentation = args(op, m)?;
@@ -601,7 +633,7 @@ impl Orchestrator {
                     );
                 }
                 buffer.apply_config(&crate::config::BufferConfig::resolve(
-                    &self.config_for(&root),
+                    &self.client_config(client, &root),
                     r.language.as_deref(),
                 ));
                 serde_json::to_value(msg::Indentation {
@@ -622,6 +654,9 @@ impl Orchestrator {
                 };
                 crate::app::persist_config_pointer_in(dirs, &root, &pointer, r.value)
                     .map_err(|e| err(Code::Failed, format!("saveSetting({}): {e}", r.path)))?;
+                // The file holds it now: a session's value there is
+                // superseded, as the editor's is.
+                self.session_config.saved(&pointer);
                 self.hub.broadcast(&json!({ "ev": "settings.changed" }));
                 json!({})
             }
@@ -631,8 +666,11 @@ impl Orchestrator {
                     fail!(Failed, "the editor's config folder cannot be found");
                 };
                 settings::set(dirs, &root, &self.config_for(&root), &r.name, r.value)?;
+                if let Some((_, pointer)) = settings::SETTINGS.iter().find(|(n, _)| *n == r.name) {
+                    self.session_config.saved(pointer);
+                }
                 self.hub.broadcast(&json!({ "ev": "settings.changed" }));
-                serde_json::to_value(settings::settings(&self.config_for(&root))?)?
+                serde_json::to_value(settings::settings(&self.client_config(client, &root))?)?
             }
         })
     }
@@ -1774,8 +1812,8 @@ impl Orchestrator {
             }
             // The editor's keymap and settings, for the client's workspace
             // (or the server's folder, viewing none).
-            "keymap.get" | "settings.get" | "settings.set" | "config.get"
-            | "config.indentation" | "config.save" => {
+            "keymap.get" | "settings.get" | "settings.set" | "config.get" | "config.set"
+            | "config.declare" | "config.indentation" | "config.save" => {
                 self.known(client)?;
                 self.editor_settings(client, op, m)?
             }
@@ -2095,6 +2133,7 @@ impl Orchestrator {
         self.widgets.drop_client(client);
         self.composites.drop_client(client);
         self.scratch.drop_client(client);
+        self.session_config.drop_client(client);
         if let Ok(Some(id)) = self.hub.workspace_of(client) {
             if let Some(s) = self.workspace(id) {
                 s.drop_client(client);
@@ -3028,6 +3067,58 @@ mod tests {
         let other = json!({"name": "lsp", "value": {}});
         let refused = orch.dispatch(a, "settings.set", &other).unwrap_err();
         assert_eq!(code_of(&refused), Code::BadRequest);
+        orch.shutdown();
+    }
+
+    /// A client's plugins read the configuration as the editor's plugins
+    /// read theirs (`getConfig`, `getPluginConfig`): the defaults of the
+    /// fields they declared and the settings they set for the session over
+    /// the user's file, the client's own; a setting saved to the file is the
+    /// file's from then on.
+    #[test]
+    fn a_clients_plugins_read_the_config_with_their_session_over_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let dirs = crate::config_io::DirectoryContext::for_testing(&tmp.path().join("editor"));
+        let orch = Orchestrator::new(false, None).with_directories(dirs);
+        let w = open(&orch, &root, false);
+        let (a, _rx) = client(&orch, w.id);
+        let (b, _rx_b) = client(&orch, w.id);
+        let shown = |config: &Value| {
+            config["config"]["plugins"]["welcome_screen"]["settings"]["show_on_startup"].clone()
+        };
+        let get = |c: u64| orch.dispatch(c, "config.get", &json!({})).unwrap();
+
+        let declared = orch
+            .dispatch(
+                a,
+                "config.declare",
+                &json!({"plugin": "welcome_screen", "field": "show_on_startup", "default": true}),
+            )
+            .unwrap();
+        assert_eq!(shown(&declared), json!(true));
+        let path = "plugins.welcome_screen.settings.show_on_startup";
+        let set = orch
+            .dispatch(a, "config.set", &json!({"path": path, "value": false}))
+            .unwrap();
+        assert_eq!(shown(&set), json!(false));
+        assert_eq!(shown(&get(a)), json!(false));
+        // Another client's session is its own.
+        assert_eq!(shown(&get(b)), Value::Null);
+        // Refused as the editor refuses it: no config of that shape.
+        let refused = orch.dispatch(
+            a,
+            "config.set",
+            &json!({"path": "editor.tab_size", "value": "wide"}),
+        );
+        assert_eq!(code_of(&refused.unwrap_err()), Code::BadRequest);
+
+        // Saved to the user's file: the file's value from now on.
+        orch.dispatch(a, "config.save", &json!({"path": path, "value": true}))
+            .unwrap();
+        assert_eq!(shown(&get(a)), json!(true));
+        assert_eq!(shown(&get(b)), json!(true));
         orch.shutdown();
     }
 

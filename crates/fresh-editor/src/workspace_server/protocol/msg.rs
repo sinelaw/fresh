@@ -169,11 +169,37 @@ pub struct KeymapGet {}
 request!(KeymapGet, "keymap.get", Keymap);
 
 /// The editor's whole configuration as it resolves it for the workspace the
-/// client views (defaults, the user's file, the project's), in the shape
-/// the plugin API's `getConfig()` gives it.
+/// client views (defaults, the user's file, the project's), with the
+/// client's session over it as the editor lays its own (the settings its
+/// plugins set, `config.set`, and the defaults of the settings fields they
+/// declared, `config.declare`), in the shape the plugin API's `getConfig()`
+/// gives it, `plugins.<name>.settings` its `getPluginConfig()`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ConfigGet {}
 request!(ConfigGet, "config.get", ResolvedConfig);
+
+/// A plugin's `setSetting(path, value)`: `value` at dot path `path` for the
+/// client's session, over the configuration it reads, never written to a
+/// file; refused, as the editor refuses it, when that makes no
+/// configuration. Answers the configuration as `config.get` now does.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigSet {
+    pub path: String,
+    pub value: Value,
+}
+request!(ConfigSet, "config.set", ResolvedConfig);
+
+/// A plugin `plugin` declared its settings field `field` with `default`
+/// (`defineConfigX`): for the client's session the default is laid under
+/// `plugins.<plugin>.settings.<field>` when the configuration sets none.
+/// Answers the configuration as `config.get` now does.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigDeclare {
+    pub plugin: String,
+    pub field: String,
+    pub default: Value,
+}
+request!(ConfigDeclare, "config.declare", ResolvedConfig);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResolvedConfig {
