@@ -23,12 +23,12 @@ export function copyText(v) {
 
 // What the clipboard asks of the editor: the active split's view (a list
 // of at most one), editing it (each cursor's replacement; text typed, as
-// one undo run, or pasted; its cursor's line deleted), the macro being
+// one undo step, or pasted; its cursor's line deleted), the macro being
 // recorded's text, and saying something.
 /** type CopyPasteEditor = {
  *   view: () => View[],
  *   replace: ((Cursor) => Replacement | Null) => Undefined,
- *   type: (String, Boolean) => Undefined,
+ *   type: (String) => Undefined,
  *   deleteLine: () => Undefined,
  *   recordText: (String, Boolean) => Undefined,
  *   setStatus: (String) => Undefined,
@@ -41,12 +41,12 @@ export class CopyPaste {
     this.editor = editor;
   }
 
-  // Text into the active view (unless it is read-only): typed (one undo
-  // run, as typing) or pasted.
+  // Text into the active view (unless it is read-only): typed (at every
+  // cursor) or pasted (a line to each cursor when the counts match).
   /** method insertText(text: String, typed: Boolean) => Undefined */
   insertText(text, typed) {
     if (!this.editor.view().some((v) => !v.buf.readOnly)) return;
-    if (typed) this.editor.type(text, true);
+    if (typed) this.editor.type(text);
     else this.paste(text);
   }
 
@@ -61,7 +61,7 @@ export class CopyPaste {
         // A line to each cursor, in the order they are in the text.
         const sorted = [...v.cursors].sort((a, b) => a.pos - b.pos);
         this.editor.replace((c) => { const s = sel(c) ?? { start: c.pos, end: c.pos }; return put(s.start, s.end, parts[sorted.indexOf(c)]); });
-      } else this.editor.type(text, false);
+      } else this.editor.type(text);
     }
   }
 

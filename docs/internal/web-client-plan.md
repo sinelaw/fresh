@@ -68,7 +68,7 @@ days; where they matter the feature is reimplemented rather than run.
 
 | Feature (docs/features) | How | Notes |
 |---|---|---|
-| **Editing** — multi-cursor, selection, undo/redo | Native | Done: cursors, selection, per-client undo grouped by typing run. To add: Ctrl+D next occurrence, Alt+click/Ctrl+Alt+↑↓ add cursor, all edits at every cursor, word/line selection, duplicate/move line, comment toggle, auto-close brackets, smart indent/dedent |
+| **Editing** — multi-cursor, selection, undo/redo | Native | Done: cursors, selection, per-client undo, one step per edit action as the editor's event log has it. To add: Ctrl+D next occurrence, Alt+click/Ctrl+Alt+↑↓ add cursor, all edits at every cursor, word/line selection, duplicate/move line, comment toggle, auto-close brackets, smart indent/dedent |
 | Editing — current-line highlight, occurrence highlight, rulers, whitespace indicators, line wrap, read-only, auto-save | Native | Client view options; auto-save is a client timer calling the server's save |
 | Editing — code folding | Native | Folding ranges from the language server (server routes `textDocument/foldingRange`), indentation-based otherwise; folds are view state |
 | Editing — interrupted saves, hot exit | Adapt | Done: the server keeps every document's unsaved text in the editor's recovery store and brings it back when the workspace opens again; a save writes a temporary file renamed over the old one (`workspace-server.md`, Documents) |

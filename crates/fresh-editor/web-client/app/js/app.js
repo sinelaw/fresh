@@ -1247,15 +1247,13 @@ export class App {
       .catch((e) => { this.report(`${b.name}: ${failure(e)}`); });
   }
 
-  applyEdit(b, ops) { this.applyTyped(b, ops, "none"); }
-  // `typing` ("start", "continue" or "none") groups a run of typed
-  // characters into one undo step (see buffer.js).
-  applyTyped(b, ops, typing) {
+  // An edit to buffer `b`: one undo step (see buffer.js).
+  applyEdit(b, ops) {
     if (b.readOnly) { this.setStatus("Read-only buffer"); return; }
     // A read-only mode (a plugin's `defineMode`) edits nothing it is on.
     const mode = this.activePane.shown.some((v) => v.buf === b) ? this.modeOf(this.activePane, b) : null;
     if (mode !== null && this.readOnlyModes.has(mode)) { this.setStatus("Read-only buffer"); return; }
-    b.edit(ops, true, typing);
+    b.edit(ops, true);
   }
 
   // Whether a menu's check is on: a setting, or a piece of the editor's
@@ -1728,7 +1726,7 @@ export class App {
     // A buffer mode may claim printable keys (a panel's single-key commands).
     for (const bound of t.length === 1 ? this.modeBinding(t) : []) { bound.run(); return; }
     this.macros.text(t, true);
-    this.editing.type(this.activePane, t, true);
+    this.editing.type(this.activePane, t);
   }
 
   // A virtual buffer of `text`, shown in a tab.
@@ -2024,7 +2022,7 @@ export class App {
     }, true)));
     mv("edit.killRegion", "Kill Region", mutate(() => kill(sel, true)));
     mv("edit.copyRegion", "Copy Region", () => kill(sel, false));
-    mv("edit.yank", "Yank", mutate(() => { for (const text of this.killRing.slice(0, 1)) ed().type(P(), text, false); }));
+    mv("edit.yank", "Yank", mutate(() => { for (const text of this.killRing.slice(0, 1)) ed().type(P(), text); }));
   }
 
   // ------------------------------------------------------------- a document's text, again

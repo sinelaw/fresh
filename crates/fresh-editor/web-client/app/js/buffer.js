@@ -32,19 +32,6 @@ const WINDOW_MARGIN = 256 * 1024;
 
 let nextBufferId = 1;
 
-// Typing a run of characters is one undo step. The editor marks typing
-// edits with `typing`: "start" for the first of a run, "continue" for one
-// that goes on where the last left the carets. A continuing edit joins the
-// entry before it when that one was typing too, within a second.
-function pushUndo(buf, inverse, typing) {
-  const now = Date.now();
-  const last = buf.undo[buf.undo.length - 1];
-  if (typing === "continue" && buf.typingRun && last !== undefined && now - buf.lastUndoAt < 1000) buf.undo = [...buf.undo.slice(0, -1), [...inverse, ...last]];
-  else buf.undo = [...buf.undo, inverse];
-  buf.typingRun = typing !== "none";
-  buf.lastUndoAt = now;
-}
-
 export function nl(s) {
   let n = 0;
   for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) === 10) n++;
@@ -498,8 +485,6 @@ export class Buffer {
     this.followers = noFollowers(); // what moves through its edits (views' cursors and scroll)
     this.undo = [];
     this.redo = [];
-    this.typingRun = false;
-    this.lastUndoAt = 0;
     this.lastEdit = 0;
     this.listeners = new Set();
     // Told every change to the held text, in order (see TextChange).
@@ -644,11 +629,13 @@ export class Buffer {
   }
 
   // A local edit: applied now, and passed to the source (a file's goes to
-  // the server). `undoable`: an undo step (typing joins the last when
-  // `typing` is "continue"; "start" begins a run; "none": not typing).
+  // the server). `undoable`: one undo step, as the editor's event log
+  // makes each edit action one (`EventLog::undo` takes back one write
+  // action): a keystroke, at every cursor, is one step, and typing over a
+  // selection (its text removed, the typed text put in) is one.
   // Returns the ops that undo it: none when it deleted text not held here,
   // which cannot be undone (the undo history then ends before it).
-  edit(ops, undoable, typing) {
+  edit(ops, undoable) {
     /** const inverse: Op[] */
     const inverse = [];
     let invertible = true;
@@ -663,7 +650,7 @@ export class Buffer {
       this.emit(editNews(op, gone, true));
     }
     if (undoable) {
-      if (invertible) pushUndo(this, inverse, typing);
+      if (invertible) this.undo = [...this.undo, inverse];
       else this.forgetUndo();
       this.redo = [];
     }
@@ -685,8 +672,7 @@ export class Buffer {
   // undone (none: nothing to undo).
   undoFrom(stack, other) {
     for (const ops of stack.splice(-1)) {
-      this.typingRun = false;
-      const inverse = this.edit(ops.map(copyOp), false, "none");
+      const inverse = this.edit(ops.map(copyOp), false);
       for (const inv of inverse) other.push(inv);
       if (inverse.length === 0) other.splice(0);
       return ops;

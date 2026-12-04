@@ -223,7 +223,7 @@ async function main() {
   // cursor moved, the auto-close setting, and language server positions.
   const editingEditor = {
     say: (text) => { app.setStatus(text); },
-    edit: (b, ops, typing) => { app.applyTyped(b, ops, typing); },
+    edit: (b, ops) => { app.applyEdit(b, ops); },
     moved: (v, old) => { app.cursorMoved(v, old); },
     autoClose: () => app.settings.flags.auto_close === true,
     lspAvailable: (b) => app.lspAvailable(b),
@@ -381,7 +381,7 @@ async function main() {
   const clipboardEditor /*: CopyPasteEditor */ = {
     view: () => app.activePane.shown.slice(0, 1),
     replace: (f) => { app.editing.replace(app.activePane, f); },
-    type: (text, typed) => { app.editing.type(app.activePane, text, typed); },
+    type: (text) => { app.editing.type(app.activePane, text); },
     deleteLine: () => { app.editing.deleteLine(app.activePane); },
     recordText: (text, typed) => { app.macros.text(text, typed); },
     setStatus: (text) => { app.setStatus(text); },
