@@ -958,6 +958,19 @@ pub struct FileText {
     pub text: String,
 }
 
+/// A file's bytes, as they are (an image a document shows).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FsReadBytes {
+    pub path: String,
+}
+request!(FsReadBytes, "fs.read_bytes", FileBytes);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileBytes {
+    /// The bytes, base64.
+    pub data64: String,
+}
+
 /// Write `text` to the file `path`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FsWrite {
@@ -1403,6 +1416,35 @@ pub struct ProcRun {
     pub host: bool,
 }
 request!(ProcRun, "proc.run", PipeOpened);
+
+/// A picture a program draws (a plugin's `captureProgramImage`): `program`
+/// run on the server's own computer, as `proc.run` with `host` runs it, in
+/// a terminal no pane shows, `cols` × `rows` cells of `cell` pixels (width,
+/// height), and what it draws there with the kitty graphics protocol.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImageCapture {
+    pub program: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    pub cols: u16,
+    pub rows: u16,
+    pub cell: [u16; 2],
+}
+request!(ImageCapture, "image.capture", CapturedPicture);
+
+/// What a program drew: the cells it takes, and the picture of them, a PNG
+/// of `width` × `height` pixels (the cells at the cell size asked).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CapturedPicture {
+    pub cols: u16,
+    pub rows: u16,
+    pub width: u32,
+    pub height: u32,
+    /// The PNG, base64.
+    pub png64: String,
+}
 
 /// A terminal's replay (the output so far, base64) and what it is.
 #[derive(Debug, Clone, Serialize, Deserialize)]

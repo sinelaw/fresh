@@ -266,6 +266,14 @@ impl Workspace {
                 == crate::services::workspace_trust::TrustLevel::Trusted
     }
 
+    /// Whether a program may run on the server's own computer for this
+    /// workspace (`proc.run` with `host`, `image.capture`): once it was
+    /// trusted here, the host's Workspace Trust decides for each command,
+    /// as it does for the editor's `spawnHostProcess`.
+    pub fn runs_host_programs(&self) -> bool {
+        self.trusted.load(Ordering::SeqCst)
+    }
+
     /// Whether a terminal may start: the user's own shell runs unless the
     /// workspace was not trusted here or its host's trust is Blocked (under
     /// Restricted too, as in the editor: see `services::workspace_trust`).
@@ -848,6 +856,13 @@ impl Workspace {
                 let r: msg::FsRead = args(op, m)?;
                 json!(msg::FileText {
                     text: ws.read_file(&ws.resolve(&r.path), 16 << 20)?
+                })
+            }
+            "fs.read_bytes" => {
+                let r: msg::FsReadBytes = args(op, m)?;
+                json!(msg::FileBytes {
+                    data64: base64::engine::general_purpose::STANDARD
+                        .encode(ws.read_bytes(&ws.resolve(&r.path), 16 << 20)?)
                 })
             }
             "fs.write" => {

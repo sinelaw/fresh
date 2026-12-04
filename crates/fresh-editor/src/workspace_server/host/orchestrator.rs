@@ -1793,6 +1793,16 @@ impl Orchestrator {
                 let config = self.config_for(&self.config_root(client));
                 serde_json::to_value(crate::workspace_server::host::plugins::list(&dirs, &config))?
             }
+            // A picture a program draws (a plugin's `captureProgramImage`),
+            // under the editor's configuration for the client's workspace.
+            "image.capture" => {
+                let r: msg::ImageCapture = args(op, m)?;
+                let viewed = self.viewed(client)?;
+                let config = self.config_for(&viewed.ws.root);
+                json!(crate::workspace_server::host::images::capture(
+                    &viewed, &config, r
+                )?)
+            }
             // The plugins' window state, kept with the client's workspace
             // in its file, where the editor's windows keep theirs.
             "window_state.get" | "window_state.set" => {

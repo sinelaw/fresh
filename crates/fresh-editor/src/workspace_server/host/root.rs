@@ -129,6 +129,11 @@ impl Root {
     }
 
     pub fn read_file(&self, path: &Path, max: u64) -> Result<String> {
+        Ok(String::from_utf8_lossy(&self.read_bytes(path, max)?).into_owned())
+    }
+
+    /// A file's bytes, when it holds at most `max`.
+    pub fn read_bytes(&self, path: &Path, max: u64) -> Result<Vec<u8>> {
         let fs = self.fs();
         let p = host(path);
         if fs.metadata(p.as_host_path())?.size > max {
@@ -137,7 +142,7 @@ impl Root {
                 "file too large to read whole; open it as a document"
             );
         }
-        Ok(String::from_utf8_lossy(&fs.read_file(p.as_host_path())?).into_owned())
+        Ok(fs.read_file(p.as_host_path())?)
     }
 
     pub fn write_file(&self, path: &Path, text: &str) -> Result<()> {
