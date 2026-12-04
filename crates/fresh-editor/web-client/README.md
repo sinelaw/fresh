@@ -204,8 +204,14 @@ file's headings in a section of the sidebar (`mountSidebarSection`: its
 body laid out by the server as the editor lays out a section's, placed
 by `sections.js` under the client's own sidebar panels, shown while its
 buffer is the active one), which replaced `markdown_contents.js`;
-`image_viewer`, an image file opened as its picture, below), and a
-client plugin that does what one of those does is removed.
+`image_viewer`, an image file opened as its picture, below;
+`workboard`, the boards of tasks, workspaces and agent sessions, in a
+floating panel the server lays out as the editor lays one out over its
+frame, placed over the page by `floating.js`: its cards made, moved and
+dragged by the editor's board widget on the server; a machine of its own
+(`openMachine`, which resolves the projects of the folders its cards are
+in) is refused here, so its cards show no project), and a client plugin
+that does what one of those does is removed.
 
 `markdown_compose` is the one Markdown parser, and draws for both clients
 from one parse. For the terminal it conceals the markup, reflows

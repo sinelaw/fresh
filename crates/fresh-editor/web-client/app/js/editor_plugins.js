@@ -21,7 +21,7 @@ import { commandOf, webKey } from "./keymap.js";
 import { asCommand } from "./commands.js";
 import { bufferHandle } from "./host.js";
 import { pathToFileUri, fileUriToPath, syncMap, normalizeEntries } from "./wasm.js";
-import { givenPrompt, givenItem } from "./palette.js";
+import { givenPrompt, givenItem, pickAmong } from "./palette.js";
 import { insOp, delOp, movedRanges } from "./ot.js";
 import { byteLen } from "./utf8.js";
 import { Sections } from "./sections.js";
@@ -43,7 +43,7 @@ const PICTURE_ORDER = -2147483648;
 
 // The editor's plugins that run here.
 /** const RUNS: Set<String> */
-export const RUNS = new Set(["git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel", "git_log", "compare_files", "code-tour", "markdown_compose", "markdown_toc", "image_viewer", "audit_mode", "live_diff"]);
+export const RUNS = new Set(["git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel", "git_log", "compare_files", "code-tour", "markdown_compose", "markdown_toc", "image_viewer", "audit_mode", "live_diff", "workboard"]);
 
 // The window a plugin runs in: the workspace this client views (the
 // editor's windows are the server's workspaces). Plugins run only in one.
@@ -460,6 +460,21 @@ function fieldOf(o, k) {
  * ) => WidgetHolder */
 function paneHolder(bufferId, focus, mode, run) { return { bufferId, focus, keyboard: (_on) => {}, closed: () => {}, mode, run }; }
 
+// `value` at `path` in `o` (an object: none, nothing set), the objects on
+// the way made where missing.
+/** function setAt(o: PluginValue, path: String[], value: PluginValue) => Undefined */
+function setAt(o, path, value) {
+  const v = viewOf(o);
+  if (v.kind !== "object" || path.length === 0) return;
+  const k = path[0];
+  if (path.length === 1) { v.fields[k] = value; return; }
+  const next = fieldOf(v.fields, k).kind === "object" ? found(v.fields[k]) : [fromJson(noProps())];
+  for (const n of next) {
+    v.fields[k] = n;
+    setAt(n, path.slice(1), value);
+  }
+}
+
 function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${failure(e)}`); }
 
 // What the plugins ask of the editor they run in (main.js): its buffers,
@@ -500,6 +515,7 @@ function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${f
  *   setPanelShown: (Group, Pane, Boolean) => Boolean,
  *   sections: Sections,
  *   floats: Floats,
+ *   addMenuRow: (String, String, String) => Boolean,
  *   unsavedRanges: (Number) => Range[],
  *   buffer: (Number) => Buffer?,
  *   buffers: () => Buffer[],
@@ -637,6 +653,12 @@ export class EditorPlugins {
     // they load and written back as it is set.
     /** this.globalState: Map<String, Map<String, PluginValue>> */
     this.globalState = new Map();
+    // The settings the plugins set for this session (`setSetting`), by
+    // their dotted path, in the order set: the editor's runtime layer,
+    // over the configuration `getConfig` answers, never written to the
+    // user's file.
+    /** this.runtimeSettings: Map<String, PluginValue> */
+    this.runtimeSettings = new Map();
     // Pictures programs drew (`captureProgramImage`), by handle, the least
     // recently used first; past PROGRAM_IMAGES the oldest go, as the
     // editor's do. A placed one stays shown (its placement holds its URL).
@@ -763,6 +785,15 @@ export class EditorPlugins {
   applyNow(plugin, what, f) {
     if (this.busy === 0) f();
     else this.apply(plugin, what, async () => { f(); });
+  }
+
+  // The editor's configuration as a plugin reads it: the server's, with
+  // the settings set for this session over it, each at its path.
+  /** method configNow() => PluginValue */
+  configNow() {
+    const config = parsed(JSON.stringify(this.editor.editorConfig()));
+    for (const [path, value] of this.runtimeSettings) setAt(config, path.split("."), value);
+    return config;
   }
 
   // Plugin `plugin`'s window state `key` (none: undefined).
@@ -1808,8 +1839,16 @@ export class EditorPlugins {
         return false;
       },
       getKeybindingLabel: keybindingLabel,
-      // The editor's configuration for this workspace (`config.get`).
-      getConfig: () => structuredClone(ed.editorConfig()),
+      // The editor's configuration for this workspace (`config.get`), with
+      // the settings the plugins set for this session over it.
+      getConfig: () => this.configNow(),
+      // A setting for this session (the editor's runtime layer): over the
+      // configuration from now on, not written to the user's file.
+      setSetting: (path, value) => {
+        if (typeof path !== "string" || path.split(".").some((k) => k === "")) throw new Error(`setSetting(${JSON.stringify(path)}): not a dotted setting path`);
+        this.runtimeSettings.set(path, parsed(JSON.stringify(value ?? null)));
+        return true;
+      },
 
       on: (event, h) => {
         this.hooks.set(event, [...(this.hooks.get(event) ?? []), { plugin, name: nameHandler(scope, names, h) }]);
@@ -1872,6 +1911,51 @@ export class EditorPlugins {
       // server (`global_state.*`, as the editor keeps it). Read as the
       // plugins load; a value set is read back at once.
       getGlobalState: (key) => found(this.globalState.get(plugin)).flatMap((m) => found(m.get(key))).at(0),
+      getGlobalStateKeys: () => [...found(this.globalState.get(plugin)).flatMap((m) => [...m.keys()])].sort(),
+      pluginName: () => plugin,
+      // A row in a menu of the menu bar, running `action` (the plugin's
+      // handler of that name, else the editor's action); a menu the bar
+      // does not have takes none, as in the editor. Where it goes among
+      // the menu's rows (`after`, `before`) and a check or an enabling
+      // context on it (`checkbox`, `when`) are not supported here: refused.
+      addMenuItem: (opts) => {
+        const o = fieldsOf(opts, "addMenuItem: its options");
+        for (const k of ["after", "before", "checkbox", "when"]) if (fieldOf(o, k).kind !== "none") throw new Error(`addMenuItem: \`${k}\` is not supported by this client`);
+        const menu = fieldOf(o, "menu"), label = fieldOf(o, "label"), act = fieldOf(o, "action");
+        if (menu.kind !== "string" || label.kind !== "string" || act.kind !== "string") throw new TypeError("addMenuItem: `menu`, `label` and `action` are strings");
+        for (const id of commandOf({ keys: "", action: act.value, args: {} }, ed.pluginActions())) return ed.addMenuRow(menu.value, id, label.value);
+        return false;
+      },
+      // The editor's confirmation dialog, as this client asks a question
+      // (its prompt): its buttons checked as the editor checks them, the
+      // first that is not destructive selected; the answer, or the last
+      // button for Esc, heard as `confirm_result`.
+      showConfirm: (opts) => {
+        const o = fieldsOf(opts, "showConfirm: its options");
+        const id = fieldOf(o, "id"), title = fieldOf(o, "title"), message = fieldOf(o, "message"), detail = fieldOf(o, "detail"), list = fieldOf(o, "buttons");
+        if (id.kind !== "string" || title.kind !== "string" || message.kind !== "string" || list.kind !== "list") throw new TypeError("showConfirm: `id`, `title` and `message` are strings and `buttons` a list");
+        const buttons = list.items.map((b) => {
+          const f = fieldsOf(b, "showConfirm: a button");
+          const bid = fieldOf(f, "id"), blabel = fieldOf(f, "label"), destructive = fieldOf(f, "destructive");
+          if (bid.kind !== "string" || blabel.kind !== "string") throw new TypeError("showConfirm: a button's `id` and `label` are strings");
+          return { id: bid.value, label: blabel.value, destructive: destructive.kind === "boolean" && destructive.value };
+        });
+        if (buttons.length === 0) throw new Error("showConfirm: there must be a button");
+        if (new Set(buttons.map((b) => b.id)).size !== buttons.length) throw new Error("showConfirm: button ids must be unique");
+        const last = buttons[buttons.length - 1];
+        if (last.destructive) throw new Error("showConfirm: the last button (what Esc chooses) must not be destructive");
+        const first = buttons.find((b) => !b.destructive)?.id ?? last.id;
+        const said = [title.value, message.value, ...(detail.kind === "string" ? [detail.value] : [])].join(" — ");
+        pickAmong(ed.prompt, said, buttons.map((b) => ({ label: b.label, detail: b.destructive ? "destructive" : "", value: b.id })), first).then((picked) => {
+          this.fire({ hook: "confirm_result", args: { id: id.value, button_id: picked.at(0) ?? last.id } });
+        }).catch((e) => { logged(plugin, "showConfirm", e); });
+        return true;
+      },
+      // A machine to run commands on and read files from (the editor's
+      // remote agent, its own window's authority): this client reaches
+      // only its workspace's files, through the server, and has no
+      // machine to hand a plugin. Refused.
+      openMachine: (_spec) => Promise.reject(new Error("openMachine: a machine of its own is not supported by this client")),
       setGlobalState: (key, value) => {
         const kept = value === null || value === undefined ? null : structuredClone(value);
         const state = this.globalState.get(plugin) ?? new Map();
@@ -2679,6 +2763,12 @@ export class EditorPlugins {
       },
       getBufferInfo: (bufferId) => found(ed.buffer(bufferId)).map((b) => this.bufferInfo(b)).at(0) ?? null,
       getViewport,
+      // The page's size in cells, as the editor's is its terminal's (what
+      // a floating panel sized by percents is a share of).
+      getScreenSize: () => {
+        const { cw, lh } = ed.metrics();
+        return { width: Math.floor(innerWidth / cw), height: Math.floor(innerHeight / lh) };
+      },
 
       // ---------------------------------------------------------- virtual lines
       addVirtualLine: (bufferId, position, text, options, above, namespace, priority) => {

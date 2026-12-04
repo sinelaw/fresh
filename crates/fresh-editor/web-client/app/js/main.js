@@ -29,7 +29,7 @@ import { Palette } from "./palette.js";
 import { Skins } from "./skins.js";
 import { Orchestrator } from "./orchestrator.js";
 import { Session } from "./session.js";
-import { MenuBar } from "./menubar.js";
+import { MenuBar, cmd } from "./menubar.js";
 import { Macros } from "./macros.js";
 import { EditorPlugins } from "./editor_plugins.js";
 import { UnsavedMarks } from "./unsaved.js";
@@ -351,6 +351,12 @@ async function main() {
     composites,
     sections,
     floats,
+    // A plugin's row at the end of a menu bar menu the bar has.
+    addMenuRow: (menu, command, label) => {
+      if (!app.menubar.menus.some((m) => m.label === menu)) return false;
+      app.menubar.add(menu, cmd(command, label));
+      return true;
+    },
     unsavedRanges: (id) => unsaved.rangesOf(id),
     buffer: (id) => app.buffers.get(id),
     buffers: () => Array.from(app.buffers.values()),

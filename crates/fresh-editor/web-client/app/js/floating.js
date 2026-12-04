@@ -205,7 +205,12 @@ export class Floats {
       b.on("mousedown", (e) => {
         const r = f.el.getBoundingClientRect();
         const inside = e.clientX >= r.left && e.clientX < r.right && e.clientY >= r.top && e.clientY < r.bottom;
-        if (inside) return;
+        // A press in the panel is its own (widgets.js sends it); the page's
+        // focus comes back to the panel that holds the keyboard.
+        if (inside) {
+          if (f.focused) { f.focusNext = true; this.host.chrome.mark(); }
+          return;
+        }
         e.preventDefault();
         const { cw, lh } = this.host.metrics();
         const x = Math.floor((e.clientX - r.left) / cw), y = Math.floor((e.clientY - r.top) / lh);

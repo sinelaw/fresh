@@ -324,6 +324,7 @@
  *   | {hook: "chrome_focus_changed", args: ChromeFocusArgs}
  *   | {hook: "resize", args: {width: Number, height: Number}}
  *   | {hook: "mouse_click", args: MouseClickArgs}
+ *   | {hook: "confirm_result", args: {id: String, button_id: String}}
  *   | {hook: "focus_gained", args: {}}
  *   | {hook: "config_changed", args: {}}
  *   | {hook: "plugins_loaded", args: {}}
