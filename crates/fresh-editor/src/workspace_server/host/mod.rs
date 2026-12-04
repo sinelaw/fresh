@@ -12,6 +12,7 @@ pub mod agents;
 pub mod assets;
 pub mod authority;
 pub mod baselines;
+pub mod composites;
 #[macro_use]
 pub mod error;
 pub mod docs;
@@ -29,6 +30,7 @@ pub mod process;
 pub mod recovery;
 pub mod registry;
 pub mod root;
+pub mod scratch;
 pub mod settings;
 pub mod skins;
 pub mod terminal;

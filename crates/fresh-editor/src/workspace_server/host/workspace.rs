@@ -994,6 +994,27 @@ impl Workspace {
                 let r: msg::BaselinePair = args(op, m)?;
                 serde_json::to_value(self.baselines.pair(client, r.old, r.new)?)?
             }
+            "baseline.diff" => {
+                let r: msg::BaselineDiff = args(op, m)?;
+                // The text is copied under the lock; the diff runs after it
+                // is let go.
+                let (text, version) = {
+                    let mut docs = self.docs.lock().unwrap();
+                    let d = docs.get(r.doc)?;
+                    let name = d.display();
+                    match d.buffer.text_to_compare(&name) {
+                        Ok(bytes) => (String::from_utf8_lossy(&bytes).into_owned(), d.version),
+                        Err(e) => fail!(BadRequest, "{e}"),
+                    }
+                };
+                serde_json::to_value(self.baselines.diff(client, r.baseline, &text, version)?)?
+            }
+            "baseline.lines" => {
+                let r: msg::BaselineLines = args(op, m)?;
+                json!(msg::Lines {
+                    lines: self.baselines.lines(client, r.baseline, &r.ranges)?
+                })
+            }
 
             "doc.new" => {
                 let _: msg::DocNew = args(op, m)?;

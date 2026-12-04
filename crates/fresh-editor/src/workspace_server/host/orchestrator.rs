@@ -414,6 +414,11 @@ pub struct Orchestrator {
     /// The plugin widget panels laid out for clients that draw none
     /// themselves (`widget.*`).
     widgets: crate::workspace_server::host::widgets::Widgets,
+    /// The composite buffers laid out for clients that run the editor's
+    /// plugins (`composite.*`).
+    composites: crate::workspace_server::host::composites::Composites,
+    /// The plugins' staging directories (`scratch.*`).
+    scratch: crate::workspace_server::host::scratch::Scratch,
 }
 
 /// How a new workspace's folder is made: a new git worktree, on a new
@@ -513,6 +518,8 @@ impl Orchestrator {
             loaded: std::sync::atomic::AtomicBool::new(false),
             held: Mutex::default(),
             widgets: Default::default(),
+            composites: Default::default(),
+            scratch: Default::default(),
         }
     }
 
@@ -1911,6 +1918,49 @@ impl Orchestrator {
                 self.known(client)?;
                 self.widget_op(client, op, m)?
             }
+            // Composite buffers (a plugin's side-by-side diff), aligned and
+            // navigated by the editor's own composite code, with the keymap
+            // of the editor's configuration for the client's workspace.
+            "composite.create" => {
+                self.known(client)?;
+                let composite = self.composites.create(client, args(op, m)?)?;
+                json!(msg::CompositeId { composite })
+            }
+            "composite.view" => {
+                self.known(client)?;
+                let keys = || {
+                    let config = self.config_for(&self.config_root(client));
+                    crate::input::keybindings::KeybindingResolver::new(&config)
+                };
+                serde_json::to_value(self.composites.view(client, args(op, m)?, keys)?)?
+            }
+            "composite.close" => {
+                let r: msg::CompositeClose = args(op, m)?;
+                self.composites.close(client, r.composite);
+                json!(msg::Empty {})
+            }
+            // The gutter of a diff stream (`setBufferDiffGutter`).
+            "diff.gutter" => {
+                let r: msg::DiffGutter = args(op, m)?;
+                json!(crate::workspace_server::host::composites::diff_gutter(
+                    &r.text
+                ))
+            }
+            // A plugin's staging directories, in the editor's configuration
+            // folder, made and removed by the editor's own store.
+            "scratch.create" => {
+                self.known(client)?;
+                let r: msg::ScratchCreate = args(op, m)?;
+                json!(self
+                    .scratch
+                    .create(client, &r.label, || self.directories())?)
+            }
+            "scratch.discard" => {
+                let r: msg::ScratchDiscard = args(op, m)?;
+                json!(msg::Discarded {
+                    discarded: self.scratch.discard(client, &r.token),
+                })
+            }
             _ => self.viewed(client)?.dispatch(client, op, m)?,
         })
     }
@@ -1967,6 +2017,8 @@ impl Orchestrator {
     /// released, and it is forgotten.
     pub fn drop_client(&self, client: u64) {
         self.widgets.drop_client(client);
+        self.composites.drop_client(client);
+        self.scratch.drop_client(client);
         if let Ok(Some(id)) = self.hub.workspace_of(client) {
             if let Some(s) = self.workspace(id) {
                 s.drop_client(client);

@@ -1082,6 +1082,208 @@ request!(
     fresh_core::api::DiffBaselineResult
 );
 
+/// Baseline `baseline` diffed against document `doc` as it is now: the
+/// line hunks, `revision` the document's version (the plugin API's
+/// `diffAgainstBaseline`, as the editor diffs a buffer against one).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BaselineDiff {
+    pub baseline: u64,
+    pub doc: u64,
+}
+request!(
+    BaselineDiff,
+    "baseline.diff",
+    fresh_core::api::DiffBaselineResult
+);
+
+/// Lines of baseline `baseline`: each `[start, count]` range of 0-indexed
+/// lines, without their line breaks (the plugin API's `getBaselineLines`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BaselineLines {
+    pub baseline: u64,
+    pub ranges: Vec<(u32, u32)>,
+}
+request!(BaselineLines, "baseline.lines", Lines);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Lines {
+    /// One list per range asked, in order.
+    pub lines: Vec<Vec<String>>,
+}
+
+// ---- plugin staging directories ----------------------------------------------
+
+/// A staging directory for a plugin (`scratchCreate`): made by the editor's
+/// own store, in the server's configuration folder, and named by an opaque
+/// token (none: it could not be made).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScratchCreate {
+    pub label: String,
+}
+request!(ScratchCreate, "scratch.create", ScratchToken);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScratchToken {
+    pub token: Option<String>,
+    /// The directory it names (`scratchPath`).
+    pub path: Option<String>,
+}
+
+/// A staging directory let go and removed (`scratchDiscard`): false for a
+/// token that names none.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScratchDiscard {
+    pub token: String,
+}
+request!(ScratchDiscard, "scratch.discard", Discarded);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Discarded {
+    pub discarded: bool,
+}
+
+// ---- diff streams --------------------------------------------------------------
+
+/// The old and new line numbers of each line of a unified-diff stream,
+/// derived from its `@@` headers as the editor numbers a buffer's diff
+/// gutter (`setBufferDiffGutter`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiffGutter {
+    pub text: String,
+}
+request!(DiffGutter, "diff.gutter", DiffGutterRows);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiffGutterRows {
+    /// Each line's gutter text, the old and new numbers right-aligned (a
+    /// side with none blank), as the editor draws it.
+    pub numbers: Vec<String>,
+    /// The gutter's width in columns.
+    pub width: usize,
+}
+
+// ---- composite buffers ---------------------------------------------------------
+
+/// A composite buffer the server lays out for this client: the editor's
+/// `createCompositeBuffer` (its options as the plugin API takes them, read
+/// by the editor's own type), over sources whose text is `texts`, one per
+/// `options.sources` in order. The alignment, the cursor and every move of
+/// it are the editor's (`app::composite_nav`); the client draws the rows a
+/// frame names from its own source buffers. A client's composites go when
+/// it does.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompositeCreate {
+    pub options: fresh_core::api::CreateCompositeBufferOptions,
+    pub texts: Vec<String>,
+}
+request!(CompositeCreate, "composite.create", CompositeId);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompositeId {
+    pub composite: u64,
+}
+
+/// Composite `composite` shown `width` × `height` cells (its header row
+/// included; none: as it was last shown), after `act` (none: as it is):
+/// its frame.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompositeView {
+    pub composite: u64,
+    #[serde(default, deserialize_with = "null_default")]
+    pub width: Option<u16>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub height: Option<u16>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub act: Option<CompositeAct>,
+}
+request!(CompositeView, "composite.view", CompositeFrame);
+
+/// What is done to a composite view before its frame is made.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CompositeAct {
+    /// A key pressed in it (as `keymap.get` names keys), resolved as the
+    /// editor resolves a key in a composite buffer: its pane switch and
+    /// scroll keys, then the keymap's `compositeBuffer` context. A key its
+    /// buffer's mode binds is the client's, which runs the mode first.
+    Key { key: String },
+    /// An editor action by name (`move_down`, `composite_next_hunk`,
+    /// `copy`, …): one a composite does not handle is refused.
+    Action { action: String },
+    /// A press at column `x`, row `row` of the composite (its header row
+    /// is row 0, where a press does nothing).
+    Click { x: u16, row: u16 },
+    /// Scrolled `delta` rows (down when positive).
+    Scroll { delta: i64 },
+    /// The cursor on the row showing line `line` (0-indexed) of pane
+    /// `pane` (`setCompositeCursorLine`).
+    Line { pane: usize, line: usize },
+}
+
+/// A composite view as drawn: where it is scrolled to, its cursor and the
+/// rows on screen.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CompositeFrame {
+    /// Rows in all.
+    pub rows: usize,
+    pub scroll_row: usize,
+    pub cursor_row: usize,
+    /// The cursor's column (graphemes) in the focused pane's line.
+    pub cursor_column: usize,
+    pub focused_pane: usize,
+    /// Each pane: its label, its width (gutter included) and its first
+    /// column shown (scrolled sideways).
+    pub panes: Vec<CompositePane>,
+    /// The columns between two panes (a separator: 1).
+    pub separator_width: u16,
+    /// The gutter's width in each pane.
+    pub gutter_width: u16,
+    /// The rows on screen, from `scroll_row`.
+    pub visible: Vec<CompositeRow>,
+    /// The focused pane and the 0-indexed line each pane shows on the
+    /// cursor's row, resolved to the nearest row with a line
+    /// (`getCompositeCursorInfo`).
+    pub cursor_lines: Vec<Option<usize>>,
+    /// The act's outcome: whether the composite took the key or action
+    /// (`false`: the client's keymap has it).
+    pub consumed: bool,
+    /// A key the composite's context binds to an action it does not do
+    /// itself: the action, for the client to run.
+    pub action: Option<KeyBinding>,
+    /// `copy`: the selected rows' text of the focused pane.
+    pub copied: Option<String>,
+    /// A hunk jump found no hunk that way.
+    pub no_hunk: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompositePane {
+    pub label: String,
+    pub width: u16,
+    pub left_column: usize,
+}
+
+/// A row on screen: its kind (`context`, `deletion`, `addition`,
+/// `modification`, `hunk_header`), each pane's line (none: a padding row
+/// there) and that line's text without its line break, each pane's
+/// changed characters on a modification row (char index ranges), and the
+/// focused pane's selected columns on it (`end` none: to the line's end).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompositeRow {
+    pub kind: String,
+    pub lines: Vec<Option<usize>>,
+    pub texts: Vec<Option<String>>,
+    pub inline: Vec<Vec<(usize, usize)>>,
+    pub selection: Option<(usize, Option<usize>)>,
+}
+
+/// A composite let go.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompositeClose {
+    pub composite: u64,
+}
+request!(CompositeClose, "composite.close", Empty);
+
 // ---- widget panels -----------------------------------------------------------
 
 /// A plugin widget panel the server lays out for this client: the editor's
