@@ -1199,10 +1199,22 @@ export class App {
   createVirtual(o) {
     const b = virtualBuffer(o.name, o.entries, o.mode, o.readOnly, this.wasm);
     b.language = o.language;
-    // Its colours: the grammar the catalog has for its language.
+    // Its colours: the grammar the catalog has for its language. One made
+    // with none is of the language its name stands for, as the editor
+    // detects it (`*abc1234:src/a.rs*`, a file at a commit: Rust).
     for (const lang of listOf(o.language)) {
       this.docFormat.formats()
         .then((f) => { b.setSyntax(f.languages.filter((l) => l.language === lang).map((l) => l.syntax).at(0) ?? null); })
+        .catch((e) => { this.report(`${b.name}: ${failure(e)}`); });
+    }
+    if (o.language === null) {
+      rpc("language.of_name", { name: o.name })
+        .then((r) => {
+          /** const named: NamedLanguage */
+          const named = r;
+          b.language = named.language;
+          b.setSyntax(named.syntax);
+        })
         .catch((e) => { this.report(`${b.name}: ${failure(e)}`); });
     }
     b.keep = o.keep;

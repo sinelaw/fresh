@@ -199,6 +199,33 @@ test("git_log shows the commits beside the selected one's diff, as one tab; a fi
   expect(ed.consoleErrors).toEqual([]);
 });
 
+test("git_log opens a file as it was at a commit, coloured as the file's language", async ({ page }) => {
+  const ed = new Editor(page, server());
+  writeFileSync(join(server().project, "hist.rs"), "fn old() {\n    let n = 1;\n}\n");
+  git("add", "hist.rs");
+  git("-c", "commit.gpgsign=false", "commit", "-q", "-m", "a rust file");
+  await ed.open("main.rs");
+  await ed.command("Git Log");
+  const group = page.locator(".group-host");
+  const panels = group.locator(".pane.panel");
+  await expect(panels.nth(1).locator(".widget-panel")).toContainText("a rust file");
+  const detail = panels.nth(2).locator(".surface .text");
+  await expect(detail).toContainText("+fn old() {");
+  // Enter on the log goes into the commit's diff; Enter on a line of the
+  // file's hunk opens the file as it was at the commit.
+  await ed.press("Enter");
+  await expect(panels.nth(2)).toHaveClass(/active/);
+  await ed.press("Control+End");
+  await ed.press("Enter");
+  await expect(ed.status).toContainText("hist.rs @");
+  // Named `*<hash>:hist.rs*`, which the editor reads as a Rust file: its
+  // text coloured by the Rust grammar.
+  const view = page.locator(".pane", { has: page.locator(".tab.active", { hasText: /:hist\.rs\*/ }) });
+  await expect(view.locator(".surface .text")).toContainText("fn old() {");
+  await expect(view.locator('.surface .text .row span[style*="syntax-"]').first()).toBeVisible();
+  expect(ed.consoleErrors).toEqual([]);
+});
+
 test("compare_files shows two files side by side, diffed by the server; steps through the changes and copies one across", async ({ page }) => {
   const ed = new Editor(page, server());
   await ed.open("main.rs");

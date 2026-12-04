@@ -202,6 +202,24 @@ pub struct I18nStrings {
 }
 request!(I18nStrings, "i18n.strings", Strings);
 
+/// The language of a virtual buffer named `name`, as the editor detects it
+/// when a plugin makes one: the language of the file the name stands for
+/// (`*abc123:src/a.rs*`, a file at a commit, is Rust).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LanguageOfName {
+    pub name: String,
+}
+request!(LanguageOfName, "language.of_name", NamedLanguage);
+
+/// None when the name stands for no file of a known language. `syntax`:
+/// the grammar its text is highlighted with (none for a language only
+/// tree-sitter knows).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NamedLanguage {
+    pub language: Option<String>,
+    pub syntax: Option<String>,
+}
+
 /// `{key: text}`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Strings {

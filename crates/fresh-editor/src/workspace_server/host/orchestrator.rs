@@ -1735,6 +1735,15 @@ impl Orchestrator {
                 self.known(client)?;
                 self.editor_settings(client, op, m)?
             }
+            "language.of_name" => {
+                self.known(client)?;
+                let r: msg::LanguageOfName = args(op, m)?;
+                let found = crate::workspace_server::host::languages::of_virtual_name(&r.name);
+                serde_json::to_value(msg::NamedLanguage {
+                    syntax: found.as_ref().and_then(|l| l.syntax.clone()),
+                    language: found.map(|l| l.id),
+                })?
+            }
             "i18n.strings" => {
                 self.known(client)?;
                 let r: msg::I18nStrings = args(op, m)?;
@@ -3160,6 +3169,32 @@ mod tests {
             own.join("hello.i18n.json"),
             r#"{"en": {"hi": "Hello %{n}"}, "xx": {"hi": "Other"}}"#,
         )
+    #[test]
+    fn a_virtual_buffers_language_is_the_file_its_name_stands_for() {
+        let tmp = tempfile::tempdir().unwrap();
+        let orch = Orchestrator::new(false, None);
+        let w = open(&orch, tmp.path(), true);
+        let (a, _rx) = client(&orch, w.id);
+        let of = |name: &str| {
+            orch.dispatch(a, "language.of_name", &json!({ "name": name }))
+                .unwrap()
+        };
+        // A file at a commit (git_log, git_blame): the file's language.
+        let at_commit = of("*abc1234:src/main.rs*");
+        assert_eq!(at_commit["language"], "rust");
+        let file = crate::workspace_server::host::languages::of_path(
+            std::path::Path::new("src/main.rs"),
+            None,
+        )
+        .unwrap();
+        assert!(file.syntax.is_some());
+        assert_eq!(at_commit["syntax"], json!(file.syntax));
+        assert_eq!(of("*OLD:web/app.ts*")["language"], "typescript");
+        // A panel's name stands for no file.
+        assert_eq!(of("*Git Log*"), json!({"language": null, "syntax": null}));
+        orch.shutdown();
+    }
+
     #[test]
     fn a_files_view_state_is_kept_as_the_editor_keeps_it_and_its_folds_follow_their_lines() {
         let tmp = tempfile::tempdir().unwrap();
