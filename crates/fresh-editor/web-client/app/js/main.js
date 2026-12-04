@@ -207,8 +207,8 @@ async function main() {
     selectLine: (pane) => { selectLine(pane); },
     setBlock: (pane, anchor, head) => { setBlock(pane, anchor, head); },
     toggleFold: (pane, line) => { toggleFoldAt(pane, line); },
-    mountTerminal: (id, box) => { app.terminals.mount(id, box); },
     viewMade: (v) => { viewStates.restore(v); },
+    mountTerminal: (id, box) => { app.terminals.mount(id, box); },
     widgetPanel: (buf) => app.widgetPanels.ofBuffer(buf.id),
     viewport: (pane, v) => { app.editorPlugins.viewport(pane, v); viewStates.note(v); },
     offerLines: (pane, v, drawn) => { app.editorPlugins.offerLines(pane, v, drawn); },
@@ -295,6 +295,9 @@ async function main() {
     renderBuffer: (id) => { app.renderBuffer(id); },
   };
   const unsaved = new UnsavedMarks(unsavedEditor);
+  // Each file's cursors, scroll and folds, kept by the server as the
+  // editor keeps them.
+  const viewStates = new ViewStates((text) => { app.report(text); });
   // The editor's own plugins (editor_plugins.js): its buffers, splits,
   // groups and tabs, its status bar, commands and modes, processes and
   // watches, and those parts.
@@ -308,9 +311,6 @@ async function main() {
     pluginActions: () => keyboard.pluginActions,
     plainIndentation: () => app.plainIndentation,
     published: () => app.published,
-  // Each file's cursors, scroll and folds, kept by the server as the
-  // editor keeps them.
-  const viewStates = new ViewStates((text) => { app.report(text); });
     metrics: () => app.metrics,
     areaBox: () => app.areaBox,
     wasm,
@@ -488,6 +488,7 @@ async function main() {
     wasm,
     editorPlugins,
     unsaved,
+    viewStates,
     widgetPanels,
   });
   // What the page is drawn from: each part's own view or state, and the
@@ -504,7 +505,6 @@ async function main() {
     sidebarShown: () => app.ui.sidebarShown,
     sections: (b) => { sections.view(b); },
     sectionsShown: () => sections.shown().length > 0,
-    viewStates,
     editorArea: (b) => { app.areaView(b); },
     status: (b) => { app.statusView(b); },
     overlays: (b) => {
