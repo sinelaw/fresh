@@ -115,11 +115,14 @@ no unsaved text (saved, reloaded, undone back to its file, discarded). A
 workspace that stops lets its entries go as unsaved work; one that dies
 leaves them under a dead lease, which the next start takes as the same.
 
-When a workspace starts, the unsaved text last edited on its root comes back
-as documents no client shows yet, modified (`doc.unshown` lists them); a
-client opening the file, or the untitled document by its number, finds the
-text there, and a document opened later takes the text kept for its file.
-A file changed on disk since comes back as an untitled copy beside it. The
+A document a client opens for a file takes the unsaved text kept for that
+file that nobody holds. When a client asks what is left to show
+(`doc.unshown`), the rest of the unsaved text last edited on the root comes
+back as documents no client shows yet, modified: not when the workspace
+starts, since another workspace on the same root may open the file first,
+and then it is that one's. Untitled documents come back when the workspace
+starts, for a client to join by number. A file changed on disk since comes
+back as an untitled copy beside it. The
 terminal editor opens what came back as tabs at startup, and so does the
 web client, after the tabs it remembers: modified, and a copy named as the
 file's unsaved copy (the document's info says whose copy it is, `copy_of`).

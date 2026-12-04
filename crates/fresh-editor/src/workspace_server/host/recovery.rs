@@ -23,13 +23,16 @@
 //!   one (or, where that can't be done, in place with a copy kept): a crash
 //!   on either side of the write is settled at the next start, and an
 //!   interrupted write never leaves the file half-written without a copy.
-//! - **Restoring**: when the workspace starts, the unsaved text last edited
-//!   on its root that nobody holds comes back, as documents no client holds
-//!   yet, modified ([`Doc::unshown`]): a client opening the file (or the
-//!   untitled document, by its number) finds its text there. A document a
-//!   client opens later takes the unsaved text kept for its file under any
-//!   root. A file that changed on disk since comes back beside the file, as
-//!   an untitled copy ([`Doc::copy_of`]).
+//! - **Restoring**: a document a client opens for a file takes the unsaved
+//!   text kept for that file that nobody holds, last edited under any root.
+//!   When a client asks what is left to show (`doc.unshown`), the rest of
+//!   the unsaved text last edited on the workspace's root comes back, as
+//!   documents no client holds yet, modified ([`Doc::unshown`]): not when
+//!   the workspace starts, since another workspace on the same root may
+//!   open the file first, and then it is that one's. Untitled documents
+//!   come back when the workspace starts, for a client to join by number.
+//!   A file that changed on disk since comes back beside the file, as an
+//!   untitled copy ([`Doc::copy_of`]).
 //! - **Stopping**: a workspace that stops writes what changed and lets its
 //!   entries go as unsaved work anyone may restore; a dropped document's
 //!   entry goes with it.
@@ -182,9 +185,23 @@ impl Recovery {
     /// nobody holds, as documents no client holds yet: files' (of any
     /// version's store; `stable_id` is the workspace's, which earlier
     /// versions filed entries under) and untitled documents'. Unnamed
-    /// buffers of an editor's are its own to restore. Returns how many came
-    /// back.
-    pub fn restore(&self, docs: &mut Docs, fs: &Fs, stable_id: &str) -> usize {
+    /// buffers of an editor's are its own to restore. Asked for by a client
+    /// about to show what came back, not when the workspace starts: another
+    /// workspace on the same root may open the file first, and it is that
+    /// one's to show ([`Self::restore_file`]). Returns the documents that
+    /// came back.
+    pub fn restore(&self, docs: &mut Docs, fs: &Fs, stable_id: &str) -> Vec<u64> {
+        self.restore_on_root(docs, fs, stable_id, true)
+    }
+
+    /// Bring back, when the workspace starts, the untitled documents last
+    /// edited on its root that nobody holds, for a client to join by number
+    /// (a browser reopening its tabs).
+    pub fn restore_untitled(&self, docs: &mut Docs, fs: &Fs, stable_id: &str) -> Vec<u64> {
+        self.restore_on_root(docs, fs, stable_id, false)
+    }
+
+    fn restore_on_root(&self, docs: &mut Docs, fs: &Fs, stable_id: &str, files: bool) -> Vec<u64> {
         let canonical = self
             .root
             .canonicalize()
@@ -194,15 +211,18 @@ impl Recovery {
             let known = RecoveryService::known_workspace_ids(&self.root, [stable_id.to_string()]);
             service.list_recoverable(Some((&self.root, &known)), Some(self.host.as_deref()))
         };
-        let restored = entries
+        let restored: Vec<u64> = entries
             .iter()
             .filter(|e| e.metadata.root.as_deref() == Some(canonical.as_path()))
-            .filter(|e| e.metadata.original_path.is_some() || untitled_number(e).is_some())
-            .filter(|e| self.restore_entry(docs, fs, e))
-            .count();
-        if restored > 0 {
+            .filter(|e| {
+                (files && e.metadata.original_path.is_some()) || untitled_number(e).is_some()
+            })
+            .filter_map(|e| self.restore_entry(docs, fs, e))
+            .collect();
+        if !restored.is_empty() {
             tracing::info!(
-                "Restored {restored} unsaved document(s) of {}",
+                "Restored {} unsaved document(s) of {}",
+                restored.len(),
                 self.root.display()
             );
         }
@@ -236,16 +256,16 @@ impl Recovery {
     /// Take `entry` over and put its text in a document: its file's, or,
     /// when that file changed on disk since or its document already holds
     /// unsaved text of its own, an untitled copy beside it; an untitled
-    /// document for an untitled one. Returns whether it did; what it could
+    /// document for an untitled one. Returns the document; what it could
     /// not restore stays in the store, said in the log.
-    fn restore_entry(&self, docs: &mut Docs, fs: &Fs, entry: &RecoveryEntry) -> bool {
+    fn restore_entry(&self, docs: &mut Docs, fs: &Fs, entry: &RecoveryEntry) -> Option<u64> {
         let mut service = self.service.lock().unwrap();
         let entry = match service.claim(entry) {
             Ok(Some(entry)) => entry,
-            Ok(None) => return false,
+            Ok(None) => return None,
             Err(e) => {
                 tracing::warn!("Failed to take over recovery entry {}: {e}", entry.id);
-                return false;
+                return None;
             }
         };
         let give_back = |service: &mut RecoveryService, why: &str| {
@@ -253,7 +273,7 @@ impl Recovery {
             if let Err(e) = service.give_back(&entry.id) {
                 tracing::warn!("Failed to put back recovery entry {}: {e}", entry.id);
             }
-            false
+            None
         };
         let (content, mut copy_of) = match service.restore(&entry) {
             Restore::Whole(content) => (Content::Whole(content), None),
@@ -319,7 +339,7 @@ impl Recovery {
             d.buffer.set_recovery_pending(true);
             d.copy_of = copy_of;
         }
-        true
+        Some(id)
     }
 }
 
@@ -563,7 +583,7 @@ mod tests {
 
         let recovery = Recovery::open(&base, &config, root.path(), &local()).unwrap();
         let mut docs = Docs::default();
-        assert_eq!(recovery.restore(&mut docs, &local(), "ws"), 1);
+        assert_eq!(recovery.restore(&mut docs, &local(), "ws").len(), 1);
         let d = docs.docs.values_mut().next().unwrap();
         assert!(d.unshown && d.buffer.is_modified());
         assert_eq!(d.text(0, d.len()).unwrap(), "UNSAVED original\n");
@@ -609,7 +629,7 @@ mod tests {
 
         let recovery = Recovery::open(&base, &config, root.path(), &local()).unwrap();
         let mut docs = Docs::default();
-        assert_eq!(recovery.restore(&mut docs, &local(), "ws"), 1);
+        assert_eq!(recovery.restore(&mut docs, &local(), "ws").len(), 1);
         let d = docs.docs.values_mut().next().unwrap();
         assert_eq!(d.text(0, d.len()).unwrap(), "original\nNEW LINE\n");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), ORIGINAL);

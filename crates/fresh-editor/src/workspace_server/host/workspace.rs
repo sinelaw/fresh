@@ -1463,8 +1463,10 @@ impl Workspace {
 
     /// Keep the documents' unsaved text in the recovery store in `base`
     /// (the editor's, `<data dir>/recovery`), configured by `config`: bring
-    /// back what the workspace's root left there, and from now on write what
-    /// changes, every interval while no editor paces it. Once, right after
+    /// back the untitled documents the workspace's root left there (its
+    /// files' text comes back as they are opened, or shown:
+    /// [`Self::unshown_docs`]), and from now on write what changes, every
+    /// interval while no editor paces it. Once, right after
     /// the workspace is made and before any client opens a document.
     pub fn start_recovery(self: &Arc<Self>, base: &Path, config: &crate::config::Config) {
         let fs = self.ws.fs();
@@ -1478,24 +1480,7 @@ impl Workspace {
         let Some(recovery) = self.recovery.get() else {
             return;
         };
-        {
-            let mut docs = self.docs.lock().unwrap();
-            if recovery.restore(&mut docs, &fs, &self.meta().stable_id) > 0 && self.trusted() {
-                // Edited for the user, as a language server's edit of an
-                // unopened file is: its language server hears of it now.
-                let ids: Vec<u64> = docs.docs.keys().copied().collect();
-                for id in ids {
-                    if let Ok(d) = docs.get(id) {
-                        if let Err(e) = self.lsp_open(d) {
-                            tracing::warn!(
-                                "{}: not opened for its language server: {e}",
-                                d.display()
-                            );
-                        }
-                    }
-                }
-            }
-        }
+        recovery.restore_untitled(&mut self.docs.lock().unwrap(), &fs, &self.meta().stable_id);
         let weak = Arc::downgrade(self);
         std::thread::spawn(move || loop {
             std::thread::sleep(interval);
@@ -1558,9 +1543,27 @@ impl Workspace {
 
     /// The documents holding unsaved text no client shows (restored from
     /// recovery, or left by the last client to let them go), for a client
-    /// to show them.
+    /// to show them. The unsaved text the workspace's root left in the
+    /// recovery store that nobody holds comes back first.
     pub fn unshown_docs(&self) -> Vec<msg::UnshownDoc> {
-        let docs = self.docs.lock().unwrap();
+        let mut docs = self.docs.lock().unwrap();
+        if let Some(recovery) = self.recovery.get() {
+            let restored = recovery.restore(&mut docs, &self.ws.fs(), &self.meta().stable_id);
+            if self.trusted() {
+                // Edited for the user, as a language server's edit of an
+                // unopened file is: its language server hears of it now.
+                for id in restored {
+                    if let Ok(d) = docs.get(id) {
+                        if let Err(e) = self.lsp_open(d) {
+                            tracing::warn!(
+                                "{}: not opened for its language server: {e}",
+                                d.display()
+                            );
+                        }
+                    }
+                }
+            }
+        }
         let mut out: Vec<msg::UnshownDoc> = docs
             .docs
             .values()
