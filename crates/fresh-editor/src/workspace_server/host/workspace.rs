@@ -803,7 +803,7 @@ impl Workspace {
         // as the editor's `spawnHostProcess` is (a Restricted level runs
         // what is on `PATH`), once the workspace was trusted here.
         let on_host = op == "proc.run" && m.get("host") == Some(&Value::Bool(true));
-        let allowed = trusted || (on_host && self.trusted.load(Ordering::SeqCst));
+        let allowed = trusted || (on_host && self.runs_host_programs());
         if !allowed && (matches!(op, "proc.run" | "proc.pipe") || op.starts_with("lsp.")) {
             fail!(
                 Untrusted,

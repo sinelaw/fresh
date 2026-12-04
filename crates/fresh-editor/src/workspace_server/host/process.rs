@@ -135,11 +135,7 @@ impl Procs {
         args: &[String],
         cwd: Option<&str>,
     ) -> u64 {
-        let cwd = cwd.map(str::to_string).or_else(|| {
-            ws.root
-                .is_dir()
-                .then(|| ws.root.to_string_lossy().into_owned())
-        });
+        let cwd = ws.host_cwd(cwd);
         let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
         let (tx, rx) = oneshot::channel();
         self.running.lock().unwrap().insert(

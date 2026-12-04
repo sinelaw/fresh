@@ -48,13 +48,8 @@ pub fn capture(
         )
         .into());
     }
-    // In `cwd` there, else the workspace's folder when it is on this
-    // computer, else the server's own (as `proc.run` with `host`).
-    let cwd = r.cwd.clone().or_else(|| {
-        s.ws.root
-            .is_dir()
-            .then(|| s.ws.root.to_string_lossy().into_owned())
-    });
+    // Where `proc.run` with `host` runs it.
+    let cwd = s.ws.host_cwd(r.cwd.as_deref());
     if let crate::services::workspace_trust::SpawnDecision::Deny(reason) =
         s.ws.authority
             .editor()

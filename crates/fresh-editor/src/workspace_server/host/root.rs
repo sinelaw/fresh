@@ -128,6 +128,17 @@ impl Root {
         }
     }
 
+    /// The folder a program run on the server's own computer starts in:
+    /// `cwd` when given, else the workspace's folder when it is on this
+    /// computer, else the server's own (none).
+    pub fn host_cwd(&self, cwd: Option<&str>) -> Option<String> {
+        cwd.map(str::to_string).or_else(|| {
+            self.root
+                .is_dir()
+                .then(|| self.root.to_string_lossy().into_owned())
+        })
+    }
+
     pub fn read_file(&self, path: &Path, max: u64) -> Result<String> {
         Ok(String::from_utf8_lossy(&self.read_bytes(path, max)?).into_owned())
     }
