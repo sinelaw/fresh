@@ -412,30 +412,25 @@ export function activate(app) {
     if (elsewhere.length) applyTextEdits(b, elsewhere);
   };
 
-  // Hover contents as text: markdown's code fences dropped (the popup is
-  // monospace already) and its rules shortened.
-  /** const hoverText: (String | Null) => String | Null */
-  const hoverText = (md) => {
-    if (md === null) return null;
-    const text = md.split("\n").filter((l) => !/^\s*```/.test(l)).map((l) => (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(l) ? "───" : l)).join("\n").trim();
-    return text === "" ? null : text;
-  };
+  // A server's hover contents (markdown), or none when it says nothing.
+  /** const hoverMd: (String | Null) => String | Null */
+  const hoverMd = (md) => (md === null || md.trim() === "" ? null : md);
   fresh.hoverProvider(app, async (b, pos) => {
     const diags = fresh.diagnostics(app, b, Math.max(0, pos - 1), pos + 1).filter((d) => pos >= d.start && pos <= Math.max(d.end, d.start + 1));
-    const problems = diags.map((d) => `${SEV[d.severity] || "error"}: ${d.message}`);
+    const problems = diags.map((d) => `**${SEV[d.severity] || "error"}:** ${fresh.proseEscaped(d.message)}`);
     /** let about: String | Null */
     let about = null;
     if (fresh.lspAvailable(app, b)) {
-      try { about = hoverText(await fresh.lspRequestAt(app, b, "textDocument/hover", {}, pos)); } catch {}
+      try { about = hoverMd(await fresh.lspRequestAt(app, b, "textDocument/hover", {}, pos)); } catch {}
     }
     const extra = about === null ? [] : [about];
     const parts = [...problems, ...extra];
-    return parts.length ? parts.join("\n\n") : null;
+    return parts.length ? parts.join("\n\n---\n\n") : null;
   });
   const hover = async () => {
     const v = active();
     if (!v) return;
-    const t = hoverText(await ask(v, "textDocument/hover", {}));
+    const t = hoverMd(await ask(v, "textDocument/hover", {}));
     if (t) fresh.popup(app, t);
   };
 
@@ -447,7 +442,8 @@ export function activate(app) {
     const sig = await askAt(v, "textDocument/signatureHelp", {}, pos);
     if (!sig) return;
     const doc = sig.documentation;
-    fresh.popup(app, doc ? `${sig.label}\n\n${doc}` : sig.label);
+    const label = `\`\`\`\n${sig.label}\n\`\`\``;
+    fresh.popup(app, doc ? `${label}\n\n${doc}` : label);
   };
 
   fresh.onBufferChanged(app, (buffer, { ops, local }) => {

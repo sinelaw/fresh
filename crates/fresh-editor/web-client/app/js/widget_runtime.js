@@ -26,7 +26,7 @@ import { drawnOf, cssOf } from "./paint.js";
 import { color } from "./highlight.js";
 import { byteLen, byteToIdx } from "./utf8.js";
 import { specOf } from "./widget_spec.js";
-import { parseProse } from "./prose.js";
+import { proseView } from "./prose.js";
 import { viewOf } from "#plugin-scope";
 
 // What the runtime asks of the page: a plugin's `widget_event` hook
@@ -166,58 +166,6 @@ const AREA_KEYS = new Set(["Up", "Down", "PageUp", "PageDown", "Enter", "S-Up", 
 const PROSE_KEYS = new Set(["Up", "Down", "PageUp", "PageDown", "Home", "End", "C-c", "C-a"]);
 
 // One of a plugin's panels: its spec, its state, and where it is drawn.
-// A block of markdown prose, as the page's element (key `key`).
-/** function proseBlock(b: Builder, blk: MdBlock, key: String) => Undefined */
-function proseBlock(b, blk, key) {
-  if (blk.kind === "rule") { b.leaf("hr", key, "", ""); return; }
-  if (blk.kind === "code") {
-    b.open("pre", key, "md-code");
-    b.leaf("code", "c", "", blk.code);
-    b.close();
-    return;
-  }
-  if (blk.kind === "table") {
-    b.open("table", key, "md-table");
-    blk.rows.forEach((row, r) => {
-      b.open("tr", `r${r}`, "");
-      row.forEach((cell, k) => {
-        b.open(r === 0 ? "th" : "td", `c${k}`, "");
-        proseRuns(b, cell);
-        b.close();
-      });
-      b.close();
-    });
-    b.close();
-    return;
-  }
-  if (blk.kind === "item") {
-    b.open("div", key, "md-item");
-    b.style("padding-left", `${blk.depth * 2 + 2}ch`);
-    const mark = blk.check === "open" ? "\u2610" : blk.check === "done" ? "\u2611" : blk.ordered ? `${blk.number}.` : "\u2022";
-    b.leaf("span", "mark", "md-mark", mark);
-  } else b.open(blk.kind === "heading" ? `h${blk.level}` : blk.kind === "quote" ? "blockquote" : "p", key, "");
-  proseRuns(b, blk.runs);
-  b.close();
-}
-
-// Runs of markdown prose: a link opens in a tab of its own when it is a
-// web or mail address, and is only shown as one otherwise.
-/** function proseRuns(b: Builder, runs: MdRun[]) => Undefined */
-function proseRuns(b, runs) {
-  runs.forEach((r, i) => {
-    const key = `t${i}`;
-    if (r.br) { b.leaf("br", key, "", ""); return; }
-    const cls = [r.bold ? "md-b" : "", r.italic ? "md-i" : "", r.strike ? "md-s" : "", r.code ? "md-c" : ""].filter((x) => x !== "").join(" ");
-    if (r.href === "") { b.leaf(r.code ? "code" : "span", key, cls, r.text); return; }
-    b.leaf("a", key, cls, r.text);
-    if (/^(https?:|mailto:)/i.test(r.href)) {
-      b.attr("href", r.href);
-      b.attr("target", "_blank");
-      b.attr("rel", "noopener");
-    }
-  });
-}
-
 export class PluginPanel {
   /** method constructor(
    *   runtime: WidgetRuntime,
@@ -897,11 +845,11 @@ export class PluginPanel {
   /** method prose(b: Builder, c: Chrome, s: WSpec, id: String) => Undefined */
   prose(b, c, s, id) {
     if (s.kind !== "text") return;
-    b.open("div", id, "wprose" + (this.focus === s.key ? " focused" : ""));
+    b.open("div", id, "wprose md" + (this.focus === s.key ? " focused" : ""));
     b.attr("tabindex", "0");
     if (s.rows > 1) b.style("height", `calc(${s.rows} * var(--lh))`);
     if (s.key !== "") this.focusable(b, c, s.key);
-    parseProse(s.value).forEach((blk, i) => { proseBlock(b, blk, `b${i}`); });
+    proseView(b, s.value);
     b.close();
   }
 

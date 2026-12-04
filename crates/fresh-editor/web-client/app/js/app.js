@@ -36,6 +36,7 @@ import { Grammars } from "./grammars.js";
 import { settingsOf, editorOf, localOf, saveLocal, changes } from "./settings.js";
 import { EditorPlugins } from "./editor_plugins.js";
 import { Keyboard } from "./keyboard.js";
+import { proseView } from "./prose.js";
 import { CopyPaste, copyText, UNHELD_COPY } from "./clipboard.js";
 import { LayoutMemory } from "./layout_memory.js";
 import { TerminalTabs } from "./terminal_tabs.js";
@@ -199,8 +200,8 @@ export function lspPosition(b, pos) {
 /** function indentationKey(b: Buffer) => String */
 function indentationKey(b) { return JSON.stringify([filePath(b.origin).at(0) ?? null, b.language]); }
 
-// The popup shown: its text and where (`left`, `top`, in px).
-/** type PopupShown = {text: String, left: Number, top: Number} */
+// The popup shown: its markdown and where (`left`, `top`, in px).
+/** type PopupShown = {md: String, left: Number, top: Number} */
 /** function noPopup() => PopupShown[] */
 function noPopup() { return []; }
 
@@ -2363,18 +2364,19 @@ export class App {
     }, 600);
   }
 
-  // `text` in the popup under the active view's caret.
-  popupAtCaret(text) {
+  // Markdown `md` in the popup under the active view's caret.
+  /** method popupAtCaret(md: String) => Undefined */
+  popupAtCaret(md) {
     const pane = this.activePane;
     const r = pane.surfaceEl.getBoundingClientRect();
     const under = pane.shown.flatMap((v) => pane.caretBox(v.primary.pos)).map((c) => ({ x: c.x, y: c.y + c.h }));
-    this.popup(text, under.at(0) ?? { x: r.left, y: r.top });
+    this.popup(md, under.at(0) ?? { x: r.left, y: r.top });
   }
 
-  // `text` in the popup at `at`.
-  /** method popup(text: String, at: Point) => Undefined */
-  popup(text, at) {
-    this.popupShown = [{ text, left: Math.min(at.x, innerWidth - 420), top: at.y }];
+  // Markdown `md` in the popup at `at`.
+  /** method popup(md: String, at: Point) => Undefined */
+  popup(md, at) {
+    this.popupShown = [{ md, left: Math.min(at.x, innerWidth - 420), top: at.y }];
     this.chrome.mark();
   }
   hidePopup() {
@@ -2382,16 +2384,19 @@ export class App {
     this.popupShown = [];
     this.chrome.mark();
   }
-  // The popup: its text where it was asked for (hidden while none is).
+  // The popup: its markdown drawn where it was asked for (hidden while
+  // none is).
   /** method popupView(b: Builder) => Undefined */
   popupView(b) {
     const shown = this.popupShown;
-    b.leaf("div", "popup", shown.length > 0 ? "" : "hidden", shown.map((p) => p.text).at(0) ?? "");
+    b.open("div", "popup", shown.length > 0 ? "md" : "md hidden");
     b.attr("id", "popup");
     for (const p of shown) {
       b.style("left", `${p.left}px`);
       b.style("top", `${p.top}px`);
+      proseView(b, p.md);
     }
+    b.close();
   }
 
 

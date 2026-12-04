@@ -20,6 +20,7 @@ import { rpc, failure } from "./rpc.js";
 import { wordAt as wordAtIn } from "./editing.js";
 import { whenSynced, filePath } from "./buffer.js";
 import { byteLen as byteLenOf } from "./utf8.js";
+import { proseEscaped as proseEscapedOf } from "./prose.js";
 import { lspOffset as lspOffsetIn, lspPosition as lspPositionIn } from "./app.js";
 import { found, listOf } from "./maybe.js";
 import { bufferHandle, viewHandle } from "./host.js";
@@ -215,9 +216,12 @@ export const t = (app, key, args) => app.t(key, args);
 // server's own words), else the error as written.
 export const errorText = failure;
 export const showError = (app, e) => app.setStatus(errorText(e));
-// `text` in a popup under the caret (until the caret moves, or `closePopup`).
-export const popup = (app, text) => app.popupAtCaret(text);
+// Markdown `md` in a popup under the caret (until the caret moves, or
+// `closePopup`).
+export const popup = (app, md) => app.popupAtCaret(md);
 export const closePopup = (app) => { app.hidePopup(); };
+// `text` as markdown that reads as the text itself (its lines kept).
+export const proseEscaped = (text) => text.split("\n").map(proseEscapedOf).join("  \n");
 // Theme `key`'s colours: {"--var": css} for the page's colour variables
 // (style.css).
 export const setTheme = (app, key, vars) => app.applyTheme(key, vars);
