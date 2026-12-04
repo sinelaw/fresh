@@ -555,6 +555,18 @@ Operations:
   deletes): written there by the editor's own writer
   (`plugin_global_state::write_plugin_state_keys`), one file a plugin,
   shared with every editor on the machine
+- `plugin_state.get`: the plugins' namespaced state (`editor.stateGet`,
+  `stateKeys`), `{state: {namespace: {key: value}}}`, read from the
+  editor's data folder by its own store (`OwnedStore`), and
+  `plugin_state.set` (`{namespace, key, value}`; null clears): written
+  by that store (`stateSet`, `stateDelete`), answering `{ok}` (the
+  editor's `false`: a name it refuses, or a failed write). The page reads
+  it as its plugins load and answers them at once, writing through
+- `env.get` (`{name}`): an environment variable of the server's, where
+  its programs run (`editor.getEnv`), `{value}` (null: unset).
+  `plugins.list` also gives the home folder (`home_dir`,
+  `editor.getHomeDir`), and a workspace's hello its host as the editor's
+  window names it (`authority_label`, `editor.getAuthorityLabel`)
 - `plugin.create_dir` (`{path}`) and `plugin.replace_file` (`{path,
   text}`): the editor's `createDir` (the folder and those above it) and
   `replaceFile` (written atomically, replacing the file), through the

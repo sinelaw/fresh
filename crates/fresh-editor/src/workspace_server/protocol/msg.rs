@@ -338,6 +338,23 @@ pub struct Plugins {
     /// The editor's data folder (`editor.getDataDir()`), where a plugin
     /// keeps state that outlives a session.
     pub data_dir: String,
+    /// The user's home folder as the editor resolves it
+    /// (`editor.getHomeDir()`; `""`: none).
+    #[serde(default)]
+    pub home_dir: String,
+}
+
+/// An environment variable of the server's (the editor's `getEnv`: the
+/// environment its plugins' programs run in); none when unset.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnvGet {
+    pub name: String,
+}
+request!(EnvGet, "env.get", EnvValue);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnvValue {
+    pub value: Option<String>,
 }
 
 /// One plugin: its name (its file's, without the extension), its script
@@ -461,6 +478,36 @@ pub struct GlobalStateSet {
     pub value: Option<Value>,
 }
 request!(GlobalStateSet, "global_state.set", Empty);
+
+/// The plugins' namespaced state (the editor's `stateGet`, `stateKeys`):
+/// namespace, then key, then value, as the editor keeps it in its data
+/// folder (a file an entry), read as it is now.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PluginStateGet {}
+request!(PluginStateGet, "plugin_state.get", PluginState);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginState {
+    pub state: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+}
+
+/// Set entry `key` of `namespace` (the editor's `stateSet`), or, with no
+/// value, clear it (`stateDelete`), written as the editor writes it.
+/// Answers whether it took (the editor's `false`: a name it refuses, or a
+/// write that failed).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginStateSet {
+    pub namespace: String,
+    pub key: String,
+    #[serde(default)]
+    pub value: Option<String>,
+}
+request!(PluginStateSet, "plugin_state.set", PluginStateSetDone);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginStateSetDone {
+    pub ok: bool,
+}
 
 /// The editor settings a client has an equivalent of, by name, as the
 /// editor's configuration holds them for the workspace the client views.

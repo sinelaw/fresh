@@ -45,7 +45,16 @@ pub fn list(dirs: &DirectoryContext, config: &Config) -> msg::Plugins {
         plugins,
         errors,
         data_dir: dirs.data_dir.to_string_lossy().into_owned(),
+        home_dir: home_dir(dirs),
     }
+}
+
+/// The home folder as the editor's plugins are told it (`""`: none).
+fn home_dir(dirs: &DirectoryContext) -> String {
+    dirs.home_dir
+        .as_ref()
+        .map(|h| h.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// An editor built without plugins has none to give.
@@ -55,5 +64,6 @@ pub fn list(dirs: &DirectoryContext, _config: &Config) -> msg::Plugins {
         plugins: Vec::new(),
         errors: Vec::new(),
         data_dir: dirs.data_dir.to_string_lossy().into_owned(),
+        home_dir: home_dir(dirs),
     }
 }

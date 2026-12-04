@@ -2774,6 +2774,10 @@ impl JsEditorApi {
 
     #[plugin_api(section = "Environment")]
     /// Get an environment variable
+    ///
+    /// The web client answers with a promise of the same value (the
+    /// workspace server's environment, where its programs run), so a plugin
+    /// that runs there awaits it; awaiting the editor's answer costs nothing.
     pub fn get_env(&self, name: String) -> Option<String> {
         std::env::var(&name).ok()
     }
@@ -3364,6 +3368,10 @@ impl JsEditorApi {
     /// component, and a key may not be empty or start with a dot; otherwise
     /// nothing is written and false is returned. Use this instead of
     /// hand-rolling a temp-file-and-rename dance in a directory of your own.
+    ///
+    /// The web client keeps the state as read when its plugins load: it
+    /// answers these at once and writes through to its server, dropping a
+    /// value the server refuses once it says so.
     pub fn state_set(&self, namespace: String, key: String, value: String) -> bool {
         self.services.state_set(&namespace, &key, &value)
     }
@@ -4181,6 +4189,10 @@ impl JsEditorApi {
     /// Follows symlinks. Returns `null` for a path that does not exist rather than
     /// throwing. Otherwise returns `{ isFile, isDir, size, readonly }`, with `size`
     /// in bytes.
+    ///
+    /// The web client answers with a promise of the same value (its files
+    /// are the workspace server's), so a plugin that runs there awaits it;
+    /// awaiting the editor's answer costs nothing.
     pub fn file_stat<'js>(
         &self,
         ctx: fresh_js::Ctx<'js>,

@@ -345,6 +345,9 @@ impl Workspace {
         json!({
             "id": self.id, "name": self.name(), "root": self.ws.root.to_string_lossy(),
             "host": crate::workspace_server::host::authority::HostSpec::of(&self.meta().host),
+            // Its host as the editor's window names it (`getAuthorityLabel`;
+            // `""` for this computer).
+            "authority_label": self.ws.authority.editor().display_label,
             "trusted": trusted,
             "terminals": self.terms.list(),
             // Finding the servers runs a probe on the host: only once

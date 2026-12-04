@@ -360,6 +360,7 @@ async function main() {
   // watches, and those parts.
   const pluginsEditor /*: PluginsEditor */ = {
     workspaceId: () => listOf(app.workspace).map((w) => w.id),
+    authorityLabel: () => listOf(app.workspace).map((w) => w.authority_label).join(""),
     workspaces: () => app.orchestrator.list,
     root: () => app.root,
     editorConfig: () => app.editorConfig,

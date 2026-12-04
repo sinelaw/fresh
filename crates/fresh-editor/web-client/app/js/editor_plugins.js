@@ -517,6 +517,7 @@ function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${f
 
 /** type PluginsEditor = {
  *   workspaceId: () => Number[],
+ *   authorityLabel: () => String,
  *   workspaces: () => WorkspaceEntry[],
  *   root: () => String,
  *   editorConfig: () => EditorConfig,
@@ -642,8 +643,15 @@ export class EditorPlugins {
     // is of its name, as the editor lists it.
     /** this.contexts: Set<String> */
     this.contexts = new Set();
-    // The editor's data folder (`getDataDir`), from the server.
+    // The editor's data folder (`getDataDir`) and the user's home folder
+    // (`getHomeDir`), from the server.
     this.dataDir = "";
+    this.homeDir = "";
+    // The plugins' namespaced state (`stateGet`): namespace -> key ->
+    // value, read from the server as the plugins load and written back as
+    // it is set.
+    /** this.pluginState: Map<String, Map<String, String>> */
+    this.pluginState = new Map();
     // The plugins' scroll-sync groups (`createScrollSyncGroup`): id ->
     // their anchors (pairs of lines, left then right) and their link's undo.
     /** this.syncGroups: Map<Number, {anchors: Number[][], unlink: () => Undefined}> */
@@ -769,8 +777,9 @@ export class EditorPlugins {
       const { cw, lh } = ed.metrics();
       this.fire({ hook: "resize", args: { width: Math.floor(innerWidth / cw), height: Math.floor(innerHeight / lh) } });
     });
-    const { plugins, errors, data_dir } = await rpc("plugins.list", {});
+    const { plugins, errors, data_dir, home_dir } = await rpc("plugins.list", {});
     this.dataDir = data_dir;
+    this.homeDir = home_dir;
     for (const e of errors) ed.report(`plugins: ${e}`);
     // The window's plugin state, as the editor's window has it when it
     // starts (a server that keeps no workspaces refuses it).
@@ -784,6 +793,9 @@ export class EditorPlugins {
     // folder when it starts.
     const { state: global } = await rpc("global_state.get", {});
     for (const [name, keys] of Object.entries(global)) this.globalState.set(name, new Map(Object.entries(keys)));
+    // The plugins' namespaced state, as the editor's store holds it.
+    const { state: owned } = await rpc("plugin_state.get", {});
+    for (const [ns, keys] of Object.entries(owned)) this.pluginState.set(ns, new Map(Object.entries(keys)));
     // The release notes the editor was built with.
     const { notes } = await rpc("release.notes", {});
     this.releaseNotes = notes;
@@ -937,6 +949,30 @@ export class EditorPlugins {
    * ) => Undefined */
   changeSession(answer, failed) {
     answer.then((r) => { this.editor.useConfig(r.config); }).catch((e) => { failed(failure(e)); });
+  }
+
+  // Entry `key` of state namespace `ns` set to `value` (none: cleared),
+  // here at once and by the server after; undone here if the server
+  // refuses it (the editor's `false`).
+  /** method writePluginState(
+   *   plugin: String,
+   *   ns: String,
+   *   key: String,
+   *   value: String | Null,
+   * ) => Boolean */
+  writePluginState(plugin, ns, key, value) {
+    const was = found(this.pluginState.get(ns)).flatMap((m) => found(m.get(key))).at(0) ?? null;
+    /** const put: (String | Null) => Undefined */
+    const put = (v) => {
+      const state = this.pluginState.get(ns) ?? new Map();
+      if (v === null) state.delete(key); else state.set(key, v);
+      if (state.size === 0) this.pluginState.delete(ns); else this.pluginState.set(ns, state);
+    };
+    put(value);
+    rpc("plugin_state.set", { namespace: ns, key, value })
+      .then((r) => { if (r.ok !== true) put(was); })
+      .catch((e) => { put(was); logged(plugin, value === null ? "stateDelete" : "stateSet", e); });
+    return true;
   }
 
   // Plugin `plugin`'s window state `key` (none: undefined).
@@ -2075,6 +2111,13 @@ export class EditorPlugins {
       fileExists: (path) => inOrder(this, plugin, "fileExists", async () => {
         try { return (await rpc("fs.stat", { path })).exists === true; } catch (_e) { return false; }
       }),
+      // `{isFile, isDir, size, readonly}` (none: no such path).
+      fileStat: (path) => inOrder(this, plugin, "fileStat", async () => {
+        try {
+          const st = await rpc("fs.stat", { path });
+          return st.exists === true ? { isFile: st.dir !== true, isDir: st.dir === true, size: st.size, readonly: st.readonly } : null;
+        } catch (_e) { return null; }
+      }),
       // A folder's entries, as the editor reads them (`plugin.read_dir`).
       readDir: (path) => inOrder(this, plugin, "readDir", async () => {
         try { return (await rpc("plugin.read_dir", { path })).entries; } catch (_e) { return []; }
@@ -2106,6 +2149,18 @@ export class EditorPlugins {
         }
       }),
       getDataDir: () => this.dataDir,
+      getHomeDir: () => this.homeDir,
+      // The server's environment, where this client's programs run.
+      getEnv: (name) => inOrder(this, plugin, "getEnv", async () => (await rpc("env.get", { name })).value),
+      // The host the workspace is on, as the editor's window names it.
+      getAuthorityLabel: () => ed.authorityLabel(),
+      // The plugins' namespaced state, in the editor's data folder: read
+      // as the plugins load, answered at once, written through (a value
+      // the server refuses is dropped once it says so).
+      stateGet: (ns, key) => found(this.pluginState.get(ns)).flatMap((m) => found(m.get(key))).at(0) ?? null,
+      stateKeys: (ns) => [...found(this.pluginState.get(ns)).flatMap((m) => [...m.keys()])],
+      stateSet: (ns, key, value) => this.writePluginState(plugin, ns, key, String(value)),
+      stateDelete: (ns, key) => this.writePluginState(plugin, ns, key, null),
       // The plugin's global state, kept in the editor's data folder by the
       // server (`global_state.*`, as the editor keeps it). Read as the
       // plugins load; a value set is read back at once.

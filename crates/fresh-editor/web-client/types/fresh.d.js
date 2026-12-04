@@ -1622,6 +1622,7 @@
  *   name: String,
  *   root: String,
  *   host: HostSpec,
+ *   authority_label: String,
  *   trusted: Boolean,
  *   terminals: TermInfo[],
  *   lsp: String[],

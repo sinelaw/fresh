@@ -2024,6 +2024,50 @@ impl Orchestrator {
                     json!(msg::Empty {})
                 }
             }
+            // An environment variable of the server's, as the editor's
+            // plugins read theirs (`getEnv`).
+            "env.get" => {
+                self.known(client)?;
+                let r: msg::EnvGet = args(op, m)?;
+                json!(msg::EnvValue {
+                    value: std::env::var(&r.name).ok()
+                })
+            }
+            // The plugins' namespaced state, in the editor's data folder,
+            // read and written by the editor's own store.
+            "plugin_state.get" | "plugin_state.set" => {
+                self.known(client)?;
+                let Some(dirs) = self.directories() else {
+                    fail!(Failed, "the editor's data folder cannot be found");
+                };
+                let store = crate::services::plugins::owned_store::OwnedStore::new(
+                    dirs.config_dir.clone(),
+                    dirs.data_dir.clone(),
+                );
+                if op == "plugin_state.get" {
+                    let _: msg::PluginStateGet = args(op, m)?;
+                    let state = store
+                        .state_namespaces()
+                        .into_iter()
+                        .map(|ns| {
+                            let entries = store
+                                .state_keys(&ns)
+                                .into_iter()
+                                .filter_map(|k| store.state_get(&ns, &k).map(|v| (k, v)))
+                                .collect();
+                            (ns, entries)
+                        })
+                        .collect();
+                    json!(msg::PluginState { state })
+                } else {
+                    let r: msg::PluginStateSet = args(op, m)?;
+                    let ok = match &r.value {
+                        Some(v) => store.state_set(&r.namespace, &r.key, v),
+                        None => store.state_delete(&r.namespace, &r.key),
+                    };
+                    json!(msg::PluginStateSetDone { ok })
+                }
+            }
             // Composite buffers (a plugin's side-by-side diff), aligned and
             // navigated by the editor's own composite code, with the keymap
             // of the editor's configuration for the client's workspace.
