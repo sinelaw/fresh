@@ -70,6 +70,9 @@ export class Keyboard {
     /** this.editorKeymap: EditorKeymap */
     this.editorKeymap = editorKeymap;
     this.keys = noKeys(); // key -> command, from plugins
+    // The editor's plugins' actions: a handler name a binding can name
+    // (`registerCommand`'s) -> the command that runs it.
+    this.pluginActions = noKeys();
     /** this.userKeys: Dict<String> */
     this.userKeys = userKeys;
     // Keys a focused terminal leaves to the editor besides its commands'
@@ -80,7 +83,7 @@ export class Keyboard {
     /** this.chord: String | Null */
     this.chord = null;
     /** this.bindings: Bindings */
-    this.bindings = bindingsOf(this.editorKeymap, this.keys, this.userKeys);
+    this.bindings = bindingsOf(this.editorKeymap, this.pluginActions, this.keys, this.userKeys);
   }
 
   // A key pressed in a panel (a button, a list, a field) that the control
@@ -175,6 +178,15 @@ export class Keyboard {
     this.rebind();
   }
 
+  // An editor plugin's action `name` runs `command`: a key the editor's
+  // keymap binds to that action runs it.
+  /** method pluginAction(name: String, command: String) => Undefined */
+  pluginAction(name, command) {
+    if (this.pluginActions.get(name) === command) return;
+    this.pluginActions.set(name, command);
+    this.rebind();
+  }
+
   // Resolve with the next key pressed, as the keymap names it.
   /** method captureKey() => Promise<String | Null> */
   captureKey() {
@@ -207,7 +219,7 @@ export class Keyboard {
   // again, and what the page says of the keys.
   /** method rebind() => Undefined */
   rebind() {
-    this.bindings = bindingsOf(this.editorKeymap, this.keys, this.userKeys);
+    this.bindings = bindingsOf(this.editorKeymap, this.pluginActions, this.keys, this.userKeys);
     this.chord = none();
     this.editor.keysChanged();
   }

@@ -294,6 +294,14 @@ test("code-tour opens a tour in the dock: its steps, the step's prose as markdow
   await expect(panel).toContainText("Plain words");
   const ascii = page.locator(".pane", { has: page.locator(".tab.active", { hasText: /^ascii\.txt×$/ }) });
   await expect(ascii.locator('.surface .text .row[style*="tour-step-bg"]')).toHaveText(["foo bar foo baz foo"]);
+  // The editor's keymap binds the plugin's actions (Ctrl+Alt+P: tour_prev,
+  // Ctrl+Alt+N: tour_next), as the terminal editor binds them: from the
+  // editor split, their keys step through the tour.
+  await ascii.locator(".surface .text").click();
+  await ed.press("Control+Alt+p");
+  await expect(panel).toContainText("1/2 · The entry point");
+  await ed.press("Control+Alt+n");
+  await expect(panel).toContainText("2/2 · Some ASCII");
   // Closed: the dock goes with it.
   await ed.command("Tour: Exit");
   await expect(ed.status).toHaveText("Tour ended: Fixture tour");

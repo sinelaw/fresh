@@ -400,6 +400,8 @@ function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${f
  *   root: () => String,
  *   editorConfig: () => EditorConfig,
  *   keyLabelIn: (String, String) => String | Null,
+ *   pluginAction: (String, String) => Undefined,
+ *   pluginActions: () => Map<String, String>,
  *   plainIndentation: () => Indentation,
  *   published: () => Map<String, PublishedDiagnostic[]>,
  *   metrics: () => {cw: Number, lh: Number},
@@ -1214,7 +1216,7 @@ export class EditorPlugins {
     // An editor action run as this client's command (none: it has none).
     /** const action: (String) => Promise<Boolean> | Null */
     const action = (name) => {
-      const ids = commandOf({ keys: "", action: name, args: {} });
+      const ids = commandOf({ keys: "", action: name, args: {} }, ed.pluginActions());
       for (const id of ids) return ed.run(id, undefined).then(() => true);
       return null;
     };
@@ -1335,11 +1337,15 @@ export class EditorPlugins {
       // Its command in the palette (its description is the editor's
       // tooltip, which the palette has no place for).
       // One registered in a context is listed only while it is set (or
-      // the focused buffer's mode is of its name).
+      // the focused buffer's mode is of its name). Its handler is an
+      // action a key binding can name, as in the editor: a key the
+      // editor's keymap binds to it runs the command.
       registerCommand: (name, _description, handler, context, _options) => {
         const ctx = orNull(context);
         const listed = () => ctx === null || this.contexts.has(ctx) || listOf(ed.view()).some((v) => ed.modeOf(ed.activePane(), v.buf) === ctx);
-        ed.addCommand(`${plugin}.${handler}`, { title: named(name), run: asCommand(() => this.call(plugin, handler, callBare)), source: plugin, hidden: () => !listed() });
+        const id = `${plugin}.${handler}`;
+        ed.addCommand(id, { title: named(name), run: asCommand(() => this.call(plugin, handler, callBare)), source: plugin, hidden: () => !listed() });
+        ed.pluginAction(handler, id);
         return true;
       },
       setContext: (name, active) => {
@@ -1352,7 +1358,7 @@ export class EditorPlugins {
         let chain = Promise.resolve(true);
         for (const a of actions) {
           for (let i = 0; i < (a.count ?? 1); i++) {
-            if (commandOf({ keys: "", action: a.action, args: {} }).length === 0) { all = false; continue; }
+            if (commandOf({ keys: "", action: a.action, args: {} }, ed.pluginActions()).length === 0) { all = false; continue; }
             chain = chain.then(() => action(a.action) ?? Promise.resolve(false));
           }
         }

@@ -260,7 +260,10 @@ own marks of unsaved changes (a gutter bar and a scrollbar mark on each
 line that differs from the saved file) are drawn here too
 (`app/js/unsaved.js`, from the server's `doc.unsaved`). Its keys and settings are the editor's: the keymap as the editor
 resolves it (`keymap.get`), each action run as the client's command
-(`app/js/keymap.js` maps them; a key whose action the client has no
+(`app/js/keymap.js` maps them; an action that is not one of the editor's
+own is a plugin's, as the editor reads it, and runs the command of the
+plugin that registered a handler of that name with `registerCommand`; a
+key whose action the client has no
 command for does nothing, and the client's own commands keep their keys
 only where the editor binds none), and the settings in the editor's config
 (`settings.get` / `settings.set`, `app/js/settings.js`), the browser keeping

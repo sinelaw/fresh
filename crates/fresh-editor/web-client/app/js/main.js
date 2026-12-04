@@ -283,6 +283,8 @@ async function main() {
     root: () => app.root,
     editorConfig: () => app.editorConfig,
     keyLabelIn: (command, mode) => keyboard.editorKeymap.labels[command]?.[mode] ?? null,
+    pluginAction: (name, id) => { keyboard.pluginAction(name, id); },
+    pluginActions: () => keyboard.pluginActions,
     plainIndentation: () => app.plainIndentation,
     published: () => app.published,
     metrics: () => app.metrics,
