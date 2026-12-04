@@ -2133,6 +2133,7 @@ export class App {
     cmd("view.toggleRainbow", "View: Toggle Rainbow Brackets", toggle("rainbow_brackets"));
     cmd("view.toggleScrollSync", "View: Toggle Scroll Sync", toggle("scroll_sync"));
     hiddenCmd("view.scrollUp", "View: Scroll Up", () => P().scrollRows(-1));
+    vcmd("view.recenter", "View: Recenter", () => P().reveal(true));
     hiddenCmd("view.scrollDown", "View: Scroll Down", () => P().scrollRows(1));
     cmd("view.addRuler", "View: Add Ruler", async () => {
       for (const t of listOf(await this.prompt.ask({ title: "Ruler at column", value: "80", hint: "", select: true }))) {
@@ -2185,6 +2186,7 @@ export class App {
     function vcmd(id, title, f) { commands.set(id, { title, run: asCommand(() => (hasView() ? f() : undefined)), source: "core", hidden: () => false }); }
     function mv(id, title, f) { commands.set(id, { title, run: asCommand(() => (hasView() ? f() : undefined)), source: "core", hidden: () => true }); }
     mv("cursor.left", "Left", () => ed().left(P(), false, false)); mv("cursor.right", "Right", () => ed().right(P(), false, false));
+    mv("cursor.leftInLine", "Left in Line", () => ed().leftInLine(P()));
     mv("select.left", "Select Left", () => ed().left(P(), true, false)); mv("select.right", "Select Right", () => ed().right(P(), true, false));
     mv("cursor.wordLeft", "Word Left", () => ed().left(P(), false, true)); mv("cursor.wordRight", "Word Right", () => ed().right(P(), false, true));
     mv("select.wordLeft", "Select Word Left", () => ed().left(P(), true, true)); mv("select.wordRight", "Select Word Right", () => ed().right(P(), true, true));
@@ -2217,6 +2219,7 @@ export class App {
     mv("select.blockRight", "Block Select Right", () => blockSelect(P(), 0, 1));
     // Editing.
     mv("edit.newline", "Newline", mutate(() => ed().newline(P())));
+    cmd("edit.insertLineBelow", "Insert Line Below", mutate(() => ed().insertLineBelow(P())));
     mv("edit.backspace", "Backspace", mutate(() => ed().backspace(P(), false)));
     mv("edit.deleteWordBack", "Delete Word Backward", mutate(() => ed().backspace(P(), true)));
     mv("edit.delete", "Delete", mutate(() => ed().del(P(), false)));
