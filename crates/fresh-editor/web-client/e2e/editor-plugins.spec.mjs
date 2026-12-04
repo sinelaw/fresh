@@ -508,7 +508,9 @@ test("pickFile browses folder by folder in the page's picker: into a folder, up 
   expect(ed.consoleErrors).toEqual([]);
 });
 
-test("code-tour opens a tour in the dock: its steps, the step's prose as markdown, its file at its lines; steps on and closes", async ({ page }) => {
+// code-tour is off in the browser for now (not in RUNS, editor_plugins.js);
+// this test comes back with it.
+test.skip("code-tour opens a tour in the dock: its steps, the step's prose as markdown, its file at its lines; steps on and closes", async ({ page }) => {
   // Wide enough for the steps rail beside the prose (the plugin shows it
   // from 110 columns).
   await page.setViewportSize({ width: 1600, height: 900 });

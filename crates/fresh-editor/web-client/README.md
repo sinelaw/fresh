@@ -193,11 +193,7 @@ log; `compare_files`, two files side by side in a buffer group whose
 panels show the files' own buffers, diffed by the server with the
 editor's own diff (`doc.compare`) and scrolled together by the editor's
 own line mapping (the WebAssembly module's `sync_map`), which replaced
-`compare.js`; `code-tour`, a tour's steps and prose — its markdown drawn
-by the editor's own markdown code, on the server — in the utility dock,
-each step's file opened at its lines in the pane the tour started from,
-the open tours kept in the workspace's window state, which replaced
-`tours.js`; `markdown_compose`, a Markdown file composed in place, the
+`compare.js`; `markdown_compose`, a Markdown file composed in place, the
 lines offered to it as drawn (`lines_changed`) as the editor offers them,
 which replaced `markdown.js`'s compose view; `markdown_toc`, a Markdown
 file's headings in a section of the sidebar (`mountSidebarSection`: its
@@ -214,8 +210,15 @@ name editor actions this client does not have, and `executeAction`
 refuses them), which replaced `welcome.js`; and a client plugin that does
 what one of those does is removed.
 
-`markdown_compose` is the one Markdown parser, and draws for both clients
-from one parse. For the terminal it conceals the markup, reflows
+`code-tour` is off in the browser for now (left out of `RUNS`, its menu
+and its browser test with it): it runs on the page's widget runtime, its
+step's prose (a `text` widget with `markdown: true`) read by the page's
+own markdown reader (`app/js/prose.js`) and drawn as page elements, but
+its look is not ready.
+
+`markdown_compose` is the one Markdown parser for documents, and draws for
+both clients from one parse (a plugin panel's markdown text is read by
+`prose.js`, above). For the terminal it conceals the markup, reflows
 paragraphs by soft breaks at the compose width, frames tables and draws
 code blocks with box-drawing virtual lines, all `composeOnly`. For a
 document it also declares what each line is (`addDocumentLine`: a

@@ -92,7 +92,7 @@ days; where they matter the feature is reimplemented rather than run.
 | **Terminal** — open, multiple, restart, scrollback, keyboard capture | Native | Done with xterm.js over the server's PTY stream. Add restart of an exited terminal |
 | Terminal — send selection to terminal, clickable paths | Native | xterm link provider for `path:line:col` |
 | **Scripting** — drive the editor from a shell | Skip | Scripts drive an editor UI, which now lives in each client; needs a design for addressing a client |
-| **Code tours** | Editor plugin | `code-tour` runs here (stage 4e): both its formats (`.fresh-tour.json`, CodeTour `.tour`), its dock panel drawn by the server |
+| **Code tours** | Editor plugin, off for now | `code-tour` ran here (stage 4e): both its formats (`.fresh-tour.json`, CodeTour `.tour`); it now runs on the page's widget runtime, its prose read by `prose.js`, but is left out of `RUNS` until its look is ready |
 | **LSP** — diagnostics, hover, completion, definition | Native + server | Done |
 | LSP — status in status bar, diagnostics panel, signature help, rename, code actions, formatting, multi-server, root detection | Native + server | Server routes the requests; client panels/popups. Status bar shows server state |
 | **Git** — gutter, blame, log, review diff, live diff, change navigation | Native + server | Gutter: `git_gutter` runs unchanged (HEAD against disk, baselines on the server), with the editor's own unsaved-change bars; next/prev change: `diff_nav` runs unchanged (done). Blame: server `git blame --porcelain` → inline annotations. Log: panel of commits, show a commit's diff. Status bar branch: `git_statusbar` runs unchanged (done) |
