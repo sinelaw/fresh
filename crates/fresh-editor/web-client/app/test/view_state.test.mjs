@@ -64,6 +64,19 @@ test("a kept state is put within the text: positions past its end come to the en
   assert.deepEqual(v.folds, [{ start: 0, end: 1 }]);
 });
 
+test("a kept state with no folds, which the editor writes without `folds`, is put on a view with none", () => {
+  const b = bufferOf("a\nb\nc\n");
+  const v = viewOf(b);
+  v.folds = [{ start: 0, end: 1 }];
+  putOn(v, /** @type {any} */ ({
+    cursor: { position: 2, anchor: null, sticky_column: 0 },
+    additional_cursors: [],
+    scroll: { top_byte: 0, top_view_line_offset: 0, left_column: 0 },
+  }));
+  assert.deepEqual(v.cursors.map((c) => [c.pos, c.anchor]), [[2, null]]);
+  assert.deepEqual(v.folds, []);
+});
+
 test("a file's kept state is read as its document opens, put on its first view only, and written once it changes", async () => {
   const requests = [];
   const kept = { cursor: { position: 4, anchor: null, sticky_column: 0 }, additional_cursors: [], scroll: { top_byte: 2, top_view_line_offset: 0, left_column: 0 }, folds: [], view_mode: "Source" };

@@ -3335,7 +3335,8 @@ mod tests {
             &json!({"doc": doc, "base": 1, "ops": [{"t": "del", "pos": at, "len": "fn b() {".len()}, {"t": "ins", "pos": at, "text": "struct S {"}]}),
         )
         .unwrap();
-        assert_eq!(get()["folds"], json!([]));
+        // No folds kept: the editor leaves the field out.
+        assert_eq!(get().get("folds"), None);
 
         // Positions past the end are brought within the text.
         let state = json!({"cursor": {"position": 10_000}, "scroll": {"top_byte": 10_000}});

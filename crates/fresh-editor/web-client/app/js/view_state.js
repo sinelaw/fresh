@@ -29,7 +29,7 @@ const WRITE_AFTER_MS = 500;
  *   cursor: KeptCursor,
  *   additional_cursors: KeptCursor[],
  *   scroll: KeptScroll,
- *   folds: KeptFold[],
+ *   folds: KeptFold[] | Undefined,
  * } */
 
 // Whether buffer `b` is a file's document (the ones whose state is kept).
@@ -57,7 +57,7 @@ export function keptOf(v) {
 }
 
 // Put state `s` on view `v`: its cursors, its scroll and the folds of the
-// lines its buffer holds.
+// lines its buffer holds (none kept: the editor leaves `folds` out).
 /** function putOn(v: View, s: KeptView) => Undefined */
 export function putOn(v, s) {
   const len = v.buf.len;
@@ -75,7 +75,7 @@ export function putOn(v, s) {
   v.folds = [];
   for (const L of listOf(v.buf.text)) {
     for (const first of listOf(L.firstLine)) {
-      for (const f of s.folds) {
+      for (const f of s.folds ?? []) {
         const start = f.header_line - first, end = f.end_line - first;
         if (start >= 0 && end < L.count && start < end) v.folds.push({ start, end });
       }

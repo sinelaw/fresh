@@ -112,11 +112,12 @@ test("a chord of the panel's mode is held by the server key by key, and its comm
     return said;
   });
   expect(answers).toEqual([
-    // The chord's first key: held, nothing run yet.
-    { key: "z", consumed: true, chord: "z", action: null },
+    // The chord's first key: held, nothing run yet; the chord as the
+    // editor shows a key.
+    { key: "z", consumed: true, chord: "Z", action: null },
     { key: "a", consumed: true, chord: "", action: "collapse_all" },
     // A key that ends no chord abandons it, and is not the panel's.
-    { key: "z", consumed: true, chord: "z", action: null },
+    { key: "z", consumed: true, chord: "Z", action: null },
     { key: "x", consumed: false, chord: "", action: null },
     { key: "q", consumed: true, chord: "", action: "quit_panel" },
   ]);

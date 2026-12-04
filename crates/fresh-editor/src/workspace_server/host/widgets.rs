@@ -2139,7 +2139,8 @@ mod tests {
         let z = mode_key(&w, "z", "m");
         assert!(z.consumed, "the chord's first key is the mode's");
         assert_eq!(z.action, None);
-        assert_eq!(z.chord, "z");
+        // The chord as the editor shows a key (`format_keybinding`).
+        assert_eq!(z.chord, "Z");
         let a = mode_key(&w, "a", "m");
         assert!(a.consumed);
         assert_eq!(a.action.as_deref(), Some("collapse_all"));
@@ -2154,7 +2155,7 @@ mod tests {
         let w = Widgets::default();
         define_mode(&w, &[("z a", "collapse_all")], &[]);
         mount(&w, button("Save"));
-        assert_eq!(mode_key(&w, "z", "m").chord, "z");
+        assert_eq!(mode_key(&w, "z", "m").chord, "Z");
         let x = mode_key(&w, "x", "m");
         assert_eq!(x.action, None);
         assert_eq!(x.chord, "");
