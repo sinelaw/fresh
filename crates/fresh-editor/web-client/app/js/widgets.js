@@ -29,7 +29,7 @@ import { found, listOf, none, some } from "./maybe.js";
  *   focus_key: String, events: WidgetEventOut[], clipboard: String | Null,
  *   paste: Boolean, consumed: Boolean, action: String | Null, chord: String,
  *   pressed: Number[] | Null,
- *   keyboard: Boolean | Null, closed: Boolean,
+ *   keyboard: Boolean | Null, closed: Boolean, wake: Number | Null,
  * } */
 // What holds a panel: the buffer it is mounted into (none: the prompt's
 // toolbar, a sidebar section); what a press on its own surface focuses;
@@ -131,6 +131,7 @@ function widgetRequest(plugin, panel, o) {
     case "widget.pointer": return rpc(o.op, { plugin, panel, ...o.args });
     case "widget.focus": return rpc(o.op, { plugin, panel, ...o.args });
     case "widget.close": return rpc(o.op, { plugin, panel, ...o.args });
+    case "widget.tick": return rpc(o.op, { plugin, panel, ...o.args });
   }
 }
 
@@ -163,8 +164,9 @@ export class WidgetPanel {
     this.spec = spec;
     /** this.options: Json */
     this.options = options;
-    // What it is, as the server describes it: "pane" (a buffer's, or the
-    // prompt's toolbar) or "section" (a sidebar section's body).
+    // What it is, as the server describes it: "pane" (a buffer's),
+    // "section" (a sidebar section's body) or "toolbar" (a prompt's, as
+    // tall as its controls: its frame has the rows it took).
     /** this.place: String */
     this.place = place;
     this.mounted = false;
@@ -183,6 +185,8 @@ export class WidgetPanel {
     /** this.shownIn: Set<El> */
     this.shownIn = new Set();
     this.queue = Promise.resolve(undefined);
+    // A frame it owes (`wake`: something in it is moving) is asked for.
+    this.ticking = false;
   }
 
   get focusKey() { return listOf(this.frame).map((f) => f.focus_key).at(0) ?? ""; }
@@ -245,6 +249,18 @@ export class WidgetPanel {
   // typed so far.
   /** method key(key: String) => Promise<WidgetFrame | Null> */
   key(key) { return this.send({ op: "widget.key", args: { key, mode: this.holder.mode() } }); }
+
+  // Asked again in `ms` ms (`widget.tick`): a move preview typing, a
+  // board card's gaps, step on the server's clock; one ask at a time.
+  /** method wakeIn(ms: Number) => Undefined */
+  wakeIn(ms) {
+    if (this.ticking) return;
+    this.ticking = true;
+    setTimeout(() => {
+      this.ticking = false;
+      if (!this.gone) this.send({ op: "widget.tick", args: {} });
+    }, ms);
+  }
 
   /** method unmount() => Undefined */
   unmount() {
@@ -342,6 +358,7 @@ export class WidgetPanels {
     if (f.pressed !== null) p.holder.focus();
     for (const on of listOf(f.keyboard)) p.holder.keyboard(on);
     for (const action of listOf(f.action)) p.holder.run(action);
+    for (const ms of listOf(f.wake)) p.wakeIn(ms);
     for (const ev of f.events) {
       this.hear(p.plugin, { window_id: 0, panel_id: p.id, widget_key: ev.widget_key, event_type: ev.event_type, payload: ev.payload, focus_key: ev.focus_key });
     }
@@ -388,11 +405,12 @@ export class WidgetPanels {
     /** const d: Drawing */
     const d = { panel: [p], cw, ui: mount(this.backendOf(el), (b) => { for (const q of d.panel) for (const f of listOf(q.frame)) frameView(b, f, d.cw); }) };
     this.drawing.set(el, d);
-    // The cell under the pointer, in the panel's box.
+    // The cell under the pointer, in the panel's box (outside it, a cell
+    // off its edge: a drag let go there is let go off every row).
     const cell = (e) => {
       const r = el.getBoundingClientRect();
       const lh = parseFloat(getComputedStyle(el).lineHeight) || 1;
-      return { x: Math.max(0, Math.floor((e.clientX - r.left) / d.cw)), y: Math.max(0, Math.floor((e.clientY - r.top) / lh)) };
+      return { x: Math.floor((e.clientX - r.left) / d.cw), y: Math.floor((e.clientY - r.top) / lh) };
     };
     // (`button` and `clicks` for a press or release, `delta` and `axis`
     // for a wheel: "" and 0 for the others, as the server takes them.)
@@ -403,18 +421,33 @@ export class WidgetPanels {
       const input = { kind, x, y, button, clicks, delta, axis, ctrl: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey };
       for (const q of d.panel) if (q.mounted) q.send({ op: "widget.pointer", args: { input } });
     };
-    el.addEventListener("mousedown", (e) => {
-      e.preventDefault();
-      pointer(e, "press", buttonOf(e), Math.max(1, e.detail), 0, "");
-    });
-    el.addEventListener("mouseup", (e) => { pointer(e, "release", buttonOf(e), 0, 0, ""); });
-    el.addEventListener("mousemove", (e) => {
+    // A move into another cell is reported.
+    /** const moved: (DomEvent<El>) => Undefined */
+    const moved = (e) => {
       const { x, y } = cell(e);
       const at = `${x},${y}`;
       if (at === this.hovered) return;
       this.hovered = at;
       pointer(e, "move", "", 0, 0, "");
+    };
+    // A press holds the pointer until it is let go, wherever it goes (a
+    // row or a card dragged, a text selection): its moves and its release
+    // are the panel's, as the tree's capture has them.
+    el.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      pointer(e, "press", buttonOf(e), Math.max(1, e.detail), 0, "");
+      /** const away: (DomEvent<El>) => Undefined */
+      const away = (m) => { if (m.target === null || !el.contains(m.target)) moved(m); };
+      /** const up: (DomEvent<El>) => Undefined */
+      const up = (u) => {
+        window.removeEventListener("mousemove", away);
+        window.removeEventListener("mouseup", up);
+        pointer(u, "release", buttonOf(u), 0, 0, "");
+      };
+      window.addEventListener("mousemove", away);
+      window.addEventListener("mouseup", up);
     });
+    el.addEventListener("mousemove", moved);
     el.addEventListener("mouseleave", () => { this.hovered = ""; });
     el.addEventListener("wheel", (e) => {
       e.preventDefault();

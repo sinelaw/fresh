@@ -28,6 +28,9 @@ import { Sections } from "./sections.js";
 import { textWidth } from "./clusters.js";
 import { newScope, setEditor, runIn, handlerOf, callHook, callBare, newHandlerNames, nameHandler, handlerNamed, viewOf, parsed, fromJson } from "#plugin-scope";
 
+// The most rows a prompt's toolbar may wrap onto.
+const TOOLBAR_ROWS = 6;
+
 // The editor's plugins that run here.
 /** const RUNS: Set<String> */
 export const RUNS = new Set(["git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel", "git_log", "compare_files", "code-tour", "markdown_compose", "markdown_toc"]);
@@ -1059,11 +1062,13 @@ export class EditorPlugins {
       for (const w of p.toolbar) { w.send({ op: "widget.update", args: { spec } }); return true; }
       /** const options: Dict<Json> */
       const options = {};
-      const w = ed.widgetPanels.mount(plugin, 0, paneHolder(null, () => { ed.prompt.focusInput(false); }, () => "", (a) => { this.runMode("", a); }), spec, options, "pane");
+      const w = ed.widgetPanels.mount(plugin, 0, paneHolder(null, () => { ed.prompt.focusInput(false); }, () => "", (a) => { this.runMode("", a); }), spec, options, "toolbar");
       p.toolbar = [w];
       const { cw } = ed.metrics();
-      // One row, as wide as the prompt's (less its margins: style.css).
-      w.show(ed.prompt.toolbarEl, Math.max(1, Math.floor((ed.prompt.width - 12) / cw)), 1, cw);
+      // As wide as the prompt (less its margins: style.css); as tall as the
+      // server lays its controls out, wrapped as the editor wraps them, up
+      // to TOOLBAR_ROWS (the rows it draws are the rows it took).
+      w.show(ed.prompt.toolbarEl, Math.max(1, Math.floor((ed.prompt.width - 12) / cw)), TOOLBAR_ROWS, cw);
       return true;
     }
     return false;

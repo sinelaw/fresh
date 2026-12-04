@@ -39,7 +39,8 @@
  *   | {op: "widget.toggle", args: {key: String}}
  *   | {op: "widget.pointer", args: {input: PointerInput}}
  *   | {op: "widget.focus", args: {focused: Boolean}}
- *   | {op: "widget.close", args: {}} */
+ *   | {op: "widget.close", args: {}}
+ *   | {op: "widget.tick", args: {}} */
 // What the pointer did on a panel, at cell (`x`, `y`) of its box: `kind`
 // "press", "release", "move" or "wheel"; `button` ("left", "right",
 // "middle") for a press or release (else ""); `clicks` for a press (else

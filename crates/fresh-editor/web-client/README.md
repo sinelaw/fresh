@@ -479,8 +479,9 @@ Operations:
   `replaceFile` (written atomically, replacing the file), through the
   editor's own `PluginFilesystem` on the workspace's filesystem:
   `{ok}`; a replaced file is announced as changed
-- `widget.*`: plugin widget panels (`mountWidgetPanel`, and a sidebar
-  section's body, `mountSidebarSection`), laid out by the server with the
+- `widget.*`: plugin widget panels (`mountWidgetPanel`, a sidebar
+  section's body, `mountSidebarSection`, and a prompt's toolbar,
+  `setPromptToolbar`), laid out by the server with the
   editor's own panel code (the description a pane-mounted panel or a
   sidebar section's body has in the terminal, and the behaviour behind
   it, `app::panel_host::PanelHost`) and sent back folded into cells, so a
@@ -490,7 +491,9 @@ Operations:
   - `widget.mount` (`{plugin, panel, spec, options, width, height,
     theme, place}`: `spec` and `options` as the plugin API has them, the
     box in cells, `theme` a key `theme.list` names, `place` `"pane"` (the
-    default) or `"section"`, a sidebar section's body), `widget.update` (`{plugin,
+    default), `"section"`, a sidebar section's body, or `"toolbar"`, a
+    prompt's toolbar: its frame has as many rows as its controls wrap
+    onto, at most the box's), `widget.update` (`{plugin,
     panel, spec}`), `widget.unmount` (`{plugin, panel}`), `widget.mutate`
     (`{plugin, panel, mutation}`), `widget.command` (`{plugin, panel,
     action}`), `widget.resize` (`{plugin, panel, width, height}`),
@@ -499,12 +502,16 @@ Operations:
   - `widget.pointer` (`{plugin, panel, input}`; `input` is `{kind:
     "press"|"release"|"move"|"wheel", x, y, button: "left"|"right"|"middle",
     clicks, delta, axis: "vertical"|"horizontal", ctrl, alt, shift}`, at a
-    cell of the box), `widget.key` (`{plugin, panel, key, mode}`:
+    cell of the box, or off it: a press holds the pointer, and its moves
+    and release are sent wherever they go, so a `draggable` tree row or
+    board card dragged there is decided by the editor's drag code),
+    `widget.key` (`{plugin, panel, key, mode}`:
     one key in the editor's notation, `Down`, `S-Tab`, `C-c`, `a`; `mode`
     the plugin mode of the panel's buffer, "" for none: its shortcuts, the
     keys the focused control leaves, and a chord's keys, sent one at a time
     and held by the panel, are resolved by the editor's keymap), `widget.text`
-    (`{plugin, panel, text}`: into the focused field)
+    (`{plugin, panel, text}`: into the focused field), `widget.tick`
+    (`{plugin, panel}`: the frame a moving panel owes, below)
   - `widget.mode` (`{name, bindings, shortcuts, scoped,
     inherit_normal_bindings}`: `bindings` `[[key, command]]`, a chord's
     keys with spaces between; `shortcuts` the keys that run ahead of the
@@ -518,7 +525,7 @@ Operations:
     plugin told `cancel`; both refused for a pane's panel
   - Each answers the panel's frame: `{plugin, panel, rows, cursor,
     focus_key, events, clipboard, paste, consumed, action, chord, pressed,
-    keyboard, closed}`. `rows`
+    keyboard, closed, wake}`. `rows`
     is one array per line of runs `{text, fg, bg, bold, dim, italic,
     underline, reversed, strike}` (colours `#rrggbb`, null for the ground;
     a wide glyph is one run character over two cells); `cursor` is `[x,
@@ -534,13 +541,15 @@ Operations:
     a press no widget took, on the panel's own surface; `keyboard` says a
     section took the keyboard (a press on it) or gave it up (its Esc), so
     the client moves its focus to match; `closed` that the section is
-    gone
+    gone; `wake`, in ms, that something in the panel is moving on the
+    server's clock (a tree's move preview, a board card's gaps opening or
+    settling) and the client asks for the next frame then (`widget.tick`)
   - `widget.toggle` (`{plugin, panel, key}`): the control under `key`
     activated by name, focused or not (`toggleOverlayToolbarWidget`)
   - `unsupported`: a page (`page`, `focusFollowsCursor`), a window embed,
-    draggable tree rows or board cards, a tree's move preview, and a
-    place other than a pane's panel or a sidebar section (a floating
-    panel, centred or docked: the client refuses `mountFloatingWidget`)
+    and a place other than a pane's panel, a sidebar section or a
+    prompt's toolbar (a floating panel, centred or docked: the client
+    refuses `mountFloatingWidget`)
 - `config.get`: the editor's whole configuration as it resolves it for the
   workspace viewed (`{config}`, the plugin API's `getConfig()`)
 - `config.indentation` (`{path, language}`, each optional): a buffer's

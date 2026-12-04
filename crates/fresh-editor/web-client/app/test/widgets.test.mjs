@@ -115,3 +115,45 @@ test("a key goes with the holder's mode, and the mode's command runs here", asyn
   const keys = s.seen.filter((x) => x.op === "widget.key").map((x) => [x.args.key, x.args.mode]);
   assert.deepEqual(keys, [["z", "review"], ["a", "review"]]);
 });
+
+test("a frame that owes another asks for it when it is due, once", async () => {
+  // The mount's frame is moving (`wake`); the first tick's is still; the
+  // second tick's is done.
+  let ticks = 0;
+  const s = server((op, args) => {
+    if (op === "widget.tick") ticks += 1;
+    return frame(args.plugin, args.panel, ["x"], { wake: op === "widget.mount" || ticks === 1 ? 5 : null });
+  });
+  const { p } = panels();
+  const w = p.mount("plug", 4, holder(), { kind: "button" }, {}, "pane");
+  w.show(element("d"), 10, 2, 8);
+  await settled();
+  // A second frame owing one before the first is asked for asks no more.
+  w.wakeIn(5);
+  await new Promise((ok) => { setTimeout(ok, 50); });
+  assert.deepEqual(s.seen.map((x) => x.op), ["widget.mount", "widget.tick", "widget.tick"]);
+});
+
+test("a press holds the pointer: its moves off the panel and its release are sent", async () => {
+  const s = server();
+  const { p } = panels();
+  const w = p.mount("plug", 5, holder(), { kind: "button" }, {}, "pane");
+  const el = element("e");
+  el.contains = () => false;
+  w.show(el, 10, 2, 8);
+  await settled();
+  const on = new Map();
+  globalThis.window = {
+    addEventListener: (type, fn) => { on.set(type, fn); },
+    removeEventListener: (type) => { on.delete(type); },
+  };
+  globalThis.getComputedStyle = () => ({ lineHeight: "10px" });
+  const ev = (x, y, extra = {}) => ({ clientX: x, clientY: y, button: 0, detail: 1, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, target: {}, preventDefault: () => {}, ...extra });
+  el.listeners.get("mousedown")(ev(4, 4));
+  on.get("mousemove")(ev(-20, 35));
+  on.get("mouseup")(ev(-20, 35));
+  await settled();
+  const inputs = s.seen.filter((x) => x.op === "widget.pointer").map((x) => [x.args.input.kind, x.args.input.x, x.args.input.y]);
+  assert.deepEqual(inputs, [["press", 0, 0], ["move", -3, 3], ["release", -3, 3]]);
+  assert.equal(on.size, 0, "the release lets the pointer go");
+});
