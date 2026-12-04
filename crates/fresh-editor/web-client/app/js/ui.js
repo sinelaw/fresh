@@ -20,6 +20,7 @@ import { color } from "./highlight.js";
 import { MenuLayer, menuSpec, anchorAt, anchorBelow, boxOf, PLAIN } from "./menu.js";
 import { drag } from "../tree/dom.js";
 import { Chrome } from "./chrome.js";
+import { proseView } from "./prose.js";
 
 // ---------------------------------------------------------------- elements
 //
@@ -65,6 +66,9 @@ export function col(p, children) { return { kind: "col", props: p, children }; }
 export function spacer() { return { kind: "spacer" }; }
 /** function text(p: TextProps, s: String) => UINode */
 export function text(p, s) { return { kind: "text", props: p, text: s }; }
+// Markdown, drawn as the page draws prose (prose.js).
+/** function prose(p: BoxProps, md: String) => UINode */
+export function prose(p, md) { return { kind: "prose", props: p, md }; }
 /** function button(p: ButtonProps, label: String) => UINode */
 export function button(p, label) { return { kind: "button", props: p, label }; }
 /** function toggle(p: ToggleProps, label: String) => UINode */
@@ -551,6 +555,12 @@ export class PanelView {
     }
     if (n.kind === "spacer") { b.leaf("div", "", "ui-spacer", ""); return; }
     if (n.kind === "text") { textNode(b, n.props, n.text); return; }
+    if (n.kind === "prose") {
+      b.open("div", "", `ui-prose md${n.props.class === "" ? "" : ` ${n.props.class}`}`);
+      proseView(b, n.md);
+      b.close();
+      return;
+    }
     if (n.kind === "button") { this.button(b, n.props, n.label, group); return; }
     if (n.kind === "toggle") {
       const p = n.props;

@@ -194,7 +194,6 @@ export function activate(app) {
         ...rows.map((r) => ui.row({ ...ui.BOX, class: "settings-entry" }, [
           ui.text({ ...ui.TEXT, mono: true }, r.text),
           ui.text({ ...ui.TEXT, dim: true }, r.detail),
-          ui.spacer(),
           ...(c.editable ? [ui.button({ ...ui.BUTTON, onClick: () => { openEntry(it, r.i, r.text); } }, "Edit")] : []),
         ])),
         ...(canAdd ? [ui.row(ui.BOX, [ui.button({ ...ui.BUTTON, onClick: () => { openEntry(it, null, "new"); } }, c.kind === "map" ? "Add Entry" : "Add Item")])] : []),
@@ -203,45 +202,56 @@ export function activate(app) {
     return ui.text({ ...ui.TEXT, dim: true }, `${c.type_name}: edited in the config file`);
   };
 
-  // A setting's card: its name, where its value comes from, its control
-  // and its description.
+  // A setting's card, laid on one grid so every card's control and action
+  // line up: its name and badges, its control (a wide one on a row of its
+  // own), its action (Reset, Inherit) and its description.
+  /** const WIDE: String[] */
+  const WIDE = ["text_list", "json", "dual_list", "map", "object_array"];
+  /** const card: (
+   *   String,
+   *   String,
+   *   UINode[],
+   *   SettingControl,
+   *   UINode,
+   *   UINode[],
+   *   String | Null,
+   * ) => UINode */
+  const card = (cls, name, badges, c, control, action, description) => {
+    const wide = WIDE.includes(c.kind);
+    return ui.col({ ...ui.BOX, class: `settings-item${cls}` }, [
+      ui.row({ ...ui.BOX, class: "settings-name" }, [ui.text({ ...ui.TEXT, bold: true }, name), ...badges]),
+      ...(wide ? [] : [ui.row({ ...ui.BOX, class: "settings-control" }, [control])]),
+      ui.row({ ...ui.BOX, class: "settings-action" }, action),
+      ...(wide ? [ui.row({ ...ui.BOX, class: "settings-control settings-wide" }, [control])] : []),
+      ...listOf(description).map((d) => ui.prose({ ...ui.BOX, class: "settings-desc" }, d)),
+    ]);
+  };
   /** const itemView: (SettingItem, Boolean) => UINode */
   const itemView = (it, inEntry) => {
     const c = control(it);
     const changed = edited.has(it.path) || changes.has(it.path) || deletions.has(it.path);
-    const set = (x) => { edit(it, x); };
-    const wide = ["text_list", "json", "dual_list", "map", "object_array"].includes(c.kind);
-    const head = ui.row({ ...ui.BOX, class: "settings-item-head" }, [
-      ui.text({ ...ui.TEXT, bold: true }, it.name),
-      ...(changed ? [ui.text({ ...ui.TEXT, class: "settings-badge changed" }, "unsaved")] : it.modified ? [ui.text({ ...ui.TEXT, class: "settings-badge", title: "Set in this layer" }, it.layer)] : []),
-      ui.spacer(),
-      ...(wide ? [] : [controlView(it.path, it, c, set)]),
-      ...(!inEntry && it.modified && !deletions.has(it.path) && !it.read_only ? [ui.button({ ...ui.BUTTON, title: "Take it out of this layer: it inherits", onClick: () => { reset(it); } }, "Reset")] : []),
-    ]);
-    return ui.col({ ...ui.BOX, class: `settings-item${changed ? " changed" : ""}` }, [
-      head,
-      ...(wide ? [controlView(it.path, it, c, set)] : []),
-      ...listOf(it.description).map((d) => ui.text({ ...ui.TEXT, dim: true, class: "settings-desc" }, d)),
-    ]);
+    return card(
+      changed ? " changed" : "",
+      it.name,
+      changed ? [ui.text({ ...ui.TEXT, class: "settings-badge changed" }, "unsaved")] : it.modified ? [ui.text({ ...ui.TEXT, class: "settings-badge", title: "Set in this layer" }, it.layer)] : [],
+      c,
+      controlView(it.path, it, c, (x) => { edit(it, x); }),
+      !inEntry && it.modified && !deletions.has(it.path) && !it.read_only ? [ui.button({ ...ui.BUTTON, title: "Take it out of this layer: it inherits", onClick: () => { reset(it); } }, "Reset")] : [],
+      it.description
+    );
   };
 
   // An entry field, edited in the open entry.
   /** const fieldView: (OpenEntry, SettingItem) => UINode */
-  const fieldView = (o, f) => {
-    const set = (x) => { o.items = o.items.map((g) => (g.path === f.path ? { ...g, control: x, is_null: false } : g)); refresh(); };
-    const wide = ["text_list", "json", "dual_list"].includes(f.control.kind);
-    return ui.col({ ...ui.BOX, class: "settings-item" }, [
-      ui.row({ ...ui.BOX, class: "settings-item-head" }, [
-        ui.text({ ...ui.TEXT, bold: true }, f.name),
-        ...(f.nullable && f.is_null ? [ui.text({ ...ui.TEXT, class: "settings-badge" }, "inherited")] : []),
-        ui.spacer(),
-        ...(wide ? [] : [controlView(`entry:${f.path}`, f, f.control, set)]),
-        ...(f.nullable && !f.is_null && !f.read_only ? [ui.button({ ...ui.BUTTON, title: "Leave it unset: it inherits", onClick: () => { o.items = o.items.map((g) => (g.path === f.path ? { ...g, is_null: true } : g)); refresh(); } }, "Inherit")] : []),
-      ]),
-      ...(wide ? [controlView(`entry:${f.path}`, f, f.control, set)] : []),
-      ...listOf(f.description).map((d) => ui.text({ ...ui.TEXT, dim: true, class: "settings-desc" }, d)),
-    ]);
-  };
+  const fieldView = (o, f) => card(
+    "",
+    f.name,
+    f.nullable && f.is_null ? [ui.text({ ...ui.TEXT, class: "settings-badge" }, "inherited")] : [],
+    f.control,
+    controlView(`entry:${f.path}`, f, f.control, (x) => { o.items = o.items.map((g) => (g.path === f.path ? { ...g, control: x, is_null: false } : g)); refresh(); }),
+    f.nullable && !f.is_null && !f.read_only ? [ui.button({ ...ui.BUTTON, title: "Leave it unset: it inherits", onClick: () => { o.items = o.items.map((g) => (g.path === f.path ? { ...g, is_null: true } : g)); refresh(); } }, "Inherit")] : [],
+    f.description
+  );
 
   // The settings to show: the page's, in its sections, or every page's
   // that the search matches.

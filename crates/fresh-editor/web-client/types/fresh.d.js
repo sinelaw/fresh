@@ -1181,6 +1181,7 @@
  *   | {kind: "col", props: BoxProps, children: UINode[]}
  *   | {kind: "spacer"}
  *   | {kind: "text", props: TextProps, text: String}
+ *   | {kind: "prose", props: BoxProps, md: String}
  *   | {kind: "button", props: ButtonProps, label: String}
  *   | {kind: "toggle", props: ToggleProps, label: String}
  *   | {kind: "checkbox", props: CheckboxProps, label: String}
