@@ -26,6 +26,7 @@ import { drawnOf, cssOf } from "./paint.js";
 import { color } from "./highlight.js";
 import { byteLen, byteToIdx } from "./utf8.js";
 import { specOf } from "./widget_spec.js";
+import { parseProse } from "./prose.js";
 import { viewOf } from "#plugin-scope";
 
 // What the runtime asks of the page: a plugin's `widget_event` hook
@@ -159,8 +160,63 @@ function cells(b, prop, n) { if (n > 0) b.style(prop, `${n}ch`); }
 const FIELD_KEYS = new Set(["Left", "Right", "Home", "End", "Backspace", "Delete", "Space", "S-Left", "S-Right", "S-Home", "S-End", "C-Left", "C-Right", "C-S-Left", "C-S-Right", "C-Backspace", "C-Delete", "C-a", "C-c", "C-x", "C-v", "C-z", "C-y"]);
 // The same, for a field of several rows.
 const AREA_KEYS = new Set(["Up", "Down", "PageUp", "PageDown", "Enter", "S-Up", "S-Down"]);
+// The keys a markdown text leaves to the page: its scrolling, and copying
+// what is selected in it.
+const PROSE_KEYS = new Set(["Up", "Down", "PageUp", "PageDown", "Home", "End", "C-c", "C-a"]);
 
 // One of a plugin's panels: its spec, its state, and where it is drawn.
+// A block of markdown prose, as the page's element (key `key`).
+/** function proseBlock(b: Builder, blk: MdBlock, key: String) => Undefined */
+function proseBlock(b, blk, key) {
+  if (blk.kind === "rule") { b.leaf("hr", key, "", ""); return; }
+  if (blk.kind === "code") {
+    b.open("pre", key, "md-code");
+    b.leaf("code", "c", "", blk.code);
+    b.close();
+    return;
+  }
+  if (blk.kind === "table") {
+    b.open("table", key, "md-table");
+    blk.rows.forEach((row, r) => {
+      b.open("tr", `r${r}`, "");
+      row.forEach((cell, k) => {
+        b.open(r === 0 ? "th" : "td", `c${k}`, "");
+        proseRuns(b, cell);
+        b.close();
+      });
+      b.close();
+    });
+    b.close();
+    return;
+  }
+  if (blk.kind === "item") {
+    b.open("div", key, "md-item");
+    b.style("padding-left", `${blk.depth * 2 + 2}ch`);
+    const mark = blk.check === "open" ? "\u2610" : blk.check === "done" ? "\u2611" : blk.ordered ? `${blk.number}.` : "\u2022";
+    b.leaf("span", "mark", "md-mark", mark);
+  } else b.open(blk.kind === "heading" ? `h${blk.level}` : blk.kind === "quote" ? "blockquote" : "p", key, "");
+  proseRuns(b, blk.runs);
+  b.close();
+}
+
+// Runs of markdown prose: a link opens in a tab of its own when it is a
+// web or mail address, and is only shown as one otherwise.
+/** function proseRuns(b: Builder, runs: MdRun[]) => Undefined */
+function proseRuns(b, runs) {
+  runs.forEach((r, i) => {
+    const key = `t${i}`;
+    if (r.br) { b.leaf("br", key, "", ""); return; }
+    const cls = [r.bold ? "md-b" : "", r.italic ? "md-i" : "", r.strike ? "md-s" : "", r.code ? "md-c" : ""].filter((x) => x !== "").join(" ");
+    if (r.href === "") { b.leaf(r.code ? "code" : "span", key, cls, r.text); return; }
+    b.leaf("a", key, cls, r.text);
+    if (/^(https?:|mailto:)/i.test(r.href)) {
+      b.attr("href", r.href);
+      b.attr("target", "_blank");
+      b.attr("rel", "noopener");
+    }
+  });
+}
+
 export class PluginPanel {
   /** method constructor(
    *   runtime: WidgetRuntime,
@@ -782,6 +838,7 @@ export class PluginPanel {
   /** method text(b: Builder, c: Chrome, s: WSpec, id: String) => Undefined */
   text(b, c, s, id) {
     if (s.kind !== "text") return;
+    if (s.markdown) { this.prose(b, c, s, id); return; }
     const f = this.fields.get(s.key) ?? { value: s.value, cursor: byteLen(s.value) };
     const multi = s.rows > 1 || s.maxRows > 1;
     b.open("div", id, "wtext" + (s.fullWidth ? " full" : ""));
@@ -811,6 +868,21 @@ export class PluginPanel {
     }
     const cs = this.completions.get(s.key);
     if (cs !== undefined && cs.items.length > 0) this.completionList(b, s.key, cs);
+    b.close();
+  }
+
+  // A markdown text (code-tour's step): read, not edited. Its value is
+  // parsed by the page (prose.js) and drawn as the page's own headings,
+  // paragraphs, lists, code and tables, in `rows` lines that scroll; it
+  // takes the focus, the keys that scroll it and copy from it.
+  /** method prose(b: Builder, c: Chrome, s: WSpec, id: String) => Undefined */
+  prose(b, c, s, id) {
+    if (s.kind !== "text") return;
+    b.open("div", id, "wprose" + (this.focus === s.key ? " focused" : ""));
+    b.attr("tabindex", "0");
+    if (s.rows > 1) b.style("height", `calc(${s.rows} * var(--lh))`);
+    if (s.key !== "") this.focusable(b, c, s.key);
+    parseProse(s.value).forEach((blk, i) => { proseBlock(b, blk, `b${i}`); });
     b.close();
   }
 
@@ -1605,6 +1677,7 @@ export class PluginPanel {
         return "took";
       }
     }
+    if (s.markdown) return PROSE_KEYS.has(k) ? "native" : "pass";
     const multi = s.rows > 1 || s.maxRows > 1;
     if (s.combo && !multi && (k === "Down" || k === "M-Down")) { this.emit(key, "completion_request", {}); return "took"; }
     if (multi && AREA_KEYS.has(k)) return "native";

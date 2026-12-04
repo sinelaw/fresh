@@ -159,6 +159,7 @@ export function specOf(host, v) {
       placeholder: text(o, "placeholder", ""), rows: num(o, "rows", 1), minRows: num(o, "minRows", 0), maxRows: num(o, "maxRows", 0),
       fieldWidth: num(o, "fieldWidth", 0), fullWidth: flag(o, "fullWidth", false), completions: strings(o, "completions"),
       labelWidth: num(o, "labelWidth", 0), readOnly: flag(o, "readOnly", false), combo: flag(o, "combo", false),
+      markdown: flag(o, "markdown", false),
     };
   }
   if (kind === "board") {

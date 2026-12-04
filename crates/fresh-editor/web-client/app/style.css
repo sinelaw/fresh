@@ -268,6 +268,24 @@ body {
 .wfield { flex: 1; min-width: 0; background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); padding: 0 1ch; font: inherit; line-height: var(--lh); outline: none; resize: none; }
 .wfield:focus { border-color: var(--accent); }
 .wfield[readonly] { color: var(--muted); }
+/* A markdown text (code-tour's step): the page's prose, in its UI font,
+   scrolling in the lines the plugin gives it. */
+.wprose { flex: 1; min-width: 0; overflow: auto; padding: 0 1ch; outline: none; border: 1px solid transparent; font: var(--ui-font-size) var(--ui-font); line-height: 1.5; color: var(--fg); overflow-wrap: anywhere; cursor: text; user-select: text; }
+.wprose.focused { border-color: var(--border); }
+.wprose > :first-child { margin-top: 0.25em; }
+.wprose h1, .wprose h2, .wprose h3, .wprose h4, .wprose h5, .wprose h6 { margin: 0.6em 0 0.3em; line-height: 1.25; font-weight: 600; }
+.wprose h1 { font-size: 1.4em; } .wprose h2 { font-size: 1.25em; } .wprose h3 { font-size: 1.1em; } .wprose h4, .wprose h5, .wprose h6 { font-size: 1em; }
+.wprose p, .wprose blockquote, .wprose .md-table, .wprose .md-code { margin: 0 0 0.6em; }
+.wprose blockquote { padding-left: 1ch; border-left: 3px solid var(--border); color: var(--muted); }
+.wprose .md-item { position: relative; margin: 0 0 0.2em; }
+.wprose .md-mark { position: absolute; transform: translateX(-2ch); color: var(--muted); }
+.wprose .md-code { padding: 0.4em 1ch; background: var(--control-bg); border-radius: 4px; overflow: auto; font: var(--editor-font-size) var(--mono); line-height: var(--lh); }
+.wprose code.md-c, .wprose a.md-c { font-family: var(--mono); font-size: 0.92em; padding: 0 0.3ch; background: var(--control-bg); border-radius: 3px; }
+.wprose .md-b { font-weight: 600; } .wprose .md-i { font-style: italic; } .wprose .md-s { text-decoration: line-through; }
+.wprose a { color: var(--accent); }
+.wprose hr { border: 0; border-top: 1px solid var(--border); margin: 0.6em 0; }
+.wprose .md-table { border-collapse: collapse; }
+.wprose .md-table th, .wprose .md-table td { border: 1px solid var(--border); padding: 0.1em 1ch; text-align: left; }
 .wcombo { background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); font: inherit; padding: 0 .5ch; cursor: pointer; margin-left: -1ch; }
 .wcompletions { position: absolute; top: 100%; left: 0; right: 0; z-index: 3; max-height: calc(8 * var(--lh)); overflow: auto; background: var(--popup-bg); border: 1px solid var(--popup-border); box-shadow: 0 4px 12px var(--shadow); }
 .wcompletion { padding: 0 1ch; white-space: pre; cursor: pointer; }
