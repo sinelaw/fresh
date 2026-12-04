@@ -2212,14 +2212,11 @@ impl Editor {
         self.start_prompt(label, PromptType::OpenFile);
         self.active_window_mut().pending_file_pick_callback = Some(callback_id);
         self.prefill_open_file_prompt();
-        let dir_override = directory.map(|d| {
-            let path = std::path::PathBuf::from(d);
-            if path.is_absolute() {
-                path
-            } else {
-                self.working_dir().join(path)
-            }
-        });
+        // A directory asked for is the pick's anchor; none keeps Ctrl+O's
+        // (the active file's, a terminal's working directory).
+        let dir_override = directory
+            .as_deref()
+            .map(|d| crate::app::file_open::pick_anchor(Some(d), None, self.working_dir()));
         self.init_file_open_state_at(dir_override, show_hidden);
     }
 
