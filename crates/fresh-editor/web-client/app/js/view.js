@@ -454,7 +454,7 @@ export class Pane {
     this.surfaceEl.addEventListener("wheel", (e) => {
       e.preventDefault();
       // A composite scrolls on the server, which lays it out.
-      for (const c of this.compositeShown) { if (e.deltaY !== 0) c.send({ kind: "scroll", delta: Math.sign(e.deltaY) * 3 }, false); return; }
+      for (const c of this.compositeShown) { if (e.deltaY !== 0) c.send(this.id, { kind: "scroll", delta: Math.sign(e.deltaY) * 3 }, false); return; }
       if (this.shown.some((v) => !v.opts.scrollable)) return;
       // The split scrolled leads the ones that scroll with it.
       this.editor.drive(this);
@@ -872,14 +872,14 @@ export class Pane {
       return;
     }
     const composite = this.editor.compositeOf(buf);
-    for (const c of this.compositeShown) if (!composite.includes(c)) c.hide(this.compositeEl);
+    for (const c of this.compositeShown) if (!composite.includes(c)) c.hide(this.id);
     this.compositeShown = composite;
     setClass(this.surfaceEl, "composite", composite.length > 0);
     for (const c of composite) {
       this.clearRows();
       const { rows, cw } = this.metrics();
       const cols = Math.max(1, Math.floor((this.size.w > 0 ? this.size.w : this.surfaceEl.clientWidth) / cw));
-      c.show(this.compositeEl, cols, rows, { active: this.active, cw, syntax: (pane, line) => this.editor.compositeSyntax(c, pane, line) });
+      c.show(this.id, this.compositeEl, cols, rows, { active: this.active, cw, syntax: (pane, line) => this.editor.compositeSyntax(c, pane, line) });
       this.editor.updateStatus();
       return;
     }
@@ -1440,7 +1440,7 @@ export class Pane {
       if (e.button !== 0) return;
       const r = this.compositeEl.getBoundingClientRect();
       const { cw, lh } = this.metrics();
-      c.send({ kind: "click", x: Math.max(0, Math.floor((e.clientX - r.left) / cw)), row: Math.max(0, Math.floor((e.clientY - r.top) / lh)) }, false);
+      c.send(this.id, { kind: "click", x: Math.max(0, Math.floor((e.clientX - r.left) / cw)), row: Math.max(0, Math.floor((e.clientY - r.top) / lh)) }, false);
       return;
     }
     // A document's fold toggle.

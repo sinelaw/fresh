@@ -27,7 +27,7 @@ import { byteLen } from "./utf8.js";
 import { Sections } from "./sections.js";
 import { Floats } from "./floating.js";
 import { textWidth } from "./clusters.js";
-import { CompositeView, Composites } from "./composite.js";
+import { CompositeView, CompositeIn, Composites } from "./composite.js";
 import { plainStyle } from "./paint.js";
 import { bytesOf } from "./pictures.js";
 import { newScope, setEditor, runIn, handlerOf, callHook, callBare, newHandlerNames, nameHandler, handlerNamed, viewOf, parsed, fromJson } from "#plugin-scope";
@@ -736,6 +736,7 @@ export class EditorPlugins {
     // tells its own edits (`after_insert`, `after_delete`), then
     // `buffer_modified` for every change.
     ed.host.onBuffer("buffer.changed", (b, change) => {
+      for (const x of found(ed.buffer(b.id))) this.compositeSourceChanged(x);
       for (const op of change.ops) this.moveSeen(b.id, op);
       if (change.local) for (const op of change.ops) this.edited(b.id, op, change.gone);
       this.fire({ hook: "buffer_modified", args: { buffer_id: b.id, window_id: windowOf(this.editor) } });
@@ -1065,6 +1066,28 @@ export class EditorPlugins {
       }
     }
     return [];
+  }
+  // Buffer `id`'s composite as the active split shows it (none: it shows
+  // none there).
+  /** method compositeInActive(id: Number) => CompositeIn[] */
+  compositeInActive(id) {
+    const ed = this.editor;
+    const pane = ed.activePane();
+    return found(ed.buffer(id))
+      .filter((b) => ed.viewsOf(b).some((v) => v.pane === pane))
+      .flatMap((_b) => ed.composites.ofBuffer(id).map((c) => new CompositeIn(c, pane.id)));
+  }
+  // Buffer `b`'s text changed: each composite it is a source of reads it
+  // as it is now (as the editor's composite reads its source buffers
+  // whenever it is drawn), and is drawn again. A file's document is the
+  // server's, read there once this client's edits to it are sequenced;
+  // any other buffer's text is sent.
+  /** method compositeSourceChanged(b: Buffer) => Undefined */
+  compositeSourceChanged(b) {
+    for (const c of this.editor.composites.ofSource(b.id)) {
+      if (b.file.length > 0) for (const f of b.file) c.sourceDoc(whenSynced(f));
+      else c.sources.forEach((id, pane) => { if (id === b.id) c.sourceText(pane, b.textAsync(0, b.len)); });
+    }
   }
   // A composite's key bound to an action it does not do itself (a
   // command's key in the editor's keymap): that action, run here.
@@ -2907,17 +2930,25 @@ export class EditorPlugins {
 
       // ---------------------------------------------------------- composite buffers
       // Laid out by the server with the editor's composite code
-      // (composite.js): its sources' texts go with it, as they are now.
-      // The buffer showing it is a read-only one of this client's, in no
-      // split until it is shown (`showBuffer`, a group's panel), and closed
-      // with its last view, as the editor closes a composite's tab.
+      // (composite.js), over its sources as they are whenever it is drawn:
+      // a file's document, which the server holds (once this client's
+      // edits to it are there), or the text of a buffer of this client's,
+      // sent again when it changes (`compositeSourceChanged`). The buffer
+      // showing it is a read-only one of this client's, in no split until
+      // it is shown (`showBuffer`, a group's panel), and closed with its
+      // last view, as the editor closes a composite's tab.
       createCompositeBuffer: async (o) => {
         const sources = o.sources.map((x) => {
           for (const b of found(ed.buffer(x.bufferId))) return b;
           throw new Error(`createCompositeBuffer: no buffer ${x.bufferId}`);
         });
-        const texts = await Promise.all(sources.map((b) => b.textAsync(0, b.len)));
-        const { composite } = await rpc("composite.create", { options: o, texts });
+        /** const read: ({doc: Number} | {text: String})[] */
+        const read = [];
+        for (const b of sources) {
+          if (b.file.length > 0) for (const f of b.file) { await whenSynced(f); read.push({ doc: f.doc }); }
+          else read.push({ text: await b.textAsync(0, b.len) });
+        }
+        const { composite } = await rpc("composite.create", { options: o, sources: read });
         const b = ed.createVirtual({ name: o.name, entries: [], mode: o.mode ?? null, readOnly: true, language: null, keep: false, place: null, lineNumbers: false });
         ed.composites.add(new CompositeView(composite, b.id, sources.map((x) => x.id), (text) => { ed.report(text); }));
         return b.id;
@@ -2938,24 +2969,33 @@ export class EditorPlugins {
       // (The server keeps a composite's view from when it is made: no
       // layout waits.)
       flushLayout: () => true,
+      // These move the active split's view of the composite, as the
+      // editor's do (each split has its own); none when the active split
+      // does not show it.
       setCompositeCursorLine: (bufferId, pane, line) => {
-        for (const c of ed.composites.ofBuffer(bufferId)) { c.send({ kind: "line", pane, line }, false); return true; }
-        return false;
+        for (const c of this.compositeInActive(bufferId)) { c.send({ kind: "line", pane, line }, false); return true; }
+        return ed.composites.ofBuffer(bufferId).length > 0;
       },
       compositeNextHunk: (bufferId) => {
-        for (const c of ed.composites.ofBuffer(bufferId)) { c.send({ kind: "action", action: "composite_next_hunk" }, false); return true; }
-        return false;
+        for (const c of this.compositeInActive(bufferId)) { c.send({ kind: "action", action: "composite_next_hunk" }, false); return true; }
+        return ed.composites.ofBuffer(bufferId).length > 0;
       },
       compositePrevHunk: (bufferId) => {
-        for (const c of ed.composites.ofBuffer(bufferId)) { c.send({ kind: "action", action: "composite_prev_hunk" }, false); return true; }
+        for (const c of this.compositeInActive(bufferId)) { c.send({ kind: "action", action: "composite_prev_hunk" }, false); return true; }
+        return ed.composites.ofBuffer(bufferId).length > 0;
+      },
+      // Aligned again by `hunks` over its sources' lines as they are now.
+      updateCompositeAlignment: (bufferId, hunks) => {
+        for (const c of ed.composites.ofBuffer(bufferId)) { c.align(hunks); return true; }
         return false;
       },
-      // The active buffer's composite's cursor, once the moves asked for
-      // before are made (none: the active buffer is not a composite).
+      // The active buffer's composite's cursor in the active split, once
+      // the moves asked for before are made (none: the active buffer is
+      // not a composite).
       getCompositeCursorInfo: async () => {
         /** let info: {focusedPane: Number, paneCount: Number, lines: (Number | Null)[]} | Null */
         let info = null;
-        for (const c of ed.composites.ofBuffer(this.activeBufferId())) {
+        for (const c of this.compositeInActive(this.activeBufferId())) {
           for (const f of listOf(await c.current())) info = { focusedPane: f.focused_pane, paneCount: f.panes.length, lines: f.cursor_lines };
         }
         return info;

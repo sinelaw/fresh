@@ -6,7 +6,7 @@
 // What it asks of the editor is `KeyboardEditor` (main.js builds it).
 
 import { WidgetPanel } from "./widgets.js";
-import { CompositeView } from "./composite.js";
+import { CompositeIn } from "./composite.js";
 import { read, write } from "./store.js";
 import { bindingsOf, keyText } from "./keymap.js";
 import { listOf, found, some, none } from "./maybe.js";
@@ -69,7 +69,7 @@ function keyName(e) { return keyNamed(e.key, e.code, e.shiftKey, e.ctrlKey || e.
  *   setStatus: (String) => Undefined,
  *   modeBinding: (String) => ModeKey[],
  *   panelsShown: () => WidgetPanel[],
- *   compositeShown: () => CompositeView[],
+ *   compositeShown: () => CompositeIn[],
  *   compositeAction: (EditorBinding) => Undefined,
  *   copied: (String) => Undefined,
  *   input: () => El,

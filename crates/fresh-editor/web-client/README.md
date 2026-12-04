@@ -636,22 +636,32 @@ Operations:
   diffed against the baseline, `revision` its version:
   `diffAgainstBaseline`) and `baseline.lines` (`{baseline, ranges}`, each
   range `[start, count]`: answers `{lines}`, `getBaselineLines`)
-- `composite.create` (`{options, texts}`: `createCompositeBuffer`'s
-  options, and each source's text in order; answers `{composite}`),
-  `composite.view` (`{composite, width, height, act}`: the composite
-  shown at that size, its header row included, after `act`, none or one
-  of `{kind: "key", key}`, `{kind: "action", action}`, `{kind: "click",
-  x, row}`, `{kind: "scroll", delta}`, `{kind: "line", pane, line}`),
-  `composite.close` (`{composite}`): a composite buffer laid out by the
-  editor's own composite code (`src/app/composite_nav.rs`: the
-  alignment, the cursor and every move of it), a key resolved by its
-  pane and scroll keys and then the keymap's composite context. A view
-  answers the frame (`rows`, `scroll_row`, the cursor, `panes` with
-  their labels and widths, `visible`: each row's kind, each pane's line
-  and text, its changed characters and selection) and what the act did
-  (`consumed`, `copied`, `action`: a key bound to an action a composite
-  does not do, for the client to run; `no_hunk`). A client's composites
-  go when it does
+- `composite.create` (`{options, sources}`: `createCompositeBuffer`'s
+  options, and each source in order, `{doc}` a document of the workspace
+  or `{text}` a buffer of the client's own; answers `{composite}`),
+  `composite.view` (`{composite, split, width, height, act}`: the
+  composite as the client's split `split` shows it, at that size, its
+  header row included, after `act`, none or one of `{kind: "key", key}`,
+  `{kind: "action", action}`, `{kind: "click", x, row}`, `{kind:
+  "scroll", delta}`, `{kind: "line", pane, line}`), `composite.source`
+  (`{composite, pane, text}`: a pane's buffer of the client's own
+  changed), `composite.align` (`{composite, hunks}`:
+  `updateCompositeAlignment`), `composite.close` (`{composite}`): a
+  composite buffer laid out by the editor's own composite code
+  (`src/app/composite_nav.rs`: the alignment, the cursor and every move
+  of it), a key resolved by its pane and scroll keys and then the
+  keymap's composite context. Its panes read their sources whenever a
+  frame is made, as the editor's composite reads its source buffers: a
+  document as it is then, edits and all. Each split has a view of its
+  own (scroll, cursor, focused pane), as the editor keeps one per split.
+  A view answers the frame (`rows`, `scroll_row`, the cursor, `panes`
+  with their labels and widths, `visible`: each row's kind, each pane's
+  line, and its cells as the editor's composite renderer lays them out,
+  `view/composite_view.rs` `pane_row`: tabs expanded, each character its
+  display width, its changed, selected and cursor cells, and the
+  selection) and what the act did (`consumed`, `copied`, `action`: a key
+  bound to an action a composite does not do, for the client to run;
+  `no_hunk`). A client's composites go when it does
 - `diff.gutter` (`{text}`): a diff stream's line numbers from its hunk
   headers, drawn as the editor draws them (`setBufferDiffGutter`):
   `{numbers, width}`

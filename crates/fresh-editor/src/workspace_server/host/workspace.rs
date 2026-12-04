@@ -574,6 +574,14 @@ impl Workspace {
         Ok(f(d.origin.path(), &d.buffer))
     }
 
+    /// `f` of document `doc`'s text, which it may read in (a large file's
+    /// is read as it is looked at), the documents held still meanwhile.
+    pub fn with_doc_mut(&self, doc: u64, f: &mut dyn FnMut(&mut docs::Buffer)) -> Result<()> {
+        let mut docs = self.docs.lock().unwrap();
+        f(&mut docs.get(doc)?.buffer);
+        Ok(())
+    }
+
     /// The text between byte offsets `start` and `end`, and its version.
     pub fn doc_text(&self, doc: u64, start: usize, end: usize) -> Result<msg::Text> {
         let mut docs = self.docs.lock().unwrap();

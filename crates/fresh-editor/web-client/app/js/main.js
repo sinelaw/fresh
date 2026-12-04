@@ -6,7 +6,7 @@
 
 import { filePath } from "./buffer.js";
 import { Pane } from "./view.js";
-import { Composites } from "./composite.js";
+import { Composites, CompositeIn } from "./composite.js";
 import { rpc, session, failure } from "./rpc.js";
 import { App, scrollToFraction, lspPosition, lspOffset } from "./app.js";
 import { Keyboard, loadUserKeys } from "./keyboard.js";
@@ -413,7 +413,7 @@ async function main() {
     setStatus: (text) => { app.setStatus(text); },
     modeBinding: (k) => app.modeBinding(k),
     panelsShown: () => app.activePane.shown.flatMap((v) => widgetPanels.ofBuffer(v.buf.id)),
-    compositeShown: () => app.activePane.shown.flatMap((v) => composites.ofBuffer(v.buf.id)),
+    compositeShown: () => app.activePane.shown.flatMap((v) => composites.ofBuffer(v.buf.id).map((c) => new CompositeIn(c, app.activePane.id))),
     compositeAction: (b) => editorPlugins.compositeAction(b),
     copied: (text) => { editorPlugins.copied(text); },
     input: () => app.input,

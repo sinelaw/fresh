@@ -1164,15 +1164,14 @@ pub struct DiffGutterRows {
 
 /// A composite buffer the server lays out for this client: the editor's
 /// `createCompositeBuffer` (its options as the plugin API takes them, read
-/// by the editor's own type), over sources whose text is `texts`, one per
-/// `options.sources` in order. The alignment, the cursor and every move of
-/// it are the editor's (`app::composite_nav`); the client draws the rows a
-/// frame names from its own source buffers. A client's composites go when
-/// it does.
+/// by the editor's own type), over `sources`, one per `options.sources` in
+/// order. The alignment, the cursor and every move of it are the editor's
+/// (`app::composite_nav`), and so is the layout of the rows a frame sends.
+/// A client's composites go when it does.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompositeCreate {
     pub options: fresh_core::api::CreateCompositeBufferOptions,
-    pub texts: Vec<String>,
+    pub sources: Vec<CompositeSource>,
 }
 request!(CompositeCreate, "composite.create", CompositeId);
 
@@ -1181,12 +1180,47 @@ pub struct CompositeId {
     pub composite: u64,
 }
 
-/// Composite `composite` shown `width` × `height` cells (its header row
-/// included; none: as it was last shown), after `act` (none: as it is):
-/// its frame.
+/// Where a composite's pane reads its text, as the editor's composite reads
+/// its source buffer's: a document of the client's workspace (`doc`), as
+/// it is whenever a frame is made; or a buffer of the client's own
+/// (`text`), whose text it sends again whenever it changes
+/// (`composite.source`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompositeSource {
+    Doc(u64),
+    Text(String),
+}
+
+/// Pane `pane` of composite `composite` reads `text` now: its source, a
+/// buffer of the client's own, changed. Its rows stay aligned as they were
+/// (the editor's composite re-aligns only when asked:
+/// `composite.align`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompositeSourceText {
+    pub composite: u64,
+    pub pane: usize,
+    pub text: String,
+}
+request!(CompositeSourceText, "composite.source", Empty);
+
+/// Composite `composite` aligned again by `hunks` over its sources' lines
+/// as they are now (`updateCompositeAlignment`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompositeAlign {
+    pub composite: u64,
+    pub hunks: Vec<fresh_core::api::CompositeHunk>,
+}
+request!(CompositeAlign, "composite.align", Empty);
+
+/// Composite `composite` shown in the client's split `split` (each split
+/// showing it has a view of its own, as the editor keeps one per split),
+/// `width` × `height` cells (its header row included; none: as that split
+/// last showed it), after `act` (none: as it is): its frame.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompositeView {
     pub composite: u64,
+    pub split: u64,
     #[serde(default, deserialize_with = "null_default")]
     pub width: Option<u16>,
     #[serde(default, deserialize_with = "null_default")]
@@ -1263,16 +1297,41 @@ pub struct CompositePane {
 
 /// A row on screen: its kind (`context`, `deletion`, `addition`,
 /// `modification`, `hunk_header`), each pane's line (none: a padding row
-/// there) and that line's text without its line break, each pane's
-/// changed characters on a modification row (char index ranges), and the
-/// focused pane's selected columns on it (`end` none: to the line's end).
+/// there), each pane's text as the editor lays it out (none: a padding
+/// row, or a line its source no longer has), and the focused pane's
+/// selected columns on it (`end` none: to the line's end).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompositeRow {
     pub kind: String,
     pub lines: Vec<Option<usize>>,
-    pub texts: Vec<Option<String>>,
-    pub inline: Vec<Vec<(usize, usize)>>,
+    pub cells: Vec<Option<CompositeLine>>,
     pub selection: Option<(usize, Option<usize>)>,
+}
+
+/// A pane's line on a row, from the pane's first column shown, laid out
+/// by the editor's composite renderer (`view::composite_view::pane_row`):
+/// its cells, then `pad` blank columns to the pane's edge, the cursor's
+/// drawn `pad_cursor` columns into them when it is past the text.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompositeLine {
+    pub cells: Vec<CompositeCell>,
+    pub pad: usize,
+    pub pad_cursor: Option<usize>,
+}
+
+/// A cell of a pane's line: its text (a character, with any zero-width
+/// ones after it), the columns it takes, the UTF-16 index in the line of
+/// the source character it shows (a tab's spaces all show the tab; none:
+/// one with no source character), and whether it is a changed character,
+/// selected, or the cursor's (drawn where the split has the focus).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompositeCell {
+    pub text: String,
+    pub width: usize,
+    pub at: Option<usize>,
+    pub changed: bool,
+    pub selected: bool,
+    pub cursor: bool,
 }
 
 /// A composite let go.

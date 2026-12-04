@@ -1924,18 +1924,9 @@ impl Orchestrator {
             // Composite buffers (a plugin's side-by-side diff), aligned and
             // navigated by the editor's own composite code, with the keymap
             // of the editor's configuration for the client's workspace.
-            "composite.create" => {
+            "composite.create" | "composite.view" | "composite.source" | "composite.align" => {
                 self.known(client)?;
-                let composite = self.composites.create(client, args(op, m)?)?;
-                json!(msg::CompositeId { composite })
-            }
-            "composite.view" => {
-                self.known(client)?;
-                let keys = || {
-                    let config = self.config_for(&self.config_root(client));
-                    crate::input::keybindings::KeybindingResolver::new(&config)
-                };
-                serde_json::to_value(self.composites.view(client, args(op, m)?, keys)?)?
+                self.composite_op(client, op, m)?
             }
             "composite.close" => {
                 let r: msg::CompositeClose = args(op, m)?;
@@ -2036,6 +2027,41 @@ impl Orchestrator {
                 let config = self.config_for(&self.config_root(client));
                 w.mode(client, args(op, m)?, config)?;
                 json!({})
+            }
+            _ => fail!(UnknownOp, "unknown op {op}"),
+        })
+    }
+
+    /// A `composite.*` operation on the client's composites, whose panes
+    /// read documents of the workspace it views as they are now.
+    fn composite_op(&self, client: u64, op: &str, m: &Value) -> Result<Value> {
+        let session = self.viewed(client).ok();
+        let docs =
+            |doc: u64, f: &mut dyn FnMut(&mut crate::model::buffer::TextBuffer)| match &session {
+                Some(s) => s.with_doc_mut(doc, f),
+                None => fail!(NotFound, "no workspace: no document {doc}"),
+            };
+        let c = &self.composites;
+        Ok(match op {
+            "composite.create" => {
+                let config = self.config_for(&self.config_root(client));
+                let composite = c.create(client, args(op, m)?, config.editor.tab_size, &docs)?;
+                json!(msg::CompositeId { composite })
+            }
+            "composite.view" => {
+                let keys = || {
+                    let config = self.config_for(&self.config_root(client));
+                    crate::input::keybindings::KeybindingResolver::new(&config)
+                };
+                serde_json::to_value(c.view(client, args(op, m)?, keys, &docs)?)?
+            }
+            "composite.source" => {
+                c.set_source(client, args(op, m)?)?;
+                json!(msg::Empty {})
+            }
+            "composite.align" => {
+                c.align(client, args(op, m)?, &docs)?;
+                json!(msg::Empty {})
             }
             _ => fail!(UnknownOp, "unknown op {op}"),
         })
