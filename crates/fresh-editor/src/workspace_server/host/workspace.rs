@@ -554,6 +554,18 @@ impl Workspace {
         Ok(self.docs.lock().unwrap().get(doc)?.info())
     }
 
+    /// `f` of document `doc`'s file (none while untitled) and its text, the
+    /// documents held still meanwhile.
+    pub fn with_doc<R>(
+        &self,
+        doc: u64,
+        f: impl FnOnce(Option<&Path>, &docs::Buffer) -> R,
+    ) -> Result<R> {
+        let mut docs = self.docs.lock().unwrap();
+        let d = docs.get(doc)?;
+        Ok(f(d.origin.path(), &d.buffer))
+    }
+
     /// The text between byte offsets `start` and `end`, and its version.
     pub fn doc_text(&self, doc: u64, start: usize, end: usize) -> Result<msg::Text> {
         let mut docs = self.docs.lock().unwrap();
@@ -571,18 +583,6 @@ impl Workspace {
         self.worked();
         let mut docs = self.docs.lock().unwrap();
         let d = docs.get(doc)?;
-    /// `f` of document `doc`'s file (none while untitled) and its text, the
-    /// documents held still meanwhile.
-    pub fn with_doc<R>(
-        &self,
-        doc: u64,
-        f: impl FnOnce(Option<&Path>, &docs::Buffer) -> R,
-    ) -> Result<R> {
-        let mut docs = self.docs.lock().unwrap();
-        let d = docs.get(doc)?;
-        Ok(f(d.origin.path(), &d.buffer))
-    }
-
         let ops = self.sequence(d, base, prims)?;
         self.broadcast_ops(d, client, ops);
         Ok(d.version)
