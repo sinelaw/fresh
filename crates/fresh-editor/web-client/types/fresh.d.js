@@ -106,6 +106,21 @@
 // (`releaseNotes`, `release.notes`): its version, and its notes in
 // markdown.
 /** type ReleaseNotes = {version: String, markdown: String} */
+// The editor's manual (`help.manual`): the name of the buffer the editor
+// shows it in, its text as drawn, and the styles its escape codes give
+// byte ranges of it (colours as a plugin's overlay writes them).
+/** type StyledRange = {
+ *   start: Number,
+ *   end: Number,
+ *   fg: Color | Null,
+ *   bg: Color | Null,
+ *   bold: Boolean,
+ *   italic: Boolean,
+ *   underline: Boolean,
+ *   reverse: Boolean,
+ *   strike: Boolean,
+ * } */
+/** type HelpManual = {name: String, text: String, styles: StyledRange[]} */
 // A suggestion a plugin gives its prompt (`setPromptSuggestions`): its
 // text, and the value it puts in the input (none: its text).
 /** type PromptSuggestion = {
@@ -1576,13 +1591,19 @@
  * } */
 // What the menu bar asks of the editor (menubar.js): a command's title
 // (none: no such command), its keys, run it, whether a toggle is on (a
-// "setting" or a view "state").
+// "setting" or a view "state"), and one of the editor's menu context keys
+// (none: one it has no value for).
 /** type MenuEditor = {
  *   title: (String) => String | Null,
  *   keyLabel: (String) => String[],
  *   run: (String) => Undefined,
  *   isOn: ("setting" | "state", String) => Boolean,
+ *   menuContext: (String) => Boolean[],
  * } */
+// Where a plugin's menu row goes (`addMenuItem`'s `after` or `before`):
+// next to the row named `name`, by its label, or by its command, one of
+// `commands` (those of the editor's action of that name).
+/** type MenuPlace = {after: Boolean, name: String, commands: String[]} */
 // What terminals ask of the editor (terminal.js): to take a key pressed
 // in a terminal (true: it did), and that a terminal's label changed or a
 // terminal appeared (another client opened it).

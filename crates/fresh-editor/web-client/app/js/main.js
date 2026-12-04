@@ -29,7 +29,7 @@ import { Palette } from "./palette.js";
 import { Skins } from "./skins.js";
 import { Orchestrator } from "./orchestrator.js";
 import { Session } from "./session.js";
-import { MenuBar, cmd } from "./menubar.js";
+import { MenuBar } from "./menubar.js";
 import { Macros } from "./macros.js";
 import { EditorPlugins } from "./editor_plugins.js";
 import { UnsavedMarks } from "./unsaved.js";
@@ -48,6 +48,15 @@ import { found, listOf, some, none } from "./maybe.js";
 // occurrences are highlighted (a run of letters longer than that, as CJK
 // prose without spaces is, has none).
 const OCCURRENCE_MAX = 256;
+
+// The editor's menu context keys of its file explorer, each the explorer's
+// menu check here (the command whose rows it checks).
+/** const EXPLORER_CONTEXT: Map<String, String> */
+const EXPLORER_CONTEXT = new Map([
+  ["file_explorer", "explorer.toggle"],
+  ["file_explorer_show_hidden", "explorer.toggleHidden"],
+  ["file_explorer_show_gitignored", "explorer.toggleIgnored"],
+]);
 
 // The page cannot start: it says why, in place of the editor.
 function cannotStart(why) {
@@ -147,13 +156,24 @@ async function main() {
     titleOf: (id) => found(app.commands.get(id)).map((c) => c.title).at(0) ?? id,
     showText: (name, text) => { app.showText(name, text); },
   };
+  // The editor's menu context key `name` (app.js `menuContext`). The left
+  // dock's (`dock`: a dock panel is mounted) is the page's, on while a
+  // panel is docked there; the explorer's are its menu checks (its
+  // plugin's, plugins/explorer.js).
+  /** const menuContext: (String) => Boolean[] */
+  const menuContext = (name) => {
+    if (name === "dock") return [app.ui.docked("left") || floats.docked()];
+    for (const command of found(EXPLORER_CONTEXT.get(name))) return [app.menubar.reads(command)];
+    return app.menuContext(name);
+  };
   // The menu bar: a command's title (none: no such command), its key,
-  // running it, and whether a check is on.
+  // running it, whether a check is on, and the editor's menu context.
   const menuEditor /*: MenuEditor */ = {
     title: (id) => found(app.commands.get(id)).map((c) => c.title).at(0) ?? null,
     keyLabel: (id) => keyboard.keyLabel(id),
     run: (id) => { app.run(id, undefined); },
     isOn: (kind, name) => app.isOn(kind, name),
+    menuContext: (name) => menuContext(name),
   };
   // The palette: where the active view is (to put it back after a
   // preview), go to a line, and the commands, buffers and files it lists.
@@ -353,12 +373,14 @@ async function main() {
     composites,
     sections,
     floats,
-    // A plugin's row at the end of a menu bar menu the bar has.
-    addMenuRow: (menu, command, label) => {
+    // A plugin's row in a menu bar menu the bar has, where `next` places
+    // it (none: at the end).
+    addMenuRow: (menu, row, next) => {
       if (!app.menubar.menus.some((m) => m.label === menu)) return false;
-      app.menubar.add(menu, cmd(command, label));
+      app.menubar.insert(menu, row, next);
       return true;
     },
+    menuContext: (name) => menuContext(name),
     unsavedRanges: (id) => unsaved.rangesOf(id),
     buffer: (id) => app.buffers.get(id),
     buffers: () => Array.from(app.buffers.values()),

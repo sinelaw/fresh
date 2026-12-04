@@ -7,6 +7,7 @@
 
 import { rpc, attempt, clientId, connectEvents, failure, onFailure, leave } from "./rpc.js";
 import { shiftRange } from "./decor.js";
+import { plainStyle } from "./paint.js";
 import { byteLen, codePoints } from "./utf8.js";
 import { shownFrom, baseName } from "./paths.js";
 import { plural, interpolate } from "./words.js";
@@ -67,6 +68,13 @@ function positionIn(L, i, pos) {
 // A line of the log as a virtual buffer's entry.
 /** function logEntry(line: String) => Entry */
 function logEntry(line) { return { text: line + "\n", props: {}, style: null, inline: [] }; }
+// A styled range of a text the server laid out (the editor's manual) as a
+// part of its entry.
+/** function styledPart(r: StyledRange) => EntryPart */
+function styledPart(r) {
+  const style = { ...plainStyle(r.fg, r.bg), bold: r.bold, italic: r.italic, underline: r.underline, reverse: r.reverse, strike: r.strike };
+  return { start: r.start, end: r.end, style, props: {} };
+}
 
 // A process's exit (types/fresh.d.js ProcResult).
 /** function procResult(code: Number | Null, stdout: String, stderr: String) => ProcResult */
@@ -106,6 +114,9 @@ function noExits() { return new Map(); }
 // buffer of no mode, or a key it leaves alone).
 /** function noModes() => Map<String, ModeKey[]> */
 function noModes() { return new Map(); }
+// The editor's mode of its help buffers (`HELP_PANEL_MODE`).
+/** const HELP_MODE: String */
+const HELP_MODE = "special";
 
 // A promise settled later, as what `settle` is given settles.
 /** type Deferred<T> = {promise: Promise<T>, settle: (Promise<T>) => Undefined} */
@@ -1392,6 +1403,34 @@ export class App {
     return false;
   }
 
+  // The editor's menu context key `name` (`context_keys`: what a plugin's
+  // menu row names for its check and for when it is enabled), as this
+  // client has it, of the active split's tab as the editor's is of its
+  // active buffer: a list of at most one (none: a key it has no value for).
+  // The left dock's (`dock`) and the explorer's are the page's (main.js).
+  /** method menuContext(name: String) => Boolean[] */
+  menuContext(name) {
+    const v = this.activePane.shown;
+    // A tab of a document: not a terminal's, nor a plugin's buffer.
+    const text = v.filter((x) => !x.buf.isVirtual);
+    const keymap = name.startsWith("keymap_") ? [name.slice("keymap_".length).replace("_", "-")] : [];
+    for (const k of keymap) if (["default", "emacs", "vscode", "macos", "macos-gui"].includes(k)) return [this.settings.keymap === k];
+    switch (name) {
+      case "has_buffer": return [v.length > 0];
+      case "has_text_buffer": return [text.length > 0];
+      case "can_edit": return [text.some((x) => !x.buf.readOnly)];
+      case "can_save": return [text.some((x) => x.buf.modified)];
+      case "can_save_all": return [[...this.buffers.values()].some((b) => b.modified)];
+      case "can_revert": return [text.some((x) => filePath(x.buf.origin).length > 0)];
+      case "has_selection": return [v.some((x) => sel(x.primary) !== null)];
+      case "line_numbers": return [this.stateOn("lineNumbers")];
+      case "line_wrap": return [this.stateOn("wrap")];
+      case "page_view": case "compose_mode": return [this.stateOn("compose")];
+      case "inlay_hints": case "scroll_sync": return [this.settings.flags[name] === true];
+      default: return [];
+    }
+  }
+
   // The open files, and the problems the language servers found in them.
   counts() {
     const bufs = [...this.buffers.values()];
@@ -2058,6 +2097,21 @@ export class App {
     cmd("workspace.trust", "Workspace: Trust (allow processes, terminals and language servers)", async () => {
       if (this.trusted) { this.setStatus("The workspace is trusted"); return; }
       await rpc("workspace.trust", {});
+    });
+    // The editor's manual (its Help, `show_help`), as the server lays it
+    // out (its escape codes read as the editor reads them, as styles), in
+    // the read-only buffer the editor shows it in, of the editor's help
+    // mode: `q` closes the tab, the other keys are the buffer's own. One
+    // open already is shown again.
+    this.modes.set(HELP_MODE, [{ key: "q", run: () => { this.run("view.closeTab", undefined); }, shortcut: false, on: [] }]);
+    cmd("help.manual", "Help: Show Manual", async () => {
+      /** const manual: HelpManual */
+      const manual = await rpc("help.manual", {});
+      for (const b of [...this.buffers.values()].filter((x) => x.isVirtual && x.name === manual.name).slice(0, 1)) { this.showInTab(b); return; }
+      this.createVirtual({
+        name: manual.name, entries: [{ text: manual.text, props: {}, style: null, inline: manual.styles.map(styledPart) }],
+        mode: HELP_MODE, readOnly: true, language: null, keep: false, place: "tab", lineNumbers: false,
+      });
     });
     cmd("help.log", "Show Log", () => this.createVirtual({
       name: "*Log*", entries: this.log.map(logEntry),

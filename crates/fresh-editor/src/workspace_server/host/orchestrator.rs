@@ -1790,6 +1790,10 @@ impl Orchestrator {
                     }),
                 })?
             }
+            "help.manual" => {
+                let _: msg::HelpManualGet = args(op, m)?;
+                serde_json::to_value(crate::workspace_server::host::help::manual())?
+            }
             "language.of_name" => {
                 self.known(client)?;
                 let r: msg::LanguageOfName = args(op, m)?;
@@ -2966,6 +2970,25 @@ mod tests {
             typed.notes.map(|n| n.version),
             crate::release_notes::latest().map(|(v, _)| v.to_string())
         );
+        orch.shutdown();
+    }
+
+    #[test]
+    fn the_editors_manual_is_served_as_its_help_shows_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let orch = Orchestrator::new(false, None);
+        let w = open(&orch, tmp.path(), false);
+        let (a, _rx) = client(&orch, w.id);
+        // The manual as the editor shows it, in the buffer it names.
+        let manual = orch.dispatch(a, "help.manual", &json!({})).unwrap();
+        let typed: crate::workspace_server::protocol::msg::HelpManual =
+            serde_json::from_value(manual).unwrap();
+        assert_eq!(typed.name, crate::app::help::HELP_MANUAL_BUFFER_NAME);
+        let (text, styles) =
+            crate::workspace_server::host::help::drawn(&crate::app::help::HELP_MANUAL_CONTENT);
+        assert_eq!(typed.text, text);
+        assert_eq!(typed.styles, styles);
+        assert!(text.contains("Fresh"));
         orch.shutdown();
     }
 

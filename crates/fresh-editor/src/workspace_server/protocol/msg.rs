@@ -469,6 +469,39 @@ pub struct ReleaseNotes {
     pub notes: Option<fresh_core::api::ReleaseNotes>,
 }
 
+/// The editor's manual, compiled in from `docs/fresh.txt`: what its Help
+/// (`Action::ShowHelp`) shows.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HelpManualGet {}
+request!(HelpManualGet, "help.manual", HelpManual);
+
+/// The manual as the editor shows it, in the read-only buffer named `name`
+/// (`*Fresh Manual*`): its text as drawn (the escape codes in it hidden, as
+/// the editor's renderer hides them) and the styles those codes give it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HelpManual {
+    pub name: String,
+    pub text: String,
+    pub styles: Vec<StyledRange>,
+}
+
+/// A byte range of a text in one style, as the editor's ANSI parser
+/// (`AnsiParser`) reads the escape codes before it: colours as the plugin
+/// API writes them (`[r, g, b]`, a named colour, `"Indexed:N"`; none: the
+/// text's own).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct StyledRange {
+    pub start: usize,
+    pub end: usize,
+    pub fg: Option<fresh_core::api::TokenColor>,
+    pub bg: Option<fresh_core::api::TokenColor>,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub reverse: bool,
+    pub strike: bool,
+}
+
 // ---- pipes: processes with their standard streams --------------------------
 
 /// The editor's remote agent on the workspace's host, started by the server

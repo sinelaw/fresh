@@ -655,6 +655,12 @@ Operations:
   that names no setting is refused. Every client hears `settings.changed`
 - `release.notes` (`{}`): the latest release's notes, as the editor's
   `releaseNotes()` gives them (`{notes}`: `{version, markdown}`, or null)
+- `help.manual` (`{}`): the editor's manual as its Help shows it
+  (`{name, text, styles}`: the buffer's name, `*Fresh Manual*`; the text
+  with its ANSI escape codes hidden, as the editor's renderer hides them;
+  and the styles they give byte ranges of it, `{start, end, fg, bg, bold,
+  italic, underline, reverse, strike}`, colours as a plugin's overlay
+  writes them)
 - `baseline.register` (`{path, kind, git_ref}`: the file at a git ref,
   `kind` `gitRef`, in the git index, `gitIndex`, or on disk, `disk`; a
   trusted workspace's; answers `{baseline}`), `baseline.refresh`,

@@ -42,7 +42,7 @@ mod file_open_queue;
 mod file_operations;
 mod focus_announcer;
 mod git_index;
-mod help;
+pub(crate) mod help;
 mod help_actions;
 mod hover;
 mod input;

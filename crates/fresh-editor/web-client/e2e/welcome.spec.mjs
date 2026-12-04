@@ -53,6 +53,34 @@ test("its entries run what they name", async ({ page }) => {
   expect(ed.consoleErrors).toEqual([]);
 });
 
+// The editor's manual (its `show_help`): the server's, read-only, in the
+// buffer the editor shows it in, its escape codes drawn as styles; `q`
+// closes it, and a second Help shows the one open.
+test("its Help entry opens the editor's manual, which q closes", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await ed.goto();
+  // (Its label's run alone: other words on the page may say "help".)
+  await showEntry(page, ed, /^Help$/);
+  await entry(page, /^Help$/).click();
+  const manual = page.locator(".pane.active .tab", { hasText: /^\*Fresh Manual\*/ });
+  await expect(manual).toHaveCount(1);
+  await expect.poll(async () => (await ed.lines()).join("\n")).toContain("The Terminal Text Editor");
+  await expect.poll(async () => (await ed.lines()).join("\n")).not.toContain("\u001b");
+  // Its escape codes' colours: a styled span on its banner.
+  await expect(page.locator(".pane.active .surface .text .row span[style*='color']").first()).toBeVisible();
+  // Read-only: a key typed edits nothing.
+  const before = await ed.lines();
+  await ed.press("x");
+  expect(await ed.lines()).toEqual(before);
+  // Help from the menu bar, with it open: the same tab.
+  const menu = await ed.openMenu("Help");
+  await ed.menuItem(menu, "Show Fresh Manual").click();
+  await expect(manual).toHaveCount(1);
+  await ed.press("q");
+  await expect(manual).toHaveCount(0);
+  expect(ed.consoleErrors).toEqual([]);
+});
+
 // Last: it saves the setting to the server's config, which the tests after
 // it would read.
 test("the caret's motion reaches the page's end, and its startup toggle is saved", async ({ page }) => {

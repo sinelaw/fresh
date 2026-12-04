@@ -18,6 +18,7 @@ import { rpc, failure } from "./rpc.js";
 import { found, listOf, orNull, some, none } from "./maybe.js";
 import { filePath, synced, whenSynced, whenAt, terminalOf } from "./buffer.js";
 import { commandOf, webKey } from "./keymap.js";
+import { pluginRow } from "./menubar.js";
 import { asCommand } from "./commands.js";
 import { bufferHandle } from "./host.js";
 import { pathToFileUri, fileUriToPath, normalizeEntries } from "./wasm.js";
@@ -449,6 +450,46 @@ function fieldOf(o, k) {
   const v = o[k];
   return v === undefined ? { kind: "none" } : viewOf(v);
 }
+// `addMenuItem`'s options read as the editor reads them
+// (`AddMenuItemOptions::into_parts`): a row of menu `menu` labelled
+// `label`, running `action` (the plugin's handler of that name, else the
+// editor's action: none when this client has no command for it). Placed
+// after the row `after` names (by its action or its label), or, with no
+// `after`, before the one `before` names; at the end when that names
+// none. Checked while the editor's menu context key `checkbox` is on,
+// enabled while `when` is (`context`: a key's value, none when this
+// client has none, which is refused).
+/** function menuItemOf(
+ *   opts: PluginValue,
+ *   pluginActions: Map<String, String>,
+ *   context: (String) => Boolean[],
+ * ) => {menu: String, row: MenuRow, next: MenuPlace[]}[] */
+export function menuItemOf(opts, pluginActions, context) {
+  const o = fieldsOf(opts, "addMenuItem: its options");
+  const menu = fieldOf(o, "menu"), label = fieldOf(o, "label"), act = fieldOf(o, "action");
+  if (menu.kind !== "string" || label.kind !== "string" || act.kind !== "string") throw new TypeError("addMenuItem: `menu`, `label` and `action` are strings");
+  /** const optional: (String) => String[] */
+  const optional = (k) => {
+    const f = fieldOf(o, k);
+    if (f.kind === "none") return [];
+    if (f.kind !== "string") throw new TypeError(`addMenuItem: \`${k}\` is a string`);
+    return [f.value];
+  };
+  /** const contextKey: (String) => String | Null */
+  const contextKey = (k) => {
+    for (const name of optional(k)) {
+      if (context(name).length === 0) throw new Error(`addMenuItem: \`${k}\` names the editor's menu context key "${name}", which this client has no value for`);
+      return name;
+    }
+    return null;
+  };
+  const checkbox = contextKey("checkbox"), when = contextKey("when");
+  const commandsOf = (action) => commandOf({ keys: "", action, args: {} }, pluginActions);
+  /** const place: (String, Boolean) => MenuPlace[] */
+  const place = (k, after) => optional(k).map((name) => ({ after, name, commands: commandsOf(name) }));
+  const next = [...place("after", true), ...place("before", false)].slice(0, 1);
+  return commandsOf(act.value).slice(0, 1).map((id) => ({ menu: menu.value, row: pluginRow(id, label.value, checkbox, when), next }));
+}
 // What holds a pane's panel (a buffer's, or the prompt's toolbar: none):
 // what a press on its own surface focuses, the plugin mode its keys are
 // read against, what runs a command of it, and (a page's) what keeps its
@@ -531,7 +572,8 @@ function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${f
  *   setPanelShown: (Group, Pane, Boolean) => Boolean,
  *   sections: Sections,
  *   floats: Floats,
- *   addMenuRow: (String, String, String) => Boolean,
+ *   addMenuRow: (String, MenuRow, MenuPlace[]) => Boolean,
+ *   menuContext: (String) => Boolean[],
  *   unsavedRanges: (Number) => Range[],
  *   buffer: (Number) => Buffer?,
  *   buffers: () => Buffer[],
@@ -2053,17 +2095,10 @@ export class EditorPlugins {
       getGlobalState: (key) => found(this.globalState.get(plugin)).flatMap((m) => found(m.get(key))).at(0),
       getGlobalStateKeys: () => [...found(this.globalState.get(plugin)).flatMap((m) => [...m.keys()])].sort(),
       pluginName: () => plugin,
-      // A row in a menu of the menu bar, running `action` (the plugin's
-      // handler of that name, else the editor's action); a menu the bar
-      // does not have takes none, as in the editor. Where it goes among
-      // the menu's rows (`after`, `before`) and a check or an enabling
-      // context on it (`checkbox`, `when`) are not supported here: refused.
+      // A row in a menu of the menu bar (`menuItemOf`); a menu the bar
+      // does not have takes none, as in the editor.
       addMenuItem: (opts) => {
-        const o = fieldsOf(opts, "addMenuItem: its options");
-        for (const k of ["after", "before", "checkbox", "when"]) if (fieldOf(o, k).kind !== "none") throw new Error(`addMenuItem: \`${k}\` is not supported by this client`);
-        const menu = fieldOf(o, "menu"), label = fieldOf(o, "label"), act = fieldOf(o, "action");
-        if (menu.kind !== "string" || label.kind !== "string" || act.kind !== "string") throw new TypeError("addMenuItem: `menu`, `label` and `action` are strings");
-        for (const id of commandOf({ keys: "", action: act.value, args: {} }, ed.pluginActions())) return ed.addMenuRow(menu.value, id, label.value);
+        for (const item of menuItemOf(opts, ed.pluginActions(), (name) => ed.menuContext(name))) return ed.addMenuRow(item.menu, item.row, item.next);
         return false;
       },
       // The editor's confirmation dialog, as this client asks a question

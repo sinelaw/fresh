@@ -67,7 +67,7 @@ test("an action runs its command; one with no command runs nothing", () => {
   assert.deepEqual(commandOf(bound("save", "save"), NO_ACTIONS), ["file.save"]);
   assert.deepEqual(commandOf(bound("M-f", "menu_open", { name: "File" }), NO_ACTIONS), ["menu.file"]);
   assert.deepEqual(commandOf(bound("M-1", "jump_to_bookmark", { char: "1" }), NO_ACTIONS), ["bookmark.jump1"]);
-  assert.deepEqual(commandOf(bound("f1", "show_help"), NO_ACTIONS), []);
+  assert.deepEqual(commandOf(bound("f1", "show_help"), NO_ACTIONS), ["help.manual"]);
   assert.deepEqual(commandOf(bound("C-w", "select_word"), NO_ACTIONS), []);
   // A client command (`file.save`), by its part's name.
   for (const [action, command] of ACTIONS) assert.match(command, /^[a-z_-]+\.[a-zA-Z_]+$/, action);
@@ -106,8 +106,8 @@ test("the default keymap's keys are the editor's", () => {
   // The clipboard's keys are left to the browser's events, and shown.
   assert.equal(b.byKey.get("C-c"), undefined);
   assert.deepEqual(b.byCommand.get("edit.copy"), ["C-c"]);
-  // F1 is the editor's help, which this client has not: no palette there.
-  assert.equal(b.byKey.get("F1"), undefined);
+  // F1 is the editor's help: its manual, here as there.
+  assert.equal(b.byKey.get("F1"), "help.manual");
   assert.equal(b.prefixes.size, 0);
 });
 

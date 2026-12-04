@@ -16,17 +16,30 @@ import { listOf, found } from "./maybe.js";
 
 // A menu bar row: a command (its label, keys and, for a toggle, the check
 // `checked(app)` reads when the menu opens; none given: the command's
-// own), a submenu, or a separator.
+// own; and the editor's menu context key that enables it, `when`: none,
+// always), a submenu, or a separator.
 // A toggle's check: a setting (on when true), a piece of the editor's
-// state (MenuBar.state), or a plugin's own reader (MenuBar.addToggle),
-// each by its name.
-/** type Check = {kind: "setting" | "state" | "read", name: String} */
+// state (MenuBar.state), a plugin's own reader (MenuBar.addToggle), or
+// one of the editor's menu context keys (a plugin's `checkbox`), each by
+// its name.
+/** type Check = {kind: "setting" | "state" | "read" | "context", name: String} */
 /** type MenuRow =
- *   | {kind: "command", command: String, label: String | Null, checked: Check | Null}
+ *   | {kind: "command", command: String, label: String | Null, checked: Check | Null, when: String | Null}
  *   | {kind: "submenu", label: String, items: MenuRow[]}
  *   | {kind: "separator"} */
 /** function rowOf(command: String, label: String | Null, checked: Check | Null) => MenuRow */
-function rowOf(command, label, checked) { return { kind: "command", command, label, checked }; }
+function rowOf(command, label, checked) { return { kind: "command", command, label, checked, when: null }; }
+// A plugin's row (`addMenuItem`): checked while the editor's menu context
+// key `checkbox` is on, enabled while `when` is (none: plain, always).
+/** function pluginRow(
+ *   command: String,
+ *   label: String,
+ *   checkbox: String | Null,
+ *   when: String | Null,
+ * ) => MenuRow */
+export function pluginRow(command, label, checkbox, when) {
+  return { kind: "command", command, label, checked: checkbox === null ? null : { kind: "context", name: checkbox }, when };
+}
 /** function cmd(command: String, label: String | Null) => MenuRow */
 export function cmd(command, label) { return rowOf(command, label, null); }
 /** function check(command: String, label: String, checked: Check) => MenuRow */
@@ -74,8 +87,9 @@ function subRows(r) { return r.kind === "submenu" ? r.items : null; }
  *   command: String,
  *   label: String | Null,
  *   checked: Check | Null,
+ *   when: String | Null,
  * } | Null */
-function commandRow(r) { return r.kind === "command" ? { command: r.command, label: r.label, checked: r.checked } : null; }
+function commandRow(r) { return r.kind === "command" ? { command: r.command, label: r.label, checked: r.checked, when: r.when } : null; }
 /** function subLabel(r: MenuRow) => String */
 function subLabel(r) { return r.kind === "submenu" ? r.label : ""; }
 const MENUS = [
@@ -287,6 +301,7 @@ const MENUS = [
   ]),
   menuOf("Help", [
     cmd("welcome_screen.welcome_open", "Welcome"),
+    cmd("help.manual", "Show Fresh Manual"),
     cmd("keys.editor", "Keyboard Shortcuts"),
     cmd("palette.commands", "All Commands…"),
     SEP,
@@ -374,10 +389,37 @@ export class MenuBar {
   // The rows of command `command` are checked while `read()` is true (a
   // plugin's toggle rows).
   setCheck(command, read) { this.readers.set(command, read); }
+  // Whether the rows of command `command` are checked now, as its
+  // reader says (none registered: off).
+  /** method reads(command: String) => Boolean */
+  reads(command) { return readOf(this.readers.get(command)); }
   // A plugin's row at the end of menu `label` (a new menu when there is
   // none by that name).
   add(label, row) {
     this.menus = withRow(this.menus, label, row);
+    this.render();
+  }
+  // A plugin's row in menu `label` (which the bar has), placed as the
+  // editor places one (`handle_add_menu_item`): next to the first of the
+  // menu's rows `next` names (after it or before it), else at the end. A
+  // row is named by its command (`commands`: those of the editor's action
+  // the name is) or its label, a submenu by its label.
+  /** method insert(label: String, row: MenuRow, next: MenuPlace[]) => Undefined */
+  insert(label, row, next) {
+    const ed /*: MenuEditor */ = this.editor;
+    /** const named: (MenuRow, MenuPlace) => Boolean */
+    const named = (r, a) => {
+      for (const c of listOf(commandRow(r))) return a.commands.includes(c.command) || (c.label ?? ed.title(c.command)) === a.name;
+      return subRows(r) !== null && subLabel(r) === a.name;
+    };
+    this.menus = this.menus.map((m) => {
+      if (m.label !== label) return m;
+      const at = next.flatMap((a) => {
+        const i = m.items.findIndex((r) => named(r, a));
+        return i < 0 ? [] : [a.after ? i + 1 : i];
+      }).at(0) ?? m.items.length;
+      return menuOf(m.label, [...m.items.slice(0, at), row, ...m.items.slice(at)]);
+    });
     this.render();
   }
 
@@ -403,7 +445,8 @@ export class MenuBar {
       if (titles.length === 0) continue;
       const title = titles[0];
       const checked = row.checked;
-      out.push(actionOf(row.label ?? title, ed.keyLabel(command).at(0) ?? null, checked !== null ? this.isChecked(checked) : null, false, () => { ed.run(command); }));
+      const enabled = listOf(row.when).every((k) => this.context(k));
+      out.push(actionOf(row.label ?? title, ed.keyLabel(command).at(0) ?? null, checked !== null ? this.isChecked(checked) : null, !enabled, () => { ed.run(command); }));
     }
     return lastIsRow() || !out.length ? out : out.slice(0, -1);
   }
@@ -413,7 +456,17 @@ export class MenuBar {
     const ed /*: MenuEditor */ = this.editor;
     if (c.kind === "setting") return ed.isOn("setting", c.name);
     if (c.kind === "state") return ed.isOn("state", c.name);
-    return readOf(this.readers.get(c.name));
+    if (c.kind === "context") return this.context(c.name);
+    return this.reads(c.name);
+  }
+  // The editor's menu context key `name` now. One this client has no
+  // value for is refused (a plugin's row that names one is refused as it
+  // is added: `addMenuItem`).
+  /** method context(name: String) => Boolean */
+  context(name) {
+    const ed /*: MenuEditor */ = this.editor;
+    for (const on of ed.menuContext(name)) return on;
+    throw new Error(`menu: the editor's menu context key "${name}" has no value in this client`);
   }
 
   isOpen(i) { return this.opened.includes(i); }
