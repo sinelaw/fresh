@@ -20,10 +20,10 @@ test("the Workboard opens as a floating panel, and a card made on it moves to th
   await ed.command("Workboard: Open");
   const layer = page.locator(".float-layer");
   await expect(layer.locator(".float-surface .row").first()).toBeVisible();
-  // Full screen and filling it: its box is the page, from its corner.
-  const box = await layer.locator(".float-surface").boundingBox();
-  expect(box?.x ?? -1).toBeLessThan(2);
-  expect(box?.y ?? -1).toBeLessThan(2);
+  // Full screen and filling it (the plugin asks once it is open): its box
+  // is the page, from its corner.
+  const corner = async () => { const box = await layer.locator(".float-surface").boundingBox(); return box === null ? Infinity : Math.max(Math.abs(box.x), Math.abs(box.y)); };
+  await expect.poll(corner).toBeLessThan(2);
   // A new card (the board's Alt+A), its title typed into the page it
   // opens and saved (Ctrl+S).
   await layer.locator(".float-surface").click({ position: { x: 4, y: 4 } });

@@ -202,10 +202,10 @@ test("a file's cursor and folds come back after a reload, kept by the server whe
   await ed.press("ArrowDown", "ArrowRight", "ArrowRight");
   await expect(ed.facts).toContainText("Ln 4, Col 3");
   // In the editor's own per-file store, in its format: the cursor's byte,
-  // and the fold by its lines and its header's text.
+  // and the fold by its lines and its header's text (no folds: none kept).
   await expect.poll(() => {
     const kept = server().viewState("view.txt");
-    return kept === null ? null : [kept.state.cursor.position, kept.state.folds.map((f) => [f.header_line, f.end_line, f.header_text])];
+    return kept === null ? null : [kept.state.cursor.position, (kept.state.folds ?? []).map((f) => [f.header_line, f.end_line, f.header_text])];
   }).toEqual([14, [[0, 2, "top"]]]);
   await ed.reload();
   await ed.expectLines(["top ⋯", "next", "last line"]);

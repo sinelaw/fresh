@@ -1012,6 +1012,7 @@ export class App {
    *   b: Pane,
    *   anchors: () => Number[][],
    *   last: RowSync | Null,
+   *   waiting: Boolean,
    * } */
   /** type RowSync = {driver: Pane, driverTop: Number, partnerTop: Number} */
 
@@ -1019,14 +1020,25 @@ export class App {
   // one the pointer scrolled since), the other splits follow it — a split
   // linked to it (a plugin's scroll-sync group) always, both held whole:
   // one showing the same buffer (a file's source beside its document)
-  // lined up in visual rows (`syncRows`), a comparison's other side row
+  // lined up in visual rows (`syncRows`; a document not yet measured
+  // through waits, and the leader's sync runs again once it is drawn), a
+  // comparison's other side row
   // for row, filler rows counted (`syncFlat`), or where either is wrapped
   // or folded through the link's line mapping (the editor's, `syncMap`),
   // at the line at its top; else one showing the same buffer in source
   // while Scroll Sync is on (the editor's same-buffer sync), at the same
   // top.
   syncScroll(pane, v) {
-    if (pane !== (this.scrollDriver.at(0) ?? this.activePane)) return;
+    const leader = this.scrollDriver.at(0) ?? this.activePane;
+    if (pane !== leader) {
+      // A follower drawn that the leader's sync waited for: it again.
+      for (const k of this.scrollLinks) {
+        if (!k.waiting || !((k.a === pane && k.b === leader) || (k.b === pane && k.a === leader))) continue;
+        k.waiting = false;
+        for (const lv of leader.shown) if (lv.buf === v.buf) this.syncScroll(leader, lv);
+      }
+      return;
+    }
     for (const L of listOf(v.buf.text)) {
       const line = L.indexOf(v.top);
       if (line < 0) return;
@@ -1035,7 +1047,10 @@ export class App {
         for (const w of p.shown) {
           for (const M of listOf(w.buf.text)) {
             const links = this.scrollLinks.filter((k) => (k.a === pane && k.b === p) || (k.b === pane && k.a === p));
-            if (w.buf === v.buf && v.buf.full && links.slice(0, 1).some((k) => this.syncRows(k, pane, v, p, w))) continue;
+            if (w.buf === v.buf && v.buf.full && links.length > 0) {
+              for (const k of links.slice(0, 1)) k.waiting = !this.syncRows(k, pane, v, p, w);
+              continue;
+            }
             if (w.buf !== v.buf && links.slice(0, 1).some((k) => this.syncFlat(k, pane, v, p, w))) continue;
             const tops = links.length > 0
               ? links.slice(0, v.buf.full && w.buf.full ? 1 : 0).map((k) => M.starts[Math.max(0, Math.min(M.count - 1, syncMap(this.wasm, anchorsFrom(k, pane), line)))])
@@ -1107,7 +1122,7 @@ export class App {
   /** method linkScroll(a: Pane, b: Pane, anchors: () => Number[][]) => () => Undefined */
   linkScroll(a, b, anchors) {
     /** const link: ScrollLink */
-    const link = { a, b, anchors, last: none() };
+    const link = { a, b, anchors, last: none(), waiting: false };
     this.scrollLinks.push(link);
     return () => { this.scrollLinks = this.scrollLinks.filter((k) => k !== link); };
   }

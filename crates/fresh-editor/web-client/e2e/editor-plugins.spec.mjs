@@ -305,10 +305,13 @@ test("compare_files scrolls its two sides row for row through the filler rows be
   await ed.type("Compare Files...");
   await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText("Compare Files...");
   await ed.press("Enter");
+  // (The files are past the browser's rows: typed, the best match comes
+  // first, as in the editor.)
   for (const [label, file] of [[/^Compare \(left file\)/, "insert-left.txt"], [/^Compare with \(right file\)/, "insert-right.txt"]]) {
     await expect(ed.prompt.locator(".label")).toHaveText(label);
-    await expect(ed.prompt.locator("#prompt-browser")).toContainText(file);
+    await expect(ed.prompt.locator("#prompt-browser")).toContainText("../");
     await ed.type(file);
+    await expect(ed.prompt.locator("#prompt-browser")).toContainText(file);
     await ed.press("Enter");
   }
   const group = page.locator(".group-host");
