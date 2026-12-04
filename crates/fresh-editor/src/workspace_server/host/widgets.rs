@@ -642,12 +642,12 @@ impl Widgets {
                     Code::Unsupported,
                     format!(
                         "widget.floating({:?}): panel {} of plugin {} is not a floating panel",
-                        r.op, r.panel, r.plugin
+                        r.control, r.panel, r.plugin
                     ),
                 ));
             }
             p.settle();
-            p.float_op(&r.op, r.arg)?;
+            p.float_op(&r.control, r.arg)?;
             p.answer()
         })
     }
@@ -2752,7 +2752,7 @@ mod tests {
             msg::WidgetFloating {
                 plugin: "p".into(),
                 panel: 7,
-                op: op.into(),
+                control: op.into(),
                 arg,
             },
         )
@@ -2922,7 +2922,7 @@ mod tests {
             msg::WidgetFloating {
                 plugin: "p".into(),
                 panel: 7,
-                op: "sideways".into(),
+                control: "sideways".into(),
                 arg: 0.0,
             },
         );

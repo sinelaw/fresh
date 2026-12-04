@@ -127,7 +127,7 @@ export class Floats {
     if (op === "dock_width") { this.host.setDockWidth(Math.max(1, Math.floor(arg))); return; }
     if (op === "sidebar") throw new Error(`floatingPanelControl(${f.id}, "sidebar"): a floating panel moved into the sidebar is not supported by this client`);
     if (op === "sidebar_rows" || op === "reveal") return;
-    f.panel.send({ op: "widget.floating", args: { op, arg } });
+    f.panel.send({ op: "widget.floating", args: { control: op, arg } });
     if (op === "dock" || op === "center" || op === "anchor") {
       f.docked = op === "dock";
       // Its box is the new place's: the panel is resized to it when it

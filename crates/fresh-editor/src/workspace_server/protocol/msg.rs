@@ -1405,7 +1405,8 @@ pub struct WidgetFloat {
 }
 
 /// A floating panel moved or restyled (`floatingPanelControl`), as the
-/// editor applies the op: `"dock"`, `"center"`, `"anchor"` (`arg` the cell
+/// editor applies its op (`control`, a field of its own: a request's `op`
+/// is its operation's name): `"dock"`, `"center"`, `"anchor"` (`arg` the cell
 /// `y << 16 | x` of the page), `"focus"`, `"blur"`, `"fullscreen"`,
 /// `"fill"`, `"frameless"` (`arg` non-zero: on). Other ops are the client's
 /// (the dock's width is its column's) or refused.
@@ -1413,7 +1414,7 @@ pub struct WidgetFloat {
 pub struct WidgetFloating {
     pub plugin: String,
     pub panel: u64,
-    pub op: String,
+    pub control: String,
     #[serde(default)]
     pub arg: f64,
 }

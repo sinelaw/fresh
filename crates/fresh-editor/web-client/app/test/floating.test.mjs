@@ -140,7 +140,7 @@ test("floatingPanelControl: the server's ops go to it, the column's width and th
   fl.control(f, "fullscreen", 1);
   fl.control(f, "dock", 0);
   await settled();
-  const ops = s.seen.filter((x) => x.op === "widget.floating").map((x) => [x.args.op, x.args.arg]);
+  const ops = s.seen.filter((x) => x.op === "widget.floating").map((x) => [x.args.control, x.args.arg]);
   assert.deepEqual(ops, [["fullscreen", 1], ["dock", 0]]);
   assert.ok(f.docked, "docked, it is drawn in the left column");
   fl.control(f, "dock_width", 30.7);

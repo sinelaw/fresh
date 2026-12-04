@@ -556,8 +556,9 @@ Operations:
     panel}`): a section closed by its user (its `×`, or the buffer it is
     about closing), its plugin told `cancel`; both refused for a pane's
     panel
-  - `widget.floating` (`{plugin, panel, op, arg}`): a floating panel
-    moved or restyled as `floatingPanelControl` asks, applied by the
+  - `widget.floating` (`{plugin, panel, control, arg}`): a floating
+    panel moved or restyled as `floatingPanelControl` asks (its op is
+    `control`: a request's `op` names the request), applied by the
     editor's code: `"dock"`, `"center"`, `"anchor"` (`arg` the page's
     cell `y << 16 | x`), `"focus"`, `"blur"`, `"fullscreen"`, `"fill"`,
     `"frameless"` (`arg` non-zero: on). The dock's width is the client's

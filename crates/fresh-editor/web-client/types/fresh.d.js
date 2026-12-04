@@ -41,7 +41,7 @@
  *   | {op: "widget.focus", args: {focused: Boolean}}
  *   | {op: "widget.close", args: {}}
  *   | {op: "widget.tick", args: {}}
- *   | {op: "widget.floating", args: {op: String, arg: Number}} */
+ *   | {op: "widget.floating", args: {control: String, arg: Number}} */
 // A floating panel's mount (floating.js): `mountFloatingWidget`'s
 // arguments after the spec, as the server takes them (`WidgetFloat`).
 /** type FloatArgs = {
