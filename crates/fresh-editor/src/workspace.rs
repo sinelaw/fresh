@@ -1024,13 +1024,17 @@ impl PersistedFileWorkspace {
         if is_ephemeral_file(path, ephemeral_patterns) {
             return None;
         }
-        let state_path = Self::state_file_path_in(data_dir, path);
+        Self::read_state(&Self::state_file_path_in(data_dir, path))
+    }
 
+    /// The state kept in the file `state_path` (none there, unreadable, or
+    /// of a newer version: none).
+    fn read_state(state_path: &Path) -> Option<SerializedFileState> {
         if !state_path.exists() {
             return None;
         }
 
-        let content = match std::fs::read_to_string(&state_path) {
+        let content = match std::fs::read_to_string(state_path) {
             Ok(c) => c,
             Err(_) => return None,
         };
@@ -1070,8 +1074,11 @@ impl PersistedFileWorkspace {
         if is_ephemeral_file(path, ephemeral_patterns) {
             return Ok(());
         }
-        let state_path = Self::state_file_path_in(data_dir, path);
+        Self::write_state(&Self::state_file_path_in(data_dir, path), state)
+    }
 
+    /// Keep `state` in the file `state_path`, atomically.
+    fn write_state(state_path: &Path, state: SerializedFileState) -> io::Result<()> {
         // Ensure directory exists
         if let Some(parent) = state_path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -1085,9 +1092,60 @@ impl PersistedFileWorkspace {
         let mut file = std::fs::File::create(&temp_path)?;
         file.write_all(content.as_bytes())?;
         file.sync_all()?;
-        std::fs::rename(&temp_path, &state_path)
+        std::fs::rename(&temp_path, state_path)
+    }
+
+    /// The state file of the unnamed buffer whose unsaved text is kept in
+    /// recovery entry `recovery_id`, under the data directory `data_dir`:
+    /// named by the key a workspace keeps an unnamed buffer's state under
+    /// ([`unnamed_state_key`]).
+    fn unnamed_state_file_in(data_dir: &Path, recovery_id: &str) -> PathBuf {
+        let key = unnamed_state_key(recovery_id);
+        Self::states_dir_in(data_dir).join(format!("{}.json", key.display()))
+    }
+
+    /// The state kept for the unnamed buffer of recovery entry
+    /// `recovery_id` (an untitled document of the workspace server, which
+    /// no workspace file lists), from the data directory `data_dir`.
+    pub fn load_unnamed_in(data_dir: &Path, recovery_id: &str) -> Option<SerializedFileState> {
+        Self::read_state(&Self::unnamed_state_file_in(data_dir, recovery_id))
+    }
+
+    /// Keep `state` for the unnamed buffer of recovery entry
+    /// `recovery_id`, in the data directory `data_dir`.
+    pub fn save_unnamed_in(
+        data_dir: &Path,
+        recovery_id: &str,
+        state: SerializedFileState,
+    ) -> io::Result<()> {
+        Self::write_state(&Self::unnamed_state_file_in(data_dir, recovery_id), state)
+    }
+
+    /// Forget the state kept for the unnamed buffer of recovery entry
+    /// `recovery_id` (its unsaved text was saved or given up), in the data
+    /// directory `data_dir`. None kept is no error.
+    pub fn remove_unnamed_in(data_dir: &Path, recovery_id: &str) -> io::Result<()> {
+        match std::fs::remove_file(Self::unnamed_state_file_in(data_dir, recovery_id)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
     }
 }
+
+/// What an unnamed buffer's state is kept under in a workspace's
+/// `file_states` (and, for the workspace server's untitled documents, in
+/// the per-file store): its recovery entry's id, as no path names it.
+pub fn unnamed_state_key(recovery_id: &str) -> PathBuf {
+    PathBuf::from(format!("{UNNAMED_STATE_PREFIX}{recovery_id}"))
+}
+
+/// The recovery id of the unnamed buffer whose state `key` names
+/// ([`unnamed_state_key`]); none for a file's key.
+pub fn unnamed_state_recovery_id(key: &str) -> Option<&str> {
+    key.strip_prefix(UNNAMED_STATE_PREFIX)
+}
+
+const UNNAMED_STATE_PREFIX: &str = "__unnamed__";
 
 // ============================================================================
 // Workspace file management

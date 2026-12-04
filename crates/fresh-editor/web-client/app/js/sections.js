@@ -99,7 +99,6 @@ export class Sections {
   mount(plugin, id, spec, title, rows, closable, scope) {
     /** const holder: WidgetHolder */
     const holder = {
-      bufferId: null,
       // A press no widget took is the section's own: the server takes the
       // keyboard for it (its `pressed` is never set for a section).
       focus: () => {},

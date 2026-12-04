@@ -1866,7 +1866,9 @@ impl crate::app::window::Window {
                     }
                     // Look up buffer by path, or by unnamed recovery ID
                     let rel_str = rel_path.to_string_lossy();
-                    let buffer_id = if let Some(recovery_id) = rel_str.strip_prefix("__unnamed__") {
+                    let buffer_id = if let Some(recovery_id) =
+                        crate::workspace::unnamed_state_recovery_id(&rel_str)
+                    {
                         match unnamed_buffers.get(recovery_id).copied() {
                             Some(id) => id,
                             None => continue,
@@ -3537,7 +3539,7 @@ fn serialize_split_view_state(
         let state_key = if abs_path.as_os_str().is_empty() {
             // Unnamed buffer - use recovery ID as key
             if let Some(ref recovery_id) = meta.recovery_id {
-                PathBuf::from(format!("__unnamed__{}", recovery_id))
+                crate::workspace::unnamed_state_key(recovery_id)
             } else {
                 continue;
             }

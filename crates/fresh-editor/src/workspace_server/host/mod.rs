@@ -18,7 +18,8 @@ pub mod error;
 pub mod docs;
 #[cfg(all(test, feature = "web"))]
 mod e2e;
-pub mod file_browser;
+pub mod explorer;
+pub mod help;
 pub mod hub;
 pub mod images;
 pub mod languages;
@@ -32,6 +33,8 @@ pub mod recovery;
 pub mod registry;
 pub mod root;
 pub mod scratch;
+pub mod search;
+pub mod session_config;
 pub mod settings;
 pub mod skins;
 pub mod terminal;

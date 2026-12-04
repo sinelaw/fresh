@@ -3,8 +3,10 @@
 //! the `hl_*` calls), its buffers' marker lists ([`markers`], the `mk_*`
 //! calls), the grapheme clusters it lays text out by ([`clusters`], the
 //! `uc_*` call) and the editor's `file://` URI conversions
-//! ([`fresh_core::file_uri`], the `uri_*` calls) and its scroll-sync line
-//! mapping ([`fresh_core::scroll_sync`], the `sync_map` call).
+//! ([`fresh_core::file_uri`], the `uri_*` calls) and its scroll sync
+//! ([`fresh_core::scroll_sync`]: the `sync_map` call's line mapping, the
+//! `sync_rows` call's visual rows, the `sync_flat_rows` call's comparison
+//! rows).
 //!
 //! One highlighter per module instance, and any number of marker lists.
 //! Text crosses as UTF-8 in memory the caller gets from [`hl_alloc`] and
@@ -792,6 +794,90 @@ pub unsafe extern "C" fn sync_map(ptr: *const u8, len: u32, line: u32) -> *const
             Ok(vec![word(to)?])
         })();
         m.answer(mapped)
+    })
+}
+
+/// The partner's top of two panes showing the same text laid out
+/// differently (markdown's source beside its document), lined up in visual
+/// rows as the editor lines its panes up
+/// ([`fresh_core::scroll_sync::partner_top`]): `[left leads, left top, left
+/// height, right top, right height, has previous, previous leader top,
+/// previous partner top]` (`u32`s; flags 0 or 1), then each pane's rows per
+/// line, `[n u32]` then `n` `u32`s, the left (the source) first. Each pane
+/// scrolls to its rows less its height. Answers `[top]`.
+///
+/// # Safety
+/// `ptr` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sync_rows(ptr: *const u8, len: u32) -> *const u32 {
+    use fresh_core::scroll_sync::{partner_top, LineRows, RowLayout, SyncPane};
+    with(|m| {
+        // SAFETY: the caller's contract.
+        let b = unsafe { bytes(ptr, len) };
+        let top = (|| {
+            let mut r = Reader::new(b, "pane rows");
+            let left_leads = r.word()? != 0;
+            let (l_top, l_height, r_top, r_height) = (r.word()?, r.word()?, r.word()?, r.word()?);
+            let has_previous = r.word()? != 0;
+            let previous = (r.word()?, r.word()?);
+            let left = LineRows::new(&r.list(|r| r.word())?);
+            let right = LineRows::new(&r.list(|r| r.word())?);
+            r.finish()?;
+            let pane = |rows: &LineRows, top: u32, height: u32| {
+                let max_top = rows.total_rows().saturating_sub(height);
+                SyncPane {
+                    top: top.min(max_top),
+                    height,
+                    max_top,
+                }
+            };
+            let to = partner_top(
+                &left,
+                &right,
+                pane(&left, l_top, l_height),
+                pane(&right, r_top, r_height),
+                left_leads,
+                has_previous.then_some(previous),
+            );
+            Ok(vec![to])
+        })();
+        m.answer(top)
+    })
+}
+
+/// The partner's top of a comparison's two panes, unwrapped, lined up row for
+/// row as the editor lines them up, their filler rows counted
+/// ([`fresh_core::scroll_sync::flat_partner_top`]): `[top]` (this pane's top
+/// row), the anchors pairing the two sides' lines (`[n u32]` then `n` pairs,
+/// `(this side, other side)`), then each pane's lines (`[n u32]` then `n`
+/// pairs: a line's rows, and how many of them are drawn above its text,
+/// [`fresh_core::scroll_sync::FlatLines`]), this pane first. Answers
+/// `[row, line, rows into it]`: the partner's top row, and the line it
+/// belongs to and how many of that line's rows are above it.
+///
+/// # Safety
+/// `ptr` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sync_flat_rows(ptr: *const u8, len: u32) -> *const u32 {
+    use fresh_core::scroll_sync::{flat_partner_top, FlatLines};
+    with(|m| {
+        // SAFETY: the caller's contract.
+        let b = unsafe { bytes(ptr, len) };
+        let placed = (|| {
+            let mut r = Reader::new(b, "comparison rows");
+            let top = r.size()?;
+            let anchors = r.list(|r| Ok((r.size()?, r.size()?)))?;
+            let this = FlatLines::new(&r.list(|r| Ok((r.word()?, r.word()?)))?);
+            let other = FlatLines::new(&r.list(|r| Ok((r.word()?, r.word()?)))?);
+            r.finish()?;
+            let rows = anchors
+                .iter()
+                .map(|&(a, o)| (this.text_row(a), other.text_row(o)));
+            let row = flat_partner_top(rows, top, other.total_rows());
+            let (line, into) = other.locate(row);
+            Ok(vec![word(row)?, word(line)?, word(into)?])
+        })();
+        m.answer(placed)
     })
 }
 

@@ -130,15 +130,17 @@ test("scrolling down n rows then up n returns to the same top byte", () => {
     const x = measuring(laidOut(w, lines.join("\n"), rnd() < 0.8, 10 + Math.floor(rnd() * 40)));
     const idx = new RowIndex();
     idx.use("k", x.o.wrap);
-    let top = 0;
+    let top = 0, skip = 0;
     for (let k = 0; k < 30; k++) {
       const n = 1 + Math.floor(rnd() * 50);
-      const down = rowsDown(x, idx, top, n, false);
-      if (down.moved < n) { top = down.top; continue; }
-      const up = rowsUp(x, idx, down.top, n, false);
+      const down = rowsDown(x, idx, top, skip, n, false);
+      if (down.moved < n) { top = down.top; skip = down.skip; continue; }
+      const up = rowsUp(x, idx, down.top, down.skip, n, false);
       assert.equal(up.moved, n, `seed ${seed}`);
       assert.equal(up.top, top, `seed ${seed}: down ${n} from ${top} to ${down.top}, then up ${n}`);
+      assert.equal(up.skip, skip, `seed ${seed}: down ${n} from ${top} to ${down.top}, then up ${n}`);
       top = down.top;
+      skip = down.skip;
     }
   }
 });

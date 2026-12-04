@@ -1,171 +1,158 @@
-// The plugins' floating panels (js/floating.js) over widget panels the
-// server hosts (js/widgets.js), their requests answered by a stand-in for
-// the server (`fetch`): a panel is mounted at the page's size with its
-// floating arguments, its cells drawn at the corner the server placed its
-// box at, the pointer sent at the page's cells, one centred panel at a
-// time, `floatingPanelControl`'s ops, and a closed panel gone.
+// The plugins' floating panels (js/floating.js), drawn by the page's widget
+// runtime (js/widget_runtime.js) on the tree library's memory backend: a
+// dialog centred over the page and dimmed behind, its frame and `[×]`; a
+// popup at the cell it is anchored at; the dock in the left column; one
+// centred panel at a time; and what Esc and a key a panel leaves do in
+// each place, as the editor has them.
 //
 // Run: node --test crates/fresh-editor/web-client/app/test/
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { WidgetPanels } from "../js/widgets.js";
 import { Floats } from "../js/floating.js";
-import { memoryBackend } from "../tree/memory.js";
+import { WidgetRuntime } from "../js/widget_runtime.js";
+import { Chrome } from "../js/chrome.js";
+import { memoryBackend, blankEvent } from "../tree/memory.js";
 
-// A frame of `rows` (one run of plain text each), its box at `at` of the
-// page, with `extra` over it.
-function frame(plugin, panel, rows, at, extra = {}) {
-  return {
-    plugin, panel, rows: rows.map((t) => [{ text: t, fg: null, bg: null }]), cursor: null, focus_key: "",
-    events: [], clipboard: null, paste: false, consumed: false, action: null, chord: "",
-    pressed: null, keyboard: null, closed: false, wake: null, at, scrim: true, ...extra,
-  };
-}
-
-// The server: each request's op and arguments, in the order it saw them;
-// `answer(op, args)` is its answer.
-function server(answer = (_op, args) => frame(args.plugin, args.panel, ["Workboard"], [20, 5])) {
-  const seen = [];
-  globalThis.fetch = (_url, init) => {
-    const args = JSON.parse(init.body);
-    seen.push({ op: args.op, args });
-    return Promise.resolve({ json: async () => ({ ok: answer(args.op, args) }) });
-  };
-  return { seen };
-}
-
-// An element a panel draws into: its id, the style properties and classes
-// set on it, and its listeners.
-function element(id) {
-  const props = new Map();
-  const classes = new Set();
-  return {
-    id, props, classes, listeners: new Map(),
-    style: { setProperty: (k, v) => { props.set(k, v); } },
-    classList: { add: (c) => { classes.add(c); }, remove: (c) => { classes.delete(c); } },
-    addEventListener(type, fn) { this.listeners.set(type, fn); },
-    getBoundingClientRect: () => ({ left: 0, top: 0, right: 0, bottom: 0 }),
-  };
-}
-
-// Floating panels over panels drawing on memory backends, with what the
-// page was asked for: marks, the editor's focus, dock widths, mode
-// commands run.
+// Floating panels drawn on a memory backend (`draw()` draws them now),
+// with what the page was asked for: the editor's focus, the left column's
+// widths, the events the plugins heard and the keys left to the editor.
 function floats() {
-  const panels = new WidgetPanels(() => {}, () => "dark", (text) => { throw new Error(text); });
-  panels.backendOf = (_el) => memoryBackend().backend;
-  const asked = { focusEditor: 0, dockWidth: [], ran: [] };
-  const dropped = [];
-  const sections = { get: () => [], unmount: (s) => { dropped.push(s); } };
-  const chrome = { mark: () => {}, once: () => {} };
-  const fl = new Floats({
-    chrome, panels, sections,
-    surface: (id) => element(id),
-    metrics: () => ({ cw: 10, lh: 10 }),
-    focusEditor: () => { asked.focusEditor += 1; },
-    key: () => {},
-    run: (mode, action) => { asked.ran.push([mode, action]); },
-    setDockWidth: (cols) => { asked.dockWidth.push(cols); },
+  const asked = { focusEditor: 0, dockWidth: [], heard: [], editorKeys: [] };
+  const runtime = new WidgetRuntime({
+    hear: (plugin, e) => { asked.heard.push([plugin, e.widget_key, e.event_type, e.payload]); },
+    entries: (vs) => vs.map((v) => ({ text: String(v), props: {}, style: null, inline: [] })),
+    modeKeys: () => [],
+    keyName: (e) => e.key,
+    typed: (e) => (e.key.length === 1 ? e.key : ""),
+    editorKey: (k) => { asked.editorKeys.push(k); },
+    metrics: () => ({ cw: 10, lh: 20 }),
   });
-  return { fl, asked };
+  const mem = memoryBackend();
+  const chrome = new Chrome();
+  const sections = { get: () => [], unmount: () => {} };
+  const fl = new Floats({
+    chrome, runtime, sections,
+    metrics: () => ({ cw: 10, lh: 20 }),
+    focusEditor: () => { asked.focusEditor += 1; },
+    setDockWidth: (cols) => { asked.dockWidth.push(cols); },
+    dockWidth: () => 300,
+  });
+  chrome.attach(mem.backend, (b) => { fl.view(b); fl.dockView(b); });
+  const draw = () => { chrome.flush(); };
+  draw();
+  return { fl, mem, asked, draw };
 }
 
 // `mountFloatingWidget`'s arguments, as editor_plugins.js reads them.
 function args(extra = {}) {
-  return { width_pct: 50, height_pct: 50, dock: false, focus_marker: false, title: "Board", closable: true, start_blurred: false, mode: "board", label_align: null, ...extra };
+  return { width_pct: 50, height_pct: 40, dock: false, focus_marker: false, title: "Board", closable: true, start_blurred: false, mode: "", label_align: null, ...extra };
 }
 
-// The page laid out: the layer over it is 80 × 24 cells.
-const pageResize = { targetWidth: 800, targetHeight: 240 };
+const okSpec = { kind: "row", children: [{ kind: "button", key: "ok", label: "OK" }] };
 
-const settled = () => new Promise((ok) => { setTimeout(ok, 0); });
+// The live nodes whose class has `cls`.
+const live = (mem, cls) => mem.nodes().filter((n) => n.alive && n.parent >= 0 && n.cls.split(" ").includes(cls));
+const style = (n, k) => n.styles.find((x) => x.key === k)?.value;
+// A key pressed in the (first) panel.
+const press = (mem, key, extra = {}) => { assert.ok(mem.fire("wpanel", "keydown", { ...blankEvent(), key, ...extra })); };
+// The page's focus came into the (first) panel.
+const enter = (mem) => { assert.ok(mem.fire("wpanel", "focusin", { ...blankEvent(), inside: false })); };
 
-test("a floating panel is mounted at the page's size, with its arguments", async () => {
-  const s = server();
-  const { fl } = floats();
-  const f = fl.mount("plug", 1, { kind: "button" }, args());
-  fl.sized(f, pageResize);
-  await settled();
-  const mount = s.seen.find((x) => x.op === "widget.mount");
-  assert.equal(mount.args.place, "floating");
-  assert.equal(mount.args.width, 80);
-  assert.equal(mount.args.height, 24);
-  assert.deepEqual(mount.args.floating, args());
+test("a dialog is centred over the dimmed page, as wide as asked, its title and [×] its frame's", () => {
+  const { fl, mem, draw } = floats();
+  fl.mount("plug", 1, okSpec, args());
+  draw();
+  const [layer] = live(mem, "float-layer");
+  assert.equal(layer.cls, "float-layer scrim");
+  const [box] = live(mem, "float-box");
+  assert.equal(box.cls, "float-box modal");
+  assert.equal(style(box, "width"), "50%");
+  assert.equal(style(box, "max-height"), "40%");
+  assert.equal(live(mem, "float-title")[0].text, "Board");
+  assert.equal(live(mem, "float-close").length, 1);
+  assert.equal(live(mem, "wbutton")[0].text, "OK");
 });
 
-test("its cells are drawn at the corner of the page its box is at, the page dimmed", async () => {
-  server();
-  const { fl } = floats();
-  const f = fl.mount("plug", 1, { kind: "button" }, args());
-  fl.sized(f, pageResize);
-  await settled();
-  assert.equal(f.el.props.get("--fx"), "20");
-  assert.equal(f.el.props.get("--fy"), "5");
-  assert.ok(f.el.classes.has("scrim"));
+test("a dialog beside the dock is centred beside it, unless fullscreen", () => {
+  const { fl, mem, draw } = floats();
+  fl.mount("plug", 9, okSpec, args({ dock: true }));
+  const f = fl.mount("plug", 1, okSpec, args());
+  draw();
+  assert.equal(style(live(mem, "float-layer")[0], "left"), "300px");
+  fl.control(f, "fullscreen", 1);
+  draw();
+  assert.equal(style(live(mem, "float-layer")[0], "left"), undefined);
 });
 
-test("a press in its box is sent at the page's cell", async () => {
-  const s = server();
-  const { fl } = floats();
-  const f = fl.mount("plug", 1, { kind: "button" }, args());
-  fl.sized(f, pageResize);
-  await settled();
-  await f.panel.send({ op: "widget.pointer", args: { input: { kind: "press", x: 1, y: 2, button: "left", clicks: 1, delta: 0, axis: "", ctrl: false, alt: false, shift: false } } });
-  const press = s.seen.find((x) => x.op === "widget.pointer");
-  assert.deepEqual([press.args.input.x, press.args.input.y], [21, 7]);
-});
-
-test("a second centred panel takes the first one down; a dock stays beside it", async () => {
-  const s = server();
-  const { fl } = floats();
-  const dock = fl.mount("plug", 9, { kind: "button" }, args({ dock: true }));
-  const first = fl.mount("plug", 1, { kind: "button" }, args());
-  fl.sized(dock, pageResize);
-  fl.sized(first, pageResize);
-  await settled();
-  fl.mount("other", 2, { kind: "button" }, args());
-  await settled();
-  assert.deepEqual(fl.list.map((f) => [f.plugin, f.id]), [["plug", 9], ["other", 2]]);
-  assert.ok(s.seen.some((x) => x.op === "widget.unmount" && x.args.panel === 1));
+test("a second centred panel takes the first one down; a dock stays beside it", () => {
+  const { fl, draw } = floats();
+  fl.mount("plug", 9, okSpec, args({ dock: true }));
+  fl.mount("plug", 1, okSpec, args());
+  fl.mount("other", 2, okSpec, args());
+  draw();
+  assert.deepEqual(fl.list.map((f) => [f.plugin, f.id, f.place]), [["plug", 9, "dock"], ["other", 2, "modal"]]);
   assert.ok(fl.docked());
 });
 
-test("floatingPanelControl: the server's ops go to it, the column's width and the sidebar are the client's", async () => {
-  const s = server();
-  const { fl, asked } = floats();
-  const f = fl.mount("plug", 1, { kind: "button" }, args());
-  fl.sized(f, pageResize);
-  await settled();
-  fl.control(f, "fullscreen", 1);
-  fl.control(f, "dock", 0);
-  await settled();
-  const ops = s.seen.filter((x) => x.op === "widget.floating").map((x) => [x.args.op, x.args.arg]);
-  assert.deepEqual(ops, [["fullscreen", 1], ["dock", 0]]);
-  assert.ok(f.docked, "docked, it is drawn in the left column");
-  fl.control(f, "dock_width", 30.7);
-  assert.deepEqual(asked.dockWidth, [30]);
-  assert.throws(() => { fl.control(f, "sidebar", 5); }, /floatingPanelControl\(1, "sidebar"\)/);
+test("anchored, a panel is a popup at its cell; a press outside it cancels it", () => {
+  const { fl, mem, asked, draw } = floats();
+  const f = fl.mount("plug", 1, okSpec, args());
+  fl.control(f, "anchor", (3 << 16) | 5);
+  draw();
+  const [box] = live(mem, "float-box");
+  assert.equal(box.cls, "float-box popup");
+  assert.deepEqual([style(box, "left"), style(box, "top")], ["50px", "60px"]);
+  assert.equal(live(mem, "float-head").length, 0, "a popup has no frame");
+  assert.ok(mem.fire("float-layer", "mousedown", { ...blankEvent(), inside: false }));
+  assert.deepEqual(asked.heard, [["plug", "ok", "cancel", {}]]);
+  assert.deepEqual(fl.list, []);
 });
 
-test("a closed panel goes, and the editor has the keyboard again", async () => {
-  server((op, a) => frame(a.plugin, a.panel, ["x"], [0, 0], { closed: op === "widget.key" }));
-  const { fl, asked } = floats();
-  const f = fl.mount("plug", 1, { kind: "button" }, args());
-  fl.sized(f, pageResize);
-  await settled();
-  await f.panel.key("Escape");
-  await settled();
+test("Esc in a dialog cancels it: the plugin hears it on the focused control, and the editor has the keyboard again", () => {
+  const { fl, mem, asked, draw } = floats();
+  fl.mount("plug", 1, okSpec, args());
+  draw();
+  enter(mem);
+  press(mem, "x");
+  assert.deepEqual(asked.editorKeys, [], "a dialog keeps a key it leaves");
+  press(mem, "Esc");
+  assert.deepEqual(asked.heard, [["plug", "ok", "cancel", {}]]);
   assert.deepEqual(fl.list, []);
   assert.equal(asked.focusEditor, 1);
 });
 
-test("a command of its mode runs here, in its mode", async () => {
-  server((op, a) => frame(a.plugin, a.panel, ["x"], [0, 0], op === "widget.key" ? { consumed: true, action: "board_move" } : {}));
+test("its [×] cancels it", () => {
+  const { fl, mem, asked, draw } = floats();
+  fl.mount("plug", 1, okSpec, args());
+  draw();
+  assert.ok(mem.fire("float-close", "click", blankEvent()));
+  assert.deepEqual(asked.heard, [["plug", "ok", "cancel", {}]]);
+  assert.deepEqual(fl.list, []);
+});
+
+test("the dock gives up the keyboard with Esc, and with a chord, which goes on to the editor", () => {
+  const { fl, mem, asked, draw } = floats();
+  fl.mount("plug", 9, okSpec, args({ dock: true }));
+  draw();
+  assert.equal(live(mem, "float-dock").length, 1);
+  enter(mem);
+  press(mem, "Esc");
+  assert.deepEqual(asked.heard, [["plug", "ok", "blur", {}]]);
+  enter(mem);
+  press(mem, "C-p");
+  assert.deepEqual(asked.heard.slice(1), [["plug", "ok", "focus", { previous: "(re-focus)" }], ["plug", "ok", "blur", { passed_on: true }]]);
+  assert.deepEqual(asked.editorKeys, ["C-p"]);
+  assert.equal(asked.focusEditor, 2);
+  assert.equal(fl.list.length, 1, "blurred, the dock stays");
+});
+
+test("floatingPanelControl: the column's width is the page's; the sidebar is refused", () => {
   const { fl, asked } = floats();
-  const f = fl.mount("plug", 1, { kind: "button" }, args());
-  fl.sized(f, pageResize);
-  await settled();
-  await f.panel.key("m");
-  assert.deepEqual(asked.ran, [["board", "board_move"]]);
+  const f = fl.mount("plug", 1, okSpec, args());
+  fl.control(f, "dock", 0);
+  assert.equal(f.place, "dock");
+  fl.control(f, "dock_width", 30.7);
+  assert.deepEqual(asked.dockWidth, [30]);
+  assert.throws(() => { fl.control(f, "sidebar", 5); }, /floatingPanelControl\(1, "sidebar"\)/);
 });

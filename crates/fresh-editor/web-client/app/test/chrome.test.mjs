@@ -91,6 +91,8 @@ const attr = (n, key) => n.attrs.find((a) => a.key === key)?.value;
 const style = (n, key) => n.styles.find((a) => a.key === key)?.value;
 const byId = (mem, id) => live(mem).filter((n) => attr(n, "id") === id);
 const byClass = (mem, cls) => live(mem).filter((n) => n.cls.split(" ").includes(cls));
+// The nodes under node `n`, at any depth.
+const under = (mem, n) => n.children.flatMap((i) => [mem.nodes()[i], ...under(mem, mem.nodes()[i])]);
 
 test("the page is drawn with the ids and classes the stylesheet selects by", () => {
   const { mem } = page();
@@ -235,8 +237,9 @@ test("a section's close goes through the server, and the server's answer drops i
   // Its buffer closed closes it as its × does; one not closable has none.
   sections.mount("other", 2, { kind: "tree" }, "Other", 0, false, { buffer: 1 });
   chrome.flush();
+  const [other] = byClass(mem, "panel-section");
   assert.equal(byClass(mem, "panel-section").length, 1);
-  assert.equal(byClass(mem, "x").length, 0);
+  assert.deepEqual(under(mem, other).filter((n) => n.cls.split(" ").includes("x")), []);
   sections.bufferClosed(1);
   assert.deepEqual(panels.mounted[1].sent, [{ op: "widget.close", args: {} }]);
 });

@@ -5,7 +5,7 @@ import { listOf, found, some } from "./maybe.js";
 
 import { setClass, escapeHtml } from "./dom.js";
 import { layoutOf, measuring, layoutKey, rowsFrom, blockRows, blockOf, ignoreMark, applies, active, columnIn, byteAtColumn, rowEndOf } from "./layout.js";
-import { RowIndex, rowStart, settledTop, rowsDown, rowsUp, columnStart, columnOf, fractionOf, topAtFraction } from "./rows.js";
+import { RowIndex, rowStart, settledTop, rowsDown, rowsUp, earlier, textPlace, columnStart, columnOf, fractionOf, topAtFraction, lineRows, rowsAbove, rowsInto } from "./rows.js";
 import { byteLen } from "./utf8.js";
 import { clustersAround, widthFrom, wordCharAt, isPrintable, TAB } from "./clusters.js";
 import { shiftPos } from "./ot.js";
@@ -17,7 +17,7 @@ import { LineSyntax } from "./hl.js";
 import { poolOf, take, sameDrawn } from "./pool.js";
 import { DocView, drawsDocument, laysOut, hiding } from "./doc.js";
 import { DocIndex } from "./docindex.js";
-import { WidgetPanel } from "./widgets.js";
+import { PluginPanel } from "./widget_runtime.js";
 import { CompositeView } from "./composite.js";
 
 
@@ -196,6 +196,11 @@ export class View {
     // The byte the view was scrolled to: the top row is the one holding it
     // (at another width, another row; a resize keeps it at the top).
     this.scrolledTo = 0;
+    // The rows drawn from the top row's start scrolled past (rows.js
+    // `Placed`): a top inside the virtual rows above its block, or below
+    // its line (the text row then scrolled past too) — a comparison's
+    // filler rows, which its two panes scroll through row for row.
+    this.topSkip = 0;
     // A document view's (doc.js) pixels scrolled past the top line's drawn
     // top (elsewhere 0).
     this.topPx = 0;
@@ -223,13 +228,19 @@ export class View {
   get primary() { return this.cursors[0]; }
   get top() { return this._top; }
   // Show the row starting at `b` at the top.
-  setTop(b) { this._top = b; this.scrolledTo = b; this.topPx = 0; }
+  setTop(b) { this.setRowTop(b, 0); }
+  // Show the row at place (`b`, `skip`) at the top: the rows drawn from
+  // the row starting at `b`, the first `skip` scrolled past.
+  setRowTop(b, skip) { this._top = b; this.scrolledTo = b; this.topPx = 0; this.topSkip = skip; }
   // Show the line starting at `b` at the top of a document view, `px`
   // pixels of it scrolled past.
-  setDocTop(b, px) { this._top = b; this.scrolledTo = b; this.topPx = px; }
+  setDocTop(b, px) { this._top = b; this.scrolledTo = b; this.topPx = px; this.topSkip = 0; }
   // The top row found to start at `b` (the view still scrolled to the
-  // byte it was).
-  rowTop(b) { this._top = b; }
+  // byte it was; elsewhere, the rows scrolled past it no longer its).
+  rowTop(b) {
+    if (b !== this._top) this.topSkip = 0;
+    this._top = b;
+  }
   // The primary cursor alone (the others dropped).
   keepPrimary() { this.cursors = [this.primary]; }
   // A preview tab made a tab of its own: whether it was a preview.
@@ -308,7 +319,7 @@ export function copyTab(v, to, index) {
  *   toggleFold: (Pane, Number) => Undefined,
  *   viewMade: (View) => Undefined,
  *   mountTerminal: (Number, El) => Undefined,
- *   widgetPanel: (Buffer) => WidgetPanel[],
+ *   widgetPanel: (Buffer) => PluginPanel[],
  *   viewport: (Pane, View) => Undefined,
  *   offerLines: (Pane, View, Number[]) => Undefined,
  *   pendingLines: (Buffer, Number[]) => Number[],
@@ -347,12 +358,25 @@ export function copyTab(v, to, index) {
  *   hidden: Pane[],
  * } */
 
+// Each view's rows per line as a pane of two scrolled together last
+// counted them (Pane `lineRowsOf`), and those above each line's text
+// (Pane `rowsAboveOf`: none until asked for), and what they were counted
+// for.
+/** type KeptRows = {key: String, rows: Number[], above: Number[]} */
+/** const lineRowsKept: WeakMap<View, KeptRows> */
+const lineRowsKept = new WeakMap();
+
 export class Pane {
   /** method constructor(editor: PaneEditor) => Undefined */
   constructor(editor) {
     /** this.editor: PaneEditor */
     this.editor = editor;
     this.id = nextPaneId++;
+    // Whether it is the utility dock (the split the plugins' panels that
+    // ask for it share, as the editor's `SplitRole::UtilityDock`): a file
+    // opened while it is active goes to another split (`App.fileTarget`).
+    /** this.dock: Boolean */
+    this.dock = false;
     this.views = []; // tabs
     this.shown = []; // the view shown: one of `views`, or none
     this.unfollow = new Map(); // each view's unfollow of its buffer's edits
@@ -371,8 +395,8 @@ export class Pane {
     this.marksEl = div("marks", []);
     this.thumbEl = div("thumb", []);
     this.scrollbarEl = div("scrollbar", [this.marksEl, this.thumbEl]);
-    // A plugin's widget panel mounted into the buffer shown is drawn here
-    // instead of its text (widgets.js).
+    // A plugin's panel mounted into the buffer shown is drawn here instead
+    // of its text (widget_runtime.js).
     this.panelEl = div("widget-panel", []);
     // (Its id names it to the tree library, which draws the panel in it.)
     widgetSurfaces += 1;
@@ -387,7 +411,7 @@ export class Pane {
     this.compositeShown = [];
     this.surfaceEl = div("surface", [this.rulersEl, this.gutterEl, this.textEl, this.picturesEl, this.caretsEl, this.doc.el, this.scrollbarEl, this.panelEl, this.compositeEl]);
     // The panel drawn in `panelEl` (a list of at most one).
-    /** this.panelShown: WidgetPanel[] */
+    /** this.panelShown: PluginPanel[] */
     this.panelShown = [];
     // A terminal's tab shows the terminal's screen here instead. (The page
     // places the surface and this under the tabs.)
@@ -454,7 +478,7 @@ export class Pane {
     this.surfaceEl.addEventListener("wheel", (e) => {
       e.preventDefault();
       // A composite scrolls on the server, which lays it out.
-      for (const c of this.compositeShown) { if (e.deltaY !== 0) c.send({ kind: "scroll", delta: Math.sign(e.deltaY) * 3 }, false); return; }
+      for (const c of this.compositeShown) { if (e.deltaY !== 0) c.send(this.id, { kind: "scroll", delta: Math.sign(e.deltaY) * 3 }, false); return; }
       if (this.shown.some((v) => !v.opts.scrollable)) return;
       // The split scrolled leads the ones that scroll with it.
       this.editor.drive(this);
@@ -788,12 +812,120 @@ export class Pane {
     return x;
   }
 
+  // View `v` (shown here) as one of two panes of one text scrolled
+  // together lines up (wasm.js `syncRows`), in pixels: each held line's
+  // height (its rows', or its block's in a document), its top and its
+  // height (a list of at most one: none while a document is not measured
+  // through).
+  /** method syncSide(v: View) => SyncSide[] */
+  syncSide(v) {
+    const L = v.buf.held;
+    const height = Math.round(this.size.h > 0 ? this.size.h : this.surfaceEl.clientHeight);
+    const li = Math.max(0, L.indexOf(v.top));
+    if (drawsDocument(v)) {
+      const ix = v.docIndex;
+      if (!ix.ready || ix.count !== L.count || ix.nextDirty(0) >= 0) return [];
+      return [{ rows: ix.heights(), top: Math.max(0, Math.round(ix.before(li) + v.topPx)), height }];
+    }
+    const { lh } = this.metrics();
+    const x = measuring(this.layoutFor(v));
+    const rows = this.lineRowsOf(v, x);
+    // In whole pixels, rounded where the rows add up to (so the lines'
+    // heights sum to the text's).
+    const px = (r) => Math.round(r * lh);
+    /** const heights: Number[] */
+    const heights = [];
+    let at = 0;
+    for (const n of rows) {
+      heights.push(px(at + n) - px(at));
+      at += n;
+    }
+    return [{ rows: heights, top: px(this.topRow(v, x, rows)), height }];
+  }
+  // View `v`'s top (in layout `x`, its held lines taking `rows` each) as
+  // a row of the held text.
+  /** method topRow(v: View, x: TextLayout, rows: Number[]) => Number */
+  topRow(v, x, rows) {
+    const block = blockOf(x, Math.max(0, x.L.indexOf(v.top)));
+    let above = 0;
+    for (let k = 0; k < block; k++) above += rows[k];
+    return above + rowsInto(x, v.top) + v.topSkip;
+  }
+  // View `v` (shown here) scrolled so its top is at `top`, as `syncSide`
+  // measures it: where its top then is.
+  /** method syncTo(v: View, top: Number) => Number */
+  syncTo(v, top) {
+    const L = v.buf.held;
+    if (drawsDocument(v)) {
+      for (const at of v.docIndex.lineAt(top)) v.setDocTop(L.starts[at.line], at.px);
+      return top;
+    }
+    const { lh } = this.metrics();
+    const x = measuring(this.layoutFor(v));
+    const rows = this.lineRowsOf(v, x);
+    const row = Math.round(top / lh);
+    // The line drawn on that row, and how far into its rows.
+    let line = 0, first = 0;
+    for (let k = 0, at = 0; k < rows.length; at += rows[k], k++) {
+      if (rows[k] === 0) continue;
+      line = k;
+      first = at;
+      if (row < at + rows[k]) break;
+    }
+    const into = Math.max(0, Math.min(rows[line] - 1, row - first));
+    const to = rowsDown(x, v.index, L.starts[line], 0, into, false);
+    v.setRowTop(to.top, to.skip);
+    return Math.round((first + rowsInto(x, to.top) + to.skip) * lh);
+  }
+
+  // View `v` (shown here) as one of a comparison's two panes, which line
+  // up row for row (wasm.js `syncFlatRows`): each held line's rows and how
+  // many are drawn above its text, and its top row (a list of at most one:
+  // none for a pane the editor does not line up so either — a document, a
+  // compose view, a wrapped or folded one — or one not held whole).
+  /** method flatSide(v: View) => FlatSide[] */
+  flatSide(v) {
+    if (drawsDocument(v) || v.mode !== "source" || v.opts.wrap || v.folds.length > 0 || !v.buf.full) return [];
+    const x = measuring(this.layoutFor(v));
+    const rows = this.lineRowsOf(v, x);
+    const above = this.rowsAboveOf(v, x);
+    return [{ lines: rows.map((n, k) => [n, above[k]]), top: this.topRow(v, x, rows) }];
+  }
+  // View `v` (shown here) scrolled to its rows of line `line` from the
+  // `into`th on, as `flatSide` counts them.
+  /** method flatTo(v: View, line: Number, into: Number) => Undefined */
+  flatTo(v, line, into) {
+    const L = v.buf.held;
+    v.setRowTop(L.starts[blockOf(measuring(this.layoutFor(v)), Math.min(line, L.count - 1))], into);
+  }
+  // The rows each held line of view `v` takes in layout `x` (rows.js
+  // `lineRows`), kept while the text and its layout are as they were.
+  /** method lineRowsOf(v: View, x: TextLayout) => Number[] */
+  lineRowsOf(v, x) { return this.keptRowsOf(v, x).rows; }
+  // How many of them are drawn above each line's text (rows.js
+  // `rowsAbove`), kept likewise.
+  /** method rowsAboveOf(v: View, x: TextLayout) => Number[] */
+  rowsAboveOf(v, x) {
+    const kept = this.keptRowsOf(v, x);
+    if (kept.above.length !== kept.rows.length) kept.above = rowsAbove(x);
+    return kept.above;
+  }
+  /** method keptRowsOf(v: View, x: TextLayout) => KeptRows */
+  keptRowsOf(v, x) {
+    const key = `${layoutKey(x, v.buf.decor.layoutGen)}:${v.buf.version}:${x.L.count}:${v.folds.map((f) => `${f.start}-${f.end}`).join(",")}`;
+    for (const kept of found(lineRowsKept.get(v))) if (kept.key === key) return kept;
+    /** const made: KeptRows */
+    const made = { key, rows: lineRows(x), above: [] };
+    lineRowsKept.set(v, made);
+    return made;
+  }
+
   // The rows from view `v`'s top, at most `n` (a long line drawn without
   // wrapping from the columns on screen, `left` on).
   rowsOf(v, x, n) {
     const g = this.geometry(v);
     const from = (li) => columnStart(x, v.index, li, v.left);
-    return rowsFrom(x, v.top, n, from, v.left + g.width + 1);
+    return rowsFrom(x, v.top, v.topSkip, n, from, v.left + g.width + 1);
   }
 
   // The rows view `v` draws (layout `x`), its colours asked for.
@@ -864,22 +996,23 @@ export class Pane {
     setClass(this.surfaceEl, "panel", panel.length > 0);
     for (const p of panel) {
       this.clearRows();
-      // The whole surface: a panel draws its own scrollbars.
-      const { rows, cw } = this.metrics();
-      const cols = Math.max(1, Math.floor((this.size.w > 0 ? this.size.w : this.surfaceEl.clientWidth) / cw));
-      p.show(this.panelEl, cols, rows, cw);
+      // The whole surface, its controls in the column the buffer is
+      // composed into.
+      p.compose = v.opts.composeWidth;
+      p.show(this.panelEl);
+      p.redraw();
       this.editor.updateStatus();
       return;
     }
     const composite = this.editor.compositeOf(buf);
-    for (const c of this.compositeShown) if (!composite.includes(c)) c.hide(this.compositeEl);
+    for (const c of this.compositeShown) if (!composite.includes(c)) c.hide(this.id);
     this.compositeShown = composite;
     setClass(this.surfaceEl, "composite", composite.length > 0);
     for (const c of composite) {
       this.clearRows();
       const { rows, cw } = this.metrics();
       const cols = Math.max(1, Math.floor((this.size.w > 0 ? this.size.w : this.surfaceEl.clientWidth) / cw));
-      c.show(this.compositeEl, cols, rows, { active: this.active, cw, syntax: (pane, line) => this.editor.compositeSyntax(c, pane, line) });
+      c.show(this.id, this.compositeEl, cols, rows, { active: this.active, cw, syntax: (pane, line) => this.editor.compositeSyntax(c, pane, line) });
       this.editor.updateStatus();
       return;
     }
@@ -1285,7 +1418,7 @@ export class Pane {
     const row = this.textRowAt(v, x, this.rowOf(v, x, p), 0);
     const start = row.start ?? p;
     if (!row.cont) return noBytes();
-    return [p === start ? rowsUp(x, v.index, start, 1, true).top : start];
+    return [p === start ? rowsUp(x, v.index, start, 0, 1, true).top : start];
   }
   // Where End goes from byte `p` in a wrapped line, by rows: the end of the
   // row holding it (its line's end, or before the row's last cluster), or
@@ -1296,7 +1429,7 @@ export class Pane {
     const row = this.textRowAt(v, x, this.rowOf(v, x, p), 0);
     const end = rowEndOf(row);
     if (p !== end || row.eol !== null) return end;
-    return rowEndOf(this.textRowAt(v, x, rowsDown(x, v.index, row.start ?? p, 1, true).top, 0));
+    return rowEndOf(this.textRowAt(v, x, rowsDown(x, v.index, row.start ?? p, 0, 1, true).top, 0));
   }
 
 
@@ -1311,8 +1444,8 @@ export class Pane {
     const L = v.buf.held;
     if (L.indexOf(v.top) < 0) return;
     const x = measuring(this.layoutFor(v));
-    const to = n > 0 ? rowsDown(x, v.index, v.top, n, false) : rowsUp(x, v.index, v.top, -n, false);
-    v.setTop(to.top);
+    const to = n > 0 ? rowsDown(x, v.index, v.top, v.topSkip, n, false) : rowsUp(x, v.index, v.top, v.topSkip, -n, false);
+    v.setRowTop(to.top, to.skip);
     // Past the start of a window: the text before it, then the rest.
     if (n < 0 && to.moved < -n && !L.bof) { this.scrollPast(v, L.start - 1, n + to.moved); return; }
     const li = L.indexOf(v.top);
@@ -1346,13 +1479,20 @@ export class Pane {
     const x = measuring(this.layoutFor(v));
     const rows = this.metrics().rows;
     const caret = this.rowOf(v, x, v.primary.pos);
+    // (The caret's row's place: after the virtual rows above its block.)
+    const skip = textPlace(x, caret);
+    const to = (n) => {
+      const at = rowsUp(x, v.index, caret, skip, n, false);
+      v.setRowTop(at.top, at.skip);
+    };
     // Mid-screen, as asked or from a top no longer held (a jump far into a
     // huge file).
-    if (center || L.indexOf(v.top) < 0) { v.setTop(rowsUp(x, v.index, caret, Math.floor(rows / 2), false).top); return; }
-    if (caret < v.top) { v.setTop(caret); return; }
+    if (center || L.indexOf(v.top) < 0) { to(Math.floor(rows / 2)); return; }
+    if (earlier(caret, skip, v.top, v.topSkip)) { v.setTop(caret); return; }
     // On screen: at or before the last row drawn from the top.
-    if (caret <= rowsDown(x, v.index, v.top, rows - 1, false).top) return;
-    v.setTop(rowsUp(x, v.index, caret, rows - 1, false).top);
+    const end = rowsDown(x, v.index, v.top, v.topSkip, rows - 1, false);
+    if (!earlier(end.top, end.skip, caret, skip)) return;
+    to(rows - 1);
   }
 
   // Scroll so byte `p` is mid-screen; the cursor stays where it is (a
@@ -1363,7 +1503,9 @@ export class Pane {
     if (v.buf.text === null || drawsDocument(v)) return;
     if (v.buf.held.indexOf(p) < 0) return;
     const x = measuring(this.layoutFor(v));
-    v.setTop(rowsUp(x, v.index, this.rowOf(v, x, p), Math.floor(this.metrics().rows / 2), false).top);
+    const row = this.rowOf(v, x, p);
+    const at = rowsUp(x, v.index, row, textPlace(x, row), Math.floor(this.metrics().rows / 2), false);
+    v.setRowTop(at.top, at.skip);
     this.scheduleRender();
   }
 
@@ -1391,7 +1533,7 @@ export class Pane {
     const x = measuring(this.layoutFor(v));
     const here = this.rowOf(v, x, c.pos);
     const goal = c.goalX ?? (v.opts.wrap ? columnIn(this.textRowAt(v, x, here, 0), c.pos) : columnOf(x, v.index, c.pos));
-    const to = n > 0 ? rowsDown(x, v.index, here, n, true) : rowsUp(x, v.index, here, -n, true);
+    const to = n > 0 ? rowsDown(x, v.index, here, 0, n, true) : rowsUp(x, v.index, here, 0, -n, true);
     if (to.moved === 0) return;
     this.editor.place(this, byteAtColumn(this.textRowAt(v, x, to.top, goal), goal), extend);
     c.goalX = goal;
@@ -1440,7 +1582,7 @@ export class Pane {
       if (e.button !== 0) return;
       const r = this.compositeEl.getBoundingClientRect();
       const { cw, lh } = this.metrics();
-      c.send({ kind: "click", x: Math.max(0, Math.floor((e.clientX - r.left) / cw)), row: Math.max(0, Math.floor((e.clientY - r.top) / lh)) }, false);
+      c.send(this.id, { kind: "click", x: Math.max(0, Math.floor((e.clientX - r.left) / cw)), row: Math.max(0, Math.floor((e.clientY - r.top) / lh)) }, false);
       return;
     }
     // A document's fold toggle.

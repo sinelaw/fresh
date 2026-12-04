@@ -11,13 +11,14 @@ import { failure } from "./rpc.js";
 import { listOf } from "./maybe.js";
 
 // What opening a file asks of the editor: the file's buffer (its document
-// opened, not shown), the active split, noting a view's place for Go
+// opened, not shown), the split a file goes to (the active one, unless
+// that is the utility dock), noting a view's place for Go
 // Back, showing a buffer in a split (as `showBufferIn`), going to a line
 // and column in a view, noting a file opened lately, remembering the
 // layout, refreshing the status bar, and saying something.
 /** type FileOpeningEditor = {
  *   loadFile: (String) => Promise<Buffer>,
- *   activePane: () => Pane,
+ *   fileTarget: () => Pane,
  *   pushHistory: (View) => Undefined,
  *   showBufferIn: (Pane, Buffer, String, {preview: Boolean | Null, focus: Boolean}) => View[],
  *   gotoLineIn: (View, Number, Number) => Promise<Undefined>,
@@ -45,7 +46,8 @@ export class FileOpening {
   /** method open(path: String, at: OpenOptions) => Promise<View[]> */
   async open(path, at) { return this.openIn([], path, at); }
   // As `open`, a "tab" being one of split `pane`'s (a list of at most
-  // one; none: the active split, as it is when the file's turn comes).
+  // one; none: the split a file goes to, as it is when the file's turn
+  // comes).
   /** method openIn(pane: Pane[], path: String, at: OpenOptions) => Promise<View[]> */
   async openIn(pane, path, at) {
     const ed = this.editor;
@@ -55,7 +57,7 @@ export class FileOpening {
     this.opening = new Promise((r) => { done = () => { r(undefined); }; });
     try {
       await turn;
-      const target = pane.at(0) ?? ed.activePane();
+      const target = pane.at(0) ?? ed.fileTarget();
       const from = target.shown;
       const b = await ed.loadFile(path);
       for (const f of from) ed.pushHistory(f);
@@ -71,12 +73,12 @@ export class FileOpening {
       done();
     }
   }
-  // A file in a tab of the active split behind the one shown (the
+  // A file in a tab of the split a file goes to, behind the one shown (the
   // tab it has there, if it has one).
   /** method openBehind(path: String) => Promise<Undefined> */
   async openBehind(path) {
     const b = await this.editor.loadFile(path);
-    const pane = this.editor.activePane();
+    const pane = this.editor.fileTarget();
     if (pane.views.some((v) => v.buf === b)) return;
     pane.newTab(b, false);
     pane.renderTabs();

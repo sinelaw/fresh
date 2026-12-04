@@ -419,6 +419,11 @@ pub struct Orchestrator {
     composites: crate::workspace_server::host::composites::Composites,
     /// The plugins' staging directories (`scratch.*`).
     scratch: crate::workspace_server::host::scratch::Scratch,
+    /// Each client's file-explorer decorations and slot overrides.
+    explorers: crate::workspace_server::host::explorer::Explorers,
+    /// Each client's session layers over the configuration (`config.set`,
+    /// `config.declare`).
+    session_config: crate::workspace_server::host::session_config::SessionConfigs,
 }
 
 /// How a new workspace's folder is made: a new git worktree, on a new
@@ -520,6 +525,8 @@ impl Orchestrator {
             widgets: Default::default(),
             composites: Default::default(),
             scratch: Default::default(),
+            explorers: Default::default(),
+            session_config: Default::default(),
         }
     }
 
@@ -567,26 +574,54 @@ impl Orchestrator {
         }
     }
 
+    /// The configuration client `client` reads: the editor's for its
+    /// workspace's folder `root`, with the client's session over it
+    /// ([`crate::workspace_server::host::session_config`]).
+    fn client_config(&self, client: u64, root: &Path) -> Config {
+        self.session_config.resolve(client, &self.config_for(root))
+    }
+
     /// `keymap.get`, `settings.get` and `settings.set` (see
     /// [`crate::workspace_server::host::settings`]): the editor's keymap and
-    /// settings as its configuration for the client's workspace has them.
+    /// settings as its configuration for the client's workspace has them;
+    /// `config.*`, that configuration.
     fn editor_settings(&self, client: u64, op: &str, m: &Value) -> Result<Value> {
         use crate::workspace_server::host::settings;
         let root = self.config_root(client);
+        let resolved = |config: Config| -> Result<Value> {
+            Ok(serde_json::to_value(msg::ResolvedConfig {
+                config: serde_json::to_value(&config)?,
+            })?)
+        };
         Ok(match op {
             "keymap.get" => {
                 let _: msg::KeymapGet = args(op, m)?;
-                serde_json::to_value(settings::keymap(&self.config_for(&root)))?
+                serde_json::to_value(settings::keymap(&self.client_config(client, &root)))?
             }
             "settings.get" => {
                 let _: msg::SettingsGet = args(op, m)?;
-                serde_json::to_value(settings::settings(&self.config_for(&root))?)?
+                serde_json::to_value(settings::settings(&self.client_config(client, &root))?)?
             }
             "config.get" => {
                 let _: msg::ConfigGet = args(op, m)?;
-                serde_json::to_value(msg::ResolvedConfig {
-                    config: serde_json::to_value(&*self.config_for(&root))?,
-                })?
+                resolved(self.client_config(client, &root))?
+            }
+            // A plugin's `setSetting`, for the client's session, as the
+            // editor's `handle_set_setting` checks and keeps it.
+            "config.set" => {
+                let r: msg::ConfigSet = args(op, m)?;
+                let now = self.client_config(client, &root);
+                self.session_config.set(client, &now, &r.path, r.value)?;
+                resolved(self.client_config(client, &root))?
+            }
+            // A plugin's settings field declared (`defineConfigX`): its
+            // default, for the client's session, as the editor's
+            // `handle_add_plugin_config_field` lays it.
+            "config.declare" => {
+                let r: msg::ConfigDeclare = args(op, m)?;
+                self.session_config
+                    .declare(client, r.plugin, r.field, r.default);
+                resolved(self.client_config(client, &root))?
             }
             "config.indentation" => {
                 let r: msg::ConfigIndentation = args(op, m)?;
@@ -601,7 +636,7 @@ impl Orchestrator {
                     );
                 }
                 buffer.apply_config(&crate::config::BufferConfig::resolve(
-                    &self.config_for(&root),
+                    &self.client_config(client, &root),
                     r.language.as_deref(),
                 ));
                 serde_json::to_value(msg::Indentation {
@@ -609,14 +644,36 @@ impl Orchestrator {
                     use_tabs: buffer.use_tabs,
                 })?
             }
+            // As the editor's `handle_save_setting` checks the path and
+            // writes it (`persist_config_pointer`).
+            "config.save" => {
+                let r: msg::ConfigSave = args(op, m)?;
+                let pointer = crate::app::json_pointer_for_dot_path(&r.path);
+                if !crate::app::pointer_is_a_real_setting(&r.path, &pointer, &r.value) {
+                    fail!(BadRequest, "saveSetting({}): not a config setting", r.path);
+                }
+                let Some(dirs) = self.directories() else {
+                    fail!(Failed, "the editor's config folder cannot be found");
+                };
+                crate::app::persist_config_pointer_in(dirs, &root, &pointer, r.value)
+                    .map_err(|e| err(Code::Failed, format!("saveSetting({}): {e}", r.path)))?;
+                // The file holds it now: a session's value there is
+                // superseded, as the editor's is.
+                self.session_config.saved(&pointer);
+                self.hub.broadcast(&json!({ "ev": "settings.changed" }));
+                json!({})
+            }
             _ => {
                 let r: msg::SettingsSet = args(op, m)?;
                 let Some(dirs) = self.directories() else {
                     fail!(Failed, "the editor's config folder cannot be found");
                 };
                 settings::set(dirs, &root, &self.config_for(&root), &r.name, r.value)?;
+                if let Some((_, pointer)) = settings::SETTINGS.iter().find(|(n, _)| *n == r.name) {
+                    self.session_config.saved(pointer);
+                }
                 self.hub.broadcast(&json!({ "ev": "settings.changed" }));
-                serde_json::to_value(settings::settings(&self.config_for(&root))?)?
+                serde_json::to_value(settings::settings(&self.client_config(client, &root))?)?
             }
         })
     }
@@ -965,7 +1022,7 @@ impl Orchestrator {
     /// (a test's) keeps none.
     fn start_recovery(&self, s: &Arc<Workspace>, config: &Config) {
         if let Some(registry) = &self.store {
-            s.start_recovery(&registry.data_dir.join("recovery"), config);
+            s.start_recovery(&registry.data_dir, config);
         }
     }
 
@@ -1758,10 +1815,25 @@ impl Orchestrator {
             }
             // The editor's keymap and settings, for the client's workspace
             // (or the server's folder, viewing none).
-            "keymap.get" | "settings.get" | "settings.set" | "config.get"
-            | "config.indentation" => {
+            "keymap.get" | "settings.get" | "settings.set" | "config.get" | "config.set"
+            | "config.declare" | "config.indentation" | "config.save" => {
                 self.known(client)?;
                 self.editor_settings(client, op, m)?
+            }
+            "release.notes" => {
+                let _: msg::ReleaseNotesGet = args(op, m)?;
+                serde_json::to_value(msg::ReleaseNotes {
+                    notes: crate::release_notes::latest().map(|(version, markdown)| {
+                        fresh_core::api::ReleaseNotes {
+                            version: version.to_string(),
+                            markdown: markdown.to_string(),
+                        }
+                    }),
+                })?
+            }
+            "help.manual" => {
+                let _: msg::HelpManualGet = args(op, m)?;
+                serde_json::to_value(crate::workspace_server::host::help::manual())?
             }
             "language.of_name" => {
                 self.known(client)?;
@@ -1847,8 +1919,9 @@ impl Orchestrator {
                     json!(msg::Empty {})
                 }
             }
-            // A document's file's view state, kept where and as the editor
-            // keeps it per file (`view_state.rs`).
+            // A document's view state, kept where and as the editor keeps
+            // it: a file's per file, an untitled one's by its recovery
+            // entry (`view_state.rs`).
             "view_state.get" | "view_state.set" => {
                 self.known(client)?;
                 let viewed = self.viewed(client)?;
@@ -1857,28 +1930,13 @@ impl Orchestrator {
                 };
                 let config = self.config_for(&viewed.ws.root);
                 let ephemeral = &config.editor.ephemeral_file_patterns;
-                use crate::workspace_server::host::view_state;
                 if op == "view_state.get" {
                     let r: msg::ViewStateGet = args(op, m)?;
-                    let state = viewed.with_doc(r.doc, |path, buffer| {
-                        path.and_then(|p| view_state::read(&dirs.data_dir, ephemeral, p, buffer))
-                    })?;
+                    let state = viewed.view_state(r.doc, &dirs.data_dir, ephemeral)?;
                     json!(msg::ViewState { state })
                 } else {
                     let r: msg::ViewStateSet = args(op, m)?;
-                    viewed.with_doc(r.doc, |path, buffer| match path {
-                        None => Err(err(
-                            Code::BadRequest,
-                            "an untitled document has no file to keep a view state for",
-                        )),
-                        Some(p) => view_state::write(&dirs.data_dir, ephemeral, p, buffer, r.state)
-                            .map_err(|e| {
-                                err(
-                                    Code::Failed,
-                                    format!("{}: view state not kept: {e}", p.display()),
-                                )
-                            }),
-                    })??;
+                    viewed.keep_view_state(r.doc, &dirs.data_dir, ephemeral, r.state)?;
                     json!(msg::Empty {})
                 }
             }
@@ -1918,24 +1976,12 @@ impl Orchestrator {
                 self.known(client)?;
                 self.widget_op(client, op, m)?
             }
-            // The editor's file browser (a plugin's `pickFile`), hosted on
-            // the client's workspace's filesystem.
-            op if op.starts_with("browse.") => self.browse_op(client, op, m)?,
             // Composite buffers (a plugin's side-by-side diff), aligned and
             // navigated by the editor's own composite code, with the keymap
             // of the editor's configuration for the client's workspace.
-            "composite.create" => {
+            "composite.create" | "composite.view" | "composite.source" | "composite.align" => {
                 self.known(client)?;
-                let composite = self.composites.create(client, args(op, m)?)?;
-                json!(msg::CompositeId { composite })
-            }
-            "composite.view" => {
-                self.known(client)?;
-                let keys = || {
-                    let config = self.config_for(&self.config_root(client));
-                    crate::input::keybindings::KeybindingResolver::new(&config)
-                };
-                serde_json::to_value(self.composites.view(client, args(op, m)?, keys)?)?
+                self.composite_op(client, op, m)?
             }
             "composite.close" => {
                 let r: msg::CompositeClose = args(op, m)?;
@@ -1964,35 +2010,39 @@ impl Orchestrator {
                     discarded: self.scratch.discard(client, &r.token),
                 })
             }
-            _ => self.viewed(client)?.dispatch(client, op, m)?,
-        })
-    }
-
-    /// A `browse.*` operation: the client's file browser, on the
-    /// filesystem of the workspace it views, configured as the editor is
-    /// for that workspace.
-    fn browse_op(&self, client: u64, op: &str, m: &Value) -> Result<Value> {
-        let session = self.viewed(client)?;
-        let fs = session.ws.fs();
-        let w = &self.widgets;
-        Ok(match op {
-            "browse.open" => {
-                let r: msg::BrowseOpen = args(op, m)?;
-                let theme =
-                    crate::workspace_server::host::themes::resolved(Some(&session.ws), &r.theme)?;
-                let config = self.config_for(&session.ws.root);
-                json!(w.browse_open(client, r, fs, &session.ws.root, config, theme)?)
-            }
-            "browse.text" => json!(w.browse_text(client, &fs, args(op, m)?)?),
-            "browse.key" => json!(w.browse_key(client, &fs, args(op, m)?)?),
-            "browse.pointer" => json!(w.browse_pointer(client, &fs, args(op, m)?)?),
-            "browse.resize" => json!(w.browse_resize(client, &fs, args(op, m)?)?),
-            "browse.close" => {
-                let _: msg::BrowseClose = args(op, m)?;
-                w.browse_close(client)?;
+            // A plugin's file-explorer decorations and slots, kept for the
+            // client, and its explorer's rows resolved with them.
+            "explorer.decorations" => {
+                let r: msg::ExplorerDecorations = args(op, m)?;
+                let s = self.viewed(client)?;
+                self.explorers.decorations(
+                    client,
+                    &s.ws.fs(),
+                    &s.ws.root,
+                    r.namespace,
+                    r.decorations,
+                );
                 json!(msg::Empty {})
             }
-            _ => fail!(UnknownOp, "unknown op {op}"),
+            "explorer.slots" => {
+                let r: msg::ExplorerSlots = args(op, m)?;
+                let s = self.viewed(client)?;
+                self.explorers
+                    .slots(client, &s.ws.fs(), &s.ws.root, r.namespace, r.slots);
+                json!(msg::Empty {})
+            }
+            "explorer.rows" => {
+                let r: msg::ExplorerRows = args(op, m)?;
+                let s = self.viewed(client)?;
+                let mut theme =
+                    crate::workspace_server::host::themes::resolved(Some(&*s.ws), &r.theme)?;
+                let config = self.config_for(&self.config_root(client));
+                theme.chrome.use_nerd_font(config.editor.nerd_font_icons);
+                json!(self
+                    .explorers
+                    .rows(client, &s.ws.fs(), &s.ws.root, &theme, r))
+            }
+            _ => self.viewed(client)?.dispatch(client, op, m)?,
         })
     }
 
@@ -2032,10 +2082,46 @@ impl Orchestrator {
             "widget.focus" => serde_json::to_value(w.focus(client, args(op, m)?)?)?,
             "widget.close" => serde_json::to_value(w.close(client, args(op, m)?)?)?,
             "widget.floating" => serde_json::to_value(w.floating(client, args(op, m)?)?)?,
+            "widget.read" => serde_json::to_value(w.read(client, args(op, m)?)?)?,
             "widget.mode" => {
                 let config = self.config_for(&self.config_root(client));
                 w.mode(client, args(op, m)?, config)?;
                 json!({})
+            }
+            _ => fail!(UnknownOp, "unknown op {op}"),
+        })
+    }
+
+    /// A `composite.*` operation on the client's composites, whose panes
+    /// read documents of the workspace it views as they are now.
+    fn composite_op(&self, client: u64, op: &str, m: &Value) -> Result<Value> {
+        let session = self.viewed(client).ok();
+        let docs =
+            |doc: u64, f: &mut dyn FnMut(&mut crate::model::buffer::TextBuffer)| match &session {
+                Some(s) => s.with_doc_mut(doc, f),
+                None => fail!(NotFound, "no workspace: no document {doc}"),
+            };
+        let c = &self.composites;
+        Ok(match op {
+            "composite.create" => {
+                let config = self.config_for(&self.config_root(client));
+                let composite = c.create(client, args(op, m)?, config.editor.tab_size, &docs)?;
+                json!(msg::CompositeId { composite })
+            }
+            "composite.view" => {
+                let keys = || {
+                    let config = self.config_for(&self.config_root(client));
+                    crate::input::keybindings::KeybindingResolver::new(&config)
+                };
+                serde_json::to_value(c.view(client, args(op, m)?, keys, &docs)?)?
+            }
+            "composite.source" => {
+                c.set_source(client, args(op, m)?)?;
+                json!(msg::Empty {})
+            }
+            "composite.align" => {
+                c.align(client, args(op, m)?, &docs)?;
+                json!(msg::Empty {})
             }
             _ => fail!(UnknownOp, "unknown op {op}"),
         })
@@ -2051,6 +2137,8 @@ impl Orchestrator {
         self.widgets.drop_client(client);
         self.composites.drop_client(client);
         self.scratch.drop_client(client);
+        self.explorers.drop_client(client);
+        self.session_config.drop_client(client);
         if let Ok(Some(id)) = self.hub.workspace_of(client) {
             if let Some(s) = self.workspace(id) {
                 s.drop_client(client);
@@ -2894,6 +2982,61 @@ mod tests {
     }
 
     #[test]
+    fn a_plugins_save_setting_is_written_as_the_editor_writes_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let dirs = crate::config_io::DirectoryContext::for_testing(&tmp.path().join("editor"));
+        let orch = Orchestrator::new(false, None).with_directories(dirs.clone());
+        let w = open(&orch, &root, false);
+        let (a, mut rx) = client(&orch, w.id);
+        let save = json!({"path": "editor.nerd_font_icons", "value": true});
+        orch.dispatch(a, "config.save", &save).unwrap();
+        assert!(events(&mut rx)
+            .iter()
+            .any(|e| e["ev"] == "settings.changed"));
+        let config = orch.dispatch(a, "config.get", &json!({})).unwrap();
+        assert_eq!(config["config"]["editor"]["nerd_font_icons"], true);
+        // A path the configuration does not keep, or a value not of its
+        // shape, is refused, as the editor refuses it.
+        for bad in [
+            json!({"path": "editor.no_such_setting", "value": true}),
+            json!({"path": "editor.nerd_font_icons", "value": "yes"}),
+        ] {
+            let refused = orch.dispatch(a, "config.save", &bad).unwrap_err();
+            assert_eq!(code_of(&refused), Code::BadRequest);
+        }
+        // The release notes the editor was built with, as it has them.
+        let notes = orch.dispatch(a, "release.notes", &json!({})).unwrap();
+        let typed: crate::workspace_server::protocol::msg::ReleaseNotes =
+            serde_json::from_value(notes).unwrap();
+        assert_eq!(
+            typed.notes.map(|n| n.version),
+            crate::release_notes::latest().map(|(v, _)| v.to_string())
+        );
+        orch.shutdown();
+    }
+
+    #[test]
+    fn the_editors_manual_is_served_as_its_help_shows_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let orch = Orchestrator::new(false, None);
+        let w = open(&orch, tmp.path(), false);
+        let (a, _rx) = client(&orch, w.id);
+        // The manual as the editor shows it, in the buffer it names.
+        let manual = orch.dispatch(a, "help.manual", &json!({})).unwrap();
+        let typed: crate::workspace_server::protocol::msg::HelpManual =
+            serde_json::from_value(manual).unwrap();
+        assert_eq!(typed.name, crate::app::help::HELP_MANUAL_BUFFER_NAME);
+        let (text, styles) =
+            crate::workspace_server::host::help::drawn(&crate::app::help::HELP_MANUAL_CONTENT);
+        assert_eq!(typed.text, text);
+        assert_eq!(typed.styles, styles);
+        assert!(text.contains("Fresh"));
+        orch.shutdown();
+    }
+
+    #[test]
     fn clients_share_the_editors_keymap_and_settings() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("project");
@@ -2929,6 +3072,58 @@ mod tests {
         let other = json!({"name": "lsp", "value": {}});
         let refused = orch.dispatch(a, "settings.set", &other).unwrap_err();
         assert_eq!(code_of(&refused), Code::BadRequest);
+        orch.shutdown();
+    }
+
+    /// A client's plugins read the configuration as the editor's plugins
+    /// read theirs (`getConfig`, `getPluginConfig`): the defaults of the
+    /// fields they declared and the settings they set for the session over
+    /// the user's file, the client's own; a setting saved to the file is the
+    /// file's from then on.
+    #[test]
+    fn a_clients_plugins_read_the_config_with_their_session_over_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let dirs = crate::config_io::DirectoryContext::for_testing(&tmp.path().join("editor"));
+        let orch = Orchestrator::new(false, None).with_directories(dirs);
+        let w = open(&orch, &root, false);
+        let (a, _rx) = client(&orch, w.id);
+        let (b, _rx_b) = client(&orch, w.id);
+        let shown = |config: &Value| {
+            config["config"]["plugins"]["welcome_screen"]["settings"]["show_on_startup"].clone()
+        };
+        let get = |c: u64| orch.dispatch(c, "config.get", &json!({})).unwrap();
+
+        let declared = orch
+            .dispatch(
+                a,
+                "config.declare",
+                &json!({"plugin": "welcome_screen", "field": "show_on_startup", "default": true}),
+            )
+            .unwrap();
+        assert_eq!(shown(&declared), json!(true));
+        let path = "plugins.welcome_screen.settings.show_on_startup";
+        let set = orch
+            .dispatch(a, "config.set", &json!({"path": path, "value": false}))
+            .unwrap();
+        assert_eq!(shown(&set), json!(false));
+        assert_eq!(shown(&get(a)), json!(false));
+        // Another client's session is its own.
+        assert_eq!(shown(&get(b)), Value::Null);
+        // Refused as the editor refuses it: no config of that shape.
+        let refused = orch.dispatch(
+            a,
+            "config.set",
+            &json!({"path": "editor.tab_size", "value": "wide"}),
+        );
+        assert_eq!(code_of(&refused.unwrap_err()), Code::BadRequest);
+
+        // Saved to the user's file: the file's value from now on.
+        orch.dispatch(a, "config.save", &json!({"path": path, "value": true}))
+            .unwrap();
+        assert_eq!(shown(&get(a)), json!(true));
+        assert_eq!(shown(&get(b)), json!(true));
         orch.shutdown();
     }
 
@@ -3377,18 +3572,32 @@ mod tests {
         assert_eq!(get()["cursor"]["position"], len);
         assert_eq!(get()["scroll"]["top_byte"], len);
 
-        // An untitled document has no file to keep it for.
+        // An untitled document's is its own, kept while it is (and by its
+        // recovery entry: `recovery.rs`), brought within its text.
         let untitled = orch.dispatch(a, "doc.new", &json!({})).unwrap()["doc"].clone();
-        let refused = orch.dispatch(
-            a,
-            "view_state.set",
-            &json!({"doc": untitled, "state": {"cursor": {"position": 0}, "scroll": {"top_byte": 0}}}),
-        );
-        assert_eq!(code_of(&refused.unwrap_err()), Code::BadRequest);
         let none = orch
             .dispatch(a, "view_state.get", &json!({"doc": untitled}))
             .unwrap();
         assert!(none["state"].is_null());
+        orch.dispatch(
+            a,
+            "doc.edit",
+            &json!({"doc": untitled, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": "one\ntwo\n"}]}),
+        )
+        .unwrap();
+        orch.dispatch(
+            a,
+            "view_state.set",
+            &json!({"doc": untitled, "state": {"cursor": {"position": 6, "anchor": 4}, "scroll": {"top_byte": 400}}}),
+        )
+        .unwrap();
+        let got = orch
+            .dispatch(a, "view_state.get", &json!({"doc": untitled}))
+            .unwrap()["state"]
+            .clone();
+        assert_eq!(got["cursor"]["position"], 6);
+        assert_eq!(got["cursor"]["anchor"], 4);
+        assert_eq!(got["scroll"]["top_byte"], "one\ntwo\n".len());
         orch.shutdown();
     }
 

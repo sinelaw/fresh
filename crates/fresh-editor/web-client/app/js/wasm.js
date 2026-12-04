@@ -41,6 +41,8 @@ const enc = new TextEncoder();
  *   uri_from_path: (Number, Number) => Number,
  *   uri_to_path: (Number, Number) => Number,
  *   sync_map: (Number, Number, Number) => Number,
+ *   sync_rows: (Number, Number) => Number,
+ *   sync_flat_rows: (Number, Number) => Number,
  *   entries_normalize: (Number, Number) => Number,
  * } */
 export class Wasm {
@@ -131,6 +133,52 @@ export function fileUriToPath(w, uri) { return withText(w, uri, (p, n) => w.str(
 export function syncMap(w, anchors, line) {
   const bytes = encodeFields([wordField(anchors.length), ...anchors.flatMap((a) => [wordField(a[0]), wordField(a[1])])]);
   return withBytes(w, bytes, (p, n) => w.words(w.x.sync_map(p, n, line)))[0];
+}
+
+// A pane of two scrolled together, as `syncRows` takes it: its rows per
+// line, its top row and its height.
+/** type SyncSide = {rows: Number[], top: Number, height: Number} */
+
+// Two panes showing one text laid out differently (markdown's source
+// beside its document), lined up in visual rows as the editor lines its
+// panes up (fresh-core `scroll_sync::partner_top`): the partner's top, for
+// `left` and `right` (the left one the source), each its rows per line,
+// its top and its height, whether the left one leads, and the leader's and
+// the partner's tops the last sync left (a list of at most one: when this
+// leader led it too and has moved since). Any unit both measure in.
+/** function syncRows(
+ *   w: Wasm,
+ *   left: SyncSide,
+ *   right: SyncSide,
+ *   leftLeads: Boolean,
+ *   previous: Number[][],
+ * ) => Number */
+export function syncRows(w, left, right, leftLeads, previous) {
+  const prev = previous.at(0) ?? [0, 0];
+  const head = [leftLeads ? 1 : 0, left.top, left.height, right.top, right.height, previous.length, prev[0], prev[1]].map(wordField);
+  const rows = (s) => [wordField(s.rows.length), ...s.rows.map(wordField)];
+  const bytes = encodeFields([...head, ...rows(left), ...rows(right)]);
+  return withBytes(w, bytes, (p, n) => w.words(w.x.sync_rows(p, n)))[0];
+}
+
+// One of a comparison's two panes, as `syncFlatRows` takes it: each line's
+// rows and how many of them are drawn above its text, and its top row.
+/** type FlatSide = {lines: Number[][], top: Number} */
+// Where `syncFlatRows` puts the partner's top: its row, the line it is
+// one of the rows of and how many of that line's rows are above it.
+/** type FlatTop = {row: Number, line: Number, into: Number} */
+
+// A comparison's two panes (two texts, unwrapped), lined up row for row as
+// the editor lines them up, their filler rows counted (fresh-core
+// `scroll_sync::flat_partner_top`): the partner's top for pane `from`,
+// through `anchors` pairing the two sides' lines, each [from's line, the
+// partner's], ordered by `from`'s.
+/** function syncFlatRows(w: Wasm, anchors: Number[][], from: FlatSide, to: FlatSide) => FlatTop */
+export function syncFlatRows(w, anchors, from, to) {
+  const pairs = (xs) => [wordField(xs.length), ...xs.flatMap((x) => [wordField(x[0]), wordField(x[1])])];
+  const bytes = encodeFields([wordField(from.top), ...pairs(anchors), ...pairs(from.lines), ...pairs(to.lines)]);
+  const a = withBytes(w, bytes, (p, n) => w.words(w.x.sync_flat_rows(p, n)));
+  return { row: a[0], line: a[1], into: a[2] };
 }
 
 // A plugin's virtual buffer entries as the editor lays them into the

@@ -34,14 +34,16 @@ export function failure(e) { return String(e); }
 /** function onFailure<T>(p: Promise<T>, f: (String) => Undefined) => Undefined */
 export function onFailure(p, f) { p.then((_x) => undefined).catch((e) => { f(failure(e)); }); }
 
-// Operations that change documents or files. A client's are sent one at a
-// time, each once the one before it is answered, so the server applies them
-// in the order the client made them (a close and the reopen after it, an
-// edit and the save after it). Reads, searches and language-server requests
-// go at once.
+// Operations that change documents, files or the configuration. A client's
+// are sent one at a time, each once the one before it is answered, so the
+// server applies them in the order the client made them (a close and the
+// reopen after it, an edit and the save after it, a session's setting and
+// the save of it after). Reads, searches and language-server requests go at
+// once.
 const ORDERED = new Set([
   "doc.new", "doc.open", "doc.close", "doc.edit", "doc.save", "doc.save_as", "doc.reload", "doc.set",
   "fs.write", "fs.create", "fs.rename", "fs.delete", "fs.copy", "workspace.trust", "view_state.set",
+  "config.set", "config.declare", "config.save",
 ]);
 // Settles once the last ordered operation is answered (or refused).
 let ordered = Promise.resolve(undefined);
@@ -68,7 +70,17 @@ function answered(value) { return { kind: "ok", value }; }
 /** function refused<T>(code: String, detail: String) => Outcome<T> */
 function refused(code, detail) { return { kind: "refused", code, detail }; }
 
-// The answer is `{ok: result}` or `{error: {code, message}}`.
+// Whether the page is going (reloaded, closed, navigated away): the
+// requests it still has out are cut off by the browser, on purpose.
+/** const page: {leaving: Boolean} */
+const page = { leaving: false };
+// The page is going (app.js says so on `pagehide`).
+/** function leave() => Undefined */
+export function leave() { page.leaving = true; }
+
+// The answer is `{ok: result}` or `{error: {code, message}}`. A request the
+// browser cuts off as the page goes is not answered at all: nothing on a
+// page that is going acts on it, or reports it as a failure.
 async function send(op, args) {
   const r = await fetch("/api", {
     method: "POST",
@@ -76,8 +88,14 @@ async function send(op, args) {
     // takes nothing else).
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ...args, op, client: session.client }),
+  }).catch((e) => {
+    if (page.leaving) return new Promise(() => {});
+    throw e;
   });
-  const j = await r.json();
+  const j = await r.json().catch((e) => {
+    if (page.leaving) return new Promise(() => {});
+    throw e;
+  });
   const e = j.error;
   return e ? refused(e.code, e.message) : answered(j.ok);
 }

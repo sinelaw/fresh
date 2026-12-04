@@ -29,19 +29,68 @@
 // An operation on a mounted widget panel (widgets.js `send`), as the
 // server's `widget.*` requests take it, less the panel's plugin and id.
 /** type WidgetOp =
- *   | {op: "widget.mount", args: {spec: Json, options: Json, width: Number, height: Number, theme: String, place: String, floating: FloatArgs | Null}}
+ *   | {op: "widget.mount", args: {spec: Json, options: Json, width: Number, height: Number, theme: String, place: String}}
  *   | {op: "widget.resize", args: {width: Number, height: Number}}
  *   | {op: "widget.update", args: {spec: Json}}
  *   | {op: "widget.mutate", args: {mutation: Json}}
  *   | {op: "widget.command", args: {action: Json}}
- *   | {op: "widget.key", args: {key: String, mode: String}}
+ *   | {op: "widget.key", args: {key: String, text: String, mode: String}}
  *   | {op: "widget.text", args: {text: String}}
  *   | {op: "widget.toggle", args: {key: String}}
  *   | {op: "widget.pointer", args: {input: PointerInput}}
  *   | {op: "widget.focus", args: {focused: Boolean}}
  *   | {op: "widget.close", args: {}}
- *   | {op: "widget.tick", args: {}}
- *   | {op: "widget.floating", args: {op: String, arg: Number}} */
+ *   | {op: "widget.tick", args: {}} */
+// A plugin's widget panel as this client's widget runtime reads it
+// (widget_spec.js, from `plugins/lib/widgets.ts`' builders): the kinds the
+// orchestrator and workboard plugins use. `key` is "" for a widget given none.
+/** type WSpec =
+ *   | {kind: "row", key: String, children: WSpec[], wrap: Boolean, justifyEnd: Boolean}
+ *   | {kind: "col", key: String, children: WSpec[]}
+ *   | {kind: "hintBar", key: String, entries: WHint[]}
+ *   | {kind: "label", key: String, text: String, segments: WSegment[], style: Style | Null, labelWidth: Number, wrap: Boolean, elide: String}
+ *   | {kind: "raw", key: String, entries: Entry[]}
+ *   | {kind: "toggle", key: String, checked: Boolean, label: String, labelFirst: Boolean, labelWidth: Number, disabled: Boolean, indeterminate: Boolean}
+ *   | {kind: "dropdown", key: String, options: String[], selectedIndex: Number, label: String, labelWidth: Number, placeholder: String}
+ *   | {kind: "radio", key: String, options: String[], selectedIndex: Number, label: String, labelWidth: Number}
+ *   | {kind: "button", key: String, label: String, intent: String, disabled: Boolean, focusable: Boolean, bare: Boolean, fullWidth: Boolean, style: Style | Null, hoverStyle: Style | Null}
+ *   | {kind: "spacer", key: String, cols: Number, flex: Boolean}
+ *   | {kind: "divider", key: String, ch: String, style: Style | Null}
+ *   | {kind: "list", key: String, items: Entry[], itemSpecs: WSpec[], itemKeys: String[], selectedIndex: Number, visibleRows: Number, focusable: Boolean, typeAhead: Boolean}
+ *   | {kind: "tree", key: String, nodes: WNode[], itemKeys: String[], selectedIndex: Number, visibleRows: Number, expandedKeys: String[], checkable: Boolean, itemHeight: Number, cardBorders: Boolean, indentCols: Number, toggleOnClick: Boolean}
+ *   | {kind: "text", key: String, value: String, cursorByte: Number, label: String, placeholder: String, rows: Number, minRows: Number, maxRows: Number, fieldWidth: Number, fullWidth: Boolean, completions: String[], labelWidth: Number, readOnly: Boolean, combo: Boolean, markdown: Boolean}
+ *   | {kind: "labeledSection", key: String, label: String, child: WSpec, widthPct: Number, widthCols: Number, hoverStyle: Style | Null}
+ *   | {kind: "board", key: String, columns: WColumn[], selected: String}
+ *   | {kind: "overlay", key: String, child: WSpec} */
+// A board's column: its key (what `move` names it by), its heading, the
+// theme key of the rule under it ("" for the border's colour), what an
+// empty one says, and its cards.
+/** type WColumn = {
+ *   key: String,
+ *   heading: Entry,
+ *   accent: String,
+ *   emptyText: String,
+ *   cards: WCard[],
+ * } */
+// A board's card: its key (unique on the board), its lines, and whether
+// it can be dragged to another place.
+/** type WCard = {key: String, lines: Entry[], draggable: Boolean} */
+// A tree's node: its row, how deep it is, whether it has children, its
+// check box (none: no box), the rows under it, and the plugin's action of
+// its hover `⋯` (none: none).
+/** type WNode = {
+ *   text: Entry,
+ *   depth: Number,
+ *   hasChildren: Boolean,
+ *   flush: Boolean,
+ *   draggable: Boolean,
+ *   checked: Boolean | Null,
+ *   extraLines: Entry[],
+ *   action: String | Null,
+ * } */
+/** type WHint = {keys: String, label: String} */
+/** type WSegment = {text: String, style: Style | Null} */
+
 // A floating panel's mount (floating.js): `mountFloatingWidget`'s
 // arguments after the spec, as the server takes them (`WidgetFloat`).
 /** type FloatArgs = {
@@ -101,6 +150,25 @@
  *   project_path: String,
  *   remote: RemoteBackend?,
  * } */
+// The latest release's notes, as the editor compiled them in
+// (`releaseNotes`, `release.notes`): its version, and its notes in
+// markdown.
+/** type ReleaseNotes = {version: String, markdown: String} */
+// The editor's manual (`help.manual`): the name of the buffer the editor
+// shows it in, its text as drawn, and the styles its escape codes give
+// byte ranges of it (colours as a plugin's overlay writes them).
+/** type StyledRange = {
+ *   start: Number,
+ *   end: Number,
+ *   fg: Color | Null,
+ *   bg: Color | Null,
+ *   bold: Boolean,
+ *   italic: Boolean,
+ *   underline: Boolean,
+ *   reverse: Boolean,
+ *   strike: Boolean,
+ * } */
+/** type HelpManual = {name: String, text: String, styles: StyledRange[]} */
 // A suggestion a plugin gives its prompt (`setPromptSuggestions`): its
 // text, and the value it puts in the input (none: its text).
 /** type PromptSuggestion = {
@@ -293,6 +361,7 @@
 // whole of it (`getConfig`).
 /** type EditorConfig = {
  *   editor: {estimated_line_length: Number},
+ *   file_browser: {show_hidden: Boolean},
  *   plugins: Dict<{settings: Dict<Json> | Undefined}>,
  * } */
 
@@ -322,12 +391,15 @@
  *   | {hook: "lsp_implementation", args: LspListedArgs}
  *   | {hook: "widget_event", args: WidgetEvent}
  *   | {hook: "chrome_focus_changed", args: ChromeFocusArgs}
+ *   | {hook: "active_window_changed", args: {previous_id: Number, active_id: Number}}
  *   | {hook: "resize", args: {width: Number, height: Number}}
  *   | {hook: "mouse_click", args: MouseClickArgs}
  *   | {hook: "confirm_result", args: {id: String, button_id: String}}
  *   | {hook: "focus_gained", args: {}}
  *   | {hook: "config_changed", args: {}}
  *   | {hook: "plugins_loaded", args: {}}
+ *   | {hook: "editor_initialized", args: {}}
+ *   | {hook: "after_file_explorer_change", args: {path: String}}
  *   | {hook: "ready", args: {}} */
 // Where the keyboard is (`region`: "editor", "explorer", "dock" or
 // "section"; for a section, its plugin and panel).
@@ -1277,6 +1349,16 @@
 
 // What `fresh.lspRequest` answers, one shape per method (src/lsp_shapes.rs).
 // Positions are the protocol's: lines and UTF-16 columns.
+// An explorer row's slots as the server resolves them (`explorer.rows`):
+// its leading slot (a file-type icon or a plugin's), its badge and the
+// badge's tooltip, and its name's colour. Colours are "#rrggbb".
+/** type ExplorerSlotText = {text: String, fg: String | Null, width: Number} */
+/** type ExplorerRowSlot = {
+ *   leading: ExplorerSlotText | Null,
+ *   trailing: ExplorerSlotText | Null,
+ *   tooltip: {title: String, lines: String[]} | Null,
+ *   name: String | Null,
+ * } */
 /** type LspPos = {line: Number, character: Number} */
 /** type LspRange = {start: LspPos, end: LspPos} */
 // A language server's diagnostic as it sent it (`lsp.published`, a
@@ -1570,13 +1652,19 @@
  * } */
 // What the menu bar asks of the editor (menubar.js): a command's title
 // (none: no such command), its keys, run it, whether a toggle is on (a
-// "setting" or a view "state").
+// "setting" or a view "state"), and one of the editor's menu context keys
+// (none: one it has no value for).
 /** type MenuEditor = {
  *   title: (String) => String | Null,
  *   keyLabel: (String) => String[],
  *   run: (String) => Undefined,
  *   isOn: ("setting" | "state", String) => Boolean,
+ *   menuContext: (String) => Boolean[],
  * } */
+// Where a plugin's menu row goes (`addMenuItem`'s `after` or `before`):
+// next to the row named `name`, by its label, or by its command, one of
+// `commands` (those of the editor's action of that name).
+/** type MenuPlace = {after: Boolean, name: String, commands: String[]} */
 // What terminals ask of the editor (terminal.js): to take a key pressed
 // in a terminal (true: it did), and that a terminal's label changed or a
 // terminal appeared (another client opened it).
@@ -1598,9 +1686,8 @@
  *   open: (String) => Undefined,
  *   openAt: (String, Number, Number) => Undefined,
  *   focus: () => Undefined,
- *   metrics: () => {cw: Number, lh: Number},
- *   themeKey: () => String,
  *   activeFile: () => String[],
+ *   showHidden: () => Boolean,
  *   report: (String) => Undefined,
  * } */
 
@@ -1662,4 +1749,45 @@
  *   | {ev: "fs.changed", watch: Number, path: String}
  *   | {ev: "workspace.trusted", lsp: String[]}
  *   | {ev: "settings.changed"}
+ *   | SearchFoundEvent
  */
+
+// A project search's match, as the editor's `GrepMatch` (`bufferId`: the
+// server's document id in an event, this client's buffer id in `take()`;
+// 0 when the file is not open).
+/** type GrepMatch = {
+ *   file: String, bufferId: Number, byteOffset: Number, length: Number,
+ *   line: Number, column: Number, context: String, contextOffset: Number,
+ * } */
+// Matches of a client's search `search` (`search.begin`), the last batch
+// with `done`.
+/** type SearchFoundEvent = {
+ *   ev: "search.found",
+ *   search: Number,
+ *   matches: GrepMatch[],
+ *   done: Boolean,
+ *   truncated: Boolean,
+ *   error: String | Null,
+ * } */
+// A search's matches not yet taken, and how it ended.
+/** type SearchFound = {
+ *   matches: GrepMatch[],
+ *   done: Boolean,
+ *   truncated: Boolean,
+ *   error: String | Null,
+ * } */
+// `beginSearch`'s options, as a plugin gives them.
+/** type SearchOptions = {
+ *   fixedString: Boolean | Undefined, caseSensitive: Boolean | Undefined, wholeWords: Boolean | Undefined,
+ *   maxResults: Number | Undefined, fileGlob: String | Undefined, sourceBufferId: Number | Undefined, bufferId: Number | Undefined,
+ * } */
+/** type SearchTake = {
+ *   matches: GrepMatch[],
+ *   done: Boolean,
+ *   truncated: Boolean,
+ *   error: String | Undefined,
+ * } */
+/** type SearchHandle = {searchId: Number, take: () => SearchTake, cancel: () => Undefined} */
+// `replaceInFile`'s regex: the search the matches came from.
+/** type ReplaceRegex = {pattern: String, caseSensitive: Boolean, wholeWords: Boolean} */
+/** type ReplaceResult = {replacements: Number, bufferId: Number} */

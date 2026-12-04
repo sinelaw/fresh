@@ -67,7 +67,7 @@ function tabRef(b) {
  *   loadUntitled: (Number) => Promise<Buffer>,
  *   terminalBuffer: (Number) => Buffer[],
  *   closePane: (Pane) => Promise<Undefined>,
- *   focusPane: (Pane) => Undefined,
+ *   activate: (Pane) => Undefined,
  *   renderAll: () => Undefined,
  * } */
 
@@ -124,14 +124,24 @@ export class LayoutMemory {
     const tree = build(s.tree);
     ed.setLayout(tree, specs[Math.max(0, Math.min(specs.length - 1, s.active | 0))].pane);
     ed.relayout();
+    // Each tab goes behind as it comes, and a split shows its remembered
+    // tab (its last one when that one is gone) only if nothing was shown
+    // there meanwhile: what the user opened while the tabs were loading
+    // stays in front.
     for (const { pane, tabs, active: shown } of specs) {
+      const restored = [];
       for (const t of tabs) {
-        for (const b of await this.loadTab(t)) pane.show(b, t.preview);
+        for (const b of await this.loadTab(t)) {
+          const v = pane.tabOf(b, t.preview && pane.views.every((x) => !x.preview));
+          pane.renderTabs();
+          restored.push(v);
+        }
       }
-      for (const key of listOf(shown)) for (const v of pane.views.filter((x) => tabKeys(x.buf).includes(key)).slice(0, 1)) pane.show(v.buf, false);
+      const front = listOf(shown).flatMap((key) => restored.filter((v) => tabKeys(v.buf).includes(key))).concat(restored.slice(-1));
+      for (const v of front.slice(0, 1)) if (pane.shown.length === 0) pane.show(v.buf, false);
     }
     for (const { pane } of specs) if (!pane.views.length && panesOf(ed.layout()).length > 1) await ed.closePane(pane);
-    ed.focusPane(ed.activePane());
+    ed.activate(ed.activePane());
     ed.renderAll();
   }
 

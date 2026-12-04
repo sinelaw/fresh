@@ -3635,8 +3635,8 @@ impl Editor {
         file_glob: String,
         source_buffer_id: usize,
         handle: &Arc<fresh_core::api::SearchHandleState>,
-    ) -> Result<super::plugin_offloop::ProjectSearch, String> {
-        use super::plugin_offloop::search_file_glob_matches;
+    ) -> Result<crate::services::project_search::ProjectSearch, String> {
+        use crate::services::project_search::search_file_glob_matches;
         let query = opts
             .query(&pattern)
             .map_err(|e| format!("Invalid regex: {}", e))?;
@@ -3724,7 +3724,7 @@ impl Editor {
             &root,
             &self.config.file_explorer.custom_ignore_patterns,
         );
-        Ok(super::plugin_offloop::ProjectSearch {
+        Ok(crate::services::project_search::ProjectSearch {
             pattern,
             opts,
             max_results,
@@ -3781,7 +3781,7 @@ impl Editor {
                 if window.authority_spec.is_remote() {
                     return p.to_string_lossy().into_owned();
                 }
-                super::plugin_offloop::rooted_like_the_walk(
+                crate::services::project_search::rooted_like_the_walk(
                     p,
                     &window.root,
                     &*window.authority().filesystem,
@@ -3818,7 +3818,7 @@ impl Editor {
     }
 
     /// Handle GrepProject: a project search (see `prepare_project_search` and
-    /// [`plugin_offloop::project_search`]) whose matches settle the callback
+    /// [`crate::services::project_search::project_search`]) whose matches settle the callback
     /// when it is done.
     ///
     /// It searches the project's files by Quick Open's rules, hidden and
@@ -3894,7 +3894,7 @@ impl Editor {
     // ==================== Pull-Based Streaming Search ====================
 
     /// Handle BeginSearch: a project search (see `prepare_project_search` and
-    /// [`plugin_offloop::project_search`]) streaming into the
+    /// [`crate::services::project_search::project_search`]) streaming into the
     /// `SearchHandleState` the plugin pre-registered in the shared
     /// `SearchHandleRegistry`. The consumer drains it via `_searchHandleTake`
     /// at its own cadence — there are no per-chunk JS dispatches. Aborts
@@ -3970,7 +3970,7 @@ impl Editor {
             Ok(search) => search,
             Err(e) => return finish_with(Some(e)),
         };
-        super::plugin_offloop::project_search(
+        crate::services::project_search::project_search(
             &runtime,
             self.authority().filesystem.clone(),
             search,
@@ -4501,10 +4501,10 @@ impl crate::app::window::Window {
 
 #[cfg(test)]
 mod tests {
-    use crate::app::plugin_offloop::search_file_glob_matches;
     use crate::app::Editor;
     use crate::config::Config;
     use crate::config_io::DirectoryContext;
+    use crate::services::project_search::search_file_glob_matches;
     use fresh_core::api::LayoutHints;
     use std::sync::Arc;
     use tempfile::TempDir;

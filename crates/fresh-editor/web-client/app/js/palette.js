@@ -8,10 +8,9 @@
 //                    selected item previewed, Escape puts the view back
 // — and the general pick-from-a-list / ask-for-text prompts plugins use.
 
-import { rpc, failure } from "./rpc.js";
-import { shownFrom } from "./paths.js";
-import { FileBrowser, browserKey } from "./file_browser.js";
-import { keyNamed } from "./keyboard.js";
+import { rpc } from "./rpc.js";
+import { shownFrom, parentOf } from "./paths.js";
+import { FilePicker, startFolder, joined } from "./file_browser.js";
 
 import { some, none, found, listOf } from "./maybe.js";
 
@@ -35,9 +34,9 @@ function previewingItem(label, detail, run, preview) { return { label, detail, r
 // its rows come from as the text changes (none: it asks for text); and
 // what runs as the text changes, as a row is selected, on Enter (the
 // row, if any, and the text) and when it is given up. A prompt asking for
-// text has no rows. A prompt may show an element of its owner's in place
-// of its rows (`body`, a list of at most one: the file browser), and take
-// keys of its input first (`key`: whether it took the key).
+// text has no rows. A prompt may take keys of its input first (`key`:
+// whether it took the key), and Enter on a row (`enter`: whether it took
+// it, the prompt staying open).
 /** type PromptSpec = {
  *   label: String,
  *   value: String,
@@ -47,8 +46,8 @@ function previewingItem(label, detail, run, preview) { return { label, detail, r
  *   onSelect: (PaletteItem | Undefined) => Undefined,
  *   onAccept: (PaletteItem | Undefined, String) => Undefined,
  *   onCancel: () => Undefined,
- *   body: El[],
  *   key: (Ev) => Boolean,
+ *   enter: (PaletteItem | Undefined) => Boolean,
  * } */
 /** function promptSpec(
  *   label: String,
@@ -61,10 +60,12 @@ function previewingItem(label, detail, run, preview) { return { label, detail, r
  *   onCancel: () => Undefined,
  * ) => PromptSpec */
 function promptSpec(label, value, hint, source, onChange, onSelect, onAccept, onCancel) {
-  return { label, value, hint, source, onChange, onSelect, onAccept, onCancel, body: [], key: noKey };
+  return { label, value, hint, source, onChange, onSelect, onAccept, onCancel, key: noKey, enter: noEnter };
 }
 /** function noKey(e: Ev) => Boolean */
 function noKey(_e) { return false; }
+/** function noEnter(it: PaletteItem | Undefined) => Boolean */
+function noEnter(_it) { return false; }
 /** function noSpec() => PromptSpec[] */
 function noSpec() { return []; }
 /** function noItems() => PaletteItem[] */
@@ -220,7 +221,6 @@ export class Palette {
     b.on("keydown", (e) => { this.key(e); });
     b.close();
     b.place("toolbar", this.toolbarEl);
-    for (const s of this.specs) for (const el of s.body) b.place("body", el);
     b.open("div", "list", "list");
     this.items.slice(0, ROWS_SHOWN).forEach((it, i) => {
       b.open("div", String(i), "item" + (i === this.sel ? " sel" : ""));
@@ -352,12 +352,15 @@ export class Palette {
   /** method openActions(o: PickOptions<() => Undefined>) => Undefined */
   openActions(o) { this.show(pickSpec(o)); }
 
-  // Pick a file with the editor's file browser, as the server hosts it
-  // (file_browser.js): folder by folder from `dir` (none: the active
-  // file's folder, else the workspace's; relative: under the workspace's),
-  // hidden files shown as `hidden` says (none: as the editor's
-  // configuration does). `title` asks for it. Resolves with the file's
-  // absolute path (a list of at most one: none when given up).
+  // Pick a file folder by folder (file_browser.js), from folder `dir`
+  // (none: the active file's, else the workspace's; relative: under the
+  // workspace's), hidden files shown as `hidden` says (none: as the
+  // editor's configuration does). `title` asks for it. The text filters
+  // the folder's entries; a folder's row, or text naming a folder and
+  // ending in "/", goes into it; Backspace with no text goes up; Alt+.
+  // shows or hides hidden files; Enter on a file's row, or on text naming
+  // a file, picks it. Resolves with its absolute path (a list of at most
+  // one: none when given up).
   /** method pickFile(
    *   title: String,
    *   dir: String | Null,
@@ -365,36 +368,68 @@ export class Palette {
    * ) => Promise<String[]> */
   pickFile(title, dir, hidden) {
     const ed = this.editor;
-    const el = document.createElement("div");
-    el.className = "browser";
-    el.id = "prompt-browser";
+    const picker = new FilePicker(hidden ?? ed.showHidden());
+    // Each row shown, by its palette row.
+    /** const shown: Map<PaletteItem, Pickable> */
+    const shown = new Map();
     return new Promise((resolve) => {
-      /** const done: (String[]) => Undefined */
-      const done = (picked) => { if (this.showing(spec)) this.close(); resolve(picked); };
-      const browser = new FileBrowser(el, ed.metrics().cw, (f, retyped) => {
-        if (retyped) { this.query = f.input; this.render(); }
-        if (f.closed) done(listOf(f.picked));
-      });
+      // Show folder `path`, the text gone: whether it could be listed.
+      /** let into: (String) => Promise<Boolean> */
+      let into = async (_path) => false;
+      /** const rows: (String) => Promise<PaletteItem[]> */
+      const rows = async (q) => {
+        // Text naming a folder: that folder's rows (`into` asks for them).
+        if (q.endsWith("/") && q !== "/" && await into(joined(picker.at, q))) return this.items;
+        shown.clear();
+        return picker.rows(q).map((r) => {
+          const it = givenItem(r.label, null);
+          shown.set(it, r);
+          return it;
+        });
+      };
       /** const spec: PromptSpec */
       const spec = {
-        ...promptSpec(title, "", "", async (_q) => noItems(), (q) => { browser.text(q); }, (_it) => {}, (_it, _q) => {}, () => { browser.close(); resolve([]); }),
-        body: [el],
+        ...promptSpec(title, "", "", rows, (_q) => {}, (_it) => {}, (it, q) => {
+          for (const r of found(it === undefined ? undefined : shown.get(it))) { resolve([r.path]); return; }
+          if (q === "") { resolve([]); return; }
+          const path = joined(picker.at, q);
+          picker.isFile(path).then((yes) => {
+            if (!yes) ed.report(`${q}: not a file`);
+            resolve(yes ? [path] : []);
+          });
+        }, () => { resolve([]); }),
         key: (e) => {
-          const name = keyNamed(e.key, e.code, e.shiftKey, e.ctrlKey || e.metaKey, e.altKey);
-          if (!browserKey(name, this.query)) return false;
-          browser.key(name);
-          return true;
+          if (e.key === "Backspace" && this.query === "" && picker.at !== "/") { into(parentOf(picker.at)); return true; }
+          if (e.altKey && e.code === "Period") { picker.hidden = !picker.hidden; this.changed(); return true; }
+          return false;
+        },
+        enter: (it) => {
+          for (const r of found(it === undefined ? undefined : shown.get(it))) {
+            if (!r.dir) return false;
+            into(r.path);
+            return true;
+          }
+          return false;
         },
       };
+      into = async (path) => {
+        if (!(await picker.go(path)) || !this.showing(spec)) return false;
+        this.query = "";
+        this.setHint(spec, shownFrom(ed.root(), picker.at));
+        this.focusInput(false);
+        await this.changed();
+        return true;
+      };
       this.show(spec);
-      this.chrome.flush();
-      // As wide as the prompt, and up to 20 rows tall (as the editor's).
-      const { cw, lh } = ed.metrics();
-      const cols = Math.max(20, Math.floor(el.getBoundingClientRect().width / cw));
-      const rows = Math.max(6, Math.min(20, Math.floor(window.innerHeight * 0.6 / lh)));
-      el.style.height = `${rows * lh}px`;
-      browser.open(cols, rows, ed.themeKey(), { directory: dir, file: ed.activeFile().at(0) ?? null, showHidden: hidden })
-        .catch((e) => { ed.report(`file browser: ${failure(e)}`); done([]); });
+      // The folder it starts in (the workspace's, when that one is gone).
+      const root = ed.root();
+      const start = async () => {
+        if (!(await picker.go(startFolder(dir, ed.activeFile(), root)))) await picker.go(root);
+        if (!this.showing(spec)) return;
+        this.setHint(spec, shownFrom(root, picker.at));
+        await this.changed();
+      };
+      start();
     });
   }
 
@@ -502,6 +537,7 @@ export class Palette {
   accept() {
     const was = this.specs;
     const item = this.items.at(this.sel);
+    for (const s of was) if (s.enter(item)) return;
     const q = this.query;
     this.close();
     for (const s of was) s.onAccept(item, q);

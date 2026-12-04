@@ -340,8 +340,9 @@ export function mount(backend, view) {
         place(el, kids[i]);
         updateProps(el, d);
       }
-      // Re-attach children only when their order changed.
-      let same = order.length === parent.order.length;
+      // Re-attach children only when their order changed, or one is new here (a placed
+      // element that took another's place keeps its path, but is not in the tree yet).
+      let same = fresh.length === 0 && order.length === parent.order.length;
       if (same) {
         for (let i = 0; i < order.length; i++) {
           if (order[i] !== parent.order[i]) {

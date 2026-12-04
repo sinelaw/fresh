@@ -123,3 +123,35 @@ test("a file's kept state is read as its document opens, put on its first view o
   assert.equal(requests.length, 2);
   assert.deepEqual(reports, []);
 });
+
+test("an untitled document's kept state is read as it opens and written as it changes, as a file's is", async () => {
+  const requests = [];
+  const kept = { cursor: { position: 5, anchor: 3, sticky_column: 0 }, additional_cursors: [], scroll: { top_byte: 3, top_view_line_offset: 0, left_column: 0 } };
+  globalThis.fetch = async (_url, init) => {
+    const r = JSON.parse(init.body);
+    requests.push(r);
+    return { json: async () => ({ ok: r.op === "view_state.get" ? { state: kept } : {} }) };
+  };
+  const reports = [];
+  const states = new ViewStates((t) => { reports.push(t); });
+  // Document 9's buffer, Untitled-2, brought back with its unsaved text
+  // (the page reloaded, or the server started again).
+  const text = "ab\ncd\nef\n";
+  const b = fileBuffer({ doc: 9, version: 0, path: null, untitled: 2, len: text.length, large: false, lines: 3, modified: true, language: null, comment: null, syntax: null, encoding: "UTF-8", line_ending: "LF", readonly: false, binary: false, copy_of: null }, w);
+  b.setHeld(new Lines({ start: 0, text, bof: true, eof: true, firstLine: 0, headCut: false, tailCut: false }));
+  await states.load(b);
+  assert.deepEqual(requests.map((r) => [r.op, r.doc]), [["view_state.get", 9]]);
+  const v = viewOf(b);
+  states.restore(v);
+  assert.deepEqual(v.cursors.map((c) => [c.pos, c.anchor]), [[5, 3]]);
+  assert.equal(v.top, 3);
+  v.cursors = [cursorAt(8)];
+  states.note(v);
+  states.write(b.id);
+  await new Promise((r) => { setTimeout(r, 0); });
+  const set = requests.filter((r) => r.op === "view_state.set");
+  assert.equal(set.length, 1);
+  assert.equal(set[0].doc, 9);
+  assert.equal(set[0].state.cursor.position, 8);
+  assert.deepEqual(reports, []);
+});

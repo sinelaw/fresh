@@ -91,7 +91,11 @@ fn build_highlighter(workspace: &Path, out_dir: &Path) -> PathBuf {
 }
 
 pub fn build() {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    // Read as the script runs, not when it is compiled: a build script is
+    // reused by checkouts that share a target directory, and would embed
+    // the files of the one it was compiled in.
+    let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let manifest = manifest.as_path();
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
 
     let web = manifest.join("web-client/app");

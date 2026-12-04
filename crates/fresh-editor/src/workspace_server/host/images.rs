@@ -33,20 +33,21 @@ pub fn capture(
         return Err(err(
             Code::Failed,
             "images in buffers are turned off (editor.external_image_programs)",
-        )
-        .into());
+        ));
     }
     // (The editor's own switch for its programs' images: off, they are
     // shown nowhere.)
     if !config.terminal.kitty_graphics {
-        return Err(err(Code::Failed, "images are turned off (terminal.graphics)").into());
+        return Err(err(
+            Code::Failed,
+            "images are turned off (terminal.graphics)",
+        ));
     }
     if !s.runs_host_programs() {
         return Err(err(
             Code::Untrusted,
             "workspace is restricted: trust it to run processes, terminals and language servers",
-        )
-        .into());
+        ));
     }
     // Where `proc.run` with `host` runs it.
     let cwd = s.ws.host_cwd(r.cwd.as_deref());
@@ -56,7 +57,7 @@ pub fn capture(
             .workspace_trust
             .decide(&r.program, cwd.as_deref())
     {
-        return Err(err(Code::Untrusted, reason).into());
+        return Err(err(Code::Untrusted, reason));
     }
     let cell = (r.cell[0].max(1), r.cell[1].max(1));
     let (cols, rows) = (r.cols.max(1), r.rows.max(1));
@@ -64,8 +65,7 @@ pub fn capture(
         return Err(err(
             Code::TooLarge,
             "image.capture: the cells asked for are too large a picture",
-        )
-        .into());
+        ));
     }
     let image = capture::capture(&CaptureRequest {
         command: r.program,
@@ -77,8 +77,7 @@ pub fn capture(
         timeout: crate::app::buffer_images::CAPTURE_TIMEOUT,
     })
     .map_err(|why| err(Code::Failed, why))?;
-    picture(&image, cell)
-        .ok_or_else(|| err(Code::Failed, "the picture drawn does not decode").into())
+    picture(&image, cell).ok_or_else(|| err(Code::Failed, "the picture drawn does not decode"))
 }
 
 /// The captured image's cells painted into one picture, `cell` pixels a

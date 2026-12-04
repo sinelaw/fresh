@@ -1,60 +1,54 @@
-// The editor's plugins' floating panels (`mountFloatingWidget`): a panel
-// centred over the page, anchored at a cell of it (a context menu), or
-// docked as the column at the page's left. The server lays each one out
-// with the editor's own floating-panel code (`widget.mount` with `place:
-// "floating"`, src/workspace_server/host/widgets.rs): where its box goes in
-// the page, its frame, title and `[×]`, its keys and what Esc or a press
-// outside it does. What is here is where its cells go: over the page at the
-// corner the server gives (`at`, drawn by widgets.js), or in the left
-// column; and the page's keyboard moved to it and away as the server says.
+// The editor's plugins' floating panels (`mountFloatingWidget`), drawn by
+// the page's widget runtime (widget_runtime.js): a dialog centred over the
+// page, a popup anchored at a cell of it (a context menu), or a panel
+// docked as the column at the page's left. Placed as the editor places
+// them (src/app/plugin_dispatch.rs `FloatingPanelControl`): a dialog is
+// `width_pct` of the page wide and as tall as its rows, up to `height_pct`
+// (that tall with "fill"), beside the dock unless "fullscreen"; its title
+// and `[×]` are its frame's ("frameless": none). A press outside a dialog
+// is swallowed; outside a popup it cancels it, as its `[×]` and Esc do
+// (the plugin hears `cancel` on the focused control, and the panel goes).
 //
 // As in the editor, a plugin has one centred (or anchored) panel and one
 // dock at a time: mounting another in the same place takes the first one
 // down, and a panel mounted under an id that is a sidebar section moves
 // out of the sidebar.
 
-import { WidgetPanel, WidgetPanels } from "./widgets.js";
 import { Chrome } from "./chrome.js";
 import { Sections } from "./sections.js";
+import { PluginPanel, WidgetRuntime } from "./widget_runtime.js";
 
-// One floating panel: its plugin and id, its panel and the element it is
-// drawn in, whether it is the dock (its slot; as the editor keeps a dock
-// apart from a centred panel) and whether it sits in the left column now
-// (`dock`/`center` move it, in its slot); its box in cells as last laid
-// out; whether it holds the keyboard (as the server last said), and a
-// focus asked for it, for its next frame.
+// One floating panel: its plugin and id, its panel, its mount's arguments,
+// whether it is the dock (its slot; as the editor keeps a dock apart from
+// a centred panel), where it is now ("modal", "popup" or "dock"), the cell
+// a popup is anchored at, and a dialog's "fullscreen", "fill" and
+// "frameless".
 /** type Float = {
  *   plugin: String,
  *   id: Number,
- *   panel: WidgetPanel,
- *   el: El,
+ *   panel: PluginPanel,
+ *   args: FloatArgs,
  *   slotDock: Boolean,
- *   docked: Boolean,
- *   size: Number[],
- *   focused: Boolean,
- *   focusNext: Boolean,
+ *   place: String,
+ *   at: Number[],
+ *   fullscreen: Boolean,
+ *   fill: Boolean,
+ *   frameless: Boolean,
  * } */
 
-// What the floating panels ask of the page: the page itself, the widget
-// panels, the sidebar's sections (an id moved out of it), a new element
-// for a panel to be drawn in (by its id), the cell size, the editor given
-// the keyboard, a key pressed in a panel that holds it (the keyboard's:
-// the panel's first, then the editor's), a command of a plugin mode run,
-// and the left column's width set, in cells (`dock_width`).
+// What the floating panels ask of the page: the page itself (which draws
+// them), the widget runtime, the sidebar's sections (an id moved out of
+// it), the cell size, the editor given the keyboard, and the left
+// column's width set, in cells (`dock_width`), and as it is, in px.
 /** type FloatsHost = {
  *   chrome: Chrome,
- *   panels: WidgetPanels,
+ *   runtime: WidgetRuntime,
  *   sections: Sections,
- *   surface: (String) => El,
  *   metrics: () => {cw: Number, lh: Number},
  *   focusEditor: () => Undefined,
- *   key: (Ev, WidgetPanel) => Undefined,
- *   run: (String, String) => Undefined,
  *   setDockWidth: (Number) => Undefined,
+ *   dockWidth: () => Number,
  * } */
-
-// A panel's element's id: the tree library draws the panel in it by its id.
-let surfaces = 0;
 
 export class Floats {
   /** method constructor(host: FloatsHost) => Undefined */
@@ -71,171 +65,134 @@ export class Floats {
 
   // Whether a panel sits in the left column.
   /** method docked() => Boolean */
-  docked() { return this.list.some((f) => f.docked); }
+  docked() { return this.list.some((f) => f.place === "dock"); }
 
   // Mount `spec` as plugin `plugin`'s floating panel `id`, as `args` say:
-  // the panel in the same slot goes first (the server drops it unheard, as
-  // the editor does), and a section of that id leaves the sidebar.
-  /** method mount(plugin: String, id: Number, spec: Json, args: FloatArgs) => Float */
+  // the panel in the same slot goes first (unheard, as the editor drops
+  // it), and a section of that id leaves the sidebar. It takes the
+  // keyboard unless it starts blurred.
+  /** method mount(plugin: String, id: Number, spec: PluginValue, args: FloatArgs) => Float */
   mount(plugin, id, spec, args) {
     for (const s of this.host.sections.get(plugin, id)) this.host.sections.unmount(s);
     for (const old of this.list.filter((f) => f.slotDock === args.dock || (f.plugin === plugin && f.id === id))) this.unmount(old);
+    /** const f: Float[] */
+    const f = [];
     const mode = args.mode ?? "";
-    /** const holder: WidgetHolder */
-    const holder = {
-      bufferId: null,
-      // A press no widget took is the panel's own: the server takes the
-      // keyboard for it (its `pressed` is never set for a floating panel).
-      focus: () => {},
-      keyboard: (on) => { for (const f of this.get(plugin, id)) this.keyboardMoved(f, on); },
-      closed: () => { for (const f of this.get(plugin, id)) this.drop(f); },
-      // Its keys are read against its own mode, on the server; a command of
-      // it runs here.
+    const panel = this.host.runtime.mount(plugin, id, {
+      bufferId: null, autoFocusFirst: true, page: false,
+      place: () => f.map((x) => x.place).at(0) ?? "modal",
       mode: () => mode,
-      run: (action) => { this.host.run(mode, action); },
-    };
-    /** const options: Dict<Json> */
-    const options = {};
-    const panel = this.host.panels.mount(plugin, id, holder, spec, options, "floating");
-    panel.floating = args;
-    surfaces += 1;
-    const el = this.host.surface(`float-surface-${surfaces}`);
-    const focused = !args.start_blurred;
-    /** const f: Float */
-    const f = { plugin, id, panel, el, slotDock: args.dock, docked: args.dock, size: [0, 0], focused, focusNext: focused };
-    this.list.push(f);
+      blurred: () => { this.host.focusEditor(); },
+      cancelled: () => { for (const x of f) this.unmount(x); },
+    }, spec);
+    panel.marks = [() => { this.host.chrome.mark(); }];
+    /** const made: Float */
+    const made = { plugin, id, panel, args, slotDock: args.dock, place: args.dock ? "dock" : "modal", at: [0, 0], fullscreen: false, fill: false, frameless: false };
+    f.push(made);
+    this.list.push(made);
+    if (!args.start_blurred) panel.takeKeyboard();
     this.host.chrome.mark();
-    return f;
+    return made;
   }
 
-  // Panel `f` taken down (`unmountFloatingWidget`, or another mounted in
-  // its slot).
+  // Panel `f` taken down (`unmountFloatingWidget`, cancelled, or another
+  // mounted in its slot): the keyboard it held goes back to the editor.
   /** method unmount(f: Float) => Undefined */
   unmount(f) {
-    this.host.panels.unmount(f.panel);
-    this.drop(f);
-  }
-
-  // `floatingPanelControl` op `op` on `f`: the server applies it with the
-  // editor's code and lays the panel out again; moving it between the
-  // page and the left column, or setting the column's width, is where its
-  // cells go, so here. ("sidebar" moves it into the sidebar's sections,
-  // which this client keeps apart: refused, as is an op the server does
-  // not take.)
-  /** method control(f: Float, op: String, arg: Number) => Undefined */
-  control(f, op, arg) {
-    if (op === "dock_width") { this.host.setDockWidth(Math.max(1, Math.floor(arg))); return; }
-    if (op === "sidebar") throw new Error(`floatingPanelControl(${f.id}, "sidebar"): a floating panel moved into the sidebar is not supported by this client`);
-    if (op === "sidebar_rows" || op === "reveal") return;
-    f.panel.send({ op: "widget.floating", args: { op, arg } });
-    if (op === "dock" || op === "center" || op === "anchor") {
-      f.docked = op === "dock";
-      // Its box is the new place's: the panel is resized to it when it
-      // is laid out there.
-      f.size = [0, 0];
-      this.host.chrome.mark();
-    }
-  }
-
-  // The server's say that `f` holds the keyboard or not: the page's focus
-  // follows.
-  /** method keyboardMoved(f: Float, on: Boolean) => Undefined */
-  keyboardMoved(f, on) {
-    if (f.focused === on) return;
-    f.focused = on;
-    if (on) f.focusNext = true;
-    else this.host.focusEditor();
-    this.host.chrome.mark();
-  }
-
-  // Tell the server the dock holds the keyboard or not, when that changes
-  // (the page's focus went into it or left it).
-  /** method giveKeyboard(f: Float, on: Boolean) => Undefined */
-  giveKeyboard(f, on) {
-    if (f.focused === on) return;
-    f.focused = on;
-    f.panel.send({ op: "widget.focus", args: { focused: on } });
-  }
-
-  /** method drop(f: Float) => Undefined */
-  drop(f) {
-    const had = f.focused && this.list.includes(f);
+    if (!this.list.includes(f)) return;
+    const had = f.panel.active;
+    this.host.runtime.unmount(f.panel);
     this.list = this.list.filter((x) => x !== f);
     if (had) this.host.focusEditor();
     this.host.chrome.mark();
   }
 
-  // The panel's element, given the page's focus when asked, its keys the
-  // panel's while it holds the keyboard.
-  /** method focusable(b: Builder, f: Float) => Undefined */
-  focusable(b, f) {
-    b.attr("tabindex", "-1");
-    if (f.focusNext) {
-      f.focusNext = false;
-      b.prop("focus", "true");
-      this.host.chrome.once();
-    }
-    b.on("keydown", (e) => {
-      if (!f.focused || ["Control", "Shift", "Alt", "Meta"].includes(e.key)) return;
-      e.stopPropagation();
-      this.host.key(e, f.panel);
-    });
+  // `floatingPanelControl` op `op` on `f`, as the editor takes it.
+  // ("sidebar" moves it into the sidebar's sections, which this client
+  // keeps apart: refused.)
+  /** method control(f: Float, op: String, arg: Number) => Undefined */
+  control(f, op, arg) {
+    if (op === "dock_width") { this.host.setDockWidth(Math.max(1, Math.floor(arg))); return; }
+    if (op === "sidebar") throw new Error(`floatingPanelControl(${f.id}, "sidebar"): a floating panel moved into the sidebar is not supported by this client`);
+    if (op === "sidebar_rows" || op === "reveal") return;
+    if (op === "focus") f.panel.takeKeyboard();
+    else if (op === "blur") {
+      if (f.panel.active) { f.panel.keyboard(false, {}); this.host.focusEditor(); }
+    } else if (op === "dock" || op === "center") {
+      f.place = op === "dock" ? "dock" : "modal";
+      f.panel.takeKeyboard();
+    } else if (op === "anchor") {
+      // The cell, packed as `y << 16 | x`.
+      const packed = Math.max(0, Math.floor(arg));
+      f.place = "popup";
+      f.at = [packed % 0x10000, Math.floor(packed / 0x10000) % 0x10000];
+      f.fullscreen = false;
+      f.fill = false;
+      f.panel.takeKeyboard();
+    } else if (op === "fullscreen") f.fullscreen = arg !== 0;
+    else if (op === "fill") f.fill = arg !== 0;
+    else if (op === "frameless") f.frameless = arg !== 0;
+    this.host.chrome.mark();
   }
 
-  // Its box, `e` its resize: the panel is mounted at that size in cells,
-  // or resized to it.
-  /** method sized(f: Float, e: Ev) => Undefined */
-  sized(f, e) {
-    const { cw, lh } = this.host.metrics();
-    f.size = [Math.floor(e.targetWidth / cw), Math.floor(e.targetHeight / lh)];
-    f.panel.show(f.el, f.size[0], f.size[1], cw);
+  // Dialog or popup `f` cancelled (its `[×]`, a press outside a popup):
+  // the plugin hears it on its focused control, and it goes.
+  /** method cancel(f: Float) => Undefined */
+  cancel(f) {
+    f.panel.emit(f.panel.focus, "cancel", {});
+    this.unmount(f);
   }
 
-  // The panels over the page: each a layer over all of it, its box the
-  // page in cells (the server places the panel in it as the editor places
-  // one in its frame, and widgets.js draws the cells at the corner it
-  // gives). A press on the layer outside the panel is the panel's, at its
-  // cell of the page: the server dismisses an anchored popup for it.
+  // The dialogs and popups over the page: each a layer over all of it
+  // (dimmed behind a dialog), its box in it.
   /** method view(b: Builder) => Undefined */
   view(b) {
-    for (const f of this.list.filter((x) => !x.docked)) {
-      b.open("div", `float-${f.plugin}-${f.id}`, "float-layer");
-      this.focusable(b, f);
-      b.on("resize", (e) => { this.sized(f, e); });
+    const { cw, lh } = this.host.metrics();
+    for (const f of this.list.filter((x) => x.place !== "dock")) {
+      const modal = f.place === "modal";
+      b.open("div", `float-${f.plugin}-${f.id}`, "float-layer" + (modal ? " scrim" : ""));
+      if (modal && !f.fullscreen && this.docked()) b.style("left", `${this.host.dockWidth()}px`);
       b.on("mousedown", (e) => {
-        const r = f.el.getBoundingClientRect();
-        const inside = e.clientX >= r.left && e.clientX < r.right && e.clientY >= r.top && e.clientY < r.bottom;
-        // A press in the panel is its own (widgets.js sends it); the page's
-        // focus comes back to the panel that holds the keyboard.
-        if (inside) {
-          if (f.focused) { f.focusNext = true; this.host.chrome.mark(); }
-          return;
-        }
+        if (e.inside) return;
         e.preventDefault();
-        const { cw, lh } = this.host.metrics();
-        const x = Math.floor((e.clientX - r.left) / cw), y = Math.floor((e.clientY - r.top) / lh);
-        /** const at: (String) => PointerInput */
-        const at = (kind) => ({ kind, x, y, button: e.button === 2 ? "right" : "left", clicks: 1, delta: 0, axis: "", ctrl: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey });
-        f.panel.send({ op: "widget.pointer", args: { input: at("press") } });
-        f.panel.send({ op: "widget.pointer", args: { input: at("release") } });
+        if (!modal) this.cancel(f);
       });
-      b.place("surface", f.el);
+      b.open("div", "box", "float-box " + f.place + (f.frameless ? " frameless" : ""));
+      b.on("mousedown", (e) => { e.stopPropagation(); });
+      if (modal) {
+        b.style("width", `${f.args.width_pct}%`);
+        b.style(f.fill ? "height" : "max-height", `${f.args.height_pct}%`);
+      } else {
+        b.style("left", `${f.at[0] * cw}px`);
+        b.style("top", `${f.at[1] * lh}px`);
+      }
+      const title = f.args.title;
+      if (modal && !f.frameless && (title !== null || f.args.closable)) {
+        b.open("div", "head", "float-head");
+        b.leaf("span", "title", "float-title", title ?? "");
+        if (f.args.closable) {
+          b.leaf("button", "close", "float-close", "×");
+          b.attr("title", "Close");
+          b.attr("tabindex", "-1");
+          b.on("click", (_e) => { this.cancel(f); });
+        }
+        b.close();
+      }
+      b.open("div", "body", "float-body" + (f.args.label_align === "right" ? " labels-right" : ""));
+      f.panel.view(b, this.host.chrome);
+      b.close();
+      b.close();
       b.close();
     }
   }
 
   // The docked panels, in the left column: each as tall and wide as the
-  // column (its width the page's, `dock_width` setting it). The page's
-  // focus in one is the keyboard in it; leaving it gives it up.
+  // column (its width the page's, `dock_width` setting it).
   /** method dockView(b: Builder) => Undefined */
   dockView(b) {
-    for (const f of this.list.filter((x) => x.docked)) {
-      b.open("div", `float-dock-${f.plugin}-${f.id}`, `panel float-dock${f.focused ? " focused" : ""}`);
-      this.focusable(b, f);
-      b.on("focusin", (_e) => { this.giveKeyboard(f, true); });
-      b.on("focusout", (e) => { if (!e.inside) this.giveKeyboard(f, false); });
-      b.on("resize", (e) => { this.sized(f, e); });
-      b.place("surface", f.el);
+    for (const f of this.list.filter((x) => x.place === "dock")) {
+      b.open("div", `float-dock-${f.plugin}-${f.id}`, `panel float-dock${f.panel.active ? " focused" : ""}`);
+      f.panel.view(b, this.host.chrome);
       b.close();
     }
   }

@@ -169,11 +169,37 @@ pub struct KeymapGet {}
 request!(KeymapGet, "keymap.get", Keymap);
 
 /// The editor's whole configuration as it resolves it for the workspace the
-/// client views (defaults, the user's file, the project's), in the shape
-/// the plugin API's `getConfig()` gives it.
+/// client views (defaults, the user's file, the project's), with the
+/// client's session over it as the editor lays its own (the settings its
+/// plugins set, `config.set`, and the defaults of the settings fields they
+/// declared, `config.declare`), in the shape the plugin API's `getConfig()`
+/// gives it, `plugins.<name>.settings` its `getPluginConfig()`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ConfigGet {}
 request!(ConfigGet, "config.get", ResolvedConfig);
+
+/// A plugin's `setSetting(path, value)`: `value` at dot path `path` for the
+/// client's session, over the configuration it reads, never written to a
+/// file; refused, as the editor refuses it, when that makes no
+/// configuration. Answers the configuration as `config.get` now does.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigSet {
+    pub path: String,
+    pub value: Value,
+}
+request!(ConfigSet, "config.set", ResolvedConfig);
+
+/// A plugin `plugin` declared its settings field `field` with `default`
+/// (`defineConfigX`): for the client's session the default is laid under
+/// `plugins.<plugin>.settings.<field>` when the configuration sets none.
+/// Answers the configuration as `config.get` now does.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigDeclare {
+    pub plugin: String,
+    pub field: String,
+    pub default: Value,
+}
+request!(ConfigDeclare, "config.declare", ResolvedConfig);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResolvedConfig {
@@ -443,6 +469,64 @@ pub struct SettingsSet {
     pub value: Value,
 }
 request!(SettingsSet, "settings.set", Settings);
+
+/// A plugin's `saveSetting(path, value)`: the setting at dot path `path`
+/// written to the layer of the configuration that defines it (the user's,
+/// when none does), as the editor writes it; refused when `path` is no
+/// setting the configuration keeps, or `value` not of its shape. Every
+/// client hears `settings.changed`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigSave {
+    pub path: String,
+    pub value: Value,
+}
+request!(ConfigSave, "config.save", Empty);
+
+/// The editor's release notes for its version, compiled in from its
+/// changelog (`editor.releaseNotes()`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ReleaseNotesGet {}
+request!(ReleaseNotesGet, "release.notes", ReleaseNotes);
+
+/// The latest release's notes as written (none: a build without the
+/// changelog).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ReleaseNotes {
+    pub notes: Option<fresh_core::api::ReleaseNotes>,
+}
+
+/// The editor's manual, compiled in from `docs/fresh.txt`: what its Help
+/// (`Action::ShowHelp`) shows.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HelpManualGet {}
+request!(HelpManualGet, "help.manual", HelpManual);
+
+/// The manual as the editor shows it, in the read-only buffer named `name`
+/// (`*Fresh Manual*`): its text as drawn (the escape codes in it hidden, as
+/// the editor's renderer hides them) and the styles those codes give it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HelpManual {
+    pub name: String,
+    pub text: String,
+    pub styles: Vec<StyledRange>,
+}
+
+/// A byte range of a text in one style, as the editor's ANSI parser
+/// (`AnsiParser`) reads the escape codes before it: colours as the plugin
+/// API writes them (`[r, g, b]`, a named colour, `"Indexed:N"`; none: the
+/// text's own).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct StyledRange {
+    pub start: usize,
+    pub end: usize,
+    pub fg: Option<fresh_core::api::TokenColor>,
+    pub bg: Option<fresh_core::api::TokenColor>,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub reverse: bool,
+    pub strike: bool,
+}
 
 // ---- pipes: processes with their standard streams --------------------------
 
@@ -1109,6 +1193,81 @@ pub struct Lines {
     pub lines: Vec<Vec<String>>,
 }
 
+// ---- the file explorer's plugin slots ----------------------------------------
+
+/// A namespace of a plugin's file-explorer decorations
+/// (`setFileExplorerDecorations`; the namespace scoped by the plugin, as the
+/// editor scopes it), replacing the ones it had; none: cleared
+/// (`clearFileExplorerDecorations`). Kept for the client by the server.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExplorerDecorations {
+    pub namespace: String,
+    pub decorations: Option<Vec<crate::view::file_tree::FileExplorerDecoration>>,
+}
+request!(ExplorerDecorations, "explorer.decorations", Empty);
+
+/// A namespace of a plugin's file-explorer slot overrides
+/// (`setFileExplorerSlots`), replacing the ones it had; none: cleared
+/// (`clearFileExplorerSlots`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExplorerSlots {
+    pub namespace: String,
+    pub slots: Option<Vec<fresh_core::file_explorer::FileExplorerSlotEntry>>,
+}
+request!(ExplorerSlots, "explorer.slots", Empty);
+
+/// The client's explorer rows to resolve, in theme `theme`, with the files
+/// that hold unsaved changes (a folder holding one is marked too).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExplorerRows {
+    pub theme: String,
+    pub rows: Vec<ExplorerRow>,
+    pub unsaved: Vec<String>,
+}
+request!(ExplorerRows, "explorer.rows", ExplorerRowSlots);
+
+/// A row of the explorer: its path and what it is.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExplorerRow {
+    pub path: String,
+    pub dir: bool,
+    /// A folder drawn open.
+    pub expanded: bool,
+    pub symlink: bool,
+    pub hidden: bool,
+}
+
+/// Each row's slots, in the order asked.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExplorerRowSlots {
+    pub rows: Vec<ExplorerRowSlot>,
+}
+
+/// A row's slots: the leading one (before its name), the trailing one (a
+/// badge after it) with its tooltip, and its name's colour. Colours are
+/// `#rrggbb`, in the theme asked; none is the row's own.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExplorerRowSlot {
+    pub leading: Option<ExplorerSlotText>,
+    pub trailing: Option<ExplorerSlotText>,
+    pub tooltip: Option<ExplorerTooltip>,
+    pub name: Option<String>,
+}
+
+/// A slot's text, its colour and the columns it takes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExplorerSlotText {
+    pub text: String,
+    pub fg: Option<String>,
+    pub width: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExplorerTooltip {
+    pub title: String,
+    pub lines: Vec<String>,
+}
+
 // ---- plugin staging directories ----------------------------------------------
 
 /// A staging directory for a plugin (`scratchCreate`): made by the editor's
@@ -1164,15 +1323,14 @@ pub struct DiffGutterRows {
 
 /// A composite buffer the server lays out for this client: the editor's
 /// `createCompositeBuffer` (its options as the plugin API takes them, read
-/// by the editor's own type), over sources whose text is `texts`, one per
-/// `options.sources` in order. The alignment, the cursor and every move of
-/// it are the editor's (`app::composite_nav`); the client draws the rows a
-/// frame names from its own source buffers. A client's composites go when
-/// it does.
+/// by the editor's own type), over `sources`, one per `options.sources` in
+/// order. The alignment, the cursor and every move of it are the editor's
+/// (`app::composite_nav`), and so is the layout of the rows a frame sends.
+/// A client's composites go when it does.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompositeCreate {
     pub options: fresh_core::api::CreateCompositeBufferOptions,
-    pub texts: Vec<String>,
+    pub sources: Vec<CompositeSource>,
 }
 request!(CompositeCreate, "composite.create", CompositeId);
 
@@ -1181,12 +1339,47 @@ pub struct CompositeId {
     pub composite: u64,
 }
 
-/// Composite `composite` shown `width` × `height` cells (its header row
-/// included; none: as it was last shown), after `act` (none: as it is):
-/// its frame.
+/// Where a composite's pane reads its text, as the editor's composite reads
+/// its source buffer's: a document of the client's workspace (`doc`), as
+/// it is whenever a frame is made; or a buffer of the client's own
+/// (`text`), whose text it sends again whenever it changes
+/// (`composite.source`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompositeSource {
+    Doc(u64),
+    Text(String),
+}
+
+/// Pane `pane` of composite `composite` reads `text` now: its source, a
+/// buffer of the client's own, changed. Its rows stay aligned as they were
+/// (the editor's composite re-aligns only when asked:
+/// `composite.align`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompositeSourceText {
+    pub composite: u64,
+    pub pane: usize,
+    pub text: String,
+}
+request!(CompositeSourceText, "composite.source", Empty);
+
+/// Composite `composite` aligned again by `hunks` over its sources' lines
+/// as they are now (`updateCompositeAlignment`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompositeAlign {
+    pub composite: u64,
+    pub hunks: Vec<fresh_core::api::CompositeHunk>,
+}
+request!(CompositeAlign, "composite.align", Empty);
+
+/// Composite `composite` shown in the client's split `split` (each split
+/// showing it has a view of its own, as the editor keeps one per split),
+/// `width` × `height` cells (its header row included; none: as that split
+/// last showed it), after `act` (none: as it is): its frame.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompositeView {
     pub composite: u64,
+    pub split: u64,
     #[serde(default, deserialize_with = "null_default")]
     pub width: Option<u16>,
     #[serde(default, deserialize_with = "null_default")]
@@ -1263,16 +1456,41 @@ pub struct CompositePane {
 
 /// A row on screen: its kind (`context`, `deletion`, `addition`,
 /// `modification`, `hunk_header`), each pane's line (none: a padding row
-/// there) and that line's text without its line break, each pane's
-/// changed characters on a modification row (char index ranges), and the
-/// focused pane's selected columns on it (`end` none: to the line's end).
+/// there), each pane's text as the editor lays it out (none: a padding
+/// row, or a line its source no longer has), and the focused pane's
+/// selected columns on it (`end` none: to the line's end).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompositeRow {
     pub kind: String,
     pub lines: Vec<Option<usize>>,
-    pub texts: Vec<Option<String>>,
-    pub inline: Vec<Vec<(usize, usize)>>,
+    pub cells: Vec<Option<CompositeLine>>,
     pub selection: Option<(usize, Option<usize>)>,
+}
+
+/// A pane's line on a row, from the pane's first column shown, laid out
+/// by the editor's composite renderer (`view::composite_view::pane_row`):
+/// its cells, then `pad` blank columns to the pane's edge, the cursor's
+/// drawn `pad_cursor` columns into them when it is past the text.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompositeLine {
+    pub cells: Vec<CompositeCell>,
+    pub pad: usize,
+    pub pad_cursor: Option<usize>,
+}
+
+/// A cell of a pane's line: its text (a character, with any zero-width
+/// ones after it), the columns it takes, the UTF-16 index in the line of
+/// the source character it shows (a tab's spaces all show the tab; none:
+/// one with no source character), and whether it is a changed character,
+/// selected, or the cursor's (drawn where the split has the focus).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompositeCell {
+    pub text: String,
+    pub width: usize,
+    pub at: Option<usize>,
+    pub changed: bool,
+    pub selected: bool,
+    pub cursor: bool,
 }
 
 /// A composite let go.
@@ -1313,6 +1531,10 @@ pub struct WidgetMount {
     /// For a floating panel: the rest of `mountFloatingWidget`'s arguments.
     #[serde(default)]
     pub floating: Option<WidgetFloat>,
+    /// For a pane's panel: the column its buffer is composed into
+    /// (`setLayoutHints`' `composeWidth`; none: the whole pane).
+    #[serde(default)]
+    pub compose: Option<u16>,
 }
 request!(WidgetMount, "widget.mount", WidgetFrame);
 
@@ -1342,7 +1564,8 @@ pub struct WidgetFloat {
 }
 
 /// A floating panel moved or restyled (`floatingPanelControl`), as the
-/// editor applies the op: `"dock"`, `"center"`, `"anchor"` (`arg` the cell
+/// editor applies its op (`control`, a field of its own: a request's `op`
+/// is its operation's name): `"dock"`, `"center"`, `"anchor"` (`arg` the cell
 /// `y << 16 | x` of the page), `"focus"`, `"blur"`, `"fullscreen"`,
 /// `"fill"`, `"frameless"` (`arg` non-zero: on). Other ops are the client's
 /// (the dock's width is its column's) or refused.
@@ -1350,7 +1573,7 @@ pub struct WidgetFloat {
 pub struct WidgetFloating {
     pub plugin: String,
     pub panel: u64,
-    pub op: String,
+    pub control: String,
     #[serde(default)]
     pub arg: f64,
 }
@@ -1399,6 +1622,9 @@ pub struct WidgetResize {
     pub panel: u64,
     pub width: u16,
     pub height: u16,
+    /// For a pane's panel: its buffer's compose column, as at mount.
+    #[serde(default)]
+    pub compose: Option<u16>,
 }
 request!(WidgetResize, "widget.resize", WidgetFrame);
 
@@ -1467,6 +1693,12 @@ pub struct WidgetKey {
     pub key: String,
     #[serde(default, deserialize_with = "null_default")]
     pub mode: String,
+    /// The character the key typed, as the client's keyboard gave it (a
+    /// capital, `!` for Shift+1), when it typed one; empty otherwise. The
+    /// widgets get it as the terminal reports a typed key: that character,
+    /// with the key's modifiers.
+    #[serde(default, deserialize_with = "null_default")]
+    pub text: String,
 }
 request!(WidgetKey, "widget.key", WidgetFrame);
 
@@ -1530,6 +1762,31 @@ pub struct WidgetClose {
 }
 request!(WidgetClose, "widget.close", WidgetFrame);
 
+/// Where the caret of a page's buffer is (`mountWidgetPanel` with `page`):
+/// the buffer holds the page's rows (`WidgetFrame::mirror`), its caret is
+/// moved by the client's own motions, and the page's reader follows it as
+/// the editor's follows its mirror buffer's caret: `at` is `[row, byte in
+/// the row]`, `anchor` the other end of a selection (none: no selection).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetRead {
+    pub plugin: String,
+    pub panel: u64,
+    pub at: [u32; 2],
+    #[serde(default)]
+    pub anchor: Option<[u32; 2]>,
+}
+request!(WidgetRead, "widget.read", WidgetFrame);
+
+/// Where a page's reader moved (a Tab onto a control, a press on the page,
+/// a sweep across it): its buffer's caret goes there, `[row, byte in the
+/// row]` of the rows last sent, extending the selection when `extend`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WidgetReader {
+    pub at: [u32; 2],
+    #[serde(default)]
+    pub extend: bool,
+}
+
 /// A panel as drawn, and what drawing it did: the events its plugin hears
 /// (the plugin API's `widget_event` hook), in order.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1586,6 +1843,14 @@ pub struct WidgetFrame {
     /// modal, as the editor dims behind it).
     #[serde(default)]
     pub scrim: bool,
+    /// For a page: its rows as text, every row of its content and not only
+    /// those its window shows, when they changed since the last frame. They
+    /// are its buffer's lines, as the editor mirrors a page into its buffer.
+    #[serde(default)]
+    pub mirror: Option<Vec<String>>,
+    /// For a page: where its reader moved, for its buffer's caret.
+    #[serde(default)]
+    pub reader: Option<WidgetReader>,
 }
 
 /// Every frame `widget.theme` drew.
@@ -1622,81 +1887,6 @@ pub struct WidgetEventOut {
     pub event_type: String,
     pub payload: Value,
     pub focus_key: String,
-}
-
-// ---- the file browser --------------------------------------------------------
-
-/// The editor's Open File browser, hosted for this client (one at a time; a
-/// new one replaces it): a plugin's `pickFile`. It starts in `directory` (a
-/// relative one under the workspace's root), else in the folder of `file`
-/// (the client's active file), else at the root; `show_hidden` overrides the
-/// configuration's `file_browser.show_hidden`. It is `width` by `height`
-/// cells, drawn in theme `theme`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BrowseOpen {
-    pub width: u16,
-    pub height: u16,
-    pub theme: String,
-    #[serde(default, deserialize_with = "null_default")]
-    pub directory: Option<String>,
-    #[serde(default, deserialize_with = "null_default")]
-    pub file: Option<String>,
-    #[serde(default, deserialize_with = "null_default")]
-    pub show_hidden: Option<bool>,
-}
-request!(BrowseOpen, "browse.open", BrowseFrame);
-
-/// The prompt's text, as the client's input holds it now: it filters the
-/// listing, and a path typed into it goes where it names.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BrowseText {
-    pub text: String,
-}
-request!(BrowseText, "browse.text", BrowseFrame);
-
-/// A key on the browser's prompt, in the editor's key notation (`Down`,
-/// `Enter`, `M-.`), read as the editor's browser reads it: its own keys,
-/// then the keymap's prompt context. Text editing is the client's input's.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BrowseKey {
-    pub key: String,
-}
-request!(BrowseKey, "browse.key", BrowseFrame);
-
-/// A pointer event on the browser, at a cell of its box.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BrowsePointer {
-    pub input: PointerInput,
-}
-request!(BrowsePointer, "browse.pointer", BrowseFrame);
-
-/// The browser's box changed size.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BrowseResize {
-    pub width: u16,
-    pub height: u16,
-}
-request!(BrowseResize, "browse.resize", BrowseFrame);
-
-/// The browser given up by the client (its prompt closed some other way).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct BrowseClose {}
-request!(BrowseClose, "browse.close", Empty);
-
-/// The browser as drawn, and what the step did.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-pub struct BrowseFrame {
-    /// One row per line of the box, each a run of cells in one style.
-    pub rows: Vec<Vec<WidgetRun>>,
-    /// The prompt's text now (a row clicked, Tab, a directory gone into
-    /// change it).
-    pub input: String,
-    /// The key was the browser's.
-    pub consumed: bool,
-    /// The file chosen, by its absolute path: the browser is gone.
-    pub picked: Option<String>,
-    /// The browser is gone: chosen, or given up.
-    pub closed: bool,
 }
 
 /// Follow `path` on disk (`fs.changed` events) until unwatched.
@@ -1737,6 +1927,67 @@ request!(SearchProject, "search.project", Value);
 
 fn default_max() -> usize {
     5000
+}
+
+/// Start the editor's project search (a plugin's `beginSearch`) as the
+/// client's search `search`: its matches come as `search.found` events
+/// (`{search, matches, done, truncated, error}`, each match as the
+/// editor's `GrepMatch`, `bufferId` the document's id), the last with
+/// `done`. With `doc`, only that document is searched, as it is. Open
+/// documents with unsaved edits are searched as they are; `source_doc`'s go
+/// first. `max` 0 finds every match.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchBegin {
+    pub search: u64,
+    pub pattern: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub fixed: bool,
+    #[serde(default, deserialize_with = "null_default")]
+    pub case: bool,
+    #[serde(default, deserialize_with = "null_default")]
+    pub whole: bool,
+    #[serde(default, deserialize_with = "null_default")]
+    pub max: usize,
+    /// Comma-separated globs a file's relative path must match; empty for
+    /// every file.
+    #[serde(default, deserialize_with = "null_default")]
+    pub glob: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_doc: Option<u64>,
+}
+request!(SearchBegin, "search.begin", Empty);
+
+/// Stop the client's search `search`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchCancel {
+    pub search: u64,
+}
+request!(SearchCancel, "search.cancel", Empty);
+
+/// Each match of `pattern` (a regex, as a search found it) at `matches`
+/// (`[offset, length]`) in document `doc` at log version `version`, its
+/// `replacement` template expanded (`$1`, `${name}`, `\n`) by the
+/// editor's own expansion: a plugin's `replaceInFile` with `regex`.
+/// Refused when the document has moved past `version`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocExpand {
+    pub doc: u64,
+    pub version: u64,
+    pub pattern: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub case: bool,
+    #[serde(default, deserialize_with = "null_default")]
+    pub whole: bool,
+    pub matches: Vec<(usize, usize)>,
+    pub replacement: String,
+}
+request!(DocExpand, "doc.expand", Expanded);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Expanded {
+    pub texts: Vec<String>,
 }
 
 // ---- processes and terminals ---------------------------------------------

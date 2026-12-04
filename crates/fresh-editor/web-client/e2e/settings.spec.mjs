@@ -3,7 +3,7 @@
 // editor's settings are kept in its config file (shared with the terminal
 // editor and every browser) and what only this browser has comes back
 // after a reload.
-import { readFileSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test, expect, useServer, Editor } from "./fixtures.mjs";
 
@@ -11,6 +11,8 @@ const server = useServer({ "keys.txt": "one\ntwo\nthree\n", "chord.txt": "abc\n"
 
 // The editor's config file of the spec's server (its HOME is its own).
 const configFile = () => join(dirname(server().project), "home/.config/fresh/config.json");
+// What it holds ({}: no file yet, before the server first writes it).
+const kept = () => (existsSync(configFile()) ? JSON.parse(readFileSync(configFile(), "utf8")) : {});
 
 // The tests share the server, so its config: each starts on the Default
 // keymap.
@@ -109,7 +111,7 @@ test("the editor's settings are its config's, the rest this browser's", async ({
   const skin = await skinBtn.innerText();
   // The keymap is in the editor's config file, where the terminal editor
   // reads it.
-  await expect.poll(() => JSON.parse(readFileSync(configFile(), "utf8")).active_keybinding_map).toBe("emacs");
+  await expect.poll(() => kept().active_keybinding_map).toBe("emacs");
 
   await ed.reload();
   await expect(skinBtn).toHaveText(skin);
@@ -137,12 +139,12 @@ test("a setting changed in the config file is the page's after a reload", async 
   await expect(ed.menuItem(menu, "Current Line")).toHaveAttribute("aria-checked", "true");
   await page.keyboard.press("Escape");
   await ed.command("View: Toggle Current Line Highlight");
-  await expect.poll(() => JSON.parse(readFileSync(configFile(), "utf8")).editor?.highlight_current_line).toBe(false);
+  await expect.poll(() => kept().editor?.highlight_current_line).toBe(false);
   await ed.reload();
   menu = await ed.openMenu("View");
   await expect(ed.menuItem(menu, "Current Line")).toHaveAttribute("aria-checked", "false");
   await page.keyboard.press("Escape");
   // Back as it was (the default leaves the file).
   await ed.command("View: Toggle Current Line Highlight");
-  await expect.poll(() => JSON.parse(readFileSync(configFile(), "utf8")).editor?.highlight_current_line).toBe(undefined);
+  await expect.poll(() => kept().editor?.highlight_current_line).toBe(undefined);
 });

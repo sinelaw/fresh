@@ -108,12 +108,14 @@ export async function startServer(files = {}, registry = null, fakeLsp = null, c
   git("add", "-A");
   git("commit", "-q", "-m", "fixture");
 
-  const port = await freePort();
-  if (registry !== null) {
+  let port = 0;
+  // The registry it finds kept, for the port it serves on.
+  const keep = () => {
+    if (registry === null) return;
     const kept = join(home, ".local/share/fresh/workspace-server");
     mkdirSync(kept, { recursive: true });
     writeFileSync(join(kept, `orchestrator-${port}.json`), JSON.stringify(registry));
-  }
+  };
   let output = "";
   // The server, started (again) on the same port, project and HOME.
   const launch = async () => {
@@ -140,7 +142,18 @@ export async function startServer(files = {}, registry = null, fakeLsp = null, c
     await Promise.race([exited, new Promise((ok) => setTimeout(ok, 5_000))]);
     if (proc.exitCode === null) proc.kill("SIGKILL");
   };
-  let proc = await launch();
+  // A free port can be taken by another test's server before this one
+  // binds it (the server then stops, saying so): another port, then.
+  let proc = null;
+  for (let attempt = 0; proc === null; attempt += 1) {
+    port = await freePort();
+    keep();
+    try {
+      proc = await launch();
+    } catch (e) {
+      if (attempt === 4 || !output.includes(`cannot serve on 127.0.0.1:${port}`)) throw e;
+    }
+  }
   return {
     url: `http://127.0.0.1:${port}/`,
     project,

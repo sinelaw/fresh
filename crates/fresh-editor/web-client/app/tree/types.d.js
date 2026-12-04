@@ -21,7 +21,7 @@
  *   movementX: Number, movementY: Number, button: Number, buttons: Number, pointerId: Number, pointerType: String, isPrimary: Boolean,
  *   deltaX: Number, deltaY: Number, key: String, code: String,
  *   shiftKey: Boolean, ctrlKey: Boolean, metaKey: Boolean, altKey: Boolean, repeat: Boolean, timeStamp: Number,
- *   detail: Number, typing: Boolean, terminal: Boolean, onControl: Boolean, value: String, checked: Boolean,
+ *   detail: Number, typing: Boolean, terminal: Boolean, onControl: Boolean, value: String, checked: Boolean, caret: Number,
  *   first: Boolean, inside: Boolean,
  *   targetLeft: Number, targetTop: Number, targetWidth: Number, targetHeight: Number,
  *   scrollLeft: Number, scrollTop: Number,

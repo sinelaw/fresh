@@ -7,6 +7,7 @@
 
 import { rpc, attempt, clientId, connectEvents, failure, onFailure } from "./rpc.js";
 import { shiftRange } from "./decor.js";
+import { plainStyle } from "./paint.js";
 import { byteLen, codePoints } from "./utf8.js";
 import { shownFrom, baseName } from "./paths.js";
 import { plural, interpolate } from "./words.js";
@@ -14,6 +15,7 @@ import { hostText } from "./hosts.js";
 import { fileBuffer, virtualBuffer, terminalOf, ENSURE_AFTER, synced, whenSynced, opsSince, filePath, untitledNumber } from "./buffer.js";
 import { Pane, View, copyTab, selecting, sel, showsLineNumbers } from "./view.js";
 import { drawsDocument } from "./doc.js";
+import { pictures } from "./pictures.js";
 import { Editing, put, KEEP, heldTexts, lineAt, addCursorVertical, shrinkSelection, unfoldAll, selectLine, foldAll, blockSelect, toggleFold } from "./editing.js";
 import { THEME } from "./highlight.js";
 import { sashView, clamp } from "./sash.js";
@@ -23,6 +25,7 @@ import { boxOf } from "./menu.js";
 
 import { asCommand, asArgCommand } from "./commands.js";
 import { listOf, found, some, none } from "./maybe.js";
+import { syncRows, syncMap, syncFlatRows } from "./wasm.js";
 import { bufferHandle } from "./host.js";
 import { action, actionOf, SEPARATOR } from "./menu.js";
 import { cmd as menuRow, SEP, COMPOSE_TOGGLE } from "./menubar.js";
@@ -44,6 +47,7 @@ import { UnsavedMarks } from "./unsaved.js";
 import { ViewStates } from "./view_state.js";
 import { Chrome } from "./chrome.js";
 import { WidgetPanels } from "./widgets.js";
+import { WidgetRuntime } from "./widget_runtime.js";
 import { Composites } from "./composite.js";
 
 
@@ -66,6 +70,13 @@ function positionIn(L, i, pos) {
 // A line of the log as a virtual buffer's entry.
 /** function logEntry(line: String) => Entry */
 function logEntry(line) { return { text: line + "\n", props: {}, style: null, inline: [] }; }
+// A styled range of a text the server laid out (the editor's manual) as a
+// part of its entry.
+/** function styledPart(r: StyledRange) => EntryPart */
+function styledPart(r) {
+  const style = { ...plainStyle(r.fg, r.bg), bold: r.bold, italic: r.italic, underline: r.underline, reverse: r.reverse, strike: r.strike };
+  return { start: r.start, end: r.end, style, props: {} };
+}
 
 // A process's exit (types/fresh.d.js ProcResult).
 /** function procResult(code: Number | Null, stdout: String, stderr: String) => ProcResult */
@@ -92,7 +103,7 @@ function noStatus() { return {}; }
 function failedServer(why) { return { kind: "failed", why }; }
 // Whether the keyboard is in a panel or the palette.
 /** function keyboardInPanel() => Boolean */
-function keyboardInPanel() { return listOf(document.activeElement).some((a) => a.closest(".panel, #prompt") !== null); }
+function keyboardInPanel() { return listOf(document.activeElement).some((a) => a.closest(".panel, .float-box, #prompt") !== null); }
 // Whether a language's server may be asked (not stopped, nor failed).
 /** function serverUp(s: LspState | Undefined) => Boolean */
 function serverUp(s) { return s === undefined || s.kind === "running"; }
@@ -105,6 +116,9 @@ function noExits() { return new Map(); }
 // buffer of no mode, or a key it leaves alone).
 /** function noModes() => Map<String, ModeKey[]> */
 function noModes() { return new Map(); }
+// The editor's mode of its help buffers (`HELP_PANEL_MODE`).
+/** const HELP_MODE: String */
+const HELP_MODE = "special";
 
 // A promise settled later, as what `settle` is given settles.
 /** type Deferred<T> = {promise: Promise<T>, settle: (Promise<T>) => Undefined} */
@@ -133,6 +147,13 @@ function modeKey(modes, mode, k) { return mode === null ? undefined : (modes.get
 
 /** function spot(remember: () => Undefined, restore: () => Undefined) => Spot */
 function spot(remember, restore) { return { remember, restore }; }
+// Link `k`'s anchors from split `pane`'s side: each [pane's line, the
+// other split's].
+/** function anchorsFrom(k: ScrollLink, pane: Pane) => Number[][] */
+function anchorsFrom(k, pane) {
+  const anchors = k.anchors();
+  return k.a === pane ? anchors : anchors.map((a) => [a[1], a[0]]);
+}
 
 
 export async function scrollToFraction(pane, f) {
@@ -223,7 +244,8 @@ export class App {
     this.hoverProviders = [];
     this.history = { back: [], fwd: [] };
     this.scrollDriver = []; // the split the pointer scrolled last, if any (syncScroll)
-    this.scrollLinks = []; // [{a, b, aToB, bToA}]: splits scrolled together
+    /** this.scrollLinks: ScrollLink[] */
+    this.scrollLinks = []; // splits scrolled together
     this.killRing = [];
     this.metrics = { cw: 8, lh: 18 };
     this.status = "";
@@ -304,6 +326,9 @@ export class App {
     // (widgets.js): each one's events to its own plugin.
     /** this.widgetPanels: WidgetPanels */
     this.widgetPanels = c.widgetPanels;
+    // The plugins' own panels, drawn here (widget_runtime.js).
+    /** this.runtime: WidgetRuntime */
+    this.runtime = c.runtime;
     // The plugins' composite buffers, which the server lays out
     // (composite.js).
     /** this.composites: Composites */
@@ -364,6 +389,9 @@ export class App {
     const pane = new Pane(c.paneEditor);
     this.layoutTree = leaf(pane);
     this.activePane = pane;
+    // The splits by when they were last made active, the latest first.
+    /** this.focusOrder: Pane[] */
+    this.focusOrder = [pane];
   }
 
   // Wire the parts up, load the plugins and put the workspace's layout back.
@@ -416,7 +444,7 @@ export class App {
     document.addEventListener("visibilitychange", () => { if (document.hidden) { this.memory.remember(); this.session.flush(); this.viewStates.flush(); } });
     this.host.emit("app.ready");
     if (open) await this.files.open(open, { line: null, column: 1, place: "tab", preview: null, focus: true });
-    this.focusPane(this.activePane);
+    this.activate(this.activePane);
     // The window restored: the editor's plugins' `ready`.
     this.editorPlugins.ready();
   }
@@ -643,12 +671,33 @@ export class App {
     const pos = v.primary.pos, top = v.top;
     return [spot(() => { this.pushHistory(v, pos); }, () => { v.setTop(top); this.editing.place(v.pane, pos, false); })];
   }
-  focusPane(p) {
+  // Split `p` made the active one, the keyboard to it unless a panel or
+  // the palette has it (opened while the window was being restored).
+  /** method activate(p: Pane) => Undefined */
+  activate(p) { this.makeActive(p, !keyboardInPanel()); }
+  // Split `p` made the active one, with the keyboard.
+  /** method focusPane(p: Pane) => Undefined */
+  focusPane(p) { this.makeActive(p, true); }
+  // The split a file opens in: the active one, unless that is the utility
+  // dock, which holds the plugins' panels and not files — then the split
+  // last active that is not, else the first that is not (as the editor's
+  // `redirect_active_split_away_from_dock_if_needed`).
+  /** method fileTarget() => Pane */
+  fileTarget() {
+    const p = this.activePane;
+    if (!p.dock) return p;
+    const live = this.panes();
+    return [...this.focusOrder.filter((x) => live.includes(x)), ...live].find((x) => !x.dock) ?? p;
+  }
+  /** method makeActive(p: Pane, keyboard: Boolean) => Undefined */
+  makeActive(p, keyboard) {
     this.scrollDriver = [];
     const changed = this.activePane !== p;
     this.activePane = p;
+    const live = this.panes();
+    this.focusOrder = [p, ...this.focusOrder.filter((x) => x !== p && live.includes(x))];
     this.chrome.mark();
-    this.giveKeyboard(p);
+    if (keyboard) this.giveKeyboard(p);
     // A maximized split gives way to the one focused.
     if (this.maximized.length > 0 && !this.maximized.includes(p)) { this.maximized = [p]; this.showMaximized(); }
     if (changed) { this.renderAll(); for (const v of p.shown) this.bufferEvent("buffer.activated", v.buf, [], false); }
@@ -908,8 +957,11 @@ export class App {
   // terminal, any other to the editor.
   giveKeyboard(p) {
     const terms = p.shown.filter((v) => terminalOf(v.buf.source).length > 0);
-    if (terms.length > 0) terms.forEach((v) => { terminalOf(v.buf.source).forEach((id) => { this.terminals.focus(id); }); });
-    else { this.terminals.unfocus(); this.input.focus({ preventScroll: true }); }
+    if (terms.length > 0) { terms.forEach((v) => { terminalOf(v.buf.source).forEach((id) => { this.terminals.focus(id); }); }); return; }
+    this.terminals.unfocus();
+    // A plugin's panel shown takes it.
+    for (const panel of p.shown.flatMap((v) => this.runtime.ofBuffer(v.buf.id))) { panel.takeKeyboard(); return; }
+    this.input.focus({ preventScroll: true });
   }
   onViewShown(pane, v) {
     // A tab a group is shown in shows the group.
@@ -982,15 +1034,42 @@ export class App {
 
   // ------------------------------------------------------------- scrolling together
 
+  // Two splits scrolled together (`linkScroll`): the anchors pairing
+  // their lines, each [a's line, b's], and where the last row sync left
+  // them (`syncRows`; none yet): the split that led, its top, and the top
+  // it gave the other.
+  /** type ScrollLink = {
+   *   a: Pane,
+   *   b: Pane,
+   *   anchors: () => Number[][],
+   *   last: RowSync | Null,
+   *   waiting: Boolean,
+   * } */
+  /** type RowSync = {driver: Pane, driverTop: Number, partnerTop: Number} */
+
   // After split `pane` drew view `v`: when it leads (the focused split, or
-  // one the pointer scrolled since), the other splits follow the line at
-  // its top — a split linked to it (a plugin's scroll-sync group: a
-  // comparison's two sides, or one file's source beside its document)
-  // always, through the link's line mapping (both held whole), whatever
-  // either is drawn as; else one showing the same buffer in source while
-  // Scroll Sync is on (the editor's same-buffer sync).
+  // one the pointer scrolled since), the other splits follow it — a split
+  // linked to it (a plugin's scroll-sync group) always, both held whole:
+  // one showing the same buffer (a file's source beside its document)
+  // lined up in visual rows (`syncRows`; a document not yet measured
+  // through waits, and the leader's sync runs again once it is drawn), a
+  // comparison's other side row
+  // for row, filler rows counted (`syncFlat`), or where either is wrapped
+  // or folded through the link's line mapping (the editor's, `syncMap`),
+  // at the line at its top; else one showing the same buffer in source
+  // while Scroll Sync is on (the editor's same-buffer sync), at the same
+  // top.
   syncScroll(pane, v) {
-    if (pane !== (this.scrollDriver.at(0) ?? this.activePane)) return;
+    const leader = this.scrollDriver.at(0) ?? this.activePane;
+    if (pane !== leader) {
+      // A follower drawn that the leader's sync waited for: it again.
+      for (const k of this.scrollLinks) {
+        if (!k.waiting || !((k.a === pane && k.b === leader) || (k.b === pane && k.a === leader))) continue;
+        k.waiting = false;
+        for (const lv of leader.shown) if (lv.buf === v.buf) this.syncScroll(leader, lv);
+      }
+      return;
+    }
     for (const L of listOf(v.buf.text)) {
       const line = L.indexOf(v.top);
       if (line < 0) return;
@@ -999,8 +1078,13 @@ export class App {
         for (const w of p.shown) {
           for (const M of listOf(w.buf.text)) {
             const links = this.scrollLinks.filter((k) => (k.a === pane && k.b === p) || (k.b === pane && k.a === p));
+            if (w.buf === v.buf && v.buf.full && links.length > 0) {
+              for (const k of links.slice(0, 1)) k.waiting = !this.syncRows(k, pane, v, p, w);
+              continue;
+            }
+            if (w.buf !== v.buf && links.slice(0, 1).some((k) => this.syncFlat(k, pane, v, p, w))) continue;
             const tops = links.length > 0
-              ? links.slice(0, v.buf.full && w.buf.full ? 1 : 0).map((k) => M.starts[Math.max(0, Math.min(M.count - 1, k.a === pane ? k.aToB(line) : k.bToA(line)))])
+              ? links.slice(0, v.buf.full && w.buf.full ? 1 : 0).map((k) => M.starts[Math.max(0, Math.min(M.count - 1, syncMap(this.wasm, anchorsFrom(k, pane), line)))])
               : w.buf === v.buf && v.mode === "source" && w.mode === "source" && this.settings.flags.scroll_sync === true ? [v.top] : [];
             // (A linked follower at that line already, scrolled into it,
             // stays: a link maps lines.)
@@ -1011,17 +1095,65 @@ export class App {
       }
     }
   }
-  // Scroll splits `a` and `b` together through a line mapping (each
-  // function takes a line of the buffer one shows and gives the other's);
-  // returns the undo.
-  /** method linkScroll(
-   *   a: Pane,
-   *   b: Pane,
-   *   aToB: (Number) => Number,
-   *   bToA: (Number) => Number,
-   * ) => () => Undefined */
-  linkScroll(a, b, aToB, bToA) {
-    const link = { a, b, aToB, bToA };
+  // Link `k`'s two splits, showing one text laid out differently, lined
+  // up in visual rows as the editor lines its same-buffer pairs up
+  // (fresh-core `scroll_sync::partner_top`, through wasm.js `syncRows`):
+  // `pane` (showing `v`) and `p` (showing `w`). The one that moved since
+  // the last sync leads, else the one that led then; the other follows,
+  // never against the scroll. Whether both panes' rows were had (not for a
+  // document not measured through yet: the line mapping does then).
+  /** method syncRows(k: ScrollLink, pane: Pane, v: View, p: Pane, w: View) => Boolean */
+  syncRows(k, pane, v, p, w) {
+    for (const a of pane.syncSide(v)) {
+      for (const o of p.syncSide(w)) {
+        const activeLeads = listOf(k.last).every((l) => (l.driver === pane ? a.top !== l.driverTop || o.top === l.partnerTop : a.top !== l.partnerTop));
+        const driver = activeLeads ? pane : p, partner = activeLeads ? p : pane;
+        const d = activeLeads ? a : o, q = activeLeads ? o : a, shown = activeLeads ? w : v;
+        // (The leader's last tops, when it led the last sync too and has
+        // moved since: what "against the scroll" is measured from.)
+        const previous = listOf(k.last).filter((l) => l.driver === driver && l.driverTop !== d.top).map((l) => [l.driverTop, l.partnerTop]);
+        const leftLeads = k.a === driver;
+        const target = leftLeads ? syncRows(this.wasm, d, q, true, previous) : syncRows(this.wasm, q, d, false, previous);
+        let now = q.top;
+        if (target !== q.top) {
+          now = partner.syncTo(shown, target);
+          partner.scheduleRender();
+        }
+        k.last = some({ driver, driverTop: d.top, partnerTop: now });
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Link `k`'s two splits showing two texts (a comparison), unwrapped,
+  // lined up row for row as the editor lines them up, their filler rows
+  // counted (fresh-core `scroll_sync::flat_partner_top`, through wasm.js
+  // `syncFlatRows`): `p` (showing `w`) follows `pane` (showing `v`), its
+  // top inside its fillers where the rows say. Whether both panes are laid
+  // out so (not wrapped, folded or composed; held whole).
+  /** method syncFlat(k: ScrollLink, pane: Pane, v: View, p: Pane, w: View) => Boolean */
+  syncFlat(k, pane, v, p, w) {
+    for (const a of pane.flatSide(v)) {
+      for (const o of p.flatSide(w)) {
+        const to = syncFlatRows(this.wasm, anchorsFrom(k, pane), a, o);
+        if (to.row !== o.top) {
+          p.flatTo(w, to.line, to.into);
+          p.scheduleRender();
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Scroll splits `a` and `b` together through `anchors`, which pair the
+  // lines of the buffers they show, each [a's line, b's], ordered by a's
+  // (none: the origin); returns the undo.
+  /** method linkScroll(a: Pane, b: Pane, anchors: () => Number[][]) => () => Undefined */
+  linkScroll(a, b, anchors) {
+    /** const link: ScrollLink */
+    const link = { a, b, anchors, last: none(), waiting: false };
     this.scrollLinks.push(link);
     return () => { this.scrollLinks = this.scrollLinks.filter((k) => k !== link); };
   }
@@ -1178,15 +1310,23 @@ export class App {
   // started, or kept when its last client let it go), each in a tab, as
   // the editor shows them at startup: a file's, an untitled document's,
   // and an unsaved copy of a file that changed on disk since, said in the
-  // status bar.
+  // status bar. Each goes behind as it comes, and one is shown only if the
+  // split shows nothing: what the user opened while they were loading stays
+  // in front (as the remembered tabs do: layout_memory.js).
   /** method showUnshown() => Promise<Undefined> */
   async showUnshown() {
     /** const docs: UnshownDoc[] */
     const docs = (await rpc("doc.unshown", {})).docs;
+    /** const place: (Buffer) => Undefined */
+    const place = (b) => {
+      const pane = this.tabHost(this.activePane);
+      if (pane.shown.length === 0) this.showBuffer(b, "tab", { preview: null, focus: false });
+      else pane.behind(b);
+    };
     for (const d of docs) {
       try {
-        for (const path of listOf(d.path)) this.showBuffer(await this.loadFile(path), "tab", { preview: null, focus: false });
-        for (const n of listOf(d.untitled)) this.showBuffer(await this.loadUntitled(n), "tab", { preview: null, focus: false });
+        for (const path of listOf(d.path)) place(await this.loadFile(path));
+        for (const n of listOf(d.untitled)) place(await this.loadUntitled(n));
       } catch (e) { this.report(`unsaved document: ${failure(e)}`); }
       for (const from of listOf(d.copy_of)) this.setStatus(`${from} changed on disk; its unsaved changes are in a copy beside it`);
     }
@@ -1316,6 +1456,34 @@ export class App {
     if (name === "keymapDefault") return this.settings.keymap === "default";
     if (name === "keymapEmacs") return this.settings.keymap === "emacs";
     return false;
+  }
+
+  // The editor's menu context key `name` (`context_keys`: what a plugin's
+  // menu row names for its check and for when it is enabled), as this
+  // client has it, of the active split's tab as the editor's is of its
+  // active buffer: a list of at most one (none: a key it has no value for).
+  // The left dock's (`dock`) and the explorer's are the page's (main.js).
+  /** method menuContext(name: String) => Boolean[] */
+  menuContext(name) {
+    const v = this.activePane.shown;
+    // A tab of a document: not a terminal's, nor a plugin's buffer.
+    const text = v.filter((x) => !x.buf.isVirtual);
+    const keymap = name.startsWith("keymap_") ? [name.slice("keymap_".length).replace("_", "-")] : [];
+    for (const k of keymap) if (["default", "emacs", "vscode", "macos", "macos-gui"].includes(k)) return [this.settings.keymap === k];
+    switch (name) {
+      case "has_buffer": return [v.length > 0];
+      case "has_text_buffer": return [text.length > 0];
+      case "can_edit": return [text.some((x) => !x.buf.readOnly)];
+      case "can_save": return [text.some((x) => x.buf.modified)];
+      case "can_save_all": return [[...this.buffers.values()].some((b) => b.modified)];
+      case "can_revert": return [text.some((x) => filePath(x.buf.origin).length > 0)];
+      case "has_selection": return [v.some((x) => sel(x.primary) !== null)];
+      case "line_numbers": return [this.stateOn("lineNumbers")];
+      case "line_wrap": return [this.stateOn("wrap")];
+      case "page_view": case "compose_mode": return [this.stateOn("compose")];
+      case "inlay_hints": case "scroll_sync": return [this.settings.flags[name] === true];
+      default: return [];
+    }
   }
 
   // The open files, and the problems the language servers found in them.
@@ -1628,6 +1796,7 @@ export class App {
       else this.placeDiagnostics(b, ev);
       return;
     }
+    if (ev.ev === "search.found") { this.editorPlugins.searchFound(ev); return; }
     if (ev.ev === "term.data") { this.terminals.onEvent(ev); return; }
     if (ev.ev === "term.exit") { this.terminals.onEvent(ev); return; }
     if (ev.ev === "term.size") { this.terminals.onEvent(ev); return; }
@@ -1677,6 +1846,9 @@ export class App {
       return;
     }
     if (ev.ev === "fs.changed") {
+      // A picture of the file read before is read again when it is next
+      // drawn (its watcher, a plugin following the file, draws it again).
+      pictures.changed(ev.path);
       this.watches.get(ev.watch)?.(ev.path);
       return;
     }
@@ -1786,7 +1958,7 @@ export class App {
   applyTheme(key, vars) {
     for (const [k, v] of Object.entries(vars)) document.documentElement.style.setProperty(k, v);
     this.terminals.applyTheme();
-    if (key !== this.themeKey) { this.themeKey = key; this.widgetPanels.retheme(key); }
+    if (key !== this.themeKey) { this.themeKey = key; this.widgetPanels.retheme(key); this.host.emit("theme.changed"); }
   }
 
   // What the top bar says of the keys: its hint, and the tooltips of the
@@ -1984,6 +2156,21 @@ export class App {
     cmd("workspace.trust", "Workspace: Trust (allow processes, terminals and language servers)", async () => {
       if (this.trusted) { this.setStatus("The workspace is trusted"); return; }
       await rpc("workspace.trust", {});
+    });
+    // The editor's manual (its Help, `show_help`), as the server lays it
+    // out (its escape codes read as the editor reads them, as styles), in
+    // the read-only buffer the editor shows it in, of the editor's help
+    // mode: `q` closes the tab, the other keys are the buffer's own. One
+    // open already is shown again.
+    this.modes.set(HELP_MODE, [{ key: "q", run: () => { this.run("view.closeTab", undefined); }, shortcut: false, on: [] }]);
+    cmd("help.manual", "Help: Show Manual", async () => {
+      /** const manual: HelpManual */
+      const manual = await rpc("help.manual", {});
+      for (const b of [...this.buffers.values()].filter((x) => x.isVirtual && x.name === manual.name).slice(0, 1)) { this.showInTab(b); return; }
+      this.createVirtual({
+        name: manual.name, entries: [{ text: manual.text, props: {}, style: null, inline: manual.styles.map(styledPart) }],
+        mode: HELP_MODE, readOnly: true, language: null, keep: false, place: "tab", lineNumbers: false,
+      });
     });
     cmd("help.log", "Show Log", () => this.createVirtual({
       name: "*Log*", entries: this.log.map(logEntry),
