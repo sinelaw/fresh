@@ -41,7 +41,7 @@ const PICTURE_ORDER = -2147483648;
 
 // The editor's plugins that run here.
 /** const RUNS: Set<String> */
-export const RUNS = new Set(["git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel", "git_log", "compare_files", "code-tour", "markdown_compose", "markdown_toc"]);
+export const RUNS = new Set(["git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel", "git_log", "compare_files", "code-tour", "markdown_compose", "markdown_toc", "image_viewer"]);
 
 // The window a plugin runs in: the workspace this client views (the
 // editor's windows are the server's workspaces). Plugins run only in one.
@@ -1782,6 +1782,29 @@ export class EditorPlugins {
         if (!choices.includes(d.value)) throw new Error(`defineConfigEnum("${name}"): \`default\` must be one of ${JSON.stringify(choices)}`);
         const set = declare(name, d.value);
         return typeof set === "string" && choices.includes(set) ? set : d.value;
+      },
+      defineConfigString: (name, options) => {
+        const d = fieldOf(configOptions("defineConfigString", name, options, ["default", "description"]), "default");
+        if (d.kind !== "string") throw new Error(`defineConfigString("${name}"): \`default\` (string) is required`);
+        const set = declare(name, d.value);
+        return typeof set === "string" ? set : d.value;
+      },
+      defineConfigStringArray: (name, options) => {
+        const d = fieldOf(configOptions("defineConfigStringArray", name, options, ["default", "description"]), "default");
+        if (d.kind !== "list") throw new Error(`defineConfigStringArray("${name}"): \`default\` (string[]) is required`);
+        /** const strings: String[] */
+        const strings = [];
+        /** const given: Json[] */
+        const given = [];
+        for (const v of d.items) {
+          const w = viewOf(v);
+          if (w.kind !== "string") throw new Error(`defineConfigStringArray("${name}"): \`default\` entries must all be strings`);
+          strings.push(w.value);
+          given.push(w.value);
+        }
+        // The user's list, its strings (one that is not a list: the default).
+        const set = viewOf(fromJson(declare(name, given)));
+        return set.kind === "list" ? set.items.flatMap((x) => { const e = viewOf(x); return e.kind === "string" ? [e.value] : []; }) : strings;
       },
       getPluginConfig,
       // The editor's windows: the server's workspaces (this client's the

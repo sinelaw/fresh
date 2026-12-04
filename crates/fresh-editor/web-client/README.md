@@ -203,7 +203,8 @@ which replaced `markdown.js`'s compose view; `markdown_toc`, a Markdown
 file's headings in a section of the sidebar (`mountSidebarSection`: its
 body laid out by the server as the editor lays out a section's, placed
 by `sections.js` under the client's own sidebar panels, shown while its
-buffer is the active one), which replaced `markdown_contents.js`), and a
+buffer is the active one), which replaced `markdown_contents.js`;
+`image_viewer`, an image file opened as its picture, below), and a
 client plugin that does what one of those does is removed.
 
 `markdown_compose` is the one Markdown parser, and draws for both clients
@@ -221,7 +222,16 @@ with document lines is drawn by `app/js/doc.js` as a web document, in a
 proportional font: sized headings (setext ones too, their underline
 hidden), paragraphs the browser wraps, lists laid out at their source
 columns, quotes, code blocks in the editor's font with their language,
-HTML tables, folding by section. There the blocks take the place of the
+HTML tables, folding by section. An image on a line of its own (`kind:
+"image"`, its file in `src`) is its picture, read through the server
+(`fs.read_bytes`, `app/js/pictures.js`) and drawn at its natural size, no
+wider than the document; a URL is not fetched (its line names it, as the
+terminal editor's does), and while the picture is read, when it cannot
+be, or while a cursor is on the line, the line's text is drawn. A code
+block a program drew (a mermaid diagram, math: its `drawing`) is the rows
+the program drew, as the terminal editor draws them, unless it is folded
+or a cursor is in it; with the renderer missing, those rows are the
+editor's message saying so. There the blocks take the place of the
 compose-only conceals, soft breaks, virtual lines and virtual text (any
 plugin's, by that rule, not by plugin); overlays still style the text,
 and a line's markup shows as written, dim, while a cursor is on it. No
@@ -256,7 +266,12 @@ widget panels (`mountWidgetPanel`, `setPromptToolbar`) are the server's to
 lay out and run (`widget.*`, below): `app/js/widgets.js` draws the cells it
 answers, in place of the buffer's text or under the prompt, and sends the
 pointer, keys and typed text back; the events go to the owning plugin's
-`widget_event` hook. `getConfig` is the editor's configuration for the
+`widget_event` hook. A program's picture (`captureProgramImage`) is
+captured on the server as the editor captures it (`image.capture`), at
+this client's cell size in device pixels, and placed
+(`placeProgramImage`) over the blank virtual lines the editor adds for
+it: `app/js/view.js` draws it over the rows where the editor places it.
+`getConfig` is the editor's configuration for the
 workspace (`config.get`), and `getKeybindingLabel` the editor's labels
 (`keymap.get`'s `labels`, and a mode's from `keys.parse`). The editor's
 own marks of unsaved changes (a gutter bar and a scrollbar mark on each
@@ -359,7 +374,8 @@ Operations:
   dirs: [{name, path}]}`; a host is connected once and kept), and
   `machine.git` (`{host, path}`: whether git, run there, says the folder
   is in a work tree: `{repo, folder, toplevel}`)
-- `fs.list`, `fs.stat`, `fs.read`, `fs.write`, `fs.find` (`{query,
+- `fs.list`, `fs.stat`, `fs.read`, `fs.read_bytes` (`{path}`: the
+  file's bytes as they are, base64, `{data64}`; up to 16 MiB), `fs.write`, `fs.find` (`{query,
   hidden, dir}`: the editor's project listing, matched by its fuzzy matcher;
   `hidden` adds the hidden files git does not track; `dir` lists the files
   under that folder instead, by their paths in it), `fs.create`,
@@ -398,6 +414,13 @@ Operations:
   `proc.data` events `{proc, stream: "out"|"err", data}` (base64), then
   `proc.exit` `{proc, code}`; answers `{proc}`), `proc.write` (`{proc,
   data}`, base64, to its input) and `proc.close_stdin` (`{proc}`)
+- `image.capture` (`{program, args, cwd, cols, rows, cell: [w, h]}`: a
+  plugin's `captureProgramImage`; the program runs on the server's own
+  computer, as `proc.run` with `host`, in a terminal of `cols` × `rows`
+  no pane shows, under `editor.external_image_programs`,
+  `terminal.graphics` and the host's Workspace Trust; what it drew with
+  the kitty graphics protocol answers `{cols, rows, width, height,
+  png64}`, one PNG of the cells it took at `cell` pixels each)
 - `agent.open`: the editor's remote agent on the workspace's host as a
   piped process (answers `{proc}`; its first output line says it is
   ready), for a client that reaches the workspace's files and runs its
