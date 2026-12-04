@@ -593,6 +593,25 @@ impl Terms {
         }
     }
 
+    /// Send `signal` to every terminal's process group (each shell leads
+    /// one, with what it runs): how many groups it reached.
+    pub fn signal(&self, signal: &str) -> Result<usize> {
+        let pids: Vec<u32> = self
+            .map
+            .lock()
+            .unwrap()
+            .values()
+            .filter_map(|t| t.child.process_id())
+            .collect();
+        let mut sent = 0;
+        for pid in pids {
+            if crate::services::remote::signal_group(pid, signal).map_err(|e| anyhow!(e))? {
+                sent += 1;
+            }
+        }
+        Ok(sent)
+    }
+
     pub fn close_all(&self) {
         for id in self.ids() {
             self.close(id);

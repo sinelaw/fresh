@@ -448,6 +448,12 @@ impl Workspace {
         }
     }
 
+    /// Send `signal` to everything its terminals run: how many process
+    /// groups it reached.
+    pub fn signal(&self, signal: &str) -> Result<usize> {
+        self.terms.signal(signal)
+    }
+
     /// A viewer has seen what needed attention.
     pub fn seen(&self) {
         *self.attention.lock().unwrap() = None;

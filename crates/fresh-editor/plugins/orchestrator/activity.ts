@@ -66,10 +66,12 @@ export function scheduleOutputRefresh(ac: Activity, now: boolean): void {
   }
   if (ac.outputRefreshPending) return;
   ac.outputRefreshPending = true;
-  void editor.delay(wait).then(() => {
+  // A timer: the redraw is scheduled, not work in progress.
+  registerHandler("orchestrator_output_refresh", () => {
     ac.outputRefreshPending = false;
     run();
   });
+  editor.setTimeout(wait, "orchestrator_output_refresh");
 }
 
 // The workspace with stable id `stableId` has a new status from the server

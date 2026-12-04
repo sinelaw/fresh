@@ -1481,6 +1481,16 @@ impl Orchestrator {
         Ok(())
     }
 
+    /// The id of the open workspace `stable_id`.
+    pub fn workspace_id_of(&self, stable_id: &str) -> Option<u64> {
+        self.workspaces
+            .lock()
+            .unwrap()
+            .values()
+            .find(|s| s.meta().stable_id == stable_id)
+            .map(|s| s.id)
+    }
+
     /// An editor window saved its workspace `stable_id` in the registry,
     /// named `label`: the registry keeps it from now on (it stays listed
     /// when the window goes), under the window's name, with the server's
@@ -1960,12 +1970,29 @@ impl Orchestrator {
             // workspace enables them.
             "plugins.list" => {
                 self.known(client)?;
-                let _: msg::PluginsList = args(op, m)?;
+                let r: msg::PluginsList = args(op, m)?;
                 let Some(dirs) = self.directories() else {
                     fail!(Failed, "the editor's config folder cannot be found");
                 };
                 let config = self.config_for(&self.config_root(client));
-                serde_json::to_value(crate::workspace_server::host::plugins::list(&dirs, &config))?
+                serde_json::to_value(crate::workspace_server::host::plugins::list(
+                    &dirs,
+                    &config,
+                    r.file_launch,
+                ))?
+            }
+            "chrome.dock_open" => {
+                self.known(client)?;
+                let r: msg::ChromeDockOpen = args(op, m)?;
+                let Some(dirs) = self.directories() else {
+                    fail!(Failed, "the editor's data folder cannot be found");
+                };
+                crate::app::chrome::dock::remember_dock_open(
+                    &fresh_editor_core::model::filesystem::StdFileSystem,
+                    &dirs.data_dir,
+                    r.open,
+                );
+                json!(msg::Empty {})
             }
             // A picture a program draws (a plugin's `captureProgramImage`),
             // under the editor's configuration for the client's workspace.
@@ -2065,6 +2092,15 @@ impl Orchestrator {
                     json!(msg::Empty {})
                 }
             }
+            // A terminal in a workspace the client does not view.
+            "term.open" if m.get("workspace").is_some_and(|w| !w.is_null()) => {
+                self.known(client)?;
+                let r: msg::TermOpen = args(op, m)?;
+                let id = r.workspace.unwrap_or_default();
+                let w = self.workspaces.lock().unwrap().get(&id).cloned();
+                w.ok_or_else(|| err(Code::NotFound, format!("no workspace {id}")))?
+                    .dispatch(client, op, m)?
+            }
             // Seeing a workspace the client does not view.
             "workspace.seen" if m.get("workspace").is_some_and(|w| !w.is_null()) => {
                 self.known(client)?;
@@ -2074,6 +2110,23 @@ impl Orchestrator {
                 w.ok_or_else(|| err(Code::NotFound, format!("no workspace {id}")))?
                     .seen();
                 json!(msg::Empty {})
+            }
+            "workspace.forget" => {
+                self.known(client)?;
+                let r: msg::WorkspaceForget = args(op, m)?;
+                self.forget(Path::new(&r.root))?;
+                json!(msg::Empty {})
+            }
+            "workspace.signal" => {
+                self.known(client)?;
+                let r: msg::WorkspaceSignal = args(op, m)?;
+                let w = self.workspaces.lock().unwrap().get(&r.workspace).cloned();
+                let w =
+                    w.ok_or_else(|| err(Code::NotFound, format!("no workspace {}", r.workspace)))?;
+                let signalled = w
+                    .signal(&r.signal)
+                    .map_err(|e| err(Code::BadRequest, format!("{e:#}")))?;
+                json!(msg::Signalled { signalled })
             }
             "detection.load" => {
                 self.known(client)?;

@@ -327,7 +327,12 @@ pub struct ParsedKeys {
 /// one, in the order the editor loads them, compiled as the editor
 /// compiles them.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct PluginsList {}
+pub struct PluginsList {
+    /// The client was opened on a file rather than as a session: the dock
+    /// stays closed (`dock_open`).
+    #[serde(default, deserialize_with = "null_default")]
+    pub file_launch: bool,
+}
 request!(PluginsList, "plugins.list", Plugins);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -342,7 +347,20 @@ pub struct Plugins {
     /// (`editor.getHomeDir()`; `""`: none).
     #[serde(default)]
     pub home_dir: String,
+    /// Whether the dock opens at this launch, as the editor decides it: the
+    /// declaring plugin's manifest and setting, and whether the user left
+    /// it open (`chrome.dock_open`).
+    #[serde(default)]
+    pub dock_open: bool,
 }
+
+/// A session ends with the dock `open` or not: the next launch opens it as
+/// the user left it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChromeDockOpen {
+    pub open: bool,
+}
+request!(ChromeDockOpen, "chrome.dock_open", Empty);
 
 /// Read the rules that tell a terminal waits on the user again (the data
 /// folder's `orchestrator/detection-rules.json`), and, with `url`, download
@@ -911,6 +929,9 @@ pub struct TermOpen {
     /// The command that takes `command` up again later.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<String>,
+    /// Another workspace than the one the client views, to open it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<u64>,
 }
 
 fn default_cols() -> u16 {
@@ -2027,6 +2048,30 @@ pub struct WorkspaceSeen {
     pub workspace: Option<u64>,
 }
 request!(WorkspaceSeen, "workspace.seen", Empty);
+
+/// Forget every workspace kept at `root` on the server's machine that is
+/// not started: it is no longer listed, and the registry's files for the
+/// folder go.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceForget {
+    pub root: String,
+}
+request!(WorkspaceForget, "workspace.forget", Empty);
+
+/// Send `signal` (`SIGTERM`, `SIGKILL`, `SIGINT`, `SIGHUP`) to what
+/// workspace `workspace`'s terminals run; the terminals stay.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceSignal {
+    pub workspace: u64,
+    pub signal: String,
+}
+request!(WorkspaceSignal, "workspace.signal", Signalled);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Signalled {
+    /// The process groups it reached.
+    pub signalled: usize,
+}
 
 /// Close workspace `workspace`: its terminals and agents stop; `discard`
 /// its unsaved documents; `remove_worktree` the worktree made for it.

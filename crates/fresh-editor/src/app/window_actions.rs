@@ -613,24 +613,6 @@ impl crate::app::Editor {
         // or the explicit remote backend for born-attached sessions).
         self.adopt_active_window_authority(&previous_authority_label);
 
-        // Register the leader pid with the new window's
-        // process_groups so window-level signal operations reach
-        // the spawned group. Mirrors `create_plugin_terminal`'s
-        // registration in the active-target path of
-        // `handle_create_terminal`, but kept here because we
-        // bypass that dispatcher.
-        if let Some(pid) = self
-            .windows
-            .get(&id)
-            .and_then(|w| w.terminal_manager.get(terminal_id))
-            .and_then(|h| h.pid())
-        {
-            let pg_label = format!("terminal #{}", terminal_id.0);
-            if let Some(win) = self.windows.get_mut(&id) {
-                win.process_groups.register(pid, pg_label);
-            }
-        }
-
         // Size the newly-created window's PTYs (mirrors
         // `set_active_window`'s post-dive resize so the seeded terminal
         // renders into the right cell rect on its first frame). Route
@@ -1206,10 +1188,6 @@ impl crate::app::Editor {
         let ephemeral = src.ephemeral_terminals.remove(&terminal_id);
         let explicit_title = src.terminal_explicit_titles.remove(&buffer_id);
         let fg_name = src.terminal_fg_cache.remove(&buffer_id);
-        let pid = handle.pid();
-        if let Some(pid) = pid {
-            src.process_groups.forget(pid);
-        }
 
         let Some(tgt) = self.windows.get_mut(&target) else {
             return;
@@ -1244,10 +1222,6 @@ impl crate::app::Editor {
         }
         if let Some(n) = fg_name {
             tgt.terminal_fg_cache.insert(buffer_id, n);
-        }
-        if let Some(pid) = pid {
-            tgt.process_groups
-                .register(pid, format!("terminal #{}", new_id.0));
         }
     }
 

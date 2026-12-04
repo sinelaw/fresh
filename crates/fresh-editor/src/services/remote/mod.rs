@@ -33,7 +33,7 @@ pub use connection::{
 pub use connection::{ConnectionParams, SshConnection, SshError};
 pub use filesystem::RemoteFileSystem;
 pub use process_group::HostGroup;
-pub(crate) use process_group::{kill_group, lead_group};
+pub(crate) use process_group::{kill_group, lead_group, signal_group};
 pub use protocol::{
     decode_base64, encode_base64, ls_params, read_params, stat_params, sudo_write_params,
     write_params, AgentRequest, AgentResponse,
