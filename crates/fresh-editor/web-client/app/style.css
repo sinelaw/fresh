@@ -108,6 +108,9 @@ body {
 .gutter { position: absolute; left: 0; top: 0; z-index: 1; background: var(--bg); color: var(--faint); white-space: pre; user-select: none; text-align: right; }
 .text { position: absolute; top: 0; right: 12px; white-space: pre; user-select: none; }
 .carets { position: absolute; top: 0; right: 12px; pointer-events: none; }
+/* Programs' pictures over the rows (view.js renderPictures). */
+.pictures { position: absolute; top: 0; pointer-events: none; }
+.pictures .picture { position: absolute; left: 0; display: block; }
 .row { height: var(--lh); white-space: pre; overflow: hidden; }
 /* A cluster other than one printable ASCII character, in a box exactly its
    columns wide (--cw: a cell's width, set by the pane), so a fallback font
@@ -268,7 +271,7 @@ body {
 }
 .doc { display: none; }
 .surface.document .doc { display: block; position: absolute; top: 0; bottom: 0; left: 0; right: 12px; overflow: hidden; contain: strict; }
-.surface.document .gutter, .surface.document .text, .surface.document .carets, .surface.document .rulers { display: none; }
+.surface.document .gutter, .surface.document .text, .surface.document .carets, .surface.document .rulers, .surface.document .pictures { display: none; }
 .doc-content { position: relative; margin: 0 auto; padding: 10px 0 40px; font: var(--doc-size)/1.6 var(--doc-font); color: var(--fg); white-space: pre-wrap; overflow-wrap: break-word; user-select: none; will-change: transform; }
 .doc-carets { position: absolute; inset: 0; pointer-events: none; }
 /* The whole document laid out unseen, as drawn, for the scrollbar (doc.js). */

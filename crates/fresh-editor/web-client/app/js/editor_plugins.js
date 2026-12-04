@@ -26,10 +26,18 @@ import { insOp, delOp, movedRanges } from "./ot.js";
 import { byteLen } from "./utf8.js";
 import { Sections } from "./sections.js";
 import { textWidth } from "./clusters.js";
+import { plainStyle } from "./paint.js";
+import { bytesOf } from "./pictures.js";
 import { newScope, setEditor, runIn, handlerOf, callHook, callBare, newHandlerNames, nameHandler, handlerNamed, viewOf, parsed, fromJson } from "#plugin-scope";
 
 // The most rows a prompt's toolbar may wrap onto.
 const TOOLBAR_ROWS = 6;
+
+// Pictures programs drew kept for their handles (the editor's
+// `MAX_CAPTURED`); a placed picture's blank lines come first among its
+// line's lines below (the editor's `i32::MIN` priority).
+const PROGRAM_IMAGES = 512;
+const PICTURE_ORDER = -2147483648;
 
 // The editor's plugins that run here.
 /** const RUNS: Set<String> */
@@ -623,6 +631,12 @@ export class EditorPlugins {
     // they load and written back as it is set.
     /** this.globalState: Map<String, Map<String, PluginValue>> */
     this.globalState = new Map();
+    // Pictures programs drew (`captureProgramImage`), by handle, the least
+    // recently used first; past PROGRAM_IMAGES the oldest go, as the
+    // editor's do. A placed one stays shown (its placement holds its URL).
+    /** this.programImages: Map<Number, ProgramImage> */
+    this.programImages = new Map();
+    this.nextImage = 0;
     // The config fields the plugins declared (`defineConfigMap`): plugin ->
     // field -> its default.
     /** this.configDefaults: Map<String, Map<String, PluginValue>> */
@@ -1796,11 +1810,62 @@ export class EditorPlugins {
           then: (ok) => result.then(ok),
         };
       },
-      // Pictures drawn by programs in the terminal (kitty graphics): this
-      // client has no terminal to draw them in.
-      captureProgramImage: () => { throw new Error("captureProgramImage is not supported by this client"); },
-      placeProgramImage: () => { throw new Error("placeProgramImage is not supported by this client"); },
-      releaseProgramImage: () => { throw new Error("releaseProgramImage is not supported by this client"); },
+      // Pictures programs draw with the kitty graphics protocol, run on
+      // this computer (the server's) in a terminal no pane shows, as the
+      // editor runs them (`image.capture`), at this client's cell size in
+      // device pixels; each kept by a handle, as the editor keeps it, until
+      // it is let go (or pushed out). The program runs after the plugin's
+      // commands still being applied, as `spawnHostProcess` does.
+      captureProgramImage: (command, args, cols, rows) => {
+        const { cw, lh } = ed.metrics();
+        const dpr = window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+        const cell = [Math.max(1, Math.round(cw * dpr)), Math.max(1, Math.round(lh * dpr))];
+        return this.tail
+          .then(() => rpc("image.capture", { program: command, args: args ?? [], cols, rows, cell }))
+          .then((r) => {
+            const handle = ++this.nextImage;
+            const url = URL.createObjectURL(new Blob([bytesOf(r.png64)], { type: "image/png" }));
+            this.programImages.set(handle, { url, cols: r.cols, rows: r.rows, placed: false });
+            for (const [old, img] of this.programImages) {
+              if (this.programImages.size <= PROGRAM_IMAGES) break;
+              this.programImages.delete(old);
+              if (!img.placed) URL.revokeObjectURL(img.url);
+            }
+            return { handle, cols: r.cols, rows: r.rows };
+          });
+      },
+      // As the editor shows one: blank virtual lines under the line at
+      // `position` (one fewer when it covers the line's own row, at least
+      // one), first among the line's lines below, and the picture over
+      // them (view.js `renderPictures`); gone when they are cleared.
+      placeProgramImage: (bufferId, position, handle, namespace, composeOnly, overLine) => {
+        const img = this.programImages.get(handle);
+        if (img === undefined) { console.debug(`[${plugin}] placeProgramImage: no picture for handle ${handle}`); return false; }
+        // Used: the most recent now.
+        this.programImages.delete(handle);
+        this.programImages.set(handle, img);
+        for (const b of found(ed.buffer(bufferId))) {
+          const over = overLine === true, compose = composeOnly === true;
+          /** let first: Number[] */
+          let first = [];
+          for (let row = 0; row < Math.max(1, img.rows - (over ? 1 : 0)); row++) {
+            const id = b.decor.addLine({ ns: `vline:${namespace}`, pos: position, above: false, text: "", style: plainStyle(null, null), parts: [], when: compose ? "compose" : "always", order: PICTURE_ORDER + row, glyph: [] });
+            if (first.length === 0) first = [id];
+          }
+          for (const id of first) b.decor.placePicture(id, { url: img.url, cols: img.cols, rows: img.rows, overLine: over, compose });
+          img.placed = true;
+          ed.renderBuffer(bufferId);
+          return true;
+        }
+        return false;
+      },
+      releaseProgramImage: (handle) => {
+        for (const img of found(this.programImages.get(handle))) {
+          this.programImages.delete(handle);
+          if (!img.placed) URL.revokeObjectURL(img.url);
+        }
+        return true;
+      },
       pathJoin: joinArgs,
       pathDirname,
       pathBasename,

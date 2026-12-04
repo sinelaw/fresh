@@ -66,6 +66,8 @@ function noBreaks() { return new Map(); }
 function noPluginMarkers() { return new Map(); }
 /** function noDocLines() => Map<Number, HeldDocLine> */
 function noDocLines() { return new Map(); }
+/** function noPictures() => Map<Number, PlacedPicture> */
+function noPictures() { return new Map(); }
 // A conceal's or a break's activation scope's marker, by the item's.
 /** function noScopes() => Map<Number, Number> */
 function noScopes() { return new Map(); }
@@ -91,6 +93,9 @@ export class Decor {
     this.diags = noDiagnostics();
     this.pluginMarkers = noPluginMarkers();
     this.docLines = noDocLines();
+    // Programs' pictures (`placeProgramImage`), by the virtual line each
+    // is drawn from: a picture whose line is gone is gone.
+    this.pictures = noPictures();
     this.markerKeys = noKeys();
     this.namespaces = noNamespaces();
     this.gen = 0; // bumped on every change
@@ -310,7 +315,25 @@ export class Decor {
     return false;
   }
   addInline(t) { this.layoutGen++; const id = this.markers.point(t.pos, t.side === "before" ? RIGHT : LEFT); this.inlines.set(id, t); this.joined(t.ns, id); this.touched(t.pos, t.pos); }
-  addLine(l) { this.layoutGen++; const id = this.markers.point(l.pos, LEFT); this.lines.set(id, l); this.joined(l.ns, id); this.touched(l.pos, l.pos); }
+  // (Its id: what a picture over it is placed by.)
+  /** method addLine(l: VirtualLine) => Number */
+  addLine(l) { this.layoutGen++; const id = this.markers.point(l.pos, LEFT); this.lines.set(id, l); this.joined(l.ns, id); this.touched(l.pos, l.pos); return id; }
+  // A program's picture `p`, drawn from virtual line `id` (its first
+  // blank row) down.
+  /** method placePicture(id: Number, p: PlacedPicture) => Undefined */
+  placePicture(id, p) {
+    if (!this.lines.has(id)) return;
+    this.pictures.set(id, p);
+    const at = this.markers.get(id);
+    this.touched(at.start, at.end);
+  }
+  // The pictures whose line is still there, each at its line's place now
+  // (the others let go).
+  /** method picturesShown() => ShownPicture[] */
+  picturesShown() {
+    for (const id of [...this.pictures.keys()]) if (!this.lines.has(id)) this.pictures.delete(id);
+    return [...this.pictures].map(([id, p]) => ({ pos: this.markers.get(id).start, picture: p }));
+  }
   addGutter(g) { const id = this.markers.point(g.start, LEFT); this.gutters.set(id, g); this.joined(g.ns, id); }
   // A document line at byte `ls` (`d`: its declaration, checked by the
   // caller), in namespace `ns`.

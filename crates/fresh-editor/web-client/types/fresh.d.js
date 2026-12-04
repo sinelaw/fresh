@@ -647,6 +647,22 @@
  *   when: String,
  *   glyph: GutterGlyph[],
  * } */
+// A program's picture over a buffer's rows (`placeProgramImage`): its
+// image (an object URL), the cells it takes, whether it covers its line's
+// own row too (then it steps aside while a cursor is on the line), and
+// whether only a compose view draws it (as it does its blank lines); as
+// shown, at its line's place.
+/** type PlacedPicture = {
+ *   url: String,
+ *   cols: Number,
+ *   rows: Number,
+ *   overLine: Boolean,
+ *   compose: Boolean,
+ * } */
+/** type ShownPicture = {pos: Number, picture: PlacedPicture} */
+// A picture a program drew, as a plugin's handle keeps it: its image (an
+// object URL), its size in cells, and whether it was placed.
+/** type ProgramImage = {url: String, cols: Number, rows: Number, placed: Boolean} */
 // A virtual line's mark in the gutter (at most one): its text and colour
 // (none: the line numbers').
 /** type GutterGlyph = {text: String, color: Color | Null} */

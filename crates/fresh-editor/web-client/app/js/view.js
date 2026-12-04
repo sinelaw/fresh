@@ -357,6 +357,8 @@ export class Pane {
     this.gutterEl = div("gutter", []);
     this.textEl = div("text", []);
     this.caretsEl = div("carets", []);
+    // Programs' pictures over the rows (`placeProgramImage`).
+    this.picturesEl = div("pictures", []);
     this.marksEl = div("marks", []);
     this.thumbEl = div("thumb", []);
     this.scrollbarEl = div("scrollbar", [this.marksEl, this.thumbEl]);
@@ -369,7 +371,7 @@ export class Pane {
     // A compose view whose buffer declares its document lines is drawn as
     // a document instead of rows (doc.js).
     this.doc = new DocView();
-    this.surfaceEl = div("surface", [this.rulersEl, this.gutterEl, this.textEl, this.caretsEl, this.doc.el, this.scrollbarEl, this.panelEl]);
+    this.surfaceEl = div("surface", [this.rulersEl, this.gutterEl, this.textEl, this.picturesEl, this.caretsEl, this.doc.el, this.scrollbarEl, this.panelEl]);
     // The panel drawn in `panelEl` (a list of at most one).
     /** this.panelShown: WidgetPanel[] */
     this.panelShown = [];
@@ -382,7 +384,7 @@ export class Pane {
     // carets' HTML.
     this.rowsDrawn = [];
     this.gutterDrawn = [];
-    this.drawn = { rulers: "", carets: "", cw: 0 };
+    this.drawn = { rulers: "", carets: "", pictures: "", cw: 0 };
     // Sizes come from a ResizeObserver, never read while drawing: reading
     // layout after writing rows would force a synchronous reflow.
     this.size = { w: 0, h: 0, sb: 0 };
@@ -814,6 +816,8 @@ export class Pane {
     this.textEl.textContent = "";
     this.gutterEl.textContent = "";
     this.caretsEl.textContent = "";
+    this.picturesEl.textContent = "";
+    this.drawn.pictures = "";
     this.rowsDrawn = [];
     this.gutterDrawn = [];
     this.rows = [];
@@ -987,6 +991,7 @@ export class Pane {
       }
     }
     if (this.drawn.carets !== html) { this.caretsEl.innerHTML = html; this.drawn.carets = html; }
+    this.renderPictures(v, rows, (g.gutter + g.margin) * cw, cw, lh);
     this.finishRender(v, g);
     this.indexLater(v);
   }
@@ -1014,6 +1019,37 @@ export class Pane {
     const drawnLines = this.doc.lineY.map((t) => t.line);
     for (const first of drawnLines.slice(0, 1)) this.editor.wantColours(v.buf, first, drawnLines[drawnLines.length - 1] + 1);
     this.finishRender(v, g);
+  }
+
+  // Programs' pictures in view `v`'s buffer (`placeProgramImage`), as the
+  // editor paints them (`buffer_images.rs`): each from its line's text
+  // rows down over its blank virtual lines (from its line's own first row
+  // when it covers the line, unless a cursor is on the line), at the left
+  // of the text, `cols` × `rows` cells. One whose rows are not all drawn
+  // here (a view that leaves out compose-only lines, its line out of view)
+  // is not drawn, unless the view ends inside it.
+  renderPictures(v, rows, left, cw, lh) {
+    const L = v.buf.held;
+    const composing = v.mode === "compose";
+    let html = "";
+    for (const shown of v.buf.decor.picturesShown()) {
+      const p = shown.picture;
+      const li = L.indexOf(shown.pos);
+      if ((p.compose && !composing) || li < 0) continue;
+      const ls = L.starts[li], next = li + 1 < L.count ? L.starts[li + 1] : Infinity;
+      if (p.overLine && v.cursors.some((c) => c.pos >= ls && c.pos <= next)) continue;
+      const first = rows.findIndex((r) => r.kind === "text" && r.lineIdx === li);
+      if (first < 0) continue;
+      let i = first + 1;
+      while (i < rows.length && rows[i].kind === "text" && rows[i].lineIdx === li) i++;
+      let blank = 0;
+      while (i + blank < rows.length && rows[i + blank].kind === "virtual") blank++;
+      if (blank < Math.max(1, p.rows - (p.overLine ? 1 : 0)) && i + blank < rows.length) continue;
+      const top = p.overLine ? first : i;
+      html += `<img class="picture" src="${p.url}" alt="" draggable="false" style="top:${top * lh}px;width:${p.cols * cw}px;height:${p.rows * lh}px">`;
+    }
+    this.picturesEl.style.left = `${left}px`;
+    if (this.drawn.pictures !== html) { this.picturesEl.innerHTML = html; this.drawn.pictures = html; }
   }
 
   finishRender(v, g) {
