@@ -67,7 +67,7 @@ function tabRef(b) {
  *   loadUntitled: (Number) => Promise<Buffer>,
  *   terminalBuffer: (Number) => Buffer[],
  *   closePane: (Pane) => Promise<Undefined>,
- *   focusPane: (Pane) => Undefined,
+ *   activate: (Pane) => Undefined,
  *   renderAll: () => Undefined,
  * } */
 
@@ -131,7 +131,7 @@ export class LayoutMemory {
       for (const key of listOf(shown)) for (const v of pane.views.filter((x) => tabKeys(x.buf).includes(key)).slice(0, 1)) pane.show(v.buf, false);
     }
     for (const { pane } of specs) if (!pane.views.length && panesOf(ed.layout()).length > 1) await ed.closePane(pane);
-    ed.focusPane(ed.activePane());
+    ed.activate(ed.activePane());
     ed.renderAll();
   }
 

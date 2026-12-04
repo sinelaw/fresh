@@ -437,7 +437,7 @@ export class App {
     document.addEventListener("visibilitychange", () => { if (document.hidden) { this.memory.remember(); this.session.flush(); this.viewStates.flush(); } });
     this.host.emit("app.ready");
     if (open) await this.files.open(open, { line: null, column: 1, place: "tab", preview: null, focus: true });
-    this.focusPane(this.activePane);
+    this.activate(this.activePane);
     // The window restored: the editor's plugins' `ready`.
     this.editorPlugins.ready();
   }
@@ -664,12 +664,20 @@ export class App {
     const pos = v.primary.pos, top = v.top;
     return [spot(() => { this.pushHistory(v, pos); }, () => { v.setTop(top); this.editing.place(v.pane, pos, false); })];
   }
-  focusPane(p) {
+  // Split `p` made the active one, the keyboard to it unless a panel or
+  // the palette has it (opened while the window was being restored).
+  /** method activate(p: Pane) => Undefined */
+  activate(p) { this.makeActive(p, !keyboardInPanel()); }
+  // Split `p` made the active one, with the keyboard.
+  /** method focusPane(p: Pane) => Undefined */
+  focusPane(p) { this.makeActive(p, true); }
+  /** method makeActive(p: Pane, keyboard: Boolean) => Undefined */
+  makeActive(p, keyboard) {
     this.scrollDriver = [];
     const changed = this.activePane !== p;
     this.activePane = p;
     this.chrome.mark();
-    this.giveKeyboard(p);
+    if (keyboard) this.giveKeyboard(p);
     // A maximized split gives way to the one focused.
     if (this.maximized.length > 0 && !this.maximized.includes(p)) { this.maximized = [p]; this.showMaximized(); }
     if (changed) { this.renderAll(); for (const v of p.shown) this.bufferEvent("buffer.activated", v.buf, [], false); }

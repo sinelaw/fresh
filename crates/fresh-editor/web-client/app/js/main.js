@@ -474,7 +474,7 @@ async function main() {
     loadUntitled: (n) => app.loadUntitled(n),
     terminalBuffer: (id) => (app.terminals.has(id) ? [terminalTabs.buffer(id)] : []),
     closePane: (p) => app.closePane(p),
-    focusPane: (p) => { app.focusPane(p); },
+    activate: (p) => { app.activate(p); },
     renderAll: () => { app.renderAll(); },
   };
   const terminals = new Terminals(terminalsEditor);
