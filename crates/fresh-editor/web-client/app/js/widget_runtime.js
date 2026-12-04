@@ -189,8 +189,9 @@ export class PluginPanel {
     this.focusNext = false;
     // Whether the panel holds the keyboard (the page's one owner of it,
     // WidgetRuntime.owner: from when it is given it, the page's focus
-    // following on the next draw), and whether it ever has (it taking it
-    // back is a re-focus).
+    // following on the next draw), and whether it ever has, or was put up
+    // without it (`startBlurred`): it taking it then is a re-focus, which
+    // its plugin hears.
     this.active = false;
     this.had = false;
     // Whether this draw put the page's focus somewhere in the panel.
@@ -467,6 +468,11 @@ export class PluginPanel {
     this.redraw();
     for (const c of this.drawn.values()) c.flush();
   }
+
+  // The panel was put up without the keyboard (`startBlurred`): its
+  // plugin hears it taking it (a press in it), as the editor tells it.
+  /** method mountedBlurred() => Undefined */
+  mountedBlurred() { this.had = true; }
 
   // The panel took the keyboard (given it, or the page's focus came into
   // it) or gave it up (the page's focus left it, another part took it):

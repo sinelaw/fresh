@@ -36,7 +36,7 @@ const KEY_NAMES = new Map([["ArrowUp", "Up"], ["ArrowDown", "Down"], ["ArrowLeft
 
 // The commands a focused terminal leaves to the editor (their keys): its
 // toggle, moving between tabs, and the workspaces'.
-const TERMINAL_COMMANDS = new Set(["terminal.toggle", "view.nextTab", "view.prevTab", "orchestrator.focus", "orchestrator.switch"]);
+const TERMINAL_COMMANDS = new Set(["terminal.toggle", "view.nextTab", "view.prevTab", "orchestrator.focus"]);
 
 // A key as the keymap names it: its key and code, and whether Shift, Ctrl
 // (or Meta) and Alt were held.

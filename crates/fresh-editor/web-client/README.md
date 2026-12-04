@@ -394,6 +394,10 @@ Operations:
   branch stays; a workspace that could not be opened again is dismissed),
   `workspace.list` (`{workspaces, folders}`, as `hello` answers them: for a
   client that says no hello, the editor's plugins),
+  `workspace.signal` (`{workspace, signal}`: a POSIX signal, `INT`,
+  `TERM`, … to every terminal's process group in it, as the editor's
+  `signalWindow`; answers `{signalled}`), `workspace.forget` (`{root}`:
+  the registry's entry for a folder, as the editor's `deleteWorkspace`),
   `workspace.retry` (open again one that could not be), `workspace.set`
   (`{workspace, name, folder, pinned}`), `folder.create` / `folder.rename`
   / `folder.delete` (the dock's folders, `A/B` nested; a renamed folder's
@@ -442,9 +446,11 @@ Operations:
   encodings and line endings a document can be set to), `doc.set` (a
   document's `language`, or the `line_ending` and `encoding` its next save
   writes)
-- `term.open` (`{cols, rows, name, command, resume}`: the login shell, or
-  `command` in it — an agent session — and `resume`, the command that takes
-  it up again when the server restarts), `term.input` (`{term, data}` as text, or `data64` as base64 bytes), `term.resize`,
+- `term.open` (`{cols, rows, name, command, resume, workspace}`: the login
+  shell, or `command` in it — an agent session — and `resume`, the command
+  that takes it up again when the server restarts; in the viewed
+  workspace, or in `workspace`, another the client does not view, as the
+  orchestrator starts one in a window not in front), `term.input` (`{term, data}` as text, or `data64` as base64 bytes), `term.resize`,
   `term.attach` (the replay, and `{name, command, agent, title, state}`),
   `term.close`
 - `proc.run` (`{program, args, cwd, stdout_to, host}`: answers `{proc}`;
@@ -525,8 +531,12 @@ Operations:
 - `keys.parse` (`{keys}`): keys in any spelling the editor reads
   (`Return`, `asterisk`: a plugin's mode bindings), each as `keymap.get`
   writes keys (`{keys}`, null for one it cannot read)
-- `plugins.list`: the editor's plugins, for a client that runs them itself
-  (`{plugins: [{name, js, strings}], errors}`): every one the editor loads
+- `plugins.list` (`{file_launch}`: the page opened naming a file): the
+  editor's plugins, for a client that runs them itself (`{plugins: [{name,
+  js, strings}], errors, data_dir, home_dir, dock_open}`; `dock_open`:
+  whether the dock opens at this launch, as the editor decides it from
+  the plugins' manifests and the dock's state it remembers,
+  `src/app/chrome/dock.rs`): every one the editor loads
   (the bundled ones, the user's, the packages'), enabled and ordered as its
   configuration for the viewed workspace has them, compiled to one script
   by the editor's own compiler, with its strings (`editor.t`'s templates)
@@ -573,6 +583,8 @@ Operations:
   by that store (`stateSet`, `stateDelete`), answering `{ok}` (the
   editor's `false`: a name it refuses, or a failed write). The page reads
   it as its plugins load and answers them at once, writing through
+- `chrome.dock_open` (`{open}`): the dock's state the editor remembers
+  for its next launch (open or closed), as the page leaves it.
 - `env.get` (`{name}`): an environment variable of the server's, where
   its programs run (`editor.getEnv`), `{value}` (null: unset).
   `plugins.list` also gives the home folder (`home_dir`,
@@ -751,61 +763,54 @@ waiting, done or exited — until a client viewing it sends
 
 ## Orchestrator
 
-One server, many workspaces — the editor's Orchestrator, for this split.
-Each workspace is a folder on a host (this machine, an SSH host, a
-container, the local agent) with its own trust, files, terminals, agents
-and language servers. A browser tab views one at a time (`?ws=<id>`);
-switching loads the page for the other one, so its tabs, splits, terminals
-and plugins come back as this browser left them and never mix with
-another's. Two tabs can view two workspaces side by side.
+One server, many workspaces — the editor's Orchestrator. Each workspace is
+a folder on a host (this machine, an SSH host, a container, the local
+agent) with its own trust, files, terminals, agents and language servers.
+A browser tab views one at a time (`?ws=<id>`); switching loads the page
+for the other one, so its tabs, splits, terminals and plugins come back as
+this browser left them and never mix with another's. Two tabs can view two
+workspaces side by side.
 
-- **The dock** (View ▸ Orchestrator Dock, the workspace's name in the top
-  bar; Alt+O moves the keyboard to it and back): a column left of the
-  sidebar listing every workspace, its state at the right edge — `●` needs
-  you, `✓` finished work you haven't looked at, `*` working, `·` idle, `?`
-  no signal, `!` could not be opened (Enter retries) — with its branch,
-  unsaved files, `⊘` restricted and a remote host's mark. Pinned ones come
-  first, then folders (nested; each rolls up its `●` and `✓`) and the rest,
-  or **By date** (Today, This week, Older, by when you last typed in it).
-  A click switches; right-click or F2: Switch, Rename (until renamed, a
-  workspace takes its agent terminal's title), Move to Folder, Pin to Top,
-  Run Agent, Close, Close and Delete Worktree; on a folder: New Subfolder,
-  Rename, Delete. `/` searches. **Menu ▾**: grouping, New Workspace, New
-  Folder, Import Sessions, Workboard, Jump to Attention and Back.
-- **New Workspace…** (`+ New`): the agent — Claude Code, Codex, OpenCode or
-  Aider from the editor's registry (`app/js/agents.js`: how each takes a
-  first prompt, its auto-mode flags), a plain terminal, or a command — and
-  its first prompt; the host and folder (`~` for home, recent ones
-  offered); git: **a new worktree on a new branch** (the default; in
-  `~/.local/share/fresh/workspace-server/worktrees/<repo>/` on the host, the branch
-  `<repo>-N` cut from the default branch unless named) or the folder as it
-  is; trust; a name and a dock folder. **Launch** (Ctrl+Enter) switches to
-  it; **Launch in Background** (Alt+Enter) stays, and the dock shows it being
-  made, and why it failed, with Retry.
-- **Run Agent…**: an agent from the same registry, here, in a terminal tab
-  in the active split; its tab shows its state (`*` working, `●` waiting, `✓` done, `·` idle).
-- **Import Sessions…**: the Claude Code and Codex sessions run outside the
-  editor on a machine (their transcripts, read through its authority);
-  Enter opens New Workspace filled in to resume one (`claude --resume`,
-  `codex resume`) in its folder.
-- **Workboard** (Workboard: Open): every workspace on one board by what it
-  needs — Inbox (Needs you, Ready to review, Working, Parked) or Board
-  (Backlog, Needs me, Working, Review); Tab switches, Enter opens, `n` goes
-  to the next that needs you.
-- The status bar counts the other workspaces that need you or finished
-  (`● 1 needs you  ✓ 1 done`); a click, or **Jump to Attention**, goes to
-  the one waiting longest (**Jump Back** returns). Viewing a workspace that
-  needed you says why in the status bar.
-- **Close Workspace** stops its terminals and agents (asking first) and asks
-  before discarding unsaved files; with **Delete Worktree** its git worktree
-  goes too (the branch stays). Pages viewing it are told.
-- The registry — workspaces with their names, folders, pins, trust,
-  worktrees, and the folders — is kept in
-  `~/.local/share/fresh/workspace-server/orchestrator-<port>.json` on this machine and
-  opened again at start, with the same ids, and the agents that were
-  running in them take up where they left off (`claude --continue`, `codex
-  resume --last`, …; an imported session by its id); one that cannot be
-  opened again is listed with why, to retry or dismiss.
+The dock, New Workspace, Run Agent, Import Sessions, the machines and
+repositories, attention and Jump to Attention are the editor's own
+orchestrator plugin (`plugins/orchestrator.ts`), run in the page as the
+editor runs it (`app/js/editor_plugins.js`); the page draws its panels
+with the widget runtime (`app/js/widget_runtime.js`). What the plugin sees as the
+editor's windows are the server's workspaces:
+
+- `listWindows` lists them (a workspace's agent state is the server's,
+  `workspace.status`; the plugin reads it from `workspace_server_event`),
+  and `window_created` / `window_closed` fire as the server adds and
+  removes them.
+- `setActiveWindow` puts one in front: the page goes to it once the
+  plugins' work in flight is done (awaited calls and `delay`; a timer is
+  not work), taking the dock's open state and keyboard with it.
+- `createWindowWithTerminal` and `attachRemoteAgent` (SSH) open a
+  workspace with its agent (`workspace.open`), in front;
+  `createPreparingWindow` is a placeholder the page keeps until one of
+  them adopts it. `createTerminal` opens a terminal in the viewed
+  workspace (in a tab) or another (`term.open` with `workspace`).
+- `closeWindow` closes one (the viewed one as the page leaves it),
+  `signalWindow` signals its terminals (`workspace.signal`),
+  `deleteWorkspace` forgets a folder (`workspace.forget`).
+- The dock opens at launch as the editor's does (`plugins.list`'s
+  `dock_open`), and its state is remembered for the next
+  (`chrome.dock_open`). Alt+O (`toggle_dock_focus`) moves the keyboard to
+  it and back, or opens it; the workspace's name in the top bar opens it.
+
+The page's own part (`app/js/workspaces.js`): the list `hello` gave, kept
+up to date from the server's news, the page's title and the viewed
+workspace's terminals' states for its tabs. (A workspace's work is seen,
+`workspace.seen`, as the plugin sees it: when it comes in front.) A page whose workspace was
+closed goes to another; with none open, the user's home folder is opened.
+
+The registry — workspaces with their names, folders, pins, trust,
+worktrees, and the dock's folders — is the editor's
+(`~/.local/share/fresh/workspace-server/`) and opened again at start, with
+the same ids, and the agents that were running in them take up where they
+left off (`claude --continue`, `codex resume --last`, …; an imported
+session by its id); one that cannot be opened again is listed with why, to
+retry or dismiss.
 
 ## Themes and colours
 
@@ -1103,5 +1108,5 @@ declarations it lacks).
   read through the filesystem per walk (a round trip on a remote host).
 - An SSH connection is not re-established if it drops. Agent sessions are
   terminals: their state is read from the stream, as the editor does (a
-  full-screen agent that keeps redrawing reads as working). The orchestrator's gaps against the editor's are in
-  `PLAN.md`.
+  full-screen agent that keeps redrawing reads as working). The orchestrator's host gaps against the editor's are in
+  `docs/internal/web-client-plan.md`.

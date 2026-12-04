@@ -112,10 +112,6 @@ const MENUS = [
     cmd("view.closeAllTabs", "Close All Tabs"),
     SEP,
     cmd("workspace.trust", "Trust Workspace"),
-    cmd("orchestrator.new", "New Workspace…"),
-    cmd("orchestrator.switch", "Switch Workspace…"),
-    cmd("orchestrator.agent", "Run Agent…"),
-    cmd("orchestrator.close", "Close Workspace"),
   ]),
   menuOf("Edit", [
     cmd("edit.undo", "Undo"),
@@ -161,7 +157,6 @@ const MENUS = [
     cmd("keys.editor", "Keyboard Shortcuts"),
   ]),
   menuOf("View", [
-    check("orchestrator.dock", "Orchestrator Dock", state("orchestrator")),
     cmd("palette.commands", "Command Palette…"),
     SEP,
     toggle("explorer.toggle", "File Explorer"),

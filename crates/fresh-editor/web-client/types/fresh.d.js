@@ -430,7 +430,11 @@
  *   | {hook: "plugins_loaded", args: {}}
  *   | {hook: "editor_initialized", args: {}}
  *   | {hook: "after_file_explorer_change", args: {path: String}}
- *   | {hook: "ready", args: {}} */
+ *   | {hook: "ready", args: {}}
+ *   | {hook: "window_created", args: {id: Number, label: String, root: String}}
+ *   | {hook: "window_closed", args: {id: Number}}
+ *   | {hook: "window_interaction", args: {window_id: Number}}
+ *   | {hook: "workspace_server_event", args: {event: ServerEvent}} */
 // Where the keyboard is (`region`: "editor", "explorer", "dock" or
 // "section"; for a section, its plugin and panel).
 /** type ChromeFocusArgs = {
@@ -1712,6 +1716,7 @@
  *   key: (DomEvent<El>) => Boolean,
  *   changed: (Number) => Undefined,
  *   appeared: (Number) => Undefined,
+ *   typed: () => Undefined,
  * } */
 // What the palette asks of the editor (palette.js): where the active view
 // is, go to a line (from 0), the commands, buffers, root and recent files

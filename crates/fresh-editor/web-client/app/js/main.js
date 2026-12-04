@@ -27,7 +27,7 @@ import { MenuLayer } from "./menu.js";
 import { Host } from "./host.js";
 import { Palette } from "./palette.js";
 import { Skins } from "./skins.js";
-import { Orchestrator } from "./orchestrator.js";
+import { Workspaces } from "./workspaces.js";
 import { Session } from "./session.js";
 import { MenuBar } from "./menubar.js";
 import { Macros } from "./macros.js";
@@ -91,9 +91,7 @@ async function main() {
   if (loaded.length === 0) return;
   const wasm = loaded[0];
   useClusters(wasm);
-  // The workspace this page views: `?ws=<id>`, or the server's first. None
-  // when it was closed (or none is open): the page is then the
-  // orchestrator's dock alone.
+  // The workspace this page views: `?ws=<id>`, or the server's first.
   const params = new URLSearchParams(location.search);
   // A query parameter of the page (none: not given).
   /** const queryParam: (String) => String | Null */
@@ -102,7 +100,17 @@ async function main() {
   const hello = await rpc("hello", { workspace: asked === null ? null : Number(asked) });
   session.client = hello.client;
   const ws = hello.workspace;
-  if (ws !== null && params.get("ws") !== String(ws.id)) {
+  // None to view (the one asked for was closed, or none is open): the page
+  // goes to the first the server has, else to the user's home folder,
+  // opened as the editor opens the folder it starts in.
+  if (ws === null) {
+    for (const w of hello.workspaces.slice(0, 1)) { location.assign(`${location.pathname}?ws=${w.id}`); return; }
+    const { home_dir } = await rpc("plugins.list", { file_launch: false });
+    const { workspace } = await rpc("workspace.open", { root: home_dir, trusted: false });
+    location.assign(`${location.pathname}?ws=${workspace.id}`);
+    return;
+  }
+  if (params.get("ws") !== String(ws.id)) {
     params.set("ws", String(ws.id));
     history.replaceState(null, "", `?${params}`);
   }
@@ -138,6 +146,8 @@ async function main() {
     key: (e) => keyboard.terminalKey(e),
     changed: (id) => { terminalTabs.changed(id); },
     appeared: (id) => { terminalTabs.appeared(id); },
+    // The user did something in the workspace (the plugins hear it).
+    typed: () => { editorPlugins.interacted(); },
   };
   // Skins: report a failure, say something, measure the editor's cell
   // again (a skin's fonts are in), put an editor theme on, pick from a
@@ -259,37 +269,13 @@ async function main() {
   // cursor moved, the auto-close setting, and language server positions.
   const editingEditor = {
     say: (text) => { app.setStatus(text); },
-    edit: (b, ops) => { app.applyEdit(b, ops); },
+    edit: (b, ops) => { app.applyEdit(b, ops); editorPlugins.interacted(); },
     moved: (v, old) => { app.cursorMoved(v, old); },
     autoClose: () => app.settings.flags.auto_close === true,
     lspAvailable: (b) => app.lspAvailable(b),
     syntaxOf: (b) => app.syntaxOf(b),
     lspPosition: (b, pos) => lspPosition(b, pos),
     lspOffset: (b, line, character) => lspOffset(b, line, character),
-  };
-  // The orchestrator: the workspace this page views (its id, root and
-  // trust, and that it was closed); saying, asking and confirming; the keys
-  // it binds; its status bar item; the panels and menus it shows; and the
-  // terminals it reports on and runs agents in.
-  const orchestratorEditor = {
-    retitle: () => { chrome.mark(); },
-    workspaceId: () => { const ids = listOf(app.workspace).map((w) => w.id); return ids.length > 0 ? some(ids[0]) : none(); },
-    root: () => app.root,
-    trusted: () => app.trusted,
-    closed: () => { app.workspace = none(); },
-    say: (text) => { app.setStatus(text); },
-    focus: () => { app.focusPane(app.activePane); },
-    pick: (o) => { app.prompt.openActions(o); },
-    ask: (o) => app.prompt.ask(o),
-    confirm: (title, yes) => prompt.confirm(title, yes),
-    bindKey: (key, id) => { keyboard.bindKey(key, id); },
-    passKey: (key) => { keyboard.passKey(key); },
-    status: (text, o) => { app.statusItem("messages#orchestrator").set(text, { title: o.title, onClick: some(o.onClick) }); },
-    panel: (o) => app.ui.panel(o),
-    shown: (id) => app.ui.shown(id),
-    menu: (items, at) => { app.ui.menu(items, at); },
-    terminals: (states) => { app.terminals.states(states); },
-    runInTerminal: (command, resume) => terminalTabs.run(command, resume),
   };
   // The parts the editor's plugins draw in: the palette (a plugin's
   // prompt); the application's events; the unsaved changes' marks.
@@ -361,7 +347,12 @@ async function main() {
   const pluginsEditor /*: PluginsEditor */ = {
     workspaceId: () => listOf(app.workspace).map((w) => w.id),
     authorityLabel: () => listOf(app.workspace).map((w) => w.authority_label).join(""),
-    workspaces: () => app.orchestrator.list,
+    workspaces: () => app.workspaces.list,
+    // A workspace the plugins opened, listed before the server's news of
+    // it comes.
+    workspaceOpened: (w) => { app.workspaces.added(w); },
+    // A terminal in this page's workspace, in a tab of the active split.
+    runInTerminal: (command, resume) => terminalTabs.run(command, resume),
     root: () => app.root,
     editorConfig: () => app.editorConfig,
     // The configuration with this session's over it, as the server
@@ -541,6 +532,14 @@ async function main() {
   input.setAttribute("autocomplete", "off");
   input.setAttribute("autocapitalize", "off");
   const memory = new LayoutMemory(memoryEditor, remembered);
+  // The workspaces: the page's title, the viewed one's terminals' states,
+  // and that it was closed (the page goes to another).
+  /** const workspacesEditor: WorkspacesEditor */
+  const workspacesEditor = {
+    retitle: () => { chrome.mark(); },
+    terminals: (states) => { app.terminals.states(states); },
+    closed: () => { app.workspace = none(); editorPlugins.viewedClosed(); },
+  };
   const app = new App({
     settings: settingsOf(editorSettings.settings, loadLocal()),
     editorSettings: editorSettings.settings,
@@ -557,7 +556,8 @@ async function main() {
     session: remembered,
     workspace: ws,
     params: { get: queryParam },
-    orchestrator: new Orchestrator(orchestratorEditor, hello.workspaces, hello.folders, hello.machines),
+    workspaces: new Workspaces(workspacesEditor, hello.workspaces, hello.folders, ws === null ? null : ws.id),
+    dockFocus: () => floats.toggleDockFocus(),
     skins: new Skins(skinsEditor, ws === null ? null : ws.id),
     editing: new Editing(editingEditor),
     ui: new UIKit(uiEditor, chrome, layer),
@@ -582,7 +582,7 @@ async function main() {
   /** const parts: PageParts */
   const parts = {
     menubar: (b) => { app.menubar.view(b); },
-    title: () => ({ text: app.orchestrator.title(), title: app.keysSaid.workspace, open: () => { app.orchestrator.toggleDock(); } }),
+    title: () => ({ text: app.workspaces.title(), title: app.keysSaid.workspace, open: () => { void app.runPluginAction("orchestrator_dock_toggle"); } }),
     hint: () => app.keysSaid.hint,
     skin: () => ({ label: app.skins.label(), title: app.keysSaid.skin, pick: () => { app.skins.pick(); } }),
     docked: (place) => app.ui.docked(place) || (place === "left" && floats.docked()),

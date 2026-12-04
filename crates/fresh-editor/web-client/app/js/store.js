@@ -38,6 +38,18 @@ export function writeTab(key, value) { writeIn("tab", key, value); }
 const WINDOW_LEFT = "fresh-web:window-left";
 /** function leaveWindow(id: Number) => Undefined */
 export function leaveWindow(id) { writeTab(WINDOW_LEFT, id); }
+// Whether the dock had the keyboard when the page switched: the page it
+// loads gives it back, as the editor's dock keeps it across a switch.
+const DOCK_FOCUSED = "fresh-web:dock-focused";
+/** function leaveDockFocused(focused: Boolean) => Undefined */
+export function leaveDockFocused(focused) { writeTab(DOCK_FOCUSED, focused); }
+/** function dockFocusedLeft() => Boolean */
+export function dockFocusedLeft() {
+  /** const focused: Boolean | Null */
+  const focused = readTab(DOCK_FOCUSED);
+  writeTab(DOCK_FOCUSED, null);
+  return focused === true;
+}
 /** function windowLeft() => Number | Null */
 export function windowLeft() {
   /** const id: Number | Null */

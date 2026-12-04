@@ -543,34 +543,10 @@ body {
 .doc-body > :hover .doc-fold, .doc-fold.folded { opacity: 1; }
 .doc-more { margin-left: .4em; padding: 0 .4em; border-radius: 4px; background: var(--code-bg); color: var(--muted); cursor: pointer; }
 
-/* The orchestrator (js/orchestrator.js): the dock and the New Workspace form */
+/* The top bar's workspace name (it opens the dock), the dock's tree, and
+   the UI kit's joined groups. */
 #topbar #ws-name { cursor: pointer; }
-.orch-dock { gap: 4px; }
 #left-dock .ui-tree-row { flex: 1; min-width: 0; }
-.orch-why { color: var(--error); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.orch-dock-head { gap: 4px; }
-.orch-row { flex: 1; min-width: 0; }
-.orch-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.orch-name.keep { flex-shrink: 0; }
-.orch-row.current .orch-name { color: var(--emphasis); }
-.orch-branch { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.orch-modified { color: var(--warning); flex-shrink: 0; }
-.orch-restricted { color: var(--warning); flex-shrink: 0; }
-.orch-mark { flex-shrink: 0; min-width: 1ch; text-align: center; color: var(--muted); }
-.orch-mark.waiting, .orch-mark.failed { color: var(--error); }
-.orch-mark.working { color: var(--warning); }
-.orch-mark.done { color: var(--git-added); }
-.orch-attention-line { gap: 12px; padding: 0 4px; }
-.orch-error { color: var(--error); white-space: pre-wrap; }
-.orch-form { gap: 6px; padding: 4px 2px; overflow: auto; }
-/* Its rows keep their height: a long form scrolls instead. */
-.orch-form > *, .orch-add-machine > *, .orch-browse > * { flex-shrink: 0; }
-.orch-field { align-items: center; }
-/* New Workspace: the prompt, the options under it, Launch with its ▾. */
-.orch-prompt-form > .ui-textarea { min-height: 7em; }
-.orch-opts { flex-wrap: wrap; gap: 14px; align-items: center; }
-.orch-opt { gap: 6px; align-items: center; }
-.orch-split-button > .ui-button + .ui-button { padding: 0 8px; border-left: 1px solid color-mix(in srgb, currentColor 25%, transparent); }
 /* A joined group (a box and its ▾, a button and its ▾): one shape, its
    corners rounded (as the skin rounds them) only on the outside; with its
    dropdown open, it and the menu under it are one shape too. */
@@ -590,17 +566,6 @@ body .ctxmenu.of-field .menu-item { padding-left: var(--field-text, 14px); text-
 body .ctxmenu.attached.overhang-left { border-top-left-radius: var(--attached-radius, 0); }
 body .ctxmenu.attached.overhang-right { border-top-right-radius: var(--attached-radius, 0); }
 /* An editable box with a ▾ for its recent values, joined to it. */
-.orch-combo { flex: 1; gap: 0; min-width: 0; align-items: stretch; }
-body .orch-combo > .ui-input { border-right: 0; }
 .ui-field-button { padding: 0 8px; border: 1px solid var(--border); background: var(--control-bg); color: var(--control-fg); cursor: pointer; font: var(--ui-font-sm) var(--ui-font); }
 body .ui-joined > .ui-field-button { border-left: 0; }
 .ui-joined:focus-within > .ui-field-button { border-color: var(--accent); }
-.orch-label { width: 90px; flex-shrink: 0; color: var(--muted); }
-.orch-import .orch-import-list { min-height: 260px; }
-/* New Workspace: a machine being declared, and the folder browser. */
-.orch-add-machine { gap: 6px; padding: 6px 0 6px 10px; border-left: 2px solid var(--accent); }
-.orch-browse { gap: 4px; padding: 6px 0 6px 10px; border-left: 2px solid var(--accent); }
-.orch-browse .orch-browse-list { height: 240px; flex: none; }
-.orch-agent-name { color: var(--accent); flex-shrink: 0; width: 6ch; }
-/* On the focused selection, the selection's own colours. */
-.ui-list:focus .ui-list-row.sel .orch-row .ui-text { color: inherit; }

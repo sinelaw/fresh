@@ -34,7 +34,8 @@ import { Session } from "./session.js";
 import { Terminals } from "./terminal.js";
 import { Grammars } from "./grammars.js";
 import { settingsOf, editorOf, localOf, saveLocal, changes } from "./settings.js";
-import { EditorPlugins } from "./editor_plugins.js";
+import { EditorPlugins, toPlugins } from "./editor_plugins.js";
+import { Workspaces } from "./workspaces.js";
 import { Keyboard } from "./keyboard.js";
 import { proseView } from "./prose.js";
 import { CopyPaste, copyText, UNHELD_COPY } from "./clipboard.js";
@@ -355,7 +356,12 @@ export class App {
     // `getAllDiagnostics`.
     /** this.published: Map<String, PublishedDiagnostic[]> */
     this.published = new Map(ws.flatMap((w) => Object.entries(w.published)));
-    this.orchestrator = c.orchestrator;
+    /** this.workspaces: Workspaces */
+    this.workspaces = c.workspaces;
+    // The keyboard to the docked panel and back (`toggle_dock_focus`):
+    // false when none is docked.
+    /** this.dockFocus: () => Boolean */
+    this.dockFocus = c.dockFocus;
     this.skins = c.skins;
     /** this.editing: Editing */
     this.editing = c.editing;
@@ -398,9 +404,8 @@ export class App {
     await this.skins.load();
     document.body.style.setProperty("--editor-zoom", String(this.settings.zoom));
     this.measure();
-    // The workspace's name heads the page (the orchestrator keeps it).
-    if (ws) this.orchestrator.renderTitle();
-    else document.title = "Workspaces — Fresh";
+    // The workspace's name heads the page.
+    this.workspaces.renderTitle();
     this.showKeys();
     connectEvents((ev) => { this.onEvent(ev); });
     if (ws) this.session.open(hostText(ws.host), ws.root);
@@ -409,8 +414,12 @@ export class App {
     this.registerCoreCommands();
     for (const c of this.macros.commands()) this.commands.set(c.id, { title: c.title, run: asCommand(c.run), source: "core", hidden: () => false });
     for (const c of this.menubar.commands()) this.commands.set(c.id, { title: c.title, run: asCommand(c.run), source: "core", hidden: () => true });
-    for (const c of this.orchestrator.commands()) this.commands.set(c.id, { title: c.title, run: c.run, source: "core", hidden: () => false });
-    this.orchestrator.listen();
+    // The keyboard to the dock and back, as the editor's
+    // `toggle_dock_focus`: with none docked, the orchestrator's dock opens.
+    this.commands.set("orchestrator.focus", {
+      title: "Toggle Dock Focus", source: "core", hidden: () => false,
+      run: async () => { if (!this.dockFocus()) await this.runPluginAction("orchestrator_dock_toggle"); },
+    });
     this.relayout();
     setInterval(() => { this.autoSave(); }, 1000);
     // The status bar's `{clock}`, kept to the minute.
@@ -432,11 +441,14 @@ export class App {
     try { await this.editorPlugins.load(); } catch (e) { this.report(`plugins: ${failure(e)}`); }
     await this.terminals.adopt(ws.terminals);
     // What was open in this workspace last time, unless a file is named;
-    // then an agent's terminal not open in a tab opens in one, in front.
+    // then an agent's terminal not open in a tab opens in one, in front —
+    // on the first visit, each of its terminals, as the editor's new
+    // window shows the terminal it was made with.
     const open = this.params.get("open");
+    const firstVisit = this.session.layout === null;
     if (!open) await this.memory.restore();
     if (!open) await this.showUnshown();
-    for (const id of this.terminals.agents()) if (this.terminalTabs.views(id).length === 0) this.terminalTabs.show(id, this.activePane);
+    for (const id of firstVisit ? this.terminals.ids() : this.terminals.agents()) if (this.terminalTabs.views(id).length === 0) this.terminalTabs.show(id, this.activePane);
     this.memory.restoring = false;
     this.memory.remember();
     window.addEventListener("pagehide", () => { this.memory.remember(); this.session.flush(); this.viewStates.flush(); });
@@ -678,7 +690,12 @@ export class App {
   // Split `p` made the active one, the keyboard to it unless a panel or
   // the palette has it (opened while the window was being restored).
   /** method activate(p: Pane) => Undefined */
-  activate(p) { this.makeActive(p, !keyboardInPanel()); }
+  activate(p) { this.makeActive(p, !this.keyboardElsewhere()); }
+  // Whether a panel holds the keyboard: the page's focus is in one, or a
+  // plugin's panel was given it (drawn or not yet: the dock taking it back
+  // as the page loads).
+  /** method keyboardElsewhere() => Boolean */
+  keyboardElsewhere() { return keyboardInPanel() || this.runtime.keyboardOwner().length > 0; }
   // Split `p` made the active one, with the keyboard.
   /** method focusPane(p: Pane) => Undefined */
   focusPane(p) { this.makeActive(p, true); }
@@ -990,7 +1007,7 @@ export class App {
     // The keyboard follows to it, unless it is in a panel or the palette
     // (a list previewing what it selects keeps it).
     if (pane === this.activePane) {
-      if (!keyboardInPanel()) this.giveKeyboard(pane);
+      if (!this.keyboardElsewhere()) this.giveKeyboard(pane);
       this.bufferEvent("buffer.activated", v.buf, [], false);
     }
     this.updateStatus();
@@ -1458,7 +1475,6 @@ export class App {
     if (name === "lineNumbers") return v.some((x) => showsLineNumbers(x));
     if (name === "compose") return v.some((x) => x.mode === "compose");
     if (name === "wrap") return v.some((x) => x.opts.wrap);
-    if (name === "orchestrator") return this.orchestrator.dockOpen();
     if (name === "terminal") return panesOf(this.layoutTree).some((p) => p.shown.some((x) => terminalOf(x.buf.source).length > 0));
     if (name === "keymapDefault") return this.settings.keymap === "default";
     if (name === "keymapEmacs") return this.settings.keymap === "emacs";
@@ -1859,11 +1875,14 @@ export class App {
       this.watches.get(ev.watch)?.(ev.path);
       return;
     }
-    if (ev.ev === "workspace.added") { this.orchestrator.added(ev.workspace); return; }
-    if (ev.ev === "workspace.changed") { this.orchestrator.changed(ev.workspace); return; }
-    if (ev.ev === "workspace.removed") { this.orchestrator.removed(ev.workspace); return; }
-    if (ev.ev === "workspace.status") { this.orchestrator.statusOf(ev.workspace, ev.status); return; }
-    if (ev.ev === "orchestrator.folders") { this.orchestrator.foldersChanged(ev.folders); return; }
+    // The workspaces' news: the page's list first, then the plugins (the
+    // orchestrator's dock) hear it.
+    if (ev.ev === "workspace.added") this.workspaces.added(ev.workspace);
+    if (ev.ev === "workspace.changed") this.workspaces.changed(ev.workspace);
+    if (ev.ev === "workspace.removed") this.workspaces.removed(ev.workspace);
+    if (ev.ev === "workspace.status") this.workspaces.statusOf(ev.workspace, ev.status);
+    if (ev.ev === "orchestrator.folders") this.workspaces.foldersChanged(ev.folders);
+    if (toPlugins(ev)) { this.editorPlugins.serverEvent(ev); return; }
     if (ev.ev === "settings.changed") { onFailure(this.reloadSettings(), (why) => { this.report(`settings: ${why}`); }); return; }
   }
 
@@ -1974,10 +1993,17 @@ export class App {
     const said = (id, what) => this.keyboard.keyLabel(id).map((k) => `${k} ${what}`);
     this.keysSaid = {
       hint: [...said("palette.commands", "commands"), ...said("palette.files", "files"), ...said("terminal.toggle", "terminal")].join(" · "),
-      workspace: this.keyboard.titled("Workspaces", "orchestrator.focus"),
+      workspace: this.keyboard.titled("Dock", "orchestrator.focus"),
       skin: this.keyboard.keyLabel("skin.next").map((k) => `Select Skin… (${k}: next skin)`).at(0) ?? "Select Skin…",
     };
     this.chrome.mark();
+  }
+  // Run the editor plugins' action `name` (a handler `registerCommand`
+  // named): nothing when no plugin registered it.
+  /** method runPluginAction(name: String) => Promise<Undefined> */
+  runPluginAction(name) {
+    for (const id of found(this.keyboard.pluginActions.get(name))) return this.run(id, undefined);
+    return Promise.resolve(undefined);
   }
   // Run command `id`, with its one optional argument (a theme name for
   // `theme.use`, …). Resolves when it is done; a failure is reported. A
