@@ -28,6 +28,7 @@ test("the Workboard opens as a floating panel, and a card made on it moves to th
   // opens and saved (Ctrl+S).
   await layer.locator(".float-surface").click({ position: { x: 4, y: 4 } });
   await ed.press("Alt+a");
+  await expect.poll(() => drawnAt(page, "New card")).not.toBeNull();
   await ed.type("Write the tests");
   await ed.press("Control+s");
   await expect.poll(() => drawnAt(page, "Write the tests")).not.toBeNull();

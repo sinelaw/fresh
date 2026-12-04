@@ -348,7 +348,7 @@ test("compare_files scrolls its two sides row for row through the filler rows be
   await ed.press("Control+Home");
   await expect.poll(tops).toEqual([leftRow(0), rightRow(0)]);
   for (let r = 1; r <= 16; r++) {
-    await ed.press("Control+Down");
+    await ed.press("Control+ArrowDown");
     await expect.poll(tops, { message: `the left scrolled to row ${r}` }).toEqual([leftRow(r), rightRow(r)]);
     await expect.poll(level, { message: `the left scrolled to row ${r}` }).toBe("");
   }
@@ -358,7 +358,7 @@ test("compare_files scrolls its two sides row for row through the filler rows be
   await expect(right).toHaveClass(/active/);
   await expect.poll(tops).toEqual([leftRow(16), rightRow(16)]);
   for (let r = 15; r >= 11; r--) {
-    await ed.press("Control+Up");
+    await ed.press("Control+ArrowUp");
     await expect.poll(tops, { message: `the right scrolled to row ${r}` }).toEqual([leftRow(r), rightRow(r)]);
     await expect.poll(level, { message: `the right scrolled to row ${r}` }).toBe("");
   }
@@ -375,7 +375,7 @@ test("compare_files scrolls its two sides row for row through the filler rows be
   await expect.poll(tops).toEqual([leftRow(11), rightRow(11)]);
   // The left leads back up from inside its fillers: the right follows.
   for (let r = 10; r >= 0; r--) {
-    await ed.press("Control+Up");
+    await ed.press("Control+ArrowUp");
     await expect.poll(tops, { message: `the left scrolled to row ${r}` }).toEqual([leftRow(r), rightRow(r)]);
     await expect.poll(level, { message: `the left scrolled to row ${r}` }).toBe("");
   }
