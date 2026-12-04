@@ -212,3 +212,42 @@ test("a file's cursor and folds come back after a reload, kept by the server whe
   await expect(ed.facts).toContainText("Ln 4, Col 3");
   expect(ed.consoleErrors).toEqual([]);
 });
+
+// Operation `op` of a client of the server's own (not the page's).
+async function api(url, op, args) {
+  const call = async (body) => {
+    const r = await fetch(`${url}api`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const j = await r.json();
+    if (j.error) throw new Error(`${body.op}: ${j.error.message}`);
+    return j.ok;
+  };
+  const { client } = await call({ op: "hello", workspace: null });
+  return call({ ...args, op, client });
+}
+
+test("an untitled document's cursor comes back after a reload, kept by the server as the editor keeps an unnamed buffer's", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await ed.goto();
+  await ed.command("File: New File");
+  await expect(ed.activeTab).toHaveText(/^Untitled-\d+×$/);
+  const name = (await ed.activeTab.innerText()).replace("×", "").trim();
+  const n = Number(name.replace("Untitled-", ""));
+  await ed.type("one");
+  await ed.press("Enter");
+  await ed.type("two");
+  await ed.press("Enter");
+  await ed.type("three");
+  await ed.press("ArrowUp", "Home", "ArrowRight");
+  await expect(ed.facts).toContainText("Ln 2, Col 2");
+  // Held by the server: the cursor's byte, one into the second line.
+  await expect.poll(async () => {
+    const doc = (await api(ed.server.url, "doc.open", { untitled: n })).doc;
+    const kept = (await api(ed.server.url, "view_state.get", { doc })).state;
+    return kept === null ? null : kept.cursor.position;
+  }).toBe("one\nt".length);
+  await ed.reload();
+  await expect(ed.activeTab).toHaveText(new RegExp(`^(● )?${name}×$`));
+  await ed.expectLines(["one", "two", "three"]);
+  await expect(ed.facts).toContainText("Ln 2, Col 2");
+  expect(ed.consoleErrors).toEqual([]);
+});

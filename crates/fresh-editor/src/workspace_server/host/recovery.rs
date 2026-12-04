@@ -36,10 +36,16 @@
 //! - **Stopping**: a workspace that stops writes what changed and lets its
 //!   entries go as unsaved work anyone may restore; a dropped document's
 //!   entry goes with it.
+//! - **Untitled documents' view state**: kept with their entry, as the
+//!   editor keeps an unnamed buffer's cursors and scroll for hot exit by its
+//!   recovery id (`__unnamed__<id>`, in the editor's per-file store): written
+//!   once the document has an entry, read when the entry brings it back,
+//!   and deleted with the entry.
 
 use crate::services::recovery::{
     self, Content, RecoveryConfig, RecoveryEntry, RecoveryService, Restore,
 };
+use crate::workspace::PersistedFileWorkspace;
 use crate::workspace_server::host::docs::{Doc, Docs, Origin};
 use crate::workspace_server::host::root::Fs;
 use std::collections::HashSet;
@@ -56,6 +62,9 @@ pub struct Recovery {
     service: Mutex<RecoveryService>,
     /// The store's directory.
     base: PathBuf,
+    /// The editor's data folder the store is in, whose per-file store keeps
+    /// the untitled documents' view state.
+    data_dir: PathBuf,
     /// The workspace's root: where its entries are recorded as last edited.
     root: PathBuf,
     /// The workspace's host, as its entries name it (none: this machine).
@@ -66,19 +75,27 @@ pub struct Recovery {
 
 impl Recovery {
     /// The recovery of a workspace at `root` on the filesystem `fs`, over
-    /// the store in `base`; none when the configuration turns recovery off,
-    /// or the store can't be written (said in the log).
-    pub fn open(base: &Path, config: &crate::config::Config, root: &Path, fs: &Fs) -> Option<Self> {
+    /// the store in the editor's data folder `data_dir` (`recovery/`, the
+    /// editor's); none when the configuration turns recovery off, or the
+    /// store can't be written (said in the log).
+    pub fn open(
+        data_dir: &Path,
+        config: &crate::config::Config,
+        root: &Path,
+        fs: &Fs,
+    ) -> Option<Self> {
         if !config.editor.recovery_enabled {
             return None;
         }
-        let service = RecoveryService::new(RecoveryConfig { enabled: true }, base);
+        let base = data_dir.join("recovery");
+        let service = RecoveryService::new(RecoveryConfig { enabled: true }, &base);
         if !service.is_enabled() {
             return None;
         }
         Some(Recovery {
             service: Mutex::new(service),
-            base: base.to_path_buf(),
+            base,
+            data_dir: data_dir.to_path_buf(),
             root: root.to_path_buf(),
             host: fs.remote_connection_info().map(str::to_owned),
             interval: Duration::from_secs(
@@ -118,7 +135,7 @@ impl Recovery {
             }
             if !Self::unsaved(d) {
                 d.buffer.set_recovery_pending(false);
-                Self::delete(&service, d);
+                self.delete(&service, d);
                 continue;
             }
             let id = d
@@ -135,17 +152,36 @@ impl Recovery {
                 name.as_deref(),
             ) {
                 tracing::warn!("Could not keep the unsaved text of {}: {e}", d.display());
+                continue;
             }
+            // An untitled document's view state, set before it had an
+            // entry to be kept by.
+            if let Err(e) = self.keep_view(d) {
+                tracing::warn!("Could not keep the view state of {}: {e}", d.display());
+            }
+        }
+    }
+
+    /// Keep untitled document `d`'s view state ([`Doc::view`]) by its
+    /// entry, so it comes back with its text; nothing while it has no
+    /// entry yet (its first write keeps it) or is a file's (kept per file).
+    pub fn keep_view(&self, d: &Doc) -> std::io::Result<()> {
+        match (&d.origin, &d.recovery, &d.view) {
+            (Origin::Untitled(_), Some(id), Some(state)) => {
+                PersistedFileWorkspace::save_unnamed_in(&self.data_dir, id, state.clone())
+            }
+            _ => Ok(()),
         }
     }
 
     /// `d` has no unsaved text to keep any more (saved, reloaded, given
     /// up): its entry is deleted.
     pub fn forget(&self, d: &mut Doc) {
-        Self::delete(&self.service.lock().unwrap(), d);
+        self.delete(&self.service.lock().unwrap(), d);
     }
 
-    fn delete(service: &RecoveryService, d: &mut Doc) {
+    /// Delete `d`'s entry, and the view state kept by it.
+    fn delete(&self, service: &RecoveryService, d: &mut Doc) {
         let Some(id) = d.recovery.take() else {
             return;
         };
@@ -154,6 +190,9 @@ impl Recovery {
             if let Err(e) = RecoveryService::delete_entry_dir(&dir) {
                 tracing::warn!("Could not delete recovery entry {id}: {e}");
             }
+        }
+        if let Err(e) = PersistedFileWorkspace::remove_unnamed_in(&self.data_dir, &id) {
+            tracing::warn!("Could not delete the view state kept by recovery entry {id}: {e}");
         }
     }
 
@@ -164,7 +203,7 @@ impl Recovery {
         let service = self.service.lock().unwrap();
         for d in docs.docs.values_mut() {
             d.buffer.set_recovery_pending(false);
-            Self::delete(&service, d);
+            self.delete(&service, d);
         }
     }
 
@@ -333,6 +372,10 @@ impl Recovery {
         d.buffer.set_backed_by(entry.handle());
         d.recovery = Some(entry.id.clone());
         d.unshown = d.clients.is_empty();
+        if d.origin.untitled().is_some() && entry.metadata.original_path.is_none() {
+            // An untitled document's view state comes back with it.
+            d.view = PersistedFileWorkspace::load_unnamed_in(&self.data_dir, &entry.id);
+        }
         if copy_of.is_some() {
             // Written again as the untitled document it now is, so it never
             // comes back over the file it was copied from.
@@ -506,6 +549,69 @@ mod tests {
         orch.shutdown();
     }
 
+    /// An untitled document's view state, set before its text had a
+    /// recovery entry, is kept by that entry and comes back with the text
+    /// when a new server opens the workspace again, as the editor's hot exit
+    /// brings an unnamed buffer's cursor and scroll back; it goes with the
+    /// entry.
+    #[test]
+    fn an_untitled_documents_view_state_comes_back_with_its_text() {
+        let (data, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let serve = || {
+            server(data.path()).with_directories(crate::config_io::DirectoryContext::for_testing(
+                &data.path().join("editor"),
+            ))
+        };
+        let untitled = {
+            let orch = serve();
+            let c = client(&orch, root.path());
+            let new = call(&orch, c, "doc.new", json!({}));
+            call(
+                &orch,
+                c,
+                "doc.edit",
+                json!({"doc": new["doc"], "base": new["version"], "ops": [{"t": "ins", "pos": 0, "text": "one\ntwo\n"}]}),
+            );
+            call(
+                &orch,
+                c,
+                "view_state.set",
+                json!({"doc": new["doc"], "state": {"cursor": {"position": 6, "anchor": 4}, "scroll": {"top_byte": 4, "left_column": 1}}}),
+            );
+            orch.shutdown();
+            new["untitled"].as_u64().unwrap()
+        };
+        let kept = || -> Vec<String> {
+            std::fs::read_dir(data.path().join("file_states"))
+                .map(|d| {
+                    d.filter_map(|e| e.ok())
+                        .map(|e| e.file_name().to_string_lossy().into_owned())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        assert_eq!(kept().len(), 1, "kept by its entry: {:?}", kept());
+
+        let orch = serve();
+        let c = client(&orch, root.path());
+        let scratch = call(&orch, c, "doc.open", json!({"untitled": untitled}));
+        let got = call(&orch, c, "view_state.get", json!({"doc": scratch["doc"]}))["state"].clone();
+        assert_eq!(got["cursor"]["position"], 6);
+        assert_eq!(got["cursor"]["anchor"], 4);
+        assert_eq!(got["scroll"]["top_byte"], 4);
+        assert_eq!(got["scroll"]["left_column"], 1);
+
+        // Given up: its view state goes with its entry.
+        call(
+            &orch,
+            c,
+            "doc.close",
+            json!({"doc": scratch["doc"], "discard": true}),
+        );
+        assert_eq!(kept(), Vec::<String>::new());
+        orch.shutdown();
+    }
+
     /// A file that changed on disk after its unsaved text was kept comes
     /// back as an untitled copy, and says so wherever a client meets it
     /// (`doc.unshown`, its info), until it is saved as a file of its own.
@@ -573,7 +679,7 @@ mod tests {
         std::fs::write(&file, ORIGINAL).unwrap();
         let config = crate::config::Config::default();
         {
-            let recovery = Recovery::open(&base, &config, root.path(), &local()).unwrap();
+            let recovery = Recovery::open(data.path(), &config, root.path(), &local()).unwrap();
             let mut docs = Docs::default();
             let (id, _) = docs.open(1, &file, local()).unwrap();
             insert(docs.get(id).unwrap(), 0, "UNSAVED ");
@@ -581,7 +687,7 @@ mod tests {
             // Dropped without `end`: a crash.
         }
 
-        let recovery = Recovery::open(&base, &config, root.path(), &local()).unwrap();
+        let recovery = Recovery::open(data.path(), &config, root.path(), &local()).unwrap();
         let mut docs = Docs::default();
         assert_eq!(recovery.restore(&mut docs, &local(), "ws").len(), 1);
         let d = docs.docs.values_mut().next().unwrap();
@@ -605,13 +711,12 @@ mod tests {
     #[test]
     fn an_interrupted_save_leaves_the_file_as_it_was() {
         let (data, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let base = data.path().join("recovery");
         let file = root.path().join("a.txt");
         std::fs::write(&file, ORIGINAL).unwrap();
         let config = crate::config::Config::default();
         let interrupted: Fs = Arc::new(Interrupted(StdFileSystem));
         {
-            let recovery = Recovery::open(&base, &config, root.path(), &interrupted).unwrap();
+            let recovery = Recovery::open(data.path(), &config, root.path(), &interrupted).unwrap();
             let mut docs = Docs::default();
             let (id, _) = docs.open(1, &file, interrupted.clone()).unwrap();
             let d = docs.get(id).unwrap();
@@ -627,7 +732,7 @@ mod tests {
             // And the server dies before anything else happens.
         }
 
-        let recovery = Recovery::open(&base, &config, root.path(), &local()).unwrap();
+        let recovery = Recovery::open(data.path(), &config, root.path(), &local()).unwrap();
         let mut docs = Docs::default();
         assert_eq!(recovery.restore(&mut docs, &local(), "ws").len(), 1);
         let d = docs.docs.values_mut().next().unwrap();

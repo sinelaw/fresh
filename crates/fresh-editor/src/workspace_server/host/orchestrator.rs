@@ -981,7 +981,7 @@ impl Orchestrator {
     /// (a test's) keeps none.
     fn start_recovery(&self, s: &Arc<Workspace>, config: &Config) {
         if let Some(registry) = &self.store {
-            s.start_recovery(&registry.data_dir.join("recovery"), config);
+            s.start_recovery(&registry.data_dir, config);
         }
     }
 
@@ -1874,8 +1874,9 @@ impl Orchestrator {
                     json!(msg::Empty {})
                 }
             }
-            // A document's file's view state, kept where and as the editor
-            // keeps it per file (`view_state.rs`).
+            // A document's view state, kept where and as the editor keeps
+            // it: a file's per file, an untitled one's by its recovery
+            // entry (`view_state.rs`).
             "view_state.get" | "view_state.set" => {
                 self.known(client)?;
                 let viewed = self.viewed(client)?;
@@ -1884,28 +1885,13 @@ impl Orchestrator {
                 };
                 let config = self.config_for(&viewed.ws.root);
                 let ephemeral = &config.editor.ephemeral_file_patterns;
-                use crate::workspace_server::host::view_state;
                 if op == "view_state.get" {
                     let r: msg::ViewStateGet = args(op, m)?;
-                    let state = viewed.with_doc(r.doc, |path, buffer| {
-                        path.and_then(|p| view_state::read(&dirs.data_dir, ephemeral, p, buffer))
-                    })?;
+                    let state = viewed.view_state(r.doc, &dirs.data_dir, ephemeral)?;
                     json!(msg::ViewState { state })
                 } else {
                     let r: msg::ViewStateSet = args(op, m)?;
-                    viewed.with_doc(r.doc, |path, buffer| match path {
-                        None => Err(err(
-                            Code::BadRequest,
-                            "an untitled document has no file to keep a view state for",
-                        )),
-                        Some(p) => view_state::write(&dirs.data_dir, ephemeral, p, buffer, r.state)
-                            .map_err(|e| {
-                                err(
-                                    Code::Failed,
-                                    format!("{}: view state not kept: {e}", p.display()),
-                                )
-                            }),
-                    })??;
+                    viewed.keep_view_state(r.doc, &dirs.data_dir, ephemeral, r.state)?;
                     json!(msg::Empty {})
                 }
             }
@@ -3467,18 +3453,32 @@ mod tests {
         assert_eq!(get()["cursor"]["position"], len);
         assert_eq!(get()["scroll"]["top_byte"], len);
 
-        // An untitled document has no file to keep it for.
+        // An untitled document's is its own, kept while it is (and by its
+        // recovery entry: `recovery.rs`), brought within its text.
         let untitled = orch.dispatch(a, "doc.new", &json!({})).unwrap()["doc"].clone();
-        let refused = orch.dispatch(
-            a,
-            "view_state.set",
-            &json!({"doc": untitled, "state": {"cursor": {"position": 0}, "scroll": {"top_byte": 0}}}),
-        );
-        assert_eq!(code_of(&refused.unwrap_err()), Code::BadRequest);
         let none = orch
             .dispatch(a, "view_state.get", &json!({"doc": untitled}))
             .unwrap();
         assert!(none["state"].is_null());
+        orch.dispatch(
+            a,
+            "doc.edit",
+            &json!({"doc": untitled, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": "one\ntwo\n"}]}),
+        )
+        .unwrap();
+        orch.dispatch(
+            a,
+            "view_state.set",
+            &json!({"doc": untitled, "state": {"cursor": {"position": 6, "anchor": 4}, "scroll": {"top_byte": 400}}}),
+        )
+        .unwrap();
+        let got = orch
+            .dispatch(a, "view_state.get", &json!({"doc": untitled}))
+            .unwrap()["state"]
+            .clone();
+        assert_eq!(got["cursor"]["position"], 6);
+        assert_eq!(got["cursor"]["anchor"], 4);
+        assert_eq!(got["scroll"]["top_byte"], "one\ntwo\n".len());
         orch.shutdown();
     }
 

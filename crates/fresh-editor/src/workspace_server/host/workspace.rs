@@ -24,6 +24,7 @@ use crate::workspace_server::host::languages;
 use crate::workspace_server::host::orchestrator::{now_ms, Meta, Record};
 use crate::workspace_server::host::recovery::Recovery;
 use crate::workspace_server::host::root::{self, Root};
+use crate::workspace_server::host::view_state;
 use crate::workspace_server::protocol::msg;
 use anyhow::Result;
 use base64::Engine;
@@ -1461,16 +1462,16 @@ impl Workspace {
 
     // ---- recovery ---------------------------------------------------------
 
-    /// Keep the documents' unsaved text in the recovery store in `base`
-    /// (the editor's, `<data dir>/recovery`), configured by `config`: bring
+    /// Keep the documents' unsaved text in the recovery store in the
+    /// editor's data folder `data_dir` (`recovery/`), configured by `config`: bring
     /// back the untitled documents the workspace's root left there (its
     /// files' text comes back as they are opened, or shown:
     /// [`Self::unshown_docs`]), and from now on write what changes, every
     /// interval while no editor paces it. Once, right after
     /// the workspace is made and before any client opens a document.
-    pub fn start_recovery(self: &Arc<Self>, base: &Path, config: &crate::config::Config) {
+    pub fn start_recovery(self: &Arc<Self>, data_dir: &Path, config: &crate::config::Config) {
         let fs = self.ws.fs();
-        let Some(recovery) = Recovery::open(base, config, &self.ws.root, &fs) else {
+        let Some(recovery) = Recovery::open(data_dir, config, &self.ws.root, &fs) else {
             return;
         };
         let interval = recovery.interval;
@@ -1519,6 +1520,44 @@ impl Workspace {
         if let Some(recovery) = self.recovery.get() {
             recovery.discard(&mut self.docs.lock().unwrap());
         }
+    }
+
+    /// The view state kept for document `doc` ([`view_state::read`]): its
+    /// file's from the editor's per-file store in `data_dir` (none for a
+    /// file of `ephemeral`), an untitled one's its own.
+    pub fn view_state(
+        &self,
+        doc: u64,
+        data_dir: &Path,
+        ephemeral: &[String],
+    ) -> Result<Option<crate::workspace::SerializedFileState>> {
+        let mut docs = self.docs.lock().unwrap();
+        Ok(view_state::read(data_dir, ephemeral, docs.get(doc)?))
+    }
+
+    /// Keep `state` as document `doc`'s view state ([`view_state::write`]):
+    /// a file's in the per-file store in `data_dir`, an untitled one's by
+    /// its recovery entry, so it comes back with its unsaved text.
+    pub fn keep_view_state(
+        &self,
+        doc: u64,
+        data_dir: &Path,
+        ephemeral: &[String],
+        state: crate::workspace::SerializedFileState,
+    ) -> Result<()> {
+        let mut docs = self.docs.lock().unwrap();
+        let d = docs.get(doc)?;
+        view_state::write(data_dir, ephemeral, d, state)
+            .and_then(|()| match self.recovery.get() {
+                Some(recovery) => recovery.keep_view(d),
+                None => Ok(()),
+            })
+            .map_err(|e| {
+                err(
+                    Code::Failed,
+                    format!("{}: view state not kept: {e}", d.display()),
+                )
+            })
     }
 
     /// Document `d` has no unsaved text to keep: its recovery entry goes.

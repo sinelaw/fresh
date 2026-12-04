@@ -1,10 +1,13 @@
-// Fresh web: each file's view state — its cursors, scroll and folds — kept
-// by the server where and as the editor keeps it per file (`view_state.get`
-// and `view_state.set`, the editor's `SerializedFileState` in its
-// `file_states` store), so a file opened again (the page reloaded, or the
-// file closed and opened later, here or in the terminal editor) comes back
-// as it was left. The server resolves a kept fold against the file's text
-// as the editor does (moved with its header line, or dropped).
+// Fresh web: each document's view state — its cursors, scroll and folds —
+// kept by the server where and as the editor keeps it (`view_state.get` and
+// `view_state.set`, the editor's `SerializedFileState`): a file's in the
+// editor's per-file `file_states` store, so a file opened again (the page
+// reloaded, or the file closed and opened later, here or in the terminal
+// editor) comes back as it was left; an untitled document's by its unsaved
+// text's recovery entry, as the editor keeps an unnamed buffer's for hot
+// exit, so it comes back with its text. The server resolves a kept fold
+// against the document's text as the editor does (moved with its header
+// line, or dropped).
 //
 // A view's state is written a moment after it changed, and at once when
 // the page is hidden or goes; a file's kept state is read as its document opens and
@@ -13,7 +16,7 @@
 
 import { rpc, failure } from "./rpc.js";
 import { View } from "./view.js";
-import { Buffer, filePath } from "./buffer.js";
+import { Buffer, filePath, untitledNumber } from "./buffer.js";
 import { listOf, found } from "./maybe.js";
 
 // How long after a view's last change its state is written.
@@ -32,9 +35,10 @@ const WRITE_AFTER_MS = 500;
  *   folds: KeptFold[] | Undefined,
  * } */
 
-// Whether buffer `b` is a file's document (the ones whose state is kept).
+// Whether buffer `b` is a file's or an untitled document (the ones whose
+// state is kept).
 /** function keptFor(b: Buffer) => Boolean */
-function keptFor(b) { return b.doc !== null && filePath(b.origin).length > 0; }
+function keptFor(b) { return b.doc !== null && (filePath(b.origin).length > 0 || untitledNumber(b.origin).length > 0); }
 
 // View `v`'s state as the editor keeps it. A fold is kept by its document
 // lines: none while the text held has no line numbers (a huge file still
@@ -102,7 +106,7 @@ export class ViewStates {
     this.pending = new Map();
   }
 
-  // Read the state kept for buffer `b`'s file, for its first view.
+  // Read the state kept for buffer `b`'s document, for its first view.
   /** method load(b: Buffer) => Promise<Undefined> */
   async load(b) {
     if (!keptFor(b)) return;
