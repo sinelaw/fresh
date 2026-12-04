@@ -661,6 +661,80 @@ function forgetPictures(): void {
   pictureCache.clear();
 }
 
+/** The pictures of image file `path` let go of, so the next drawing of
+ * its lines captures it again. */
+function forgetPicturesOf(path: string): void {
+  for (const [key, entry] of pictureCache) {
+    if (key.split("\u0000")[2] !== path) continue;
+    if (entry !== null && entry !== "pending") editor.releaseProgramImage(entry.handle);
+    pictureCache.delete(key);
+  }
+}
+
+// The image files composed documents show, followed on disk
+// (`watchPath`), so a picture is drawn again when its file changes: by
+// path, the watch's handle (null while it is asked for, or when it could
+// not be set up) and the buffers showing the file.
+type ImageWatch = { handle: number | null; buffers: Set<number> };
+const imageWatches = new Map<string, ImageWatch>();
+/** Image files changed on disk, not yet drawn again. */
+const changedImages = new Set<string>();
+/** A program writing an image changes it several times over: its lines are
+ * drawn again this long after the first change, once, with what it wrote. */
+const IMAGE_SETTLE_MS = 200;
+
+/** Follow image file `path`, shown by `bufferId`. */
+function followImage(bufferId: number, path: string): void {
+  const known = imageWatches.get(path);
+  if (known !== undefined) {
+    known.buffers.add(bufferId);
+    return;
+  }
+  const watch: ImageWatch = { handle: null, buffers: new Set([bufferId]) };
+  imageWatches.set(path, watch);
+  editor.watchPath(path, false).then(
+    (handle) => {
+      // Let go of while the watch was being set up.
+      if (imageWatches.get(path) !== watch) editor.unwatchPath(handle);
+      else watch.handle = handle;
+    },
+    // Not followed (no file there yet, a kernel limit): its picture is
+    // drawn as it was read.
+    (e) => { editor.debug(`markdown_compose: ${path} not followed: ${e}`); },
+  );
+}
+
+/** The image files `bufferId` shows no longer followed for it. */
+function unfollowImages(bufferId: number): void {
+  for (const [path, w] of imageWatches) {
+    if (!w.buffers.delete(bufferId) || w.buffers.size > 0) continue;
+    imageWatches.delete(path);
+    if (w.handle !== null) editor.unwatchPath(w.handle);
+  }
+}
+
+// An image file changed: its pictures are captured again and the buffers
+// showing it drawn again (a client that reads the file itself reads it
+// again as it draws it).
+editor.on("path_changed", (data) => {
+  for (const [path, w] of imageWatches) {
+    if (w.handle !== data.handle) continue;
+    if (changedImages.size === 0) void redrawChangedImages();
+    changedImages.add(path);
+  }
+});
+
+async function redrawChangedImages(): Promise<void> {
+  await editor.delay(IMAGE_SETTLE_MS);
+  const buffers = new Set<number>();
+  for (const path of changedImages) {
+    forgetPicturesOf(path);
+    for (const b of imageWatches.get(path)?.buffers ?? []) buffers.add(b);
+  }
+  changedImages.clear();
+  for (const b of buffers) editor.refreshLines(b);
+}
+
 let lastImagesOn = externalImageProgramsOn();
 // Turned off or on: the active composed buffer's image lines are drawn again
 // (others are as they are next shown), as pictures or as the lines naming
@@ -2133,6 +2207,7 @@ function clearComposeDecorations(bufferId: number): void {
   editor.clearVirtualTextNamespace(bufferId, MERMAID_VIRTUAL_LINE_NS);
   editor.clearVirtualTextNamespace(bufferId, MATH_VIRTUAL_LINE_NS);
   editor.clearVirtualTextNamespace(bufferId, IMAGE_NS);
+  unfollowImages(bufferId);
   specialBlockRangesByBuffer.delete(bufferId);
   // And the code blocks' side rails, which are inline virtual text rather
   // than virtual lines and so are not covered by the namespace clears.
@@ -4378,6 +4453,10 @@ function declareDocumentLine(bufferId: number, line: LineInfoLike, verbatim: boo
   const image = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(t.trim());
   if (image) {
     const src = imageFilePath(bufferId, image[2]);
+    // Followed on disk where this editor's watches reach it (its own
+    // computer): drawn again when it changes.
+    const local = localImagePath(bufferId, image[2]);
+    if (local !== null) followImage(bufferId, local);
     const named: DocumentMarkup[] = end > s ? [{ start: s, end, text: `Image: ${image[1]} — ${image[2]}` }] : [];
     declare({ kind: "image", alt: image[1], ...(src === null ? {} : { src }), markup: named });
     return;
@@ -5095,6 +5174,7 @@ editor.on("cursor_moved", (data) => {
 
 editor.on("buffer_closed", (data) => {
   specialBlockRangesByBuffer.delete(data.buffer_id);
+  unfollowImages(data.buffer_id);
   // View state is cleaned up automatically when the buffer is removed from keyed_states
 });
 editor.on("viewport_changed", (data) => {

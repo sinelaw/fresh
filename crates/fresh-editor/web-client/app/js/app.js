@@ -15,6 +15,7 @@ import { hostText } from "./hosts.js";
 import { fileBuffer, virtualBuffer, terminalOf, ENSURE_AFTER, synced, whenSynced, opsSince, filePath, untitledNumber } from "./buffer.js";
 import { Pane, View, copyTab, selecting, sel, showsLineNumbers } from "./view.js";
 import { drawsDocument } from "./doc.js";
+import { pictures } from "./pictures.js";
 import { Editing, put, KEEP, heldTexts, lineAt, addCursorVertical, shrinkSelection, unfoldAll, selectLine, foldAll, blockSelect, toggleFold } from "./editing.js";
 import { THEME } from "./highlight.js";
 import { sashView, clamp } from "./sash.js";
@@ -1790,6 +1791,9 @@ export class App {
       return;
     }
     if (ev.ev === "fs.changed") {
+      // A picture of the file read before is read again when it is next
+      // drawn (its watcher, a plugin following the file, draws it again).
+      pictures.changed(ev.path);
       this.watches.get(ev.watch)?.(ev.path);
       return;
     }
