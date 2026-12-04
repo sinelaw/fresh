@@ -979,14 +979,16 @@ A skin is CSS against the client's stable structure. `<html>` carries
 | `#prompt` | the palette and prompts: `.bar` (`.label`, `input`), `.list` (`.item`, `.item.sel`, `.d` its detail), `.hint` |
 | `#popup`, `.ctxmenu` | hover and other pop-ups; every menu — the menu bar's, their submenus and the context menus: `.menu-item` rows (`.check`, `.label`, `.keys`; `.hi` highlighted, `.sub`, `.disabled`), `hr` separators, `.checks` on a menu with a check column |
 | `.panel` | a plugin panel: `.panel-head` (`.t`, `.panel-actions` > `.panel-action` buttons, `.x`), `.panel-body`; placed as `.panel-sidebar`, `.panel-right`, `.panel-bar`, `.panel-dialog` (over a `.backdrop`) |
-| `.ui-*` | the panel kit: `.ui-list` / `.ui-list-row` (`.sel`, `.header`; a tree's pinned ancestor rows `.sticky`, the innermost `.last`; while a row is dragged the list is `.dragging` and its landing row (or the list) `.drop-target`), `.ui-tree-row`, `.ui-input`, `.ui-button` (`.primary`), `.ui-toggle` (`.on`), `.ui-select`, `.ui-markdown` |
+| `.ui-*` | the client's own controls (the explorer, its dialogs): `.ui-list` / `.ui-list-row` (`.sel`, `.header`; a tree's pinned ancestor rows `.sticky`, the innermost `.last`; while a row is dragged the list is `.dragging` and its landing row (or the list) `.drop-target`), `.ui-tree-row`, `.ui-input`, `.ui-button` (`.primary`), `.ui-toggle` (`.on`), `.ui-select`, `.ui-markdown` |
+| `.float-layer`, `.float-box` | a plugin's floating panel: the layer over the client (`.scrim` behind a dialog), its box (`.modal`, `.popup`; `.frameless` for a full page such as the Workboard) with `.float-head` (`.float-title`, `.float-close`) over `.float-body`; docked in the left column it is `.panel.float-dock` |
+| `.w*` | a plugin's panel as the widget runtime draws it, in a floating box, a docked panel or a buffer: `.wpanel` holds `.wrow` / `.wcol`, `.wlabel`, `.wline`, `.wraw` (rows a plugin lays out in cells), `.wsection` (`legend`), `.wdivider`, `.whints` > `.whint` (`kbd` the key), `.wbutton` (`.primary`, `.danger`, `.bare`), `.wtoggle`, `.wradio` (`.wradio-option.on`), `.wdropdown` (`.wdropdown-value`, `.wdropdown-options` > `.wdropdown-option.sel`), `.wtext` > `.wfield` (`.wcombo`, `.wcompletions` > `.wcompletion.sel`), `.wprose` (markdown: `h1`–`h6`, `.md-code`, `.md-table`, `.md-item` with `.md-mark`), `.wlist` > `.wlist-row` and `.wtree` > `.wtree-row` (`.sel`; `.wtree.cards`; `.wtree-head`, `.wtree-check`, `.wtree-disclosure`, `.wtree-action`), `.wboard` > `.wboard-col` (`.wboard-head`, `.wboard-rule`, `.wboard-body` > `.wboard-card.sel`, `.wboard-empty`; `.wboard.focused`) |
 
 **Colours.** The theme sets its variables (the table above) on `<html>`. A
 skin overrides any of them on `body` or on a part — the parts below inherit
 from there — and leaves the buffers' ink to the theme by scoping the chrome's:
 
 ```css
-.skin-neon-night :is(#topbar, #sidebar, #status, .tabs, #prompt, #popup, .ctxmenu) {
+.skin-neon-night :is(#topbar, #sidebar, #status, .tabs, #prompt, #popup, .ctxmenu, .float-box) {
   --fg: #e6e1f0; --muted: #9a93ad; --panel: #16131f; --accent: #ff2fa0;
 }
 ```
@@ -997,7 +999,11 @@ To follow any editor theme, mix from its ground and ink, as Compact does:
 **Type.** On `body`: `--ui-font` (the chrome's face), `--ui-font-size` (and
 `--ui-font-sm`, `--ui-font-xs`, derived from it), `--editor-font-size` (the
 buffers and terminals; keep `--mono` monospace). All follow `@scale` unless
-the skin sets them. A font can come with the skin: an `@font-face` whose
+the skin sets them. A plugin's panel (`.wpanel`) sets its own from them:
+`--w-font` and `--w-font-size` for its controls, labels and cards (the UI
+font), `--w-mono` and `--w-mono-size` for what it lays out in cells or what
+is typed (raw rows, lists, trees, fields); a skin can set either pair on
+`.wpanel`. A font can come with the skin: an `@font-face` whose
 `src` is a file in its folder, as Bridge bundles Antonio.
 
 **Layout** is plain CSS too: Bridge takes the top bar and the status bar out
