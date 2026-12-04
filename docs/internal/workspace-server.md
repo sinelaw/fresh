@@ -154,25 +154,32 @@ laid out by CSS. `host/widgets.rs` and the `widget.*` ops are removed.
 | A | The editor's widget code (`fresh-ui`, which depends on no backend, and the panel host) compiled to wasm, its draw list turned into page elements | Rejected: one implementation, but laid out in character cells, so controls sit on a grid rather than in CSS layout |
 | B | A browser-native widget runtime | Chosen: native look, layout and input (input methods, text selection, screen readers), no round trip |
 
-The plugins stay as they are, near enough: the runtime takes the plugin API
-and widget spec the editor's plugins already use, so they run with at most
-minor changes.
+Scope: what the orchestrator needs, nothing more. The runtime takes the
+existing plugin API, so the orchestrator plugin runs on it with at most
+minor changes, but only the part of that API the orchestrator calls is
+built:
 
-- The same calls: `mountWidgetPanel`, `updateWidgetPanel`,
-  `unmountWidgetPanel`, `mountFloatingWidget`, `mountSidebarSection`,
-  `setPromptToolbar`, `widgetMutate`, `widgetCommand`, `getPanelFocusKey`,
-  and the same widget events back to the plugin.
-- The same `WidgetSpec` kinds (row, col, text, label, button, toggle, radio,
-  dropdown, number, list, tree, board, dualList, hintBar, labeledSection,
-  divider, spacer, overlay, popup, component, raw, windowEmbed), each drawn
-  as the browser's own control.
+- Panels: `mountWidgetPanel` / `updateWidgetPanel` / `unmountWidgetPanel`,
+  `mountFloatingWidget` / `updateFloatingWidget` / `unmountFloatingWidget`
+  (through `plugins/lib/widgets.ts`'s `WidgetPanel` and
+  `FloatingWidgetPanel`), `widgetMutate`, `widgetCommand`,
+  `getPanelFocusKey`, and the widget events back to the plugin.
+- `floatingPanelControl`: focus, blur, anchor, fullscreen.
+- Widget kinds: row, col, text, label, button, toggle, radio, dropdown,
+  list, tree, labeledSection, divider, spacer, hintBar, overlay, raw.
 - The editor's behaviour is the reference for what each kind does with keys,
-  focus and events; how it looks is the browser's.
-- Sizes in character cells (widths, rows, percentages of the screen) become
-  hints to CSS layout. A plugin change is acceptable where a spec only makes
-  sense on a cell grid (`raw` styled cells, column-aligned text), and is kept
-  small.
-- `plugins/lib/widgets.ts` stays shared by both clients.
+  focus and events; how it looks is the browser's. Sizes in character cells
+  become hints to CSS layout; where a spec only makes sense on a cell grid
+  (`raw`), the plugin changes a little.
+
+Not built: sidebar sections, prompt toolbars, page panels, and the kinds
+board, dualList, number, popup, component, windowEmbed.
+
+Open: plugins already running in the browser that use what is not built,
+markdown_toc (a sidebar section), git_grep and live_grep (prompt toolbars)
+and workboard (a board). The server hosts these today; once it stops, they
+stop working in the browser until the runtime grows to cover them or they
+leave the browser's set.
 
 The cost accepted: widget behaviour (focus, keys, list and tree navigation,
 toolbar wrapping, dragging) exists in the editor and in the browser, and
