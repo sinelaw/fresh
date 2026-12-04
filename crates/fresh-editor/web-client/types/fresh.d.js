@@ -29,7 +29,7 @@
 // An operation on a mounted widget panel (widgets.js `send`), as the
 // server's `widget.*` requests take it, less the panel's plugin and id.
 /** type WidgetOp =
- *   | {op: "widget.mount", args: {spec: Json, options: Json, width: Number, height: Number, theme: String}}
+ *   | {op: "widget.mount", args: {spec: Json, options: Json, width: Number, height: Number, theme: String, place: String}}
  *   | {op: "widget.resize", args: {width: Number, height: Number}}
  *   | {op: "widget.update", args: {spec: Json}}
  *   | {op: "widget.mutate", args: {mutation: Json}}
@@ -37,7 +37,9 @@
  *   | {op: "widget.key", args: {key: String, mode_bound: Boolean}}
  *   | {op: "widget.text", args: {text: String}}
  *   | {op: "widget.toggle", args: {key: String}}
- *   | {op: "widget.pointer", args: {input: PointerInput}} */
+ *   | {op: "widget.pointer", args: {input: PointerInput}}
+ *   | {op: "widget.focus", args: {focused: Boolean}}
+ *   | {op: "widget.close", args: {}} */
 // What the pointer did on a panel, at cell (`x`, `y`) of its box: `kind`
 // "press", "release", "move" or "wheel"; `button` ("left", "right",
 // "middle") for a press or release (else ""); `clicks` for a press (else
@@ -304,11 +306,20 @@
  *   | {hook: "lsp_references", args: LspListedArgs}
  *   | {hook: "lsp_implementation", args: LspListedArgs}
  *   | {hook: "widget_event", args: WidgetEvent}
+ *   | {hook: "chrome_focus_changed", args: ChromeFocusArgs}
  *   | {hook: "resize", args: {width: Number, height: Number}}
  *   | {hook: "focus_gained", args: {}}
  *   | {hook: "config_changed", args: {}}
  *   | {hook: "plugins_loaded", args: {}}
  *   | {hook: "ready", args: {}} */
+// Where the keyboard is (`region`: "editor", "explorer", "dock" or
+// "section"; for a section, its plugin and panel).
+/** type ChromeFocusArgs = {
+ *   window_id: Number,
+ *   region: String,
+ *   plugin: String | Null,
+ *   panel_id: Number | Null,
+ * } */
 // A buffer and its file's path ("": none).
 /** type BufferPathArgs = {buffer_id: Number, path: String} */
 /** type AfterInsertArgs = {
@@ -1376,6 +1387,9 @@
  *   encodings: {name: String, description: String}[],
  *   line_endings: String[],
  * } */
+// The language a virtual buffer's name stands for (`language.of_name`),
+// none when it stands for no file of a known one.
+/** type NamedLanguage = {language: String | Null, syntax: String | Null} */
 // A machine a workspace is on (host/authority.rs HostSpec): this one,
 // another over ssh (with an identity file and more ssh options), a
 // container, the remote agent here, or one an editor window reached another

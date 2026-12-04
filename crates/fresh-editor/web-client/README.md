@@ -472,16 +472,18 @@ Operations:
   `replaceFile` (written atomically, replacing the file), through the
   editor's own `PluginFilesystem` on the workspace's filesystem:
   `{ok}`; a replaced file is announced as changed
-- `widget.*`: plugin widget panels (`mountWidgetPanel`), laid out by
-  the server with the editor's own panel code (the description a
-  pane-mounted panel has in the terminal, and the behaviour behind it,
-  `app::panel_host::PanelHost`) and sent back folded into cells, so a
+- `widget.*`: plugin widget panels (`mountWidgetPanel`, and a sidebar
+  section's body, `mountSidebarSection`), laid out by the server with the
+  editor's own panel code (the description a pane-mounted panel or a
+  sidebar section's body has in the terminal, and the behaviour behind
+  it, `app::panel_host::PanelHost`) and sent back folded into cells, so a
   client that runs the editor's plugins draws them without a second
   implementation (`src/workspace_server/host/widgets.rs`). A panel is the
   client's own, named by `{plugin, panel}`; it goes with the client.
   - `widget.mount` (`{plugin, panel, spec, options, width, height,
-    theme}`: `spec` and `options` as the plugin API has them, the box in
-    cells, `theme` a key `theme.list` names), `widget.update` (`{plugin,
+    theme, place}`: `spec` and `options` as the plugin API has them, the
+    box in cells, `theme` a key `theme.list` names, `place` `"pane"` (the
+    default) or `"section"`, a sidebar section's body), `widget.update` (`{plugin,
     panel, spec}`), `widget.unmount` (`{plugin, panel}`), `widget.mutate`
     (`{plugin, panel, mutation}`), `widget.command` (`{plugin, panel,
     action}`), `widget.resize` (`{plugin, panel, width, height}`),
@@ -495,8 +497,14 @@ Operations:
     and a mode's dialog-wide shortcut, are the client's to resolve first;
     `mode_bound` says the panel's mode binds the key), `widget.text`
     (`{plugin, panel, text}`: into the focused field)
+  - `widget.focus` (`{plugin, panel, focused}`): a section takes the
+    keyboard or gives it up (its plugin hears `focus` / `blur` as the
+    editor sends them); `widget.close` (`{plugin, panel}`): a section
+    closed by its user (its `×`, or the buffer it is about closing), its
+    plugin told `cancel`; both refused for a pane's panel
   - Each answers the panel's frame: `{plugin, panel, rows, cursor,
-    focus_key, events, clipboard, paste, consumed, mode, pressed}`. `rows`
+    focus_key, events, clipboard, paste, consumed, mode, pressed,
+    keyboard, closed}`. `rows`
     is one array per line of runs `{text, fg, bg, bold, dim, italic,
     underline, reversed, strike}` (colours `#rrggbb`, null for the ground;
     a wide glyph is one run character over two cells); `cursor` is `[x,
@@ -506,11 +514,16 @@ Operations:
     clipboard's text as `widget.text`; for `widget.key`, `consumed` says
     the panel took the key (otherwise it is the client's own) and `mode`
     that it is the panel's mode's binding to run; `pressed` (`[x, y]`) is
-    a press no widget took, on the panel's own surface
+    a press no widget took, on the panel's own surface; `keyboard` says a
+    section took the keyboard (a press on it) or gave it up (its Esc), so
+    the client moves its focus to match; `closed` that the section is
+    gone
   - `widget.toggle` (`{plugin, panel, key}`): the control under `key`
     activated by name, focused or not (`toggleOverlayToolbarWidget`)
   - `unsupported`: a page (`page`, `focusFollowsCursor`), a window embed,
-    draggable tree rows or board cards, and a tree's move preview
+    draggable tree rows or board cards, a tree's move preview, and a
+    place other than a pane's panel or a sidebar section (a floating
+    panel, centred or docked: the client refuses `mountFloatingWidget`)
 - `config.get`: the editor's whole configuration as it resolves it for the
   workspace viewed (`{config}`, the plugin API's `getConfig()`)
 - `config.indentation` (`{path, language}`, each optional): a buffer's

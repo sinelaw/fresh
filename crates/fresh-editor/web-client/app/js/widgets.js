@@ -28,8 +28,17 @@ import { found, listOf, none, some } from "./maybe.js";
  *   plugin: String, panel: Number, rows: WidgetRun[][], cursor: Number[] | Null,
  *   focus_key: String, events: WidgetEventOut[], clipboard: String | Null,
  *   paste: Boolean, consumed: Boolean, mode: Boolean, pressed: Number[] | Null,
+ *   keyboard: Boolean | Null, closed: Boolean,
  * } */
-/** type WidgetHolder = {bufferId: Number | Null, focus: () => Undefined} */
+// What holds a panel: the buffer it is mounted into (none: the prompt's
+// toolbar, a sidebar section); what a press on its own surface focuses;
+// and, for a section, the keyboard it took or gave up and its closing.
+/** type WidgetHolder = {
+ *   bufferId: Number | Null,
+ *   focus: () => Undefined,
+ *   keyboard: (Boolean) => Undefined,
+ *   closed: () => Undefined,
+ * } */
 
 // A run's style as CSS: its colours (none: the ground's), reversed, and
 // its attributes.
@@ -115,6 +124,8 @@ function widgetRequest(plugin, panel, o) {
     case "widget.text": return rpc(o.op, { plugin, panel, ...o.args });
     case "widget.toggle": return rpc(o.op, { plugin, panel, ...o.args });
     case "widget.pointer": return rpc(o.op, { plugin, panel, ...o.args });
+    case "widget.focus": return rpc(o.op, { plugin, panel, ...o.args });
+    case "widget.close": return rpc(o.op, { plugin, panel, ...o.args });
   }
 }
 
@@ -128,8 +139,9 @@ export class WidgetPanel {
    *   holder: WidgetHolder,
    *   spec: Json,
    *   options: Json,
+   *   place: String,
    * ) => Undefined */
-  constructor(panels, plugin, id, holder, spec, options) {
+  constructor(panels, plugin, id, holder, spec, options, place) {
     /** this.panels: WidgetPanels */
     this.panels = panels;
     /** this.plugin: String */
@@ -146,8 +158,15 @@ export class WidgetPanel {
     this.spec = spec;
     /** this.options: Json */
     this.options = options;
+    // What it is, as the server describes it: "pane" (a buffer's, or the
+    // prompt's toolbar) or "section" (a sidebar section's body).
+    /** this.place: String */
+    this.place = place;
     this.mounted = false;
     this.gone = false;
+    // Its close sent (`widget.close`): the server drops it, so it is not
+    // unmounted again.
+    this.closing = false;
     // Operations asked for before it was mounted, run in order after.
     /** this.pending: WidgetOp[] */
     this.pending = [];
@@ -173,8 +192,11 @@ export class WidgetPanel {
       this.pending.push(o);
       return Promise.resolve(none());
     }
+    // A close is sent even after the panel went here: the server drops it
+    // and tells its plugin.
+    if (o.op === "widget.close") this.closing = true;
     const run = this.queue.then(async () => {
-      if (this.gone) return none();
+      if (this.gone && o.op !== "widget.close") return none();
       const f = await widgetRequest(this.plugin, this.id, o);
       if (o.op === "widget.mount") this.mounted = true;
       await this.panels.apply(this, f);
@@ -193,7 +215,7 @@ export class WidgetPanel {
     if (cols <= 0 || rows <= 0) return;
     if (!this.mounted && this.size[0] === 0) {
       this.size = [cols, rows];
-      this.send({ op: "widget.mount", args: { spec: this.spec, options: this.options, width: cols, height: rows, theme: this.panels.theme() } })
+      this.send({ op: "widget.mount", args: { spec: this.spec, options: this.options, width: cols, height: rows, theme: this.panels.theme(), place: this.place } })
         .then((f) => {
           if (f === null) return;
           const later = this.pending;
@@ -223,7 +245,7 @@ export class WidgetPanel {
     this.gone = true;
     this.pending = [];
     this.shownIn.clear();
-    if (was) this.queue = this.queue.then(() => rpc("widget.unmount", { plugin: this.plugin, panel: this.id })).then(() => undefined).catch((e) => { this.panels.report(this, "widget.unmount", e); });
+    if (was && !this.closing) this.queue = this.queue.then(() => rpc("widget.unmount", { plugin: this.plugin, panel: this.id })).then(() => undefined).catch((e) => { this.panels.report(this, "widget.unmount", e); });
   }
 }
 
@@ -265,17 +287,19 @@ export class WidgetPanels {
   /** method ofBuffer(id: Number) => WidgetPanel[] */
   ofBuffer(id) { return [...this.panels.values()].filter((p) => p.holder.bufferId === id).slice(0, 1); }
 
-  // A new panel (one of the same name goes first).
+  // A new panel, `place` as the server describes it (one of the same name
+  // goes first).
   /** method mount(
    *   plugin: String,
    *   id: Number,
    *   holder: WidgetHolder,
    *   spec: Json,
    *   options: Json,
+   *   place: String,
    * ) => WidgetPanel */
-  mount(plugin, id, holder, spec, options) {
+  mount(plugin, id, holder, spec, options, place) {
     for (const old of this.get(plugin, id)) this.unmount(old);
-    const p = new WidgetPanel(this, plugin, id, holder, spec, options);
+    const p = new WidgetPanel(this, plugin, id, holder, spec, options, place);
     this.panels.set(`${plugin}\0${id}`, p);
     return p;
   }
@@ -291,15 +315,23 @@ export class WidgetPanels {
   // Frame `f`, the server's answer for panel `p`: drawn, and what it did
   // done here (the plugin hears its events; a copy goes to the clipboard;
   // a paste is asked for; a press on the panel's own surface focuses what
-  // holds it).
+  // holds it; a section's keyboard moves; a closed section goes, the
+  // server having dropped it).
   /** method apply(p: WidgetPanel, f: WidgetFrame) => Promise<Undefined> */
   async apply(p, f) {
     p.frame = f;
     for (const el of p.shownIn) this.draw(el);
     for (const text of listOf(f.clipboard)) await navigator.clipboard.writeText(text);
     if (f.pressed !== null) p.holder.focus();
+    for (const on of listOf(f.keyboard)) p.holder.keyboard(on);
     for (const ev of f.events) {
       this.hear(p.plugin, { window_id: 0, panel_id: p.id, widget_key: ev.widget_key, event_type: ev.event_type, payload: ev.payload, focus_key: ev.focus_key });
+    }
+    if (f.closed) {
+      p.mounted = false;
+      this.unmount(p);
+      p.holder.closed();
+      return;
     }
     if (f.paste) {
       const text = await navigator.clipboard.readText();

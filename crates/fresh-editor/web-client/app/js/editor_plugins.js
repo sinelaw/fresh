@@ -24,12 +24,13 @@ import { pathToFileUri, fileUriToPath, syncMap, normalizeEntries } from "./wasm.
 import { givenPrompt, givenItem } from "./palette.js";
 import { insOp, delOp, movedRanges } from "./ot.js";
 import { byteLen } from "./utf8.js";
+import { Sections } from "./sections.js";
 import { textWidth } from "./clusters.js";
 import { newScope, setEditor, runIn, handlerOf, callHook, callBare, newHandlerNames, nameHandler, handlerNamed, viewOf, parsed, fromJson } from "#plugin-scope";
 
 // The editor's plugins that run here.
 /** const RUNS: Set<String> */
-export const RUNS = new Set(["git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel", "git_log", "compare_files", "code-tour", "markdown_compose"]);
+export const RUNS = new Set(["git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel", "git_log", "compare_files", "code-tour", "markdown_compose", "markdown_toc"]);
 
 // The window a plugin runs in: the workspace this client views (the
 // editor's windows are the server's workspaces). Plugins run only in one.
@@ -375,6 +376,27 @@ function inOrder(plugins, plugin, what, f) {
   return answer;
 }
 
+// A plugin's value that is an object's fields (none given: no fields;
+// another value: `what` is refused).
+/** function fieldsOf(v: PluginValue, what: String) => Dict<PluginValue> */
+function fieldsOf(v, what) {
+  const w = viewOf(v);
+  if (w.kind === "none") return {};
+  if (w.kind !== "object") throw new Error(`${what} are not an object`);
+  return w.fields;
+}
+// Field `k` of a plugin's object, as what it is.
+/** function fieldOf(o: Dict<PluginValue>, k: String) => PluginValueView */
+function fieldOf(o, k) {
+  const v = o[k];
+  return v === undefined ? { kind: "none" } : viewOf(v);
+}
+// What holds a pane's panel (a buffer's, or the prompt's toolbar: none):
+// what a press on its own surface focuses. Its keyboard is its pane's, and
+// it closes with what holds it, so the server says nothing of either.
+/** function paneHolder(bufferId: Number | Null, focus: () => Undefined) => WidgetHolder */
+function paneHolder(bufferId, focus) { return { bufferId, focus, keyboard: (_on) => {}, closed: () => {} }; }
+
 function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${failure(e)}`); }
 
 // What the plugins ask of the editor they run in (main.js): its buffers,
@@ -410,6 +432,7 @@ function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${f
  *   host: Host,
  *   prompt: Palette,
  *   widgetPanels: WidgetPanels,
+ *   sections: Sections,
  *   unsavedRanges: (Number) => Range[],
  *   buffer: (Number) => Buffer?,
  *   buffers: () => Buffer[],
@@ -573,6 +596,28 @@ export class EditorPlugins {
         if (e.hook === "buffer_activated") this.showStatusValues();
       });
     }
+    // The sidebar's sections follow the active buffer (one about another
+    // buffer is parked), and one about a buffer closed closes with it
+    // (after its plugin heard `buffer_closed`, which may have taken it
+    // out itself).
+    ed.host.onBuffer("buffer.activated", (_b, _change) => { ed.sections.activated(); });
+    ed.host.onBuffer("buffer.closed", (b, _change) => { ed.sections.bufferClosed(b.id); });
+    // Where the keyboard is, as the editor tells its plugins when it moves
+    // (`chrome_focus_changed`): a sidebar section, the explorer, a dock or
+    // the editor.
+    /** let chrome: String */
+    let chrome = "editor::";
+    document.addEventListener("focusin", (e) => {
+      const at = e.target instanceof Element ? e.target : null;
+      const section = at === null ? null : at.closest("[data-section-plugin]");
+      const region = section !== null ? "section" : at !== null && at.closest("#sidebar") !== null ? "explorer" : at !== null && at.closest("#dock, #left-dock, #right-dock") !== null ? "dock" : "editor";
+      const plugin = section === null ? null : section.getAttribute("data-section-plugin");
+      const panel = section === null ? null : Number(section.getAttribute("data-section-panel"));
+      const now = `${region}:${plugin ?? ""}:${panel ?? ""}`;
+      if (now === chrome) return;
+      chrome = now;
+      this.fire({ hook: "chrome_focus_changed", args: { window_id: windowOf(ed), region, plugin, panel_id: panel } });
+    });
     // Any change to a buffer's text, made here or by another client: the
     // lines offered move with it; one made here is told as the editor
     // tells its own edits (`after_insert`, `after_delete`), then
@@ -1004,7 +1049,7 @@ export class EditorPlugins {
       for (const w of p.toolbar) { w.send({ op: "widget.update", args: { spec } }); return true; }
       /** const options: Dict<Json> */
       const options = {};
-      const w = ed.widgetPanels.mount(plugin, 0, { bufferId: null, focus: () => { ed.prompt.focusInput(false); } }, spec, options);
+      const w = ed.widgetPanels.mount(plugin, 0, paneHolder(null, () => { ed.prompt.focusInput(false); }), spec, options, "pane");
       p.toolbar = [w];
       const { cw } = ed.metrics();
       // One row, as wide as the prompt's (less its margins: style.css).
@@ -1031,11 +1076,68 @@ export class EditorPlugins {
     const ed = this.editor;
     for (const b of found(ed.buffer(bufferId))) {
       const focus = () => { for (const v of ed.viewsOf(b).slice(0, 1)) ed.focusPane(v.pane); };
-      ed.widgetPanels.mount(plugin, id, { bufferId: b.id, focus }, spec, options);
+      ed.widgetPanels.mount(plugin, id, paneHolder(b.id, focus), spec, options, "pane");
       ed.renderBuffer(b.id);
       return true;
     }
     return false;
+  }
+
+  // Plugin `plugin`'s sidebar section `id` (`mountSidebarSection`, as
+  // sections.js places it): its scope as the editor resolves it (`editor`
+  // over `buffer` over `window`; none: this window), given the keyboard
+  // unless it starts blurred. A window scope can name only this client's
+  // window: it shows no other.
+  /** method mountSection(
+   *   plugin: String,
+   *   id: Number,
+   *   spec: Json,
+   *   title: String,
+   *   rows: Number,
+   *   opts: PluginValue,
+   * ) => Boolean */
+  mountSection(plugin, id, spec, title, rows, opts) {
+    const ed = this.editor;
+    const o = fieldsOf(opts, "mountSidebarSection: its options");
+    const scope = fieldOf(o, "scope"), closable = fieldOf(o, "closable"), blurred = fieldOf(o, "startBlurred");
+    /** let buffer: Number | Null */
+    let buffer = null;
+    if (scope.kind === "object") {
+      const b = fieldOf(scope.fields, "buffer"), w = fieldOf(scope.fields, "window");
+      if (b.kind === "number") buffer = b.value;
+      else if (w.kind === "number" && w.value !== windowOf(ed)) throw new Error(`mountSidebarSection: scope {window: ${w.value}} names a window this client does not show`);
+    } else if (scope.kind !== "none" && !(scope.kind === "string" && scope.value === "editor")) {
+      throw new Error("mountSidebarSection: its scope is not one the editor knows (`{buffer}`, `{window}` or \"editor\")");
+    }
+    const s = ed.sections.mount(plugin, id, spec, title, Math.max(0, Math.floor(rows)), !(closable.kind === "boolean" && !closable.value), { buffer });
+    if (!(blurred.kind === "boolean" && blurred.value)) ed.sections.focus(s);
+    return true;
+  }
+
+  // `floatingPanelControl` on plugin `plugin`'s section `id`, in order with
+  // its other commands (a jump it asked for first opens its file, which
+  // takes the keyboard, before the section takes it back). The ops a
+  // section answers: "focus", "blur", "reveal", "sidebar_rows"; "sidebar"
+  // and "dock_width" change nothing for one, as in the editor; "fullscreen",
+  // "fill" and "frameless" are a centred panel's, and nothing for one too.
+  // "dock", "center" and "anchor" move it out of the sidebar, into a
+  // floating panel this client does not draw: refused, as is an op the
+  // editor does not know.
+  /** method panelControl(plugin: String, id: Number, op: String, arg: Number) => Boolean */
+  panelControl(plugin, id, op, arg) {
+    const sections = this.editor.sections;
+    if (["dock", "center", "anchor"].includes(op)) throw new Error(`floatingPanelControl(${id}, "${op}"): a floating panel is not supported by this client`);
+    if (!["focus", "blur", "reveal", "sidebar_rows", "sidebar", "dock_width", "fullscreen", "fill", "frameless"].includes(op)) throw new Error(`floatingPanelControl(${id}, "${op}"): not an op the editor knows`);
+    if (sections.get(plugin, id).length === 0) return false;
+    this.applyNow(plugin, "floatingPanelControl", () => {
+      for (const s of sections.get(plugin, id)) {
+        if (op === "focus") sections.focus(s);
+        else if (op === "blur") sections.blur(s);
+        else if (op === "reveal") sections.reveal(s);
+        else if (op === "sidebar_rows") sections.setRows(s, arg);
+      }
+    });
+    return true;
   }
 
   // Show `path` at `line` and `column` (1-based) in split `splitId`'s
@@ -1277,6 +1379,26 @@ export class EditorPlugins {
       const ranges = ed.unsavedRanges(bufferId);
       return { equal: ranges.length === 0, byte_ranges: ranges.map((x) => [x.start, x.end]) };
     };
+    // A settings field's options (`defineConfig*`), as the editor takes
+    // them: an object of only the keys `allowed`.
+    /** const configOptions: (String, String, PluginValue, String[]) => Dict<PluginValue> */
+    const configOptions = (call, name, options, allowed) => {
+      const w = viewOf(options);
+      if (w.kind !== "object") throw new Error(`${call}("${name}"): options must be an object`);
+      for (const k of Object.keys(w.fields)) {
+        if (!allowed.includes(k)) throw new Error(`${call}("${name}"): unknown option \`${k}\` (allowed: ${allowed.join(", ")})`);
+      }
+      return w.fields;
+    };
+    // Settings field `name` declared with default `d`: what the user set it
+    // to (none: null).
+    /** const declare: (String, Json) => Json */
+    const declare = (name, d) => {
+      const defaults = this.configDefaults.get(plugin) ?? new Map();
+      defaults.set(name, fromJson(d));
+      this.configDefaults.set(plugin, defaults);
+      return ed.editorConfig()?.plugins?.[plugin]?.settings?.[name] ?? null;
+    };
     // The plugin's settings: the user's over the defaults it declared
     // (none of either: null).
     /** const getPluginConfig: () => Dict<PluginValue> | Null */
@@ -1415,6 +1537,23 @@ export class EditorPlugins {
         for (const w of this.panelOf(plugin, panelId)) { w.send({ op: "widget.command", args: { action } }); return true; }
         return false;
       },
+      // ---------------------------------------------------------- sidebar sections
+      // A section of the sidebar under the explorer (sections.js), its body
+      // a widget panel the server lays out as the editor lays out a
+      // section's. A floating panel (centred, or the left dock) is not
+      // drawn by this client: `mountFloatingWidget` is refused, and the
+      // floating calls answer a section.
+      mountSidebarSection: (panelId, spec, title, rows, opts) => this.mountSection(plugin, panelId, spec, title, rows, opts),
+      mountFloatingWidget: (panelId, _spec, _options) => { throw new Error(`mountFloatingWidget(${panelId}): a floating panel is not supported by this client`); },
+      updateFloatingWidget: (panelId, spec) => {
+        for (const s of ed.sections.get(plugin, panelId)) { s.panel.send({ op: "widget.update", args: { spec } }); return true; }
+        return false;
+      },
+      unmountFloatingWidget: (panelId) => {
+        for (const s of ed.sections.get(plugin, panelId)) { ed.sections.unmount(s); return true; }
+        return false;
+      },
+      floatingPanelControl: (panelId, op, arg) => this.panelControl(plugin, panelId, op, arg),
       getPanelFocusKey: (panelId) => this.panelOf(plugin, panelId).map((w) => w.focusKey).at(0) ?? "",
       setPromptToolbar: (spec) => this.promptToolbar(plugin, spec),
       toggleOverlayToolbarWidget: (key) => {
@@ -1507,6 +1646,49 @@ export class EditorPlugins {
         this.configDefaults.set(plugin, defaults);
         const set = ed.editorConfig()?.plugins?.[plugin]?.settings?.[name];
         return set !== null && typeof set === "object" ? structuredClone(set) : structuredClone(options.default);
+      },
+      // A boolean, an integer or a choice among strings of the plugin's
+      // settings, its options checked as the editor checks them: its value
+      // (the user's when it is one the field takes, else the default).
+      defineConfigBoolean: (name, options) => {
+        const d = fieldOf(configOptions("defineConfigBoolean", name, options, ["default", "description"]), "default");
+        if (d.kind !== "boolean") throw new Error(`defineConfigBoolean("${name}"): \`default\` (boolean) is required`);
+        const set = declare(name, d.value);
+        return typeof set === "boolean" ? set : d.value;
+      },
+      defineConfigInteger: (name, options) => {
+        const o = configOptions("defineConfigInteger", name, options, ["default", "description", "minimum", "maximum"]);
+        /** const integer: (String) => Number[] */
+        const integer = (k) => {
+          const w = fieldOf(o, k);
+          if (w.kind === "none") return [];
+          if (w.kind !== "number" || !Number.isInteger(w.value)) throw new Error(`defineConfigInteger("${name}"): \`${k}\` must be an integer`);
+          return [w.value];
+        };
+        const d = integer("default").at(0) ?? null;
+        if (d === null) throw new Error(`defineConfigInteger("${name}"): \`default\` is required`);
+        for (const m of integer("minimum")) if (d < m) throw new Error(`defineConfigInteger("${name}"): default (${d}) is below minimum (${m})`);
+        for (const m of integer("maximum")) if (d > m) throw new Error(`defineConfigInteger("${name}"): default (${d}) is above maximum (${m})`);
+        const set = declare(name, d);
+        return typeof set === "number" && Number.isInteger(set) ? set : d;
+      },
+      defineConfigEnum: (name, options) => {
+        const o = configOptions("defineConfigEnum", name, options, ["default", "description", "values"]);
+        const values = fieldOf(o, "values"), d = fieldOf(o, "default");
+        /** const choices: String[] */
+        const choices = [];
+        if (values.kind === "list") {
+          for (const v of values.items) {
+            const w = viewOf(v);
+            if (w.kind !== "string") throw new Error(`defineConfigEnum("${name}"): \`values\` must be an array of strings`);
+            choices.push(w.value);
+          }
+        }
+        if (choices.length === 0) throw new Error(`defineConfigEnum("${name}"): \`values\` (non-empty string[]) is required`);
+        if (d.kind !== "string") throw new Error(`defineConfigEnum("${name}"): \`default\` (string) is required`);
+        if (!choices.includes(d.value)) throw new Error(`defineConfigEnum("${name}"): \`default\` must be one of ${JSON.stringify(choices)}`);
+        const set = declare(name, d.value);
+        return typeof set === "string" && choices.includes(set) ? set : d.value;
       },
       getPluginConfig,
       // The editor's windows: the server's workspaces (this client's the
@@ -1825,6 +2007,39 @@ export class EditorPlugins {
       setFoldingRanges: (bufferId, ranges) => {
         for (const b of found(ed.buffer(bufferId))) {
           b.foldRanges = ranges.map((r) => ({ start: r.startLine, end: r.endLine }));
+          ed.renderBuffer(bufferId);
+          return true;
+        }
+        return false;
+      },
+      // Bytes [start, end) folded away in every split showing the buffer,
+      // as the editor's `addFold`: the line before them its header, which
+      // stays shown, and every line they touch hidden. (A placeholder is
+      // not drawn by this client: refused.)
+      addFold: (bufferId, start, end, placeholder) => {
+        if ((placeholder ?? null) !== null) throw new Error(`addFold(${bufferId}, ${start}, ${end}): a placeholder is not supported by this client`);
+        for (const b of found(ed.buffer(bufferId))) {
+          if (end <= start) return true;
+          const held = listOf(b.text);
+          if (held.length === 0) throw new Error(`addFold(${bufferId}, ${start}, ${end}): the buffer's text is not held`);
+          for (const L of held) {
+            const header = L.indexOf(Math.max(0, start - 1)), last = L.indexOf(end - 1);
+            if (header < 0 || last < 0) throw new Error(`addFold(${bufferId}, ${start}, ${end}): its lines are not held`);
+            if (last <= header) return true;
+            for (const v of ed.viewsOf(b)) {
+              v.folds = v.folds.filter((f) => f.start !== header);
+              v.folds.push({ start: header, end: last });
+            }
+          }
+          ed.renderBuffer(bufferId);
+          return true;
+        }
+        return false;
+      },
+      // Every fold of the buffer's, in every split showing it, opened.
+      clearFolds: (bufferId) => {
+        for (const b of found(ed.buffer(bufferId))) {
+          for (const v of ed.viewsOf(b)) v.folds = [];
           ed.renderBuffer(bufferId);
           return true;
         }

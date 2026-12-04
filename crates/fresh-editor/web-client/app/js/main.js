@@ -34,6 +34,7 @@ import { EditorPlugins } from "./editor_plugins.js";
 import { UnsavedMarks } from "./unsaved.js";
 import { ViewStates } from "./view_state.js";
 import { WidgetPanels } from "./widgets.js";
+import { Sections } from "./sections.js";
 import { PLUGINS } from "../plugins/index.js";
 import { loadWasm } from "./wasm.js";
 import { useClusters } from "./clusters.js";
@@ -270,6 +271,24 @@ async function main() {
     },
     () => app.themeKey,
     (text) => { app.report(text); });
+  // The sidebar's sections the editor's plugins mount (sections.js): drawn
+  // after the sidebar's own panels; a key in one that holds the keyboard
+  // is its own first, then the editor's.
+  const sections = new Sections({
+    chrome,
+    panels: widgetPanels,
+    surface: (id) => {
+      const el = document.createElement("div");
+      el.id = id;
+      el.className = "section-surface";
+      return el;
+    },
+    activeBufferId: () => editorPlugins.activeBufferId(),
+    metrics: () => app.metrics,
+    revealSidebar: () => { if (!app.ui.sidebarShown) app.ui.showSidebar(true); },
+    focusEditor: () => { app.focusPane(app.activePane); },
+    key: (e, w) => { keyboard.sectionKey(e, w); },
+  });
   const host = new Host((text) => { app.report(text); });
   const unsavedEditor /*: UnsavedEditor */ = {
     has: (id) => app.buffers.has(id),
@@ -298,6 +317,7 @@ async function main() {
     host,
     prompt,
     widgetPanels,
+    sections,
     unsavedRanges: (id) => unsaved.rangesOf(id),
     buffer: (id) => app.buffers.get(id),
     buffers: () => Array.from(app.buffers.values()),
@@ -482,6 +502,8 @@ async function main() {
     docked: (place) => app.ui.docked(place),
     dock: (b, place) => { app.ui.dock(b, place); },
     sidebarShown: () => app.ui.sidebarShown,
+    sections: (b) => { sections.view(b); },
+    sectionsShown: () => sections.shown().length > 0,
     viewStates,
     editorArea: (b) => { app.areaView(b); },
     status: (b) => { app.statusView(b); },

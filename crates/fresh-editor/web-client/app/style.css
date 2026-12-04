@@ -174,6 +174,13 @@ body {
 .panel-action:hover { background: var(--hover-bg); color: var(--fg); }
 .panel-body { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 4px 6px; gap: 4px; overflow: hidden; }
 .panel-bar .panel-body { flex-direction: row; padding: 4px 8px; }
+/* A plugin's sidebar section (sections.js): its body a widget panel the
+   server draws in cells, as tall as the rows its plugin asks for (or what
+   the column has left); its head lit while it holds the keyboard. */
+.panel-section.sized { flex: 0 0 auto; }
+.panel-section.focused .panel-head { color: var(--fg); }
+.section-body { padding: 0; }
+.section-surface { position: relative; height: 100%; overflow: hidden; font-family: var(--mono); font-size: var(--editor-font-size); line-height: var(--lh); cursor: default; }
 .panel-dialog { position: fixed; top: 12vh; left: 50%; transform: translateX(-50%); width: min(820px, 92vw); max-height: 70vh; border: 1px solid var(--popup-border); box-shadow: 0 8px 24px var(--shadow); }
 .backdrop { position: fixed; inset: 0; background: var(--shadow); z-index: 20; }
 .ui-row { display: flex; gap: 6px; align-items: center; min-width: 0; }

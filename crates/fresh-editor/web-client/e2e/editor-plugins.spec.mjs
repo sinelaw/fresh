@@ -14,6 +14,8 @@ const server = useServer({
   // More than one offer's bytes (64 KB): its first pass is offered a
   // screenful at a time.
   "long.md": Array.from({ length: 2500 }, (_x, i) => `Paragraph ${i + 1} of the long document.\n`).join("\n"),
+  // Headings to list and jump to (markdown_toc).
+  "toc.md": "# Title\n\nIntro.\n\n## Second\n\nMore.\n\n## Third\n\nEnd.\n",
   // Sections enough to scroll.
   "dual.md": Array.from({ length: 60 }, (_x, i) => `## Section ${i + 1}\n\nParagraph ${i + 1}.\n`).join("\n"),
   // A tour of two steps on the project's files (code-tour's own format).
@@ -306,6 +308,39 @@ test("code-tour opens a tour in the dock: its steps, the step's prose as markdow
   await ed.command("Tour: Exit");
   await expect(ed.status).toHaveText("Tour ended: Fixture tour");
   await expect(dock).toHaveCount(0);
+  expect(ed.consoleErrors).toEqual([]);
+});
+
+test("markdown_toc lists a Markdown file's headings in a sidebar section; toggled by its command; a click jumps to a heading, and the keys browse and jump", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await ed.open("toc.md");
+  const contents = page.locator("#sidebar .panel-section", { has: page.locator(".panel-head .t", { hasText: /^Contents$/ }) });
+  const rows = contents.locator(".section-surface .row");
+  // Opened with the file (its `auto_open`), the keyboard left in the editor.
+  await expect(rows.filter({ hasText: "Title" })).toHaveCount(1);
+  await expect(rows.filter({ hasText: "Second" })).toHaveCount(1);
+  await expect(rows.filter({ hasText: "Third" })).toHaveCount(1);
+  await expect(page.locator("#input")).toBeFocused();
+  // Its command closes it, and opens it again.
+  await ed.command("Markdown: Toggle Table of Contents");
+  await expect(contents).toHaveCount(0);
+  await expect(ed.status).toHaveText("Markdown Contents: OFF");
+  await ed.command("Markdown: Toggle Table of Contents");
+  await expect(rows.filter({ hasText: "Third" })).toHaveCount(1);
+  // A click on a heading: the cursor goes to it, and the section keeps
+  // the keyboard.
+  await rows.filter({ hasText: "Third" }).click();
+  await expect(ed.facts).toContainText("Ln 9,");
+  await expect(contents).toHaveClass(/focused/);
+  await expect(contents).toBeFocused();
+  // Up browses the outline without moving the cursor; Enter jumps, and
+  // the keyboard goes back to the editor.
+  await ed.press("ArrowUp");
+  await expect(ed.facts).toContainText("Ln 9,");
+  await ed.press("Enter");
+  await expect(ed.facts).toContainText("Ln 5,");
+  await expect(page.locator("#input")).toBeFocused();
+  await expect(contents).not.toHaveClass(/focused/);
   expect(ed.consoleErrors).toEqual([]);
 });
 

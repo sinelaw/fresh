@@ -37,15 +37,25 @@ const KEY_NAMES = new Map([["ArrowUp", "Up"], ["ArrowDown", "Down"], ["ArrowLeft
 // toggle, moving between tabs, and the workspaces'.
 const TERMINAL_COMMANDS = new Set(["terminal.toggle", "view.nextTab", "view.prevTab", "orchestrator.focus", "orchestrator.switch"]);
 
-/** function keyName(e: DomEvent<El>) => String */
-function keyName(e) {
-  let k = found(KEY_NAMES.get(e.key)).at(0) ?? e.key;
+// A key as the keymap names it: its key and code, and whether Shift, Ctrl
+// (or Meta) and Alt were held.
+/** function keyNamed(
+ *   key: String,
+ *   code: String,
+ *   shiftKey: Boolean,
+ *   ctrlKey: Boolean,
+ *   altKey: Boolean,
+ * ) => String */
+function keyNamed(key, code, shiftKey, ctrlKey, altKey) {
+  let k = found(KEY_NAMES.get(key)).at(0) ?? key;
   // A digit is named by its key, shifted or not (Shift+1 is "S-1", not "!").
-  if (/^Digit\d$/.test(e.code)) k = e.code.slice(5);
+  if (/^Digit\d$/.test(code)) k = code.slice(5);
   if (k.length === 1) k = k.toLowerCase();
-  const shift = e.shiftKey && (k.length > 1 || /[a-z0-9]/.test(k));
-  return (e.ctrlKey || e.metaKey ? "C-" : "") + (e.altKey ? "M-" : "") + (shift ? "S-" : "") + k;
+  const shift = shiftKey && (k.length > 1 || /[a-z0-9]/.test(k));
+  return (ctrlKey ? "C-" : "") + (altKey ? "M-" : "") + (shift ? "S-" : "") + k;
 }
+/** function keyName(e: DomEvent<El>) => String */
+function keyName(e) { return keyNamed(e.key, e.code, e.shiftKey, e.ctrlKey || e.metaKey, e.altKey); }
 
 // What the keyboard asks of the editor: running a command, saying
 // something, the active view's mode's binding for a key (a list of at
@@ -152,6 +162,15 @@ export class Keyboard {
     }
     for (const b of bound) { e.preventDefault(); b.run(); return; }
     if (this.bindings.prefixes.has(k) || this.keymap().has(k)) { e.preventDefault(); this.editorKey(k); }
+  }
+  // A key pressed in a sidebar section that holds the keyboard (a page
+  // event, sections.js): the section's first, routed by the server as the
+  // editor routes a focused section's keys; one it leaves is the editor's.
+  /** method sectionKey(e: Ev, w: WidgetPanel) => Undefined */
+  sectionKey(e, w) {
+    const k = keyNamed(e.key, e.code, e.shiftKey, e.ctrlKey || e.metaKey, e.altKey);
+    e.preventDefault();
+    w.key(k, false).then((f) => { for (const x of listOf(f)) if (!x.consumed) this.editorKey(k); });
   }
   // Key `k` as the editor's keymap has it: a chord's first key waits for
   // the next, a bound key runs its command.
