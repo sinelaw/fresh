@@ -292,7 +292,7 @@ fn sync_rows_lines_up_as_the_editor_does() {
         assert!(!answer.is_null(), "{}", error());
         answer_words(answer)
     };
-    let pane = |top, total| SyncPane {
+    let pane = |top: u32, total: u32| SyncPane {
         top,
         height: 21,
         max_top: total - 21,
