@@ -111,7 +111,6 @@ export class Skins {
   // List the skins and put the chosen one on: before the first paint, so
   // the editor's cell is measured in the skin's font.
   async load() {
-    $("#skin-btn").addEventListener("click", () => { this.pick(); });
     await this.reread();
     // The skin the URL names, else the one this browser chose; one known.
     const asked = listOf(new URLSearchParams(location.search).get("skin") ?? savedSkin()).filter((id) => skinIn(this.all, id) !== null);
@@ -125,6 +124,10 @@ export class Skins {
   }
 
   byId(id) { return skinIn(this.all, id); }
+
+  // The name of the skin on screen (the skin button's label; none yet: "").
+  /** method label() => String */
+  label() { return this.current.map((s) => s.name).at(0) ?? ""; }
 
   // Where a skin's files are served: a built-in skin's beside the client's
   // own files, a user skin's through the workspace whose host has it.
@@ -175,8 +178,7 @@ export class Skins {
     for (const l of old) l.remove();
     await this.furnish(sk.furniture);
     this.current = [sk];
-    const btn = document.getElementById("skin-btn");
-    if (btn) btn.textContent = sk.name;
+    this.editor.shown();
     // Fonts the skin brings change the cell only once they are in.
     await document.fonts.ready;
     this.editor.remeasure();

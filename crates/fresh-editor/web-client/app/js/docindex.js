@@ -111,9 +111,9 @@ export class DocIndex {
       if (ci >= this.chunks.length) { ci = this.chunks.length - 1; off = this.chunks[ci].h.length; }
       const c = this.chunks[ci];
       const fresh = chunkOf(added);
-      c.h = c.h.slice(0, off).concat(fresh.h, c.h.slice(off));
-      c.head = c.head.slice(0, off).concat(fresh.head, c.head.slice(off));
-      c.dirty = c.dirty.slice(0, off).concat(fresh.dirty, c.dirty.slice(off));
+      c.h = c.h.slice(0, off).concat(fresh.h).concat(c.h.slice(off));
+      c.head = c.head.slice(0, off).concat(fresh.head).concat(c.head.slice(off));
+      c.dirty = c.dirty.slice(0, off).concat(fresh.dirty).concat(c.dirty.slice(off));
       recount(c);
       if (c.h.length > 2 * CHUNK) {
         /** const parts: Chunk[] */
@@ -290,16 +290,16 @@ export class DocIndex {
 // given back, in order. `blockOf(li)`: the block holding line `li` now;
 // `pending(lines)`: those of `lines` still to come from the plugins;
 // `shows(b)`: whether a block draws (a block all folded away does not);
-// `measure(blocks)`: their heights, in order.
-/** function refresh(
- *   ix: DocIndex,
- *   blockOf: (Number) => LineSpan,
- *   pending: (Number[]) => Number[],
- *   shows: (LineSpan) => Boolean,
- *   measure: (LineSpan[]) => Number[],
+// `measure(blocks)`: their heights, in order. A block is whatever the
+// caller's are, spanning lines `first` to `last`.
+/** const refresh: <B> where B has {first: Number, last: Number} => (
+ *   DocIndex,
+ *   (Number) => B,
+ *   (Number[]) => Number[],
+ *   (B) => Boolean,
+ *   (B[]) => Number[],
  * ) => Number[] */
 export function refresh(ix, blockOf, pending, shows, measure) {
-  /** const plan: Map<Number, LineSpan> */
   const plan = new Map();
   /** const waits: Number[] */
   const waits = [];
@@ -330,6 +330,6 @@ export function refresh(ix, blockOf, pending, shows, measure) {
   const drawn = list.filter(shows);
   const hs = measure(drawn);
   let i = 0;
-  for (const b of list) ix.setBlock(b, shows(b) ? hs[i++] : 0);
+  for (const b of list) ix.setBlock({ first: b.first, last: b.last }, shows(b) ? hs[i++] : 0);
   return [...new Set(waits)].sort((x, y) => x - y);
 }

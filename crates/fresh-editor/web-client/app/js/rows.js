@@ -104,7 +104,7 @@ export class RowIndex {
 
   // Line `li`'s index, when it has one (a long line on its own): made when
   // first asked for. A list of at most one.
-  /** method of(x: Layout, li: Number) => LineRows[] */
+  /** method of(x: TextLayout, li: Number) => LineRows[] */
   of(x, li) {
     const L = x.L;
     if (L.lens[li] < LONG_LINE || blockOf(x, li) !== li || blockLast(x, li) !== li) return [];
@@ -120,7 +120,7 @@ export class RowIndex {
   // `visit(row, ord)` for each, until it answers false or the line ends.
   // What the walk passes beyond `upto` goes into the index.
   /** method walk(
-   *   x: Layout,
+   *   x: TextLayout,
    *   e: LineRows,
    *   li: Number,
    *   from: Mark,
@@ -143,7 +143,7 @@ export class RowIndex {
     }
   }
   // Index line `li` (`e`) up to byte `at` from its start (or its end).
-  /** method reach(x: Layout, e: LineRows, li: Number, at: Number) => Undefined */
+  /** method reach(x: TextLayout, e: LineRows, li: Number, at: Number) => Undefined */
   reach(x, e, li, at) {
     if (e.done || e.upto.at >= at) return;
     if (this.wrap) this.walk(x, e, li, e.upto, () => !e.done && e.upto.at < at);
@@ -152,7 +152,7 @@ export class RowIndex {
     else this.reachColumn(x, e, li, e.upto.ord + TAB * (at - e.upto.at) + 1);
   }
   // Without wrapping: index line `li` (`e`) up to column `col`.
-  /** method reachColumn(x: Layout, e: LineRows, li: Number, col: Number) => Undefined */
+  /** method reachColumn(x: TextLayout, e: LineRows, li: Number, col: Number) => Undefined */
   reachColumn(x, e, li, col) {
     if (e.done || e.upto.ord >= col) return;
     const ls = x.L.starts[li];
@@ -167,7 +167,7 @@ export class RowIndex {
 
   // Index the long lines not done yet a slice further: whether any is
   // still not done.
-  /** method work(x: Layout) => Boolean */
+  /** method work(x: TextLayout) => Boolean */
   work(x) {
     const L = x.L;
     for (const [start, e] of this.lines) {
@@ -183,7 +183,7 @@ export class RowIndex {
 
 // Whether text row `r` is the last of line `li`: it ends the line, or
 // the held part of a line a window cuts.
-/** function endsLine(x: Layout, li: Number, r: Row) => Boolean */
+/** function endsLine(x: TextLayout, li: Number, r: Row) => Boolean */
 function endsLine(x, li, r) { return r.eol !== null || r.end === x.L.lineEnd(li); }
 
 // Checkpoints `e` through an edit at byte `r` of its line that removed
@@ -230,7 +230,7 @@ function rejoin(e, ord, at) {
 
 // Where a walk of rows cuts a row short: with wrapping, nowhere; without,
 // at once (each block is one row, and only its place matters).
-/** function walkCol(x: Layout) => Number */
+/** function walkCol(x: TextLayout) => Number */
 function walkCol(x) { return x.o.wrap ? Infinity : 0; }
 
 // A text row's address: the byte it starts at.
@@ -240,7 +240,7 @@ function startOf(r) { return r.start ?? 0; }
 // The rows of block `li` from where `from` is, as far as the row holding
 // byte `to` (`to` past the block: all of them). From the block's start, the
 // virtual lines above it come first.
-/** function rowsTo(x: Layout, idx: RowIndex, li: Number, from: Number, to: Number) => Row[] */
+/** function rowsTo(x: TextLayout, idx: RowIndex, li: Number, from: Number, to: Number) => Row[] */
 function rowsTo(x, idx, li, from, to) {
   /** const out: Row[] */
   const out = [];
@@ -252,7 +252,7 @@ function rowsTo(x, idx, li, from, to) {
 }
 // The checkpoint to walk line `li`'s rows from to reach byte `p`: the
 // line's start, or its index's nearest checkpoint (indexed that far).
-/** function walkFrom(x: Layout, idx: RowIndex, li: Number, p: Number) => Number */
+/** function walkFrom(x: TextLayout, idx: RowIndex, li: Number, p: Number) => Number */
 function walkFrom(x, idx, li, p) {
   const ls = x.L.starts[li];
   for (const e of idx.of(x, li)) {
@@ -263,7 +263,7 @@ function walkFrom(x, idx, li, p) {
 }
 
 // The byte where the row holding byte `p` starts (wrapping).
-/** function rowStart(x: Layout, idx: RowIndex, p: Number) => Number */
+/** function rowStart(x: TextLayout, idx: RowIndex, p: Number) => Number */
 export function rowStart(x, idx, p) {
   const L = x.L;
   const li = blockOf(x, L.indexOf(p));
@@ -277,7 +277,7 @@ export function rowStart(x, idx, p) {
 // (a short line, or a long one indexed that far); else `top` itself,
 // trusted as a row start until they are (a long line drawn first where the
 // view is, after a width change or a jump, its index built behind).
-/** function settledTop(x: Layout, idx: RowIndex, top: Number) => Number */
+/** function settledTop(x: TextLayout, idx: RowIndex, top: Number) => Number */
 export function settledTop(x, idx, top) {
   const L = x.L;
   const li = blockOf(x, L.indexOf(top));
@@ -294,7 +294,13 @@ export function settledTop(x, idx, top) {
 // (`text`: counting only text rows, from the text row at `top`; else
 // virtual ones too, landing on the text row at or after them). It stops
 // at the last text row.
-/** function rowsDown(x: Layout, idx: RowIndex, top: Number, n: Number, text: Boolean) => Landed */
+/** function rowsDown(
+ *   x: TextLayout,
+ *   idx: RowIndex,
+ *   top: Number,
+ *   n: Number,
+ *   text: Boolean,
+ * ) => Landed */
 export function rowsDown(x, idx, top, n, text) {
   const L = x.L;
   let li = blockOf(x, L.indexOf(top));
@@ -322,7 +328,7 @@ export function rowsDown(x, idx, top, n, text) {
 
 // The rows before the one starting at `top`, nearest first: a checkpoint's
 // worth of a long line at a time.
-/** function rowsBefore(x: Layout, idx: RowIndex, top: Number) => Iterator<Before> */
+/** function rowsBefore(x: TextLayout, idx: RowIndex, top: Number) => Iterator<Before> */
 function* rowsBefore(x, idx, top) {
   const L = x.L;
   let li = blockOf(x, L.indexOf(top));
@@ -349,7 +355,13 @@ function* rowsBefore(x, idx, top) {
 
 // From the row starting at `top`, `n` rows up (`text` as for rowsDown). It
 // stops at the first row.
-/** function rowsUp(x: Layout, idx: RowIndex, top: Number, n: Number, text: Boolean) => Landed */
+/** function rowsUp(
+ *   x: TextLayout,
+ *   idx: RowIndex,
+ *   top: Number,
+ *   n: Number,
+ *   text: Boolean,
+ * ) => Landed */
 export function rowsUp(x, idx, top, n, text) {
   let moved = 0, at = top;
   if (n <= 0) return { top, moved };
@@ -366,7 +378,7 @@ export function rowsUp(x, idx, top, n, text) {
 // on: the line's start, or for a long line the nearest marked column
 // before it (its byte and column).
 /** function columnStart(
- *   x: Layout,
+ *   x: TextLayout,
  *   idx: RowIndex,
  *   li: Number,
  *   col: Number,
@@ -382,7 +394,7 @@ export function columnStart(x, idx, li, col) {
   return { at: ls, col: 0 };
 }
 // Without wrapping: the column byte `p` is drawn at in its line.
-/** function columnOf(x: Layout, idx: RowIndex, p: Number) => Number */
+/** function columnOf(x: TextLayout, idx: RowIndex, p: Number) => Number */
 export function columnOf(x, idx, p) {
   const L = x.L;
   const li = blockOf(x, L.indexOf(p));
@@ -407,7 +419,7 @@ export function columnOf(x, idx, p) {
 // lines (each a row); with it by bytes, as rows are not all counted (a
 // screen shows `shown` bytes).
 /** function fractionOf(
- *   x: Layout,
+ *   x: TextLayout,
  *   top: Number,
  *   rows: Number,
  *   shown: Number,
@@ -424,7 +436,7 @@ export function fractionOf(x, top, rows, shown) {
 // The top for fraction `f` of the held text (the inverse of fractionOf):
 // a line's start, or with wrapping the start of the row holding the byte
 // there.
-/** function topAtFraction(x: Layout, idx: RowIndex, f: Number) => Number */
+/** function topAtFraction(x: TextLayout, idx: RowIndex, f: Number) => Number */
 export function topAtFraction(x, idx, f) {
   const L = x.L;
   const t = Math.max(0, Math.min(1, f));

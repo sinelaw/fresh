@@ -221,6 +221,8 @@
 .skin-bridge .ui-button.primary { background: var(--br-orange); color: #000; }
 .skin-bridge :is(.ui-input, .ui-select) { background: #000; color: var(--br-text); border: 2px solid var(--br-lav); border-left-width: 6px;
   border-radius: 0 10px 10px 0; }
+/* Where a box's text starts (its frame and padding): a dropdown's values start there too. */
+.skin-bridge { --field-inset: 12px; }
 /* A box's ▾ continues its frame; a dropdown under a box or a button is
    framed as it is, the frame going round both. */
 .skin-bridge .ui-field-button { background: #000; color: var(--br-lav); border: 2px solid var(--br-lav); border-left: 0; padding: 0 10px; }

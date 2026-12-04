@@ -10,10 +10,9 @@
 // the title's letter); Left and Right past a menu's edge move to the next
 // title's.
 
-import { makeMenu, menuSpec, actionOf, submenu, SEPARATOR } from "./menu.js";
+import { menuSpec, anchorUnder, boxOf, actionOf, submenu, SEPARATOR } from "./menu.js";
 
-import { $ } from "./dom.js";
-import { listOf } from "./maybe.js";
+import { listOf, found } from "./maybe.js";
 
 // A menu bar row: a command (its label, keys and, for a toggle, the check
 // `checked(app)` reads when the menu opens; none given: the command's
@@ -304,36 +303,54 @@ function readOf(read) { return read !== undefined && read(); }
 function noReaders() { return new Map(); }
 
 export class MenuBar {
-  // `editor`: what the menu bar asks of the editor (js/main.js).
-  constructor(editor) {
+  // `editor`: what the menu bar asks of the editor (js/main.js); `layer`:
+  // the menus open on the page; `chrome`: the page, which draws the bar.
+  /** method constructor(editor: MenuEditor, layer: MenuLayer, chrome: Chrome) => Undefined */
+  constructor(editor, layer, chrome) {
     this.editor = editor;
-    this.host = $("#menubar");
+    this.layer = layer;
+    this.chrome = chrome;
     this.menus = MENUS.map((m) => menuOf(m.label, [...m.items]));
-    // The menu open, and its title's index: a list of at most one.
+    // The open menu's title, as its index: a list of at most one.
+    /** this.opened: Number[] */
     this.opened = [];
     this.readers = noReaders(); // a plugin toggle's reader, by its command
+    // Each title's box as last laid out or pointed at (a menu opens under
+    // it), and when the last press on the bar was (its event's time: a
+    // press on a title is the bar's, not one outside its menu).
+    /** this.titles: Map<Number, DOMRect> */
+    this.titles = new Map();
+    this.pressedAt = -1;
   }
 
-
-  // Draw the titles and take their pointer.
-  listen() {
-    this.render();
-    // The title under a pointer event, as its menu's index.
-    const titleAt = (e) => {
-      const t = e.target.closest(".mtop");
-      return t === null ? null : Number(t.dataset.i);
-    };
-    this.host.addEventListener("mousedown", (e) => {
-      const i = titleAt(e);
-      if (i === null) return;
-      e.preventDefault();
-      if (this.isOpen(i)) this.close(); else this.show(i, false);
+  // The bar: a title per menu. A press on one opens its menu (or closes
+  // it); moving onto another while one is open switches to its menu.
+  /** method view(b: Builder) => Undefined */
+  view(b) {
+    const ed /*: MenuEditor */ = this.editor;
+    b.open("nav", "menubar", "");
+    b.attr("id", "menubar");
+    b.attr("role", "menubar");
+    b.on("pointerdown", (e) => { this.pressedAt = e.timeStamp; });
+    this.menus.forEach((m, i) => {
+      const open = this.isOpen(i);
+      b.leaf("button", String(i), "mtop" + (open ? " open" : ""), m.label);
+      b.attr("tabindex", "-1");
+      b.attr("title", ed.keyLabel(openerOf(m)).map((k) => `${m.label} (${k})`).at(0) ?? m.label);
+      b.attr("aria-haspopup", "true");
+      b.attr("aria-expanded", String(open));
+      b.on("resize", (e) => { this.titles.set(i, boxOf(e)); });
+      b.on("mousedown", (e) => {
+        this.titles.set(i, boxOf(e));
+        e.preventDefault();
+        if (this.isOpen(i)) this.close(); else this.show(i, false);
+      });
+      b.on("mousemove", (e) => {
+        this.titles.set(i, boxOf(e));
+        if (this.opened.length > 0 && !this.isOpen(i)) this.show(i, false);
+      });
     });
-    // Moving onto another title switches to its menu.
-    this.host.addEventListener("mousemove", (e) => {
-      const i = titleAt(e);
-      if (i !== null && this.opened.length > 0 && !this.isOpen(i)) this.show(i, false);
-    });
+    b.close();
   }
 
   // The commands that open the menus (the keymap binds them), for the
@@ -345,20 +362,8 @@ export class MenuBar {
     ];
   }
 
-  render() {
-    const ed /*: MenuEditor */ = this.editor;
-    this.host.replaceChildren(...this.menus.map((m, i) => {
-      const b = document.createElement("button");
-      b.className = "mtop" + (this.isOpen(i) ? " open" : "");
-      b.dataset.i = String(i);
-      b.tabIndex = -1;
-      b.textContent = m.label;
-      b.title = ed.keyLabel(openerOf(m)).map((k) => `${m.label} (${k})`).at(0) ?? m.label;
-      b.setAttribute("aria-haspopup", "true");
-      b.setAttribute("aria-expanded", String(this.isOpen(i)));
-      return b;
-    }));
-  }
+  // The bar says something new (a key, a menu added): drawn again.
+  render() { this.chrome.mark(); }
 
   // A plugin's toggle row at the end of menu `label`, checked while
   // `read()` is true.
@@ -411,25 +416,33 @@ export class MenuBar {
     return readOf(this.readers.get(c.name));
   }
 
-  isOpen(i) { return this.opened.some((o) => o.i === i); }
+  isOpen(i) { return this.opened.includes(i); }
 
-  // Open menu `i` under its title; `keys`: highlight its first row.
+  // Open menu `i` under its title (beside it when the titles stand in a
+  // column); `keys`: highlight its first row. Left and Right past its
+  // edges open the menus either side.
   show(i, keys) {
-    const prev = this.opened;
-    this.opened = [];
-    for (const o of prev) o.menu.close();
     const n = this.menus.length;
-    const menu = makeMenu(this.resolve(rowsOf(this.menus, i)), menuSpec(() => { this.editor.focus(); }, [$("#menubar")],
-      (d) => { this.show((i + d + n) % n, true); },
-      () => { if (this.opened.some((o) => o.menu === menu)) { this.opened = []; this.render(); } }, null), []);
-    this.opened = [{ i, menu }];
-    this.render();
-    // A menu bar's menu: a skin may join it to its title.
-    menu.el.classList.add("of-bar");
-    const title = this.host.children[i].getBoundingClientRect();
-    menu.openUnder(title, getComputedStyle(this.host).getPropertyValue("flex-direction").startsWith("column"));
-    if (keys) menu.enter();
+    for (const title of found(this.titles.get(i))) {
+      // A menu bar's menu: a skin may join it to its title.
+      const look = { cls: "of-bar", minWidth: 0, joint: [], fieldText: [] };
+      const spec = menuSpec((e) => e.timeStamp === this.pressedAt, (d) => { this.show((i + d + n) % n, true); }, () => {
+        if (!this.isOpen(i)) return;
+        this.opened = [];
+        this.render();
+      });
+      this.layer.show(this.resolve(rowsOf(this.menus, i)), anchorUnder(title, this.stacked()), look, spec, keys);
+      this.opened = [i];
+      this.render();
+    }
   }
 
-  close() { for (const o of this.opened) o.menu.close(); }
+  // Whether the titles stand in a column (a skin's), each under the last.
+  /** method stacked() => Boolean */
+  stacked() {
+    for (const a of found(this.titles.get(0))) for (const b of found(this.titles.get(1))) return b.top >= a.bottom - 1;
+    return false;
+  }
+
+  close() { if (this.opened.length > 0) this.layer.close(); }
 }

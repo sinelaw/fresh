@@ -260,7 +260,10 @@ own marks of unsaved changes (a gutter bar and a scrollbar mark on each
 line that differs from the saved file) are drawn here too
 (`app/js/unsaved.js`, from the server's `doc.unsaved`). Its keys and settings are the editor's: the keymap as the editor
 resolves it (`keymap.get`), each action run as the client's command
-(`app/js/keymap.js` maps them; a key whose action the client has no
+(`app/js/keymap.js` maps them; an action that is not one of the editor's
+own is a plugin's, as the editor reads it, and runs the command of the
+plugin that registered a handler of that name with `registerCommand`; a
+key whose action the client has no
 command for does nothing, and the client's own commands keep their keys
 only where the editor binds none), and the settings in the editor's config
 (`settings.get` / `settings.set`, `app/js/settings.js`), the browser keeping
@@ -811,6 +814,39 @@ explorer, a source file with a selection, a split, the terminal, the
 palette, a context menu, a plugin dialog (Keyboard Shortcuts), and a Markdown
 file in compose mode, under a dark and a light editor theme.
 
+## The page: strings for text rows, the tree for everything else
+
+The page is one tree (`app/tree`, mounted on `#app` by `app/js/chrome.js`).
+`index.html` holds only mount points: `#app` and `#device`, where a skin puts
+its furniture. Everything around the text comes from the parts' state through
+that tree: the top bar, the menu bar and its menus, the sidebar and the docks
+with their panels and tabs, the dialogs, the prompt and palette, the popup,
+the status bar, and the editor area's splits, sashes and tabs. A part that
+changes what it shows calls `chrome.mark()`, and the page is drawn again on
+the next frame, diffed by key. No view code finds an element or sets a class
+by hand.
+
+**Text rows stay HTML strings.** These are an editor's rows and gutter, a
+compose view's document (`doc.js`) and a terminal's screen. They live in
+elements their owners make: a pane's surface and terminal box, a widget
+panel's surface, a prompt's toolbar. The page places those elements with
+`b.place(key, element)` and never reconciles inside them. Their owners draw
+them with their own pools and diffs (`pool.js`, `view.js`, `doc.js`,
+xterm.js, the widget panels' own trees).
+
+**Why.** Rows are the hot path. A keystroke or a scroll redraws a screenful
+of runs, and building the row strings, keeping them in a pool and swapping
+only the rows that changed is far cheaper than describing each run as an
+element for a reconciler to diff. The chrome is the opposite case: there is
+little of it, it changes rarely, and it has the most state (open, active,
+hidden, sized, focused). Drawn from state, that state has one place to live,
+and it can be tested without a browser. `app/test/chrome.test.mjs` draws the
+page, its panels, menus and prompt on the tree's memory backend
+(`node --test app/test/`).
+
+So a new part of the page is a view in the tree. Only text that is drawn row
+by row belongs in a string.
+
 ## Type checking the client
 
 The client is plain JavaScript checked by [inty](https://github.com/sinelaw/inty)
@@ -835,6 +871,19 @@ inheritance (a `Buffer` holds its kind's source), no rest parameters
 dynamic import, and a constructor only sets fields (whatever needs
 `this`, such as event listeners, is set up by a `listen()` its creator
 calls).
+
+The application (`app.js`'s `App`) is built by `main.js` from its parts,
+each a module of its own: the keyboard (`keyboard.js`), copy and paste
+(`clipboard.js`), the layout tree (`splits.js`) and what is remembered of
+it (`layout_memory.js`), the terminals' tabs (`terminal_tabs.js`), a
+document's format (`doc_format.js`), opening files (`file_opening.js`),
+the editor's plugins (`editor_plugins.js`) and the unsaved marks
+(`unsaved.js`). Each asks the editor only for what it uses, through a
+record type it declares (`KeyboardEditor`, `PluginsEditor`, …); `main.js`
+builds each record from closures over the App made after them, so no
+part is handed `this` while App is being built and none imports
+`app.js`. `app/test/narrow_editors.test.mjs` checks each record against
+its type and its uses.
 
 inty's records are closed: a key left out of an object literal is not in
 its type, so an option bag whose callers each pass some of its keys does

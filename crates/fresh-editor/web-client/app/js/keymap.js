@@ -80,9 +80,6 @@ export const ACTIONS = new Map([
   ["prompt_record_macro", "macro.record"], ["prompt_play_macro", "macro.play"],
   ["keyboard_shortcuts", "keys.editor"], ["open_keybinding_editor", "keys.editor"], ["show_status_log", "help.log"],
   ["select_theme", "theme.select"], ["menu_activate", "menu.open"], ["workspace_trust_trust", "workspace.trust"],
-  // Plugins' actions in the editor's keymap.
-  ["compare_next_difference", "compare_files.compare_next_difference"], ["compare_prev_difference", "compare_files.compare_prev_difference"],
-  ["compare_switch_side", "compare_files.compare_switch_side"], ["tour_next", "code-tour.tour_next"], ["tour_prev", "code-tour.tour_prev"],
 ]);
 // The commands an action runs, for `isEditorCommand`.
 const TARGETS = new Set(ACTIONS.values());
@@ -150,33 +147,43 @@ export function webKeys(keys) {
 }
 
 // The command a binding's action runs here (a list of at most one: none
-// when this client has no command for it).
-/** function commandOf(b: EditorBinding) => String[] */
-export function commandOf(b) {
+// when this client has no command for it). An action that is not one of
+// the editor's own is a plugin's, as the editor reads it
+// (`Action::PluginAction`): the command of the plugin that registered a
+// handler of that name (`pluginActions`, handler -> command: what
+// `registerCommand` registered, as the editor's plugin runtime keeps its
+// `registered_actions`).
+/** function commandOf(b: EditorBinding, pluginActions: Map<String, String>) => String[] */
+export function commandOf(b, pluginActions) {
   const arg = (k) => { const v = b.args[k]; return typeof v === "string" ? [v] : []; };
   if (b.action === "menu_open") return arg("name").map((n) => `menu.${n.toLowerCase()}`);
   if (b.action === "set_bookmark") return arg("char").filter((c) => /^\d$/.test(c)).map((c) => `bookmark.set${c}`);
   if (b.action === "jump_to_bookmark") return arg("char").filter((c) => /^\d$/.test(c)).map((c) => `bookmark.jump${c}`);
-  return found(ACTIONS.get(b.action));
+  const own = found(ACTIONS.get(b.action));
+  return own.length > 0 ? own : found(pluginActions.get(b.action));
 }
 // Whether command `id` is an editor action's here (its keys are the
-// editor's, then).
-/** function isEditorCommand(id: String) => Boolean */
-export function isEditorCommand(id) { return TARGETS.has(id) || /^menu\.[a-z]+$/.test(id) || /^bookmark\.(set|jump)\d$/.test(id); }
+// editor's, then): one of its own, or a plugin's action.
+/** function isEditorCommand(id: String, pluginActions: Map<String, String>) => Boolean */
+export function isEditorCommand(id, pluginActions) {
+  return TARGETS.has(id) || [...pluginActions.values()].includes(id) || /^menu\.[a-z]+$/.test(id) || /^bookmark\.(set|jump)\d$/.test(id);
+}
 
 // The effective keymap, both ways (Bindings): key -> command (what a key
 // runs: the clipboard's keys left out), command -> its keys in the
 // keymap's order (what menus, the palette and the keybinding editor show:
 // the first is the one shown), and the keys that begin a chord (each waits
-// for the next key). It is the editor's (`editor`), the client's own
+// for the next key). It is the editor's (`editor`, its plugins' actions
+// run as `pluginActions` names their commands), the client's own
 // commands' keys (`WEB_KEYS` and the plugins', `plugins`) where the editor
 // binds nothing, then the user's own (`user`).
 /** function bindingsOf(
  *   editor: EditorKeymap,
+ *   pluginActions: Map<String, String>,
  *   plugins: Map<String, String>,
  *   user: Dict<String>,
  * ) => Bindings */
-export function bindingsOf(editor, plugins, user) {
+export function bindingsOf(editor, pluginActions, plugins, user) {
   /** const all: Map<String, String> */
   const all = new Map();
   // The keys the editor binds, to something here or not, and the keys its
@@ -191,11 +198,11 @@ export function bindingsOf(editor, plugins, user) {
       taken.add(k);
       const keys = k.split(" ");
       for (let i = 1; i < keys.length; i++) prefixes.add(keys.slice(0, i).join(" "));
-      for (const c of commandOf(b)) all.set(k, c);
+      for (const c of commandOf(b, pluginActions)) all.set(k, c);
     }
   }
   for (const [k, c] of [...Object.entries(WEB_KEYS), ...plugins]) {
-    if (!isEditorCommand(c) && !taken.has(k) && !prefixes.has(k) && !all.has(k)) all.set(k, c);
+    if (!isEditorCommand(c, pluginActions) && !taken.has(k) && !prefixes.has(k) && !all.has(k)) all.set(k, c);
   }
   for (const [k, c] of Object.entries(user)) all.set(k, c);
   for (const k of Object.keys(user)) prefixes.delete(k);

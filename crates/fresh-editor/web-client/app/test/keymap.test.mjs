@@ -22,6 +22,7 @@ const DEFAULT = {
     bound("C-c", "copy"), bound("C-o", "open"), bound("C-p", "quick_open"), bound("C-w", "select_word"), bound("C-x", "cut"),
     bound("M-f", "menu_open", { name: "File" }), bound("M-1", "jump_to_bookmark", { char: "1" }), bound("M-`", "open_terminal_in_dock"),
     bound("C-S-1", "set_bookmark", { char: "1" }), bound("C-S-left", "select_word_left"), bound("C-M-left", "search_replace_prev_match"),
+    bound("C-M-n", "tour_next"), bound("M-f5", "compare_next_difference"),
   ],
 };
 // Part of Emacs: chords, and keys over the default's.
@@ -32,6 +33,11 @@ const EMACS = {
     bound("M-<", "move_document_start"), bound("C-x C-s", "save"), bound("C-x k", "close"), bound("M-g g", "goto_line"),
   ],
 };
+
+// No plugin actions registered, and two plugins' (handler -> command, as
+// `registerCommand` registers them).
+const NO_ACTIONS = new Map();
+const PLUGIN_ACTIONS = new Map([["tour_next", "code-tour.tour_next"], ["compare_next_difference", "compare_files.compare_next_difference"]]);
 
 test("the editor's keys are named as key presses are", () => {
   assert.deepEqual(webKey("C-S-left"), ["C-S-Left"]);
@@ -58,18 +64,34 @@ test("the editor's keys are named as key presses are", () => {
 });
 
 test("an action runs its command; one with no command runs nothing", () => {
-  assert.deepEqual(commandOf(bound("save", "save")), ["file.save"]);
-  assert.deepEqual(commandOf(bound("M-f", "menu_open", { name: "File" })), ["menu.file"]);
-  assert.deepEqual(commandOf(bound("M-1", "jump_to_bookmark", { char: "1" })), ["bookmark.jump1"]);
-  assert.deepEqual(commandOf(bound("f1", "show_help")), []);
-  assert.deepEqual(commandOf(bound("C-w", "select_word")), []);
-  // A client command (`file.save`) or a plugin's, by its file's name
-  // (`compare_files.compare_next_difference`, `code-tour.tour_next`).
+  assert.deepEqual(commandOf(bound("save", "save"), NO_ACTIONS), ["file.save"]);
+  assert.deepEqual(commandOf(bound("M-f", "menu_open", { name: "File" }), NO_ACTIONS), ["menu.file"]);
+  assert.deepEqual(commandOf(bound("M-1", "jump_to_bookmark", { char: "1" }), NO_ACTIONS), ["bookmark.jump1"]);
+  assert.deepEqual(commandOf(bound("f1", "show_help"), NO_ACTIONS), []);
+  assert.deepEqual(commandOf(bound("C-w", "select_word"), NO_ACTIONS), []);
+  // A client command (`file.save`), by its part's name.
   for (const [action, command] of ACTIONS) assert.match(command, /^[a-z_-]+\.[a-zA-Z_]+$/, action);
 });
 
+test("an action that is not the editor's own runs the plugin command registered under that handler", () => {
+  assert.deepEqual(commandOf(bound("C-M-n", "tour_next"), NO_ACTIONS), []);
+  assert.deepEqual(commandOf(bound("C-M-n", "tour_next"), PLUGIN_ACTIONS), ["code-tour.tour_next"]);
+  // The editor's own action wins over a handler of the same name.
+  assert.deepEqual(commandOf(bound("C-s", "save"), new Map([["save", "p.save"]])), ["file.save"]);
+  // Until the plugin registers it, its key runs nothing; then the
+  // editor's keymap's key runs it, and it is the command's key.
+  assert.equal(bindingsOf(DEFAULT, NO_ACTIONS, new Map(), {}).byKey.get("C-M-n"), undefined);
+  const b = bindingsOf(DEFAULT, PLUGIN_ACTIONS, new Map(), {});
+  assert.equal(b.byKey.get("C-M-n"), "code-tour.tour_next");
+  assert.equal(b.byKey.get("M-F5"), "compare_files.compare_next_difference");
+  assert.deepEqual(b.byCommand.get("code-tour.tour_next"), ["C-M-n"]);
+  // A user binding in the editor's config is in its keymap the same way.
+  const user = { keymap: "default", bindings: [bound("C-M-x", "compare_next_difference"), ...DEFAULT.bindings] };
+  assert.equal(bindingsOf(user, PLUGIN_ACTIONS, new Map(), {}).byKey.get("C-M-x"), "compare_files.compare_next_difference");
+});
+
 test("the default keymap's keys are the editor's", () => {
-  const b = bindingsOf(DEFAULT, new Map(), {});
+  const b = bindingsOf(DEFAULT, NO_ACTIONS, new Map(), {});
   // Ctrl+W selects a word in the editor: nothing here, and not a tab's close.
   assert.equal(b.byKey.get("C-w"), undefined);
   assert.equal(b.byKey.get("C-p"), "palette.commands");
@@ -91,7 +113,7 @@ test("the default keymap's keys are the editor's", () => {
 
 test("the client's own keys are used where the editor binds nothing", () => {
   const plugins = new Map([["C-M-o", "orchestrator.switch"], ["F7", "compare_files.compare_next_difference"], ["C-S-m", "lsp.diagnostics"], ["C-M-Left", "select.shrink"], ["C-w", "view.closeTab"]]);
-  const b = bindingsOf(DEFAULT, plugins, {});
+  const b = bindingsOf(DEFAULT, PLUGIN_ACTIONS, plugins, {});
   // A command of the client's own, on a free key.
   assert.equal(b.byKey.get("C-M-o"), "orchestrator.switch");
   assert.equal(b.byKey.get("C-S-m"), "lsp.diagnostics");
@@ -105,7 +127,7 @@ test("the client's own keys are used where the editor binds nothing", () => {
 });
 
 test("Emacs: its keys over the default's, and its chords", () => {
-  const b = bindingsOf(EMACS, new Map(), {});
+  const b = bindingsOf(EMACS, NO_ACTIONS, new Map(), {});
   assert.equal(b.byKey.get("C-p"), "cursor.up");
   assert.equal(b.byKey.get("M-x"), "palette.commands");
   assert.equal(b.byKey.get("M-<"), "cursor.docStart");
@@ -120,7 +142,7 @@ test("Emacs: its keys over the default's, and its chords", () => {
 });
 
 test("the user's own keys come over everything", () => {
-  const b = bindingsOf(EMACS, new Map(), { "C-p": "palette.commands", "C-x": "edit.cut" });
+  const b = bindingsOf(EMACS, NO_ACTIONS, new Map(), { "C-p": "palette.commands", "C-x": "edit.cut" });
   assert.equal(b.byKey.get("C-p"), "palette.commands");
   // Bound on its own, Ctrl+X begins no chord (and is the clipboard's).
   assert.equal(b.prefixes.has("C-x"), false);

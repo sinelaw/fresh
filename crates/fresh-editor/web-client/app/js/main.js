@@ -5,13 +5,24 @@
 // them) and starts it with the built-in plugins.
 
 import { filePath } from "./buffer.js";
+import { Pane } from "./view.js";
 import { rpc, session, failure } from "./rpc.js";
-import { App, loadUserKeys, scrollToFraction, lspPosition, lspOffset } from "./app.js";
+import { App, scrollToFraction, lspPosition, lspOffset } from "./app.js";
+import { Keyboard, loadUserKeys } from "./keyboard.js";
+import { CopyPaste } from "./clipboard.js";
+import { LayoutMemory } from "./layout_memory.js";
+import { TerminalTabs } from "./terminal_tabs.js";
+import { DocFormat } from "./doc_format.js";
+import { FileOpening } from "./file_opening.js";
+import { everyPaneOf, panesOf, leavesOf } from "./splits.js";
 import { settingsOf, loadLocal, EDITOR_DEFAULTS } from "./settings.js";
 import { noEditorKeymap } from "./keymap.js";
 import { Editing, selectWord, selectLine, setBlock, toggleFoldAt, wordAt, bracketPair } from "./editing.js";
 import { Terminals } from "./terminal.js";
 import { UIKit } from "./ui.js";
+import { Chrome, pageView } from "./chrome.js";
+import { domBackend, listenWindow } from "../tree/dom.js";
+import { MenuLayer } from "./menu.js";
 import { Host } from "./host.js";
 import { Palette } from "./palette.js";
 import { Skins } from "./skins.js";
@@ -19,6 +30,9 @@ import { Orchestrator } from "./orchestrator.js";
 import { Session } from "./session.js";
 import { MenuBar } from "./menubar.js";
 import { Macros } from "./macros.js";
+import { EditorPlugins } from "./editor_plugins.js";
+import { UnsavedMarks } from "./unsaved.js";
+import { WidgetPanels } from "./widgets.js";
 import { PLUGINS } from "../plugins/index.js";
 import { loadWasm } from "./wasm.js";
 import { useClusters } from "./clusters.js";
@@ -39,8 +53,9 @@ function cannotStart(why) {
   $("#app").replaceChildren(p);
 }
 
-/** What a page embedding the client (Fresh Desktop) calls, as `window.fresh`:
- * files asked to open before the client started wait in `opened`. */
+// What a page embedding the client (Fresh Desktop) calls, as
+// `window.fresh` (`Embedder`).
+/** const embedder: Embedder */
 const embedder = {
   opened: [],
   open(path) { embedder.opened.push(path); },
@@ -78,22 +93,30 @@ async function main() {
   // The editor's settings and keymap (its configuration's, for the
   // workspace viewed); its defaults, when they cannot be had. And its whole
   // configuration, which its plugins read (`getConfig`).
-  const [editorSettings, editorKeymap, editorConfig, plainIndentation, lspStrings] = await Promise.all([
-    rpc("settings.get", {}).catch((e) => { console.warn(`settings: ${failure(e)}`); return { settings: EDITOR_DEFAULTS, keymaps: ["default"] }; }),
-    rpc("keymap.get", {}).catch((e) => { console.warn(`keymap: ${failure(e)}`); return noEditorKeymap(); }),
-    rpc("config.get", {}),
-    rpc("config.indentation", {}),
+  // (All asked at once, then each awaited: they are of different types.)
+  const editorAsks = {
+    settings: rpc("settings.get", {}).catch((e) => { console.warn(`settings: ${failure(e)}`); return { settings: EDITOR_DEFAULTS, keymaps: ["default"] }; }),
+    keymap: rpc("keymap.get", {}).catch((e) => { console.warn(`keymap: ${failure(e)}`); return noEditorKeymap(); }),
+    config: rpc("config.get", {}),
+    indentation: rpc("config.indentation", {}),
     // The editor's own words for its language servers, in its locale.
-    rpc("i18n.strings", { prefix: "lsp." }),
-  ]);
+    lspStrings: rpc("i18n.strings", { prefix: "lsp." }),
+  };
+  const editorSettings = await editorAsks.settings;
+  const editorKeymap = await editorAsks.keymap;
+  const editorConfig = await editorAsks.config;
+  const plainIndentation = await editorAsks.indentation;
+  const lspStrings = await editorAsks.lspStrings;
+  // The page (chrome.js), drawn from the parts once they are made.
+  const chrome = new Chrome();
   // What each part asks of the editor: the few functions it needs, not the
   // whole application. Terminals: let the editor take its own keys from a
   // focused terminal (true: it took one), and hear that a terminal's label
   // changed or that another client opened one.
   const terminalsEditor /*: TerminalsEditor */ = {
-    key: (e) => app.terminalKey(e),
-    changed: (id) => { app.terminalChanged(id); },
-    appeared: (id) => { app.terminalAppeared(id); },
+    key: (e) => keyboard.terminalKey(e),
+    changed: (id) => { terminalTabs.changed(id); },
+    appeared: (id) => { terminalTabs.appeared(id); },
   };
   // Skins: report a failure, say something, measure the editor's cell
   // again (a skin's fonts are in), put an editor theme on, pick from a
@@ -103,6 +126,7 @@ async function main() {
     say: (text) => { app.setStatus(text); },
     remeasure: () => { app.remeasure(); },
     useTheme: (key) => app.useTheme(key),
+    shown: () => { chrome.mark(); },
     pick: (o) => { app.prompt.open(o); },
     counts: () => app.counts(),
   };
@@ -111,22 +135,21 @@ async function main() {
   // show a text.
   const macrosEditor /*: MacrosEditor */ = {
     say: (text) => { app.setStatus(text); },
-    keyLabel: (id) => app.keyLabel(id),
+    keyLabel: (id) => keyboard.keyLabel(id),
     updateStatus: () => { app.updateStatus(); },
     run: (id, arg) => app.run(id, arg),
-    insert: (text, typed) => { app.insertText(text, typed); },
+    insert: (text, typed) => { clipboard.insertText(text, typed); },
     pick: (o) => { app.prompt.open(o); },
     titleOf: (id) => found(app.commands.get(id)).map((c) => c.title).at(0) ?? id,
     showText: (name, text) => { app.showText(name, text); },
   };
   // The menu bar: a command's title (none: no such command), its key,
-  // running it, whether a check is on, and giving the keyboard back.
+  // running it, and whether a check is on.
   const menuEditor /*: MenuEditor */ = {
     title: (id) => found(app.commands.get(id)).map((c) => c.title).at(0) ?? null,
-    keyLabel: (id) => app.keyLabel(id),
+    keyLabel: (id) => keyboard.keyLabel(id),
     run: (id) => { app.run(id, undefined); },
     isOn: (kind, name) => app.isOn(kind, name),
-    focus: () => { app.focusPane(app.activePane); },
   };
   // The palette: where the active view is (to put it back after a
   // preview), go to a line, and the commands, buffers and files it lists.
@@ -135,15 +158,15 @@ async function main() {
   const openInTab = (path, line, column) => {
     /** const at: OpenOptions */
     const at = { line, column, place: "tab", preview: null, focus: true };
-    app.openFile(path, at);
+    files.open(path, at);
   };
   const paletteEditor /*: PaletteEditor */ = {
     here: () => app.here(),
     goto: (line) => { app.gotoLine(line, 0, false); },
-    commands: () => [...app.commands].filter(([, c]) => !c.hidden).map(([id, c]) => ({ title: c.title, keys: app.keyFor(id), source: c.source, run: () => { app.run(id, undefined); } })),
+    commands: () => [...app.commands].filter(([, c]) => !c.hidden()).map(([id, c]) => ({ title: c.title, keys: keyboard.keyFor(id), source: c.source, run: () => { app.run(id, undefined); } })),
     buffers: () => [...app.buffers.values()].map((b) => ({ name: b.name, path: filePath(b.origin), modified: b.modified, stored: b.doc !== null, show: () => { app.showInTab(b); } })),
     root: () => app.root,
-    recent: () => app.recentFiles(),
+    recent: () => memory.recent(),
     open: (path) => { openInTab(path, null, 1); },
     openAt: (path, line, column) => { openInTab(path, line, column); },
     focus: () => { app.focusPane(app.activePane); },
@@ -172,6 +195,7 @@ async function main() {
     editorMenu: (pane, at) => { app.editorMenu(pane, at); },
     tabMenu: (pane, v, at) => { app.tabMenu(pane, v, at); },
     tabPress: (e, pane, v) => { app.tabPress(e, pane, v); },
+    tabsChanged: () => { chrome.mark(); },
     closeTab: (pane, v) => { app.closeTab(pane, v); },
     showGroup: (g) => { app.showGroup(g); },
     closeGroup: (g) => { app.closeGroup(g); },
@@ -209,6 +233,7 @@ async function main() {
   // it binds; its status bar item; the panels and menus it shows; and the
   // terminals it reports on and runs agents in.
   const orchestratorEditor = {
+    retitle: () => { chrome.mark(); },
     workspaceId: () => { const ids = listOf(app.workspace).map((w) => w.id); return ids.length > 0 ? some(ids[0]) : none(); },
     root: () => app.root,
     trusted: () => app.trusted,
@@ -217,42 +242,260 @@ async function main() {
     focus: () => { app.focusPane(app.activePane); },
     pick: (o) => { app.prompt.openActions(o); },
     ask: (o) => app.prompt.ask(o),
-    confirm: (title, yes) => app.confirm(title, yes),
-    bindKey: (key, id) => { app.bindKey(key, id); },
-    passKey: (key) => { app.terminalKeys.add(key); },
-    status: (text, o) => { app.statusItem("orchestrator").set(text, o); },
+    confirm: (title, yes) => prompt.confirm(title, yes),
+    bindKey: (key, id) => { keyboard.bindKey(key, id); },
+    passKey: (key) => { keyboard.passKey(key); },
+    status: (text, o) => { app.statusItem("orchestrator").set(text, { title: o.title, onClick: some(o.onClick) }); },
     panel: (o) => app.ui.panel(o),
     shown: (id) => app.ui.shown(id),
     menu: (items, at) => { app.ui.menu(items, at); },
-    dropdown: (items, anchor) => { app.ui.dropdown(items, anchor); },
     terminals: (states) => { app.terminals.states(states); },
-    runInTerminal: (command, resume) => app.runInTerminal(command, resume),
+    runInTerminal: (command, resume) => terminalTabs.run(command, resume),
   };
+  // The parts the editor's plugins draw in: the palette (a plugin's
+  // prompt), and the widget panels the server draws, each one's events to
+  // its own plugin; the application's events; the unsaved changes' marks.
+  // A plugin's toolbar for its prompt: an element the server draws into.
+  const promptToolbar = document.createElement("div");
+  promptToolbar.className = "toolbar";
+  promptToolbar.id = "prompt-toolbar";
+  const prompt = new Palette(paletteEditor, chrome, promptToolbar);
+  const widgetPanels = new WidgetPanels(
+    (plugin, args) => {
+      /** const e: HookEvent */
+      const e = { hook: "widget_event", args };
+      editorPlugins.fireFor(plugin, e);
+    },
+    () => app.themeKey,
+    (text) => { app.report(text); });
+  const host = new Host((text) => { app.report(text); });
+  const unsavedEditor /*: UnsavedEditor */ = {
+    has: (id) => app.buffers.has(id),
+    renderBuffer: (id) => { app.renderBuffer(id); },
+  };
+  const unsaved = new UnsavedMarks(unsavedEditor);
+  // The editor's own plugins (editor_plugins.js): its buffers, splits,
+  // groups and tabs, its status bar, commands and modes, processes and
+  // watches, and those parts.
+  const pluginsEditor /*: PluginsEditor */ = {
+    workspaceId: () => listOf(app.workspace).map((w) => w.id),
+    workspaces: () => app.orchestrator.list,
+    root: () => app.root,
+    editorConfig: () => app.editorConfig,
+    keyLabelIn: (command, mode) => keyboard.editorKeymap.labels[command]?.[mode] ?? null,
+    pluginAction: (name, id) => { keyboard.pluginAction(name, id); },
+    pluginActions: () => keyboard.pluginActions,
+    plainIndentation: () => app.plainIndentation,
+    published: () => app.published,
+    metrics: () => app.metrics,
+    areaBox: () => app.areaBox,
+    wasm,
+    host,
+    prompt,
+    widgetPanels,
+    unsavedRanges: (id) => unsaved.rangesOf(id),
+    buffer: (id) => app.buffers.get(id),
+    buffers: () => Array.from(app.buffers.values()),
+    activePane: () => app.activePane,
+    panes: () => app.panes(),
+    paneById: (id) => app.paneById(id),
+    view: () => app.view(),
+    viewsOf: (b) => app.viewsOf(b),
+    tabHost: (p) => app.tabHost(p),
+    modeOf: (p, b) => app.modeOf(p, b),
+    groupById: (id) => app.groupById(id),
+    renderBuffer: (id) => { app.renderBuffer(id); },
+    renderAll: () => { app.renderAll(); },
+    updateStatus: () => { app.updateStatus(); },
+    setStatus: (text) => { app.setStatus(text); },
+    report: (text) => { app.report(text); },
+    statusItem: (id) => app.statusItem(id),
+    focusPane: (p) => { app.focusPane(p); },
+    moveTo: (v, pos, o) => app.moveTo(v, pos, o),
+    applyEdit: (b, ops) => { app.applyEdit(b, ops); },
+    saveBuffer: (b, ask) => app.saveBuffer(b, ask),
+    syntaxOf: (b) => app.syntaxOf(b),
+    wantColours: (b, from, to) => { for (const hl of app.hl) hl.want(b, from, to); },
+    setSyntaxRegions: (b, regions) => app.setSyntaxRegions(b, regions),
+    loadFile: (path) => app.loadFile(path),
+    openFile: (path, at) => files.open(path, at),
+    openFileIn: (pane, path, at) => files.openIn(pane, path, at),
+    createVirtual: (o) => app.createVirtual(o),
+    showBufferIn: (pane, b, place, o) => app.showBufferIn(pane, b, place, o),
+    splitAt: (target, dir, ratio, before, shown) => app.splitAt(target, dir, ratio, before, shown),
+    linkScroll: (a, b, aToB, bToA) => app.linkScroll(a, b, aToB, bToA),
+    createGroup: (title, mode, layout, given, inTabOf) => app.createGroup(title, mode, layout, given, inTabOf),
+    showGroup: (g) => { app.showGroup(g); },
+    closeGroup: (g) => app.closeGroup(g),
+    closeTab: (p, v) => app.closeTab(p, v),
+    closePane: (p) => app.closePane(p),
+    dropIfUnshown: (b) => { app.dropIfUnshown(b); },
+    run: (id, arg) => app.run(id, arg),
+    addCommand: (id, c) => { app.commands.set(id, c); },
+    setModeKeys: (mode, keys) => { app.modes.set(mode, keys); },
+    setReadOnly: (mode, on) => { if (on) app.readOnlyModes.add(mode); else app.readOnlyModes.delete(mode); },
+    startProcess: (program, args, opts, stdoutTo) => app.startProcess(program, args, opts, stdoutTo),
+    startHostProcess: (program, args, cwd) => app.startHostProcess(program, args, cwd),
+    watch: (path, f) => app.watch(path, f),
+  };
+  const editorPlugins = new EditorPlugins(pluginsEditor);
+  // The keyboard: running a command, saying something, the active view's
+  // mode's binding for a key, the widget panels in the buffer shown, the
+  // hidden input, and that the keys changed (what the page says of them).
+  const keyboardEditor /*: KeyboardEditor */ = {
+    run: (id) => app.run(id, undefined),
+    setStatus: (text) => { app.setStatus(text); },
+    modeBinding: (k) => app.modeBinding(k),
+    panelsShown: () => app.activePane.shown.flatMap((v) => widgetPanels.ofBuffer(v.buf.id)),
+    input: () => app.input,
+    keysChanged: () => { app.showKeys(); app.menubar.render(); },
+  };
+  const keyboard = new Keyboard(keyboardEditor, editorKeymap, loadUserKeys());
+  // Copy, cut and paste: the active split's view, editing it, the macro
+  // being recorded, and saying something.
+  const clipboardEditor /*: CopyPasteEditor */ = {
+    view: () => app.activePane.shown.slice(0, 1),
+    replace: (f) => { app.editing.replace(app.activePane, f); },
+    type: (text, typed) => { app.editing.type(app.activePane, text, typed); },
+    deleteLine: () => { app.editing.deleteLine(app.activePane); },
+    recordText: (text, typed) => { app.macros.text(text, typed); },
+    setStatus: (text) => { app.setStatus(text); },
+  };
+  const clipboard = new CopyPaste(clipboardEditor);
+  // What is open, remembered and put back: the layout and its active
+  // split, a split's tab host, a new split, laying out and drawing, the
+  // sidebar, a remembered tab's buffer, closing and focusing a split.
+  const memoryEditor /*: LayoutMemoryEditor */ = {
+    layout: () => app.layoutTree,
+    activePane: () => app.activePane,
+    setLayout: (tree, active) => { app.layoutTree = tree; app.activePane = active; },
+    tabHost: (p) => app.tabHost(p),
+    newPane: () => { const pane = new Pane(app.paneEditor); pane.listen(); return pane; },
+    relayout: () => { app.relayout(); },
+    sidebarShown: () => app.ui.sidebarShown,
+    showSidebar: (on) => { app.ui.showSidebar(on); },
+    loadFile: (path) => app.loadFile(path),
+    loadUntitled: (n) => app.loadUntitled(n),
+    terminalBuffer: (id) => (app.terminals.has(id) ? [terminalTabs.buffer(id)] : []),
+    closePane: (p) => app.closePane(p),
+    focusPane: (p) => { app.focusPane(p); },
+    renderAll: () => { app.renderAll(); },
+  };
+  const terminals = new Terminals(terminalsEditor);
+  // The terminals' tabs: the buffers, the splits, the active split, giving
+  // one the keyboard, remembering the layout, closing a split, a new split
+  // under the active one, and saying something.
+  const terminalTabsEditor /*: TerminalTabsEditor */ = {
+    buffers: () => Array.from(app.buffers.values()),
+    addBuffer: (b) => { app.buffers.set(b.id, b); },
+    everyPane: () => everyPaneOf(app.layoutTree),
+    panes: () => panesOf(app.layoutTree),
+    leaves: () => leavesOf(app.layoutTree),
+    activePane: () => app.activePane,
+    focusPane: (p) => { app.focusPane(p); },
+    remember: () => { memory.remember(); },
+    closePane: (p) => app.closePane(p),
+    splitUnder: () => app.split("v", 0.65, []),
+    setStatus: (text) => { app.setStatus(text); },
+  };
+  const terminalTabs = new TerminalTabs(terminalTabsEditor, terminals, wasm);
+  // A document's format: the active view's buffer when it is a document's,
+  // and saying something.
+  const docFormatEditor /*: DocFormatEditor */ = {
+    activeFile: () => app.activePane.shown.filter((v) => v.buf.doc !== null).map((v) => v.buf),
+    setStatus: (text) => { app.setStatus(text); },
+  };
+  const docFormat = new DocFormat(docFormatEditor, prompt);
+  // Showing a file: its buffer, the active split, Go Back's history,
+  // showing a buffer in a split, going to a line, the files opened lately,
+  // remembering the layout, the status bar, and saying something.
+  const filesEditor /*: FileOpeningEditor */ = {
+    loadFile: (path) => app.loadFile(path),
+    activePane: () => app.activePane,
+    pushHistory: (v) => { app.pushHistory(v, v.primary.pos); },
+    showBufferIn: (pane, b, place, o) => app.showBufferIn(pane, b, place, o),
+    gotoLineIn: (v, line, col) => app.gotoLineIn(v, line, col, false),
+    noteRecent: (path) => { memory.noteRecent(path); },
+    remember: () => { memory.remember(); },
+    updateStatus: () => { app.updateStatus(); },
+    setStatus: (text) => { app.setStatus(text); },
+  };
+  const files = new FileOpening(filesEditor);
+  const remembered = new Session();
+  // The input the keyboard types into, which the page places.
+  // The menus open on the page (one at a time): closing one gives the
+  // keyboard back to the editor.
+  const layer = new MenuLayer(chrome, () => { app.focusPane(app.activePane); }, listenWindow);
+  const input = document.createElement("textarea");
+  input.id = "input";
+  input.setAttribute("spellcheck", "false");
+  input.setAttribute("autocomplete", "off");
+  input.setAttribute("autocapitalize", "off");
+  const memory = new LayoutMemory(memoryEditor, remembered);
   const app = new App({
     settings: settingsOf(editorSettings.settings, loadLocal()),
     editorSettings: editorSettings.settings,
     keymaps: editorSettings.keymaps,
-    editorKeymap,
     editorConfig: editorConfig.config,
     plainIndentation,
     editorStrings: lspStrings.strings,
-    userKeys: loadUserKeys(),
-    session: new Session(),
+    keyboard,
+    clipboard,
+    memory,
+    terminalTabs,
+    docFormat,
+    files,
+    session: remembered,
     workspace: ws,
     params: { get: queryParam },
     orchestrator: new Orchestrator(orchestratorEditor, hello.workspaces, hello.folders, hello.machines),
     skins: new Skins(skinsEditor, ws === null ? null : ws.id),
     editing: new Editing(editingEditor),
-    ui: new UIKit(uiEditor),
-    prompt: new Palette(paletteEditor),
-    terminals: new Terminals(terminalsEditor),
-    host: new Host((text) => { app.report(text); }),
+    ui: new UIKit(uiEditor, chrome, layer),
+    prompt,
+    terminals,
+    host,
     macros: new Macros(macrosEditor),
-    menubar: new MenuBar(menuEditor),
-    input: $("#input"),
+    menubar: new MenuBar(menuEditor, layer, chrome),
+    input,
+    chrome,
     paneEditor,
     wasm,
+    editorPlugins,
+    unsaved,
+    widgetPanels,
   });
+  // What the page is drawn from: each part's own view or state, and the
+  // sizes the user gave the parts beside the editor (remembered for the
+  // workspace).
+  /** const parts: PageParts */
+  const parts = {
+    menubar: (b) => { app.menubar.view(b); },
+    title: () => ({ text: app.orchestrator.title(), title: app.keysSaid.workspace, open: () => { app.orchestrator.toggleDock(); } }),
+    hint: () => app.keysSaid.hint,
+    skin: () => ({ label: app.skins.label(), title: app.keysSaid.skin, pick: () => { app.skins.pick(); } }),
+    docked: (place) => app.ui.docked(place),
+    dock: (b, place) => { app.ui.dock(b, place); },
+    sidebarShown: () => app.ui.sidebarShown,
+    editorArea: (b) => { app.areaView(b); },
+    status: (b) => { app.statusView(b); },
+    overlays: (b) => {
+      prompt.view(b);
+      app.popupView(b);
+      app.ui.dialogs(b);
+      layer.view(b);
+    },
+    input,
+    sizes: () => remembered.sizes,
+    setSize: (name, px) => {
+      const kept = Object.entries(remembered.sizes).filter(([k]) => k !== name);
+      for (const x of px) kept.push([name, x]);
+      remembered.setSizes(Object.fromEntries(kept));
+      chrome.mark();
+    },
+  };
+  chrome.attach(domBackend("app"), (b) => { pageView(b, parts); });
+  chrome.flush();
   await app.start(PLUGINS);
   // For a page that embeds the client (Fresh Desktop): open a file in a tab
   // (those asked for while it started open now), and how many buffers hold

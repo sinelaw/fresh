@@ -136,7 +136,7 @@ export function syncMap(w, anchors, line) {
 // A plugin's virtual buffer entries as the editor lays them into the
 // buffer (fresh-core `TextPropertyEntry::from_plugin`, then
 // `normalize_widths`), as the plugin API's entries.
-/** function normalizeEntries(w: Wasm, entries: Object[]) => Object[] */
+/** function normalizeEntries(w: Wasm, entries: PluginValue[]) => LaidEntry[] */
 export function normalizeEntries(w, entries) {
   return JSON.parse(withText(w, JSON.stringify(entries), (p, n) => w.str(w.x.entries_normalize(p, n))));
 }

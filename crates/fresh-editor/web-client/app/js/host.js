@@ -18,7 +18,7 @@ function decorationSet(buf, ns) {
     clear: () => { buf.decor.clearNamespace(ns); },
     clearRange: (start, end) => { buf.decor.clearNamespaceRange(ns, start, end); },
     overlay: (start, end, style, opts) => { buf.decor.addOverlay({ ns, start, end, style, when: opts.when, mark: opts.mark, above: opts.above, fgOnCollision: false }); },
-    inline: (pos, text, opts) => { buf.decor.addInline({ ns, pos, text, style: opts.style, side: opts.side, edge: opts.edge, spaced: false, pad: null, when: opts.when }); },
+    inline: (pos, text, opts) => { buf.decor.addInline({ ns, pos, text, style: opts.style, side: opts.side, edge: opts.edge, spaced: false, pad: none(), when: opts.when }); },
     line: (pos, opts) => { buf.decor.addLine({ ns, pos, above: opts.above, text: opts.text, parts: [], style: opts.style, when: opts.when, order: opts.order, glyph: [] }); },
     gutter: (pos, opts) => { buf.decor.addGutter({ ns, start: pos, end: pos, glyph: opts.glyph, color: opts.color, title: opts.title, priority: 0 }); },
     gutters: () => buf.decor.guttersOf(ns).map((g) => ({ pos: g.start, glyph: g.glyph })),

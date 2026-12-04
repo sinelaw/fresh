@@ -12,6 +12,371 @@
  *   | {t: "del", pos: Number, len: Number, nl: Number}
  */
 
+// A JSON value: what a plugin hands the client to pass on as it is (a
+// widget panel's spec, which the server reads), and what the client hands
+// a plugin's handler as the editor would (a hook's arguments).
+/** type Json = Null | Boolean | Number | String | Json[] | Dict<Json> */
+// A widget panel's event, as its plugin's `widget_event` hook hears it.
+/** type WidgetEvent = {
+ *   window_id: Number,
+ *   panel_id: Number,
+ *   widget_key: String,
+ *   event_type: String,
+ *   payload: Json,
+ *   focus_key: String,
+ * } */
+
+// An operation on a mounted widget panel (widgets.js `send`), as the
+// server's `widget.*` requests take it, less the panel's plugin and id.
+/** type WidgetOp =
+ *   | {op: "widget.mount", args: {spec: Json, options: Json, width: Number, height: Number, theme: String}}
+ *   | {op: "widget.resize", args: {width: Number, height: Number}}
+ *   | {op: "widget.update", args: {spec: Json}}
+ *   | {op: "widget.mutate", args: {mutation: Json}}
+ *   | {op: "widget.command", args: {action: Json}}
+ *   | {op: "widget.key", args: {key: String, mode_bound: Boolean}}
+ *   | {op: "widget.text", args: {text: String}}
+ *   | {op: "widget.toggle", args: {key: String}}
+ *   | {op: "widget.pointer", args: {input: PointerInput}} */
+// What the pointer did on a panel, at cell (`x`, `y`) of its box: `kind`
+// "press", "release", "move" or "wheel"; `button` ("left", "right",
+// "middle") for a press or release (else ""); `clicks` for a press (else
+// 0); `delta` (notches, positive down or right) and `axis` ("vertical",
+// "horizontal") for a wheel (else 0 and "").
+/** type PointerInput = {
+ *   kind: String,
+ *   x: Number,
+ *   y: Number,
+ *   button: String,
+ *   clicks: Number,
+ *   delta: Number,
+ *   axis: String,
+ *   ctrl: Boolean,
+ *   alt: Boolean,
+ *   shift: Boolean,
+ * } */
+
+// The editor's plugins' own values (js/boundary/plugin_scope.js): a
+// plugin's scope (its `globalThis`), a function of its, what it names a
+// handler by (its name, or the function), and the names its handlers
+// given as functions are kept under.
+/** nominal type PluginScope = {} */
+/** nominal type PluginFunction = {} */
+/** nominal type HandlerRef = {} */
+/** nominal type HandlerNames = {} */
+// A plugin's buffer group's layout (`createBufferGroup`): splits ("h":
+// side by side) of panels, each named, scrollable or of a fixed height in
+// rows, showing a file, a buffer, or (neither) a buffer of the group's own.
+/** type GroupPanel = {id: String, bufferId: Number | Null, path: String | Null} */
+/** type GroupLayout =
+ *   | {type: "split", direction: String, ratio: Number, first: GroupLayout, second: GroupLayout}
+ *   | {type: "scrollable", panel: GroupPanel}
+ *   | {type: "fixed", panel: GroupPanel, height: Number} */
+
+// A window as the editor's `listWindows` gives it (`WindowInfo`): a
+// workspace, its project (the repository it is a worktree of, else its
+// root), and `remote` for one on another machine (else undefined).
+/** type WindowInfo = {
+ *   id: Number,
+ *   stable_id: String,
+ *   label: String,
+ *   root: String,
+ *   project_path: String,
+ *   remote: RemoteBackend?,
+ * } */
+// A suggestion a plugin gives its prompt (`setPromptSuggestions`): its
+// text, and the value it puts in the input (none: its text).
+/** type PromptSuggestion = {
+ *   id: String?,
+ *   text: String,
+ *   value: String?,
+ *   description: String?,
+ *   keybinding: String?,
+ * } */
+
+// A style as a plugin gives it (the editor's `OverlayOptions`): a
+// virtual buffer entry's, an inline overlay's, a virtual line's part.
+/** type PluginStyle = {
+ *   fg: Color | Null | Undefined,
+ *   bg: Color | Null | Undefined,
+ *   bold: Boolean | Null | Undefined,
+ *   italic: Boolean | Null | Undefined,
+ *   underline: Boolean | Null | Undefined,
+ *   strikethrough: Boolean | Null | Undefined,
+ *   extendToLineEnd: Boolean | Null | Undefined,
+ *   reversed: Boolean | Null | Undefined,
+ *   url: String | Null | Undefined,
+ * } */
+// A namespace's overlay's options, as a plugin gives them (`addOverlay`):
+// its style's, and where it is drawn (`composeOnly`: only in a composing
+// split; `fgOnCollisionOnly`: its colour only where another overlay's
+// background is).
+/** type PluginOverlay = {
+ *   fg: Color | Null | Undefined,
+ *   bg: Color | Null | Undefined,
+ *   bold: Boolean | Null | Undefined,
+ *   italic: Boolean | Null | Undefined,
+ *   underline: Boolean | Null | Undefined,
+ *   strikethrough: Boolean | Null | Undefined,
+ *   extendToLineEnd: Boolean | Null | Undefined,
+ *   reversed: Boolean | Null | Undefined,
+ *   url: String | Null | Undefined,
+ *   composeOnly: Boolean | Null | Undefined,
+ *   fgOnCollisionOnly: Boolean | Null | Undefined,
+ * } */
+// A virtual line's options, as a plugin gives them (`addVirtualLine`):
+// its style's, its text's styled parts, its glyph in the gutter (in
+// `gutterColor`), and whether only a composing split draws it.
+/** type VirtualLineOptions = {
+ *   fg: Color | Null | Undefined,
+ *   bg: Color | Null | Undefined,
+ *   bold: Boolean | Null | Undefined,
+ *   italic: Boolean | Null | Undefined,
+ *   underline: Boolean | Null | Undefined,
+ *   strikethrough: Boolean | Null | Undefined,
+ *   extendToLineEnd: Boolean | Null | Undefined,
+ *   reversed: Boolean | Null | Undefined,
+ *   url: String | Null | Undefined,
+ *   composeOnly: Boolean | Null | Undefined,
+ *   textOverlays: TextOverlay[] | Null | Undefined,
+ *   gutterGlyph: String | Null | Undefined,
+ *   gutterColor: Color | Null | Undefined,
+ * } */
+// Virtual text's options, as a plugin gives them
+// (`addVirtualTextStyled`): its style's, the column it pads to, and
+// whether only a composing split draws it.
+/** type VirtualTextOptions = {
+ *   fg: Color | Null | Undefined,
+ *   bg: Color | Null | Undefined,
+ *   bold: Boolean | Null | Undefined,
+ *   italic: Boolean | Null | Undefined,
+ *   underline: Boolean | Null | Undefined,
+ *   strikethrough: Boolean | Null | Undefined,
+ *   extendToLineEnd: Boolean | Null | Undefined,
+ *   reversed: Boolean | Null | Undefined,
+ *   url: String | Null | Undefined,
+ *   composeOnly: Boolean | Null | Undefined,
+ *   padToColumn: Number | Null | Undefined,
+ * } */
+// A soft break's prefix, as a plugin gives it (`addSoftBreak`): its text
+// and the few style fields the editor reads there.
+/** type SoftBreakPrefix = {
+ *   text: String | Null | Undefined,
+ *   fg: Color | Null | Undefined,
+ *   bg: Color | Null | Undefined,
+ *   bold: Boolean | Null | Undefined,
+ *   italic: Boolean | Null | Undefined,
+ * } */
+// A styled byte range of a virtual line's or a conceal's text, as a
+// plugin gives it (`VirtualLineTextOverlay`): its range, and its style's
+// fields as a `PluginStyle`'s are.
+/** type TextOverlay = {
+ *   start: Number,
+ *   end: Number,
+ *   fg: Color | Null | Undefined,
+ *   bg: Color | Null | Undefined,
+ *   bold: Boolean | Null | Undefined,
+ *   italic: Boolean | Null | Undefined,
+ *   underline: Boolean | Null | Undefined,
+ *   strikethrough: Boolean | Null | Undefined,
+ *   extendToLineEnd: Boolean | Null | Undefined,
+ *   reversed: Boolean | Null | Undefined,
+ *   url: String | Null | Undefined,
+ * } */
+// A plugin's virtual buffer entry as the editor lays it out
+// (`TextPropertyEntry`, normalized: wasm.js `normalizeEntries`), with its
+// inline overlays in bytes of its text.
+/** type LaidEntry = {
+ *   text: String,
+ *   properties: Dict<Json>,
+ *   style: PluginStyle | Undefined,
+ *   inlineOverlays: LaidOverlay[] | Undefined,
+ * } */
+/** type LaidOverlay = {
+ *   start: Number,
+ *   end: Number,
+ *   style: PluginStyle,
+ *   properties: Dict<Json> | Undefined,
+ * } */
+// A virtual buffer as a plugin asks for one (`createVirtualBuffer`,
+// `createVirtualBufferInSplit`, `createVirtualBufferInExistingSplit`):
+// the editor's options, each but the name optional.
+/** type VirtualBufferOptions = {
+ *   name: String,
+ *   entries: PluginValue[] | Null | Undefined,
+ *   mode: String | Null | Undefined,
+ *   readOnly: Boolean | Null | Undefined,
+ *   editingDisabled: Boolean | Null | Undefined,
+ *   showLineNumbers: Boolean | Null | Undefined,
+ *   showCursors: Boolean | Null | Undefined,
+ *   scrollable: Boolean | Null | Undefined,
+ *   lineWrap: Boolean | Null | Undefined,
+ *   panelId: String | Null | Undefined,
+ *   role: String | Null | Undefined,
+ *   direction: String | Null | Undefined,
+ *   ratio: Number | Null | Undefined,
+ *   before: Boolean | Null | Undefined,
+ *   splitId: Number | Null | Undefined,
+ *   initialCursorLine: Number | Null | Undefined,
+ *   hiddenFromTabs: Boolean | Null | Undefined,
+ *   indentationGuide: Boolean | Null | Undefined,
+ *   background: Boolean | Null | Undefined,
+ *   highlightCurrentLine: Boolean | Null | Undefined,
+ * } */
+// The buffer a plugin's virtual buffer is, and the split showing it (none:
+// it is shown in none).
+/** type CreatedBuffer = {bufferId: Number, splitId: Number | Null} */
+// A buffer as the editor's `listBuffers` describes it.
+/** type BufferInfo = {
+ *   id: Number,
+ *   window_id: Number,
+ *   path: String,
+ *   name: String,
+ *   modified: Boolean,
+ *   length: Number,
+ *   line_count: Number | Null,
+ *   is_virtual: Boolean,
+ *   is_terminal: Boolean,
+ *   editing_disabled: Boolean,
+ *   view_mode: String,
+ *   is_composing_in_any_split: Boolean,
+ *   compose_width: Number | Null,
+ *   language: String,
+ *   is_preview: Boolean,
+ *   splits: Number[],
+ *   tab_size: Number,
+ *   use_tabs: Boolean,
+ * } */
+// The editor as its `describeWorkspace` describes it: its window, every
+// window, and its panes, each with its place and size in cells.
+/** type WorkspaceDescription = {
+ *   cwd: String,
+ *   windowId: Number,
+ *   stableId: String,
+ *   windows: WindowInfo[],
+ *   panes: PaneDescription[],
+ *   activeSplitId: Number,
+ * } */
+/** type PaneDescription = {
+ *   splitId: Number,
+ *   bufferId: Number,
+ *   kind: String,
+ *   label: String | Null,
+ *   path: String | Null,
+ *   name: String,
+ *   active: Boolean,
+ *   modified: Boolean,
+ *   x: Number,
+ *   y: Number,
+ *   width: Number,
+ *   height: Number,
+ * } */
+// The editor's configuration (`config.get`) as the client reads it: the
+// estimated line length, and each plugin's settings; the plugins read the
+// whole of it (`getConfig`).
+/** type EditorConfig = {
+ *   editor: {estimated_line_length: Number},
+ *   plugins: Dict<{settings: Dict<Json> | Undefined}>,
+ * } */
+
+// The editor's hooks this client fires (`editor.on`), each with what its
+// handlers are given, as the editor gives it.
+/** type HookEvent =
+ *   | {hook: "buffer_activated", args: BufferPathArgs}
+ *   | {hook: "buffer_deactivated", args: {buffer_id: Number}}
+ *   | {hook: "after_file_open", args: BufferPathArgs}
+ *   | {hook: "after_file_save", args: BufferPathArgs}
+ *   | {hook: "after_file_revert", args: BufferPathArgs}
+ *   | {hook: "buffer_closed", args: BufferPathArgs}
+ *   | {hook: "buffer_modified", args: {buffer_id: Number, window_id: Number}}
+ *   | {hook: "after_insert", args: AfterInsertArgs}
+ *   | {hook: "after_delete", args: AfterDeleteArgs}
+ *   | {hook: "cursor_moved", args: CursorMovedArgs}
+ *   | {hook: "viewport_changed", args: ViewportArgs}
+ *   | {hook: "lines_changed", args: LinesChangedArgs}
+ *   | {hook: "buffer_group_closed", args: {group_id: Number, window_id: Number}}
+ *   | {hook: "prompt_changed", args: {prompt_type: String, input: String}}
+ *   | {hook: "prompt_selection_changed", args: {prompt_type: String, selected_index: Number}}
+ *   | {hook: "prompt_confirmed", args: {prompt_type: String, input: String, selected_index: Number | Null}}
+ *   | {hook: "prompt_cancelled", args: {prompt_type: String, input: String}}
+ *   | {hook: "path_changed", args: {handle: Number, path: String, kind: String}}
+ *   | {hook: "diagnostics_updated", args: {uri: String, count: Number}}
+ *   | {hook: "lsp_references", args: LspListedArgs}
+ *   | {hook: "lsp_implementation", args: LspListedArgs}
+ *   | {hook: "widget_event", args: WidgetEvent}
+ *   | {hook: "resize", args: {width: Number, height: Number}}
+ *   | {hook: "focus_gained", args: {}}
+ *   | {hook: "config_changed", args: {}}
+ *   | {hook: "plugins_loaded", args: {}}
+ *   | {hook: "ready", args: {}} */
+// A buffer and its file's path ("": none).
+/** type BufferPathArgs = {buffer_id: Number, path: String} */
+/** type AfterInsertArgs = {
+ *   buffer_id: Number,
+ *   window_id: Number,
+ *   position: Number,
+ *   text: String,
+ *   affected_start: Number,
+ *   affected_end: Number,
+ *   start_line: Number,
+ *   end_line: Number,
+ *   lines_added: Number,
+ * } */
+/** type AfterDeleteArgs = {
+ *   buffer_id: Number,
+ *   window_id: Number,
+ *   start: Number,
+ *   end: Number,
+ *   deleted_text: String,
+ *   affected_start: Number,
+ *   deleted_len: Number,
+ *   start_line: Number,
+ *   end_line: Number,
+ *   lines_removed: Number,
+ * } */
+/** type CursorMovedArgs = {
+ *   buffer_id: Number,
+ *   cursor_id: Number,
+ *   old_position: Number,
+ *   new_position: Number,
+ *   line: Number,
+ *   text_properties: Dict<Json>[],
+ * } */
+// A split's view: its buffer, top byte and line (null: not known), and
+// its size in cells.
+/** type ViewportArgs = {
+ *   split_id: Number,
+ *   buffer_id: Number,
+ *   window_id: Number,
+ *   top_byte: Number,
+ *   top_line: Number | Null,
+ *   width: Number,
+ *   height: Number,
+ * } */
+// Lines offered to the plugins (`lines_changed`), of the buffer's version
+// `epoch`, each with its region and table roles where the syntax knows
+// them (absent: not known).
+/** type LinesChangedArgs = {
+ *   buffer_id: Number,
+ *   lines: LineInfo[],
+ *   epoch: Number,
+ *   is_composing_in_any_split: Boolean,
+ * } */
+/** type LineInfo = {
+ *   line_number: Number,
+ *   byte_start: Number,
+ *   byte_end: Number,
+ *   content: String,
+ *   region: RegionPart?,
+ *   table: {role: TableRole, first_row: Boolean, last: Boolean}?,
+ * } */
+// The references or implementations of a symbol a language server listed,
+// each place 1-based.
+/** type LspListedArgs = {
+ *   symbol: String,
+ *   locations: {file: String, line: Number, column: Number}[],
+ * } */
+
 // A colour as plugins and themes give it: a theme key ("syntax.keyword"), a
 // CSS colour, a colour name, "Indexed:N", or [r, g, b].
 /** type Color = String | Number[] */
@@ -125,14 +490,6 @@
 // Mouse presses in a row: the last one's time and client place, and how
 // many there were.
 /** type Clicks = {t: Number, x: Number, y: Number, n: Number} */
-// What a sash does (sash.js): measure as a drag starts (its context `C`),
-// apply a move of so many pixels, finish, and put the default size back.
-/** type SashOptions<C> = {
- *   begin: () => C,
- *   drag: (C, Number) => Undefined,
- *   end: () => Undefined,
- *   reset: () => Undefined,
- * } */
 // A block selection's corner: a line and a screen column (perhaps past
 // the line's end).
 /** type Corner = {line: Number, col: Number} */
@@ -242,6 +599,17 @@
 // `payload`: whatever value the plugin gave, handed back to it as given.
 /** nominal type PluginValue = {} */
 /** type PluginMarker = {key: String, start: Number, end: Number, payload: PluginValue | Null} */
+// A plugin's value as what it is (js/boundary/plugin_scope.js `viewOf`):
+// what a plugin gives where the editor's API takes any value (a buffer
+// group's layout, a document line), read here as the editor reads it.
+/** type PluginValueView =
+ *   | {kind: "none"}
+ *   | {kind: "boolean", value: Boolean}
+ *   | {kind: "number", value: Number}
+ *   | {kind: "string", value: String}
+ *   | {kind: "list", items: PluginValue[]}
+ *   | {kind: "object", fields: Dict<PluginValue>}
+ *   | {kind: "other"} */
 // `spaced`: set off from the text by a space as the editor spaces a
 // plugin's virtual text; `pad`: drawn at its row's end, padded to that
 // column.
@@ -477,7 +845,7 @@
 // ---------------------------------------------------------------- panel UI
 //
 // What a panel shows (ui.js): a tree of elements, each built by its
-// kind's function from its props, every prop given (start from the kind's
+// kind's function from its props (handlers get the tree library's `Ev`), every prop given (start from the kind's
 // defaults: `button({ ...BUTTON, onClick }, "Save")`). A `key` names a
 // control across renders: its focus, caret and (a list's or a tree's)
 // selection, scroll and expansion are kept by it. A list of at most one
@@ -495,12 +863,16 @@
  *   title: String,
  * } */
 // `field`: part of a box beside it (a ▾ for its values), drawn as the box is.
+// `menu`: a menu it drops (a list of at most one: its items, made as it
+// is pressed), under it or under the joined group (a row of class
+// `ui-joined`) it is in.
 /** type ButtonProps = {
  *   primary: Boolean,
  *   field: Boolean,
  *   disabled: Boolean,
  *   title: String,
- *   onClick: (DomEvent<El>) => Undefined,
+ *   menu: (() => MenuItem[])[],
+ *   onClick: (Ev) => Undefined,
  * } */
 // A compact on/off button, as in find bars: [Aa] [ab] [.*].
 /** type ToggleProps = {
@@ -518,8 +890,8 @@
  *   grow: Boolean,
  *   list: String[],
  *   onInput: (String) => Undefined,
- *   onEnter: (String, DomEvent<El>) => Undefined,
- *   onKey: (DomEvent<El>) => Boolean,
+ *   onEnter: (String, Ev) => Undefined,
+ *   onKey: (Ev) => Boolean,
  * } */
 // Text of several lines (Enter is a new line), `rows` tall.
 /** type TextareaProps = {
@@ -528,7 +900,7 @@
  *   value: String,
  *   placeholder: String,
  *   onInput: (String) => Undefined,
- *   onKey: (DomEvent<El>) => Boolean,
+ *   onKey: (Ev) => Boolean,
  * } */
 /** type CheckboxProps = {
  *   key: String,
@@ -563,7 +935,7 @@
 // `marked` rows are in a multiple selection (drawn as selected). A tree's
 // rows (`depth` given) keep the rows of the folders holding the top
 // visible row pinned at the top. `onKey` gets the selected item (none in
-// an empty list). `drop`: rows can be dragged onto rows (or empty space
+// an empty list), and the point under it (for a menu the key opens). `drop`: rows can be dragged onto rows (or empty space
 // below them: none).
 /** type ListDrop<T> = {canDrop: (T, T[]) => Boolean, onDrop: (T, T[]) => Undefined} */
 /** type ListProps<T> = {
@@ -576,10 +948,10 @@
  *   depth: ((T) => Number)[],
  *   header: (T) => Boolean,
  *   marked: (T) => Boolean,
- *   onSelect: (T, Number, String, DomEvent<El>) => Undefined,
- *   onActivate: (T, Number, String, DomEvent<El>) => Undefined,
+ *   onSelect: (T, Number, String, Ev) => Undefined,
+ *   onActivate: (T, Number, String, Ev) => Undefined,
  *   onContext: (T, Number, Point) => Undefined,
- *   onKey: (DomEvent<El>, T[], Number) => Undefined,
+ *   onKey: (Ev, T[], Number, Point) => Undefined,
  *   drop: ListDrop<T>[],
  * } */
 // A list as ui.js draws it: its rows by index (`count` of them).
@@ -597,10 +969,10 @@
  *   depth: ((Number) => Number)[],
  *   header: (Number) => Boolean,
  *   marked: (Number) => Boolean,
- *   onSelect: (Number, String, DomEvent<El>) => Undefined,
- *   onActivate: (Number, String, DomEvent<El>) => Undefined,
+ *   onSelect: (Number, String, Ev) => Undefined,
+ *   onActivate: (Number, String, Ev) => Undefined,
  *   onContext: (Number, Point) => Undefined,
- *   onKey: (DomEvent<El>, Number) => Undefined,
+ *   onKey: (Ev, Number, Point) => Undefined,
  *   drop: RowDrop[],
  * } */
 
@@ -620,7 +992,7 @@
  *   onActivate: (D, TreeNode<D>) => Undefined,
  *   onSelect: (D, TreeNode<D>) => Undefined,
  *   onContext: (D, TreeNode<D>, Point) => Undefined,
- *   onKey: (DomEvent<El>, D[]) => Undefined,
+ *   onKey: (Ev, D[], Point) => Undefined,
  * } */
 // A tree as ui.js draws it: each node with what it does.
 /** type Branch = {
@@ -632,7 +1004,7 @@
  *   activate: () => Undefined,
  *   select: () => Undefined,
  *   context: (Point) => Undefined,
- *   key: (DomEvent<El>) => Undefined,
+ *   key: (Ev, Point) => Undefined,
  * } */
 
 /** type UINode =
@@ -647,7 +1019,7 @@
  *   | {kind: "textarea", props: TextareaProps}
  *   | {kind: "select", props: Choice}
  *   | {kind: "list", rows: Rows}
- *   | {kind: "tree", key: String, nodes: Branch[], none: (DomEvent<El>) => Undefined} */
+ *   | {kind: "tree", key: String, nodes: Branch[], none: (Ev, Point) => Undefined} */
 
 // What the UI kit asks of the editor (ui.js): the keyboard back to it,
 // and its panes redrawn (the dock took or gave room).
@@ -661,10 +1033,10 @@
 
 // A piece of a virtual buffer's text: `props` are the plugin's own (read
 // back with `propsAt`), `style` overlays it.
-/** type Entry = {text: String, props: Dict<String>, style: Style | Null, inline: EntryPart[]} */
+/** type Entry = {text: String, props: Dict<Json>, style: Style | Null, inline: EntryPart[]} */
 // A styled byte range of an entry's text (its `inlineOverlays`, laid out),
 // with the props it adds there.
-/** type EntryPart = {start: Number, end: Number, style: Style, props: Dict<String>} */
+/** type EntryPart = {start: Number, end: Number, style: Style, props: Dict<Json>} */
 
 // A virtual buffer (`fresh.createVirtual`): `mode` names the keys
 // that apply in it (`fresh.defineMode`), `keep` keeps it while no view
@@ -726,7 +1098,7 @@
  *   decorations: (String) => DecorationSet,
  *   views: () => ViewHandle[],
  *   setEntries: (Entry[]) => Undefined,
- *   propsAt: (Number) => Dict<String>[],
+ *   propsAt: (Number) => Dict<Json>[],
  *   setFoldRanges: (LspFold[]) => Undefined,
  *   render: () => Undefined,
  * } */
@@ -793,7 +1165,7 @@
  *   waiting: (() => Boolean)[],
  * } */
 // A plugin's entry in its buffer: its bytes, properties and style.
-/** type EntryRange = {start: Number, end: Number, props: Dict<String>, style: Style | Null} */
+/** type EntryRange = {start: Number, end: Number, props: Dict<Json>, style: Style | Null} */
 // Where a buffer's text comes from: a server document (its replica), a
 // plugin's entries, or a terminal (its tab has no text).
 // What a buffer's text is, as people name it: a file (its path), an
@@ -915,24 +1287,6 @@
 // A DOM element whose element-valued members (its children, its parent,
 // `closest`) are elements again.
 /** type El = Element<El> */
-
-// A menu (js/menu.js `makeMenu`), built, then shown: at a point
-// (`openAt`), under or beside a menu bar title (`openUnder`, true:
-// beside), dropping from a control (`openBelow`, true: ending at its
-// right edge), or as a submenu at (x, y), left of the third value when
-// there is no room (`putAt`). `from`: a submenu's row in its parent.
-/** type Menu = {
- *   el: El,
- *   from: Number | Null,
- *   enter: () => Undefined,
- *   close: () => Undefined,
- *   closeSub: () => Undefined,
- *   contains: (El) => Boolean,
- *   putAt: (Number, Number, Number) => Undefined,
- *   openAt: (Number, Number) => Undefined,
- *   openUnder: (DOMRect, Boolean) => Undefined,
- *   openBelow: (DOMRect, Boolean) => Undefined,
- * } */
 
 // A skin as the server lists it (`skin.list`, src/skins.rs): what it
 // extends, its frame ("full" or "bezel"), its scale (null: the base's),
@@ -1072,6 +1426,11 @@
 
 // A command's argument: what the palette passes after a prefix, a
 // plugin's own (a theme's key); none for most.
+// A part's item in the status bar (App `statusItem`): `set(text, {title,
+// onClick})` shows it (onClick null: not clickable).
+/** type StatusItem = {
+ *   set: (String, {title: String, onClick: (() => Undefined) | Null}) => Undefined,
+ * } */
 /** type CommandArg = String | Undefined */
 // A command: its title, what it does, where it came from (a plugin's
 // name, "core"), and whether the palette leaves it out.
@@ -1079,7 +1438,7 @@
  *   title: String,
  *   run: (CommandArg) => Promise<Undefined>,
  *   source: String,
- *   hidden: Boolean,
+ *   hidden: () => Boolean,
  * } */
 // A command as the plugin API lists it.
 /** type CommandInfo = {id: String, title: String, source: String, hidden: Boolean} */
@@ -1102,6 +1461,7 @@
  *   say: (String) => Undefined,
  *   remeasure: () => Undefined,
  *   useTheme: (String) => Promise<Undefined>,
+ *   shown: () => Undefined,
  *   pick: (PickOptions<String>) => Undefined,
  *   counts: () => {files: Number, errors: Number, warnings: Number},
  * } */
@@ -1120,13 +1480,12 @@
  * } */
 // What the menu bar asks of the editor (menubar.js): a command's title
 // (none: no such command), its keys, run it, whether a toggle is on (a
-// "setting" or a view "state"), and focus.
+// "setting" or a view "state").
 /** type MenuEditor = {
  *   title: (String) => String | Null,
  *   keyLabel: (String) => String[],
  *   run: (String) => Undefined,
  *   isOn: ("setting" | "state", String) => Boolean,
- *   focus: () => Undefined,
  * } */
 // What terminals ask of the editor (terminal.js): to take a key pressed
 // in a terminal (true: it did), and that a terminal's label changed or a
@@ -1193,6 +1552,7 @@
  *   | {ev: "lsp.status", status: Dict<LspState>}
  *   | {ev: "lsp.ended", language: String, why: String}
  *   | {ev: "lsp.edited", label: String | Null, changes: Number, opened: String[]}
+ *   | {ev: "lsp.published", uri: String, items: PublishedDiagnostic[]}
  *   | {ev: "lsp.refresh", language: String, what: String}
  *   | {ev: "workspace.added", workspace: WorkspaceEntry}
  *   | {ev: "workspace.changed", workspace: WorkspaceEntry}
