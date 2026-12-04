@@ -109,6 +109,9 @@ export class Sections {
       // server runs none of a mode's commands for it.
       mode: () => "",
       run: (action) => { throw new Error(`sidebar section ${plugin}:${id} has no mode to run ${action} in`); },
+      // The server makes only a pane's panel a page.
+      mirrored: (_rows) => { throw new Error(`sidebar section ${plugin}:${id} is not a page`); },
+      seat: (_at, _extend) => { throw new Error(`sidebar section ${plugin}:${id} is not a page`); },
     };
     /** const options: Dict<Json> */
     const options = {};

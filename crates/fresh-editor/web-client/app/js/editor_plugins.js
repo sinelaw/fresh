@@ -451,15 +451,29 @@ function fieldOf(o, k) {
 }
 // What holds a pane's panel (a buffer's, or the prompt's toolbar: none):
 // what a press on its own surface focuses, the plugin mode its keys are
-// read against and what runs a command of it. Its keyboard is its pane's,
-// and it closes with what holds it, so the server says nothing of either.
+// read against, what runs a command of it, and (a page's) what keeps its
+// rows and seats its reader. Its keyboard is its pane's, and it closes
+// with what holds it, so the server says nothing of either.
 /** function paneHolder(
  *   bufferId: Number | Null,
  *   focus: () => Undefined,
  *   mode: () => String,
  *   run: (String) => Undefined,
+ *   mirrored: (String[]) => Undefined,
+ *   seat: (Number[], Boolean) => Undefined,
  * ) => WidgetHolder */
-function paneHolder(bufferId, focus, mode, run) { return { bufferId, focus, keyboard: (_on) => {}, closed: () => {}, mode, run }; }
+function paneHolder(bufferId, focus, mode, run, mirrored, seat) { return { bufferId, focus, keyboard: (_on) => {}, closed: () => {}, mode, run, mirrored, seat }; }
+// What a prompt's toolbar is not: a page (the server makes only a pane's
+// panel one).
+/** function notAPage(what: String) => Undefined */
+function notAPage(what) { throw new Error(`${what}: a prompt's toolbar is not a page`); }
+// Byte `pos` of held lines `L` as `[row, byte in the row]` of them (none:
+// not held).
+/** function rowByte(L: Lines, pos: Number) => Number[][] */
+function rowByte(L, pos) {
+  const i = L.indexOf(pos);
+  return i < 0 ? [] : [[i, pos - L.starts[i]]];
+}
 
 // `value` at `path` in `o` (an object: none, nothing set), the objects on
 // the way made where missing.
@@ -602,6 +616,10 @@ export class EditorPlugins {
     // plugin's handler of that name, else the editor's action.
     /** this.modeRuns: Map<String, (String) => Undefined> */
     this.modeRuns = new Map();
+    // Where a page's buffer's caret was seated for its reader (buffer id
+    // -> the byte), so that move is not told back to the server.
+    /** this.seated: Map<Number, Number> */
+    this.seated = new Map();
     // The plugins' panels (`createVirtualBufferInSplit`'s `panelId`):
     // panel id -> its buffer's id.
     /** this.panelIds: Map<String, Number> */
@@ -1304,7 +1322,8 @@ export class EditorPlugins {
       for (const w of p.toolbar) { w.send({ op: "widget.update", args: { spec } }); return true; }
       /** const options: Dict<Json> */
       const options = {};
-      const w = ed.widgetPanels.mount(plugin, 0, paneHolder(null, () => { ed.prompt.focusInput(false); }, () => "", (a) => { this.runMode("", a); }), spec, options, "toolbar");
+      const holder = paneHolder(null, () => { ed.prompt.focusInput(false); }, () => "", (a) => { this.runMode("", a); }, (_rows) => { notAPage("mirror"); }, (_at, _extend) => { notAPage("reader"); });
+      const w = ed.widgetPanels.mount(plugin, 0, holder, spec, options, "toolbar");
       p.toolbar = [w];
       const { cw } = ed.metrics();
       // As wide as the prompt (less its margins: style.css); as tall as the
@@ -1344,7 +1363,22 @@ export class EditorPlugins {
       const focus = () => { for (const v of ed.viewsOf(b).slice(0, 1)) ed.focusPane(v.pane); };
       // Its buffer's mode, as the pane showing it has it.
       const mode = () => ed.viewsOf(b).slice(0, 1).map((v) => ed.modeOf(v.pane, b)).at(0) ?? b.mode ?? "";
-      ed.widgetPanels.mount(plugin, id, paneHolder(b.id, focus, mode, (a) => { this.runMode(mode(), a); }), spec, options, "pane");
+      // A page's rows are its buffer's text, as the editor's page's mirror
+      // buffer holds them; its reader moved (a key, a press, a focus) is
+      // its buffer's caret moved there, in a split showing it.
+      /** const mirrored: (String[]) => Undefined */
+      const mirrored = (rows) => { bufferHandle(ed, b).setEntries([{ text: rows.join("\n"), props: noProps(), style: null, inline: [] }]); };
+      /** const seat: (Number[], Boolean) => Undefined */
+      const seat = (at, extend) => {
+        for (const start of b.held.starts.slice(at[0], at[0] + 1)) {
+          const pos = start + at[1];
+          for (const v of ed.viewsOf(b).filter((x) => x.pane.shown.includes(x)).slice(0, 1)) {
+            if (v.primary.pos !== pos) this.seated.set(b.id, pos);
+            ed.moveTo(v, pos, { center: false, extend, history: false }).catch((e) => { logged(plugin, "page reader", e); });
+          }
+        }
+      };
+      ed.widgetPanels.mount(plugin, id, paneHolder(b.id, focus, mode, (a) => { this.runMode(mode(), a); }, mirrored, seat), spec, options, "pane");
       ed.renderBuffer(b.id);
       return true;
     }
@@ -1505,6 +1539,7 @@ export class EditorPlugins {
   /** method cursorMoved(v: View, old: Number) => Undefined */
   cursorMoved(v, old) {
     this.placeCursorLine(v);
+    this.pageCaretMoved(v);
     if ((this.hooks.get("cursor_moved") ?? []).length === 0) return;
     const pos = v.primary.pos;
     const L = v.buf.held;
@@ -1515,6 +1550,20 @@ export class EditorPlugins {
         buffer_id: v.buf.id, cursor_id: 0, old_position: old, new_position: pos,
         line: first + i + 1, text_properties: bufferHandle(this.editor, v.buf).propsAt(pos),
       } });
+    }
+  }
+
+  // View `v`'s caret moved, in a page's buffer: the page's reader follows
+  // it (`widget.read`), unless the move was its own (seated there).
+  /** method pageCaretMoved(v: View) => Undefined */
+  pageCaretMoved(v) {
+    const seated = this.seated.get(v.buf.id);
+    this.seated.delete(v.buf.id);
+    const c = v.primary;
+    if (seated === c.pos) return;
+    const L = v.buf.held;
+    for (const w of this.editor.widgetPanels.ofBuffer(v.buf.id).filter((p) => p.page)) {
+      for (const at of rowByte(L, c.pos)) w.read(at, listOf(c.anchor).flatMap((a) => rowByte(L, a)).at(0) ?? null);
     }
   }
 

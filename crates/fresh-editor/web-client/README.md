@@ -517,7 +517,7 @@ Operations:
   implementation (`src/workspace_server/host/widgets.rs`). A panel is the
   client's own, named by `{plugin, panel}`; it goes with the client.
   - `widget.mount` (`{plugin, panel, spec, options, width, height,
-    theme, place}`: `spec` and `options` as the plugin API has them, the
+    theme, place, compose}`: `spec` and `options` as the plugin API has them, the
     box in cells, `theme` a key `theme.list` names, `place` `"pane"` (the
     default), `"section"`, a sidebar section's body, or `"toolbar"`, a
     prompt's toolbar: its frame has as many rows as its controls wrap
@@ -525,10 +525,13 @@ Operations:
     is the client's whole page, or its left column for a dock, and
     `floating` is `{width_pct, height_pct, dock, focus_marker, title,
     closable, start_blurred, mode, label_align}`, the rest of
-    `mountFloatingWidget`'s arguments), `widget.update` (`{plugin,
+    `mountFloatingWidget`'s arguments; `compose` a pane's buffer's
+    compose column, `setLayoutHints`' `composeWidth`, null for the box's
+    width), `widget.update` (`{plugin,
     panel, spec}`), `widget.unmount` (`{plugin, panel}`), `widget.mutate`
     (`{plugin, panel, mutation}`), `widget.command` (`{plugin, panel,
-    action}`), `widget.resize` (`{plugin, panel, width, height}`),
+    action}`), `widget.resize` (`{plugin, panel, width, height,
+    compose}`),
     `widget.theme` (`{theme}`: every panel of the client; answers
     `{frames}`)
   - `widget.pointer` (`{plugin, panel, input}`; `input` is `{kind:
@@ -569,7 +572,7 @@ Operations:
     its plugin hears `cancel` and the frame says `closed`
   - Each answers the panel's frame: `{plugin, panel, rows, cursor,
     focus_key, events, clipboard, paste, consumed, action, chord, pressed,
-    keyboard, closed, wake, at, scrim}`. `rows`
+    keyboard, closed, wake, at, scrim, mirror, reader}`. `rows`
     is one array per line of runs `{text, fg, bg, bold, dim, italic,
     underline, reversed, strike}` (colours `#rrggbb`, null for the ground;
     a wide glyph is one run character over two cells); `cursor` is `[x,
@@ -593,9 +596,23 @@ Operations:
     cells), and `scrim` says the page behind a centred panel is dimmed
   - `widget.toggle` (`{plugin, panel, key}`): the control under `key`
     activated by name, focused or not (`toggleOverlayToolbarWidget`)
-  - `unsupported`: a page (`page`, `focusFollowsCursor`), a window embed,
-    and a place other than a pane's panel, a sidebar section, a prompt's
-    toolbar or a floating panel
+  - A page (a pane's panel with `options.page`, read as the terminal
+    reads one, `app::page_reader::PageReader`): the server keeps it laid
+    out whole and the client keeps its rows as its buffer's text (the
+    editor's page's mirror buffer), so the client's own motions, search
+    and selection move its buffer's caret. A frame's `mirror` is its
+    rows, when they changed; `reader` (`{at: [row, byte], extend}`) is
+    where its reader moved (a Tab, a press, a drag), for the client to
+    seat its buffer's caret there. `widget.read` (`{plugin, panel, at,
+    anchor}`, `[row, byte]` each, `anchor` null with no selection): the
+    caret moved by the client, which the reader follows, the window
+    revealing it, with `focusFollowsCursor` the focus seated on its row,
+    and the selection washed over the page. A page's key the panel does
+    not take is the window's when the editor's keymap resolves it to one
+    (a page up or down: the window moves); otherwise it is the client's
+  - `unsupported`: a window embed, and a place other than a pane's
+    panel, a sidebar section, a prompt's toolbar or a floating panel (a
+    page anywhere but a pane is refused)
 - The editor's file browser (Open File's, which a plugin's `pickFile`
   opens), hosted by the server for the client: its listing, sorting,
   filtering, selection and steps through folders are the editor's own
@@ -625,6 +642,12 @@ Operations:
   indentation as the editor resolves it when it opens one (the file's
   `.editorconfig`, else the language's settings, else the editor's):
   `{tab_size, use_tabs}`, as `listBuffers` reports them
+- `config.save` (`{path, value}`): a plugin's `saveSetting`, a setting by
+  its dotted path (`editor.show_welcome`) written to the user's config
+  file as the editor writes it (`Editor::persist_config_pointer`); a path
+  that names no setting is refused. Every client hears `settings.changed`
+- `release.notes` (`{}`): the latest release's notes, as the editor's
+  `releaseNotes()` gives them (`{notes}`: `{version, markdown}`, or null)
 - `baseline.register` (`{path, kind, git_ref}`: the file at a git ref,
   `kind` `gitRef`, in the git index, `gitIndex`, or on disk, `disk`; a
   trusted workspace's; answers `{baseline}`), `baseline.refresh`,

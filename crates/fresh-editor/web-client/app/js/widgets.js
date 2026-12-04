@@ -31,12 +31,18 @@ import { found, listOf, none, some } from "./maybe.js";
  *   pressed: Number[] | Null,
  *   keyboard: Boolean | Null, closed: Boolean, wake: Number | Null,
  *   at: Number[] | Null, scrim: Boolean,
+ *   mirror: String[] | Null, reader: WidgetReader | Null,
  * } */
+// Where a page's reader moved: `[row, byte in the row]` of its rows, the
+// selection extended there when `extend`.
+/** type WidgetReader = {at: Number[], extend: Boolean} */
 // What holds a panel: the buffer it is mounted into (none: the prompt's
 // toolbar, a sidebar section); what a press on its own surface focuses;
 // for a section, the keyboard it took or gave up and its closing; and the
 // plugin mode its keys are read against ("" for none: the buffer's mode,
-// as the editor gives a pane's panel) with what runs a command of it.
+// as the editor gives a pane's panel) with what runs a command of it;
+// for a page, its rows kept as its buffer's text and its buffer's caret
+// seated where its reader moved (`[row, byte]`, extending the selection).
 /** type WidgetHolder = {
  *   bufferId: Number | Null,
  *   focus: () => Undefined,
@@ -44,6 +50,8 @@ import { found, listOf, none, some } from "./maybe.js";
  *   closed: () => Undefined,
  *   mode: () => String,
  *   run: (String) => Undefined,
+ *   mirrored: (String[]) => Undefined,
+ *   seat: (Number[], Boolean) => Undefined,
  * } */
 
 // A run's style as CSS: its colours (none: the ground's), reversed, and
@@ -140,6 +148,7 @@ function widgetRequest(plugin, panel, o) {
     case "widget.close": return rpc(o.op, { plugin, panel, ...o.args });
     case "widget.floating": return rpc(o.op, { plugin, panel, ...o.args });
     case "widget.tick": return rpc(o.op, { plugin, panel, ...o.args });
+    case "widget.read": return rpc(o.op, { plugin, panel, ...o.args });
   }
 }
 
@@ -256,6 +265,16 @@ export class WidgetPanel {
     // A floating panel's mount arguments (none: not one).
     /** this.floating: FloatArgs | Null */
     this.floating = null;
+    // A pane's panel's compose column (`setLayoutHints`' `composeWidth`;
+    // none: the pane's width).
+    /** this.compose: Number | Null */
+    this.compose = null;
+    // The compose column it was mounted or last resized with.
+    /** this.composed: Number | Null */
+    this.composed = null;
+    // Whether it is a page (`options.page`: its frames carry its rows), its
+    // buffer's caret its reader.
+    this.page = false;
     this.mounted = false;
     this.gone = false;
     // Its close sent (`widget.close`): the server drops it, so it is not
@@ -311,19 +330,33 @@ export class WidgetPanel {
     if (cols <= 0 || rows <= 0) return;
     if (!this.mounted && this.size[0] === 0) {
       this.size = [cols, rows];
-      this.send({ op: "widget.mount", args: { spec: this.spec, options: this.options, width: cols, height: rows, theme: this.panels.theme(), place: this.place, floating: this.floating } })
+      this.composed = this.compose;
+      this.send({ op: "widget.mount", args: { spec: this.spec, options: this.options, width: cols, height: rows, theme: this.panels.theme(), place: this.place, floating: this.floating, compose: this.compose } })
         .then((f) => {
           if (f === null) return;
           const later = this.pending;
           this.pending = [];
           for (const o of later) this.send(o);
         });
-    } else if (this.mounted && (this.size[0] !== cols || this.size[1] !== rows)) {
+    } else if (this.mounted && (this.size[0] !== cols || this.size[1] !== rows || this.composed !== this.compose)) {
       this.size = [cols, rows];
-      this.send({ op: "widget.resize", args: { width: cols, height: rows } });
+      this.composed = this.compose;
+      this.send({ op: "widget.resize", args: { width: cols, height: rows, compose: this.compose } });
     }
     this.panels.draw(el);
   }
+
+  // Its buffer composed into a column `cols` wide (none: the pane's
+  // width), as the editor lays a pane's panel out in it: laid out again
+  // there, when that changed, as it is next shown.
+  /** method composeAt(cols: Number | Null) => Undefined */
+  composeAt(cols) { this.compose = cols; }
+
+  // The caret of a page's buffer at `[row, byte]`, selecting from
+  // `anchor` (none: no selection), moved by this client's motions: the
+  // page's reader follows it (`widget.read`).
+  /** method read(at: Number[], anchor: Number[] | Null) => Undefined */
+  read(at, anchor) { this.send({ op: "widget.read", args: { at, anchor } }); }
 
   // No longer drawn in `el`.
   /** method hide(el: El) => Undefined */
@@ -442,6 +475,9 @@ export class WidgetPanels {
     for (const on of listOf(f.keyboard)) p.holder.keyboard(on);
     for (const action of listOf(f.action)) p.holder.run(action);
     for (const ms of listOf(f.wake)) p.wakeIn(ms);
+    // A page's rows first, then its reader in them.
+    for (const rows of listOf(f.mirror)) { p.page = true; p.holder.mirrored(rows); }
+    for (const r of listOf(f.reader)) p.holder.seat(r.at, r.extend);
     for (const ev of f.events) {
       this.hear(p.plugin, { window_id: 0, panel_id: p.id, widget_key: ev.widget_key, event_type: ev.event_type, payload: ev.payload, focus_key: ev.focus_key });
     }

@@ -93,6 +93,9 @@ export class Floats {
       // it runs here.
       mode: () => mode,
       run: (action) => { this.host.run(mode, action); },
+      // The server makes only a pane's panel a page.
+      mirrored: (_rows) => { throw new Error(`floating panel ${plugin}:${id} is not a page`); },
+      seat: (_at, _extend) => { throw new Error(`floating panel ${plugin}:${id} is not a page`); },
     };
     /** const options: Dict<Json> */
     const options = {};

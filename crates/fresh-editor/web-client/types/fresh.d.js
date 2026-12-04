@@ -29,8 +29,8 @@
 // An operation on a mounted widget panel (widgets.js `send`), as the
 // server's `widget.*` requests take it, less the panel's plugin and id.
 /** type WidgetOp =
- *   | {op: "widget.mount", args: {spec: Json, options: Json, width: Number, height: Number, theme: String, place: String, floating: FloatArgs | Null}}
- *   | {op: "widget.resize", args: {width: Number, height: Number}}
+ *   | {op: "widget.mount", args: {spec: Json, options: Json, width: Number, height: Number, theme: String, place: String, floating: FloatArgs | Null, compose: Number | Null}}
+ *   | {op: "widget.resize", args: {width: Number, height: Number, compose: Number | Null}}
  *   | {op: "widget.update", args: {spec: Json}}
  *   | {op: "widget.mutate", args: {mutation: Json}}
  *   | {op: "widget.command", args: {action: Json}}
@@ -41,7 +41,8 @@
  *   | {op: "widget.focus", args: {focused: Boolean}}
  *   | {op: "widget.close", args: {}}
  *   | {op: "widget.tick", args: {}}
- *   | {op: "widget.floating", args: {control: String, arg: Number}} */
+ *   | {op: "widget.floating", args: {control: String, arg: Number}}
+ *   | {op: "widget.read", args: {at: Number[], anchor: Number[] | Null}} */
 // A floating panel's mount (floating.js): `mountFloatingWidget`'s
 // arguments after the spec, as the server takes them (`WidgetFloat`).
 /** type FloatArgs = {
