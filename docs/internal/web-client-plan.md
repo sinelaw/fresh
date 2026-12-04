@@ -71,7 +71,7 @@ days; where they matter the feature is reimplemented rather than run.
 | **Editing** — multi-cursor, selection, undo/redo | Native | Done: cursors, selection, per-client undo grouped by typing run. To add: Ctrl+D next occurrence, Alt+click/Ctrl+Alt+↑↓ add cursor, all edits at every cursor, word/line selection, duplicate/move line, comment toggle, auto-close brackets, smart indent/dedent |
 | Editing — current-line highlight, occurrence highlight, rulers, whitespace indicators, line wrap, read-only, auto-save | Native | Client view options; auto-save is a client timer calling the server's save |
 | Editing — code folding | Native | Folding ranges from the language server (server routes `textDocument/foldingRange`), indentation-based otherwise; folds are view state |
-| Editing — interrupted saves, hot exit | Adapt | The server holds unsaved documents across client reloads already, and a save refuses over another writer's change unless forced; add a recovery write on the server |
+| Editing — interrupted saves, hot exit | Adapt | Done: the server keeps every document's unsaved text in the editor's recovery store and brings it back when the workspace opens again; a save writes a temporary file renamed over the old one (`workspace-server.md`, Documents) |
 | **Markdown** — compose | Editor plugin | `markdown_compose` runs here (stage 4f): its document lines drawn as a web document (`doc.js`); a buffer without them, its conceals, soft breaks and virtual lines in the monospace view as the editor draws them |
 | Markdown — dual source/compose view | Editor plugin | Done: `markdown_compose`'s dual mode, a buffer group in the file's tab (`inTabOf`): the source beside its document, scrolling together |
 | Markdown — mermaid/math previews | Skip | Needs external renderers (`mmdc`, `utftex`) on the host; the plugin path exists but is not wired |
@@ -162,7 +162,7 @@ porting, not yet; Skip = with the reason.
 3. LSP: references, symbols, rename, code actions, formatting, signature help, folding, diagnostics panel.
 4. Git: gutter, change navigation, blame, log, commit diff; compare files.
 5. Markdown dual view and contents; code tours; themes; keymaps and keybinding editor.
-6. Server: recovery writes for unsaved documents. (Authorities for SSH and containers, workspace trust and the encoding report are done.)
+6. Server: done (recovery writes for unsaved documents, authorities for SSH and containers, workspace trust, the encoding report).
 
 ## UI audit against the editor
 
