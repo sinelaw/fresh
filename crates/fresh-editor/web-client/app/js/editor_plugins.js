@@ -260,7 +260,7 @@ const DOC_KINDS = ["paragraph", "heading", "item", "quote", "code", "table", "ru
 const DOC_ROWS = ["header", "delimiter", "body"];
 const DOC_ALIGNS = ["left", "center", "right"];
 /** function docLineOf(line: PluginValue) => DocDeclaration */
-function docLineOf(line) {
+export function docLineOf(line) {
   /** const bad: <T>(String) => T */
   const bad = (what) => { throw new Error(`addDocumentLine: ${what}`); };
   // An object's fields (a value that is not one: `what` is not `shape`).

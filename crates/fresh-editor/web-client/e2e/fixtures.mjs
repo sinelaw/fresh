@@ -56,9 +56,12 @@ function freePort() {
  * machines). The project is a git repository with everything committed, so
  * the git plugin has nothing to say about it. `fakeLsp`, when given, is
  * the capabilities (over its defaults) of testdata/fake-lsp.py, which then
- * is the host's python language server.
+ * is the host's python language server. `config`, when given, is more of
+ * the user's configuration (`{editor: {...}, plugins: {...}}`), as the
+ * editor reads it from its config.json. A file's content is text or bytes
+ * (a Buffer).
  */
-export async function startServer(files = {}, registry = null, fakeLsp = null) {
+export async function startServer(files = {}, registry = null, fakeLsp = null, config = null) {
   const bin = binary();
   if (!existsSync(bin)) throw new Error(`${bin} not found: run \`cargo build -p fresh-editor --features web\` (or set FRESH_BIN)`);
   const root = mkdtempSync(join(tmpdir(), "fresh-web-e2e-"));
@@ -80,6 +83,8 @@ export async function startServer(files = {}, registry = null, fakeLsp = null) {
     GIT_CONFIG_NOSYSTEM: "1",
   };
   delete env.FRESH_WEB_CLIENT;
+  /** @type {Record<string, unknown>} */
+  const userConfig = { ...(config ?? {}) };
   if (fakeLsp !== null) {
     // The editor's config names it as python's server (in the user's
     // config, which the server reads as the editor does), started with
@@ -91,11 +96,12 @@ export async function startServer(files = {}, registry = null, fakeLsp = null) {
     const server = join(bin, "fake-lsp");
     writeFileSync(server, `#!/bin/sh\nexec python3 ${quote(script)} ${quote(JSON.stringify(fakeLsp))}\n`);
     chmodSync(server, 0o755);
-    const config = join(env.XDG_CONFIG_HOME, "fresh");
-    mkdirSync(config, { recursive: true });
-    writeFileSync(join(config, "config.json"), JSON.stringify({
-      lsp: { python: { command: server, args: [], enabled: true, auto_start: true } },
-    }));
+    userConfig.lsp = { python: { command: server, args: [], enabled: true, auto_start: true } };
+  }
+  if (Object.keys(userConfig).length > 0) {
+    const dir = join(env.XDG_CONFIG_HOME, "fresh");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "config.json"), JSON.stringify(userConfig));
   }
   const git = (...args) => spawnSync("git", ["-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: project, env, stdio: "ignore" });
   git("init", "-q");
@@ -148,12 +154,13 @@ export async function startServer(files = {}, registry = null, fakeLsp = null) {
   };
 }
 
-/** One server for the tests of the spec file that calls this (`files`,
- * `registry` and `fakeLsp` as `startServer` takes them). */
-export function useServer(files = {}, registry = null, fakeLsp = null) {
+/** One server for the tests of the spec file (or `describe`) that calls
+ * this (`files`, `registry`, `fakeLsp` and `config` as `startServer` takes
+ * them). */
+export function useServer(files = {}, registry = null, fakeLsp = null, config = null) {
   /** @type {{server: Awaited<ReturnType<typeof startServer>> | null}} */
   const held = { server: null };
-  test.beforeAll(async () => { held.server = await startServer(files, registry, fakeLsp); });
+  test.beforeAll(async () => { held.server = await startServer(files, registry, fakeLsp, config); });
   test.afterAll(async () => { await held.server?.stop(); held.server = null; });
   return () => {
     if (held.server === null) throw new Error("no server");
