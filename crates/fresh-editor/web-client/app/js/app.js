@@ -47,6 +47,7 @@ import { UnsavedMarks } from "./unsaved.js";
 import { ViewStates } from "./view_state.js";
 import { Chrome } from "./chrome.js";
 import { WidgetPanels } from "./widgets.js";
+import { WidgetRuntime } from "./widget_runtime.js";
 import { Composites } from "./composite.js";
 
 
@@ -102,7 +103,7 @@ function noStatus() { return {}; }
 function failedServer(why) { return { kind: "failed", why }; }
 // Whether the keyboard is in a panel or the palette.
 /** function keyboardInPanel() => Boolean */
-function keyboardInPanel() { return listOf(document.activeElement).some((a) => a.closest(".panel, #prompt") !== null); }
+function keyboardInPanel() { return listOf(document.activeElement).some((a) => a.closest(".panel, .float-box, #prompt") !== null); }
 // Whether a language's server may be asked (not stopped, nor failed).
 /** function serverUp(s: LspState | Undefined) => Boolean */
 function serverUp(s) { return s === undefined || s.kind === "running"; }
@@ -325,6 +326,9 @@ export class App {
     // (widgets.js): each one's events to its own plugin.
     /** this.widgetPanels: WidgetPanels */
     this.widgetPanels = c.widgetPanels;
+    // The plugins' own panels, drawn here (widget_runtime.js).
+    /** this.runtime: WidgetRuntime */
+    this.runtime = c.runtime;
     // The plugins' composite buffers, which the server lays out
     // (composite.js).
     /** this.composites: Composites */
@@ -937,8 +941,11 @@ export class App {
   // terminal, any other to the editor.
   giveKeyboard(p) {
     const terms = p.shown.filter((v) => terminalOf(v.buf.source).length > 0);
-    if (terms.length > 0) terms.forEach((v) => { terminalOf(v.buf.source).forEach((id) => { this.terminals.focus(id); }); });
-    else { this.terminals.unfocus(); this.input.focus({ preventScroll: true }); }
+    if (terms.length > 0) { terms.forEach((v) => { terminalOf(v.buf.source).forEach((id) => { this.terminals.focus(id); }); }); return; }
+    this.terminals.unfocus();
+    // A plugin's panel shown takes it.
+    for (const panel of p.shown.flatMap((v) => this.runtime.ofBuffer(v.buf.id))) { panel.takeKeyboard(); return; }
+    this.input.focus({ preventScroll: true });
   }
   onViewShown(pane, v) {
     // A tab a group is shown in shows the group.

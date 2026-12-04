@@ -6,6 +6,7 @@
 // What it asks of the editor is `KeyboardEditor` (main.js builds it).
 
 import { WidgetPanel } from "./widgets.js";
+import { PluginPanel } from "./widget_runtime.js";
 import { CompositeIn } from "./composite.js";
 import { read, write } from "./store.js";
 import { bindingsOf, keyText } from "./keymap.js";
@@ -78,7 +79,7 @@ function keyName(e) { return keyNamed(e.key, e.code, e.shiftKey, e.ctrlKey || e.
  *   run: (String) => Promise<Undefined>,
  *   setStatus: (String) => Undefined,
  *   modeBinding: (String) => ModeKey[],
- *   panelsShown: () => WidgetPanel[],
+ *   panelsShown: () => PluginPanel[],
  *   compositeShown: () => CompositeIn[],
  *   compositeAction: (EditorBinding) => Undefined,
  *   copied: (String) => Undefined,
@@ -109,7 +110,6 @@ export class Keyboard {
     this.chord = null;
     // A chord of a panel's mode is being typed (the server holds its keys;
     // the status says them).
-    this.panelChord = false;
     /** this.bindings: Bindings */
     this.bindings = bindingsOf(this.editorKeymap, this.pluginActions, this.keys, this.userKeys);
   }
@@ -158,21 +158,11 @@ export class Keyboard {
       this.chordKey(`${held} ${k}`);
       return;
     }
-    // A widget panel mounted into the buffer shown takes every key first,
-    // routed by the server as the editor routes a panel's keys: a shortcut
-    // of the buffer's mode or a chord's next key, then the focused
-    // control, then the mode's binding (a chord's first key held for the
-    // next), then the panel's own; a command of the mode runs here
-    // (widgets.js), and a key it leaves is the editor's.
-    for (const w of this.editor.panelsShown()) {
+    // A plugin's panel shown in the buffer takes the keyboard, and the
+    // key, as the editor gives a panel its keys (widget_runtime.js).
+    for (const p of this.editor.panelsShown()) {
       e.preventDefault();
-      w.key(k, typedBy(e.key, e.ctrlKey || e.metaKey, e.altKey)).then((f) => {
-        for (const x of listOf(f)) {
-          if (x.chord !== "") { this.panelChord = true; this.editor.setStatus(`${x.chord} …`); continue; }
-          if (this.panelChord) { this.panelChord = false; this.editor.setStatus(""); }
-          if (!x.consumed) this.editorKey(k);
-        }
-      });
+      p.given(k, typedBy(e.key, e.ctrlKey || e.metaKey, e.altKey));
       return;
     }
     // A buffer's mode's binding for the key (a plugin's buffer).

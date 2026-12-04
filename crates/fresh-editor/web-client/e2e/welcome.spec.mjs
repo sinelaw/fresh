@@ -1,7 +1,7 @@
 // The editor's Welcome screen plugin (welcome_screen), run by the page: it
-// opens on a start that names no file, as a page the server lays out and
-// reads as the terminal does (its rows its buffer's text here, so the
-// page's own motions move its reader), and its entries run what they name.
+// opens on a start that names no file, as a page the page's widget
+// runtime draws (scrolled by the keys none of its controls takes), and its
+// entries run what they name.
 import { test, expect, useServer, Editor } from "./fixtures.mjs";
 
 const server = useServer({ "a.txt": "alpha\n" });
@@ -9,14 +9,12 @@ const server = useServer({ "a.txt": "alpha\n" });
 // The Welcome page's tab, its panel, and an entry of it by its label.
 const tab = (page) => page.locator(".pane.active .tab", { hasText: /^Welcome/ });
 const panel = (page) => page.locator(".pane.active .widget-panel");
-const entry = (page, label) => panel(page).locator(".row span", { hasText: label });
+const entry = (page, label) => panel(page).locator(".wbutton, .wtoggle .wcaption", { hasText: label });
 
-// The Welcome page in front, with the keyboard, its window paged down
-// (the page's own key, as the terminal pages it) until `label` is drawn.
-async function showEntry(page, ed, label) {
+// The Welcome page in front, `label` drawn on it.
+async function showEntry(page, _ed, label) {
   await tab(page).click();
   await expect(panel(page)).toContainText(/\S/);
-  for (let i = 0; i < 40 && (await entry(page, label).count()) === 0; i++) await ed.press("PageDown");
   await expect(entry(page, label)).toBeVisible();
 }
 
@@ -83,19 +81,15 @@ test("its Help entry opens the editor's manual, which q closes", async ({ page }
 
 // Last: it saves the setting to the server's config, which the tests after
 // it would read.
-test("the caret's motion reaches the page's end, and its startup toggle is saved", async ({ page }) => {
+test("the page's end is a key away, and its startup toggle is saved", async ({ page }) => {
   const ed = new Editor(page, server());
   await ed.goto();
   await tab(page).click();
-  // Its rows in its buffer first (mounted: before, the buffer is empty).
   await expect(panel(page)).toContainText(/\S/);
-  // The end of the page's buffer: the page's reader follows the caret
-  // there, and the window shows the page's last rows.
+  // Ctrl+End scrolls the page to its end, where the toggle is in sight.
   await ed.press("Control+End");
-  await expect(entry(page, "Show this screen on startup")).toBeVisible();
-  // On its box: the run is drawn to the row's end, and a press past the
-  // label only focuses it, as in the terminal.
-  await entry(page, "Show this screen on startup").click({ position: { x: 4, y: 4 } });
+  await expect(entry(page, "Show this screen on startup")).toBeInViewport();
+  await entry(page, "Show this screen on startup").click();
   await expect(ed.status).toContainText("Welcome: hidden");
   expect(ed.consoleErrors).toEqual([]);
 });

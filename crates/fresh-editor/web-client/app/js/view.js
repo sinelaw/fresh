@@ -17,7 +17,7 @@ import { LineSyntax } from "./hl.js";
 import { poolOf, take, sameDrawn } from "./pool.js";
 import { DocView, drawsDocument, laysOut, hiding } from "./doc.js";
 import { DocIndex } from "./docindex.js";
-import { WidgetPanel } from "./widgets.js";
+import { PluginPanel } from "./widget_runtime.js";
 import { CompositeView } from "./composite.js";
 
 
@@ -319,7 +319,7 @@ export function copyTab(v, to, index) {
  *   toggleFold: (Pane, Number) => Undefined,
  *   viewMade: (View) => Undefined,
  *   mountTerminal: (Number, El) => Undefined,
- *   widgetPanel: (Buffer) => WidgetPanel[],
+ *   widgetPanel: (Buffer) => PluginPanel[],
  *   viewport: (Pane, View) => Undefined,
  *   offerLines: (Pane, View, Number[]) => Undefined,
  *   pendingLines: (Buffer, Number[]) => Number[],
@@ -390,8 +390,8 @@ export class Pane {
     this.marksEl = div("marks", []);
     this.thumbEl = div("thumb", []);
     this.scrollbarEl = div("scrollbar", [this.marksEl, this.thumbEl]);
-    // A plugin's widget panel mounted into the buffer shown is drawn here
-    // instead of its text (widgets.js).
+    // A plugin's panel mounted into the buffer shown is drawn here instead
+    // of its text (widget_runtime.js).
     this.panelEl = div("widget-panel", []);
     // (Its id names it to the tree library, which draws the panel in it.)
     widgetSurfaces += 1;
@@ -406,7 +406,7 @@ export class Pane {
     this.compositeShown = [];
     this.surfaceEl = div("surface", [this.rulersEl, this.gutterEl, this.textEl, this.picturesEl, this.caretsEl, this.doc.el, this.scrollbarEl, this.panelEl, this.compositeEl]);
     // The panel drawn in `panelEl` (a list of at most one).
-    /** this.panelShown: WidgetPanel[] */
+    /** this.panelShown: PluginPanel[] */
     this.panelShown = [];
     // A terminal's tab shows the terminal's screen here instead. (The page
     // places the surface and this under the tabs.)
@@ -991,11 +991,11 @@ export class Pane {
     setClass(this.surfaceEl, "panel", panel.length > 0);
     for (const p of panel) {
       this.clearRows();
-      // The whole surface: a panel draws its own scrollbars.
-      const { rows, cw } = this.metrics();
-      const cols = Math.max(1, Math.floor((this.size.w > 0 ? this.size.w : this.surfaceEl.clientWidth) / cw));
-      p.composeAt(v.opts.composeWidth);
-      p.show(this.panelEl, cols, rows, cw);
+      // The whole surface, its controls in the column the buffer is
+      // composed into.
+      p.compose = v.opts.composeWidth;
+      p.show(this.panelEl);
+      p.redraw();
       this.editor.updateStatus();
       return;
     }

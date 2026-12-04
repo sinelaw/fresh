@@ -205,15 +205,9 @@ body laid out by the server as the editor lays out a section's, placed
 by `sections.js` under the client's own sidebar panels, shown while its
 buffer is the active one), which replaced `markdown_contents.js`;
 `image_viewer`, an image file opened as its picture, below;
-`workboard`, the boards of tasks, workspaces and agent sessions, in a
-floating panel the server lays out as the editor lays one out over its
-frame, placed over the page by `floating.js`: its cards made, moved and
-dragged by the editor's board widget on the server; a machine of its own
-(`openMachine`, which resolves the projects of the folders its cards are
-in) is refused here, so its cards show no project); `welcome_screen`,
-the Welcome page, a page panel (`options.page`: read as the terminal
-reads one, its rows its buffer's text, so the page's own motions and
-selection move its reader) opened on a start that names no file (`?open=`
+`welcome_screen`, the Welcome page, a page panel (`options.page`: the
+whole pane, scrolled by the keys none of its controls takes) opened on a
+start that names no file (`?open=`
 is this client's file launch), its toggles saved to the user's config as
 the editor saves a setting (`config.save`; its Settings and Help entries
 name editor actions this client does not have, and `executeAction`
@@ -274,12 +268,25 @@ as the editor shows it: the tab stays the buffer's (its name, its place,
 closing it closes the group too), and the group closes when that tab
 leaves the split. `markdown_compose`'s dual mode is such a group: the
 file's source beside its document, kept at the same line by a scroll-sync
-group (`createScrollSyncGroup`, whichever side scrolls). A plugin's
-widget panels (`mountWidgetPanel`, `setPromptToolbar`) are the server's to
-lay out and run (`widget.*`, below): `app/js/widgets.js` draws the cells it
-answers, in place of the buffer's text or under the prompt, and sends the
-pointer, keys and typed text back; the events go to the owning plugin's
-`widget_event` hook. A program's picture (`captureProgramImage`) is
+group (`createScrollSyncGroup`, whichever side scrolls). A plugin's own
+panels — a pane's (`mountWidgetPanel`) and a floating one
+(`mountFloatingWidget`: a dialog, a popup anchored at a cell, or the left
+column's dock, placed by `app/js/floating.js` as the editor places them)
+— are the page's: its widget runtime (`app/js/widget_runtime.js`, the
+spec read by `widget_spec.js`) holds each panel's state and draws its
+controls on the tree library as real controls (buttons, fields, lists,
+trees), with the editor's widget behaviour: the keys routed as the
+editor routes a panel's (a chord of its mode held key by key, its
+shortcuts, the focused control, the panel's own keys, its mode's other
+keys, then the editor), the events its plugin hears, its mutations and
+commands. It draws the kinds the orchestrator plugin uses (row, col,
+hint bar, label, raw rows, toggle, dropdown, radio, button, spacer,
+divider, list, tree, text, labelled section, overlay); another kind
+(`board`, so not `workboard`) is refused. A sidebar section's body and a
+prompt's toolbar are still the server's to lay out and run (`widget.*`,
+below): `app/js/widgets.js` draws the cells it answers and sends the
+pointer, keys and typed text back. Either way the events go to the
+owning plugin's `widget_event` hook. A program's picture (`captureProgramImage`) is
 captured on the server as the editor captures it (`image.capture`), at
 this client's cell size in device pixels, and placed
 (`placeProgramImage`) over the blank virtual lines the editor adds for

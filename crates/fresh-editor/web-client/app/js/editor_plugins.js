@@ -28,6 +28,8 @@ import { byteLen } from "./utf8.js";
 import { Sections } from "./sections.js";
 import { Floats } from "./floating.js";
 import { textWidth } from "./clusters.js";
+import { WidgetRuntime } from "./widget_runtime.js";
+import { jsonOf } from "./widget_spec.js";
 import { windowLeft } from "./store.js";
 import { CompositeView, CompositeIn, Composites } from "./composite.js";
 import { plainStyle } from "./paint.js";
@@ -45,7 +47,7 @@ const PICTURE_ORDER = -2147483648;
 
 // The editor's plugins that run here.
 /** const RUNS: Set<String> */
-export const RUNS = new Set(["welcome_screen", "git_explorer", "merge_conflict", "search_replace", "git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel", "git_log", "compare_files", "code-tour", "markdown_compose", "markdown_toc", "image_viewer", "audit_mode", "live_diff", "workboard"]);
+export const RUNS = new Set(["welcome_screen", "git_explorer", "merge_conflict", "search_replace", "git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel", "git_log", "compare_files", "code-tour", "markdown_compose", "markdown_toc", "image_viewer", "audit_mode", "live_diff"]);
 
 // The window a plugin runs in: the workspace this client views (the
 // editor's windows are the server's workspaces). Plugins run only in one.
@@ -213,7 +215,7 @@ function prefixOf(p) {
 // that is not an entry left out; segments joined, truncated, padded, inline
 // overlays in bytes of the text).
 /** function entriesOf(ed: PluginsEditor, given: PluginValue[] | Null | Undefined) => Entry[] */
-function entriesOf(ed, given) {
+export function entriesOf(ed, given) {
   return normalizeEntries(ed.wasm, given === undefined || given === null ? noEntries() : given).map((e) => {
     const style = e.style;
     const inline = e.inlineOverlays;
@@ -227,6 +229,13 @@ function entriesOf(ed, given) {
       }),
     };
   });
+}
+// A key or chord in the editor's syntax ("z a") as the page names its
+// keys ("z a"; none: one of its keys this client cannot read).
+/** function pageChord(keys: String) => String[] */
+function pageChord(keys) {
+  const parts = keys.split(" ").map(webKey);
+  return parts.every((p) => p.length > 0) ? [parts.map((p) => p[0]).join(" ")] : [];
 }
 // No entries; no properties (an entry's or an overlay's, none given).
 /** function noEntries() => PluginValue[] */
@@ -490,31 +499,12 @@ export function menuItemOf(opts, pluginActions, context) {
   const next = [...place("after", true), ...place("before", false)].slice(0, 1);
   return commandsOf(act.value).slice(0, 1).map((id) => ({ menu: menu.value, row: pluginRow(id, label.value, checkbox, when), next }));
 }
-// What holds a pane's panel (a buffer's, or the prompt's toolbar: none):
-// what a press on its own surface focuses, the plugin mode its keys are
-// read against, what runs a command of it, and (a page's) what keeps its
-// rows and seats its reader. Its keyboard is its pane's, and it closes
-// with what holds it, so the server says nothing of either.
-/** function paneHolder(
- *   bufferId: Number | Null,
- *   focus: () => Undefined,
- *   mode: () => String,
- *   run: (String) => Undefined,
- *   mirrored: (String[]) => Undefined,
- *   seat: (Number[], Boolean) => Undefined,
- * ) => WidgetHolder */
-function paneHolder(bufferId, focus, mode, run, mirrored, seat) { return { bufferId, focus, keyboard: (_on) => {}, closed: () => {}, mode, run, mirrored, seat }; }
-// What a prompt's toolbar is not: a page (the server makes only a pane's
-// panel one).
-/** function notAPage(what: String) => Undefined */
-function notAPage(what) { throw new Error(`${what}: a prompt's toolbar is not a page`); }
-// Byte `pos` of held lines `L` as `[row, byte in the row]` of them (none:
-// not held).
-/** function rowByte(L: Lines, pos: Number) => Number[][] */
-function rowByte(L, pos) {
-  const i = L.indexOf(pos);
-  return i < 0 ? [] : [[i, pos - L.starts[i]]];
-}
+// What holds the prompt's toolbar: what a press on its own surface
+// focuses, and what runs a command of the editor's it is bound to. Its
+// keyboard is the prompt's, and it closes with the prompt, so the server
+// says nothing of either.
+/** function toolbarHolder(focus: () => Undefined, run: (String) => Undefined) => WidgetHolder */
+function toolbarHolder(focus, run) { return { focus, keyboard: (_on) => {}, closed: () => {}, mode: () => "", run }; }
 
 function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${failure(e)}`); }
 
@@ -553,6 +543,7 @@ function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${f
  *   host: Host,
  *   prompt: Palette,
  *   widgetPanels: WidgetPanels,
+ *   runtime: WidgetRuntime,
  *   composites: Composites,
  *   languageOfName: (Buffer, String) => Undefined,
  *   setPanelShown: (Group, Pane, Boolean) => Boolean,
@@ -657,10 +648,6 @@ export class EditorPlugins {
     // plugin's handler of that name, else the editor's action.
     /** this.modeRuns: Map<String, (String) => Undefined> */
     this.modeRuns = new Map();
-    // Where a page's buffer's caret was seated for its reader (buffer id
-    // -> the byte), so that move is not told back to the server.
-    /** this.seated: Map<Number, Number> */
-    this.seated = new Map();
     // The plugins' panels (`createVirtualBufferInSplit`'s `panelId`):
     // panel id -> its buffer's id.
     /** this.panelIds: Map<String, Number> */
@@ -1423,7 +1410,7 @@ export class EditorPlugins {
   // Buffer `id` closed: its baselines are released, its view state goes,
   // and a widget panel mounted into it with it (as the editor drops it).
   closed(id) {
-    for (const w of this.editor.widgetPanels.ofBuffer(id)) this.editor.widgetPanels.unmount(w);
+    for (const p of this.editor.runtime.ofBuffer(id)) this.editor.runtime.unmount(p);
     for (const c of this.editor.composites.ofBuffer(id)) this.coloursAsked.delete(c.id);
     this.editor.composites.remove(id);
     this.cursorLines.delete(id);
@@ -1486,7 +1473,7 @@ export class EditorPlugins {
       for (const w of p.toolbar) { w.send({ op: "widget.update", args: { spec } }); return true; }
       /** const options: Dict<Json> */
       const options = {};
-      const holder = paneHolder(null, () => { ed.prompt.focusInput(false); }, () => "", (a) => { this.runMode("", a); }, (_rows) => { notAPage("mirror"); }, (_at, _extend) => { notAPage("reader"); });
+      const holder = toolbarHolder(() => { ed.prompt.focusInput(false); }, (a) => { this.runMode("", a); });
       const w = ed.widgetPanels.mount(plugin, 0, holder, spec, options, "toolbar");
       p.toolbar = [w];
       const { cw } = ed.metrics();
@@ -1508,41 +1495,34 @@ export class EditorPlugins {
     run(command);
   }
 
-  // Plugin `plugin`'s widget panel `id` (a list of at most one).
+  // Plugin `plugin`'s server-drawn panel `id`: a sidebar section's, or
+  // the prompt's toolbar's (a list of at most one).
   /** method panelOf(plugin: String, id: Number) => WidgetPanel[] */
   panelOf(plugin, id) { return this.editor.widgetPanels.get(plugin, id); }
 
   // Plugin `plugin`'s panel `id`, mounted into buffer `bufferId`: drawn
-  // in place of its text in every split showing it (`mountWidgetPanel`).
+  // in place of its text in every split showing it (`mountWidgetPanel`),
+  // by the page's widget runtime (widget_runtime.js). Its options as the
+  // editor reads them: its focus resting on its first control unless
+  // `autoFocusFirst` is false; a page when `page` is true.
   /** method mountPanel(
    *   plugin: String,
    *   id: Number,
    *   bufferId: Number,
-   *   spec: Json,
-   *   options: Json,
+   *   spec: PluginValue,
+   *   options: PluginValue,
    * ) => Boolean */
   mountPanel(plugin, id, bufferId, spec, options) {
     const ed = this.editor;
+    const o = fieldsOf(options, "mountWidgetPanel: its options");
+    const auto = fieldOf(o, "autoFocusFirst"), page = fieldOf(o, "page");
     for (const b of found(ed.buffer(bufferId))) {
-      const focus = () => { for (const v of ed.viewsOf(b).slice(0, 1)) ed.focusPane(v.pane); };
       // Its buffer's mode, as the pane showing it has it.
       const mode = () => ed.viewsOf(b).slice(0, 1).map((v) => ed.modeOf(v.pane, b)).at(0) ?? b.mode ?? "";
-      // A page's rows are its buffer's text, as the editor's page's mirror
-      // buffer holds them; its reader moved (a key, a press, a focus) is
-      // its buffer's caret moved there, in a split showing it.
-      /** const mirrored: (String[]) => Undefined */
-      const mirrored = (rows) => { bufferHandle(ed, b).setEntries([{ text: rows.join("\n"), props: noProps(), style: null, inline: [] }]); };
-      /** const seat: (Number[], Boolean) => Undefined */
-      const seat = (at, extend) => {
-        for (const start of b.held.starts.slice(at[0], at[0] + 1)) {
-          const pos = start + at[1];
-          for (const v of ed.viewsOf(b).filter((x) => x.pane.shown.includes(x)).slice(0, 1)) {
-            if (v.primary.pos !== pos) this.seated.set(b.id, pos);
-            ed.moveTo(v, pos, { center: false, extend, history: false }).catch((e) => { logged(plugin, "page reader", e); });
-          }
-        }
-      };
-      ed.widgetPanels.mount(plugin, id, paneHolder(b.id, focus, mode, (a) => { this.runMode(mode(), a); }, mirrored, seat), spec, options, "pane");
+      ed.runtime.mount(plugin, id, {
+        bufferId: b.id, autoFocusFirst: !(auto.kind === "boolean" && !auto.value), page: page.kind === "boolean" && page.value,
+        place: () => "pane", mode, blurred: () => {}, cancelled: () => {},
+      }, spec);
       ed.renderBuffer(b.id);
       return true;
     }
@@ -1581,13 +1561,13 @@ export class EditorPlugins {
   }
 
   // Plugin `plugin`'s floating panel `id` (`mountFloatingWidget`, as
-  // floating.js places it and the server lays it out), its arguments read
+  // floating.js places it), its arguments read
   // as the editor's binding reads them: the percents clamped to 1–100, an
   // empty title or mode none.
   /** method mountFloat(
    *   plugin: String,
    *   id: Number,
-   *   spec: Json,
+   *   spec: PluginValue,
    *   widthPct: Number,
    *   heightPct: Number,
    *   rest: PluginValue[],
@@ -1703,7 +1683,6 @@ export class EditorPlugins {
   /** method cursorMoved(v: View, old: Number) => Undefined */
   cursorMoved(v, old) {
     this.placeCursorLine(v);
-    this.pageCaretMoved(v);
     if ((this.hooks.get("cursor_moved") ?? []).length === 0) return;
     const pos = v.primary.pos;
     const L = v.buf.held;
@@ -1714,20 +1693,6 @@ export class EditorPlugins {
         buffer_id: v.buf.id, cursor_id: 0, old_position: old, new_position: pos,
         line: first + i + 1, text_properties: bufferHandle(this.editor, v.buf).propsAt(pos),
       } });
-    }
-  }
-
-  // View `v`'s caret moved, in a page's buffer: the page's reader follows
-  // it (`widget.read`), unless the move was its own (seated there).
-  /** method pageCaretMoved(v: View) => Undefined */
-  pageCaretMoved(v) {
-    const seated = this.seated.get(v.buf.id);
-    this.seated.delete(v.buf.id);
-    const c = v.primary;
-    if (seated === c.pos) return;
-    const L = v.buf.held;
-    for (const w of this.editor.widgetPanels.ofBuffer(v.buf.id).filter((p) => p.page)) {
-      for (const at of rowByte(L, c.pos)) w.read(at, listOf(c.anchor).flatMap((a) => rowByte(L, a)).at(0) ?? null);
     }
   }
 
@@ -2010,11 +1975,10 @@ export class EditorPlugins {
         return all;
       },
       // A buffer mode's keys, each running the plugin's handler of that
-      // name, else the editor's action. A widget panel's keys are read
-      // against its buffer's mode by the server, with the editor's keymap
-      // (`widget.mode`: its chords too, held key by key); a plain buffer's
-      // single keys are read here, as the editor reads them
-      // (`keys.parse`). A binding's third element: "shortcut" (a panel's
+      // name, else the editor's action, as the editor reads them
+      // (`keys.parse`): a plugin's panel holds a chord's keys as they
+      // come (widget_runtime.js); a plain buffer takes single keys. (A
+      // sidebar section's are read by the server, `widget.mode`.) A binding's third element: "shortcut" (a panel's
       // dialog-wide key, ahead of its focused control), or "on:a,b" (on a
       // panel, only while control a or b has its focus), as the editor
       // reads them.
@@ -2041,44 +2005,46 @@ export class EditorPlugins {
           const byCommand = new Map();
           usable.forEach((b, i) => { for (const l of listOf(labels[i])) if (!byCommand.has(b[1])) byCommand.set(b[1], l); });
           this.modeLabels.set(name, byCommand);
-          ed.setModeKeys(name, usable.flatMap((b, i) => listOf(keys[i]).filter((k) => !k.includes(" ")).flatMap((k) => webKey(k)).map((key) => ({ key, run: () => { runCommand(b[1]); }, shortcut: b[2] === "shortcut", on: scopeOf(b) }))));
+          ed.setModeKeys(name, usable.flatMap((b, i) => listOf(keys[i]).flatMap(pageChord).map((key) => ({ key, run: () => { runCommand(b[1]); }, shortcut: b[2] === "shortcut", on: scopeOf(b) }))));
         }).catch((e) => { logged(plugin, "defineMode", e); });
         return true;
       },
       // ---------------------------------------------------------- widget panels
-      // Drawn by the server (`widget.*`, widgets.js), with the editor's own
-      // widget code; this client only shows them and sends input back.
-      mountWidgetPanel: (panelId, bufferId, spec, options) => this.mountPanel(plugin, panelId, bufferId, spec, orNull(options) ?? noProps()),
+      // A pane's panel and a floating one are the page's own, drawn by
+      // its widget runtime (widget_runtime.js); a sidebar section is drawn
+      // by the server (`widget.*`, widgets.js).
+      mountWidgetPanel: (panelId, bufferId, spec, options) => this.mountPanel(plugin, panelId, bufferId, spec, options),
       updateWidgetPanel: (panelId, spec) => {
-        for (const w of this.panelOf(plugin, panelId)) { w.send({ op: "widget.update", args: { spec } }); return true; }
+        for (const p of ed.runtime.get(plugin, panelId)) { p.update(ed.runtime.spec(spec)); return true; }
         return false;
       },
       unmountWidgetPanel: (panelId) => {
-        for (const w of this.panelOf(plugin, panelId)) {
-          ed.widgetPanels.unmount(w);
-          for (const id of listOf(w.holder.bufferId)) ed.renderBuffer(id);
+        for (const p of ed.runtime.get(plugin, panelId)) {
+          ed.runtime.unmount(p);
+          for (const id of listOf(p.holder.bufferId)) ed.renderBuffer(id);
           return true;
         }
         return false;
       },
       widgetMutate: (panelId, mutation) => {
-        for (const w of this.panelOf(plugin, panelId)) { w.send({ op: "widget.mutate", args: { mutation } }); return true; }
+        for (const p of ed.runtime.get(plugin, panelId)) { ed.runtime.mutate(p, mutation); return true; }
+        for (const w of this.panelOf(plugin, panelId)) { w.send({ op: "widget.mutate", args: { mutation: jsonOf(mutation) } }); return true; }
         return false;
       },
       widgetCommand: (panelId, action) => {
-        for (const w of this.panelOf(plugin, panelId)) { w.send({ op: "widget.command", args: { action } }); return true; }
+        for (const p of ed.runtime.get(plugin, panelId)) { ed.runtime.command(p, action); return true; }
+        for (const w of this.panelOf(plugin, panelId)) { w.send({ op: "widget.command", args: { action: jsonOf(action) } }); return true; }
         return false;
       },
       // ---------------------------------------------------------- sidebar sections
       // A section of the sidebar under the explorer (sections.js), and a
-      // floating panel (floating.js: centred, anchored, or the left dock),
-      // each a widget panel the server lays out as the editor lays it out;
+      // floating panel (floating.js: centred, anchored, or the left dock);
       // the floating calls answer either.
       mountSidebarSection: (panelId, spec, title, rows, opts) => this.mountSection(plugin, panelId, spec, title, rows, opts),
       mountFloatingWidget: (panelId, spec, widthPct, heightPct, asDock, focusMarker, title, closable, startBlurred, mode, labelAlign) => this.mountFloat(plugin, panelId, spec, widthPct, heightPct, [asDock, focusMarker, title, closable, startBlurred, mode, labelAlign]),
       updateFloatingWidget: (panelId, spec) => {
-        for (const f of ed.floats.get(plugin, panelId)) { f.panel.send({ op: "widget.update", args: { spec } }); return true; }
-        for (const s of ed.sections.get(plugin, panelId)) { s.panel.send({ op: "widget.update", args: { spec } }); return true; }
+        for (const f of ed.floats.get(plugin, panelId)) { f.panel.update(ed.runtime.spec(spec)); return true; }
+        for (const s of ed.sections.get(plugin, panelId)) { s.panel.send({ op: "widget.update", args: { spec: jsonOf(spec) } }); return true; }
         return false;
       },
       unmountFloatingWidget: (panelId) => {
@@ -2087,7 +2053,7 @@ export class EditorPlugins {
         return false;
       },
       floatingPanelControl: (panelId, op, arg) => this.panelControl(plugin, panelId, op, arg),
-      getPanelFocusKey: (panelId) => this.panelOf(plugin, panelId).map((w) => w.focusKey).at(0) ?? "",
+      getPanelFocusKey: (panelId) => [...ed.runtime.get(plugin, panelId).map((p) => p.focusKey), ...this.panelOf(plugin, panelId).map((w) => w.focusKey)].at(0) ?? "",
       setPromptToolbar: (spec) => this.promptToolbar(plugin, spec),
       toggleOverlayToolbarWidget: (key) => {
         for (const p of listOf(this.prompt)) for (const w of p.toolbar) { w.send({ op: "widget.toggle", args: { key } }); return true; }

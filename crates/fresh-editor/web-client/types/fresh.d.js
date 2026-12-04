@@ -29,8 +29,8 @@
 // An operation on a mounted widget panel (widgets.js `send`), as the
 // server's `widget.*` requests take it, less the panel's plugin and id.
 /** type WidgetOp =
- *   | {op: "widget.mount", args: {spec: Json, options: Json, width: Number, height: Number, theme: String, place: String, floating: FloatArgs | Null, compose: Number | Null}}
- *   | {op: "widget.resize", args: {width: Number, height: Number, compose: Number | Null}}
+ *   | {op: "widget.mount", args: {spec: Json, options: Json, width: Number, height: Number, theme: String, place: String}}
+ *   | {op: "widget.resize", args: {width: Number, height: Number}}
  *   | {op: "widget.update", args: {spec: Json}}
  *   | {op: "widget.mutate", args: {mutation: Json}}
  *   | {op: "widget.command", args: {action: Json}}
@@ -40,9 +40,43 @@
  *   | {op: "widget.pointer", args: {input: PointerInput}}
  *   | {op: "widget.focus", args: {focused: Boolean}}
  *   | {op: "widget.close", args: {}}
- *   | {op: "widget.tick", args: {}}
- *   | {op: "widget.floating", args: {control: String, arg: Number}}
- *   | {op: "widget.read", args: {at: Number[], anchor: Number[] | Null}} */
+ *   | {op: "widget.tick", args: {}} */
+// A plugin's widget panel as this client's widget runtime reads it
+// (widget_spec.js, from `plugins/lib/widgets.ts`' builders): the kinds the
+// orchestrator plugin uses. `key` is "" for a widget given none.
+/** type WSpec =
+ *   | {kind: "row", key: String, children: WSpec[], wrap: Boolean, justifyEnd: Boolean}
+ *   | {kind: "col", key: String, children: WSpec[]}
+ *   | {kind: "hintBar", key: String, entries: WHint[]}
+ *   | {kind: "label", key: String, text: String, segments: WSegment[], style: Style | Null, labelWidth: Number, wrap: Boolean, elide: String}
+ *   | {kind: "raw", key: String, entries: Entry[]}
+ *   | {kind: "toggle", key: String, checked: Boolean, label: String, labelFirst: Boolean, labelWidth: Number, disabled: Boolean, indeterminate: Boolean}
+ *   | {kind: "dropdown", key: String, options: String[], selectedIndex: Number, label: String, labelWidth: Number, placeholder: String}
+ *   | {kind: "radio", key: String, options: String[], selectedIndex: Number, label: String, labelWidth: Number}
+ *   | {kind: "button", key: String, label: String, intent: String, disabled: Boolean, focusable: Boolean, bare: Boolean, fullWidth: Boolean, style: Style | Null, hoverStyle: Style | Null}
+ *   | {kind: "spacer", key: String, cols: Number, flex: Boolean}
+ *   | {kind: "divider", key: String, ch: String, style: Style | Null}
+ *   | {kind: "list", key: String, items: Entry[], itemSpecs: WSpec[], itemKeys: String[], selectedIndex: Number, visibleRows: Number, focusable: Boolean, typeAhead: Boolean}
+ *   | {kind: "tree", key: String, nodes: WNode[], itemKeys: String[], selectedIndex: Number, visibleRows: Number, expandedKeys: String[], checkable: Boolean, itemHeight: Number, cardBorders: Boolean, indentCols: Number, toggleOnClick: Boolean}
+ *   | {kind: "text", key: String, value: String, cursorByte: Number, label: String, placeholder: String, rows: Number, minRows: Number, maxRows: Number, fieldWidth: Number, fullWidth: Boolean, completions: String[], labelWidth: Number, readOnly: Boolean, combo: Boolean}
+ *   | {kind: "labeledSection", key: String, label: String, child: WSpec, widthPct: Number, widthCols: Number, hoverStyle: Style | Null}
+ *   | {kind: "overlay", key: String, child: WSpec} */
+// A tree's node: its row, how deep it is, whether it has children, its
+// check box (none: no box), the rows under it, and the plugin's action of
+// its hover `⋯` (none: none).
+/** type WNode = {
+ *   text: Entry,
+ *   depth: Number,
+ *   hasChildren: Boolean,
+ *   flush: Boolean,
+ *   draggable: Boolean,
+ *   checked: Boolean | Null,
+ *   extraLines: Entry[],
+ *   action: String | Null,
+ * } */
+/** type WHint = {keys: String, label: String} */
+/** type WSegment = {text: String, style: Style | Null} */
+
 // A floating panel's mount (floating.js): `mountFloatingWidget`'s
 // arguments after the spec, as the server takes them (`WidgetFloat`).
 /** type FloatArgs = {

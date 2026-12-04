@@ -54,6 +54,7 @@ export function blankEvent() {
     onControl: false,
     value: "",
     checked: false,
+    caret: -1,
     first: false,
     inside: false,
     targetLeft: 0,

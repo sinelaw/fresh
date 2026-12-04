@@ -1,0 +1,1498 @@
+// The editor's plugins' widget panels, run in the page (decided
+// 2026-12-04, docs/internal/workspace-server.md "Plugin panels"): a
+// plugin's widget spec (`plugins/lib/widgets.ts`, read by widget_spec.js)
+// drawn as real controls on the tree library (../tree), laid out by CSS;
+// each panel's state (its focus, its lists' and trees' selection and
+// expansion, its fields' text and caret, its dropdowns) kept here; and the
+// editor's widget events sent to the plugin's `widget_event` hook as the
+// editor sends them. The editor's behaviour is the reference for what each
+// kind does with keys, focus and events (fresh-editor-core's
+// `widgets/kinds`, src/app/panel_host.rs, src/app/widget_runtime.rs); how
+// it looks is the page's. Sizes the plugin gives in character cells are
+// widths in `ch`.
+//
+// A panel is drawn where it is placed: in a pane in place of its buffer's
+// text (`mountPluginPanel`, view.js), or floating over the page or in the
+// left column (`mountFloatingWidget`, floating.js). Its keys: the plugin
+// mode's shortcuts first, then the focused control, then the panel's own
+// (Tab round its controls, arrows, Enter in a field), then the mode's
+// other keys, then Esc as its place has it; one none of them takes is the
+// editor's (a dock gives the keyboard up with it; a dialog keeps it).
+
+import { Chrome } from "./chrome.js";
+import { elementBackend } from "../tree/dom.js";
+import { drawnOf, cssOf } from "./paint.js";
+import { byteLen, byteToIdx } from "./utf8.js";
+import { specOf } from "./widget_spec.js";
+import { viewOf } from "#plugin-scope";
+
+// What the runtime asks of the page: a plugin's `widget_event` hook
+// fired; entries laid out as the editor lays them out; a plugin mode's
+// keys; a key as the keymap names it, and the character it types ("" for
+// none); a key no panel took, the editor's; the size of a character cell
+// (a pointer's cell is said in them).
+/** type RuntimeHost = {
+ *   hear: (String, WidgetEvent) => Undefined,
+ *   entries: (PluginValue[]) => Entry[],
+ *   modeKeys: (String) => ModeKey[],
+ *   keyName: (Ev) => String,
+ *   typed: (Ev) => String,
+ *   editorKey: (String) => Undefined,
+ *   metrics: () => {cw: Number, lh: Number},
+ * } */
+
+// What holds a panel: the buffer it is mounted into (none: a floating
+// panel); where it is now ("pane"; "dock", the left column; "modal", a
+// centred panel; "popup", an anchored one), which says what Esc and a key
+// it leaves do; the plugin mode its keys are read against ("" for none);
+// what the page does when it gives up the keyboard, and when it is
+// cancelled (Esc in a dialog, its `[×]`); whether its focus rests on its
+// first control when it has none (`autoFocusFirst`, else on none); and
+// whether it is a page (a pane's, scrolled whole by the keys no control
+// takes).
+/** type PanelHolder = {
+ *   bufferId: Number | Null,
+ *   autoFocusFirst: Boolean,
+ *   page: Boolean,
+ *   place: () => String,
+ *   mode: () => String,
+ *   blurred: () => Undefined,
+ *   cancelled: () => Undefined,
+ * } */
+
+// A text field's text and caret (a byte offset into it).
+/** type FieldState = {value: String, cursor: Number} */
+// A field's completions shown under it (`setCompletions`): the one
+// highlighted, and whether the arrows have entered the list.
+/** type Completions = {items: String[], sel: Number, navigated: Boolean} */
+// A visible row of a tree: the node's index among its nodes, and the node.
+/** type TreeRow = {index: Number, node: WNode} */
+// A tree row being dragged: its tree, its key, the row it is over (none:
+// "" — over no row), and whether it has strayed from where it was pressed.
+/** type Drag = {tree: String, key: String, index: Number, target: String, strayed: Boolean} */
+
+/** function clamp(n: Number, lo: Number, hi: Number) => Number */
+function clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }
+// The entries of `m` keyed by none of `keys` dropped.
+/** function prune<T>(m: Map<String, T>, keys: Set<String>) => Undefined */
+function prune(m, keys) { for (const k of [...m.keys()]) if (!keys.has(k)) m.delete(k); }
+/** function noDrag() => Drag[] */
+function noDrag() { return []; }
+
+// An entry's text in spans: its style over all of it, its inline parts'
+// over theirs (byte ranges of its text).
+/** function entryView(b: Builder, key: String, cls: String, e: Entry) => Undefined */
+function entryView(b, key, cls, e) {
+  b.open("span", key, cls);
+  const base = e.style;
+  if (base !== null) b.attr("style", cssOf(drawnOf(base)));
+  const len = byteLen(e.text);
+  /** const cuts: Number[] */
+  const cuts = [0, len];
+  for (const p of e.inline) { cuts.push(clamp(p.start, 0, len)); cuts.push(clamp(p.end, 0, len)); }
+  const at = [...new Set(cuts)].sort((x, y) => x - y);
+  for (let i = 0; i + 1 < at.length; i++) {
+    const from = at[i], to = at[i + 1];
+    const s = e.text.slice(byteToIdx(e.text, from), byteToIdx(e.text, to));
+    const parts = e.inline.filter((p) => p.start <= from && p.end >= to);
+    if (parts.length === 0) { b.text(s); continue; }
+    b.leaf("span", `p${i}`, "", s);
+    b.attr("style", parts.map((p) => cssOf(drawnOf(p.style))).join(""));
+  }
+  b.close();
+}
+
+// A width in character cells (none: 0) as CSS.
+/** function cells(b: Builder, prop: String, n: Number) => Undefined */
+function cells(b, prop, n) { if (n > 0) b.style(prop, `${n}ch`); }
+
+// The keys a focused text field takes itself, as the editor's field does
+// (typing, moving its caret, editing): the browser's field does them.
+const FIELD_KEYS = new Set(["Left", "Right", "Home", "End", "Backspace", "Delete", "Space", "S-Left", "S-Right", "S-Home", "S-End", "C-Left", "C-Right", "C-S-Left", "C-S-Right", "C-Backspace", "C-Delete", "C-a", "C-c", "C-x", "C-v", "C-z", "C-y"]);
+// The same, for a field of several rows.
+const AREA_KEYS = new Set(["Up", "Down", "PageUp", "PageDown", "Enter", "S-Up", "S-Down"]);
+
+// One of a plugin's panels: its spec, its state, and where it is drawn.
+export class PluginPanel {
+  /** method constructor(
+   *   runtime: WidgetRuntime,
+   *   plugin: String,
+   *   id: Number,
+   *   holder: PanelHolder,
+   *   spec: WSpec,
+   * ) => Undefined */
+  constructor(runtime, plugin, id, holder, spec) {
+    this.runtime = runtime;
+    this.plugin = plugin;
+    this.id = id;
+    this.holder = holder;
+    /** this.spec: WSpec */
+    this.spec = spec;
+    // The focused control's key ("" for none).
+    this.focus = "";
+    // Whether the page's focus is to go to the focused control on the
+    // next draw (the keyboard was given the panel, or a key, a command or
+    // the plugin moved the focus).
+    this.focusNext = false;
+    // Whether the panel holds the keyboard, and whether it ever has (it
+    // taking it back is a re-focus).
+    this.active = false;
+    this.had = false;
+    // The selection of each list and tree, by its key (an index into its
+    // items or nodes, -1 for none); each tree's expanded nodes' keys.
+    /** this.sel: Map<String, Number> */
+    this.sel = new Map();
+    /** this.expanded: Map<String, Set<String>> */
+    this.expanded = new Map();
+    // Each text field's text and caret; each dropdown's and radio group's
+    // choice; the dropdown open ("" for none) and its highlighted option.
+    /** this.fields: Map<String, FieldState> */
+    this.fields = new Map();
+    /** this.choice: Map<String, Number> */
+    this.choice = new Map();
+    this.open = "";
+    this.highlight = 0;
+    /** this.completions: Map<String, Completions> */
+    this.completions = new Map();
+    // The widgets whose state the user or the plugin's mutations have set:
+    // until then, the spec's selection, expansion and text are live.
+    /** this.touched: Set<String> */
+    this.touched = new Set();
+    // A tree row's move being previewed (`previewTreeMove`): its source,
+    // by its tree.
+    /** this.moving: Map<String, String> */
+    this.moving = new Map();
+    /** this.drag: Drag[] */
+    this.drag = noDrag();
+    // The list or tree whose selection is to be scrolled into view on the
+    // next draw ("" for none).
+    this.reveal = "";
+    // What a press in the panel landed in, before it reaches the panel:
+    // a keyed overlay, a field's completions, a dropdown's list.
+    /** this.pressedIn: Set<String> */
+    this.pressedIn = new Set();
+    // A page's scroll, as it last was, and one asked for (a list of at
+    // most one), in px.
+    this.scrolled = 0;
+    /** this.scrollTo: Number[] */
+    this.scrollTo = [];
+    // The column a pane's buffer is composed into (`setLayoutHints`'
+    // `composeWidth`, in cells; none: the pane's width).
+    /** this.compose: Number | Null */
+    this.compose = null;
+    // The elements drawing it (a pane's), each with its own tree; what
+    // marks the page's tree it is drawn as part of (a floating panel's).
+    /** this.drawn: Map<El, Chrome> */
+    this.drawn = new Map();
+    /** this.marks: (() => Undefined)[] */
+    this.marks = [];
+    this.gone = false;
+    // The keys of a chord of its mode typed so far ("" for none).
+    this.chord = "";
+  }
+
+  get focusKey() { return this.focus; }
+
+  // ------------------------------------------------------------- state
+
+  // The state of the widgets `s` names that the user and the plugin have
+  // not set: as the spec says.
+  /** method seed(s: WSpec) => Undefined */
+  seed(s) {
+    if (s.kind === "row" || s.kind === "col") { for (const c of s.children) this.seed(c); return; }
+    if (s.kind === "labeledSection" || s.kind === "overlay") { this.seed(s.child); return; }
+    if (s.key === "" || this.touched.has(s.key)) return;
+    if (s.kind === "list") this.sel.set(s.key, s.selectedIndex);
+    else if (s.kind === "tree") {
+      this.sel.set(s.key, s.selectedIndex);
+      this.expanded.set(s.key, new Set(s.expandedKeys));
+    } else if (s.kind === "text") {
+      this.fields.set(s.key, { value: s.value, cursor: s.cursorByte < 0 ? byteLen(s.value) : Math.min(s.cursorByte, byteLen(s.value)) });
+    } else if (s.kind === "dropdown" || s.kind === "radio") this.choice.set(s.key, s.selectedIndex);
+  }
+
+  // The spec `s` from now on (`update…Widget`): the state of a widget
+  // still in it kept, of one gone dropped; the focus kept on its control
+  // while that takes the focus, else on the first that does (no event).
+  /** method update(s: WSpec) => Undefined */
+  update(s) {
+    this.spec = s;
+    const keys = new Set(this.keys(s));
+    prune(this.sel, keys);
+    prune(this.expanded, keys);
+    prune(this.fields, keys);
+    prune(this.choice, keys);
+    prune(this.completions, keys);
+    prune(this.moving, keys);
+    for (const k of [...this.touched]) if (!keys.has(k)) this.touched.delete(k);
+    this.seed(s);
+    this.refocus();
+    if (!keys.has(this.open)) this.open = "";
+    this.redraw();
+  }
+
+  // The focus where it rests: on its control while that takes the focus,
+  // else on the first that does (none, for a panel whose focus rests on
+  // none).
+  refocus() {
+    const ring = this.ring();
+    if (ring.includes(this.focus)) return;
+    this.focus = this.holder.autoFocusFirst ? ring.at(0) ?? "" : "";
+  }
+
+  // The keys of the widgets in `s`.
+  /** method keys(s: WSpec) => String[] */
+  keys(s) {
+    const own = s.key === "" ? [] : [s.key];
+    if (s.kind === "row" || s.kind === "col") return [...own, ...s.children.flatMap((c) => this.keys(c))];
+    if (s.kind === "labeledSection" || s.kind === "overlay") return [...own, ...this.keys(s.child)];
+    return own;
+  }
+
+  // The widget keyed `key` (a list of at most one).
+  /** method find(key: String) => WSpec[] */
+  find(key) {
+    if (key === "") return [];
+    /** const walk: (WSpec) => WSpec[] */
+    const walk = (s) => {
+      if (s.key === key) return [s];
+      if (s.kind === "row" || s.kind === "col") return s.children.flatMap(walk).slice(0, 1);
+      if (s.kind === "labeledSection" || s.kind === "overlay") return walk(s.child);
+      return [];
+    };
+    return walk(this.spec);
+  }
+
+  // The widgets that take the focus, in order (Tab's ring): keyed; a
+  // button enabled and focusable, a toggle enabled, a list focusable, a
+  // field, a dropdown, a radio group and a tree always.
+  /** method ring() => String[] */
+  ring() {
+    /** const walk: (WSpec) => String[] */
+    const walk = (s) => {
+      if (s.kind === "row" || s.kind === "col") return s.children.flatMap(walk);
+      if (s.kind === "labeledSection" || s.kind === "overlay") return walk(s.child);
+      if (s.key === "") return [];
+      if (s.kind === "button") return s.focusable && !s.disabled ? [s.key] : [];
+      if (s.kind === "toggle") return s.disabled ? [] : [s.key];
+      if (s.kind === "list") return s.focusable ? [s.key] : [];
+      if (s.kind === "dropdown" || s.kind === "radio" || s.kind === "text" || s.kind === "tree") return [s.key];
+      return [];
+    };
+    return walk(this.spec);
+  }
+
+  // The list or tree the arrows in a field drive (a picker's): the first
+  // keyed one (a list of at most one).
+  /** method picker() => WSpec[] */
+  picker() {
+    /** const walk: (WSpec) => WSpec[] */
+    const walk = (s) => {
+      if (s.kind === "row" || s.kind === "col") return s.children.flatMap(walk);
+      if (s.kind === "labeledSection" || s.kind === "overlay") return walk(s.child);
+      return (s.kind === "list" || s.kind === "tree") && s.key !== "" ? [s] : [];
+    };
+    return walk(this.spec).slice(0, 1);
+  }
+
+  // The rows of tree `s` shown: each node whose parents are all expanded.
+  /** method treeRows(s: WSpec) => TreeRow[] */
+  treeRows(s) {
+    if (s.kind !== "tree") return [];
+    const open = this.expanded.get(s.key) ?? new Set(s.expandedKeys);
+    /** const rows: TreeRow[] */
+    const rows = [];
+    // The depth below which nodes are hidden (a collapsed node's).
+    let hideBelow = Infinity;
+    s.nodes.forEach((node, index) => {
+      if (node.depth > hideBelow) return;
+      hideBelow = Infinity;
+      rows.push({ index, node });
+      if (node.hasChildren && !open.has(s.itemKeys.at(index) ?? String(index))) hideBelow = node.depth;
+    });
+    return rows;
+  }
+
+  // --------------------------------------------------------------- events
+
+  // Event `type` of widget `key` to the plugin, `payload` with it.
+  /** method emit(key: String, type: String, payload: Dict<Json>) => Undefined */
+  emit(key, type, payload) {
+    const { hear } = this.runtime.host;
+    /** const said: Json */
+    const said = payload;
+    /** const e: WidgetEvent */
+    const e = { window_id: 0, panel_id: this.id, widget_key: key, event_type: type, payload: said, focus_key: this.focus };
+    hear(this.plugin, e);
+  }
+
+  // The focus moved to `key` by the panel (a key, a press, a command):
+  // a tree it left drops its selection, a tree it reaches with none
+  // selects its first row, a dropdown it left closes, all unheard; the
+  // plugin hears the move, with the control it left. `page`: the page's
+  // focus goes there too.
+  /** method focusOn(key: String, page: Boolean) => Undefined */
+  focusOn(key, page) {
+    if (page) this.focusNext = true;
+    if (key === this.focus) { this.redraw(); return; }
+    const previous = this.focus;
+    for (const s of this.find(previous)) if (s.kind === "tree") this.sel.set(s.key, -1);
+    for (const s of this.find(key)) {
+      if (s.kind === "tree" && (this.sel.get(s.key) ?? -1) < 0) for (const r of this.treeRows(s).slice(0, 1)) { this.sel.set(s.key, r.index); this.touched.add(s.key); }
+    }
+    if (this.open === previous) this.open = "";
+    this.focus = key;
+    this.emit(key, "focus", { previous });
+    this.redraw();
+  }
+
+  // The focus `delta` controls round the ring (Tab, Shift+Tab: wrapping;
+  // an arrow no control took: not).
+  /** method advance(delta: Number, wrap: Boolean) => Undefined */
+  advance(delta, wrap) {
+    const ring = this.ring();
+    if (ring.length === 0) return;
+    const at = ring.indexOf(this.focus);
+    if (at < 0) { this.focusOn(delta > 0 ? ring[0] : ring[ring.length - 1], true); return; }
+    const to = at + delta;
+    if (!wrap && (to < 0 || to >= ring.length)) return;
+    this.focusOn(ring[((to % ring.length) + ring.length) % ring.length], true);
+  }
+
+  // The panel is to take the keyboard: the page's focus goes to its
+  // focused control (to the panel itself, with none) on the next draw.
+  takeKeyboard() {
+    this.focusNext = true;
+    this.redraw();
+  }
+
+  // The page's focus came into the panel or left it. A floating panel's
+  // plugin hears it as the editor tells it: taking it back is a re-focus
+  // of the focused control; giving it up is its blur, with why.
+  /** method keyboard(on: Boolean, why: Dict<Json>) => Undefined */
+  keyboard(on, why) {
+    if (this.active === on) return;
+    this.active = on;
+    const floating = this.holder.place() !== "pane";
+    if (on) {
+      if (this.had && floating) this.emit(this.focus, "focus", { previous: "(re-focus)" });
+      this.had = true;
+    } else {
+      this.open = "";
+      if (floating) this.emit(this.focus, "blur", why);
+    }
+    this.redraw();
+  }
+
+  // ----------------------------------------------------------- drawing
+
+  // Drawn again: in each element drawing it, and in the page's tree for a
+  // floating panel.
+  redraw() {
+    for (const c of this.drawn.values()) c.mark();
+    for (const m of this.marks) m();
+  }
+
+  // Drawn in `el` (a pane's), a tree of its own there.
+  /** method show(el: El) => Undefined */
+  show(el) {
+    if (this.drawn.has(el)) return;
+    const c = new Chrome();
+    c.attach(elementBackend(el), (b) => { this.view(b, c); });
+    this.drawn.set(el, c);
+    c.flush();
+  }
+
+  // No longer drawn in `el`.
+  /** method hide(el: El) => Undefined */
+  hide(el) { this.drawn.delete(el); }
+
+  // The panel, in the tree `c` draws: its controls in a column; its keys,
+  // its focus and its presses listened for on it.
+  /** method view(b: Builder, c: Chrome) => Undefined */
+  view(b, c) {
+    b.open("div", "wpanel", "wpanel" + (this.active ? " active" : "") + (this.holder.page ? " page" : ""));
+    b.attr("tabindex", "-1");
+    for (const cols of this.compose === null ? [] : [this.compose]) b.style("max-width", `${cols}ch`);
+    if (this.holder.page) {
+      b.on("scroll", (e) => { this.scrolled = e.scrollTop; });
+      for (const y of this.scrollTo) { b.prop("scrollTop", String(y)); c.once(); }
+      this.scrollTo = [];
+    }
+    if (this.focusNext && this.focus === "") { b.prop("focus", "true"); c.once(); }
+    b.on("keydown", (e) => { this.keydown(e); });
+    b.on("focusin", (e) => { if (!e.inside) this.keyboard(true, {}); });
+    b.on("focusout", (e) => { if (!e.inside) this.runtime.left(this); });
+    b.on("mousedown", (_e) => { this.pressed(); });
+    this.widget(b, c, this.spec, "w");
+    b.close();
+    this.focusNext = false;
+  }
+
+  // A press in the panel, after what it landed in said so: a keyed
+  // overlay it is outside is dismissed, a field's completions it is
+  // outside dismissed, a dropdown's list it is outside closed.
+  pressed() {
+    const inside = this.pressedIn;
+    this.pressedIn = new Set();
+    /** const walk: (WSpec) => Undefined */
+    const walk = (s) => {
+      if (s.kind === "row" || s.kind === "col") { for (const x of s.children) walk(x); return; }
+      if (s.kind === "labeledSection") { walk(s.child); return; }
+      if (s.kind === "overlay") {
+        if (s.key !== "" && !inside.has(s.key)) this.emit(s.key, "dismiss", { via: "click" });
+        walk(s.child);
+      }
+    };
+    walk(this.spec);
+    for (const key of [...this.completions.keys()]) {
+      if (inside.has(`completions:${key}`)) continue;
+      this.completions.delete(key);
+      this.emit(key, "completion_dismiss", {});
+    }
+    if (this.open !== "" && !inside.has(`dropdown:${this.open}`)) this.setOpen(this.open, false);
+  }
+
+  // The focus prop for control `key`, when the page's focus is to go to
+  // it now.
+  /** method focusing(b: Builder, c: Chrome, key: String) => Undefined */
+  focusing(b, c, key) {
+    if (!this.focusNext || key !== this.focus) return;
+    b.prop("focus", "true");
+    c.once();
+  }
+
+  // Control `key`'s own focus: a press (or the page) put the page's focus
+  // in it, so the panel's focus is there.
+  /** method focusable(b: Builder, c: Chrome, key: String) => Undefined */
+  focusable(b, c, key) {
+    b.attr("data-key", key);
+    b.on("focus", (_e) => { if (this.focus !== key) this.focusOn(key, false); });
+    this.focusing(b, c, key);
+  }
+
+  /** method widget(b: Builder, c: Chrome, s: WSpec, path: String) => Undefined */
+  widget(b, c, s, path) {
+    const id = s.key !== "" ? `k:${s.key}` : path;
+    if (s.kind === "row") {
+      b.open("div", id, "wrow" + (s.wrap ? " wrap" : "") + (s.justifyEnd ? " end" : ""));
+      s.children.forEach((x, i) => { this.widget(b, c, x, `${path}.${i}`); });
+      b.close();
+      return;
+    }
+    if (s.kind === "col") {
+      b.open("div", id, "wcol");
+      s.children.forEach((x, i) => { this.widget(b, c, x, `${path}.${i}`); });
+      b.close();
+      return;
+    }
+    if (s.kind === "spacer") {
+      b.leaf("span", id, s.flex ? "wspacer flex" : "wspacer", "");
+      cells(b, "width", s.cols);
+      return;
+    }
+    if (s.kind === "divider") {
+      b.leaf("div", id, "wdivider", "");
+      { const st = s.style; if (st !== null) b.attr("style", cssOf(drawnOf(st))); }
+      return;
+    }
+    if (s.kind === "hintBar") {
+      b.open("div", id, "whints");
+      s.entries.forEach((h, i) => {
+        b.open("span", `h${i}`, "whint");
+        b.leaf("kbd", "k", "", h.keys);
+        b.leaf("span", "l", "", h.label);
+        b.close();
+      });
+      b.close();
+      return;
+    }
+    if (s.kind === "label") { this.label(b, s, id); return; }
+    if (s.kind === "raw") {
+      b.open("div", id, "wraw");
+      s.entries.forEach((e, i) => { entryView(b, `e${i}`, "wline", e); });
+      b.close();
+      return;
+    }
+    if (s.kind === "labeledSection") {
+      b.open("fieldset", id, "wsection");
+      if (s.widthPct > 0) b.style("flex", `0 0 ${s.widthPct}%`);
+      cells(b, "width", s.widthCols);
+      if (s.label !== "") b.leaf("legend", "legend", "", s.label);
+      this.widget(b, c, s.child, `${path}.c`);
+      b.close();
+      return;
+    }
+    if (s.kind === "overlay") {
+      // Over the rows after it, which stay where they are.
+      b.open("div", id, "woverlay");
+      b.on("mousedown", (_e) => { this.pressedIn.add(s.key); });
+      this.widget(b, c, s.child, `${path}.c`);
+      b.close();
+      return;
+    }
+    if (s.kind === "button") { this.button(b, c, s, id); return; }
+    if (s.kind === "toggle") { this.toggle(b, c, s, id); return; }
+    if (s.kind === "radio") { this.radio(b, c, s, id); return; }
+    if (s.kind === "dropdown") { this.dropdown(b, c, s, id); return; }
+    if (s.kind === "text") { this.text(b, c, s, id); return; }
+    if (s.kind === "list") { this.list(b, c, s, id); return; }
+    this.tree(b, c, s, id);
+  }
+
+  // A control's label before it, `width` cells wide (none: as wide as it
+  // is).
+  /** method caption(b: Builder, text: String, width: Number) => Undefined */
+  caption(b, text, width) {
+    if (text === "" && width <= 0) return;
+    b.leaf("span", "caption", "wcaption", text);
+    cells(b, "min-width", width);
+  }
+
+  /** method label(b: Builder, s: WSpec, id: String) => Undefined */
+  label(b, s, id) {
+    if (s.kind !== "label") return;
+    b.open("span", id, "wlabel" + (s.wrap ? " wrap" : "") + (s.elide !== "none" ? ` elide ${s.elide}` : ""));
+    cells(b, "min-width", s.labelWidth);
+    { const st = s.style; if (st !== null) b.attr("style", cssOf(drawnOf(st))); }
+    if (s.segments.length === 0) b.text(s.text);
+    s.segments.forEach((g, i) => {
+      b.leaf("span", `g${i}`, "", g.text);
+      const st = g.style;
+      if (st !== null) b.attr("style", cssOf(drawnOf(st)));
+    });
+    b.close();
+  }
+
+  /** method button(b: Builder, c: Chrome, s: WSpec, id: String) => Undefined */
+  button(b, c, s, id) {
+    if (s.kind !== "button") return;
+    b.leaf("button", id, (s.bare ? "wbutton bare" : `wbutton ${s.intent}`) + (s.fullWidth ? " full" : "") + (this.focus === s.key && s.key !== "" ? " focused" : ""), s.label);
+    b.prop("disabled", String(s.disabled));
+    { const st = s.style; if (st !== null) b.attr("style", cssOf(drawnOf(st))); }
+    if (s.key !== "" && s.focusable) this.focusable(b, c, s.key);
+    else {
+      // Pressed, it does not take the focus.
+      b.attr("tabindex", "-1");
+      b.on("mousedown", (e) => { e.preventDefault(); });
+    }
+    b.on("click", (_e) => { if (!s.disabled) this.emit(s.key, "activate", { via: "click" }); });
+  }
+
+  /** method toggle(b: Builder, c: Chrome, s: WSpec, id: String) => Undefined */
+  toggle(b, c, s, id) {
+    if (s.kind !== "toggle") return;
+    // Whether it is checked is the plugin's: it shows what the spec says.
+    const flip = () => { if (!s.disabled) this.emit(s.key, "toggle", { checked: !s.checked, via: "click" }); };
+    b.open("span", id, "wtoggle" + (s.labelFirst ? " first" : "") + (s.disabled ? " disabled" : "") + (this.focus === s.key ? " focused" : ""));
+    if (s.labelFirst) this.toggleLabel(b, s.label, s.labelWidth, () => {});
+    b.leaf("input", "box", "", "");
+    b.attr("type", "checkbox");
+    b.prop("checked", String(s.checked));
+    b.prop("indeterminate", String(s.indeterminate));
+    b.prop("disabled", String(s.disabled));
+    if (s.key !== "") this.focusable(b, c, s.key);
+    b.on("click", (e) => { e.preventDefault(); flip(); });
+    if (!s.labelFirst) this.toggleLabel(b, s.label, s.labelWidth, flip);
+    b.close();
+  }
+
+  // A toggle's label, `press` run when it is pressed.
+  /** method toggleLabel(
+   *   b: Builder,
+   *   label: String,
+   *   width: Number,
+   *   press: () => Undefined,
+   * ) => Undefined */
+  toggleLabel(b, label, width, press) {
+    b.leaf("span", "label", "wcaption", label);
+    cells(b, "min-width", width);
+    b.on("click", (_e) => { press(); });
+  }
+
+  /** method radio(b: Builder, c: Chrome, s: WSpec, id: String) => Undefined */
+  radio(b, c, s, id) {
+    if (s.kind !== "radio") return;
+    const at = this.choice.get(s.key) ?? s.selectedIndex;
+    b.open("div", id, "wradio" + (this.focus === s.key ? " focused" : ""));
+    b.attr("role", "radiogroup");
+    b.attr("tabindex", "0");
+    if (s.key !== "") this.focusable(b, c, s.key);
+    this.caption(b, s.label, s.labelWidth);
+    s.options.forEach((o, i) => {
+      b.leaf("span", `o${i}`, "wradio-option" + (i === at ? " on" : ""), o);
+      b.attr("role", "radio");
+      b.attr("aria-checked", String(i === at));
+      b.on("mousedown", (_e) => { this.choose(s.key, s.options, i); });
+    });
+    b.close();
+  }
+
+  /** method dropdown(b: Builder, c: Chrome, s: WSpec, id: String) => Undefined */
+  dropdown(b, c, s, id) {
+    if (s.kind !== "dropdown") return;
+    const at = this.choice.get(s.key) ?? s.selectedIndex;
+    const open = this.open === s.key;
+    b.open("div", id, "wdropdown" + (open ? " open" : ""));
+    b.on("mousedown", (_e) => { this.pressedIn.add(`dropdown:${s.key}`); });
+    this.caption(b, s.label, s.labelWidth);
+    b.leaf("button", "value", "wdropdown-value" + (this.focus === s.key ? " focused" : ""), `${s.options.at(at) ?? s.placeholder} ▾`);
+    b.attr("aria-haspopup", "listbox");
+    if (s.key !== "") this.focusable(b, c, s.key);
+    b.on("click", (_e) => { this.setOpen(s.key, !open); });
+    if (open) {
+      b.open("div", "options", "wdropdown-options");
+      b.attr("role", "listbox");
+      s.options.forEach((o, i) => {
+        b.leaf("div", `o${i}`, "wdropdown-option" + (i === this.highlight ? " sel" : ""), o);
+        if (i === this.highlight) { b.prop("reveal", "true"); c.once(); }
+        b.on("mousedown", (e) => {
+          e.preventDefault();
+          this.choose(s.key, s.options, i);
+          this.setOpen(s.key, false);
+        });
+      });
+      b.close();
+    }
+    b.close();
+  }
+
+  // Dropdown `key` opened (its choice highlighted) or closed: the plugin
+  // hears it.
+  /** method setOpen(key: String, on: Boolean) => Undefined */
+  setOpen(key, on) {
+    if ((this.open === key) === on) return;
+    this.open = on ? key : "";
+    if (on) this.highlight = Math.max(0, this.choice.get(key) ?? 0);
+    this.emit(key, "dropdown_open", { open: on });
+    this.redraw();
+  }
+
+  // Option `i` of `options` chosen in dropdown or radio group `key`: the
+  // plugin hears it when it changed.
+  /** method choose(key: String, options: String[], i: Number) => Undefined */
+  choose(key, options, i) {
+    if (i < 0 || i >= options.length) return;
+    const was = this.choice.get(key);
+    this.choice.set(key, i);
+    this.touched.add(key);
+    if (was !== i) this.emit(key, "change", { index: i, value: options[i] });
+    this.redraw();
+  }
+
+  /** method text(b: Builder, c: Chrome, s: WSpec, id: String) => Undefined */
+  text(b, c, s, id) {
+    if (s.kind !== "text") return;
+    const f = this.fields.get(s.key) ?? { value: s.value, cursor: byteLen(s.value) };
+    const multi = s.rows > 1 || s.maxRows > 1;
+    b.open("div", id, "wtext" + (s.fullWidth ? " full" : ""));
+    this.caption(b, s.label, s.labelWidth);
+    b.leaf(multi ? "textarea" : "input", "field", "wfield" + (this.focus === s.key ? " focused" : ""), "");
+    if (multi) b.attr("rows", String(Math.max(s.rows, Math.max(s.minRows, 1))));
+    cells(b, "width", s.fieldWidth);
+    if (s.placeholder !== "") b.attr("placeholder", s.placeholder);
+    b.attr("spellcheck", "false");
+    b.prop("readOnly", String(s.readOnly));
+    b.prop("value", f.value);
+    if (s.key !== "") this.focusable(b, c, s.key);
+    // Every edit and caret move is the plugin's to hear.
+    const moved = (e) => { this.edited(s.key, e.value, e.caret); };
+    b.on("input", moved);
+    b.on("keyup", moved);
+    b.on("mouseup", moved);
+    if (s.combo) {
+      b.leaf("button", "combo", "wcombo", this.completions.has(s.key) ? "▲" : "▼");
+      b.attr("tabindex", "-1");
+      b.on("mousedown", (e) => {
+        e.preventDefault();
+        this.pressedIn.add(`completions:${s.key}`);
+        if (this.completions.has(s.key)) { this.completions.delete(s.key); this.emit(s.key, "completion_dismiss", {}); this.redraw(); }
+        else this.emit(s.key, "completion_request", {});
+      });
+    }
+    const cs = this.completions.get(s.key);
+    if (cs !== undefined && cs.items.length > 0) this.completionList(b, s.key, cs);
+    b.close();
+  }
+
+  // Field `key` now reads `value`, its caret at UTF-16 index `caret`: the
+  // plugin hears it when either changed.
+  /** method edited(key: String, value: String, caret: Number) => Undefined */
+  edited(key, value, caret) {
+    const cursor = caret < 0 ? byteLen(value) : byteLen(value.slice(0, caret));
+    const was = this.fields.get(key);
+    this.fields.set(key, { value, cursor });
+    this.touched.add(key);
+    if (was !== undefined && was.value === value && was.cursor === cursor) return;
+    this.emit(key, "change", { value, cursorByte: cursor });
+  }
+
+  // Field `key`'s completions, under it.
+  /** method completionList(b: Builder, key: String, cs: Completions) => Undefined */
+  completionList(b, key, cs) {
+    b.open("div", "completions", "wcompletions");
+    b.on("mousedown", (e) => { e.preventDefault(); this.pressedIn.add(`completions:${key}`); });
+    cs.items.forEach((item, i) => {
+      b.leaf("div", `c${i}`, "wcompletion" + (cs.navigated && i === cs.sel ? " sel" : ""), item);
+      b.on("mousedown", (_e) => { this.accept(key, i); });
+    });
+    b.close();
+  }
+
+  // Completion `i` of field `key` taken: the field reads it, the caret at
+  // its end, and the plugin hears both.
+  /** method accept(key: String, i: Number) => Undefined */
+  accept(key, i) {
+    const cs = this.completions.get(key);
+    if (cs !== undefined) {
+      const value = cs.items.at(i);
+      if (value === undefined) return;
+      this.completions.delete(key);
+      this.fields.set(key, { value, cursor: byteLen(value) });
+      this.touched.add(key);
+      this.emit(key, "change", { value, cursorByte: byteLen(value) });
+      this.emit(key, "completion_accept", { value });
+      this.redraw();
+    }
+  }
+
+  /** method list(b: Builder, c: Chrome, s: WSpec, id: String) => Undefined */
+  list(b, c, s, id) {
+    if (s.kind !== "list") return;
+    const n = s.itemSpecs.length > 0 ? s.itemSpecs.length : s.items.length;
+    const sel = clamp(this.sel.get(s.key) ?? s.selectedIndex, -1, n - 1);
+    b.open("div", id, "wlist" + (this.focus === s.key ? " focused" : ""));
+    b.attr("role", "listbox");
+    if (s.visibleRows > 0) b.style("max-height", `calc(${s.visibleRows} * var(--lh))`);
+    if (s.key !== "" && s.focusable) { b.attr("tabindex", "0"); this.focusable(b, c, s.key); }
+    for (let i = 0; i < n; i++) {
+      const key = s.itemKeys.at(i) ?? String(i);
+      b.open("div", `i:${key}`, "wlist-row" + (i === sel ? " sel" : ""));
+      b.attr("role", "option");
+      if (i === sel && this.reveal === s.key) { b.prop("reveal", "true"); c.once(); }
+      b.on("mousedown", (e) => {
+        if (e.button !== 0) return;
+        this.sel.set(s.key, i);
+        this.touched.add(s.key);
+        if (s.focusable && this.focus !== s.key) this.focusOn(s.key, true);
+        /** const payload: Dict<Json> */
+        const payload = { index: i, key, via: "click" };
+        if (s.itemSpecs.length > 0) payload.list_key = s.key;
+        this.emit(s.key, "select", payload);
+        this.redraw();
+      });
+      b.on("dblclick", (_e) => { this.emit(s.key, "activate", { index: i, key }); });
+      const spec = s.itemSpecs.at(i);
+      if (spec !== undefined) this.widget(b, c, spec, `${id}.${i}`);
+      for (const e of s.items.slice(i, i + 1)) entryView(b, "e", "wline", e);
+      b.close();
+    }
+    b.close();
+    if (this.reveal === s.key) this.reveal = "";
+  }
+
+  /** method tree(b: Builder, c: Chrome, s: WSpec, id: String) => Undefined */
+  tree(b, c, s, id) {
+    if (s.kind !== "tree") return;
+    const sel = this.sel.get(s.key) ?? s.selectedIndex;
+    const open = this.expanded.get(s.key) ?? new Set(s.expandedKeys);
+    const drag = this.drag.filter((d) => d.tree === s.key && d.strayed);
+    b.open("div", id, "wtree" + (this.focus === s.key ? " focused" : "") + (s.cardBorders ? " cards" : "") + (drag.length > 0 ? " dragging" : ""));
+    b.attr("role", "tree");
+    b.attr("tabindex", "0");
+    if (s.visibleRows > 0) b.style("max-height", `calc(${s.visibleRows * Math.max(1, s.itemHeight)} * var(--lh))`);
+    if (s.key !== "") this.focusable(b, c, s.key);
+    for (const r of this.treeRows(s)) {
+      const node = r.node, i = r.index;
+      const key = s.itemKeys.at(i) ?? String(i);
+      const lifted = drag.some((d) => d.key === key), over = drag.some((d) => d.target === key && d.key !== key);
+      b.open("div", `n:${key}`, "wtree-row" + (i === sel ? " sel" : "") + (node.flush ? " flush" : "") + (lifted ? " lifted" : "") + (over ? " drop-target" : ""));
+      b.attr("role", "treeitem");
+      if (node.hasChildren) b.attr("aria-expanded", String(open.has(key)));
+      if (!node.flush) b.style("padding-left", `${node.depth * s.indentCols}ch`);
+      if (i === sel && this.reveal === s.key) { b.prop("reveal", "true"); c.once(); }
+      b.on("mousedown", (e) => {
+        if (e.button === 2) {
+          this.select(s, i, key, false);
+          const { metrics } = this.runtime.host;
+          const { cw, lh } = metrics();
+          this.emit(s.key, "context", { index: i, key, col: Math.floor(e.clientX / cw), row: Math.floor(e.clientY / lh) });
+          return;
+        }
+        if (e.button !== 0) return;
+        if (node.draggable) { this.lift(s, i, key, e); return; }
+        this.rowClick(s, i, key, node, e);
+      });
+      b.on("contextmenu", (e) => { e.preventDefault(); });
+      b.on("mouseenter", (_e) => { this.over(s.key, key); });
+      b.on("dblclick", (_e) => { this.emit(s.key, "activate", { index: i, key }); });
+      b.open("div", "head", "wtree-head");
+      if (node.hasChildren && !node.flush) {
+        b.leaf("span", "disclosure", "wtree-disclosure", open.has(key) ? "▾" : "▸");
+        b.on("mousedown", (e) => {
+          e.stopPropagation();
+          if (e.button !== 0) return;
+          this.setExpanded(s, key, !open.has(key));
+          this.emit(s.key, "expand", { key, expanded: open.has(key) });
+        });
+      }
+      for (const checked of node.checked === null || !s.checkable ? [] : [node.checked]) {
+        b.leaf("input", "check", "wtree-check", "");
+        b.attr("type", "checkbox");
+        b.attr("tabindex", "-1");
+        b.prop("checked", String(checked));
+        b.on("mousedown", (e) => { e.stopPropagation(); e.preventDefault(); this.emit(s.key, "toggle", { index: i, key, checked: !checked, via: "click" }); });
+        b.on("click", (e) => { e.preventDefault(); });
+      }
+      entryView(b, "text", "wline", node.text);
+      const action = node.action;
+      if (action !== null) {
+        b.leaf("button", "action", "wtree-action", action);
+        b.attr("tabindex", "-1");
+        b.on("mousedown", (e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          this.select(s, i, key, false);
+          this.emit(s.key, "action", { index: i, key, via: "click" });
+        });
+      }
+      b.close();
+      node.extraLines.forEach((e, k) => { entryView(b, `x${k}`, "wline extra", e); });
+      b.close();
+    }
+    b.close();
+    if (this.reveal === s.key) this.reveal = "";
+  }
+
+  // Row `i` (keyed `key`) of tree `s` selected (unheard), the focus moved
+  // to the tree when `focus`.
+  /** method select(s: WSpec, i: Number, key: String, focus: Boolean) => Undefined */
+  select(s, i, key, focus) {
+    if (focus && this.focus !== s.key) this.focusOn(s.key, true);
+    this.sel.set(s.key, i);
+    this.touched.add(s.key);
+    this.redraw();
+  }
+
+  // A click on row `i` of tree `s` (pressed by `e`): the row selected, and
+  // the plugin told where; a parent of a tree that folds on a click
+  // folding instead.
+  /** method rowClick(s: WSpec, i: Number, key: String, node: WNode, e: Ev) => Undefined */
+  rowClick(s, i, key, node, e) {
+    if (s.kind !== "tree") return;
+    this.select(s, i, key, true);
+    if (s.toggleOnClick && node.hasChildren) {
+      const on = !(this.expanded.get(s.key) ?? new Set()).has(key);
+      this.setExpanded(s, key, on);
+      this.emit(s.key, "expand", { index: i, key, expanded: on });
+      return;
+    }
+    const { metrics } = this.runtime.host;
+    const { cw, lh } = metrics();
+    this.emit(s.key, "select", { index: i, key, col: Math.floor(e.clientX / cw), row: Math.floor(e.clientY / lh), via: "click" });
+  }
+
+  // Node `key` of tree `s` expanded or collapsed (unheard).
+  /** method setExpanded(s: WSpec, key: String, on: Boolean) => Undefined */
+  setExpanded(s, key, on) {
+    if (s.kind !== "tree") return;
+    const open = new Set(this.expanded.get(s.key) ?? s.expandedKeys);
+    if (on) open.add(key);
+    else open.delete(key);
+    this.expanded.set(s.key, open);
+    this.touched.add(s.key);
+    this.redraw();
+  }
+
+  // A draggable row pressed (`e`): it is the click, let go where it was
+  // pressed without straying; dragged, the plugin hears the row it is
+  // over each time that changes, the drop on another row, and the drag's
+  // end.
+  /** method lift(s: WSpec, i: Number, key: String, e: Ev) => Undefined */
+  lift(s, i, key, e) {
+    if (s.kind !== "tree") return;
+    const x0 = e.clientX, y0 = e.clientY;
+    /** const d: Drag */
+    const d = { tree: s.key, key, index: i, target: key, strayed: false };
+    this.drag = [d];
+    /** const move: (DomEvent<El>) => Undefined */
+    const move = (m) => {
+      if (d.strayed || Math.hypot(m.clientX - x0, m.clientY - y0) < 5) return;
+      d.strayed = true;
+      this.redraw();
+    };
+    /** const up: (DomEvent<El>) => Undefined */
+    const up = (_u) => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+      this.drag = noDrag();
+      if (!d.strayed) {
+        for (const node of s.nodes.slice(i, i + 1)) this.rowClick(s, i, key, node, e);
+        return;
+      }
+      if (d.target !== "" && d.target !== key) {
+        const target = d.target;
+        this.emit(s.key, "drop", { key, target, index: s.itemKeys.indexOf(target) });
+      }
+      this.emit(s.key, "dragend", { key });
+      this.redraw();
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  }
+
+  // The pointer over row `key` of tree `tree`: a drag over it says so
+  // when that changed.
+  /** method over(tree: String, key: String) => Undefined */
+  over(tree, key) {
+    for (const d of this.drag) {
+      if (d.tree !== tree || !d.strayed || d.target === key) continue;
+      d.target = key;
+      this.emit(tree, "drag", { key: d.key, target: key });
+      this.redraw();
+    }
+  }
+
+  // ------------------------------------------------------------- keys
+
+  // A key pressed in the panel (or given it by the page while it holds
+  // the keyboard).
+  /** method keydown(e: Ev) => Undefined */
+  keydown(e) {
+    if (["Control", "Shift", "Alt", "Meta"].includes(e.key)) return;
+    e.stopPropagation();
+    const { keyName, typed } = this.runtime.host;
+    if (this.key(keyName(e), typed(e)) !== "native") e.preventDefault();
+  }
+
+  // A key pressed while the page's focus was elsewhere (the editor's),
+  // given the panel shown: it takes the keyboard, and the key; a
+  // character a field would take is typed into it.
+  /** method given(k: String, ch: String) => Undefined */
+  given(k, ch) {
+    this.takeKeyboard();
+    if (this.key(k, ch) === "native" && ch !== "") this.typed(ch);
+  }
+
+  // Key `k` (the character `ch` it types, "" for none) as the editor
+  // routes a panel's: a chord's next key, its mode's shortcuts, the
+  // focused control, the panel's own keys, its mode's other keys (a
+  // chord's first held for the next), then its place's. "native": the
+  // browser's own field takes it.
+  /** method key(k: String, ch: String) => String */
+  key(k, ch) {
+    const { modeKeys } = this.runtime.host;
+    const mode = modeKeys(this.holder.mode()).filter((x) => x.on.length === 0 || x.on.includes(this.focus));
+    // A chord of the mode being typed takes its next key; one that ends
+    // none is dropped, and the key goes on as any other.
+    const held = this.chord;
+    this.chord = "";
+    if (held !== "" && this.chordKey(mode, `${held} ${k}`)) return "took";
+    for (const m of mode.filter((x) => x.shortcut && x.key === k)) { m.run(); return "took"; }
+    const took = this.controlKey(k, ch);
+    if (took !== "pass") return took;
+    if (this.panelKey(k)) return "took";
+    if (this.chordKey(mode.filter((x) => !x.shortcut), k)) return "took";
+    this.runtime.unclaimed(this, k, ch !== "");
+    return "took";
+  }
+
+  // Keys `seq` typed, against the mode's keys `mode`: the binding they
+  // are run, or held for the next key when they begin a chord. Whether
+  // they were either.
+  /** method chordKey(mode: ModeKey[], seq: String) => Boolean */
+  chordKey(mode, seq) {
+    for (const m of mode.filter((x) => x.key === seq)) { m.run(); return true; }
+    if (!mode.some((x) => x.key.startsWith(`${seq} `))) return false;
+    this.chord = seq;
+    return true;
+  }
+
+  // Text `t` typed into the focused field at its caret.
+  /** method typed(t: String) => Undefined */
+  typed(t) {
+    for (const s of this.find(this.focus)) {
+      if (s.kind !== "text" || s.readOnly) continue;
+      const f = this.fields.get(s.key) ?? { value: s.value, cursor: byteLen(s.value) };
+      const at = byteToIdx(f.value, f.cursor);
+      this.edited(s.key, f.value.slice(0, at) + t + f.value.slice(at), at + t.length);
+      this.redraw();
+    }
+  }
+
+  // Key `k` (typing `ch`) to the focused control: "took" it, left it to
+  // the browser's own field ("native"), or "pass".
+  /** method controlKey(k: String, ch: String) => String */
+  controlKey(k, ch) {
+    for (const s of this.find(this.focus)) {
+      if (s.kind === "button") {
+        if (k !== "Enter" && k !== "Space") return "pass";
+        if (!s.disabled) this.emit(s.key, "activate", {});
+        return "took";
+      }
+      if (s.kind === "toggle") {
+        if ((k !== "Enter" && k !== "Space") || s.disabled) return "pass";
+        this.emit(s.key, "toggle", { checked: !s.checked });
+        return "took";
+      }
+      if (s.kind === "radio") {
+        const n = s.options.length, at = this.choice.get(s.key) ?? s.selectedIndex;
+        if (n === 0) return "pass";
+        if (k === "Left" || k === "Right") this.choose(s.key, s.options, (at + (k === "Right" ? 1 : -1) + n) % n);
+        else if (k === "Home") this.choose(s.key, s.options, 0);
+        else if (k === "End") this.choose(s.key, s.options, n - 1);
+        else return "pass";
+        return "took";
+      }
+      if (s.kind === "dropdown") return this.dropdownKey(k, ch, s.key, s.options);
+      if (s.kind === "text") return this.fieldKey(k, ch, s);
+      if (s.kind === "list") return this.listKey(k, s);
+      if (s.kind === "tree") return this.treeKey(k, s);
+    }
+    return "pass";
+  }
+
+  // A key to dropdown `key`: closed, ←/→ cycle its choice and Enter,
+  // Space or Alt+↓ open it; open, the arrows, PgUp/PgDn, Home/End and
+  // typing move its highlight, Enter, Space or Alt+↑ choose it and close,
+  // Tab and Shift+Tab choose it and pass on, Esc closes it.
+  /** method dropdownKey(k: String, ch: String, key: String, options: String[]) => String */
+  dropdownKey(k, ch, key, options) {
+    const n = options.length;
+    if (this.open !== key) {
+      const at = this.choice.get(key) ?? -1;
+      if ((k === "Left" || k === "Right") && n > 0) {
+        this.choose(key, options, at < 0 ? (k === "Right" ? 0 : n - 1) : (at + (k === "Right" ? 1 : -1) + n) % n);
+        return "took";
+      }
+      if (k === "Enter" || k === "Space" || k === "M-Down") { this.setOpen(key, true); return "took"; }
+      return "pass";
+    }
+    const page = Math.max(1, Math.min(n, 8) - 1);
+    const to = (i) => { this.highlight = clamp(i, 0, n - 1); this.redraw(); return "took"; };
+    if (k === "Up" || k === "Down") return to(this.highlight + (k === "Down" ? 1 : -1));
+    if (k === "PageUp" || k === "PageDown") return to(this.highlight + (k === "PageDown" ? page : -page));
+    if (k === "Home") return to(0);
+    if (k === "End") return to(n - 1);
+    if (k === "Enter" || k === "Space" || k === "M-Up") { this.choose(key, options, this.highlight); this.setOpen(key, false); return "took"; }
+    if (k === "Tab" || k === "S-Tab") { this.choose(key, options, this.highlight); this.setOpen(key, false); return "pass"; }
+    if (k === "Esc") { this.setOpen(key, false); return "took"; }
+    if (k === "Left" || k === "Right") return "took";
+    if (ch !== "" && n > 0) {
+      const t = ch.toLowerCase();
+      for (let d = 1; d <= n; d++) {
+        const i = (this.highlight + d) % n;
+        if (options[i].toLowerCase().startsWith(t)) return to(i);
+      }
+      return "took";
+    }
+    return "pass";
+  }
+
+  // A key to field `s`: its completions' while they show (↑/↓ move in
+  // them, Enter or Tab take the one moved to or dismiss them, Esc
+  // dismisses them); a combo's ↓ asks for them; the keys a field edits
+  // with are the browser's field's; the rest pass.
+  /** method fieldKey(k: String, ch: String, s: WSpec) => String */
+  fieldKey(k, ch, s) {
+    if (s.kind !== "text") return "pass";
+    const key = s.key;
+    const cs = this.completions.get(key);
+    if (cs !== undefined) {
+      const n = cs.items.length;
+      if (k === "Up" || k === "Down" || k === "PageUp" || k === "PageDown") {
+        const step = k === "Down" ? 1 : k === "Up" ? -1 : k === "PageDown" ? 5 : -5;
+        cs.sel = cs.navigated ? clamp(cs.sel + step, 0, n - 1) : clamp(cs.sel, 0, n - 1);
+        cs.navigated = true;
+        this.redraw();
+        return "took";
+      }
+      if (k === "Enter" || k === "Tab") {
+        if (cs.navigated) { this.accept(key, cs.sel); return "took"; }
+        this.completions.delete(key);
+        this.emit(key, "completion_dismiss", {});
+        this.redraw();
+        return "pass";
+      }
+      if (k === "Esc") {
+        this.completions.delete(key);
+        this.emit(key, "completion_dismiss", {});
+        this.redraw();
+        return "took";
+      }
+    }
+    const multi = s.rows > 1 || s.maxRows > 1;
+    if (s.combo && !multi && (k === "Down" || k === "M-Down")) { this.emit(key, "completion_request", {}); return "took"; }
+    if (multi && AREA_KEYS.has(k)) return "native";
+    if (FIELD_KEYS.has(k) || ch !== "") return "native";
+    return "pass";
+  }
+
+  // A key to list `s`: ↑/↓, PgUp/PgDn, Home/End move its selection (the
+  // plugin hears a move that changed it); Enter and Space activate it.
+  /** method listKey(k: String, s: WSpec) => String */
+  listKey(k, s) {
+    if (s.kind !== "list") return "pass";
+    const n = s.itemSpecs.length > 0 ? s.itemSpecs.length : s.items.length;
+    if (n === 0) return "pass";
+    const sel = clamp(this.sel.get(s.key) ?? -1, -1, n - 1);
+    const page = Math.max(1, (s.visibleRows > 0 ? s.visibleRows : 10) - 1);
+    const to = (i) => { this.moveList(s, i); return "took"; };
+    if (k === "Up" || k === "Down") return to(sel < 0 ? 0 : sel + (k === "Down" ? 1 : -1));
+    if (k === "PageUp" || k === "PageDown") return to(sel < 0 ? 0 : sel + (k === "PageDown" ? page : -page));
+    if (k === "Home") return to(0);
+    if (k === "End") return to(n - 1);
+    if ((k === "Enter" || k === "Space") && sel >= 0) { this.emit(s.key, "activate", { index: sel, key: s.itemKeys.at(sel) ?? String(sel) }); return "took"; }
+    return "pass";
+  }
+
+  // List `s`'s selection moved to `i` (clamped): heard when it changed.
+  /** method moveList(s: WSpec, i: Number) => Undefined */
+  moveList(s, i) {
+    if (s.kind !== "list") return;
+    const n = s.itemSpecs.length > 0 ? s.itemSpecs.length : s.items.length;
+    const to = clamp(i, 0, n - 1), was = this.sel.get(s.key) ?? -1;
+    this.sel.set(s.key, to);
+    this.touched.add(s.key);
+    this.reveal = s.key;
+    if (to !== was) this.emit(s.key, "select", { index: to, key: s.itemKeys.at(to) ?? String(to) });
+    this.redraw();
+  }
+
+  // A key to tree `s`: ↑/↓, PgUp/PgDn, Home/End move among its rows
+  // shown (the plugin hears each); → unfolds a folded parent, ← folds an
+  // unfolded one or goes to the parent; Enter activates the row, Space
+  // flips its box in a checkable tree, else activates it (said so).
+  /** method treeKey(k: String, s: WSpec) => String */
+  treeKey(k, s) {
+    if (s.kind !== "tree") return "pass";
+    const rows = this.treeRows(s).map((r) => r.index);
+    if (rows.length === 0) return "pass";
+    const sel = this.sel.get(s.key) ?? -1;
+    const at = rows.indexOf(sel);
+    const keyOf = (i) => s.itemKeys.at(i) ?? String(i);
+    const to = (j) => {
+      const i = rows[clamp(j, 0, rows.length - 1)];
+      this.sel.set(s.key, i);
+      this.touched.add(s.key);
+      this.reveal = s.key;
+      this.emit(s.key, "select", { index: i, key: keyOf(i) });
+      this.redraw();
+      return "took";
+    };
+    const page = Math.max(1, (s.visibleRows > 0 ? s.visibleRows : 10) - 1);
+    if (k === "Down") return to(at < 0 ? 0 : at + 1);
+    if (k === "Up") return to(at < 0 ? rows.length - 1 : at - 1);
+    if (k === "PageDown") return to(at < 0 ? 0 : at + page);
+    if (k === "PageUp") return to(at < 0 ? 0 : at - page);
+    if (k === "Home") return to(0);
+    if (k === "End") return to(rows.length - 1);
+    if (sel < 0) return "pass";
+    const node = s.nodes[sel];
+    const open = (this.expanded.get(s.key) ?? new Set()).has(keyOf(sel));
+    if (k === "Right") {
+      if (!node.hasChildren || open) return "pass";
+      this.setExpanded(s, keyOf(sel), true);
+      this.emit(s.key, "expand", { index: sel, key: keyOf(sel), expanded: true });
+      return "took";
+    }
+    if (k === "Left") {
+      if (node.hasChildren && open) {
+        this.setExpanded(s, keyOf(sel), false);
+        this.emit(s.key, "expand", { index: sel, key: keyOf(sel), expanded: false });
+        return "took";
+      }
+      for (let p = sel - 1; p >= 0; p--) if (s.nodes[p].depth < node.depth) return to(rows.indexOf(p));
+      return "pass";
+    }
+    if (k === "Enter") { this.emit(s.key, "activate", { index: sel, key: keyOf(sel) }); return "took"; }
+    if (k === "Space") {
+      const checked = node.checked;
+      if (s.checkable && checked !== null) this.emit(s.key, "toggle", { index: sel, key: keyOf(sel), checked: !checked });
+      else this.emit(s.key, "activate", { index: sel, key: keyOf(sel), via: "space" });
+      return "took";
+    }
+    return "pass";
+  }
+
+  // A key the focused control passed, as the panel takes it: Tab and
+  // Shift+Tab round its controls; in a field, ↑/↓ drive the list it
+  // picks from (into the tree it picks from) and Enter activates its
+  // selection, else goes on; another arrow moves the focus that way.
+  /** method panelKey(k: String) => Boolean */
+  panelKey(k) {
+    if (k === "Tab" || k === "S-Tab") { this.advance(k === "Tab" ? 1 : -1, true); return true; }
+    const inField = this.find(this.focus).some((s) => s.kind === "text");
+    if (inField && (k === "Up" || k === "Down")) {
+      for (const t of this.picker()) {
+        if (t.kind === "list") this.moveList(t, (this.sel.get(t.key) ?? -1) + (k === "Down" ? 1 : -1));
+        else this.focusOn(t.key, true);
+        return true;
+      }
+    }
+    if (inField && k === "Enter") {
+      for (const t of this.picker()) {
+        const i = this.sel.get(t.key) ?? -1;
+        if (i >= 0 && (t.kind === "list" || t.kind === "tree")) this.emit(t.key, "activate", { index: i, key: t.itemKeys.at(i) ?? String(i) });
+        return true;
+      }
+      this.advance(1, true);
+      return true;
+    }
+    // (From no control there is no way to go.)
+    if (this.focus === "") return false;
+    if (k === "Up" || k === "Left") { this.advance(-1, false); return true; }
+    if (k === "Down" || k === "Right") { this.advance(1, false); return true; }
+    return false;
+  }
+}
+
+// Every native widget panel of the page's plugins.
+export class WidgetRuntime {
+  /** method constructor(host: RuntimeHost) => Undefined */
+  constructor(host) {
+    this.host = host;
+    // "plugin\0id" -> its panel.
+    /** this.panels: Map<String, PluginPanel> */
+    this.panels = new Map();
+  }
+
+  // Plugin `plugin`'s panel `id` (a list of at most one).
+  /** method get(plugin: String, id: Number) => PluginPanel[] */
+  get(plugin, id) { const p = this.panels.get(`${plugin}\0${id}`); return p === undefined ? [] : [p]; }
+
+  // The panel mounted into buffer `id` (a list of at most one).
+  /** method ofBuffer(id: Number) => PluginPanel[] */
+  ofBuffer(id) { return [...this.panels.values()].filter((p) => p.holder.bufferId === id).slice(0, 1); }
+
+  // Plugin value `v` as a spec (refused: a kind not drawn here, a field
+  // of the wrong type).
+  /** method spec(v: PluginValue) => WSpec */
+  spec(v) { return specOf({ entries: this.host.entries }, v); }
+
+  // A new panel (one of the same id goes first).
+  /** method mount(
+   *   plugin: String,
+   *   id: Number,
+   *   holder: PanelHolder,
+   *   v: PluginValue,
+   * ) => PluginPanel */
+  mount(plugin, id, holder, v) {
+    const spec = this.spec(v);
+    for (const old of this.get(plugin, id)) this.unmount(old);
+    const p = new PluginPanel(this, plugin, id, holder, spec);
+    // Its state as its spec says; its focus on its first control.
+    p.seed(spec);
+    p.refocus();
+    this.panels.set(`${plugin}\0${id}`, p);
+    return p;
+  }
+
+  /** method unmount(p: PluginPanel) => Undefined */
+  unmount(p) {
+    if (this.panels.get(`${p.plugin}\0${p.id}`) === p) this.panels.delete(`${p.plugin}\0${p.id}`);
+    p.gone = true;
+    p.drawn.clear();
+    p.marks = [];
+  }
+
+  // The page's focus left panel `p` (a press elsewhere, another panel
+  // taking it): it gives up the keyboard.
+  /** method left(p: PluginPanel) => Undefined */
+  left(p) {
+    if (!p.active || p.gone) return;
+    p.keyboard(false, {});
+  }
+
+  // Key `k` that panel `p` and its mode left (`typed`: a character),
+  // as the panel's place has it: Esc cancels a dialog (the plugin hears
+  // it on the focused control) and blurs the dock; a dialog keeps every
+  // other key; the dock gives up the keyboard with a chord or a named
+  // key, which goes to the editor; a pane keeps a character and gives
+  // another key to the editor (a page scrolled by its own first).
+  /** method unclaimed(p: PluginPanel, k: String, typed: Boolean) => Undefined */
+  unclaimed(p, k, typed) {
+    const { editorKey } = this.host;
+    const place = p.holder.place();
+    if (place === "modal" || place === "popup") {
+      if (k !== "Esc") return;
+      p.emit(p.focus, "cancel", {});
+      p.holder.cancelled();
+      return;
+    }
+    if (place === "dock") {
+      if (k === "Esc") { p.keyboard(false, {}); p.holder.blurred(); return; }
+      if (typed) return;
+      p.keyboard(false, { passed_on: true });
+      p.holder.blurred();
+      editorKey(k);
+      return;
+    }
+    if (p.holder.page && this.scrollPage(p, k)) return;
+    // A character is the panel's; another key nothing in it binds is the
+    // editor's.
+    if (typed) return;
+    editorKey(k);
+  }
+
+  // Key `k` to page `p`, which scrolls it by a row, a screen, or to an
+  // end: whether it did.
+  /** method scrollPage(p: PluginPanel, k: String) => Boolean */
+  scrollPage(p, k) {
+    const { metrics } = this.host;
+    const { lh } = metrics();
+    const screen = 20 * lh;
+    const by = k === "Down" ? lh : k === "Up" ? -lh : k === "PageDown" ? screen : k === "PageUp" ? -screen : 0;
+    if (by !== 0) p.scrollTo = [Math.max(0, p.scrolled + by)];
+    else if (k === "C-Home") p.scrollTo = [0];
+    else if (k === "C-End") p.scrollTo = [1e9];
+    else return false;
+    p.redraw();
+    return true;
+  }
+
+  // Mutation `v` (`widgetMutate`) on panel `p`.
+  /** method mutate(p: PluginPanel, v: PluginValue) => Undefined */
+  mutate(p, v) {
+    const m = mutationOf(v);
+    const key = m.key;
+    if (m.kind === "setFocusKey") {
+      // Unheard, as the editor writes it.
+      p.focus = key;
+      p.focusNext = p.active;
+      p.redraw();
+      return;
+    }
+    if (m.kind === "setSelectedIndex") {
+      p.sel.set(key, m.index);
+      p.reveal = key;
+    } else if (m.kind === "setValue") {
+      p.fields.set(key, { value: m.value, cursor: m.cursor < 0 ? byteLen(m.value) : Math.min(m.cursor, byteLen(m.value)) });
+    } else if (m.kind === "setDropdown") {
+      for (const s of p.find(key)) if (s.kind === "dropdown") p.choice.set(key, clamp(m.index, s.placeholder !== "" ? -1 : 0, s.options.length - 1));
+      if (p.open === key) p.highlight = Math.max(0, p.choice.get(key) ?? 0);
+    } else if (m.kind === "setExpandedKeys") {
+      p.expanded.set(key, new Set(m.keys));
+    } else if (m.kind === "setCompletions") {
+      if (m.items.length === 0) p.completions.delete(key);
+      else p.completions.set(key, { items: m.items, sel: 0, navigated: false });
+    } else if (m.kind === "previewTreeMove") {
+      p.moving.set(key, m.source);
+    } else if (m.kind === "endTreeMovePreview") {
+      const source = p.moving.get(key);
+      p.moving.delete(key);
+      if (m.commit && source !== undefined) p.emit(key, "movepreviewend", { key: source });
+    } else throw new Error(`widgetMutate: "${m.kind}" is not a mutation this client makes`);
+    p.touched.add(key);
+    p.redraw();
+  }
+
+  // Action `v` (`widgetCommand`) on panel `p`: as the editor takes it.
+  /** method command(p: PluginPanel, v: PluginValue) => Undefined */
+  command(p, v) {
+    const a = actionOf(v);
+    if (a.kind === "focusAdvance") { p.advance(a.delta, true); return; }
+    if (a.kind === "activate") {
+      for (const s of p.find(p.focus)) {
+        if (s.kind === "button" && !s.disabled) p.emit(s.key, "activate", {});
+        else if (s.kind === "toggle" && !s.disabled) p.emit(s.key, "toggle", { checked: !s.checked });
+      }
+      return;
+    }
+    if (a.kind === "selectMove") {
+      for (const s of p.find(p.focus)) if (s.kind === "list") p.moveList(s, (p.sel.get(s.key) ?? -1) + a.delta);
+      return;
+    }
+    if (a.kind === "textInputChar") { p.typed(a.text); return; }
+    // A key to the panel's controls, as a press of it is (not to its
+    // mode: the mode's binding is what sends it).
+    if (a.kind === "key") {
+      const k = pageKeyOf(a.key);
+      if (p.controlKey(k, "") === "pass") p.panelKey(k);
+      return;
+    }
+    throw new Error(`widgetCommand: "${a.kind}" is not an action this client takes`);
+  }
+}
+
+// A mutation (`WidgetMutation`) as the runtime takes it: its kind, the
+// widget it is for, and what it sets.
+/** type Mutation = {
+ *   kind: String,
+ *   key: String,
+ *   index: Number,
+ *   value: String,
+ *   cursor: Number,
+ *   keys: String[],
+ *   items: String[],
+ *   source: String,
+ *   commit: Boolean,
+ * } */
+/** function mutationOf(v: PluginValue) => Mutation */
+function mutationOf(v) {
+  const o = objectOf(v, "widgetMutate: the mutation");
+  /** const str: (String) => String */
+  const str = (k) => {
+    const x = o[k];
+    if (x === undefined) return "";
+    const w = viewOf(x);
+    return w.kind === "string" ? w.value : "";
+  };
+  /** const num: (String, Number) => Number */
+  const num = (k, d) => {
+    const x = o[k];
+    if (x === undefined) return d;
+    const w = viewOf(x);
+    return w.kind === "number" ? w.value : d;
+  };
+  /** const strs: (String) => String[] */
+  const strs = (k) => {
+    const x = o[k];
+    if (x === undefined) return [];
+    const w = viewOf(x);
+    if (w.kind !== "list") return [];
+    return w.items.flatMap((x) => { const y = viewOf(x); return y.kind === "string" ? [y.value] : []; });
+  };
+  const commit = o.commit;
+  const c = commit === undefined ? null : viewOf(commit);
+  return {
+    kind: str("kind"), key: str("widgetKey"), index: num("index", -1), value: str("value"), cursor: num("cursorByte", -1),
+    keys: strs("keys"), items: strs("items"), source: str("sourceKey"), commit: c !== null && c.kind === "boolean" && c.value,
+  };
+}
+
+// An action (`WidgetAction`): its kind, its step, its text and its key.
+/** function actionOf(v: PluginValue) => {kind: String, delta: Number, text: String, key: String} */
+function actionOf(v) {
+  const o = objectOf(v, "widgetCommand: the action");
+  const kind = o.kind, delta = o.delta, text = o.text, key = o.key;
+  const k = kind === undefined ? null : viewOf(kind), d = delta === undefined ? null : viewOf(delta), t = text === undefined ? null : viewOf(text);
+  const n = key === undefined ? null : viewOf(key);
+  return {
+    kind: k !== null && k.kind === "string" ? k.value : "",
+    delta: d !== null && d.kind === "number" ? d.value : 1,
+    text: t !== null && t.kind === "string" ? t.value : "",
+    key: n !== null && n.kind === "string" ? n.value : "",
+  };
+}
+
+// A key as `key()` of plugins/lib/widgets.ts names it ("Shift+Tab",
+// "Enter") as the page names its press ("S-Tab", "Enter").
+/** function pageKeyOf(name: String) => String */
+function pageKeyOf(name) {
+  const parts = name.split("+");
+  const mods = parts.slice(0, -1).map((m) => {
+    if (m === "Ctrl") return "C-";
+    if (m === "Alt") return "M-";
+    if (m === "Shift") return "S-";
+    throw new Error(`widgetCommand: "${name}" is not a key`);
+  }).join("");
+  return mods + (parts.at(-1) ?? "");
+}
+
+/** function objectOf(v: PluginValue, what: String) => Dict<PluginValue> */
+function objectOf(v, what) {
+  const w = viewOf(v);
+  if (w.kind !== "object") throw new Error(`${what} is not an object`);
+  return w.fields;
+}

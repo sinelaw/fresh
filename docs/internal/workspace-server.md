@@ -172,14 +172,26 @@ built:
   become hints to CSS layout; where a spec only makes sense on a cell grid
   (`raw`), the plugin changes a little.
 
-Not built: sidebar sections, prompt toolbars, page panels, and the kinds
-board, dualList, number, popup, component, windowEmbed.
+Built (`web-client/app/js/widget_runtime.js`, the spec read by
+`widget_spec.js`, floating panels placed by `floating.js`): the panels and
+kinds above, in a pane and floating (a dialog, a popup at a cell, the left
+column's dock). A pane's panel that is a page (`options.page`: the Welcome
+screen) is the whole pane, scrolled by the keys none of its controls
+takes. Keys go as the editor routes a panel's: a chord of the panel's mode
+held key by key, its shortcuts, the focused control, the panel's own keys,
+its mode's other keys, then the panel's place (a dialog keeps a key,
+the dock gives a chord on to the editor, a pane keeps a character and
+gives the editor another key). The plugins already running in the
+browser with pane and floating panels (welcome_screen, git_log,
+code-tour, audit_mode, search_replace) run on it too.
 
-Open: plugins already running in the browser that use what is not built,
-markdown_toc (a sidebar section), git_grep and live_grep (prompt toolbars)
-and workboard (a board). The server hosts these today; once it stops, they
-stop working in the browser until the runtime grows to cover them or they
-leave the browser's set.
+Not built: the kinds board, dualList, number, popup, component,
+windowEmbed. workboard (a board) has left the browser's set.
+
+Open: sidebar sections (markdown_toc) and prompt toolbars (git_grep,
+live_grep) are still laid out by the server (`widgets.js`, `widget.*`);
+they stop working in the browser when the server's widget host goes,
+unless the runtime grows to cover them first.
 
 The cost accepted: widget behaviour (focus, keys, list and tree navigation,
 toolbar wrapping, dragging) exists in the editor and in the browser, and

@@ -722,6 +722,9 @@ from its upstream in what fresh's checker and pages need:
 - A new text node is made with its text, and goes in with `appendChild`
   when the element has no children (inty's `insertBefore` takes no null).
 - `CONTROLS` names the browser's own controls only.
+- An event says where the caret is in the text field it is on (`caret`:
+  its `selectionStart`, -1 for no field), for the plugins' widget panels'
+  fields (`js/widget_runtime.js`).
 
 The page maps `#tree-ids` in `index.html`, Node in `web-client/package.json`,
 the checker in `web-client/inty.json`; `typecheck.sh` loads `types.d.js`

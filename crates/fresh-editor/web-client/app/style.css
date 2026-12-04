@@ -153,10 +153,9 @@ body {
 #prompt .toolbar { margin: 0 6px; font-family: var(--mono); font-size: var(--editor-font-size); line-height: var(--lh); position: relative; cursor: default; }
 #prompt .toolbar:empty { display: none; }
 #prompt .browser { margin: 0 6px 6px; font-family: var(--mono); font-size: var(--editor-font-size); line-height: var(--lh); position: relative; overflow: hidden; white-space: pre; cursor: default; }
-/* A plugin's widget panel, drawn by the server in cells (widgets.js), in
-   place of the buffer's text. */
+/* A plugin's panel (widget_runtime.js), in place of the buffer's text. */
 .widget-panel { display: none; }
-.surface.panel .widget-panel { display: block; position: absolute; inset: 0; overflow: hidden; cursor: default; }
+.surface.panel .widget-panel { display: flex; flex-direction: column; position: absolute; inset: 0; overflow: hidden; cursor: default; }
 .surface.panel .gutter, .surface.panel .text, .surface.panel .carets, .surface.panel .rulers, .surface.panel .scrollbar, .surface.panel .doc { display: none; }
 /* A composite buffer (composite.js): rows of panes, each a fixed number of cells. */
 .composite-view { display: none; }
@@ -197,11 +196,97 @@ body {
 .panel-section.focused .panel-head { color: var(--fg); }
 .section-body { padding: 0; }
 .section-surface { position: relative; height: 100%; overflow: hidden; font-family: var(--mono); font-size: var(--editor-font-size); line-height: var(--lh); cursor: default; }
-.float-layer { position: fixed; inset: 0; z-index: 15; outline: none; }
-/* A floating panel's cells (floating.js), at the corner of the page the server placed its box at (--fx, --fy: widgets.js). */
-.float-surface { position: absolute; left: calc(var(--fx, 0) * var(--cw)); top: calc(var(--fy, 0) * var(--lh)); font-family: var(--mono); font-size: var(--editor-font-size); line-height: var(--lh); white-space: pre; cursor: default; }
-.float-surface.scrim { box-shadow: 0 0 0 100vmax var(--shadow); }
-.float-dock { position: relative; flex: 1; min-height: 0; overflow: hidden; outline: none; }
+/* A plugin's floating panel (floating.js): a dialog centred over the page
+   (beside the left column, when docked there), the page dimmed behind it;
+   a popup at the cell it is anchored at; or the left column's panel. */
+.float-layer { position: fixed; inset: 0; z-index: 15; display: flex; align-items: center; justify-content: center; }
+.float-layer.scrim { background: var(--shadow); }
+.float-box { display: flex; flex-direction: column; min-height: 0; background: var(--popup-bg); color: var(--popup-fg); border: 1px solid var(--popup-border); box-shadow: 0 8px 24px var(--shadow); }
+.float-box.popup { position: absolute; max-width: 80vw; max-height: 80vh; }
+.float-box.frameless { border: 0; box-shadow: none; }
+.float-head { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; border-bottom: 1px solid var(--border); font-weight: 600; }
+.float-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.float-close { background: none; border: 0; color: var(--muted); font: inherit; font-size: var(--ui-font-size); padding: 0 6px; cursor: pointer; border-radius: 3px; }
+.float-close:hover { background: var(--hover-bg); color: var(--fg); }
+.float-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; }
+.float-dock { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; outline: none; }
+/* A plugin's panel's controls (widget_runtime.js), in the editor's font and
+   cells: a plugin lays its panel out in character cells. */
+.wpanel { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 2px; padding: 4px 6px; overflow: auto; outline: none; font-family: var(--mono); font-size: var(--editor-font-size); line-height: var(--lh); position: relative; }
+.wpanel.page { margin: 0 auto; width: 100%; }
+.wrow { display: flex; align-items: center; gap: 1ch; min-width: 0; }
+.wrow.wrap { flex-wrap: wrap; }
+.wrow.end { justify-content: flex-end; }
+.wcol { display: flex; flex-direction: column; gap: 2px; min-width: 0; min-height: 0; }
+.wcol > .wspacer { min-height: var(--lh); }
+.wspacer { flex: 0 0 auto; }
+.wspacer.flex { flex: 1 1 0; }
+.wdivider { border-top: 1px solid var(--border); margin: calc(var(--lh) / 2 - 1px) 0; align-self: stretch; }
+.whints { display: flex; flex-wrap: wrap; gap: 0 2ch; color: var(--muted); }
+.whint kbd { font: inherit; color: var(--fg); margin-right: 1ch; }
+.wlabel { white-space: pre; min-width: 0; }
+.wlabel.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+.wlabel.elide { overflow: hidden; text-overflow: ellipsis; }
+.wlabel.elide.start { direction: rtl; text-align: left; }
+.wline { display: block; white-space: pre; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.wraw { display: flex; flex-direction: column; min-width: 0; }
+.wsection { border: 1px solid var(--border); border-radius: 3px; margin: 0; padding: 2px 1ch; min-width: 0; display: flex; flex-direction: column; }
+.wsection legend { padding: 0 1ch; color: var(--muted); }
+.woverlay { position: absolute; z-index: 2; left: 6px; right: 6px; background: var(--popup-bg); border: 1px solid var(--popup-border); box-shadow: 0 4px 12px var(--shadow); }
+.wcaption { white-space: pre; color: var(--fg); flex: 0 0 auto; }
+.labels-right .wcaption { text-align: right; padding-right: 1ch; }
+.wbutton { background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); padding: 0 1ch; font: inherit; cursor: pointer; white-space: pre; outline: none; }
+.wbutton.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.wbutton.danger { border-color: var(--error); color: var(--error); }
+.wbutton.bare { background: none; border-color: transparent; color: inherit; padding: 0; }
+.wbutton.full { align-self: stretch; flex: 1; text-align: left; }
+.wbutton:hover { background: var(--hover-bg); }
+.wbutton.primary:hover { background: color-mix(in srgb, var(--accent) 80%, var(--fg)); }
+.wbutton:disabled { opacity: .5; cursor: default; }
+.wbutton:focus-visible, .wbutton.focused:focus { outline: 1px solid var(--accent); outline-offset: 1px; }
+.wtoggle { display: inline-flex; align-items: center; gap: 1ch; cursor: pointer; white-space: pre; }
+.wtoggle.disabled { color: var(--muted); cursor: default; }
+.wtoggle input { margin: 0; accent-color: var(--accent); }
+.wtoggle input:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+.wradio { display: inline-flex; align-items: center; gap: 1ch; outline: none; }
+.wradio-option { cursor: pointer; padding: 0 1ch; border: 1px solid transparent; }
+.wradio-option::before { content: "○ "; }
+.wradio-option.on::before { content: "● "; }
+.wradio:focus .wradio-option.on { border-color: var(--accent); }
+.wdropdown { position: relative; display: inline-flex; align-items: center; gap: 1ch; }
+.wdropdown-value { background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); padding: 0 1ch; font: inherit; cursor: pointer; text-align: left; outline: none; }
+.wdropdown-value:focus { border-color: var(--accent); }
+.wdropdown-options { position: absolute; top: 100%; right: 0; z-index: 3; min-width: 100%; max-height: calc(8 * var(--lh)); overflow: auto; background: var(--popup-bg); border: 1px solid var(--popup-border); box-shadow: 0 4px 12px var(--shadow); }
+.wdropdown-option { padding: 0 1ch; white-space: pre; cursor: pointer; }
+.wdropdown-option:hover { background: var(--hover-bg); }
+.wdropdown-option.sel { background: var(--sel-bg); color: var(--sel-fg); }
+.wtext { position: relative; display: flex; align-items: center; gap: 1ch; min-width: 0; }
+.wtext.full { flex: 1; }
+.wfield { flex: 1; min-width: 0; background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); padding: 0 1ch; font: inherit; line-height: var(--lh); outline: none; resize: none; }
+.wfield:focus { border-color: var(--accent); }
+.wfield[readonly] { color: var(--muted); }
+.wcombo { background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); font: inherit; padding: 0 .5ch; cursor: pointer; margin-left: -1ch; }
+.wcompletions { position: absolute; top: 100%; left: 0; right: 0; z-index: 3; max-height: calc(8 * var(--lh)); overflow: auto; background: var(--popup-bg); border: 1px solid var(--popup-border); box-shadow: 0 4px 12px var(--shadow); }
+.wcompletion { padding: 0 1ch; white-space: pre; cursor: pointer; }
+.wcompletion:hover { background: var(--hover-bg); }
+.wcompletion.sel { background: var(--sel-bg); color: var(--sel-fg); }
+.wlist, .wtree { display: flex; flex-direction: column; min-height: 0; overflow: auto; outline: none; }
+.wlist-row, .wtree-row { cursor: pointer; min-width: 0; }
+.wlist-row:hover, .wtree-row:hover { background: var(--hover-bg); }
+.wlist-row.sel, .wtree-row.sel { background: var(--sel-inactive-bg); }
+.wlist:focus .wlist-row.sel, .wtree:focus .wtree-row.sel { background: var(--sel-bg); color: var(--sel-fg); }
+.wtree.cards { gap: 2px; }
+.wtree.cards .wtree-row { border: 1px solid var(--border); border-radius: 3px; }
+.wtree-head { display: flex; align-items: center; gap: 1ch; min-width: 0; }
+.wtree-head .wline { flex: 1; }
+.wtree-disclosure { flex: 0 0 auto; width: 1ch; color: var(--muted); }
+.wtree-check { margin: 0; accent-color: var(--accent); }
+.wtree-action { visibility: hidden; background: none; border: 0; color: var(--muted); font: inherit; padding: 0 .5ch; cursor: pointer; }
+.wtree-row:hover .wtree-action, .wtree-row.sel .wtree-action { visibility: visible; }
+.wline.extra { color: var(--muted); }
+.wtree.dragging, .wtree.dragging * { cursor: grabbing; }
+.wtree-row.lifted { opacity: .5; }
+.wtree-row.drop-target { outline: 1px solid var(--accent); outline-offset: -1px; }
 .panel-dialog { position: fixed; top: 12vh; left: 50%; transform: translateX(-50%); width: min(820px, 92vw); max-height: 70vh; border: 1px solid var(--popup-border); box-shadow: 0 8px 24px var(--shadow); }
 .backdrop { position: fixed; inset: 0; background: var(--shadow); z-index: 20; }
 .ui-row { display: flex; gap: 6px; align-items: center; min-width: 0; }

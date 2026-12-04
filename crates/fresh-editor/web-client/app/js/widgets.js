@@ -1,11 +1,13 @@
-// The editor's plugins' widget panels (`mountWidgetPanel`,
-// `setPromptToolbar`), as the server hosts them for this client
+// The editor's plugins' sidebar sections and prompt toolbars
+// (`mountSidebarSection`, `setPromptToolbar`), as the server hosts them
+// for this client
 // (`widget.*`, src/workspace_server/host/widgets.rs): laid out by the
 // editor's own panel code, answered by its own widget behaviour, and sent
 // back folded into cells. This client draws the cells (on the tree
 // library, ../tree: only what changed from one frame to the next reaches
 // the page) and sends the pointer, the keys and typed text back; it
-// decides nothing about a widget.
+// decides nothing about a widget. (A plugin's own panels, in a pane or
+// floating, are the page's: widget_runtime.js.)
 
 import { rpc, failure } from "./rpc.js";
 import { clustersOf, unitsOf, widthOf } from "./clusters.js";
@@ -30,28 +32,17 @@ import { found, listOf, none, some } from "./maybe.js";
  *   paste: Boolean, consumed: Boolean, action: String | Null, chord: String,
  *   pressed: Number[] | Null,
  *   keyboard: Boolean | Null, closed: Boolean, wake: Number | Null,
- *   at: Number[] | Null, scrim: Boolean,
- *   mirror: String[] | Null, reader: WidgetReader | Null,
  * } */
-// Where a page's reader moved: `[row, byte in the row]` of its rows, the
-// selection extended there when `extend`.
-/** type WidgetReader = {at: Number[], extend: Boolean} */
-// What holds a panel: the buffer it is mounted into (none: the prompt's
-// toolbar, a sidebar section); what a press on its own surface focuses;
-// for a section, the keyboard it took or gave up and its closing; and the
-// plugin mode its keys are read against ("" for none: the buffer's mode,
-// as the editor gives a pane's panel) with what runs a command of it;
-// for a page, its rows kept as its buffer's text and its buffer's caret
-// seated where its reader moved (`[row, byte]`, extending the selection).
+// What holds a panel (the prompt's toolbar, a sidebar section): what a
+// press on its own surface focuses; for a section, the keyboard it took
+// or gave up and its closing; and the plugin mode its keys are read
+// against ("" for none) with what runs a command of it.
 /** type WidgetHolder = {
- *   bufferId: Number | Null,
  *   focus: () => Undefined,
  *   keyboard: (Boolean) => Undefined,
  *   closed: () => Undefined,
  *   mode: () => String,
  *   run: (String) => Undefined,
- *   mirrored: (String[]) => Undefined,
- *   seat: (Number[], Boolean) => Undefined,
  * } */
 
 // A run's style as CSS: its colours (none: the ground's), reversed, and
@@ -146,9 +137,7 @@ function widgetRequest(plugin, panel, o) {
     case "widget.pointer": return rpc(o.op, { plugin, panel, ...o.args });
     case "widget.focus": return rpc(o.op, { plugin, panel, ...o.args });
     case "widget.close": return rpc(o.op, { plugin, panel, ...o.args });
-    case "widget.floating": return rpc(o.op, { plugin, panel, ...o.args });
     case "widget.tick": return rpc(o.op, { plugin, panel, ...o.args });
-    case "widget.read": return rpc(o.op, { plugin, panel, ...o.args });
   }
 }
 
@@ -215,17 +204,6 @@ export function listenPointer(el, cw, send) {
   el.addEventListener("contextmenu", (e) => { e.preventDefault(); e.stopPropagation(); });
 }
 
-// Operation `o` as the server takes it, `frame` the panel's last: a
-// pointer at a cell of a floating panel's box is at that cell of the
-// page, which is the panel's box on the server (a press outside it is a
-// press away from it).
-/** function placed(o: WidgetOp, frame: WidgetFrame | Null) => WidgetOp */
-function placed(o, frame) {
-  if (o.op !== "widget.pointer") return o;
-  for (const f of listOf(frame)) for (const [x, y] of listOf(f.at)) return { op: "widget.pointer", args: { input: { ...o.args.input, x: o.args.input.x + x, y: o.args.input.y + y } } };
-  return o;
-}
-
 // One of a plugin's panels: what the server last drew of it, and the
 // operations on it, sent in order.
 export class WidgetPanel {
@@ -245,8 +223,7 @@ export class WidgetPanel {
     this.plugin = plugin;
     /** this.id: Number */
     this.id = id;
-    // What a press on the panel's own surface focuses, and the buffer it
-    // is mounted into (none: the prompt's toolbar).
+    // What holds it.
     /** this.holder: WidgetHolder */
     this.holder = holder;
     // The spec and options to mount with, until it is mounted (it is
@@ -255,26 +232,11 @@ export class WidgetPanel {
     this.spec = spec;
     /** this.options: Json */
     this.options = options;
-    // What it is, as the server describes it: "pane" (a buffer's),
-    // "section" (a sidebar section's body), "toolbar" (a prompt's, as
-    // tall as its controls: its frame has the rows it took) or "floating"
-    // (floating.js: its box is the page, the frame's cells the panel's
-    // box in it, at the frame's `at`).
+    // What it is, as the server describes it: "section" (a sidebar
+    // section's body) or "toolbar" (a prompt's, as tall as its controls:
+    // its frame has the rows it took).
     /** this.place: String */
     this.place = place;
-    // A floating panel's mount arguments (none: not one).
-    /** this.floating: FloatArgs | Null */
-    this.floating = null;
-    // A pane's panel's compose column (`setLayoutHints`' `composeWidth`;
-    // none: the pane's width).
-    /** this.compose: Number | Null */
-    this.compose = null;
-    // The compose column it was mounted or last resized with.
-    /** this.composed: Number | Null */
-    this.composed = null;
-    // Whether it is a page (`options.page`: its frames carry its rows), its
-    // buffer's caret its reader.
-    this.page = false;
     this.mounted = false;
     this.gone = false;
     // Its close sent (`widget.close`): the server drops it, so it is not
@@ -312,7 +274,7 @@ export class WidgetPanel {
     if (o.op === "widget.close") this.closing = true;
     const run = this.queue.then(async () => {
       if (this.gone && o.op !== "widget.close") return none();
-      const f = await widgetRequest(this.plugin, this.id, placed(o, this.frame));
+      const f = await widgetRequest(this.plugin, this.id, o);
       if (o.op === "widget.mount") this.mounted = true;
       await this.panels.apply(this, f);
       return some(f);
@@ -330,33 +292,19 @@ export class WidgetPanel {
     if (cols <= 0 || rows <= 0) return;
     if (!this.mounted && this.size[0] === 0) {
       this.size = [cols, rows];
-      this.composed = this.compose;
-      this.send({ op: "widget.mount", args: { spec: this.spec, options: this.options, width: cols, height: rows, theme: this.panels.theme(), place: this.place, floating: this.floating, compose: this.compose } })
+      this.send({ op: "widget.mount", args: { spec: this.spec, options: this.options, width: cols, height: rows, theme: this.panels.theme(), place: this.place } })
         .then((f) => {
           if (f === null) return;
           const later = this.pending;
           this.pending = [];
           for (const o of later) this.send(o);
         });
-    } else if (this.mounted && (this.size[0] !== cols || this.size[1] !== rows || this.composed !== this.compose)) {
+    } else if (this.mounted && (this.size[0] !== cols || this.size[1] !== rows)) {
       this.size = [cols, rows];
-      this.composed = this.compose;
-      this.send({ op: "widget.resize", args: { width: cols, height: rows, compose: this.compose } });
+      this.send({ op: "widget.resize", args: { width: cols, height: rows } });
     }
     this.panels.draw(el);
   }
-
-  // Its buffer composed into a column `cols` wide (none: the pane's
-  // width), as the editor lays a pane's panel out in it: laid out again
-  // there, when that changed, as it is next shown.
-  /** method composeAt(cols: Number | Null) => Undefined */
-  composeAt(cols) { this.compose = cols; }
-
-  // The caret of a page's buffer at `[row, byte]`, selecting from
-  // `anchor` (none: no selection), moved by this client's motions: the
-  // page's reader follows it (`widget.read`).
-  /** method read(at: Number[], anchor: Number[] | Null) => Undefined */
-  read(at, anchor) { this.send({ op: "widget.read", args: { at, anchor } }); }
 
   // No longer drawn in `el`.
   /** method hide(el: El) => Undefined */
@@ -426,10 +374,6 @@ export class WidgetPanels {
   /** method get(plugin: String, id: Number) => WidgetPanel[] */
   get(plugin, id) { const p = this.panels.get(`${plugin}\0${id}`); return p === undefined ? [] : [p]; }
 
-  // The panel mounted into buffer `id` (a list of at most one).
-  /** method ofBuffer(id: Number) => WidgetPanel[] */
-  ofBuffer(id) { return [...this.panels.values()].filter((p) => p.holder.bufferId === id).slice(0, 1); }
-
   // A new panel, `place` as the server describes it (one of the same name
   // goes first).
   /** method mount(
@@ -475,9 +419,6 @@ export class WidgetPanels {
     for (const on of listOf(f.keyboard)) p.holder.keyboard(on);
     for (const action of listOf(f.action)) p.holder.run(action);
     for (const ms of listOf(f.wake)) p.wakeIn(ms);
-    // A page's rows first, then its reader in them.
-    for (const rows of listOf(f.mirror)) { p.page = true; p.holder.mirrored(rows); }
-    for (const r of listOf(f.reader)) p.holder.seat(r.at, r.extend);
     for (const ev of f.events) {
       this.hear(p.plugin, { window_id: 0, panel_id: p.id, widget_key: ev.widget_key, event_type: ev.event_type, payload: ev.payload, focus_key: ev.focus_key });
     }
@@ -502,23 +443,11 @@ export class WidgetPanels {
     }).catch((e) => { this.reporter(`widget panels: theme ${key}: ${failure(e)}`); });
   }
 
-  // What `el` draws, drawn as its panel last answered: a floating panel's
-  // cells at the corner of the page its box is at (style.css), the page
-  // dimmed behind a centred one.
+  // What `el` draws, drawn as its panel last answered.
   /** method draw(el: El) => Undefined */
   draw(el) {
     for (const d of found(this.drawing.get(el))) {
       el.style.setProperty("--cw", `${d.cw}px`);
-      for (const p of d.panel) {
-        for (const f of listOf(p.frame)) {
-          for (const [x, y] of listOf(f.at)) {
-            el.style.setProperty("--fx", String(x));
-            el.style.setProperty("--fy", String(y));
-            if (f.scrim) el.classList.add("scrim");
-            else el.classList.remove("scrim");
-          }
-        }
-      }
       d.ui.flush();
     }
   }
