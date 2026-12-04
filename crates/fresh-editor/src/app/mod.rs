@@ -66,7 +66,8 @@ mod navigation;
 mod on_save_actions;
 mod open_buffer_search;
 mod overlay;
-mod pane_mirror;
+pub(crate) mod page_reader;
+pub(crate) mod pane_mirror;
 mod path_utils;
 #[cfg(feature = "plugins")]
 mod plugin_buffer_guard;

@@ -26,17 +26,18 @@
 
 use fresh_core::BufferId;
 
+use crate::app::page_reader::PageReader as _;
 use crate::app::Editor;
 use crate::view::shell::msg::UiMsg;
 use crate::widgets::PanelKey;
 
 /// What one layout of a pane panel says its buffer holds.
-struct Mirror {
+pub(crate) struct Mirror {
     /// The rows, trailing blanks trimmed.
-    rows: Vec<String>,
+    pub(crate) rows: Vec<String>,
     /// Where the tree put the panel's caret, as a content row and display
     /// column — `None` when the panel places no caret this frame.
-    caret: Option<(u32, u16)>,
+    pub(crate) caret: Option<(u32, u16)>,
 }
 
 impl Editor {
@@ -160,7 +161,7 @@ impl Editor {
                 .get(&buffer)?
                 .buffer
                 .line_start_offset(row as usize)?;
-            Some(start + super::widget_runtime::byte_at_display_col(line, col))
+            Some(start + super::page_reader::byte_at_display_col(line, col))
         });
         let window = self.active_window_mut();
         if let Some(state) = window.buffers.get_mut(&buffer) {
@@ -182,7 +183,7 @@ impl Editor {
 /// The rows of the subtree under `root`, as the fold would paint them, in the
 /// content space of `page`'s viewport when there is one and of the subtree's
 /// own box otherwise.
-fn mirror_of(
+pub(crate) fn mirror_of(
     ui: &mut fresh_ui::Ui<UiMsg>,
     root: fresh_ui::ElementId,
     page: Option<fresh_ui::ElementId>,
