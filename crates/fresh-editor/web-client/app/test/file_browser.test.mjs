@@ -37,3 +37,9 @@ test("Backspace edits the text while there is some; with none, it goes up a fold
   assert.equal(browserKey(named("Backspace", "Backspace"), "sr"), false);
   assert.equal(browserKey(named("Backspace", "Backspace"), ""), true);
 });
+
+test("a capital letter is named as the shifted letter, with Shift held or not (Caps Lock)", () => {
+  assert.equal(named("W", "KeyW", true), "S-w");
+  assert.equal(named("W", "KeyW"), "S-w");
+  assert.equal(named("w", "KeyW"), "w");
+});

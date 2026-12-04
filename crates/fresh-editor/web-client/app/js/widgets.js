@@ -366,9 +366,9 @@ export class WidgetPanel {
   // against its holder's mode: the server holds a chord's keys as they
   // come, and a command of the mode it runs is run here (`apply`).
   // Resolves with the answer: whether the panel took it, and the chord
-  // typed so far.
-  /** method key(key: String) => Promise<WidgetFrame | Null> */
-  key(key) { return this.send({ op: "widget.key", args: { key, mode: this.holder.mode() } }); }
+  // typed so far. `text` is the character it typed, if any (`typedBy`).
+  /** method key(key: String, text: String) => Promise<WidgetFrame | Null> */
+  key(key, text) { return this.send({ op: "widget.key", args: { key, text, mode: this.holder.mode() } }); }
 
   // Asked again in `ms` ms (`widget.tick`): a move preview typing, a
   // board card's gaps, step on the server's clock; one ask at a time.

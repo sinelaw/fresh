@@ -113,10 +113,10 @@ test("a key goes with the holder's mode, and the mode's command runs here", asyn
   const w = p.mount("plug", 3, h, { kind: "button" }, {}, "pane");
   w.show(element("c"), 10, 2, 8);
   await settled();
-  const z = await w.key("z");
+  const z = await w.key("z", "z");
   assert.equal(z?.chord, "z");
   assert.deepEqual(h.ran, []);
-  await w.key("a");
+  await w.key("a", "a");
   assert.deepEqual(h.ran, ["collapse_all"]);
   const keys = s.seen.filter((x) => x.op === "widget.key").map((x) => [x.args.key, x.args.mode]);
   assert.deepEqual(keys, [["z", "review"], ["a", "review"]]);
@@ -175,7 +175,7 @@ test("a page's frame gives its holder its rows, then seats its reader in them", 
   w.show(element("f"), 20, 2, 8);
   await settled();
   assert.ok(w.page, "its frames carry its rows: a page");
-  await w.key("Tab");
+  await w.key("Tab", "");
   assert.deepEqual(h.told, [["rows", ["Name [ x ]", "Save"]], ["seat", [1, 0], false], ["seat", [0, 7], true]]);
 });
 

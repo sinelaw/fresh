@@ -154,7 +154,7 @@ test("a closed panel goes, and the editor has the keyboard again", async () => {
   const f = fl.mount("plug", 1, { kind: "button" }, args());
   fl.sized(f, pageResize);
   await settled();
-  await f.panel.key("Escape");
+  await f.panel.key("Escape", "");
   await settled();
   assert.deepEqual(fl.list, []);
   assert.equal(asked.focusEditor, 1);
@@ -166,6 +166,6 @@ test("a command of its mode runs here, in its mode", async () => {
   const f = fl.mount("plug", 1, { kind: "button" }, args());
   fl.sized(f, pageResize);
   await settled();
-  await f.panel.key("m");
+  await f.panel.key("m", "m");
   assert.deepEqual(asked.ran, [["board", "board_move"]]);
 });

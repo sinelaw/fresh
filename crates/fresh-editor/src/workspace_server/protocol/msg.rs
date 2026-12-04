@@ -1618,6 +1618,12 @@ pub struct WidgetKey {
     pub key: String,
     #[serde(default, deserialize_with = "null_default")]
     pub mode: String,
+    /// The character the key typed, as the client's keyboard gave it (a
+    /// capital, `!` for Shift+1), when it typed one; empty otherwise. The
+    /// widgets get it as the terminal reports a typed key: that character,
+    /// with the key's modifiers.
+    #[serde(default, deserialize_with = "null_default")]
+    pub text: String,
 }
 request!(WidgetKey, "widget.key", WidgetFrame);
 

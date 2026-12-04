@@ -546,7 +546,15 @@ impl Widgets {
                 ),
             ));
         };
-        let (code, modifiers) = (key.code(), key.mods());
+        let (mut code, modifiers) = (key.code(), key.mods());
+        // A key that typed a character gives the widgets that character (a
+        // capital, a shifted symbol), as the terminal reports it.
+        let mut typed = r.text.chars();
+        if let (crossterm::event::KeyCode::Char(_), Some(c), None) =
+            (code, typed.next(), typed.next())
+        {
+            code = crossterm::event::KeyCode::Char(c);
+        }
         self.with(client, r.plugin, r.panel, move |p| {
             let Some(ui_code) = crate::view::shell::input::key_code(code) else {
                 // A key the tree has no word for reaches no widget.
@@ -1958,6 +1966,7 @@ mod tests {
                     panel: 7,
                     key: "Down".into(),
                     mode: String::new(),
+                    text: String::new(),
                 },
             )
             .expect("keyed");
@@ -2210,6 +2219,7 @@ mod tests {
                 panel: 1,
                 key: key.into(),
                 mode: String::new(),
+                text: String::new(),
             },
         )
         .expect("keyed")
@@ -2389,6 +2399,7 @@ mod tests {
                 panel: 7,
                 key: key.into(),
                 mode: mode.into(),
+                text: String::new(),
             },
         )
         .expect("keyed")
@@ -2764,6 +2775,7 @@ mod tests {
                 panel: 7,
                 key: key.into(),
                 mode: String::new(),
+                text: String::new(),
             },
         )
         .expect("keyed")

@@ -51,9 +51,19 @@ export function keyNamed(key, code, shiftKey, ctrlKey, altKey) {
   let k = found(KEY_NAMES.get(key)).at(0) ?? key;
   // A digit is named by its key, shifted or not (Shift+1 is "S-1", not "!").
   if (/^Digit\d$/.test(code)) k = code.slice(5);
+  // A capital letter is the shifted letter, Shift held or not (Caps Lock).
+  const capital = k.length === 1 && k !== k.toLowerCase();
   if (k.length === 1) k = k.toLowerCase();
-  const shift = shiftKey && (k.length > 1 || /[a-z0-9]/.test(k));
+  const shift = capital || (shiftKey && (k.length > 1 || /[a-z0-9]/.test(k)));
   return (ctrlKey ? "C-" : "") + (altKey ? "M-" : "") + (shift ? "S-" : "") + k;
+}
+// The character a key event typed (its `key`; a capital, a shifted
+// symbol), as a terminal reports a typed key; "" for a key that types
+// none, or one pressed with Ctrl (or Meta) or Alt (a binding's key, not
+// text).
+/** function typedBy(key: String, ctrlKey: Boolean, altKey: Boolean) => String */
+export function typedBy(key, ctrlKey, altKey) {
+  return [...key].length === 1 && !ctrlKey && !altKey ? key : "";
 }
 /** function keyName(e: DomEvent<El>) => String */
 function keyName(e) { return keyNamed(e.key, e.code, e.shiftKey, e.ctrlKey || e.metaKey, e.altKey); }
@@ -156,7 +166,7 @@ export class Keyboard {
     // (widgets.js), and a key it leaves is the editor's.
     for (const w of this.editor.panelsShown()) {
       e.preventDefault();
-      w.key(k).then((f) => {
+      w.key(k, typedBy(e.key, e.ctrlKey || e.metaKey, e.altKey)).then((f) => {
         for (const x of listOf(f)) {
           if (x.chord !== "") { this.panelChord = true; this.editor.setStatus(`${x.chord} …`); continue; }
           if (this.panelChord) { this.panelChord = false; this.editor.setStatus(""); }
@@ -192,7 +202,7 @@ export class Keyboard {
   sectionKey(e, w) {
     const k = keyNamed(e.key, e.code, e.shiftKey, e.ctrlKey || e.metaKey, e.altKey);
     e.preventDefault();
-    w.key(k).then((f) => { for (const x of listOf(f)) if (!x.consumed) this.editorKey(k); });
+    w.key(k, typedBy(e.key, e.ctrlKey || e.metaKey, e.altKey)).then((f) => { for (const x of listOf(f)) if (!x.consumed) this.editorKey(k); });
   }
   // Key `k` as the editor's keymap has it: a chord's first key waits for
   // the next, a bound key runs its command.

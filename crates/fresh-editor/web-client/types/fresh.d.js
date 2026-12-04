@@ -34,7 +34,7 @@
  *   | {op: "widget.update", args: {spec: Json}}
  *   | {op: "widget.mutate", args: {mutation: Json}}
  *   | {op: "widget.command", args: {action: Json}}
- *   | {op: "widget.key", args: {key: String, mode: String}}
+ *   | {op: "widget.key", args: {key: String, text: String, mode: String}}
  *   | {op: "widget.text", args: {text: String}}
  *   | {op: "widget.toggle", args: {key: String}}
  *   | {op: "widget.pointer", args: {input: PointerInput}}

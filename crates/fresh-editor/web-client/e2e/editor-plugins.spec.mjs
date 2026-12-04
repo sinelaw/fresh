@@ -406,14 +406,14 @@ test("pickFile browses folder by folder with the editor's file browser: into a f
   // Its file filtered to by name, and chosen.
   await ed.type("chos");
   await ed.press("Enter");
-  // The second pick starts from the active file's folder again; Escape
-  // gives it up, and the plugin with it.
+  // The second pick starts from the active file's folder again (a file no
+  // other test leaves unsaved).
   await expect(ed.prompt.locator(".label")).toHaveText(/^Compare with \(right file\)/);
-  await expect(browser).toContainText("compare-right.txt");
-  await ed.type("compare-right.txt");
+  await expect(browser).toContainText("compare-left.txt");
+  await ed.type("compare-left.txt");
   await ed.press("Enter");
   const group = page.locator(".group-host");
-  await expect(group.locator(":scope > .tabs .tab.active")).toHaveText("chosen.txt ↔ compare-right.txt×");
+  await expect(group.locator(":scope > .tabs .tab.active")).toHaveText("chosen.txt ↔ compare-left.txt×");
   await ed.command("Compare: Close");
   await expect(group).toHaveCount(0);
   expect(ed.consoleErrors).toEqual([]);
