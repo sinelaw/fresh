@@ -30,6 +30,7 @@ import { found, listOf, none, some } from "./maybe.js";
  *   paste: Boolean, consumed: Boolean, action: String | Null, chord: String,
  *   pressed: Number[] | Null,
  *   keyboard: Boolean | Null, closed: Boolean, wake: Number | Null,
+ *   at: Number[] | Null, scrim: Boolean,
  * } */
 // What holds a panel: the buffer it is mounted into (none: the prompt's
 // toolbar, a sidebar section); what a press on its own surface focuses;
@@ -131,8 +132,20 @@ function widgetRequest(plugin, panel, o) {
     case "widget.pointer": return rpc(o.op, { plugin, panel, ...o.args });
     case "widget.focus": return rpc(o.op, { plugin, panel, ...o.args });
     case "widget.close": return rpc(o.op, { plugin, panel, ...o.args });
+    case "widget.floating": return rpc(o.op, { plugin, panel, ...o.args });
     case "widget.tick": return rpc(o.op, { plugin, panel, ...o.args });
   }
+}
+
+// Operation `o` as the server takes it, `frame` the panel's last: a
+// pointer at a cell of a floating panel's box is at that cell of the
+// page, which is the panel's box on the server (a press outside it is a
+// press away from it).
+/** function placed(o: WidgetOp, frame: WidgetFrame | Null) => WidgetOp */
+function placed(o, frame) {
+  if (o.op !== "widget.pointer") return o;
+  for (const f of listOf(frame)) for (const [x, y] of listOf(f.at)) return { op: "widget.pointer", args: { input: { ...o.args.input, x: o.args.input.x + x, y: o.args.input.y + y } } };
+  return o;
 }
 
 // One of a plugin's panels: what the server last drew of it, and the
@@ -165,10 +178,15 @@ export class WidgetPanel {
     /** this.options: Json */
     this.options = options;
     // What it is, as the server describes it: "pane" (a buffer's),
-    // "section" (a sidebar section's body) or "toolbar" (a prompt's, as
-    // tall as its controls: its frame has the rows it took).
+    // "section" (a sidebar section's body), "toolbar" (a prompt's, as
+    // tall as its controls: its frame has the rows it took) or "floating"
+    // (floating.js: its box is the page, the frame's cells the panel's
+    // box in it, at the frame's `at`).
     /** this.place: String */
     this.place = place;
+    // A floating panel's mount arguments (none: not one).
+    /** this.floating: FloatArgs | Null */
+    this.floating = null;
     this.mounted = false;
     this.gone = false;
     // Its close sent (`widget.close`): the server drops it, so it is not
@@ -206,7 +224,7 @@ export class WidgetPanel {
     if (o.op === "widget.close") this.closing = true;
     const run = this.queue.then(async () => {
       if (this.gone && o.op !== "widget.close") return none();
-      const f = await widgetRequest(this.plugin, this.id, o);
+      const f = await widgetRequest(this.plugin, this.id, placed(o, this.frame));
       if (o.op === "widget.mount") this.mounted = true;
       await this.panels.apply(this, f);
       return some(f);
@@ -224,7 +242,7 @@ export class WidgetPanel {
     if (cols <= 0 || rows <= 0) return;
     if (!this.mounted && this.size[0] === 0) {
       this.size = [cols, rows];
-      this.send({ op: "widget.mount", args: { spec: this.spec, options: this.options, width: cols, height: rows, theme: this.panels.theme(), place: this.place } })
+      this.send({ op: "widget.mount", args: { spec: this.spec, options: this.options, width: cols, height: rows, theme: this.panels.theme(), place: this.place, floating: this.floating } })
         .then((f) => {
           if (f === null) return;
           const later = this.pending;
@@ -383,11 +401,23 @@ export class WidgetPanels {
     }).catch((e) => { this.reporter(`widget panels: theme ${key}: ${failure(e)}`); });
   }
 
-  // What `el` draws, drawn as its panel last answered.
+  // What `el` draws, drawn as its panel last answered: a floating panel's
+  // cells at the corner of the page its box is at (style.css), the page
+  // dimmed behind a centred one.
   /** method draw(el: El) => Undefined */
   draw(el) {
     for (const d of found(this.drawing.get(el))) {
       el.style.setProperty("--cw", `${d.cw}px`);
+      for (const p of d.panel) {
+        for (const f of listOf(p.frame)) {
+          for (const [x, y] of listOf(f.at)) {
+            el.style.setProperty("--fx", String(x));
+            el.style.setProperty("--fy", String(y));
+            if (f.scrim) el.classList.add("scrim");
+            else el.classList.remove("scrim");
+          }
+        }
+      }
       d.ui.flush();
     }
   }

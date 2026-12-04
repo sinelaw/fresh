@@ -25,6 +25,7 @@ import { givenPrompt, givenItem } from "./palette.js";
 import { insOp, delOp, movedRanges } from "./ot.js";
 import { byteLen } from "./utf8.js";
 import { Sections } from "./sections.js";
+import { Floats } from "./floating.js";
 import { textWidth } from "./clusters.js";
 import { CompositeView, Composites } from "./composite.js";
 import { plainStyle } from "./paint.js";
@@ -498,6 +499,7 @@ function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${f
  *   languageOfName: (Buffer, String) => Undefined,
  *   setPanelShown: (Group, Pane, Boolean) => Boolean,
  *   sections: Sections,
+ *   floats: Floats,
  *   unsavedRanges: (Number) => Range[],
  *   buffer: (Number) => Buffer?,
  *   buffers: () => Buffer[],
@@ -1318,21 +1320,51 @@ export class EditorPlugins {
     return true;
   }
 
-  // `floatingPanelControl` on plugin `plugin`'s section `id`, in order with
-  // its other commands (a jump it asked for first opens its file, which
-  // takes the keyboard, before the section takes it back). The ops a
+  // Plugin `plugin`'s floating panel `id` (`mountFloatingWidget`, as
+  // floating.js places it and the server lays it out), its arguments read
+  // as the editor's binding reads them: the percents clamped to 1–100, an
+  // empty title or mode none.
+  /** method mountFloat(
+   *   plugin: String,
+   *   id: Number,
+   *   spec: Json,
+   *   widthPct: Number,
+   *   heightPct: Number,
+   *   rest: PluginValue[],
+   * ) => Boolean */
+  mountFloat(plugin, id, spec, widthPct, heightPct, rest) {
+    /** const flag: (Number) => Boolean */
+    const flag = (i) => { const v = viewOf(rest[i]); return v.kind === "boolean" && v.value; };
+    /** const text: (Number) => String | Null */
+    const text = (i) => { const v = viewOf(rest[i]); return v.kind === "string" && v.value !== "" ? v.value : null; };
+    const pct = (n) => Math.round(Math.min(100, Math.max(1, n)));
+    this.editor.floats.mount(plugin, id, spec, {
+      width_pct: pct(widthPct), height_pct: pct(heightPct), dock: flag(0), focus_marker: flag(1), title: text(2),
+      closable: flag(3), start_blurred: flag(4), mode: text(5), label_align: text(6),
+    });
+    return true;
+  }
+
+  // `floatingPanelControl` on plugin `plugin`'s floating panel or section
+  // `id`, in order with its other commands (a jump it asked for first
+  // opens its file, which takes the keyboard, before the section takes it
+  // back). A floating panel takes them as floating.js says. The ops a
   // section answers: "focus", "blur", "reveal", "sidebar_rows"; "sidebar"
   // and "dock_width" change nothing for one, as in the editor; "fullscreen",
   // "fill" and "frameless" are a centred panel's, and nothing for one too.
-  // "dock", "center" and "anchor" move it out of the sidebar, into a
-  // floating panel this client does not draw: refused, as is an op the
+  // "dock", "center" and "anchor" move it out of the sidebar, which this
+  // client keeps apart from its floating panels: refused, as is an op the
   // editor does not know.
   /** method panelControl(plugin: String, id: Number, op: String, arg: Number) => Boolean */
   panelControl(plugin, id, op, arg) {
-    const sections = this.editor.sections;
-    if (["dock", "center", "anchor"].includes(op)) throw new Error(`floatingPanelControl(${id}, "${op}"): a floating panel is not supported by this client`);
-    if (!["focus", "blur", "reveal", "sidebar_rows", "sidebar", "dock_width", "fullscreen", "fill", "frameless"].includes(op)) throw new Error(`floatingPanelControl(${id}, "${op}"): not an op the editor knows`);
+    const sections = this.editor.sections, floats = this.editor.floats;
+    if (!["focus", "blur", "reveal", "sidebar_rows", "sidebar", "dock_width", "fullscreen", "fill", "frameless", "dock", "center", "anchor"].includes(op)) throw new Error(`floatingPanelControl(${id}, "${op}"): not an op the editor knows`);
+    if (floats.get(plugin, id).length > 0) {
+      this.applyNow(plugin, "floatingPanelControl", () => { for (const f of floats.get(plugin, id)) floats.control(f, op, arg); });
+      return true;
+    }
     if (sections.get(plugin, id).length === 0) return false;
+    if (["dock", "center", "anchor"].includes(op)) throw new Error(`floatingPanelControl(${id}, "${op}"): a sidebar section moved out into a floating panel is not supported by this client`);
     this.applyNow(plugin, "floatingPanelControl", () => {
       for (const s of sections.get(plugin, id)) {
         if (op === "focus") sections.focus(s);
@@ -1752,18 +1784,19 @@ export class EditorPlugins {
         return false;
       },
       // ---------------------------------------------------------- sidebar sections
-      // A section of the sidebar under the explorer (sections.js), its body
-      // a widget panel the server lays out as the editor lays out a
-      // section's. A floating panel (centred, or the left dock) is not
-      // drawn by this client: `mountFloatingWidget` is refused, and the
-      // floating calls answer a section.
+      // A section of the sidebar under the explorer (sections.js), and a
+      // floating panel (floating.js: centred, anchored, or the left dock),
+      // each a widget panel the server lays out as the editor lays it out;
+      // the floating calls answer either.
       mountSidebarSection: (panelId, spec, title, rows, opts) => this.mountSection(plugin, panelId, spec, title, rows, opts),
-      mountFloatingWidget: (panelId, _spec, _options) => { throw new Error(`mountFloatingWidget(${panelId}): a floating panel is not supported by this client`); },
+      mountFloatingWidget: (panelId, spec, widthPct, heightPct, asDock, focusMarker, title, closable, startBlurred, mode, labelAlign) => this.mountFloat(plugin, panelId, spec, widthPct, heightPct, [asDock, focusMarker, title, closable, startBlurred, mode, labelAlign]),
       updateFloatingWidget: (panelId, spec) => {
+        for (const f of ed.floats.get(plugin, panelId)) { f.panel.send({ op: "widget.update", args: { spec } }); return true; }
         for (const s of ed.sections.get(plugin, panelId)) { s.panel.send({ op: "widget.update", args: { spec } }); return true; }
         return false;
       },
       unmountFloatingWidget: (panelId) => {
+        for (const f of ed.floats.get(plugin, panelId)) { ed.floats.unmount(f); return true; }
         for (const s of ed.sections.get(plugin, panelId)) { ed.sections.unmount(s); return true; }
         return false;
       },

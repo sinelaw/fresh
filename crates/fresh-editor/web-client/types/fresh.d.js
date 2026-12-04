@@ -29,7 +29,7 @@
 // An operation on a mounted widget panel (widgets.js `send`), as the
 // server's `widget.*` requests take it, less the panel's plugin and id.
 /** type WidgetOp =
- *   | {op: "widget.mount", args: {spec: Json, options: Json, width: Number, height: Number, theme: String, place: String}}
+ *   | {op: "widget.mount", args: {spec: Json, options: Json, width: Number, height: Number, theme: String, place: String, floating: FloatArgs | Null}}
  *   | {op: "widget.resize", args: {width: Number, height: Number}}
  *   | {op: "widget.update", args: {spec: Json}}
  *   | {op: "widget.mutate", args: {mutation: Json}}
@@ -40,7 +40,21 @@
  *   | {op: "widget.pointer", args: {input: PointerInput}}
  *   | {op: "widget.focus", args: {focused: Boolean}}
  *   | {op: "widget.close", args: {}}
- *   | {op: "widget.tick", args: {}} */
+ *   | {op: "widget.tick", args: {}}
+ *   | {op: "widget.floating", args: {op: String, arg: Number}} */
+// A floating panel's mount (floating.js): `mountFloatingWidget`'s
+// arguments after the spec, as the server takes them (`WidgetFloat`).
+/** type FloatArgs = {
+ *   width_pct: Number,
+ *   height_pct: Number,
+ *   dock: Boolean,
+ *   focus_marker: Boolean,
+ *   title: String | Null,
+ *   closable: Boolean,
+ *   start_blurred: Boolean,
+ *   mode: String | Null,
+ *   label_align: String | Null,
+ * } */
 // What the pointer did on a panel, at cell (`x`, `y`) of its box: `kind`
 // "press", "release", "move" or "wheel"; `button` ("left", "right",
 // "middle") for a press or release (else ""); `clicks` for a press (else

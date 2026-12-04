@@ -503,8 +503,9 @@ Operations:
   editor's own `PluginFilesystem` on the workspace's filesystem:
   `{ok}`; a replaced file is announced as changed
 - `widget.*`: plugin widget panels (`mountWidgetPanel`, a sidebar
-  section's body, `mountSidebarSection`, and a prompt's toolbar,
-  `setPromptToolbar`), laid out by the server with the
+  section's body, `mountSidebarSection`, a prompt's toolbar,
+  `setPromptToolbar`, and a floating panel, `mountFloatingWidget`),
+  laid out by the server with the
   editor's own panel code (the description a pane-mounted panel or a
   sidebar section's body has in the terminal, and the behaviour behind
   it, `app::panel_host::PanelHost`) and sent back folded into cells, so a
@@ -516,7 +517,11 @@ Operations:
     box in cells, `theme` a key `theme.list` names, `place` `"pane"` (the
     default), `"section"`, a sidebar section's body, or `"toolbar"`, a
     prompt's toolbar: its frame has as many rows as its controls wrap
-    onto, at most the box's), `widget.update` (`{plugin,
+    onto, at most the box's, or `"floating"`, a floating panel: the box
+    is the client's whole page, or its left column for a dock, and
+    `floating` is `{width_pct, height_pct, dock, focus_marker, title,
+    closable, start_blurred, mode, label_align}`, the rest of
+    `mountFloatingWidget`'s arguments), `widget.update` (`{plugin,
     panel, spec}`), `widget.unmount` (`{plugin, panel}`), `widget.mutate`
     (`{plugin, panel, mutation}`), `widget.command` (`{plugin, panel,
     action}`), `widget.resize` (`{plugin, panel, width, height}`),
@@ -541,14 +546,25 @@ Operations:
     focused control; `scoped` `[[key, [control]]]`): a plugin mode
     (`defineMode`) the client's panels read their keys against, loaded as
     the editor loads it, in place of one of the same name
-  - `widget.focus` (`{plugin, panel, focused}`): a section takes the
-    keyboard or gives it up (its plugin hears `focus` / `blur` as the
-    editor sends them); `widget.close` (`{plugin, panel}`): a section
-    closed by its user (its `×`, or the buffer it is about closing), its
-    plugin told `cancel`; both refused for a pane's panel
+  - `widget.focus` (`{plugin, panel, focused}`): a section or a
+    floating panel takes the keyboard or gives it up (its plugin hears
+    `focus` / `blur` as the editor sends them); `widget.close` (`{plugin,
+    panel}`): a section closed by its user (its `×`, or the buffer it is
+    about closing), its plugin told `cancel`; both refused for a pane's
+    panel
+  - `widget.floating` (`{plugin, panel, op, arg}`): a floating panel
+    moved or restyled as `floatingPanelControl` asks, applied by the
+    editor's code: `"dock"`, `"center"`, `"anchor"` (`arg` the page's
+    cell `y << 16 | x`), `"focus"`, `"blur"`, `"fullscreen"`, `"fill"`,
+    `"frameless"` (`arg` non-zero: on). The dock's width is the client's
+    column's (`"dock_width"` sizes it); a floating panel is moved into
+    the sidebar's sections (`"sidebar"`), or a section out of it, by no
+    client here, which refuses it. The panel's Esc, its `[×]` and a
+    press away from an anchored one close it as the editor closes it:
+    its plugin hears `cancel` and the frame says `closed`
   - Each answers the panel's frame: `{plugin, panel, rows, cursor,
     focus_key, events, clipboard, paste, consumed, action, chord, pressed,
-    keyboard, closed, wake}`. `rows`
+    keyboard, closed, wake, at, scrim}`. `rows`
     is one array per line of runs `{text, fg, bg, bold, dim, italic,
     underline, reversed, strike}` (colours `#rrggbb`, null for the ground;
     a wide glyph is one run character over two cells); `cursor` is `[x,
@@ -566,13 +582,15 @@ Operations:
     the client moves its focus to match; `closed` that the section is
     gone; `wake`, in ms, that something in the panel is moving on the
     server's clock (a tree's move preview, a board card's gaps opening or
-    settling) and the client asks for the next frame then (`widget.tick`)
+    settling) and the client asks for the next frame then (`widget.tick`);
+    for a floating panel, `rows` are its box's cells and `at` (`[x, y]`)
+    the box's corner in the page (the pointer is sent at the page's
+    cells), and `scrim` says the page behind a centred panel is dimmed
   - `widget.toggle` (`{plugin, panel, key}`): the control under `key`
     activated by name, focused or not (`toggleOverlayToolbarWidget`)
   - `unsupported`: a page (`page`, `focusFollowsCursor`), a window embed,
-    and a place other than a pane's panel, a sidebar section or a
-    prompt's toolbar (a floating panel, centred or docked: the client
-    refuses `mountFloatingWidget`)
+    and a place other than a pane's panel, a sidebar section, a prompt's
+    toolbar or a floating panel
 - `config.get`: the editor's whole configuration as it resolves it for the
   workspace viewed (`{config}`, the plugin API's `getConfig()`)
 - `config.indentation` (`{path, language}`, each optional): a buffer's

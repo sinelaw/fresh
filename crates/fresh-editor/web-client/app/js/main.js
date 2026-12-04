@@ -36,6 +36,7 @@ import { UnsavedMarks } from "./unsaved.js";
 import { ViewStates } from "./view_state.js";
 import { WidgetPanels } from "./widgets.js";
 import { Sections } from "./sections.js";
+import { Floats } from "./floating.js";
 import { PLUGINS } from "../plugins/index.js";
 import { loadWasm } from "./wasm.js";
 import { useClusters } from "./clusters.js";
@@ -296,6 +297,25 @@ async function main() {
     focusEditor: () => { app.focusPane(app.activePane); },
     key: (e, w) => { keyboard.sectionKey(e, w); },
   });
+  // The plugins' floating panels (floating.js): over the page, or in the
+  // left column; a key in one that holds the keyboard is its own first,
+  // as in a section.
+  const floats = new Floats({
+    chrome,
+    panels: widgetPanels,
+    sections,
+    surface: (id) => {
+      const el = document.createElement("div");
+      el.id = id;
+      el.className = "float-surface";
+      return el;
+    },
+    metrics: () => app.metrics,
+    focusEditor: () => { app.focusPane(app.activePane); },
+    key: (e, w) => { keyboard.sectionKey(e, w); },
+    run: (mode, action) => { editorPlugins.runMode(mode, action); },
+    setDockWidth: (cols) => { parts.setSize("left", [Math.round(cols * app.metrics.cw)]); },
+  });
   const host = new Host((text) => { app.report(text); });
   const unsavedEditor /*: UnsavedEditor */ = {
     has: (id) => app.buffers.has(id),
@@ -326,6 +346,7 @@ async function main() {
     widgetPanels,
     composites,
     sections,
+    floats,
     unsavedRanges: (id) => unsaved.rangesOf(id),
     buffer: (id) => app.buffers.get(id),
     buffers: () => Array.from(app.buffers.values()),
@@ -514,14 +535,18 @@ async function main() {
     title: () => ({ text: app.orchestrator.title(), title: app.keysSaid.workspace, open: () => { app.orchestrator.toggleDock(); } }),
     hint: () => app.keysSaid.hint,
     skin: () => ({ label: app.skins.label(), title: app.keysSaid.skin, pick: () => { app.skins.pick(); } }),
-    docked: (place) => app.ui.docked(place),
-    dock: (b, place) => { app.ui.dock(b, place); },
+    docked: (place) => app.ui.docked(place) || (place === "left" && floats.docked()),
+    dock: (b, place) => {
+      app.ui.dock(b, place);
+      if (place === "left") floats.dockView(b);
+    },
     sidebarShown: () => app.ui.sidebarShown,
     sections: (b) => { sections.view(b); },
     sectionsShown: () => sections.shown().length > 0,
     editorArea: (b) => { app.areaView(b); },
     status: (b) => { app.statusView(b); },
     overlays: (b) => {
+      floats.view(b);
       prompt.view(b);
       app.popupView(b);
       app.ui.dialogs(b);

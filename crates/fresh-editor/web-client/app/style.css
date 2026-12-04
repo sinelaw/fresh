@@ -192,6 +192,11 @@ body {
 .panel-section.focused .panel-head { color: var(--fg); }
 .section-body { padding: 0; }
 .section-surface { position: relative; height: 100%; overflow: hidden; font-family: var(--mono); font-size: var(--editor-font-size); line-height: var(--lh); cursor: default; }
+.float-layer { position: fixed; inset: 0; z-index: 15; outline: none; }
+/* A floating panel's cells (floating.js), at the corner of the page the server placed its box at (--fx, --fy: widgets.js). */
+.float-surface { position: absolute; left: calc(var(--fx, 0) * var(--cw)); top: calc(var(--fy, 0) * var(--lh)); font-family: var(--mono); font-size: var(--editor-font-size); line-height: var(--lh); white-space: pre; cursor: default; }
+.float-surface.scrim { box-shadow: 0 0 0 100vmax var(--shadow); }
+.float-dock { position: relative; flex: 1; min-height: 0; overflow: hidden; outline: none; }
 .panel-dialog { position: fixed; top: 12vh; left: 50%; transform: translateX(-50%); width: min(820px, 92vw); max-height: 70vh; border: 1px solid var(--popup-border); box-shadow: 0 8px 24px var(--shadow); }
 .backdrop { position: fixed; inset: 0; background: var(--shadow); z-index: 20; }
 .ui-row { display: flex; gap: 6px; align-items: center; min-width: 0; }
