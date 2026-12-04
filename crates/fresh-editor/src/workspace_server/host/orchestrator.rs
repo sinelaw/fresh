@@ -1872,6 +1872,8 @@ impl Orchestrator {
             "widget.key" => serde_json::to_value(w.key(client, args(op, m)?)?)?,
             "widget.text" => serde_json::to_value(w.text(client, args(op, m)?)?)?,
             "widget.toggle" => serde_json::to_value(w.toggle(client, args(op, m)?)?)?,
+            "widget.focus" => serde_json::to_value(w.focus(client, args(op, m)?)?)?,
+            "widget.close" => serde_json::to_value(w.close(client, args(op, m)?)?)?,
             _ => fail!(UnknownOp, "unknown op {op}"),
         })
     }

@@ -1007,6 +1007,11 @@ request!(
 /// panel is `width` × `height` cells, drawn in theme `theme` (a key
 /// `theme.list` names). Panels are the client's own: `plugin` and `panel`
 /// name one among the client's, as the plugin API's ids do.
+///
+/// `place` says what the panel is, and so how the editor describes it:
+/// `"pane"` (the default) a panel mounted into a pane (`mountWidgetPanel`),
+/// `"section"` the body of a sidebar section (`mountSidebarSection`). A
+/// place the server does not host is refused.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WidgetMount {
     pub plugin: String,
@@ -1017,6 +1022,8 @@ pub struct WidgetMount {
     pub width: u16,
     pub height: u16,
     pub theme: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub place: String,
 }
 request!(WidgetMount, "widget.mount", WidgetFrame);
 
@@ -1143,6 +1150,28 @@ pub struct WidgetToggle {
 }
 request!(WidgetToggle, "widget.toggle", WidgetFrame);
 
+/// A sidebar section takes the keyboard (`focused`) or gives it up: the
+/// editor's `focus` and `blur` of a section (`floatingPanelControl`, a
+/// press on it, the keyboard leaving it), each told to its plugin as a
+/// `focus` or `blur` event when it changes anything.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetFocus {
+    pub plugin: String,
+    pub panel: u64,
+    pub focused: bool,
+}
+request!(WidgetFocus, "widget.focus", WidgetFrame);
+
+/// A sidebar section closed by its user (its `×`, or the buffer it is
+/// about closing): its plugin hears `cancel`, and the panel goes
+/// (`WidgetFrame::closed`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetClose {
+    pub plugin: String,
+    pub panel: u64,
+}
+request!(WidgetClose, "widget.close", WidgetFrame);
+
 /// A panel as drawn, and what drawing it did: the events its plugin hears
 /// (the plugin API's `widget_event` hook), in order.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1170,6 +1199,14 @@ pub struct WidgetFrame {
     /// A press on the box that no widget took (`[x, y]`): the panel's own
     /// surface was pressed.
     pub pressed: Option<[u16; 2]>,
+    /// A sidebar section took the keyboard (`true`: a press on it) or gave
+    /// it up (`false`: its Esc, a key it passed on): the client moves its
+    /// focus to match.
+    #[serde(default)]
+    pub keyboard: Option<bool>,
+    /// The panel is gone (a section closed): the client draws it no more.
+    #[serde(default)]
+    pub closed: bool,
 }
 
 /// Every frame `widget.theme` drew.

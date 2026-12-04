@@ -16,8 +16,18 @@
 //! every panel the server hosts lives on one thread of its own, and each
 //! operation is a job sent to it.
 //!
+//! **Two places, each described as the editor describes it.** A panel is
+//! mounted into a pane (`mountWidgetPanel`: the pane's content,
+//! `splits::panel_content`) or is a sidebar section's body
+//! (`mountSidebarSection`: `sidebar::panel_body` with `Slot::Sidebar`, the
+//! press on its dead space that focuses it, and the keyboard a section takes
+//! and gives up, told to its plugin as `focus` and `blur` exactly as the
+//! editor tells it). Where the client puts the section, and its header and
+//! close button, are the client's; what the section is, is this.
+//!
 //! **What this host does not do, it refuses** (`unsupported`), at mount
-//! rather than halfway through a gesture: a page (`page`,
+//! rather than halfway through a gesture: a place other than those two (a
+//! centred or docked floating panel), a page (`page`,
 //! `focusFollowsCursor`: the editor's page reader follows the buffer the
 //! page mirrors, and a client has no such buffer here), a window embed (an
 //! editor window this host has none of), and rows that drag (a tree's
@@ -44,6 +54,44 @@ use std::sync::{mpsc, Arc, Mutex};
 /// The pane a hosted panel is described into. Each panel has a tree of its
 /// own, so one leaf id serves them all.
 const LEAF: LeafId = LeafId(SplitId(0));
+
+/// The section index a hosted section is described at, for the same reason.
+const SECTION: usize = 0;
+
+/// What a hosted panel is, and so how the editor describes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// Mounted into a pane (`mountWidgetPanel`): its keyboard is its pane's.
+    Pane,
+    /// A sidebar section's body (`mountSidebarSection`): it holds the
+    /// keyboard while it is focused, as a section does.
+    Section,
+}
+
+impl Place {
+    /// The place a mount names: "pane" (or nothing) and "section".
+    fn named(place: &str) -> Result<Place> {
+        match place {
+            "" | "pane" => Ok(Place::Pane),
+            "section" => Ok(Place::Section),
+            other => Err(err(
+                Code::Unsupported,
+                format!(
+                    "a widget panel placed {other:?} is not hosted here: \
+                     only a pane's panel and a sidebar section are"
+                ),
+            )),
+        }
+    }
+
+    /// The slot the editor describes a panel in this place with.
+    fn slot(self) -> Slot {
+        match self {
+            Place::Pane => Slot::Pane(LEAF),
+            Place::Section => Slot::Sidebar(SECTION),
+        }
+    }
+}
 
 /// How many settles one operation runs before it stops asking: a settle
 /// applies what the last frame queued (a focus the tree decided) and lays
@@ -134,13 +182,14 @@ impl Widgets {
                 "a page panel follows a buffer's reader, which a widget panel here has none of",
             ));
         }
+        let place = Place::named(&r.place)?;
         refuse_spec(&r.spec)?;
         if r.width == 0 || r.height == 0 {
             return Err(err(Code::BadRequest, "a panel needs a width and a height"));
         }
         self.run(move |panels| {
             let key = PanelKey::new(r.plugin.clone(), r.panel);
-            let mut p = ServerPanel::new(key.clone(), theme, &config, (r.width, r.height));
+            let mut p = ServerPanel::new(key.clone(), theme, &config, (r.width, r.height), place);
             p.mount_widget_panel(key, BufferId(0), r.spec, &r.options);
             let frame = p.answer();
             panels.insert((client, r.plugin, r.panel), p);
@@ -294,6 +343,51 @@ impl Widgets {
         })
     }
 
+    /// `widget.focus`: a section takes the keyboard or gives it up. A pane's
+    /// panel has its pane's keyboard, which is the client's to move.
+    pub fn focus(&self, client: u64, r: msg::WidgetFocus) -> Result<msg::WidgetFrame> {
+        self.with(client, r.plugin, r.panel, move |p| {
+            if p.place != Place::Section {
+                return Err(err(
+                    Code::Unsupported,
+                    "widget.focus: a pane's panel holds the keyboard by its pane's focus",
+                ));
+            }
+            p.settle();
+            match r.focused {
+                true => p.take_keyboard(),
+                false => p.give_up_keyboard(serde_json::json!({})),
+            }
+            p.answer()
+        })
+    }
+
+    /// `widget.close`: a section closed by its user. Its plugin hears
+    /// `cancel`, as the editor's `close_sidebar_section` tells it, and the
+    /// panel goes.
+    pub fn close(&self, client: u64, r: msg::WidgetClose) -> Result<msg::WidgetFrame> {
+        self.run(move |panels| {
+            let id = (client, r.plugin.clone(), r.panel);
+            let Some(p) = panels.get_mut(&id) else {
+                return Err(err(
+                    Code::NotFound,
+                    format!("no widget panel {} of plugin {}", r.panel, r.plugin),
+                ));
+            };
+            if p.place != Place::Section {
+                return Err(err(
+                    Code::Unsupported,
+                    "widget.close: a pane's panel goes with its buffer (widget.unmount)",
+                ));
+            }
+            p.settle();
+            p.cancel();
+            let frame = p.answer();
+            panels.remove(&id);
+            frame
+        })
+    }
+
     /// A client went: its panels go with it.
     pub fn drop_client(&self, client: u64) {
         if self.jobs.lock().unwrap().is_none() {
@@ -413,6 +507,10 @@ struct Out {
     consumed: Option<bool>,
     mode: bool,
     pressed: Option<[u16; 2]>,
+    /// A section took (`true`) or gave up the keyboard.
+    keyboard: Option<bool>,
+    /// The panel is gone: a section's `cancel`.
+    closed: bool,
     /// A fact this host does not apply: the operation is refused.
     refused: Option<String>,
 }
@@ -441,12 +539,20 @@ struct ServerPanel {
     /// The editor's keymap, which a panel's clipboard chords are read
     /// against.
     resolver: KeybindingResolver,
+    /// What the panel is: a pane's, or a sidebar section.
+    place: Place,
+    /// For a section: whether it holds the keyboard (the editor's
+    /// `FloatingWidgetState::focused`). A section mounts without it; the
+    /// client gives it (`widget.focus`) or a press on it takes it.
+    focused: bool,
 }
 
 impl ServerPanel {
-    fn new(key: PanelKey, theme: Theme, config: &Config, size: (u16, u16)) -> Self {
+    fn new(key: PanelKey, theme: Theme, config: &Config, size: (u16, u16), place: Place) -> Self {
         ServerPanel {
             key,
+            place,
+            focused: false,
             registry: WidgetRegistry::new(),
             ui: Some(fresh_ui::Ui::new()),
             projections: Rc::new(Projections::kept()),
@@ -524,7 +630,59 @@ impl ServerPanel {
             consumed: out.consumed.unwrap_or(false),
             mode: out.mode,
             pressed: out.pressed,
+            keyboard: out.keyboard,
+            closed: out.closed,
         })
+    }
+
+    /// A section takes the keyboard: the plugin hears `focus`, as the
+    /// editor's `refocus_floating_panel` tells it. Nothing changes, and
+    /// nothing is told, when it has it already.
+    fn take_keyboard(&mut self) {
+        if self.focused {
+            return;
+        }
+        self.focused = true;
+        self.stale = true;
+        self.out.keyboard = Some(true);
+        let key = self.key.clone();
+        let widget_key = self.focus_key_now();
+        self.emit_widget_event(
+            &key,
+            widget_key,
+            "focus".into(),
+            serde_json::json!({ "previous": "(re-focus)" }),
+        );
+    }
+
+    /// A section gives the keyboard up: the plugin hears `blur` with
+    /// `payload`, as the editor's `blur_floating_panel` tells it.
+    fn give_up_keyboard(&mut self, payload: serde_json::Value) {
+        if !self.focused {
+            return;
+        }
+        self.focused = false;
+        self.stale = true;
+        self.out.keyboard = Some(false);
+        let key = self.key.clone();
+        let widget_key = self.focus_key_now();
+        self.emit_widget_event(&key, widget_key, "blur".into(), payload);
+    }
+
+    /// The panel closed under its plugin: it hears `cancel`, and the panel
+    /// goes.
+    fn cancel(&mut self) {
+        let key = self.key.clone();
+        let widget_key = self.focus_key_now();
+        self.emit_widget_event(&key, widget_key, "cancel".into(), serde_json::json!({}));
+        self.out.closed = true;
+    }
+
+    fn focus_key_now(&self) -> String {
+        self.registry
+            .focus_key(&self.key)
+            .unwrap_or_default()
+            .to_string()
     }
 
     /// The last frame folded into cells, by the same fold and palette the
@@ -590,17 +748,33 @@ impl ServerPanel {
                 let Some((code, modifiers)) = self.key_now else {
                     return;
                 };
-                let taken = match self.route_panel_key(&key, true, true, code, modifiers) {
+                let pane = self.place == Place::Pane;
+                let taken = match self.route_panel_key(&key, true, pane, code, modifiers) {
                     PanelKeyRest::Taken => true,
-                    // A pane's panel is never asked to blur or cancel; were
-                    // it, the key would be the client's, as a declined one is.
-                    PanelKeyRest::Declined
-                    | PanelKeyRest::Blur
+                    PanelKeyRest::Declined => false,
+                    // A section leaves on Esc and on a key it passes on, as
+                    // the editor's `dispatch_widget_panel_key` has it; a
+                    // pane's panel is never asked to.
+                    PanelKeyRest::Blur if !pane => {
+                        self.give_up_keyboard(serde_json::json!({}));
+                        true
+                    }
+                    PanelKeyRest::BlurUnconsumed if !pane => {
+                        self.give_up_keyboard(serde_json::json!({ "passed_on": true }));
+                        false
+                    }
+                    // Only a modal panel cancels on a key, and neither place
+                    // is one; were it, the key would be the client's, as a
+                    // declined one is.
+                    PanelKeyRest::Blur
                     | PanelKeyRest::BlurUnconsumed
                     | PanelKeyRest::CancelAndUnmount => false,
                 };
                 self.out.consumed = Some(taken);
             }
+            // A press on a section's dead space: it takes the keyboard, as
+            // the editor's `focus_sidebar_section` gives it.
+            UiFact::SectionFocus { .. } => self.take_keyboard(),
             // A press no widget took: the panel's own surface. The client
             // focuses what holds the panel.
             UiFact::PaneContentPress { x, y, .. } => self.out.pressed = Some([x, y]),
@@ -702,23 +876,29 @@ impl PanelHost for ServerPanel {
         self.ui = Some(ui);
     }
     fn panel_root(&self, ui: &fresh_ui::Ui<UiMsg>, _: &PanelKey) -> Option<fresh_ui::ElementId> {
-        ui.find_by_key(&crate::view::shell::panel::interior_key(Slot::Pane(LEAF)))
+        ui.find_by_key(&crate::view::shell::panel::interior_key(self.place.slot()))
     }
     fn panel_interior(
         &self,
         ui: &fresh_ui::Ui<UiMsg>,
         _: &PanelKey,
     ) -> Option<fresh_ui::ElementId> {
-        ui.find_by_key(&crate::view::shell::panel::interior_key(Slot::Pane(LEAF)))
+        ui.find_by_key(&crate::view::shell::panel::interior_key(self.place.slot()))
     }
     /// A pane's panel has no keyboard layer of its own: its keys arrive by
-    /// the pane's focus, as the editor's do.
+    /// the pane's focus, as the editor's do. A section's keyboard is its
+    /// interior, as the editor's is.
     fn keyboard_interior(
         &self,
-        _: &fresh_ui::Ui<UiMsg>,
+        ui: &fresh_ui::Ui<UiMsg>,
         _: &PanelKey,
     ) -> Option<fresh_ui::ElementId> {
-        None
+        match self.place {
+            Place::Pane => None,
+            Place::Section => {
+                ui.find_by_key(&crate::view::shell::panel::interior_key(self.place.slot()))
+            }
+        }
     }
     fn lay_out_if_stale(&mut self) {
         let owed = self.stale || self.ui.as_ref().is_some_and(|ui| ui.needs_frame());
@@ -735,11 +915,24 @@ impl PanelHost for ServerPanel {
             compose: None,
             keymap: None,
         };
-        let Some(interior) = pane_panel_interior(&self.registry, &self.key, host) else {
+        let Some(mut interior) = pane_panel_interior(&self.registry, &self.key, host) else {
             return;
         };
-        let root = crate::view::shell::splits::panel_content(LEAF, interior, true);
         let (w, h) = self.size;
+        let root = match self.place {
+            Place::Pane => crate::view::shell::splits::panel_content(LEAF, interior, true),
+            // A section's body as the editor's column describes it, with the
+            // facts the editor's `panel_interior` gives a section: its
+            // keyboard, and its rows as its row budget.
+            Place::Section => {
+                interior.keyboard = self.focused;
+                interior.avail_height = Some(u32::from(h).max(1));
+                crate::view::shell::sidebar::focus_on_press(
+                    SECTION,
+                    crate::view::shell::sidebar::panel_body(SECTION, &interior),
+                )
+            }
+        };
         if let Some(ui) = self.ui.as_mut() {
             ui.frame(root, fresh_ui::Size::new(w, h));
         }
@@ -893,6 +1086,7 @@ mod tests {
                 width: 30,
                 height: 8,
                 theme: "dark".into(),
+                place: String::new(),
             },
             Theme::load_builtin("dark").expect("the dark theme"),
             Arc::new(Config::default()),
@@ -1036,6 +1230,7 @@ mod tests {
                 width: 30,
                 height: 8,
                 theme: "dark".into(),
+                place: String::new(),
             },
             Theme::load_builtin("dark").expect("the dark theme"),
             Arc::new(Config::default()),
@@ -1045,5 +1240,235 @@ mod tests {
             crate::workspace_server::host::error::code_of(&e),
             Code::Unsupported
         );
+    }
+
+    /// A contents tree as `markdown_toc` mounts it: one row per heading.
+    fn outline(titles: &[&str]) -> WidgetSpec {
+        serde_json::from_value(serde_json::json!({
+            "kind": "tree",
+            "key": "toc",
+            "nodes": titles.iter().map(|t| serde_json::json!({
+                "text": {"text": t},
+                "depth": 0,
+                "hasChildren": false,
+            })).collect::<Vec<_>>(),
+            "itemKeys": (0..titles.len()).map(|i| i.to_string()).collect::<Vec<_>>(),
+            "selectedIndex": -1,
+            "expandedKeys": [],
+            "checkable": false,
+            "itemHeight": 1,
+            "cardBorders": false,
+            "toggleOnClick": false,
+            "indentCols": 1,
+        }))
+        .expect("a tree spec")
+    }
+
+    fn mount_section(w: &Widgets, spec: WidgetSpec) -> msg::WidgetFrame {
+        w.mount(
+            1,
+            msg::WidgetMount {
+                plugin: "p".into(),
+                panel: 1,
+                spec,
+                options: Default::default(),
+                width: 24,
+                height: 6,
+                theme: "dark".into(),
+                place: "section".into(),
+            },
+            Theme::load_builtin("dark").expect("the dark theme"),
+            Arc::new(Config::default()),
+        )
+        .expect("mounted as a section")
+    }
+
+    fn focus(w: &Widgets, focused: bool) -> msg::WidgetFrame {
+        w.focus(
+            1,
+            msg::WidgetFocus {
+                plugin: "p".into(),
+                panel: 1,
+                focused,
+            },
+        )
+        .expect("focus")
+    }
+
+    fn section_key(w: &Widgets, key: &str) -> msg::WidgetFrame {
+        w.key(
+            1,
+            msg::WidgetKey {
+                plugin: "p".into(),
+                panel: 1,
+                key: key.into(),
+                mode_bound: false,
+            },
+        )
+        .expect("keyed")
+    }
+
+    fn heard(f: &msg::WidgetFrame, event_type: &str) -> bool {
+        f.events.iter().any(|e| e.event_type == event_type)
+    }
+
+    #[test]
+    fn a_section_is_drawn_as_the_editor_draws_a_sidebar_section() {
+        let w = Widgets::default();
+        let f = mount_section(&w, outline(&["Title", "Second"]));
+        let text = text_of(&f);
+        assert!(text.contains("Title"), "{text}");
+        assert!(text.contains("Second"), "{text}");
+        assert_eq!(f.rows.len(), 6);
+        // Mounted without the keyboard, and nothing said about it.
+        assert_eq!(f.keyboard, None);
+        assert!(f.events.is_empty(), "{:?}", f.events);
+    }
+
+    #[test]
+    fn a_section_takes_the_keyboard_once_and_its_plugin_hears_focus() {
+        let w = Widgets::default();
+        mount_section(&w, outline(&["Title", "Second"]));
+        let f = focus(&w, true);
+        assert!(heard(&f, "focus"), "{:?}", f.events);
+        assert_eq!(f.keyboard, Some(true));
+        // Taking what it has changes nothing, and says nothing.
+        let again = focus(&w, true);
+        assert!(again.events.is_empty(), "{:?}", again.events);
+        assert_eq!(again.keyboard, None);
+        let f = focus(&w, false);
+        assert!(heard(&f, "blur"), "{:?}", f.events);
+        assert_eq!(f.keyboard, Some(false));
+    }
+
+    #[test]
+    fn a_focused_section_browses_with_the_arrows_and_leaves_on_esc() {
+        let w = Widgets::default();
+        mount_section(&w, outline(&["Title", "Second", "Third"]));
+        focus(&w, true);
+        let down = section_key(&w, "Down");
+        assert!(down.consumed);
+        // An arrow's `select` is untagged: only a click says `via`.
+        let select = down
+            .events
+            .iter()
+            .find(|e| e.widget_key == "toc" && e.event_type == "select")
+            .unwrap_or_else(|| panic!("no select: {:?}", down.events));
+        assert!(select.payload.get("via").is_none(), "{select:?}");
+        // Esc gives the keyboard up, as a section's does in the editor.
+        let esc = section_key(&w, "Esc");
+        assert!(esc.consumed);
+        assert!(heard(&esc, "blur"), "{:?}", esc.events);
+        assert_eq!(esc.keyboard, Some(false));
+    }
+
+    #[test]
+    fn a_press_on_a_sections_row_is_a_click_select() {
+        let w = Widgets::default();
+        let f = mount_section(&w, outline(&["Title", "Second"]));
+        let (x, y) = find(&f, "Second");
+        let press = |kind: &str| msg::WidgetPointer {
+            plugin: "p".into(),
+            panel: 1,
+            input: msg::PointerInput {
+                kind: kind.into(),
+                x,
+                y,
+                clicks: 1,
+                ..Default::default()
+            },
+        };
+        let mut events = w.pointer(1, press("press")).expect("pressed").events;
+        events.extend(w.pointer(1, press("release")).expect("released").events);
+        let select = events
+            .iter()
+            .find(|e| e.event_type == "select")
+            .unwrap_or_else(|| panic!("no select: {events:?}"));
+        assert_eq!(select.payload.get("via"), Some(&serde_json::json!("click")));
+        assert_eq!(select.payload.get("index"), Some(&serde_json::json!(1)));
+    }
+
+    #[test]
+    fn a_closed_section_is_its_plugins_cancel_and_goes() {
+        let w = Widgets::default();
+        mount_section(&w, outline(&["Title"]));
+        let f = w
+            .close(
+                1,
+                msg::WidgetClose {
+                    plugin: "p".into(),
+                    panel: 1,
+                },
+            )
+            .expect("closed");
+        assert!(heard(&f, "cancel"), "{:?}", f.events);
+        assert!(f.closed);
+        let gone = w.focus(
+            1,
+            msg::WidgetFocus {
+                plugin: "p".into(),
+                panel: 1,
+                focused: true,
+            },
+        );
+        assert_eq!(
+            crate::workspace_server::host::error::code_of(&gone.expect_err("gone")),
+            Code::NotFound
+        );
+    }
+
+    #[test]
+    fn a_panes_panel_has_no_keyboard_or_close_of_its_own() {
+        let w = Widgets::default();
+        mount(&w, button("Save"));
+        let focus = w.focus(
+            1,
+            msg::WidgetFocus {
+                plugin: "p".into(),
+                panel: 7,
+                focused: true,
+            },
+        );
+        assert_eq!(
+            crate::workspace_server::host::error::code_of(&focus.expect_err("refused")),
+            Code::Unsupported
+        );
+        let close = w.close(
+            1,
+            msg::WidgetClose {
+                plugin: "p".into(),
+                panel: 7,
+            },
+        );
+        assert_eq!(
+            crate::workspace_server::host::error::code_of(&close.expect_err("refused")),
+            Code::Unsupported
+        );
+    }
+
+    #[test]
+    fn a_place_not_hosted_is_refused_by_name() {
+        let w = Widgets::default();
+        let refused = w.mount(
+            1,
+            msg::WidgetMount {
+                plugin: "p".into(),
+                panel: 7,
+                spec: button("Save"),
+                options: Default::default(),
+                width: 30,
+                height: 8,
+                theme: "dark".into(),
+                place: "floating".into(),
+            },
+            Theme::load_builtin("dark").expect("the dark theme"),
+            Arc::new(Config::default()),
+        );
+        let e = refused.expect_err("a floating panel is not hosted");
+        assert_eq!(
+            crate::workspace_server::host::error::code_of(&e),
+            Code::Unsupported
+        );
+        assert!(e.to_string().contains("floating"), "{e}");
     }
 }
