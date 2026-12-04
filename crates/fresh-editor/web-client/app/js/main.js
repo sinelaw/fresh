@@ -526,7 +526,7 @@ async function main() {
   // remembering the layout, the status bar, and saying something.
   const filesEditor /*: FileOpeningEditor */ = {
     loadFile: (path) => app.loadFile(path),
-    activePane: () => app.activePane,
+    fileTarget: () => app.fileTarget(),
     pushHistory: (v) => { app.pushHistory(v, v.primary.pos); },
     showBufferIn: (pane, b, place, o) => app.showBufferIn(pane, b, place, o),
     gotoLineIn: (v, line, col) => app.gotoLineIn(v, line, col, false),

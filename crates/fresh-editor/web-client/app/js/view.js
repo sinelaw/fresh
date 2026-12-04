@@ -372,6 +372,11 @@ export class Pane {
     /** this.editor: PaneEditor */
     this.editor = editor;
     this.id = nextPaneId++;
+    // Whether it is the utility dock (the split the plugins' panels that
+    // ask for it share, as the editor's `SplitRole::UtilityDock`): a file
+    // opened while it is active goes to another split (`App.fileTarget`).
+    /** this.dock: Boolean */
+    this.dock = false;
     this.views = []; // tabs
     this.shown = []; // the view shown: one of `views`, or none
     this.unfollow = new Map(); // each view's unfollow of its buffer's edits

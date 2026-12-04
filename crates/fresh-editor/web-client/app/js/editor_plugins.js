@@ -652,10 +652,6 @@ export class EditorPlugins {
     // panel id -> its buffer's id.
     /** this.panelIds: Map<String, Number> */
     this.panelIds = new Map();
-    // The utility dock (`role: "utility_dock"`): the split the panels that
-    // ask for it share (a list of at most one; gone with its split).
-    /** this.dock: Pane[] */
-    this.dock = [];
     // The contexts the plugins set (`setContext`): a command registered
     // in one is listed while it is set, or while the focused buffer's mode
     // is of its name, as the editor lists it.
@@ -1722,8 +1718,7 @@ export class EditorPlugins {
       return created(b.id, p.id);
     };
     const docked = o.role === "utility_dock";
-    this.dock = this.dock.filter((p) => ed.panes().includes(p));
-    for (const p of docked ? this.dock : []) {
+    for (const p of docked ? ed.panes().filter((x) => x.dock).slice(0, 1) : []) {
       const b = make();
       p.show(b, false);
       ed.focusPane(p);
@@ -1745,7 +1740,7 @@ export class EditorPlugins {
     const dir = o.direction === "vertical" ? "h" : "v";
     const b = make();
     const p = ed.splitAt(docked ? [] : [ed.activePane()], dir, orNull(o.ratio) ?? 0.5, o.before === true, [b]);
-    if (docked) this.dock = [p];
+    p.dock = docked;
     return shown(p, b);
   }
 

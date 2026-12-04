@@ -389,6 +389,9 @@ export class App {
     const pane = new Pane(c.paneEditor);
     this.layoutTree = leaf(pane);
     this.activePane = pane;
+    // The splits by when they were last made active, the latest first.
+    /** this.focusOrder: Pane[] */
+    this.focusOrder = [pane];
   }
 
   // Wire the parts up, load the plugins and put the workspace's layout back.
@@ -675,11 +678,24 @@ export class App {
   // Split `p` made the active one, with the keyboard.
   /** method focusPane(p: Pane) => Undefined */
   focusPane(p) { this.makeActive(p, true); }
+  // The split a file opens in: the active one, unless that is the utility
+  // dock, which holds the plugins' panels and not files — then the split
+  // last active that is not, else the first that is not (as the editor's
+  // `redirect_active_split_away_from_dock_if_needed`).
+  /** method fileTarget() => Pane */
+  fileTarget() {
+    const p = this.activePane;
+    if (!p.dock) return p;
+    const live = this.panes();
+    return [...this.focusOrder.filter((x) => live.includes(x)), ...live].find((x) => !x.dock) ?? p;
+  }
   /** method makeActive(p: Pane, keyboard: Boolean) => Undefined */
   makeActive(p, keyboard) {
     this.scrollDriver = [];
     const changed = this.activePane !== p;
     this.activePane = p;
+    const live = this.panes();
+    this.focusOrder = [p, ...this.focusOrder.filter((x) => x !== p && live.includes(x))];
     this.chrome.mark();
     if (keyboard) this.giveKeyboard(p);
     // A maximized split gives way to the one focused.
