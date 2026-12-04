@@ -1701,4 +1701,45 @@
  *   | {ev: "fs.changed", watch: Number, path: String}
  *   | {ev: "workspace.trusted", lsp: String[]}
  *   | {ev: "settings.changed"}
+ *   | SearchFoundEvent
  */
+
+// A project search's match, as the editor's `GrepMatch` (`bufferId`: the
+// server's document id in an event, this client's buffer id in `take()`;
+// 0 when the file is not open).
+/** type GrepMatch = {
+ *   file: String, bufferId: Number, byteOffset: Number, length: Number,
+ *   line: Number, column: Number, context: String, contextOffset: Number,
+ * } */
+// Matches of a client's search `search` (`search.begin`), the last batch
+// with `done`.
+/** type SearchFoundEvent = {
+ *   ev: "search.found",
+ *   search: Number,
+ *   matches: GrepMatch[],
+ *   done: Boolean,
+ *   truncated: Boolean,
+ *   error: String | Null,
+ * } */
+// A search's matches not yet taken, and how it ended.
+/** type SearchFound = {
+ *   matches: GrepMatch[],
+ *   done: Boolean,
+ *   truncated: Boolean,
+ *   error: String | Null,
+ * } */
+// `beginSearch`'s options, as a plugin gives them.
+/** type SearchOptions = {
+ *   fixedString: Boolean | Undefined, caseSensitive: Boolean | Undefined, wholeWords: Boolean | Undefined,
+ *   maxResults: Number | Undefined, fileGlob: String | Undefined, sourceBufferId: Number | Undefined, bufferId: Number | Undefined,
+ * } */
+/** type SearchTake = {
+ *   matches: GrepMatch[],
+ *   done: Boolean,
+ *   truncated: Boolean,
+ *   error: String | Undefined,
+ * } */
+/** type SearchHandle = {searchId: Number, take: () => SearchTake, cancel: () => Undefined} */
+// `replaceInFile`'s regex: the search the matches came from.
+/** type ReplaceRegex = {pattern: String, caseSensitive: Boolean, wholeWords: Boolean} */
+/** type ReplaceResult = {replacements: Number, bufferId: Number} */

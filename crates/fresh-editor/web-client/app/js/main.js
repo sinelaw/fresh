@@ -430,6 +430,7 @@ async function main() {
     run: (id, arg) => app.run(id, arg),
     addCommand: (id, c) => { app.commands.set(id, c); },
     removeCommand: (id) => { app.commands.delete(id); },
+    bufferOfDoc: (doc) => found(app.docs.get(doc)),
     distributeSplitsEvenly: () => { distributeEvenly(app.layoutTree); app.relayout(); },
     setModeKeys: (mode, keys) => { app.modes.set(mode, keys); },
     setReadOnly: (mode, on) => { if (on) app.readOnlyModes.add(mode); else app.readOnlyModes.delete(mode); },

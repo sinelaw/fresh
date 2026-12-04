@@ -2004,6 +2004,67 @@ fn default_max() -> usize {
     5000
 }
 
+/// Start the editor's project search (a plugin's `beginSearch`) as the
+/// client's search `search`: its matches come as `search.found` events
+/// (`{search, matches, done, truncated, error}`, each match as the
+/// editor's `GrepMatch`, `bufferId` the document's id), the last with
+/// `done`. With `doc`, only that document is searched, as it is. Open
+/// documents with unsaved edits are searched as they are; `source_doc`'s go
+/// first. `max` 0 finds every match.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchBegin {
+    pub search: u64,
+    pub pattern: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub fixed: bool,
+    #[serde(default, deserialize_with = "null_default")]
+    pub case: bool,
+    #[serde(default, deserialize_with = "null_default")]
+    pub whole: bool,
+    #[serde(default, deserialize_with = "null_default")]
+    pub max: usize,
+    /// Comma-separated globs a file's relative path must match; empty for
+    /// every file.
+    #[serde(default, deserialize_with = "null_default")]
+    pub glob: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_doc: Option<u64>,
+}
+request!(SearchBegin, "search.begin", Empty);
+
+/// Stop the client's search `search`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchCancel {
+    pub search: u64,
+}
+request!(SearchCancel, "search.cancel", Empty);
+
+/// Each match of `pattern` (a regex, as a search found it) at `matches`
+/// (`[offset, length]`) in document `doc` at log version `version`, its
+/// `replacement` template expanded (`$1`, `${name}`, `\n`) by the
+/// editor's own expansion: a plugin's `replaceInFile` with `regex`.
+/// Refused when the document has moved past `version`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocExpand {
+    pub doc: u64,
+    pub version: u64,
+    pub pattern: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub case: bool,
+    #[serde(default, deserialize_with = "null_default")]
+    pub whole: bool,
+    pub matches: Vec<(usize, usize)>,
+    pub replacement: String,
+}
+request!(DocExpand, "doc.expand", Expanded);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Expanded {
+    pub texts: Vec<String>,
+}
+
 // ---- processes and terminals ---------------------------------------------
 
 /// Run `program` with `args` in `cwd` (default: the workspace's root); its

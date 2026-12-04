@@ -1,7 +1,7 @@
 // The editor's own plugins (crates/fresh-editor/plugins), run in the
 // browser on the editor's plugin API (app/js/editor_plugins.js).
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, expect, useServer, Editor } from "./fixtures.mjs";
 
@@ -25,6 +25,8 @@ const server = useServer({
   "live.txt": "alpha\nbeta\ngamma\n",
   // git_explorer's badges: a file changed on disk by its test, in a folder.
   "badges/changed.txt": "one\n",
+  // search_replace's regex Replace All.
+  "replace-me.txt": "alpha zebrafish one\nbeta zebrafish two\n",
   "composed.md": "# Title\n\nSome *text*.\n\n| Name | Qty |\n| :--- | ---: |\n| apple | 3 |\n\nThe end.\n",
   // Setext headings, a nested list and a paragraph long enough to wrap.
   "structure.md": `Title\n=====\n\nSub\n---\n\n- one\n  - two\n    - three\n- four\n\n${"wrapping words ".repeat(60).trim()}\n\nEnd.\n`,
@@ -124,6 +126,24 @@ test("merge_conflict resolves a conflicted file in three even splits: OURS, RESU
     spawnSync("git", ["update-index", "--force-remove", name], { cwd: server().project });
     spawnSync("rm", ["-f", join(server().project, name)]);
   }
+});
+
+test("search_replace finds the project's matches with the server's search, and Replace All expands a regex template and saves the file", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await ed.open("replace-me.txt");
+  await ed.command("Search and Replace in Project");
+  await ed.press("Alt+r");
+  await ed.type("(\\w+) zebrafish");
+  await expect(page.locator(".pane").filter({ hasText: "*Search/Replace*" })).toContainText("(2 matches / 1 files)");
+  await ed.press("Tab");
+  await ed.type("$1 pin");
+  await ed.press("Alt+Enter");
+  // Its confirmation, then the replace.
+  await expect(page.locator("body")).toContainText("Replace 2 match(es) in 1 file(s)?");
+  await ed.press("Enter");
+  await expect(ed.status).toHaveText("Replaced 2 occurrences in 1 files");
+  await expect.poll(() => readFileSync(join(server().project, "replace-me.txt"), "utf8")).toBe("alpha pin one\nbeta pin two\n");
+  expect(ed.consoleErrors).toEqual([]);
 });
 
 test("goto_with_selection's command sets the mark, then asks for the line", async ({ page }) => {

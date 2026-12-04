@@ -45,7 +45,7 @@ const PICTURE_ORDER = -2147483648;
 
 // The editor's plugins that run here.
 /** const RUNS: Set<String> */
-export const RUNS = new Set(["welcome_screen", "git_explorer", "merge_conflict", "git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel", "git_log", "compare_files", "code-tour", "markdown_compose", "markdown_toc", "image_viewer", "audit_mode", "live_diff", "workboard"]);
+export const RUNS = new Set(["welcome_screen", "git_explorer", "merge_conflict", "search_replace", "git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel", "git_log", "compare_files", "code-tour", "markdown_compose", "markdown_toc", "image_viewer", "audit_mode", "live_diff", "workboard"]);
 
 // The window a plugin runs in: the workspace this client views (the
 // editor's windows are the server's workspaces). Plugins run only in one.
@@ -601,6 +601,7 @@ function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${f
  *   run: (String, CommandArg) => Promise<Undefined>,
  *   addCommand: (String, Command) => Undefined,
  *   removeCommand: (String) => Undefined,
+ *   bufferOfDoc: (Number) => Buffer[],
  *   distributeSplitsEvenly: () => Undefined,
  *   setModeKeys: (String, ModeKey[]) => Undefined,
  *   setReadOnly: (String, Boolean) => Undefined,
@@ -621,6 +622,10 @@ export class EditorPlugins {
     // `unregisterCommand`.
     /** this.commandIds: Map<String, String> */
     this.commandIds = new Map();
+    // The project searches started (`beginSearch`), by id, until drained.
+    /** this.searches: Map<Number, SearchFound> */
+    this.searches = new Map();
+    this.lastSearch = 0;
     // A status bar element's value for each buffer: token -> buffer id -> text.
     this.statusValues = new Map();
     // watch handle -> {plugin, path, stop}.
@@ -848,6 +853,93 @@ export class EditorPlugins {
   applyNow(plugin, what, f) {
     if (this.busy === 0) f();
     else this.apply(plugin, what, async () => { f(); });
+  }
+
+  // A project search's handle (`beginSearch`): its matches as the server
+  // sends them (`searchFound`), each attributed to this client's buffer of
+  // the document the server names (0: none here). `defaultMax` when the
+  // options give none.
+  /** method beginSearch(
+   *   pattern: String,
+   *   o: SearchOptions | Undefined,
+   *   defaultMax: Number,
+   * ) => SearchHandle */
+  beginSearch(pattern, o, defaultMax) {
+    const ed = this.editor;
+    const id = ++this.lastSearch;
+    /** const s: SearchFound */
+    const s = { matches: [], done: false, truncated: false, error: null };
+    this.searches.set(id, s);
+    /** const replica: (Number) => Replica */
+    const replica = (bufferId) => {
+      for (const b of found(ed.buffer(bufferId))) {
+        for (const f of b.file) return f;
+        throw new Error(`beginSearch: ${b.name} is not a file`);
+      }
+      throw new Error(`beginSearch: buffer ${bufferId} is not open`);
+    };
+    const bufferId = o?.bufferId ?? 0;
+    const one = bufferId !== 0 ? [replica(bufferId)] : [];
+    const source = bufferId !== 0 ? [] : found(ed.buffer(o?.sourceBufferId ?? 0)).flatMap((b) => b.file);
+    const start = async () => {
+      for (const f of [...one, ...source]) await whenSynced(f);
+      await rpc("search.begin", {
+        search: id, pattern, fixed: o?.fixedString ?? true, case: o?.caseSensitive ?? true, whole: o?.wholeWords ?? false,
+        max: o?.maxResults || defaultMax, glob: o?.fileGlob ?? "", doc: one.at(0)?.doc ?? null, source_doc: source.at(0)?.doc ?? null,
+      });
+    };
+    start().catch((e) => { s.error = failure(e); s.done = true; });
+    /** const take: () => SearchTake */
+    const take = () => {
+      const matches = s.matches.splice(0).map((m) => ({ ...m, bufferId: m.bufferId === 0 ? 0 : ed.bufferOfDoc(m.bufferId).at(0)?.id ?? 0 }));
+      if (s.done) this.searches.delete(id);
+      return { matches, done: s.done, truncated: s.truncated, error: s.error ?? undefined };
+    };
+    /** const cancel: () => Undefined */
+    const cancel = () => {
+      if (s.done) return;
+      s.done = true;
+      rpc("search.cancel", { search: id }).catch((e) => { ed.report(`search: ${failure(e)}`); });
+    };
+    return { searchId: id, take, cancel };
+  }
+  // A search's matches from the server (`search.found`).
+  /** method searchFound(ev: SearchFoundEvent) => Undefined */
+  searchFound(ev) {
+    for (const s of found(this.searches.get(ev.search))) {
+      s.matches.push(...ev.matches);
+      if (ev.done) { s.done = true; s.truncated = ev.truncated; s.error = ev.error; }
+    }
+  }
+  // `replaceInFile`: the replace made in the file's buffer and saved; how
+  // many matches it replaced, and in which buffer.
+  /** method replaceInFile(
+   *   path: String,
+   *   matches: Number[][],
+   *   replacement: String,
+   *   bufferId: Number | Null,
+   *   regex: ReplaceRegex | Null,
+   * ) => Promise<ReplaceResult> */
+  async replaceInFile(path, matches, replacement, bufferId, regex) {
+    const ed = this.editor;
+    if (matches.length === 0) return { replacements: 0, bufferId: 0 };
+    const given = bufferId === null || bufferId === 0 ? [] : found(ed.buffer(bufferId));
+    const b = given.at(0) ?? await ed.loadFile(path);
+    if (b.readOnly) throw new Error(`${path} is read-only`);
+    const f = b.file.at(0);
+    if (f === undefined) throw new Error(`${b.name} is not a file`);
+    await whenSynced(f);
+    const version = f.version;
+    // From the end backwards: each edit leaves the earlier offsets as
+    // they were.
+    const sorted = [...matches].sort((x, y) => y[0] - x[0]);
+    const texts = regex === null ? sorted.map((_m) => replacement)
+      : (await rpc("doc.expand", { doc: f.doc, version, pattern: regex.pattern, case: regex.caseSensitive, whole: regex.wholeWords, matches: sorted, replacement })).texts;
+    if (!synced(f) || f.version !== version) throw new Error(`${path} changed while its replacements were made: search again`);
+    ed.applyEdit(b, sorted.flatMap((m, i) => [...(m[1] > 0 ? [delOp(m[0], m[1])] : []), ...(texts[i] !== "" ? [insOp(m[0], texts[i])] : [])]));
+    await ed.saveBuffer(b, false);
+    ed.dropIfUnshown(b);
+    return { replacements: sorted.length, bufferId: b.id };
   }
 
   // A plugin's file-explorer entries given to the server (`send`), in
@@ -2367,6 +2459,20 @@ export class EditorPlugins {
         }
         return false;
       },
+      // The editor's project search, run by the server (`search.begin`):
+      // its matches come as `search.found` events and `take()` drains them.
+      // With `bufferId`, that buffer's document as the server has it once
+      // this client's edits are sequenced (a plugin's buffer, which has no
+      // document there, is refused).
+      beginSearch: (pattern, opts) => this.beginSearch(pattern, opts, 10000),
+      // The plugin's marker `key` as it is now (none: no such marker).
+      getMarker: (bufferId, key) => found(ed.buffer(bufferId)).flatMap((b) => b.decor.pluginMarker(`${plugin}:${key}`))
+        .map((m) => ({ id: key, start: m.start, end: m.end, payload: m.payload })).at(0) ?? null,
+      // The matches (`[offset, length]`) in a file's buffer replaced, as one
+      // edit and one undo step, and the file saved. The file is opened
+      // (not shown) when no buffer has it. With `regex`, the replacement is
+      // a template expanded per match by the server (`doc.expand`).
+      replaceInFile: (path, matches, replacement, bufferId, regex) => this.replaceInFile(path, matches, replacement, orNull(bufferId), orNull(regex)),
       // A file picked with the editor's own file browser, as the server
       // hosts it: folder by folder from `directory` (relative: under the
       // workspace's root; none: the active file's folder), hidden files

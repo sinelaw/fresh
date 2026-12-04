@@ -34,6 +34,7 @@ pub mod recovery;
 pub mod registry;
 pub mod root;
 pub mod scratch;
+pub mod search;
 pub mod session_config;
 pub mod settings;
 pub mod skins;

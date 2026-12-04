@@ -142,6 +142,8 @@ pub struct Workspace {
     watches: process::Watches,
     /// Diff baselines kept for clients that ask (`baseline.*`).
     baselines: crate::workspace_server::host::baselines::Baselines,
+    /// Project searches clients started (`search.begin`).
+    searches: crate::workspace_server::host::search::Searches,
     lsp: lsp::Lsp,
     trusted: AtomicBool,
     diags: DiagCounts,
@@ -237,6 +239,7 @@ impl Workspace {
                 procs: process::Procs::default(),
                 watches: process::Watches::default(),
                 baselines: Default::default(),
+                searches: Default::default(),
                 trusted: AtomicBool::new(trusted),
                 diags,
                 attention: Mutex::new(None),
@@ -705,6 +708,186 @@ impl Workspace {
     /// Matches of a project search in the documents with unsaved edits,
     /// searched as they are (the editor's open-buffer search,
     /// [`docs::BufferSearch`]), by their files' paths.
+    /// `search.begin`: the editor's project search (`beginSearch`), its
+    /// matches sent to `client` as they come. As the editor's: an open
+    /// document with unsaved edits is searched as it is (the source one's
+    /// matches first), a clean one on disk with its matches attributed to
+    /// it; with `doc`, only that document. A search that cannot start (a
+    /// bad pattern) ends at once with the error.
+    fn begin_search(&self, client: u64, r: msg::SearchBegin) {
+        use crate::services::project_search::{
+            grep_match, project_search, rooted_like_the_walk, search_file_glob_matches,
+            ProjectSearch,
+        };
+        use crate::workspace_server::host::authority::runtime;
+        use fresh_core::api::{GrepMatch, SearchHandleState};
+        use fresh_editor_core::model::host_path::AsHostPath;
+        let handle = Arc::new(SearchHandleState::new());
+        let finish = |error: Option<String>| {
+            let mut state = handle.state.lock().unwrap();
+            state.done = true;
+            state.error = error;
+        };
+        let max = if r.max == 0 { usize::MAX } else { r.max };
+        let opts = crate::model::filesystem::FileSearchOptions {
+            fixed_string: r.fixed,
+            case_sensitive: r.case,
+            whole_word: r.whole,
+            max_matches: max,
+        };
+        let root = self.ws.root.clone();
+        let fs = self.ws.fs();
+        match opts.query(&r.pattern) {
+            _ if r.pattern.is_empty() => finish(None),
+            Err(e) => finish(Some(format!("Invalid regex: {e}"))),
+            Ok(query) => {
+                // A document's name in the matches: as the walk names it.
+                let file_of = |d: &docs::Doc| {
+                    d.origin.path().map_or("[No Name]".to_string(), |p| {
+                        rooted_like_the_walk(p, &root, &*fs)
+                            .to_string_lossy()
+                            .into_owned()
+                    })
+                };
+                // Its matches as it is now (one more than kept: a capped
+                // search is told from one that found exactly `limit`).
+                let found_in = |d: &mut docs::Doc, limit: usize| -> Vec<GrepMatch> {
+                    let file = file_of(d);
+                    let mut search = crate::model::buffer::BufferSearch::new(
+                        query.clone(),
+                        None,
+                        true,
+                        limit,
+                        &d.buffer,
+                    );
+                    if let Err(e) = search.run(&mut d.buffer, None) {
+                        tracing::warn!("Project search of {file} failed: {e}");
+                    }
+                    let id = d.id as usize;
+                    search
+                        .into_found()
+                        .into_iter()
+                        .map(|m| grep_match(&file, id, m))
+                        .collect()
+                };
+                let mut docs = self.docs.lock().unwrap();
+                if let Some(id) = r.doc {
+                    match docs.get(id) {
+                        Ok(d) => {
+                            let mut found = found_in(d, max.saturating_add(1));
+                            let mut state = handle.state.lock().unwrap();
+                            state.truncated = found.len() > max;
+                            found.truncate(max);
+                            state.total_seen += found.len();
+                            state.pending.extend(found);
+                            state.done = true;
+                        }
+                        Err(e) => finish(Some(e.to_string())),
+                    }
+                } else {
+                    let style = fs.style();
+                    let shown =
+                        |path: &Path| match path.as_host().under(style).rel_to(root.as_host()) {
+                            Some(rel) => rel,
+                            None => path.to_string_lossy().into_owned(),
+                        };
+                    let mut open_paths = std::collections::HashSet::new();
+                    let mut clean_buffers = HashMap::new();
+                    let (mut source_result, mut source_file, mut open_results) =
+                        (None, None, Vec::new());
+                    let ids: Vec<u64> = docs.docs.keys().copied().collect();
+                    for id in ids {
+                        let Ok(d) = docs.get(id) else { continue };
+                        let is_source = r.source_doc == Some(id);
+                        let path = d.origin.path().map(Path::to_path_buf);
+                        let name = path.as_deref().map_or("[No Name]".to_string(), &shown);
+                        if !search_file_glob_matches(&r.glob, &name) {
+                            continue;
+                        }
+                        match &path {
+                            Some(path) if !d.buffer.is_modified() => {
+                                clean_buffers
+                                    .insert(path.clone(), fresh_core::BufferId(id as usize));
+                                if is_source {
+                                    source_file = Some(path.clone());
+                                }
+                                continue;
+                            }
+                            None if !is_source => continue,
+                            _ => {}
+                        }
+                        let (reply, receiver) = tokio::sync::oneshot::channel();
+                        drop(reply.send(found_in(d, max)));
+                        if is_source {
+                            source_result = Some(receiver);
+                        } else {
+                            open_results.push(receiver);
+                        }
+                        if let Some(path) = path {
+                            open_paths.insert(path);
+                        }
+                    }
+                    drop(docs);
+                    project_search(
+                        runtime(),
+                        Arc::clone(&fs),
+                        ProjectSearch {
+                            pattern: r.pattern.clone(),
+                            opts,
+                            max_results: max,
+                            file_glob: r.glob.clone(),
+                            root: root.clone(),
+                            spawner: self.ws.authority.editor().process_spawner.clone(),
+                            custom_ignore: self.custom_ignore.clone(),
+                            source_file,
+                            open_paths,
+                            source_result,
+                            open_results,
+                            clean_buffers,
+                        },
+                        Arc::clone(&handle),
+                    );
+                }
+            }
+        }
+        self.searches
+            .forward(self.room.clone(), client, r.search, handle);
+    }
+
+    /// `doc.expand`: each match's replacement, its template expanded
+    /// against the document's text by the editor's own expansion.
+    fn expand(&self, r: msg::DocExpand) -> Result<msg::Expanded> {
+        let opts = crate::model::filesystem::FileSearchOptions {
+            fixed_string: false,
+            case_sensitive: r.case,
+            whole_word: r.whole,
+            max_matches: usize::MAX,
+        };
+        let re = opts
+            .query(&r.pattern)
+            .map_err(|e| err(Code::BadRequest, format!("Invalid regex: {e}")))?
+            .regex;
+        let mut docs = self.docs.lock().unwrap();
+        let d = docs.get(r.doc)?;
+        if d.version != r.version {
+            fail!(
+                BadRequest,
+                "document {} moved past version {}: search it again",
+                r.doc,
+                r.version
+            );
+        }
+        let texts = r
+            .matches
+            .iter()
+            .map(|&(offset, len)| {
+                d.buffer
+                    .expand_replacement(&re, offset, len, &r.replacement)
+            })
+            .collect::<anyhow::Result<Vec<String>>>()?;
+        Ok(msg::Expanded { texts })
+    }
+
     fn search_open_docs(
         &self,
         query: &str,
@@ -953,6 +1136,20 @@ impl Workspace {
                     r.max,
                     &open,
                 )?
+            }
+            "search.begin" => {
+                let r: msg::SearchBegin = args(op, m)?;
+                self.begin_search(client, r);
+                json!(msg::Empty {})
+            }
+            "search.cancel" => {
+                let r: msg::SearchCancel = args(op, m)?;
+                self.searches.cancel(client, r.search);
+                json!(msg::Empty {})
+            }
+            "doc.expand" => {
+                let r: msg::DocExpand = args(op, m)?;
+                json!(self.expand(r)?)
             }
             "fs.watch" => {
                 let r: msg::FsWatch = args(op, m)?;
@@ -2421,6 +2618,7 @@ impl Workspace {
 
     /// A client's event stream ended: what it opened is released.
     pub fn drop_client(&self, client: u64) {
+        self.searches.drop_client(client);
         self.watches.drop_client(client);
         self.baselines.drop_client(client);
         self.procs.drop_client(client);

@@ -244,7 +244,7 @@ impl Default for IgnorePatterns {
 /// `file_explorer.custom_ignore_patterns`, read as `.gitignore` lines relative
 /// to a root. The explorer and Quick Open both match with it, so a pattern
 /// means the same thing in each.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct CustomIgnore {
     root: PathBuf,
     matcher: Option<Gitignore>,

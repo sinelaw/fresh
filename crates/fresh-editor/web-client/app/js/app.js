@@ -1765,6 +1765,7 @@ export class App {
       else this.placeDiagnostics(b, ev);
       return;
     }
+    if (ev.ev === "search.found") { this.editorPlugins.searchFound(ev); return; }
     if (ev.ev === "term.data") { this.terminals.onEvent(ev); return; }
     if (ev.ev === "term.exit") { this.terminals.onEvent(ev); return; }
     if (ev.ev === "term.size") { this.terminals.onEvent(ev); return; }
