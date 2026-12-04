@@ -4,7 +4,9 @@
 //!
 //! Two panes showing different texts (a comparison) map a line of one to the
 //! other through the anchors that pair their lines
-//! ([`map_through_anchors`]). Two panes showing the same text laid out
+//! ([`map_through_anchors`]); unwrapped, they go row for row, the filler
+//! rows that keep their matching lines level counted ([`flat_partner_top`]).
+//! Two panes showing the same text laid out
 //! differently (markdown's source beside its rendered document) are lined up
 //! in visual rows ([`partner_top`]): each pane's rows per line, its top row,
 //! its height, and which of them leads say where the other's top goes. A
@@ -31,6 +33,81 @@ pub fn map_through_anchors(
     match anchors.into_iter().find(|(this, _)| *this > line) {
         Some((_, next)) => mapped.min(next.max(to)),
         None => mapped,
+    }
+}
+
+/// The partner's top row for a comparison's pane whose top row is `top`: two
+/// panes showing different texts, each drawing one row per line plus its
+/// virtual lines' rows, where filler rows (virtual lines) keep the lines that
+/// match level. Rows count the fillers, so a pane's top can be one of them.
+///
+/// `anchors` pair the rows the two sides' anchored lines' text is drawn on
+/// (a layout's [`FlatLines::text_row`]), each `(this side, other side)`,
+/// ordered by this side; `other_rows` is the partner's rows in all. From the
+/// last anchor at or above `top` the partner moves row for row (with no
+/// anchor above, from the top of both), never past the next anchor's row
+/// ([`map_through_anchors`], in rows). Fillers that keep the panes level make
+/// that the same row in both.
+///
+/// The two sides can end a row apart — one file ends with a newline, so it
+/// has an empty last line the other lacks — and both at their last page
+/// would then stand a row out of step. So the partner goes where the rows
+/// say, past its own last page if it must (blank rows below its end), so
+/// long as a row of it stays in view.
+pub fn flat_partner_top(
+    anchors: impl Iterator<Item = (usize, usize)> + Clone,
+    top: usize,
+    other_rows: usize,
+) -> usize {
+    map_through_anchors(anchors, top).min(other_rows.saturating_sub(1))
+}
+
+/// An unwrapped pane's rows given line by line (the web client's): each
+/// line's rows — the virtual lines drawn above its text, its text, those
+/// drawn below it — and how many of them are above its text. A line drawn
+/// as part of the one above it takes none.
+pub struct FlatLines {
+    rows: LineRows,
+    above: Vec<u32>,
+}
+
+impl FlatLines {
+    /// From each line's `(rows, rows above its text)`.
+    pub fn new(lines: &[(u32, u32)]) -> Self {
+        let rows: Vec<u32> = lines.iter().map(|(rows, _)| *rows).collect();
+        FlatLines {
+            rows: LineRows::new(&rows),
+            above: lines.iter().map(|(_, above)| *above).collect(),
+        }
+    }
+
+    /// The rows of the whole text.
+    pub fn total_rows(&self) -> usize {
+        self.rows.total_rows() as usize
+    }
+
+    /// The row `line`'s text is drawn on (past the last line: the end).
+    pub fn text_row(&self, line: usize) -> usize {
+        let first = self.rows.line_first_row(line);
+        let above = self
+            .above
+            .get(line)
+            .copied()
+            .unwrap_or(0)
+            .min(self.rows.line_rows(line).saturating_sub(1));
+        (first + above) as usize
+    }
+
+    /// The line `row` belongs to, and how many of its rows are above `row`
+    /// (below the last row: the last line's last row).
+    pub fn locate(&self, row: usize) -> (usize, usize) {
+        let row = u32::try_from(row).unwrap_or(u32::MAX);
+        let line = self.rows.line_of_row(row);
+        let first = self.rows.line_first_row(line);
+        let into = row
+            .saturating_sub(first)
+            .min(self.rows.line_rows(line).saturating_sub(1));
+        (line, into as usize)
     }
 }
 
@@ -274,6 +351,71 @@ mod tests {
         assert_eq!(map(9), 6);
         // No anchors: line for line.
         assert_eq!(map_through_anchors(std::iter::empty(), 7), 7);
+    }
+
+    #[test]
+    fn a_comparison_goes_row_for_row_through_its_fillers() {
+        // The right side has three lines (3..6) the left lacks: the left
+        // draws three filler rows below its line 2 for them. compare_files
+        // anchors the line after the change on each side.
+        let mut left_lines = vec![(1, 0); 10];
+        left_lines[2] = (4, 0);
+        let left = FlatLines::new(&left_lines);
+        let right = FlatLines::new(&[(1, 0); 13]);
+        assert_eq!(left.total_rows(), 13);
+        assert_eq!(left.text_row(3), 6);
+        let line_anchors = [(3usize, 6usize)];
+        let rows = |this: &FlatLines, other: &FlatLines, flip: bool| {
+            line_anchors
+                .iter()
+                .map(|&(l, r)| if flip { (r, l) } else { (l, r) })
+                .map(|(a, o)| (this.text_row(a), other.text_row(o)))
+                .collect::<Vec<_>>()
+        };
+        let (from_left, from_right) = (rows(&left, &right, false), rows(&right, &left, true));
+        assert_eq!(from_left, vec![(6, 6)]);
+        for top in 0..13 {
+            // Either pane scrolled a row at a time: the other one row for row.
+            let r = flat_partner_top(from_left.iter().copied(), top, right.total_rows());
+            assert_eq!(r, top, "left top {top}");
+            let l = flat_partner_top(from_right.iter().copied(), top, left.total_rows());
+            assert_eq!(l, top, "right top {top}");
+        }
+        // The right's inserted lines at the top: the left's top inside its
+        // fillers, the rows into line 2 counting them.
+        assert_eq!(left.locate(2), (2, 0));
+        assert_eq!(left.locate(3), (2, 1));
+        assert_eq!(left.locate(5), (2, 3));
+        assert_eq!(left.locate(6), (3, 0));
+        // Below the last row: the last line's last row.
+        assert_eq!(left.locate(40), (9, 0));
+
+        // Fillers above the first line (a change at the very start): the
+        // first line's text is drawn below them.
+        let mut top_lines = vec![(1, 0); 4];
+        top_lines[0] = (3, 2);
+        let top_fill = FlatLines::new(&top_lines);
+        assert_eq!(top_fill.text_row(0), 2);
+        assert_eq!(top_fill.locate(1), (0, 1));
+        assert_eq!(top_fill.text_row(9), top_fill.total_rows());
+    }
+
+    #[test]
+    fn a_comparison_holds_at_the_change_without_fillers_and_ends_in_view() {
+        // The left side has three lines (3..6) the right lacks and no
+        // fillers yet (an edit waiting for its diff): the right holds at the
+        // edge of the change until the left reaches the anchor after it.
+        let left = FlatLines::new(&[(1, 0); 10]);
+        let right = FlatLines::new(&[(1, 0); 7]);
+        let anchors = [(left.text_row(6), right.text_row(3))];
+        let map = |top| flat_partner_top(anchors.iter().copied(), top, right.total_rows());
+        assert_eq!(map(2), 2);
+        assert_eq!(map(4), 3);
+        assert_eq!(map(6), 3);
+        assert_eq!(map(8), 5);
+        // Past the partner's end: its last row, still in view.
+        assert_eq!(map(9), 6);
+        assert_eq!(flat_partner_top(std::iter::empty(), 30, 7), 6);
     }
 
     #[test]

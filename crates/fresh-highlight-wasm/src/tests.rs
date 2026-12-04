@@ -315,6 +315,56 @@ fn sync_rows_lines_up_as_the_editor_does() {
 }
 
 #[test]
+fn sync_flat_rows_lines_a_comparison_up_as_the_editor_does() {
+    use fresh_core::scroll_sync::{flat_partner_top, FlatLines};
+    // The right side has three lines (3..6) the left lacks: the left draws
+    // three filler rows below its line 2. Anchored at the line after the
+    // change on each side, as compare_files anchors it.
+    let mut left = vec![(1u32, 0u32); 10];
+    left[2] = (4, 0);
+    let right = vec![(1u32, 0u32); 13];
+    let anchors = [(6usize, 3usize)];
+    // The right pane leads, its top at row 4 (its line 4, the change's
+    // second line): the left's top is its second filler row.
+    let mut input = encoded_word(4);
+    input.extend(encoded_word(word(anchors.len())));
+    for (a, o) in anchors {
+        input.extend(encoded_word(word(a)));
+        input.extend(encoded_word(word(o)));
+    }
+    for lines in [&right, &left] {
+        input.extend(encoded_word(word(lines.len())));
+        for (rows, above) in lines.iter() {
+            input.extend(encoded_word(*rows));
+            input.extend(encoded_word(*above));
+        }
+    }
+    // SAFETY: the pointer and length are the vector's; the answer is read
+    // before the next call.
+    let got = unsafe {
+        let answer = sync_flat_rows(input.as_ptr(), word(input.len()));
+        assert!(!answer.is_null(), "{}", error());
+        answer_words(answer)
+    };
+    let (this, other) = (FlatLines::new(&right), FlatLines::new(&left));
+    let want = flat_partner_top(
+        anchors
+            .iter()
+            .map(|&(a, o)| (this.text_row(a), other.text_row(o))),
+        4,
+        other.total_rows(),
+    );
+    assert_eq!(want, 4);
+    assert_eq!(got, vec![4, 2, 2]);
+    // A short list fails, said why.
+    // SAFETY: as above.
+    unsafe {
+        assert!(sync_flat_rows(input.as_ptr(), 12).is_null());
+    }
+    assert!(error().contains("comparison rows"), "{}", error());
+}
+
+#[test]
 fn sync_map_maps_as_the_editor_does() {
     // The left side has three lines (3..6) the right side lacks.
     let anchors = [(0usize, 0usize), (6, 3)];

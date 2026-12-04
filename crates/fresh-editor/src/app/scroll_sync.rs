@@ -355,7 +355,9 @@ impl crate::app::window::Window {
     /// An anchor pairs the rows its two lines' text is drawn on; from the last
     /// anchor at or above the active pane's top, the partner moves row for row
     /// (with no anchor above, from the top of both). Fillers that keep the
-    /// panes level make that the same row in both.
+    /// panes level make that the same row in both. The mapping is fresh-core's
+    /// [`fresh_core::scroll_sync::flat_partner_top`], which the web client
+    /// lines its comparisons up by too.
     fn sync_flat_rows(
         &mut self,
         group_id: crate::view::scroll_sync::ScrollSyncGroupId,
@@ -420,27 +422,18 @@ impl crate::app::window::Window {
                 else {
                     return false;
                 };
-                // The anchors in rows, through the same mapping the line sync
-                // uses: row for row from the anchor above, never past the next.
-                let row_anchors: Vec<crate::view::scroll_sync::SyncAnchor> = a_anchors
+                // The anchors in rows, each side's text row of its line; the
+                // partner's top from them as the web client finds its own
+                // (fresh-core `flat_partner_top`).
+                let row_anchors = a_anchors
                     .iter()
                     .zip(&anchors)
-                    .map(|(a, (_, o))| crate::view::scroll_sync::SyncAnchor {
-                        left_line: *a,
-                        right_line: rows.text_row(*o),
-                    })
-                    .collect();
-                let mapped =
-                    crate::view::scroll_sync::map_through_anchors(&row_anchors, a_top, |a| {
-                        (a.left_line, a.right_line)
-                    });
-                // The two sides can end a row apart — one file ends with a
-                // newline, so it has an empty last line the other lacks —
-                // and both at their last page would then stand a row out of
-                // step. The partner goes where the rows say, past its own
-                // last page if it must (blank rows below its end), so long
-                // as a row of it stays in view.
-                let target = mapped.min(rows.total_rows().saturating_sub(1));
+                    .map(|(a, (_, o))| (*a, rows.text_row(*o)));
+                let target = fresh_core::scroll_sync::flat_partner_top(
+                    row_anchors,
+                    a_top,
+                    rows.total_rows(),
+                );
                 let (line, offset) = rows.locate(target);
                 let line_start = state.buffer.line_start_offset(line).unwrap_or(0);
                 vs.viewport.set_top_byte(line_start);
