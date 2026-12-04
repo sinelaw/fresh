@@ -1299,7 +1299,11 @@ request!(CompositeClose, "composite.close", Empty);
 ///
 /// `place` says what the panel is, and so how the editor describes it:
 /// `"pane"` (the default) a panel mounted into a pane (`mountWidgetPanel`),
-/// `"section"` the body of a sidebar section (`mountSidebarSection`). A
+/// `"section"` the body of a sidebar section (`mountSidebarSection`),
+/// `"toolbar"` a prompt's toolbar (`setPromptToolbar`), `"floating"` a
+/// floating panel (`mountFloatingWidget`: centred, docked or anchored, as
+/// `floating` says; its box is `width` × `height` cells of the client's
+/// page, where the panel is placed as the editor places it in its frame). A
 /// place the server does not host is refused.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WidgetMount {
@@ -1313,8 +1317,51 @@ pub struct WidgetMount {
     pub theme: String,
     #[serde(default, deserialize_with = "null_default")]
     pub place: String,
+    /// For a floating panel: the rest of `mountFloatingWidget`'s arguments.
+    #[serde(default)]
+    pub floating: Option<WidgetFloat>,
 }
 request!(WidgetMount, "widget.mount", WidgetFrame);
+
+/// A floating panel's mount (`mountFloatingWidget`'s arguments after the
+/// spec): its size as a share of the page, docked at the left instead of
+/// centred, the `▸` focus marker's gutter, its title and `[×]`, mounted
+/// without the keyboard, its plugin mode, and how its labels align
+/// (`"left"`, `"right"`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WidgetFloat {
+    pub width_pct: u8,
+    pub height_pct: u8,
+    #[serde(default)]
+    pub dock: bool,
+    #[serde(default)]
+    pub focus_marker: bool,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub closable: bool,
+    #[serde(default)]
+    pub start_blurred: bool,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub label_align: fresh_core::api::LabelAlign,
+}
+
+/// A floating panel moved or restyled (`floatingPanelControl`), as the
+/// editor applies the op: `"dock"`, `"center"`, `"anchor"` (`arg` the cell
+/// `y << 16 | x` of the page), `"focus"`, `"blur"`, `"fullscreen"`,
+/// `"fill"`, `"frameless"` (`arg` non-zero: on). Other ops are the client's
+/// (the dock's width is its column's) or refused.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetFloating {
+    pub plugin: String,
+    pub panel: u64,
+    pub op: String,
+    #[serde(default)]
+    pub arg: f64,
+}
+request!(WidgetFloating, "widget.floating", WidgetFrame);
 
 /// A mounted panel's spec replaced (`updateWidgetPanel`): its widgets'
 /// state carried over by key.
@@ -1468,10 +1515,10 @@ pub struct WidgetToggle {
 }
 request!(WidgetToggle, "widget.toggle", WidgetFrame);
 
-/// A sidebar section takes the keyboard (`focused`) or gives it up: the
-/// editor's `focus` and `blur` of a section (`floatingPanelControl`, a
-/// press on it, the keyboard leaving it), each told to its plugin as a
-/// `focus` or `blur` event when it changes anything.
+/// A sidebar section or a floating panel takes the keyboard (`focused`) or
+/// gives it up: the editor's `focus` and `blur` of one (a press on it, the
+/// keyboard leaving it), each told to its plugin as a `focus` or `blur`
+/// event when it changes anything.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WidgetFocus {
     pub plugin: String,
@@ -1536,6 +1583,16 @@ pub struct WidgetFrame {
     /// frame, which the client asks for with `widget.tick`.
     #[serde(default)]
     pub wake: Option<u32>,
+    /// For a floating panel: where its box (`rows`) is in the page it was
+    /// laid out in, `[x, y]` in cells. Its pointer is sent in the page's
+    /// cells too, so a press outside the box is the panel's to answer (an
+    /// anchored popup closes; a centred one swallows it).
+    #[serde(default)]
+    pub at: Option<[u16; 2]>,
+    /// For a floating panel: what is behind it recedes (a centred panel is
+    /// modal, as the editor dims behind it).
+    #[serde(default)]
+    pub scrim: bool,
 }
 
 /// Every frame `widget.theme` drew.

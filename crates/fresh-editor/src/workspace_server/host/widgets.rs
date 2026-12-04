@@ -16,17 +16,22 @@
 //! every panel the server hosts lives on one thread of its own, and each
 //! operation is a job sent to it.
 //!
-//! **Three places, each described as the editor describes it.** A panel is
+//! **Four places, each described as the editor describes it.** A panel is
 //! mounted into a pane (`mountWidgetPanel`: the pane's content,
 //! `splits::panel_content`), is a sidebar section's body
 //! (`mountSidebarSection`: `sidebar::panel_body` with `Slot::Sidebar`, the
 //! press on its dead space that focuses it, and the keyboard a section takes
 //! and gives up, told to its plugin as `focus` and `blur` exactly as the
-//! editor tells it), or is a prompt's toolbar (`setPromptToolbar`:
+//! editor tells it), is a prompt's toolbar (`setPromptToolbar`:
 //! `overlay_prompt::toolbar_panel` with `Slot::PromptToolbar`, as many rows
-//! tall as its controls wrap onto). Where the client puts the section or
-//! the toolbar, and a section's header and close button, are the client's;
-//! what they are, is this.
+//! tall as its controls wrap onto), or floats (`mountFloatingWidget`: a
+//! centred or anchored box is the editor's `panel::layer_for` over the
+//! client's page, its ring, title, `[×]`, scrim, fill and margins included,
+//! and the box's place in the page is the layout's answer, sent with the
+//! frame; a docked one is `dock::dock`, its column the client's). Where the
+//! client puts the section, the toolbar or the dock's column, and a
+//! section's header and close button, are the client's; what they are, and
+//! where a floating box goes in the page, is this.
 //!
 //! **Keys are read as the editor reads them.** A pane's panel reads a key
 //! against its buffer's plugin mode first, with the editor's
@@ -43,11 +48,10 @@
 //! (`widget.tick`).
 //!
 //! **What this host does not do, it refuses** (`unsupported`), at mount
-//! rather than halfway through a gesture: a place other than those three (a
-//! centred or docked floating panel), a page (`page`,
-//! `focusFollowsCursor`: the editor's page reader follows the buffer the
-//! page mirrors, and a client has no such buffer here), and a window embed
-//! (an editor window this host has none of).
+//! rather than halfway through a gesture: a place other than those four, a
+//! page (`page`, `focusFollowsCursor`: the editor's page reader follows the
+//! buffer the page mirrors, and a client has no such buffer here), and a
+//! window embed (an editor window this host has none of).
 
 use crate::app::board_motion::BoardMotions as _;
 use crate::app::panel_drag::WidgetDrags as _;
@@ -89,31 +93,96 @@ enum Place {
     /// as tall as its controls lay out, up to its box (the rows its frame
     /// has).
     Toolbar,
+    /// A floating panel (`mountFloatingWidget`): centred, anchored or
+    /// docked as its [`Float`] says; its box is the client's page, and the
+    /// panel is placed in it as the editor places one in its frame.
+    Floating,
 }
 
 impl Place {
-    /// The place a mount names: "pane" (or nothing) and "section".
+    /// The place a mount names: "pane" (or nothing), "section", "toolbar"
+    /// and "floating".
     fn named(place: &str) -> Result<Place> {
         match place {
             "" | "pane" => Ok(Place::Pane),
             "section" => Ok(Place::Section),
             "toolbar" => Ok(Place::Toolbar),
+            "floating" => Ok(Place::Floating),
             other => Err(err(
                 Code::Unsupported,
                 format!(
-                    "a widget panel placed {other:?} is not hosted here: \
-                     only a pane's panel, a sidebar section and a prompt's toolbar are"
+                    "a widget panel placed {other:?} is not hosted here: only a pane's \
+                     panel, a sidebar section, a prompt's toolbar and a floating panel are"
                 ),
             )),
         }
     }
 
-    /// The slot the editor describes a panel in this place with.
+    /// The slot the editor describes a panel in this place with (a docked
+    /// floating panel's is the dock's: [`ServerPanel::slot`]).
     fn slot(self) -> Slot {
         match self {
             Place::Pane => Slot::Pane(LEAF),
             Place::Section => Slot::Sidebar(SECTION),
             Place::Toolbar => Slot::PromptToolbar,
+            Place::Floating => Slot::Floating,
+        }
+    }
+}
+
+/// Where a floating panel's box goes, as the editor's `PanelPlacement`
+/// says (a sidebar section is a place of its own here).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FloatSpot {
+    /// Centred, `width_pct` wide and as tall as its rows (or
+    /// `height_pct`, filling): modal, what is behind it dimmed.
+    Centered,
+    /// A content-sized popup at a cell of the page, closed by a press away
+    /// from it.
+    Anchored { x: u16, y: u16 },
+    /// The left dock: the whole of the client's column, non-modal.
+    Dock,
+}
+
+/// A floating panel's facts: the editor's `FloatingWidgetState`, less what
+/// the tree keeps (its hovers) and what is the client's (the dock's width).
+#[derive(Debug, Clone)]
+struct Float {
+    spot: FloatSpot,
+    width_pct: u8,
+    height_pct: u8,
+    title: Option<String>,
+    closable: bool,
+    fullscreen: bool,
+    fill: bool,
+    frameless: bool,
+    focus_marker: bool,
+    label_align: fresh_core::api::LabelAlign,
+    /// The pointer is over the dock's column (`UiFact::DockHover`): its
+    /// overlay bars show, as the editor's `scrollbar_zone_hovered`.
+    hovered: bool,
+}
+
+impl Float {
+    /// A floating panel as `mountFloatingWidget` mounts it
+    /// (`Editor::handle_mount_floating_widget`): centred unless docked, the
+    /// title and `[×]` a centred panel's only.
+    fn mounted(m: &msg::WidgetFloat) -> Float {
+        Float {
+            spot: match m.dock {
+                true => FloatSpot::Dock,
+                false => FloatSpot::Centered,
+            },
+            width_pct: m.width_pct.clamp(1, 100),
+            height_pct: m.height_pct.clamp(1, 100),
+            title: if m.dock { None } else { m.title.clone() },
+            closable: !m.dock && m.closable,
+            fullscreen: false,
+            fill: false,
+            frameless: false,
+            focus_marker: m.focus_marker,
+            label_align: m.label_align,
+            hovered: false,
         }
     }
 }
@@ -233,22 +302,29 @@ impl Widgets {
             .map_err(|_| err(Code::Failed, "the widget panels' thread stopped"))?
     }
 
-    /// One of `client`'s panels.
-    fn with<R: Send + 'static>(
+    /// One of `client`'s panels, and its frame after `f`. A panel its frame
+    /// closed (a centred panel's Esc or `[×]`, a press away from an
+    /// anchored one) goes, as the editor unmounts it.
+    fn with(
         &self,
         client: u64,
         plugin: String,
         panel: u64,
-        f: impl FnOnce(&mut ServerPanel) -> Result<R> + Send + 'static,
-    ) -> Result<R> {
+        f: impl FnOnce(&mut ServerPanel) -> Result<msg::WidgetFrame> + Send + 'static,
+    ) -> Result<msg::WidgetFrame> {
         self.run(move |panels| {
-            let Some(p) = panels.panels.get_mut(&(client, plugin.clone(), panel)) else {
+            let id = (client, plugin.clone(), panel);
+            let Some(p) = panels.panels.get_mut(&id) else {
                 return Err(err(
                     Code::NotFound,
                     format!("no widget panel {panel} of plugin {plugin}: mount it first"),
                 ));
             };
-            f(p)
+            let frame = f(p)?;
+            if frame.closed {
+                panels.panels.remove(&id);
+            }
+            Ok(frame)
         })
     }
 
@@ -268,6 +344,22 @@ impl Widgets {
             ));
         }
         let place = Place::named(&r.place)?;
+        let float = match (place, &r.floating) {
+            (Place::Floating, Some(f)) => Some(f.clone()),
+            (Place::Floating, None) => {
+                return Err(err(
+                    Code::BadRequest,
+                    "a floating panel needs its `floating` arguments",
+                ))
+            }
+            (_, Some(_)) => {
+                return Err(err(
+                    Code::BadRequest,
+                    "`floating` arguments are a floating panel's only",
+                ))
+            }
+            (_, None) => None,
+        };
         refuse_spec(&r.spec)?;
         if r.width == 0 || r.height == 0 {
             return Err(err(Code::BadRequest, "a panel needs a width and a height"));
@@ -283,6 +375,13 @@ impl Widgets {
                 place,
                 config.editor.animations,
             );
+            // A floating panel holds the keyboard unless it starts blurred,
+            // and reads its keys against the mode it was mounted with.
+            if let Some(f) = float {
+                p.float = Some(Float::mounted(&f));
+                p.focused = !f.start_blurred;
+                p.mode = f.mode.unwrap_or_default();
+            }
             p.mount_widget_panel(key, BufferId(0), r.spec, &r.options);
             let frame = p.answer();
             panels.panels.insert((client, r.plugin, r.panel), p);
@@ -433,7 +532,10 @@ impl Widgets {
                 frame.consumed = false;
                 return Ok(frame);
             };
-            p.set_mode(r.mode);
+            // A floating panel's mode is its own, from its mount.
+            if p.place != Place::Floating {
+                p.set_mode(r.mode);
+            }
             p.key_now = Some((code, modifiers));
             let claimed = p.dispatch(fresh_ui::Input::Key(fresh_ui::KeyPress {
                 code: ui_code,
@@ -472,11 +574,12 @@ impl Widgets {
         })
     }
 
-    /// `widget.focus`: a section takes the keyboard or gives it up. A pane's
-    /// panel has its pane's keyboard, which is the client's to move.
+    /// `widget.focus`: a section or a floating panel takes the keyboard or
+    /// gives it up. A pane's panel has its pane's keyboard, which is the
+    /// client's to move.
     pub fn focus(&self, client: u64, r: msg::WidgetFocus) -> Result<msg::WidgetFrame> {
         self.with(client, r.plugin, r.panel, move |p| {
-            if p.place != Place::Section {
+            if !matches!(p.place, Place::Section | Place::Floating) {
                 return Err(err(
                     Code::Unsupported,
                     "widget.focus: a pane's panel holds the keyboard by its pane's focus",
@@ -487,6 +590,26 @@ impl Widgets {
                 true => p.take_keyboard(),
                 false => p.give_up_keyboard(serde_json::json!({})),
             }
+            p.answer()
+        })
+    }
+
+    /// `widget.floating`: a floating panel moved or restyled, as the
+    /// editor's `handle_floating_panel_control` applies the op.
+    pub fn floating(&self, client: u64, r: msg::WidgetFloating) -> Result<msg::WidgetFrame> {
+        let (plugin, panel) = (r.plugin.clone(), r.panel);
+        self.with(client, plugin, panel, move |p| {
+            if p.float.is_none() {
+                return Err(err(
+                    Code::Unsupported,
+                    format!(
+                        "widget.floating({:?}): panel {} of plugin {} is not a floating panel",
+                        r.op, r.panel, r.plugin
+                    ),
+                ));
+            }
+            p.settle();
+            p.float_op(&r.op, r.arg)?;
             p.answer()
         })
     }
@@ -652,8 +775,12 @@ struct ServerPanel {
     wake: Option<u32>,
     /// For a section: whether it holds the keyboard (the editor's
     /// `FloatingWidgetState::focused`). A section mounts without it; the
-    /// client gives it (`widget.focus`) or a press on it takes it.
+    /// client gives it (`widget.focus`) or a press on it takes it. A
+    /// floating panel's too, given at mount unless it starts blurred.
     focused: bool,
+    /// A floating panel's placement and frame (`None` for every other
+    /// place).
+    float: Option<Float>,
 }
 
 impl ServerPanel {
@@ -674,6 +801,7 @@ impl ServerPanel {
             key,
             place,
             focused: false,
+            float: None,
             registry: WidgetRegistry::new(),
             ui: Some(fresh_ui::Ui::new()),
             projections: Rc::new(Projections::kept()),
@@ -693,6 +821,83 @@ impl ServerPanel {
         }
     }
 
+    /// The slot the editor describes the panel in: its place's, or the
+    /// dock's for a docked floating panel.
+    fn slot(&self) -> Slot {
+        match (self.place, self.float.as_ref().map(|f| f.spot)) {
+            (Place::Floating, Some(FloatSpot::Dock)) => Slot::Dock,
+            (place, _) => place.slot(),
+        }
+    }
+
+    /// A floating panel's op (`floatingPanelControl`), applied as the
+    /// editor's `handle_floating_panel_control` applies it: moving the
+    /// panel (to the dock, the centre, a cell) gives it the keyboard;
+    /// `blur` tells its plugin as the editor's `blur_floating_panel` does.
+    fn float_op(&mut self, op: &str, arg: f64) -> Result<()> {
+        let Some(f) = self.float.as_mut() else {
+            return Ok(());
+        };
+        let mut focus = false;
+        match op {
+            "dock" => {
+                f.spot = FloatSpot::Dock;
+                focus = true;
+            }
+            "center" => {
+                f.spot = FloatSpot::Centered;
+                focus = true;
+            }
+            // The cell is packed into the one number as `y << 16 | x`.
+            "anchor" => {
+                let packed = arg.max(0.0) as u64;
+                f.spot = FloatSpot::Anchored {
+                    x: (packed & 0xFFFF) as u16,
+                    y: ((packed >> 16) & 0xFFFF) as u16,
+                };
+                f.fullscreen = false;
+                f.fill = false;
+                focus = true;
+            }
+            "fullscreen" => f.fullscreen = arg != 0.0,
+            "fill" => f.fill = arg != 0.0,
+            "frameless" => f.frameless = arg != 0.0,
+            "focus" => focus = true,
+            "blur" => self.give_up_keyboard(serde_json::json!({})),
+            other => {
+                return Err(err(
+                    Code::Unsupported,
+                    format!("widget.floating: {other:?} is not an op a floating panel here takes"),
+                ))
+            }
+        }
+        // The editor sets the flag and tells the plugin nothing; the
+        // client is told, to move its focus to match.
+        if focus && !self.focused {
+            self.focused = true;
+            self.out.keyboard = Some(true);
+        }
+        self.stale = true;
+        Ok(())
+    }
+
+    /// A floating panel's box in its page, as the layout placed it: the
+    /// frame's for a centred or anchored one, the whole column for the
+    /// dock.
+    fn float_box(&self, ui: &fresh_ui::Ui<UiMsg>) -> (u16, u16, u16, u16) {
+        let (w, h) = self.size;
+        if self.slot() == Slot::Dock {
+            return (0, 0, w, h);
+        }
+        let Some(id) = ui.find_by_key(&crate::view::shell::panel::key()) else {
+            return (0, 0, 0, 0);
+        };
+        let r = ui.rect_of(id);
+        let x = r.x.clamp(0, w as i32) as u16;
+        let y = r.y.clamp(0, h as i32) as u16;
+        (x, y, r.w.min(w - x), r.h.min(h - y))
+    }
+
     /// The panel's buffer is in plugin mode `mode` ("" for none): a chord
     /// of another mode is over.
     fn set_mode(&mut self, mode: String) {
@@ -706,10 +911,10 @@ impl ServerPanel {
     /// The keymap the panel's keys resolve against once its focused control
     /// passed them, and that its interior's capture leg takes shortcuts and
     /// a chord's next key by: its buffer's mode, as the editor's
-    /// `panel_keymap` gives a pane's panel. A section has none, as in the
-    /// editor.
+    /// `panel_keymap` gives a pane's panel; a floating panel's own, from its
+    /// mount. A section has none, as in the editor.
     fn keymap(&self) -> Option<crate::view::shell::panel::Keymap> {
-        if self.mode.is_empty() || self.place != Place::Pane {
+        if self.mode.is_empty() || !matches!(self.place, Place::Pane | Place::Floating) {
             return None;
         }
         Some(crate::view::shell::panel::Keymap {
@@ -818,8 +1023,13 @@ impl ServerPanel {
         if let Some(why) = out.refused {
             return Err(err(Code::Unsupported, why));
         }
-        let (rows, cursor) = self.paint();
+        let (rows, cursor, at) = self.paint();
         Ok(msg::WidgetFrame {
+            at,
+            scrim: self
+                .float
+                .as_ref()
+                .is_some_and(|f| f.spot == FloatSpot::Centered),
             wake: self.wake,
             plugin: self.key.plugin.clone(),
             panel: self.key.id,
@@ -898,24 +1108,32 @@ impl ServerPanel {
     }
 
     /// The last frame folded into cells, by the same fold and palette the
-    /// terminal paints with, grouped into runs of one style.
-    fn paint(&self) -> (Vec<Vec<msg::WidgetRun>>, Option<[u16; 2]>) {
+    /// terminal paints with, grouped into runs of one style; and, for a
+    /// floating panel, where its box is in the page (only the box's cells
+    /// are sent: the rest of the page is not the panel's).
+    #[allow(clippy::type_complexity)]
+    fn paint(&self) -> (Vec<Vec<msg::WidgetRun>>, Option<[u16; 2]>, Option<[u16; 2]>) {
         use ratatui::buffer::Buffer;
         use ratatui::layout::Rect;
         let Some(ui) = self.ui.as_ref() else {
-            return (Vec::new(), None);
+            return (Vec::new(), None, None);
         };
-        let (w, box_h) = self.size;
+        let (page_w, box_h) = self.size;
         // A toolbar is as tall as its controls laid out; the rest of its box
-        // is not its.
-        let h = match self.place {
-            Place::Toolbar => ui
-                .find_by_key(&crate::view::shell::panel::interior_key(self.place.slot()))
-                .map(|id| ui.rect_of(id).h.min(box_h))
-                .unwrap_or(0),
-            Place::Pane | Place::Section => box_h,
+        // is not its. A floating panel's box is where the layout put it.
+        let (x0, y0, w, h) = match self.place {
+            Place::Toolbar => (
+                0,
+                0,
+                page_w,
+                ui.find_by_key(&crate::view::shell::panel::interior_key(self.slot()))
+                    .map(|id| ui.rect_of(id).h.min(box_h))
+                    .unwrap_or(0),
+            ),
+            Place::Floating => self.float_box(ui),
+            Place::Pane | Place::Section => (0, 0, page_w, box_h),
         };
-        let mut buf = Buffer::empty(Rect::new(0, 0, w, box_h));
+        let mut buf = Buffer::empty(Rect::new(0, 0, page_w, box_h));
         let palette = ShellPalette::new(self.ink.theme.clone());
         let spec = ui.spec();
         crate::view::shell::fold::fold(
@@ -924,14 +1142,16 @@ impl ServerPanel {
             &palette,
             &mut crate::view::shell::fold::SkipHosts,
         );
-        let rows = (0..h).map(|y| runs(&buf, y, w)).collect();
+        let rows = (y0..y0 + h).map(|y| runs(&buf, y, x0, w)).collect();
         let cursor = spec
             .cursor
             .as_ref()
             .filter(|c| c.visible)
-            .filter(|c| (0..w as i32).contains(&c.pos.x) && (0..h as i32).contains(&c.pos.y))
-            .map(|c| [c.pos.x as u16, c.pos.y as u16]);
-        (rows, cursor)
+            .map(|c| (c.pos.x - x0 as i32, c.pos.y - y0 as i32))
+            .filter(|(x, y)| (0..w as i32).contains(x) && (0..h as i32).contains(y))
+            .map(|(x, y)| [x as u16, y as u16]);
+        let at = (self.place == Place::Floating).then_some([x0, y0]);
+        (rows, cursor, at)
     }
 
     /// One fact the tree raised, applied as the editor applies it for a
@@ -985,8 +1205,14 @@ impl ServerPanel {
                 let Some((code, modifiers)) = self.key_now else {
                     return;
                 };
-                let pane = self.place != Place::Section;
-                let taken = match self.route_panel_key(&key, true, pane, code, modifiers) {
+                let pane = matches!(self.place, Place::Pane | Place::Toolbar);
+                // Only a centred or anchored floating panel is modal: its
+                // Esc cancels it, as the editor's does.
+                let modal = self
+                    .float
+                    .as_ref()
+                    .is_some_and(|f| f.spot != FloatSpot::Dock);
+                let taken = match self.route_panel_key(&key, !modal, pane, code, modifiers) {
                     PanelKeyRest::Taken => true,
                     PanelKeyRest::Declined => false,
                     // A section leaves on Esc and on a key it passes on, as
@@ -1000,8 +1226,15 @@ impl ServerPanel {
                         self.give_up_keyboard(serde_json::json!({ "passed_on": true }));
                         false
                     }
-                    // Only a modal panel cancels on a key, and neither place
-                    // is one; were it, the key would be the client's, as a
+                    // A modal panel's Esc: its plugin hears `cancel` and
+                    // the panel goes, as the editor's
+                    // `dispatch_widget_panel_key` has it.
+                    PanelKeyRest::CancelAndUnmount if modal => {
+                        self.cancel();
+                        true
+                    }
+                    // Only a modal panel cancels on a key; were another
+                    // asked to, the key would be the client's, as a
                     // declined one is.
                     PanelKeyRest::Blur
                     | PanelKeyRest::BlurUnconsumed
@@ -1019,6 +1252,29 @@ impl ServerPanel {
             // A press on a section's dead space: it takes the keyboard, as
             // the editor's `focus_sidebar_section` gives it.
             UiFact::SectionFocus { .. } => self.take_keyboard(),
+            // A floating panel's `[×]`, or a press away from an anchored
+            // one: its plugin hears `cancel` and it goes, as the editor's
+            // `dismiss_floating_panel_with_cancel` has it.
+            UiFact::PanelClosed if self.place == Place::Floating => self.cancel(),
+            // A press on the dock's column (a right one too: it focuses the
+            // dock before the menu its widget raises), as the editor's
+            // `refocus_floating_panel` gives it the keyboard.
+            UiFact::DockFocus | UiFact::DockContext { .. } if self.slot() == Slot::Dock => {
+                self.take_keyboard()
+            }
+            UiFact::DockHover(over) if self.slot() == Slot::Dock => {
+                if let Some(f) = self.float.as_mut() {
+                    f.hovered = over;
+                }
+                self.stale = true;
+            }
+            // The dock's width grip: the column is the client's, which sizes
+            // it with its own sash.
+            UiFact::DockResizeBegin
+            | UiFact::Hover(_)
+            | UiFact::GripDrag { .. }
+            | UiFact::GripRelease { .. }
+                if self.slot() == Slot::Dock => {}
             // A press no widget took: the panel's own surface. The client
             // focuses what holds the panel.
             UiFact::PaneContentPress { x, y, .. } => self.out.pressed = Some([x, y]),
@@ -1045,14 +1301,14 @@ impl ServerPanel {
     }
 }
 
-/// Row `y` of `buf` as runs of one style. A wide glyph's continuation cells
-/// are part of the glyph, not text of their own.
-fn runs(buf: &ratatui::buffer::Buffer, y: u16, w: u16) -> Vec<msg::WidgetRun> {
+/// Row `y` of `buf`, the `w` cells from `x0`, as runs of one style. A wide
+/// glyph's continuation cells are part of the glyph, not text of their own.
+fn runs(buf: &ratatui::buffer::Buffer, y: u16, x0: u16, w: u16) -> Vec<msg::WidgetRun> {
     use ratatui::style::Modifier;
     use unicode_width::UnicodeWidthStr;
     let mut out: Vec<msg::WidgetRun> = Vec::new();
-    let mut x = 0;
-    while x < w {
+    let mut x = x0;
+    while x < x0 + w {
         let Some(cell) = buf.cell((x, y)) else {
             break;
         };
@@ -1079,6 +1335,58 @@ fn runs(buf: &ratatui::buffer::Buffer, y: u16, w: u16) -> Vec<msg::WidgetRun> {
         }
     }
     out
+}
+
+/// A floating panel over a page `w` × `h` cells, described as the editor
+/// describes it in its frame (`Editor::panel_description` and
+/// `panel_interior`): the facts its interior is given (its keyboard, its
+/// marker gutter, its labels, its rows' budget, the dock's overlay bars), and
+/// then the dock's column, or the centred or anchored box as a layer over
+/// the page (`panel::layer_for`), which places it.
+fn floating_root(
+    f: &Float,
+    mut interior: crate::view::shell::panel::Interior,
+    focused: bool,
+    (w, h): (u16, u16),
+) -> fresh_ui::Node<UiMsg> {
+    use crate::view::shell::panel::{self, Panel, Spot};
+    let docked = f.spot == FloatSpot::Dock;
+    interior.keyboard = focused;
+    interior.marker_gutter = f.focus_marker;
+    interior.label_align = f.label_align;
+    interior.avail_height = Some(panel::floating_inner_height(
+        h,
+        (!docked).then_some(f.height_pct),
+    ));
+    let spot = match f.spot {
+        FloatSpot::Dock => {
+            interior.scrollbar_reveal = Some(f.hovered);
+            return crate::view::shell::dock::dock(Some(interior), false, focused, false);
+        }
+        FloatSpot::Centered => Spot::Centered {
+            width_pct: f.width_pct,
+        },
+        FloatSpot::Anchored { x, y } => Spot::Anchored { x, y },
+    };
+    let centred = f.spot == FloatSpot::Centered;
+    let p = Panel {
+        spot,
+        title: f.title.clone(),
+        closable: f.closable,
+        focused,
+        fullscreen: f.fullscreen,
+        fill_height_pct: (f.fill && centred).then_some(f.height_pct),
+        frameless: (f.frameless && centred).then(|| crate::app::render::frameless_margin(w, h)),
+        interior,
+    };
+    // The page under the layer: the whole of it is the chrome a panel that
+    // is not full-screen is placed within (the client's page has no dock
+    // column of the editor's beside it).
+    fresh_ui::row()
+        .children([fresh_ui::col()
+            .flex(1)
+            .key(crate::view::shell::frame::chrome_key())])
+        .child(panel::layer_for(&p))
 }
 
 fn same_style(a: &msg::WidgetRun, b: &msg::WidgetRun) -> bool {
@@ -1131,7 +1439,7 @@ impl crate::app::panel_drag::DragHost for ServerPanel {
         self.animations
     }
     fn panel_of_slot(&self, slot: &Slot) -> Option<PanelKey> {
-        (*slot == self.place.slot()).then(|| self.key.clone())
+        (*slot == self.slot()).then(|| self.key.clone())
     }
 }
 
@@ -1152,18 +1460,18 @@ impl PanelHost for ServerPanel {
         self.ui = Some(ui);
     }
     fn panel_root(&self, ui: &fresh_ui::Ui<UiMsg>, _: &PanelKey) -> Option<fresh_ui::ElementId> {
-        ui.find_by_key(&crate::view::shell::panel::interior_key(self.place.slot()))
+        ui.find_by_key(&crate::view::shell::panel::interior_key(self.slot()))
     }
     fn panel_interior(
         &self,
         ui: &fresh_ui::Ui<UiMsg>,
         _: &PanelKey,
     ) -> Option<fresh_ui::ElementId> {
-        ui.find_by_key(&crate::view::shell::panel::interior_key(self.place.slot()))
+        ui.find_by_key(&crate::view::shell::panel::interior_key(self.slot()))
     }
     /// A pane's panel has no keyboard layer of its own: its keys arrive by
     /// the pane's focus, as the editor's do. A section's keyboard is its
-    /// interior, as the editor's is.
+    /// interior, and a floating panel's, as the editor's are.
     fn keyboard_interior(
         &self,
         ui: &fresh_ui::Ui<UiMsg>,
@@ -1171,8 +1479,8 @@ impl PanelHost for ServerPanel {
     ) -> Option<fresh_ui::ElementId> {
         match self.place {
             Place::Pane | Place::Toolbar => None,
-            Place::Section => {
-                ui.find_by_key(&crate::view::shell::panel::interior_key(self.place.slot()))
+            Place::Section | Place::Floating => {
+                ui.find_by_key(&crate::view::shell::panel::interior_key(self.slot()))
             }
         }
     }
@@ -1226,6 +1534,10 @@ impl PanelHost for ServerPanel {
                 crate::view::shell::overlay_prompt::toolbar_panel(interior)
                     .h(fresh_ui::Sizing::Auto),
             ),
+            Place::Floating => match self.float.as_ref() {
+                Some(f) => floating_root(f, interior, self.focused, (w, h)),
+                None => return,
+            },
         };
         if let Some(ui) = self.ui.as_mut() {
             ui.frame(root, fresh_ui::Size::new(w, h));
@@ -1400,6 +1712,7 @@ mod tests {
                 height: 8,
                 theme: "dark".into(),
                 place: String::new(),
+                floating: None,
             },
             Theme::load_builtin("dark").expect("the dark theme"),
             Arc::new(Config::default()),
@@ -1544,6 +1857,7 @@ mod tests {
                 height: 8,
                 theme: "dark".into(),
                 place: String::new(),
+                floating: None,
             },
             Theme::load_builtin("dark").expect("the dark theme"),
             Arc::new(Config::default()),
@@ -1589,6 +1903,7 @@ mod tests {
                 height: 6,
                 theme: "dark".into(),
                 place: "section".into(),
+                floating: None,
             },
             Theme::load_builtin("dark").expect("the dark theme"),
             Arc::new(Config::default()),
@@ -1772,17 +2087,18 @@ mod tests {
                 width: 30,
                 height: 8,
                 theme: "dark".into(),
-                place: "floating".into(),
+                place: "window".into(),
+                floating: None,
             },
             Theme::load_builtin("dark").expect("the dark theme"),
             Arc::new(Config::default()),
         );
-        let e = refused.expect_err("a floating panel is not hosted");
+        let e = refused.expect_err("a panel placed in a window is not hosted");
         assert_eq!(
             crate::workspace_server::host::error::code_of(&e),
             Code::Unsupported
         );
-        assert!(e.to_string().contains("floating"), "{e}");
+        assert!(e.to_string().contains("window"), "{e}");
     }
 
     fn mode_key(w: &Widgets, key: &str, mode: &str) -> msg::WidgetFrame {
@@ -1884,6 +2200,7 @@ mod tests {
                 height,
                 theme: "dark".into(),
                 place: String::new(),
+                floating: None,
             },
             Theme::load_builtin("dark").expect("the dark theme"),
             Arc::new(Config::default()),
@@ -2077,6 +2394,7 @@ mod tests {
                     height: 8,
                     theme: "dark".into(),
                     place: "toolbar".into(),
+                    floating: None,
                 },
                 Theme::load_builtin("dark").expect("the dark theme"),
                 Arc::new(Config::default()),
@@ -2090,6 +2408,258 @@ mod tests {
             f.rows.len() > 1 && f.rows.len() < 8,
             "as tall as its rows, not its box: {}\n{text}",
             f.rows.len()
+        );
+    }
+
+    /// A floating panel mounted over a page `w` × `h` cells, as
+    /// `mountFloatingWidget` mounts one.
+    fn mount_float(
+        w: &Widgets,
+        spec: WidgetSpec,
+        f: msg::WidgetFloat,
+        (pw, ph): (u16, u16),
+    ) -> msg::WidgetFrame {
+        w.mount(
+            1,
+            msg::WidgetMount {
+                plugin: "p".into(),
+                panel: 7,
+                spec,
+                options: Default::default(),
+                width: pw,
+                height: ph,
+                theme: "dark".into(),
+                place: "floating".into(),
+                floating: Some(f),
+            },
+            Theme::load_builtin("dark").expect("the dark theme"),
+            Arc::new(Config::default()),
+        )
+        .expect("mounted floating")
+    }
+
+    fn dialog(title: &str) -> msg::WidgetFloat {
+        msg::WidgetFloat {
+            width_pct: 50,
+            height_pct: 50,
+            title: Some(title.into()),
+            closable: true,
+            ..Default::default()
+        }
+    }
+
+    fn float_op(w: &Widgets, op: &str, arg: f64) -> msg::WidgetFrame {
+        w.floating(
+            1,
+            msg::WidgetFloating {
+                plugin: "p".into(),
+                panel: 7,
+                op: op.into(),
+                arg,
+            },
+        )
+        .expect("floating op")
+    }
+
+    fn key_on(w: &Widgets, key: &str) -> msg::WidgetFrame {
+        w.key(
+            1,
+            msg::WidgetKey {
+                plugin: "p".into(),
+                panel: 7,
+                key: key.into(),
+                mode: String::new(),
+            },
+        )
+        .expect("keyed")
+    }
+
+    /// The box's width in cells, from its first row.
+    fn box_width(f: &msg::WidgetFrame) -> usize {
+        use unicode_width::UnicodeWidthStr;
+        f.rows
+            .first()
+            .map(|r| r.iter().map(|run| run.text.width()).sum())
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn a_centred_floating_panel_is_placed_in_the_middle_of_the_page() {
+        let w = Widgets::default();
+        let f = mount_float(
+            &w,
+            col(vec![button("Save"), list_of(3)]),
+            dialog("Pick"),
+            (80, 24),
+        );
+        let [x, y] = f.at.expect("a floating panel's box has a place");
+        // Half the page wide, centred; as tall as its rows, centred too.
+        assert_eq!(box_width(&f), 40, "{}", text_of(&f));
+        assert_eq!(x, 20);
+        assert!(f.rows.len() < 24, "as tall as its rows: {}", f.rows.len());
+        assert_eq!(y as usize, (24 - f.rows.len()) / 2);
+        let text = text_of(&f);
+        assert!(
+            text.lines().next().unwrap().contains("Pick"),
+            "its title is on its ring:\n{text}"
+        );
+        assert!(text.contains("[×]"), "{text}");
+        assert!(text.contains("Save") && text.contains("row 0"), "{text}");
+        assert!(f.scrim, "what is behind a centred panel recedes");
+    }
+
+    #[test]
+    fn a_full_screen_frameless_panel_that_fills_covers_the_page() {
+        let w = Widgets::default();
+        // As the Workboard mounts itself.
+        let board = msg::WidgetFloat {
+            width_pct: 100,
+            height_pct: 100,
+            ..dialog("Board")
+        };
+        mount_float(&w, list_of(3), board, (80, 24));
+        float_op(&w, "fullscreen", 1.0);
+        float_op(&w, "fill", 1.0);
+        let f = float_op(&w, "frameless", 1.0);
+        assert_eq!(f.at, Some([0, 0]));
+        assert_eq!(f.rows.len(), 24, "as tall as the page it fills");
+        assert_eq!(box_width(&f), 80);
+        assert!(
+            !text_of(&f).contains("Board"),
+            "no ring, so no title:\n{}",
+            text_of(&f)
+        );
+    }
+
+    #[test]
+    fn esc_on_a_centred_panel_cancels_it_and_it_goes() {
+        let w = Widgets::default();
+        mount_float(&w, list_of(3), dialog("Pick"), (80, 24));
+        let f = key_on(&w, "Esc");
+        assert!(f.consumed);
+        assert!(f.closed, "the panel went");
+        assert!(heard(&f, "cancel"), "{:?}", f.events);
+        let gone = w.update(
+            1,
+            msg::WidgetUpdate {
+                plugin: "p".into(),
+                panel: 7,
+                spec: list_of(1),
+            },
+        );
+        assert_eq!(
+            crate::workspace_server::host::error::code_of(&gone.expect_err("gone")),
+            Code::NotFound
+        );
+    }
+
+    #[test]
+    fn a_press_on_the_close_button_cancels_the_panel() {
+        let w = Widgets::default();
+        let f = mount_float(&w, list_of(3), dialog("Pick"), (80, 24));
+        let [x, y] = f.at.expect("placed");
+        let (cx, cy) = find(&f, "[×]");
+        // The pointer is in the page's cells.
+        let at = (cx + x as i32 + 1, cy + y as i32);
+        let f = pointer_at(&w, "press", at);
+        assert!(f.closed, "{:?}", f.events);
+        assert!(heard(&f, "cancel"), "{:?}", f.events);
+    }
+
+    #[test]
+    fn an_anchored_panel_sits_at_its_cell_and_a_press_away_closes_it() {
+        let w = Widgets::default();
+        mount_float(&w, list_of(3), dialog("Menu"), (80, 24));
+        let f = float_op(&w, "anchor", ((3u64 << 16) | 5) as f64);
+        assert_eq!(f.at, Some([5, 3]));
+        assert!(!f.scrim, "a popup dims nothing");
+        assert!(box_width(&f) < 40, "it hugs its rows: {}", box_width(&f));
+        let f = pointer_at(&w, "press", (70, 20));
+        assert!(f.closed, "a press away from a popup closes it");
+        assert!(heard(&f, "cancel"), "{:?}", f.events);
+    }
+
+    #[test]
+    fn a_docked_panel_is_its_column_and_esc_only_blurs_it() {
+        let w = Widgets::default();
+        let dock = msg::WidgetFloat {
+            width_pct: 30,
+            height_pct: 100,
+            dock: true,
+            title: Some("ignored".into()),
+            ..Default::default()
+        };
+        let f = mount_float(&w, list_of(3), dock, (30, 20));
+        assert_eq!(f.at, Some([0, 0]));
+        assert_eq!(f.rows.len(), 20);
+        assert_eq!(box_width(&f), 30);
+        assert!(!f.scrim);
+        assert!(!text_of(&f).contains("ignored"), "a dock wears no title");
+        let f = key_on(&w, "Esc");
+        assert!(!f.closed, "a dock stays");
+        assert_eq!(f.keyboard, Some(false), "it gave the keyboard up");
+        assert!(heard(&f, "blur"), "{:?}", f.events);
+    }
+
+    #[test]
+    fn a_floating_panel_moved_to_the_dock_and_back_is_laid_out_there() {
+        let w = Widgets::default();
+        mount_float(&w, list_of(3), dialog("Pick"), (80, 24));
+        let f = float_op(&w, "dock", 0.0);
+        assert_eq!(f.at, Some([0, 0]));
+        assert_eq!(f.rows.len(), 24);
+        let f = float_op(&w, "center", 0.0);
+        assert_eq!(f.at.map(|[x, _]| x), Some(20));
+        let refused = w.floating(
+            1,
+            msg::WidgetFloating {
+                plugin: "p".into(),
+                panel: 7,
+                op: "sideways".into(),
+                arg: 0.0,
+            },
+        );
+        assert!(refused
+            .expect_err("an unknown op")
+            .to_string()
+            .contains("sideways"));
+    }
+
+    #[test]
+    fn a_floating_panel_reads_its_keys_against_its_own_mode() {
+        let w = Widgets::default();
+        define_mode(&w, &[("q", "dialog_quit")], &[]);
+        let f = msg::WidgetFloat {
+            mode: Some("m".into()),
+            ..dialog("Pick")
+        };
+        mount_float(&w, button("Save"), f, (80, 24));
+        // The client's mode is not the panel's: its own is read.
+        assert_eq!(key_on(&w, "q").action.as_deref(), Some("dialog_quit"));
+    }
+
+    #[test]
+    fn a_floating_mount_needs_its_arguments() {
+        let w = Widgets::default();
+        let refused = w.mount(
+            1,
+            msg::WidgetMount {
+                plugin: "p".into(),
+                panel: 7,
+                spec: button("Save"),
+                options: Default::default(),
+                width: 80,
+                height: 24,
+                theme: "dark".into(),
+                place: "floating".into(),
+                floating: None,
+            },
+            Theme::load_builtin("dark").expect("the dark theme"),
+            Arc::new(Config::default()),
+        );
+        assert_eq!(
+            crate::workspace_server::host::error::code_of(&refused.expect_err("refused")),
+            Code::BadRequest
         );
     }
 }

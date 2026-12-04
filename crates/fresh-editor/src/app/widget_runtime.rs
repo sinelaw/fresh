@@ -1049,7 +1049,6 @@ impl Editor {
     /// done here because the two are not equal and the difference is the dock
     /// e2e suite's to adjudicate, not a reader's.
     pub(super) fn floating_panel_inner_height(&self, slot: super::PanelSlot) -> Option<u32> {
-        let term_h = (self.terminal_height.max(1)) as u32;
         // A section's budget is the body rows the last frame resolved it
         // to: its height is the column's to decide, not a share of the
         // terminal's.
@@ -1059,14 +1058,14 @@ impl Editor {
             return Some((sec.resolved as u32).max(1));
         }
         let panel = self.panel(slot)?;
-        let h = match panel.placement {
-            super::PanelPlacement::LeftDock => term_h,
-            _ => {
-                let pct = panel.height_pct.clamp(1, 100) as u32;
-                (term_h * pct) / 100
-            }
+        let pct = match panel.placement {
+            super::PanelPlacement::LeftDock => None,
+            _ => Some(panel.height_pct),
         };
-        Some(h.saturating_sub(2).max(3))
+        Some(crate::view::shell::panel::floating_inner_height(
+            self.terminal_height,
+            pct,
+        ))
     }
 
     /// Restore keyboard focus to a (docked) floating panel that was

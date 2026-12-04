@@ -49,6 +49,19 @@ pub enum Spot {
     Anchored { x: u16, y: u16 },
 }
 
+/// The rows a floating panel's content is given to lay out in, in a frame
+/// `frame_h` rows tall: `height_pct` of it for a centred or anchored panel,
+/// all of it for the dock (`None`), less the two rows a box's border takes.
+/// See `Editor::floating_panel_inner_height` for why the dock loses them too.
+pub fn floating_inner_height(frame_h: u16, height_pct: Option<u8>) -> u32 {
+    let term_h = frame_h.max(1) as u32;
+    let h = match height_pct {
+        None => term_h,
+        Some(pct) => (term_h * pct.clamp(1, 100) as u32) / 100,
+    };
+    h.saturating_sub(2).max(3)
+}
+
 /// The panel's frame, with everything resolved from live state.
 #[derive(Clone, Debug)]
 pub struct Panel {
