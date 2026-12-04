@@ -49,7 +49,7 @@ use anyhow::Result;
 use fresh_core::api::{WidgetMutation, WidgetSpec};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, RwLock};
 
 /// The pane a hosted panel is described into. Each panel has a tree of its
 /// own, so one leaf id serves them all.
@@ -100,8 +100,68 @@ const SETTLES: usize = 8;
 
 type Job = Box<dyn FnOnce(&mut Panels) + Send>;
 
-/// The panels, by client, plugin and panel id.
-type Panels = HashMap<(u64, String, u64), ServerPanel>;
+/// A client's keymap: the editor's, with the plugin modes the client
+/// defined (`widget.mode`) loaded into it as the editor loads them. Every
+/// panel of the client reads its keys against it.
+struct ClientKeys {
+    resolver: Arc<RwLock<KeybindingResolver>>,
+    /// The modes defined, to load again into a keymap made afresh (a mount
+    /// reads the configuration again).
+    modes: Vec<msg::WidgetMode>,
+}
+
+impl ClientKeys {
+    fn new(config: &Config, modes: Vec<msg::WidgetMode>) -> Self {
+        let mut resolver = KeybindingResolver::new(config);
+        for m in &modes {
+            define(&mut resolver, m);
+        }
+        ClientKeys {
+            resolver: Arc::new(RwLock::new(resolver)),
+            modes,
+        }
+    }
+}
+
+/// Mode `m` loaded into `resolver`, as the editor's `defineMode` loads it.
+fn define(resolver: &mut KeybindingResolver, m: &msg::WidgetMode) {
+    resolver.define_plugin_mode(
+        &m.name,
+        &m.bindings,
+        &m.shortcuts,
+        &m.scoped,
+        m.inherit_normal_bindings,
+    );
+}
+
+/// The panels, by client, plugin and panel id, and each client's keymap.
+#[derive(Default)]
+struct Panels {
+    panels: HashMap<(u64, String, u64), ServerPanel>,
+    keys: HashMap<u64, ClientKeys>,
+}
+
+impl Panels {
+    /// `client`'s keymap made afresh from `config`, its modes loaded again,
+    /// and given to every panel of the client.
+    fn rekey(&mut self, client: u64, config: &Config) -> Arc<RwLock<KeybindingResolver>> {
+        let modes = self
+            .keys
+            .remove(&client)
+            .map(|k| k.modes)
+            .unwrap_or_default();
+        let keys = ClientKeys::new(config, modes);
+        let resolver = keys.resolver.clone();
+        self.keys.insert(client, keys);
+        for ((c, _, _), p) in self.panels.iter_mut() {
+            if *c == client {
+                p.resolver = resolver.clone();
+                p.stale = true;
+            }
+        }
+        resolver
+    }
+}
 
 /// Every panel the server hosts, on the thread that owns them.
 #[derive(Default)]
@@ -128,7 +188,7 @@ impl Widgets {
                 std::thread::Builder::new()
                     .name("widget-panels".into())
                     .spawn(move || {
-                        let mut panels = Panels::new();
+                        let mut panels = Panels::default();
                         while let Ok(job) = r.recv() {
                             job(&mut panels);
                         }
@@ -157,7 +217,7 @@ impl Widgets {
         f: impl FnOnce(&mut ServerPanel) -> Result<R> + Send + 'static,
     ) -> Result<R> {
         self.run(move |panels| {
-            let Some(p) = panels.get_mut(&(client, plugin.clone(), panel)) else {
+            let Some(p) = panels.panels.get_mut(&(client, plugin.clone(), panel)) else {
                 return Err(err(
                     Code::NotFound,
                     format!("no widget panel {panel} of plugin {plugin}: mount it first"),
@@ -188,12 +248,40 @@ impl Widgets {
             return Err(err(Code::BadRequest, "a panel needs a width and a height"));
         }
         self.run(move |panels| {
+            let resolver = panels.rekey(client, &config);
             let key = PanelKey::new(r.plugin.clone(), r.panel);
-            let mut p = ServerPanel::new(key.clone(), theme, &config, (r.width, r.height), place);
+            let mut p = ServerPanel::new(key.clone(), theme, resolver, (r.width, r.height), place);
             p.mount_widget_panel(key, BufferId(0), r.spec, &r.options);
             let frame = p.answer();
-            panels.insert((client, r.plugin, r.panel), p);
+            panels.panels.insert((client, r.plugin, r.panel), p);
             frame
+        })
+    }
+
+    /// `widget.mode`: a plugin mode `client`'s panels read their keys
+    /// against, in place of one of the same name; `config` is the editor's
+    /// keymap it goes into, for a client with no panel yet.
+    pub fn mode(&self, client: u64, m: msg::WidgetMode, config: Arc<Config>) -> Result<()> {
+        if m.name.is_empty() {
+            return Err(err(Code::BadRequest, "a mode needs a name"));
+        }
+        self.run(move |panels| {
+            let keys = panels
+                .keys
+                .entry(client)
+                .or_insert_with(|| ClientKeys::new(&config, Vec::new()));
+            define(
+                &mut keys.resolver.write().unwrap_or_else(|e| e.into_inner()),
+                &m,
+            );
+            keys.modes.retain(|d| d.name != m.name);
+            keys.modes.push(m);
+            for ((c, _, _), p) in panels.panels.iter_mut() {
+                if *c == client {
+                    p.stale = true;
+                }
+            }
+            Ok(())
         })
     }
 
@@ -211,7 +299,7 @@ impl Widgets {
     /// `widget.unmount`.
     pub fn unmount(&self, client: u64, r: msg::WidgetUnmount) -> Result<()> {
         self.run(
-            move |panels| match panels.remove(&(client, r.plugin.clone(), r.panel)) {
+            move |panels| match panels.panels.remove(&(client, r.plugin.clone(), r.panel)) {
                 Some(_) => Ok(()),
                 None => Err(err(
                     Code::NotFound,
@@ -259,7 +347,7 @@ impl Widgets {
         let theme = Arc::new(theme);
         self.run(move |panels| {
             let mut frames = Vec::new();
-            for ((c, _, _), p) in panels.iter_mut() {
+            for ((c, _, _), p) in panels.panels.iter_mut() {
                 if *c != client {
                     continue;
                 }
@@ -280,8 +368,10 @@ impl Widgets {
         })
     }
 
-    /// `widget.key`: a key in the editor's notation. A chord is the
-    /// client's to resolve against the panel's mode before it gets here.
+    /// `widget.key`: one key in the editor's notation. The keys of a chord
+    /// come one at a time: the panel holds the chord's keys as the editor's
+    /// window does, and resolves them against its mode with the editor's
+    /// keymap.
     pub fn key(&self, client: u64, r: msg::WidgetKey) -> Result<msg::WidgetFrame> {
         let Some(seq) = crate::input::keybindings::parse_key_seq(&r.key) else {
             return Err(err(Code::BadRequest, format!("not a key: {:?}", r.key)));
@@ -290,7 +380,7 @@ impl Widgets {
             return Err(err(
                 Code::Unsupported,
                 format!(
-                    "{:?} is a chord: the client resolves chords against the panel's mode",
+                    "{:?} is a chord: send its keys one at a time, as they are typed",
                     r.key
                 ),
             ));
@@ -303,14 +393,13 @@ impl Widgets {
                 frame.consumed = false;
                 return Ok(frame);
             };
-            p.mode_bound = r.mode_bound;
+            p.set_mode(r.mode);
             p.key_now = Some((code, modifiers));
             let claimed = p.dispatch(fresh_ui::Input::Key(fresh_ui::KeyPress {
                 code: ui_code,
                 mods: crate::view::shell::input::mods(modifiers),
             }));
             p.key_now = None;
-            p.mode_bound = false;
             // The panel's answer when the key reached its route; the tree's
             // claim when a node took it first.
             let consumed = p.out.consumed.take().unwrap_or(claimed);
@@ -368,7 +457,7 @@ impl Widgets {
     pub fn close(&self, client: u64, r: msg::WidgetClose) -> Result<msg::WidgetFrame> {
         self.run(move |panels| {
             let id = (client, r.plugin.clone(), r.panel);
-            let Some(p) = panels.get_mut(&id) else {
+            let Some(p) = panels.panels.get_mut(&id) else {
                 return Err(err(
                     Code::NotFound,
                     format!("no widget panel {} of plugin {}", r.panel, r.plugin),
@@ -383,7 +472,7 @@ impl Widgets {
             p.settle();
             p.cancel();
             let frame = p.answer();
-            panels.remove(&id);
+            panels.panels.remove(&id);
             frame
         })
     }
@@ -394,7 +483,8 @@ impl Widgets {
             return;
         }
         let _gone = self.run(move |panels| {
-            panels.retain(|(c, _, _), _| *c != client);
+            panels.panels.retain(|(c, _, _), _| *c != client);
+            panels.keys.remove(&client);
             Ok(())
         });
     }
@@ -505,7 +595,8 @@ struct Out {
     paste: bool,
     /// The panel's route answered the key (`UiFact::PanelKey`).
     consumed: Option<bool>,
-    mode: bool,
+    /// The command the panel's mode bound the key (or a chord) to.
+    action: Option<String>,
     pressed: Option<[u16; 2]>,
     /// A section took (`true`) or gave up the keyboard.
     keyboard: Option<bool>,
@@ -532,13 +623,17 @@ struct ServerPanel {
     stale: bool,
     prose_drag: Option<(PanelKey, String)>,
     out: Out,
-    /// For the key being routed: the client says the panel's mode binds it.
-    mode_bound: bool,
+    /// The plugin mode of the buffer the panel is mounted into ("" for
+    /// none), as the client last said.
+    mode: String,
+    /// The keys of a chord of that mode typed so far (the editor keeps them
+    /// on the window: `Window::chord_state`).
+    chord: Vec<(crossterm::event::KeyCode, crossterm::event::KeyModifiers)>,
     /// The key being routed, for `UiFact::PanelKey`.
     key_now: Option<(crossterm::event::KeyCode, crossterm::event::KeyModifiers)>,
-    /// The editor's keymap, which a panel's clipboard chords are read
-    /// against.
-    resolver: KeybindingResolver,
+    /// The client's keymap (the editor's, with its plugin modes), which the
+    /// panel's keys are read against.
+    resolver: Arc<RwLock<KeybindingResolver>>,
     /// What the panel is: a pane's, or a sidebar section.
     place: Place,
     /// For a section: whether it holds the keyboard (the editor's
@@ -548,7 +643,13 @@ struct ServerPanel {
 }
 
 impl ServerPanel {
-    fn new(key: PanelKey, theme: Theme, config: &Config, size: (u16, u16), place: Place) -> Self {
+    fn new(
+        key: PanelKey,
+        theme: Theme,
+        resolver: Arc<RwLock<KeybindingResolver>>,
+        size: (u16, u16),
+        place: Place,
+    ) -> Self {
         ServerPanel {
             key,
             place,
@@ -565,9 +666,62 @@ impl ServerPanel {
             stale: true,
             prose_drag: None,
             out: Out::default(),
-            mode_bound: false,
+            mode: String::new(),
+            chord: Vec::new(),
             key_now: None,
-            resolver: KeybindingResolver::new(config),
+            resolver,
+        }
+    }
+
+    /// The panel's buffer is in plugin mode `mode` ("" for none): a chord
+    /// of another mode is over.
+    fn set_mode(&mut self, mode: String) {
+        if self.mode != mode {
+            self.mode = mode;
+            self.chord.clear();
+            self.stale = true;
+        }
+    }
+
+    /// The keymap the panel's keys resolve against once its focused control
+    /// passed them, and that its interior's capture leg takes shortcuts and
+    /// a chord's next key by: its buffer's mode, as the editor's
+    /// `panel_keymap` gives a pane's panel. A section has none, as in the
+    /// editor.
+    fn keymap(&self) -> Option<crate::view::shell::panel::Keymap> {
+        if self.mode.is_empty() || self.place != Place::Pane {
+            return None;
+        }
+        Some(crate::view::shell::panel::Keymap {
+            mode: self.mode.clone(),
+            resolver: self.resolver.clone(),
+            chord: self.chord.clone(),
+        })
+    }
+
+    /// The mode's binding ran: the client runs its command, and any chord
+    /// is over.
+    fn run_mode_action(&mut self, action: crate::input::keybindings::Action) {
+        self.chord_over();
+        self.out.action = Some(action.to_action_str());
+    }
+
+    /// A key of a chord the mode binds: held for the next.
+    fn chord_goes_on(
+        &mut self,
+        code: crossterm::event::KeyCode,
+        modifiers: crossterm::event::KeyModifiers,
+    ) {
+        self.chord.push((code, modifiers));
+        // The interior's keymap reads the chord: the next key's capture leg
+        // must see it.
+        self.stale = true;
+    }
+
+    fn chord_over(&mut self) {
+        if !self.chord.is_empty() {
+            self.chord.clear();
+            self.stale = true;
         }
     }
 
@@ -628,7 +782,13 @@ impl ServerPanel {
             clipboard: out.clipboard,
             paste: out.paste,
             consumed: out.consumed.unwrap_or(false),
-            mode: out.mode,
+            action: out.action,
+            chord: self
+                .chord
+                .iter()
+                .map(|(c, m)| crate::input::keybindings::format_keybinding(c, m))
+                .collect::<Vec<_>>()
+                .join(" "),
             pressed: out.pressed,
             keyboard: out.keyboard,
             closed: out.closed,
@@ -772,6 +932,10 @@ impl ServerPanel {
                 };
                 self.out.consumed = Some(taken);
             }
+            // A shortcut, or a key going on with a chord, the interior's
+            // keymap took ahead of the focused control.
+            UiFact::ChordPending { code, modifiers } => self.chord_goes_on(code, modifiers),
+            UiFact::ChordAbandoned => self.chord_over(),
             // A press on a section's dead space: it takes the keyboard, as
             // the editor's `focus_sidebar_section` gives it.
             UiFact::SectionFocus { .. } => self.take_keyboard(),
@@ -913,7 +1077,7 @@ impl PanelHost for ServerPanel {
             reading: None,
             selection: Vec::new(),
             compose: None,
-            keymap: None,
+            keymap: self.keymap(),
         };
         let Some(mut interior) = pane_panel_interior(&self.registry, &self.key, host) else {
             return;
@@ -945,11 +1109,9 @@ impl PanelHost for ServerPanel {
         for m in msgs {
             match m {
                 UiMsg::Ui(fact) => self.apply_fact(fact),
-                // Only a panel's mode keymap raises an action, and this host
-                // gives its panels none: the client resolves the mode.
-                UiMsg::Action(a) => {
-                    self.refuse(format!("a widget panel here runs no action ({a:?})"))
-                }
+                // Only a panel's mode keymap raises an action: a shortcut, or
+                // the chord it ended.
+                UiMsg::Action(a) => self.run_mode_action(a),
             }
         }
     }
@@ -1013,20 +1175,42 @@ impl PanelHost for ServerPanel {
         code: crossterm::event::KeyCode,
         modifiers: crossterm::event::KeyModifiers,
     ) -> crate::input::router::WidgetKeyOutcome {
-        crate::input::router::widget_panel_key(view, &self.resolver, code, modifiers)
+        let resolver = self.resolver.read().unwrap_or_else(|e| e.into_inner());
+        crate::input::router::widget_panel_key(view, &resolver, code, modifiers)
     }
-    /// The mode is the client's: a key it said the mode binds is handed
-    /// back as the mode's (`WidgetFrame::mode`).
+    /// A key the focused control passed, resolved against the panel's mode
+    /// as the editor's `editor_panel_mode_key` resolves it; the command it
+    /// runs is the client's to run (`WidgetFrame::action`).
     fn panel_mode_key(
         &mut self,
-        _: &PanelKey,
-        _: crossterm::event::KeyCode,
-        _: crossterm::event::KeyModifiers,
+        panel_key: &PanelKey,
+        code: crossterm::event::KeyCode,
+        modifiers: crossterm::event::KeyModifiers,
     ) -> bool {
-        if self.mode_bound {
-            self.out.mode = true;
+        use crate::view::shell::panel::Bound;
+        let Some(keymap) = self.keymap() else {
+            return false;
+        };
+        let focus_now = self
+            .registry
+            .focus_key(panel_key)
+            .unwrap_or_default()
+            .to_string();
+        let ev = crossterm::event::KeyEvent::new(code, modifiers);
+        match keymap.resolve_passed(&ev, &focus_now) {
+            Bound::Run(action) => {
+                self.run_mode_action(action);
+                true
+            }
+            Bound::Pending => {
+                self.chord_goes_on(code, modifiers);
+                true
+            }
+            Bound::None => {
+                self.chord_over();
+                false
+            }
         }
-        self.mode_bound
     }
     /// The clipboard is the client's: it is asked for (`WidgetFrame::paste`)
     /// and arrives as `widget.text`.
@@ -1161,7 +1345,7 @@ mod tests {
                     plugin: "p".into(),
                     panel: 7,
                     key: "Down".into(),
-                    mode_bound: false,
+                    mode: String::new(),
                 },
             )
             .expect("keyed");
@@ -1302,7 +1486,7 @@ mod tests {
                 plugin: "p".into(),
                 panel: 1,
                 key: key.into(),
-                mode_bound: false,
+                mode: String::new(),
             },
         )
         .expect("keyed")
@@ -1470,5 +1654,92 @@ mod tests {
             Code::Unsupported
         );
         assert!(e.to_string().contains("floating"), "{e}");
+    }
+
+    fn mode_key(w: &Widgets, key: &str, mode: &str) -> msg::WidgetFrame {
+        w.key(
+            1,
+            msg::WidgetKey {
+                plugin: "p".into(),
+                panel: 7,
+                key: key.into(),
+                mode: mode.into(),
+            },
+        )
+        .expect("keyed")
+    }
+
+    fn define_mode(w: &Widgets, bindings: &[(&str, &str)], shortcuts: &[&str]) {
+        w.mode(
+            1,
+            msg::WidgetMode {
+                name: "m".into(),
+                bindings: bindings
+                    .iter()
+                    .map(|(k, c)| (k.to_string(), c.to_string()))
+                    .collect(),
+                shortcuts: shortcuts.iter().map(|k| k.to_string()).collect(),
+                ..Default::default()
+            },
+            Arc::new(Config::default()),
+        )
+        .expect("defined");
+    }
+
+    #[test]
+    fn a_chord_of_the_panels_mode_is_held_key_by_key_and_runs_its_command() {
+        let w = Widgets::default();
+        define_mode(&w, &[("z a", "collapse_all"), ("q", "quit_panel")], &[]);
+        mount(&w, button("Save"));
+        let z = mode_key(&w, "z", "m");
+        assert!(z.consumed, "the chord's first key is the mode's");
+        assert_eq!(z.action, None);
+        assert_eq!(z.chord, "z");
+        let a = mode_key(&w, "a", "m");
+        assert!(a.consumed);
+        assert_eq!(a.action.as_deref(), Some("collapse_all"));
+        assert_eq!(a.chord, "", "the chord is over");
+        // A single key of the mode, which the focused button leaves.
+        let q = mode_key(&w, "q", "m");
+        assert_eq!(q.action.as_deref(), Some("quit_panel"));
+    }
+
+    #[test]
+    fn a_key_that_ends_no_chord_abandons_it() {
+        let w = Widgets::default();
+        define_mode(&w, &[("z a", "collapse_all")], &[]);
+        mount(&w, button("Save"));
+        assert_eq!(mode_key(&w, "z", "m").chord, "z");
+        let x = mode_key(&w, "x", "m");
+        assert_eq!(x.action, None);
+        assert_eq!(x.chord, "");
+        assert!(!x.consumed, "a key nothing binds is the client's");
+        // Without the mode, its keys are nobody's.
+        let z = mode_key(&w, "z", "");
+        assert_eq!((z.action, z.chord.as_str(), z.consumed), (None, "", false));
+    }
+
+    #[test]
+    fn a_shortcut_of_the_mode_runs_ahead_of_the_focused_control() {
+        let w = Widgets::default();
+        define_mode(&w, &[("Enter", "submit")], &["Enter"]);
+        let f = mount(&w, button("Save"));
+        assert_eq!(f.focus_key, "Save");
+        let enter = mode_key(&w, "Enter", "m");
+        assert_eq!(enter.action.as_deref(), Some("submit"));
+        assert!(
+            !enter.events.iter().any(|e| e.event_type == "activate"),
+            "the button did not see it: {:?}",
+            enter.events
+        );
+    }
+
+    #[test]
+    fn a_mode_defined_again_replaces_its_keys() {
+        let w = Widgets::default();
+        define_mode(&w, &[("q", "first")], &[]);
+        mount(&w, button("Save"));
+        define_mode(&w, &[("q", "second")], &[]);
+        assert_eq!(mode_key(&w, "q", "m").action.as_deref(), Some("second"));
     }
 }

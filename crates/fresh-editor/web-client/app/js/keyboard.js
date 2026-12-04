@@ -92,6 +92,9 @@ export class Keyboard {
     // The keys of a chord typed so far (none: no chord is being typed).
     /** this.chord: String | Null */
     this.chord = null;
+    // A chord of a panel's mode is being typed (the server holds its keys;
+    // the status says them).
+    this.panelChord = false;
     /** this.bindings: Bindings */
     this.bindings = bindingsOf(this.editorKeymap, this.pluginActions, this.keys, this.userKeys);
   }
@@ -140,27 +143,25 @@ export class Keyboard {
       this.chordKey(`${held} ${k}`);
       return;
     }
-    // A buffer's mode's binding for the key (a plugin's panel buffer).
-    const bound = this.editor.modeBinding(k);
-    // One the mode declares a shortcut runs ahead of a panel's controls.
-    for (const b of bound.filter((x) => x.shortcut)) { e.preventDefault(); b.run(); return; }
     // A widget panel mounted into the buffer shown takes every key first,
-    // as the editor routes a panel's keys: the focused control, then the
-    // mode's binding, then the panel's own; one it leaves is the editor's.
-    // (A binding scoped to some of its controls is the mode's only while
-    // one of them has the focus.)
+    // routed by the server as the editor routes a panel's keys: a shortcut
+    // of the buffer's mode or a chord's next key, then the focused
+    // control, then the mode's binding (a chord's first key held for the
+    // next), then the panel's own; a command of the mode runs here
+    // (widgets.js), and a key it leaves is the editor's.
     for (const w of this.editor.panelsShown()) {
       e.preventDefault();
-      const scoped = bound.filter((b) => b.on.length === 0 || b.on.includes(w.focusKey));
-      w.key(k, scoped.length > 0).then((f) => {
-        if (f === null) return;
-        // A key the panel hands to the mode is one its route took too.
-        if (f.mode) { for (const b of scoped) b.run(); return; }
-        if (!f.consumed) this.editorKey(k);
+      w.key(k).then((f) => {
+        for (const x of listOf(f)) {
+          if (x.chord !== "") { this.panelChord = true; this.editor.setStatus(`${x.chord} …`); continue; }
+          if (this.panelChord) { this.panelChord = false; this.editor.setStatus(""); }
+          if (!x.consumed) this.editorKey(k);
+        }
       });
       return;
     }
-    for (const b of bound) { e.preventDefault(); b.run(); return; }
+    // A buffer's mode's binding for the key (a plugin's buffer).
+    for (const b of this.editor.modeBinding(k)) { e.preventDefault(); b.run(); return; }
     if (this.bindings.prefixes.has(k) || this.keymap().has(k)) { e.preventDefault(); this.editorKey(k); }
   }
   // A key pressed in a sidebar section that holds the keyboard (a page
@@ -170,7 +171,7 @@ export class Keyboard {
   sectionKey(e, w) {
     const k = keyNamed(e.key, e.code, e.shiftKey, e.ctrlKey || e.metaKey, e.altKey);
     e.preventDefault();
-    w.key(k, false).then((f) => { for (const x of listOf(f)) if (!x.consumed) this.editorKey(k); });
+    w.key(k).then((f) => { for (const x of listOf(f)) if (!x.consumed) this.editorKey(k); });
   }
   // Key `k` as the editor's keymap has it: a chord's first key waits for
   // the next, a bound key runs its command.

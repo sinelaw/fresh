@@ -392,10 +392,16 @@ function fieldOf(o, k) {
   return v === undefined ? { kind: "none" } : viewOf(v);
 }
 // What holds a pane's panel (a buffer's, or the prompt's toolbar: none):
-// what a press on its own surface focuses. Its keyboard is its pane's, and
-// it closes with what holds it, so the server says nothing of either.
-/** function paneHolder(bufferId: Number | Null, focus: () => Undefined) => WidgetHolder */
-function paneHolder(bufferId, focus) { return { bufferId, focus, keyboard: (_on) => {}, closed: () => {} }; }
+// what a press on its own surface focuses, the plugin mode its keys are
+// read against and what runs a command of it. Its keyboard is its pane's,
+// and it closes with what holds it, so the server says nothing of either.
+/** function paneHolder(
+ *   bufferId: Number | Null,
+ *   focus: () => Undefined,
+ *   mode: () => String,
+ *   run: (String) => Undefined,
+ * ) => WidgetHolder */
+function paneHolder(bufferId, focus, mode, run) { return { bufferId, focus, keyboard: (_on) => {}, closed: () => {}, mode, run }; }
 
 function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${failure(e)}`); }
 
@@ -514,6 +520,10 @@ export class EditorPlugins {
     // (`getKeybindingLabel(command, mode)`, as the editor gives them).
     /** this.modeLabels: Map<String, Map<String, String>> */
     this.modeLabels = new Map();
+    // Each plugin mode's runner of its commands (`defineMode`): the
+    // plugin's handler of that name, else the editor's action.
+    /** this.modeRuns: Map<String, (String) => Undefined> */
+    this.modeRuns = new Map();
     // The plugins' panels (`createVirtualBufferInSplit`'s `panelId`):
     // panel id -> its buffer's id.
     /** this.panelIds: Map<String, Number> */
@@ -1049,7 +1059,7 @@ export class EditorPlugins {
       for (const w of p.toolbar) { w.send({ op: "widget.update", args: { spec } }); return true; }
       /** const options: Dict<Json> */
       const options = {};
-      const w = ed.widgetPanels.mount(plugin, 0, paneHolder(null, () => { ed.prompt.focusInput(false); }), spec, options, "pane");
+      const w = ed.widgetPanels.mount(plugin, 0, paneHolder(null, () => { ed.prompt.focusInput(false); }, () => "", (a) => { this.runMode("", a); }), spec, options, "pane");
       p.toolbar = [w];
       const { cw } = ed.metrics();
       // One row, as wide as the prompt's (less its margins: style.css).
@@ -1057,6 +1067,15 @@ export class EditorPlugins {
       return true;
     }
     return false;
+  }
+
+  // Command `command` of plugin mode `mode`, which the server's keymap
+  // resolved a panel's key to.
+  /** method runMode(mode: String, command: String) => Undefined */
+  runMode(mode, command) {
+    const run = this.modeRuns.get(mode);
+    if (run === undefined) throw new Error(`no plugin mode ${JSON.stringify(mode)} runs ${command}`);
+    run(command);
   }
 
   // Plugin `plugin`'s widget panel `id` (a list of at most one).
@@ -1076,7 +1095,9 @@ export class EditorPlugins {
     const ed = this.editor;
     for (const b of found(ed.buffer(bufferId))) {
       const focus = () => { for (const v of ed.viewsOf(b).slice(0, 1)) ed.focusPane(v.pane); };
-      ed.widgetPanels.mount(plugin, id, paneHolder(b.id, focus), spec, options, "pane");
+      // Its buffer's mode, as the pane showing it has it.
+      const mode = () => ed.viewsOf(b).slice(0, 1).map((v) => ed.modeOf(v.pane, b)).at(0) ?? b.mode ?? "";
+      ed.widgetPanels.mount(plugin, id, paneHolder(b.id, focus, mode, (a) => { this.runMode(mode(), a); }), spec, options, "pane");
       ed.renderBuffer(b.id);
       return true;
     }
@@ -1486,30 +1507,39 @@ export class EditorPlugins {
         }
         return all;
       },
-      // A buffer mode's keys (single keys: a chord in a mode is not read
-      // here), each running the plugin's handler of that name, else the
-      // editor's action. The keys are read as the editor reads them
-      // (`keys.parse`). One marked "shortcut" is a widget panel's
-      // dialog-wide key, ahead of its focused control; one scoped to named
-      // controls ("on:…") is refused.
-      // A binding's third element: "shortcut" (ahead of a panel's
-      // controls), or "on:a,b" (on a panel, only while control a or b has
-      // its focus), as the editor reads them.
-      defineMode: (name, bindings, readOnly, _allowTextInput, _inheritNormalBindings, _holdKeys) => {
+      // A buffer mode's keys, each running the plugin's handler of that
+      // name, else the editor's action. A widget panel's keys are read
+      // against its buffer's mode by the server, with the editor's keymap
+      // (`widget.mode`: its chords too, held key by key); a plain buffer's
+      // single keys are read here, as the editor reads them
+      // (`keys.parse`). A binding's third element: "shortcut" (a panel's
+      // dialog-wide key, ahead of its focused control), or "on:a,b" (on a
+      // panel, only while control a or b has its focus), as the editor
+      // reads them.
+      defineMode: (name, bindings, readOnly, _allowTextInput, inheritNormalBindings, _holdKeys) => {
         const scopeOf = (b) => (typeof b[2] === "string" && b[2].startsWith("on:") ? b[2].slice(3).split(",").map((w) => w.trim()).filter((w) => w !== "") : []);
         // A read-only mode edits nothing it is on.
         ed.setReadOnly(name, readOnly === true);
         const usable = bindings;
+        /** const runCommand: (String) => Undefined */
+        const runCommand = (command) => {
+          if (handlerOf(scope, command).length > 0) { this.call(plugin, command, callBare); return; }
+          if (action(command) === null) logged(plugin, name, new Error(`no handler or action ${command}`));
+        };
+        this.modeRuns.set(name, runCommand);
+        rpc("widget.mode", {
+          name,
+          bindings: usable.map((b) => [b[0], b[1]]),
+          shortcuts: usable.filter((b) => b[2] === "shortcut").map((b) => b[0]),
+          scoped: usable.filter((b) => scopeOf(b).length > 0).map((b) => [b[0], scopeOf(b)]),
+          inherit_normal_bindings: inheritNormalBindings === true,
+        }).catch((e) => { logged(plugin, "defineMode", e); });
         rpc("keys.parse", { keys: usable.map((b) => b[0]) }).then(({ keys, labels }) => {
           /** const byCommand: Map<String, String> */
           const byCommand = new Map();
           usable.forEach((b, i) => { for (const l of listOf(labels[i])) if (!byCommand.has(b[1])) byCommand.set(b[1], l); });
           this.modeLabels.set(name, byCommand);
-          const run = (command) => () => {
-            if (handlerOf(scope, command).length > 0) { this.call(plugin, command, callBare); return; }
-            if (action(command) === null) logged(plugin, name, new Error(`no handler or action ${command}`));
-          };
-          ed.setModeKeys(name, usable.flatMap((b, i) => listOf(keys[i]).filter((k) => !k.includes(" ")).flatMap((k) => webKey(k)).map((key) => ({ key, run: run(b[1]), shortcut: b[2] === "shortcut", on: scopeOf(b) }))));
+          ed.setModeKeys(name, usable.flatMap((b, i) => listOf(keys[i]).filter((k) => !k.includes(" ")).flatMap((k) => webKey(k)).map((key) => ({ key, run: () => { runCommand(b[1]); }, shortcut: b[2] === "shortcut", on: scopeOf(b) }))));
         }).catch((e) => { logged(plugin, "defineMode", e); });
         return true;
       },

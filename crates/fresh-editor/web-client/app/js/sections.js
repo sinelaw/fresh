@@ -105,6 +105,10 @@ export class Sections {
       focus: () => {},
       keyboard: (on) => { for (const s of this.get(plugin, id)) this.keyboardMoved(s, on); },
       closed: () => { for (const s of this.get(plugin, id)) this.drop(s); },
+      // A section reads its keys against no mode, as in the editor: the
+      // server runs none of a mode's commands for it.
+      mode: () => "",
+      run: (action) => { throw new Error(`sidebar section ${plugin}:${id} has no mode to run ${action} in`); },
     };
     /** const options: Dict<Json> */
     const options = {};

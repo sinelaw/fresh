@@ -1939,6 +1939,11 @@ impl Orchestrator {
             "widget.toggle" => serde_json::to_value(w.toggle(client, args(op, m)?)?)?,
             "widget.focus" => serde_json::to_value(w.focus(client, args(op, m)?)?)?,
             "widget.close" => serde_json::to_value(w.close(client, args(op, m)?)?)?,
+            "widget.mode" => {
+                let config = self.config_for(&self.config_root(client));
+                w.mode(client, args(op, m)?, config)?;
+                json!({})
+            }
             _ => fail!(UnknownOp, "unknown op {op}"),
         })
     }

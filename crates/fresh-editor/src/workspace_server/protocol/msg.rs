@@ -1186,18 +1186,38 @@ pub struct PointerInput {
 }
 
 /// A key on a panel that holds the keyboard, in the editor's key notation
-/// (`Down`, `S-Tab`, `C-c`, `a`). `mode_bound`: the panel's plugin mode
-/// binds the key, so a key the focused control leaves is the mode's
-/// (`WidgetFrame::mode`) rather than the panel's own default.
+/// (`Down`, `S-Tab`, `C-c`, `a`: one key; the server holds a chord's keys
+/// as they come). `mode`: the plugin mode of the buffer the panel is
+/// mounted into ("" for none), as `widget.mode` defined it: a key the
+/// focused control leaves, a shortcut, and the keys of a chord are the
+/// mode's, resolved by the editor's keymap (`WidgetFrame::action`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WidgetKey {
     pub plugin: String,
     pub panel: u64,
     pub key: String,
     #[serde(default, deserialize_with = "null_default")]
-    pub mode_bound: bool,
+    pub mode: String,
 }
 request!(WidgetKey, "widget.key", WidgetFrame);
+
+/// A plugin mode the client's panels resolve their keys against
+/// (`defineMode`), in place of one of the same name: each binding's key (a
+/// chord's keys with spaces between) and the command it runs; the keys
+/// that are dialog-wide shortcuts; the keys bound only while one of the
+/// named controls has the focus.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WidgetMode {
+    pub name: String,
+    pub bindings: Vec<(String, String)>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub shortcuts: Vec<String>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub scoped: Vec<(String, Vec<String>)>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub inherit_normal_bindings: bool,
+}
+request!(WidgetMode, "widget.mode", Empty);
 
 /// Text into the panel's focused field: typed, or pasted (the answer to
 /// `WidgetFrame::paste`).
@@ -1262,9 +1282,15 @@ pub struct WidgetFrame {
     pub paste: bool,
     /// For `widget.key`: the panel took the key.
     pub consumed: bool,
-    /// For `widget.key`: the key is the panel's plugin mode's — the
-    /// focused control left it and the client said the mode binds it.
-    pub mode: bool,
+    /// For `widget.key`: the command the panel's plugin mode bound the key
+    /// (or the chord it ended) to, which the client runs — the plugin's
+    /// handler of that name, else the editor's action.
+    #[serde(default)]
+    pub action: Option<String>,
+    /// The keys of a chord of the panel's mode typed so far, as the editor
+    /// shows keys ("" for none): the next key goes on with it.
+    #[serde(default)]
+    pub chord: String,
     /// A press on the box that no widget took (`[x, y]`): the panel's own
     /// surface was pressed.
     pub pressed: Option<[u16; 2]>,

@@ -27,17 +27,22 @@ import { found, listOf, none, some } from "./maybe.js";
 /** type WidgetFrame = {
  *   plugin: String, panel: Number, rows: WidgetRun[][], cursor: Number[] | Null,
  *   focus_key: String, events: WidgetEventOut[], clipboard: String | Null,
- *   paste: Boolean, consumed: Boolean, mode: Boolean, pressed: Number[] | Null,
+ *   paste: Boolean, consumed: Boolean, action: String | Null, chord: String,
+ *   pressed: Number[] | Null,
  *   keyboard: Boolean | Null, closed: Boolean,
  * } */
 // What holds a panel: the buffer it is mounted into (none: the prompt's
 // toolbar, a sidebar section); what a press on its own surface focuses;
-// and, for a section, the keyboard it took or gave up and its closing.
+// for a section, the keyboard it took or gave up and its closing; and the
+// plugin mode its keys are read against ("" for none: the buffer's mode,
+// as the editor gives a pane's panel) with what runs a command of it.
 /** type WidgetHolder = {
  *   bufferId: Number | Null,
  *   focus: () => Undefined,
  *   keyboard: (Boolean) => Undefined,
  *   closed: () => Undefined,
+ *   mode: () => String,
+ *   run: (String) => Undefined,
  * } */
 
 // A run's style as CSS: its colours (none: the ground's), reversed, and
@@ -233,11 +238,13 @@ export class WidgetPanel {
   /** method hide(el: El) => Undefined */
   hide(el) { this.shownIn.delete(el); }
 
-  // Key `key` (the keymap's name for it) to the panel; `modeBound`: the
-  // buffer's mode binds it. Resolves with the answer: whether the panel
-  // took it, or it is the mode's to run.
-  /** method key(key: String, modeBound: Boolean) => Promise<WidgetFrame | Null> */
-  key(key, modeBound) { return this.send({ op: "widget.key", args: { key, mode_bound: modeBound } }); }
+  // Key `key` (the keymap's name for it, one key) to the panel, read
+  // against its holder's mode: the server holds a chord's keys as they
+  // come, and a command of the mode it runs is run here (`apply`).
+  // Resolves with the answer: whether the panel took it, and the chord
+  // typed so far.
+  /** method key(key: String) => Promise<WidgetFrame | Null> */
+  key(key) { return this.send({ op: "widget.key", args: { key, mode: this.holder.mode() } }); }
 
   /** method unmount() => Undefined */
   unmount() {
@@ -273,6 +280,10 @@ export class WidgetPanels {
     // cell is reported).
     /** this.hovered: String */
     this.hovered = "";
+    // The tree backend an element draws through: the page's (the tests
+    // draw on the memory backend).
+    /** this.backendOf: (El) => Backend */
+    this.backendOf = (el) => domBackend(el.id);
   }
 
   theme() { return this.themeKey(); }
@@ -298,8 +309,14 @@ export class WidgetPanels {
    *   place: String,
    * ) => WidgetPanel */
   mount(plugin, id, holder, spec, options, place) {
-    for (const old of this.get(plugin, id)) this.unmount(old);
     const p = new WidgetPanel(this, plugin, id, holder, spec, options, place);
+    // One queue per panel id: the new panel's operations go after the old
+    // one's, its unmount last, so the server never sees the new panel's
+    // mount ahead of the old one's unmount (which would drop the new one).
+    for (const old of this.get(plugin, id)) {
+      this.unmount(old);
+      p.queue = old.queue;
+    }
     this.panels.set(`${plugin}\0${id}`, p);
     return p;
   }
@@ -315,8 +332,8 @@ export class WidgetPanels {
   // Frame `f`, the server's answer for panel `p`: drawn, and what it did
   // done here (the plugin hears its events; a copy goes to the clipboard;
   // a paste is asked for; a press on the panel's own surface focuses what
-  // holds it; a section's keyboard moves; a closed section goes, the
-  // server having dropped it).
+  // holds it; a section's keyboard moves; a command of the panel's mode
+  // runs; a closed section goes, the server having dropped it).
   /** method apply(p: WidgetPanel, f: WidgetFrame) => Promise<Undefined> */
   async apply(p, f) {
     p.frame = f;
@@ -324,6 +341,7 @@ export class WidgetPanels {
     for (const text of listOf(f.clipboard)) await navigator.clipboard.writeText(text);
     if (f.pressed !== null) p.holder.focus();
     for (const on of listOf(f.keyboard)) p.holder.keyboard(on);
+    for (const action of listOf(f.action)) p.holder.run(action);
     for (const ev of f.events) {
       this.hear(p.plugin, { window_id: 0, panel_id: p.id, widget_key: ev.widget_key, event_type: ev.event_type, payload: ev.payload, focus_key: ev.focus_key });
     }
@@ -368,7 +386,7 @@ export class WidgetPanels {
     }
     if (had !== undefined) return;
     /** const d: Drawing */
-    const d = { panel: [p], cw, ui: mount(domBackend(el.id), (b) => { for (const q of d.panel) for (const f of listOf(q.frame)) frameView(b, f, d.cw); }) };
+    const d = { panel: [p], cw, ui: mount(this.backendOf(el), (b) => { for (const q of d.panel) for (const f of listOf(q.frame)) frameView(b, f, d.cw); }) };
     this.drawing.set(el, d);
     // The cell under the pointer, in the panel's box.
     const cell = (e) => {

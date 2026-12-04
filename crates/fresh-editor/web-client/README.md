@@ -499,18 +499,25 @@ Operations:
   - `widget.pointer` (`{plugin, panel, input}`; `input` is `{kind:
     "press"|"release"|"move"|"wheel", x, y, button: "left"|"right"|"middle",
     clicks, delta, axis: "vertical"|"horizontal", ctrl, alt, shift}`, at a
-    cell of the box), `widget.key` (`{plugin, panel, key, mode_bound}`:
-    one key in the editor's notation, `Down`, `S-Tab`, `C-c`, `a`; a chord,
-    and a mode's dialog-wide shortcut, are the client's to resolve first;
-    `mode_bound` says the panel's mode binds the key), `widget.text`
+    cell of the box), `widget.key` (`{plugin, panel, key, mode}`:
+    one key in the editor's notation, `Down`, `S-Tab`, `C-c`, `a`; `mode`
+    the plugin mode of the panel's buffer, "" for none: its shortcuts, the
+    keys the focused control leaves, and a chord's keys, sent one at a time
+    and held by the panel, are resolved by the editor's keymap), `widget.text`
     (`{plugin, panel, text}`: into the focused field)
+  - `widget.mode` (`{name, bindings, shortcuts, scoped,
+    inherit_normal_bindings}`: `bindings` `[[key, command]]`, a chord's
+    keys with spaces between; `shortcuts` the keys that run ahead of the
+    focused control; `scoped` `[[key, [control]]]`): a plugin mode
+    (`defineMode`) the client's panels read their keys against, loaded as
+    the editor loads it, in place of one of the same name
   - `widget.focus` (`{plugin, panel, focused}`): a section takes the
     keyboard or gives it up (its plugin hears `focus` / `blur` as the
     editor sends them); `widget.close` (`{plugin, panel}`): a section
     closed by its user (its `×`, or the buffer it is about closing), its
     plugin told `cancel`; both refused for a pane's panel
   - Each answers the panel's frame: `{plugin, panel, rows, cursor,
-    focus_key, events, clipboard, paste, consumed, mode, pressed,
+    focus_key, events, clipboard, paste, consumed, action, chord, pressed,
     keyboard, closed}`. `rows`
     is one array per line of runs `{text, fg, bg, bold, dim, italic,
     underline, reversed, strike}` (colours `#rrggbb`, null for the ground;
@@ -519,8 +526,11 @@ Operations:
     (`{widget_key, event_type, payload, focus_key}`), in order;
     `clipboard` is text a copy put there; `paste` asks the client for its
     clipboard's text as `widget.text`; for `widget.key`, `consumed` says
-    the panel took the key (otherwise it is the client's own) and `mode`
-    that it is the panel's mode's binding to run; `pressed` (`[x, y]`) is
+    the panel took the key (otherwise it is the client's own), `action`
+    the command of the panel's mode it ran (the client runs it: the
+    plugin's handler of that name, else the editor's action), and `chord`
+    the keys of a chord typed so far, as the editor shows keys ("" for
+    none); `pressed` (`[x, y]`) is
     a press no widget took, on the panel's own surface; `keyboard` says a
     section took the keyboard (a press on it) or gave it up (its Esc), so
     the client moves its focus to match; `closed` that the section is

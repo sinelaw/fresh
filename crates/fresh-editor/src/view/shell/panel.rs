@@ -151,6 +151,21 @@ impl Keymap {
         }
     }
 
+    /// What the mode does with a key the focused control passed, the panel's
+    /// focus being on `focus_key`: a binding scoped to named controls
+    /// (`"on:a,b"`) is the mode's only while one of them has the focus;
+    /// otherwise the key is unbound. Every host of a panel asks this.
+    pub fn resolve_passed(&self, ev: &crossterm::event::KeyEvent, focus_key: &str) -> Bound {
+        let out_of_scope = self.resolver.read().ok().is_some_and(|kb| {
+            kb.mode_binding_scope(&self.mode, ev)
+                .is_some_and(|w| !w.iter().any(|k| k == focus_key))
+        });
+        match out_of_scope {
+            true => Bound::None,
+            false => self.resolve(ev),
+        }
+    }
+
     /// The action the mode binds `ev` to (completing or extending the pending
     /// chord where there is one), with no regard to what has focus. The host
     /// asks this for a key the focused control passed.
