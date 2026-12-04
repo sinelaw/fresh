@@ -1,6 +1,8 @@
 // Unsaved text kept by the server across a restart: the documents it
 // brings back, which no tab of this browser remembers, open as modified
 // tabs when the page starts, as the editor opens them at startup.
+import { utimesSync } from "node:fs";
+import { join } from "node:path";
 import { test, expect, useServer, Editor } from "./fixtures.mjs";
 
 const server = useServer({ "draft.txt": "draft\n", "copy.txt": "copy\n" });
@@ -33,8 +35,13 @@ test("a file's unsaved text and an unsaved copy come back as modified tabs after
   await editUnsaved(ed, "copy.txt", "MINE ");
   await page.close();
   // copy.txt changes on disk while the server is down: its unsaved text
-  // comes back beside it, as a copy.
-  await s.restart(() => { s.write("copy.txt", "theirs, longer\n"); });
+  // comes back beside it, as a copy. (Dated a while on: the store tells a
+  // change by the modification time, in whole seconds.)
+  await s.restart(() => {
+    s.write("copy.txt", "theirs, longer\n");
+    const later = new Date(Date.now() + 5000);
+    utimesSync(join(s.project, "copy.txt"), later, later);
+  });
 
   // A browser that remembers no tabs.
   const fresh = await (await browser.newContext()).newPage();
