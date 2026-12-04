@@ -29,6 +29,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  typecheck:
+    name: web client type check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      # The checker, at the revision the client's annotations are written
+      # for.
+      - name: Install inty
+        run: cargo install --git https://github.com/sinelaw/inty --rev 6d0b39331f41c5fe6e6dcf295f4062eed888b01a --locked inty-cli
+      - name: Type check the web client
+        run: crates/fresh-editor/web-client/typecheck.sh
+
   e2e:
     name: unit tests and playwright suite
     runs-on: ubuntu-latest

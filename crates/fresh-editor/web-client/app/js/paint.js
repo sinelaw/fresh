@@ -77,8 +77,9 @@ export function asMarkup(st) { return { ...st, markup: true }; }
 // (app.js).
 /** function linkAttrs(st: Drawn) => String */
 export function linkAttrs(st) {
-  if (st.url === null) return "";
-  const u = escapeAttr(st.url);
+  const url = st.url;
+  if (url === null) return "";
+  const u = escapeAttr(url);
   return ` data-url="${u}" title="${u}"`;
 }
 /** function escapeAttr(s: String) => String */

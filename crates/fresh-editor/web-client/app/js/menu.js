@@ -8,13 +8,17 @@
 // gives the row a check column. A menu is `.ctxmenu` with `.menu-item`
 // rows (`.hi` highlighted, `.sub`, `.disabled`) and `hr` separators.
 //
+// The open menus are state (`MenuLayer`), drawn by the page over the rest
+// (chrome.js). A menu is drawn hidden first, where it was asked to be; once
+// it is laid out, its size places it inside the window, and it shows.
+//
 // The keyboard: Up / Down (Home / End) move, Enter or Space runs, Right
 // opens a submenu (or, at the menu bar, the next menu), Left closes one (or
 // the previous menu), a letter moves to the next row starting with it,
 // Escape closes. While a menu is open it has the keyboard; closing gives it
 // back to the editor.
 
-import { escapeHtml } from "./dom.js";
+import { listOf, found } from "./maybe.js";
 
 // A row that runs `run`, with `keys` shown beside it, a check when
 // `checked` is true or false, greyed out when `disabled`.
@@ -85,216 +89,363 @@ function keyName(k) { return k; }
 /** const NO_ROW: Number | Null */
 const NO_ROW = null;
 
-// How a menu behaves: `refocus()` gives the keyboard back to the editor
-// when it closes with the focus in it; `ignore`, selectors whose presses
-// do not close it (the menu bar's titles); `onSide(d)`, Left / Right past
-// its edge; `onClose()`; `from`, a submenu's row in its parent.
+// A box on the page, from an event on it (its element's, as laid out).
+/** function boxOf(e: Ev) => DOMRect */
+export function boxOf(e) {
+  const left = e.targetLeft, top = e.targetTop, width = e.targetWidth, height = e.targetHeight;
+  return { left, top, width, height, right: left + width, bottom: top + height, x: left, y: top };
+}
+
+// Where a menu is asked to be: its top-left corner at (x, y), or left of
+// `altX` when it would cross the window's right edge; `endAt`: ending at
+// that right edge instead (a list of at most one).
+/** type MenuAnchor = {x: Number, y: Number, altX: Number, endAt: Number[]} */
+// At (x, y).
+/** function anchorAt(x: Number, y: Number) => MenuAnchor */
+export function anchorAt(x, y) { return { x, y, altX: x, endAt: [] }; }
+// Under `r` (a menu bar's title), or beside it when the titles stand in a
+// column.
+/** function anchorUnder(r: DOMRect, beside: Boolean) => MenuAnchor */
+export function anchorUnder(r, beside) {
+  return beside ? { x: r.right, y: r.top, altX: r.left, endAt: [] } : { x: r.left, y: r.bottom, altX: r.left, endAt: [] };
+}
+// Dropping from `r` (a dropdown's control): under it, from its left edge,
+// or ending at its right edge when `fromRight`.
+/** function anchorBelow(r: DOMRect, fromRight: Boolean) => MenuAnchor */
+export function anchorBelow(r, fromRight) { return { x: r.left, y: r.bottom, altX: r.right, endAt: fromRight ? [r.right] : [] }; }
+
+// How a menu looks beyond its rows: its classes, its least width (0: its
+// own), and, dropping from a control, that control's box (the menu's top
+// edge joins it) and where a box's text starts (its values' text starts
+// there too); each a list of at most one.
+/** type MenuLook = {cls: String, minWidth: Number, joint: DOMRect[], fieldText: Number[]} */
+/** const PLAIN: MenuLook */
+export const PLAIN = { cls: "", minWidth: 0, joint: [], fieldText: [] };
+
+// How a menu behaves: `ignore`, the presses that do not close it (on the
+// menu bar's titles, on a dropdown's control); `onSide(d)`, Left / Right
+// past its edge; `onClose()`.
 /** type MenuSpec = {
- *   refocus: () => Undefined,
- *   ignore: El[],
+ *   ignore: (Ev) => Boolean,
  *   onSide: ((Number) => Undefined) | Null,
  *   onClose: (() => Undefined) | Null,
- *   from: Number | Null,
  * } */
 /** function menuSpec(
- *   refocus: () => Undefined,
- *   ignore: El[],
+ *   ignore: (Ev) => Boolean,
  *   onSide: ((Number) => Undefined) | Null,
  *   onClose: (() => Undefined) | Null,
- *   from: Number | Null,
  * ) => MenuSpec */
-export function menuSpec(refocus, ignore, onSide, onClose, from) { return { refocus, ignore, onSide, onClose, from }; }
+export function menuSpec(ignore, onSide, onClose) { return { ignore, onSide, onClose }; }
 
-
-// What a submenu may do to the menu it opened from: close it (the
-// submenu), give it back the keyboard, close it and every menu above.
-/** type MenuUp = {closeSub: () => Undefined, focus: () => Undefined, closeAll: () => Undefined} */
-
-// A menu of `items`, behaving as `o` (a MenuSpec) says; `up`: for a
-// submenu, the menu it opened from (a list of at most one). Built, not
-// shown: show it with openAt, openUnder or openBelow.
-/** function makeMenu(all: MenuItem[], o: MenuSpec, up: MenuUp[]) => Menu */
-export function makeMenu(all, o, up) {
-  // The rows: every item but the separators, each with its element.
-  const items = all.filter((it) => it.kind !== "separator");
-  const el = document.createElement("div");
-  const rowEls = [];
-  /** let hi: Number | Null */
-  let hi = NO_ROW; // the highlighted row
-  let subs = []; // the open submenu: a list of at most one
-  let closed = false;
-
-  const closeSub = () => {
-    for (const open of subs) { open.closeSub(); open.el.remove(); }
-    subs = [];
-  };
-  // A press outside it (and its submenus, and `ignore`) closes it.
-  const contains = (t) => el.contains(t) || subs.some((open) => open.contains(t));
-  const away = (e) => {
-    const t = e.target;
-    if (contains(t)) return;
-    if (o.ignore.some((x) => x.contains(t))) return;
-    close();
-  };
-  // Close it and its submenus; the keyboard goes back to the editor.
-  const close = () => {
-    if (closed) return;
-    closed = true;
-    closeSub();
-    window.removeEventListener("pointerdown", away);
-    window.removeEventListener("blur", away);
-    el.remove();
-    const focused = document.activeElement;
-    if (!focused || focused === document.body || focused === el) o.refocus();
-    callIf(o.onClose);
-  };
-  // Close it and every menu it opened from.
-  const closeAll = () => {
-    close();
-    for (const u of up) u.closeAll();
-  };
-  const focus = () => { el.focus(); };
-  const enter = () => {
-    focus();
-    if (hi === null) step(1);
-  };
-  const openSub = (i, withKeys) => {
-    if (subs.some((open) => open.from === i)) { if (withKeys) for (const open of subs) open.enter(); return; }
-    closeSub();
-    const its = subItems(items[i]);
-    if (its === null) return;
-    const r = rowEls[i].getBoundingClientRect();
-    // Its Left / Right past the edge are the top menu's.
-    const sub = makeMenu(its, menuSpec(o.refocus, [], o.onSide, null, i), [{ closeSub, focus, closeAll }]);
-    subs = [sub];
-    // To the right of its row, or to the left when there is no room.
-    sub.putAt(r.right, r.top - 4, r.left);
-    if (withKeys) sub.enter();
-  };
-  const highlight = (i, pointer) => {
-    hi = i;
-    rowEls.forEach((r, k) => { if (k === i) r.classList.add("hi"); else r.classList.remove("hi"); });
-    // From the pointer, a submenu row opens its submenu; moving off the row
-    // closes it.
-    if (pointer && subItems(items[i]) !== null) openSub(i, false);
-    else if (subs.some((open) => open.from !== i)) closeSub();
-  };
-  function step(d) {
-    const i = nextRow(items, hi, d, () => true);
-    if (i !== null) highlight(i, false);
+// An open menu: its items (and its rows: the items but the separators),
+// where it was asked to be, how it looks, its highlighted row, its open
+// submenu (a list of at most one) and, for a submenu, its row in its
+// parent. Once laid out: its box then and its rows' (by row), and where it
+// was placed (lists of at most one).
+class OpenMenu {
+  /** method constructor(
+   *   all: MenuItem[],
+   *   at: MenuAnchor,
+   *   look: MenuLook,
+   *   from: Number | Null,
+   * ) => Undefined */
+  constructor(all, at, look, from) {
+    this.all = all;
+    this.items = all.filter((it) => it.kind !== "separator");
+    this.at = at;
+    this.look = look;
+    /** this.from: Number | Null */
+    this.from = from;
+    /** this.hi: Number | Null */
+    this.hi = NO_ROW;
+    /** this.sub: OpenMenu[] */
+    this.sub = [];
+    /** this.laid: DOMRect[] */
+    this.laid = [];
+    /** this.rowBoxes: Map<Number, DOMRect> */
+    this.rowBoxes = new Map();
+    /** this.placed: Placed[] */
+    this.placed = [];
   }
-  const activate = (i) => {
-    const it = items[i];
-    if (it.kind === "submenu") { openSub(i, true); return; }
+
+  // Row `i`'s box where the menu was placed (none before it is).
+  /** method rowBox(i: Number) => DOMRect[] */
+  rowBox(i) {
+    /** const out: DOMRect[] */
+    const out = [];
+    for (const r of found(this.rowBoxes.get(i))) for (const m of this.laid) for (const p of this.placed) {
+      const left = p.left + r.left - m.left, top = p.top + r.top - m.top;
+      out.push({ left, top, width: r.width, height: r.height, right: left + r.width, bottom: top + r.height, x: left, y: top });
+    }
+    return out;
+  }
+}
+
+// The menus open on the page: one at a time (opening one closes the one
+// open), with its submenus. `chrome` draws them; `refocus()` gives the
+// keyboard back to the editor when one closes with the keyboard in it;
+// `listenWindow` hears the window's events (tree/dom.js), for a press
+// anywhere else, or leaving the window, to close it.
+export class MenuLayer {
+  /** method constructor(
+   *   chrome: Chrome,
+   *   refocus: () => Undefined,
+   *   listenWindow: (String, (Ev) => Undefined) => Undefined,
+   * ) => Undefined */
+  constructor(chrome, refocus, listenWindow) {
+    this.chrome = chrome;
+    this.refocus = refocus;
+    this.listenWindow = listenWindow;
+    // The menu open (a list of at most one), and how it behaves.
+    /** this.open: OpenMenu[] */
+    this.open = [];
+    /** this.spec: MenuSpec */
+    this.spec = menuSpec((_e) => false, null, null);
+    // The menu to take the keyboard as it is drawn (a list of at most one).
+    /** this.focusOn: OpenMenu[] */
+    this.focusOn = [];
+    // Whether the keyboard is in a menu; when a press in a menu was (its
+    // event's time), so the window knows it was not elsewhere.
+    this.holdsFocus = false;
+    this.pressedAt = -1;
+    this.listening = false;
+  }
+
+  // Open a menu of `items` at `at`, looking as `look` says and behaving
+  // as `spec` does; `withKeys`: its first row highlighted.
+  /** method show(
+   *   items: MenuItem[],
+   *   at: MenuAnchor,
+   *   look: MenuLook,
+   *   spec: MenuSpec,
+   *   withKeys: Boolean,
+   * ) => Undefined */
+  show(items, at, look, spec, withKeys) {
+    this.close();
+    const m = new OpenMenu(items, at, look, null);
+    this.open = [m];
+    this.spec = spec;
+    this.focusOn = [m];
+    if (withKeys) this.step(m, 1);
+    if (!this.listening) {
+      this.listening = true;
+      this.listenWindow("pointerdown", (e) => { this.away(e); });
+      this.listenWindow("blur", (e) => { this.away(e); });
+    }
+    this.chrome.mark();
+  }
+
+  // Close the menu open, and its submenus; the keyboard goes back to the
+  // editor when it was in one.
+  close() {
+    if (this.open.length === 0) return;
+    this.open = [];
+    this.focusOn = [];
+    if (this.holdsFocus) this.refocus();
+    this.holdsFocus = false;
+    callIf(this.spec.onClose);
+    this.chrome.mark();
+  }
+
+  // A press anywhere (or leaving the window): one outside the menus that
+  // the menu does not ignore closes it.
+  /** method away(e: Ev) => Undefined */
+  away(e) {
+    if (this.open.length === 0 || e.timeStamp === this.pressedAt) return;
+    if (this.spec.ignore(e)) return;
+    this.close();
+  }
+
+  // The open menus, over the page.
+  /** method view(b: Builder) => Undefined */
+  view(b) {
+    for (const m of this.open) this.menuView(b, m, [], "menu");
+  }
+
+  // Menu `m` (`up`: the menus it opened from, the top first), then its
+  // submenu.
+  /** method menuView(b: Builder, m: OpenMenu, up: OpenMenu[], key: String) => Undefined */
+  menuView(b, m, up, key) {
+    const look = m.look;
+    /** const cls: String[] */
+    const cls = ["ctxmenu"];
+    if (look.cls !== "") cls.push(look.cls);
+    if (m.items.some((it) => checkedOf(it) !== null)) cls.push("checks");
+    for (const p of m.placed) for (const l of m.laid) for (const r of look.joint) {
+      if (p.left < r.left - 1) cls.push("overhang-left");
+      if (p.left + l.width > r.right + 1) cls.push("overhang-right");
+    }
+    b.open("div", key, cls.join(" "));
+    b.attr("role", "menu");
+    b.attr("tabindex", "-1");
+    if (look.minWidth > 0) b.style("min-width", `${look.minWidth}px`);
+    if (m.placed.length === 0) {
+      b.style("left", `${m.at.x}px`);
+      b.style("top", `${m.at.y}px`);
+      b.style("visibility", "hidden");
+    }
+    for (const p of m.placed) {
+      b.style("left", `${p.left}px`);
+      b.style("top", `${p.top}px`);
+      for (const most of listOf(p.maxHeight)) {
+        b.style("max-height", `${most}px`);
+        b.style("overflow-y", "auto");
+      }
+      // Its top edge opens where the control sits on it, so the two are
+      // one outline; a box's values start where its text does.
+      for (const r of look.joint) {
+        b.style("--joint-left", `${r.left - p.left}px`);
+        b.style("--joint-width", `${r.width}px`);
+      }
+      for (const x of look.fieldText) for (const row of m.rowBox(0)) b.style("--field-text", `${Math.max(0, x - row.left)}px`);
+    }
+    // The keyboard goes to it once it is placed: it is drawn hidden to be
+    // measured first, and a hidden element takes no focus.
+    if (m.placed.length > 0 && this.focusOn.includes(m)) {
+      this.focusOn = [];
+      b.prop("focus", "true");
+      this.chrome.once();
+    }
+    b.on("resize", (e) => { this.laidOut(m, boxOf(e)); });
+    b.on("pointerdown", (e) => { this.pressedAt = e.timeStamp; });
+    // Pressing in a menu never takes the focus (or a selection) anywhere.
+    b.on("mousedown", (e) => { e.preventDefault(); });
+    b.on("keydown", (e) => {
+      if (!this.key(m, up, e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    b.on("focusin", (_e) => { this.holdsFocus = true; });
+    b.on("focusout", (_e) => { this.holdsFocus = false; });
+    let i = 0;
+    m.all.forEach((it, k) => {
+      if (it.kind === "separator") { b.leaf("hr", `s${k}`, "", ""); return; }
+      const row = i;
+      i += 1;
+      const checked = checkedOf(it);
+      const [check, label, keys] = cells(it);
+      b.open("div", `r${k}`, "menu-item" + (it.kind === "submenu" ? " sub" : "") + (enabled(it) ? "" : " disabled") + (m.hi === row ? " hi" : ""));
+      b.attr("role", checked !== null ? "menuitemcheckbox" : "menuitem");
+      for (const c of listOf(checked)) b.attr("aria-checked", String(c));
+      b.on("resize", (e) => { if (!m.rowBoxes.has(row)) m.rowBoxes.set(row, boxOf(e)); });
+      // A move, not an enter: a menu opened under a resting pointer must
+      // not take the highlight from the keyboard.
+      b.on("mousemove", (_e) => { if (m.hi !== row) this.highlight(m, row, true); });
+      b.on("click", (e) => {
+        e.stopPropagation();
+        this.activate(m, row);
+      });
+      b.leaf("span", "check", "check", check);
+      b.leaf("span", "label", "label", label);
+      b.leaf("span", "keys", "keys", keys);
+      b.close();
+    });
+    b.close();
+    for (const s of m.sub) this.menuView(b, s, [...up, m], `${key}-sub`);
+  }
+
+  // Menu `m` was laid out at `box`: the first time, placed by its size
+  // (once: a menu kept short to fit scrolls, it does not move again).
+  /** method laidOut(m: OpenMenu, box: DOMRect) => Undefined */
+  laidOut(m, box) {
+    if (m.laid.length > 0 || box.width === 0) return;
+    m.laid = [box];
+    const at = m.at;
+    const p = placed(box.width, box.height, at.x, at.y, at.altX);
+    for (const right of at.endAt) p.left = Math.max(4, right - box.width);
+    m.placed = [p];
+    this.chrome.mark();
+  }
+
+  /** method step(m: OpenMenu, d: Number) => Undefined */
+  step(m, d) {
+    for (const i of listOf(nextRow(m.items, m.hi, d, () => true))) this.highlight(m, i, false);
+  }
+
+  // Highlight row `i`. From the pointer, a submenu row opens its submenu;
+  // moving off the row closes it.
+  /** method highlight(m: OpenMenu, i: Number, pointer: Boolean) => Undefined */
+  highlight(m, i, pointer) {
+    m.hi = i;
+    if (pointer && subItems(m.items[i]) !== null) this.openSub(m, i, false);
+    else if (m.sub.some((open) => open.from !== i)) m.sub = [];
+    this.chrome.mark();
+  }
+
+  // Open row `i`'s submenu, to the right of its row (or to its left when
+  // there is no room); `withKeys`: it takes the keyboard.
+  /** method openSub(m: OpenMenu, i: Number, withKeys: Boolean) => Undefined */
+  openSub(m, i, withKeys) {
+    for (const open of m.sub) if (open.from === i) {
+      if (withKeys) this.enter(open);
+      return;
+    }
+    m.sub = [];
+    for (const its of listOf(subItems(m.items[i]))) for (const r of m.rowBox(i)) {
+      const sub = new OpenMenu(its, { x: r.right, y: r.top - 4, altX: r.left, endAt: [] }, PLAIN, i);
+      m.sub = [sub];
+      if (withKeys) this.enter(sub);
+    }
+    this.chrome.mark();
+  }
+
+  // The keyboard to menu `m`, its first row highlighted if none is.
+  /** method enter(m: OpenMenu) => Undefined */
+  enter(m) {
+    this.focusOn = [m];
+    if (m.hi === null) this.step(m, 1);
+    this.chrome.mark();
+  }
+
+  /** method activate(m: OpenMenu, i: Number) => Undefined */
+  activate(m, i) {
+    const it = m.items[i];
+    if (it.kind === "submenu") { this.openSub(m, i, true); return; }
     if (it.kind !== "action" || it.disabled) return;
-    closeAll();
+    this.close();
     it.run();
-  };
-  // Back to the menu it opened from (or, at the top, `elsewhere()`).
-  const back = (elsewhere) => {
-    if (!up.length) { elsewhere(); return; }
-    for (const u of up) { u.closeSub(); u.focus(); }
-  };
-  const sideways = (d) => { sideIf(o.onSide, d); };
-  // A key pressed while the menu has the keyboard; true when it was the
+  }
+
+  // Back to the menu `m` opened from (`up`'s last), or, at the top,
+  // `elsewhere()`.
+  /** method back(up: OpenMenu[], elsewhere: () => Undefined) => Undefined */
+  back(up, elsewhere) {
+    if (up.length === 0) { elsewhere(); return; }
+    for (const u of up.slice(-1)) {
+      u.sub = [];
+      this.focusOn = [u];
+    }
+    this.chrome.mark();
+  }
+
+  // A key pressed while menu `m` has the keyboard; true when it was the
   // menu's.
-  const key = (e) => {
-    const at = hi;
+  /** method key(m: OpenMenu, up: OpenMenu[], e: Ev) => Boolean */
+  key(m, up, e) {
+    const at = m.hi;
+    const sideways = (d) => { sideIf(this.spec.onSide, d); };
     switch (keyName(e.key)) {
-      case "ArrowDown": step(1); return true;
-      case "ArrowUp": step(-1); return true;
-      case "Home": hi = NO_ROW; step(1); return true;
-      case "End": hi = NO_ROW; step(-1); return true;
-      case "Enter": case " ": if (at !== null) activate(at); return true;
+      case "ArrowDown": this.step(m, 1); return true;
+      case "ArrowUp": this.step(m, -1); return true;
+      case "Home": m.hi = NO_ROW; this.step(m, 1); return true;
+      case "End": m.hi = NO_ROW; this.step(m, -1); return true;
+      case "Enter": case " ": for (const i of listOf(at)) this.activate(m, i); return true;
       case "ArrowRight":
-        if (at !== null && subItems(items[at]) !== null) openSub(at, true);
-        else sideways(1);
+        for (const i of listOf(at)) if (subItems(m.items[i]) !== null) { this.openSub(m, i, true); return true; }
+        sideways(1);
         return true;
-      case "ArrowLeft": back(() => { sideways(-1); }); return true;
-      case "Escape": back(() => { close(); }); return true;
+      case "ArrowLeft": this.back(up, () => { sideways(-1); }); return true;
+      case "Escape": this.back(up, () => { this.close(); }); return true;
       case "Tab": return true;
     }
     // A letter moves to the next row starting with it.
     if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
       const c = e.key.toLowerCase();
-      const i = nextRow(items, at, 1, (it) => labelOf(it).toLowerCase().startsWith(c));
-      if (i !== null) highlight(i, false);
+      for (const i of listOf(nextRow(m.items, at, 1, (it) => labelOf(it).toLowerCase().startsWith(c)))) this.highlight(m, i, false);
       return true;
     }
     return false;
-  };
-  // In the page: it takes the keyboard, and a pointer press anywhere else
-  // (not a mouse press, which a control may stop on its way up) closes
-  // it, as does leaving the window.
-  // In the page at (x, y), kept in the window (placed).
-  const put = (x, y, altX) => {
-    document.body.appendChild(el);
-    const r = el.getBoundingClientRect();
-    const at = placed(r.width, r.height, x, y, altX);
-    el.style.left = `${at.left}px`;
-    el.style.top = `${at.top}px`;
-    const most = at.maxHeight;
-    if (most !== null) { el.style.maxHeight = `${most}px`; el.style.overflowY = "auto"; }
-  };
-  const shown = () => {
-    focus();
-    window.addEventListener("pointerdown", away);
-    window.addEventListener("blur", away);
-  };
-
-  el.className = "ctxmenu";
-  el.tabIndex = -1;
-  el.setAttribute("role", "menu");
-  if (items.some((it) => checkedOf(it) !== null)) el.classList.add("checks");
-  // Pressing in a menu never takes the focus (or a selection) anywhere.
-  el.addEventListener("mousedown", (e) => { e.preventDefault(); });
-  el.addEventListener("keydown", (e) => { if (key(e)) { e.preventDefault(); e.stopPropagation(); } });
-  for (const it of all) {
-    if (it.kind === "separator") { el.appendChild(document.createElement("hr")); continue; }
-    const i = rowEls.length;
-    const row = document.createElement("div");
-    row.className = "menu-item" + (it.kind === "submenu" ? " sub" : "") + (enabled(it) ? "" : " disabled");
-    const checked = checkedOf(it);
-    row.setAttribute("role", checked !== null ? "menuitemcheckbox" : "menuitem");
-    if (checked !== null) row.setAttribute("aria-checked", String(checked));
-    const [check, label, keys] = cells(it);
-    row.innerHTML = `<span class="check">${escapeHtml(check)}</span><span class="label">${escapeHtml(label)}</span><span class="keys">${escapeHtml(keys)}</span>`;
-    // A move, not an enter: a menu opened under a resting pointer must
-    // not take the highlight from the keyboard.
-    row.addEventListener("mousemove", () => { if (hi !== i) highlight(i, true); });
-    row.addEventListener("click", (e) => { e.stopPropagation(); activate(i); });
-    rowEls.push(row);
-    el.appendChild(row);
   }
-
-  return {
-    el,
-    from: o.from,
-    enter,
-    close,
-    closeSub,
-    contains,
-    // A submenu in the page at (x, y) (left of `altX` when there is no
-    // room); its parent has the keyboard and the pointer.
-    putAt: put,
-    // Shown with its top-left corner at (x, y), kept in the window.
-    openAt: (x, y) => { put(x, y, x); shown(); },
-    // Shown under `rect` (a menu bar title), or beside it when the titles
-    // stand in a column.
-    openUnder: (rect, beside) => {
-      if (beside) put(rect.right, rect.top, rect.left);
-      else put(rect.left, rect.bottom, rect.left);
-      shown();
-    },
-    // Shown dropping from `rect` (a dropdown's control): under it, from
-    // its left edge, or ending at its right edge when `fromRight` or when
-    // it would cross the window's.
-    openBelow: (rect, fromRight) => {
-      put(rect.left, rect.bottom, rect.right);
-      if (fromRight) el.style.left = `${Math.max(4, rect.right - el.getBoundingClientRect().width)}px`;
-      shown();
-    },
-  };
 }
 
 // Where a fixed box `w` × `h` goes for (x, y), kept inside the window:

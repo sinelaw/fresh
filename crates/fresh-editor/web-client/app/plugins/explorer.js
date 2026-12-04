@@ -159,9 +159,7 @@ export function activate(app) {
     const before = sel.marks.length > 1 ? sel.marks.join("\n") : "";
     sel = shift ? selectRange(sel, rows, r.path) : ctrl ? selectToggled(sel, r.path) : selectOnly(r.path);
     const after = sel.marks.length > 1 ? sel.marks.join("\n") : "";
-    if (after === before) return false;
-    render();
-    return true;
+    if (after !== before) render();
   };
   // Whether a press or a key `e` (if any) holds Shift, or Ctrl (Cmd).
   const shiftOf = (e) => e !== undefined && e.shiftKey;
@@ -188,10 +186,8 @@ export function activate(app) {
       onSelect: (r, _i, how, e) => {
         const shift = shiftOf(e), ctrl = ctrlOf(e);
         if (how === "mouse" && !shift && !ctrl && marked(r.path)) { sel = cursorOn(sel, r.path); return; }
-        const redrawn = pick(r, shift, ctrl);
-        // A press that redrew the list loses its click: it acts here.
-        if (how === "mouse" && redrawn && !shift && !ctrl && e !== undefined && e.button === 0) activate(r, "click");
-        else if (how === "key" && !r.dir && !shift && !ctrl) showFile(r, true);
+        pick(r, shift, ctrl);
+        if (how === "key" && !r.dir && !shift && !ctrl) showFile(r, true);
       },
       onActivate: (r, _i, how, e) => {
         if (shiftOf(e) || ctrlOf(e)) return;
@@ -334,7 +330,7 @@ export function activate(app) {
   };
   // A key pressed in the tree, with the selected row (none in an empty
   // tree).
-  /** const key: (DomEvent<El>, Row | Undefined) => Undefined */
+  /** const key: (Ev, Row | Undefined) => Undefined */
   const key = (e, r) => {
     const k = (e.ctrlKey ? "C-" : "") + e.key;
     const keys = new Map([

@@ -344,7 +344,8 @@ body .ui-row.ui-joined.open > * { border-bottom-left-radius: 0; border-bottom-ri
 body .ui-button.open { border-color: var(--popup-border); border-bottom-color: var(--popup-bg); background: var(--popup-bg); color: var(--popup-fg); border-bottom-left-radius: 0; border-bottom-right-radius: 0; position: relative; z-index: 31; }
 body .ctxmenu.attached:not(.of-field)::before { content: ""; position: absolute; top: -1px; left: calc(var(--joint-left) - 1px); width: var(--joint-width); height: 1px; background: var(--popup-bg); }
 body .ctxmenu.attached { border-top-left-radius: 0; border-top-right-radius: 0; margin-top: -1px; }
-body .ctxmenu.attached.of-field { background: var(--control-bg); color: var(--control-fg); border-top: 0; margin-top: 0; }
+/* A box's list of values is in the box's type (.ui-input's). */
+body .ctxmenu.attached.of-field { background: var(--control-bg); color: var(--control-fg); border-top: 0; margin-top: 0; font: var(--ui-font-sm) var(--mono); }
 body .ui-joined.open > :is(.ui-input, .ui-field-button) { border-bottom-color: color-mix(in srgb, var(--border) 45%, transparent); }
 body .ctxmenu.of-field .menu-item { padding-left: var(--field-text, 14px); text-transform: inherit; letter-spacing: inherit; }
 body .ctxmenu.attached.overhang-left { border-top-left-radius: var(--attached-radius, 0); }

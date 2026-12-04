@@ -18,7 +18,7 @@ import { rpc, failure } from "./rpc.js";
 import { wordAt as wordAtIn } from "./editing.js";
 import { whenSynced, filePath } from "./buffer.js";
 import { byteLen as byteLenOf } from "./utf8.js";
-import { lspOffset as lspOffsetIn, lspPosition as lspPositionIn, hidePopup } from "./app.js";
+import { lspOffset as lspOffsetIn, lspPosition as lspPositionIn } from "./app.js";
 import { found, listOf } from "./maybe.js";
 import { bufferHandle, viewHandle } from "./host.js";
 import { asCommand, asArgCommand } from "./commands.js";
@@ -102,38 +102,38 @@ export { read as recall, write as remember } from "./store.js";
 // A command's failure (a promise it returns that rejects, or what it
 // throws) is reported by `run`.
 export const register = (app, id, spec) => {
-  app.commands.set(id, { title: spec.title, run: asCommand(spec.run), source: id.split(".")[0], hidden: spec.hidden });
+  app.commands.set(id, { title: spec.title, run: asCommand(spec.run), source: id.split(".")[0], hidden: () => spec.hidden === true });
 };
 // The same, bound to `key` ("C-S-g").
 export const registerKeyed = (app, id, key, spec) => {
   register(app, id, spec);
-  app.bindKey(key, id);
+  app.keyboard.bindKey(key, id);
 };
 // A command whose action takes its argument (`runWith`'s).
 export const registerWith = (app, id, spec) => {
-  app.commands.set(id, { title: spec.title, run: asArgCommand(spec.run), source: id.split(".")[0], hidden: spec.hidden });
+  app.commands.set(id, { title: spec.title, run: asArgCommand(spec.run), source: id.split(".")[0], hidden: () => spec.hidden === true });
 };
 export const run = (app, id) => app.run(id, undefined);
 // A command with its argument (a palette prefix: "palette.open", "@").
 export const runWith = (app, id, arg) => app.run(id, arg);
-export const commands = (app) => [...app.commands].map(([id, c]) => ({ id, title: c.title, source: c.source, hidden: c.hidden }));
-export const bindKey = (app, key, command) => app.bindKey(key, command);
+export const commands = (app) => [...app.commands].map(([id, c]) => ({ id, title: c.title, source: c.source, hidden: c.hidden() }));
+export const bindKey = (app, key, command) => app.keyboard.bindKey(key, command);
 // The keys bound to a command (none for most), in the keymap's order.
-export const keyFor = (app, command) => app.keyFor(command);
+export const keyFor = (app, command) => app.keyboard.keyFor(command);
 // The first key for a command as people write it ("Ctrl+Shift+K"): a list
 // of at most one.
-export const keyLabel = (app, command) => app.keyLabel(command);
+export const keyLabel = (app, command) => app.keyboard.keyLabel(command);
 // The effective keymap: a Map of key -> command.
-export const keymap = (app) => new Map(app.keymap());
+export const keymap = (app) => new Map(app.keyboard.keymap());
 // The same the other way: a Map of command -> its keys (the browser's
 // clipboard keys among them, unless the keymap takes them).
-export const keysByCommand = (app) => new Map(app.keysByCommand());
+export const keysByCommand = (app) => new Map(app.keyboard.keysByCommand());
 // The user's own bindings (saved in the browser), over the defaults.
-export const userKeys = (app) => new Map(Object.entries(app.userKeys));
+export const userKeys = (app) => new Map(Object.entries(app.keyboard.userKeys));
 // Bind a key for the user (null: unbind it).
-export const setUserKey = (app, key, command) => { app.setUserKey(key, command); };
+export const setUserKey = (app, key, command) => { app.keyboard.setUserKey(key, command); };
 // The next key pressed, as the keymap names it.
-export const captureKey = (app) => app.captureKey();
+export const captureKey = (app) => app.keyboard.captureKey();
 // Keys for a buffer kind: defineMode(app, "welcome", [{ key: "Enter",
 // run }]) (a ModeKey each, types/fresh.d.js).
 export const defineMode = (app, mode, keys) => { app.modes.set(mode, keys); };
@@ -171,7 +171,7 @@ export const buffers = (app) => [...app.buffers.values()].map((b) => bufferHandl
 export const bufferById = (app, id) => { const b = app.buffers.get(id); return b === undefined ? null : bufferHandle(app, b); };
 export const bufferByPath = (app, path) => { const b = [...app.buffers.values()].find((x) => filePath(x.origin).includes(path)); return b === undefined ? null : bufferHandle(app, b); };
 // `at`: OpenOptions (types/fresh.d.js).
-export const open = async (app, path, at) => (await app.openFile(path, at)).map((v) => bufferHandle(app, v.buf)).at(0) ?? null;
+export const open = async (app, path, at) => (await app.files.open(path, at)).map((v) => bufferHandle(app, v.buf)).at(0) ?? null;
 // The buffer for a file, without showing it.
 export const load = async (app, path) => bufferHandle(app, await app.loadFile(path));
 // A VirtualOptions (types/fresh.d.js).
@@ -201,21 +201,21 @@ export const pickFile = (app, title) => app.prompt.pickFile(title, false, null);
 // Ask for text (an AskOptions): resolves with it (none: given up).
 export const input = (app, o) => app.prompt.ask(o);
 // Ask yes or no: (title, yes label) -> Promise<boolean>.
-export const confirm = (app, title, yes) => app.confirm(title, yes);
+export const confirm = (app, title, yes) => app.prompt.confirm(title, yes);
 // Ask with a few answers: (title, [{label, value}]) -> Promise<value|null>.
-export const choose = (app, title, answers) => app.choose(title, answers);
+export const choose = (app, title, answers) => app.prompt.choose(title, answers);
 export const statusItem = (app, id) => app.statusItem(id);
 export const message = (app, text) => app.setStatus(text);
 // The editor's own words at `key` (`args` filling its `%{name}` parts), in
 // its locale: what a part says where the editor says the same.
-export const t = (app, key, args) => app.t(key, args ?? {});
+export const t = (app, key, args) => app.t(key, args);
 // A failure's text in the status bar: a refused request's detail (the
 // server's own words), else the error as written.
 export const errorText = failure;
 export const showError = (app, e) => app.setStatus(errorText(e));
 // `text` in a popup under the caret (until the caret moves, or `closePopup`).
 export const popup = (app, text) => app.popupAtCaret(text);
-export const closePopup = (_app) => { hidePopup(); };
+export const closePopup = (app) => { app.hidePopup(); };
 // Theme `key`'s colours: {"--var": css} for the page's colour variables
 // (style.css).
 export const setTheme = (app, key, vars) => app.applyTheme(key, vars);
@@ -232,10 +232,10 @@ export const runProcess = (app, program, args, opts) => app.runProcess(program, 
 export const startProcess = (app, program, args, opts) => app.startProcess(program, args, opts, []);
 export const watch = (app, path, f) => app.watch(path, f);
 export const read = async (_app, path) => (await rpc("fs.read", { path })).text;
-// Fire the editor's plugin hook `hook` with `args` (editor_plugins.js): what
+// Fire the editor's plugin hook `e` (editor_plugins.js): what
 // the editor's core fires, from the client feature that does that work here
 // (the language-server answers the editor's own plugins show).
-export const editorHook = (app, hook, args) => { app.editorPlugins.fire(hook, args); };
+export const editorHook = (app, e) => { app.editorPlugins.fire(e); };
 export const write = (_app, path, text) => rpc("fs.write", { path, text });
 export const list = async (_app, path) => (await rpc("fs.list", { path })).entries;
 export const stat = (_app, path) => rpc("fs.stat", { path });

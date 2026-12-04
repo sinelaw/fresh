@@ -37,7 +37,6 @@ import { plural } from "./words.js";
 import { hostText, localHost, sshHost } from "./hosts.js";
 import { TERM_MARKS } from "./terminal.js";
 import { AGENT_CHOICES, agentById, agentCommand, agentResume } from "./agents.js";
-import { $ } from "./dom.js";
 import { listOf, found, some, none } from "./maybe.js";
 import { asCommand } from "./commands.js";
 import { action, actionOf, SEPARATOR } from "./menu.js";
@@ -273,11 +272,6 @@ function orchestratorCommand(id, title, run) { return { id, title, run: asComman
 
 // Where a menu opened from the keyboard on `list` goes: under its
 // selected row.
-function belowSelected(list) {
-  const r = (list.querySelector(".ui-list-row.sel") ?? list).getBoundingClientRect();
-  return { x: r.left + 12, y: r.bottom };
-}
-
 function pageLooked() { return document.visibilityState === "visible" && document.hasFocus(); }
 
 function pendingRow(p) {
@@ -332,6 +326,7 @@ export class Orchestrator {
     this.prefs = { dock: false, group: "folders", lens: "inbox", agent: "claude", auto: false, custom: "", recent: [], machine: noMachine(), git: "worktree" };
     this.formGo = []; // the open New Workspace form's launch: a list of at most one
     this.boards = []; // the open Workboard's redraw: a list of at most one
+    this.closedHere = false; // the workspace this page viewed was closed
   }
 
   // The workspace this page views (null: none).
@@ -345,7 +340,6 @@ export class Orchestrator {
     // keymap.js); both work from an agent's terminal too (app.js
     // TERMINAL_COMMANDS).
     this.editor.bindKey("C-M-o", "orchestrator.switch");
-    $("#ws-name").addEventListener("click", () => this.toggleDock());
     window.addEventListener("focus", (_e) => { this.seeIfLooked(); });
     document.addEventListener("visibilitychange", (_e) => { this.seeIfLooked(); });
     if (this.prefs.dock || !this.current) this.openDock();
@@ -400,7 +394,8 @@ export class Orchestrator {
       // Nothing more can be done here: say so, and offer the others.
       this.editor.closed();
       this.editor.say("This workspace was closed");
-      $("#ws-name").textContent = "Closed workspace";
+      this.closedHere = true;
+      this.editor.retitle();
       this.openDock();
     }
     this.redraw();
@@ -440,11 +435,20 @@ export class Orchestrator {
   }
 
   renderTitle() {
+    for (const w of workspaceIn(this.list, this.current)) document.title = `${displayName(w)} — Fresh`;
+    this.editor.retitle();
+  }
+
+  // What the top bar says of the workspace this page views: its name, its
+  // host and whether it is trusted; that it was closed; or that there is
+  // none.
+  /** method title() => String */
+  title() {
     for (const w of workspaceIn(this.list, this.current)) {
       const trusted = listOf(w.status).some((s) => s.trusted);
-      document.title = `${displayName(w)} — Fresh`;
-      $("#ws-name").textContent = `${displayName(w)} · ${hostText(w.host)}${trusted ? "" : " · restricted"}`;
+      return `${displayName(w)} · ${hostText(w.host)}${trusted ? "" : " · restricted"}`;
     }
+    return this.closedHere ? "Closed workspace" : "No workspace";
   }
 
   // ----------------------------------------------------------- moving
@@ -541,8 +545,7 @@ export class Orchestrator {
     /** const p: Panel | Null */
     const p = this.editor.shown("orchestrator");
     const open = p !== null && p.open;
-    const active = document.activeElement;
-    if (p !== null && open && active !== null && p.el.contains(active)) { this.editor.focus(); return; }
+    if (p !== null && open && p.holdsFocus) { this.editor.focus(); return; }
     (p !== null && open ? p : this.openDock()).focus("dock");
   }
 
@@ -627,7 +630,7 @@ export class Orchestrator {
       ui.row({ ...ui.BOX, class: "orch-dock-head" }, [
         ui.button({ ...ui.BUTTON, primary: true, title: "New Workspace…", onClick: () => { this.newWorkspace(this.lastForm()); } }, "+ New"),
         ui.spacer(),
-        ui.button({ ...ui.BUTTON, title: "View, group, folders", onClick: (e) => this.dockMenu(e.currentTarget) }, "Menu ▾"),
+        ui.button({ ...ui.BUTTON, title: "View, group, folders", onClick: (_e) => {}, menu: [() => this.dockMenu()] }, "Menu ▾"),
       ]),
       ui.row(ui.BOX, [
         ui.input({
@@ -650,10 +653,10 @@ export class Orchestrator {
         ...ui.treeProps("dock", this.nodes()),
         onActivate: (d) => this.activate(d),
         onContext: (d, _nd, at) => this.editor.menu(this.rowMenu(d), at),
-        onKey: (e, sel) => {
+        onKey: (e, sel, at) => {
           if (e.key === "/") { e.preventDefault(); panel.focus("q"); return; }
           for (const d of sel) {
-            if (e.key === "F2" || e.key === "ContextMenu") { e.preventDefault(); this.editor.menu(this.rowMenu(d), belowSelected(e.currentTarget)); }
+            if (e.key === "F2" || e.key === "ContextMenu") { e.preventDefault(); this.editor.menu(this.rowMenu(d), at); }
             else if (e.key === "Delete") for (const w of workspaceOf(d)) { e.preventDefault(); this.close(w, false); }
           }
         },
@@ -711,10 +714,10 @@ export class Orchestrator {
     ];
   }
 
-  // The dock's menu, dropping from its button.
-  dockMenu(button) {
+  // The dock's menu (dropping from its button).
+  dockMenu() {
     const g = this.prefs.group;
-    this.editor.dropdown([
+    return [
       actionOf("Group: Folders", null, g === "folders", false, () => this.setGroup("folders")),
       actionOf("Group: By Date", null, g === "date", false, () => this.setGroup("date")),
       SEPARATOR,
@@ -725,7 +728,7 @@ export class Orchestrator {
       SEPARATOR,
       action("Jump to Attention", null, () => this.jump()),
       action("Jump Back", null, () => this.jumpBack()),
-    ], button);
+    ];
   }
 
   // ----------------------------------------------------------- acting
@@ -930,7 +933,7 @@ export class Orchestrator {
     };
     if (!WIRED.has(panel)) {
       WIRED.add(panel);
-      panel.el.addEventListener("keydown", (e) => { if (e.target.tagName !== "INPUT") lensKey(e); });
+      panel.onKey((e) => { if (!e.typing) lensKey(e); });
     }
     this.boards = [() => { if (panel.open) render(); }];
     render();
@@ -1199,16 +1202,11 @@ export class Orchestrator {
       load(f.root.trim() || "~", true);
     };
     // The folders used last, in a menu under the ▾ beside the folder box.
-    const recentMenu = (e) => {
-      const items = this.prefs.recent.length
-        ? this.prefs.recent.map((x) => action(x, null, () => { setRoot(x); panel.focus("root"); }))
-        : [actionOf("No recent folders", null, null, true, () => {})];
-      this.editor.dropdown(items, e.currentTarget);
-    };
+    const recentMenu = () => (this.prefs.recent.length
+      ? this.prefs.recent.map((x) => action(x, null, () => { setRoot(x); panel.focus("root"); }))
+      : [actionOf("No recent folders", null, null, true, () => {})]);
     // Launch in the background, from the ▾ beside Launch.
-    const launchMenu = (e) => {
-      this.editor.dropdown([action("Launch in Background", "Alt+Enter", () => { go(true); })], e.currentTarget);
-    };
+    const launchMenu = () => [action("Launch in Background", "Alt+Enter", () => { go(true); })];
     // The browser's rows: `base`'s parent, then its folders as a tree.
     const browseRows = () => {
       const rows = [];
@@ -1237,7 +1235,7 @@ export class Orchestrator {
     this.formGo = [go];
     if (!FORMS.has(panel)) {
       FORMS.add(panel);
-      panel.el.addEventListener("keydown", (e) => { if (launchKey(e)) { e.preventDefault(); for (const g of this.formGo) g(e.altKey); } });
+      panel.onKey((e) => { if (launchKey(e)) { e.preventDefault(); for (const g of this.formGo) g(e.altKey); } });
     }
     const labelled = (label, control) => ui.row({ ...ui.BOX, class: "orch-opt" }, [ui.text({ ...ui.TEXT, dim: true }, label), control]);
     const field = (label, controls) => ui.row({ ...ui.BOX, class: "orch-field" }, [ui.text({ ...ui.TEXT, class: "orch-label" }, label), ...controls]);
@@ -1330,7 +1328,7 @@ export class Orchestrator {
         ...(adding ? [] : [field("Folder", [
           ui.row({ ...ui.BOX, class: "orch-combo ui-joined" }, [
             ui.input({ ...ui.INPUT, key: "root", value: f.root, placeholder: "/path/to/project (~ for home)", onInput: (v) => { f.root = v; checkGit(); }, onEnter: () => { go(false); }, onKey: launchKey }),
-            ui.button({ ...ui.BUTTON, field: true, title: "Recent folders", onClick: recentMenu }, "▾"),
+            ui.button({ ...ui.BUTTON, field: true, title: "Recent folders", onClick: (_e) => {}, menu: [recentMenu] }, "▾"),
           ]),
           ui.button({ ...ui.BUTTON, onClick: () => { if (browse.shown) { browse.shown = false; render(); } else openBrowser(); } }, "Browse…"),
         ])]),
@@ -1344,7 +1342,7 @@ export class Orchestrator {
           ui.button({ ...ui.BUTTON, onClick: () => panel.close() }, "Cancel"),
           ui.row({ ...ui.BOX, class: "orch-split-button ui-joined" }, [
             ui.button({ ...ui.BUTTON, primary: true, disabled: f.busy || adding || missing, onClick: () => { go(false); } }, "Launch"),
-            ui.button({ ...ui.BUTTON, primary: true, disabled: f.busy || adding || missing, title: "More ways to launch", onClick: launchMenu }, "▾"),
+            ui.button({ ...ui.BUTTON, primary: true, disabled: f.busy || adding || missing, title: "More ways to launch", onClick: (_e) => {}, menu: [launchMenu] }, "▾"),
           ]),
         ]),
       ]));
