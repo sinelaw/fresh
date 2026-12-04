@@ -815,14 +815,15 @@ test("Compare with Last Commit shows the file beside its committed version, alig
   const view = page.locator(".pane.active .composite-view");
   await expect(view).toContainText("c8");
   await expect(view).toContainText("C8");
-  // n puts the cursor on the hunk's header (a blank row), the hunk's
-  // lines after it, wherever the composite frames it.
+  // n puts the cursor on the hunk's header (a blank row), the hunk after
+  // it: its three lines of context, then the change (the old line, then
+  // the new), wherever the composite frames it.
   const cursorRow = rows.filter({ has: page.locator('span[style*="background:var(--fg)"]') });
   await expect(cursorRow).toHaveCount(1);
   await ed.press("n");
   await expect(cursorRow).toHaveCount(1);
   await expect(cursorRow).toHaveText(/^[ │]*$/);
-  const hunk = cursorRow.locator("xpath=following-sibling::div[position() <= 2]");
+  const hunk = cursorRow.locator("xpath=following-sibling::div[position() <= 5]");
   await expect(hunk.filter({ hasText: /\bc8\b/ })).toHaveCount(1);
   await expect(hunk.filter({ hasText: /\bC8\b/ })).toHaveCount(1);
   // q, the keymap's close in a composite: the file's tab again.
