@@ -144,7 +144,7 @@ function paneCells(f, r, pane, cursorHere, ground, spans) {
 
 // Frame `f` drawn `rows` rows high (its header's included) as HTML.
 /** function frameHtml(f: CompositeFrame, rows: Number, d: CompositeDrawing) => String */
-function frameHtml(f, rows, d) {
+export function frameHtml(f, rows, d) {
   const sepFg = themed("ui.split_separator_fg");
   const sep = run("│".repeat(f.separator_width), sepFg, null);
   /** const cell: (Number, String) => String */
@@ -243,8 +243,12 @@ export class CompositeView {
     this.draw(el);
   }
 
+  // (What it drew there goes with it.)
   /** method hide(el: El) => Undefined */
-  hide(el) { this.shownIn.delete(el); }
+  hide(el) {
+    this.shownIn.delete(el);
+    el.textContent = "";
+  }
 
   /** method draw(el: El) => Undefined */
   draw(el) {

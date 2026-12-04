@@ -2792,7 +2792,8 @@ export class EditorPlugins {
       // Laid out by the server with the editor's composite code
       // (composite.js): its sources' texts go with it, as they are now.
       // The buffer showing it is a read-only one of this client's, in no
-      // split until it is shown (`showBuffer`, a group's panel).
+      // split until it is shown (`showBuffer`, a group's panel), and closed
+      // with its last view, as the editor closes a composite's tab.
       createCompositeBuffer: async (o) => {
         const sources = o.sources.map((x) => {
           for (const b of found(ed.buffer(x.bufferId))) return b;
@@ -2800,7 +2801,7 @@ export class EditorPlugins {
         });
         const texts = await Promise.all(sources.map((b) => b.textAsync(0, b.len)));
         const { composite } = await rpc("composite.create", { options: o, texts });
-        const b = ed.createVirtual({ name: o.name, entries: [], mode: o.mode ?? null, readOnly: true, language: null, keep: true, place: null, lineNumbers: false });
+        const b = ed.createVirtual({ name: o.name, entries: [], mode: o.mode ?? null, readOnly: true, language: null, keep: false, place: null, lineNumbers: false });
         ed.composites.add(new CompositeView(composite, b.id, sources.map((x) => x.id), (text) => { ed.report(text); }));
         return b.id;
       },
