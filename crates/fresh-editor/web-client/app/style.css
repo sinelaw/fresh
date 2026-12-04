@@ -214,6 +214,9 @@ body {
    cells: a plugin lays its panel out in character cells. */
 .wpanel { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 2px; padding: 4px 6px; overflow: auto; outline: none; font-family: var(--mono); font-size: var(--editor-font-size); line-height: var(--lh); position: relative; }
 .wpanel.page { margin: 0 auto; width: 100%; }
+/* In a pane a panel has the pane's rows, as in the terminal: no room
+   above or below them. */
+.surface.panel .wpanel { padding-top: 0; padding-bottom: 0; }
 .wrow { display: flex; align-items: center; gap: 1ch; min-width: 0; }
 .wrow.wrap { flex-wrap: wrap; }
 .wrow.end { justify-content: flex-end; }
@@ -235,7 +238,8 @@ body {
 .woverlay { position: absolute; z-index: 2; left: 6px; right: 6px; background: var(--popup-bg); border: 1px solid var(--popup-border); box-shadow: 0 4px 12px var(--shadow); }
 .wcaption { white-space: pre; color: var(--fg); flex: 0 0 auto; }
 .labels-right .wcaption { text-align: right; padding-right: 1ch; }
-.wbutton { background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); padding: 0 1ch; font: inherit; cursor: pointer; white-space: pre; outline: none; }
+/* A button is a row high, its border included. */
+.wbutton { background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); padding: 0 1ch; font: inherit; line-height: calc(var(--lh) - 2px); cursor: pointer; white-space: pre; outline: none; }
 .wbutton.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 .wbutton.danger { border-color: var(--error); color: var(--error); }
 .wbutton.bare { background: none; border-color: transparent; color: inherit; padding: 0; }
