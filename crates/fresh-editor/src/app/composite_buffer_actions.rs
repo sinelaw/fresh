@@ -1,128 +1,19 @@
 //! Composite buffer management actions
 //!
 //! This module handles creating, managing, and closing composite buffers
-//! which display multiple source buffers in a single tab.
-//!
-//! ## Cursor and Selection Handling
-//!
-//! Composite buffers re-implement cursor movement and selection rather than routing
-//! to the underlying source buffers. This is a deliberate trade-off because:
-//!
-//! - Composite buffers use a display-row coordinate system with alignment rows that
-//!   may not have 1:1 mapping to source lines (e.g., padding rows for deleted lines)
-//! - The cursor position is shared across all panes but each pane may have different
-//!   content at the same display row
-//! - Horizontal scroll must sync across panes for side-by-side comparison
-//!
-//! Routing to underlying buffers was considered but would require complex coordinate
-//! translation and wouldn't handle padding rows or synced scrolling naturally.
+//! which display multiple source buffers in a single tab. What a composite
+//! view does with a key, a click or a jump is `composite_nav`'s, which the
+//! workspace server runs too for a client that draws composites itself;
+//! here it is applied to this window's composites, their sources the
+//! window's buffers.
 
+use crate::app::composite_nav::{self, CompositeSize, Handled, COMPOSITE_HEADER_HEIGHT};
 use crate::app::types::BufferMetadata;
 use crate::app::Editor;
 use crate::model::composite_buffer::{CompositeBuffer, CompositeLayout, LineAlignment, SourcePane};
 use crate::model::event::{BufferId, LeafId};
 use crate::view::composite_view::CompositeViewState;
 use anyhow::Result as AnyhowResult;
-use unicode_segmentation::UnicodeSegmentation;
-
-/// Information about the current cursor line needed for movement operations
-struct CursorLineInfo {
-    content: String,
-    length: usize,
-    /// How many columns of text the focused pane shows beside its gutter.
-    text_width: usize,
-}
-
-/// Direction for cursor movement
-#[derive(Clone, Copy)]
-enum CursorMovement {
-    Up,
-    Down,
-    Left,
-    Right,
-    LineStart,
-    LineEnd,
-    WordLeft,
-    WordRight,
-    WordEnd, // Move to end of current word
-}
-
-/// Find the previous word boundary position in a line
-fn find_word_boundary_left(line: &str, from_column: usize) -> usize {
-    let graphemes: Vec<&str> = line.graphemes(true).collect();
-    let mut pos = from_column;
-    // Skip spaces going left
-    while pos > 0
-        && graphemes
-            .get(pos.saturating_sub(1))
-            .is_some_and(|g| g.chars().all(|c| c.is_whitespace()))
-    {
-        pos -= 1;
-    }
-    // Skip word chars going left
-    while pos > 0
-        && graphemes
-            .get(pos.saturating_sub(1))
-            .is_some_and(|g| !g.chars().all(|c| c.is_whitespace()))
-    {
-        pos -= 1;
-    }
-    pos
-}
-
-/// Find the next word boundary position in a line
-fn find_word_boundary_right(line: &str, from_column: usize, line_length: usize) -> usize {
-    let graphemes: Vec<&str> = line.graphemes(true).collect();
-    let mut pos = from_column;
-    // Skip word chars going right
-    while pos < graphemes.len() && !graphemes[pos].chars().all(|c| c.is_whitespace()) {
-        pos += 1;
-    }
-    // Skip spaces going right
-    while pos < graphemes.len() && graphemes[pos].chars().all(|c| c.is_whitespace()) {
-        pos += 1;
-    }
-    pos.min(line_length)
-}
-
-/// Find the end of the current word (or end of next word if on whitespace)
-fn find_word_end_right(line: &str, from_column: usize, line_length: usize) -> usize {
-    let graphemes: Vec<&str> = line.graphemes(true).collect();
-    let mut pos = from_column;
-
-    // If on whitespace, skip it first
-    while pos < graphemes.len() && graphemes[pos].chars().all(|c| c.is_whitespace()) {
-        pos += 1;
-    }
-
-    // If on punctuation, consume it
-    if pos < graphemes.len()
-        && !graphemes[pos]
-            .chars()
-            .any(|c| c.is_alphanumeric() || c == '_')
-        && !graphemes[pos].chars().all(|c| c.is_whitespace())
-    {
-        while pos < graphemes.len()
-            && !graphemes[pos]
-                .chars()
-                .any(|c| c.is_alphanumeric() || c == '_')
-            && !graphemes[pos].chars().all(|c| c.is_whitespace())
-        {
-            pos += 1;
-        }
-    } else {
-        // Skip word chars (alphanumeric + underscore)
-        while pos < graphemes.len()
-            && graphemes[pos]
-                .chars()
-                .any(|c| c.is_alphanumeric() || c == '_')
-        {
-            pos += 1;
-        }
-    }
-
-    pos.min(line_length)
-}
 
 impl crate::app::window::Window {
     /// Check if a buffer is a composite buffer
@@ -160,50 +51,9 @@ impl crate::app::window::Window {
     /// an add/delete.
     pub fn active_composite_cursor_info(&self) -> Option<(usize, usize, Vec<Option<usize>>)> {
         let (split_id, buffer_id) = self.effective_active_pair();
-        if !self.is_composite_buffer(buffer_id) {
-            return None;
-        }
         let composite = self.composite_buffers.get(&buffer_id)?;
         let view_state = self.composite_view_states.get(&(split_id, buffer_id))?;
-        let pane_count = composite.sources.len();
-        let row_count = composite.alignment.row_count();
-
-        let row_has_content = |r: usize| -> bool {
-            composite
-                .alignment
-                .get_row(r)
-                .map(|row| (0..pane_count).any(|i| row.get_pane_line(i).is_some()))
-                .unwrap_or(false)
-        };
-
-        let start = view_state.cursor_row;
-        let resolved_row = if row_has_content(start) {
-            Some(start)
-        } else {
-            let mut found = None;
-            let mut delta = 1;
-            while delta < row_count {
-                if start + delta < row_count && row_has_content(start + delta) {
-                    found = Some(start + delta);
-                    break;
-                }
-                if start >= delta && row_has_content(start - delta) {
-                    found = Some(start - delta);
-                    break;
-                }
-                delta += 1;
-            }
-            found
-        };
-
-        let row = resolved_row.and_then(|r| composite.alignment.get_row(r));
-        let lines: Vec<Option<usize>> = (0..pane_count)
-            .map(|i| {
-                row.and_then(|r| r.get_pane_line(i))
-                    .map(|line_ref| line_ref.line)
-            })
-            .collect();
-        Some((view_state.focused_pane, pane_count, lines))
+        Some(composite_nav::cursor_info(composite, view_state))
     }
 
     /// Set the line alignment for a composite buffer
@@ -338,46 +188,32 @@ impl crate::app::window::Window {
     /// way down the viewport and syncs the editor cursor so the status
     /// bar's Ln/Col follows. Returns `true` iff a next hunk existed.
     pub fn composite_next_hunk(&mut self, split_id: LeafId, buffer_id: BufferId) -> bool {
-        let viewport_height = self.get_composite_viewport_height(split_id);
-        let moved = if let (Some(composite), Some(view_state)) = (
-            self.composite_buffers.get(&buffer_id),
-            self.composite_view_states.get_mut(&(split_id, buffer_id)),
-        ) {
-            if let Some(next_row) = composite.alignment.next_hunk_row(view_state.cursor_row) {
-                view_state.cursor_row = next_row;
-                let context_above = viewport_height / 3;
-                view_state.scroll_row = next_row.saturating_sub(context_above);
-                true
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        if moved {
-            self.sync_editor_cursor_from_composite(split_id, buffer_id);
-        }
-        moved
+        self.composite_jump_hunk(split_id, buffer_id, true)
     }
 
     /// Navigate to the previous hunk in a composite-buffer diff view.
     /// See `composite_next_hunk` for behaviour.
     pub fn composite_prev_hunk(&mut self, split_id: LeafId, buffer_id: BufferId) -> bool {
+        self.composite_jump_hunk(split_id, buffer_id, false)
+    }
+
+    /// The next hunk (`forward`) or the previous one, framed; the editor
+    /// cursor synced when the view moved.
+    fn composite_jump_hunk(
+        &mut self,
+        split_id: LeafId,
+        buffer_id: BufferId,
+        forward: bool,
+    ) -> bool {
         let viewport_height = self.get_composite_viewport_height(split_id);
-        let moved = if let (Some(composite), Some(view_state)) = (
+        let moved = match (
             self.composite_buffers.get(&buffer_id),
             self.composite_view_states.get_mut(&(split_id, buffer_id)),
         ) {
-            if let Some(prev_row) = composite.alignment.prev_hunk_row(view_state.cursor_row) {
-                view_state.cursor_row = prev_row;
-                let context_above = viewport_height / 3;
-                view_state.scroll_row = prev_row.saturating_sub(context_above);
-                true
-            } else {
-                false
+            (Some(composite), Some(view_state)) => {
+                composite_nav::jump_hunk(composite, view_state, forward, viewport_height)
             }
-        } else {
-            false
+            _ => false,
         };
         if moved {
             self.sync_editor_cursor_from_composite(split_id, buffer_id);
@@ -409,8 +245,7 @@ impl crate::app::window::Window {
             self.composite_buffers.get(&buffer_id),
             self.composite_view_states.get_mut(&(split_id, buffer_id)),
         ) {
-            let max_row = composite.row_count().saturating_sub(1);
-            view_state.scroll(delta, max_row);
+            composite_nav::scroll(composite, view_state, delta);
         }
     }
 
@@ -431,42 +266,23 @@ impl crate::app::window::Window {
         line: usize,
     ) -> bool {
         let viewport_height = self.get_composite_viewport_height(split_id);
-        let target_row = self
-            .composite_buffers
-            .get(&buffer_id)
-            .and_then(|composite| {
-                composite
-                    .alignment
-                    .rows
-                    .iter()
-                    .position(|row| row.get_pane_line(pane).is_some_and(|r| r.line == line))
-            });
-        let Some(target_row) = target_row else {
+        let Some(composite) = self.composite_buffers.get_mut(&buffer_id) else {
             return false;
         };
+        let pane_count = composite.pane_count();
+        if composite_nav::row_of_source_line(composite, pane, line).is_none() {
+            return false;
+        }
         // The view state is normally created by the first render of the
         // composite. A caller placing the cursor right after building one
         // (a layout flip) gets here first, so create it rather than
         // dropping the request — `flush_layout` only reaches composites in
         // the main split tree, not those inside a buffer group.
-        let Some(pane_count) = self.composite_buffers.get_mut(&buffer_id).map(|c| {
-            // An explicit cursor placement supersedes the framing the
-            // composite was created with: `initial_focus_hunk` is applied
-            // by the *first render*, which happens after this call and
-            // would otherwise scroll straight back to the hunk.
-            c.initial_focus_hunk = None;
-            c.pane_count()
-        }) else {
-            return false;
-        };
         let view_state = self
             .composite_view_states
             .entry((split_id, buffer_id))
-            .or_insert_with(|| {
-                crate::view::composite_view::CompositeViewState::new(buffer_id, pane_count)
-            });
-        view_state.cursor_row = target_row;
-        view_state.scroll_row = target_row.saturating_sub(viewport_height / 3);
+            .or_insert_with(|| CompositeViewState::new(buffer_id, pane_count));
+        composite_nav::cursor_to_source_line(composite, view_state, pane, line, viewport_height);
         self.sync_editor_cursor_from_composite(split_id, buffer_id);
         true
     }
@@ -549,9 +365,17 @@ impl Editor {
         sources: Vec<SourcePane>,
     ) -> BufferId {
         let buffer_id = self.alloc_buffer_id();
+        self.insert_composite_buffer(CompositeBuffer::new(buffer_id, name, mode, layout, sources));
+        buffer_id
+    }
 
-        let composite =
-            CompositeBuffer::new(buffer_id, name.clone(), mode.clone(), layout, sources);
+    /// Composite `composite` made one of the active window's buffers, under
+    /// its own id: shown in tabs and by `showBuffer`, drawn by the
+    /// composite renderer.
+    fn insert_composite_buffer(&mut self, composite: CompositeBuffer) {
+        let buffer_id = composite.id;
+        let name = composite.name.clone();
+        let mode = composite.mode.clone();
         self.active_window_mut()
             .composite_buffers
             .insert(buffer_id, composite);
@@ -593,7 +417,6 @@ impl Editor {
         // review center. Attaching here too left the composite as a stray tab
         // in the main split, spawning "[No Name]" tabs when it was later
         // closed on a file switch.
-        buffer_id
     }
 
     // `set_composite_alignment`, `close_composite_buffer`,
@@ -605,262 +428,6 @@ impl Editor {
     // Action Handling for Composite Buffers
     // =========================================================================
 
-    /// Get information about the line at the cursor position
-    fn get_cursor_line_info(&self, split_id: LeafId, buffer_id: BufferId) -> CursorLineInfo {
-        let composite = self.active_window().composite_buffers.get(&buffer_id);
-        let view_state = self
-            .active_window()
-            .composite_view_states
-            .get(&(split_id, buffer_id));
-
-        if let (Some(composite), Some(view_state)) = (composite, view_state) {
-            let pane_line = composite
-                .alignment
-                .get_row(view_state.cursor_row)
-                .and_then(|row| row.get_pane_line(view_state.focused_pane));
-
-            tracing::debug!(
-                "get_cursor_line_info: cursor_row={}, focused_pane={}, pane_line={:?}",
-                view_state.cursor_row,
-                view_state.focused_pane,
-                pane_line
-            );
-
-            let line_bytes = pane_line.and_then(|line_ref| {
-                let source = composite.sources.get(view_state.focused_pane)?;
-                self.windows
-                    .get(&self.active_window)
-                    .map(|w| &w.buffers)
-                    .expect("active window present")
-                    .get(&source.buffer_id)?
-                    .buffer
-                    .get_line(line_ref.line)
-            });
-
-            let content = line_bytes
-                .as_ref()
-                .map(|b| {
-                    let s = String::from_utf8_lossy(b).to_string();
-                    // Strip trailing newline - cursor shouldn't go past end of visible content
-                    s.trim_end_matches('\n').trim_end_matches('\r').to_string()
-                })
-                .unwrap_or_default();
-            let length = content.graphemes(true).count();
-            // The panes are laid out across the pane's content, which is the
-            // tree's rectangle; before the first layout there is no width to
-            // scroll within, and nothing scrolls.
-            let text_width = self
-                .pane_content_rect(split_id)
-                .map(|rect| {
-                    crate::view::composite_view::PaneLayout::new(composite, rect.width)
-                        .text_width(view_state.focused_pane)
-                })
-                .unwrap_or(0);
-
-            CursorLineInfo {
-                content,
-                length,
-                text_width,
-            }
-        } else {
-            CursorLineInfo {
-                content: String::new(),
-                length: 0,
-                text_width: 0,
-            }
-        }
-    }
-
-    /// Apply a cursor movement to a composite view state
-    fn apply_cursor_movement(
-        &mut self,
-        split_id: LeafId,
-        buffer_id: BufferId,
-        movement: CursorMovement,
-        line_info: &CursorLineInfo,
-        viewport_height: usize,
-    ) {
-        let max_row = self
-            .active_window_mut()
-            .composite_buffers
-            .get(&buffer_id)
-            .map(|c| c.row_count().saturating_sub(1))
-            .unwrap_or(0);
-
-        let is_vertical = matches!(movement, CursorMovement::Up | CursorMovement::Down);
-        let mut wrapped_to_new_line = false;
-
-        // Get alignment reference for wrap checks
-        let win = self.active_window_mut();
-        let composite = win.composite_buffers.get(&buffer_id);
-
-        if let Some(view_state) = win.composite_view_states.get_mut(&(split_id, buffer_id)) {
-            match movement {
-                CursorMovement::Down => {
-                    view_state.move_cursor_down(max_row, viewport_height);
-                }
-                CursorMovement::Up => {
-                    view_state.move_cursor_up(viewport_height);
-                }
-                CursorMovement::Left => {
-                    if view_state.cursor_column > 0 {
-                        view_state.move_cursor_left();
-                    } else if view_state.cursor_row > 0 {
-                        if let Some(composite) = composite {
-                            wrapped_to_new_line =
-                                wrap_cursor_to_prev_content_row(view_state, composite);
-                        }
-                    }
-                }
-                CursorMovement::Right => {
-                    if view_state.cursor_column < line_info.length {
-                        view_state.move_cursor_right(line_info.length, line_info.text_width);
-                    } else if view_state.cursor_row < max_row {
-                        if let Some(composite) = composite {
-                            wrap_cursor_to_next_content_row(
-                                view_state,
-                                composite,
-                                max_row,
-                                viewport_height,
-                            );
-                        }
-                    }
-                }
-                CursorMovement::LineStart => {
-                    view_state.move_cursor_to_line_start();
-                }
-                CursorMovement::LineEnd => {
-                    view_state.move_cursor_to_line_end(line_info.length, line_info.text_width);
-                }
-                CursorMovement::WordLeft => {
-                    let new_col =
-                        find_word_boundary_left(&line_info.content, view_state.cursor_column);
-                    if new_col < view_state.cursor_column {
-                        view_state.cursor_column = new_col;
-                        view_state.sticky_column = new_col;
-                        view_state.reveal_cursor_column(line_info.text_width);
-                    } else if view_state.cursor_row > 0 {
-                        if let Some(composite) = composite {
-                            wrapped_to_new_line =
-                                wrap_cursor_to_prev_content_row(view_state, composite);
-                        }
-                    }
-                }
-                CursorMovement::WordRight => {
-                    let new_col = find_word_boundary_right(
-                        &line_info.content,
-                        view_state.cursor_column,
-                        line_info.length,
-                    );
-                    if new_col > view_state.cursor_column {
-                        view_state.cursor_column = new_col;
-                        view_state.sticky_column = new_col;
-                        view_state.reveal_cursor_column(line_info.text_width);
-                    } else if view_state.cursor_row < max_row {
-                        if let Some(composite) = composite {
-                            wrap_cursor_to_next_content_row(
-                                view_state,
-                                composite,
-                                max_row,
-                                viewport_height,
-                            );
-                        }
-                    }
-                }
-                CursorMovement::WordEnd => {
-                    let new_col = find_word_end_right(
-                        &line_info.content,
-                        view_state.cursor_column,
-                        line_info.length,
-                    );
-                    if new_col > view_state.cursor_column {
-                        view_state.cursor_column = new_col;
-                        view_state.sticky_column = new_col;
-                        view_state.reveal_cursor_column(line_info.text_width);
-                    } else if view_state.cursor_row < max_row {
-                        if let Some(composite) = composite {
-                            wrap_cursor_to_next_content_row(
-                                view_state,
-                                composite,
-                                max_row,
-                                viewport_height,
-                            );
-                        }
-                    }
-                }
-            }
-        }
-
-        // For vertical movement or line wrap, get line info for the NEW row and clamp/set cursor column
-        if is_vertical || wrapped_to_new_line {
-            let new_line_info = self.get_cursor_line_info(split_id, buffer_id);
-            if let Some(view_state) = self
-                .active_window_mut()
-                .composite_view_states
-                .get_mut(&(split_id, buffer_id))
-            {
-                if wrapped_to_new_line
-                    && matches!(movement, CursorMovement::Left | CursorMovement::WordLeft)
-                {
-                    // Wrapping left goes to end of previous line
-                    tracing::debug!(
-                        "Wrap left to row {}, setting column to line length {}",
-                        view_state.cursor_row,
-                        new_line_info.length
-                    );
-                    view_state.cursor_column = new_line_info.length;
-                    view_state.sticky_column = new_line_info.length;
-                    view_state.reveal_cursor_column(new_line_info.text_width);
-                } else {
-                    view_state.clamp_cursor_to_line(new_line_info.length);
-                }
-            }
-        }
-    }
-
-    /// Handle cursor movement actions (both Move and Select variants)
-    fn handle_cursor_movement_action(
-        &mut self,
-        split_id: LeafId,
-        buffer_id: BufferId,
-        movement: CursorMovement,
-        extend_selection: bool,
-    ) -> Option<bool> {
-        let viewport_height = self.active_window().get_composite_viewport_height(split_id);
-
-        let line_info = self.get_cursor_line_info(split_id, buffer_id);
-
-        if extend_selection {
-            // Start visual selection if extending and not already in visual mode
-            if let Some(view_state) = self
-                .active_window_mut()
-                .composite_view_states
-                .get_mut(&(split_id, buffer_id))
-            {
-                if !view_state.visual_mode {
-                    view_state.start_visual_selection();
-                }
-            }
-        } else {
-            // Clear selection when moving without shift
-            if let Some(view_state) = self
-                .active_window_mut()
-                .composite_view_states
-                .get_mut(&(split_id, buffer_id))
-            {
-                if view_state.visual_mode {
-                    view_state.clear_selection();
-                }
-            }
-        }
-
-        self.apply_cursor_movement(split_id, buffer_id, movement, &line_info, viewport_height);
-        self.active_window_mut()
-            .sync_editor_cursor_from_composite(split_id, buffer_id);
-
-        Some(true)
-    }
-
     /// Handle an action for a composite buffer.
     ///
     /// For navigation and selection actions, this forwards to the focused source buffer
@@ -871,8 +438,6 @@ impl Editor {
         buffer_id: BufferId,
         action: &crate::input::keybindings::Action,
     ) -> Option<bool> {
-        use crate::input::keybindings::Action;
-
         // Resolve the leaf the composite actually lives in. The Review Diff
         // panels are a group tab, so the focused composite is in an *inner*
         // group leaf, not the outer `active_split()`. `effective_active_pair`
@@ -880,252 +445,32 @@ impl Editor {
         // keys `composite_view_states`), so the lookups below hit. Using the
         // outer `active_split()` here made every keyboard movement a no-op.
         let split_id = self.active_window().effective_active_pair().0;
-
-        // Verify this is a valid composite buffer
-        let _composite = self.active_window().composite_buffers.get(&buffer_id)?;
-        let _view_state = self
-            .active_window()
-            .composite_view_states
-            .get(&(split_id, buffer_id))?;
-
-        match action {
-            // Tab switches between panes
-            Action::InsertTab => {
-                self.active_window_mut()
-                    .composite_focus_next(split_id, buffer_id);
-                Some(true)
-            }
-
-            // Copy from the focused pane
-            Action::Copy => {
-                self.handle_composite_copy(split_id, buffer_id);
-                Some(true)
-            }
-
-            // Cursor movement (without selection)
-            Action::MoveDown | Action::ViMoveDown => {
-                self.handle_cursor_movement_action(split_id, buffer_id, CursorMovement::Down, false)
-            }
-            Action::MoveUp | Action::ViMoveUp => {
-                self.handle_cursor_movement_action(split_id, buffer_id, CursorMovement::Up, false)
-            }
-            Action::MoveLeft => {
-                self.handle_cursor_movement_action(split_id, buffer_id, CursorMovement::Left, false)
-            }
-            Action::MoveRight => self.handle_cursor_movement_action(
-                split_id,
-                buffer_id,
-                CursorMovement::Right,
-                false,
-            ),
-            Action::MoveLineStart | Action::SmartHome | Action::MoveToIndentation => self
-                .handle_cursor_movement_action(
-                    split_id,
-                    buffer_id,
-                    CursorMovement::LineStart,
-                    false,
-                ),
-            Action::MoveLineEnd => self.handle_cursor_movement_action(
-                split_id,
-                buffer_id,
-                CursorMovement::LineEnd,
-                false,
-            ),
-            Action::MoveWordLeft => self.handle_cursor_movement_action(
-                split_id,
-                buffer_id,
-                CursorMovement::WordLeft,
-                false,
-            ),
-            Action::MoveWordRight => self.handle_cursor_movement_action(
-                split_id,
-                buffer_id,
-                CursorMovement::WordRight,
-                false,
-            ),
-            Action::MoveWordEnd | Action::ViMoveWordEnd => self.handle_cursor_movement_action(
-                split_id,
-                buffer_id,
-                CursorMovement::WordEnd,
-                false,
-            ),
-            Action::MoveLeftInLine => {
-                self.handle_cursor_movement_action(split_id, buffer_id, CursorMovement::Left, false)
-            }
-            Action::MoveRightInLine => self.handle_cursor_movement_action(
-                split_id,
-                buffer_id,
-                CursorMovement::Right,
-                false,
-            ),
-
-            // Cursor movement with selection
-            Action::SelectDown => {
-                self.handle_cursor_movement_action(split_id, buffer_id, CursorMovement::Down, true)
-            }
-            Action::SelectUp => {
-                self.handle_cursor_movement_action(split_id, buffer_id, CursorMovement::Up, true)
-            }
-            Action::SelectLeft => {
-                self.handle_cursor_movement_action(split_id, buffer_id, CursorMovement::Left, true)
-            }
-            Action::SelectRight => {
-                self.handle_cursor_movement_action(split_id, buffer_id, CursorMovement::Right, true)
-            }
-            Action::SelectLineStart | Action::SelectSmartHome => self
-                .handle_cursor_movement_action(
-                    split_id,
-                    buffer_id,
-                    CursorMovement::LineStart,
-                    true,
-                ),
-            Action::SelectLineEnd => self.handle_cursor_movement_action(
-                split_id,
-                buffer_id,
-                CursorMovement::LineEnd,
-                true,
-            ),
-            Action::SelectWordLeft => self.handle_cursor_movement_action(
-                split_id,
-                buffer_id,
-                CursorMovement::WordLeft,
-                true,
-            ),
-            Action::SelectWordRight => self.handle_cursor_movement_action(
-                split_id,
-                buffer_id,
-                CursorMovement::WordRight,
-                true,
-            ),
-            Action::SelectWordEnd | Action::ViSelectWordEnd => self.handle_cursor_movement_action(
-                split_id,
-                buffer_id,
-                CursorMovement::WordEnd,
-                true,
-            ),
-
-            // Page navigation
-            Action::MovePageDown | Action::MovePageUp => {
-                let viewport_height = self.active_window().get_composite_viewport_height(split_id);
-                let win = self.active_window_mut();
-                if let Some(view_state) = win.composite_view_states.get_mut(&(split_id, buffer_id))
-                {
-                    if matches!(action, Action::MovePageDown) {
-                        if let Some(composite) = win.composite_buffers.get(&buffer_id) {
-                            let max_row = composite.row_count().saturating_sub(1);
-                            view_state.page_down(viewport_height, max_row);
-                            view_state.cursor_row = view_state.scroll_row;
-                        }
-                    } else {
-                        view_state.page_up(viewport_height);
-                        view_state.cursor_row = view_state.scroll_row;
-                    }
-                }
-                self.active_window_mut()
-                    .sync_editor_cursor_from_composite(split_id, buffer_id);
-                Some(true)
-            }
-
-            // Document start/end
-            Action::MoveDocumentStart | Action::MoveDocumentEnd => {
-                let viewport_height = self.active_window().get_composite_viewport_height(split_id);
-                let win = self.active_window_mut();
-                if let Some(view_state) = win.composite_view_states.get_mut(&(split_id, buffer_id))
-                {
-                    if matches!(action, Action::MoveDocumentStart) {
-                        view_state.move_cursor_to_top();
-                    } else if let Some(composite) = win.composite_buffers.get(&buffer_id) {
-                        let max_row = composite.row_count().saturating_sub(1);
-                        view_state.move_cursor_to_bottom(max_row, viewport_height);
-                    }
-                }
-                self.active_window_mut()
-                    .sync_editor_cursor_from_composite(split_id, buffer_id);
-                Some(true)
-            }
-
-            // Scroll without moving cursor
-            Action::ScrollDown | Action::ScrollUp => {
-                let delta = if matches!(action, Action::ScrollDown) {
-                    1
-                } else {
-                    -1
-                };
-                self.active_window_mut()
-                    .composite_scroll(split_id, buffer_id, delta);
-                Some(true)
-            }
-
-            // For other actions, return None to fall through to normal handling
-            _ => None,
-        }
-    }
-
-    /// Handle copy action for composite buffer
-    fn handle_composite_copy(&mut self, split_id: LeafId, buffer_id: BufferId) {
-        let text = {
-            let composite = match self.active_window().composite_buffers.get(&buffer_id) {
-                Some(c) => c,
-                None => return,
-            };
-            let view_state = match self
-                .active_window()
-                .composite_view_states
-                .get(&(split_id, buffer_id))
-            {
-                Some(vs) => vs,
-                None => return,
-            };
-
-            let (start_row, end_row) = match view_state.selection_row_range() {
-                Some(range) => range,
-                None => return,
-            };
-
-            let source = match composite.sources.get(view_state.focused_pane) {
-                Some(s) => s,
-                None => return,
-            };
-
-            let source_state = match self
-                .windows
-                .get(&self.active_window)
-                .map(|w| &w.buffers)
-                .expect("active window present")
-                .get(&source.buffer_id)
-            {
-                Some(s) => s,
-                None => return,
-            };
-
-            // Collect text from selected rows
-            let mut text = String::new();
-            for row in start_row..=end_row {
-                if let Some(aligned_row) = composite.alignment.rows.get(row) {
-                    if let Some(line_ref) = aligned_row.get_pane_line(view_state.focused_pane) {
-                        if let Some(line_bytes) = source_state.buffer.get_line(line_ref.line) {
-                            if !text.is_empty() {
-                                text.push('\n');
-                            }
-                            // Strip trailing newline from line content to avoid double newlines
-                            let line_str = String::from_utf8_lossy(&line_bytes);
-                            let line_trimmed = line_str.trim_end_matches(&['\n', '\r'][..]);
-                            text.push_str(line_trimmed);
-                        }
-                    }
-                }
-            }
-            text
+        let size = CompositeSize {
+            viewport_height: self.active_window().get_composite_viewport_height(split_id),
+            width: self.pane_content_rect(split_id).map(|rect| rect.width),
         };
-
-        // Strip ANSI escape codes so the plain copy carries the visible text
-        // rather than the raw control codes that ANSI-aware panes render as styling.
-        let text = crate::primitives::ansi::strip_ansi_codes(&text);
-        if !text.is_empty() {
-            self.clipboard.copy(text);
+        let win = self.active_window_mut();
+        let composite = win.composite_buffers.get_mut(&buffer_id)?;
+        let view_state = win.composite_view_states.get_mut(&(split_id, buffer_id))?;
+        let sources: Vec<BufferId> = composite.sources.iter().map(|s| s.buffer_id).collect();
+        let buffers = &win.buffers;
+        let lines = |pane: usize, line: usize| -> Option<Vec<u8>> {
+            buffers.get(sources.get(pane)?)?.buffer.get_line(line)
+        };
+        let handled = composite_nav::apply_action(composite, view_state, action, &lines, size)?;
+        match handled {
+            // Don't clear selection after copy - user may want to continue
+            // working with it
+            Handled::Copied(text) => {
+                if let Some(text) = text {
+                    self.clipboard.copy(text);
+                }
+            }
+            Handled::Moved => self
+                .active_window_mut()
+                .sync_editor_cursor_from_composite(split_id, buffer_id),
         }
-
-        // Don't clear selection after copy - user may want to continue working with it
+        Some(true)
     }
 
     // =========================================================================
@@ -1142,125 +487,46 @@ impl Editor {
             source_configs,
             hunks,
             initial_focus_hunk,
-            request_id: _request_id,
+            request_id,
         } = args;
-        use crate::model::composite_buffer::{
-            CompositeLayout, DiffHunk, GutterStyle, LineAlignment, PaneStyle, SourcePane,
+        let opts = fresh_core::api::CreateCompositeBufferOptions {
+            name,
+            mode,
+            layout: layout_config,
+            sources: source_configs,
+            hunks,
+            initial_focus_hunk,
         };
-
-        // Convert layout config
-        let layout = match layout_config.layout_type.as_str() {
-            "stacked" => CompositeLayout::Stacked {
-                spacing: layout_config.spacing.unwrap_or(1),
-            },
-            "unified" => CompositeLayout::Unified,
-            _ => CompositeLayout::SideBySide {
-                ratios: layout_config.ratios.unwrap_or_else(|| vec![0.5, 0.5]),
-                show_separator: layout_config.show_separator,
-            },
-        };
-
-        // Convert source configs
-        let sources: Vec<SourcePane> = source_configs
-            .into_iter()
-            .map(|src| {
-                let mut pane = SourcePane::new(BufferId(src.buffer_id), src.label, src.editable);
-                if let Some(style_config) = src.style {
-                    let gutter_style = match style_config.gutter_style.as_deref() {
-                        Some("diff-markers") => GutterStyle::DiffMarkers,
-                        Some("both") => GutterStyle::Both,
-                        Some("none") => GutterStyle::None,
-                        _ => GutterStyle::LineNumbers,
-                    };
-                    // Convert [u8; 3] arrays to (u8, u8, u8) tuples
-                    let to_tuple = |arr: [u8; 3]| (arr[0], arr[1], arr[2]);
-                    pane.style = PaneStyle {
-                        add_bg: style_config.add_bg.map(to_tuple),
-                        remove_bg: style_config.remove_bg.map(to_tuple),
-                        modify_bg: style_config.modify_bg.map(to_tuple),
-                        gutter_style,
-                    };
-                }
-                pane
+        // Line counts from source buffers
+        let line_counts: Vec<usize> = opts
+            .sources
+            .iter()
+            .map(|s| {
+                self.buffers()
+                    .get(&BufferId(s.buffer_id))
+                    .and_then(|state| state.buffer.line_count())
+                    .unwrap_or(0)
             })
             .collect();
-
-        // Create the composite buffer
-        let buffer_id = self.create_composite_buffer(name.clone(), mode.clone(), layout, sources);
-
-        // Set alignment from hunks if provided
-        if let Some(hunk_configs) = hunks {
-            let diff_hunks: Vec<DiffHunk> = hunk_configs
-                .into_iter()
-                .map(|h| {
-                    DiffHunk::new(h.old_start, h.old_count, h.new_start, h.new_count)
-                        .with_ops(h.ops)
-                })
-                .collect();
-
-            // Get line counts from source buffers
-            let old_line_count = self
-                .buffers()
-                .get(
-                    &self
-                        .active_window()
-                        .composite_buffers
-                        .get(&buffer_id)
-                        .unwrap()
-                        .sources[0]
-                        .buffer_id,
-                )
-                .and_then(|s| s.buffer.line_count())
-                .unwrap_or(0);
-            let new_line_count = self
-                .buffers()
-                .get(
-                    &self
-                        .active_window()
-                        .composite_buffers
-                        .get(&buffer_id)
-                        .unwrap()
-                        .sources[1]
-                        .buffer_id,
-                )
-                .and_then(|s| s.buffer.line_count())
-                .unwrap_or(0);
-
-            let alignment = LineAlignment::from_hunks(&diff_hunks, old_line_count, new_line_count);
-            self.active_window_mut()
-                .set_composite_alignment(buffer_id, alignment);
-        }
-
-        // Store initial focus hunk for the first render to apply
-        if initial_focus_hunk.is_some() {
-            if let Some(composite) = self
-                .active_window_mut()
-                .composite_buffers
-                .get_mut(&buffer_id)
-            {
-                composite.initial_focus_hunk = initial_focus_hunk;
-            }
-        }
+        let buffer_id = self.alloc_buffer_id();
+        let composite = composite_nav::composite_from_options(buffer_id, &opts, &line_counts);
+        self.insert_composite_buffer(composite);
 
         tracing::info!(
             "Created composite buffer '{}' with mode '{}' (id={:?})",
-            name,
-            mode,
+            opts.name,
+            opts.mode,
             buffer_id
         );
 
         // Resolve callback with buffer_id if request_id is provided
-        if let Some(req_id) = _request_id {
+        if let Some(req_id) = request_id {
             // Return just the buffer ID as a number (consistent with createVirtualBuffer)
             let result = buffer_id.0.to_string();
             self.plugin_manager
                 .read()
                 .unwrap()
                 .resolve_callback(fresh_core::api::JsCallbackId::from(req_id), result);
-            tracing::info!(
-                "CreateCompositeBuffer: resolve_callback sent for request_id={}",
-                req_id
-            );
         }
     }
 
@@ -1271,33 +537,23 @@ impl Editor {
         buffer_id: BufferId,
         hunk_configs: Vec<fresh_core::api::CompositeHunk>,
     ) {
-        use crate::model::composite_buffer::{DiffHunk, LineAlignment};
-
-        if let Some(composite) = self.active_window().composite_buffers.get(&buffer_id) {
-            let diff_hunks: Vec<DiffHunk> = hunk_configs
-                .into_iter()
-                .map(|h| {
-                    DiffHunk::new(h.old_start, h.old_count, h.new_start, h.new_count)
-                        .with_ops(h.ops)
-                })
-                .collect();
-
-            // Get line counts from source buffers
-            let old_line_count = self
-                .buffers()
-                .get(&composite.sources[0].buffer_id)
-                .and_then(|s| s.buffer.line_count())
-                .unwrap_or(0);
-            let new_line_count = self
-                .buffers()
-                .get(&composite.sources[1].buffer_id)
-                .and_then(|s| s.buffer.line_count())
-                .unwrap_or(0);
-
-            let alignment = LineAlignment::from_hunks(&diff_hunks, old_line_count, new_line_count);
-            self.active_window_mut()
-                .set_composite_alignment(buffer_id, alignment);
-        }
+        let Some(composite) = self.active_window().composite_buffers.get(&buffer_id) else {
+            return;
+        };
+        // Line counts from source buffers
+        let line_counts: Vec<usize> = composite
+            .sources
+            .iter()
+            .map(|s| {
+                self.buffers()
+                    .get(&s.buffer_id)
+                    .and_then(|state| state.buffer.line_count())
+                    .unwrap_or(0)
+            })
+            .collect();
+        let alignment = composite_nav::alignment_of(&hunk_configs, &line_counts);
+        self.active_window_mut()
+            .set_composite_alignment(buffer_id, alignment);
     }
 
     /// Handle a mouse click in a composite buffer view
@@ -1309,98 +565,29 @@ impl Editor {
         buffer_id: BufferId,
         content_rect: ratatui::layout::Rect,
     ) -> AnyhowResult<()> {
-        // Which pane, and where in it: the painter's layout, built from the
-        // same two inputs it was built from, rather than read back from it.
-        let layout = self
-            .active_window()
-            .composite_buffers
-            .get(&buffer_id)
-            .map(|c| crate::view::composite_view::PaneLayout::new(c, content_rect.width));
         let x = col.saturating_sub(content_rect.x);
-        let pane_idx = layout.as_ref().map_or(0, |l| l.pane_at(x));
-        let pane_start_x = content_rect.x + layout.as_ref().map_or(0, |l| l.pane_x(pane_idx));
-
-        // Calculate the clicked row (relative to scroll position)
-        // Subtract 1 for the header row ("OLD (HEAD)" / "NEW (Working)")
-        let content_row = row.saturating_sub(content_rect.y).saturating_sub(1) as usize;
-
-        // Calculate column within the pane (accounting for gutter and horizontal scroll)
-        let left_column = self
-            .active_window()
-            .composite_view_states
-            .get(&(split_id, buffer_id))
-            .and_then(|vs| vs.pane_viewports.get(pane_idx))
-            .map_or(0, |vp| vp.left_column);
-        let visual_col = col
-            .saturating_sub(pane_start_x)
-            .saturating_sub(crate::view::composite_view::PANE_GUTTER_WIDTH)
-            as usize;
-        // Convert visual column to actual column by adding horizontal scroll offset
-        let click_col = left_column + visual_col;
-
-        // Get line length to clamp cursor position
-        let display_row = if let Some(view_state) = self
-            .active_window()
-            .composite_view_states
-            .get(&(split_id, buffer_id))
-        {
-            view_state.scroll_row + content_row
-        } else {
-            content_row
-        };
-
-        let line_length =
-            if let Some(composite) = self.active_window().composite_buffers.get(&buffer_id) {
-                composite
-                    .alignment
-                    .get_row(display_row)
-                    .and_then(|row| row.get_pane_line(pane_idx))
-                    .and_then(|line_ref| {
-                        let source = composite.sources.get(pane_idx)?;
-                        self.windows
-                            .get(&self.active_window)
-                            .map(|w| &w.buffers)
-                            .expect("active window present")
-                            .get(&source.buffer_id)?
-                            .buffer
-                            .get_line(line_ref.line)
-                    })
-                    .map(|bytes| {
-                        let s = String::from_utf8_lossy(&bytes);
-                        // Strip trailing newline - cursor shouldn't go past end of visible content
-                        let trimmed = s.trim_end_matches('\n').trim_end_matches('\r');
-                        trimmed.graphemes(true).count()
-                    })
-                    .unwrap_or(0)
-            } else {
-                0
+        // Below the header row ("OLD (HEAD)" / "NEW (Working)").
+        let content_row = row
+            .saturating_sub(content_rect.y)
+            .saturating_sub(COMPOSITE_HEADER_HEIGHT) as usize;
+        let win = self.active_window_mut();
+        if let (Some(composite), Some(view_state)) = (
+            win.composite_buffers.get_mut(&buffer_id),
+            win.composite_view_states.get_mut(&(split_id, buffer_id)),
+        ) {
+            let sources: Vec<BufferId> = composite.sources.iter().map(|s| s.buffer_id).collect();
+            let buffers = &win.buffers;
+            let lines = |pane: usize, line: usize| -> Option<Vec<u8>> {
+                buffers.get(sources.get(pane)?)?.buffer.get_line(line)
             };
-
-        // Clamp click column to line length
-        let clamped_col = click_col.min(line_length);
-
-        // Update composite buffer's active pane
-        if let Some(composite) = self
-            .active_window_mut()
-            .composite_buffers
-            .get_mut(&buffer_id)
-        {
-            composite.active_pane = pane_idx;
-        }
-
-        // Update composite view state with click position
-        if let Some(view_state) = self
-            .active_window_mut()
-            .composite_view_states
-            .get_mut(&(split_id, buffer_id))
-        {
-            view_state.focused_pane = pane_idx;
-            view_state.cursor_row = display_row;
-            view_state.cursor_column = clamped_col;
-            view_state.sticky_column = clamped_col;
-
-            // Clear selection on click (will start fresh selection on drag)
-            view_state.clear_selection();
+            composite_nav::click(
+                composite,
+                view_state,
+                x,
+                content_row,
+                content_rect.width,
+                &lines,
+            );
         }
 
         // A composite view has no buffer selection for a drag to extend.
@@ -1412,75 +599,4 @@ impl Editor {
 
         Ok(())
     }
-}
-
-/// Scan upward from the row just above the cursor to the nearest row whose
-/// focused pane has content, move the cursor there, and scroll up if needed.
-/// Returns whether the cursor actually wrapped. Callers must ensure
-/// `cursor_row > 0` before calling.
-fn wrap_cursor_to_prev_content_row(
-    view_state: &mut CompositeViewState,
-    composite: &CompositeBuffer,
-) -> bool {
-    let focused_pane = view_state.focused_pane;
-    let has_content = |row: usize| {
-        composite
-            .alignment
-            .get_row(row)
-            .is_some_and(|r| r.get_pane_line(focused_pane).is_some())
-    };
-
-    let mut target_row = view_state.cursor_row - 1;
-    while target_row > 0 && !has_content(target_row) {
-        target_row -= 1;
-    }
-    if !has_content(target_row) {
-        return false;
-    }
-
-    view_state.cursor_row = target_row;
-    if view_state.cursor_row < view_state.scroll_row {
-        view_state.scroll_row = view_state.cursor_row;
-    }
-    true
-}
-
-/// Scan downward from the row just below the cursor to the nearest row (before
-/// `max_row`) whose focused pane has content, move the cursor to its start,
-/// reset horizontal scroll across panes, and scroll down if needed. Returns
-/// whether the cursor actually wrapped. Callers must ensure `cursor_row <
-/// max_row` before calling.
-fn wrap_cursor_to_next_content_row(
-    view_state: &mut CompositeViewState,
-    composite: &CompositeBuffer,
-    max_row: usize,
-    viewport_height: usize,
-) -> bool {
-    let focused_pane = view_state.focused_pane;
-    let has_content = |row: usize| {
-        composite
-            .alignment
-            .get_row(row)
-            .is_some_and(|r| r.get_pane_line(focused_pane).is_some())
-    };
-
-    let mut target_row = view_state.cursor_row + 1;
-    while target_row < max_row && !has_content(target_row) {
-        target_row += 1;
-    }
-    if !has_content(target_row) {
-        return false;
-    }
-
-    view_state.cursor_row = target_row;
-    view_state.cursor_column = 0;
-    view_state.sticky_column = 0;
-    if view_state.cursor_row >= view_state.scroll_row + viewport_height {
-        view_state.scroll_row = view_state.cursor_row.saturating_sub(viewport_height - 1);
-    }
-    // Reset horizontal scroll for ALL panes so the wrapped line starts flush.
-    for viewport in &mut view_state.pane_viewports {
-        viewport.left_column = 0;
-    }
-    true
 }

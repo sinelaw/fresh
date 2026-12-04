@@ -23,6 +23,7 @@ mod click_handlers;
 mod clipboard;
 mod closed_files;
 mod composite_buffer_actions;
+pub(crate) mod composite_nav;
 pub mod confirm_dialog;
 mod dabbrev_actions;
 mod diagnostic_jumps;
