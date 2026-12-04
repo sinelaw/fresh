@@ -286,7 +286,7 @@ const MENUS = [
     cmd("explorer.refresh", "Refresh"),
   ]),
   menuOf("Help", [
-    cmd("help.welcome", "Welcome"),
+    cmd("welcome_screen.welcome_open", "Welcome"),
     cmd("keys.editor", "Keyboard Shortcuts"),
     cmd("palette.commands", "All Commands…"),
     SEP,

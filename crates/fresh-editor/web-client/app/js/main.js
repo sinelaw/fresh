@@ -337,6 +337,8 @@ async function main() {
     workspaces: () => app.orchestrator.list,
     root: () => app.root,
     editorConfig: () => app.editorConfig,
+    // The page opened naming a file (`?open=`): the editor's file launch.
+    fileLaunch: () => queryParam("open") !== null,
     keyLabelIn: (command, mode) => keyboard.editorKeymap.labels[command]?.[mode] ?? null,
     pluginAction: (name, id) => { keyboard.pluginAction(name, id); },
     pluginActions: () => keyboard.pluginActions,

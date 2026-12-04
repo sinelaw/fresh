@@ -44,7 +44,7 @@ const PICTURE_ORDER = -2147483648;
 
 // The editor's plugins that run here.
 /** const RUNS: Set<String> */
-export const RUNS = new Set(["git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel", "git_log", "compare_files", "code-tour", "markdown_compose", "markdown_toc", "image_viewer", "audit_mode", "live_diff", "workboard"]);
+export const RUNS = new Set(["welcome_screen", "git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel", "git_log", "compare_files", "code-tour", "markdown_compose", "markdown_toc", "image_viewer", "audit_mode", "live_diff", "workboard"]);
 
 // The window a plugin runs in: the workspace this client views (the
 // editor's windows are the server's workspaces). Plugins run only in one.
@@ -514,6 +514,7 @@ function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${f
  *   workspaces: () => WorkspaceEntry[],
  *   root: () => String,
  *   editorConfig: () => EditorConfig,
+ *   fileLaunch: () => Boolean,
  *   keyLabelIn: (String, String) => String | Null,
  *   pluginAction: (String, String) => Undefined,
  *   pluginActions: () => Map<String, String>,
@@ -678,6 +679,19 @@ export class EditorPlugins {
     // user's file.
     /** this.runtimeSettings: Map<String, PluginValue> */
     this.runtimeSettings = new Map();
+    // The settings the plugins saved to the user's file (`saveSetting`),
+    // by their dotted path: over the configuration at once, as the editor
+    // sets one in memory before it writes it, until the configuration the
+    // server sends after the write holds it; and the writes of each not
+    // yet answered.
+    /** this.savedSettings: Map<String, PluginValue> */
+    this.savedSettings = new Map();
+    /** this.settingWrites: Map<String, Number> */
+    this.settingWrites = new Map();
+    // The latest release's notes (`releaseNotes`), read as the plugins
+    // load (none: this build has none).
+    /** this.releaseNotes: ReleaseNotes | Null */
+    this.releaseNotes = null;
     // Pictures programs drew (`captureProgramImage`), by handle, the least
     // recently used first; past PROGRAM_IMAGES the oldest go, as the
     // editor's do. A placed one stays shown (its placement holds its URL).
@@ -781,6 +795,9 @@ export class EditorPlugins {
     // folder when it starts.
     const { state: global } = await rpc("global_state.get", {});
     for (const [name, keys] of Object.entries(global)) this.globalState.set(name, new Map(Object.entries(keys)));
+    // The release notes the editor was built with.
+    const { notes } = await rpc("release.notes", {});
+    this.releaseNotes = notes;
     for (const p of plugins) if (RUNS.has(p.name)) this.run(p);
     this.fire({ hook: "plugins_loaded", args: {} });
     // This window entered from another (the page switched workspaces):
@@ -820,6 +837,7 @@ export class EditorPlugins {
   configNow() {
     const config = parsed(JSON.stringify(this.editor.editorConfig()));
     for (const [path, value] of this.runtimeSettings) setAt(config, path.split("."), value);
+    for (const [path, value] of this.savedSettings) setAt(config, path.split("."), value);
     return config;
   }
 
@@ -871,7 +889,38 @@ export class EditorPlugins {
   // The editor's configuration changed (settings.changed): its
   // `config_changed`.
   /** method configChanged() => Undefined */
-  configChanged() { this.fire({ hook: "config_changed", args: {} }); }
+  configChanged() {
+    // A saved setting whose writes are answered is the configuration's now.
+    for (const path of [...this.savedSettings.keys()]) if (!this.settingWrites.has(path)) this.savedSettings.delete(path);
+    this.fire({ hook: "config_changed", args: {} });
+  }
+
+  // A plugin's `saveSetting(path, value)`: held over the
+  // configuration at once, and written to the user's config file by the
+  // server as the editor writes it (`config.save`, which refuses a path
+  // that names no setting: said in the status bar, as the editor says it).
+  /** method saveSetting(path: String, value: PluginValue) => Boolean */
+  saveSetting(path, value) {
+    if (path.split(".").some((k) => k === "")) throw new Error(`saveSetting(${JSON.stringify(path)}): not a dotted setting path`);
+    const json = JSON.parse(JSON.stringify(value ?? null));
+    // As the editor forgets a session's setting the file now holds.
+    this.runtimeSettings.delete(path);
+    this.savedSettings.set(path, parsed(JSON.stringify(json)));
+    this.settingWrites.set(path, (this.settingWrites.get(path) ?? 0) + 1);
+    const answered = () => {
+      const left = (this.settingWrites.get(path) ?? 1) - 1;
+      if (left > 0) this.settingWrites.set(path, left); else this.settingWrites.delete(path);
+    };
+    rpc("config.save", { path, value: json })
+      .then((_r) => { answered(); })
+      .catch((e) => {
+        answered();
+        // Not a setting: nothing was set.
+        this.savedSettings.delete(path);
+        this.editor.setStatus(failure(e));
+      });
+    return true;
+  }
 
   // The lines offered to buffer `id`'s plugins moved through edit `op`,
   // as the editor moves them (ot.js `movedRanges`): only the lines it
@@ -1822,7 +1871,12 @@ export class EditorPlugins {
         if (active) this.contexts.add(name); else this.contexts.delete(name);
         return true;
       },
-      executeAction: (name) => action(name) !== null,
+      // An action this client has no command for is refused: the editor
+      // would run it.
+      executeAction: (name) => {
+        if (action(name) === null) throw new Error(`executeAction(${JSON.stringify(name)}): an action this client does not have`);
+        return true;
+      },
       executeActions: (actions) => {
         let all = true;
         let chain = Promise.resolve(true);
@@ -1929,6 +1983,12 @@ export class EditorPlugins {
         this.runtimeSettings.set(path, parsed(JSON.stringify(value ?? null)));
         return true;
       },
+      saveSetting: (path, value) => {
+        if (typeof path !== "string") throw new Error(`saveSetting(${JSON.stringify(path)}): not a dotted setting path`);
+        return this.saveSetting(path, value);
+      },
+      // The release notes this editor was built with.
+      releaseNotes: () => structuredClone(this.releaseNotes),
 
       on: (event, h) => {
         this.hooks.set(event, [...(this.hooks.get(event) ?? []), { plugin, name: nameHandler(scope, names, h) }]);
@@ -2273,6 +2333,10 @@ export class EditorPlugins {
       activeWindow: () => windowOf(this.editor),
       diffLaunch: () => [],
       diffLaunchShown: () => true,
+      // A file launch is the page opened naming a file (`?open=`); a page
+      // is never given piped input.
+      fileLaunch: () => ed.fileLaunch(),
+      stdinLaunch: () => false,
       // An API for other plugins (`getPluginApi`), by name.
       exportPluginApi: (name, api) => {
         if (typeof name !== "string" || name === "") throw new TypeError("exportPluginApi: the name is empty");

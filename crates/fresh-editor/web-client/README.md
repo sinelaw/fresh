@@ -210,8 +210,15 @@ floating panel the server lays out as the editor lays one out over its
 frame, placed over the page by `floating.js`: its cards made, moved and
 dragged by the editor's board widget on the server; a machine of its own
 (`openMachine`, which resolves the projects of the folders its cards are
-in) is refused here, so its cards show no project), and a client plugin
-that does what one of those does is removed.
+in) is refused here, so its cards show no project); `welcome_screen`,
+the Welcome page, a page panel (`options.page`: read as the terminal
+reads one, its rows its buffer's text, so the page's own motions and
+selection move its reader) opened on a start that names no file (`?open=`
+is this client's file launch), its toggles saved to the user's config as
+the editor saves a setting (`config.save`; its Settings and Help entries
+name editor actions this client does not have, and `executeAction`
+refuses them), which replaced `welcome.js`; and a client plugin that does
+what one of those does is removed.
 
 `markdown_compose` is the one Markdown parser, and draws for both clients
 from one parse. For the terminal it conceals the markup, reflows
@@ -643,7 +650,7 @@ Operations:
   `.editorconfig`, else the language's settings, else the editor's):
   `{tab_size, use_tabs}`, as `listBuffers` reports them
 - `config.save` (`{path, value}`): a plugin's `saveSetting`, a setting by
-  its dotted path (`editor.show_welcome`) written to the user's config
+  its dotted path (`plugins.welcome_screen.settings.show_on_startup`) written to the user's config
   file as the editor writes it (`Editor::persist_config_pointer`); a path
   that names no setting is refused. Every client hears `settings.changed`
 - `release.notes` (`{}`): the latest release's notes, as the editor's

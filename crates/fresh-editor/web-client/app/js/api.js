@@ -120,9 +120,6 @@ export const commands = (app) => [...app.commands].map(([id, c]) => ({ id, title
 export const bindKey = (app, key, command) => app.keyboard.bindKey(key, command);
 // The keys bound to a command (none for most), in the keymap's order.
 export const keyFor = (app, command) => app.keyboard.keyFor(command);
-// The first key for a command as people write it ("Ctrl+Shift+K"): a list
-// of at most one.
-export const keyLabel = (app, command) => app.keyboard.keyLabel(command);
 // The effective keymap: a Map of key -> command.
 export const keymap = (app) => new Map(app.keyboard.keymap());
 // The same the other way: a Map of command -> its keys (the browser's
@@ -134,9 +131,6 @@ export const userKeys = (app) => new Map(Object.entries(app.keyboard.userKeys));
 export const setUserKey = (app, key, command) => { app.keyboard.setUserKey(key, command); };
 // The next key pressed, as the keymap names it.
 export const captureKey = (app) => app.keyboard.captureKey();
-// Keys for a buffer kind: defineMode(app, "welcome", [{ key: "Enter",
-// run }]) (a ModeKey each, types/fresh.d.js).
-export const defineMode = (app, mode, keys) => { app.modes.set(mode, keys); };
 // A row at the end of a menu bar menu: addMenuItem(app, "Go",
 // fresh.menuCommand("bookmark.list", "Bookmarks…")); MENU_BAR_SEPARATOR parts.
 export const addMenuItem = (app, menu, row) => app.menubar.add(menu, row);

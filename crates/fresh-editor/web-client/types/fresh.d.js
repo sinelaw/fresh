@@ -102,6 +102,10 @@
  *   project_path: String,
  *   remote: RemoteBackend?,
  * } */
+// The latest release's notes, as the editor compiled them in
+// (`releaseNotes`, `release.notes`): its version, and its notes in
+// markdown.
+/** type ReleaseNotes = {version: String, markdown: String} */
 // A suggestion a plugin gives its prompt (`setPromptSuggestions`): its
 // text, and the value it puts in the input (none: its text).
 /** type PromptSuggestion = {
