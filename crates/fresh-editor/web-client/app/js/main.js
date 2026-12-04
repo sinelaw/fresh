@@ -15,7 +15,7 @@ import { LayoutMemory } from "./layout_memory.js";
 import { TerminalTabs } from "./terminal_tabs.js";
 import { DocFormat } from "./doc_format.js";
 import { FileOpening } from "./file_opening.js";
-import { everyPaneOf, panesOf, leavesOf } from "./splits.js";
+import { everyPaneOf, panesOf, leavesOf, distributeEvenly } from "./splits.js";
 import { settingsOf, loadLocal, EDITOR_DEFAULTS } from "./settings.js";
 import { noEditorKeymap } from "./keymap.js";
 import { Editing, selectWord, selectLine, setBlock, toggleFoldAt, wordAt, bracketPair } from "./editing.js";
@@ -402,6 +402,7 @@ async function main() {
     renderAll: () => { app.renderAll(); },
     updateStatus: () => { app.updateStatus(); },
     setStatus: (text) => { app.setStatus(text); },
+    explorerSlotsChanged: () => { app.host.emit("explorer.slots"); },
     report: (text) => { app.report(text); },
     statusItem: (id) => app.statusItem(id),
     focusPane: (p) => { app.focusPane(p); },
@@ -428,6 +429,8 @@ async function main() {
     dropIfUnshown: (b) => { app.dropIfUnshown(b); },
     run: (id, arg) => app.run(id, arg),
     addCommand: (id, c) => { app.commands.set(id, c); },
+    removeCommand: (id) => { app.commands.delete(id); },
+    distributeSplitsEvenly: () => { distributeEvenly(app.layoutTree); app.relayout(); },
     setModeKeys: (mode, keys) => { app.modes.set(mode, keys); },
     setReadOnly: (mode, on) => { if (on) app.readOnlyModes.add(mode); else app.readOnlyModes.delete(mode); },
     startProcess: (program, args, opts, stdoutTo) => app.startProcess(program, args, opts, stdoutTo),
@@ -603,6 +606,8 @@ async function main() {
   };
   chrome.attach(domBackend("app"), (b) => { pageView(b, parts); });
   chrome.flush();
+  // What the explorer changes on disk is the editor plugins' hook.
+  app.host.onPath("explorer.changed", (p) => { editorPlugins.explorerChanged(p); });
   await app.start(PLUGINS);
   // For a page that embeds the client (Fresh Desktop): open a file in a tab
   // (those asked for while it started open now), and how many buffers hold

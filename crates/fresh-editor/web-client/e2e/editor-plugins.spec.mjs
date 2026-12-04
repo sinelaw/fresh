@@ -23,6 +23,8 @@ const server = useServer({
   "cmp-wide.txt": "t\tb中\nx\n",
   "cmp-split.txt": "s1\ns2\ns3\n",
   "live.txt": "alpha\nbeta\ngamma\n",
+  // git_explorer's badges: a file changed on disk by its test, in a folder.
+  "badges/changed.txt": "one\n",
   "composed.md": "# Title\n\nSome *text*.\n\n| Name | Qty |\n| :--- | ---: |\n| apple | 3 |\n\nThe end.\n",
   // Setext headings, a nested list and a paragraph long enough to wrap.
   "structure.md": `Title\n=====\n\nSub\n---\n\n- one\n  - two\n    - three\n- four\n\n${"wrapping words ".repeat(60).trim()}\n\nEnd.\n`,
@@ -63,6 +65,65 @@ test("git_statusbar shows the branch and follows a checkout", async ({ page }) =
   git("checkout", "-q", branch);
   await expect(ed.facts).toContainText(branch);
   expect(ed.consoleErrors).toEqual([]);
+});
+
+test("git_explorer marks the explorer's rows from git's status, resolved by the server: a changed file M, a new one U, their folder a dot", async ({ page }) => {
+  writeFileSync(join(server().project, "badges/changed.txt"), "one\ntwo\n");
+  writeFileSync(join(server().project, "badges/new.txt"), "new\n");
+  try {
+    const ed = new Editor(page, server());
+    await ed.open("main.rs");
+    const row = (name) => page.locator("#sidebar .ui-list-row", { hasText: new RegExp(`^\\s*[▸▾]?\\s*${name.replace(".", "\\.")}`) });
+    // A click opens the folder.
+    await row("badges").click();
+    await expect(row("changed.txt")).toContainText(/changed\.txt\s*M$/);
+    await expect(row("new.txt")).toContainText(/new\.txt\s*U$/);
+    await expect(row("badges")).toContainText(/badges\s*●$/);
+    // The badge is at the row's right end, as the terminal draws it.
+    const rowBox = await row("changed.txt").boundingBox();
+    const badgeBox = await row("changed.txt").locator(":scope > .ui-row > *").last().boundingBox();
+    expect(rowBox.x + rowBox.width - (badgeBox.x + badgeBox.width)).toBeLessThan(12);
+    expect(ed.consoleErrors).toEqual([]);
+  } finally {
+    git("checkout", "--", "badges/changed.txt");
+    git("clean", "-fq", "badges");
+  }
+});
+
+test("merge_conflict resolves a conflicted file in three even splits: OURS, RESULT, THEIRS; Use Both writes both sides into RESULT", async ({ page }) => {
+  // A file git has unmerged: its three stages in the index, the markers in
+  // the working tree.
+  const name = "conflicted.rs";
+  const stage = (text) => {
+    const r = spawnSync("git", ["hash-object", "-w", "--stdin"], { cwd: server().project, input: text, encoding: "utf8" });
+    return r.stdout.trim();
+  };
+  const base = stage("fn f() {\n    one();\n}\n"), ours = stage("fn f() {\n    ours();\n}\n"), theirs = stage("fn f() {\n    theirs();\n}\n");
+  writeFileSync(join(server().project, name), "fn f() {\n<<<<<<< HEAD\n    ours();\n=======\n    theirs();\n>>>>>>> other\n}\n");
+  const index = spawnSync("git", ["update-index", "--index-info"], { cwd: server().project, encoding: "utf8", input: [[base, 1], [ours, 2], [theirs, 3]].map(([h, n]) => `100644 ${h} ${n}\t${name}\n`).join("") });
+  if (index.status !== 0) throw new Error(index.stderr);
+  try {
+    const ed = new Editor(page, server());
+    await ed.open(name);
+    await ed.command("Merge: Start Resolution");
+    const tabs = page.locator(".tab");
+    for (const t of ["*OURS*.rs", "*RESULT*.rs", "*THEIRS*.rs"]) await expect(tabs.filter({ hasText: t })).toHaveCount(1);
+    await expect(ed.activeTab).toHaveText("*RESULT*.rs×");
+    await expect(ed.status).toContainText("1 conflicts to resolve");
+    // The three splits share the width evenly (distributeSplitsEvenly).
+    const widths = await page.locator(".pane").evaluateAll((ps) => ps.map((p) => p.getBoundingClientRect().width));
+    expect(widths).toHaveLength(3);
+    expect(Math.max(...widths) - Math.min(...widths)).toBeLessThan(4);
+    // RESULT is editable: its keys are Ctrl+ ones. Use Both replaces the
+    // conflict with both sides (deleteRange, insertText).
+    await ed.press("Control+b");
+    await expect(ed.status).toContainText("All 1 conflicts resolved");
+    await ed.expectLines(["fn f() {", "    ours();", "    theirs();", "}"]);
+    expect(ed.consoleErrors).toEqual([]);
+  } finally {
+    spawnSync("git", ["update-index", "--force-remove", name], { cwd: server().project });
+    spawnSync("rm", ["-f", join(server().project, name)]);
+  }
 });
 
 test("goto_with_selection's command sets the mark, then asks for the line", async ({ page }) => {

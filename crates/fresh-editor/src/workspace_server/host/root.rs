@@ -80,7 +80,8 @@ impl Root {
     }
 
     /// A folder's entries, folders first, each marked `ignored` by the
-    /// workspace's ignore rules (nested `.gitignore` files included).
+    /// workspace's ignore rules (nested `.gitignore` files included), and
+    /// whether it is a symbolic link and hidden (as the filesystem says).
     pub fn list_dir(&self, path: &Path) -> Result<Vec<Value>> {
         let mut ignores = GitIgnores::new(&self.root, self.fs());
         let mut out: Vec<Value> = self
@@ -90,12 +91,15 @@ impl Root {
             .map(|e| {
                 let dir = matches!(e.entry_type, EntryType::Directory) || e.symlink_target_is_dir;
                 let ignored = ignores.is_ignored(&path.join(&e.name), dir);
+                let symlink = e.is_symlink();
                 json!({
                     "name": e.name,
                     "path": PathBuf::from(e.path).to_string_lossy(),
                     "dir": dir,
                     "size": e.metadata.as_ref().map(|m| m.size).unwrap_or(0),
                     "ignored": ignored,
+                    "symlink": symlink,
+                    "hidden": e.metadata.as_ref().is_some_and(|m| m.is_hidden),
                 })
             })
             .collect();

@@ -1555,7 +1555,7 @@ fn same_style(a: &msg::WidgetRun, b: &msg::WidgetRun) -> bool {
 }
 
 /// A cell's colour as `#rrggbb`; `None` for the ground's own (`Reset`).
-fn colour(c: ratatui::style::Color) -> Option<String> {
+pub(crate) fn colour(c: ratatui::style::Color) -> Option<String> {
     use fresh_editor_core::color_support::{painted_rgb, ColorCapability};
     if c == ratatui::style::Color::Reset {
         return None;

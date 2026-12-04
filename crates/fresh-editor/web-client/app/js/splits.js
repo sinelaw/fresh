@@ -50,6 +50,17 @@ function withoutPanes(n, hidden) {
 // (`setBufferGroupPanelVisible`), whose neighbours take their place.
 /** function shownTree(g: Group) => Layout<Pane> */
 export function shownTree(g) { return withoutPanes(g.tree, g.hidden).at(0) ?? g.tree; }
+// Every split's ratio set so each pane under it gets an equal part (the
+// editor's `distributeSplitsEvenly`): a side's share is its panes,
+// counted. The panes under `n`.
+/** function distributeEvenly<P>(n: Layout<P>) => Number */
+export function distributeEvenly(n) {
+  const f = forkAt(n);
+  if (f === null) return 1;
+  const a = distributeEvenly(f.a), b = distributeEvenly(f.b);
+  f.size = { ratio: a / (a + b), fixed: [] };
+  return a + b;
+}
 // The layout's own splits (each a tab bar of its own), groups aside.
 /** function leavesOf<P>(n: Layout<P>) => P[] */
 export function leavesOf(n) { return n.kind === "pane" ? [n.pane] : [...leavesOf(n.fork.a), ...leavesOf(n.fork.b)]; }

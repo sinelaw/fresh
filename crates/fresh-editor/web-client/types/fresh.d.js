@@ -349,6 +349,8 @@
  *   | {hook: "focus_gained", args: {}}
  *   | {hook: "config_changed", args: {}}
  *   | {hook: "plugins_loaded", args: {}}
+ *   | {hook: "editor_initialized", args: {}}
+ *   | {hook: "after_file_explorer_change", args: {path: String}}
  *   | {hook: "ready", args: {}} */
 // Where the keyboard is (`region`: "editor", "explorer", "dock" or
 // "section"; for a section, its plugin and panel).
@@ -1298,6 +1300,16 @@
 
 // What `fresh.lspRequest` answers, one shape per method (src/lsp_shapes.rs).
 // Positions are the protocol's: lines and UTF-16 columns.
+// An explorer row's slots as the server resolves them (`explorer.rows`):
+// its leading slot (a file-type icon or a plugin's), its badge and the
+// badge's tooltip, and its name's colour. Colours are "#rrggbb".
+/** type ExplorerSlotText = {text: String, fg: String | Null, width: Number} */
+/** type ExplorerRowSlot = {
+ *   leading: ExplorerSlotText | Null,
+ *   trailing: ExplorerSlotText | Null,
+ *   tooltip: {title: String, lines: String[]} | Null,
+ *   name: String | Null,
+ * } */
 /** type LspPos = {line: Number, character: Number} */
 /** type LspRange = {start: LspPos, end: LspPos} */
 // A language server's diagnostic as it sent it (`lsp.published`, a

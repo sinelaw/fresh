@@ -284,6 +284,7 @@ pub(crate) use editor_init::{
     json_pointer_for_dot_path, lay_session_settings, pointer_is_a_real_setting, with_setting,
     DeclaredDefault, RuntimeSettings,
 };
+pub(crate) use file_explorer::admit_explorer_paths;
 pub(crate) use path_utils::{normalize_path, resolve_prompt_path, ExplorerRoot};
 pub(crate) use toggle_actions::persist_config_pointer_in;
 

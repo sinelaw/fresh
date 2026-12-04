@@ -225,6 +225,7 @@ body {
 .ui-list { position: relative; flex: 1; min-height: 60px; overflow: auto; outline: none; }
 .ui-list-inner { position: relative; }
 .ui-list-row { position: absolute; left: 0; right: 0; height: 22px; line-height: 22px; padding: 0 6px; white-space: pre; overflow: hidden; text-overflow: ellipsis; cursor: pointer; font-family: var(--mono); font-size: var(--ui-font-sm); display: flex; gap: 8px; }
+.ui-list-row > .ui-row { flex: 1; }
 .ui-list-row:hover { background: var(--hover-bg); }
 .ui-list-row.sel { background: var(--sel-inactive-bg); }
 .ui-list:focus .ui-list-row.sel { background: var(--sel-bg); color: var(--sel-fg); }

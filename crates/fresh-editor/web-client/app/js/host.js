@@ -89,6 +89,8 @@ function noBufferHandlers() { return new Map(); }
 function noStatusHandlers() { return []; }
 /** function noRefreshHandlers() => ((String, String) => Undefined)[] */
 function noRefreshHandlers() { return []; }
+/** function noPathHandlers() => Map<String, ((String) => Undefined)[]> */
+function noPathHandlers() { return new Map(); }
 
 export class Host {
   // `report(text)`: a failure for the user (a handler that threw).
@@ -98,6 +100,7 @@ export class Host {
     this.bufferEvents = noBufferHandlers();
     this.statusHandlers = noStatusHandlers();
     this.refreshHandlers = noRefreshHandlers();
+    this.pathEvents = noPathHandlers();
   }
 
   // A handler that threw is reported; the others still run.
@@ -107,10 +110,18 @@ export class Host {
   onBuffer(event, f) { this.bufferEvents.set(event, [...(this.bufferEvents.get(event) ?? []), f]); }
   onStatus(f) { this.statusHandlers = [...this.statusHandlers, f]; }
   onRefresh(f) { this.refreshHandlers = [...this.refreshHandlers, f]; }
+  onPath(event, f) { this.pathEvents.set(event, [...(this.pathEvents.get(event) ?? []), f]); }
 
   emit(event) {
     for (const f of this.plain.get(event) ?? []) {
       try { f(); } catch (e) { this.failed(event, String(e)); }
+    }
+  }
+  // An event about a path ("explorer.changed": a file or folder the
+  // explorer made, renamed, moved or removed).
+  emitPath(event, path) {
+    for (const f of this.pathEvents.get(event) ?? []) {
+      try { f(path); } catch (e) { this.failed(event, String(e)); }
     }
   }
   // A buffer's event (`change`: what changed, for "buffer.changed").

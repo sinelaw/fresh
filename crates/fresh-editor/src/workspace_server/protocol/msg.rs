@@ -1193,6 +1193,81 @@ pub struct Lines {
     pub lines: Vec<Vec<String>>,
 }
 
+// ---- the file explorer's plugin slots ----------------------------------------
+
+/// A namespace of a plugin's file-explorer decorations
+/// (`setFileExplorerDecorations`; the namespace scoped by the plugin, as the
+/// editor scopes it), replacing the ones it had; none: cleared
+/// (`clearFileExplorerDecorations`). Kept for the client by the server.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExplorerDecorations {
+    pub namespace: String,
+    pub decorations: Option<Vec<crate::view::file_tree::FileExplorerDecoration>>,
+}
+request!(ExplorerDecorations, "explorer.decorations", Empty);
+
+/// A namespace of a plugin's file-explorer slot overrides
+/// (`setFileExplorerSlots`), replacing the ones it had; none: cleared
+/// (`clearFileExplorerSlots`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExplorerSlots {
+    pub namespace: String,
+    pub slots: Option<Vec<fresh_core::file_explorer::FileExplorerSlotEntry>>,
+}
+request!(ExplorerSlots, "explorer.slots", Empty);
+
+/// The client's explorer rows to resolve, in theme `theme`, with the files
+/// that hold unsaved changes (a folder holding one is marked too).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExplorerRows {
+    pub theme: String,
+    pub rows: Vec<ExplorerRow>,
+    pub unsaved: Vec<String>,
+}
+request!(ExplorerRows, "explorer.rows", ExplorerRowSlots);
+
+/// A row of the explorer: its path and what it is.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExplorerRow {
+    pub path: String,
+    pub dir: bool,
+    /// A folder drawn open.
+    pub expanded: bool,
+    pub symlink: bool,
+    pub hidden: bool,
+}
+
+/// Each row's slots, in the order asked.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExplorerRowSlots {
+    pub rows: Vec<ExplorerRowSlot>,
+}
+
+/// A row's slots: the leading one (before its name), the trailing one (a
+/// badge after it) with its tooltip, and its name's colour. Colours are
+/// `#rrggbb`, in the theme asked; none is the row's own.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExplorerRowSlot {
+    pub leading: Option<ExplorerSlotText>,
+    pub trailing: Option<ExplorerSlotText>,
+    pub tooltip: Option<ExplorerTooltip>,
+    pub name: Option<String>,
+}
+
+/// A slot's text, its colour and the columns it takes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExplorerSlotText {
+    pub text: String,
+    pub fg: Option<String>,
+    pub width: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExplorerTooltip {
+    pub title: String,
+    pub lines: Vec<String>,
+}
+
 // ---- plugin staging directories ----------------------------------------------
 
 /// A staging directory for a plugin (`scratchCreate`): made by the editor's

@@ -45,7 +45,7 @@ const PICTURE_ORDER = -2147483648;
 
 // The editor's plugins that run here.
 /** const RUNS: Set<String> */
-export const RUNS = new Set(["welcome_screen", "git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel", "git_log", "compare_files", "code-tour", "markdown_compose", "markdown_toc", "image_viewer", "audit_mode", "live_diff", "workboard"]);
+export const RUNS = new Set(["welcome_screen", "git_explorer", "merge_conflict", "git_statusbar", "goto_with_selection", "git_gutter", "diff_nav", "git_find_file", "find_references", "git_blame", "git_grep", "diagnostics_panel", "git_log", "compare_files", "code-tour", "markdown_compose", "markdown_toc", "image_viewer", "audit_mode", "live_diff", "workboard"]);
 
 // The window a plugin runs in: the workspace this client views (the
 // editor's windows are the server's workspaces). Plugins run only in one.
@@ -575,6 +575,7 @@ function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${f
  *   renderAll: () => Undefined,
  *   updateStatus: () => Undefined,
  *   setStatus: (String) => Undefined,
+ *   explorerSlotsChanged: () => Undefined,
  *   report: (String) => Undefined,
  *   statusItem: (String) => StatusItem,
  *   focusPane: (Pane) => Undefined,
@@ -599,6 +600,8 @@ function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${f
  *   dropIfUnshown: (Buffer) => Undefined,
  *   run: (String, CommandArg) => Promise<Undefined>,
  *   addCommand: (String, Command) => Undefined,
+ *   removeCommand: (String) => Undefined,
+ *   distributeSplitsEvenly: () => Undefined,
  *   setModeKeys: (String, ModeKey[]) => Undefined,
  *   setReadOnly: (String, Boolean) => Undefined,
  *   startProcess: (String, String[], {cwd: String}, String[]) => Promise<ProcessHandle>,
@@ -614,6 +617,10 @@ export class EditorPlugins {
     this.scopes = new Map();
     // hook -> [{plugin, name}], in the order they were added.
     this.hooks = new Map();
+    // A command's id by its plugin and name (`plugin \0 name`), for
+    // `unregisterCommand`.
+    /** this.commandIds: Map<String, String> */
+    this.commandIds = new Map();
     // A status bar element's value for each buffer: token -> buffer id -> text.
     this.statusValues = new Map();
     // watch handle -> {plugin, path, stop}.
@@ -809,6 +816,9 @@ export class EditorPlugins {
     this.releaseNotes = notes;
     for (const p of plugins) if (RUNS.has(p.name)) this.run(p);
     this.fire({ hook: "plugins_loaded", args: {} });
+    // The editor's `editor_initialized`, which it fires once its plugins
+    // are loaded and it is made.
+    this.fire({ hook: "editor_initialized", args: {} });
     // This window entered from another (the page switched workspaces):
     // the editor's `active_window_changed`, as its window switch fires it,
     // before the buffer the user is on is announced.
@@ -839,6 +849,22 @@ export class EditorPlugins {
     if (this.busy === 0) f();
     else this.apply(plugin, what, async () => { f(); });
   }
+
+  // A plugin's file-explorer entries given to the server (`send`), in
+  // order with its other commands, and the explorer drawn again with them.
+  /** method explorerSlots(plugin: String, what: String, send: () => Promise<{}>) => Boolean */
+  explorerSlots(plugin, what, send) {
+    this.apply(plugin, what, async () => {
+      await send();
+      this.editor.explorerSlotsChanged();
+    });
+    return true;
+  }
+  // The explorer changed a file or folder on disk (made, renamed, moved,
+  // removed): the editor's `after_file_explorer_change`, with one path
+  // it changed.
+  /** method explorerChanged(path: String) => Undefined */
+  explorerChanged(path) { this.fire({ hook: "after_file_explorer_change", args: { path } }); }
 
   // A change of this client's session over the configuration
   // (`config.set`: a plugin's `setSetting`; `config.declare`: a settings
@@ -1856,7 +1882,19 @@ export class EditorPlugins {
         const id = `${plugin}.${handler}`;
         ed.addCommand(id, { title: named(name), run: asCommand(() => this.call(plugin, handler, callBare)), source: plugin, hidden: () => !listed() });
         ed.pluginAction(handler, id);
+        this.commandIds.set(`${plugin}\u0000${name}`, id);
         return true;
+      },
+      // The plugin's own command of that name goes from the palette (one
+      // it never registered: false).
+      unregisterCommand: (name) => {
+        const key = `${plugin}\u0000${name}`;
+        for (const id of listOf(orNull(this.commandIds.get(key)))) {
+          this.commandIds.delete(key);
+          ed.removeCommand(id);
+          return true;
+        }
+        return false;
       },
       setContext: (name, active) => {
         if (active) this.contexts.add(name); else this.contexts.delete(name);
@@ -2311,6 +2349,24 @@ export class EditorPlugins {
         }
         return false;
       },
+      // One edit each, as `replaceRange` without its version check (false:
+      // the buffer is read-only or the place is outside it).
+      insertText: (bufferId, position, text) => {
+        for (const b of found(ed.buffer(bufferId))) {
+          if (b.readOnly || position < 0 || position > b.len) return false;
+          if (text !== "") ed.applyEdit(b, [insOp(position, text)]);
+          return true;
+        }
+        return false;
+      },
+      deleteRange: (bufferId, start, end) => {
+        for (const b of found(ed.buffer(bufferId))) {
+          if (b.readOnly || start < 0 || start > end || end > b.len) return false;
+          if (end > start) ed.applyEdit(b, [delOp(start, end - start)]);
+          return true;
+        }
+        return false;
+      },
       // A file picked with the editor's own file browser, as the server
       // hosts it: folder by folder from `directory` (relative: under the
       // workspace's root; none: the active file's folder), hidden files
@@ -2473,6 +2529,12 @@ export class EditorPlugins {
           return true;
         }
         return false;
+      },
+      // Each split's ratio set so every split gets an equal part (after the
+      // splits still being made).
+      distributeSplitsEvenly: () => {
+        this.apply(plugin, "distributeSplitsEvenly", async () => { ed.distributeSplitsEvenly(); });
+        return true;
       },
       // (After the commands still being applied: a file the plugin opened
       // takes the focus as it opens, and gives it back here after.)
@@ -2761,6 +2823,15 @@ export class EditorPlugins {
       addOverlay: (bufferId, namespace, start, end, options) => {
         for (const b of found(ed.buffer(bufferId))) {
           b.decor.addOverlay({ ns: `ov:${namespace}`, start, end, style: overlayStyleOf(options), when: options.composeOnly === true ? "compose" : "always", mark: false, above: false, fgOnCollision: options.fgOnCollisionOnly === true });
+          ed.renderBuffer(bufferId);
+          return true;
+        }
+        return false;
+      },
+      // Every overlay plugins gave the buffer, whatever its namespace.
+      clearAllOverlays: (bufferId) => {
+        for (const b of found(ed.buffer(bufferId))) {
+          for (const ns of b.decor.namespacesStarting("ov:")) if (!ns.startsWith("ov:\u0000")) b.decor.clearNamespace(ns);
           ed.renderBuffer(bufferId);
           return true;
         }
@@ -3111,6 +3182,16 @@ export class EditorPlugins {
         for (const b of found(ed.buffer(bufferId))) { ed.showBufferIn(ed.activePane(), b, "tab", { preview: null, focus: true }); ed.renderAll(); return true; }
         return false;
       },
+
+      // ---------------------------------------------------------- the file explorer
+      // A namespace of the plugin's decorations or slot overrides (scoped
+      // by its name, as the editor scopes it), kept for this client by the
+      // server, which resolves the explorer's rows with them by the
+      // editor's slot resolver; the explorer is drawn again.
+      setFileExplorerDecorations: (namespace, decorations) => this.explorerSlots(plugin, "setFileExplorerDecorations", () => rpc("explorer.decorations", { namespace: `${plugin}::${namespace}`, decorations })),
+      clearFileExplorerDecorations: (namespace) => this.explorerSlots(plugin, "clearFileExplorerDecorations", () => rpc("explorer.decorations", { namespace: `${plugin}::${namespace}`, decorations: null })),
+      setFileExplorerSlots: (namespace, slots) => this.explorerSlots(plugin, "setFileExplorerSlots", () => rpc("explorer.slots", { namespace: `${plugin}::${namespace}`, slots })),
+      clearFileExplorerSlots: (namespace) => this.explorerSlots(plugin, "clearFileExplorerSlots", () => rpc("explorer.slots", { namespace: `${plugin}::${namespace}`, slots: null })),
 
       // ---------------------------------------------------------- staging directories
       // Made and removed by the editor's own store on the server; a

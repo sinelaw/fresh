@@ -419,6 +419,8 @@ pub struct Orchestrator {
     composites: crate::workspace_server::host::composites::Composites,
     /// The plugins' staging directories (`scratch.*`).
     scratch: crate::workspace_server::host::scratch::Scratch,
+    /// Each client's file-explorer decorations and slot overrides.
+    explorers: crate::workspace_server::host::explorer::Explorers,
     /// Each client's session layers over the configuration (`config.set`,
     /// `config.declare`).
     session_config: crate::workspace_server::host::session_config::SessionConfigs,
@@ -523,6 +525,7 @@ impl Orchestrator {
             widgets: Default::default(),
             composites: Default::default(),
             scratch: Default::default(),
+            explorers: Default::default(),
             session_config: Default::default(),
         }
     }
@@ -2010,6 +2013,38 @@ impl Orchestrator {
                     discarded: self.scratch.discard(client, &r.token),
                 })
             }
+            // A plugin's file-explorer decorations and slots, kept for the
+            // client, and its explorer's rows resolved with them.
+            "explorer.decorations" => {
+                let r: msg::ExplorerDecorations = args(op, m)?;
+                let s = self.viewed(client)?;
+                self.explorers.decorations(
+                    client,
+                    &s.ws.fs(),
+                    &s.ws.root,
+                    r.namespace,
+                    r.decorations,
+                );
+                json!(msg::Empty {})
+            }
+            "explorer.slots" => {
+                let r: msg::ExplorerSlots = args(op, m)?;
+                let s = self.viewed(client)?;
+                self.explorers
+                    .slots(client, &s.ws.fs(), &s.ws.root, r.namespace, r.slots);
+                json!(msg::Empty {})
+            }
+            "explorer.rows" => {
+                let r: msg::ExplorerRows = args(op, m)?;
+                let s = self.viewed(client)?;
+                let mut theme =
+                    crate::workspace_server::host::themes::resolved(Some(&*s.ws), &r.theme)?;
+                let config = self.config_for(&self.config_root(client));
+                theme.chrome.use_nerd_font(config.editor.nerd_font_icons);
+                json!(self
+                    .explorers
+                    .rows(client, &s.ws.fs(), &s.ws.root, &theme, r))
+            }
             _ => self.viewed(client)?.dispatch(client, op, m)?,
         })
     }
@@ -2133,6 +2168,7 @@ impl Orchestrator {
         self.widgets.drop_client(client);
         self.composites.drop_client(client);
         self.scratch.drop_client(client);
+        self.explorers.drop_client(client);
         self.session_config.drop_client(client);
         if let Ok(Some(id)) = self.hub.workspace_of(client) {
             if let Some(s) = self.workspace(id) {

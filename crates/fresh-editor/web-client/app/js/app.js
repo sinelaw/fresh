@@ -1926,7 +1926,7 @@ export class App {
   applyTheme(key, vars) {
     for (const [k, v] of Object.entries(vars)) document.documentElement.style.setProperty(k, v);
     this.terminals.applyTheme();
-    if (key !== this.themeKey) { this.themeKey = key; this.widgetPanels.retheme(key); }
+    if (key !== this.themeKey) { this.themeKey = key; this.widgetPanels.retheme(key); this.host.emit("theme.changed"); }
   }
 
   // What the top bar says of the keys: its hint, and the tooltips of the
