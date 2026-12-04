@@ -91,7 +91,9 @@ test("the caret's motion reaches the page's end, and its startup toggle is saved
   // there, and the window shows the page's last rows.
   await ed.press("Control+End");
   await expect(entry(page, "Show this screen on startup")).toBeVisible();
-  await entry(page, "Show this screen on startup").click();
+  // On its box: the run is drawn to the row's end, and a press past the
+  // label only focuses it, as in the terminal.
+  await entry(page, "Show this screen on startup").click({ position: { x: 4, y: 4 } });
   await expect(ed.status).toContainText("Welcome: hidden");
   expect(ed.consoleErrors).toEqual([]);
 });

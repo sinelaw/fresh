@@ -191,6 +191,9 @@ body {
    server draws in cells, as tall as the rows its plugin asks for (or what
    the column has left); its head lit while it holds the keyboard. */
 .panel-section.sized { flex: 0 0 auto; }
+/* Its body as tall as the rows asked for (a panel body's `flex: 1` would
+   size it by its cells, none before it is mounted). */
+.panel-section.sized .section-body { flex: 0 0 auto; }
 .panel-section.focused .panel-head { color: var(--fg); }
 .section-body { padding: 0; }
 .section-surface { position: relative; height: 100%; overflow: hidden; font-family: var(--mono); font-size: var(--editor-font-size); line-height: var(--lh); cursor: default; }
