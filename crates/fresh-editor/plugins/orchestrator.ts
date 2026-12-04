@@ -1089,6 +1089,8 @@ function getWorkspace(target: string | number): (WorkspaceSummary & { explain: S
 /// (a path field that completes against the filesystem, a host field that
 /// refuses to submit empty).
 async function specForNewWorkspace(options: NewWorkspaceOptions): Promise<CreateSpec> {
+  // It rejects on a bad host or path: see `yieldToCaller`.
+  await yieldToCaller();
   const cmd = trimmed(options.agent);
   const name = trimmed(options.name);
   const agentOptions = agentOptionsFrom(options);
