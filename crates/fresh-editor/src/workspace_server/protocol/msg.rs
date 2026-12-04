@@ -1631,6 +1631,81 @@ pub struct WidgetEventOut {
     pub focus_key: String,
 }
 
+// ---- the file browser --------------------------------------------------------
+
+/// The editor's Open File browser, hosted for this client (one at a time; a
+/// new one replaces it): a plugin's `pickFile`. It starts in `directory` (a
+/// relative one under the workspace's root), else in the folder of `file`
+/// (the client's active file), else at the root; `show_hidden` overrides the
+/// configuration's `file_browser.show_hidden`. It is `width` by `height`
+/// cells, drawn in theme `theme`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowseOpen {
+    pub width: u16,
+    pub height: u16,
+    pub theme: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub directory: Option<String>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub file: Option<String>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub show_hidden: Option<bool>,
+}
+request!(BrowseOpen, "browse.open", BrowseFrame);
+
+/// The prompt's text, as the client's input holds it now: it filters the
+/// listing, and a path typed into it goes where it names.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowseText {
+    pub text: String,
+}
+request!(BrowseText, "browse.text", BrowseFrame);
+
+/// A key on the browser's prompt, in the editor's key notation (`Down`,
+/// `Enter`, `M-.`), read as the editor's browser reads it: its own keys,
+/// then the keymap's prompt context. Text editing is the client's input's.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowseKey {
+    pub key: String,
+}
+request!(BrowseKey, "browse.key", BrowseFrame);
+
+/// A pointer event on the browser, at a cell of its box.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowsePointer {
+    pub input: PointerInput,
+}
+request!(BrowsePointer, "browse.pointer", BrowseFrame);
+
+/// The browser's box changed size.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowseResize {
+    pub width: u16,
+    pub height: u16,
+}
+request!(BrowseResize, "browse.resize", BrowseFrame);
+
+/// The browser given up by the client (its prompt closed some other way).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BrowseClose {}
+request!(BrowseClose, "browse.close", Empty);
+
+/// The browser as drawn, and what the step did.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct BrowseFrame {
+    /// One row per line of the box, each a run of cells in one style.
+    pub rows: Vec<Vec<WidgetRun>>,
+    /// The prompt's text now (a row clicked, Tab, a directory gone into
+    /// change it).
+    pub input: String,
+    /// The key was the browser's.
+    pub consumed: bool,
+    /// The file chosen, by its absolute path: the browser is gone.
+    pub picked: Option<String>,
+    /// The browser is gone: chosen, or given up.
+    pub closed: bool,
+}
+
 /// Follow `path` on disk (`fs.changed` events) until unwatched.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FsWatch {

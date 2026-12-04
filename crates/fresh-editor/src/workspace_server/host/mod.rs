@@ -18,6 +18,7 @@ pub mod error;
 pub mod docs;
 #[cfg(all(test, feature = "web"))]
 mod e2e;
+pub mod file_browser;
 pub mod hub;
 pub mod images;
 pub mod languages;

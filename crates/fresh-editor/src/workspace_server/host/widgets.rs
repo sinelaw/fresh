@@ -228,11 +228,14 @@ fn define(resolver: &mut KeybindingResolver, m: &msg::WidgetMode) {
     );
 }
 
-/// The panels, by client, plugin and panel id, and each client's keymap.
+/// The panels, by client, plugin and panel id, and each client's keymap;
+/// and each client's file browser (`super::file_browser`), which lives on
+/// this thread for the same reason.
 #[derive(Default)]
-struct Panels {
+pub(super) struct Panels {
     panels: HashMap<(u64, String, u64), ServerPanel>,
     keys: HashMap<u64, ClientKeys>,
+    pub(super) browsers: HashMap<u64, super::file_browser::HostedBrowser>,
 }
 
 impl Panels {
@@ -266,7 +269,7 @@ pub struct Widgets {
 impl Widgets {
     /// Run `f` on the panels' thread and wait for its answer. The thread
     /// starts with the first job.
-    fn run<R: Send + 'static>(
+    pub(super) fn run<R: Send + 'static>(
         &self,
         f: impl FnOnce(&mut Panels) -> Result<R> + Send + 'static,
     ) -> Result<R> {
@@ -648,6 +651,7 @@ impl Widgets {
         let _gone = self.run(move |panels| {
             panels.panels.retain(|(c, _, _), _| *c != client);
             panels.keys.remove(&client);
+            panels.browsers.remove(&client);
             Ok(())
         });
     }
@@ -669,7 +673,7 @@ fn refuse_spec(spec: &WidgetSpec) -> Result<()> {
 }
 
 /// The library's input for a pointer event on the wire.
-fn pointer_input(p: &msg::PointerInput) -> Result<fresh_ui::Input> {
+pub(super) fn pointer_input(p: &msg::PointerInput) -> Result<fresh_ui::Input> {
     let pos = fresh_ui::Point { x: p.x, y: p.y };
     let mods = fresh_ui::Mods {
         ctrl: p.ctrl,
@@ -1303,7 +1307,7 @@ impl ServerPanel {
 
 /// Row `y` of `buf`, the `w` cells from `x0`, as runs of one style. A wide
 /// glyph's continuation cells are part of the glyph, not text of their own.
-fn runs(buf: &ratatui::buffer::Buffer, y: u16, x0: u16, w: u16) -> Vec<msg::WidgetRun> {
+pub(super) fn runs(buf: &ratatui::buffer::Buffer, y: u16, x0: u16, w: u16) -> Vec<msg::WidgetRun> {
     use ratatui::style::Modifier;
     use unicode_width::UnicodeWidthStr;
     let mut out: Vec<msg::WidgetRun> = Vec::new();

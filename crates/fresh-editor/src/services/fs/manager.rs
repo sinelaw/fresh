@@ -259,6 +259,24 @@ impl FsManager {
     }
 }
 
+/// A directory's entries with their metadata, as
+/// [`FsManager::list_dir_with_metadata`] lists them, read in turn on the
+/// calling thread: for a caller with no runtime to wait on (a workspace
+/// server's hosted file browser). An entry whose metadata cannot be read
+/// is listed without it.
+pub fn list_dir_with_metadata_blocking(
+    fs: &dyn FileSystem,
+    path: &Path,
+) -> io::Result<Vec<DirEntry>> {
+    let mut entries = fs.read_dir(path.as_host())?;
+    for entry in &mut entries {
+        if let Ok(metadata) = fs.metadata(entry.path.as_host_path()) {
+            entry.metadata = Some(metadata);
+        }
+    }
+    Ok(entries)
+}
+
 impl Clone for FsManager {
     fn clone(&self) -> Self {
         Self {

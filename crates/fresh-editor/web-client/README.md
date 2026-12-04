@@ -591,6 +591,29 @@ Operations:
   - `unsupported`: a page (`page`, `focusFollowsCursor`), a window embed,
     and a place other than a pane's panel, a sidebar section, a prompt's
     toolbar or a floating panel
+- The editor's file browser (Open File's, which a plugin's `pickFile`
+  opens), hosted by the server for the client: its listing, sorting,
+  filtering, selection and steps through folders are the editor's own
+  (`app::file_open::FileOpenState`), its dialog laid out by the editor's
+  own description and sent back folded into cells
+  (`src/workspace_server/host/file_browser.rs`). One per client.
+  - `browse.open` (`{width, height, theme, directory, file, show_hidden}`:
+    the box in cells, `theme` a key `theme.list` names; where it starts,
+    `directory` (relative: under the workspace's root), else the folder
+    of `file` (the active file), else the workspace's; `show_hidden` as
+    the editor's configuration has it when null), `browse.text` (`{text}`:
+    the prompt's text, which filters, or names a path), `browse.key`
+    (`{key}`: one key in the editor's notation; the prompt's own keys, a
+    toggle bound in the editor's keymap), `browse.pointer` (`{input}`, as
+    `widget.pointer`'s), `browse.resize` (`{width, height}`)
+  - Each answers `{rows, input, consumed, picked, closed}`: `rows` as a
+    panel's; `input` the prompt's text as the browser left it (a folder
+    stepped into empties it); `consumed` whether the key was the
+    browser's; `picked` the file chosen, by its absolute path, and
+    `closed` that the browser is done (picked or given up: Escape); an
+    operation on a closed browser is refused. A name of nothing on disk
+    is no pick: the browser stays open, as the editor's does.
+    `browse.close` (`{}`) lets it go.
 - `config.get`: the editor's whole configuration as it resolves it for the
   workspace viewed (`{config}`, the plugin API's `getConfig()`)
 - `config.indentation` (`{path, language}`, each optional): a buffer's

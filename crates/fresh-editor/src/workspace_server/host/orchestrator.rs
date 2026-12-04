@@ -1918,6 +1918,9 @@ impl Orchestrator {
                 self.known(client)?;
                 self.widget_op(client, op, m)?
             }
+            // The editor's file browser (a plugin's `pickFile`), hosted on
+            // the client's workspace's filesystem.
+            op if op.starts_with("browse.") => self.browse_op(client, op, m)?,
             // Composite buffers (a plugin's side-by-side diff), aligned and
             // navigated by the editor's own composite code, with the keymap
             // of the editor's configuration for the client's workspace.
@@ -1962,6 +1965,34 @@ impl Orchestrator {
                 })
             }
             _ => self.viewed(client)?.dispatch(client, op, m)?,
+        })
+    }
+
+    /// A `browse.*` operation: the client's file browser, on the
+    /// filesystem of the workspace it views, configured as the editor is
+    /// for that workspace.
+    fn browse_op(&self, client: u64, op: &str, m: &Value) -> Result<Value> {
+        let session = self.viewed(client)?;
+        let fs = session.ws.fs();
+        let w = &self.widgets;
+        Ok(match op {
+            "browse.open" => {
+                let r: msg::BrowseOpen = args(op, m)?;
+                let theme =
+                    crate::workspace_server::host::themes::resolved(Some(&session.ws), &r.theme)?;
+                let config = self.config_for(&session.ws.root);
+                json!(w.browse_open(client, r, fs, &session.ws.root, config, theme)?)
+            }
+            "browse.text" => json!(w.browse_text(client, &fs, args(op, m)?)?),
+            "browse.key" => json!(w.browse_key(client, &fs, args(op, m)?)?),
+            "browse.pointer" => json!(w.browse_pointer(client, &fs, args(op, m)?)?),
+            "browse.resize" => json!(w.browse_resize(client, &fs, args(op, m)?)?),
+            "browse.close" => {
+                let _: msg::BrowseClose = args(op, m)?;
+                w.browse_close(client)?;
+                json!(msg::Empty {})
+            }
+            _ => fail!(UnknownOp, "unknown op {op}"),
         })
     }
 
