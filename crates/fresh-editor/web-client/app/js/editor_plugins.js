@@ -27,6 +27,7 @@ import { byteLen } from "./utf8.js";
 import { Sections } from "./sections.js";
 import { Floats } from "./floating.js";
 import { textWidth } from "./clusters.js";
+import { windowLeft } from "./store.js";
 import { CompositeView, CompositeIn, Composites } from "./composite.js";
 import { plainStyle } from "./paint.js";
 import { bytesOf } from "./pictures.js";
@@ -764,6 +765,13 @@ export class EditorPlugins {
     for (const [name, keys] of Object.entries(global)) this.globalState.set(name, new Map(Object.entries(keys)));
     for (const p of plugins) if (RUNS.has(p.name)) this.run(p);
     this.fire({ hook: "plugins_loaded", args: {} });
+    // This window entered from another (the page switched workspaces):
+    // the editor's `active_window_changed`, as its window switch fires it,
+    // before the buffer the user is on is announced.
+    for (const left of listOf(windowLeft())) {
+      const here = windowOf(ed);
+      if (left !== here) this.fire({ hook: "active_window_changed", args: { previous_id: left, active_id: here } });
+    }
   }
 
   // The workspace restored (its layout, the file the page names): the

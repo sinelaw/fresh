@@ -322,6 +322,7 @@
  *   | {hook: "lsp_implementation", args: LspListedArgs}
  *   | {hook: "widget_event", args: WidgetEvent}
  *   | {hook: "chrome_focus_changed", args: ChromeFocusArgs}
+ *   | {hook: "active_window_changed", args: {previous_id: Number, active_id: Number}}
  *   | {hook: "resize", args: {width: Number, height: Number}}
  *   | {hook: "mouse_click", args: MouseClickArgs}
  *   | {hook: "confirm_result", args: {id: String, button_id: String}}

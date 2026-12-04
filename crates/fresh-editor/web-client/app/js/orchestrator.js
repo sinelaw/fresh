@@ -40,7 +40,7 @@ import { AGENT_CHOICES, agentById, agentCommand, agentResume } from "./agents.js
 import { listOf, found, some, none } from "./maybe.js";
 import { asCommand } from "./commands.js";
 import { action, actionOf, SEPARATOR } from "./menu.js";
-import { read, write, readTab, writeTab } from "./store.js";
+import { read, write, readTab, writeTab, leaveWindow } from "./store.js";
 
 // What a dock row is: a group (pinned, a day), a folder, a workspace, or
 // one being made (by its key among those being made).
@@ -454,9 +454,10 @@ export class Orchestrator {
   // ----------------------------------------------------------- moving
 
   // View another workspace: this page loads it (its own tabs and splits
-  // come back with it).
+  // come back with it), and tells its plugins which window it left.
   switchTo(id) {
     if (id === this.current) { this.editor.focus(); return; }
+    for (const here of listOf(this.current)) leaveWindow(here);
     const url = new URL(location.href);
     url.searchParams.set("ws", String(id));
     url.searchParams.delete("open");
