@@ -5,7 +5,7 @@
 // keybindings, themes) are plugins in `web/plugins/`; the editor's own
 // plugins run here too (`editor_plugins.js`).
 
-import { rpc, attempt, clientId, connectEvents, failure, onFailure, leave } from "./rpc.js";
+import { rpc, attempt, clientId, connectEvents, failure, onFailure } from "./rpc.js";
 import { shiftRange } from "./decor.js";
 import { plainStyle } from "./paint.js";
 import { byteLen, codePoints } from "./utf8.js";
@@ -433,7 +433,7 @@ export class App {
     for (const id of this.terminals.agents()) if (this.terminalTabs.views(id).length === 0) this.terminalTabs.show(id, this.activePane);
     this.memory.restoring = false;
     this.memory.remember();
-    window.addEventListener("pagehide", () => { leave(); this.memory.remember(); this.session.flush(); this.viewStates.flush(); });
+    window.addEventListener("pagehide", () => { this.memory.remember(); this.session.flush(); this.viewStates.flush(); });
     document.addEventListener("visibilitychange", () => { if (document.hidden) { this.memory.remember(); this.session.flush(); this.viewStates.flush(); } });
     this.host.emit("app.ready");
     if (open) await this.files.open(open, { line: null, column: 1, place: "tab", preview: null, focus: true });

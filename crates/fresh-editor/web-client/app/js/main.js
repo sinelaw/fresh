@@ -7,7 +7,7 @@
 import { filePath } from "./buffer.js";
 import { Pane } from "./view.js";
 import { Composites, CompositeIn } from "./composite.js";
-import { rpc, session, failure } from "./rpc.js";
+import { rpc, session, failure, leave } from "./rpc.js";
 import { App, scrollToFraction, lspPosition, lspOffset } from "./app.js";
 import { Keyboard, loadUserKeys } from "./keyboard.js";
 import { CopyPaste } from "./clipboard.js";
@@ -77,6 +77,9 @@ const embedder = {
 window.fresh = embedder;
 
 async function main() {
+  // The page going (reloaded, closed) from the start: what the browser then
+  // cuts off is not a failure.
+  window.addEventListener("pagehide", () => { leave(); });
   // The module, or why it did not load (a list of at most one).
   /** const loaded: Wasm[] */
   const loaded = await loadWasm()

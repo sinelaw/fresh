@@ -92,7 +92,10 @@ async function send(op, args) {
     if (page.leaving) return new Promise(() => {});
     throw e;
   });
-  const j = await r.json();
+  const j = await r.json().catch((e) => {
+    if (page.leaving) return new Promise(() => {});
+    throw e;
+  });
   const e = j.error;
   return e ? refused(e.code, e.message) : answered(j.ok);
 }

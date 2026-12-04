@@ -275,6 +275,12 @@ pub(crate) fn write_plugin_state_keys(
     plugin: &str,
     changes: impl IntoIterator<Item = (String, Option<serde_json::Value>)>,
 ) -> Result<(), String> {
+    // One read-merge-write at a time in this process: the workspace server
+    // writes for its clients from several threads, and two writes made
+    // together would otherwise lose one's keys, or rename away the other's
+    // temp file.
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     if !plugin_name_is_safe(plugin) {
         return Err(format!("unsafe plugin name {plugin:?}"));
     }
