@@ -115,14 +115,19 @@ async function main() {
     keymap: rpc("keymap.get", {}).catch((e) => { console.warn(`keymap: ${failure(e)}`); return noEditorKeymap(); }),
     config: rpc("config.get", {}),
     indentation: rpc("config.indentation", {}),
-    // The editor's own words for its language servers, in its locale.
+    // The editor's own words for its language servers and its status
+    // bar, in its locale.
     lspStrings: rpc("i18n.strings", { prefix: "lsp." }),
+    statusStrings: rpc("i18n.strings", { prefix: "status." }),
   };
   const editorSettings = await editorAsks.settings;
   const editorKeymap = await editorAsks.keymap;
   const editorConfig = await editorAsks.config;
   const plainIndentation = await editorAsks.indentation;
   const lspStrings = await editorAsks.lspStrings;
+  const statusStrings = await editorAsks.statusStrings;
+  /** const editorStrings: Dict<String> */
+  const editorStrings = Object.fromEntries([...Object.entries(lspStrings.strings), ...Object.entries(statusStrings.strings)]);
   // The page (chrome.js), drawn from the parts once they are made.
   const chrome = new Chrome();
   // What each part asks of the editor: the few functions it needs, not the
@@ -279,7 +284,7 @@ async function main() {
     confirm: (title, yes) => prompt.confirm(title, yes),
     bindKey: (key, id) => { keyboard.bindKey(key, id); },
     passKey: (key) => { keyboard.passKey(key); },
-    status: (text, o) => { app.statusItem("orchestrator").set(text, { title: o.title, onClick: some(o.onClick) }); },
+    status: (text, o) => { app.statusItem("messages#orchestrator").set(text, { title: o.title, onClick: some(o.onClick) }); },
     panel: (o) => app.ui.panel(o),
     shown: (id) => app.ui.shown(id),
     menu: (items, at) => { app.ui.menu(items, at); },
@@ -360,7 +365,7 @@ async function main() {
     editorConfig: () => app.editorConfig,
     // The configuration with this session's over it, as the server
     // answered a change of the session (`config.set`, `config.declare`).
-    useConfig: (config) => { app.editorConfig = config; },
+    useConfig: (config) => { app.editorConfig = config; app.updateStatus(); },
     // The page opened naming a file (`?open=`): the editor's file launch.
     fileLaunch: () => queryParam("open") !== null,
     keyLabelIn: (command, mode) => keyboard.editorKeymap.labels[command]?.[mode] ?? null,
@@ -541,7 +546,7 @@ async function main() {
     keymaps: editorSettings.keymaps,
     editorConfig: editorConfig.config,
     plainIndentation,
-    editorStrings: lspStrings.strings,
+    editorStrings,
     keyboard,
     clipboard,
     memory,

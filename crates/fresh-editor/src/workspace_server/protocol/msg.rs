@@ -207,6 +207,18 @@ pub struct ConfigDeclare {
 }
 request!(ConfigDeclare, "config.declare", ResolvedConfig);
 
+/// A plugin `plugin` registered status-bar token `token`, titled `title`
+/// (`registerStatusBarElement`), as the editor registers one (refused when
+/// a name is empty or the token is taken): the client's Settings offers it
+/// for the status bar, as `{plugin:token}`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StatusRegister {
+    pub plugin: String,
+    pub token: String,
+    pub title: String,
+}
+request!(StatusRegister, "status.register", Empty);
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResolvedConfig {
     pub config: Value,

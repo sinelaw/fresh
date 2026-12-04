@@ -380,7 +380,10 @@
 // estimated line length, and each plugin's settings; the plugins read the
 // whole of it (`getConfig`).
 /** type EditorConfig = {
- *   editor: {estimated_line_length: Number},
+ *   editor: {
+ *     estimated_line_length: Number,
+ *     status_bar: {left: String[], right: String[], separator: String},
+ *   },
  *   file_browser: {show_hidden: Boolean},
  *   plugins: Dict<{settings: Dict<Json> | Undefined}>,
  * } */

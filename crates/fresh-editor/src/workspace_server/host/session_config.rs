@@ -12,7 +12,10 @@
 //!   (`defineConfigX`: `config.declare`), each under a field the config
 //!   leaves unset. The fields are kept as the editor keeps its plugins'
 //!   (a settings schema per plugin), and are the client's Settings'
-//!   plugin pages.
+//!   plugin pages;
+//! - the status-bar tokens its plugins registered
+//!   (`registerStatusBarElement`: `status.register`), which its Settings
+//!   offers for the status bar.
 //!
 //! A setting written to a config file (`config.save`, `settings.set`)
 //! supersedes every client's session value on, under or above it, as a
@@ -32,6 +35,9 @@ struct Layers {
     runtime: RuntimeSettings,
     /// Each plugin's settings schema, as the editor's `plugin_schemas`.
     schemas: HashMap<String, Value>,
+    /// The status-bar tokens its plugins registered, by key
+    /// (`plugin:token`), each with its title.
+    tokens: HashMap<String, String>,
 }
 
 /// Every client's session layers, by client.
@@ -95,6 +101,36 @@ impl SessionConfigs {
         let merged = with_config_field(schemas.get(&plugin), field, schema).map_err(bad)?;
         schemas.insert(plugin, merged);
         Ok(())
+    }
+
+    /// `client`'s plugin `plugin` registered status-bar token `token`
+    /// (`title`), as the editor registers one: Settings then offers it
+    /// for the status bar.
+    pub fn register_token(
+        &self,
+        client: u64,
+        plugin: &str,
+        token: &str,
+        title: &str,
+    ) -> Result<()> {
+        let mut clients = self.clients.lock().unwrap();
+        crate::app::register_status_token(
+            &mut clients.entry(client).or_default().tokens,
+            plugin,
+            token,
+            title,
+        )
+        .map_err(|e| err(Code::BadRequest, e))
+    }
+
+    /// The status-bar tokens `client`'s plugins registered, by key.
+    pub fn tokens(&self, client: u64) -> HashMap<String, String> {
+        self.clients
+            .lock()
+            .unwrap()
+            .get(&client)
+            .map(|l| l.tokens.clone())
+            .unwrap_or_default()
     }
 
     /// The settings schemas of `client`'s plugins, by plugin.

@@ -46,12 +46,14 @@ fn layer_name(layer: ConfigLayer) -> &'static str {
 
 /// What a client's Settings are built from: the editor's config folders,
 /// the workspace's root, its configuration as the client reads it, and the
-/// settings schemas of the client's plugins (its plugin pages).
+/// settings schemas of the client's plugins (its plugin pages) and the
+/// status-bar tokens they registered (offered for the status bar).
 pub struct Workspace<'a> {
     pub dirs: &'a DirectoryContext,
     pub root: &'a Path,
     pub config: &'a Config,
     pub plugins: &'a HashMap<String, serde_json::Value>,
+    pub tokens: &'a HashMap<String, String>,
 }
 
 /// The settings screen's state for workspace `w`, editing `layer`, as the
@@ -69,6 +71,7 @@ fn state(w: &Workspace, layer: ConfigLayer) -> Result<SettingsState> {
             .map(|(display, value)| ThemeOption { display, value })
             .collect(),
     );
+    state.set_status_bar_tokens(w.tokens.clone());
     state.set_target_layer(layer);
     Ok(state)
 }

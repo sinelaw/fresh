@@ -285,6 +285,30 @@ pub(crate) use editor_init::{
     with_setting, RuntimeSettings,
 };
 pub(crate) use file_explorer::admit_explorer_paths;
+
+/// Status-bar token `token_name` of plugin `plugin_name` (`title`, as
+/// Settings names it) added to `registry` under its key
+/// (`plugin_name:token_name`), as every client registers one; refused when
+/// a name is empty or the key is taken.
+pub(crate) fn register_status_token(
+    registry: &mut HashMap<String, String>,
+    plugin_name: &str,
+    token_name: &str,
+    title: &str,
+) -> Result<(), String> {
+    if plugin_name.is_empty() {
+        return Err("Plugin name cannot be empty".to_string());
+    }
+    if token_name.is_empty() {
+        return Err("Token name cannot be empty".to_string());
+    }
+    let key = format!("{}:{}", plugin_name, token_name);
+    if registry.contains_key(&key) {
+        return Err(format!("Token '{}' already registered", key));
+    }
+    registry.insert(key, title.to_string());
+    Ok(())
+}
 pub(crate) use path_utils::{normalize_path, resolve_prompt_path, ExplorerRoot};
 pub(crate) use toggle_actions::persist_config_pointer_in;
 
@@ -2342,22 +2366,12 @@ impl Editor {
         token_name: &str,
         title: &str,
     ) -> Result<(), String> {
-        if plugin_name.is_empty() {
-            return Err("Plugin name cannot be empty".to_string());
-        }
-        if token_name.is_empty() {
-            return Err("Token name cannot be empty".to_string());
-        }
-
-        let key = format!("{}:{}", plugin_name, token_name);
-        let mut registry = self.status_bar_token_registry.lock().unwrap();
-
-        if registry.contains_key(&key) {
-            return Err(format!("Token '{}' already registered", key));
-        }
-
-        registry.insert(key, title.to_string());
-        Ok(())
+        register_status_token(
+            &mut self.status_bar_token_registry.lock().unwrap(),
+            plugin_name,
+            token_name,
+            title,
+        )
     }
 
     /// Set the value for a status-bar token on a specific buffer.

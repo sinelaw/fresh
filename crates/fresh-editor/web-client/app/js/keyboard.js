@@ -198,11 +198,16 @@ export class Keyboard {
   /** method chordKey(seq: String) => Undefined */
   chordKey(seq) {
     const said = keyText(seq).at(0) ?? seq;
-    if (this.bindings.prefixes.has(seq)) { this.chord = some(seq); this.editor.setStatus(`${said} …`); return; }
+    // (The chord being typed is the status bar's `{chord}`.)
+    if (this.bindings.prefixes.has(seq)) { this.chord = some(seq); this.editor.setStatus(""); return; }
     const cmd = found(this.keymap().get(seq));
     this.editor.setStatus(cmd.length > 0 ? "" : `${said} does nothing here`);
     for (const c of cmd) this.editor.run(c);
   }
+
+  // The chord being typed, as people write it (none: no chord is).
+  /** method chordText() => String[] */
+  chordText() { return listOf(this.chord).map((c) => keyText(c).at(0) ?? c); }
 
   // A plugin's key for `command`.
   /** method bindKey(key: String, command: String) => Undefined */

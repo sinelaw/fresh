@@ -619,6 +619,12 @@ impl Orchestrator {
                     .declare(client, r.plugin, &r.method, &r.field, &r.options, &r.order)?;
                 resolved(self.client_config(client, &root))?
             }
+            "status.register" => {
+                let r: msg::StatusRegister = args(op, m)?;
+                self.session_config
+                    .register_token(client, &r.plugin, &r.token, &r.title)?;
+                serde_json::to_value(msg::Empty {})?
+            }
             "config.indentation" => {
                 let r: msg::ConfigIndentation = args(op, m)?;
                 // The editor's own resolution for a buffer it opens: a
@@ -649,11 +655,13 @@ impl Orchestrator {
                 };
                 let config = self.client_config(client, &root);
                 let plugins = self.session_config.schemas(client);
+                let tokens = self.session_config.tokens(client);
                 let w = settings_ui::Workspace {
                     dirs: &dirs,
                     root: &root,
                     config: &config,
                     plugins: &plugins,
+                    tokens: &tokens,
                 };
                 match op {
                     "settings.pages" => serde_json::to_value(settings_ui::get(&w, args(op, m)?)?)?,
@@ -1856,6 +1864,7 @@ impl Orchestrator {
             | "config.get"
             | "config.set"
             | "config.declare"
+            | "status.register"
             | "config.indentation"
             | "config.save"
             | "settings.pages"

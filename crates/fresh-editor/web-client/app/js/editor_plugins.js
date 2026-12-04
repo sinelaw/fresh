@@ -1716,11 +1716,12 @@ export class EditorPlugins {
     return shown(p, b);
   }
 
-  // The status bar elements' values for the active buffer.
+  // The plugins' status bar elements' values for the active buffer (each
+  // by its key, `plugin:token`).
   showStatusValues() {
     const id = this.activeBufferId();
     for (const [token, values] of this.statusValues) {
-      this.editor.statusItem(`plugin:${token}`).set(values.get(id) ?? "", { title: token, onClick: null });
+      this.editor.statusItem(token).set(values.get(id) ?? "", { title: token, onClick: null });
     }
   }
 
@@ -3233,12 +3234,19 @@ export class EditorPlugins {
       },
 
       // ---------------------------------------------------------- the status bar
-      registerStatusBarElement: (token, _title) => {
-        if (!this.statusValues.has(token)) this.statusValues.set(token, new Map());
+      // A status-bar element of the plugin's own, `{plugin:token}` in the
+      // configuration's `status_bar` lists, registered with the server as
+      // the editor registers one (Settings offers it); its value set per
+      // buffer, the active buffer's shown.
+      registerStatusBarElement: (token, title) => {
+        const key = `${plugin}:${token}`;
+        if (this.statusValues.has(key)) return false;
+        this.statusValues.set(key, new Map());
+        rpc("status.register", { plugin, token, title }).catch((e) => { logged(plugin, `registerStatusBarElement("${token}")`, e); });
         return true;
       },
       setStatusBarValue: (bufferId, token, value) => {
-        const values = this.statusValues.get(token);
+        const values = this.statusValues.get(`${plugin}:${token}`);
         if (values === undefined) return false;
         values.set(bufferId, value);
         if (bufferId === this.activeBufferId()) this.showStatusValues();
