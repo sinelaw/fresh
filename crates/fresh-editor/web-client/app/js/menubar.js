@@ -151,7 +151,6 @@ const MENUS = [
     toggle("explorer.toggle", "File Explorer"),
     check("terminal.toggle", "Terminal", state("terminal")),
     cmd("diagnostics_panel.toggle_diagnostics_panel", "Diagnostics"),
-    cmd("markdown.contents", "Markdown Contents"),
     SEP,
     check("view.toggleLineNumbers", "Line Numbers", state("lineNumbers")),
     check("view.toggleWrap", "Line Wrap", state("wrap")),

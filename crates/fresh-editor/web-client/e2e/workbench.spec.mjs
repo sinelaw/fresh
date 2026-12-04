@@ -39,12 +39,13 @@ test("a Markdown file opens, with its Contents", async ({ page }) => {
   const ed = new Editor(page, server());
   await ed.open("notes.md");
   await expect(ed.facts).toContainText("markdown");
-  await ed.command("Markdown: Contents");
-  const contents = page.locator("#sidebar .panel", { has: page.locator(".panel-head .t", { hasText: /^Contents$/ }) });
-  await expect(contents.locator(".ui-list-row")).toHaveText(["Title", "Second"]);
+  // The editor's markdown_toc opens its Contents section with the file.
+  const contents = page.locator("#sidebar .panel-section", { has: page.locator(".panel-head .t", { hasText: /^Contents$/ }) });
+  await expect(contents.locator(".section-surface .row").filter({ hasText: /\S/ })).toHaveText([/Title/, /Second/]);
+  expect(ed.consoleErrors).toEqual([]);
 });
 
-test("the File Explorer menu check is off while only Markdown Contents shows", async ({ page }) => {
+test("the File Explorer menu check is off while only the Contents section shows", async ({ page }) => {
   const ed = new Editor(page, server());
   await ed.open("notes.md");
   const panel = (title) => page.locator("#sidebar .panel", { has: page.locator(".panel-head .t", { hasText: new RegExp(`^${title}$`) }) });
@@ -54,7 +55,6 @@ test("the File Explorer menu check is off while only Markdown Contents shows", a
   await page.keyboard.press("Escape");
   await expect(menu).toBeHidden();
 
-  await ed.command("Markdown: Contents");
   await expect(panel("Contents")).toBeVisible();
   // Close the explorer's panel: the sidebar shows the Contents alone.
   await panel("Explorer").locator(".panel-head .x").click();
@@ -65,13 +65,12 @@ test("the File Explorer menu check is off while only Markdown Contents shows", a
   await expect(ed.menuItem(menu, "File Explorer")).toHaveAttribute("aria-checked", "false");
 });
 
-// "File Explorer", unchecked while only the Contents panel shows, brings
+// "File Explorer", unchecked while only the Contents section shows, brings
 // the explorer back (it once toggled the whole sidebar, Contents and all).
 test("File Explorer shows the explorer when its check is off", async ({ page }) => {
   const ed = new Editor(page, server());
   await ed.open("notes.md");
   const panel = (title) => page.locator("#sidebar .panel", { has: page.locator(".panel-head .t", { hasText: new RegExp(`^${title}$`) }) });
-  await ed.command("Markdown: Contents");
   await expect(panel("Contents")).toBeVisible();
   await panel("Explorer").locator(".panel-head .x").click();
   await expect(panel("Explorer")).toHaveCount(0);

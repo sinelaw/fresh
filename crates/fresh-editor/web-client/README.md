@@ -199,9 +199,12 @@ each step's file opened at its lines in the pane the tour started from,
 the open tours kept in the workspace's window state, which replaced
 `tours.js`; `markdown_compose`, a Markdown file composed in place, the
 lines offered to it as drawn (`lines_changed`) as the editor offers them,
-which replaced `markdown.js`'s compose view; that plugin's Contents panel
-stays, as `markdown_contents.js`, until the editor's `markdown_toc` runs
-here), and a client plugin that does what one of those does is removed.
+which replaced `markdown.js`'s compose view; `markdown_toc`, a Markdown
+file's headings in a section of the sidebar (`mountSidebarSection`: its
+body laid out by the server as the editor lays out a section's, placed
+by `sections.js` under the client's own sidebar panels, shown while its
+buffer is the active one), which replaced `markdown_contents.js`), and a
+client plugin that does what one of those does is removed.
 
 `markdown_compose` is the one Markdown parser, and draws for both clients
 from one parse. For the terminal it conceals the markup, reflows
@@ -427,6 +430,10 @@ Operations:
 - `i18n.strings` (`{prefix}`): the editor's own words under `prefix`
   (`"lsp."`) in its locale, each it lacks in English, as its `t!` finds
   them: `{strings: {key: text}}`
+- `language.of_name` (`{name}`): the language of a virtual buffer named
+  `name`, as the editor detects it when it makes one: the language of the
+  file the name stands for (`*abc1234:src/a.rs*`, a file at a commit:
+  Rust), `{language, syntax}` (null: none)
 - `keys.parse` (`{keys}`): keys in any spelling the editor reads
   (`Return`, `asterisk`: a plugin's mode bindings), each as `keymap.get`
   writes keys (`{keys}`, null for one it cannot read)
