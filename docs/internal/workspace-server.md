@@ -154,6 +154,26 @@ laid out by CSS. `host/widgets.rs` and the `widget.*` ops are removed.
 | A | The editor's widget code (`fresh-ui`, which depends on no backend, and the panel host) compiled to wasm, its draw list turned into page elements | Rejected: one implementation, but laid out in character cells, so controls sit on a grid rather than in CSS layout |
 | B | A browser-native widget runtime | Chosen: native look, layout and input (input methods, text selection, screen readers), no round trip |
 
+The plugins stay as they are, near enough: the runtime takes the plugin API
+and widget spec the editor's plugins already use, so they run with at most
+minor changes.
+
+- The same calls: `mountWidgetPanel`, `updateWidgetPanel`,
+  `unmountWidgetPanel`, `mountFloatingWidget`, `mountSidebarSection`,
+  `setPromptToolbar`, `widgetMutate`, `widgetCommand`, `getPanelFocusKey`,
+  and the same widget events back to the plugin.
+- The same `WidgetSpec` kinds (row, col, text, label, button, toggle, radio,
+  dropdown, number, list, tree, board, dualList, hintBar, labeledSection,
+  divider, spacer, overlay, popup, component, raw, windowEmbed), each drawn
+  as the browser's own control.
+- The editor's behaviour is the reference for what each kind does with keys,
+  focus and events; how it looks is the browser's.
+- Sizes in character cells (widths, rows, percentages of the screen) become
+  hints to CSS layout. A plugin change is acceptable where a spec only makes
+  sense on a cell grid (`raw` styled cells, column-aligned text), and is kept
+  small.
+- `plugins/lib/widgets.ts` stays shared by both clients.
+
 The cost accepted: widget behaviour (focus, keys, list and tree navigation,
 toolbar wrapping, dragging) exists in the editor and in the browser, and
 new widget features are written in both. What the server lays out for
