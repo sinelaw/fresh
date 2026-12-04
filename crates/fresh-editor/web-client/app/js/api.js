@@ -243,6 +243,15 @@ export const read = async (_app, path) => (await rpc("fs.read", { path })).text;
 // (the language-server answers the editor's own plugins show).
 export const editorHook = (app, e) => { app.editorPlugins.fire(e); };
 export const write = (_app, path, text) => rpc("fs.write", { path, text });
+// The editor's Settings, as its settings screen builds them (types/fresh.d.js
+// `SettingsPages`): its pages, editing layer `layer` ("user" or
+// "project"); entry `entry` (none: a new one) of the map or array setting
+// at `path`, its control being `control`; that entry saved with its fields
+// (or, `del`, removed); and the edits written to `layer`.
+export const settingsPages = (_app, layer) => rpc("settings.pages", { layer });
+export const settingsEntry = (_app, path, entry, control) => rpc("settings.entry", { path, entry, control });
+export const settingsEntrySave = (_app, path, entry, control, items, del) => rpc("settings.entry_save", { path, entry, control, items, delete: del });
+export const settingsSave = (_app, layer, edits, changes, deletions) => rpc("settings.save", { layer, edits, changes, deletions });
 export const list = async (_app, path) => (await rpc("fs.list", { path })).entries;
 export const stat = (_app, path) => rpc("fs.stat", { path });
 export const create = (_app, path, dir) => rpc("fs.create", { path, dir });

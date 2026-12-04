@@ -23,6 +23,12 @@ fn registry() -> &'static ThemeRegistry {
     })
 }
 
+/// The themes a setting can name, as the editor's settings screen offers
+/// them: each one's display name and the value it is stored as.
+pub fn settings_theme_options() -> Vec<(String, String)> {
+    registry().settings_theme_options()
+}
+
 /// `theme.list`: every theme's key and display name, in the editor's order,
 /// then the skins' themes.
 pub fn list(ws: Option<&Root>) -> Value {

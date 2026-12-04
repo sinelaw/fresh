@@ -1,0 +1,409 @@
+//! The editor's Settings for a client that draws them (`settings.pages`,
+//! `settings.entry`, `settings.entry_save`, `settings.save`): the editor's
+//! settings screen's own state (`view::settings::SettingsState`), built from
+//! its schema, the workspace's configuration, the layers each value comes
+//! from and the editor's themes, does the work; the client draws its pages
+//! and controls and hands back what was edited. An entry is built, saved
+//! and deleted by the screen's entry editor, and an edit written to a layer
+//! by its save.
+
+use crate::config::Config;
+use crate::config_io::{ConfigLayer, ConfigResolver, DirectoryContext};
+use crate::view::settings::entry_dialog::EntryDialogState;
+use crate::view::settings::items::{
+    control_to_value, map_display_value, object_array_row, SettingControl, SettingItem,
+    SettingsPage, ThemeOption,
+};
+use crate::view::settings::SettingsState;
+use crate::workspace_server::host::error::{err, Code};
+use crate::workspace_server::protocol::msg;
+use anyhow::Result;
+use std::collections::HashMap;
+use std::path::Path;
+
+const SCHEMA_JSON: &str = include_str!("../../../plugins/config-schema.json");
+
+/// A layer a client edits, by its name.
+fn layer_of(name: Option<&str>) -> Result<ConfigLayer> {
+    match name.unwrap_or("user") {
+        "user" => Ok(ConfigLayer::User),
+        "project" => Ok(ConfigLayer::Project),
+        other => Err(err(
+            Code::BadRequest,
+            format!("{other}: not a layer settings are edited in"),
+        )),
+    }
+}
+
+fn layer_name(layer: ConfigLayer) -> &'static str {
+    match layer {
+        ConfigLayer::System => "system",
+        ConfigLayer::User => "user",
+        ConfigLayer::Project => "project",
+        ConfigLayer::Session => "session",
+    }
+}
+
+/// The settings screen's state for the workspace at `root`, editing
+/// `layer`, as the editor opens it (`open_settings`).
+fn state(
+    dirs: &DirectoryContext,
+    root: &Path,
+    config: &Config,
+    layer: ConfigLayer,
+) -> Result<SettingsState> {
+    let mut state = SettingsState::new_with_plugin_schemas(SCHEMA_JSON, config, &HashMap::new())?;
+    if let Ok(sources) = ConfigResolver::new(dirs.clone(), root.to_path_buf()).get_layer_sources() {
+        state.set_layer_sources(sources);
+    }
+    state.set_theme_options(
+        crate::workspace_server::host::themes::settings_theme_options()
+            .into_iter()
+            .map(|(display, value)| ThemeOption { display, value })
+            .collect(),
+    );
+    state.set_target_layer(layer);
+    Ok(state)
+}
+
+/// A control as the client draws it. Inside an entry (`flat`), a map or an
+/// array is edited as JSON.
+fn wire(control: &SettingControl, flat: bool) -> msg::SettingControl {
+    use msg::SettingControl as W;
+    match control {
+        SettingControl::Toggle {
+            checked, inherited, ..
+        } => W::Toggle {
+            checked: *checked,
+            inherited: *inherited,
+        },
+        SettingControl::Number {
+            value,
+            min,
+            max,
+            integer,
+            percent,
+            ..
+        } => W::Number {
+            value: *value,
+            min: *min,
+            max: *max,
+            integer: *integer,
+            percent: *percent,
+        },
+        SettingControl::Dropdown {
+            options,
+            values,
+            selected,
+            ..
+        } => W::Dropdown {
+            options: options.clone(),
+            values: values.clone(),
+            selected: *selected,
+        },
+        SettingControl::Text {
+            value, placeholder, ..
+        } => W::Text {
+            value: value.clone(),
+            placeholder: placeholder.clone(),
+        },
+        SettingControl::TextList { items, integer, .. } => W::TextList {
+            items: items.clone(),
+            integer: *integer,
+        },
+        SettingControl::DualList {
+            options,
+            included,
+            excluded,
+            ..
+        } => W::DualList {
+            options: options
+                .iter()
+                .map(|(value, name)| msg::SettingOption {
+                    value: value.clone(),
+                    name: name.clone(),
+                })
+                .collect(),
+            included: included.clone(),
+            excluded: excluded.clone(),
+        },
+        SettingControl::Map { .. } | SettingControl::ObjectArray { .. } if flat => W::Json {
+            text: serde_json::to_string_pretty(&control_to_value(control)).unwrap_or_default(),
+        },
+        SettingControl::Map {
+            entries,
+            value_schema,
+            display_field,
+            no_add,
+            ..
+        } => W::Map {
+            entries: entries
+                .iter()
+                .map(|(key, value)| msg::SettingEntry {
+                    key: key.clone(),
+                    value: value.clone(),
+                })
+                .collect(),
+            previews: entries
+                .iter()
+                .map(|(_, v)| map_display_value(display_field.as_deref(), v))
+                .collect(),
+            no_add: *no_add,
+            editable: value_schema.is_some(),
+        },
+        SettingControl::ObjectArray {
+            items,
+            item_schema,
+            display_field,
+            ..
+        } => W::ObjectArray {
+            items: items.clone(),
+            rows: items
+                .iter()
+                .map(|v| {
+                    let (text, detail) = object_array_row(display_field.as_deref(), v);
+                    msg::SettingRow { text, detail }
+                })
+                .collect(),
+            editable: item_schema.is_some(),
+        },
+        SettingControl::Json { text, .. } => W::Json { text: text.clone() },
+        SettingControl::Complex { type_name } => W::Complex {
+            type_name: type_name.clone(),
+        },
+    }
+}
+
+/// `control` as the client edited it, onto the screen's control (its
+/// label and schemas kept). A map or array a client edited as JSON is JSON.
+fn apply(control: &mut SettingControl, edited: msg::SettingControl) {
+    use msg::SettingControl as W;
+    match (control, edited) {
+        (
+            SettingControl::Toggle {
+                checked, inherited, ..
+            },
+            W::Toggle {
+                checked: c,
+                inherited: i,
+            },
+        ) => {
+            *checked = c;
+            *inherited = i;
+        }
+        (SettingControl::Number { value, .. }, W::Number { value: v, .. }) => *value = v,
+        (SettingControl::Dropdown { selected, .. }, W::Dropdown { selected: s, .. }) => {
+            *selected = s
+        }
+        (SettingControl::Text { value, .. }, W::Text { value: v, .. }) => *value = v,
+        (SettingControl::TextList { items, .. }, W::TextList { items: v, .. }) => *items = v,
+        (SettingControl::DualList { included, .. }, W::DualList { included: v, .. }) => {
+            *included = v
+        }
+        (SettingControl::Map { entries, .. }, W::Map { entries: v, .. }) => {
+            *entries = v.into_iter().map(|e| (e.key, e.value)).collect()
+        }
+        (SettingControl::ObjectArray { items, .. }, W::ObjectArray { items: v, .. }) => *items = v,
+        (SettingControl::Json { text, .. }, W::Json { text: v }) => *text = v,
+        (control, W::Json { text }) => {
+            let label = control.label().unwrap_or_default().to_string();
+            *control = SettingControl::Json { label, text };
+        }
+        _ => {}
+    }
+}
+
+fn item(i: &SettingItem, flat: bool) -> msg::SettingItem {
+    msg::SettingItem {
+        path: i.path.clone(),
+        name: i.name.clone(),
+        description: i.description.clone(),
+        control: wire(&i.control, flat),
+        default: i.default.clone(),
+        modified: i.modified,
+        layer: layer_name(i.layer_source).to_string(),
+        read_only: i.read_only,
+        nullable: i.nullable,
+        is_null: i.is_null,
+        section: i.section_label.clone().or_else(|| i.section.clone()),
+    }
+}
+
+fn page(p: &SettingsPage) -> msg::SettingsPage {
+    msg::SettingsPage {
+        name: p.name.clone(),
+        display_name: p.display_name.clone(),
+        path: p.path.clone(),
+        description: p.description.clone(),
+        items: p.items.iter().map(|i| item(i, false)).collect(),
+        subpages: p.subpages.iter().map(page).collect(),
+        parent: p.parent.clone(),
+    }
+}
+
+fn pages(state: &SettingsState) -> msg::SettingsPages {
+    msg::SettingsPages {
+        pages: state.pages.iter().map(page).collect(),
+        layer: layer_name(state.target_layer).to_string(),
+    }
+}
+
+/// `settings.pages`.
+pub fn get(
+    dirs: &DirectoryContext,
+    root: &Path,
+    config: &Config,
+    r: msg::SettingsPagesGet,
+) -> Result<msg::SettingsPages> {
+    Ok(pages(&state(
+        dirs,
+        root,
+        config,
+        layer_of(r.layer.as_deref())?,
+    )?))
+}
+
+/// The screen with the page setting at `path` selected and holding the
+/// client's `control` for it.
+fn selected(
+    mut state: SettingsState,
+    path: &str,
+    control: msg::SettingControl,
+) -> Result<SettingsState> {
+    let at = state
+        .pages
+        .iter()
+        .enumerate()
+        .find_map(|(c, p)| p.items.iter().position(|i| i.path == path).map(|i| (c, i)));
+    let Some((category, index)) = at else {
+        return Err(err(Code::NotFound, format!("{path}: no such setting")));
+    };
+    state.selected_category = category;
+    state.selected_item = index;
+    if let Some(i) = state.current_item_mut() {
+        apply(&mut i.control, control);
+    }
+    Ok(state)
+}
+
+/// The entry editor for `entry` of the selected setting.
+fn dialog(state: &SettingsState, path: &str, entry: Option<usize>) -> Result<EntryDialogState> {
+    state
+        .current_item()
+        .and_then(|i| state.entry_dialog_for(i, entry))
+        .ok_or_else(|| err(Code::NotFound, format!("{path}: no such entry")))
+}
+
+/// `settings.entry`.
+pub fn entry(
+    dirs: &DirectoryContext,
+    root: &Path,
+    config: &Config,
+    r: msg::SettingsEntryGet,
+) -> Result<msg::SettingsEntry> {
+    let state = selected(
+        state(dirs, root, config, ConfigLayer::User)?,
+        &r.path,
+        r.control,
+    )?;
+    let d = dialog(&state, &r.path, r.entry)?;
+    Ok(msg::SettingsEntry {
+        items: d.items.iter().map(|i| item(i, true)).collect(),
+        is_new: d.is_new,
+        no_delete: d.no_delete,
+    })
+}
+
+/// `settings.entry_save`.
+pub fn entry_save(
+    dirs: &DirectoryContext,
+    root: &Path,
+    config: &Config,
+    r: msg::SettingsEntrySave,
+) -> Result<msg::SettingsEntrySaved> {
+    let mut state = selected(
+        state(dirs, root, config, ConfigLayer::User)?,
+        &r.path,
+        r.control,
+    )?;
+    let mut d = dialog(&state, &r.path, r.entry)?;
+    for edit in r.items {
+        if let Some(i) = d.items.iter_mut().find(|i| i.path == edit.path) {
+            apply(&mut i.control, edit.control);
+            i.is_null = edit.is_null;
+        }
+    }
+    state.entry_dialog_stack.push(d);
+    if r.delete {
+        state.delete_entry_dialog();
+    } else {
+        state.save_entry_dialog();
+    }
+    let control = state
+        .current_item()
+        .map(|i| wire(&i.control, false))
+        .ok_or_else(|| err(Code::NotFound, format!("{}: no such setting", r.path)))?;
+    Ok(msg::SettingsEntrySaved {
+        control,
+        changes: state
+            .pending_changes
+            .into_iter()
+            .map(|(path, value)| msg::SettingChange { path, value })
+            .collect(),
+        deletions: state.pending_deletions.into_iter().collect(),
+    })
+}
+
+/// `settings.save`: the edits as the screen records them, written to the
+/// layer as its save writes them. Answers the pages after, and the JSON
+/// pointers written.
+pub fn save(
+    dirs: &DirectoryContext,
+    root: &Path,
+    config: &Config,
+    r: msg::SettingsSave,
+) -> Result<Vec<String>> {
+    let layer = layer_of(Some(&r.layer))?;
+    let mut state = state(dirs, root, config, layer)?;
+    for msg::SettingChange { path, value } in r.changes {
+        state.set_pending_change(&path, value);
+    }
+    for edit in r.edits {
+        let Some(i) = state.item_at(&edit.path) else {
+            return Err(err(
+                Code::NotFound,
+                format!("{}: no such setting", edit.path),
+            ));
+        };
+        let mut control = i.control.clone();
+        apply(&mut control, edit.control);
+        state.set_pending_change(&edit.path, control_to_value(&control));
+    }
+    for path in r.deletions {
+        state.pending_changes.remove(&path);
+        state.pending_deletions.insert(path);
+    }
+    let written: Vec<String> = state
+        .pending_changes
+        .keys()
+        .chain(state.pending_deletions.iter())
+        .cloned()
+        .collect();
+    if written.is_empty() {
+        return Ok(written);
+    }
+    ConfigResolver::new(dirs.clone(), root.to_path_buf())
+        .save_changes_to_layer(&state.pending_changes, &state.pending_deletions, layer)
+        .map_err(|e| err(Code::Failed, format!("settings not saved: {e}")))?;
+    Ok(written)
+}
+
+/// The pages after a save, from the configuration as it now is.
+pub fn after_save(
+    dirs: &DirectoryContext,
+    root: &Path,
+    config: &Config,
+    layer: &str,
+) -> Result<msg::SettingsPages> {
+    Ok(pages(&state(dirs, root, config, layer_of(Some(layer))?)?))
+}

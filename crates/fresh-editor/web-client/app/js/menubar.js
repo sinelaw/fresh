@@ -152,6 +152,8 @@ const MENUS = [
     ]),
     SEP,
     sub("Settings", [
+      cmd("settings.open", "All Settings…"),
+      SEP,
       check("settings.autoSave", "Auto Save", setting("auto_save")),
       check("settings.autoClose", "Auto Close Brackets", setting("auto_close")),
       check("settings.previewTabs", "Preview Tabs", setting("preview_tabs")),

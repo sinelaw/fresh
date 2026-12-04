@@ -36,6 +36,7 @@ pub mod scratch;
 pub mod search;
 pub mod session_config;
 pub mod settings;
+pub mod settings_ui;
 pub mod skins;
 pub mod terminal;
 pub mod themes;

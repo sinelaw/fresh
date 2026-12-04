@@ -205,9 +205,8 @@ buffer is the active one), which replaced `markdown_contents.js`;
 whole pane, scrolled by the keys none of its controls takes) opened on a
 start that names no file (`?open=`
 is this client's file launch), its toggles saved to the user's config as
-the editor saves a setting (`config.save`; its Settings and Help entries
-name editor actions this client does not have, and `executeAction`
-refuses them), which replaced `welcome.js`; and a client plugin that does
+the editor saves a setting (`config.save`; its Settings entry opens the
+Settings page, `open_settings`), which replaced `welcome.js`; and a client plugin that does
 what one of those does is removed.
 
 `code-tour` is off in the browser for now (left out of `RUNS`, its menu
@@ -409,7 +408,9 @@ Operations:
   is in a work tree: `{repo, folder, toplevel}`)
 - `fs.list`, `fs.stat`, `fs.read`, `fs.read_bytes` (`{path}`: the
   file's bytes as they are, base64, `{data64}`; up to 16 MiB), `fs.write`, `fs.find` (`{query}`:
-  the editor's project listing, matched by its fuzzy matcher), `fs.create`,
+  the editor's project listing, matched by its fuzzy matcher), `fs.sub_repos`
+  (`{root, max_depth}`: the git repositories under `root`, found as the
+  editor finds them), `fs.create`,
   `fs.rename`, `fs.delete`, `fs.copy`, `fs.watch`, `fs.unwatch`,
   `search.project`
 - `doc.new` (an untitled document), `doc.open` (`{path}`, or `{untitled:
@@ -481,6 +482,21 @@ Operations:
   written to the user's config file through the editor's own writer (the
   file the terminal editor reads; `bad_request` for another name or a value
   of the wrong type); every client then hears `settings.changed`
+- `settings.pages` (`{layer}`: `"user"`, the default, or `"project"`): the
+  editor's Settings as its settings screen builds them
+  (`src/view/settings`, driven by `host/settings_ui.rs`): pages of items,
+  each with its control as the screen holds it (`{kind: "toggle" |
+  "number" | "dropdown" | "text" | "text_list" | "dual_list" | "map" |
+  "object_array" | "json" | "complex", …}`), where its value comes from
+  and whether the layer sets it. `settings.entry` (`{path, entry,
+  control}`): a map's entry or an array's item as the screen's entry editor
+  builds it (its fields as items; none: a new one); `settings.entry_save`
+  (`{path, entry, control, items, delete}`): it saved or removed as that
+  editor does, answering the setting's control and the changes it makes.
+  `settings.save` (`{layer, edits, changes, deletions}`): the edits
+  written to the layer as the screen's save writes them; every client
+  hears `settings.changed`. The browser's Settings page
+  (`app/plugins/settings.js`) draws these
 - `i18n.strings` (`{prefix}`): the editor's own words under `prefix`
   (`"lsp."`) in its locale, each it lacks in English, as its `t!` finds
   them: `{strings: {key: text}}`

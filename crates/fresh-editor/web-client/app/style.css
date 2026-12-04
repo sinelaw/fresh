@@ -354,6 +354,33 @@ body {
 @media (prefers-reduced-motion: reduce) { .wboard-gap.landing, .wboard-gap.closing { animation-duration: 1ms; } }
 .panel-dialog { position: fixed; top: 12vh; left: 50%; transform: translateX(-50%); width: min(820px, 92vw); max-height: 70vh; border: 1px solid var(--popup-border); box-shadow: 0 8px 24px var(--shadow); }
 .backdrop { position: fixed; inset: 0; background: var(--shadow); z-index: 20; }
+/* The Settings (plugins/settings.js): the editor's settings screen as a
+   dialog, its pages listed beside the settings of the one chosen, each a
+   card with its control. (The kit's own rules come after these: each is
+   named with its element's kit class.) */
+.panel-dialog:has(> .panel-body > .settings) { top: 7vh; width: min(1120px, 94vw); height: 82vh; max-height: 82vh; }
+.ui-col.settings { gap: 8px; padding: 4px 2px; }
+.ui-row.settings-bar { flex: none; }
+.settings-bar .ui-input { max-width: 360px; }
+.ui-row.settings-body { flex: 1; min-height: 0; align-items: stretch; gap: 12px; }
+.ui-list.settings-pages { flex: none; width: 210px; border-right: 1px solid var(--border); }
+.settings-pages .ui-list-row { font-family: var(--ui-font); font-size: var(--ui-font-size); }
+.ui-col.settings-items { min-height: 0; overflow: auto; gap: 8px; padding: 2px 8px 12px 2px; }
+.ui-text.settings-section { flex: none; margin-top: 10px; font-size: var(--ui-font-sm); font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.ui-col.settings-item { flex: none; gap: 4px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: color-mix(in srgb, var(--control-bg) 55%, var(--panel)); }
+.ui-col.settings-item.changed { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.ui-row.settings-item-head { flex-wrap: wrap; row-gap: 4px; }
+.settings-item-head > .ui-input { flex: 0 1 280px; }
+.settings-desc { font-size: var(--ui-font-sm); white-space: pre-wrap; line-height: 1.4; }
+.settings-badge { font-size: 11px; line-height: 16px; padding: 0 7px; border: 1px solid var(--border); border-radius: 9px; color: var(--muted); }
+.settings-badge.changed { border-color: var(--accent); color: var(--accent); }
+.ui-col.settings-entries { flex: none; gap: 1px; }
+.settings-entry { padding: 2px 6px; border-radius: 4px; }
+.settings-entry:hover { background: var(--hover-bg); }
+/* An open entry: its head stays, its fields scroll. */
+.ui-col.settings-entry-pane { min-height: 0; gap: 8px; }
+.ui-row.settings-entry-head { flex: none; padding: 2px 0 8px; border-bottom: 1px solid var(--border); }
+.ui-col.settings-dual { flex: none; gap: 1px; max-height: 240px; overflow: auto; }
 .ui-row { display: flex; gap: 6px; align-items: center; min-width: 0; }
 .ui-col { display: flex; flex-direction: column; gap: 4px; min-height: 0; flex: 1; }
 .ui-text.dim { color: var(--muted); }

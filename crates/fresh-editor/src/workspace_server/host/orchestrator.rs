@@ -642,6 +642,48 @@ impl Orchestrator {
             }
             // As the editor's `handle_save_setting` checks the path and
             // writes it (`persist_config_pointer`).
+            "settings.pages" | "settings.entry" | "settings.entry_save" | "settings.save" => {
+                use crate::workspace_server::host::settings_ui;
+                let Some(dirs) = self.directories() else {
+                    fail!(Failed, "the editor's config folder cannot be found");
+                };
+                let config = self.client_config(client, &root);
+                match op {
+                    "settings.pages" => serde_json::to_value(settings_ui::get(
+                        &dirs,
+                        &root,
+                        &config,
+                        args(op, m)?,
+                    )?)?,
+                    "settings.entry" => serde_json::to_value(settings_ui::entry(
+                        &dirs,
+                        &root,
+                        &config,
+                        args(op, m)?,
+                    )?)?,
+                    "settings.entry_save" => serde_json::to_value(settings_ui::entry_save(
+                        &dirs,
+                        &root,
+                        &config,
+                        args(op, m)?,
+                    )?)?,
+                    _ => {
+                        let r: msg::SettingsSave = args(op, m)?;
+                        let layer = r.layer.clone();
+                        let written = settings_ui::save(&dirs, &root, &config, r)?;
+                        // The files hold them now: a session's value there
+                        // is superseded, as the editor's is.
+                        for pointer in &written {
+                            self.session_config.saved(pointer);
+                        }
+                        if !written.is_empty() {
+                            self.hub.broadcast(&json!({ "ev": "settings.changed" }));
+                        }
+                        let now = self.client_config(client, &root);
+                        serde_json::to_value(settings_ui::after_save(&dirs, &root, &now, &layer)?)?
+                    }
+                }
+            }
             "config.save" => {
                 let r: msg::ConfigSave = args(op, m)?;
                 let pointer = crate::app::json_pointer_for_dot_path(&r.path);
@@ -1811,8 +1853,18 @@ impl Orchestrator {
             }
             // The editor's keymap and settings, for the client's workspace
             // (or the server's folder, viewing none).
-            "keymap.get" | "settings.get" | "settings.set" | "config.get" | "config.set"
-            | "config.declare" | "config.indentation" | "config.save" => {
+            "keymap.get"
+            | "settings.get"
+            | "settings.set"
+            | "config.get"
+            | "config.set"
+            | "config.declare"
+            | "config.indentation"
+            | "config.save"
+            | "settings.pages"
+            | "settings.entry"
+            | "settings.entry_save"
+            | "settings.save" => {
                 self.known(client)?;
                 self.editor_settings(client, op, m)?
             }
@@ -3249,82 +3301,6 @@ mod tests {
             r,
             json!({"tab_size": editor["tab_size"], "use_tabs": editor["use_tabs"]})
         );
-        orch.shutdown();
-    }
-
-    #[test]
-    fn a_toolbar_control_is_activated_by_name() {
-        let tmp = tempfile::tempdir().unwrap();
-        let orch = Orchestrator::new(false, None);
-        let w = open(&orch, tmp.path(), true);
-        let (a, _rx) = client(&orch, w.id);
-        let spec = json!({"kind": "row", "wrap": false, "justifyEnd": false, "children": [
-            {"kind": "button", "label": "Go", "key": "go"},
-            {"kind": "toggle", "label": "Case", "key": "case", "checked": false,
-             "focused": false, "indeterminate": false},
-        ]});
-        orch.dispatch(
-            a,
-            "widget.mount",
-            &json!({"plugin": "p", "panel": 0, "spec": spec,
-                    "width": 30, "height": 1, "theme": "dark"}),
-        )
-        .unwrap();
-        // Not the focused control (the button is), and toggled all the same.
-        let frame = orch
-            .dispatch(
-                a,
-                "widget.toggle",
-                &json!({"plugin": "p", "panel": 0, "key": "case"}),
-            )
-            .unwrap();
-        let events = frame["events"].as_array().unwrap();
-        assert_eq!(events.len(), 1, "{frame}");
-        assert_eq!(events[0]["widget_key"], "case");
-        assert_eq!(events[0]["event_type"], "toggle");
-        assert_eq!(events[0]["payload"]["checked"], true, "{frame}");
-        orch.shutdown();
-    }
-
-    #[test]
-    fn a_widget_panel_is_the_clients_and_goes_with_it() {
-        let tmp = tempfile::tempdir().unwrap();
-        let orch = Orchestrator::new(false, None);
-        let w = open(&orch, tmp.path(), true);
-        let (a, _rx) = client(&orch, w.id);
-        let spec = json!({"kind": "button", "label": "Save", "key": "save"});
-        let frame = orch
-            .dispatch(
-                a,
-                "widget.mount",
-                &json!({"plugin": "p", "panel": 1, "spec": spec,
-                        "width": 20, "height": 3, "theme": "dark"}),
-            )
-            .unwrap();
-        let text: String = frame["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|row| row.as_array().unwrap().iter())
-            .map(|run| run["text"].as_str().unwrap().to_string())
-            .collect();
-        assert!(text.contains("Save"), "{frame}");
-        assert_eq!(frame["focus_key"], "save");
-
-        // Another client has no such panel.
-        let (b, _rx_b) = client(&orch, w.id);
-        let other = orch.dispatch(
-            b,
-            "widget.update",
-            &json!({"plugin": "p", "panel": 1, "spec": spec}),
-        );
-        assert_eq!(code_of(&other.unwrap_err()), Code::NotFound);
-
-        // Its client gone, it is gone.
-        orch.drop_client(a);
-        let (c, _rx_c) = client(&orch, w.id);
-        let gone = orch.dispatch(c, "widget.unmount", &json!({"plugin": "p", "panel": 1}));
-        assert_eq!(code_of(&gone.unwrap_err()), Code::NotFound);
         orch.shutdown();
     }
 

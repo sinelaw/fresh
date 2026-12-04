@@ -79,7 +79,7 @@ export const ACTIONS = new Map([
   ["play_last_macro", "macro.playLast"], ["stop_macro_recording", "macro.stop"], ["list_macros", "macro.list"],
   ["prompt_record_macro", "macro.record"], ["prompt_play_macro", "macro.play"],
   ["keyboard_shortcuts", "keys.editor"], ["open_keybinding_editor", "keys.editor"], ["show_status_log", "help.log"], ["show_help", "help.manual"],
-  ["select_theme", "theme.select"], ["menu_activate", "menu.open"], ["workspace_trust_trust", "workspace.trust"],
+  ["select_theme", "theme.select"], ["open_settings", "settings.open"], ["menu_activate", "menu.open"], ["workspace_trust_trust", "workspace.trust"],
 ]);
 // The commands an action runs, for `isEditorCommand`.
 const TARGETS = new Set(ACTIONS.values());

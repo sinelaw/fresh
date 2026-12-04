@@ -482,6 +482,208 @@ pub struct ConfigSave {
 }
 request!(ConfigSave, "config.save", Empty);
 
+/// The editor's Settings, as its settings screen builds them
+/// (`view::settings`): pages of items, each item's control as the screen
+/// holds it, for a client to draw and edit. `layer` is the layer edited:
+/// "user" (the default) or "project".
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SettingsPagesGet {
+    #[serde(default)]
+    pub layer: Option<String>,
+}
+request!(SettingsPagesGet, "settings.pages", SettingsPages);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingsPages {
+    pub pages: Vec<SettingsPage>,
+    /// The layer the pages show as edited ("user" or "project").
+    pub layer: String,
+}
+
+/// A page of settings: a category of the configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingsPage {
+    pub name: String,
+    pub display_name: String,
+    pub path: String,
+    pub description: Option<String>,
+    pub items: Vec<SettingItem>,
+    pub subpages: Vec<SettingsPage>,
+    /// The page this one is nested under (plugin pages: "Plugins").
+    pub parent: Option<String>,
+}
+
+/// One setting: its JSON pointer, name and description, its control, its
+/// default, whether the edited layer sets it, the layer its value comes
+/// from ("system", "user", "project" or "session"), and its section.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingItem {
+    pub path: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub control: SettingControl,
+    pub default: Option<Value>,
+    pub modified: bool,
+    pub layer: String,
+    pub read_only: bool,
+    pub nullable: bool,
+    pub is_null: bool,
+    pub section: Option<String>,
+}
+
+/// A setting's control, as the editor's settings screen holds it. A map's
+/// `previews` and an array's `rows` are what the screen shows for each
+/// entry; `editable` says its entries open in an entry editor
+/// (`settings.entry`). Inside an entry, a map or array is edited as JSON.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SettingControl {
+    Toggle {
+        checked: bool,
+        inherited: bool,
+    },
+    Number {
+        value: f64,
+        min: Option<f64>,
+        max: Option<f64>,
+        integer: bool,
+        percent: bool,
+    },
+    Dropdown {
+        options: Vec<String>,
+        values: Vec<String>,
+        selected: usize,
+    },
+    Text {
+        value: String,
+        placeholder: String,
+    },
+    TextList {
+        items: Vec<String>,
+        integer: bool,
+    },
+    DualList {
+        options: Vec<SettingOption>,
+        included: Vec<String>,
+        excluded: Vec<String>,
+    },
+    Map {
+        entries: Vec<SettingEntry>,
+        previews: Vec<String>,
+        no_add: bool,
+        editable: bool,
+    },
+    ObjectArray {
+        items: Vec<Value>,
+        rows: Vec<SettingRow>,
+        editable: bool,
+    },
+    Json {
+        text: String,
+    },
+    Complex {
+        type_name: String,
+    },
+}
+
+/// A map's entry: its key and value.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingEntry {
+    pub key: String,
+    pub value: Value,
+}
+
+/// A dual list's option: the value stored, and its name.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingOption {
+    pub value: String,
+    pub name: String,
+}
+
+/// An array item's row as the settings screen shows it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingRow {
+    pub text: String,
+    pub detail: String,
+}
+
+/// A value written at a JSON pointer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingChange {
+    pub path: String,
+    pub value: Value,
+}
+
+/// The entry editor for entry `entry` of the map or array setting at
+/// `path` (its index in the entries; none: a new entry), the setting's
+/// control being `control` (as the client holds it, edits and all).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingsEntryGet {
+    pub path: String,
+    #[serde(default)]
+    pub entry: Option<usize>,
+    pub control: SettingControl,
+}
+request!(SettingsEntryGet, "settings.entry", SettingsEntry);
+
+/// An entry's fields as items (a map entry's first is its key, `__key__`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingsEntry {
+    pub items: Vec<SettingItem>,
+    pub is_new: bool,
+    pub no_delete: bool,
+}
+
+/// One edited field of an entry, or one edited setting: its control as the
+/// client has it, and whether it is left unset (inherited).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingEdit {
+    pub path: String,
+    pub control: SettingControl,
+    #[serde(default)]
+    pub is_null: bool,
+}
+
+/// Entry `entry` of the setting at `path` saved with fields `items` (or,
+/// `delete`, removed), as the editor's entry editor saves it: answers the
+/// setting's control after it, and the changes it makes to the layer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingsEntrySave {
+    pub path: String,
+    #[serde(default)]
+    pub entry: Option<usize>,
+    pub control: SettingControl,
+    #[serde(default)]
+    pub items: Vec<SettingEdit>,
+    #[serde(default)]
+    pub delete: bool,
+}
+request!(SettingsEntrySave, "settings.entry_save", SettingsEntrySaved);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingsEntrySaved {
+    pub control: SettingControl,
+    pub changes: Vec<SettingChange>,
+    pub deletions: Vec<String>,
+}
+
+/// The client's edits written to `layer` as the editor's settings screen
+/// saves them: settings edited (`edits`), entries' changes (`changes`, as
+/// `settings.entry_save` answered them) and settings reset (`deletions`).
+/// Answers the pages as they now are; every client hears
+/// `settings.changed`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingsSave {
+    pub layer: String,
+    #[serde(default)]
+    pub edits: Vec<SettingEdit>,
+    #[serde(default)]
+    pub changes: Vec<SettingChange>,
+    #[serde(default)]
+    pub deletions: Vec<String>,
+}
+request!(SettingsSave, "settings.save", SettingsPages);
+
 /// The editor's release notes for its version, compiled in from its
 /// changelog (`editor.releaseNotes()`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

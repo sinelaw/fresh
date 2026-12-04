@@ -137,6 +137,58 @@
  *   strike: Boolean,
  * } */
 /** type HelpManual = {name: String, text: String, styles: StyledRange[]} */
+// The editor's Settings, as its settings screen builds them (the server's
+// settings_ui.rs: `settings.pages`, `settings.entry`, `settings.entry_save`,
+// `settings.save`): pages of settings, each with its control.
+/** type SettingsPages = {pages: SettingsPage[], layer: String} */
+/** type SettingsPage = {
+ *   name: String,
+ *   display_name: String,
+ *   path: String,
+ *   description: String | Null,
+ *   items: SettingItem[],
+ *   subpages: SettingsPage[],
+ *   parent: String | Null,
+ * } */
+/** type SettingItem = {
+ *   path: String,
+ *   name: String,
+ *   description: String | Null,
+ *   control: SettingControl,
+ *   default: Json,
+ *   modified: Boolean,
+ *   layer: String,
+ *   read_only: Boolean,
+ *   nullable: Boolean,
+ *   is_null: Boolean,
+ *   section: String | Null,
+ * } */
+/** type SettingEntry = {key: String, value: Json} */
+/** type SettingOption = {value: String, name: String} */
+/** type SettingRow = {text: String, detail: String} */
+/** type SettingWrite = {path: String, value: Json} */
+/** type SettingControl =
+ *   | {kind: "toggle", checked: Boolean, inherited: Boolean}
+ *   | {kind: "number", value: Number, min: Number | Null, max: Number | Null, integer: Boolean, percent: Boolean}
+ *   | {kind: "dropdown", options: String[], values: String[], selected: Number}
+ *   | {kind: "text", value: String, placeholder: String}
+ *   | {kind: "text_list", items: String[], integer: Boolean}
+ *   | {kind: "dual_list", options: SettingOption[], included: String[], excluded: String[]}
+ *   | {kind: "map", entries: SettingEntry[], previews: String[], no_add: Boolean, editable: Boolean}
+ *   | {kind: "object_array", items: Json[], rows: SettingRow[], editable: Boolean}
+ *   | {kind: "json", text: String}
+ *   | {kind: "complex", type_name: String}
+ */
+// An entry's fields (a map entry's first is its key, `__key__`).
+/** type SettingsEntry = {items: SettingItem[], is_new: Boolean, no_delete: Boolean} */
+// A setting or entry field as edited: its control, and whether it is left
+// unset (inherited).
+/** type SettingEdit = {path: String, control: SettingControl, is_null: Boolean} */
+/** type SettingsEntrySaved = {
+ *   control: SettingControl,
+ *   changes: SettingWrite[],
+ *   deletions: String[],
+ * } */
 // A suggestion a plugin gives its prompt (`setPromptSuggestions`): its
 // text, and the value it puts in the input (none: its text).
 /** type PromptSuggestion = {
