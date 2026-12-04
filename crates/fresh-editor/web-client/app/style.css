@@ -390,6 +390,9 @@ body {
 .ui-row.settings-entry { display: grid; grid-template-columns: minmax(10ch, 22ch) minmax(0, 1fr) auto; column-gap: 12px; padding: 2px 6px; border-radius: 4px; }
 .settings-entry > .ui-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .settings-entry:hover { background: var(--hover-bg); }
+/* A plain-valued map's row: its key, its value, its remove. */
+.ui-row.settings-pair { display: grid; grid-template-columns: minmax(10ch, 1fr) minmax(0, 1.4fr) auto; column-gap: 8px; }
+.settings-pair > :is(.ui-input, .ui-select) { width: 100%; min-width: 0; }
 /* The open entries: dialogs floating over the Settings, one over another,
    each a step further in, the ones below dimmed. Its head stays, its
    fields scroll. */

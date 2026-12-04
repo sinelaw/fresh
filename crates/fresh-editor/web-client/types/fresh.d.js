@@ -174,11 +174,14 @@
  *   | {kind: "text", value: String, placeholder: String}
  *   | {kind: "text_list", items: String[], integer: Boolean}
  *   | {kind: "dual_list", options: SettingOption[], included: String[], excluded: String[]}
- *   | {kind: "map", entries: SettingEntry[], previews: String[], no_add: Boolean, editable: Boolean}
+ *   | {kind: "map", entries: SettingEntry[], previews: String[], no_add: Boolean, editable: Boolean, inline: InlineValues | Null}
  *   | {kind: "object_array", items: Json[], rows: SettingRow[], editable: Boolean}
  *   | {kind: "json", text: String}
  *   | {kind: "complex", type_name: String}
  */
+// A plain-valued map's values as controls, edited in its rows: each
+// entry's, in order, and a new entry's (handed back with the keys).
+/** type InlineValues = {values: SettingControl[], blank: SettingControl} */
 // An entry's fields (a map entry's first is its key, `__key__`).
 /** type SettingsEntry = {items: SettingItem[], is_new: Boolean, no_delete: Boolean} */
 // A setting or entry field as edited: its control, and whether it is left

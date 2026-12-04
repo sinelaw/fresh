@@ -590,6 +590,10 @@ pub enum SettingControl {
         previews: Vec<String>,
         no_add: bool,
         editable: bool,
+        /// A map whose values are plain values (a toggle, a number, a
+        /// choice, text): edited in its rows instead of an entry editor.
+        #[serde(default)]
+        inline: Option<InlineValues>,
     },
     ObjectArray {
         items: Vec<Value>,
@@ -623,6 +627,15 @@ pub struct SettingOption {
 pub struct SettingRow {
     pub text: String,
     pub detail: String,
+}
+
+/// A plain-valued map's values as controls: each entry's, in order, and a
+/// new entry's. A client hands back the entries' keys and these controls as
+/// edited; the server reads the values from them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InlineValues {
+    pub values: Vec<SettingControl>,
+    pub blank: Box<SettingControl>,
 }
 
 /// A value written at a JSON pointer.

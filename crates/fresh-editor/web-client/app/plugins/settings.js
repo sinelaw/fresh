@@ -241,6 +241,28 @@ export function activate(app) {
         }, o.name),
       ])));
     }
+    // A plain-valued map: its rows a key and a value each, edited in place.
+    if (c.kind === "map") {
+      for (const inl of listOf(c.inline)) {
+        /** const put: (SettingEntry[], SettingControl[]) => Undefined */
+        const put = (entries, values) => {
+          /** const inline: InlineValues | Null */
+          const inline = { values, blank: inl.blank };
+          set({ ...c, entries, inline });
+        };
+        return ui.col({ ...ui.BOX, class: "settings-entries" }, [
+          ...c.entries.map((e, i) => ui.row({ ...ui.BOX, class: "settings-pair" }, [
+            ui.input({
+              ...ui.INPUT, key: `${key}:k${i}`, value: e.key, placeholder: "Key",
+              onInput: (v) => { put(c.entries.map((x, j) => (j === i ? { ...x, key: v } : x)), inl.values); },
+            }),
+            ...inl.values.slice(i, i + 1).map((v) => controlView(`${key}:v${i}`, it, v, (x) => { put(c.entries, inl.values.map((y, j) => (j === i ? x : y))); }, open)),
+            ...(c.no_add ? [] : [ui.button({ ...ui.BUTTON, title: "Remove", onClick: () => { put(c.entries.filter((_x, j) => j !== i), inl.values.filter((_y, j) => j !== i)); } }, "✕")]),
+          ])),
+          ...(c.no_add ? [] : [ui.row(ui.BOX, [ui.button({ ...ui.BUTTON, onClick: () => { put([...c.entries, { key: "", value: null }], [...inl.values, inl.blank]); } }, "Add Entry")])]),
+        ]);
+      }
+    }
     if (c.kind === "map" || c.kind === "object_array") {
       const rows = c.kind === "map" ? c.entries.map((e, i) => ({ i, text: e.key, detail: c.previews[i] ?? "" })) : c.rows.map((r, i) => ({ i, text: r.text, detail: r.detail }));
       const canAdd = c.editable && (c.kind === "object_array" || !c.no_add);

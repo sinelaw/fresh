@@ -488,7 +488,10 @@ Operations:
   each with its control as the screen holds it (`{kind: "toggle" |
   "number" | "dropdown" | "text" | "text_list" | "dual_list" | "map" |
   "object_array" | "json" | "complex", …}`), where its value comes from
-  and whether the layer sets it. `settings.entry` (`{path, control,
+  and whether the layer sets it. A map whose values are plain (a toggle,
+  a number, a choice, text) carries them as controls (`inline: {values,
+  blank}`), edited in its rows and handed back with its keys; the server
+  reads the values from them. `settings.entry` (`{path, control,
   levels}`): a map's entry or an array's item as the screen's entry editor
   builds it (its fields as items), `levels` being the entry editors open
   one over another (`{field, entry, items}`: the field of the one below

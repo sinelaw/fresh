@@ -11,9 +11,10 @@ use crate::config::Config;
 use crate::config_io::{ConfigLayer, ConfigResolver, DirectoryContext};
 use crate::view::settings::entry_dialog::EntryDialogState;
 use crate::view::settings::items::{
-    control_to_value, map_display_value, object_array_row, SettingControl, SettingItem,
-    SettingsPage, ThemeOption,
+    build_item_from_value, control_to_value, map_display_value, object_array_row, SettingControl,
+    SettingItem, SettingsPage, ThemeOption,
 };
+use crate::view::settings::schema::{SettingSchema, SettingType};
 use crate::view::settings::SettingsState;
 use crate::workspace_server::host::error::{err, Code};
 use crate::workspace_server::protocol::msg;
@@ -74,6 +75,26 @@ fn state(w: &Workspace, layer: ConfigLayer) -> Result<SettingsState> {
     state.set_status_bar_tokens(w.tokens.clone());
     state.set_target_layer(layer);
     Ok(state)
+}
+
+/// The control the editor builds for a plain value (`value`; none: a new
+/// one's) of `schema`, when its values are plain: a toggle, a number, a
+/// choice or text. (Status-bar tokens only fill a dual list, which a plain
+/// value is not.)
+fn plain_control(
+    schema: &SettingSchema,
+    value: Option<&serde_json::Value>,
+) -> Option<SettingControl> {
+    match schema.setting_type {
+        SettingType::Boolean
+        | SettingType::Integer { .. }
+        | SettingType::Number { .. }
+        | SettingType::String
+        | SettingType::Enum { .. } => {
+            Some(build_item_from_value(schema, value, &HashMap::new()).control)
+        }
+        _ => None,
+    }
 }
 
 /// A control as the client draws it.
@@ -143,6 +164,15 @@ fn wire(control: &SettingControl) -> msg::SettingControl {
             no_add,
             ..
         } => W::Map {
+            inline: value_schema.as_deref().and_then(|s| {
+                Some(msg::InlineValues {
+                    values: entries
+                        .iter()
+                        .map(|(_, v)| plain_control(s, Some(v)).map(|c| wire(&c)))
+                        .collect::<Option<Vec<_>>>()?,
+                    blank: Box::new(wire(&plain_control(s, None)?)),
+                })
+            }),
             entries: entries
                 .iter()
                 .map(|(key, value)| msg::SettingEntry {
@@ -206,8 +236,31 @@ fn apply(control: &mut SettingControl, edited: msg::SettingControl) {
         (SettingControl::DualList { included, .. }, W::DualList { included: v, .. }) => {
             *included = v
         }
-        (SettingControl::Map { entries, .. }, W::Map { entries: v, .. }) => {
-            *entries = v.into_iter().map(|e| (e.key, e.value)).collect()
+        (
+            SettingControl::Map {
+                entries,
+                value_schema,
+                ..
+            },
+            W::Map {
+                entries: v, inline, ..
+            },
+        ) => {
+            *entries = match (inline, value_schema.as_deref()) {
+                // Edited in its rows: each value read from its control, an
+                // entry left without a key dropped.
+                (Some(inline), Some(schema)) => v
+                    .into_iter()
+                    .zip(inline.values)
+                    .filter(|(e, _)| !e.key.is_empty())
+                    .filter_map(|(e, edited)| {
+                        let mut c = plain_control(schema, None)?;
+                        apply(&mut c, edited);
+                        Some((e.key, control_to_value(&c)))
+                    })
+                    .collect(),
+                _ => v.into_iter().map(|e| (e.key, e.value)).collect(),
+            }
         }
         (SettingControl::ObjectArray { items, .. }, W::ObjectArray { items: v, .. }) => *items = v,
         (SettingControl::Json { text, .. }, W::Json { text: v }) => *text = v,
