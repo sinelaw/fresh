@@ -1372,6 +1372,10 @@ pub struct WidgetMount {
     /// For a floating panel: the rest of `mountFloatingWidget`'s arguments.
     #[serde(default)]
     pub floating: Option<WidgetFloat>,
+    /// For a pane's panel: the column its buffer is composed into
+    /// (`setLayoutHints`' `composeWidth`; none: the whole pane).
+    #[serde(default)]
+    pub compose: Option<u16>,
 }
 request!(WidgetMount, "widget.mount", WidgetFrame);
 
@@ -1458,6 +1462,9 @@ pub struct WidgetResize {
     pub panel: u64,
     pub width: u16,
     pub height: u16,
+    /// For a pane's panel: its buffer's compose column, as at mount.
+    #[serde(default)]
+    pub compose: Option<u16>,
 }
 request!(WidgetResize, "widget.resize", WidgetFrame);
 
@@ -1589,6 +1596,31 @@ pub struct WidgetClose {
 }
 request!(WidgetClose, "widget.close", WidgetFrame);
 
+/// Where the caret of a page's buffer is (`mountWidgetPanel` with `page`):
+/// the buffer holds the page's rows (`WidgetFrame::mirror`), its caret is
+/// moved by the client's own motions, and the page's reader follows it as
+/// the editor's follows its mirror buffer's caret: `at` is `[row, byte in
+/// the row]`, `anchor` the other end of a selection (none: no selection).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetRead {
+    pub plugin: String,
+    pub panel: u64,
+    pub at: [u32; 2],
+    #[serde(default)]
+    pub anchor: Option<[u32; 2]>,
+}
+request!(WidgetRead, "widget.read", WidgetFrame);
+
+/// Where a page's reader moved (a Tab onto a control, a press on the page,
+/// a sweep across it): its buffer's caret goes there, `[row, byte in the
+/// row]` of the rows last sent, extending the selection when `extend`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WidgetReader {
+    pub at: [u32; 2],
+    #[serde(default)]
+    pub extend: bool,
+}
+
 /// A panel as drawn, and what drawing it did: the events its plugin hears
 /// (the plugin API's `widget_event` hook), in order.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1645,6 +1677,14 @@ pub struct WidgetFrame {
     /// modal, as the editor dims behind it).
     #[serde(default)]
     pub scrim: bool,
+    /// For a page: its rows as text, every row of its content and not only
+    /// those its window shows, when they changed since the last frame. They
+    /// are its buffer's lines, as the editor mirrors a page into its buffer.
+    #[serde(default)]
+    pub mirror: Option<Vec<String>>,
+    /// For a page: where its reader moved, for its buffer's caret.
+    #[serde(default)]
+    pub reader: Option<WidgetReader>,
 }
 
 /// Every frame `widget.theme` drew.

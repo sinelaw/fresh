@@ -2023,6 +2023,7 @@ impl Orchestrator {
             "widget.focus" => serde_json::to_value(w.focus(client, args(op, m)?)?)?,
             "widget.close" => serde_json::to_value(w.close(client, args(op, m)?)?)?,
             "widget.floating" => serde_json::to_value(w.floating(client, args(op, m)?)?)?,
+            "widget.read" => serde_json::to_value(w.read(client, args(op, m)?)?)?,
             "widget.mode" => {
                 let config = self.config_for(&self.config_root(client));
                 w.mode(client, args(op, m)?, config)?;
