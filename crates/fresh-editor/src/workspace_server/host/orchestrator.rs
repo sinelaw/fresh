@@ -616,7 +616,7 @@ impl Orchestrator {
             "config.declare" => {
                 let r: msg::ConfigDeclare = args(op, m)?;
                 self.session_config
-                    .declare(client, r.plugin, r.field, r.default);
+                    .declare(client, r.plugin, &r.method, &r.field, &r.options, &r.order)?;
                 resolved(self.client_config(client, &root))?
             }
             "config.indentation" => {
@@ -648,29 +648,25 @@ impl Orchestrator {
                     fail!(Failed, "the editor's config folder cannot be found");
                 };
                 let config = self.client_config(client, &root);
+                let plugins = self.session_config.schemas(client);
+                let w = settings_ui::Workspace {
+                    dirs: &dirs,
+                    root: &root,
+                    config: &config,
+                    plugins: &plugins,
+                };
                 match op {
-                    "settings.pages" => serde_json::to_value(settings_ui::get(
-                        &dirs,
-                        &root,
-                        &config,
-                        args(op, m)?,
-                    )?)?,
-                    "settings.entry" => serde_json::to_value(settings_ui::entry(
-                        &dirs,
-                        &root,
-                        &config,
-                        args(op, m)?,
-                    )?)?,
-                    "settings.entry_save" => serde_json::to_value(settings_ui::entry_save(
-                        &dirs,
-                        &root,
-                        &config,
-                        args(op, m)?,
-                    )?)?,
+                    "settings.pages" => serde_json::to_value(settings_ui::get(&w, args(op, m)?)?)?,
+                    "settings.entry" => {
+                        serde_json::to_value(settings_ui::entry(&w, args(op, m)?)?)?
+                    }
+                    "settings.entry_save" => {
+                        serde_json::to_value(settings_ui::entry_save(&w, args(op, m)?)?)?
+                    }
                     _ => {
                         let r: msg::SettingsSave = args(op, m)?;
                         let layer = r.layer.clone();
-                        let written = settings_ui::save(&dirs, &root, &config, r)?;
+                        let written = settings_ui::save(&w, r)?;
                         // The files hold them now: a session's value there
                         // is superseded, as the editor's is.
                         for pointer in &written {
@@ -680,7 +676,8 @@ impl Orchestrator {
                             self.hub.broadcast(&json!({ "ev": "settings.changed" }));
                         }
                         let now = self.client_config(client, &root);
-                        serde_json::to_value(settings_ui::after_save(&dirs, &root, &now, &layer)?)?
+                        let after = settings_ui::Workspace { config: &now, ..w };
+                        serde_json::to_value(settings_ui::after_save(&after, &layer)?)?
                     }
                 }
             }
@@ -3094,7 +3091,7 @@ mod tests {
             .dispatch(
                 a,
                 "config.declare",
-                &json!({"plugin": "welcome_screen", "field": "show_on_startup", "default": true}),
+                &json!({"plugin": "welcome_screen", "method": "defineConfigBoolean", "field": "show_on_startup", "options": {"default": true}}),
             )
             .unwrap();
         assert_eq!(shown(&declared), json!(true));

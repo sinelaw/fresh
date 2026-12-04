@@ -189,15 +189,21 @@ pub struct ConfigSet {
 }
 request!(ConfigSet, "config.set", ResolvedConfig);
 
-/// A plugin `plugin` declared its settings field `field` with `default`
-/// (`defineConfigX`): for the client's session the default is laid under
-/// `plugins.<plugin>.settings.<field>` when the configuration sets none.
-/// Answers the configuration as `config.get` now does.
+/// A plugin `plugin` declared its settings field `field`: the call
+/// (`method`, `defineConfigBoolean` and the like, with its `options`;
+/// `order`, the order a map's `value` names its fields in), read as the
+/// editor reads it. For the client's session the field's default is laid
+/// under `plugins.<plugin>.settings.<field>` when the configuration sets
+/// none, and the field is on its Settings' plugin page. Answers the
+/// configuration as `config.get` now does.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfigDeclare {
     pub plugin: String,
+    pub method: String,
     pub field: String,
-    pub default: Value,
+    pub options: Value,
+    #[serde(default)]
+    pub order: Vec<String>,
 }
 request!(ConfigDeclare, "config.declare", ResolvedConfig);
 

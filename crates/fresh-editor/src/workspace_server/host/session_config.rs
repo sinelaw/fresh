@@ -10,13 +10,15 @@
 //!   [`RuntimeSettings`], never written to a file;
 //! - the defaults of the settings fields its plugins declared
 //!   (`defineConfigX`: `config.declare`), each under a field the config
-//!   leaves unset.
+//!   leaves unset. The fields are kept as the editor keeps its plugins'
+//!   (a settings schema per plugin), and are the client's Settings'
+//!   plugin pages.
 //!
 //! A setting written to a config file (`config.save`, `settings.set`)
 //! supersedes every client's session value on, under or above it, as a
 //! save supersedes the editor's. A client's layers go with it.
 
-use crate::app::{lay_session_settings, with_setting, DeclaredDefault, RuntimeSettings};
+use crate::app::{declared_defaults, lay_session_settings, with_setting, RuntimeSettings};
 use crate::config::Config;
 use crate::workspace_server::host::error::{err, Code};
 use anyhow::Result;
@@ -28,7 +30,8 @@ use std::sync::Mutex;
 #[derive(Default)]
 struct Layers {
     runtime: RuntimeSettings,
-    defaults: Vec<DeclaredDefault>,
+    /// Each plugin's settings schema, as the editor's `plugin_schemas`.
+    schemas: HashMap<String, Value>,
 }
 
 /// Every client's session layers, by client.
@@ -43,7 +46,8 @@ impl SessionConfigs {
     pub fn resolve(&self, client: u64, config: &Config) -> Config {
         let mut config = config.clone();
         if let Some(layers) = self.clients.lock().unwrap().get_mut(&client) {
-            lay_session_settings(&mut config, &mut layers.runtime, &layers.defaults, &[]);
+            let defaults = declared_defaults(&layers.schemas);
+            lay_session_settings(&mut config, &mut layers.runtime, &defaults, &[]);
         }
         config
     }
@@ -70,14 +74,37 @@ impl SessionConfigs {
         Ok(())
     }
 
-    /// `client`'s plugin `plugin` declared its settings field `field` with
-    /// `default` (`defineConfigX`); declared again, the later default is
-    /// the one.
-    pub fn declare(&self, client: u64, plugin: String, field: String, default: Value) {
+    /// `client`'s plugin `plugin` declared its settings field `field` by
+    /// `method` with `options` (`defineConfigX`; `order`, the order a map's
+    /// fields are named in), read as the editor reads it; declared again,
+    /// the later field is the one. Refused as the editor refuses it.
+    pub fn declare(
+        &self,
+        client: u64,
+        plugin: String,
+        method: &str,
+        field: &str,
+        options: &Value,
+        order: &[String],
+    ) -> Result<()> {
+        use crate::plugin_schemas::{config_field, with_config_field};
+        let bad = |e: String| err(Code::BadRequest, e);
+        let schema = config_field(method, field, options, order).map_err(bad)?;
         let mut clients = self.clients.lock().unwrap();
-        let defaults = &mut clients.entry(client).or_default().defaults;
-        defaults.retain(|(p, f, _)| *p != plugin || *f != field);
-        defaults.push((plugin, field, default));
+        let schemas = &mut clients.entry(client).or_default().schemas;
+        let merged = with_config_field(schemas.get(&plugin), field, schema).map_err(bad)?;
+        schemas.insert(plugin, merged);
+        Ok(())
+    }
+
+    /// The settings schemas of `client`'s plugins, by plugin.
+    pub fn schemas(&self, client: u64) -> HashMap<String, Value> {
+        self.clients
+            .lock()
+            .unwrap()
+            .get(&client)
+            .map(|l| l.schemas.clone())
+            .unwrap_or_default()
     }
 
     /// The setting at JSON pointer `pointer` was written to a config file:
@@ -117,8 +144,39 @@ mod tests {
         let s = SessionConfigs::default();
         let mut disk = Config::default();
         disk.plugins.entry("p".into()).or_default().settings = json!({"user": "mine"});
-        s.declare(1, "p".into(), "user".into(), json!("default"));
-        s.declare(1, "p".into(), "flag".into(), json!(true));
+        s.declare(
+            1,
+            "p".into(),
+            "defineConfigString",
+            "user",
+            &json!({"default": "default"}),
+            &[],
+        )
+        .unwrap();
+        s.declare(
+            1,
+            "p".into(),
+            "defineConfigBoolean",
+            "flag",
+            &json!({"default": true}),
+            &[],
+        )
+        .unwrap();
+        // Read as the editor reads it: a bad call is refused.
+        assert!(s
+            .declare(
+                1,
+                "p".into(),
+                "defineConfigBoolean",
+                "x",
+                &json!({"default": 1}),
+                &[]
+            )
+            .is_err());
+        assert_eq!(
+            s.schemas(1)["p"]["properties"]["flag"],
+            json!({"type": "boolean", "default": true})
+        );
         let now = s.resolve(1, &disk);
         assert_eq!(
             plugin_settings(&now, "p"),

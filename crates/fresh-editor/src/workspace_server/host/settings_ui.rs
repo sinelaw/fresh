@@ -44,16 +44,23 @@ fn layer_name(layer: ConfigLayer) -> &'static str {
     }
 }
 
-/// The settings screen's state for the workspace at `root`, editing
-/// `layer`, as the editor opens it (`open_settings`).
-fn state(
-    dirs: &DirectoryContext,
-    root: &Path,
-    config: &Config,
-    layer: ConfigLayer,
-) -> Result<SettingsState> {
-    let mut state = SettingsState::new_with_plugin_schemas(SCHEMA_JSON, config, &HashMap::new())?;
-    if let Ok(sources) = ConfigResolver::new(dirs.clone(), root.to_path_buf()).get_layer_sources() {
+/// What a client's Settings are built from: the editor's config folders,
+/// the workspace's root, its configuration as the client reads it, and the
+/// settings schemas of the client's plugins (its plugin pages).
+pub struct Workspace<'a> {
+    pub dirs: &'a DirectoryContext,
+    pub root: &'a Path,
+    pub config: &'a Config,
+    pub plugins: &'a HashMap<String, serde_json::Value>,
+}
+
+/// The settings screen's state for workspace `w`, editing `layer`, as the
+/// editor opens it (`open_settings`).
+fn state(w: &Workspace, layer: ConfigLayer) -> Result<SettingsState> {
+    let mut state = SettingsState::new_with_plugin_schemas(SCHEMA_JSON, w.config, w.plugins)?;
+    if let Ok(sources) =
+        ConfigResolver::new(w.dirs.clone(), w.root.to_path_buf()).get_layer_sources()
+    {
         state.set_layer_sources(sources);
     }
     state.set_theme_options(
@@ -249,18 +256,8 @@ fn pages(state: &SettingsState) -> msg::SettingsPages {
 }
 
 /// `settings.pages`.
-pub fn get(
-    dirs: &DirectoryContext,
-    root: &Path,
-    config: &Config,
-    r: msg::SettingsPagesGet,
-) -> Result<msg::SettingsPages> {
-    Ok(pages(&state(
-        dirs,
-        root,
-        config,
-        layer_of(r.layer.as_deref())?,
-    )?))
+pub fn get(w: &Workspace, r: msg::SettingsPagesGet) -> Result<msg::SettingsPages> {
+    Ok(pages(&state(w, layer_of(r.layer.as_deref())?)?))
 }
 
 /// The screen with the page setting at `path` selected and holding the
@@ -295,17 +292,8 @@ fn dialog(state: &SettingsState, path: &str, entry: Option<usize>) -> Result<Ent
 }
 
 /// `settings.entry`.
-pub fn entry(
-    dirs: &DirectoryContext,
-    root: &Path,
-    config: &Config,
-    r: msg::SettingsEntryGet,
-) -> Result<msg::SettingsEntry> {
-    let state = selected(
-        state(dirs, root, config, ConfigLayer::User)?,
-        &r.path,
-        r.control,
-    )?;
+pub fn entry(w: &Workspace, r: msg::SettingsEntryGet) -> Result<msg::SettingsEntry> {
+    let state = selected(state(w, ConfigLayer::User)?, &r.path, r.control)?;
     let d = dialog(&state, &r.path, r.entry)?;
     Ok(msg::SettingsEntry {
         items: d.items.iter().map(|i| item(i, true)).collect(),
@@ -315,17 +303,8 @@ pub fn entry(
 }
 
 /// `settings.entry_save`.
-pub fn entry_save(
-    dirs: &DirectoryContext,
-    root: &Path,
-    config: &Config,
-    r: msg::SettingsEntrySave,
-) -> Result<msg::SettingsEntrySaved> {
-    let mut state = selected(
-        state(dirs, root, config, ConfigLayer::User)?,
-        &r.path,
-        r.control,
-    )?;
+pub fn entry_save(w: &Workspace, r: msg::SettingsEntrySave) -> Result<msg::SettingsEntrySaved> {
+    let mut state = selected(state(w, ConfigLayer::User)?, &r.path, r.control)?;
     let mut d = dialog(&state, &r.path, r.entry)?;
     for edit in r.items {
         if let Some(i) = d.items.iter_mut().find(|i| i.path == edit.path) {
@@ -357,14 +336,9 @@ pub fn entry_save(
 /// `settings.save`: the edits as the screen records them, written to the
 /// layer as its save writes them. Answers the pages after, and the JSON
 /// pointers written.
-pub fn save(
-    dirs: &DirectoryContext,
-    root: &Path,
-    config: &Config,
-    r: msg::SettingsSave,
-) -> Result<Vec<String>> {
+pub fn save(w: &Workspace, r: msg::SettingsSave) -> Result<Vec<String>> {
     let layer = layer_of(Some(&r.layer))?;
-    let mut state = state(dirs, root, config, layer)?;
+    let mut state = state(w, layer)?;
     for msg::SettingChange { path, value } in r.changes {
         state.set_pending_change(&path, value);
     }
@@ -392,18 +366,13 @@ pub fn save(
     if written.is_empty() {
         return Ok(written);
     }
-    ConfigResolver::new(dirs.clone(), root.to_path_buf())
+    ConfigResolver::new(w.dirs.clone(), w.root.to_path_buf())
         .save_changes_to_layer(&state.pending_changes, &state.pending_deletions, layer)
         .map_err(|e| err(Code::Failed, format!("settings not saved: {e}")))?;
     Ok(written)
 }
 
 /// The pages after a save, from the configuration as it now is.
-pub fn after_save(
-    dirs: &DirectoryContext,
-    root: &Path,
-    config: &Config,
-    layer: &str,
-) -> Result<msg::SettingsPages> {
-    Ok(pages(&state(dirs, root, config, layer_of(Some(layer))?)?))
+pub fn after_save(w: &Workspace, layer: &str) -> Result<msg::SettingsPages> {
+    Ok(pages(&state(w, layer_of(Some(layer))?)?))
 }

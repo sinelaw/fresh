@@ -281,8 +281,8 @@ pub fn editor_tick(
 }
 
 pub(crate) use editor_init::{
-    json_pointer_for_dot_path, lay_session_settings, pointer_is_a_real_setting, with_setting,
-    DeclaredDefault, RuntimeSettings,
+    declared_defaults, json_pointer_for_dot_path, lay_session_settings, pointer_is_a_real_setting,
+    with_setting, RuntimeSettings,
 };
 pub(crate) use file_explorer::admit_explorer_paths;
 pub(crate) use path_utils::{normalize_path, resolve_prompt_path, ExplorerRoot};

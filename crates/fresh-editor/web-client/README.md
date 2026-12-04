@@ -562,9 +562,13 @@ Operations:
   `config.indentation` read the same
 - `config.set` (`{path, value}`): a plugin's `setSetting`, for the
   client's session, checked as the editor checks it (refused when it makes
-  no configuration); `config.declare` (`{plugin, field, default}`): a
-  settings field a plugin declared (`defineConfigX`), its default laid
-  under the plugin's settings when the configuration sets none. Each
+  no configuration); `config.declare` (`{plugin, method,
+  field, options, order}`): a settings field a plugin declared
+  (`defineConfigX`), read as the editor reads it (fresh-core
+  `plugin_schemas::config_field`, which the page also runs through its
+  wasm module to answer the call at once), its default laid under the
+  plugin's settings when the configuration sets none, and the field on
+  the plugin's Settings page. Each
   answers `{config}` as `config.get` now would; the client's plugins read
   that from then on (`src/workspace_server/host/session_config.rs`). A
   client's session goes with it

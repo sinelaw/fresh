@@ -158,7 +158,9 @@ pub(crate) type DeclaredDefault = (String, String, serde_json::Value);
 
 /// The defaults of the fields declared in plugins' accumulated schemas
 /// (`plugin name -> {"properties": {field: {"default": …}}}`).
-fn declared_defaults(schemas: &HashMap<String, serde_json::Value>) -> Vec<DeclaredDefault> {
+pub(crate) fn declared_defaults(
+    schemas: &HashMap<String, serde_json::Value>,
+) -> Vec<DeclaredDefault> {
     let mut out = Vec::new();
     for (plugin_name, schema) in schemas {
         let Some(props) = schema.get("properties").and_then(|p| p.as_object()) else {
@@ -2406,35 +2408,27 @@ impl Editor {
             field_name
         );
         // Merge the new field into the existing accumulated schema (or a
-        // fresh one) and run the same strict validation as a bulk-register.
-        let updated_schema = {
+        // fresh one), checked as every client's plugin host's is.
+        let merged = {
             let schemas = self.plugin_schemas.read().ok();
-            let existing = schemas.as_ref().and_then(|m| m.get(&plugin_name)).cloned();
-            let mut schema = existing.unwrap_or_else(|| {
-                serde_json::json!({
-                    "type": "object",
-                    "properties": {},
-                })
-            });
-            if let Some(props) = schema
-                .as_object_mut()
-                .and_then(|o| o.get_mut("properties"))
-                .and_then(|p| p.as_object_mut())
-            {
-                props.insert(field_name.clone(), field_schema.clone());
-            }
-            schema
+            crate::plugin_schemas::with_config_field(
+                schemas.as_ref().and_then(|m| m.get(&plugin_name)),
+                &field_name,
+                field_schema.clone(),
+            )
         };
-
-        if let Err(msg) = crate::plugin_schemas::validate_plugin_schema(&updated_schema) {
-            // Field passed JS-side validation but somehow broke the full
-            // schema — log and skip so we don't poison the registry.
-            self.set_status_message(format!(
-                "defineConfig({}.{}): {}",
-                plugin_name, field_name, msg
-            ));
-            return;
-        }
+        let updated_schema = match merged {
+            Ok(schema) => schema,
+            Err(msg) => {
+                // Field passed JS-side validation but somehow broke the full
+                // schema — log and skip so we don't poison the registry.
+                self.set_status_message(format!(
+                    "defineConfig({}.{}): {}",
+                    plugin_name, field_name, msg
+                ));
+                return;
+            }
+        };
 
         // Pre-populate the default for THIS field only.
         if let Some(default) = field_schema.get("default").cloned() {

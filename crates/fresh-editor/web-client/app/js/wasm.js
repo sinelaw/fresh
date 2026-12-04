@@ -44,6 +44,7 @@ const enc = new TextEncoder();
  *   sync_rows: (Number, Number) => Number,
  *   sync_flat_rows: (Number, Number) => Number,
  *   entries_normalize: (Number, Number) => Number,
+ *   config_field: (Number, Number) => Number,
  * } */
 export class Wasm {
   // `module`: the compiled module `exports` are an instance's of.
@@ -187,6 +188,19 @@ export function syncFlatRows(w, anchors, from, to) {
 /** function normalizeEntries(w: Wasm, entries: PluginValue[]) => LaidEntry[] */
 export function normalizeEntries(w, entries) {
   return JSON.parse(withText(w, JSON.stringify(entries), (p, n) => w.str(w.x.entries_normalize(p, n))));
+}
+
+// A plugin's `defineConfigX(name, options)` call (`method` naming which),
+// read as the editor reads it (fresh-core `plugin_schemas::config_field`):
+// what the call answers, `current` (the setting's value now, or null) when
+// the field takes it, else its default; a call the editor refuses throws
+// why. `order`: the order a map's `value` names its fields in.
+/** function configField(
+ *   w: Wasm,
+ *   call: {method: String, name: String, options: Json, order: String[], current: Json},
+ * ) => Json */
+export function configField(w, call) {
+  return JSON.parse(withText(w, JSON.stringify(call), (p, n) => w.str(w.x.config_field(p, n))));
 }
 
 // A list argument's parts (`hl_regions`, `hl_build`): a u32 word, or a

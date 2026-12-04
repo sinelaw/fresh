@@ -21,7 +21,7 @@ import { commandOf, webKey } from "./keymap.js";
 import { pluginRow } from "./menubar.js";
 import { asCommand } from "./commands.js";
 import { bufferHandle } from "./host.js";
-import { pathToFileUri, fileUriToPath, normalizeEntries } from "./wasm.js";
+import { pathToFileUri, fileUriToPath, normalizeEntries, configField } from "./wasm.js";
 import { givenPrompt, givenItem, pickAmong } from "./palette.js";
 import { insOp, delOp, movedRanges } from "./ot.js";
 import { byteLen } from "./utf8.js";
@@ -33,7 +33,7 @@ import { windowLeft } from "./store.js";
 import { CompositeView, CompositeIn, Composites } from "./composite.js";
 import { plainStyle } from "./paint.js";
 import { bytesOf } from "./pictures.js";
-import { newScope, setEditor, runIn, handlerOf, callHook, callBare, newHandlerNames, nameHandler, handlerNamed, viewOf, parsed, fromJson } from "#plugin-scope";
+import { newScope, setEditor, runIn, handlerOf, callHook, callBare, newHandlerNames, nameHandler, handlerNamed, viewOf, parsed } from "#plugin-scope";
 
 // Pictures programs drew kept for their handles (the editor's
 // `MAX_CAPTURED`); a placed picture's blank lines come first among its
@@ -1823,25 +1823,32 @@ export class EditorPlugins {
       const ranges = ed.unsavedRanges(bufferId);
       return { equal: ranges.length === 0, byte_ranges: ranges.map((x) => [x.start, x.end]) };
     };
-    // A settings field's options (`defineConfig*`), as the editor takes
-    // them: an object of only the keys `allowed`.
-    /** const configOptions: (String, String, PluginValue, String[]) => Dict<PluginValue> */
-    const configOptions = (call, name, options, allowed) => {
-      const w = viewOf(options);
-      if (w.kind !== "object") throw new Error(`${call}("${name}"): options must be an object`);
-      for (const k of Object.keys(w.fields)) {
-        if (!allowed.includes(k)) throw new Error(`${call}("${name}"): unknown option \`${k}\` (allowed: ${allowed.join(", ")})`);
+    // A settings field declared (`defineConfigX(name, options)`, `method`
+    // naming which): read as the editor reads it (fresh-core
+    // `plugin_schemas::config_field`, through wasm.js), a bad call thrown
+    // as the editor throws it; the field laid for this session by the
+    // server, read there the same way (`config.declare`: its default under
+    // the plugin's settings, the field on the plugin's Settings page). What
+    // the call answers: the setting's value now when the field takes it,
+    // else its default.
+    /** const defineConfig: (String, String, PluginValue) => PluginValue */
+    const defineConfig = (method, name, options) => {
+      const o = viewOf(options);
+      // The order a map's `value` names its fields in (JSON's objects are
+      // read sorted).
+      /** const order: String[] */
+      const order = [];
+      if (o.kind === "object") {
+        const value = fieldOf(o.fields, "value");
+        if (value.kind === "object") order.push(...Object.keys(value.fields));
       }
-      return w.fields;
-    };
-    // Settings field `name` declared with default `d`: its default laid
-    // under the plugin's settings for this session by the server, as the
-    // editor lays it (`config.declare`); what the configuration holds
-    // there now (none: null), as the editor reads it at once.
-    /** const declare: (String, Json) => Json */
-    const declare = (name, d) => {
-      this.changeSession(rpc("config.declare", { plugin, field: name, default: d }), (why) => { logged(plugin, `defineConfig("${name}")`, why); });
-      return ed.editorConfig()?.plugins?.[plugin]?.settings?.[name] ?? null;
+      /** const given: Json */
+      const given = JSON.parse(JSON.stringify(options) ?? "null");
+      /** const current: Json */
+      const current = ed.editorConfig()?.plugins?.[plugin]?.settings?.[name] ?? null;
+      const answer = configField(ed.wasm, { method, name, options: given, order, current });
+      this.changeSession(rpc("config.declare", { plugin, method, field: name, options: given, order }), (why) => { logged(plugin, `${method}("${name}")`, why); });
+      return parsed(JSON.stringify(answer));
     };
     // The plugin's settings as the editor's `getPluginConfig` reads them:
     // `plugins.<name>.settings` of the configuration the server lays this
@@ -2148,85 +2155,14 @@ export class EditorPlugins {
         rpc("global_state.set", { plugin, key, value: kept }).catch((e) => { logged(plugin, "setGlobalState", e); });
         return true;
       },
-      // A map field of the plugin's settings, its default declared (laid
-      // for this session by the server): its value (the user's, else the
-      // default). The Settings UI's own schema for it is the editor's.
-      defineConfigMap: (name, options) => {
-        for (const k of Object.keys(options)) {
-          if (!["default", "value", "displayField", "description"].includes(k)) throw new Error(`defineConfigMap("${name}"): option ${k} is not one the editor knows`);
-        }
-        if (options.default === null || typeof options.default !== "object") throw new Error(`defineConfigMap("${name}"): \`default\` (an object of entries) is required`);
-        /** const d: Json */
-        const d = JSON.parse(JSON.stringify(options.default));
-        const set = declare(name, d);
-        return set !== null && typeof set === "object" ? structuredClone(set) : structuredClone(options.default);
-      },
-      // A boolean, an integer or a choice among strings of the plugin's
-      // settings, its options checked as the editor checks them: its value
-      // (the user's when it is one the field takes, else the default).
-      defineConfigBoolean: (name, options) => {
-        const d = fieldOf(configOptions("defineConfigBoolean", name, options, ["default", "description"]), "default");
-        if (d.kind !== "boolean") throw new Error(`defineConfigBoolean("${name}"): \`default\` (boolean) is required`);
-        const set = declare(name, d.value);
-        return typeof set === "boolean" ? set : d.value;
-      },
-      defineConfigInteger: (name, options) => {
-        const o = configOptions("defineConfigInteger", name, options, ["default", "description", "minimum", "maximum"]);
-        /** const integer: (String) => Number[] */
-        const integer = (k) => {
-          const w = fieldOf(o, k);
-          if (w.kind === "none") return [];
-          if (w.kind !== "number" || !Number.isInteger(w.value)) throw new Error(`defineConfigInteger("${name}"): \`${k}\` must be an integer`);
-          return [w.value];
-        };
-        const d = integer("default").at(0) ?? null;
-        if (d === null) throw new Error(`defineConfigInteger("${name}"): \`default\` is required`);
-        for (const m of integer("minimum")) if (d < m) throw new Error(`defineConfigInteger("${name}"): default (${d}) is below minimum (${m})`);
-        for (const m of integer("maximum")) if (d > m) throw new Error(`defineConfigInteger("${name}"): default (${d}) is above maximum (${m})`);
-        const set = declare(name, d);
-        return typeof set === "number" && Number.isInteger(set) ? set : d;
-      },
-      defineConfigEnum: (name, options) => {
-        const o = configOptions("defineConfigEnum", name, options, ["default", "description", "values"]);
-        const values = fieldOf(o, "values"), d = fieldOf(o, "default");
-        /** const choices: String[] */
-        const choices = [];
-        if (values.kind === "list") {
-          for (const v of values.items) {
-            const w = viewOf(v);
-            if (w.kind !== "string") throw new Error(`defineConfigEnum("${name}"): \`values\` must be an array of strings`);
-            choices.push(w.value);
-          }
-        }
-        if (choices.length === 0) throw new Error(`defineConfigEnum("${name}"): \`values\` (non-empty string[]) is required`);
-        if (d.kind !== "string") throw new Error(`defineConfigEnum("${name}"): \`default\` (string) is required`);
-        if (!choices.includes(d.value)) throw new Error(`defineConfigEnum("${name}"): \`default\` must be one of ${JSON.stringify(choices)}`);
-        const set = declare(name, d.value);
-        return typeof set === "string" && choices.includes(set) ? set : d.value;
-      },
-      defineConfigString: (name, options) => {
-        const d = fieldOf(configOptions("defineConfigString", name, options, ["default", "description"]), "default");
-        if (d.kind !== "string") throw new Error(`defineConfigString("${name}"): \`default\` (string) is required`);
-        const set = declare(name, d.value);
-        return typeof set === "string" ? set : d.value;
-      },
-      defineConfigStringArray: (name, options) => {
-        const d = fieldOf(configOptions("defineConfigStringArray", name, options, ["default", "description"]), "default");
-        if (d.kind !== "list") throw new Error(`defineConfigStringArray("${name}"): \`default\` (string[]) is required`);
-        /** const strings: String[] */
-        const strings = [];
-        /** const given: Json[] */
-        const given = [];
-        for (const v of d.items) {
-          const w = viewOf(v);
-          if (w.kind !== "string") throw new Error(`defineConfigStringArray("${name}"): \`default\` entries must all be strings`);
-          strings.push(w.value);
-          given.push(w.value);
-        }
-        // The user's list, its strings (one that is not a list: the default).
-        const set = viewOf(fromJson(declare(name, given)));
-        return set.kind === "list" ? set.items.flatMap((x) => { const e = viewOf(x); return e.kind === "string" ? [e.value] : []; }) : strings;
-      },
+      // The plugin's settings fields, each read as the editor reads it.
+      defineConfigBoolean: (name, options) => defineConfig("defineConfigBoolean", name, options),
+      defineConfigInteger: (name, options) => defineConfig("defineConfigInteger", name, options),
+      defineConfigNumber: (name, options) => defineConfig("defineConfigNumber", name, options),
+      defineConfigString: (name, options) => defineConfig("defineConfigString", name, options),
+      defineConfigEnum: (name, options) => defineConfig("defineConfigEnum", name, options),
+      defineConfigStringArray: (name, options) => defineConfig("defineConfigStringArray", name, options),
+      defineConfigMap: (name, options) => defineConfig("defineConfigMap", name, options),
       getPluginConfig,
       // The editor's windows: the server's workspaces (this client's the
       // one it views).
